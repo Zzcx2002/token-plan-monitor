@@ -35,6 +35,7 @@ from .widgets import (
     rect,
     show_already_running,
     status_presentation,
+    status_tone_role,
 )
 
 __all__ = [
@@ -115,6 +116,16 @@ class Actions(F.NSObject):
 
     def accessibilityChanged_(self, notification):
         self.owner.apply_materials()
+        _, tone_role = status_tone_role(self.owner.state, self.owner.display)
+        if self.owner.card is not None and self.owner.card.isVisible():
+            if hasattr(self.owner, "card_refresh_button"):
+                self.owner.card_refresh_button.set_refreshing(
+                    self.owner.state.is_refreshing, visible=True)
+            if hasattr(self.owner, "card_status_pill"):
+                self.owner.card_status_pill.set_pulsing(tone_role == "info")
+        if self.owner.details is not None and self.owner.details.isVisible():
+            if hasattr(self.owner, "header_status_pill"):
+                self.owner.header_status_pill.set_pulsing(tone_role == "info")
 
     def focusChanged_(self, notification):
         # This observer sees every window's updates (details, card, alerts); the
@@ -141,6 +152,8 @@ class Actions(F.NSObject):
         if window == self.owner.settings:
             self.owner.close_settings()
         else:
+            if window == self.owner.details and hasattr(self.owner, "header_status_pill"):
+                self.owner.header_status_pill.set_pulsing(False)
             window.orderOut_(None)
         return False
 
@@ -172,6 +185,9 @@ class MonitorUI(
         self.status_item = None
         self.details = None
         self.details_expanded = set()
+        self._details_ring_values = {}
+        self._card_bar_ratios = {}
+        self._live_ui = False
         self.settings = None
         self.card = None
         self.history = None
@@ -243,9 +259,11 @@ class MonitorUI(
 
     def run(self):
         self.setup()
+        self._live_ui = True
         try:
             self.app.run()
         finally:
+            self._live_ui = False
             self.shutdown()
 
     def setup(self):
@@ -384,7 +402,10 @@ class MonitorUI(
         elif command.startswith("quota-detail:"):
             kind = command.split(":", 1)[1]
             self.details_expanded.symmetric_difference_update({kind})
-            self.render_details_document(focus=command)
+            self.render_details_document(
+                focus=command,
+                animate_disclosure=kind if kind in self.details_expanded else None,
+            )
         elif command in handlers:
             handlers[command]()
 

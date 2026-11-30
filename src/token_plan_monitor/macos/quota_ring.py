@@ -9,6 +9,7 @@ from objc import python_method, super
 
 from ..appearance import CARD_RING_STROKE, DETAIL_RING_SIZE, DETAIL_RING_STROKE
 from ..presentation import QuotaReading, display_remaining
+from . import motion as M
 from . import theme as T
 
 
@@ -18,6 +19,8 @@ class QuotaRing(A.NSView):
         if self is None:
             return None
         self._color = T.ACCENT
+        self._last_percent: float | None = None
+        self._last_color = None
         self._track = Quartz.CAShapeLayer.layer()
         self._fill = Quartz.CAShapeLayer.layer()
         bounds = self.bounds()
@@ -42,16 +45,36 @@ class QuotaRing(A.NSView):
         return self
 
     @python_method
-    def set_reading(self, row: QuotaReading) -> None:
+    def set_reading(self, row: QuotaReading, *, animate: bool = False,
+                    from_percent: float | None = None) -> None:
         percent = display_remaining(row.window)
-        self._color = T.ACCENT if row.tone == "neutral" else T.tone_dot(row.tone)
+        target = percent / 100
+        old_percent = self._last_percent if from_percent is None else from_percent
+        prev_color = self._last_color
+        new_color = T.ACCENT if row.tone == "neutral" else T.tone_dot(row.tone)
+        self._color = new_color
+        self._last_percent = percent
+        self._last_color = new_color
+        old_cg = self._fill.strokeColor()
         Quartz.CATransaction.begin()
         Quartz.CATransaction.setDisableActions_(True)
         try:
-            self._fill.setStrokeEnd_(percent / 100)
+            self._fill.setStrokeEnd_(target)
             self._fill.setHidden_(percent == 0)
         finally:
             Quartz.CATransaction.commit()
+        if animate and not M.prefers_reduced_motion():
+            start_pct = 0.0 if old_percent is None else old_percent
+            if percent > 0 and abs(percent - start_pct) > 1e-4:
+                M.animate_stroke_draw(self._fill, start_pct / 100.0, target,
+                                      duration=M.DUR_DATA, key="motion.ring-fill")
+            if old_cg is not None and prev_color is not None and prev_color != new_color:
+                captured = []
+                self.effectiveAppearance().performAsCurrentDrawingAppearance_(
+                    lambda: captured.append(new_color.CGColor()))
+                if captured:
+                    M.animate_color(self._fill, "strokeColor", old_cg, captured[0],
+                                    M.DUR_COLOR, key="motion.ring-color")
         self.setNeedsDisplay_(True)
 
     def wantsUpdateLayer(self):

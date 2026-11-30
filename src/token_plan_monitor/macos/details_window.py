@@ -26,6 +26,7 @@ from ..presentation import (
     format_number,
     trend_line,
 )
+from . import motion as M
 from . import theme as T
 from .layout import lowest_windows
 from .quota_ring import QuotaRing
@@ -172,18 +173,22 @@ class DetailsWindowMixin:
             else T.tone("warning") if reason else SECONDARY)
         self.header_reason.setToolTip_(reason or None)
         self.layout_details()
+        self.header_status_pill.set_pulsing(tone_role == "info" and self.details.isVisible())
         self.primary_button.setTitle_(display.action)
         self.primary_button.setIdentifier_(display.command)
         self.primary_button.setEnabled_(display.action_enabled)
-        self.render_details_document()
+        self.render_details_document(animate_rings=self.details.isVisible())
 
-    def render_details_document(self, focus=None):
+    def render_details_document(self, focus=None, *, animate_rings=False,
+                                animate_disclosure=None):
         if not hasattr(self, "details_scroll"):
             return
         content, origin, content_width, width = document_begin(self.details_scroll)
         responder = self.details.firstResponder()
         if focus is None and isinstance(responder, A.NSButton):
             focus = responder.identifier()
+        prev_rings = dict(getattr(self, "_details_ring_values", {}))
+        new_rings = {}
         y = 10
         reason = self.header_reason.stringValue()
         disclosures = []
@@ -196,7 +201,14 @@ class DetailsWindowMixin:
                     T.surface(content, T.PAGE_INSET + T.GUTTER, y, width, T.SEAM_HEIGHT, fill="seam")
                     y += T.SEAM_HEIGHT + 4
                 y, disclosure = self.quota_row(
-                    content, y, width, row, is_lowest=(row.kind in lowest and len(self.display.readings) > 1))
+                    content, y, width, row,
+                    is_lowest=(row.kind in lowest and len(self.display.readings) > 1),
+                    animate_ring=animate_rings and row.kind in prev_rings,
+                    prev_ring_percent=prev_rings.get(row.kind),
+                    animate_expand=(animate_disclosure == row.kind),
+                )
+                if self.quota_style == "ring":
+                    new_rings[row.kind] = display_remaining(row.window)
                 disclosures.append(disclosure)
             y += 6
             card_surface(content, start_y, content_width - T.PAGE_INSET, y - start_y, x=T.PAGE_INSET)
@@ -222,6 +234,7 @@ class DetailsWindowMixin:
             card_surface(content, start_y, max(1, content_width - 24),
                          y - start_y, x=T.PAGE_INSET)
             y += T.GROUP_GAP
+        self._details_ring_values = new_rings
         document_end(self.details_scroll, content, content_width, y, origin)
         key_order = [*disclosures, self.details_history_button, self.settings_button, self.primary_button]
         for current, following in zip(key_order, key_order[1:] + key_order[:1]):
@@ -231,13 +244,18 @@ class DetailsWindowMixin:
                 self.details.makeFirstResponder_(disclosure)
                 break
 
-    def quota_row(self, content, y, width, row, *, is_lowest=False):
+    def quota_row(self, content, y, width, row, *, is_lowest=False,
+                  animate_ring=False, prev_ring_percent=None, animate_expand=False):
         x = T.PAGE_INSET + T.GUTTER
         kind = WINDOW_LABELS[row.kind]
         tone = TEXT if row.tone == "neutral" else T.tone(row.tone)
         use_ring = self.quota_style == "ring"
         if use_ring:
-            end_y = self.ring_quota_row(content, x, y, width, row, kind, tone, is_lowest=is_lowest)
+            end_y = self.ring_quota_row(
+                content, x, y, width, row, kind, tone,
+                is_lowest=is_lowest, animate_ring=animate_ring,
+                prev_ring_percent=prev_ring_percent,
+            )
         else:
             kind_lbl = text_label(content, kind, x, y + 12, 57, role="kind")
             if is_lowest and row.tone == "neutral" and width >= 360:
@@ -279,12 +297,16 @@ class DetailsWindowMixin:
             pad = 10
             col_gap = 12
             col_w = max(1, (width - 2 * pad - col_gap) / 2)
-            left_x = x + pad
+            left_x = pad
             right_x = left_x + col_w + col_gap
-            cur_y = box_y + 8
+            detail_box = T.surface(
+                content, x, box_y, width, 1,
+                fill="well-inset", corner=8, behind=False, border="hairline", border_width=0.75,
+            )
+            cur_y = 8
             # Row 1: Used % | Absolute quota
-            h1 = label(content, "已用比例", left_x, cur_y, col_w, role="caption", color=SECONDARY)
-            h2 = label(content, f"绝对用量 ({unit})" if window.quota is not None else "计量口径",
+            h1 = label(detail_box, "已用比例", left_x, cur_y, col_w, role="caption", color=SECONDARY)
+            h2 = label(detail_box, f"绝对用量 ({unit})" if window.quota is not None else "计量口径",
                        right_x, cur_y, col_w, role="caption", color=SECONDARY)
             cur_y += max(h1, h2) - 2
             used_text = f"{window.used_percent:.1f}%"
@@ -293,25 +315,28 @@ class DetailsWindowMixin:
                 abs_text = f"{format_number(window.used)} / {format_number(window.quota)} · 剩 {format_number(rem_abs)}"
             else:
                 abs_text = "仅提供百分比"
-            v1 = label(content, used_text, left_x, cur_y, col_w, role="detail", bold=True, numeric=True)
-            v2 = label(content, abs_text, right_x, cur_y, col_w, role="detail", bold=True, numeric=True)
+            v1 = label(detail_box, used_text, left_x, cur_y, col_w, role="detail", bold=True, numeric=True)
+            v2 = label(detail_box, abs_text, right_x, cur_y, col_w, role="detail", bold=True, numeric=True)
             cur_y += max(v1, v2) + 4
             # Row 2: Reset time | Pace / Trend
-            h3 = label(content, "记录中的重置时间", left_x, cur_y, col_w, role="caption", color=SECONDARY)
-            h4 = label(content, "消耗节奏", right_x, cur_y, col_w, role="caption", color=SECONDARY)
+            h3 = label(detail_box, "记录中的重置时间", left_x, cur_y, col_w, role="caption", color=SECONDARY)
+            h4 = label(detail_box, "消耗节奏", right_x, cur_y, col_w, role="caption", color=SECONDARY)
             cur_y += max(h3, h4) - 2
             reset = format_datetime(window.reset_at) if window.reset_at else "未知"
             caption = trend_line(row.trend, window, unit) or "暂无速率记录"
-            v3 = label(content, reset, left_x, cur_y, col_w, role="caption", numeric=True)
-            v4 = label(content, caption, right_x, cur_y, col_w, role="caption",
+            v3 = label(detail_box, reset, left_x, cur_y, col_w, role="caption", numeric=True)
+            v4 = label(detail_box, caption, right_x, cur_y, col_w, role="caption",
                        color=T.tone("warning") if row.forecast else TEXT, numeric=True)
             cur_y += max(v3, v4) + 6
-            T.surface(content, x, box_y, width, cur_y - box_y,
-                      fill="well-inset", corner=8, behind=True, border="hairline", border_width=0.75)
-            end_y = cur_y + 8
+            detail_box.setFrameSize_(F.NSMakeSize(width, cur_y))
+            if animate_expand:
+                M.animate_entrance(detail_box.layer(), dy=-6.0, fade=True,
+                                   duration=M.DUR_STANDARD, key="motion.detail-expand")
+            end_y = box_y + cur_y + 8
         return end_y, disclosure
 
-    def ring_quota_row(self, content, x, y, width, row, kind, tone, *, is_lowest=False):
+    def ring_quota_row(self, content, x, y, width, row, kind, tone, *,
+                       is_lowest=False, animate_ring=False, prev_ring_percent=None):
         fonts = RING_DETAIL_FONTS
         center_y = y + RING_DETAIL_ROW_HEIGHT / 2
         ring_x = x + RING_DETAIL_PERIOD_WIDTH + RING_GAP
@@ -323,7 +348,7 @@ class DetailsWindowMixin:
         center_view_at_y(period, x, center_y + 2, RING_DETAIL_PERIOD_WIDTH, period.frame().size.height)
         ring = QuotaRing.alloc().initWithFrame_(rect(ring_x, center_y - DETAIL_RING_SIZE / 2,
                                                      DETAIL_RING_SIZE, DETAIL_RING_SIZE))
-        ring.set_reading(row)
+        ring.set_reading(row, animate=animate_ring, from_percent=prev_ring_percent)
         content.addSubview_(ring)
         value = text_label(content, row.value, value_x, y, RING_DETAIL_VALUE_WIDTH,
                            size=fonts.value, bold=True, color=tone, numeric=True)

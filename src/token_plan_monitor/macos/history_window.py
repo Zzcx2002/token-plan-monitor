@@ -25,6 +25,7 @@ from ..presentation import (
     history_windows,
     remaining_percent,
 )
+from . import motion as M
 from . import theme as T
 from .chart import ChartView, HistoryTableDataSource
 from .widgets import (
@@ -54,13 +55,14 @@ from .widgets import (
 
 class HistoryWindowMixin:
     def show_history(self):
+        was_visible = self.history is not None and self.history.isVisible()
         if self.history is None:
             self.history = self.window(
                 f"{self.state.provider_label} · {HISTORY_WINDOW_TITLE}",
                 HISTORY_WIDTH, HISTORY_HEIGHT)
             self.history.setContentMinSize_(
                 F.NSMakeSize(HISTORY_WIDTH, HISTORY_MIN_HEIGHT))
-        self.render_history()
+        self.render_history(animate_chart=not was_visible)
         self.activate(self.history)
 
     def create_history_shell(self):
@@ -138,7 +140,7 @@ class HistoryWindowMixin:
         self.history_context.setFrameSize_(F.NSMakeSize(
             size.width - 2 * T.PAGE_INSET, self.history_context.frame().size.height))
 
-    def render_history(self):
+    def render_history(self, *, animate_chart=False):
         if not hasattr(self, "history_root"):
             self.create_history_shell()
         self.history.setTitle_(f"{self.state.provider_label} · {HISTORY_WINDOW_TITLE}")
@@ -171,20 +173,20 @@ class HistoryWindowMixin:
         self.history_refresh_button.setIdentifier_(self.display.command)
         self.history_refresh_button.setEnabled_(self.display.action_enabled)
         self.layout_history()
-        self.render_history_document()
+        self.render_history_document(animate_chart=animate_chart)
 
     def select_history_plan(self):
         index = self.history_plan_control.indexOfSelectedItem()
         if 0 <= index < len(self.history_plan_choices):
             self.history_plan = self.history_plan_choices[index]
             self.history_kind = None
-            self.render_history()
+            self.render_history(animate_chart=True)
 
     def select_history_kind(self):
         index = self.history_kind_control.selectedSegment()
         if 0 <= index < len(self.history_kind_choices):
             self.history_kind = self.history_kind_choices[index]
-            self.render_history_document()
+            self.render_history_document(animate_chart=True)
 
     def assign_history_region(self):
         state = self.state
@@ -216,16 +218,19 @@ class HistoryWindowMixin:
         self.history_range = range_key
         self.history_end = datetime.now(UTC)
         self.history_range_control.setSelectedSegment_(RANGE_KEYS.index(range_key))
-        self.render_history_document()
+        self.render_history_document(animate_chart=True)
 
     def toggle_history_table(self, kind):
         if kind in self.history_table_expanded:
             self.history_table_expanded.discard(kind)
         else:
             self.history_table_expanded.add(kind)
-        self.render_history_document(focus=f"history-table:{kind}")
+        self.render_history_document(
+            focus=f"history-table:{kind}",
+            animate_table=(kind in self.history_table_expanded),
+        )
 
-    def render_history_document(self, focus=None):
+    def render_history_document(self, focus=None, *, animate_chart=False, animate_table=False):
         if not hasattr(self, "history_scroll"):
             return
         content, origin, content_width, width = document_begin(self.history_scroll)
@@ -265,7 +270,8 @@ class HistoryWindowMixin:
                 plot_width=max(1.0, width - Y_AXIS_WIDTH),
                 alert_threshold_percent=self.state.alert_threshold_percent, plan_type=plan)
             self._history_geometries[kind] = geometry
-            y = self.history_panel(content, y, content_width, width, geometry)
+            y = self.history_panel(content, y, content_width, width, geometry,
+                                   animate_chart=animate_chart, animate_table=animate_table)
         document_end(self.history_scroll, content, content_width, y, origin)
         table = self.history_data_table
         order = [self.history_range_control, self.history_plan_control, self.history_kind_control,
@@ -289,7 +295,8 @@ class HistoryWindowMixin:
             if target is not None:
                 self.history.makeFirstResponder_(target)
 
-    def history_panel(self, content, y, content_width, width, geometry):
+    def history_panel(self, content, y, content_width, width, geometry, *,
+                      animate_chart=False, animate_table=False):
         x = T.PAGE_INSET + T.GUTTER
         kind = geometry.kind
         card_w = max(1, content_width - T.PAGE_INSET)
@@ -334,7 +341,7 @@ class HistoryWindowMixin:
         y += label(content, note, x, y + 2, title_w, role="caption", color=SECONDARY) + 12
         if geometry.samples:
             chart = ChartView.alloc().initWithFrame_(rect(x, y, width, PLOT_HEIGHT + X_AXIS_HEIGHT))
-            chart.set_chart(geometry, self.provider_spec.unit_label)
+            chart.set_chart(geometry, self.provider_spec.unit_label, animate=animate_chart)
             chart.setIdentifier_(f"history-chart-{kind}")
             content.addSubview_(chart)
             self._history_charts[kind] = chart
@@ -344,11 +351,12 @@ class HistoryWindowMixin:
                            role="caption", color=SECONDARY) + 4
             if expanded:
                 y += 4
-                y += self._history_table(content, geometry, kind, y, width) + 8
+                y += self._history_table(content, geometry, kind, y, width,
+                                         animate=animate_table) + 8
         card_surface(content, start, card_w, y - start, x=T.PAGE_INSET)
         return y + 8
 
-    def _history_table(self, content, geometry, kind, y, width):
+    def _history_table(self, content, geometry, kind, y, width, *, animate=False):
         """Every recorded sample is reachable without hovering the plot."""
         unit = self.provider_spec.unit_label
         columns = [("time", HISTORY_TABLE_HEADERS["time"], 110.0),
@@ -389,5 +397,8 @@ class HistoryWindowMixin:
         table.setDataSource_(source)
         scroll.setDocumentView_(table)
         content.addSubview_(scroll)
+        if animate:
+            M.animate_entrance(M.ensure_layer(scroll), dy=-6.0, fade=True,
+                               duration=M.DUR_STANDARD, key="motion.history-table")
         self.history_data_table = table
         return scroll_height

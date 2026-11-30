@@ -21,6 +21,7 @@ from ..appearance import (
 )
 from ..models import CARD_MIN_HEIGHT, CARD_MIN_WIDTH, QueryError, WINDOW_ORDER
 from ..presentation import WINDOW_LABELS, card_title, display_remaining, hover_summary
+from . import motion as M
 from . import theme as T
 from .layout import clamp_card, fit_card_size, lowest_windows
 from .quota_ring import QuotaRing
@@ -174,7 +175,8 @@ class CardWindowMixin:
     def render_card(self):
         if self.card is None:
             return
-        if not hasattr(self, "card_values"):
+        had_values = hasattr(self, "card_values")
+        if not had_values:
             effect = A.NSVisualEffectView.alloc().initWithFrame_(self.card_view.bounds())
             effect.setAutoresizingMask_(A.NSViewWidthSizable | A.NSViewHeightSizable)
             effect.setMaterial_(A.NSVisualEffectMaterialPopover)
@@ -277,6 +279,12 @@ class CardWindowMixin:
             view.setFont_(font)
         self.card_status_pill.set_status(text, tone_role)
         alignment = A.NSTextAlignmentCenter if use_rings else A.NSTextAlignmentLeft
+        animate_data = had_values and self.card.isVisible() and not M.prefers_reduced_motion()
+        prev_bar_ratios = dict(getattr(self, "_card_bar_ratios", {}))
+        new_bar_ratios = {
+            reading.kind: display_remaining(reading.window) / 100.0
+            for reading in display.readings
+        }
         for kind in WINDOW_ORDER:
             row = readings.get(kind)
             ring = self.card_rings[kind]
@@ -296,7 +304,7 @@ class CardWindowMixin:
             slot.border_width = 1.0 if (is_lowest or row.tone != "neutral") else 0.75
             slot.setNeedsDisplay_(True)
             if use_rings:
-                ring.set_reading(row)
+                ring.set_reading(row, animate=animate_data)
             else:
                 bar_fill = self.card_bar_fills[kind]
                 bar_fill.fill = f"{row.tone}-dot" if row.tone != "neutral" else "info-dot"
@@ -329,6 +337,20 @@ class CardWindowMixin:
         self.card_refresh_button.setToolTip_(display.action)
         self.card_view.setToolTip_(hover_summary(self.state, display) + "\n拖动移动，边缘或角落调整大小")
         self.layout_card()
+        self._card_bar_ratios = new_bar_ratios
+        if animate_data and not use_rings:
+            for reading in display.readings:
+                kind = reading.kind
+                new_ratio = new_bar_ratios[kind]
+                prev_ratio = prev_bar_ratios.get(kind)
+                if prev_ratio is not None and new_ratio > 0 and abs(new_ratio - prev_ratio) > 1e-4:
+                    bar_layer = self.card_bar_fills[kind].layer()
+                    M.set_anchor_preserving_frame(bar_layer, 0.0, 0.5)
+                    M.animate_scalar(bar_layer, "transform.scale.x",
+                                     max(0.0, prev_ratio / new_ratio), 1.0,
+                                     M.DUR_MOVE, M.curve_enter(), key="motion.bar-fill")
+        self.card_refresh_button.set_refreshing(self.state.is_refreshing, visible=self.card.isVisible())
+        self.card_status_pill.set_pulsing(tone_role == "info" and self.card.isVisible())
         self.apply_materials()
 
     def apply_materials(self):
@@ -350,7 +372,7 @@ class CardWindowMixin:
             effect.layer().setBackgroundColor_(captured_bg[0])
             effect.layer().setBorderColor_(captured_border[0])
 
-    def position_card(self):
+    def position_card(self, *, animate=False):
         if not self.card:
             return
         screens = [(s.visibleFrame().origin.x, s.visibleFrame().origin.y,
@@ -361,7 +383,19 @@ class CardWindowMixin:
             min_height=self.card_min_height,
         )
         x, y = clamp_card(self.preferences.x, self.preferences.y, width, height, screens)
-        self.card.setFrame_display_(rect(x, y, width, height), True)
+        target = rect(x, y, width, height)
+        current = self.card.frame()
+        changed = (
+            abs(current.origin.x - x) > 0.5
+            or abs(current.origin.y - y) > 0.5
+            or abs(current.size.width - width) > 0.5
+            or abs(current.size.height - height) > 0.5
+        )
+        if (animate and changed and self.card.isVisible()
+                and getattr(self, "_live_ui", False) and not M.prefers_reduced_motion()):
+            self.card.setFrame_display_animate_(target, True, True)
+        else:
+            self.card.setFrame_display_(target, True)
         self.preferences = replace(self.preferences, x=x, y=y, width=width, height=height)
 
     def clamp_and_save_card(self):
@@ -373,7 +407,7 @@ class CardWindowMixin:
             width=round(frame.size.width),
             height=round(frame.size.height),
         )
-        self.position_card()
+        self.position_card(animate=True)
         self.save_preferences()
 
     def save_preferences(self):
@@ -382,7 +416,7 @@ class CardWindowMixin:
         except QueryError as exc:
             alert(exc.message)
 
-    def sync_card_visibility(self):
+    def sync_card_visibility(self, *, animate=False):
         if self.preferences.desktop_mode:
             level = DESKTOP_CARD_LEVEL
             behavior = DESKTOP_CARD_BEHAVIOR
@@ -392,20 +426,36 @@ class CardWindowMixin:
         self.card.setLevel_(level)
         self.card.setCollectionBehavior_(behavior)
         if self.preferences.visible:
+            was_visible = self.card.isVisible()
+            M.cancel_window_fade(self.card)
             self.card.orderFrontRegardless()
             # Catch up on any state published while the card was hidden.
             self.render_card()
+            if animate and not was_visible and not M.prefers_reduced_motion():
+                M.animate_entrance(
+                    M.ensure_layer(self.card_view),
+                    from_scale=0.97, fade=True, duration=M.DUR_STANDARD,
+                    key="motion.card-show",
+                )
         else:
-            self.card.orderOut_(None)
+            if hasattr(self, "card_refresh_button"):
+                self.card_refresh_button.set_refreshing(False, visible=False)
+                self.card_status_pill.set_pulsing(False)
+            if (animate and self.card.isVisible()
+                    and getattr(self, "_live_ui", False) and not M.prefers_reduced_motion()):
+                M.fade_out_window(self.card, duration=M.DUR_FAST)
+            else:
+                M.cancel_window_fade(self.card)
+                self.card.orderOut_(None)
 
     def hide_card(self):
         self.preferences = replace(self.preferences, visible=False)
-        self.sync_card_visibility()
+        self.sync_card_visibility(animate=True)
         self.save_preferences()
 
     def toggle_card(self):
         self.preferences = replace(self.preferences, visible=not self.preferences.visible)
-        self.sync_card_visibility()
+        self.sync_card_visibility(animate=True)
         self.save_preferences()
 
     def toggle_topmost(self):

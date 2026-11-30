@@ -17,6 +17,7 @@ from ..appearance import (
 from ..models import QueryError
 from ..providers import PROVIDERS, get_provider
 from ..settings_rules import account_query_result, validate_preferences
+from . import motion as M
 from . import theme as T
 from .layout import FieldValidationError, validate_configuration
 from .quota_ring import QuotaRing
@@ -384,13 +385,24 @@ class SettingsWindowMixin:
             return
         self.quota_style_popup.selectItemAtIndex_(QUOTA_STYLES.index(key))
         self.sync_quota_style_cards()
+        card = getattr(self, "quota_style_cards", {}).get(key)
+        if card is not None and card.window() is not None:
+            M.animate_scale_release(M.ensure_layer(card), from_scale=0.985,
+                                    duration=M.DUR_PRESS, key="motion.style-card")
 
     def show_settings_page(self, page):
+        old_page = getattr(self, "settings_page", None)
+        was_visible = self.settings is not None and self.settings.isVisible()
         self.settings.makeFirstResponder_(self.settings_tabs)
         self.settings_page = page
         self.settings_tabs.setSelectedSegment_(SETTINGS_PAGES.index(page))
         self.settings_body = self.settings_pages[page]
         self.settings_scroll.setDocumentView_(self.settings_body)
+        if (was_visible and old_page in SETTINGS_PAGES and page in SETTINGS_PAGES
+                and old_page != page):
+            direction = 1 if SETTINGS_PAGES.index(page) > SETTINGS_PAGES.index(old_page) else -1
+            M.animate_entrance(M.ensure_layer(self.settings_body), dx=direction * 8.0,
+                               fade=True, duration=M.DUR_STANDARD, key="motion.settings-page")
         self.cancel_button.setTitle_("关闭" if page == "claude" else "取消")
         self.update_settings_save_button()
         self.render_settings_message()
@@ -400,7 +412,15 @@ class SettingsWindowMixin:
                        + self.settings_header_height + SETTINGS_FOOTER_HEIGHT)
             target_h = min(SETTINGS_MAX_HEIGHT, max(SETTINGS_MIN_HEIGHT, desired))
             if size.height < target_h:
-                self.settings.setContentSize_(F.NSMakeSize(size.width, target_h))
+                if (was_visible and getattr(self, "_live_ui", False)
+                        and not M.prefers_reduced_motion()):
+                    current_frame = self.settings.frame()
+                    new_rect = self.settings.frameRectForContentRect_(rect(0, 0, size.width, target_h))
+                    new_rect.origin.x = current_frame.origin.x
+                    new_rect.origin.y = F.NSMaxY(current_frame) - new_rect.size.height
+                    self.settings.setFrame_display_animate_(new_rect, True, True)
+                else:
+                    self.settings.setContentSize_(F.NSMakeSize(size.width, target_h))
                 self.layout_settings()
         self.update_settings_key_order()
         self.refresh_field_focus()
@@ -439,7 +459,7 @@ class SettingsWindowMixin:
         frame = view.convertRect_toView_(view.bounds(), self.settings_body)
         self.settings_body.scrollRectToVisible_(F.NSInsetRect(frame, 0, -T.ROW_GAP))
 
-    def focus_settings_field(self, key):
+    def focus_settings_field(self, key, *, shake=False):
         if (self.settings_page == "claude" and not self.claude_advanced_expanded
                 and key in ("auto_model", "subagent_model")):
             self.claude_advanced_expanded = True
@@ -448,6 +468,8 @@ class SettingsWindowMixin:
         self.reveal_setting(self.field_wells[key])
         self.settings.makeFirstResponder_(self.fields[key])
         self.refresh_field_focus()
+        if shake and self.settings is not None and self.settings.isVisible():
+            self.field_wells[key].shake()
 
     def refresh_field_focus(self):
         """Light the ring on the row actually being edited, and only that one.
@@ -539,6 +561,9 @@ class SettingsWindowMixin:
         self.layout_settings()
         if self.help_expanded:
             self.reveal_setting(self.help_text)
+            if self.settings is not None and self.settings.isVisible():
+                M.animate_entrance(M.ensure_layer(self.help_text), dy=-6.0, fade=True,
+                                   duration=M.DUR_STANDARD, key="motion.help-reveal")
 
     def save_settings(self):
         if self.settings_page == "preferences":
@@ -561,7 +586,7 @@ class SettingsWindowMixin:
                 self.storage.save_settings(settings)
         except FieldValidationError as exc:
             self.show_form_message(exc.message)
-            self.focus_settings_field(exc.field)
+            self.focus_settings_field(exc.field, shake=True)
             return
         except QueryError as exc:
             self.show_form_message(exc.message)
@@ -601,7 +626,7 @@ class SettingsWindowMixin:
                     self._set_quota_style(quota_style)
         except FieldValidationError as exc:
             self.show_form_message(exc.message)
-            self.focus_settings_field(exc.field)
+            self.focus_settings_field(exc.field, shake=True)
             return
         except QueryError as exc:
             self.show_form_message(exc.message)

@@ -16,6 +16,7 @@ from ..claude_code import ClaudeConfigError
 from ..model_catalog import catalog_origin, merge_model_options, official_catalog
 from ..models import ClaudeProviderPrefs, QueryError
 from ..providers import get_provider
+from . import motion as M
 from . import theme as T
 from .layout import (
     FieldValidationError,
@@ -279,6 +280,10 @@ class ClaudeSettingsMixin:
         self.update_settings_key_order()
         if self.claude_advanced_expanded:
             self.reveal_setting(self.auto_popup)
+            if self.settings is not None and self.settings.isVisible():
+                M.animate_entrance(M.ensure_layer(self.claude_advanced_body), dy=-6.0,
+                                   fade=True, duration=M.DUR_STANDARD,
+                                   key="motion.claude-advanced")
         self.refresh_field_focus()
 
     def _layout_claude_feedback(self, width):
@@ -518,7 +523,7 @@ class ClaudeSettingsMixin:
                     prefs.subagent_model, prefs.subagent_custom_model)
             except FieldValidationError as exc:
                 self.show_form_message(exc.message, "error")
-                self.focus_settings_field("claude_region" if exc.field == "region" else exc.field)
+                self.focus_settings_field("claude_region" if exc.field == "region" else exc.field, shake=True)
                 return
             except QueryError as exc:
                 self.show_claude_message(exc.message)
