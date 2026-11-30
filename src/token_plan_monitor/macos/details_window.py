@@ -27,10 +27,12 @@ from ..presentation import (
     trend_line,
 )
 from . import theme as T
+from .layout import lowest_windows
 from .quota_ring import QuotaRing
 from .widgets import (
     DetailsWindow,
     SECONDARY,
+    StatusPill,
     TEXT,
     TITLE,
     button,
@@ -41,7 +43,7 @@ from .widgets import (
     document_end,
     label,
     rect,
-    status_presentation,
+    status_tone_role,
     text_label,
     window_scaffold,
 )
@@ -52,14 +54,16 @@ class DetailsWindowMixin:
         first_open = self.details is None
         use_ring = self.quota_style == "ring"
         if first_open:
-            height = RING_DETAIL_MAX_HEIGHT if use_ring else 650
+            height = RING_DETAIL_MAX_HEIGHT if use_ring else 520
             self.details = self.window(TITLE, 480, height, window_type=DetailsWindow)
         self.render_details()
-        if first_open and use_ring:
+        if first_open:
             root_size = self.details_root.bounds().size
             desired = (self.details_header.frame().size.height + self.details_footer.frame().size.height
                        + self.details_scroll.documentView().frame().size.height)
-            height = min(RING_DETAIL_MAX_HEIGHT, max(360, ceil(desired)))
+            cap = RING_DETAIL_MAX_HEIGHT if use_ring else 560
+            floor = 360 if use_ring else 300
+            height = min(cap, max(floor, ceil(desired)))
             screen = self.details.screen() or A.NSScreen.mainScreen()
             if screen is not None:
                 chrome_height = self.details.frame().size.height - root_size.height
@@ -70,28 +74,35 @@ class DetailsWindowMixin:
 
     def create_details_shell(self):
         self.details.setAutorecalculatesKeyViewLoop_(False)
-        root, header, scroll, footer = window_scaffold(self.details, 480, 66, 52)
+        root, header, scroll, footer = window_scaffold(self.details, 480, 62, 54)
         self.details_root = root
         self.details_header = header
         self.details_scroll = scroll
         self.details_footer = footer
-        self.header_title = text_label(self.details_header, "", T.PAGE_INSET, 8, 432,
+        self.header_seam = T.surface(self.details_header, 0, 61, 480, T.SEAM_HEIGHT, fill="seam")
+        self.header_seam.setAutoresizingMask_(A.NSViewWidthSizable)
+        self.header_title = text_label(self.details_header, "", T.PAGE_INSET, 11, 300,
                                        role="title")
-        self.header_status = text_label(self.details_header, "", T.PAGE_INSET, 40, 115,
-                                        role="caption", bold=True)
-        self.header_updated = text_label(self.details_header, "", T.PAGE_INSET, 40, 432,
+        self.header_status_pill = StatusPill.alloc().initWithFrame_(rect(360, 13, 96, 20))
+        self.details_header.addSubview_(self.header_status_pill)
+        self.header_status = self.header_status_pill._label
+        self.header_updated = text_label(self.details_header, "", T.PAGE_INSET, 38, 432,
                                          role="caption", color=SECONDARY, numeric=True)
-        self.header_reason = text_label(self.details_header, "", T.PAGE_INSET, 61, 432,
+        self.header_reason_banner = T.surface(
+            self.details_header, T.PAGE_INSET, 58, 432, 26,
+            fill="warning-tint", corner=6, behind=False, border="warning", border_width=0.75)
+        self.header_reason_banner.setHidden_(True)
+        self.header_reason = text_label(self.header_reason_banner, "", 10, 4, 412,
                                         role="detail")
         for view in (self.header_title, self.header_status, self.header_updated, self.header_reason):
             view.setMaximumNumberOfLines_(1)
             view.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
-        self.details_history_button = button(self.details_footer, "用量历史", T.PAGE_INSET, 10, 96,
+        self.details_history_button = button(self.details_footer, "用量历史", T.PAGE_INSET, 11, 96,
                                              self.actions, "history")
-        self.settings_button = button(self.details_footer, "设置…", T.PAGE_INSET + 104, 10, 82,
+        self.settings_button = button(self.details_footer, "设置…", T.PAGE_INSET + 104, 11, 82,
                                       self.actions, "settings")
-        self.primary_button = button(self.details_footer, "立即刷新", 332, 10, 124,
-                                     self.actions, "refresh", key="\r")
+        self.primary_button = button(self.details_footer, "立即刷新", 332, 11, 124,
+                                     self.actions, "refresh", key="\r", accent=True)
         self.details_labels = (self.header_title, self.header_status, self.header_updated)
         self.details_buttons = (self.details_history_button, self.settings_button, self.primary_button)
         self.details_default_fonts = tuple(view.font() for view in (*self.details_labels, *self.details_buttons))
@@ -101,26 +112,30 @@ class DetailsWindowMixin:
         if not hasattr(self, "details_root"):
             return
         size = self.details_root.bounds().size
-        use_ring = self.quota_style == "ring"
-        metadata_y = 32 if use_ring else 40
-        header_height = (58 if use_ring else 65) + (22 if self.header_reason.stringValue() else 0)
+        has_reason = bool(self.header_reason.stringValue())
+        header_height = 62 + (32 if has_reason else 0)
+        footer_height = 54
         self.details_header.setFrame_(rect(0, 0, size.width, header_height))
-        self.details_scroll.setFrame_(rect(0, header_height, size.width, max(0, size.height - header_height - 52)))
-        self.details_footer.setFrame_(rect(0, size.height - 52, size.width, 52))
+        self.header_seam.setFrame_(rect(0, header_height - T.SEAM_HEIGHT, size.width, T.SEAM_HEIGHT))
+        self.details_scroll.setFrame_(rect(0, header_height, size.width,
+                                           max(0, size.height - header_height - footer_height)))
+        self.details_footer.setFrame_(rect(0, size.height - footer_height, size.width, footer_height))
         self.primary_button.setFrameOrigin_(F.NSMakePoint(
-            size.width - T.PAGE_INSET - self.primary_button.frame().size.width, 10))
-        updated_x = T.PAGE_INSET
-        if self.header_status.stringValue():
-            frame = self.header_status.frame()
-            status_width = ceil(self.header_status.cell().cellSizeForBounds_(rect(0, 0, 10000, 10000)).width)
-            self.header_status.setFrame_(rect(T.PAGE_INSET, metadata_y, status_width, frame.size.height))
-            updated_x += status_width + T.GUTTER
-        self.header_updated.setFrame_(rect(updated_x, metadata_y, size.width - updated_x - T.PAGE_INSET,
+            size.width - T.PAGE_INSET - self.primary_button.frame().size.width, 11))
+        pill_w = self.header_status_pill.frame().size.width
+        pill_h = self.header_status_pill.frame().size.height
+        pill_x = max(T.PAGE_INSET + 80, size.width - T.PAGE_INSET - pill_w)
+        self.header_status_pill.setFrame_(rect(pill_x, 13, pill_w, pill_h))
+        self.header_title.setFrame_(rect(T.PAGE_INSET, 10, max(1, pill_x - T.GUTTER - T.PAGE_INSET),
+                                         self.header_title.frame().size.height))
+        self.header_updated.setFrame_(rect(T.PAGE_INSET, 37, max(1, size.width - 2 * T.PAGE_INSET),
                                            self.header_updated.frame().size.height))
-        self.header_title.setFrameSize_(F.NSMakeSize(size.width - 2 * T.PAGE_INSET,
-                                                    self.header_title.frame().size.height))
-        self.header_reason.setFrame_(rect(T.PAGE_INSET, metadata_y + 21, size.width - 2 * T.PAGE_INSET,
-                                          self.header_reason.frame().size.height))
+        self.header_reason_banner.setHidden_(not has_reason)
+        if has_reason:
+            banner_w = max(1, size.width - 2 * T.PAGE_INSET)
+            self.header_reason_banner.setFrame_(rect(T.PAGE_INSET, 57, banner_w, 26))
+            self.header_reason.setFrame_(rect(10, 4, max(1, banner_w - 20),
+                                              self.header_reason.frame().size.height))
 
     def render_details(self):
         if not hasattr(self, "details_root"):
@@ -129,8 +144,11 @@ class DetailsWindowMixin:
         if self.quota_style == "ring":
             sizes = RING_DETAIL_FONTS
             action_font = T.sized_font(sizes.action, "medium")
-            fonts = (T.sized_font(sizes.title, "semibold"), T.sized_font(sizes.caption, "medium"),
+            fonts = (T.sized_font(sizes.title, "semibold"), T.sized_font(11, "semibold"),
                      T.metric_sized(sizes.caption, "regular"), action_font, action_font, action_font)
+        else:
+            fonts = (self.details_default_fonts[0], T.sized_font(11, "semibold"),
+                     self.details_default_fonts[2], *self.details_default_fonts[3:])
         for view, font in zip((*self.details_labels, *self.details_buttons), fonts):
             view.setFont_(font)
         self.details.setTitle_(self.app_title())
@@ -138,14 +156,17 @@ class DetailsWindowMixin:
         self.header_title.setStringValue_(title)
         self.header_title.setToolTip_(title)
         display = self.display
-        text, color = status_presentation(self.state, display)
-        self.header_status.setStringValue_(text if text != "数据正常" else "")
-        self.header_status.setTextColor_(color)
+        text, tone_role = status_tone_role(self.state, display)
+        self.header_status_pill.set_status(text, tone_role)
         snapshot = self.state.snapshot
         self.header_updated.setStringValue_(display.updated)
         self.header_updated.setToolTip_(format_datetime(snapshot.queried_at) if snapshot else None)
         reason = self.state.error or ""
         self.header_reason.setStringValue_(reason)
+        banner_role = "error" if self.state.status == "error" else "warning"
+        self.header_reason_banner.fill = f"{banner_role}-tint"
+        self.header_reason_banner.border_role = banner_role
+        self.header_reason_banner.setNeedsDisplay_(True)
         self.header_reason.setTextColor_(
             T.tone("error") if self.state.status == "error"
             else T.tone("warning") if reason else SECONDARY)
@@ -163,31 +184,31 @@ class DetailsWindowMixin:
         responder = self.details.firstResponder()
         if focus is None and isinstance(responder, A.NSButton):
             focus = responder.identifier()
-        y = 8
+        y = 10
         reason = self.header_reason.stringValue()
         disclosures = []
+        lowest = lowest_windows(self.state)
         if self.display.readings:
             start_y = y
-            y += 4
+            y += 6
             for index, row in enumerate(self.display.readings):
                 if index:
                     T.surface(content, T.PAGE_INSET + T.GUTTER, y, width, T.SEAM_HEIGHT, fill="seam")
-                    y += T.SEAM_HEIGHT
-                y, disclosure = self.quota_row(content, y, width, row)
+                    y += T.SEAM_HEIGHT + 4
+                y, disclosure = self.quota_row(
+                    content, y, width, row, is_lowest=(row.kind in lowest and len(self.display.readings) > 1))
                 disclosures.append(disclosure)
-            y += 4
+            y += 6
             card_surface(content, start_y, content_width - T.PAGE_INSET, y - start_y, x=T.PAGE_INSET)
             y += T.GUTTER
         else:
-            # The empty window used to be one line of text floating in space,
-            # which read as a broken layout. Carded like the data states, it is
-            # the same "connect to see numbers" affordance the cards carry.
             start_y = y
-            y += T.GUTTER
-            text = "连接服务商账号后即可查看套餐余量。" if self.state.status == "unconfigured" else "正在查询套餐余量…" if self.state.is_refreshing else "尚未获取套餐余量。"
+            y += T.CARD_PAD
+            text = ("连接服务商账号后即可查看套餐余量。" if self.state.status == "unconfigured"
+                    else "正在查询套餐余量…" if self.state.is_refreshing else "尚未获取套餐余量。")
             y += label(content, text, T.PAGE_INSET + T.GUTTER, y, width,
-                       role="body") + T.GUTTER
-            card_surface(content, start_y, max(1, content_width - 24), y - T.GUTTER - start_y,
+                       role="body") + T.CARD_PAD
+            card_surface(content, start_y, max(1, content_width - 24), y - start_y,
                        x=T.PAGE_INSET)
             y += T.GROUP_GAP
         # Long errors remain fully readable without expanding the fixed header.
@@ -199,7 +220,7 @@ class DetailsWindowMixin:
             y += label(content, reason, T.PAGE_INSET + T.GUTTER, y, width,
                        role="detail", color=SECONDARY) + T.GUTTER
             card_surface(content, start_y, max(1, content_width - 24),
-                         y - T.GUTTER - start_y, x=T.PAGE_INSET)
+                         y - start_y, x=T.PAGE_INSET)
             y += T.GROUP_GAP
         document_end(self.details_scroll, content, content_width, y, origin)
         key_order = [*disclosures, self.details_history_button, self.settings_button, self.primary_button]
@@ -210,15 +231,17 @@ class DetailsWindowMixin:
                 self.details.makeFirstResponder_(disclosure)
                 break
 
-    def quota_row(self, content, y, width, row):
+    def quota_row(self, content, y, width, row, *, is_lowest=False):
         x = T.PAGE_INSET + T.GUTTER
         kind = WINDOW_LABELS[row.kind]
         tone = TEXT if row.tone == "neutral" else T.tone(row.tone)
         use_ring = self.quota_style == "ring"
         if use_ring:
-            end_y = self.ring_quota_row(content, x, y, width, row, kind, tone)
+            end_y = self.ring_quota_row(content, x, y, width, row, kind, tone, is_lowest=is_lowest)
         else:
-            label(content, kind, x, y + 12, 57, role="kind")
+            kind_lbl = text_label(content, kind, x, y + 12, 57, role="kind")
+            if is_lowest and row.tone == "neutral" and width >= 360:
+                kind_lbl.setToolTip_("当前剩余最低窗口")
             value = text_label(content, row.value, x + 60, y + 7, 92, role="metric",
                                color=tone, numeric=True)
             value.setAccessibilityLabel_(f"{kind}剩余 {row.value}")
@@ -237,7 +260,7 @@ class DetailsWindowMixin:
             progress.setAccessibilityLabel_(f"{kind}剩余容量")
             progress.setAccessibilityValueDescription_(f"剩余 {row.value}")
             content.addSubview_(progress)
-            end_y = y + 56
+            end_y = y + 58
         expanded = row.kind in self.details_expanded
         button_size = RING_ACTION_HEIGHT if use_ring else T.BUTTON_HEIGHT
         button_y = y + ((RING_DETAIL_ROW_HEIGHT - button_size) / 2 if use_ring else 4)
@@ -252,26 +275,51 @@ class DetailsWindowMixin:
         if expanded:
             window = row.window
             unit = self.provider_spec.unit_label
-            used = f"已用 {window.used_percent:.1f}%"
+            box_y = end_y + 2
+            pad = 10
+            col_gap = 12
+            col_w = max(1, (width - 2 * pad - col_gap) / 2)
+            left_x = x + pad
+            right_x = left_x + col_w + col_gap
+            cur_y = box_y + 8
+            # Row 1: Used % | Absolute quota
+            h1 = label(content, "已用比例", left_x, cur_y, col_w, role="caption", color=SECONDARY)
+            h2 = label(content, f"绝对用量 ({unit})" if window.quota is not None else "计量口径",
+                       right_x, cur_y, col_w, role="caption", color=SECONDARY)
+            cur_y += max(h1, h2) - 2
+            used_text = f"{window.used_percent:.1f}%"
             if window.quota is not None and window.used is not None:
-                used += f" · {format_number(window.used)} / {format_number(window.quota)} {unit}"
-            end_y += label(content, used, x, end_y, width, role="detail", color=SECONDARY)
+                rem_abs = max(0.0, window.quota - window.used)
+                abs_text = f"{format_number(window.used)} / {format_number(window.quota)} · 剩 {format_number(rem_abs)}"
+            else:
+                abs_text = "仅提供百分比"
+            v1 = label(content, used_text, left_x, cur_y, col_w, role="detail", bold=True, numeric=True)
+            v2 = label(content, abs_text, right_x, cur_y, col_w, role="detail", bold=True, numeric=True)
+            cur_y += max(v1, v2) + 4
+            # Row 2: Reset time | Pace / Trend
+            h3 = label(content, "记录中的重置时间", left_x, cur_y, col_w, role="caption", color=SECONDARY)
+            h4 = label(content, "消耗节奏", right_x, cur_y, col_w, role="caption", color=SECONDARY)
+            cur_y += max(h3, h4) - 2
             reset = format_datetime(window.reset_at) if window.reset_at else "未知"
-            end_y += label(content, f"记录中的重置时间 {reset}", x, end_y, width,
-                           role="caption", color=SECONDARY)
-            caption = trend_line(row.trend, window, unit)
-            if caption:
-                end_y += label(content, caption, x, end_y, width, role="caption", color=SECONDARY)
-            end_y += 6
+            caption = trend_line(row.trend, window, unit) or "暂无速率记录"
+            v3 = label(content, reset, left_x, cur_y, col_w, role="caption", numeric=True)
+            v4 = label(content, caption, right_x, cur_y, col_w, role="caption",
+                       color=T.tone("warning") if row.forecast else TEXT, numeric=True)
+            cur_y += max(v3, v4) + 6
+            T.surface(content, x, box_y, width, cur_y - box_y,
+                      fill="well-inset", corner=8, behind=True, border="hairline", border_width=0.75)
+            end_y = cur_y + 8
         return end_y, disclosure
 
-    def ring_quota_row(self, content, x, y, width, row, kind, tone):
+    def ring_quota_row(self, content, x, y, width, row, kind, tone, *, is_lowest=False):
         fonts = RING_DETAIL_FONTS
         center_y = y + RING_DETAIL_ROW_HEIGHT / 2
         ring_x = x + RING_DETAIL_PERIOD_WIDTH + RING_GAP
         value_x = ring_x + DETAIL_RING_SIZE + RING_GAP
         period = text_label(content, kind, x, y, RING_DETAIL_PERIOD_WIDTH, size=fonts.period)
-        period.setFont_(T.sized_font(fonts.period, "medium"))
+        period.setFont_(T.sized_font(fonts.period, "semibold"))
+        if is_lowest and row.tone == "neutral":
+            period.setToolTip_("当前剩余最低窗口")
         center_view_at_y(period, x, center_y + 2, RING_DETAIL_PERIOD_WIDTH, period.frame().size.height)
         ring = QuotaRing.alloc().initWithFrame_(rect(ring_x, center_y - DETAIL_RING_SIZE / 2,
                                                      DETAIL_RING_SIZE, DETAIL_RING_SIZE))

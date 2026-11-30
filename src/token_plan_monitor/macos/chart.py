@@ -372,8 +372,9 @@ class ChartView(A.NSView):
         if left + width > self.frame().size.width - 4:
             left = crosshair_x - width - 8
         left = max(4.0, left)
-        panel = T.surface(self, left, 4, width, height, fill="field",
-                          corner=T.RADIUS_FIELD, behind=False)
+        panel = T.surface(self, left, 4, width, height, fill="card",
+                          corner=T.RADIUS_FIELD, behind=False,
+                          border="hairline", border_width=1.0)
         panel.setIdentifier_("chart-tooltip")
         y = pad_y
         for index, (text, font) in enumerate(zip(lines, fonts)):

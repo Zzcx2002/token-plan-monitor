@@ -133,7 +133,7 @@ class ClaudeSettingsMixin:
 
     def _build_claude_connection(self, body, width, field_width, provider, spec, region, base_url):
         card_start = group_title(body, "连接", T.GUTTER, field_width)
-        row_top = card_start + T.GUTTER
+        row_top = card_start + T.CARD_PAD
         region_width = 132
         y, self.claude_provider_popup = self.settings_provider_popup(
             body, field_width - region_width - T.GUTTER, provider, "服务商", "claude-provider", row_top)
@@ -141,6 +141,8 @@ class ClaudeSettingsMixin:
             body, "地域（Region）", region, False, row_top, region_width,
             x=width - T.PAGE_INSET - region_width, autoresize=A.NSViewMinXMargin)
         y = max(y, region_bottom) + T.ROW_GAP
+        _stretch(T.surface(body, T.PAGE_INSET, y, field_width, T.SEAM_HEIGHT, fill="seam"))
+        y += T.SEAM_HEIGHT + T.ROW_GAP
         key_views = [self.claude_provider_popup, self.fields["claude_region"]]
         if provider == "volcengine":
             if not base_url and self.state.provider == provider and self.state.snapshot:

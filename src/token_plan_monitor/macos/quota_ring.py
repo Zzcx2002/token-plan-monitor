@@ -36,6 +36,7 @@ class QuotaRing(A.NSView):
             layer.setLineWidth_(stroke)
             layer.setFillColor_(None)
             self.layer().addSublayer_(layer)
+        self._fill.setLineCap_(Quartz.kCALineCapRound)
         self._fill.setHidden_(True)
         self.setAccessibilityElement_(False)
         return self
@@ -43,7 +44,7 @@ class QuotaRing(A.NSView):
     @python_method
     def set_reading(self, row: QuotaReading) -> None:
         percent = display_remaining(row.window)
-        self._color = T.ACCENT if row.tone == "neutral" else T.tone(row.tone)
+        self._color = T.ACCENT if row.tone == "neutral" else T.tone_dot(row.tone)
         Quartz.CATransaction.begin()
         Quartz.CATransaction.setDisableActions_(True)
         try:

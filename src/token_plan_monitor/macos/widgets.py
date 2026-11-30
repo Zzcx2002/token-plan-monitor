@@ -33,9 +33,8 @@ DESKTOP_CARD_BEHAVIOR = (A.NSWindowCollectionBehaviorCanJoinAllSpaces
 FLOATING_CARD_BEHAVIOR = A.NSWindowCollectionBehaviorMoveToActiveSpace
 
 
-def status_presentation(state, display=None):
-    """Status line text plus its tone color (a dynamic color, so it follows the
-    system appearance wherever it is assigned)."""
+def status_tone_role(state, display=None):
+    """Return ``(text, role)`` where ``role`` is ok|warning|error|info|muted."""
     display = display or quota_display(state)
     if state.status == "error":
         tone = "error"
@@ -46,8 +45,15 @@ def status_presentation(state, display=None):
     elif state.status == "ok":
         tone = "ok"
     else:
-        return display.status, SECONDARY
-    return display.status, T.tone(tone)
+        tone = "muted"
+    return display.status, tone
+
+
+def status_presentation(state, display=None):
+    """Status line text plus its tone color (a dynamic color, so it follows the
+    system appearance wherever it is assigned)."""
+    text, tone = status_tone_role(state, display)
+    return text, (SECONDARY if tone == "muted" else T.tone(tone))
 
 
 def rect(x, y, w, h):
@@ -120,7 +126,7 @@ SETTINGS_FEEDBACK_MAX_HEIGHT = 108
 HISTORY_WIDTH = 600
 HISTORY_HEIGHT = 500
 HISTORY_MIN_HEIGHT = 400
-HISTORY_HEADER_HEIGHT = 140
+HISTORY_HEADER_HEIGHT = 104
 HISTORY_FOOTER_HEIGHT = 58
 HISTORY_TABLE_ROW_HEIGHT = 20
 HISTORY_TABLE_MAX_HEIGHT = 264
@@ -154,22 +160,44 @@ def stretch_label(parent, text, y, width, size=13, *, bold=False, color=None,
 
 
 def button(parent, title, x, y, width, target, command, *, key=None, view_type=None,
-           bezel="rounded", height=T.BUTTON_HEIGHT):
+           bezel="rounded", height=T.BUTTON_HEIGHT, accent=False):
     """A native push button.
 
     ``bezel="recessed"`` is the soft gray pill that highlights on hover, which is
     what Apple uses for in-place actions; the default rounded bezel stays for the
-    footer's primary/secondary commands. Both are stock bezels, so focus, hover
-    and dark mode come free.
+    footer's primary/secondary commands. Primary CTAs pass ``accent=True`` which
+    uses :class:`AccentButton` so the accent fill renders reliably both live and
+    offscreen with >=4.5:1 white text contrast.
     """
-    view = (view_type or FocusButton).buttonWithTitle_target_action_(title, target, "menuAction:")
+    cls = AccentButton if accent and view_type is None else (view_type or FocusButton)
+    view = cls.buttonWithTitle_target_action_(title, target, "menuAction:")
     view.setFrame_(rect(x, y, width, height))
-    view.setBezelStyle_(A.NSBezelStyleRecessed if bezel == "recessed"
-                        else A.NSBezelStyleRounded)
+    if not accent:
+        view.setBezelStyle_(A.NSBezelStyleRecessed if bezel == "recessed"
+                            else A.NSBezelStyleRounded)
+    else:
+        view.setTitle_(title)
     view.setIdentifier_(command)
     if key is not None:
         view.setKeyEquivalent_(key)
     parent.addSubview_(view)
+    return view
+
+
+def icon_button(parent, symbol_name, accessibility_label, x, y, size, target, command, *,
+                point_size=12, weight=A.NSFontWeightMedium, view_type=None,
+                bezel="recessed", tool_tip=None):
+    view = button(parent, "", x, y, size, target, command,
+                  view_type=view_type, bezel=bezel, height=size)
+    image = A.NSImage.imageWithSystemSymbolName_accessibilityDescription_(
+        symbol_name, accessibility_label)
+    if image is not None:
+        config = A.NSImageSymbolConfiguration.configurationWithPointSize_weight_(point_size, weight)
+        view.setImage_(image.imageWithSymbolConfiguration_(config))
+    view.setImagePosition_(A.NSImageOnly)
+    view.setAccessibilityLabel_(accessibility_label)
+    if tool_tip or accessibility_label:
+        view.setToolTip_(tool_tip or accessibility_label)
     return view
 
 
@@ -181,14 +209,11 @@ def disclosure_image(expanded, size=11):
     return image.imageWithSymbolConfiguration_(configuration)
 
 
-def card_surface(parent, y, width, height, x=T.CARD_INSET):
-    """The raised rounded panel a card's content sits on. No stroke by design.
-
-    Depth is color elevation plus a continuous corner (see theme); the 0.5pt
-    gray hairline this replaced was the main thing that read as non-native, and
-    it could not be made to work in dark mode anyway.
-    """
-    return T.surface(parent, x, y, width, height, fill="card")
+def card_surface(parent, y, width, height, x=T.CARD_INSET, *, border="hairline",
+                 corner=T.RADIUS_BENTO):
+    """The raised rounded panel a card's content sits on, with subtle hairline separation."""
+    return T.surface(parent, x, y, width, height, fill="card",
+                     corner=corner, border=border, border_width=0.75)
 
 
 def group_title(parent, text, y, width):
@@ -224,6 +249,25 @@ def popup_row(parent, title, y, width, items, index, accessibility=None):
     popup.setAccessibilityLabel_(accessibility or title)
     parent.addSubview_(popup)
     return y + T.FIELD_HEIGHT, popup
+
+
+def popup_kv_row(parent, title, y, width, items, index, *,
+                 accessibility=None, popup_width=196, x=T.PAGE_INSET):
+    """System-Settings style row: label on left, compact pop-up on trailing right."""
+    popup_w = min(popup_width, max(120, width - 120))
+    label_w = max(1, width - popup_w - T.GUTTER)
+    caption = text_label(parent, title, x, y + 6, label_w, role="body")
+    caption.setAutoresizingMask_(A.NSViewWidthSizable)
+    row_h = max(T.FIELD_HEIGHT, F.NSMaxY(caption.frame()) - y)
+    popup = _pin_right(A.NSPopUpButton.alloc().initWithFrame_pullsDown_(
+        rect(x + width - popup_w, y + (row_h - T.FIELD_HEIGHT) / 2, popup_w, T.FIELD_HEIGHT),
+        False))
+    popup.addItemsWithTitles_(items)
+    popup.selectItemAtIndex_(index)
+    popup.setFont_(T.font("body"))
+    popup.setAccessibilityLabel_(accessibility or title)
+    parent.addSubview_(popup)
+    return y + row_h, popup
 
 
 AUTO_MODEL_PLACEHOLDER = "不设置（保持现状）"
@@ -354,15 +398,122 @@ def text_field(parent, value, secure, x, y, width, label_text, autoresize):
     return field, well
 
 
-def checkbox(parent, title, on, y, width):
-    box = A.NSButton.alloc().initWithFrame_(rect(T.PAGE_INSET, y, width, 22))
-    box.setButtonType_(A.NSButtonTypeSwitch)
-    box.setTitle_(title)
-    box.setFont_(T.font("body"))
-    box.setState_(A.NSControlStateValueOn if on else A.NSControlStateValueOff)
-    box.setAccessibilityLabel_(title)
-    parent.addSubview_(box)
-    return box
+def checkbox(parent, title, on, y, width, *, subtitle=None, x=T.PAGE_INSET):
+    """Native macOS NSSwitch row (visible in both Aqua and DarkAqua).
+
+    Exposes ``.state()`` / ``.setState_()`` compatible with NSControlStateValueOn/Off.
+    """
+    switch = A.NSSwitch.alloc().initWithFrame_(rect(0, 0, 38, 22))
+    switch.setControlSize_(A.NSControlSizeSmall)
+    switch.setState_(A.NSControlStateValueOn if on else A.NSControlStateValueOff)
+    switch.setAccessibilityLabel_(title)
+    switch_size = switch.intrinsicContentSize()
+    sw_w = max(38, switch_size.width)
+    sw_h = max(22, switch_size.height)
+    label_w = max(1, width - sw_w - T.GUTTER)
+    caption = text_label(parent, title, x, y, label_w, role="body")
+    caption.setAutoresizingMask_(A.NSViewWidthSizable)
+    bottom = F.NSMaxY(caption.frame())
+    if subtitle:
+        sub = text_label(parent, subtitle, x, bottom + 2, label_w,
+                         role="caption", color=SECONDARY)
+        sub.setAutoresizingMask_(A.NSViewWidthSizable)
+        bottom = F.NSMaxY(sub.frame())
+    row_h = max(sw_h, bottom - y)
+    switch.setFrame_(rect(x + width - sw_w, y + (row_h - sw_h) / 2, sw_w, sw_h))
+    switch.setAutoresizingMask_(A.NSViewMinXMargin)
+    parent.addSubview_(switch)
+    return switch, y + row_h
+
+
+def kv_numeric_row(parent, title, value, y, width, *, unit=None, subtitle=None,
+                   x=T.PAGE_INSET):
+    """System-Settings style row: label on left, compact numeric well + unit on right."""
+    unit_w = 0
+    suffix = None
+    if unit:
+        suffix = A.NSTextField.labelWithString_(unit)
+        suffix.setFont_(T.font("detail"))
+        suffix.setTextColor_(SECONDARY)
+        unit_size = suffix.intrinsicContentSize()
+        unit_w = unit_size.width + 6
+    well_w = T.NUMERIC_FIELD_WIDTH
+    trailing_w = well_w + unit_w
+    label_w = max(1, width - trailing_w - T.GUTTER)
+    caption = text_label(parent, title, x, y + 6, label_w, role="body")
+    caption.setAutoresizingMask_(A.NSViewWidthSizable)
+    bottom = F.NSMaxY(caption.frame())
+    if subtitle:
+        sub = text_label(parent, subtitle, x, bottom + 2, label_w,
+                         role="caption", color=SECONDARY)
+        sub.setAutoresizingMask_(A.NSViewWidthSizable)
+        bottom = F.NSMaxY(sub.frame())
+    row_h = max(T.FIELD_HEIGHT, bottom - y)
+    well_x = x + width - trailing_w
+    well_y = y + (row_h - T.FIELD_HEIGHT) / 2
+    ax_title = f"{title}，单位{unit}" if unit else title
+    field, well = text_field(parent, value, False, well_x, well_y, well_w,
+                             ax_title, A.NSViewMinXMargin)
+    field.setAlignment_(A.NSTextAlignmentRight)
+    field.setFont_(T.label_font(role="body", numeric=True))
+    if suffix is not None:
+        unit_size = suffix.intrinsicContentSize()
+        suffix.setFrame_(rect(well_x + well_w + 6, y + (row_h - unit_size.height) / 2,
+                              unit_size.width, unit_size.height))
+        suffix.setAccessibilityElement_(False)
+        suffix.setAutoresizingMask_(A.NSViewMinXMargin)
+        parent.addSubview_(suffix)
+    return y + row_h, field, well
+
+
+class StatusPill(T.SurfaceView):
+    """Compact semantic status capsule with dot + text."""
+
+    def initWithFrame_(self, frame):
+        self = super().initWithFrame_(frame)
+        if self is None:
+            return None
+        self.fill = "neutral-tint"
+        self.corner = "pill"
+        self.setWantsLayer_(True)
+        self._dot = T.surface(self, 8, 7, 6, 6, fill="neutral-dot", corner="pill", behind=False)
+        self._dot.setAccessibilityElement_(False)
+        self._label = A.NSTextField.labelWithString_("")
+        self._label.setFont_(T.sized_font(11, "semibold"))
+        self._label.setTextColor_(T.tone("info"))
+        self._label.setFrame_(rect(18, 2, 60, 16))
+        self.addSubview_(self._label)
+        self._tone = "neutral"
+        return self
+
+    @python_method
+    def set_status(self, text, tone_role="ok"):
+        pill_role = "info" if tone_role == "info" else tone_role
+        self.fill = f"{pill_role}-tint" if pill_role in ("ok", "warning", "error", "info", "neutral") else "well-inset"
+        self._dot.fill = f"{pill_role}-dot" if pill_role in ("ok", "warning", "error", "info", "neutral") else "seam"
+        self._tone = tone_role
+        self._label.setStringValue_(text)
+        fg = SECONDARY if tone_role == "muted" else (T.tone("info") if tone_role == "neutral" else T.tone(tone_role))
+        self._label.setTextColor_(fg)
+        measured = self._label.intrinsicContentSize()
+        cell_w = self._label.cell().cellSizeForBounds_(rect(0, 0, 10000, 10000)).width
+        text_w = max(1.0, measured.width + 2.0, cell_w + 1.0)
+        total_w = 8 + 6 + 5 + text_w + 9
+        height = 20
+        self.setFrameSize_(F.NSMakeSize(total_w, height))
+        self._dot.setFrame_(rect(8, (height - 6) / 2, 6, 6))
+        self._label.setFrame_(rect(19, (height - measured.height) / 2 - 0.5, text_w, measured.height))
+        self._dot.setNeedsDisplay_(True)
+        self.setNeedsDisplay_(True)
+        return total_w
+
+    @property
+    def text_color(self):
+        return self._label.textColor()
+
+    @property
+    def string_value(self):
+        return self._label.stringValue()
 
 
 def form_row(parent, title, value, secure, y, width, *, x=T.PAGE_INSET,
@@ -450,6 +601,59 @@ class FocusButton(A.NSButton):
             self.performClick_(None)
         else:
             super().keyDown_(event)
+
+
+class AccentButton(FocusButton):
+    """Primary CTA pill rendered via CALayer so accent fill + white text render reliably."""
+
+    def initWithFrame_(self, frame):
+        self = super().initWithFrame_(frame)
+        if self is None:
+            return None
+        self.setBordered_(False)
+        self.setWantsLayer_(True)
+        return self
+
+    def wantsUpdateLayer(self):
+        return True
+
+    def updateLayer(self):
+        layer = self.layer()
+        color = T.PRIMARY_BTN if self.isEnabled() else T.PRIMARY_BTN_DISABLED
+        layer.setBackgroundColor_(color.CGColor())
+        layer.setCornerRadius_(7.0)
+        layer.setCornerCurve_(T.CORNER_CURVE)
+
+    def viewDidChangeEffectiveAppearance(self):
+        self.setNeedsDisplay_(True)
+        super().viewDidChangeEffectiveAppearance()
+
+    def setEnabled_(self, enabled):
+        super().setEnabled_(enabled)
+        self._apply_accent_title()
+        self.setNeedsDisplay_(True)
+
+    def setTitle_(self, title):
+        super().setTitle_(title)
+        self._apply_accent_title()
+
+    def setFont_(self, font):
+        super().setFont_(font)
+        self._apply_accent_title()
+
+    def _apply_accent_title(self):
+        title = self.title() or ""
+        style = A.NSMutableParagraphStyle.alloc().init()
+        style.setAlignment_(A.NSTextAlignmentCenter)
+        alpha = 1.0 if self.isEnabled() else 0.72
+        fg = A.NSColor.colorWithSRGBRed_green_blue_alpha_(1.0, 1.0, 1.0, alpha)
+        font = self.font() or T.sized_font(13, "semibold")
+        attr = F.NSAttributedString.alloc().initWithString_attributes_(title, {
+            A.NSFontAttributeName: font,
+            A.NSForegroundColorAttributeName: fg,
+            A.NSParagraphStyleAttributeName: style,
+        })
+        self.setAttributedTitle_(attr)
 
 
 class KeyboardSegments(A.NSSegmentedControl):

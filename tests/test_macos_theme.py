@@ -282,3 +282,10 @@ def test_chart_tokens_resolve_per_appearance(in_appearance):
     light, dark = resolved.values()
     assert light[0] != dark[0]
     assert light[1] != dark[1]
+
+
+def test_primary_button_clears_wcag_aa_for_white_text(in_appearance):
+    for name, _ in APPEARANCES.values():
+        in_appearance(name)
+        bg = channel_values(theme.PRIMARY_BTN)[:3]
+        assert contrast((1.0, 1.0, 1.0), bg) >= 4.5, (name, bg)

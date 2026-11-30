@@ -23,6 +23,7 @@ from ..presentation import (
     history_empty_text,
     history_plans,
     history_windows,
+    remaining_percent,
 )
 from . import theme as T
 from .chart import ChartView, HistoryTableDataSource
@@ -37,9 +38,11 @@ from .widgets import (
     HISTORY_WIDTH,
     KeyboardSegments,
     SECONDARY,
+    _stretch,
     alert,
     button,
     card_surface,
+    disclosure_image,
     document_begin,
     document_end,
     label,
@@ -67,43 +70,51 @@ class HistoryWindowMixin:
         self.history_header = header
         self.history_scroll = scroll
         self.history_footer = footer
+        self.history_header_seam = _stretch(T.surface(
+            header, 0, HISTORY_HEADER_HEIGHT - T.SEAM_HEIGHT, HISTORY_WIDTH, T.SEAM_HEIGHT, fill="seam"))
         self.history_title = text_label(
-            self.history_header, HISTORY_WINDOW_TITLE, T.PAGE_INSET, 14,
+            self.history_header, HISTORY_WINDOW_TITLE, T.PAGE_INSET, 10,
             HISTORY_WIDTH - 2 * T.PAGE_INSET, role="title", bold=True)
         self.history_context = text_label(
-            self.history_header, "", T.PAGE_INSET, 46,
+            self.history_header, "", T.PAGE_INSET, 38,
             HISTORY_WIDTH - 2 * T.PAGE_INSET, role="caption", color=SECONDARY,
             numeric=True)
-        # One range selector above everything it scopes, pinned in the header
-        # so it stays reachable while the charts scroll.
+        # Range and period selectors sit side-by-side in a compact toolbar row.
         self.history_range_control = KeyboardSegments.alloc().initWithFrame_(
-            rect(T.PAGE_INSET, 68, 320, 32))
+            rect(T.PAGE_INSET, 62, 276, 30))
         self.history_range_control.setSegmentCount_(len(RANGE_KEYS))
         for index, key in enumerate(RANGE_KEYS):
             self.history_range_control.setLabel_forSegment_(HISTORY_RANGE_LABELS[key], index)
+            self.history_range_control.setWidth_forSegment_(66, index)
         self.history_range_control.setSelectedSegment_(RANGE_KEYS.index(self.history_range))
         self.history_range_control.setTarget_(self.actions)
         self.history_range_control.setAction_("menuAction:")
         self.history_range_control.setIdentifier_("history-range")
         self.history_range_control.setAccessibilityLabel_("历史时间范围")
         self.history_header.addSubview_(self.history_range_control)
-        self.history_kind_control = KeyboardSegments.alloc().initWithFrame_(rect(T.PAGE_INSET, 102, 245, 32))
+        self.history_kind_control = KeyboardSegments.alloc().initWithFrame_(
+            rect(HISTORY_WIDTH - T.PAGE_INSET - 216, 62, 216, 30))
+        self.history_kind_control.setAutoresizingMask_(A.NSViewMinXMargin)
         self.history_kind_control.setTarget_(self.actions)
         self.history_kind_control.setAction_("menuAction:")
         self.history_kind_control.setIdentifier_("history-kind")
         self.history_kind_control.setAccessibilityLabel_("额度周期")
         self.history_header.addSubview_(self.history_kind_control)
-        self.history_plan_control = A.NSPopUpButton.alloc().initWithFrame_pullsDown_(rect(360, 68, 216, 32), False)
+        self.history_plan_control = A.NSPopUpButton.alloc().initWithFrame_pullsDown_(
+            rect(HISTORY_WIDTH - T.PAGE_INSET - 180, 10, 180, 28), False)
+        self.history_plan_control.setAutoresizingMask_(A.NSViewMinXMargin)
         self.history_plan_control.setTarget_(self.actions)
         self.history_plan_control.setAction_("menuAction:")
         self.history_plan_control.setIdentifier_("history-plan")
         self.history_plan_control.setAccessibilityLabel_("历史套餐")
         self.history_header.addSubview_(self.history_plan_control)
         self.history_refresh_button = button(
-            self.history_footer, "立即刷新", 18, 12, 124, self.actions, "refresh", key="\r")
-        self.history_assign_button = button(self.history_footer, "", 150, 12, 220, self.actions, "assign-history")
+            self.history_footer, "立即刷新", T.PAGE_INSET, 12, 124, self.actions, "refresh",
+            key="\r", accent=True)
+        self.history_assign_button = button(
+            self.history_footer, "", T.PAGE_INSET + 132, 12, 220, self.actions, "assign-history")
         self.history_close_button = button(
-            self.history_footer, "关闭", HISTORY_WIDTH - 126, 12, 108,
+            self.history_footer, "关闭", HISTORY_WIDTH - T.PAGE_INSET - 100, 12, 100,
             self.actions, "close-history", key="\x1b")
         self.layout_history()
 
@@ -111,17 +122,21 @@ class HistoryWindowMixin:
         if not hasattr(self, "history_root"):
             return
         size = self.history_root.bounds().size
-        header_height = 106 if self.history_kind_control.isHidden() else HISTORY_HEADER_HEIGHT
+        header_height = HISTORY_HEADER_HEIGHT
         self.history_header.setFrame_(rect(0, 0, size.width, header_height))
+        if hasattr(self, "history_header_seam"):
+            self.history_header_seam.setFrame_(rect(
+                0, header_height - T.SEAM_HEIGHT, size.width, T.SEAM_HEIGHT))
         self.history_scroll.setFrame_(rect(
             0, header_height, size.width,
             max(0, size.height - header_height - HISTORY_FOOTER_HEIGHT)))
         self.history_footer.setFrame_(
             rect(0, size.height - HISTORY_FOOTER_HEIGHT, size.width, HISTORY_FOOTER_HEIGHT))
-        self.history_close_button.setFrameOrigin_(F.NSMakePoint(size.width - 126, 12))
-        for view in (self.history_title, self.history_context):
-            view.setFrameSize_(F.NSMakeSize(
-                size.width - 2 * T.PAGE_INSET, view.frame().size.height))
+        self.history_close_button.setFrameOrigin_(F.NSMakePoint(size.width - T.PAGE_INSET - 100, 12))
+        title_w = max(1, size.width - 2 * T.PAGE_INSET - (190 if not self.history_plan_control.isHidden() else 0))
+        self.history_title.setFrameSize_(F.NSMakeSize(title_w, self.history_title.frame().size.height))
+        self.history_context.setFrameSize_(F.NSMakeSize(
+            size.width - 2 * T.PAGE_INSET, self.history_context.frame().size.height))
 
     def render_history(self):
         if not hasattr(self, "history_root"):
@@ -144,7 +159,7 @@ class HistoryWindowMixin:
         self.history_kind_control.setSegmentCount_(len(kinds))
         for index, kind in enumerate(kinds):
             self.history_kind_control.setLabel_forSegment_(WINDOW_LABELS[kind], index)
-            self.history_kind_control.setWidth_forSegment_(76, index)
+            self.history_kind_control.setWidth_forSegment_(70, index)
         if self.history_kind:
             self.history_kind_control.setSelectedSegment_(kinds.index(self.history_kind))
         self.history_kind_control.setHidden_(len(kinds) < 2)
@@ -275,13 +290,48 @@ class HistoryWindowMixin:
                 self.history.makeFirstResponder_(target)
 
     def history_panel(self, content, y, content_width, width, geometry):
-        start = y
         x = T.PAGE_INSET + T.GUTTER
         kind = geometry.kind
-        y += 9
-        y += label(content, history_chart_title(kind), x, y, width, role="kind", bold=True)
+        card_w = max(1, content_width - T.PAGE_INSET)
+        if geometry.samples:
+            kpi_gap = T.BENTO_GAP
+            kpi_w = max(1, (card_w - 2 * kpi_gap) / 3)
+            kpi_h = 54
+            latest_used = geometry.latest.used_percent if geometry.latest else geometry.samples[-1].used_percent
+            latest_rem = remaining_percent(latest_used)
+            peak_used = max(sample.used_percent for sample in geometry.samples)
+            resets_count = len(geometry.reset_marks)
+            metrics = (
+                ("当前剩余", f"{latest_rem:.1f}%", T.tone("info")),
+                ("峰值已用", f"{peak_used:.1f}%",
+                 T.tone("warning") if peak_used >= 100.0 - geometry.threshold_percent else T.TEXT),
+                ("周期重置", f"{resets_count} 次", T.TEXT),
+            )
+            for idx, (title_text, val_text, val_color) in enumerate(metrics):
+                kx = T.PAGE_INSET + idx * (kpi_w + kpi_gap)
+                T.surface(content, kx, y, kpi_w, kpi_h, fill="card",
+                          corner=10, behind=True, border="hairline", border_width=0.75)
+                label(content, title_text, kx + 12, y + 8, max(1, kpi_w - 24),
+                      role="caption", color=SECONDARY)
+                label(content, val_text, kx + 12, y + 25, max(1, kpi_w - 24),
+                      role="metric", bold=True, color=val_color, numeric=True)
+            y += kpi_h + T.BENTO_GAP
+
+        start = y
+        y += 12
+        expanded = kind in self.history_table_expanded
+        btn_w = 132
+        if geometry.samples:
+            self.history_disclosure = button(
+                content, HISTORY_TABLE_COLLAPSE if expanded else HISTORY_TABLE_TITLE,
+                x + width - btn_w, y - 2, btn_w, self.actions, f"history-table:{kind}",
+                view_type=FocusButton, bezel="recessed", height=28)
+            self.history_disclosure.setImage_(disclosure_image(expanded, 10))
+            self.history_disclosure.setImagePosition_(A.NSImageRight)
+        title_w = max(1, width - (btn_w + 10 if geometry.samples else 0))
+        y += label(content, history_chart_title(kind), x, y, title_w, role="kind", bold=True)
         note = history_coverage(geometry) if self.state.history else history_empty_text(self.state, "no_history")
-        y += label(content, note, x, y + 4, width, role="caption", color=SECONDARY) + 12
+        y += label(content, note, x, y + 2, title_w, role="caption", color=SECONDARY) + 12
         if geometry.samples:
             chart = ChartView.alloc().initWithFrame_(rect(x, y, width, PLOT_HEIGHT + X_AXIS_HEIGHT))
             chart.set_chart(geometry, self.provider_spec.unit_label)
@@ -291,16 +341,12 @@ class HistoryWindowMixin:
             y += PLOT_HEIGHT + X_AXIS_HEIGHT + 6
             if geometry.empty_reason == "thin":
                 y += label(content, history_empty_text(self.state, "thin"), x, y, width,
-                           role="caption", color=SECONDARY)
-            expanded = kind in self.history_table_expanded
-            self.history_disclosure = button(
-                content, HISTORY_TABLE_COLLAPSE if expanded else HISTORY_TABLE_TITLE,
-                x, y, 150, self.actions, f"history-table:{kind}", view_type=FocusButton)
-            y += T.BUTTON_HEIGHT + 4
+                           role="caption", color=SECONDARY) + 4
             if expanded:
-                y += self._history_table(content, geometry, kind, y, width) + 6
-        card_surface(content, start, max(1, content_width - T.PAGE_INSET), y - start, x=T.PAGE_INSET)
-        return y + 6
+                y += 4
+                y += self._history_table(content, geometry, kind, y, width) + 8
+        card_surface(content, start, card_w, y - start, x=T.PAGE_INSET)
+        return y + 8
 
     def _history_table(self, content, geometry, kind, y, width):
         """Every recorded sample is reachable without hovering the plot."""

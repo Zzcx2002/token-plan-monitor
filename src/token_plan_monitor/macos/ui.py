@@ -166,7 +166,9 @@ class MonitorUI(
         self.display = quota_display(self.state)
         self._display_second = None
         self.preferences = storage.load_widget_preferences()
-        self.quota_style = storage.load_appearance().quota_style
+        appearance = storage.load_appearance()
+        self.theme_mode = appearance.theme
+        self.quota_style = appearance.quota_style
         self.status_item = None
         self.details = None
         self.details_expanded = set()
@@ -276,6 +278,8 @@ class MonitorUI(
             self.actions, "wake:", A.NSWorkspaceDidWakeNotification, None)
         workspace.notificationCenter().addObserver_selector_name_object_(
             self.actions, "accessibilityChanged:", A.NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification, None)
+        if self.theme_mode != "system":
+            self.apply_appearance_theme(self.theme_mode)
         self.create_card()
         self.monitor.start()
         self.render(self.monitor.get_state())
@@ -353,6 +357,7 @@ class MonitorUI(
                     "floating-mode": lambda: self.set_desktop_mode(False),
                     "desktop-mode": lambda: self.set_desktop_mode(True),
                     "settings": self.open_settings, "save": self.save_settings,
+                    "quota-style-popup": self.sync_quota_style_cards,
                     "check-credentials": self.check_credentials,
                     "credential-help": self.toggle_credential_help,
                     "claude-advanced": self.toggle_claude_advanced,
@@ -374,12 +379,25 @@ class MonitorUI(
                     "exit": lambda: self.app.terminate_(None)}
         if command.startswith("history-table:"):
             self.toggle_history_table(command.split(":", 1)[1])
+        elif command.startswith("quota-style-card:"):
+            self.select_quota_style_card(command.split(":", 1)[1])
         elif command.startswith("quota-detail:"):
             kind = command.split(":", 1)[1]
             self.details_expanded.symmetric_difference_update({kind})
             self.render_details_document(focus=command)
         elif command in handlers:
             handlers[command]()
+
+    def apply_appearance_theme(self, mode):
+        self.theme_mode = mode
+        if mode == "light":
+            appearance = A.NSAppearance.appearanceNamed_(A.NSAppearanceNameAqua)
+        elif mode == "dark":
+            appearance = A.NSAppearance.appearanceNamed_(A.NSAppearanceNameDarkAqua)
+        else:
+            appearance = None
+        self.app.setAppearance_(appearance)
+        self.apply_materials()
 
     def check_credentials(self):
         self.open_settings("account")

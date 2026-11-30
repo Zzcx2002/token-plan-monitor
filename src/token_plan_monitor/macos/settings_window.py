@@ -7,12 +7,19 @@ from math import ceil
 import AppKit as A
 import Foundation as F
 
-from ..appearance import QUOTA_STYLES, QUOTA_STYLE_LABEL, QUOTA_STYLE_LABELS
+from ..appearance import (
+    QUOTA_STYLES,
+    QUOTA_STYLE_LABEL,
+    QUOTA_STYLE_LABELS,
+    THEME_LABELS,
+    THEME_MODES,
+)
 from ..models import QueryError
 from ..providers import PROVIDERS, get_provider
 from ..settings_rules import account_query_result, validate_preferences
 from . import theme as T
 from .layout import FieldValidationError, validate_configuration
+from .quota_ring import QuotaRing
 from .widgets import (
     FlippedView,
     KeyboardSegments,
@@ -24,6 +31,7 @@ from .widgets import (
     SETTINGS_PAGES,
     SETTINGS_WIDTH,
     TITLE,
+    _pin_right,
     _stretch,
     button,
     card_surface,
@@ -32,12 +40,16 @@ from .widgets import (
     end_group,
     form_row,
     group_title,
+    kv_numeric_row,
+    popup_kv_row,
     popup_row,
     rect,
     stretch_label,
     text_label,
     window_scaffold,
 )
+from ..models import QuotaWindow
+from ..presentation import QuotaReading
 
 
 class SettingsWindowMixin:
@@ -127,21 +139,30 @@ class SettingsWindowMixin:
     def _build_alert_group(self, body, y, field_width, width, enabled, threshold, reset):
         y = group_title(body, "通知", y, field_width)
         card_start = y
-        y += T.GUTTER
-        self.alert_enabled_button = checkbox(body, "启用系统通知", enabled, y, field_width)
-        y += 22 + T.ROW_GAP
-        y, self.fields["alert_threshold"], self.field_wells["alert_threshold"] = form_row(
-            body, "低额度阈值（1–99）", threshold, False, y, field_width, unit="%")
+        y += T.CARD_PAD
+        self.alert_enabled_button, y = checkbox(
+            body, "启用系统通知", enabled, y, field_width,
+            subtitle="任一周期低于阈值时提醒一次，额度恢复或重置后可再次提醒")
         y += T.ROW_GAP
-        self.alert_reset_button = checkbox(body, "窗口重置时提醒", reset, y, field_width)
-        y += 22 + T.ROW_GAP
-        y += stretch_label(body, "任一周期低于阈值时提醒一次，额度恢复或周期重置后可再次提醒。",
-                           y, field_width, role="detail", color=SECONDARY) + T.LABEL_GAP
+        _stretch(T.surface(body, T.PAGE_INSET, y, field_width, T.SEAM_HEIGHT, fill="seam"))
+        y += T.SEAM_HEIGHT + T.ROW_GAP
+        y, self.fields["alert_threshold"], self.field_wells["alert_threshold"] = kv_numeric_row(
+            body, "低额度提醒阈值（1–99）", threshold, y, field_width, unit="%")
+        y += T.ROW_GAP
+        _stretch(T.surface(body, T.PAGE_INSET, y, field_width, T.SEAM_HEIGHT, fill="seam"))
+        y += T.SEAM_HEIGHT + T.ROW_GAP
+        self.alert_reset_button, y = checkbox(body, "窗口重置时提醒", reset, y, field_width)
+        y += T.ROW_GAP
         text, color = self._alert_status_copy()
+        self.alert_status_box = _stretch(T.surface(
+            body, T.PAGE_INSET, y, field_width, 28,
+            fill="well-inset", corner=6, behind=False, border="hairline", border_width=0.75))
         self.alert_status_label = _stretch(text_label(
-            body, text, T.PAGE_INSET, y, field_width, 12, color=color))
+            body, text, T.PAGE_INSET + 10, y + 6, max(1, field_width - 20), 12, color=color))
         self.alert_status_label.setAccessibilityLabel_("系统通知状态")
-        y += self.alert_status_label.frame().size.height + T.ROW_GAP
+        box_h = max(28, self.alert_status_label.frame().size.height + 10)
+        self.alert_status_box.setFrameSize_(F.NSMakeSize(field_width, box_h))
+        y += box_h + T.ROW_GAP
         return end_group(body, card_start, y, width)
 
     def refresh_alert_status(self, _status=None):
@@ -161,6 +182,8 @@ class SettingsWindowMixin:
         self.settings_root, self.settings_header = root, header
         self.settings_scroll, self.settings_footer = scroll, footer
         self.settings_header_height = SETTINGS_HEADER_HEIGHT
+        self.settings_header_seam = _stretch(T.surface(
+            header, 0, SETTINGS_HEADER_HEIGHT - T.SEAM_HEIGHT, width, T.SEAM_HEIGHT, fill="seam"))
         self.settings.setTitle_("设置 · " + TITLE)
         self.settings_pages = {}
         self.settings_key_order = {}
@@ -170,7 +193,8 @@ class SettingsWindowMixin:
         self.claude_advanced_expanded = False
         self.fields, self.field_wells = {}, {}
 
-        tabs = KeyboardSegments.alloc().initWithFrame_(rect(T.PAGE_INSET, 12, 306, 32))
+        tabs = KeyboardSegments.alloc().initWithFrame_(rect(round((width - 306) / 2), 10, 306, 32))
+        tabs.setAutoresizingMask_(A.NSViewMinXMargin | A.NSViewMaxXMargin)
         tabs.setSegmentCount_(len(SETTINGS_PAGES))
         for index, title in enumerate(("账号", "偏好", "Claude Code")):
             tabs.setLabel_forSegment_(title, index)
@@ -182,9 +206,9 @@ class SettingsWindowMixin:
         header.addSubview_(tabs)
         self.settings_tabs = tabs
         self.setting_error = _stretch(text_label(
-            header, "", T.PAGE_INSET, 51, width - 2 * T.PAGE_INSET, role="detail"))
+            header, "", T.PAGE_INSET, 50, width - 2 * T.PAGE_INSET, role="detail"))
         self.cancel_button = button(footer, "取消", 0, 0, 86, self.actions, "cancel", key="\x1b")
-        self.save_button = button(footer, "保存并查询", 0, 0, 112, self.actions, "save")
+        self.save_button = button(footer, "保存并查询", 0, 0, 112, self.actions, "save", accent=True)
         feedback_width = width - 2 * T.PAGE_INSET
         self.claude_feedback_scroll = A.NSScrollView.alloc().initWithFrame_(
             rect(T.PAGE_INSET, 0, feedback_width, 0))
@@ -214,9 +238,10 @@ class SettingsWindowMixin:
         self.settings_pages[page] = body
         return body, width, width - 2 * T.PAGE_INSET
 
-    def settings_provider_popup(self, body, width, provider, title, command, y):
+    def settings_provider_popup(self, body, width, provider, title, command, y, *, inline=False):
         index = [spec.id for spec in PROVIDERS].index(provider)
-        y, popup = popup_row(body, title, y, width, [spec.label for spec in PROVIDERS], index)
+        builder = popup_kv_row if inline else popup_row
+        y, popup = builder(body, title, y, width, [spec.label for spec in PROVIDERS], index)
         popup.setTarget_(self.actions)
         popup.setAction_("menuAction:")
         popup.setIdentifier_(command)
@@ -233,8 +258,10 @@ class SettingsWindowMixin:
         body, width, field_width = self.settings_document("account")
         card_start = group_title(body, "账号连接", T.GUTTER, field_width)
         y, self.provider_popup = self.settings_provider_popup(
-            body, field_width, provider, "监控服务商", "provider", card_start + T.GUTTER)
+            body, field_width, provider, "监控服务商", "provider", card_start + T.CARD_PAD, inline=True)
         y += T.ROW_GAP
+        _stretch(T.surface(body, T.PAGE_INSET, y, field_width, T.SEAM_HEIGHT, fill="seam"))
+        y += T.SEAM_HEIGHT + T.ROW_GAP
         ak = self.existing.access_key_id if self.existing else ""
         region = current.region if provider == current.provider else spec.default_region
         ak, secret, region = self.account_drafts.get(provider, (ak, "", region))
@@ -247,7 +274,7 @@ class SettingsWindowMixin:
             y, self.fields[key], self.field_wells[key] = form_row(body, title, value, secure, y, field_width)
             y += T.ROW_GAP
         y += stretch_label(body, spec.credential_note.format(store=self.storage.credential_store_name),
-                           y, field_width, role="detail", color=SECONDARY)
+                           y, field_width, role="detail", color=SECONDARY) + 2
         self.help_expanded = False
         self.help_button = button(body, "如何获取 AK/SK", T.PAGE_INSET, y, 144,
                                   self.actions, "credential-help", bezel="recessed")
@@ -261,32 +288,102 @@ class SettingsWindowMixin:
                                              field_width, role="detail", color=SECONDARY))
         self.help_text.setHidden_(True)
         self.credential_card = _stretch(card_surface(
-            body, card_start, width - 2 * T.CARD_INSET, y - card_start + T.GUTTER))
-        body.setFrameSize_(F.NSMakeSize(width, y + T.GUTTER + T.GROUP_GAP))
+            body, card_start, width - 2 * T.CARD_INSET, y - card_start + T.CARD_PAD))
+        body.setFrameSize_(F.NSMakeSize(width, y + T.CARD_PAD + T.GROUP_GAP))
         self.settings_key_order["account"] = [
             self.provider_popup, *(self.fields[key] for key in ("ak", "sk", "region")), self.help_button]
 
     def _build_preferences_page(self, current):
         body, width, field_width = self.settings_document("preferences")
-        y = group_title(body, "外观", T.GUTTER, field_width)
+        y = group_title(body, "外观与图形", T.GUTTER, field_width)
         start = y
-        y, self.quota_style_popup = popup_row(
-            body, QUOTA_STYLE_LABEL, y + T.GUTTER, field_width, list(QUOTA_STYLE_LABELS.values()),
-            QUOTA_STYLES.index(self.quota_style))
-        y = end_group(body, start, y + T.ROW_GAP, width)
+        y, self.quota_style_popup = popup_kv_row(
+            body, QUOTA_STYLE_LABEL, y + T.CARD_PAD, field_width, list(QUOTA_STYLE_LABELS.values()),
+            QUOTA_STYLES.index(self.quota_style), accessibility=QUOTA_STYLE_LABEL, popup_width=148)
+        self.quota_style_popup.setTarget_(self.actions)
+        self.quota_style_popup.setAction_("menuAction:")
+        self.quota_style_popup.setIdentifier_("quota-style-popup")
+        y += T.ROW_GAP + 2
+        # Visual style preview cards synced with quota_style_popup
+        self.quota_style_cards = {}
+        card_gap = 10
+        card_w = max(120, (field_width - card_gap) / 2)
+        card_h = 56
+        sample_reading = QuotaReading(
+            QuotaWindow("five_hour", 28.0), "72.0%", "", "neutral", "", "", None)
+        for idx, (style_key, title, desc) in enumerate((
+            ("ring", "圆环仪表", "视觉直观聚焦余量"),
+            ("default", "极简条形", "紧凑条形进度"),
+        )):
+            cx = T.PAGE_INSET + idx * (card_w + card_gap)
+            selected = self.quota_style == style_key
+            card_bg = T.surface(
+                body, cx, y, card_w, card_h,
+                fill="slot-active" if selected else "well-inset",
+                corner=10, behind=False,
+                border="accent" if selected else "hairline",
+                border_width=1.5 if selected else 0.75)
+            self.quota_style_cards[style_key] = card_bg
+            if style_key == "ring":
+                mini_ring = QuotaRing.alloc().initWithFrame_(rect(10, 13, 30, 30))
+                mini_ring.set_reading(sample_reading)
+                card_bg.addSubview_(mini_ring)
+            else:
+                T.surface(card_bg, 10, 21, 30, 5, fill="info-dot", corner="pill", behind=False)
+                T.surface(card_bg, 10, 30, 30, 5, fill="seam", corner="pill", behind=False)
+            _stretch(text_label(card_bg, title, 48, 10, max(1, card_w - 56), role="status"))
+            _stretch(text_label(card_bg, desc, 48, 28, max(1, card_w - 56), role="caption", color=SECONDARY))
+            hit = button(card_bg, "", 0, 0, card_w, self.actions, f"quota-style-card:{style_key}", bezel="recessed", height=card_h)
+            hit.setAutoresizingMask_(A.NSViewWidthSizable | A.NSViewHeightSizable)
+            hit.setBordered_(False)
+            hit.setTransparent_(True)
+            hit.setAccessibilityLabel_(f"选择{title}")
+        self._quota_style_cards_y = y
+        y += card_h + T.ROW_GAP + 2
+        _stretch(T.surface(body, T.PAGE_INSET, y, field_width, T.SEAM_HEIGHT, fill="seam"))
+        y += T.SEAM_HEIGHT + T.ROW_GAP
+        theme_label = text_label(body, "界面外观主题", T.PAGE_INSET, y + 6, max(1, field_width - 220), role="body")
+        theme_label.setAutoresizingMask_(A.NSViewWidthSizable)
+        self.theme_segments = _pin_right(KeyboardSegments.alloc().initWithFrame_(
+            rect(T.PAGE_INSET + field_width - 210, y, 210, 28)))
+        self.theme_segments.setSegmentCount_(len(THEME_MODES))
+        for idx, mode in enumerate(THEME_MODES):
+            self.theme_segments.setLabel_forSegment_(THEME_LABELS[mode], idx)
+            self.theme_segments.setWidth_forSegment_(68, idx)
+        self.theme_segments.setSelectedSegment_(THEME_MODES.index(self.theme_mode))
+        self.theme_segments.setAccessibilityLabel_("界面外观主题")
+        body.addSubview_(self.theme_segments)
+        y = end_group(body, start, y + 32 + T.ROW_GAP, width)
+
         y = group_title(body, "自动刷新", y, field_width)
         start = y
-        y, self.fields["interval"], self.field_wells["interval"] = form_row(
+        y, self.fields["interval"], self.field_wells["interval"] = kv_numeric_row(
             body, "刷新间隔（5–1440）", str(current.refresh_minutes),
-            False, y + T.GUTTER, field_width, unit="分钟")
+            y + T.CARD_PAD, field_width, unit="分钟")
         y = end_group(body, start, y + T.ROW_GAP, width)
         alerts = current.alert
         y = self._build_alert_group(body, y, field_width, width,
                                     alerts.enabled, str(alerts.threshold_percent), alerts.notify_on_reset)
         body.setFrameSize_(F.NSMakeSize(width, y))
         self.settings_key_order["preferences"] = [
-            self.quota_style_popup, self.fields["interval"], self.alert_enabled_button,
-            self.fields["alert_threshold"], self.alert_reset_button]
+            self.quota_style_popup, self.theme_segments, self.fields["interval"],
+            self.alert_enabled_button, self.fields["alert_threshold"], self.alert_reset_button]
+
+    def sync_quota_style_cards(self):
+        idx = self.quota_style_popup.indexOfSelectedItem()
+        selected_key = QUOTA_STYLES[idx] if 0 <= idx < len(QUOTA_STYLES) else self.quota_style
+        for key, card in getattr(self, "quota_style_cards", {}).items():
+            selected = key == selected_key
+            card.fill = "slot-active" if selected else "well-inset"
+            card.border_role = "accent" if selected else "hairline"
+            card.border_width = 1.5 if selected else 0.75
+            card.setNeedsDisplay_(True)
+
+    def select_quota_style_card(self, key):
+        if key not in QUOTA_STYLES:
+            return
+        self.quota_style_popup.selectItemAtIndex_(QUOTA_STYLES.index(key))
+        self.sync_quota_style_cards()
 
     def show_settings_page(self, page):
         self.settings.makeFirstResponder_(self.settings_tabs)
@@ -297,6 +394,14 @@ class SettingsWindowMixin:
         self.cancel_button.setTitle_("关闭" if page == "claude" else "取消")
         self.update_settings_save_button()
         self.render_settings_message()
+        if hasattr(self, "settings_root") and self.settings is not None:
+            size = self.settings_root.bounds().size
+            desired = (self.settings_body.frame().size.height
+                       + self.settings_header_height + SETTINGS_FOOTER_HEIGHT)
+            target_h = min(SETTINGS_MAX_HEIGHT, max(SETTINGS_MIN_HEIGHT, desired))
+            if size.height < target_h:
+                self.settings.setContentSize_(F.NSMakeSize(size.width, target_h))
+                self.layout_settings()
         self.update_settings_key_order()
         self.refresh_field_focus()
         if page == "claude":
@@ -328,7 +433,6 @@ class SettingsWindowMixin:
         self.save_button.setIdentifier_("apply-claude" if claude else "save")
         self.save_button.setAccessibilityLabel_("写入 Claude Code 配置" if claude else title)
         self.save_button.setKeyEquivalent_("" if claude else "\r")
-        self.save_button.setBezelColor_(T.ACCENT if claude else None)
         self.save_button.setEnabled_(not pending)
 
     def reveal_setting(self, view):
@@ -386,6 +490,9 @@ class SettingsWindowMixin:
         footer_height = SETTINGS_FOOTER_HEIGHT + feedback_height
         footer_top = size.height - footer_height
         self.settings_header.setFrame_(rect(0, 0, size.width, self.settings_header_height))
+        if hasattr(self, "settings_header_seam"):
+            self.settings_header_seam.setFrame_(rect(
+                0, self.settings_header_height - T.SEAM_HEIGHT, size.width, T.SEAM_HEIGHT))
         self.settings_footer.setFrame_(rect(0, footer_top, size.width, footer_height))
         action_width = 146 if self.settings_page == "claude" else 112
         action_x = size.width - T.PAGE_INSET - action_width
@@ -400,6 +507,15 @@ class SettingsWindowMixin:
             max(1, clip_width), self.settings_body.frame().size.height))
         if self.settings_page == "account":
             self._layout_credential_help()
+        elif self.settings_page == "preferences" and getattr(self, "quota_style_cards", None):
+            field_width = max(1, clip_width - 2 * T.PAGE_INSET)
+            card_gap = 10
+            card_w = max(120, (field_width - card_gap) / 2)
+            card_y = getattr(self, "_quota_style_cards_y", 0)
+            for idx, style_key in enumerate(("ring", "default")):
+                card = self.quota_style_cards.get(style_key)
+                if card is not None:
+                    card.setFrame_(rect(T.PAGE_INSET + idx * (card_w + card_gap), card_y, card_w, 56))
 
     def _layout_credential_help(self):
         bottom = F.NSMaxY(self.help_button.frame())
@@ -470,10 +586,19 @@ class SettingsWindowMixin:
                     self.notifier.request_authorization()
             idx = self.quota_style_popup.indexOfSelectedItem()
             quota_style = QUOTA_STYLES[idx] if 0 <= idx < len(QUOTA_STYLES) else self.quota_style
-            if quota_style != self.quota_style:
-                appearance = replace(self.storage.load_appearance(), quota_style=quota_style)
+            theme_idx = self.theme_segments.selectedSegment()
+            theme_mode = THEME_MODES[theme_idx] if 0 <= theme_idx < len(THEME_MODES) else self.theme_mode
+            if quota_style != self.quota_style or theme_mode != self.theme_mode:
+                appearance = replace(
+                    self.storage.load_appearance(),
+                    theme=theme_mode,
+                    quota_style=quota_style,
+                )
                 self.storage.save_appearance(appearance)
-                self._set_quota_style(quota_style)
+                if theme_mode != self.theme_mode:
+                    self.apply_appearance_theme(theme_mode)
+                if quota_style != self.quota_style:
+                    self._set_quota_style(quota_style)
         except FieldValidationError as exc:
             self.show_form_message(exc.message)
             self.focus_settings_field(exc.field)
