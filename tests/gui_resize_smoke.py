@@ -11,11 +11,12 @@ from gui_preview import ARTIFACTS, EmptyKeyring, FakeMonitor, scenarios
 from gui_theme_preview import assert_layout, capture_screen, pump
 from token_plan_monitor.appearance import (
     DETAIL_RING_SIZE, DETAIL_RING_STROKE, RING_ACTION_HEIGHT, RING_CARD_MIN_HEIGHT,
-    RING_CARD_VALUE_WIDTH, RING_DETAIL_MAX_HEIGHT, AppearancePreferences, ring_card_layout,
+    RING_CARD_VALUE_WIDTH, RING_DETAIL_MAX_HEIGHT, AppearancePreferences, headroom_palette,
+    headroom_threshold_color, ring_card_layout,
 )
 from token_plan_monitor.desktop_widget import BAR_CARD_MIN_HEIGHT
 from token_plan_monitor.models import CARD_MIN_WIDTH, CacheError
-from token_plan_monitor.presentation import display_remaining
+from token_plan_monitor.presentation import display_remaining, headroom_for_reading
 from token_plan_monitor.storage import Storage
 from token_plan_monitor.ui import MonitorUI
 from token_plan_monitor.ui_graphics import dpi_scale, quota_ring_image
@@ -92,10 +93,18 @@ def check_quota_rings(app, storage, mode):
             assert row["ring"].winfo_ismapped()
             assert not row["progress"].winfo_ismapped()
             assert row["remaining"].cget("text") == reading.value
-            color = app.colors["accent" if reading.tone == "neutral" else reading.tone]
-            expected = quota_ring_image(app.px(DETAIL_RING_SIZE), app.px(DETAIL_RING_STROKE),
-                                        display_remaining(reading.window),
-                                        app.colors["trough"], color)
+            percent = display_remaining(reading.window)
+            threshold = float(app._state.alert_threshold_percent)
+            start, end = headroom_palette(app.colors, headroom_for_reading(reading, threshold))
+            thresh_color = headroom_threshold_color(app.colors, percent, threshold)
+            expected = quota_ring_image(
+                app.px(DETAIL_RING_SIZE), app.px(DETAIL_RING_STROKE),
+                percent, app.colors["trough"], start,
+                end_color=end, threshold=threshold, show_ticks=False, show_tip=False,
+                depleted_track=app.colors.get("depleted_trough"),
+                tick_color=app.colors.get("headroom_tick"),
+                threshold_color=thresh_color,
+            )
             assert row["ring"]._ring_image.tobytes() == expected.tobytes()
             ring_center_y = row["ring"].winfo_y() + row["ring"].winfo_height() / 2
             assert row["disclosure"].winfo_height() == app.px(RING_ACTION_HEIGHT)

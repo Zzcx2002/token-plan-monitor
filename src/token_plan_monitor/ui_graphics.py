@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ctypes
 from ctypes import wintypes as wt
+from math import cos, radians, sin
 import tkinter as tk
 try:
     import winreg
@@ -121,18 +122,71 @@ def rounded_photo(width: int, height: int, *, radius: int, fill: str,
 
 @lru_cache(maxsize=96)
 def quota_ring_image(diameter: int, stroke: int, remaining: float, track: str,
-                     color: str) -> Image.Image:
+                     color: str, *, end_color: str | None = None,
+                     threshold: float | None = None, show_ticks: bool = True,
+                     show_tip: bool = True, depleted_track: str | None = None,
+                     tick_color: str | None = None,
+                     threshold_color: str | None = None) -> Image.Image:
     scale = 3
     size = diameter * scale
     inset = scale
     box = (inset, inset, size - inset - 1, size - inset - 1)
+    cx = (size - 1) / 2.0
+    radius = (size - 2 * inset - 1) / 2.0
+    stroke_px = stroke * scale
     image = Image.new("RGBA", (size, size))
     draw = ImageDraw.Draw(image)
-    draw.ellipse(box, outline=track, width=stroke * scale)
-    if remaining >= 100:
-        draw.ellipse(box, outline=color, width=stroke * scale)
-    elif remaining > 0:
-        draw.arc(box, -90, -90 + remaining * 3.6, fill=color, width=stroke * scale)
+    clamped = min(100.0, max(0.0, remaining))
+    active_track = depleted_track if (clamped <= 0.0 and depleted_track) else track
+    draw.ellipse(box, outline=active_track, width=stroke_px)
+
+    if show_ticks and diameter >= 40:
+        tick_rgb = tick_color or mix_color(active_track, "#808590", 0.35)
+        inner_r = radius - stroke_px / 2.0
+        outer_r = radius + stroke_px / 2.0
+        for frac in (0.0, 0.25, 0.50, 0.75):
+            rad = radians(-90.0 + frac * 360.0)
+            draw.line(
+                (cx + inner_r * cos(rad), cx + inner_r * sin(rad),
+                 cx + outer_r * cos(rad), cx + outer_r * sin(rad)),
+                fill=tick_rgb,
+                width=max(1, scale),
+            )
+
+    if clamped >= 100.0 and (end_color is None or end_color == color):
+        draw.ellipse(box, outline=color, width=stroke_px)
+    elif clamped > 0.0:
+        if end_color is None or end_color == color:
+            draw.arc(box, -90.0, -90.0 + clamped * 3.6, fill=color, width=stroke_px)
+        else:
+            steps = max(8, min(36, round(clamped * 0.36)))
+            total_deg = clamped * 3.6
+            for idx in range(steps):
+                t0 = idx / steps
+                t1 = (idx + 1) / steps
+                a0 = -90.0 + t0 * total_deg
+                a1 = -90.0 + min(total_deg, t1 * total_deg + 1.0)
+                seg_color = mix_color(color, end_color, (t0 + t1) * 0.5)
+                draw.arc(box, a0, a1, fill=seg_color, width=stroke_px)
+        if show_tip and diameter >= 40 and clamped < 100.0:
+            tip_rad = radians(-90.0 + clamped * 3.6)
+            tx = cx + radius * cos(tip_rad)
+            ty = cx + radius * sin(tip_rad)
+            bead_r = max(2.0, stroke_px * 0.42)
+            tip_fill = mix_color(end_color or color, "#FFFFFF", 0.85)
+            draw.ellipse((tx - bead_r, ty - bead_r, tx + bead_r, ty + bead_r), fill=tip_fill)
+
+    if threshold is not None and 0.0 < threshold < 100.0 and diameter >= 40:
+        rad = radians(-90.0 + threshold * 3.6)
+        inner_r = radius - stroke_px * 0.65
+        outer_r = radius + stroke_px * 0.65
+        t_color = threshold_color or "#F59E0B"
+        draw.line(
+            (cx + inner_r * cos(rad), cx + inner_r * sin(rad),
+             cx + outer_r * cos(rad), cx + outer_r * sin(rad)),
+            fill=t_color,
+            width=max(2, round(1.5 * scale)),
+        )
     return image.resize((diameter, diameter), Image.Resampling.LANCZOS)
 
 
@@ -144,8 +198,17 @@ class QuotaRing(tk.Label):
         self._ring_image = None
         self._photo = None
 
-    def set(self, remaining: float, track: str, color: str) -> None:
-        image = quota_ring_image(self.diameter, self.stroke, remaining, track, color)
+    def set(self, remaining: float, track: str, color: str, *,
+            end_color: str | None = None, threshold: float | None = None,
+            show_ticks: bool = True, show_tip: bool = True,
+            depleted_track: str | None = None, tick_color: str | None = None,
+            threshold_color: str | None = None) -> None:
+        image = quota_ring_image(
+            self.diameter, self.stroke, remaining, track, color,
+            end_color=end_color, threshold=threshold, show_ticks=show_ticks,
+            show_tip=show_tip, depleted_track=depleted_track,
+            tick_color=tick_color, threshold_color=threshold_color,
+        )
         if image is not self._ring_image:
             self._ring_image = image
             self._photo = ImageTk.PhotoImage(image, master=self)
@@ -156,12 +219,24 @@ class QuotaRing(tk.Label):
 
 
 def progress_bar_image(width: int, height: int, value: float, trough: str,
-                       start: str, end: str) -> Image.Image:
+                       start: str, end: str, *, threshold: float | None = None,
+                       show_ticks: bool = True, show_tip: bool = True,
+                       depleted_trough: str | None = None, tick_color: str | None = None,
+                       threshold_color: str | None = None) -> Image.Image:
     """Render a rounded horizontal progress bar image with 3x supersampling."""
     clamped = min(100.0, max(0.0, value))
     width, height = max(1, width), max(1, height)
     scale = 3
-    image = rounded_image(width, height, height // 2, trough).resize((width * scale, height * scale))
+    active_trough = depleted_trough if (clamped <= 0.0 and depleted_trough) else trough
+    image = rounded_image(width, height, height // 2, active_trough).resize((width * scale, height * scale))
+    draw = ImageDraw.Draw(image)
+    if show_ticks and width >= 48 and height >= 4:
+        tick_rgb = tick_color or mix_color(active_trough, "#808590", 0.35)
+        pad = max(scale, round(height * scale * 0.18))
+        for frac in (0.25, 0.50, 0.75):
+            tx = round(width * scale * frac)
+            draw.line((tx, pad, tx, height * scale - 1 - pad), fill=tick_rgb, width=scale)
+
     filled = round(width * scale * clamped / 100)
     if filled > 0:
         mask = Image.new("L", image.size)
@@ -174,7 +249,22 @@ def progress_bar_image(width: int, height: int, value: float, trough: str,
         ImageDraw.Draw(mask).rectangle((filled, 0, width * scale, height * scale), fill=0)
         overlay = Image.new("RGBA", image.size)
         overlay.paste(gradient_image(filled, image.height, start, end, True), (0, 0))
+        if show_tip and clamped < 100.0 and filled >= 6 * scale and height >= 4:
+            tip_w = 2 * scale
+            tip_x = max(scale, filled - tip_w - scale)
+            tip_pad = scale
+            tip_fill = mix_color(end, "#FFFFFF", 0.85)
+            ImageDraw.Draw(overlay).rounded_rectangle(
+                (tip_x, tip_pad, tip_x + tip_w - 1, height * scale - 1 - tip_pad),
+                radius=scale,
+                fill=tip_fill,
+            )
         image.paste(overlay, (0, 0), mask)
+
+    if threshold is not None and 0.0 < threshold < 100.0 and width >= 24:
+        tx = max(scale, min(width * scale - scale - 1, round(width * scale * threshold / 100.0)))
+        t_color = threshold_color or "#F59E0B"
+        draw.line((tx, 0, tx, height * scale - 1), fill=t_color, width=max(2, round(1.5 * scale)))
     return image.resize((width, height), Image.Resampling.LANCZOS)
 
 
@@ -244,28 +334,53 @@ class RoundedProgress(tk.Canvas):
     def __init__(self, master: tk.Misc, *, background: str, trough: str, height: int = 6):
         super().__init__(master,height=height,width=1,background=background,borderwidth=0,highlightthickness=0)
         self.trough,self.value,self.color,self.start_color = trough,0.0,"#007AFF","#55B2FF"
+        self.threshold: float | None = None
+        self.show_ticks = True
+        self.show_tip = True
+        self.depleted_trough: str | None = None
+        self.tick_color: str | None = None
+        self.threshold_color: str | None = None
         self._image = None
         self._key = None
         self.bind("<Configure>",lambda event:self._redraw())
 
-    def set(self, value: float, color: str, start: str | None = None) -> None:
+    def set(self, value: float, color: str, start: str | None = None, *,
+            threshold: float | None = None, show_ticks: bool = True,
+            show_tip: bool = True, depleted_trough: str | None = None,
+            tick_color: str | None = None, threshold_color: str | None = None) -> None:
         self.value = min(100.0,max(0.0,value))
         self.color,self.start_color = color,start or mix_color(color,"#FFFFFF",0.3)
+        self.threshold = threshold
+        self.show_ticks = show_ticks
+        self.show_tip = show_tip
+        self.depleted_trough = depleted_trough
+        self.tick_color = tick_color
+        self.threshold_color = threshold_color
         self._redraw()
 
     def set_theme(self, colors: Mapping[str, str]) -> None:
         self.configure(background=colors["card"])
         self.trough = colors["trough"]
+        self.depleted_trough = colors.get("depleted_trough")
+        self.tick_color = colors.get("headroom_tick")
+        self.threshold_color = colors.get("headroom_threshold")
         self._key = None
         self._redraw()
 
     def _redraw(self) -> None:
         width,height = self.winfo_width(),self.winfo_height()
-        key = width,height,self.value,self.color,self.start_color,self.trough
+        key = (width, height, self.value, self.color, self.start_color, self.trough,
+               self.threshold, self.show_ticks, self.show_tip, self.depleted_trough,
+               self.tick_color, self.threshold_color)
         if min(width,height)<=1 or key==self._key:
             return
         self._key = key
-        image = progress_bar_image(width, height, self.value, self.trough, self.start_color, self.color)
+        image = progress_bar_image(
+            width, height, self.value, self.trough, self.start_color, self.color,
+            threshold=self.threshold, show_ticks=self.show_ticks, show_tip=self.show_tip,
+            depleted_trough=self.depleted_trough, tick_color=self.tick_color,
+            threshold_color=self.threshold_color,
+        )
         self._image=ImageTk.PhotoImage(image)
         self.delete("all")
         self.create_image(0,0,image=self._image,anchor="nw")

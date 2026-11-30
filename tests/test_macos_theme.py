@@ -289,3 +289,20 @@ def test_primary_button_clears_wcag_aa_for_white_text(in_appearance):
         in_appearance(name)
         bg = channel_values(theme.PRIMARY_BTN)[:3]
         assert contrast((1.0, 1.0, 1.0), bg) >= 4.5, (name, bg)
+
+
+def test_headroom_colors_resolve_distinctly_in_both_appearances(in_appearance):
+    resolved = {}
+    for name, key in APPEARANCES.values():
+        in_appearance(name)
+        levels = {}
+        for level in ("abundant", "steady", "tight", "critical"):
+            start_c, end_c = theme.headroom_colors(level)
+            levels[level] = (channel_values(start_c), channel_values(end_c))
+        assert len({pair[0] for pair in levels.values()}) == 4, key
+        assert len({pair[1] for pair in levels.values()}) == 4, key
+        resolved[key] = levels
+        assert channel_values(theme.HEADROOM_TICK)[3] > 0.0
+        assert channel_values(theme.HEADROOM_THRESHOLD)[3] > 0.5
+        assert channel_values(theme.DEPLETED_TRACK)[3] > 0.0
+    assert resolved["light"] != resolved["dark"]

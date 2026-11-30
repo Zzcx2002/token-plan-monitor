@@ -72,6 +72,30 @@ def primary_action(state: MonitorViewState) -> tuple[str, str]:
     return "立即刷新", "refresh"
 
 
+HEADROOM_LEVELS = ("abundant", "steady", "tight", "critical")
+
+
+def headroom_level(window: QuotaWindow, tone: str, risk: str = "",
+                   threshold_percent: float = 10.0) -> str:
+    """Classify remaining quota into a 4-tier visual headroom spectrum."""
+    remaining = display_remaining(window)
+    if tone == "error" or remaining <= 0.0:
+        return "critical"
+    if window.remaining_percent < threshold_percent or (tone == "warning" and risk == "偏低"):
+        return "critical"
+    if risk == "重置待确认" or remaining < 30.0:
+        return "tight"
+    if remaining < 60.0:
+        return "steady"
+    return "abundant"
+
+
+def headroom_for_reading(row: QuotaReading, threshold_percent: float = 10.0) -> str:
+    if row.headroom in HEADROOM_LEVELS:
+        return row.headroom
+    return headroom_level(row.window, row.tone, row.risk, threshold_percent)
+
+
 @dataclass(frozen=True)
 class QuotaReading:
     window: QuotaWindow
@@ -81,6 +105,7 @@ class QuotaReading:
     reset: str
     forecast: str
     trend: WindowTrend | None
+    headroom: str = ""
 
     @property
     def kind(self) -> str:
@@ -100,6 +125,7 @@ class QuotaDisplay:
     action: str
     command: str
     action_enabled: bool
+    alert_threshold_percent: float = 10.0
 
 
 def quota_display(state: MonitorViewState, now: datetime | None = None) -> QuotaDisplay:
@@ -132,7 +158,8 @@ def quota_display(state: MonitorViewState, now: datetime | None = None) -> Quota
                 trend = replace(trend, exhausted_at=None, resets_before_exhaustion=None)
             elif trend.resets_before_exhaustion is False:
                 forecast = f"预计 {_short_time(trend.exhausted_at, now)} 耗尽"
-        readings.append(QuotaReading(window, value, risk, tone, reset, forecast, trend))
+        headroom = headroom_level(window, tone, risk, state.alert_threshold_percent)
+        readings.append(QuotaReading(window, value, risk, tone, reset, forecast, trend, headroom))
 
     updated = ""
     if state.snapshot:
@@ -147,7 +174,8 @@ def quota_display(state: MonitorViewState, now: datetime | None = None) -> Quota
         status = "周期待核验"
     action, command = primary_action(state)
     return QuotaDisplay(tuple(readings), status, updated, tone, action, command,
-                        command != "refresh" or not state.is_refreshing)
+                        command != "refresh" or not state.is_refreshing,
+                        float(state.alert_threshold_percent))
 
 
 def lowest_windows(state: MonitorViewState) -> frozenset[str]:

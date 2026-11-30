@@ -16,10 +16,11 @@ import pystray
 from . import claude_code
 from .assets import make_tray_icon
 from .appearance import (
-    DETAIL_RING_SIZE, DETAIL_RING_STROKE, OUTER_PADDING, RING_CARD_FONTS, RING_DETAIL_FONTS,
-    RING_DETAIL_INFO_GAP, RING_DETAIL_INFO_MIN_WIDTH, RING_DETAIL_MAX_HEIGHT, RING_DETAIL_PERIOD_WIDTH,
-    RING_DETAIL_ROW_HEIGHT, RING_DETAIL_VALUE_WIDTH, RING_GAP, THEME_LABELS,
-    AppearancePreferences, installed_fonts, resolve_theme,
+    DETAIL_RING_SIZE, DETAIL_RING_STROKE, OUTER_PADDING, POPUP_BAR_HEIGHT, RING_CARD_FONTS,
+    RING_DETAIL_FONTS, RING_DETAIL_INFO_GAP, RING_DETAIL_INFO_MIN_WIDTH, RING_DETAIL_MAX_HEIGHT,
+    RING_DETAIL_PERIOD_WIDTH, RING_DETAIL_ROW_HEIGHT, RING_DETAIL_VALUE_WIDTH, RING_GAP,
+    THEME_LABELS, AppearancePreferences, headroom_palette, headroom_threshold_color,
+    installed_fonts, resolve_theme,
 )
 from .claude_code import ClaudeConfigError
 from .desktop_widget import DesktopWidget
@@ -48,6 +49,7 @@ from .presentation import (
     display_remaining,
     format_datetime as _format_datetime,
     format_number as _format_number,
+    headroom_for_reading,
     menu_context_line,
     menu_window_line,
     quota_display,
@@ -661,7 +663,7 @@ class MonitorUI:
             summary = ttk.Label(frame, text="", style="CardMuted.TLabel", wraplength=self.px(268), justify="left")
             summary.grid(row=1, column=0, columnspan=5, sticky="w")
             progress = RoundedProgress(frame, background=self.colors["card"], trough=self.colors["trough"],
-                                       height=self.px(3))
+                                       height=self.px(POPUP_BAR_HEIGHT))
             progress.grid(row=2, column=0, columnspan=5, sticky="ew", pady=(self.px(4), 0))
             details = ttk.Label(frame, text="", style="CardMuted.TLabel", wraplength=self.px(268), justify="left")
             widgets = {"frame": frame, "period": period, "remaining": remaining, "summary": summary,
@@ -895,17 +897,31 @@ class MonitorUI:
             reset = " · ".join(filter(None, (row.risk, row.reset)))
             overview = "\n".join(filter(None, (reset, row.forecast)))
         widgets["summary"].configure(text=overview, style=prefix + tone_style)
-        color = self.colors["accent" if row.tone == "neutral" else row.tone]
         percent = display_remaining(window)
+        threshold = float(self._state.alert_threshold_percent)
+        headroom = headroom_for_reading(row, threshold)
+        start, end = headroom_palette(self.colors, headroom)
+        thresh_color = headroom_threshold_color(self.colors, percent, threshold)
         if use_rings:
             widgets["progress"].grid_remove()
-            widgets["ring"].set(percent, self.colors["trough"], color)
+            widgets["ring"].set(
+                percent, self.colors["trough"], start,
+                end_color=end, threshold=threshold, show_ticks=False, show_tip=False,
+                depleted_track=self.colors.get("depleted_trough"),
+                tick_color=self.colors.get("headroom_tick"),
+                threshold_color=thresh_color,
+            )
             widgets["ring"].grid()
             self._layout_ring_summary(widgets, widgets["frame"].winfo_width())
         else:
             widgets["ring"].grid_remove()
-            start = self.colors["warning_start"] if row.tone == "warning" else color
-            widgets["progress"].set(percent, color, start)
+            widgets["progress"].set(
+                percent, end, start,
+                threshold=threshold, show_ticks=True, show_tip=True,
+                depleted_trough=self.colors.get("depleted_trough"),
+                tick_color=self.colors.get("headroom_tick"),
+                threshold_color=thresh_color,
+            )
             widgets["progress"].grid()
         if row.kind in self._details_expanded:
             used = f"已用 {window.used_percent:.1f}%"

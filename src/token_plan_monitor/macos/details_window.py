@@ -7,6 +7,7 @@ import AppKit as A
 import Foundation as F
 
 from ..appearance import (
+    DETAIL_BAR_HEIGHT,
     DETAIL_RING_SIZE,
     RING_ACTION_HEIGHT,
     RING_DETAIL_FONTS,
@@ -29,6 +30,7 @@ from ..presentation import (
 from . import motion as M
 from . import theme as T
 from .layout import lowest_windows
+from .quota_bar import QuotaBar
 from .quota_ring import QuotaRing
 from .widgets import (
     DetailsWindow,
@@ -207,8 +209,7 @@ class DetailsWindowMixin:
                     prev_ring_percent=prev_rings.get(row.kind),
                     animate_expand=(animate_disclosure == row.kind),
                 )
-                if self.quota_style == "ring":
-                    new_rings[row.kind] = display_remaining(row.window)
+                new_rings[row.kind] = display_remaining(row.window)
                 disclosures.append(disclosure)
             y += 6
             card_surface(content, start_y, content_width - T.PAGE_INSET, y - start_y, x=T.PAGE_INSET)
@@ -269,14 +270,14 @@ class DetailsWindowMixin:
             if row.forecast:
                 label(content, row.forecast, x + 158, y + 22, width - 196,
                       role="caption", color=T.tone("warning"))
-            progress = A.NSProgressIndicator.alloc().initWithFrame_(rect(x, y + 41, width, 7))
-            progress.setStyle_(A.NSProgressIndicatorStyleBar)
-            progress.setControlSize_(A.NSControlSizeSmall)
-            progress.setIndeterminate_(False)
-            progress.setMaxValue_(100)
-            progress.setDoubleValue_(display_remaining(row.window))
+            progress = QuotaBar.alloc().initWithFrame_(rect(x, y + 41, width, DETAIL_BAR_HEIGHT))
+            progress.set_reading(
+                row,
+                threshold_percent=float(self.state.alert_threshold_percent),
+                animate=animate_ring,
+                from_percent=prev_ring_percent,
+            )
             progress.setAccessibilityLabel_(f"{kind}剩余容量")
-            progress.setAccessibilityValueDescription_(f"剩余 {row.value}")
             content.addSubview_(progress)
             end_y = y + 58
         expanded = row.kind in self.details_expanded
@@ -348,7 +349,12 @@ class DetailsWindowMixin:
         center_view_at_y(period, x, center_y + 2, RING_DETAIL_PERIOD_WIDTH, period.frame().size.height)
         ring = QuotaRing.alloc().initWithFrame_(rect(ring_x, center_y - DETAIL_RING_SIZE / 2,
                                                      DETAIL_RING_SIZE, DETAIL_RING_SIZE))
-        ring.set_reading(row, animate=animate_ring, from_percent=prev_ring_percent)
+        ring.set_reading(
+            row,
+            threshold_percent=float(self.state.alert_threshold_percent),
+            animate=animate_ring,
+            from_percent=prev_ring_percent,
+        )
         content.addSubview_(ring)
         value = text_label(content, row.value, value_x, y, RING_DETAIL_VALUE_WIDTH,
                            size=fonts.value, bold=True, color=tone, numeric=True)

@@ -20,6 +20,7 @@ from ..settings_rules import account_query_result, validate_preferences
 from . import motion as M
 from . import theme as T
 from .layout import FieldValidationError, validate_configuration
+from .quota_bar import QuotaBar
 from .quota_ring import QuotaRing
 from .widgets import (
     FlippedView,
@@ -312,6 +313,8 @@ class SettingsWindowMixin:
         card_h = 56
         sample_reading = QuotaReading(
             QuotaWindow("five_hour", 28.0), "72.0%", "", "neutral", "", "", None)
+        sample_low = QuotaReading(
+            QuotaWindow("weekly", 78.0), "22.0%", "", "neutral", "", "", None)
         for idx, (style_key, title, desc) in enumerate((
             ("ring", "圆环仪表", "视觉直观聚焦余量"),
             ("default", "极简条形", "紧凑条形进度"),
@@ -330,8 +333,14 @@ class SettingsWindowMixin:
                 mini_ring.set_reading(sample_reading)
                 card_bg.addSubview_(mini_ring)
             else:
-                T.surface(card_bg, 10, 21, 30, 5, fill="info-dot", corner="pill", behind=False)
-                T.surface(card_bg, 10, 30, 30, 5, fill="seam", corner="pill", behind=False)
+                mini_top = QuotaBar.alloc().initWithFrame_(rect(10, 20, 30, 6))
+                mini_top.set_reading(sample_reading, show_ticks=False, show_tip=False)
+                mini_top.setAccessibilityElement_(False)
+                mini_bottom = QuotaBar.alloc().initWithFrame_(rect(10, 30, 30, 6))
+                mini_bottom.set_reading(sample_low, show_ticks=False, show_tip=False)
+                mini_bottom.setAccessibilityElement_(False)
+                card_bg.addSubview_(mini_top)
+                card_bg.addSubview_(mini_bottom)
             _stretch(text_label(card_bg, title, 48, 10, max(1, card_w - 56), role="status"))
             _stretch(text_label(card_bg, desc, 48, 28, max(1, card_w - 56), role="caption", color=SECONDARY))
             hit = button(card_bg, "", 0, 0, card_w, self.actions, f"quota-style-card:{style_key}", bezel="recessed", height=card_h)

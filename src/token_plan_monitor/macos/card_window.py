@@ -8,6 +8,7 @@ import AppKit as A
 import Foundation as F
 
 from ..appearance import (
+    CARD_BAR_HEIGHT,
     CARD_RING_SIZE,
     RING_ACTION_HEIGHT,
     RING_CARD_FONTS,
@@ -20,10 +21,11 @@ from ..appearance import (
     ring_card_layout,
 )
 from ..models import CARD_MIN_HEIGHT, CARD_MIN_WIDTH, QueryError, WINDOW_ORDER
-from ..presentation import WINDOW_LABELS, card_title, display_remaining, hover_summary
+from ..presentation import WINDOW_LABELS, card_title, hover_summary
 from . import motion as M
 from . import theme as T
 from .layout import clamp_card, fit_card_size, lowest_windows
+from .quota_bar import QuotaBar
 from .quota_ring import QuotaRing
 from .widgets import (
     CardPanel,
@@ -102,22 +104,20 @@ class CardWindowMixin:
         title_height, _, caption_height, updated_height = self.card_default_heights
         self.card_status_pill.setFrame_(rect(pill_x, 11, pill_w, pill_h))
         self.card_title.setFrame_(rect(margin, 11, max(1, pill_x - 8 - margin), title_height))
-        slot_top = 36
-        slot_height = max(56, size.height - 80)
-        bar_y = slot_top + 43
+        slot_top = 33
+        slot_height = max(62, size.height - 74)
+        bar_h = max(5, min(CARD_BAR_HEIGHT, 6))
+        bar_y = slot_top + 39
         for index, reading in enumerate(self.display.readings):
             kind = reading.kind
             x = margin + index * (column_width + gutter)
             self.card_slots[kind].setFrame_(rect(x, slot_top, column_width, slot_height))
             inner_x = x + 8
             inner_w = max(1, column_width - 16)
-            self.card_titles[kind].setFrame_(rect(inner_x, slot_top + 5, inner_w, caption_height))
-            self.card_values[kind].setFrame_(rect(inner_x, slot_top + 19, inner_w, self.card_metric_height))
-            self.card_bars[kind].setFrame_(rect(inner_x, bar_y, inner_w, 4))
-            fill_w = (display_remaining(reading.window) / 100.0) * inner_w
-            self.card_bar_fills[kind].setFrame_(rect(0, 0, fill_w, 4))
-            self.card_bar_fills[kind].setHidden_(fill_w <= 0)
-            self.card_risks[kind].setFrame_(rect(inner_x, bar_y + 6, inner_w, caption_height))
+            self.card_titles[kind].setFrame_(rect(inner_x, slot_top + 3, inner_w, caption_height))
+            self.card_values[kind].setFrame_(rect(inner_x, slot_top + 15, inner_w, self.card_metric_height))
+            self.card_bars[kind].setFrame_(rect(inner_x, bar_y, inner_w, bar_h))
+            self.card_risks[kind].setFrame_(rect(inner_x, bar_y + bar_h, inner_w, caption_height))
         self.card_empty_slot.setFrame_(rect(margin, slot_top, size.width - 2 * margin, slot_height))
         center_view_at_y(self.card_empty, margin + 8, slot_top + slot_height / 2,
                          max(1, size.width - 2 * (margin + 8)), 20)
@@ -200,33 +200,29 @@ class CardWindowMixin:
                 behind=False, border="hairline", border_width=0.75)
             self.card_empty_slot.setAccessibilityElement_(False)
             self.card_slots = {}
-            self.card_bars, self.card_bar_fills = {}, {}
+            self.card_bars = {}
             self.card_titles, self.card_values, self.card_risks, self.card_rings = {}, {}, {}, {}
             for i, kind in enumerate(WINDOW_ORDER):
                 x = 14 + i * 100
-                slot = T.surface(self.card_view, x, 36, 94, 58, fill="slot",
+                slot = T.surface(self.card_view, x, 34, 94, 60, fill="slot",
                                  corner=T.RADIUS_BENTO, behind=False, border="hairline", border_width=0.75)
                 slot.setAccessibilityElement_(False)
                 self.card_slots[kind] = slot
-                self.card_titles[kind] = text_label(self.card_view, "", x + 8, 42, 80,
+                self.card_titles[kind] = text_label(self.card_view, "", x + 8, 38, 80,
                                                     role="caption", color=SECONDARY)
                 ring = QuotaRing.alloc().initWithFrame_(rect(x, 51, CARD_RING_SIZE, CARD_RING_SIZE))
                 ring.setHidden_(True)
                 self.card_rings[kind] = ring
                 self.card_view.addSubview_(ring)
-                self.card_values[kind] = text_label(self.card_view, "—", x + 8, 56, 80,
+                self.card_values[kind] = text_label(self.card_view, "—", x + 8, 51, 80,
                                                     role="metric", bold=True,
                                                     numeric=True)
                 self.card_values[kind].setAccessibilityLabel_(f"{WINDOW_LABELS[kind]}剩余容量")
-                track = T.surface(self.card_view, x + 8, 79, 80, 4, fill="well-inset",
-                                  corner="pill", behind=False)
-                track.setAccessibilityElement_(False)
-                bar_fill = T.surface(track, 0, 0, 40, 4, fill="info-dot",
-                                     corner="pill", behind=False)
-                bar_fill.setAccessibilityElement_(False)
-                self.card_bars[kind] = track
-                self.card_bar_fills[kind] = bar_fill
-                self.card_risks[kind] = text_label(self.card_view, "", x + 8, 84, 80, role="caption")
+                bar = QuotaBar.alloc().initWithFrame_(rect(x + 8, 75, 80, CARD_BAR_HEIGHT))
+                bar.setAccessibilityElement_(False)
+                self.card_bars[kind] = bar
+                self.card_view.addSubview_(bar)
+                self.card_risks[kind] = text_label(self.card_view, "", x + 8, 82, 80, role="caption")
             metric = self.card_values[WINDOW_ORDER[0]]
             self.card_metric_font = metric.font()
             self.card_metric_height = metric.frame().size.height
@@ -280,11 +276,7 @@ class CardWindowMixin:
         self.card_status_pill.set_status(text, tone_role)
         alignment = A.NSTextAlignmentCenter if use_rings else A.NSTextAlignmentLeft
         animate_data = had_values and self.card.isVisible() and not M.prefers_reduced_motion()
-        prev_bar_ratios = dict(getattr(self, "_card_bar_ratios", {}))
-        new_bar_ratios = {
-            reading.kind: display_remaining(reading.window) / 100.0
-            for reading in display.readings
-        }
+        threshold = float(self.state.alert_threshold_percent)
         for kind in WINDOW_ORDER:
             row = readings.get(kind)
             ring = self.card_rings[kind]
@@ -304,11 +296,9 @@ class CardWindowMixin:
             slot.border_width = 1.0 if (is_lowest or row.tone != "neutral") else 0.75
             slot.setNeedsDisplay_(True)
             if use_rings:
-                ring.set_reading(row, animate=animate_data)
+                ring.set_reading(row, threshold_percent=threshold, animate=animate_data)
             else:
-                bar_fill = self.card_bar_fills[kind]
-                bar_fill.fill = f"{row.tone}-dot" if row.tone != "neutral" else "info-dot"
-                bar_fill.setNeedsDisplay_(True)
+                bar.set_reading(row, threshold_percent=threshold, animate=animate_data)
             tone = TEXT if row.tone == "neutral" else T.tone(row.tone)
             self.card_titles[kind].setStringValue_(WINDOW_LABELS[kind] + "剩余")
             self.card_titles[kind].setFont_(period_font)
@@ -337,18 +327,6 @@ class CardWindowMixin:
         self.card_refresh_button.setToolTip_(display.action)
         self.card_view.setToolTip_(hover_summary(self.state, display) + "\n拖动移动，边缘或角落调整大小")
         self.layout_card()
-        self._card_bar_ratios = new_bar_ratios
-        if animate_data and not use_rings:
-            for reading in display.readings:
-                kind = reading.kind
-                new_ratio = new_bar_ratios[kind]
-                prev_ratio = prev_bar_ratios.get(kind)
-                if prev_ratio is not None and new_ratio > 0 and abs(new_ratio - prev_ratio) > 1e-4:
-                    bar_layer = self.card_bar_fills[kind].layer()
-                    M.set_anchor_preserving_frame(bar_layer, 0.0, 0.5)
-                    M.animate_scalar(bar_layer, "transform.scale.x",
-                                     max(0.0, prev_ratio / new_ratio), 1.0,
-                                     M.DUR_MOVE, M.curve_enter(), key="motion.bar-fill")
         self.card_refresh_button.set_refreshing(self.state.is_refreshing, visible=self.card.isVisible())
         self.card_status_pill.set_pulsing(tone_role == "info" and self.card.isVisible())
         self.apply_materials()

@@ -12,6 +12,7 @@ from token_plan_monitor.history import HistoryEntry
 from token_plan_monitor.history_chart import PLOT_HEIGHT, X_AXIS_HEIGHT, build_chart
 from token_plan_monitor.macos import motion as M
 from token_plan_monitor.macos.chart import ChartView
+from token_plan_monitor.macos.quota_bar import QuotaBar
 from token_plan_monitor.macos.quota_ring import QuotaRing
 from token_plan_monitor.macos.widgets import CardRefreshButton, FieldWell, StatusPill
 from token_plan_monitor.models import QuotaWindow
@@ -178,3 +179,25 @@ def test_fade_out_window_respects_reduced_motion_and_cancel_token(monkeypatch):
     M.cancel_window_fade(win)
     assert M._FADE_TOKENS[id(win)] == token_before + 1
     assert isclose(win.alphaValue(), 1.0, abs_tol=1e-6)
+
+
+def test_quota_bar_keeps_model_state_final_and_respects_reduced_motion(monkeypatch):
+    bar = QuotaBar.alloc().initWithFrame_(F.NSMakeRect(0, 0, 200, 7))
+    monkeypatch.setattr(M, "prefers_reduced_motion", lambda: True)
+    bar.set_reading(_reading(20.0), threshold_percent=10.0, animate=True)
+    assert isclose(bar.value_percent, 80.0, abs_tol=1e-6)
+    assert bar.headroom == "abundant"
+    assert bar._fill_holder.animationForKey_("motion.bar-fill") is None
+
+    monkeypatch.setattr(M, "prefers_reduced_motion", lambda: False)
+    bar.set_reading(_reading(78.0), threshold_percent=10.0, animate=True)
+    assert isclose(bar.value_percent, 22.0, abs_tol=1e-6)
+    assert bar.headroom == "tight"
+    assert isclose(bar._fill_holder.frame().size.width, 44.0, abs_tol=0.5)
+    assert bar._fill_holder.animationForKey_("motion.bar-fill") is not None
+    assert not bar._tip_layer.isHidden()
+
+    bar.set_reading(_reading(100.0, tone="error"), threshold_percent=10.0, animate=False)
+    assert bar.headroom == "critical"
+    assert bar._fill_holder.isHidden()
+    assert bar._tip_layer.isHidden()

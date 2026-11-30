@@ -15,6 +15,7 @@ from token_plan_monitor.presentation import (
     format_datetime,
     history_context_line,
     hover_summary,
+    headroom_level,
     menu_lines,
     quota_display,
     state_tone,
@@ -320,3 +321,18 @@ def test_card_title_names_provider_and_plan_with_fallbacks():
     # No snapshot yet (unconfigured/empty/error): provider alone.
     bare = MonitorViewState(status="unconfigured", provider="bailian")
     assert card_title(bare) == "阿里云百炼"
+
+
+def test_headroom_level_classifies_remaining_bands_and_threshold():
+    assert headroom_level(QuotaWindow("five_hour", 0.0), "neutral", "", 10) == "abundant"
+    assert headroom_level(QuotaWindow("five_hour", 40.0), "neutral", "", 10) == "abundant"
+    assert headroom_level(QuotaWindow("five_hour", 40.1), "neutral", "", 10) == "steady"
+    assert headroom_level(QuotaWindow("five_hour", 70.0), "neutral", "", 10) == "steady"
+    assert headroom_level(QuotaWindow("five_hour", 70.1), "neutral", "", 10) == "tight"
+    assert headroom_level(QuotaWindow("five_hour", 90.0), "neutral", "", 10) == "tight"
+    assert headroom_level(QuotaWindow("five_hour", 90.1), "warning", "偏低", 10) == "critical"
+    assert headroom_level(QuotaWindow("five_hour", 103.0), "error", "已耗尽", 10) == "critical"
+    # Higher user threshold shifts critical boundary accordingly.
+    assert headroom_level(QuotaWindow("five_hour", 65.0), "warning", "偏低", 40) == "critical"
+    # Reset pending stays tight rather than abundant when remaining is high.
+    assert headroom_level(QuotaWindow("five_hour", 10.0), "warning", "重置待确认", 10) == "tight"

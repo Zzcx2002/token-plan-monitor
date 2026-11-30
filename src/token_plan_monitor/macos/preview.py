@@ -27,11 +27,12 @@ from ..models import (
     AlertSettings, CARD_MIN_HEIGHT, CARD_MIN_WIDTH, CacheError, Credentials, MonitorViewState, QuotaWindow,
     UsageSnapshot,
 )
-from ..presentation import card_title, display_remaining, format_datetime, history_table_time
+from ..presentation import card_title, display_remaining, format_datetime, headroom_for_reading, history_table_time
 from ..providers import get_provider
 from ..storage import Storage
 from ..trends import trends_for_snapshot
 from . import theme as T
+from .quota_bar import QuotaBar
 from .quota_ring import QuotaRing
 from .ui import (
     DESKTOP_CARD_BEHAVIOR, DESKTOP_CARD_LEVEL, FLOATING_CARD_BEHAVIOR,
@@ -558,7 +559,7 @@ def check_quota_rings(ui, storage, artifacts):
         ui.card.displayIfNeeded()
         children = ui.details_scroll.documentView().subviews()
         detail_rings = [child for child in children if isinstance(child, QuotaRing)]
-        assert not any(isinstance(child, A.NSProgressIndicator) for child in children)
+        assert not any(isinstance(child, QuotaBar) for child in children)
         readings = ui.display.readings
         assert len(detail_rings) == len(readings)
         assert sum(not item.isHidden() for item in ui.card_rings.values()) == len(readings)
@@ -580,6 +581,7 @@ def check_quota_rings(ui, storage, artifacts):
                 assert isclose(indicator._fill.strokeEnd(), percent / 100, abs_tol=1e-6), (
                     reading.kind, percent, indicator._fill.strokeEnd())
                 assert indicator._fill.isHidden() == (percent == 0)
+                assert indicator._headroom == headroom_for_reading(reading, state.alert_threshold_percent)
             value = ui.card_values[reading.kind]
             assert value.stringValue() == reading.value
             assert value.accessibilityLabel().endswith("剩余容量")
@@ -626,7 +628,7 @@ def check_quota_rings(ui, storage, artifacts):
     assert ui.card.contentMinSize().height == CARD_MIN_HEIGHT
     assert ui.card.frame().size.height == RING_CARD_MIN_HEIGHT
     assert all(ring.isHidden() for ring in ui.card_rings.values())
-    assert any(isinstance(view, A.NSProgressIndicator) for view in ui.details_scroll.documentView().subviews())
+    assert any(isinstance(view, QuotaBar) for view in ui.details_scroll.documentView().subviews())
     assert ui.monitor.refresh_count == refreshes
     ui.close_settings()
 
@@ -735,7 +737,7 @@ def assert_details_width(ui):
     for view in document.subviews():
         frame = view.frame()
         assert frame.origin.x >= 0 and F.NSMaxX(frame) <= expected_width + 0.01
-        if isinstance(view, A.NSProgressIndicator):
+        if isinstance(view, QuotaBar):
             assert abs(view.frame().size.width - content_width) < 0.01
 
 
@@ -922,9 +924,10 @@ def main(argv=None):
                     capture(ui.details, args.artifacts / f"details-{name}.png")
                     capture(ui.card, args.artifacts / f"card-{name}.png")
                     assert ui.make_menu().numberOfItems() >= 8
-                    progress = [v for v in ui.details_scroll.documentView().subviews() if isinstance(v, A.NSProgressIndicator)]
+                    progress = [v for v in ui.details_scroll.documentView().subviews() if isinstance(v, QuotaBar)]
                     expected = {w.kind: w for w in state.snapshot.windows} if state.snapshot else {}
-                    assert [v.doubleValue() for v in progress] == [max(0, min(100, expected[k].remaining_percent)) for k in ("five_hour", "weekly", "monthly") if k in expected]
+                    assert [v.value_percent for v in progress] == [max(0, min(100, expected[k].remaining_percent)) for k in ("five_hour", "weekly", "monthly") if k in expected]
+                    assert [v.headroom for v in progress] == [r.headroom for r in ui.display.readings]
                     assert all(v.accessibilityLabel().endswith("剩余容量") for v in progress)
                     assert {k for k, value in ui.card_values.items() if not value.isHidden()} == set(expected)
                     for reading in ui.display.readings:
@@ -960,7 +963,7 @@ def main(argv=None):
                     visible = ui.details_scroll.documentVisibleRect()
                     assert all(F.NSContainsRect(visible, view.frame())
                                for view in ui.details_scroll.documentView().subviews()
-                               if isinstance(view, A.NSProgressIndicator)), (name, visible)
+                               if isinstance(view, QuotaBar)), (name, visible)
                     assert footer.origin.y + footer.size.height <= ui.details_root.bounds().size.height
                     assert footer.origin.y >= ui.details_scroll.frame().origin.y + ui.details_scroll.frame().size.height
                     ui.details.displayIfNeeded()

@@ -12,9 +12,10 @@ from typing import Any, Callable, Mapping
 from PIL import ImageTk
 
 from .appearance import (
-    CARD_RING_SIZE, CARD_RING_STROKE, RING_ACTION_HEIGHT, RING_CARD_FONTS, RING_CARD_FOOTER_INSET,
-    RING_CARD_HEADER_CENTER, RING_CARD_MARGIN, RING_CARD_MIN_HEIGHT, RING_CARD_PERCENT_SIZE,
-    RING_CARD_VALUE_WIDTH, RING_GAP, RingCardLayout, installed_fonts, ring_card_layout,
+    CARD_BAR_HEIGHT, CARD_RING_SIZE, CARD_RING_STROKE, RING_ACTION_HEIGHT, RING_CARD_FONTS,
+    RING_CARD_FOOTER_INSET, RING_CARD_HEADER_CENTER, RING_CARD_MARGIN, RING_CARD_MIN_HEIGHT,
+    RING_CARD_PERCENT_SIZE, RING_CARD_VALUE_WIDTH, RING_GAP, RingCardLayout, headroom_palette,
+    headroom_threshold_color, installed_fonts, ring_card_layout,
 )
 from .models import CARD_MIN_WIDTH, CacheError, MonitorViewState, WidgetPreferences
 from .presentation import (
@@ -22,6 +23,7 @@ from .presentation import (
     WINDOW_LABELS,
     card_title,
     display_remaining,
+    headroom_for_reading,
     hover_summary,
     menu_lines,
     quota_display,
@@ -180,16 +182,21 @@ class QuotaCard(tk.Canvas):
             x=margin+index*(column_width+gutter)
             label=WINDOW_LABELS[row.kind]+"剩余"
             value_color = c["text"] if row.tone == "neutral" else c[row.tone]
-            color_key = "accent" if row.tone == "neutral" else row.tone
             remaining = display_remaining(row.window)
+            headroom = headroom_for_reading(row, state.alert_threshold_percent)
+            start, end = headroom_palette(c, headroom)
             self.create_text(x,43*s+extra*.35,text=label,font=self.label_font,fill=c["muted"],anchor="w")
             self.create_text(x,65*s+extra*.6,text=row.value,font=self.value_font,fill=value_color,anchor="w")
             if row.risk:
                 self.create_text(x,85*s+extra*.8,text=row.risk,font=self.label_font,fill=value_color,anchor="w")
-            bar_width, bar_height = max(1, round(column_width)), max(3, round(4 * s))
-            end = c[color_key]
-            start = c.get(f"{color_key}_start", end)
-            bar = progress_bar_image(bar_width, bar_height, remaining, c["trough"], start, end)
+            bar_width, bar_height = max(1, round(column_width)), max(4, round(CARD_BAR_HEIGHT * s))
+            thresh_color = headroom_threshold_color(c, remaining, state.alert_threshold_percent)
+            bar = progress_bar_image(
+                bar_width, bar_height, remaining, c["trough"], start, end,
+                threshold=float(state.alert_threshold_percent), show_ticks=True, show_tip=True,
+                depleted_trough=c.get("depleted_trough"), tick_color=c.get("headroom_tick"),
+                threshold_color=thresh_color,
+            )
             image = ImageTk.PhotoImage(bar)
             self._progress_images.append(image)
             self.create_image(x, 95 * s + extra, image=image, anchor="nw")
@@ -198,14 +205,24 @@ class QuotaCard(tk.Canvas):
         s, colors = self.scale, self.colors
         diameter = round(CARD_RING_SIZE * s)
         ring_top = layout.ring_top * s
+        threshold = float(self.state.alert_threshold_percent)
         number_font, unit_font = self.ring_value_font, self.ring_percent_font
         baseline = ring_top + diameter / 2 + number_font.metrics("ascent") - number_font.metrics("linespace") / 2
         for row, center in zip(self.display.readings, layout.centers):
             x = center * s
             value_color = colors["text" if row.tone == "neutral" else row.tone]
-            fill = colors["accent" if row.tone == "neutral" else row.tone]
-            arc = quota_ring_image(diameter, round(CARD_RING_STROKE * s), display_remaining(row.window),
-                                   colors["trough"], fill)
+            remaining = display_remaining(row.window)
+            headroom = headroom_for_reading(row, threshold)
+            start, end = headroom_palette(colors, headroom)
+            thresh_color = headroom_threshold_color(colors, remaining, threshold)
+            arc = quota_ring_image(
+                diameter, round(CARD_RING_STROKE * s), remaining,
+                colors["trough"], start, end_color=end, threshold=threshold,
+                show_ticks=True, show_tip=True,
+                depleted_track=colors.get("depleted_trough"),
+                tick_color=colors.get("headroom_tick"),
+                threshold_color=thresh_color,
+            )
             image = ImageTk.PhotoImage(arc, master=self)
             self._progress_images.append(image)
             self.create_image(x, ring_top, image=image, anchor="n", tags=("quota-ring", row.kind))

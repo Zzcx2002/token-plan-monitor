@@ -57,6 +57,12 @@ LIGHT = Theme("light", MappingProxyType({
     "button_text": "#FFFFFF", "success": "#248A3D",
     "warning": "#B85A00", "warning_start": "#F6B34E", "warning_surface": "#FFF3E2",
     "error": "#C92A39", "info_surface": "#E7F1FF", "trough": "#E5E8EE",
+    "headroom_abundant_start": "#16A34A", "headroom_abundant": "#34C759",
+    "headroom_steady_start": "#0066E6", "headroom_steady": "#3B9BFF",
+    "headroom_tight_start": "#D97706", "headroom_tight": "#F59E0B",
+    "headroom_critical_start": "#DC2626", "headroom_critical": "#F97316",
+    "headroom_tick": "#C4C9D4", "headroom_threshold": "#C2600A",
+    "depleted_trough": "#FDE8E8",
     "card_top": "#FFFFFF", "card_bottom": "#F0F3F8", "highlight": "#FFFFFF",
     "hover": "#EAEFF6", "pressed": "#DFE6EF", "focus": "#007AFF",
 }), 0.14)
@@ -70,6 +76,12 @@ DARK = Theme("dark", MappingProxyType({
     "button_text": "#101922", "success": "#68D391",
     "warning": "#FFB75E", "warning_start": "#FFD28C", "warning_surface": "#382C20",
     "error": "#FF8791", "info_surface": "#203249", "trough": "#353942",
+    "headroom_abundant_start": "#22C55E", "headroom_abundant": "#4ADE80",
+    "headroom_steady_start": "#2584F5", "headroom_steady": "#68B5FF",
+    "headroom_tight_start": "#F59E0B", "headroom_tight": "#FCD34D",
+    "headroom_critical_start": "#EF4444", "headroom_critical": "#FB923C",
+    "headroom_tick": "#525866", "headroom_threshold": "#FFB75E",
+    "depleted_trough": "#4A262A",
     "card_top": "#2B2E35", "card_bottom": "#22252B", "highlight": "#454A55",
     "hover": "#30353E", "pressed": "#393F49", "focus": "#70BEFF",
 }), 0.30)
@@ -95,6 +107,9 @@ def resolve_theme(mode: str) -> Theme:
 OUTER_PADDING = 16
 SECTION_GAP = 10
 ROW_PADDING = 8
+CARD_BAR_HEIGHT = 6
+DETAIL_BAR_HEIGHT = 7
+POPUP_BAR_HEIGHT = 5
 RING_CARD_MIN_HEIGHT = 168
 CARD_RING_SIZE = 66
 CARD_RING_STROKE = 4
@@ -159,3 +174,19 @@ def installed_fonts(families: tuple[str, ...]) -> tuple[str, str]:
     latin = choose(("SF Pro Text", "SF Pro Display", "Segoe UI"))
     chinese = choose(("PingFang SC", "苹方-简", "Microsoft YaHei UI"))
     return chinese, latin
+
+
+def headroom_palette(colors: Mapping[str, str], level: str) -> tuple[str, str]:
+    """Return ``(start_hex, end_hex)`` for a headroom tier."""
+    key = f"headroom_{level}" if f"headroom_{level}" in colors else "headroom_steady"
+    end = colors.get(key, colors["accent"])
+    start = colors.get(f"{key}_start", end)
+    return start, end
+
+
+def headroom_threshold_color(colors: Mapping[str, str], remaining: float,
+                             threshold: float) -> str | None:
+    """Return the threshold tick color, highlighted when remaining drops below threshold."""
+    if remaining < threshold:
+        return colors["error"]
+    return colors.get("headroom_threshold")

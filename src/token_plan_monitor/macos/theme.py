@@ -186,6 +186,65 @@ _TONE_DOTS = {
                   A.NSColor.colorWithSRGBRed_green_blue_alpha_(*dark, 1))
     for role, (light, dark) in TONE_DOT_VALUES.items()
 }
+HEADROOM_START_VALUES = {
+    "abundant": ((0.09, 0.64, 0.29), (0.13, 0.77, 0.37)),
+    "steady": ((0.00, 0.40, 0.90), (0.15, 0.52, 0.96)),
+    "tight": ((0.85, 0.47, 0.02), (0.96, 0.62, 0.04)),
+    "critical": ((0.86, 0.15, 0.15), (0.94, 0.27, 0.27)),
+}
+HEADROOM_END_VALUES = {
+    "abundant": ((0.20, 0.78, 0.35), (0.29, 0.87, 0.50)),
+    "steady": ((0.23, 0.61, 1.00), (0.41, 0.71, 1.00)),
+    "tight": ((0.96, 0.62, 0.04), (0.99, 0.83, 0.30)),
+    "critical": ((0.98, 0.45, 0.09), (0.98, 0.57, 0.24)),
+}
+_HEADROOM_START = {
+    level: dynamic("headroom-start-" + level,
+                   A.NSColor.colorWithSRGBRed_green_blue_alpha_(*light, 1),
+                   A.NSColor.colorWithSRGBRed_green_blue_alpha_(*dark, 1))
+    for level, (light, dark) in HEADROOM_START_VALUES.items()
+}
+_HEADROOM_END = {
+    level: dynamic("headroom-end-" + level,
+                   A.NSColor.colorWithSRGBRed_green_blue_alpha_(*light, 1),
+                   A.NSColor.colorWithSRGBRed_green_blue_alpha_(*dark, 1))
+    for level, (light, dark) in HEADROOM_END_VALUES.items()
+}
+HEADROOM_TICK = dynamic(
+    "headroom-tick",
+    _gray(0.0, 0.16),
+    _gray(1.0, 0.18),
+)
+HEADROOM_THRESHOLD = dynamic(
+    "headroom-threshold",
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.76, 0.38, 0.04, 0.88),
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(1.00, 0.72, 0.37, 0.92),
+)
+HEADROOM_THRESHOLD_ACTIVE = dynamic(
+    "headroom-threshold-active",
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.78, 0.15, 0.12, 0.94),
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(1.00, 0.52, 0.52, 0.96),
+)
+HEADROOM_TIP = dynamic(
+    "headroom-tip",
+    _gray(1.0, 0.92),
+    _gray(1.0, 0.95),
+)
+RING_TRACK = dynamic(
+    "ring-track",
+    _gray(0.0, 0.11),
+    _gray(1.0, 0.15),
+)
+DEPLETED_TRACK = dynamic(
+    "depleted-track",
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.76, 0.16, 0.12, 0.14),
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.98, 0.45, 0.45, 0.24),
+)
+DEPLETED_TRACK_BORDER = dynamic(
+    "depleted-track-border",
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.76, 0.16, 0.12, 0.36),
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.98, 0.45, 0.45, 0.48),
+)
 CARD_BORDER = dynamic(
     "card-border",
     A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.0, 0.0, 0.0, 0.08),
@@ -281,6 +340,12 @@ def tone_tint(role):
 def tone_dot(role):
     """Vibrant dot / ring-accent color matching a semantic tone."""
     return _TONE_DOTS.get(role, _TONE_DOTS["neutral"])
+
+
+def headroom_colors(level):
+    """Gradient ``(start, end)`` dynamic colors for a visual headroom level."""
+    key = level if level in _HEADROOM_START else "steady"
+    return _HEADROOM_START[key], _HEADROOM_END[key]
 
 
 # --- Type ramp ---------------------------------------------------------------

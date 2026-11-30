@@ -402,6 +402,21 @@ def test_rounded_panel_debounces_configure_and_progress_bar_image(monkeypatch):
     assert zero_img.tobytes() == neg_img.tobytes()
     assert tiny_img.tobytes() != zero_img.tobytes()
 
+    marked_img = ug_mod.progress_bar_image(
+        120, 6, 72.0, "#E5E8EE", "#16A34A", "#34C759",
+        threshold=15.0, show_ticks=True, show_tip=True, depleted_trough="#FDE8E8",
+    )
+    plain_img = ug_mod.progress_bar_image(
+        120, 6, 72.0, "#E5E8EE", "#16A34A", "#34C759",
+        threshold=None, show_ticks=False, show_tip=False,
+    )
+    assert marked_img.tobytes() != plain_img.tobytes()
+    depleted_img = ug_mod.progress_bar_image(
+        120, 6, 0.0, "#E5E8EE", "#DC2626", "#F97316",
+        depleted_trough="#FDE8E8",
+    )
+    assert depleted_img.tobytes() != zero_img.tobytes()
+
 
 def test_window_chrome_wndproc_never_reenters_tcl(monkeypatch):
     chrome = wc_mod.WindowChrome.__new__(wc_mod.WindowChrome)

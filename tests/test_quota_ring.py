@@ -28,3 +28,17 @@ def test_card_keeps_ring_columns_together_and_reserves_the_action_row():
     assert wide.column_width == 104
     assert wide.centers == (224, 336)
     assert ring_card_layout(560, 210, 1).centers == (280,)
+
+
+def test_ring_image_renders_gradient_threshold_and_depleted_track():
+    solid = quota_ring_image(66, 4, 75, "#353942", "#22C55E")
+    grad = quota_ring_image(
+        66, 4, 75, "#353942", "#22C55E",
+        end_color="#4ADE80", threshold=15, show_ticks=True, show_tip=True,
+    )
+    assert grad.getpixel((33, 33))[3] == 0
+    assert grad.tobytes() != solid.tobytes()
+
+    empty_plain = quota_ring_image(66, 4, 0, "#353942", "#EF4444")
+    empty_depleted = quota_ring_image(66, 4, 0, "#353942", "#EF4444", depleted_track="#4A262A")
+    assert empty_depleted.tobytes() != empty_plain.tobytes()
