@@ -582,3 +582,66 @@ def test_failed_mac_pair_rotation_preserves_previous_pair(tmp_path, monkeypatch)
     with pytest.raises(ConfigurationError):
         storage.save_credentials(Credentials("new-ak", "new-sk"))
     assert storage.load_credentials() == old
+
+
+def test_concurrent_history_and_window_size_writes(tmp_path):
+    import threading
+    storage = Storage(tmp_path, FakeKeyring())
+    errors = []
+
+    def write_sizes(prefix):
+        try:
+            for i in range(15):
+                storage.save_window_size(f"{prefix}-{i}", (300.0 + i, 400.0))
+        except Exception as exc:
+            errors.append(exc)
+
+    def write_history(offset):
+        try:
+            for i in range(20):
+                entry = history_entry(
+                    minutes=offset * 100 + i,
+                    percent=float((offset + i) % 100),
+                    account=SOURCE.account,
+                )
+                storage.append_history(entry, "volcengine", region="cn-beijing")
+                storage.load_history("volcengine", SOURCE.account, region="cn-beijing")
+        except Exception as exc:
+            errors.append(exc)
+
+    threads = [
+        threading.Thread(target=write_sizes, args=("a",)),
+        threading.Thread(target=write_sizes, args=("b",)),
+        threading.Thread(target=write_history, args=(0,)),
+        threading.Thread(target=write_history, args=(1,)),
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=5.0)
+    assert not errors
+    for prefix in ("a", "b"):
+        for i in range(15):
+            assert storage.load_window_size(f"{prefix}-{i}") == (300.0 + i, 400.0)
+
+
+def test_write_cleans_temp_file_on_non_os_error(tmp_path):
+    storage = Storage(tmp_path, FakeKeyring())
+    with pytest.raises(TypeError):
+        storage._write_json(storage.config_path, {"bad": object()})
+    assert list(tmp_path.glob("*.tmp")) == []
+
+
+def test_non_darwin_refuses_plaintext_keyring(tmp_path, monkeypatch):
+    import keyring
+
+    class PlaintextKeyring:
+        pass
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(keyring, "get_keyring", lambda: PlaintextKeyring())
+    storage = Storage(tmp_path)
+    with pytest.raises(ConfigurationError):
+        storage.save_credentials(Credentials("ak", "sk"))
+    with pytest.raises(ConfigurationError):
+        storage.load_credentials()

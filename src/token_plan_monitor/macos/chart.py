@@ -308,7 +308,10 @@ class ChartView(A.NSView):
             self.removeTrackingArea_(self._tracking_area)
         self._tracking_area = A.NSTrackingArea.alloc().initWithRect_options_owner_userInfo_(
             self.bounds(),
-            A.NSTrackingMouseMoved | A.NSTrackingActiveInKeyWindow | A.NSTrackingInVisibleRect,
+            A.NSTrackingMouseEnteredAndExited
+            | A.NSTrackingMouseMoved
+            | A.NSTrackingActiveInKeyWindow
+            | A.NSTrackingInVisibleRect,
             self, None)
         self.addTrackingArea_(self._tracking_area)
         super(ChartView, self).updateTrackingAreas()

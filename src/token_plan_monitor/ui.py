@@ -96,6 +96,7 @@ class MonitorUI:
         # on shutdown. Mirrors the macOS shell's app-level ownership.
         self._claude_drafts: dict[str, ClaudeProviderPrefs] = {}
         self._claude_key_drafts: dict[str, str] = {}
+        self._pending_claude_writes: dict[str, tuple[Any, Any]] = {}
         # Live model catalogue: background threads only hand results back
         # through this queue; every Tk mutation happens in the 100ms drain.
         self._catalog_events: queue.SimpleQueue = queue.SimpleQueue()
@@ -924,6 +925,7 @@ class MonitorUI:
             live_base_url, live_model, live_auto,
             model_options=self.effective_claude_options(provider),
             live_subagent_model=live_subagent,
+            restore_optional_draft=True,
         )
 
     def effective_claude_options(self, provider: str):
@@ -1139,6 +1141,7 @@ class MonitorUI:
         # Never leave a drafted inference key reachable past this process.
         self._claude_key_drafts.clear()
         self._claude_drafts.clear()
+        self._pending_claude_writes.clear()
         if self._theme_poll_after is not None:
             self.root.after_cancel(self._theme_poll_after)
             self._theme_poll_after=None

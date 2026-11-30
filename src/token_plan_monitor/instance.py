@@ -23,7 +23,7 @@ class SingleInstance:
         self._file = None
 
     def acquire(self) -> bool:
-        if sys.platform == "darwin":
+        if sys.platform != "win32":
             return self._acquire_file_lock()
         if self._handle is not None:
             return self._owned
@@ -68,6 +68,9 @@ class SingleInstance:
         except BlockingIOError:
             handle.close()
             return False
+        except OSError:
+            handle.close()
+            raise
         self._file = handle
         self._owned = True
         return True

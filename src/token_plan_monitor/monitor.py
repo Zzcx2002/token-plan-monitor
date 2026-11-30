@@ -44,6 +44,7 @@ class UsageMonitor:
         self._source_alerts: dict[QuotaSource, dict[str, bool]] = {}
 
         self._lock = threading.RLock()
+        self._publish_lock = threading.RLock()
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -61,7 +62,7 @@ class UsageMonitor:
 
     def start(self) -> None:
         with self._lock:
-            if self._thread is not None:
+            if self._thread is not None and self._thread.is_alive():
                 return
             # A stop() before any start() leaves the stop flag set; a fresh
             # start always begins with a clean signal state.
@@ -261,6 +262,11 @@ class UsageMonitor:
             # The loop thread owns the client; release its session on exit.
             with self._lock:
                 self._retire_client()
+                if self._thread is threading.current_thread():
+                    self._thread = None
+                    self._in_flight = False
+                    self._pending = False
+                    self._next_run = None
 
     def _commit_snapshot(self, revision, temporary, path):
         # Serialize only the final rename with source switches. Encoding, I/O and
@@ -450,10 +456,12 @@ class UsageMonitor:
                     logger.exception("Alert notifier failed")
 
     def _publish(self) -> None:
-        if self.on_state is None:
-            return
-        state = self.get_state()
-        try:
-            self.on_state(state)
-        except Exception:
-            logger.exception("State listener failed")
+        with self._publish_lock:
+            listener = self.on_state
+            if listener is None:
+                return
+            state = self.get_state()
+            try:
+                listener(state)
+            except Exception:
+                logger.exception("State listener failed")

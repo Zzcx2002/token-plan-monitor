@@ -324,18 +324,23 @@ def parse_token_plan_windows(payload: Any) -> tuple[QuotaWindow, ...]:
     """
     if not isinstance(payload, dict):
         raise ParseError("Token Plan 用量响应格式无效")
-    discovered: dict[str, dict[str, float]] = {}
+    discovered: dict[str, dict[str, Any]] = {}
     for field, value in payload.items():
         match = WINDOW_FIELD_PATTERN.match(field)
         if match is None:
             continue
-        number = _optional_number(value)
-        if number is None:
-            continue
         count, unit, kind = match.groups()
+        if kind == "Percentage":
+            parsed_value: Any = _optional_number(value)
+            if parsed_value is None:
+                continue
+        else:
+            if value is None:
+                continue
+            parsed_value = value
         key = f"per{count}{unit}"
         window = discovered.setdefault(key, {"hours": float(int(count)) * UNIT_HOURS[unit]})
-        window["percentage" if kind == "Percentage" else "reset_time"] = number
+        window["percentage" if kind == "Percentage" else "reset_time"] = parsed_value
 
     windows: list[QuotaWindow] = []
     seen: set[str] = set()
@@ -347,14 +352,17 @@ def parse_token_plan_windows(payload: Any) -> tuple[QuotaWindow, ...]:
         if percentage is None:
             continue
         seen.add(mapped)
-        windows.append(
-            QuotaWindow(
-                kind=mapped,
-                # The API reports a usage ratio in [0, 1], not a percentage.
-                used_percent=percentage * 100.0,
-                reset_at=parse_reset_time(window.get("reset_time")),
+        try:
+            windows.append(
+                QuotaWindow(
+                    kind=mapped,
+                    # The API reports a usage ratio in [0, 1], not a percentage.
+                    used_percent=percentage * 100.0,
+                    reset_at=parse_reset_time(window.get("reset_time")),
+                )
             )
-        )
+        except ValueError as exc:
+            raise ParseError("Token Plan 用量数值无效") from exc
     return tuple(windows)
 
 
@@ -390,15 +398,18 @@ def parse_coding_plan_windows(instance: Any) -> tuple[QuotaWindow, ...]:
         # used value, so an unlimited/absent window is skipped entirely.
         if used is None or total is None or total <= 0:
             continue
-        windows.append(
-            QuotaWindow(
-                kind=kind,
-                used_percent=used / total * 100.0,
-                reset_at=parse_reset_time(quota_info.get(f"{prefix}QuotaNextRefreshTime")),
-                quota=total,
-                used=used,
+        try:
+            windows.append(
+                QuotaWindow(
+                    kind=kind,
+                    used_percent=used / total * 100.0,
+                    reset_at=parse_reset_time(quota_info.get(f"{prefix}QuotaNextRefreshTime")),
+                    quota=total,
+                    used=used,
+                )
             )
-        )
+        except ValueError as exc:
+            raise ParseError("Coding Plan 用量数值无效") from exc
     return tuple(windows)
 
 

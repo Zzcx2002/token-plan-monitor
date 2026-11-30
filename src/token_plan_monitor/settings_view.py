@@ -527,7 +527,11 @@ class SettingsDialog:
         self._fit()
 
     def _claude_feedback(self, text, tone="error") -> None:
+        if self.window is None or not self.window.winfo_exists():
+            return
         panel = self.claude_panel
+        if panel is None:
+            return
         label = panel.feedback
         styles = {"error": "CardError.TLabel", "ok": "CardSuccess.TLabel",
                   "warning": "CardWarning.TLabel", "neutral": "CardMuted.TLabel"}
@@ -571,43 +575,70 @@ class SettingsDialog:
                 self._claude_feedback(exc.message, "error")
                 return
             try:
-                document, had_comments = claude_code.read_document_at(settings_path)
+                document, had_comments, digest = claude_code.read_document_version(settings_path)
             except ClaudeConfigError as exc:
                 self._claude_feedback(
                     f"{exc.message}；原始文件未被修改，请先修复后重试。", "error"
                 )
                 return
-            patch = claude_code.compute_env_patch(request, document)
-            changes = claude_code.describe_changes(
-                request, patch, document, settings_path, had_comments
-            )
-            if not app.confirm_claude_write(changes):
-                self._claude_feedback("已取消，未改动 Claude 配置。", "neutral")
-                return
-            try:
-                result = claude_code.apply_request(request, settings_path)
-                # The vault now holds exactly the key written into the config,
-                # whether it came from the field or from a session draft.
-                app.storage.save_inference_key(request.api_key, provider)
-                app.inference_key = request.api_key
-                app._claude_key_drafts.pop(provider, None)
-                panel.entries["api_key"].delete(0, "end")
-                # The file we just wrote is now reality; drop the session draft
-                # so a later hand-edit of the endpoint outranks the cache.
-                app._claude_drafts.pop(provider, None)
-                applied = replace(prefs, base_url=request.base_url)
-                app.storage.save_claude_prefs(applied, provider)
-            except QueryError as exc:
-                # Covers ClaudeConfigError, CacheError and keyring failures.
-                self._claude_feedback(f"{exc.message}；请检查磁盘权限后重试。", "error")
-                return
+            pending = app._pending_claude_writes.get(provider)
+            if (
+                pending
+                and pending[0] == request
+                and pending[1].settings_path == settings_path
+                and pending[1].written_digest == digest
+            ):
+                result = pending[1]
+            else:
+                patch = claude_code.compute_env_patch(request, document)
+                changes = claude_code.describe_changes(
+                    request, patch, document, settings_path, had_comments
+                )
+                confirmed = app.confirm_claude_write(changes)
+                if self.window is None or not self.window.winfo_exists():
+                    return
+                if not confirmed:
+                    self._claude_feedback("已取消，未改动 Claude 配置。", "neutral")
+                    return
+                try:
+                    result = claude_code.apply_request(
+                        request, settings_path, expected_version=digest
+                    )
+                except QueryError as exc:
+                    self._claude_feedback(f"配置文件写入失败。{exc.message}", "error")
+                    return
+                app._pending_claude_writes[provider] = (request, result)
+
             notes = ["已新建配置" if result.created else "已更新配置"]
             if result.backup_path is not None:
                 notes.append(f"原文件已备份为 {result.backup_path.name}")
+            failures = []
+            try:
+                if app.storage.load_inference_key(provider) != request.api_key:
+                    app.storage.save_inference_key(request.api_key, provider)
+                app.inference_key = request.api_key
+                app._claude_key_drafts.pop(provider, None)
+                panel.entries["api_key"].delete(0, "end")
+            except QueryError as exc:
+                failures.append(f"{app.storage.credential_store_name}保存失败：{exc.message}")
+            try:
+                applied = replace(prefs, base_url=request.base_url)
+                if app.storage.load_claude_prefs(provider) != applied:
+                    app.storage.save_claude_prefs(applied, provider)
+            except QueryError as exc:
+                failures.append(f"本地偏好保存失败：{exc.message}")
             if not claude_code.mark_onboarding_completed(onboarding_path):
-                notes.append("未能合并 .claude.json 的引导标记（已跳过）")
-            notes.append("请重开 Claude Code 会话以确认生效")
-            self._claude_feedback("；".join(notes), "ok")
+                failures.append("未能合并 .claude.json 的引导标记（已跳过）")
+            if failures:
+                self._claude_feedback(
+                    "；".join(notes + failures + ["再次点击写入可重试未完成的步骤。"]),
+                    "warning",
+                )
+            else:
+                app._pending_claude_writes.pop(provider, None)
+                app._claude_drafts.pop(provider, None)
+                notes.append("请重开 Claude Code 会话以确认生效")
+                self._claude_feedback("；".join(notes), "ok")
         finally:
             app._applying_claude = False
 

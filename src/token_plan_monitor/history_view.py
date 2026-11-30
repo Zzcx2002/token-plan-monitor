@@ -271,7 +271,7 @@ class HistoryChart(tk.Canvas):
         )
         self.itemconfigure("crosshair", state="normal")
         lines = history_tooltip_lines(sample, self.unit_label)
-        self._show_tooltip(lines, crosshair_x, event.y_root)
+        self._show_tooltip(lines, int(self.winfo_rootx() + crosshair_x), event.y_root)
 
     def _show_tooltip(
         self, lines: tuple[str, ...], anchor_x: int, pointer_y: int

@@ -6,6 +6,7 @@ import math
 import os
 import sys
 import tempfile
+import threading
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
@@ -46,6 +47,42 @@ DEFAULT_DATA_DIR = data_directory()
 KEYRING_SERVICE = "TokenPlanMonitor"
 
 
+class _UnavailableKeyring:
+    """Fallback stub that refuses credential I/O instead of using plaintext."""
+
+    def __init__(self, reason: str):
+        self.reason = reason
+
+    def get_password(self, service: str, username: str) -> None:
+        raise RuntimeError(self.reason)
+
+    def set_password(self, service: str, username: str, value: str) -> None:
+        raise RuntimeError(self.reason)
+
+
+def _select_keyring_backend() -> tuple[Any, str]:
+    if sys.platform == "darwin":
+        from .macos.keychain import AtomicKeyring
+        return AtomicKeyring(), "macOS 钥匙串"
+    if sys.platform == "win32":
+        try:
+            from keyring.backends.Windows import WinVaultKeyring
+            return WinVaultKeyring(), "Windows 凭据管理器"
+        except Exception as exc:
+            return _UnavailableKeyring(f"Windows 凭据管理器不可用：{exc}"), "Windows 凭据管理器"
+    backend = keyring.get_keyring()
+    cls_name = type(backend).__name__.lower()
+    mod_name = type(backend).__module__.lower()
+    if (
+        "plaintext" in cls_name
+        or "null" in cls_name
+        or "fail" in cls_name
+        or "keyrings.alt" in mod_name
+    ):
+        return _UnavailableKeyring("当前系统未配置安全的系统凭据库"), "系统凭据库"
+    return backend, "系统凭据库"
+
+
 class Storage:
     def __init__(self, data_dir: Path | None = None, keyring_backend: Any = None):
         self.data_dir = data_dir or DEFAULT_DATA_DIR
@@ -55,15 +92,21 @@ class Storage:
         self.appearance_path = self.data_dir / "appearance.json"
         self.claude_path = self.data_dir / "claude.json"
         self.models_path = self.data_dir / "models.json"
+        self._io_lock = threading.RLock()
         # Explicitly select the OS backend: never silently use a plaintext plugin.
-        if keyring_backend is None and sys.platform == "darwin":
-            from .macos.keychain import AtomicKeyring
-            keyring_backend = AtomicKeyring()
-        self._keyring = keyring_backend if keyring_backend is not None else keyring
-        self.credential_store_name = "macOS 钥匙串" if sys.platform == "darwin" else "Windows 凭据管理器"
+        if keyring_backend is None:
+            self._keyring, self.credential_store_name = _select_keyring_backend()
+        else:
+            self._keyring = keyring_backend
+            self.credential_store_name = (
+                "macOS 钥匙串" if sys.platform == "darwin"
+                else "Windows 凭据管理器" if sys.platform == "win32"
+                else "系统凭据库"
+            )
 
     def load_window_size(self, name: str) -> tuple[float, float] | None:
-        value = (self._read_json(self.geometry_path) or {}).get(name)
+        with self._io_lock:
+            value = (self._read_json(self.geometry_path) or {}).get(name)
         if not isinstance(value, list) or len(value) != 2:
             return None
         if any(type(n) not in (int, float) or not math.isfinite(n) or n <= 0 for n in value):
@@ -71,18 +114,22 @@ class Storage:
         return float(value[0]), float(value[1])
 
     def save_window_size(self, name: str, size: tuple[float, float]) -> None:
-        values = self._read_json(self.geometry_path) or {}
-        values[name] = list(size)
-        self._write_json(self.geometry_path, values)
+        with self._io_lock:
+            values = self._read_json(self.geometry_path) or {}
+            values[name] = list(size)
+            self._write_json(self.geometry_path, values)
 
     def load_appearance(self) -> AppearancePreferences:
-        return AppearancePreferences.from_dict(self._read_json(self.appearance_path))
+        with self._io_lock:
+            return AppearancePreferences.from_dict(self._read_json(self.appearance_path))
 
     def save_appearance(self, preferences: AppearancePreferences) -> None:
-        self._write_json(self.appearance_path, preferences.to_dict())
+        with self._io_lock:
+            self._write_json(self.appearance_path, preferences.to_dict())
 
     def load_settings(self) -> Settings:
-        value = self._read_json(self.config_path)
+        with self._io_lock:
+            value = self._read_json(self.config_path)
         if value is None:
             return Settings()
         try:
@@ -94,13 +141,15 @@ class Storage:
             return Settings()
 
     def save_settings(self, settings: Settings) -> None:
-        self._write_json(
-            self.config_path,
-            {"schema_version": SCHEMA_VERSION, "settings": settings.to_dict()},
-        )
+        with self._io_lock:
+            self._write_json(
+                self.config_path,
+                {"schema_version": SCHEMA_VERSION, "settings": settings.to_dict()},
+            )
 
     def load_widget_preferences(self) -> WidgetPreferences:
-        value = self._read_json(self.widget_path)
+        with self._io_lock:
+            value = self._read_json(self.widget_path)
         if value is None:
             return WidgetPreferences()
         try:
@@ -111,10 +160,11 @@ class Storage:
             return WidgetPreferences()
 
     def save_widget_preferences(self, preferences: WidgetPreferences) -> None:
-        self._write_json(
-            self.widget_path,
-            {"schema_version": SCHEMA_VERSION, "widget": preferences.to_dict()},
-        )
+        with self._io_lock:
+            self._write_json(
+                self.widget_path,
+                {"schema_version": SCHEMA_VERSION, "widget": preferences.to_dict()},
+            )
 
     def snapshot_path(self, source: QuotaSource) -> Path:
         return self.data_dir / "snapshots" / source.provider / source.region / f"{source.account}.json"
@@ -157,20 +207,22 @@ class Storage:
         return self.data_dir / "history" / "assignments" / source.provider / f"{source.account}.json"
 
     def unassigned_history_count(self, source: QuotaSource) -> int:
-        if self._read_json(self._assignment_path(source)):
-            return 0
-        return len(self._legacy_rows(source))
+        with self._io_lock:
+            if self._read_json(self._assignment_path(source)):
+                return 0
+            return len(self._legacy_rows(source))
 
     def assign_legacy_history(self, source: QuotaSource, region: str) -> None:
         region = validate_region(source.provider, region)
-        path = self._assignment_path(source)
-        saved = self._read_json(path)
-        if saved is not None:
-            if saved.get("region") != region:
-                raise ConfigurationError("这批旧记录已归入其他地域")
-            return
-        if self._legacy_rows(source):
-            self._write_json(path, {"region": region})
+        with self._io_lock:
+            path = self._assignment_path(source)
+            saved = self._read_json(path)
+            if saved is not None:
+                if saved.get("region") != region:
+                    raise ConfigurationError("这批旧记录已归入其他地域")
+                return
+            if self._legacy_rows(source):
+                self._write_json(path, {"region": region})
 
     def _include_legacy(self, entries, source):
         assignment = self._read_json(self._assignment_path(source)) or {}
@@ -192,34 +244,35 @@ class Storage:
         clears it.
         """
         path = self.history_path(provider, region)
-        try:
-            entries = self._read_history(path)
-            last = next(
-                (item for item in reversed(entries) if item.account == entry.account),
-                None,
-            )
-            if should_append(last, entry):
-                path.parent.mkdir(parents=True, exist_ok=True)
-                with path.open("a+b") as handle:
-                    handle.seek(0, os.SEEK_END)
-                    if handle.tell() > 0:
-                        handle.seek(-1, os.SEEK_END)
-                        if handle.read(1) != b"\n":
-                            # A previous append died mid-row: terminate the torn
-                            # line so the new row never glues onto it.
-                            handle.write(b"\n")
-                    handle.write((entry.to_line() + "\n").encode("utf-8"))
-                    handle.flush()
-                    os.fsync(handle.fileno())
-                entries.append(entry)
-            # Pass the cap explicitly: prune's default binds at definition
-            # time in history.py and would ignore this module's value.
-            kept = prune(entries, entry.queried_at, max_rows=HISTORY_MAX_ROWS)
-            if len(kept) != len(entries):
-                self._write_history(path, kept)
-            return self._include_legacy(kept, QuotaSource(provider, region, entry.account))
-        except OSError as exc:
-            raise CacheError(f"无法写入用量历史：{path.name}") from exc
+        with self._io_lock:
+            try:
+                entries = self._read_history(path)
+                last = next(
+                    (item for item in reversed(entries) if item.account == entry.account),
+                    None,
+                )
+                if should_append(last, entry):
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    with path.open("a+b") as handle:
+                        handle.seek(0, os.SEEK_END)
+                        if handle.tell() > 0:
+                            handle.seek(-1, os.SEEK_END)
+                            if handle.read(1) != b"\n":
+                                # A previous append died mid-row: terminate the torn
+                                # line so the new row never glues onto it.
+                                handle.write(b"\n")
+                        handle.write((entry.to_line() + "\n").encode("utf-8"))
+                        handle.flush()
+                        os.fsync(handle.fileno())
+                    entries.append(entry)
+                # Pass the cap explicitly: prune's default binds at definition
+                # time in history.py and would ignore this module's value.
+                kept = prune(entries, entry.queried_at, max_rows=HISTORY_MAX_ROWS)
+                if len(kept) != len(entries):
+                    self._write_history(path, kept)
+                return self._include_legacy(kept, QuotaSource(provider, region, entry.account))
+            except OSError as exc:
+                raise CacheError(f"无法写入用量历史：{path.name}") from exc
 
     def load_history(
         self, provider: str, account: str | None = None, limit: int = 2000, *, region: str = DEFAULT_REGION
@@ -230,13 +283,14 @@ class Storage:
         not hide the healthy rows before it.
         """
         path = self.history_path(provider, region)
-        try:
-            entries = self._read_history(path, account)
-        except OSError as exc:
-            raise CacheError(f"无法读取用量历史：{path.name}") from exc
-        if account:
-            entries = self._include_legacy(entries, QuotaSource(provider, region, account))
-        return entries[-limit:] if limit > 0 else []
+        with self._io_lock:
+            try:
+                entries = self._read_history(path, account)
+            except OSError as exc:
+                raise CacheError(f"无法读取用量历史：{path.name}") from exc
+            if account:
+                entries = self._include_legacy(entries, QuotaSource(provider, region, account))
+            return entries[-limit:] if limit > 0 else []
 
     def _read_history(self, path: Path, account: str | None = None) -> list[HistoryEntry]:
         try:
@@ -262,22 +316,25 @@ class Storage:
     def _write_history(self, path: Path, entries: list[HistoryEntry]) -> None:
         # Unique temp name: a fixed ".tmp" would let concurrent writers (or a
         # crash leftover) clobber or block the rotation rewrite.
-        descriptor, temporary_name = tempfile.mkstemp(
-            dir=path.parent, prefix=f"{path.name}.", suffix=".tmp"
-        )
-        temporary = Path(temporary_name)
         try:
-            with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
-                for entry in entries:
-                    handle.write(entry.to_line() + "\n")
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(temporary, path)
-        except OSError as exc:
+            descriptor, temporary_name = tempfile.mkstemp(
+                dir=path.parent, prefix=f"{path.name}.", suffix=".tmp"
+            )
+            temporary = Path(temporary_name)
             try:
-                temporary.unlink(missing_ok=True)
-            except OSError:
-                pass
+                with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
+                    for entry in entries:
+                        handle.write(entry.to_line() + "\n")
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(temporary, path)
+            except BaseException:
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                raise
+        except OSError as exc:
             raise CacheError(f"无法写入用量历史：{path.name}") from exc
 
     def load_credentials(self, provider: str = DEFAULT_PROVIDER) -> Credentials | None:
@@ -344,7 +401,8 @@ class Storage:
             raise ConfigurationError(f"无法保存到{self.credential_store_name}") from exc
 
     def load_claude_prefs(self, provider: str) -> ClaudeProviderPrefs:
-        value = self._read_json(self.claude_path)
+        with self._io_lock:
+            value = self._read_json(self.claude_path)
         if value is None:
             return ClaudeProviderPrefs()
         try:
@@ -360,14 +418,15 @@ class Storage:
 
     def save_claude_prefs(self, prefs: ClaudeProviderPrefs, provider: str) -> None:
         get_provider(provider)  # reject an unknown id before touching the file
-        stored = self._read_json(self.claude_path) or {}
-        existing = stored.get("providers")
-        providers = dict(existing) if isinstance(existing, dict) else {}
-        providers[provider] = prefs.to_dict()
-        self._write_json(
-            self.claude_path,
-            {"schema_version": SCHEMA_VERSION, "providers": providers},
-        )
+        with self._io_lock:
+            stored = self._read_json(self.claude_path) or {}
+            existing = stored.get("providers")
+            providers = dict(existing) if isinstance(existing, dict) else {}
+            providers[provider] = prefs.to_dict()
+            self._write_json(
+                self.claude_path,
+                {"schema_version": SCHEMA_VERSION, "providers": providers},
+            )
 
     def load_model_catalog(self, provider: str) -> tuple[str, ...]:
         """Cached live model ids for a provider; empty when absent or corrupt.
@@ -376,7 +435,8 @@ class Storage:
         this lives in a plain JSON file. A malformed cache is ignored, never
         repaired by writing: the caller refetches and overwrites it.
         """
-        value = self._read_json(self.models_path)
+        with self._io_lock:
+            value = self._read_json(self.models_path)
         if value is None:
             return ()
         try:
@@ -403,14 +463,15 @@ class Storage:
 
     def save_model_catalog(self, provider: str, ids: tuple[str, ...]) -> None:
         get_provider(provider)  # reject an unknown id before touching the file
-        stored = self._read_json(self.models_path) or {}
-        existing = stored.get("providers")
-        providers = dict(existing) if isinstance(existing, dict) else {}
-        providers[provider] = {"ids": list(ids)}
-        self._write_json(
-            self.models_path,
-            {"schema_version": SCHEMA_VERSION, "providers": providers},
-        )
+        with self._io_lock:
+            stored = self._read_json(self.models_path) or {}
+            existing = stored.get("providers")
+            providers = dict(existing) if isinstance(existing, dict) else {}
+            providers[provider] = {"ids": list(ids)}
+            self._write_json(
+                self.models_path,
+                {"schema_version": SCHEMA_VERSION, "providers": providers},
+            )
 
     def _read_json(self, path: Path) -> dict[str, Any] | None:
         try:
@@ -446,7 +507,7 @@ class Storage:
                     os.fsync(handle.fileno())
                 if commit(temporary, path) is False:
                     temporary.unlink()
-            except OSError:
+            except BaseException:
                 try:
                     temporary.unlink(missing_ok=True)
                 except OSError:

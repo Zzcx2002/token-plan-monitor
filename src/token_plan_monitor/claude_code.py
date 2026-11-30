@@ -129,7 +129,9 @@ def url_transport_error(parsed: SplitResult) -> str | None:
     policy: the key never leaves over plaintext HTTP or to a host smuggled in
     through userinfo.
     """
-    if parsed.scheme != "https" and parsed.hostname not in ("localhost", "127.0.0.1"):
+    if parsed.scheme != "https" and not (
+        parsed.scheme == "http" and parsed.hostname in ("localhost", "127.0.0.1")
+    ):
         return "Base URL 必须使用 https（本机调试可用 http://localhost）"
     if "@" in parsed.netloc:
         # Everything before the @ is userinfo, not the host. A URL like
@@ -312,9 +314,15 @@ def strip_jsonc(text: str) -> str:
             continue
         if char == "/" and nxt == "*":
             index += 2
-            while index < length - 1 and not (text[index] == "*" and text[index + 1] == "/"):
+            closed = False
+            while index < length - 1:
+                if text[index] == "*" and text[index + 1] == "/":
+                    index += 2
+                    closed = True
+                    break
                 index += 1
-            index += 2
+            if not closed:
+                raise ClaudeConfigError("JSON 块注释未闭合（缺少 */）")
             continue
         uncommented.append(char)
         index += 1
@@ -509,18 +517,26 @@ def backup_file(path: Path, now: float) -> Path | None:
     if not path.exists():
         return None
     target = path.with_name(f"{path.name}.bak.{int(now)}")
-    temporary = path.with_name(f"{target.name}.tmp")
+    temporary: Path | None = None
     try:
         payload = path.read_bytes()
-        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        descriptor, temporary_name = tempfile.mkstemp(
+            dir=path.parent, prefix=f"{target.name}.", suffix=".tmp"
+        )
+        temporary = Path(temporary_name)
         with os.fdopen(descriptor, "wb") as handle:
             handle.write(payload)
-        os.chmod(temporary, 0o600)     # the create mode is masked by the umask
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temporary, 0o600)
         os.replace(temporary, target)
         os.chmod(target, 0o600)        # belt and braces, mirroring the writer above
-    except OSError as exc:
-        _discard(temporary)
-        raise ClaudeConfigError(f"无法备份 {path.name}") from exc
+    except BaseException as exc:
+        if temporary is not None:
+            _discard(temporary)
+        if isinstance(exc, OSError):
+            raise ClaudeConfigError(f"无法备份 {path.name}") from exc
+        raise
     _tighten_legacy_backups(path)
     _prune_old_backups(path)
     return target
@@ -624,7 +640,7 @@ def apply_request(
     # A confirmed retry can recover after a restart without replacing an
     # already-correct file or making a backup of the same key again.
     unchanged = expected_version is not None and document == merged and not had_comments
-    if unchanged:
+    if unchanged and os.name == "posix":
         try:
             unchanged = not (settings_path.stat().st_mode & 0o077)
         except OSError as exc:

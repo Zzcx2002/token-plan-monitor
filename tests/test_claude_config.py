@@ -680,3 +680,29 @@ def test_normalize_base_url_rejects_cross_provider_official_hosts():
     assert cc.normalize_base_url("https://proxy.example.com/apps/anthropic", provider="volcengine") == (
         "https://proxy.example.com/apps/anthropic", None
     )
+
+
+def test_url_transport_error_rejects_non_http_local_schemes():
+    from urllib.parse import urlsplit
+
+    assert cc.url_transport_error(urlsplit("ftp://localhost/apps/anthropic")) is not None
+    assert cc.url_transport_error(urlsplit("file://127.0.0.1/apps/anthropic")) is not None
+    assert cc.url_transport_error(urlsplit("http://localhost:8080/apps/anthropic")) is None
+    assert cc.url_transport_error(urlsplit("https://example.com/apps/anthropic")) is None
+
+
+def test_strip_jsonc_rejects_unterminated_block_comment():
+    with pytest.raises(cc.ClaudeConfigError):
+        cc.strip_jsonc('{"env": {}}\n/* unclosed comment')
+
+
+def test_backup_file_uses_unique_temp_and_leaves_no_tmp(tmp_path):
+    import os
+    settings = tmp_path / "settings.json"
+    settings.write_text('{"env": {"ANTHROPIC_AUTH_TOKEN": "secret"}}\n', encoding="utf-8")
+    backup = cc.backup_file(settings, 12345.0)
+    assert backup is not None and backup.exists()
+    assert backup.read_text(encoding="utf-8") == settings.read_text(encoding="utf-8")
+    assert list(tmp_path.glob("*.tmp")) == []
+    if os.name == "posix":
+        assert (backup.stat().st_mode & 0o077) == 0

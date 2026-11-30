@@ -148,24 +148,29 @@ def fetch_model_ids(
     empty body all raise ModelCatalogError so the caller can fall back.
     """
     url = models_url_for(base_url)
+    owned_session = session is None
     http = session if session is not None else requests.Session()
     try:
-        response = http.get(
-            url,
-            headers={"Authorization": f"Bearer {api_key}"},
-            timeout=timeout,
-            # A redirect could forward the Bearer key to another host; the
-            # control-plane clients already refuse redirects for this reason.
-            allow_redirects=False,
-        )
-    except requests.RequestException as exc:
-        raise ModelCatalogError("无法连接模型列表接口") from exc
-    if response.status_code != 200:
-        raise ModelCatalogError(f"模型列表接口返回 HTTP {response.status_code}")
-    try:
-        payload = response.json()
-    except ValueError as exc:
-        raise ModelCatalogError("模型列表响应不是有效 JSON") from exc
+        try:
+            response = http.get(
+                url,
+                headers={"Authorization": f"Bearer {api_key}"},
+                timeout=timeout,
+                # A redirect could forward the Bearer key to another host; the
+                # control-plane clients already refuse redirects for this reason.
+                allow_redirects=False,
+            )
+        except requests.RequestException as exc:
+            raise ModelCatalogError("无法连接模型列表接口") from exc
+        if response.status_code != 200:
+            raise ModelCatalogError(f"模型列表接口返回 HTTP {response.status_code}")
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise ModelCatalogError("模型列表响应不是有效 JSON") from exc
+    finally:
+        if owned_session:
+            http.close()
     ids = parse_model_ids(payload)
     if not ids:
         raise ModelCatalogError("模型列表为空")

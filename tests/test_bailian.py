@@ -438,3 +438,19 @@ def test_repeated_401_invalidates_rejected_token_and_403_does_not_renew():
     with pytest.raises(AuthenticationError):
         client._console_call("test", {})
     assert len(session.calls) == 2
+
+
+def test_token_plan_accepts_iso8601_reset_time_and_rejects_overflow():
+    windows = parse_token_plan_windows({
+        "per5HourPercentage": 0.25,
+        "per5HourResetTime": "2026-11-02T12:00:00Z",
+    })
+    assert len(windows) == 1
+    assert windows[0].used_percent == 25.0
+    assert windows[0].reset_at == datetime(2026, 11, 2, 12, 0, tzinfo=UTC)
+    with pytest.raises(ParseError):
+        parse_token_plan_windows({"per5HourPercentage": 1e308})
+    with pytest.raises(ParseError):
+        parse_coding_plan_windows({
+            "codingPlanQuotaInfo": {"per5HourUsedQuota": 1e308, "per5HourTotalQuota": 1e-10}
+        })

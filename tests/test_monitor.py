@@ -977,3 +977,69 @@ def test_interval_change_rearms_idle_deadline_and_refreshes_when_due(tmp_path):
         wait_for(lambda: len(calls) == 2 and not monitor.get_state().is_refreshing)
     finally:
         monitor.stop()
+
+
+def test_publish_is_serialized_and_safe_when_cleared(tmp_path):
+    storage = configured_storage(tmp_path)
+    published = []
+    entered = threading.Event()
+    release = threading.Event()
+
+    def slow_listener(state):
+        if len(published) == 0:
+            entered.set()
+            release.wait(timeout=2.0)
+        published.append(state.revision)
+
+    monitor = UsageMonitor(storage, client_factory=lambda *_: type("C", (), {"query": lambda self: snapshot()})(), on_state=slow_listener)
+    try:
+        with monitor._lock:
+            monitor._state = monitor._state.__class__(revision=0)
+        t1 = threading.Thread(target=monitor._publish)
+        t1.start()
+        assert entered.wait(timeout=2.0)
+        with monitor._lock:
+            monitor._state = monitor._state.__class__(revision=1)
+        t2 = threading.Thread(target=monitor._publish)
+        t2.start()
+        time.sleep(0.05)
+        release.set()
+        t1.join(timeout=2.0)
+        t2.join(timeout=2.0)
+        assert published == [0, 1]
+        monitor.on_state = None
+        monitor._publish()
+    finally:
+        release.set()
+        monitor.stop()
+
+
+def test_start_restarts_after_stop_timeout(tmp_path):
+    storage = configured_storage(tmp_path)
+    in_query = threading.Event()
+    release_query = threading.Event()
+    calls = []
+
+    class SlowClient:
+        def query(self):
+            calls.append(1)
+            in_query.set()
+            release_query.wait(timeout=2.0)
+            return snapshot()
+
+    monitor = UsageMonitor(storage, client_factory=lambda *_: SlowClient())
+    try:
+        monitor.start()
+        assert in_query.wait(timeout=2.0)
+        old_thread = monitor._thread
+        monitor.stop(timeout=0.01)
+        assert old_thread is not None and old_thread.is_alive()
+        release_query.set()
+        old_thread.join(timeout=2.0)
+        assert not old_thread.is_alive()
+        monitor.start()
+        assert monitor._thread is not None and monitor._thread.is_alive()
+        wait_for(lambda: len(calls) >= 2)
+    finally:
+        release_query.set()
+        monitor.stop()

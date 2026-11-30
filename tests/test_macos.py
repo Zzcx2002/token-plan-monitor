@@ -631,3 +631,15 @@ def test_dmg_and_checksum_rebuild_together(tmp_path, monkeypatch):
     with pytest.raises(OSError):
         build_macos.build_disk_image(tmp_path, image)
     assert (image.read_bytes(), checksum.read_bytes()) == previous
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS AppKit only")
+def test_chart_view_tracking_area_includes_mouse_entered_and_exited():
+    import AppKit
+    from token_plan_monitor.macos.chart import ChartView
+
+    view = ChartView.alloc().initWithFrame_(AppKit.NSMakeRect(0, 0, 320, 180))
+    view.updateTrackingAreas()
+    areas = list(view.trackingAreas())
+    assert len(areas) == 1
+    assert (areas[0].options() & AppKit.NSTrackingMouseEnteredAndExited) != 0
