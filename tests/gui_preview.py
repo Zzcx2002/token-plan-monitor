@@ -39,6 +39,26 @@ class FakeMonitor:
     def request_refresh(self):
         return None
 
+    def update_configuration(self, settings, credentials, *, query=False):
+        self.state = MonitorViewState(
+            status="empty", is_refreshing=True, provider=settings.provider,
+            region=settings.region, revision=self.state.revision + 1,
+            attempt_id=self.state.attempt_id, alert_threshold_percent=settings.alert.threshold_percent,
+        )
+        return self.state.revision, self.state.attempt_id
+
+    def update_preferences(self, settings):
+        self.state = replace(self.state, alert_threshold_percent=settings.alert.threshold_percent)
+
+    def finish_query(self, error=None):
+        self.state = replace(
+            self.state, status="error" if error else "ok", is_refreshing=False,
+            error=error, error_category="authentication" if error else None,
+            snapshot=None if error else snapshot("agent_plan"),
+            attempt_id=self.state.attempt_id + 1,
+        )
+        return self.state
+
     def stop(self):
         return None
 

@@ -6,6 +6,7 @@ import json
 import sys
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from math import isclose
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -15,22 +16,27 @@ import Foundation as F
 import Quartz
 from PyObjCTools import AppHelper
 
+from ..appearance import (
+    CARD_RING_SIZE, DETAIL_RING_SIZE, QUOTA_STYLE_LABEL, RING_ACTION_HEIGHT, RING_CARD_FOOTER_INSET,
+    RING_CARD_MARGIN, RING_CARD_MIN_HEIGHT, RING_CARD_VALUE_WIDTH, RING_DETAIL_MAX_HEIGHT, ring_card_layout,
+)
 from ..history import HistoryEntry, account_fingerprint
 from ..history_chart import Y_AXIS_WIDTH, build_chart, x_scale
 from ..model_catalog import ModelCatalogError
 from ..models import (
-    AlertSettings, CARD_MIN_HEIGHT, Credentials, MonitorViewState, QuotaWindow,
+    AlertSettings, CARD_MIN_HEIGHT, CARD_MIN_WIDTH, CacheError, Credentials, MonitorViewState, QuotaWindow,
     UsageSnapshot,
 )
-from ..presentation import card_title, format_datetime, history_table_time
+from ..presentation import card_title, display_remaining, format_datetime, history_table_time
 from ..providers import get_provider
 from ..storage import Storage
 from ..trends import trends_for_snapshot
 from . import theme as T
+from .quota_ring import QuotaRing
 from .ui import (
     DESKTOP_CARD_BEHAVIOR, DESKTOP_CARD_LEVEL, FLOATING_CARD_BEHAVIOR,
     HISTORY_HEIGHT, HISTORY_MIN_HEIGHT, HISTORY_WIDTH, SETTINGS_MAX_HEIGHT,
-    SETTINGS_WIDTH, MonitorUI, status_presentation,
+    SETTINGS_MIN_HEIGHT, SETTINGS_WIDTH, MonitorUI, status_presentation,
 )
 
 
@@ -146,6 +152,10 @@ def states():
             QuotaWindow("five_hour", 92, now + timedelta(hours=4), 100, 92)
             if w.kind == "five_hour" else w for w in ok.snapshot.windows))),
         "trend": trend,
+        "cached": replace(trend, snapshot_from_cache=True),
+        "expired": replace(trend, snapshot=replace(trend.snapshot, windows=(
+            replace(trend.snapshot.windows[0], reset_at=now - timedelta(minutes=1)),
+            *trend.snapshot.windows[1:]))),
         "trend_percent_only": trend_percent_only,
         "history_agent": with_history(ok),
         "history_percent_only": with_history(bailian_token, patterns={"monthly": "rise"}),
@@ -165,7 +175,7 @@ def states():
         "unconfigured": MonitorViewState(status="unconfigured"),
         "error": MonitorViewState(status="error", error="AK/SK 鉴权失败，请检查凭据和系统时间。", error_category="authentication"),
         "long": replace(ok, status="stale", snapshot=replace(snapshot, plan_name="套餐名称用于验证自动换行 " * 12),
-                        error="错误详情用于验证小屏幕下的滚动和完整显示。" * 30, error_category="network"),
+                        error="错误详情用于验证小屏幕下的滚动和完整显示。" * 60, error_category="network"),
         "limits": replace(ok, snapshot=replace(snapshot, windows=(
             QuotaWindow("five_hour", 0), QuotaWindow("weekly", 100), QuotaWindow("monthly", 95)))),
         "missing": replace(ok, snapshot=replace(snapshot, windows=(QuotaWindow("weekly", 40),))),
@@ -190,8 +200,23 @@ class FakeMonitor:
             self.on_state(self.state)
     def refresh_if_due(self):
         pass
-    def update_configuration(self, settings, credentials):
+    def update_configuration(self, settings, credentials, *, query=False):
+        self.state = replace(self.state, status="empty", snapshot=None, is_refreshing=True,
+                             provider=settings.provider, region=settings.region,
+                             revision=self.state.revision + 1)
         self.request_refresh()
+        return self.state.revision, self.state.attempt_id
+
+    def update_preferences(self, settings):
+        pass
+
+    def finish_query(self, *, error=None):
+        result = states()["bailian_token" if self.state.provider == "bailian" else "agent"]
+        self.state = replace(self.state, status="error" if error else "ok",
+                             error=error, error_category="authentication" if error else None,
+                             snapshot=None if error else result.snapshot, is_refreshing=False,
+                             attempt_id=self.state.attempt_id + 1)
+        self.on_state(self.state)
 
 
 def collect_texts(view):
@@ -242,6 +267,45 @@ def settings_bitmap(ui):
     return root, bitmap, bitmap.pixelsWide() / root.bounds().size.width
 
 
+def assert_centered_field(ui, key, sample, *, scrolls=False):
+    field, well = ui.fields[key], ui.field_wells[key]
+    root = ui.settings_body
+    original = field.stringValue()
+    ui.settings.makeFirstResponder_(ui.settings_tabs)
+    field.setStringValue_(sample)
+    ui.reveal_setting(well)
+    well_bounds = well.convertRect_toView_(well.bounds(), root)
+    display_line = field.convertRect_toView_(
+        field.cell().drawingRectForBounds_(field.bounds()), root)
+    middle = F.NSMidY(well_bounds)
+    assert abs(F.NSMidY(display_line) - middle) <= 1, (key, display_line, well_bounds)
+
+    # The well's padding should hit the same native editor as its text.
+    parent = well.superview()
+    padding = well.convertPoint_toView_(F.NSMakePoint(30, 4), parent.superview())
+    assert parent.hitTest_(padding) == well, key
+    well.mouseDown_(None)
+    editor = field.currentEditor()
+    assert editor is not None and ui.settings.firstResponder() == editor, key
+    layout = editor.layoutManager()
+    layout.ensureLayoutForTextContainer_(editor.textContainer())
+    if sample:
+        line, _ = layout.lineFragmentRectForGlyphAtIndex_effectiveRange_(0, None)
+    else:
+        line = layout.extraLineFragmentRect()
+    line.origin.y += editor.textContainerOrigin().y
+    edit_line = editor.convertRect_toView_(line, root)
+    assert abs(F.NSMidY(edit_line) - middle) <= 1, (key, edit_line, well_bounds)
+    assert abs(F.NSMidY(edit_line) - F.NSMidY(display_line)) <= 1, (key, edit_line, display_line)
+    if scrolls:
+        end = F.NSMakeRange(len(sample), 0)
+        editor.setSelectedRange_(end)
+        editor.scrollRangeToVisible_(end)
+        assert editor.visibleRect().origin.x > 0, (key, editor.visibleRect())
+    ui.settings.makeFirstResponder_(ui.settings_tabs)
+    field.setStringValue_(original)
+
+
 def assert_ring_drawn(ui, key):
     """Lighting a well changes exactly that well's edge, and nothing else.
 
@@ -253,7 +317,7 @@ def assert_ring_drawn(ui, key):
     color. Which rows *should* be lit is assert_focus_matches_key_state's job and
     the unit tests; this proves what lighting looks like.
     """
-    wells = ui.field_wells
+    wells = {name: well for name, well in ui.field_wells.items() if well.superview() == ui.settings_body}
     for well in wells.values():
         well.set_focused(False)
     root, bitmap, scale = settings_bitmap(ui)
@@ -341,6 +405,11 @@ def capture(window, path):
         raise RuntimeError(f"Could not save {path}")
 
 
+def key_event(window, key, code):
+    return A.NSEvent.keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode_(
+        A.NSEventTypeKeyDown, F.NSMakePoint(0, 0), 0, 0, window.windowNumber(), None, key, key, False, code)
+
+
 class FakeMouseEvent:
     def __init__(self, location):
         self.location = location
@@ -425,6 +494,143 @@ def check_card_modes(ui, storage):
     assert storage.load_widget_preferences() == ui.preferences
 
 
+def check_quota_rings(ui, storage, artifacts):
+    scenarios = states()
+    limits = scenarios["limits"]
+    windows = limits.snapshot.windows
+    edges = replace(limits, snapshot=replace(limits.snapshot, windows=(
+        windows[0], replace(windows[1], used_percent=75), replace(windows[2], used_percent=104))))
+    ui.render(edges)
+    ui.show_details()
+    ui.details_expanded.clear()
+    ui.command("quota-detail:weekly")
+    assert ui.details.firstResponder().identifier() == "quota-detail:weekly"
+
+    frame = ui.card.frame()
+    ui.card.setFrame_display_(F.NSMakeRect(frame.origin.x, frame.origin.y, CARD_MIN_WIDTH, CARD_MIN_HEIGHT), True)
+    ui.clamp_and_save_card()
+    if ui.settings.isVisible():
+        ui.close_settings()
+    ui.open_settings("preferences")
+    refreshes = ui.monitor.refresh_count
+    original = storage.load_appearance()
+    assert ui.quota_style_popup.accessibilityLabel() == QUOTA_STYLE_LABEL
+    assert ui.quota_style_popup.titleOfSelectedItem() == "默认"
+    ui.quota_style_popup.selectItemWithTitle_("圆环")
+    assert ui.quota_style == "default"
+    ui.close_settings()
+    ui.open_settings("preferences")
+    assert ui.quota_style_popup.titleOfSelectedItem() == "默认"
+    assert storage.load_appearance() == original
+
+    ui.quota_style_popup.selectItemWithTitle_("圆环")
+    save_appearance = storage.save_appearance
+
+    def fail_save(preferences):
+        raise CacheError("无法写入外观偏好")
+
+    storage.save_appearance = fail_save
+    try:
+        ui.save_button.performClick_(None)
+        assert ui.setting_error.stringValue() == "无法写入外观偏好"
+        assert ui.quota_style == "default"
+        assert storage.load_appearance() == original
+    finally:
+        storage.save_appearance = save_appearance
+    ui.save_button.performClick_(None)
+    assert ui.setting_error.stringValue() == "偏好已保存"
+    assert ui.quota_style == "ring"
+    assert storage.load_appearance() == replace(original, quota_style="ring")
+    assert ui.card.frame().size.height == ui.card.contentMinSize().height == RING_CARD_MIN_HEIGHT
+    assert storage.load_widget_preferences().height == RING_CARD_MIN_HEIGHT
+    assert ui.details_expanded == {"weekly"}
+    assert ui.details.firstResponder().identifier() == "quota-detail:weekly"
+    capture(ui.settings, artifacts / "settings-quota-style.png")
+    ui.close_settings()
+    capture(ui.card, artifacts / "card-quota-rings.png")
+    capture(ui.details, artifacts / "details-quota-rings.png")
+
+    two_windows = replace(edges, snapshot=replace(edges.snapshot, windows=edges.snapshot.windows[:2]))
+    for state in (edges, limits, two_windows, scenarios["bailian_token"], scenarios["alert_low"],
+                  scenarios["trend"], scenarios["expired"], scenarios["stale"], scenarios["unconfigured"]):
+        ui.render(state)
+        ui.details.displayIfNeeded()
+        ui.card.displayIfNeeded()
+        children = ui.details_scroll.documentView().subviews()
+        detail_rings = [child for child in children if isinstance(child, QuotaRing)]
+        assert not any(isinstance(child, A.NSProgressIndicator) for child in children)
+        readings = ui.display.readings
+        assert len(detail_rings) == len(readings)
+        assert sum(not item.isHidden() for item in ui.card_rings.values()) == len(readings)
+        assert_card_refresh_layout(ui)
+        size = ui.card_view.bounds().size
+        layout = ring_card_layout(size.width, size.height, len(readings))
+        assert abs(F.NSMidY(ui.card_updated.frame()) - layout.footer_center) <= 2
+        for reading, detail, center in zip(readings, detail_rings, layout.centers):
+            ring = ui.card_rings[reading.kind]
+            assert ring.frame().size.width == CARD_RING_SIZE
+            assert detail.frame().size.width == DETAIL_RING_SIZE
+            assert isclose(F.NSMidX(ring.frame()), center)
+            disclosure = next(view for view in children
+                              if view.identifier() == f"quota-detail:{reading.kind}")
+            assert disclosure.frame().size.height == RING_ACTION_HEIGHT
+            assert isclose(F.NSMidY(detail.frame()), F.NSMidY(disclosure.frame()))
+            for indicator in (detail, ring):
+                percent = display_remaining(reading.window)
+                assert isclose(indicator._fill.strokeEnd(), percent / 100, abs_tol=1e-6), (
+                    reading.kind, percent, indicator._fill.strokeEnd())
+                assert indicator._fill.isHidden() == (percent == 0)
+            value = ui.card_values[reading.kind]
+            assert value.stringValue() == reading.value
+            assert value.accessibilityLabel().endswith("剩余容量")
+            assert isclose(F.NSMidX(value.frame()), F.NSMidX(ring.frame()))
+            assert abs(F.NSMidY(value.frame()) - F.NSMidY(ring.frame())) <= 3
+            measured = value.attributedStringValue().size()
+            assert measured.width <= RING_CARD_VALUE_WIDTH, (reading.value, measured.width)
+            assert F.NSMaxY(ui.card_risks[reading.kind].frame()) <= ui.card_refresh_button.frame().origin.y
+    compact_frame = ui.card.frame()
+    ui.card.setFrame_display_(F.NSMakeRect(compact_frame.origin.x, compact_frame.origin.y, 520, 208), True)
+    ui.render(scenarios["stale"])
+    assert ui.card_titles["weekly"].frame().size.width == 104
+    assert F.NSMidX(ui.card_rings["weekly"].frame()) == 260
+    assert_card_refresh_layout(ui)
+    capture(ui.card, artifacts / "card-quota-rings-wide.png")
+    ui.card.setFrame_display_(compact_frame, True)
+    ui.render(edges)
+
+    restored = MonitorUI(FakeMonitor(edges), Storage(storage.data_dir, MemoryKeyring()))
+    try:
+        restored.create_card()
+        assert restored.quota_style == "ring"
+        assert restored.card.frame().size.height == RING_CARD_MIN_HEIGHT
+        assert not restored.card_rings["weekly"].isHidden()
+        restored.show_details()
+        height = restored.details.contentView().bounds().size.height
+        assert 360 <= height <= RING_DETAIL_MAX_HEIGHT
+        capture(restored.details, artifacts / "details-quota-rings-compact.png")
+        restored.details.setContentSize_(F.NSMakeSize(520, 500))
+        restored.details.orderOut_(None)
+        restored.show_details()
+        assert restored.details.contentView().bounds().size.height == 500
+    finally:
+        if restored.details is not None:
+            restored.details.orderOut_(None)
+        restored.card.orderOut_(None)
+        restored.card.close()
+        ui.app.setDelegate_(ui.actions)
+
+    ui.open_settings("preferences")
+    assert ui.quota_style_popup.titleOfSelectedItem() == "圆环"
+    ui.quota_style_popup.selectItemWithTitle_("默认")
+    ui.save_button.performClick_(None)
+    assert ui.card.contentMinSize().height == CARD_MIN_HEIGHT
+    assert ui.card.frame().size.height == RING_CARD_MIN_HEIGHT
+    assert all(ring.isHidden() for ring in ui.card_rings.values())
+    assert any(isinstance(view, A.NSProgressIndicator) for view in ui.details_scroll.documentView().subviews())
+    assert ui.monitor.refresh_count == refreshes
+    ui.close_settings()
+
+
 def card_hit_test(ui, point):
     native_point = ui.card_view.convertPoint_toView_(point, ui.card_view.superview())
     return ui.card_view.hitTest_(native_point)
@@ -432,7 +638,6 @@ def card_hit_test(ui, point):
 
 def card_refresh_probe_points(ui):
     button = ui.card_refresh_button
-    frame = button.frame()
     hit = button.hitFrame()
     x, y, width, height = hit.origin.x, hit.origin.y, hit.size.width, hit.size.height
     cx, cy = x + width / 2, y + height / 2
@@ -448,17 +653,9 @@ def card_refresh_probe_points(ui):
     # The old implementation exposed this vertically mirrored area instead of the visible button.
     card_height = ui.card_view.bounds().size.height
     outside.append(F.NSMakePoint(cx, card_height - cy))
-    # All four transparent corners remain inside the native frame but outside the bezel.
-    for px in (frame.origin.x + 1, frame.origin.x + frame.size.width - 1):
-        for py in (frame.origin.y + 1, frame.origin.y + frame.size.height - 1):
-            outside.append(F.NSMakePoint(px, py))
-    fx, fy = frame.origin.x, frame.origin.y
-    fw, fh = frame.size.width, frame.size.height
-    fcx, fcy = fx + fw / 2, fy + fh / 2
-    outside.extend((
-        F.NSMakePoint(fx - 0.5, fcy), F.NSMakePoint(fx + fw + 0.5, fcy),
-        F.NSMakePoint(fcx, fy - 0.5), F.NSMakePoint(fcx, fy + fh + 0.5),
-    ))
+    for px in (x + 1, x + width - 1):
+        for py in (y + 1, y + height - 1):
+            inside.append(F.NSMakePoint(px, py))
     for label in (ui.card_updated,):
         bounds = label.frame()
         outside.append(F.NSMakePoint(
@@ -473,11 +670,11 @@ def assert_card_refresh_layout(ui):
     frame = button.frame()
     hit = button.hitFrame()
     size = ui.card_view.bounds().size
-    assert (frame.size.width, frame.size.height) == (32, 32)
-    assert (hit.size.width, hit.size.height) == (20, 20)
-    assert (hit.origin.x, hit.origin.y) == (frame.origin.x + 6, frame.origin.y + 6)
-    assert round(size.width - frame.origin.x - frame.size.width) == 12
-    assert round(size.height - frame.origin.y - frame.size.height) == 12
+    assert frame.size.width >= 32 and frame.size.height >= 32
+    assert hit == frame
+    right, bottom = (RING_CARD_MARGIN, RING_CARD_FOOTER_INSET) if ui.quota_style == "ring" else (12, 12)
+    assert round(size.width - frame.origin.x - frame.size.width) == right
+    assert round(size.height - frame.origin.y - frame.size.height) == bottom
     inside, outside = card_refresh_probe_points(ui)
     for point in inside:
         assert card_hit_test(ui, point) == button
@@ -497,7 +694,7 @@ def assert_card_refresh_layout(ui):
     assert ui.card_view._edges_at(corner) == frozenset({"right", "bottom"})
     for label in (ui.card_updated,):
         assert label.frame().origin.x + label.frame().size.width <= frame.origin.x
-    expected_tip = "连接账号" if ui.state.status == "unconfigured" else ("正在刷新…" if not button.isEnabled() else "立即刷新")
+    expected_tip = ui.display.action
     assert button.toolTip() == expected_tip
     assert button.view_stringForToolTip_point_userData_(
         button, 0, F.NSMakePoint(0, 0), None,
@@ -536,10 +733,10 @@ def assert_details_width(ui):
     assert abs(document.frame().size.width - expected_width) < 0.01
     content_width = max(1, expected_width - 48)
     for view in document.subviews():
-        if isinstance(view, (A.NSTextField, A.NSProgressIndicator)):
+        frame = view.frame()
+        assert frame.origin.x >= 0 and F.NSMaxX(frame) <= expected_width + 0.01
+        if isinstance(view, A.NSProgressIndicator):
             assert abs(view.frame().size.width - content_width) < 0.01
-        else:
-            assert abs(view.frame().size.width - max(1, expected_width - 24)) < 0.01
 
 
 def assert_history_width(ui):
@@ -585,7 +782,7 @@ def check_card_interactions_and_resize(ui, storage):
     state = ui.state
     ui.render(replace(state, is_refreshing=True))
     assert not ui.card_refresh_button.isEnabled()
-    assert ui.card_refresh_button.accessibilityLabel() == "正在刷新"
+    assert ui.card_refresh_button.accessibilityLabel() == "正在刷新…"
     assert_card_refresh_activation(ui, should_refresh=False)
     ui.render(state)
     assert ui.card_refresh_button.isEnabled()
@@ -729,7 +926,13 @@ def main(argv=None):
                     expected = {w.kind: w for w in state.snapshot.windows} if state.snapshot else {}
                     assert [v.doubleValue() for v in progress] == [max(0, min(100, expected[k].remaining_percent)) for k in ("five_hour", "weekly", "monthly") if k in expected]
                     assert all(v.accessibilityLabel().endswith("剩余容量") for v in progress)
-                    assert all(ui.card_values[k].stringValue() == (f"{expected[k].remaining_percent:.1f}%" if k in expected else "—") for k in ("five_hour", "weekly", "monthly"))
+                    assert {k for k, value in ui.card_values.items() if not value.isHidden()} == set(expected)
+                    for reading in ui.display.readings:
+                        assert ui.card_values[reading.kind].stringValue() == reading.value
+                        assert ui.card_risks[reading.kind].stringValue() == reading.risk
+                    if name in ("cached", "expired"):
+                        assert ui.card_updated.stringValue().startswith("上次记录")
+                        assert not any("预计" in text for text in collect_texts(ui.details_scroll.documentView()))
                     assert ui.card_title.stringValue() == card_title(state)
                     # The status must fit on one line: a frame narrower than the
                     # cell needs wraps it onto a second, clipped line.
@@ -737,10 +940,8 @@ def main(argv=None):
                         F.NSMakeRect(0, 0, 10000, 10000)).width
                     assert_details_width(ui)
                     assert_card_refresh_layout(ui)
-                    assert ui.card_refresh_button.isEnabled() == (name != "refreshing")
-                    card_action = ("连接账号" if state.status == "unconfigured" else
-                                   "正在刷新" if name == "refreshing" else "立即刷新")
-                    assert ui.card_refresh_button.accessibilityLabel() == card_action
+                    assert ui.card_refresh_button.isEnabled() == ui.display.action_enabled
+                    assert ui.card_refresh_button.accessibilityLabel() == ui.display.action
                     if name == "unconfigured":
                         refreshes = ui.monitor.refresh_count
                         ui.card_refresh_button.performClick_(None)
@@ -756,6 +957,10 @@ def main(argv=None):
                     ui.render_details_document()
                     assert_details_width(ui)
                     footer = ui.details_footer.frame()
+                    visible = ui.details_scroll.documentVisibleRect()
+                    assert all(F.NSContainsRect(visible, view.frame())
+                               for view in ui.details_scroll.documentView().subviews()
+                               if isinstance(view, A.NSProgressIndicator)), (name, visible)
                     assert footer.origin.y + footer.size.height <= ui.details_root.bounds().size.height
                     assert footer.origin.y >= ui.details_scroll.frame().origin.y + ui.details_scroll.frame().size.height
                     ui.details.displayIfNeeded()
@@ -775,10 +980,18 @@ def main(argv=None):
                 ui.render(states()["trend"])
                 ui.render_details_document()
                 texts = collect_texts(ui.details_scroll.documentView())
-                assert any("预计" in t and "耗尽" in t and "早于" in t for t in texts), texts
+                assert any("预计" in t and "耗尽" in t for t in texts), texts
+                disclosure = next(view for view in ui.details_scroll.documentView().subviews()
+                                  if view.identifier() == "quota-detail:weekly")
+                assert disclosure.accessibilityLabel() == "展开每周详情"
+                ui.details.makeFirstResponder_(disclosure)
+                disclosure.keyDown_(key_event(ui.details, " ", 49))
+                ui.render(states()["trend"])
+                assert ui.details.firstResponder().identifier() == "quota-detail:weekly"
+                texts = collect_texts(ui.details_scroll.documentView())
                 assert any("近期无消耗" in t for t in texts)
                 ui.render(states()["trend_percent_only"])
-                ui.render_details_document()
+                ui.command("quota-detail:monthly")
                 texts = collect_texts(ui.details_scroll.documentView())
                 trend_lines = [t for t in texts if "消耗约" in t]
                 assert trend_lines and all("%/小时" in t for t in trend_lines), texts
@@ -797,16 +1010,21 @@ def main(argv=None):
                                for i in ui.make_menu(include_details=False).itemArray())
                 assert ui.history_range_control.selectedSegment() == 0
                 assert ui.history_range == "24h"
+                ui.history_kind_control.keyDown_(SimpleNamespace(
+                    charactersIgnoringModifiers=lambda: A.NSRightArrowFunctionKey))
+                assert set(ui._history_charts) == {"weekly"}
+                ui.history_kind_control.keyDown_(SimpleNamespace(
+                    charactersIgnoringModifiers=lambda: A.NSLeftArrowFunctionKey))
                 kinds = {w.kind for w in ui.state.snapshot.windows}
-                assert set(ui._history_charts) == kinds
+                assert set(ui._history_charts) == {"five_hour"}
                 chart = ui._history_charts["five_hour"]
                 geometry = ui._history_geometries["five_hour"]
                 # The UI wired the pure module with exactly the state's data.
-                history_now = ui.state.last_attempt_at or ui.state.snapshot.queried_at
+                history_now = ui.history_end
                 assert geometry == build_chart(
                     ui.state.history, "five_hour", now=history_now, range_key="24h",
                     plot_width=chart.frame().size.width - Y_AXIS_WIDTH,
-                    alert_threshold_percent=ui.state.alert_threshold_percent)
+                    alert_threshold_percent=ui.state.alert_threshold_percent, plan_type="agent_plan")
                 assert len(geometry.cycles) >= 2, "36h of sawtooth must cut cycles"
                 names = layer_names(chart)
                 assert sum(1 for n in names if n.startswith("series-")) == len(geometry.cycles)
@@ -824,7 +1042,7 @@ def main(argv=None):
                 x = x_scale(sample.queried_at, geometry.range_start,
                             geometry.range_end, geometry.plot_width)
                 lines = chart.tooltip_lines_at(x)
-                assert lines[0] == f"已用 {sample.used_percent:.1f}%"
+                assert lines[0].startswith("剩余") and f"已用 {sample.used_percent:.1f}%" in lines[0]
                 assert any("AFP" in line for line in lines)
                 assert chart.tooltip_lines_at(x - 0.1)[0] == lines[0]
                 assert chart.tooltip_lines_at(-1) is None
@@ -840,6 +1058,7 @@ def main(argv=None):
                 g90 = ui._history_geometries["five_hour"]
                 assert g90.range_end - g90.range_start == timedelta(days=90)
                 assert len(g90.x_ticks) == 7
+                assert ui._history_charts["five_hour"].tooltip_lines_at(0) is None
                 assert len(g90.rows) <= (int(g90.plot_width / 2) + 1) * len(g90.cycles)
                 ui.history.displayIfNeeded()
                 capture(ui.history, args.artifacts / "history-agent-90d.png")
@@ -851,13 +1070,13 @@ def main(argv=None):
                 table = history_table_view(ui, "five_hour")
                 assert table is not None
                 g = ui._history_geometries["five_hour"]
-                assert table.numberOfRows() == len(g.rows)
-                assert len(table.tableColumns()) == 3
+                assert table.numberOfRows() == g.sample_count
+                assert len(table.tableColumns()) == 4
                 source = table.dataSource()
                 assert source.tableView_objectValueForTableColumn_row_(
                     table, table.tableColumns()[0], 0) == history_table_time(g.rows[0].queried_at)
                 assert source.tableView_objectValueForTableColumn_row_(
-                    table, table.tableColumns()[1], 0) == f"{g.rows[0].used_percent:.1f}%"
+                    table, table.tableColumns()[1], 0) == f"{100 - g.latest.used_percent:.1f}%"
                 ui.history.displayIfNeeded()
                 capture(ui.history, args.artifacts / "history-agent-table.png")
                 ui.command("history-table:five_hour")
@@ -875,7 +1094,7 @@ def main(argv=None):
                 assert all("额度" not in l and "AFP" not in l for l in po_lines)
                 ui.command("history-table:monthly")
                 po_table = history_table_view(ui, "monthly")
-                assert po_table is not None and len(po_table.tableColumns()) == 2
+                assert po_table is not None and len(po_table.tableColumns()) == 3
                 ui.command("history-table:monthly")
                 ui.history.displayIfNeeded()
                 capture(ui.history, args.artifacts / "history-percent-only.png")
@@ -885,7 +1104,7 @@ def main(argv=None):
                 failed_at = rows[-1].queried_at + timedelta(minutes=15)
                 ui.render(replace(offline, snapshot=None, history=rows, status="error",
                                   error="离线", last_attempt_at=failed_at))
-                assert set(ui._history_charts) == kinds
+                assert set(ui._history_charts) == {"five_hour"}
                 assert "最近查询失败：离线" in collect_texts(ui.history_scroll.documentView())
                 assert format_datetime(rows[-1].queried_at) in ui.history_context.stringValue()
                 ui.toggle_history_table("five_hour")
@@ -902,15 +1121,16 @@ def main(argv=None):
                 ui.render(states()["history_thin"])
                 assert any("记录不足" in t
                            for t in collect_texts(ui.history_scroll.documentView()))
-                assert set(ui._history_charts) == kinds
+                assert set(ui._history_charts) == {"five_hour"}
                 ui.render(states()["unconfigured"])
                 assert any("请先连接账号" in t
                            for t in collect_texts(ui.history_scroll.documentView()))
                 # Responsive width, scroll preservation, refresh hold.
                 ui.render(states()["history_agent"])
-                ui.history_scroll.contentView().scrollToPoint_(F.NSMakePoint(0, 120))
+                ui.toggle_history_table("five_hour")
+                ui.history_scroll.contentView().scrollToPoint_(F.NSMakePoint(0, 100))
                 ui.render(states()["history_agent"])
-                assert ui.history_scroll.contentView().bounds().origin.y == 120
+                assert ui.history_scroll.contentView().bounds().origin.y == 100
                 ui.history.setContentSize_(F.NSMakeSize(720, 640))
                 ui.layout_history()
                 ui.render_history_document()
@@ -928,7 +1148,7 @@ def main(argv=None):
                 ui.render_history_document()
                 assert_history_width(ui)
                 ui.render(replace(states()["history_agent"], is_refreshing=True))
-                assert set(ui._history_charts) == kinds, "refresh must hold, not blank"
+                assert set(ui._history_charts) == {"five_hour"}, "refresh must hold, not blank"
                 assert ui.history_refresh_button.title() == "正在刷新…"
                 assert not ui.history_refresh_button.isEnabled()
                 # Close hides the reusable window; the menu reopens it.
@@ -949,11 +1169,11 @@ def main(argv=None):
                 )
                 ui.render(threshold_state)
                 assert_status_tone(ui, threshold_state, "threshold-30")
-                assert "额度偏低" in status_presentation(threshold_state)[0]
+                assert ui.card_risks["five_hour"].stringValue() == "偏低"
                 default_state = replace(threshold_state, alert_threshold_percent=10)
                 ui.render(default_state)
                 assert_status_tone(ui, default_state, "threshold-10")
-                assert "额度偏低" not in status_presentation(default_state)[0]
+                assert ui.card_risks["five_hour"].stringValue() == ""
                 ui.render(states()["long"])
                 ui.details_scroll.contentView().scrollToPoint_(F.NSMakePoint(0, 120))
                 ui.details.makeFirstResponder_(ui.settings_button)
@@ -965,13 +1185,17 @@ def main(argv=None):
                 ui.layout_details()
                 ui.render_details_document()
                 assert_details_width(ui)
-                assert ui.details_scroll.contentView().bounds().origin.y == 120
+                view = ui.details_scroll.contentView()
+                maximum = max(0, ui.details_scroll.documentView().frame().size.height - view.bounds().size.height)
+                wide_offset = view.bounds().origin.y
+                assert abs(wide_offset - min(120, maximum)) < 1
                 assert ui.details.firstResponder() == before_focus
                 ui.details.setContentSize_(F.NSMakeSize(480, 650))
                 ui.layout_details()
                 ui.render_details_document()
-                assert ui.details_scroll.contentView().bounds().origin.y == 120
+                assert abs(ui.details_scroll.contentView().bounds().origin.y - wide_offset) < 1
                 assert ui.details.firstResponder() == before_focus
+                ui.render(states()["agent"])
                 check_card_interactions_and_resize(ui, storage)
                 ui.card.displayIfNeeded()
                 capture(ui.card, args.artifacts / "card-resized.png")
@@ -986,6 +1210,15 @@ def main(argv=None):
                 ui.open_settings()
                 assert ui.settings.isVisible()
                 capture(ui.settings, args.artifacts / "settings.png")
+                settings_size = ui.settings.contentView().bounds().size
+                ui.settings.setContentSize_(F.NSMakeSize(SETTINGS_WIDTH, SETTINGS_MIN_HEIGHT))
+                ui.layout_settings()
+                assert_centered_field(ui, "region", "cn-beijing")
+                assert_centered_field(ui, "ak", "示例 Key-id")
+                assert_centered_field(ui, "sk", "preview-key")
+                assert_centered_field(ui, "sk", "")
+                ui.settings.setContentSize_(settings_size)
+                ui.show_settings_page("preferences")
                 # Alert group: controls exist, the bundle guard reports honestly
                 # in preview, and a bad threshold is a field error that keeps
                 # the dialog open with focus on the offending row.
@@ -993,12 +1226,16 @@ def main(argv=None):
                 assert "alert_threshold" in ui.fields
                 texts = collect_texts(ui.settings_root)
                 assert any("当前运行方式不支持系统通知" in t for t in texts), texts
+                assert ui.field_wells["interval"].frame().size.width == T.NUMERIC_FIELD_WIDTH
+                assert_centered_field(ui, "interval", "15")
+                capture(ui.settings, args.artifacts / "settings-preferences.png")
                 ui.fields["alert_threshold"].setStringValue_("0")
                 ui.save_settings()
                 assert ui.settings.isVisible()
                 assert ui.setting_error.stringValue() == "阈值必须在 1–99 之间"
                 assert ui.settings.firstResponder() == ui.fields["alert_threshold"].currentEditor()
                 ui.fields["alert_threshold"].setStringValue_("10")
+                ui.show_settings_page("account")
                 ui.toggle_credential_help()
                 assert not ui.help_text.isHidden()
                 original_size = ui.settings.contentView().bounds().size
@@ -1010,12 +1247,17 @@ def main(argv=None):
                     assert F.NSContainsRect(ui.settings_body.visibleRect(), frame), frame
                     assert frame.size.width > SETTINGS_WIDTH * 0.75
                     assert F.NSMaxY(ui.help_button.frame()) <= frame.origin.y
-                    assert F.NSMaxY(frame) <= ui.field_wells["ak"].frame().origin.y
+                    assert F.NSMaxY(ui.field_wells["region"].frame()) <= ui.help_button.frame().origin.y
+                    assert F.NSContainsRect(ui.credential_card.frame(), frame), frame
                 capture(ui.settings, args.artifacts / "settings-help.png")
                 ui.toggle_credential_help()
                 ui.fields["sk"].setStringValue_("")
                 ui.save_settings()
+                assert ui.settings.isVisible()
                 assert storage.load_credentials().secret_access_key == "preview-secret"
+                ui.monitor.finish_query()
+                ui.drain_events()
+                assert not ui.settings.isVisible()
                 storage._keyring.values.clear()
                 ui.open_settings()
                 assert ui.existing is None
@@ -1059,6 +1301,9 @@ def main(argv=None):
                 # rebuild exactly like region and interval do.
                 ui.fields["alert_threshold"].setStringValue_("25")
                 ui.alert_reset_button.setState_(A.NSControlStateValueOn)
+                ui.show_settings_page("preferences")
+                ui.save_settings()
+                ui.show_settings_page("account")
                 ui.provider_popup.selectItemAtIndex_(1)
                 ui.provider_changed()
                 assert ui.settings_provider == "volcengine", "rebuild must not be synchronous"
@@ -1073,6 +1318,17 @@ def main(argv=None):
                 ui.fields["ak"].setStringValue_("LTAI-preview")
                 ui.fields["sk"].setStringValue_("bailian-secret")
                 ui.save_settings()
+                assert ui.settings.isVisible() and not ui.save_button.isEnabled()
+                ui.monitor.finish_query(error="鉴权失败，请检查 AK/SK。")
+                ui.drain_events()
+                assert ui.settings.isVisible() and ui.save_button.isEnabled()
+                assert ui.setting_error.stringValue().startswith("已保存，查询失败")
+                assert ui.fields["ak"].stringValue() == "LTAI-preview"
+                capture(ui.settings, args.artifacts / "settings-query-failed.png")
+                ui.save_settings()
+                ui.monitor.finish_query()
+                ui.drain_events()
+                assert not ui.settings.isVisible()
                 saved = storage.load_settings()
                 assert (saved.provider, saved.region) == ("bailian", "cn-beijing")
                 assert saved.alert == AlertSettings(threshold_percent=25, notify_on_reset=True)
@@ -1085,7 +1341,14 @@ def main(argv=None):
                 # --- Claude Code hookup, confined to the temp claude home ---
                 settings_target = claude_home / "settings.json"
                 ui.settings.orderOut_(None)
-                ui.open_settings()
+                ui.open_settings("claude")
+                assert ui.save_button.superview() == ui.settings_footer
+                assert ui.save_button.identifier() == "apply-claude" and not ui.save_button.keyEquivalent()
+                assert ui.claude_advanced_body.isHidden()
+                assert ui.claude_advanced_button.nextKeyView() == ui.cancel_button
+                capture(ui.settings, args.artifacts / "settings-claude-default.png")
+                assert_centered_field(ui, "base_url", "https://preview.example/" + "long-path/" * 13,
+                                      scrolls=True)
                 catalog = get_provider("bailian").claude_models
                 titles = [item.title() for item in ui.model_popup.itemArray()]
                 assert titles == [option.label for option in catalog] + ["自定义模型 ID…"]
@@ -1093,9 +1356,27 @@ def main(argv=None):
                 assert ui.fields["api_key"].stringValue() == ""
                 ui.model_popup.selectItemAtIndex_(1)                  # qwen3.8-max
                 ui.fields["api_key"].setStringValue_("sk-sp-preview")
+                ui.fields["auto_model"].setStringValue_("invalid model id")
+                ui.save_button.performClick_(None)
+                assert not settings_target.exists()
+                assert not ui.claude_advanced_body.isHidden()
+                assert ui.settings.firstResponder() == ui.fields["auto_model"].currentEditor()
+                well = ui.field_wells["auto_model"]
+                assert F.NSContainsRect(ui.settings_scroll.documentVisibleRect(),
+                                       well.convertRect_toView_(well.bounds(), ui.settings_body))
+                assert ui.claude_advanced_button.nextKeyView() == ui.auto_popup
+                assert ui.fields["auto_model"].stringValue() == "invalid model id"
+                capture(ui.settings, args.artifacts / "settings-claude-advanced.png")
+                ui.claude_advanced_button.keyDown_(key_event(ui.settings, " ", 49))
+                assert ui.claude_advanced_body.isHidden()
+                assert ui.claude_advanced_button.nextKeyView() == ui.cancel_button
+                assert ui.fields["auto_model"].stringValue() == "invalid model id"
+                ui.fields["auto_model"].setStringValue_("")
                 ui._confirm_override = True
-                ui.apply_claude_config()
+                ui.save_button.performClick_(None)
                 ui._confirm_override = None
+                assert not ui.claude_feedback_scroll.isHidden()
+                assert F.NSMaxY(ui.claude_feedback_scroll.frame()) < ui.save_button.frame().origin.y
                 written = json.loads(settings_target.read_text(encoding="utf-8"))
                 assert written["env"]["ANTHROPIC_MODEL"] == "qwen3.8-max"
                 assert written["env"]["ANTHROPIC_BASE_URL"] == (
@@ -1112,6 +1393,12 @@ def main(argv=None):
                 assert json.loads((claude_home / ".claude.json").read_text("utf-8"))[
                     "hasCompletedOnboarding"] is True
                 capture(ui.settings, args.artifacts / "settings-claude.png")
+                ui.show_claude_message("\n".join(str(i) + " 写入状态" for i in range(18)), "warning")
+                feedback = ui.claude_feedback_scroll
+                assert feedback.documentView().frame().size.height > feedback.documentVisibleRect().size.height
+                assert F.NSMaxY(feedback.frame()) < ui.save_button.frame().origin.y
+                ui.show_settings_page("preferences")
+                assert feedback.isHidden()
 
                 # Re-apply against a hand-tuned live config: the opus alias is
                 # what actually selects the model, and everything else survives.
@@ -1128,7 +1415,7 @@ def main(argv=None):
                 }
                 settings_target.write_text(json.dumps(hand_tuned), encoding="utf-8")
                 ui.settings.orderOut_(None)
-                ui.open_settings()
+                ui.open_settings("claude")
                 # Prefill comes from the live file, so a proxy host is never reset.
                 assert ui.fields["base_url"].stringValue().endswith("qianwenaiapi.com/apps/anthropic")
                 assert titles[ui.model_popup.indexOfSelectedItem()].startswith("auto")
@@ -1166,28 +1453,30 @@ def main(argv=None):
 
                 # A pending provider switch must not tear down the form mid-write.
                 ui._applying_claude = True
-                ui._settings_dirty = True
-                ui.provider_popup.selectItemAtIndex_(0)
+                ui._settings_dirty = "claude"
+                ui.claude_provider_popup.selectItemAtIndex_(0)
                 ui.flush_settings_rebuild()
-                assert ui._settings_dirty is True
-                assert ui.settings_provider == "bailian"
+                assert ui._settings_dirty == "claude"
+                assert ui.claude_provider == "bailian"
                 ui._applying_claude = False
-                ui._settings_dirty = False
+                ui._settings_dirty = None
 
                 # Ark: unverified endpoint is warned about and never guessed.
                 ui.settings.orderOut_(None)
-                ui.open_settings()
-                ui.provider_popup.selectItemAtIndex_(0)
-                ui.provider_changed()
+                ui.open_settings("claude")
+                ui.claude_provider_popup.selectItemAtIndex_(0)
+                ui.provider_changed("claude")
                 ui.flush_settings_rebuild()
-                assert ui.settings_provider == "volcengine"
-                # Switching back restores the previously recognized Ark plan.
-                assert ui.fields["base_url"].stringValue() == "https://ark.cn-beijing.volces.com/api/plan"
+                assert ui.claude_provider == "volcengine"
+                # With Bailian still monitoring, Ark needs its own endpoint choice.
+                assert ui.settings_provider == "bailian" and ui.fields["base_url"].stringValue() == ""
                 assert ui.fields["model"].stringValue() == "qwen3.8-max"
                 assert ui.ark_plan_popup.numberOfItems() == 3
                 before_bytes = settings_target.read_bytes()
                 # No Ark inference key is known, so the write is refused instead
                 # of shipping the Bailian key to another provider's endpoint.
+                ui.ark_plan_popup.selectItemAtIndex_(1)
+                ui.command("ark-plan")
                 ui._confirm_override = True
                 ui.apply_claude_config()
                 ui._confirm_override = None
@@ -1212,10 +1501,13 @@ def main(argv=None):
                 capture(ui.settings, args.artifacts / "settings-ark.png")
 
                 # --- Live model catalogue, driven offline through the real path ---
-                # Rebuild for Bailian directly (build_settings does not auto-fetch),
-                # so no background thread races the deterministic checks below.
-                ui.build_settings("bailian", "cn-beijing", "15", **ui.claude_seed("bailian"))
-                assert ui.settings_provider == "bailian"
+                # Activate a Bailian document with automatic fetching suspended.
+                auto_fetch = ui._maybe_auto_fetch
+                ui._maybe_auto_fetch = lambda provider: None
+                ui._build_claude_page("bailian", storage.load_settings())
+                ui.show_settings_page("claude")
+                ui._maybe_auto_fetch = auto_fetch
+                assert ui.claude_provider == "bailian"
                 assert ui.model_refresh_button is not None
                 static_titles = [item.title() for item in ui.model_popup.itemArray()]
                 assert "qwen4-max" not in static_titles
@@ -1240,8 +1532,7 @@ def main(argv=None):
                 assert "qwen4-max" in storage.load_model_catalog("bailian")
                 # Bring the model dropdown into view so the capture proves the new
                 # models render, not just the refresh row above the fold.
-                ui.settings_scroll.contentView().scrollToPoint_(
-                    F.NSMakePoint(0, max(0, ui.model_popup.frame().origin.y - 60)))
+                ui.reveal_setting(ui.model_popup)
                 ui.settings.displayIfNeeded()
                 capture(ui.settings, args.artifacts / "settings-models-live.png")
                 # A selected model the plan retires is demoted to the custom field.
@@ -1290,10 +1581,10 @@ def main(argv=None):
                 assert abs(ui.fields["base_url"].frame().size.width - narrow) < 1
 
                 # --- provider round trip must not discard typed Claude input ---
-                ui.provider_popup.selectItemAtIndex_(1)
-                ui.provider_changed()
+                ui.claude_provider_popup.selectItemAtIndex_(1)
+                ui.provider_changed("claude")
                 ui.flush_settings_rebuild()
-                assert ui.settings_provider == "bailian"
+                assert ui.claude_provider == "bailian"
                 existing = json.loads(settings_target.read_text(encoding="utf-8"))
                 existing["env"]["CLAUDE_CODE_AUTO_MODE_MODEL"] = "qwen3.8-flash"
                 existing["env"]["CLAUDE_CODE_SUBAGENT_MODEL"] = "qwen3.6-flash"
@@ -1305,12 +1596,12 @@ def main(argv=None):
                 ui.fields["base_url"].setStringValue_("https://typed.example/apps/anthropic")
                 ui.fields["model"].setStringValue_("qwen-new")
                 ui.fields["api_key"].setStringValue_("sk-sp-draft")
-                ui.provider_popup.selectItemAtIndex_(0)
-                ui.provider_changed()
+                ui.claude_provider_popup.selectItemAtIndex_(0)
+                ui.provider_changed("claude")
                 ui.flush_settings_rebuild()
-                assert ui.settings_provider == "volcengine"
-                ui.provider_popup.selectItemAtIndex_(1)
-                ui.provider_changed()
+                assert ui.claude_provider == "volcengine"
+                ui.claude_provider_popup.selectItemAtIndex_(1)
+                ui.provider_changed("claude")
                 ui.flush_settings_rebuild()
                 assert ui.fields["base_url"].stringValue() == "https://typed.example/apps/anthropic"
                 assert ui.fields["model"].stringValue() == "qwen-new"
@@ -1347,8 +1638,13 @@ def main(argv=None):
                 ui.position_card()
                 ui.clamp_and_save_card()
                 assert storage.load_widget_preferences() == ui.preferences
-                assert not ui.actions.windowShouldClose_(ui.details)
+                ui.show_details()
+                ui.details.sendEvent_(key_event(ui.details, "\x1b", 53))
                 assert not ui.details.isVisible()
+                ui.show_details()
+                ui.details.performClose_(None)
+                assert not ui.details.isVisible()
+                check_quota_rings(ui, storage, args.artifacts)
                 assert "winreg" not in __import__("sys").modules
                 # Explicit UTF-8: inside the py2app bundle the preferred
                 # encoding is ASCII, and the report carries non-ASCII copy.
@@ -1358,6 +1654,8 @@ def main(argv=None):
                       " (key-window lighting needs the on-display check)\n"
                     + f"PASS: {len(states())} fake states across both providers, capped/scrollable settings window with width-following footer, default/small/wide responsive windows, remaining progress and AX labels, focus/scroll preservation, settings validation/help, card refresh button, click/move/resize gestures and no details buttons, geometry preferences, desktop/floating modes and menus, hidden/visible restart, shutdown\n"
                     + "PASS: history window — menu entry/exclusion, per-cycle line+area layers against the real pure rules, grid/threshold/endpoint/crosshair by layer name, tooltip value-first honesty (percent-only never gains absolutes), 24h/90d range rescope, table twin rows/columns and collapse, empty/thin/unconfigured copy, width-following charts, scroll preservation, refresh hold, close/reopen\n"
+                    + "PASS: centered native field/editor, long URL scrolling, padded hit targets, collapsed Claude options and validation focus, pinned write feedback, Escape and titlebar close\n"
+                    + "PASS: quota style save, retry, cancel, restart, ring values, minimum card layout and details focus\n"
                     + ("PASS: bundled runtime, certificates and Keychain backend imports\n" if getattr(sys, "frozen", False) else ""),
                     encoding="utf-8")
                 print("Native macOS smoke checks passed", flush=True)

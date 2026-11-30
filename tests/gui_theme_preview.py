@@ -59,7 +59,7 @@ def render(mode:str,scale:float) -> None:
                 app._render_state(state)
                 app.show_popup()
                 for expanded in (False,True):
-                    if app._details_expanded!=expanded:
+                    if bool(app._details_expanded) != expanded:
                         app._toggle_details()
                     pump(app)
                     assert_layout(app.popup,app.popup_body)
@@ -68,7 +68,7 @@ def render(mode:str,scale:float) -> None:
                             row=app.rows[window.kind]
                             assert row["progress"].value==window.remaining_percent
                             if expanded and state.snapshot.plan_type=="coding_plan":
-                                assert row["absolute"].winfo_manager()==""
+                                assert "AFP" not in row["details"].cget("text")
                     card=app.desktop_widget.card
                     for item in card.find_all():
                         if card.type(item)=="text":
@@ -104,7 +104,7 @@ def render(mode:str,scale:float) -> None:
                 pump(app)
                 assert app.settings_body.canvas.yview()[1]>0.99
                 app.settings_body.canvas.yview_moveto(0)
-                field=app._settings_entries["refresh"]
+                field=app._settings_entries["region"]
                 # Let wrapped labels and the scroll region settle first: a
                 # reveal measured against mid-layout geometry would no-op and
                 # then be proved wrong by the reflow.

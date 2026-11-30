@@ -34,8 +34,7 @@ class MemoryKeyring:
 
 
 class Monitor(FakeMonitor):
-    def update_configuration(self, settings, credentials):
-        return None
+    pass
 
 
 def descendants(widget):
@@ -99,7 +98,7 @@ def main():
             # Production starts this 100ms queue pump inside run(); the smoke
             # drives the same loop so the catalogue drain path is the real one.
             app.root.after(100, app._process_events)
-            app.open_settings()
+            app.open_settings("claude")
             pump(app)
             dialog = app._settings_dialog
             assert dialog is not None and dialog.claude_panel is not None
@@ -108,10 +107,10 @@ def main():
             assert str(cancel_settings).startswith(str(root))
 
             # Default provider is volcengine: no curated catalogue (the only
-            # combo row is the custom marker) and the unverified-URL warning.
-            assert dialog.provider == "volcengine"
+            # combo row is the custom marker) and an explicit endpoint choice.
+            assert dialog.claude_provider == "volcengine"
             assert panel.model_combo.cget("values") == (CUSTOM_MARKER,)
-            assert any("未经验证" in text for text in label_texts(dialog.window))
+            assert "方舟套餐地址" in label_texts(dialog.window)
 
             # --- Zero-write cases before any vault key exists ---------------
             # The validator checks the model pair first, so give the Ark panel
@@ -136,14 +135,14 @@ def main():
             assert len(confirm_state["calls"]) == 1
             assert "写入目标" in confirm_state["calls"][0][0]
             assert not cancel_settings.exists() and not cancel_onboarding.exists()
-            assert "已取消" in dialog._general_error.cget("text")
+            assert "已取消" in panel.feedback.cget("text")
             confirm_state["allow"] = True
 
             # --- Switch to bailian for the full write flow ------------------
-            dialog.provider_var.set(get_provider("bailian").label)
-            dialog._schedule_rebuild()
+            dialog.claude_provider_var.set(get_provider("bailian").label)
+            dialog._schedule_rebuild("claude")
             pump(app)
-            assert dialog.provider == "bailian"
+            assert dialog.claude_provider == "bailian"
             panel = dialog.claude_panel
             # The pure seeder picks the provider default model; the optional
             # popups start at their leading "leave alone" rows.
@@ -203,7 +202,7 @@ def main():
             assert panel.entries["api_key"].get() == ""
             assert storage.load_inference_key("bailian") == "sk-sp-test-key"
             assert app.inference_key == "sk-sp-test-key"
-            assert "已新建配置" in dialog._general_error.cget("text")
+            assert "已新建配置" in panel.feedback.cget("text")
 
             # A second apply backs up the first file and removes a shadowing
             # ANTHROPIC_API_KEY instead of carrying it forward.
@@ -217,7 +216,7 @@ def main():
             rewritten = json.loads(settings_path.read_text(encoding="utf-8"))
             assert claude_code.ENV_SHADOWING_KEY not in rewritten["env"]
             assert rewritten["env"][claude_code.ENV_AUTH_TOKEN] == "sk-sp-test-key"
-            assert "已更新配置" in dialog._general_error.cget("text")
+            assert "已更新配置" in panel.feedback.cget("text")
 
             # --- Draft memory across a provider switch ----------------------
             panel.entries["claude_model"].insert(0, "my.custom-model")
@@ -225,28 +224,28 @@ def main():
             panel.entries["base_url"].insert(
                 0, "https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic")
             panel.entries["api_key"].insert(0, "sk-sp-draft")
-            dialog.provider_var.set(get_provider("volcengine").label)
-            dialog._schedule_rebuild()
+            dialog.claude_provider_var.set(get_provider("volcengine").label)
+            dialog._schedule_rebuild("claude")
             pump(app)
-            assert dialog.provider == "volcengine"
+            assert dialog.claude_provider == "volcengine"
             # Non-secret choices landed in claude.json; the key is memory only.
             stashed = storage.load_claude_prefs("bailian")
             assert stashed.custom_model == "my.custom-model"
             assert stashed.base_url.endswith(claude_code.ANTHROPIC_PATH)
             assert app._claude_key_drafts["bailian"] == "sk-sp-draft"
             volc_panel = dialog.claude_panel
-            # The seeded Ark URL + drafted key trigger an auto-fetch; its
-            # failure must keep the empty catalogue and the marker-only combo.
+            # Selecting a provider with a custom URL does not send its key.
+            previous_fetches = len(fetch_calls)
             pump(app, 300)
             assert storage.load_model_catalog("volcengine") == ()
             assert volc_panel.model_combo.cget("values") == (CUSTOM_MARKER,)
-            assert "失败" in volc_panel.status_label.cget("text")
-            assert any("未经验证" in text for text in label_texts(dialog.window))
+            assert len(fetch_calls) == previous_fetches
+            assert "方舟套餐地址" in label_texts(dialog.window)
 
             # Coming back reseeds from the draft: custom id and URL return,
             # while the secret stays out of the text field.
-            dialog.provider_var.set(get_provider("bailian").label)
-            dialog._schedule_rebuild()
+            dialog.claude_provider_var.set(get_provider("bailian").label)
+            dialog._schedule_rebuild("claude")
             pump(app)
             panel = dialog.claude_panel
             assert panel.entries["claude_model"].get() == "my.custom-model"
