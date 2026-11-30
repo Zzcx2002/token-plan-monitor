@@ -7,6 +7,7 @@ import queue
 import threading
 from dataclasses import replace
 from datetime import UTC, datetime
+from math import ceil
 from pathlib import Path
 
 import AppKit as A
@@ -15,6 +16,14 @@ import Quartz  # registers CGColor / CALayer bridge metadata
 from objc import python_method, super
 
 from .. import claude_code
+from ..appearance import (
+    CARD_RING_SIZE, DETAIL_RING_SIZE, QUOTA_STYLE_LABEL, QUOTA_STYLE_LABELS, QUOTA_STYLES,
+    RING_ACTION_HEIGHT, RING_CARD_FONTS, RING_CARD_HEADER_CENTER, RING_CARD_MARGIN,
+    RING_CARD_MIN_HEIGHT, RING_CARD_PERCENT_SIZE, RING_CARD_VALUE_WIDTH, RING_DETAIL_FONTS,
+    RING_DETAIL_INFO_GAP, RING_DETAIL_INFO_MIN_WIDTH, RING_DETAIL_MAX_HEIGHT,
+    RING_DETAIL_PERIOD_WIDTH, RING_DETAIL_ROW_HEIGHT, RING_DETAIL_VALUE_WIDTH, RING_GAP,
+    ring_card_layout,
+)
 from ..assets import make_tray_icon
 from ..claude_code import ClaudeConfigError
 from ..model_catalog import catalog_origin, fetch_model_ids, merge_model_options, official_catalog
@@ -32,23 +41,21 @@ from ..history_chart import (
 )
 from ..presentation import (
     HISTORY_RANGE_LABELS, HISTORY_TABLE_COLLAPSE, HISTORY_TABLE_HEADERS,
-    HISTORY_TABLE_TITLE, HISTORY_WINDOW_TITLE, WINDOW_LABELS, card_title,
-    compact_remaining, display_remaining, format_datetime, format_number,
-    history_absolute_header, history_chart_title, history_context_line,
-    history_empty_text, hover_summary, menu_lines, state_tone, status_text,
-    trend_line,
+    HISTORY_TABLE_TITLE, HISTORY_WINDOW_TITLE, PLAN_LABELS, WINDOW_LABELS, card_title,
+    display_remaining, format_datetime, format_number, history_absolute_header,
+    history_chart_title, history_context_line, history_coverage, history_empty_text,
+    history_plans, history_windows, hover_summary, menu_lines, quota_display, trend_line,
 )
 from ..providers import PROVIDERS, get_provider
+from ..settings_rules import account_query_result, validate_preferences
 from .layout import (
     CUSTOM_MODEL_MARKER,
     FieldValidationError,
     clamp_card,
     fit_card_size,
-    lowest_windows,
     model_popup_index,
     model_popup_restore,
     model_popup_value,
-    primary_action,
     resize_card_frame,
     resolve_claude_seed,
     validate_claude_configuration,
@@ -57,6 +64,7 @@ from .layout import (
 from . import theme as T
 from .chart import ChartView, HistoryTableDataSource
 from .notifications import MacNotifier
+from .quota_ring import QuotaRing
 
 logger = logging.getLogger(__name__)
 # Provider-neutral app title; window titles that show quota data are prefixed
@@ -77,30 +85,29 @@ DESKTOP_CARD_BEHAVIOR = (A.NSWindowCollectionBehaviorCanJoinAllSpaces
 FLOATING_CARD_BEHAVIOR = A.NSWindowCollectionBehaviorMoveToActiveSpace
 
 
-def status_presentation(state):
+def status_presentation(state, display=None):
     """Status line text plus its tone color (a dynamic color, so it follows the
     system appearance wherever it is assigned)."""
-    text = status_text(state)
-    low = state.snapshot and any(
-        w.remaining_percent < state.alert_threshold_percent for w in state.snapshot.windows
-    )
-    if low:
-        text += " · 额度偏低"
+    display = display or quota_display(state)
     if state.status == "error":
         tone = "error"
-    elif state.status == "stale" or low:
+    elif state.status == "stale" or state.snapshot_from_cache or display.status == "周期待核验":
         tone = "warning"
     elif state.is_refreshing:
         tone = "info"
     elif state.status == "ok":
         tone = "ok"
     else:
-        return text, SECONDARY
-    return text, T.tone(tone)
+        return display.status, SECONDARY
+    return display.status, T.tone(tone)
 
 
 def rect(x, y, w, h):
     return F.NSMakeRect(x, y, w, h)
+
+
+def center_view_at_y(view, x, y, width, height):
+    view.setFrame_(rect(x, y - height / 2, width, height))
 
 
 def alert(message, title=TITLE):
@@ -157,18 +164,19 @@ def label(parent, text, x, y, width, size=13, *, bold=False, color=None,
 SETTINGS_WIDTH = 500
 SETTINGS_MIN_HEIGHT = 480
 SETTINGS_MAX_HEIGHT = 640
+SETTINGS_HEADER_HEIGHT = 52
 SETTINGS_FOOTER_HEIGHT = 58
+SETTINGS_FEEDBACK_MAX_HEIGHT = 108
 # History window: 600 is also the minimum width -- the 90-day x-axis labels
 # are measured at this width, the same rule the settings form follows.
 HISTORY_WIDTH = 600
-HISTORY_HEIGHT = 640
+HISTORY_HEIGHT = 500
 HISTORY_MIN_HEIGHT = 400
-HISTORY_HEADER_HEIGHT = 110
+HISTORY_HEADER_HEIGHT = 140
 HISTORY_FOOTER_HEIGHT = 58
 HISTORY_TABLE_ROW_HEIGHT = 20
 HISTORY_TABLE_MAX_HEIGHT = 264
-# Two wrapped 12pt lines plus padding: the pinned feedback band's resting size.
-SETTINGS_ERROR_HEIGHT = 34
+SETTINGS_PAGES = ("account", "preferences", "claude")
 
 
 def _stretch(view):
@@ -217,6 +225,14 @@ def button(parent, title, x, y, width, target, command, *, key=None, view_type=N
     return view
 
 
+def disclosure_image(expanded, size=11):
+    name = "chevron.down" if expanded else "chevron.right"
+    image = A.NSImage.imageWithSystemSymbolName_accessibilityDescription_(name, None)
+    configuration = A.NSImageSymbolConfiguration.configurationWithPointSize_weight_(
+        size, A.NSFontWeightSemibold)
+    return image.imageWithSymbolConfiguration_(configuration)
+
+
 def card_surface(parent, y, width, height, x=T.CARD_INSET):
     """The raised rounded panel a card's content sits on. No stroke by design.
 
@@ -227,19 +243,8 @@ def card_surface(parent, y, width, height, x=T.CARD_INSET):
     return T.surface(parent, x, y, width, height, fill="card")
 
 
-def group_title(parent, text, y, width, note=None):
-    """A section title above its card, optionally followed by a description.
-
-    Replaces the 22pt bold shout that used to head each settings block: System
-    Settings titles its groups at 15pt semibold and lets the card carry the
-    separation.
-    """
-    height = stretch_label(parent, text, y, width, role="group")
-    y += height + T.LABEL_GAP
-    if note:
-        height = stretch_label(parent, note, y, width, 12, color=SECONDARY)
-        y += height + T.ROW_GAP
-    return y
+def group_title(parent, text, y, width):
+    return y + stretch_label(parent, text, y, width, role="group") + T.LABEL_GAP
 
 
 def end_group(parent, card_start, y, width):
@@ -369,35 +374,35 @@ def document_end(scroll, content, content_width, y, origin):
     scroll.reflectScrolledClipView_(scroll.contentView())
 
 
-def text_field(parent, value, secure, y, width, label_text):
-    """A borderless field sitting in a soft recessed well.
-
-    The native rounded text bezel was tried first and rejected on measurement:
-    it is a true pill (radius = half the height), its editable height is pinned
-    near 21pt regardless of the frame, and at 13pt Chinese descriptions lose
-    their descenders to the clip. A borderless field over a 6pt continuous
-    corner well shows no stroke at rest, keeps the row geometry the y-cursor
-    layout expects, and still gets the stock field editor, text dragging and the
-    visible focus ring the design audit asked to preserve.
-    """
-    well = _stretch(T.surface(parent, T.PAGE_INSET, y, width, T.FIELD_HEIGHT,
-                              fill="field", behind=False, cls=FieldWell))
+def text_field(parent, value, secure, x, y, width, label_text, autoresize):
+    well = T.surface(parent, x, y, width, T.FIELD_HEIGHT,
+                     fill="field", behind=False, cls=FieldWell)
     well.setAccessibilityElement_(False)
+    well.setAutoresizingMask_(autoresize)
     field = (A.NSSecureTextField if secure else A.NSTextField).alloc().initWithFrame_(
-        rect(T.PAGE_INSET + T.WELL_PAD_X, y + 1, width - 2 * T.WELL_PAD_X,
-             T.FIELD_HEIGHT - 2))
+        rect(0, 0, 0, 0))
     field.setStringValue_(value)
     field.setFont_(T.font("body"))
     field.setTextColor_(TEXT)
     field.setBezeled_(False)
+    field.setBordered_(False)
     field.setDrawsBackground_(False)
     field.setEditable_(True)
     field.setSelectable_(True)
+    field.cell().setUsesSingleLineMode_(True)
+    field.cell().setScrollable_(True)
+    # AppKit positions a borderless cell's line from the top of its frame.
+    # Center that native line and editor together within the visible well.
+    line_height = field.intrinsicContentSize().height
+    field.setFrame_(rect(x + T.WELL_PAD_X, y + (T.FIELD_HEIGHT - line_height) / 2,
+                         width - 2 * T.WELL_PAD_X, line_height))
     # The well carries the focus cue, so the field's own ring would be a second,
     # square outline inside a rounded surface.
     field.setFocusRingType_(A.NSFocusRingTypeNone)
     field.setAccessibilityLabel_(label_text)
-    parent.addSubview_(_stretch(field))
+    field.setAutoresizingMask_(autoresize)
+    parent.addSubview_(field)
+    well.field = field
     return field, well
 
 
@@ -412,16 +417,24 @@ def checkbox(parent, title, on, y, width):
     return box
 
 
-def form_row(parent, title, value, secure, y, width):
-    """Label plus input. Returns (y just below the field, field, well).
-
-    The well travels with the field: it is the visible surface a row has, so
-    geometry checks (and the user's eye) land on it rather than on the
-    transparent text view inset inside it.
-    """
-    height = stretch_label(parent, title, y, width, 13)
-    y += height + T.LABEL_GAP
-    field, well = text_field(parent, value, secure, y, width, title)
+def form_row(parent, title, value, secure, y, width, *, x=T.PAGE_INSET,
+             autoresize=A.NSViewWidthSizable, unit=None):
+    caption = text_label(parent, title, x, y, width, role="body")
+    caption.setAutoresizingMask_(autoresize)
+    y = F.NSMaxY(caption.frame()) + T.LABEL_GAP
+    if unit:
+        width = T.NUMERIC_FIELD_WIDTH
+        suffix = A.NSTextField.labelWithString_(unit)
+        suffix.setFont_(T.font("detail"))
+        suffix.setTextColor_(SECONDARY)
+        size = suffix.intrinsicContentSize()
+        suffix.setFrame_(rect(x + width + T.ROW_GAP, y + (T.FIELD_HEIGHT - size.height) / 2,
+                              size.width, size.height))
+        suffix.setAccessibilityElement_(False)
+        parent.addSubview_(suffix)
+        title = f"{title}，单位{unit}"
+        autoresize = A.NSViewMaxXMargin
+    field, well = text_field(parent, value, secure, x, y, width, title, autoresize)
     return y + T.FIELD_HEIGHT, field, well
 
 
@@ -454,6 +467,16 @@ class FieldWell(T.SurfaceView):
 
     focused = False
 
+    def mouseDown_(self, event):
+        # Only padding reaches the well. AppKit handles clicks and selection
+        # inside the text field itself.
+        if self.field.isEnabled():
+            self.window().makeFirstResponder_(self.field)
+
+    def resetCursorRects(self):
+        if self.field.isEnabled():
+            self.addCursorRect_cursor_(self.bounds(), A.NSCursor.IBeamCursor())
+
     @python_method
     def set_focused(self, focused):
         if self.focused != focused:
@@ -463,8 +486,8 @@ class FieldWell(T.SurfaceView):
     def updateLayer(self):
         T.SurfaceView.updateLayer(self)
         layer = self.layer()
-        layer.setBorderWidth_(2.0 if self.focused else 0.0)
-        layer.setBorderColor_((T.ACCENT if self.focused else A.NSColor.clearColor()).CGColor())
+        layer.setBorderWidth_(2.0 if self.focused else 0.5)
+        layer.setBorderColor_((T.ACCENT if self.focused else T.FIELD_OUTLINE).CGColor())
 
 
 class FocusButton(A.NSButton):
@@ -481,12 +504,24 @@ class FocusButton(A.NSButton):
             super().keyDown_(event)
 
 
-class CardRefreshButton(FocusButton):
-    # The native rounded image-only bezel is about 20 points inside its 32-point frame.
-    hit_inset = 6
+class KeyboardSegments(A.NSSegmentedControl):
+    def acceptsFirstResponder(self):
+        return True
 
+    def keyDown_(self, event):
+        key = event.charactersIgnoringModifiers()
+        if key not in (A.NSLeftArrowFunctionKey, A.NSRightArrowFunctionKey):
+            super().keyDown_(event)
+            return
+        step = -1 if key == A.NSLeftArrowFunctionKey else 1
+        index = max(0, min(self.segmentCount() - 1, self.selectedSegment() + step))
+        self.setSelectedSegment_(index)
+        self.sendAction_to_(self.action(), self.target())
+
+
+class CardRefreshButton(FocusButton):
     def hitFrame(self):
-        return F.NSInsetRect(self.frame(), self.hit_inset, self.hit_inset)
+        return self.frame()
 
     def toolTip(self):
         return getattr(self, "_compact_tool_tip", None)
@@ -495,8 +530,7 @@ class CardRefreshButton(FocusButton):
         self._compact_tool_tip = text
         self.removeAllToolTips()
         if text:
-            hit_bounds = F.NSInsetRect(self.bounds(), self.hit_inset, self.hit_inset)
-            self.addToolTipRect_owner_userData_(hit_bounds, self, None)
+            self.addToolTipRect_owner_userData_(self.bounds(), self, None)
 
     def view_stringForToolTip_point_userData_(self, view, tag, point, user_data):
         return self._compact_tool_tip
@@ -509,6 +543,11 @@ class CardPanel(A.NSPanel):
     def cancelOperation_(self, sender):
         self.orderOut_(None)
         self.owner.hide_card()
+
+
+class DetailsWindow(A.NSWindow):
+    def cancelOperation_(self, sender):
+        self.performClose_(sender)
 
 
 class CardView(FlippedView):
@@ -595,7 +634,8 @@ class CardView(FlippedView):
             if native_screen is not None:
                 visible = native_screen.visibleFrame()
                 screen = (visible.origin.x, visible.origin.y, visible.size.width, visible.size.height)
-            frame = resize_card_frame(self.initial_frame, dx, dy, self.resize_edges, screen)
+            frame = resize_card_frame(self.initial_frame, dx, dy, self.resize_edges, screen,
+                                      min_height=self.owner.card_min_height)
             self.window().setFrame_display_(rect(*frame), True)
         else:
             self.window().setFrameOrigin_(F.NSMakePoint(self.origin.x + dx, self.origin.y + dy))
@@ -660,6 +700,7 @@ class Actions(F.NSObject):
 
     def tick_(self, timer):
         self.owner.drain_events()
+        self.owner.refresh_display_clock()
         self.owner.flush_settings_rebuild()
         self.owner.drain_model_catalog()
 
@@ -695,7 +736,10 @@ class Actions(F.NSObject):
         self.owner.shutdown()
 
     def windowShouldClose_(self, window):
-        window.orderOut_(None)
+        if window == self.owner.settings:
+            self.owner.close_settings()
+        else:
+            window.orderOut_(None)
         return False
 
 
@@ -711,13 +755,19 @@ class MonitorUI:
         self.events = queue.SimpleQueue()
         self.monitor.on_state = self.events.put
         self.state = self.monitor.get_state()
+        self.display = quota_display(self.state)
+        self._display_second = None
         self.preferences = storage.load_widget_preferences()
+        self.quota_style = storage.load_appearance().quota_style
         self.status_item = None
         self.details = None
+        self.details_expanded = set()
         self.settings = None
         self.card = None
         self.history = None
         self.history_range = "24h"
+        self.history_plan = None
+        self.history_kind = None
         # Which charts have their 数据列表 twin expanded; survives document
         # rebuilds because it lives on the shell, not the discarded views.
         self.history_table_expanded = set()
@@ -737,14 +787,15 @@ class MonitorUI:
         self._icon_cache = {}
         self.provider_popup = None
         self.settings_provider = DEFAULT_PROVIDER
-        self._settings_dirty = False
+        self.claude_provider = DEFAULT_PROVIDER
+        self._settings_dirty = None
+        self._account_query = None
         # Claude Code hookup: the model popup is read on apply, never observed.
         self.model_popup = None
         self.auto_popup = None
         self.subagent_popup = None
         # field key -> ModelPopup wrapper; populated by build_settings.
         self._model_popups = {}
-        self.apply_claude_button = None
         self.inference_key = None
         self._applying_claude = False
         self._pending_claude_writes = {}
@@ -823,9 +874,9 @@ class MonitorUI:
         if self.state.status == "unconfigured":
             self.open_settings()
 
-    def window(self, title, width, height):
+    def window(self, title, width, height, *, window_type=A.NSWindow):
         style = A.NSWindowStyleMaskTitled | A.NSWindowStyleMaskClosable | A.NSWindowStyleMaskResizable
-        window = A.NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
+        window = window_type.alloc().initWithContentRect_styleMask_backing_defer_(
             rect(0, 0, width, height), style, A.NSBackingStoreBuffered, False)
         window.setTitle_(title)
         window.setReleasedWhenClosed_(False)
@@ -857,7 +908,7 @@ class MonitorUI:
             item = menu.addItemWithTitle_action_keyEquivalent_(line, None, "")
             item.setEnabled_(False)
         menu.addItem_(A.NSMenuItem.separatorItem())
-        entries = (("立即刷新", "refresh"), ("桌面卡片", "card"), ("显示模式", "display-mode"),
+        entries = ((self.display.action, self.display.command), ("桌面卡片", "card"), ("显示模式", "display-mode"),
                    ("卡片置顶", "topmost"), ("设置…", "settings"), ("退出", "exit"))
         if include_details:
             entries = (("打开用量详情", "details"), ("用量历史", "history")) + entries
@@ -881,6 +932,8 @@ class MonitorUI:
                 item.setState_(A.NSControlStateValueOn if checked else A.NSControlStateValueOff)
             if command == "topmost":
                 item.setEnabled_(not self.preferences.desktop_mode)
+            if command in ("refresh", "check-credentials"):
+                item.setEnabled_(self.display.action_enabled)
         return menu
 
     def command(self, command):
@@ -891,26 +944,36 @@ class MonitorUI:
                     "settings": self.open_settings, "save": self.save_settings,
                     "check-credentials": self.check_credentials,
                     "credential-help": self.toggle_credential_help,
+                    "claude-advanced": self.toggle_claude_advanced,
                     "provider": self.provider_changed,
+                    "claude-provider": lambda: self.provider_changed("claude"),
+                    "settings-page": lambda: self.show_settings_page(
+                        SETTINGS_PAGES[self.settings_tabs.selectedSegment()]),
                     "apply-claude": self.apply_claude_config,
                     "refresh-models": self.refresh_models,
                     "ark-plan": self.select_ark_plan,
-                    "cancel": lambda: self.settings.orderOut_(None),
-                    "close-details": lambda: self.details.orderOut_(None),
+                    "cancel": self.close_settings,
                     "history": self.show_history,
                     "assign-history": self.assign_history_region,
                     "history-range": lambda: self.set_history_range(
                         RANGE_KEYS[self.history_range_control.selectedSegment()]),
+                    "history-plan": self.select_history_plan,
+                    "history-kind": self.select_history_kind,
                     "close-history": lambda: self.history.orderOut_(None),
                     "exit": lambda: self.app.terminate_(None)}
         if command.startswith("history-table:"):
             self.toggle_history_table(command.split(":", 1)[1])
+        elif command.startswith("quota-detail:"):
+            kind = command.split(":", 1)[1]
+            self.details_expanded.symmetric_difference_update({kind})
+            self.render_details_document(focus=command)
         elif command in handlers:
             handlers[command]()
 
     def check_credentials(self):
-        self.open_settings()
-        self.settings.makeFirstResponder_(self.fields["ak"])
+        self.open_settings("account")
+        if self._account_query is None:
+            self.focus_settings_field("ak")
 
     def drain_events(self):
         latest = None
@@ -923,9 +986,30 @@ class MonitorUI:
             self.render(latest)
 
     def render(self, state):
+        if (state.provider, state.region, state.revision) != (self.state.provider, self.state.region, self.state.revision):
+            self.details_expanded.clear()
+            self.history_plan = self.history_kind = None
+            self.history_table_expanded.clear()
         self.state = state
+        self.render_quota(quota_display(state))
+        if self.history is not None and self.history.isVisible():
+            self.render_history()
+        self.update_account_query(state)
+
+    def refresh_display_clock(self):
+        now = datetime.now(UTC)
+        second = int(now.timestamp())
+        if second == self._display_second:
+            return
+        self._display_second = second
+        display = quota_display(self.state, now)
+        if display != self.display:
+            self.render_quota(display)
+
+    def render_quota(self, display):
+        self.display = display
         if self.status_item is not None:
-            tone = state_tone(state)
+            tone = display.tone
             image = self._icon_cache.get(tone)
             if image is None:
                 data = F.NSData.dataWithBytes_length_(*self.icon_data())
@@ -935,7 +1019,7 @@ class MonitorUI:
             if image is not self.status_image:
                 self.status_image = image
                 self.status_item.button().setImage_(image)
-            self.status_item.button().setToolTip_(hover_summary(state))
+            self.status_item.button().setToolTip_(hover_summary(self.state, display))
         # Hidden windows must not render: an orderOut_'d details window used
         # to rebuild every NSTextField + measurement on each refresh, and the
         # card repainted even while hidden. The show paths (show_details,
@@ -945,168 +1029,151 @@ class MonitorUI:
             self.render_card()
         if self.details is not None and self.details.isVisible():
             self.render_details()
-        if self.history is not None and self.history.isVisible():
-            self.render_history()
 
     def icon_data(self):
         import io
         output = io.BytesIO()
-        make_tray_icon(state_tone(self.state)).save(output, format="PNG")
+        make_tray_icon(self.display.tone).save(output, format="PNG")
         data = output.getvalue()
         return data, len(data)
 
     def show_details(self):
-        if self.details is None:
-            self.details = self.window(TITLE, 480, 650)
+        first_open = self.details is None
+        use_ring = self.quota_style == "ring"
+        if first_open:
+            height = RING_DETAIL_MAX_HEIGHT if use_ring else 650
+            self.details = self.window(TITLE, 480, height, window_type=DetailsWindow)
         self.render_details()
+        if first_open and use_ring:
+            root_size = self.details_root.bounds().size
+            desired = (self.details_header.frame().size.height + self.details_footer.frame().size.height
+                       + self.details_scroll.documentView().frame().size.height)
+            height = min(RING_DETAIL_MAX_HEIGHT, max(360, ceil(desired)))
+            screen = self.details.screen() or A.NSScreen.mainScreen()
+            if screen is not None:
+                chrome_height = self.details.frame().size.height - root_size.height
+                height = min(height, screen.visibleFrame().size.height - chrome_height)
+            self.details.setContentSize_(F.NSMakeSize(root_size.width, height))
+            self.details.center()
         self.activate(self.details)
 
     def create_details_shell(self):
-        root, header, scroll, footer = window_scaffold(self.details, 480, 154, 58)
+        self.details.setAutorecalculatesKeyViewLoop_(False)
+        root, header, scroll, footer = window_scaffold(self.details, 480, 66, 52)
         self.details_root = root
         self.details_header = header
         self.details_scroll = scroll
         self.details_footer = footer
-        # Provider-dependent; filled in by render_details on every state change.
-        self.header_title = text_label(self.details_header, "", T.PAGE_INSET, 14, 432,
-                                       role="title", bold=True)
-        self.header_status = text_label(self.details_header, "", T.PAGE_INSET, 46, 432,
-                                        role="status", bold=True)
-        self.header_updated = text_label(self.details_header, "", T.PAGE_INSET, 72, 432,
+        self.header_title = text_label(self.details_header, "", T.PAGE_INSET, 8, 432,
+                                       role="title")
+        self.header_status = text_label(self.details_header, "", T.PAGE_INSET, 40, 115,
+                                        role="caption", bold=True)
+        self.header_updated = text_label(self.details_header, "", T.PAGE_INSET, 40, 432,
                                          role="caption", color=SECONDARY, numeric=True)
-        self.header_reason = text_label(self.details_header, "", T.PAGE_INSET, 94, 432,
+        self.header_reason = text_label(self.details_header, "", T.PAGE_INSET, 61, 432,
                                         role="detail")
-        self.header_reason.setMaximumNumberOfLines_(2)
-        self.header_reason.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
-        self.header_reason.setFrame_(rect(T.PAGE_INSET, 94, 480 - 2 * T.PAGE_INSET, 48))
-        self.primary_button = button(self.details_footer, "立即刷新", 18, 12, 124, self.actions, "refresh", key="\r")
-        self.settings_button = button(self.details_footer, "设置…", 150, 12, 100, self.actions, "settings")
-        self.close_button = button(self.details_footer, "关闭", 354, 12, 108, self.actions, "close-details", key="\x1b")
-        self.primary_button.setNextKeyView_(self.settings_button)
-        self.settings_button.setNextKeyView_(self.close_button)
-        self.close_button.setNextKeyView_(self.primary_button)
+        for view in (self.header_title, self.header_status, self.header_updated, self.header_reason):
+            view.setMaximumNumberOfLines_(1)
+            view.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
+        self.details_history_button = button(self.details_footer, "用量历史", T.PAGE_INSET, 10, 96,
+                                             self.actions, "history")
+        self.settings_button = button(self.details_footer, "设置…", T.PAGE_INSET + 104, 10, 82,
+                                      self.actions, "settings")
+        self.primary_button = button(self.details_footer, "立即刷新", 332, 10, 124,
+                                     self.actions, "refresh", key="\r")
+        self.details_labels = (self.header_title, self.header_status, self.header_updated)
+        self.details_buttons = (self.details_history_button, self.settings_button, self.primary_button)
+        self.details_default_fonts = tuple(view.font() for view in (*self.details_labels, *self.details_buttons))
         self.layout_details()
 
     def layout_details(self):
         if not hasattr(self, "details_root"):
             return
         size = self.details_root.bounds().size
-        header_height = 148 if self.header_reason.stringValue() else 104
+        use_ring = self.quota_style == "ring"
+        metadata_y = 32 if use_ring else 40
+        header_height = (58 if use_ring else 65) + (22 if self.header_reason.stringValue() else 0)
         self.details_header.setFrame_(rect(0, 0, size.width, header_height))
-        self.details_scroll.setFrame_(rect(0, header_height, size.width, max(0, size.height - header_height - 58)))
-        self.details_footer.setFrame_(rect(0, size.height - 58, size.width, 58))
-        self.close_button.setFrameOrigin_(F.NSMakePoint(size.width - 126, 12))
-        for view in (self.header_title, self.header_status, self.header_updated, self.header_reason):
-            view.setFrameSize_(F.NSMakeSize(size.width - 2 * T.PAGE_INSET,
-                                            view.frame().size.height))
+        self.details_scroll.setFrame_(rect(0, header_height, size.width, max(0, size.height - header_height - 52)))
+        self.details_footer.setFrame_(rect(0, size.height - 52, size.width, 52))
+        self.primary_button.setFrameOrigin_(F.NSMakePoint(
+            size.width - T.PAGE_INSET - self.primary_button.frame().size.width, 10))
+        updated_x = T.PAGE_INSET
+        if self.header_status.stringValue():
+            frame = self.header_status.frame()
+            status_width = ceil(self.header_status.cell().cellSizeForBounds_(rect(0, 0, 10000, 10000)).width)
+            self.header_status.setFrame_(rect(T.PAGE_INSET, metadata_y, status_width, frame.size.height))
+            updated_x += status_width + T.GUTTER
+        self.header_updated.setFrame_(rect(updated_x, metadata_y, size.width - updated_x - T.PAGE_INSET,
+                                           self.header_updated.frame().size.height))
+        self.header_title.setFrameSize_(F.NSMakeSize(size.width - 2 * T.PAGE_INSET,
+                                                    self.header_title.frame().size.height))
+        self.header_reason.setFrame_(rect(T.PAGE_INSET, metadata_y + 21, size.width - 2 * T.PAGE_INSET,
+                                          self.header_reason.frame().size.height))
 
     def render_details(self):
         if not hasattr(self, "details_root"):
             self.create_details_shell()
+        fonts = self.details_default_fonts
+        if self.quota_style == "ring":
+            sizes = RING_DETAIL_FONTS
+            action_font = T.sized_font(sizes.action, "medium")
+            fonts = (T.sized_font(sizes.title, "semibold"), T.sized_font(sizes.caption, "medium"),
+                     T.metric_sized(sizes.caption, "regular"), action_font, action_font, action_font)
+        for view, font in zip((*self.details_labels, *self.details_buttons), fonts):
+            view.setFont_(font)
         self.details.setTitle_(self.app_title())
-        self.header_title.setStringValue_(f"{self.state.provider_label} · 套餐用量")
-        text, color = status_presentation(self.state)
-        self.header_status.setStringValue_(text)
+        title = card_title(self.state)
+        self.header_title.setStringValue_(title)
+        self.header_title.setToolTip_(title)
+        display = self.display
+        text, color = status_presentation(self.state, display)
+        self.header_status.setStringValue_(text if text != "数据正常" else "")
         self.header_status.setTextColor_(color)
         snapshot = self.state.snapshot
-        updated = "最近成功更新：" + format_datetime(snapshot.queried_at) if snapshot else "尚无成功查询记录"
-        if snapshot and self.state.status == "stale":
-            updated = "上次成功结果 · " + updated
-        self.header_updated.setStringValue_(updated)
-        reason = self.state.error or ("正在获取最新容量…" if self.state.is_refreshing else "")
+        self.header_updated.setStringValue_(display.updated)
+        self.header_updated.setToolTip_(format_datetime(snapshot.queried_at) if snapshot else None)
+        reason = self.state.error or ""
         self.header_reason.setStringValue_(reason)
         self.header_reason.setTextColor_(
             T.tone("error") if self.state.status == "error"
             else T.tone("warning") if reason else SECONDARY)
         self.header_reason.setToolTip_(reason or None)
         self.layout_details()
-        title, command = primary_action(self.state)
-        self.primary_button.setTitle_("正在刷新…" if self.state.is_refreshing and command == "refresh" else title)
-        self.primary_button.setIdentifier_(command)
-        self.primary_button.setEnabled_(not (self.state.is_refreshing and command == "refresh"))
-        # Keep a retry available when credentials are the primary recovery action.
-        self.settings_button.setTitle_("重试" if command == "check-credentials" and self.state.status != "unconfigured" else "设置…")
-        self.settings_button.setIdentifier_("refresh" if command == "check-credentials" and self.state.status != "unconfigured" else "settings")
-        self.settings_button.setEnabled_(not (self.state.is_refreshing and self.settings_button.identifier() == "refresh"))
+        self.primary_button.setTitle_(display.action)
+        self.primary_button.setIdentifier_(display.command)
+        self.primary_button.setEnabled_(display.action_enabled)
         self.render_details_document()
 
-    def render_details_document(self):
+    def render_details_document(self, focus=None):
         if not hasattr(self, "details_scroll"):
             return
         content, origin, content_width, width = document_begin(self.details_scroll)
-        y = 12
-        snapshot = self.state.snapshot
+        responder = self.details.firstResponder()
+        if focus is None and isinstance(responder, A.NSButton):
+            focus = responder.identifier()
+        y = 8
         reason = self.header_reason.stringValue()
-        if snapshot:
-            y += label(content, snapshot.plan_name or snapshot.plan_type, T.PAGE_INSET, y,
-                       width, role="plan", bold=True) + 12
-            windows = {window.kind: window for window in snapshot.windows}
-            for kind in WINDOW_ORDER:
-                start_y = y
-                y += 8
-                window = windows.get(kind)
-                y += label(content, WINDOW_LABELS[kind], T.PAGE_INSET + T.GUTTER, y, width,
-                           role="kind", bold=True)
-                if window is None:
-                    y += label(content, "暂无数据", T.PAGE_INSET + T.GUTTER, y, width,
-                               role="body", color=SECONDARY) + 14
-                else:
-                    y += label(content, f"剩余 {display_remaining(window):.1f}%",
-                               T.PAGE_INSET + T.GUTTER, y, width, role="metric", bold=True,
-                               numeric=True) + 2
-                    progress = A.NSProgressIndicator.alloc().initWithFrame_(
-                        rect(T.PAGE_INSET + T.GUTTER, y, width, 10))
-                    progress.setStyle_(A.NSProgressIndicatorStyleBar)
-                    # No threaded animation here on purpose: the document view is
-                    # rebuilt on every render (and every resize), so an animating
-                    # bar would re-slide from zero each time instead of easing to
-                    # a new value. Small control size only slims the track.
-                    progress.setControlSize_(A.NSControlSizeSmall)
-                    progress.setIndeterminate_(False)
-                    progress.setMinValue_(0)
-                    progress.setMaxValue_(100)
-                    progress.setDoubleValue_(display_remaining(window))
-                    progress.setAccessibilityLabel_(f"{WINDOW_LABELS[kind]}剩余容量")
-                    progress.setAccessibilityValueDescription_(f"剩余 {display_remaining(window):.1f}%")
-                    content.addSubview_(progress)
-                    y += 19
-                    text = f"已用 {window.used_percent:.1f}%"
-                    if window.quota is not None:
-                        unit = self.provider_spec.unit_label
-                        text += (f" · {unit} {format_number(window.used)} / "
-                                 f"{format_number(window.quota)} · 剩余 "
-                                 f"{format_number(window.remaining_absolute)}")
-                    y += label(content, text, T.PAGE_INSET + T.GUTTER, y, width,
-                               role="detail", color=SECONDARY, numeric=True)
-                    y += label(content, "重置时间：" + (format_datetime(window.reset_at) if window.reset_at else "—"),
-                               T.PAGE_INSET + T.GUTTER, y, width, role="caption", color=SECONDARY,
-                               numeric=True)
-                    trend = next((item for item in self.state.trends if item.kind == kind), None)
-                    trend_text = trend_line(trend, window, self.provider_spec.unit_label)
-                    if trend_text:
-                        # Exhaustion before the reset is the one trend outcome
-                        # worth a warning color; everything else stays quiet.
-                        exhausting = (
-                            trend is not None
-                            and trend.exhausted_at is not None
-                            and trend.resets_before_exhaustion is False
-                        )
-                        y += 2
-                        y += label(content, trend_text, T.PAGE_INSET + T.GUTTER, y, width,
-                                   role="caption",
-                                   color=T.tone("warning") if exhausting else SECONDARY,
-                                   numeric=True)
-                    y += 10
-                card_surface(content, start_y, max(1, content_width - 24), y - start_y - 4,
-                       x=T.PAGE_INSET)
-                y += 6
+        disclosures = []
+        if self.display.readings:
+            start_y = y
+            y += 4
+            for index, row in enumerate(self.display.readings):
+                if index:
+                    T.surface(content, T.PAGE_INSET + T.GUTTER, y, width, T.SEAM_HEIGHT, fill="seam")
+                    y += T.SEAM_HEIGHT
+                y, disclosure = self.quota_row(content, y, width, row)
+                disclosures.append(disclosure)
+            y += 4
+            card_surface(content, start_y, content_width - T.PAGE_INSET, y - start_y, x=T.PAGE_INSET)
+            y += T.GUTTER
         else:
             # The empty window used to be one line of text floating in space,
             # which read as a broken layout. Carded like the data states, it is
             # the same "connect to see numbers" affordance the cards carry.
             start_y = y
             y += T.GUTTER
-            text = "请先连接账号，填写 AK/SK 以查询套餐容量。" if self.state.status == "unconfigured" else "尚未获取套餐用量，请使用下方操作恢复查询。"
+            text = "连接服务商账号后即可查看套餐余量。" if self.state.status == "unconfigured" else "正在查询套餐余量…" if self.state.is_refreshing else "尚未获取套餐余量。"
             y += label(content, text, T.PAGE_INSET + T.GUTTER, y, width,
                        role="body") + T.GUTTER
             card_surface(content, start_y, max(1, content_width - 24), y - T.GUTTER - start_y,
@@ -1124,6 +1191,104 @@ class MonitorUI:
                          y - T.GUTTER - start_y, x=T.PAGE_INSET)
             y += T.GROUP_GAP
         document_end(self.details_scroll, content, content_width, y, origin)
+        key_order = [*disclosures, self.details_history_button, self.settings_button, self.primary_button]
+        for current, following in zip(key_order, key_order[1:] + key_order[:1]):
+            current.setNextKeyView_(following)
+        for disclosure in disclosures:
+            if disclosure.identifier() == focus:
+                self.details.makeFirstResponder_(disclosure)
+                break
+
+    def quota_row(self, content, y, width, row):
+        x = T.PAGE_INSET + T.GUTTER
+        kind = WINDOW_LABELS[row.kind]
+        tone = TEXT if row.tone == "neutral" else T.tone(row.tone)
+        use_ring = self.quota_style == "ring"
+        if use_ring:
+            end_y = self.ring_quota_row(content, x, y, width, row, kind, tone)
+        else:
+            label(content, kind, x, y + 12, 57, role="kind")
+            value = text_label(content, row.value, x + 60, y + 7, 92, role="metric",
+                               color=tone, numeric=True)
+            value.setAccessibilityLabel_(f"{kind}剩余 {row.value}")
+            summary = " · ".join(part for part in (row.risk, row.reset) if part)
+            label(content, summary, x + 158, y + (6 if row.forecast else 12), width - 196,
+                  role="caption", color=SECONDARY if row.tone == "neutral" else tone)
+            if row.forecast:
+                label(content, row.forecast, x + 158, y + 22, width - 196,
+                      role="caption", color=T.tone("warning"))
+            progress = A.NSProgressIndicator.alloc().initWithFrame_(rect(x, y + 41, width, 7))
+            progress.setStyle_(A.NSProgressIndicatorStyleBar)
+            progress.setControlSize_(A.NSControlSizeSmall)
+            progress.setIndeterminate_(False)
+            progress.setMaxValue_(100)
+            progress.setDoubleValue_(display_remaining(row.window))
+            progress.setAccessibilityLabel_(f"{kind}剩余容量")
+            progress.setAccessibilityValueDescription_(f"剩余 {row.value}")
+            content.addSubview_(progress)
+            end_y = y + 56
+        expanded = row.kind in self.details_expanded
+        button_size = RING_ACTION_HEIGHT if use_ring else T.BUTTON_HEIGHT
+        button_y = y + ((RING_DETAIL_ROW_HEIGHT - button_size) / 2 if use_ring else 4)
+        disclosure = button(content, "", x + width - button_size, button_y, button_size,
+                            self.actions, f"quota-detail:{row.kind}", bezel="recessed", height=button_size)
+        disclosure.setImage_(disclosure_image(expanded, RING_DETAIL_FONTS.icon if use_ring else 11))
+        disclosure.setImagePosition_(A.NSImageOnly)
+        description = f"{'收起' if expanded else '展开'}{kind}详情"
+        disclosure.setAccessibilityLabel_(description)
+        disclosure.setAccessibilityExpanded_(expanded)
+        disclosure.setToolTip_(description)
+        if expanded:
+            window = row.window
+            unit = self.provider_spec.unit_label
+            used = f"已用 {window.used_percent:.1f}%"
+            if window.quota is not None and window.used is not None:
+                used += f" · {format_number(window.used)} / {format_number(window.quota)} {unit}"
+            end_y += label(content, used, x, end_y, width, role="detail", color=SECONDARY)
+            reset = format_datetime(window.reset_at) if window.reset_at else "未知"
+            end_y += label(content, f"记录中的重置时间 {reset}", x, end_y, width,
+                           role="caption", color=SECONDARY)
+            caption = trend_line(row.trend, window, unit)
+            if caption:
+                end_y += label(content, caption, x, end_y, width, role="caption", color=SECONDARY)
+            end_y += 6
+        return end_y, disclosure
+
+    def ring_quota_row(self, content, x, y, width, row, kind, tone):
+        fonts = RING_DETAIL_FONTS
+        center_y = y + RING_DETAIL_ROW_HEIGHT / 2
+        ring_x = x + RING_DETAIL_PERIOD_WIDTH + RING_GAP
+        value_x = ring_x + DETAIL_RING_SIZE + RING_GAP
+        period = text_label(content, kind, x, y, RING_DETAIL_PERIOD_WIDTH, size=fonts.period)
+        period.setFont_(T.sized_font(fonts.period, "medium"))
+        center_view_at_y(period, x, center_y + 2, RING_DETAIL_PERIOD_WIDTH, period.frame().size.height)
+        ring = QuotaRing.alloc().initWithFrame_(rect(ring_x, center_y - DETAIL_RING_SIZE / 2,
+                                                     DETAIL_RING_SIZE, DETAIL_RING_SIZE))
+        ring.set_reading(row)
+        content.addSubview_(ring)
+        value = text_label(content, row.value, value_x, y, RING_DETAIL_VALUE_WIDTH,
+                           size=fonts.value, bold=True, color=tone, numeric=True)
+        center_view_at_y(value, value_x, center_y + 2.5, RING_DETAIL_VALUE_WIDTH, value.frame().size.height)
+        value.setAccessibilityLabel_(f"{kind}剩余 {row.value}")
+
+        info_x = value_x + RING_DETAIL_VALUE_WIDTH + RING_DETAIL_INFO_GAP
+        info_width = x + width - RING_ACTION_HEIGHT - RING_DETAIL_INFO_GAP - info_x
+        below = info_width < RING_DETAIL_INFO_MIN_WIDTH
+        bottom = y + RING_DETAIL_ROW_HEIGHT
+        summary = " · ".join(part for part in (row.risk, row.reset) if part)
+        color = SECONDARY if row.tone == "neutral" else tone
+        lines = [(text, fill) for text, fill in ((summary, color), (row.forecast, T.tone("warning"))) if text]
+        if below:
+            info_x, info_width = ring_x, width - (ring_x - x)
+            for text, fill in lines:
+                bottom += label(content, text, info_x, bottom, info_width, size=fonts.caption, color=fill)
+        else:
+            line_y = center_y - (len(lines) - 1) * 7
+            for text, fill in lines:
+                info = text_label(content, text, info_x, y, info_width, size=fonts.caption, color=fill)
+                center_view_at_y(info, info_x, line_y + 2, info_width, info.frame().size.height)
+                line_y += 14
+        return bottom
 
     # --- History window ------------------------------------------------------
 
@@ -1153,8 +1318,8 @@ class MonitorUI:
             numeric=True)
         # One range selector above everything it scopes, pinned in the header
         # so it stays reachable while the charts scroll.
-        self.history_range_control = A.NSSegmentedControl.alloc().initWithFrame_(
-            rect(T.PAGE_INSET, 72, 320, 28))
+        self.history_range_control = KeyboardSegments.alloc().initWithFrame_(
+            rect(T.PAGE_INSET, 68, 320, 32))
         self.history_range_control.setSegmentCount_(len(RANGE_KEYS))
         for index, key in enumerate(RANGE_KEYS):
             self.history_range_control.setLabel_forSegment_(HISTORY_RANGE_LABELS[key], index)
@@ -1162,25 +1327,37 @@ class MonitorUI:
         self.history_range_control.setTarget_(self.actions)
         self.history_range_control.setAction_("menuAction:")
         self.history_range_control.setIdentifier_("history-range")
+        self.history_range_control.setAccessibilityLabel_("历史时间范围")
         self.history_header.addSubview_(self.history_range_control)
+        self.history_kind_control = KeyboardSegments.alloc().initWithFrame_(rect(T.PAGE_INSET, 102, 245, 32))
+        self.history_kind_control.setTarget_(self.actions)
+        self.history_kind_control.setAction_("menuAction:")
+        self.history_kind_control.setIdentifier_("history-kind")
+        self.history_kind_control.setAccessibilityLabel_("额度周期")
+        self.history_header.addSubview_(self.history_kind_control)
+        self.history_plan_control = A.NSPopUpButton.alloc().initWithFrame_pullsDown_(rect(360, 68, 216, 32), False)
+        self.history_plan_control.setTarget_(self.actions)
+        self.history_plan_control.setAction_("menuAction:")
+        self.history_plan_control.setIdentifier_("history-plan")
+        self.history_plan_control.setAccessibilityLabel_("历史套餐")
+        self.history_header.addSubview_(self.history_plan_control)
         self.history_refresh_button = button(
             self.history_footer, "立即刷新", 18, 12, 124, self.actions, "refresh", key="\r")
         self.history_assign_button = button(self.history_footer, "", 150, 12, 220, self.actions, "assign-history")
         self.history_close_button = button(
             self.history_footer, "关闭", HISTORY_WIDTH - 126, 12, 108,
             self.actions, "close-history", key="\x1b")
-        self.history_refresh_button.setNextKeyView_(self.history_close_button)
-        self.history_close_button.setNextKeyView_(self.history_refresh_button)
         self.layout_history()
 
     def layout_history(self):
         if not hasattr(self, "history_root"):
             return
         size = self.history_root.bounds().size
-        self.history_header.setFrame_(rect(0, 0, size.width, HISTORY_HEADER_HEIGHT))
+        header_height = 106 if self.history_kind_control.isHidden() else HISTORY_HEADER_HEIGHT
+        self.history_header.setFrame_(rect(0, 0, size.width, header_height))
         self.history_scroll.setFrame_(rect(
-            0, HISTORY_HEADER_HEIGHT, size.width,
-            max(0, size.height - HISTORY_HEADER_HEIGHT - HISTORY_FOOTER_HEIGHT)))
+            0, header_height, size.width,
+            max(0, size.height - header_height - HISTORY_FOOTER_HEIGHT)))
         self.history_footer.setFrame_(
             rect(0, size.height - HISTORY_FOOTER_HEIGHT, size.width, HISTORY_FOOTER_HEIGHT))
         self.history_close_button.setFrameOrigin_(F.NSMakePoint(size.width - 126, 12))
@@ -1192,15 +1369,49 @@ class MonitorUI:
         if not hasattr(self, "history_root"):
             self.create_history_shell()
         self.history.setTitle_(f"{self.state.provider_label} · {HISTORY_WINDOW_TITLE}")
-        self.history_context.setStringValue_(f"{history_context_line(self.state)} · {self.state.region}")
+        self.history_end = datetime.now(UTC)
+        plans = history_plans(self.state)
+        if plans != getattr(self, "history_plan_choices", None):
+            self.history_plan_control.removeAllItems()
+            self.history_plan_control.addItemsWithTitles_([PLAN_LABELS.get(plan, plan) for plan in plans])
+        self.history_plan_choices = plans
+        plan = self.history_plan if self.history_plan in plans else plans[0] if plans else None
+        if plan:
+            self.history_plan_control.selectItemAtIndex_(plans.index(plan))
+        self.history_plan_control.setHidden_(len(plans) < 2)
+        kinds = history_windows(self.state, plan)
+        self.history_kind_choices = kinds
+        if self.history_kind not in kinds:
+            self.history_kind = kinds[0] if kinds else None
+        self.history_kind_control.setSegmentCount_(len(kinds))
+        for index, kind in enumerate(kinds):
+            self.history_kind_control.setLabel_forSegment_(WINDOW_LABELS[kind], index)
+            self.history_kind_control.setWidth_forSegment_(76, index)
+        if self.history_kind:
+            self.history_kind_control.setSelectedSegment_(kinds.index(self.history_kind))
+        self.history_kind_control.setHidden_(len(kinds) < 2)
+        self.history_context.setStringValue_(history_context_line(self.state, plan))
         count = self.state.unassigned_history
         self.history_assign_button.setTitle_(f"为 {count} 条旧记录指定地域…")
         self.history_assign_button.setHidden_(not count)
-        self.history_refresh_button.setTitle_(
-            "正在刷新…" if self.state.is_refreshing else "立即刷新")
-        self.history_refresh_button.setEnabled_(not self.state.is_refreshing)
+        self.history_refresh_button.setTitle_(self.display.action)
+        self.history_refresh_button.setIdentifier_(self.display.command)
+        self.history_refresh_button.setEnabled_(self.display.action_enabled)
         self.layout_history()
         self.render_history_document()
+
+    def select_history_plan(self):
+        index = self.history_plan_control.indexOfSelectedItem()
+        if 0 <= index < len(self.history_plan_choices):
+            self.history_plan = self.history_plan_choices[index]
+            self.history_kind = None
+            self.render_history()
+
+    def select_history_kind(self):
+        index = self.history_kind_control.selectedSegment()
+        if 0 <= index < len(self.history_kind_choices):
+            self.history_kind = self.history_kind_choices[index]
+            self.render_history_document()
 
     def assign_history_region(self):
         state = self.state
@@ -1230,6 +1441,8 @@ class MonitorUI:
         if range_key not in RANGE_KEYS:
             return
         self.history_range = range_key
+        self.history_end = datetime.now(UTC)
+        self.history_range_control.setSelectedSegment_(RANGE_KEYS.index(range_key))
         self.render_history_document()
 
     def toggle_history_table(self, kind):
@@ -1237,27 +1450,35 @@ class MonitorUI:
             self.history_table_expanded.discard(kind)
         else:
             self.history_table_expanded.add(kind)
-        self.render_history_document()
+        self.render_history_document(focus=f"history-table:{kind}")
 
-    def render_history_document(self):
+    def render_history_document(self, focus=None):
         if not hasattr(self, "history_scroll"):
             return
         content, origin, content_width, width = document_begin(self.history_scroll)
+        old_table = getattr(self, "history_data_table", None)
+        responder = self.history.firstResponder()
+        selected_at = None
+        table_scroll = None
+        if old_table is not None:
+            table_scroll = old_table.enclosingScrollView().contentView().bounds().origin
+            index = old_table.selectedRow()
+            if index >= 0:
+                selected_at = self._history_table_sources[0]._rows[index].queried_at
+        if focus is None and isinstance(responder, A.NSView):
+            focus = responder.identifier()
         y = 12
-        snapshot = self.state.snapshot
-        # Deterministic between refreshes, honest right edge when stale.
-        now = self.state.last_attempt_at or (
-            snapshot.queried_at if snapshot is not None else None) or datetime.now(UTC)
         self._history_charts = {}
         self._history_geometries = {}
         self._history_table_sources = []
-        present = {window.kind for row in self.state.history for window in row.windows}
-        if snapshot is not None:
-            present.update(window.kind for window in snapshot.windows)
+        self.history_data_table = None
+        self.history_disclosure = None
+        kind = self.history_kind
+        plan = self.history_plan_choices[0] if self.history_plan not in self.history_plan_choices and self.history_plan_choices else self.history_plan
         if self.state.error and self.state.status in ("stale", "error"):
             y += label(content, f"最近查询失败：{self.state.error}", T.PAGE_INSET + T.GUTTER, y,
                        width, role="body", color=T.tone("warning")) + T.ROW_GAP
-        if not present:
+        if not kind:
             start_y = y
             y += T.GUTTER
             y += label(content, history_empty_text(self.state, "no_history"),
@@ -1266,64 +1487,74 @@ class MonitorUI:
                          y - T.GUTTER - start_y, x=T.PAGE_INSET)
             y += T.GROUP_GAP
         else:
-            for kind in WINDOW_ORDER:
-                if kind not in present:
-                    continue
-                geometry = build_chart(
-                    self.state.history, kind, now=now, range_key=self.history_range,
-                    plot_width=max(1.0, width - Y_AXIS_WIDTH),
-                    alert_threshold_percent=self.state.alert_threshold_percent)
-                self._history_geometries[kind] = geometry
-                start_y = y
-                y += 8
-                y += label(content, history_chart_title(kind),
-                           T.PAGE_INSET + T.GUTTER, y, width, role="kind", bold=True)
-                y += T.LABEL_GAP
-                if geometry.empty_reason == "no_history":
-                    y += label(content, ("所选时段没有这个窗口的采样。" if self.state.history else
-                                         history_empty_text(self.state, "no_history")),
-                               T.PAGE_INSET + T.GUTTER, y, width,
-                               role="body", color=SECONDARY) + 14
-                else:
-                    chart = ChartView.alloc().initWithFrame_(rect(
-                        T.PAGE_INSET + T.GUTTER, y, width, PLOT_HEIGHT + X_AXIS_HEIGHT))
-                    chart.set_chart(geometry, self.provider_spec.unit_label)
-                    chart.setIdentifier_(f"history-chart-{kind}")
-                    content.addSubview_(chart)
-                    self._history_charts[kind] = chart
-                    y += PLOT_HEIGHT + X_AXIS_HEIGHT
-                    if geometry.empty_reason == "thin":
-                        y += T.LABEL_GAP
-                        y += label(content, history_empty_text(self.state, "thin"),
-                                   T.PAGE_INSET + T.GUTTER, y, width,
-                                   role="caption", color=SECONDARY)
-                    y += T.LABEL_GAP
-                    expanded = kind in self.history_table_expanded
-                    y += button(
-                        content,
-                        HISTORY_TABLE_COLLAPSE if expanded else HISTORY_TABLE_TITLE,
-                        T.PAGE_INSET + T.GUTTER, y, 150, self.actions,
-                        f"history-table:{kind}", bezel="recessed", height=22).frame().size.height
-                    y += T.LABEL_GAP
-                    if expanded:
-                        y += self._history_table(content, geometry, kind, y, width)
-                    y += 10
-                card_surface(content, start_y, max(1, content_width - 24),
-                             y - start_y - 4, x=T.PAGE_INSET)
-                y += 6
+            geometry = build_chart(
+                self.state.history, kind, now=self.history_end, range_key=self.history_range,
+                plot_width=max(1.0, width - Y_AXIS_WIDTH),
+                alert_threshold_percent=self.state.alert_threshold_percent, plan_type=plan)
+            self._history_geometries[kind] = geometry
+            y = self.history_panel(content, y, content_width, width, geometry)
         document_end(self.history_scroll, content, content_width, y, origin)
+        table = self.history_data_table
+        order = [self.history_range_control, self.history_plan_control, self.history_kind_control,
+                 self.history_disclosure, table, self.history_refresh_button,
+                 self.history_assign_button, self.history_close_button]
+        order = [view for view in order if view is not None and not view.isHidden()]
+        for current, following in zip(order, order[1:] + order[:1]):
+            current.setNextKeyView_(following)
+        if table is not None and old_table is not None and table.identifier() == old_table.identifier():
+            if selected_at is not None:
+                rows = self._history_table_sources[0]._rows
+                match = next((i for i, row in enumerate(rows) if row.queried_at == selected_at), None)
+                if match is not None:
+                    table.selectRowIndexes_byExtendingSelection_(F.NSIndexSet.indexSetWithIndex_(match), False)
+            scroll = table.enclosingScrollView()
+            scroll.contentView().scrollToPoint_(table_scroll)
+            scroll.reflectScrolledClipView_(scroll.contentView())
+        if focus:
+            target = next((view for view in (self.history_disclosure, table)
+                           if view is not None and view.identifier() == focus), None)
+            if target is not None:
+                self.history.makeFirstResponder_(target)
+
+    def history_panel(self, content, y, content_width, width, geometry):
+        start = y
+        x = T.PAGE_INSET + T.GUTTER
+        kind = geometry.kind
+        y += 9
+        y += label(content, history_chart_title(kind), x, y, width, role="kind", bold=True)
+        note = history_coverage(geometry) if self.state.history else history_empty_text(self.state, "no_history")
+        y += label(content, note, x, y + 4, width, role="caption", color=SECONDARY) + 12
+        if geometry.samples:
+            chart = ChartView.alloc().initWithFrame_(rect(x, y, width, PLOT_HEIGHT + X_AXIS_HEIGHT))
+            chart.set_chart(geometry, self.provider_spec.unit_label)
+            chart.setIdentifier_(f"history-chart-{kind}")
+            content.addSubview_(chart)
+            self._history_charts[kind] = chart
+            y += PLOT_HEIGHT + X_AXIS_HEIGHT + 6
+            if geometry.empty_reason == "thin":
+                y += label(content, history_empty_text(self.state, "thin"), x, y, width,
+                           role="caption", color=SECONDARY)
+            expanded = kind in self.history_table_expanded
+            self.history_disclosure = button(
+                content, HISTORY_TABLE_COLLAPSE if expanded else HISTORY_TABLE_TITLE,
+                x, y, 150, self.actions, f"history-table:{kind}", view_type=FocusButton)
+            y += T.BUTTON_HEIGHT + 4
+            if expanded:
+                y += self._history_table(content, geometry, kind, y, width) + 6
+        card_surface(content, start, max(1, content_width - T.PAGE_INSET), y - start, x=T.PAGE_INSET)
+        return y + 6
 
     def _history_table(self, content, geometry, kind, y, width):
-        """The chart's table twin: every bucketed sample, newest first, so no
-        value is reachable only through a tooltip. Scrolls instead of capping
-        rows -- a capped table would gate the very values it exists to free."""
+        """Every recorded sample is reachable without hovering the plot."""
         unit = self.provider_spec.unit_label
         columns = [("time", HISTORY_TABLE_HEADERS["time"], 110.0),
-                   ("percent", HISTORY_TABLE_HEADERS["percent"], 70.0)]
+                   ("remaining", HISTORY_TABLE_HEADERS["remaining"], 75.0),
+                   ("percent", HISTORY_TABLE_HEADERS["percent"], 75.0)]
         if geometry.has_absolute:
             columns.append(("absolute", history_absolute_header(unit),
-                            max(80.0, width - 180.0)))
-        row_count = len(geometry.rows)
+                            max(80.0, width - 260.0)))
+        rows = tuple(reversed(geometry.samples))
+        row_count = len(rows)
         table_height = max(1, row_count) * HISTORY_TABLE_ROW_HEIGHT
         scroll_height = min(HISTORY_TABLE_MAX_HEIGHT,
                             table_height + 24)  # + header band
@@ -1334,6 +1565,7 @@ class MonitorUI:
         scroll.setDrawsBackground_(False)
         table = A.NSTableView.alloc().initWithFrame_(rect(0, 0, width, table_height))
         table.setIdentifier_(f"history-table-{kind}")
+        table.setAccessibilityLabel_(f"{WINDOW_LABELS[kind]}用量数据列表")
         table.setRowHeight_(HISTORY_TABLE_ROW_HEIGHT)
         table.setUsesAlternatingRowBackgroundColors_(True)
         header = A.NSTableHeaderView.alloc().initWithFrame_(rect(0, 0, width, 24))
@@ -1346,16 +1578,22 @@ class MonitorUI:
             column.setDataCell_(A.NSTextFieldCell.alloc().init())
             table.addTableColumn_(column)
         source = HistoryTableDataSource.alloc().initWithRows_columns_(
-            geometry.rows, tuple(key for key, _, _ in columns))
+            rows, tuple(key for key, _, _ in columns))
         # NSTableView does not retain its data source; the shell keeps it alive
         # for as long as the document view lives.
         self._history_table_sources.append(source)
         table.setDataSource_(source)
         scroll.setDocumentView_(table)
         content.addSubview_(scroll)
+        self.history_data_table = table
         return scroll_height
 
+    @property
+    def card_min_height(self):
+        return RING_CARD_MIN_HEIGHT if self.quota_style == "ring" else CARD_MIN_HEIGHT
+
     def create_card(self):
+        saved_height = self.preferences.height
         self.card = CardPanel.alloc().initWithContentRect_styleMask_backing_defer_(
             rect(0, 0, self.preferences.width, self.preferences.height),
             A.NSWindowStyleMaskBorderless | A.NSWindowStyleMaskNonactivatingPanel,
@@ -1367,36 +1605,95 @@ class MonitorUI:
         self.card.setHasShadow_(True)
         self.card.setHidesOnDeactivate_(False)
         self.card.setBecomesKeyOnlyIfNeeded_(False)
-        self.card.setContentMinSize_(F.NSMakeSize(CARD_MIN_WIDTH, CARD_MIN_HEIGHT))
+        self.card.setContentMinSize_(F.NSMakeSize(CARD_MIN_WIDTH, self.card_min_height))
         self.card_view = CardView.alloc().initWithFrame_(rect(0, 0, self.preferences.width, self.preferences.height))
         self.card_view.owner = self
         self.card.setContentView_(self.card_view)
         self.position_card()
+        if self.preferences.height > saved_height:
+            self.save_preferences()
         self.sync_card_visibility()
 
+    def _set_quota_style(self, style):
+        if self.quota_style == style:
+            return
+        self.quota_style = style
+        if self.card is not None:
+            height = self.card.frame().size.height
+            self.card.setContentMinSize_(F.NSMakeSize(CARD_MIN_WIDTH, self.card_min_height))
+            if height < self.card_min_height:
+                self.position_card()
+                self.save_preferences()
+            if self.card.isVisible():
+                self.render_card()
+        if self.details is not None and self.details.isVisible():
+            self.render_details()
+
     def layout_card(self):
-        if not hasattr(self, "card_values"):
+        if not hasattr(self, "card_refresh_button"):
             return
         size = self.card_view.bounds().size
+        if self.quota_style == "ring":
+            self.layout_ring_card(size)
+            return
         margin, gutter = 18, 8
-        column_width = max(1, (size.width - margin * 2 - gutter * 2) / 3)
-        # Title left, status right (matching the Windows card): the combined
-        # "provider · plan" title takes the space left of the status text and
-        # truncates with an ellipsis instead of wrapping past its 19pt frame.
-        # cellSizeForBounds includes the text cell's horizontal insets; the raw
-        # attributed-string width would wrap the status onto a clipped 2nd line.
+        count = max(1, len(self.display.readings))
+        column_width = max(1, (size.width - margin * 2 - gutter * (count - 1)) / count)
         status_width = max(1, self.card_status.cell().cellSizeForBounds_(
             F.NSMakeRect(0, 0, 10000, 10000)).width + 2)
         status_x = max(margin + 1, size.width - margin - status_width)
-        self.card_status.setFrame_(rect(status_x, 14, status_width, self.card_status.frame().size.height))
-        self.card_title.setFrame_(rect(margin, 12, max(1, status_x - 10 - margin), self.card_title.frame().size.height))
-        for index, kind in enumerate(WINDOW_ORDER):
+        title_height, status_height, caption_height, updated_height = self.card_default_heights
+        self.card_status.setFrame_(rect(status_x, 14, status_width, status_height))
+        self.card_title.setFrame_(rect(margin, 12, max(1, status_x - 10 - margin), title_height))
+        for index, reading in enumerate(self.display.readings):
+            kind = reading.kind
             x = margin + index * (column_width + gutter)
-            self.card_titles[kind].setFrame_(rect(x, 46, column_width, self.card_titles[kind].frame().size.height))
-            self.card_values[kind].setFrame_(rect(x, 67, column_width, self.card_values[kind].frame().size.height))
-        footer_width = max(1, size.width - margin * 2 - 44)
-        self.card_updated.setFrame_(rect(margin, size.height - 25, footer_width, self.card_updated.frame().size.height))
-        self.card_refresh_button.setFrame_(rect(size.width - 44, size.height - 44, 32, 32))
+            self.card_titles[kind].setFrame_(rect(x, 38, column_width, caption_height))
+            self.card_values[kind].setFrame_(rect(x, 54, column_width, self.card_metric_height))
+            self.card_risks[kind].setFrame_(rect(x, 82, column_width, caption_height))
+        self.card_empty.setFrame_(rect(margin, 57, size.width - 2 * margin, 20))
+        button_width = 88 if self.card_refresh_button.title() else 32
+        footer_width = max(1, size.width - margin * 2 - button_width - 8)
+        self.card_updated.setFrame_(rect(margin, size.height - 25, footer_width, updated_height))
+        self.card_refresh_button.setFrame_(rect(size.width - 12 - button_width, size.height - 44, button_width, 32))
+
+    def layout_ring_card(self, size):
+        readings = self.display.readings
+        layout = ring_card_layout(size.width, size.height, len(readings))
+        margin = RING_CARD_MARGIN
+        status_width = ceil(self.card_status.cell().cellSizeForBounds_(rect(0, 0, 10000, 10000)).width)
+        status_x = size.width - margin - status_width
+        # Wrapping AppKit labels put the visible text above their frame center.
+        header_y = RING_CARD_HEADER_CENTER + 2
+        center_view_at_y(self.card_title, margin, header_y, max(1, status_x - margin - RING_GAP), 18)
+        center_view_at_y(self.card_status, status_x, header_y, status_width, 16)
+        for reading, center in zip(readings, layout.centers):
+            kind = reading.kind
+            x = center - layout.column_width / 2
+            self.card_rings[kind].setFrame_(rect(center - CARD_RING_SIZE / 2, layout.ring_top,
+                                                 CARD_RING_SIZE, CARD_RING_SIZE))
+            center_view_at_y(self.card_titles[kind], x, layout.ring_top - RING_GAP + 2, layout.column_width, 16)
+            center_view_at_y(self.card_values[kind], x, layout.ring_top + CARD_RING_SIZE / 2 + 2.5,
+                             layout.column_width, 22)
+            center_view_at_y(self.card_risks[kind], x, layout.ring_top + CARD_RING_SIZE + RING_GAP,
+                             layout.column_width, 14)
+        center_view_at_y(self.card_empty, margin, size.height / 2, size.width - 2 * margin, 20)
+        button_width = 88 if self.card_refresh_button.title() else RING_ACTION_HEIGHT
+        button_x = size.width - margin - button_width
+        center_view_at_y(self.card_updated, margin, layout.footer_center + 2,
+                         max(1, button_x - margin - RING_GAP), 16)
+        center_view_at_y(self.card_refresh_button, button_x, layout.footer_center, button_width, RING_ACTION_HEIGHT)
+
+    def ring_card_value(self, value, color):
+        text = F.NSMutableAttributedString.alloc().initWithString_attributes_(value, {
+            A.NSFontAttributeName: self.card_ring_font,
+            A.NSForegroundColorAttributeName: color,
+            A.NSParagraphStyleAttributeName: self.card_ring_alignment,
+        })
+        if value.endswith("%"):
+            text.addAttribute_value_range_(A.NSFontAttributeName, self.card_percent_font,
+                                           F.NSMakeRange(len(value) - 1, 1))
+        return text
 
     def render_card(self):
         if self.card is None:
@@ -1417,57 +1714,105 @@ class MonitorUI:
             self.card_title.setMaximumNumberOfLines_(1)
             self.card_title.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
             self.card_status = text_label(self.card_view, "", 118, 14, 248, role="caption")
-            self.card_titles, self.card_values = {}, {}
+            self.card_titles, self.card_values, self.card_risks, self.card_rings = {}, {}, {}, {}
             for i, kind in enumerate(WINDOW_ORDER):
                 x = 18 + i * 120
                 self.card_titles[kind] = text_label(self.card_view, "", x, 46, 112,
                                                      role="caption", color=SECONDARY)
-                # 22pt to match the details window's metric role. Both fit the
-                # 89.3pt column a minimum-width card gives ("100.0%" measures
-                # 82.2pt here vs 83.1pt at the old 23pt bold); the change of face
-                # -- tabular, rounded -- is the point, not the extra 1pt.
+                ring = QuotaRing.alloc().initWithFrame_(rect(x, 51, CARD_RING_SIZE, CARD_RING_SIZE))
+                ring.setHidden_(True)
+                self.card_rings[kind] = ring
+                self.card_view.addSubview_(ring)
                 self.card_values[kind] = text_label(self.card_view, "—", x, 67, 112,
                                                     role="metric_large", bold=True,
                                                     numeric=True)
                 self.card_values[kind].setAccessibilityLabel_(f"{WINDOW_LABELS[kind]}剩余容量")
+                self.card_risks[kind] = text_label(self.card_view, "", x, 82, 112, role="caption")
+            metric = self.card_values[WINDOW_ORDER[0]]
+            self.card_metric_font = metric.font()
+            self.card_metric_height = metric.frame().size.height
+            self.card_ring_font = T.metric_sized(RING_CARD_FONTS.value)
+            self.card_percent_font = T.metric_sized(RING_CARD_PERCENT_SIZE)
+            self.card_ring_alignment = A.NSMutableParagraphStyle.alloc().init()
+            self.card_ring_alignment.setAlignment_(A.NSTextAlignmentCenter)
+            while (self.ring_card_value("100.0%", TEXT).size().width > RING_CARD_VALUE_WIDTH
+                   and self.card_ring_font.pointSize() > 1):
+                self.card_ring_font = T.metric_sized(self.card_ring_font.pointSize() - 0.5)
+            self.card_empty = text_label(self.card_view, "", 18, 57, 304, role="body", color=SECONDARY)
             self.card_updated = text_label(self.card_view, "", 18, 108, 304,
                                             role="caption", color=SECONDARY, numeric=True)
             self.card_refresh_button = button(
                 self.card_view, "", 340, 116, 32, self.actions, "refresh",
                 key="\r", view_type=CardRefreshButton,
             )
-            self.card_refresh_button.setImage_(A.NSImage.imageWithSystemSymbolName_accessibilityDescription_("arrow.clockwise", "立即刷新"))
+            self.card_refresh_image = A.NSImage.imageWithSystemSymbolName_accessibilityDescription_(
+                "arrow.clockwise", "立即刷新")
+            icon = A.NSImageSymbolConfiguration.configurationWithPointSize_weight_(
+                RING_CARD_FONTS.icon, A.NSFontWeightMedium)
+            self.card_ring_refresh_image = self.card_refresh_image.imageWithSymbolConfiguration_(icon)
+            self.card_default_fonts = tuple(view.font() for view in (
+                self.card_title, self.card_status, self.card_updated, self.card_refresh_button))
+            self.card_default_heights = tuple(view.frame().size.height for view in (
+                self.card_title, self.card_status, self.card_titles[WINDOW_ORDER[0]], self.card_updated))
             self.card_refresh_button.setImagePosition_(A.NSImageOnly)
             self.card_refresh_button.setAccessibilityLabel_("立即刷新")
             self.card_refresh_button.setToolTip_("立即刷新")
             self.card.setInitialFirstResponder_(self.card_refresh_button)
+        display = self.display
         self.card_title.setStringValue_(card_title(self.state))
-        text, color = status_presentation(self.state)
-        self.card_status.setStringValue_(text)
+        text, color = status_presentation(self.state, display)
+        self.card_status.setStringValue_(text if text != "数据正常" else "")
         self.card_status.setTextColor_(color)
-        lowest = lowest_windows(self.state)
+        readings = {row.kind: row for row in display.readings}
+        use_rings = self.quota_style == "ring"
+        fonts = self.card_default_fonts
+        period_font = caption_font = T.label_font(role="caption")
+        if use_rings:
+            sizes = RING_CARD_FONTS
+            period_font = T.sized_font(sizes.period, "medium")
+            caption_font = T.sized_font(sizes.caption)
+            fonts = (T.sized_font(sizes.title, "medium"), caption_font,
+                     T.metric_sized(sizes.caption, "regular"), T.sized_font(sizes.action, "medium"))
+        for view, font in zip((self.card_title, self.card_status, self.card_updated, self.card_refresh_button), fonts):
+            view.setFont_(font)
+        alignment = A.NSTextAlignmentCenter if use_rings else A.NSTextAlignmentLeft
         for kind in WINDOW_ORDER:
-            self.card_titles[kind].setStringValue_(WINDOW_LABELS[kind] + "剩余" + (" · 最低" if kind in lowest else ""))
-            value = compact_remaining(self.state, kind)
-            self.card_values[kind].setStringValue_(value)
-            self.card_values[kind].setAccessibilityValue_(value)
-        snapshot = self.state.snapshot
-        updated = ("上次成功：" if self.state.status == "stale" else "更新于：") + format_datetime(snapshot.queried_at) if snapshot else "尚无成功查询记录"
-        self.card_updated.setStringValue_(updated)
-        refreshing = self.state.is_refreshing
-        connect = self.state.status == "unconfigured"
-        command = "check-credentials" if connect else "refresh"
-        title = "连接账号" if connect else "正在刷新" if refreshing else "立即刷新"
-        if self.card_refresh_button.identifier() != command:
-            self.card_refresh_button.setIdentifier_(command)
-            symbol = "person.crop.circle.badge.plus" if connect else "arrow.clockwise"
-            self.card_refresh_button.setImage_(A.NSImage.imageWithSystemSymbolName_accessibilityDescription_(
-                symbol, title))
-        self.card_refresh_button.setEnabled_(connect or not refreshing)
-        self.card_refresh_button.setAccessibilityLabel_(title)
-        self.card_refresh_button.setToolTip_(title + "…" if refreshing and not connect else title)
-        summary = text + "\n" + " · ".join(f"{WINDOW_LABELS[k]}剩余 {compact_remaining(self.state, k)}" for k in WINDOW_ORDER)
-        self.card_view.setToolTip_(summary + "\n" + updated + "\n拖动移动；边缘或角落调整大小")
+            row = readings.get(kind)
+            ring = self.card_rings[kind]
+            ring.setHidden_(not use_rings or row is None)
+            for view in (self.card_titles[kind], self.card_values[kind], self.card_risks[kind]):
+                view.setHidden_(row is None)
+                view.setAlignment_(alignment)
+            if row is None:
+                continue
+            if use_rings:
+                ring.set_reading(row)
+            tone = TEXT if row.tone == "neutral" else T.tone(row.tone)
+            self.card_titles[kind].setStringValue_(WINDOW_LABELS[kind] + "剩余")
+            self.card_titles[kind].setFont_(period_font)
+            value = self.card_values[kind]
+            if use_rings:
+                value.setAttributedStringValue_(self.ring_card_value(row.value, tone))
+            else:
+                value.setFont_(self.card_metric_font)
+                value.setStringValue_(row.value)
+                value.setTextColor_(tone)
+            value.setAccessibilityValue_("，".join(filter(None, (row.value, row.risk))))
+            self.card_risks[kind].setStringValue_(row.risk)
+            self.card_risks[kind].setFont_(caption_font)
+            self.card_risks[kind].setTextColor_(tone)
+        self.card_empty.setHidden_(bool(readings))
+        self.card_empty.setStringValue_("连接账号后查看套餐余量" if self.state.status == "unconfigured" else "尚无套餐余量记录")
+        self.card_updated.setStringValue_(display.updated)
+        show_text = display.action in ("连接账号", "检查凭据", "重试")
+        self.card_refresh_button.setTitle_(display.action if show_text else "")
+        self.card_refresh_button.setImage_(self.card_ring_refresh_image if use_rings else self.card_refresh_image)
+        self.card_refresh_button.setImagePosition_(A.NSNoImage if show_text else A.NSImageOnly)
+        self.card_refresh_button.setIdentifier_(display.command)
+        self.card_refresh_button.setEnabled_(display.action_enabled)
+        self.card_refresh_button.setAccessibilityLabel_(display.action)
+        self.card_refresh_button.setToolTip_(display.action)
+        self.card_view.setToolTip_(hover_summary(self.state, display) + "\n拖动移动，边缘或角落调整大小")
         self.layout_card()
         self.apply_materials()
 
@@ -1492,6 +1837,7 @@ class MonitorUI:
         size = self.card.frame().size
         width, height = fit_card_size(
             self.preferences.x, self.preferences.y, size.width, size.height, screens,
+            min_height=self.card_min_height,
         )
         x, y = clamp_card(self.preferences.x, self.preferences.y, width, height, screens)
         self.card.setFrame_display_(rect(x, y, width, height), True)
@@ -1553,18 +1899,31 @@ class MonitorUI:
         self.sync_card_visibility()
         self.save_preferences()
 
-    def open_settings(self):
+    def open_settings(self, page=None):
         if self.settings is not None and self.settings.isVisible():
+            if page:
+                self.show_settings_page(page)
             self.activate(self.settings)
+            self.update_settings_key_order()
             return
         current = self.storage.load_settings()
         if self.settings is None:
             self.settings = self.window("设置 · " + TITLE, 500, 490)
-        self._settings_dirty = False
-        self.build_settings(current.provider, current.region,
-                            str(current.refresh_minutes), **self.claude_seed(current.provider))
+        self._settings_dirty = None
+        self._account_query = None
+        self.build_settings(current, page or "account")
         self.activate(self.settings)
-        self._maybe_auto_fetch(current.provider)
+        # AppKit installs its default key loop when a rebuilt window is shown.
+        self.update_settings_key_order()
+        if self.settings_page == "account":
+            self.focus_settings_field("sk" if self.existing else "ak")
+
+    def close_settings(self):
+        self._account_query = None
+        self.account_drafts.clear()
+        for key in ("sk", "api_key"):
+            self.fields[key].setStringValue_("")
+        self.settings.orderOut_(None)
 
     def claude_seed(self, provider):
         """Initial Claude section values for one provider: draft → live → prefs.
@@ -1614,7 +1973,8 @@ class MonitorUI:
 
     def stored_inference_key(self, provider):
         """Best-known inference key for "leave blank to keep" semantics."""
-        return self._claude_key_drafts.get(provider) or self.inference_key
+        return self._claude_key_drafts.get(provider) or (
+            self.inference_key if provider == self.claude_provider else None)
 
     def stash_claude_draft(self, provider):
         """Remember this provider's Claude form so switching cannot lose it.
@@ -1645,13 +2005,13 @@ class MonitorUI:
         return (claude_code.resolve_settings_path(environ, home),
                 claude_code.resolve_onboarding_path(environ, home))
 
-    def provider_changed(self):
+    def provider_changed(self, page="account"):
         """Record the popup selection; the rebuild happens on the next tick.
 
         Never tear down the view hierarchy from inside the popup's own action
         dispatch: the control is still tracking the mouse when it fires.
         """
-        self._settings_dirty = True
+        self._settings_dirty = page
 
     def flush_settings_rebuild(self):
         if not self._settings_dirty:
@@ -1661,36 +2021,29 @@ class MonitorUI:
         # Rebuilding now would detach those views mid-write; keep the flag raised.
         if self._applying_claude:
             return
-        self._settings_dirty = False
+        page = self._settings_dirty
+        self._settings_dirty = None
         if self.settings is None or not self.settings.isVisible():
             return
-        index = self.provider_popup.indexOfSelectedItem()
+        popup = self.provider_popup if page == "account" else self.claude_provider_popup
+        index = popup.indexOfSelectedItem()
         if not 0 <= index < len(PROVIDERS):
             return
         provider = PROVIDERS[index].id
-        if provider == self.settings_provider:
+        if page == "account" and provider != self.settings_provider and self._account_query is None:
+            self.account_drafts[self.settings_provider] = tuple(
+                str(self.fields[key].stringValue()) for key in ("ak", "sk", "region"))
+            self.settings_messages.pop(page, None)
+            self._build_account_page(provider, self.storage.load_settings())
+        elif page == "claude" and provider != self.claude_provider:
+            self.stash_claude_draft(self.claude_provider)
+            self.claude_regions[self.claude_provider] = str(self.fields["claude_region"].stringValue())
+            self.settings_messages.pop(page, None)
+            self._build_claude_page(provider, self.storage.load_settings())
+        else:
             return
-        spec = get_provider(provider)
-        # Carry over what the user already typed, except a region this provider
-        # does not serve.
-        region = str(self.fields["region"].stringValue()).strip()
-        allowed = PROVIDER_REGIONS.get(provider)
-        if allowed is not None and region not in allowed:
-            region = spec.default_region
-        interval = str(self.fields["interval"].stringValue()).strip() or "15"
-        # Alert choices are provider-independent: carry the typed values across
-        # the rebuild exactly like region and interval.
-        alert_enabled = self.alert_enabled_button.state() == A.NSControlStateValueOn
-        alert_threshold = str(self.fields["alert_threshold"].stringValue()).strip() or "10"
-        alert_reset = self.alert_reset_button.state() == A.NSControlStateValueOn
-        # Stash the outgoing provider's Claude form *before* rebuilding, or the
-        # rebuild discards whatever was typed. The new provider is then seeded
-        # from its own draft/prefs, falling back to the live config.
-        self.stash_claude_draft(self.settings_provider)
-        self.build_settings(provider, region, interval,
-                            alert_enabled=alert_enabled, alert_threshold=alert_threshold,
-                            alert_reset=alert_reset, **self.claude_seed(provider))
-        self._maybe_auto_fetch(provider)
+        if page == self.settings_page:
+            self.show_settings_page(page)
 
     def _alert_status_copy(self):
         status = self.notifier.authorization_status()
@@ -1710,19 +2063,18 @@ class MonitorUI:
         return "当前运行方式不支持系统通知（打包为 .app 后可用）。", SECONDARY
 
     def _build_alert_group(self, body, y, field_width, width, enabled, threshold, reset):
-        """The alert group as its own builder: build_settings stays a sequence
-        of group calls instead of growing another inline form section."""
-        y = group_title(body, "低额度告警", y, field_width,
-                        "任一窗口剩余低于阈值时发送一次系统通知；剩余回到阈值以上或窗口重置后自动重新启用。")
+        y = group_title(body, "通知", y, field_width)
         card_start = y
         y += T.GUTTER
         self.alert_enabled_button = checkbox(body, "启用系统通知", enabled, y, field_width)
         y += 22 + T.ROW_GAP
         y, self.fields["alert_threshold"], self.field_wells["alert_threshold"] = form_row(
-            body, "低额度阈值（%，1–99）", threshold, False, y, field_width)
+            body, "低额度阈值（1–99）", threshold, False, y, field_width, unit="%")
         y += T.ROW_GAP
         self.alert_reset_button = checkbox(body, "窗口重置时提醒", reset, y, field_width)
         y += 22 + T.ROW_GAP
+        y += stretch_label(body, "任一周期低于阈值时提醒一次，额度恢复或周期重置后可再次提醒。",
+                           y, field_width, role="detail", color=SECONDARY) + T.LABEL_GAP
         text, color = self._alert_status_copy()
         self.alert_status_label = _stretch(text_label(
             body, text, T.PAGE_INSET, y, field_width, 12, color=color))
@@ -1730,286 +2082,328 @@ class MonitorUI:
         y += self.alert_status_label.frame().size.height + T.ROW_GAP
         return end_group(body, card_start, y, width)
 
-    def _build_credentials_group(self, body, y, field_width, width, spec, region, interval):
-        """The monitor-credentials group as its own builder (see _build_alert_group)."""
-        y = group_title(body, f"连接{spec.label}", y, field_width,
-                        spec.credential_note.format(store=self.storage.credential_store_name))
-        card_start = y
-        y += T.GUTTER
-        self.help_expanded = False
-        self.help_button = _pin_left(button(body, "凭据说明", T.PAGE_INSET, y, 116,
-                                            self.actions, "credential-help",
-                                            bezel="recessed", height=22))
-        self.help_button.setImage_(A.NSImage.imageWithSystemSymbolName_accessibilityDescription_("chevron.right", None))
-        self.help_button.setImagePosition_(A.NSImageLeft)
-        self.help_button.setButtonType_(A.NSButtonTypeOnOff)
-        self.help_button.setAccessibilityLabel_("展开凭据说明")
-        y += 22 + T.ROW_GAP
-        self.help_text = _stretch(text_label(body, spec.help_text, T.PAGE_INSET, y, field_width, 12,
-                                             color=SECONDARY))
-        self.help_text.setHidden_(True)
-        self._settings_help_height = 0
-        self.fields = {}
-        self.field_wells = {}
-        ak_label = spec.access_key_label
-        sk_label = spec.secret_key_label
-        for key, title, value, secure in (
-            ("ak", ak_label, self.existing.access_key_id if self.existing else "", False),
-            ("sk", f"{sk_label}（沿用原 AK 时可留空）" if self.existing else f"{sk_label}（必填）", "", True),
-            ("region", "Region", region, False),
-            ("interval", "刷新间隔（分钟，5–1440）", interval, False),
-        ):
-            y, self.fields[key], self.field_wells[key] = form_row(
-                body, title, value, secure, y, field_width)
-            y += T.ROW_GAP
-        return end_group(body, card_start, y, width)
-
     def select_ark_plan(self):
         index = self.ark_plan_popup.indexOfSelectedItem()
         values = ("", *claude_code.ARK_PLAN_URLS.values())
         self.fields["base_url"].setStringValue_(values[index])
 
-    def _build_claude_group(self, body, y, field_width, width, provider, spec,
-                            claude_model, claude_custom, claude_base_url,
-                            claude_auto_model, claude_auto_custom,
-                            claude_subagent_model, claude_subagent_custom):
-        """The Claude Code hookup group as its own builder."""
-        y = group_title(body, "Claude Code 接入", y, field_width,
-                        "选择模型后点击下方按钮，把服务商接入信息写入 Claude Code 本地配置。")
-        card_start = y
-        y += T.GUTTER
-        # The effective catalogue is the static list merged with any cached live
-        # models, so a plan's newly shipped models appear without a hand edit.
-        options = self._effective_claude_options(provider)
-        self._claude_options = options
-        known = [option.id for option in options]
-        # Refresh row: a manual trigger plus live status. Auto-fetch also runs on
-        # open / provider switch, but the button lets the user force a re-pull
-        # (e.g. right after the vendor ships a model) without reopening the dialog.
-        self.model_refresh_button = _pin_left(button(
-            body, "刷新模型列表", T.PAGE_INSET, y, 130,
-            self.actions, "refresh-models", bezel="recessed", height=22))
-        self.model_refresh_button.setAccessibilityLabel_("在线刷新模型列表")
-        status_text, status_tone = self._catalog_status_for(provider)
-        status_color = SECONDARY if status_tone == "neutral" else T.tone(status_tone)
-        self.model_status_label = _stretch(text_label(
-            body, status_text, T.PAGE_INSET + 140, y + 3, field_width - 140, 12,
-            color=status_color))
-        self.model_status_label.setAccessibilityLabel_("模型列表状态")
-        y += 22 + T.ROW_GAP
-        # Build keeps the original main-popup convention: an id outside the
-        # catalogue (or empty) lands on the custom marker, not on item 0.
-        index = model_popup_index(known, claude_model, "", empty_index=len(known))
-        y, model_popup = popup_row(
-            body, "模型", y, field_width, ModelPopup.titles(options), index)
-        model_popup.setAccessibilityLabel_("模型")
-        self.model_popup = model_popup
-        self._model_popups["model"] = ModelPopup(model_popup, "model")
-        y += T.ROW_GAP
-        y, self.fields["model"], self.field_wells["model"] = form_row(
-            body, "自定义模型 ID（在此填写时优先于上方选择）", claude_custom, False,
-            y, field_width)
-        y += T.ROW_GAP
-        # Optional auto mode classifier. "不设置" leaves CLAUDE_CODE_AUTO_MODE_MODEL
-        # entirely alone -- not written, not backfilled, not removed.
-        auto_index = model_popup_index(known, claude_auto_model, claude_auto_custom, offset=1)
-        y, auto_popup = popup_row(
-            body, "Auto mode 分类模型（可选）", y, field_width,
-            ModelPopup.titles(options, AUTO_MODEL_PLACEHOLDER), auto_index)
-        auto_popup.setAccessibilityLabel_("Auto mode 分类模型")
-        self.auto_popup = auto_popup
-        self._model_popups["auto_model"] = ModelPopup(
-            auto_popup, "auto_model", offset=1, placeholder=AUTO_MODEL_PLACEHOLDER)
-        y += T.ROW_GAP
-        y += stretch_label(
-            body,
-            "Auto mode 用该模型判断每条命令是否安全。建议选轻量模型：分类模型偏重时判断可能超时，工具调用会被拦下重试。",
-            y, field_width, 12, color=T.tone("info")) + T.ROW_GAP
-        y, self.fields["auto_model"], self.field_wells["auto_model"] = form_row(
-            body, "Auto mode 自定义模型 ID（优先于上方选择；留空且选「不设置」时不写入）",
-            claude_auto_custom, False, y, field_width)
-        y += T.ROW_GAP
-        # Optional explicit subagent model. Unlike auto mode, "default" keeps the
-        # tier rule: an existing CLAUDE_CODE_SUBAGENT_MODEL is preserved and an
-        # absent one is backfilled with the main model; a choice overrides both.
-        subagent_index = model_popup_index(
-            known, claude_subagent_model, claude_subagent_custom, offset=1)
-        y, subagent_popup = popup_row(
-            body, "Subagent 模型（可选）", y, field_width,
-            ModelPopup.titles(options, SUBAGENT_MODEL_PLACEHOLDER), subagent_index)
-        subagent_popup.setAccessibilityLabel_("Subagent 模型")
-        self.subagent_popup = subagent_popup
-        self._model_popups["subagent_model"] = ModelPopup(
-            subagent_popup, "subagent_model", offset=1,
-            placeholder=SUBAGENT_MODEL_PLACEHOLDER)
-        y += T.ROW_GAP
-        y, self.fields["subagent_model"], self.field_wells["subagent_model"] = form_row(
-            body, "Subagent 自定义模型 ID（优先于上方选择；留空且选「默认」时沿用现有规则）",
-            claude_subagent_custom, False, y, field_width)
-        y += T.ROW_GAP
+    def _build_claude_connection(self, body, width, field_width, provider, spec, region, base_url):
+        card_start = group_title(body, "连接", T.GUTTER, field_width)
+        row_top = card_start + T.GUTTER
+        region_width = 132
+        y, self.claude_provider_popup = self.settings_provider_popup(
+            body, field_width - region_width - T.GUTTER, provider, "服务商", "claude-provider", row_top)
+        region_bottom, self.fields["claude_region"], self.field_wells["claude_region"] = form_row(
+            body, "地域（Region）", region, False, row_top, region_width,
+            x=width - T.PAGE_INSET - region_width, autoresize=A.NSViewMinXMargin)
+        y = max(y, region_bottom) + T.ROW_GAP
+        key_views = [self.claude_provider_popup, self.fields["claude_region"]]
         if provider == "volcengine":
-            if not claude_base_url and self.state.provider == provider and self.state.snapshot:
-                claude_base_url = spec.default_claude_base_url("", self.state.snapshot.plan_type)
+            if not base_url and self.state.provider == provider and self.state.snapshot:
+                base_url = spec.default_claude_base_url("", self.state.snapshot.plan_type)
             urls = ("", *claude_code.ARK_PLAN_URLS.values())
-            index = urls.index(claude_base_url) if claude_base_url in urls else 0
+            index = urls.index(base_url) if base_url in urls else 0
             y, self.ark_plan_popup = popup_row(
-                body, "方舟套餐地址", y, field_width, ("自定义或选择套餐…", "Agent Plan", "Coding Plan"), index)
+                body, "方舟套餐地址", y, field_width,
+                ("自定义或选择套餐…", "Agent Plan", "Coding Plan"), index)
             self.ark_plan_popup.setTarget_(self.actions)
             self.ark_plan_popup.setAction_("menuAction:")
             self.ark_plan_popup.setIdentifier_("ark-plan")
+            key_views.append(self.ark_plan_popup)
             y += T.ROW_GAP
         # A remembered key changes the label but is never echoed into the field.
         key_title = ("推理 API Key（已保存，留空保持不变）" if self.stored_inference_key(provider)
                      else f"推理 API Key（必填{spec.inference_key_hint}）")
         for key, title, value, secure in (
             ("base_url", ("Anthropic Base URL" if provider == "volcengine" else
-                          "Anthropic Base URL（留空使用服务商默认地址）"), claude_base_url, False),
+                          "Anthropic Base URL（留空使用服务商默认地址）"), base_url, False),
             ("api_key", key_title, "", True),
         ):
             y, self.fields[key], self.field_wells[key] = form_row(
                 body, title, value, secure, y, field_width)
+            key_views.append(self.fields[key])
             y += T.ROW_GAP
         if not spec.claude_base_url_verified:
             y += stretch_label(body,
                                "⚠ 该服务商的 Anthropic 兼容端点未经验证，请填写服务商提供的地址并自行确认。",
                                y, field_width, 12,
                                color=T.tone("warning")) + T.ROW_GAP
-        self.apply_claude_button = _pin_left(button(body, "写入 Claude 配置", T.PAGE_INSET, y, 160,
-                                                    self.actions, "apply-claude"))
-        self.apply_claude_button.setAccessibilityLabel_("写入 Claude Code 配置")
-        y += T.BUTTON_HEIGHT + T.ROW_GAP
-        return end_group(body, card_start, y, width)
+        return end_group(body, card_start, y, width), key_views
 
-    def build_settings(self, provider, region, interval, claude_model="",
-                       claude_custom="", claude_base_url="",
-                       claude_auto_model="", claude_auto_custom="",
-                       claude_subagent_model="", claude_subagent_custom="",
-                       alert_enabled=None, alert_threshold=None, alert_reset=None):
-        """(Re)create the settings form for one provider."""
+    def _build_model_rows(self, body, y, width, key, title, custom_title,
+                          model_id, custom, placeholder=""):
+        options = self._claude_options
+        known = [option.id for option in options]
+        offset = int(bool(placeholder))
+        index = model_popup_index(known, model_id, custom if offset else "", offset,
+                                  empty_index=0 if offset else len(known))
+        y, popup = popup_row(body, title, y, width, ModelPopup.titles(options, placeholder), index)
+        self._model_popups[key] = ModelPopup(popup, key, offset, placeholder)
+        y, self.fields[key], self.field_wells[key] = form_row(
+            body, custom_title, custom, False, y + T.ROW_GAP, width)
+        return y + T.ROW_GAP, popup
+
+    def _build_main_model(self, body, y, width, field_width, provider, seed):
+        card_start = group_title(body, "主模型", y, field_width)
+        y, self.model_popup = self._build_model_rows(
+            body, card_start + T.GUTTER, field_width, "model", "模型",
+            "自定义模型 ID（填写后优先）", seed["claude_model"], seed["claude_custom"])
+        self.model_refresh_button = button(
+            body, "刷新模型列表", T.PAGE_INSET, y, 106,
+            self.actions, "refresh-models", bezel="recessed")
+        self.model_refresh_button.setAccessibilityLabel_("在线刷新模型列表")
+        status_text, status_tone = self._catalog_status_for(provider)
+        status_color = SECONDARY if status_tone == "neutral" else T.tone(status_tone)
+        status_x = 106 + T.GUTTER
+        self.model_status_label = _stretch(text_label(
+            body, status_text, T.PAGE_INSET + status_x, y + 4, field_width - status_x,
+            role="detail", color=status_color))
+        self.model_status_label.setFrameSize_(F.NSMakeSize(field_width - status_x, T.BUTTON_HEIGHT))
+        self.model_status_label.setMaximumNumberOfLines_(2)
+        self.model_status_label.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
+        self.model_status_label.setToolTip_(status_text)
+        self.model_status_label.setAccessibilityLabel_("模型列表状态")
+        return end_group(body, card_start, y + T.BUTTON_HEIGHT + T.ROW_GAP, width)
+
+    def _build_claude_advanced(self, body, y, width, field_width, seed):
+        self.claude_advanced_button = button(
+            body, "高级选项", T.PAGE_INSET, y, 98, self.actions, "claude-advanced", bezel="recessed")
+        self.claude_advanced_button.setImagePosition_(A.NSImageLeft)
+        self.claude_advanced_button.setButtonType_(A.NSButtonTypeOnOff)
+        text_label(body, "Auto mode 和 Subagent", T.PAGE_INSET + 106, y + 6,
+                   field_width - 106, role="detail", color=SECONDARY)
+        y += T.BUTTON_HEIGHT + T.LABEL_GAP
+        advanced = _stretch(FlippedView.alloc().initWithFrame_(rect(0, y, width, 1)))
+        body.addSubview_(advanced)
+        self.claude_advanced_body = advanced
+        bottom, self.auto_popup = self._build_model_rows(
+            advanced, T.GUTTER, field_width, "auto_model", "Auto mode 分类模型",
+            "Auto mode 自定义模型 ID（填写后优先）", seed["claude_auto_model"],
+            seed["claude_auto_custom"], AUTO_MODEL_PLACEHOLDER)
+        bottom += stretch_label(
+            advanced, "分类模型用于判断工具调用是否安全。选择轻量模型可减少判断超时。",
+            bottom, field_width, role="detail", color=SECONDARY) + T.ROW_GAP
+        bottom, self.subagent_popup = self._build_model_rows(
+            advanced, bottom, field_width, "subagent_model", "Subagent 模型",
+            "Subagent 自定义模型 ID（填写后优先）", seed["claude_subagent_model"],
+            seed["claude_subagent_custom"], SUBAGENT_MODEL_PLACEHOLDER)
+        # end_group includes the following section gap. This is the last group.
+        end = end_group(advanced, 0, bottom, width) - T.GROUP_GAP
+        advanced.setFrameSize_(F.NSMakeSize(width, end))
+
+    def build_settings(self, current, page):
+        # The explicit order spans the scrolling form and the pinned footer.
+        self.settings.setAutorecalculatesKeyViewLoop_(False)
+        width = max(SETTINGS_WIDTH, round(self.settings.contentView().bounds().size.width))
+        root, header, scroll, footer = window_scaffold(
+            self.settings, width, SETTINGS_HEADER_HEIGHT, SETTINGS_FOOTER_HEIGHT)
+        self.settings_root, self.settings_header = root, header
+        self.settings_scroll, self.settings_footer = scroll, footer
+        self.settings_header_height = SETTINGS_HEADER_HEIGHT
+        self.settings.setTitle_("设置 · " + TITLE)
+        self.settings_pages = {}
+        self.settings_key_order = {}
+        self.settings_messages = {}
+        self.account_drafts = {}
+        self.claude_regions = {}
+        self.claude_advanced_expanded = False
+        self.fields, self.field_wells = {}, {}
+
+        tabs = KeyboardSegments.alloc().initWithFrame_(rect(T.PAGE_INSET, 12, 306, 32))
+        tabs.setSegmentCount_(len(SETTINGS_PAGES))
+        for index, title in enumerate(("账号", "偏好", "Claude Code")):
+            tabs.setLabel_forSegment_(title, index)
+            tabs.setWidth_forSegment_(96, index)
+        tabs.setAccessibilityLabel_("设置页面")
+        tabs.setTarget_(self.actions)
+        tabs.setAction_("menuAction:")
+        tabs.setIdentifier_("settings-page")
+        header.addSubview_(tabs)
+        self.settings_tabs = tabs
+        self.setting_error = _stretch(text_label(
+            header, "", T.PAGE_INSET, 51, width - 2 * T.PAGE_INSET, role="detail"))
+        self.cancel_button = button(footer, "取消", 0, 0, 86, self.actions, "cancel", key="\x1b")
+        self.save_button = button(footer, "保存并查询", 0, 0, 112, self.actions, "save")
+        feedback_width = width - 2 * T.PAGE_INSET
+        self.claude_feedback_scroll = A.NSScrollView.alloc().initWithFrame_(
+            rect(T.PAGE_INSET, 0, feedback_width, 0))
+        self.claude_feedback_scroll.setDrawsBackground_(False)
+        self.claude_feedback_scroll.setHasVerticalScroller_(True)
+        self.claude_feedback_scroll.setAutohidesScrollers_(True)
+        self.claude_feedback_scroll.setHidden_(True)
+        footer.addSubview_(self.claude_feedback_scroll)
+        feedback_body = FlippedView.alloc().initWithFrame_(rect(0, 0, feedback_width, 0))
+        self.claude_feedback_scroll.setDocumentView_(feedback_body)
+        self.claude_feedback = text_label(feedback_body, "", 0, 0, feedback_width, role="detail")
+        self.claude_feedback.setSelectable_(True)
+        self._build_account_page(current.provider, current)
+        self._build_preferences_page(current)
+        self._build_claude_page(current.provider, current)
+        self.settings.setContentMinSize_(F.NSMakeSize(SETTINGS_WIDTH, SETTINGS_MIN_HEIGHT))
+        self.show_settings_page(page)
+        desired = self.settings_body.frame().size.height + self.settings_header_height + SETTINGS_FOOTER_HEIGHT
+        self.settings.setContentSize_(F.NSMakeSize(
+            width, min(SETTINGS_MAX_HEIGHT, max(SETTINGS_MIN_HEIGHT, desired))))
+        self.layout_settings()
+
+    def settings_document(self, page):
+        width = self.settings_root.bounds().size.width
+        body = FlippedView.alloc().initWithFrame_(rect(0, 0, width, 1))
+        body.setAutoresizingMask_(A.NSViewWidthSizable)
+        self.settings_pages[page] = body
+        return body, width, width - 2 * T.PAGE_INSET
+
+    def settings_provider_popup(self, body, width, provider, title, command, y):
+        index = [spec.id for spec in PROVIDERS].index(provider)
+        y, popup = popup_row(body, title, y, width, [spec.label for spec in PROVIDERS], index)
+        popup.setTarget_(self.actions)
+        popup.setAction_("menuAction:")
+        popup.setIdentifier_(command)
+        return y, popup
+
+    def _build_account_page(self, provider, current):
         self.settings_provider = provider
-        stored_alert = self.storage.load_settings().alert
-        if alert_enabled is None:
-            alert_enabled = stored_alert.enabled
-        if alert_threshold is None:
-            alert_threshold = str(stored_alert.threshold_percent)
-        if alert_reset is None:
-            alert_reset = stored_alert.notify_on_reset
         spec = get_provider(provider)
         try:
             self.existing = self.storage.load_credentials(provider)
         except QueryError as exc:
             self.existing = None
-            alert(exc.message)
+            self.settings_messages["account"] = (exc.message, "error")
+        body, width, field_width = self.settings_document("account")
+        card_start = group_title(body, "账号连接", T.GUTTER, field_width)
+        y, self.provider_popup = self.settings_provider_popup(
+            body, field_width, provider, "监控服务商", "provider", card_start + T.GUTTER)
+        y += T.ROW_GAP
+        ak = self.existing.access_key_id if self.existing else ""
+        region = current.region if provider == current.provider else spec.default_region
+        ak, secret, region = self.account_drafts.get(provider, (ak, "", region))
+        sk_hint = "沿用原 AK 时可留空" if self.existing else "必填"
+        for key, title, value, secure in (
+            ("ak", spec.access_key_label, ak, False),
+            ("sk", f"{spec.secret_key_label}（{sk_hint}）", secret, True),
+            ("region", "地域（Region）", region, False),
+        ):
+            y, self.fields[key], self.field_wells[key] = form_row(body, title, value, secure, y, field_width)
+            y += T.ROW_GAP
+        y += stretch_label(body, spec.credential_note.format(store=self.storage.credential_store_name),
+                           y, field_width, role="detail", color=SECONDARY)
+        self.help_expanded = False
+        self.help_button = button(body, "如何获取 AK/SK", T.PAGE_INSET, y, 144,
+                                  self.actions, "credential-help", bezel="recessed")
+        self.help_button.setImage_(disclosure_image(False))
+        self.help_button.setImagePosition_(A.NSImageLeft)
+        self.help_button.setButtonType_(A.NSButtonTypeOnOff)
+        self.help_button.setAccessibilityLabel_("展开凭据说明")
+        self.help_button.setAccessibilityExpanded_(False)
+        y += T.BUTTON_HEIGHT
+        self.help_text = _stretch(text_label(body, spec.help_text, T.PAGE_INSET, y + T.LABEL_GAP,
+                                             field_width, role="detail", color=SECONDARY))
+        self.help_text.setHidden_(True)
+        self.credential_card = _stretch(card_surface(
+            body, card_start, width - 2 * T.CARD_INSET, y - card_start + T.GUTTER))
+        body.setFrameSize_(F.NSMakeSize(width, y + T.GUTTER + T.GROUP_GAP))
+        self.settings_key_order["account"] = [
+            self.provider_popup, *(self.fields[key] for key in ("ak", "sk", "region")), self.help_button]
+
+    def _build_preferences_page(self, current):
+        body, width, field_width = self.settings_document("preferences")
+        y = group_title(body, "外观", T.GUTTER, field_width)
+        start = y
+        y, self.quota_style_popup = popup_row(
+            body, QUOTA_STYLE_LABEL, y + T.GUTTER, field_width, list(QUOTA_STYLE_LABELS.values()),
+            QUOTA_STYLES.index(self.quota_style))
+        y = end_group(body, start, y + T.ROW_GAP, width)
+        y = group_title(body, "自动刷新", y, field_width)
+        start = y
+        y, self.fields["interval"], self.field_wells["interval"] = form_row(
+            body, "刷新间隔（5–1440）", str(current.refresh_minutes),
+            False, y + T.GUTTER, field_width, unit="分钟")
+        y = end_group(body, start, y + T.ROW_GAP, width)
+        alerts = current.alert
+        y = self._build_alert_group(body, y, field_width, width,
+                                    alerts.enabled, str(alerts.threshold_percent), alerts.notify_on_reset)
+        body.setFrameSize_(F.NSMakeSize(width, y))
+        self.settings_key_order["preferences"] = [
+            self.quota_style_popup, self.fields["interval"], self.alert_enabled_button,
+            self.fields["alert_threshold"], self.alert_reset_button]
+
+    def _build_claude_page(self, provider, current):
+        self.claude_provider = provider
+        spec = get_provider(provider)
         try:
             self.inference_key = self.storage.load_inference_key(provider)
         except QueryError as exc:
             self.inference_key = None
-            alert(exc.message)
-        self.settings.setTitle_(f"设置 · {spec.label}用量监控")
-        # Keep the width the user dragged the window to. Every wrapped label here
-        # is measured at this width and the window may only grow wider, so a
-        # wider form is safe -- and rebuilding at 500pt on every provider switch
-        # threw away the layout they chose, now more obvious because the group
-        # cards follow the width too.
-        width = SETTINGS_WIDTH
-        if self.settings is not None:
-            width = max(width, round(self.settings.contentView().bounds().size.width))
-        field_width = width - 2 * T.PAGE_INSET
-        root = T.SurfaceView.alloc().initWithFrame_(rect(0, 0, width, SETTINGS_MIN_HEIGHT))
-        root.setWantsLayer_(True)
-        root.fill = "page"
-        root.setAutoresizingMask_(A.NSViewWidthSizable | A.NSViewHeightSizable)
-        self.settings.setContentView_(root)
-        self.settings_root = root
+            self.settings_messages["claude"] = (exc.message, "error")
+        body, width, field_width = self.settings_document("claude")
+        region = self.claude_regions.get(provider, current.region if current.provider == provider else spec.default_region)
+        seed = self.claude_seed(provider)
+        self._claude_options = self._effective_claude_options(provider)
+        y, connection_views = self._build_claude_connection(
+            body, width, field_width, provider, spec, region, seed["claude_base_url"])
+        y = self._build_main_model(body, y, width, field_width, provider, seed)
+        self._build_claude_advanced(body, y, width, field_width, seed)
+        self.settings_key_order["claude"] = [
+            *connection_views, self.model_popup, self.fields["model"],
+            self.model_refresh_button, self.claude_advanced_button]
+        self.claude_feedback.setStringValue_("")
+        self._layout_claude_advanced()
 
-        # Pinned header: the provider choice stays reachable while the form scrolls.
-        y = T.ROW_GAP
-        y += stretch_label(root, "服务商", y, field_width, 13) + T.LABEL_GAP
-        popup = _stretch(A.NSPopUpButton.alloc().initWithFrame_pullsDown_(
-            rect(T.PAGE_INSET, y, field_width, T.FIELD_HEIGHT), False))
-        popup.addItemsWithTitles_([item.label for item in PROVIDERS])
-        popup.selectItemAtIndex_([item.id for item in PROVIDERS].index(provider))
-        popup.setFont_(T.font("body"))
-        popup.setAccessibilityLabel_("服务商")
-        popup.setTarget_(self.actions)
-        popup.setAction_("menuAction:")
-        popup.setIdentifier_("provider")
-        root.addSubview_(popup)
-        self.provider_popup = popup
-        y += T.FIELD_HEIGHT + T.LABEL_GAP
-        # Validation and write results live in the pinned header, not at the end
-        # of the scrollable document. Down there they were invisible: the window
-        # is capped at 640pt, focusing the offending field scrolls that field
-        # into view rather than the message, and the smoke run could not tell --
-        # it reads stringValue(), which answers whether the view exists, not
-        # whether the user can see it.
-        self.setting_error = _stretch(text_label(root, "", T.PAGE_INSET, y, field_width,
-                                                 role="detail", color=T.tone("error")))
-        self.settings_error_top = y
-        self.setting_error.setHidden_(True)
-        self.settings_header_height = y + SETTINGS_ERROR_HEIGHT + T.GROUP_GAP
+    def show_settings_page(self, page):
+        self.settings.makeFirstResponder_(self.settings_tabs)
+        self.settings_page = page
+        self.settings_tabs.setSelectedSegment_(SETTINGS_PAGES.index(page))
+        self.settings_body = self.settings_pages[page]
+        self.settings_scroll.setDocumentView_(self.settings_body)
+        self.cancel_button.setTitle_("关闭" if page == "claude" else "取消")
+        self.update_settings_save_button()
+        self.render_settings_message()
+        self.update_settings_key_order()
+        self.refresh_field_focus()
+        if page == "claude":
+            self._maybe_auto_fetch(self.claude_provider)
 
-        self.settings_scroll = A.NSScrollView.alloc().initWithFrame_(rect(0, 0, width, 100))
-        self.settings_scroll.setHasVerticalScroller_(True)
-        self.settings_scroll.setBorderType_(A.NSNoBorder)
-        self.settings_scroll.setDrawsBackground_(False)
-        self.settings_scroll.setAutoresizingMask_(A.NSViewWidthSizable | A.NSViewHeightSizable)
-        root.addSubview_(self.settings_scroll)
-        body = FlippedView.alloc().initWithFrame_(rect(0, 0, width, 100))
-        body.setAutoresizingMask_(A.NSViewWidthSizable)
-        self.settings_scroll.setDocumentView_(body)
-        self.settings_body = body
-
-        self.settings_footer = T.SurfaceView.alloc().initWithFrame_(
-            rect(0, 0, width, SETTINGS_FOOTER_HEIGHT))
-        self.settings_footer.setWantsLayer_(True)
-        self.settings_footer.fill = "page"
-        self.settings_footer.setAutoresizingMask_(A.NSViewWidthSizable)
-        _stretch(T.surface(self.settings_footer, 0, 0, width, T.SEAM_HEIGHT, fill="seam"))
-        root.addSubview_(self.settings_footer)
-
-        y = T.ROW_GAP
-        # Group cards instead of one long flat column: the eye needs the
-        # surfaces to know where "connect to the provider" stops and "wire up
-        # Claude Code" starts. Each group is its own builder.
-        y = self._build_credentials_group(body, y, field_width, width, spec, region, interval)
-        y = self._build_alert_group(body, y, field_width, width,
-                                    alert_enabled, alert_threshold, alert_reset)
-
-        y = self._build_claude_group(
-            body, y, field_width, width, provider, spec,
-            claude_model, claude_custom, claude_base_url,
-            claude_auto_model, claude_auto_custom,
-            claude_subagent_model, claude_subagent_custom)
-
-        self.settings_body.setFrameSize_(F.NSMakeSize(width, max(1, y)))
-
-        self.cancel_button = _pin_right(button(self.settings_footer, "取消", width - 248, 12, 100,
-                                               self.actions, "cancel", key="\x1b"))
-        self.save_button = _pin_right(button(self.settings_footer, "保存设置", width - 136, 12, 112,
-                                             self.actions, "save", key="\r"))
-        # Explicit order: the Claude fields sit between the monitor settings and
-        # the help toggle, and the write button carries no key equivalent so an
-        # accidental Enter can never trigger an external config change.
-        ordered = [self.provider_popup, self.fields["ak"], self.fields["sk"], self.fields["region"],
-                   self.fields["interval"],
-                   self.alert_enabled_button, self.fields["alert_threshold"],
-                   self.alert_reset_button, self.model_refresh_button,
-                   self.model_popup, self.fields["model"],
-                   self.auto_popup, self.fields["auto_model"],
-                   self.subagent_popup, self.fields["subagent_model"],
-                   self.fields["base_url"], self.fields["api_key"], self.help_button,
-                   self.cancel_button, self.apply_claude_button, self.save_button]
-        for current, following in zip(ordered, ordered[1:] + [self.provider_popup]):
+    def update_settings_key_order(self):
+        order = [self.settings_tabs, *self.settings_key_order[self.settings_page]]
+        if self.settings_page == "claude":
+            if self.claude_advanced_expanded:
+                order.extend((self.auto_popup, self.fields["auto_model"],
+                              self.subagent_popup, self.fields["subagent_model"]))
+            if self.claude_feedback.stringValue():
+                order.append(self.claude_feedback)
+        order.extend((self.cancel_button, self.save_button))
+        for current, following in zip(order, order[1:] + order[:1]):
             current.setNextKeyView_(following)
-        self._settings_body_height = y
-        self.settings.setContentMinSize_(F.NSMakeSize(SETTINGS_WIDTH, SETTINGS_MIN_HEIGHT))
-        self.settings.setContentSize_(F.NSMakeSize(
-            width, min(SETTINGS_MAX_HEIGHT,
-                       max(SETTINGS_MIN_HEIGHT,
-                           y + self.settings_header_height + SETTINGS_FOOTER_HEIGHT + 16))))
-        self.layout_settings()
-        self.settings.makeFirstResponder_(self.fields["sk" if self.existing else "ak"])
+
+    def update_settings_save_button(self):
+        claude = self.settings_page == "claude"
+        account = self.settings_page == "account"
+        pending = account and self._account_query is not None
+        if claude:
+            title = "写入 Claude 配置"
+        elif account:
+            title = "正在查询…" if pending else "保存并查询"
+        else:
+            title = "保存偏好"
+        self.save_button.setTitle_(title)
+        self.save_button.setIdentifier_("apply-claude" if claude else "save")
+        self.save_button.setAccessibilityLabel_("写入 Claude Code 配置" if claude else title)
+        self.save_button.setKeyEquivalent_("" if claude else "\r")
+        self.save_button.setBezelColor_(T.ACCENT if claude else None)
+        self.save_button.setEnabled_(not pending)
+
+    def reveal_setting(self, view):
+        frame = view.convertRect_toView_(view.bounds(), self.settings_body)
+        self.settings_body.scrollRectToVisible_(F.NSInsetRect(frame, 0, -T.ROW_GAP))
+
+    def focus_settings_field(self, key):
+        if (self.settings_page == "claude" and not self.claude_advanced_expanded
+                and key in ("auto_model", "subagent_model")):
+            self.claude_advanced_expanded = True
+            self._layout_claude_advanced()
+            self.update_settings_key_order()
+        self.reveal_setting(self.field_wells[key])
+        self.settings.makeFirstResponder_(self.fields[key])
         self.refresh_field_focus()
 
     def refresh_field_focus(self):
@@ -2046,86 +2440,187 @@ class MonitorUI:
         # first build completes must be a no-op, not an AttributeError.
         if not all(hasattr(self, name) for name in (
                 "settings_root", "settings_scroll", "settings_footer", "settings_body",
-                "settings_header_height", "_settings_body_height", "_settings_help_height")):
+                "settings_header_height", "claude_feedback_scroll")):
             return
-        bounds = self.settings_root.bounds()
-        footer_top = bounds.size.height - SETTINGS_FOOTER_HEIGHT
-        self.settings_footer.setFrame_(rect(0, footer_top, bounds.size.width, SETTINGS_FOOTER_HEIGHT))
+        size = self.settings_root.bounds().size
+        feedback_height = self._layout_claude_feedback(size.width)
+        footer_height = SETTINGS_FOOTER_HEIGHT + feedback_height
+        footer_top = size.height - footer_height
+        self.settings_header.setFrame_(rect(0, 0, size.width, self.settings_header_height))
+        self.settings_footer.setFrame_(rect(0, footer_top, size.width, footer_height))
+        action_width = 146 if self.settings_page == "claude" else 112
+        action_x = size.width - T.PAGE_INSET - action_width
+        button_y = feedback_height + 12
+        self.save_button.setFrame_(rect(action_x, button_y, action_width, T.BUTTON_HEIGHT))
+        self.cancel_button.setFrame_(rect(action_x - T.GUTTER - 86, button_y, 86, T.BUTTON_HEIGHT))
         self.settings_scroll.setFrame_(rect(
-            0, self.settings_header_height, bounds.size.width,
+            0, self.settings_header_height, size.width,
             max(0, footer_top - self.settings_header_height)))
         clip_width = self.settings_scroll.contentView().bounds().size.width
         self.settings_body.setFrameSize_(F.NSMakeSize(
-            max(1, clip_width), self._settings_body_height + self._settings_help_height))
-        self._layout_credential_help()
+            max(1, clip_width), self.settings_body.frame().size.height))
+        if self.settings_page == "account":
+            self._layout_credential_help()
 
     def _layout_credential_help(self):
-        frame = self.help_text.frame()
-        height = 0
+        bottom = F.NSMaxY(self.help_button.frame())
         if self.help_expanded:
-            bounds = self.help_text.attributedStringValue().boundingRectWithSize_options_(
-                F.NSMakeSize(max(1, frame.size.width), 100000),
-                A.NSStringDrawingUsesLineFragmentOrigin | A.NSStringDrawingUsesFontLeading)
-            self.help_text.setFrameSize_(F.NSMakeSize(frame.size.width, bounds.size.height + 6))
-            height = self.help_text.frame().size.height + T.ROW_GAP
-        delta = height - self._settings_help_height
-        if not delta:
-            return
-        for view in self.settings_body.subviews():
-            if view == self.help_text:
-                continue
-            item = view.frame()
-            if item.origin.y >= frame.origin.y:
-                view.setFrameOrigin_(F.NSMakePoint(item.origin.x, item.origin.y + delta))
-            elif F.NSMaxY(item) > frame.origin.y:
-                # The enclosing credential card spans the insertion point.
-                view.setFrameSize_(F.NSMakeSize(item.size.width, item.size.height + delta))
-        self._settings_help_height = height
-        self.settings_body.setFrameSize_(F.NSMakeSize(
-            self.settings_body.frame().size.width, self._settings_body_height + height))
+            self.help_text.setFrameSize_(F.NSMakeSize(
+                self.help_text.frame().size.width, self.settings_message_height(self.help_text)))
+            bottom = F.NSMaxY(self.help_text.frame())
+        bottom += T.GUTTER
+        card = self.credential_card.frame()
+        self.credential_card.setFrameSize_(F.NSMakeSize(card.size.width, bottom - card.origin.y))
+        self.settings_body.setFrameSize_(F.NSMakeSize(self.settings_body.frame().size.width,
+                                                     bottom + T.GROUP_GAP))
 
     def toggle_credential_help(self):
         self.help_expanded = not self.help_expanded
         self.help_text.setHidden_(not self.help_expanded)
         self.help_button.setState_(A.NSControlStateValueOn if self.help_expanded else A.NSControlStateValueOff)
-        self.help_button.setImage_(A.NSImage.imageWithSystemSymbolName_accessibilityDescription_("chevron.down" if self.help_expanded else "chevron.right", None))
+        self.help_button.setImage_(disclosure_image(self.help_expanded))
         self.help_button.setAccessibilityLabel_("收起凭据说明" if self.help_expanded else "展开凭据说明")
+        self.help_button.setAccessibilityExpanded_(self.help_expanded)
         self.layout_settings()
         if self.help_expanded:
-            self.settings_body.scrollRectToVisible_(self.help_text.frame())
+            self.reveal_setting(self.help_text)
+
+    def _layout_claude_advanced(self):
+        expanded = self.claude_advanced_expanded
+        button = self.claude_advanced_button
+        advanced = self.claude_advanced_body
+        button.setState_(A.NSControlStateValueOn if expanded else A.NSControlStateValueOff)
+        button.setImage_(disclosure_image(expanded))
+        button.setAccessibilityExpanded_(expanded)
+        button.setAccessibilityLabel_("收起高级选项" if expanded else "展开高级选项")
+        advanced.setHidden_(not expanded)
+        body = advanced.superview()
+        bottom = F.NSMaxY((advanced if expanded else button).frame())
+        body.setFrameSize_(F.NSMakeSize(body.frame().size.width, bottom + T.GROUP_GAP))
+
+    def toggle_claude_advanced(self):
+        self.settings.makeFirstResponder_(self.claude_advanced_button)
+        self.claude_advanced_expanded = not self.claude_advanced_expanded
+        self._layout_claude_advanced()
+        self.update_settings_key_order()
+        if self.claude_advanced_expanded:
+            self.reveal_setting(self.auto_popup)
+        self.refresh_field_focus()
+
+    def _layout_claude_feedback(self, width):
+        scroll = self.claude_feedback_scroll
+        view = self.claude_feedback
+        show = self.settings_page == "claude" and bool(view.stringValue())
+        scroll.setHidden_(not show)
+        if not show:
+            return 0
+        scroll_width = width - 2 * T.PAGE_INSET
+        scroll.setFrame_(rect(T.PAGE_INSET, T.ROW_GAP, scroll_width, SETTINGS_FEEDBACK_MAX_HEIGHT))
+        clip_width = scroll.contentView().bounds().size.width
+        view.setFrameSize_(F.NSMakeSize(clip_width, view.frame().size.height))
+        height = self.settings_message_height(view)
+        view.setFrameSize_(F.NSMakeSize(clip_width, height))
+        scroll.documentView().setFrameSize_(F.NSMakeSize(clip_width, height))
+        visible = min(height, SETTINGS_FEEDBACK_MAX_HEIGHT)
+        scroll.setFrameSize_(F.NSMakeSize(scroll_width, visible))
+        return visible + T.ROW_GAP
 
     def save_settings(self):
+        if self.settings_page == "preferences":
+            self.save_monitor_preferences()
+            return
+        if self.settings_page != "account" or self._account_query is not None:
+            return
+        current = self.storage.load_settings()
+        alerts = current.alert
         try:
             settings, credentials = validate_configuration(
                 self.settings_provider,
-                *(str(self.fields[key].stringValue()) for key in ("ak", "sk", "region", "interval")),
-                self.existing,
-                alert_enabled=self.alert_enabled_button.state() == A.NSControlStateValueOn,
-                alert_threshold=str(self.fields["alert_threshold"].stringValue()),
-                alert_reset=self.alert_reset_button.state() == A.NSControlStateValueOn)
-            self.storage.save_credentials(credentials, settings.provider)
-            self.storage.save_settings(settings)
+                *(str(self.fields[key].stringValue()) for key in ("ak", "sk", "region")),
+                str(current.refresh_minutes), self.existing, alerts.enabled,
+                str(alerts.threshold_percent), alerts.notify_on_reset)
+            if credentials != self.existing:
+                self.storage.save_credentials(credentials, settings.provider)
+                self.existing = credentials
+            if settings != current:
+                self.storage.save_settings(settings)
         except FieldValidationError as exc:
-            # Route through show_form_message: writing the label directly leaves
-            # whatever tone the last message set, so an error after a successful
-            # Claude write rendered in success green.
-            self.show_form_message(exc.message, "error")
-            self.settings.makeFirstResponder_(self.fields[exc.field])
-            # Focus was moved by code, which posts no editing notification: the
-            # ring has to follow it now rather than at the next window update.
-            self.refresh_field_focus()
+            self.show_form_message(exc.message)
+            self.focus_settings_field(exc.field)
             return
         except QueryError as exc:
-            self.show_form_message(exc.message, "error")
+            self.show_form_message(exc.message)
             return
-        self.monitor.update_configuration(settings, credentials)
-        if settings.alert.enabled:
-            # Ask while the user is looking at the dialog, not mid-alert.
-            self.notifier.request_authorization()
-        # Remember whatever Claude choices are typed (the key stays in memory).
-        self.stash_claude_draft(settings.provider)
-        self.settings.orderOut_(None)
-        self.show_details()
+        self._account_query = self.monitor.update_configuration(settings, credentials, query=True)
+        self.set_account_editable(False)
+        self.show_form_message("已保存，正在查询套餐余量…", "neutral")
+
+    def save_monitor_preferences(self):
+        try:
+            interval, alerts = validate_preferences(
+                str(self.fields["interval"].stringValue()),
+                self.alert_enabled_button.state() == A.NSControlStateValueOn,
+                str(self.fields["alert_threshold"].stringValue()),
+                self.alert_reset_button.state() == A.NSControlStateValueOn)
+            current = self.storage.load_settings()
+            settings = replace(current, refresh_minutes=interval, alert=alerts)
+            if settings != current:
+                self.storage.save_settings(settings)
+                self.monitor.update_preferences(settings)
+                if settings.alert.enabled:
+                    self.notifier.request_authorization()
+            idx = self.quota_style_popup.indexOfSelectedItem()
+            quota_style = QUOTA_STYLES[idx] if 0 <= idx < len(QUOTA_STYLES) else self.quota_style
+            if quota_style != self.quota_style:
+                appearance = replace(self.storage.load_appearance(), quota_style=quota_style)
+                self.storage.save_appearance(appearance)
+                self._set_quota_style(quota_style)
+        except FieldValidationError as exc:
+            self.show_form_message(exc.message)
+            self.focus_settings_field(exc.field)
+            return
+        except QueryError as exc:
+            self.show_form_message(exc.message)
+            return
+        self.show_form_message("偏好已保存", "ok")
+
+    def set_account_editable(self, editable):
+        self.provider_popup.setEnabled_(editable)
+        for key in ("ak", "sk", "region"):
+            self.fields[key].setEnabled_(editable)
+            self.settings.invalidateCursorRectsForView_(self.field_wells[key])
+        self.update_settings_save_button()
+
+    def update_account_query(self, state):
+        if self._account_query is None:
+            return
+        result = account_query_result(state, self._account_query)
+        if result is None:
+            return
+        self._account_query = None
+        if not self.settings.isVisible():
+            return
+        self.set_account_editable(True)
+        if result == "success":
+            self.fields["sk"].setStringValue_("")
+            self.settings_messages["account"] = ("连接成功", "ok")
+            if self.storage.load_settings().alert.enabled:
+                self.notifier.request_authorization()
+            if self.settings_page == "account":
+                self.close_settings()
+                self.show_details()
+            return
+        message = "查询来源已切换，请再次查询。" if result == "superseded" else (
+            f"已保存，查询失败。{state.error or '请稍后重试。'}")
+        self.settings_messages["account"] = (message, "error")
+        if self.settings_page == "account":
+            self.render_settings_message()
+            if state.error_category in ("authentication", "configuration"):
+                self.focus_settings_field("ak")
+            elif state.error_category == "no_active_plan":
+                self.focus_settings_field("region")
+            else:
+                self.settings.makeFirstResponder_(self.save_button)
 
     def claude_form_values(self):
         """Snapshot the Claude section: (popup id, custom, base url, key, prefs).
@@ -2171,25 +2666,26 @@ class MonitorUI:
     def _set_catalog_status(self, provider, text, tone):
         self._catalog_status[provider] = (text, tone)
         if (self.settings is not None and self.settings.isVisible()
-                and self.settings_provider == provider
+                and self.claude_provider == provider
                 and self.model_status_label is not None):
             color = SECONDARY if tone == "neutral" else T.tone(tone)
             self.model_status_label.setTextColor_(color)
             self.model_status_label.setStringValue_(text)
+            self.model_status_label.setToolTip_(text)
 
     def _catalog_fetch_target(self, provider):
         """Resolve (base_url, key) for a fetch from the live form, then defaults."""
         spec = get_provider(provider)
         base_url = key = ""
         on_this_provider = (self.settings is not None
-                            and self.settings_provider == provider)
+                            and self.claude_provider == provider)
         if on_this_provider and "base_url" in self.fields:
             base_url = str(self.fields["base_url"].stringValue()).strip()
             key = str(self.fields["api_key"].stringValue()).strip()
         if not base_url:
             region = ""
-            if on_this_provider and "region" in self.fields:
-                region = str(self.fields["region"].stringValue()).strip()
+            if on_this_provider and "claude_region" in self.fields:
+                region = str(self.fields["claude_region"].stringValue()).strip()
             base_url = spec.default_claude_base_url(region or spec.default_region)
         if not key:
             key = self.stored_inference_key(provider) or ""
@@ -2211,7 +2707,7 @@ class MonitorUI:
 
     def refresh_models(self):
         """Manual refresh button: force a re-pull with the current form values."""
-        provider = self.settings_provider
+        provider = self.claude_provider
         if provider in self._catalog_inflight:
             return
         base_url, key = self._catalog_fetch_target(provider)
@@ -2275,7 +2771,7 @@ class MonitorUI:
             self._set_catalog_status(
                 provider, f"已在线更新模型列表（{len(ids)} 个）", "ok")
             if (self.settings is not None and self.settings.isVisible()
-                    and self.settings_provider == provider
+                    and self.claude_provider == provider
                     and not self._applying_claude):
                 options = merge_model_options(get_provider(provider).claude_models, ids)
                 self._apply_catalog_options(options)
@@ -2304,37 +2800,38 @@ class MonitorUI:
         self._claude_options = options
 
     def show_form_message(self, text, tone="error"):
-        """Inline form feedback, tinted by tone role.
+        self.settings_messages[self.settings_page] = (text, tone)
+        self.render_settings_message()
 
-        ``tone`` names a theme role ("error"/"ok"/"warning") or "neutral"; each
-        is a dynamic color, so it stays correct across an appearance switch.
-        """
-        color = SECONDARY if tone == "neutral" else T.tone(tone)
-        self.setting_error.setTextColor_(color)
+    def render_settings_message(self):
+        text, tone = self.settings_messages.get(self.settings_page, ("", "neutral"))
+        self.setting_error.setTextColor_(SECONDARY if tone == "neutral" else T.tone(tone))
         self.setting_error.setStringValue_(text)
         self.setting_error.setHidden_(not text)
-        if not text:
-            self._set_error_band(SETTINGS_ERROR_HEIGHT)
-            return
-        bounds = self.setting_error.attributedStringValue().boundingRectWithSize_options_(
-            F.NSMakeSize(self.setting_error.frame().size.width, 100000),
-            A.NSStringDrawingUsesLineFragmentOrigin | A.NSStringDrawingUsesFontLeading)
-        self._set_error_band(max(SETTINGS_ERROR_HEIGHT, round(bounds.size.height) + 6))
-
-    def _set_error_band(self, height):
-        """Size the pinned feedback band and let the scroll view follow it.
-
-        Two lines are reserved because most messages are one; a wrapped Claude
-        write result is longer and must not clip, and growing the band is safer
-        than clamping the text -- nothing in the form is rebuilt, so typed input
-        survives the reflow.
-        """
-        if self.setting_error.frame().size.height == height:
-            return
+        height = self.settings_message_height(self.setting_error) if text else 0
         self.setting_error.setFrameSize_(
             F.NSMakeSize(self.setting_error.frame().size.width, height))
-        self.settings_header_height = self.settings_error_top + height + T.GROUP_GAP
+        self.settings_header_height = (
+            self.setting_error.frame().origin.y + height + 6 if text else SETTINGS_HEADER_HEIGHT)
         self.layout_settings()
+
+    @staticmethod
+    def settings_message_height(view):
+        bounds = view.attributedStringValue().boundingRectWithSize_options_(
+            F.NSMakeSize(view.frame().size.width, 100000),
+            A.NSStringDrawingUsesLineFragmentOrigin | A.NSStringDrawingUsesFontLeading)
+        return ceil(bounds.size.height) + 6
+
+    def show_claude_message(self, text, tone="error"):
+        view = self.claude_feedback
+        view.setStringValue_(text)
+        view.setTextColor_(SECONDARY if tone == "neutral" else T.tone(tone))
+        self.layout_settings()
+        if text:
+            scroll = self.claude_feedback_scroll
+            scroll.contentView().scrollToPoint_(F.NSMakePoint(0, 0))
+            scroll.reflectScrolledClipView_(scroll.contentView())
+        self.update_settings_key_order()
 
     def confirm_claude_write(self, lines):
         if self._confirm_override is not None:
@@ -2353,9 +2850,11 @@ class MonitorUI:
             return
         self._applying_claude = True
         try:
-            provider = self.settings_provider
+            self.show_form_message("", "neutral")
+            self.show_claude_message("", "neutral")
+            provider = self.claude_provider
             popup, custom, base_url, key_text, prefs = self.claude_form_values()
-            region = str(self.fields["region"].stringValue())
+            region = str(self.fields["claude_region"].stringValue())
             existing_key = self.stored_inference_key(provider)
             settings_path, onboarding_path = self.resolve_claude_paths()
             try:
@@ -2365,16 +2864,15 @@ class MonitorUI:
                     prefs.subagent_model, prefs.subagent_custom_model)
             except FieldValidationError as exc:
                 self.show_form_message(exc.message, "error")
-                self.settings.makeFirstResponder_(self.fields[exc.field])
-                self.refresh_field_focus()
+                self.focus_settings_field("claude_region" if exc.field == "region" else exc.field)
                 return
             except QueryError as exc:
-                self.show_form_message(exc.message, "error")
+                self.show_claude_message(exc.message)
                 return
             try:
                 document, had_comments, digest = claude_code.read_document_version(settings_path)
             except ClaudeConfigError as exc:
-                self.show_form_message(
+                self.show_claude_message(
                     f"{exc.message}；原始文件未被修改，请先修复后重试。", "error")
                 return
             pending = self._pending_claude_writes.get(provider)
@@ -2385,12 +2883,12 @@ class MonitorUI:
                 patch = claude_code.compute_env_patch(request, document)
                 changes = claude_code.describe_changes(request, patch, document, settings_path, had_comments)
                 if not self.confirm_claude_write(changes):
-                    self.show_form_message("已取消本次写入。", "neutral")
+                    self.show_claude_message("已取消本次写入。", "neutral")
                     return
                 try:
                     result = claude_code.apply_request(request, settings_path, expected_version=digest)
                 except QueryError as exc:
-                    self.show_form_message(f"配置文件写入失败。{exc.message}", "error")
+                    self.show_claude_message(f"配置文件写入失败。{exc.message}")
                     return
                 self._pending_claude_writes[provider] = (request, result)
 
@@ -2419,11 +2917,11 @@ class MonitorUI:
             else:
                 failures.append(f"引导标记待写入：{onboarding_path}")
             if failures:
-                self.show_form_message("\n".join(notes + failures + ["再次点击写入可重试未完成的步骤。"]), "warning")
+                self.show_claude_message("\n".join(notes + failures + ["再次点击写入可重试未完成的步骤。"]), "warning")
             else:
                 self._pending_claude_writes.pop(provider, None)
                 self._claude_drafts.pop(provider, None)
-                self.show_form_message("\n".join(notes + ["请重开 Claude Code 会话以确认生效"]), "ok")
+                self.show_claude_message("\n".join(notes + ["请重开 Claude Code 会话以确认生效"]), "ok")
         finally:
             self._applying_claude = False
 

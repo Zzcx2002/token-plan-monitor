@@ -59,8 +59,9 @@ RADIUS_FIELD = 6
 # softer than a circular arc, and it is the shape every system panel uses.
 CORNER_CURVE = Quartz.kCACornerCurveContinuous
 
-FIELD_HEIGHT = 28
+FIELD_HEIGHT = 32
 WELL_PAD_X = 9
+NUMERIC_FIELD_WIDTH = 96
 BUTTON_HEIGHT = 32
 SEAM_HEIGHT = 1
 
@@ -143,7 +144,8 @@ CARD = dynamic("card", A.NSColor.controlBackgroundColor(),
 # Input wells recess instead: they sit inside a card, and textBackgroundColor is
 # the dark recess (0.119 under a 0.274 card) but pure white in light, which is
 # exactly the card color -- an invisible field. Light uses a flat near-white.
-FIELD = dynamic("field", _gray(0.957), A.NSColor.textBackgroundColor())
+FIELD = dynamic("field", _gray(0.976), A.NSColor.textBackgroundColor())
+FIELD_OUTLINE = dynamic("field-outline", _gray(0.55), _gray(0.48))
 PAGE = A.NSColor.windowBackgroundColor()
 
 _TONES = {

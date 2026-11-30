@@ -35,6 +35,7 @@ from ..presentation import (
     history_chart_accessibility,
     history_table_time,
     history_threshold_label,
+    remaining_percent,
     history_tooltip_lines,
 )
 from . import theme as T
@@ -212,7 +213,7 @@ class ChartView(A.NSView):
         if geometry.latest is not None:
             x = Y_AXIS_WIDTH + x_scale(
                 geometry.latest.queried_at, geometry.range_start, geometry.range_end, plot_width)
-            y = y_scale(geometry.latest.used_percent, plot_height)
+            y = y_scale(remaining_percent(geometry.latest.used_percent), plot_height)
             ring = Quartz.CALayer.alloc().init()
             ring.setFrame_(_rect(x - 6, y - 6, 12, 12))
             ring.setCornerRadius_(6)
@@ -259,7 +260,7 @@ class ChartView(A.NSView):
             _axis_label(self, HISTORY_RESET_LABEL, left, plot_height - caption_height - 2,
                         width, align="right", name=f"reset-caption-{index}")
         # Threshold label: text wears a text token, never the series color.
-        text = history_threshold_label(geometry.threshold_used_percent)
+        text = history_threshold_label(geometry.threshold_percent)
         font = T.label_font(role="caption", numeric=True)
         width = _text_width(text, font) + 4
         left = max(Y_AXIS_WIDTH, view_width - width - 2)
@@ -267,12 +268,13 @@ class ChartView(A.NSView):
         _axis_label(self, text, left, top, width, align="right", name="threshold-label")
         # The single direct value label: the latest sample, beside its dot.
         if geometry.latest is not None:
-            text = f"{geometry.latest.used_percent:.1f}%"
+            remaining = remaining_percent(geometry.latest.used_percent)
+            text = f"{remaining:.1f}%"
             font = T.label_font(role="caption", bold=True, numeric=True)
             width = _text_width(text, font) + 4
             x = Y_AXIS_WIDTH + x_scale(
                 geometry.latest.queried_at, geometry.range_start, geometry.range_end, plot_width)
-            y = y_scale(geometry.latest.used_percent, plot_height)
+            y = y_scale(remaining, plot_height)
             left = x + 8 if x + 8 + width <= view_width else max(Y_AXIS_WIDTH, x - width - 8)
             # Above the dot, never centered on the line it names; a dot at the
             # very top flips the label below instead of clipping it.
@@ -421,6 +423,8 @@ class HistoryTableDataSource(F.NSObject):
         key = str(column.identifier())
         if key == "time":
             return history_table_time(entry.queried_at)
+        if key == "remaining":
+            return f"{remaining_percent(entry.used_percent):.1f}%"
         if key == "percent":
             return f"{entry.used_percent:.1f}%"
         if key == "absolute":

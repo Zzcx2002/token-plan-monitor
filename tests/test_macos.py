@@ -293,6 +293,14 @@ def test_claude_validation_accepts_every_supported_bailian_region():
         assert host == f"token-plan.{region}.maas.aliyuncs.com", host
 
 
+def test_claude_provider_switch_does_not_seed_another_providers_official_address():
+    bailian_url = "https://token-plan.maas.qianwenaiapi.com/apps/anthropic"
+    seed = resolve_claude_seed(get_provider("volcengine"), None, None, live_base_url=bailian_url)
+    assert seed["claude_base_url"] == ""
+    with pytest.raises(FieldValidationError, match="服务商不匹配"):
+        validate_claude_configuration("volcengine", "cn-beijing", "model", "", bailian_url, "key", None)
+
+
 def test_claude_request_repr_hides_the_inference_key():
     request = validate_claude_configuration(
         "bailian", "cn-beijing", "auto", "", "", "", "sk-sp-topsecret")
@@ -565,15 +573,15 @@ def test_partial_apply_retries_only_pending_steps_and_reconfirms_external_change
     settings, onboarding = tmp_path / "settings.json", tmp_path / "onboarding.json"
     settings.write_text('{"other": 1}')
     ui.resolve_claude_paths.return_value = (settings, onboarding)
-    ui.settings_provider = "bailian"
+    ui.claude_provider = "bailian"
     prefs = ClaudeProviderPrefs(model="auto")
     ui.claude_form_values.return_value = ("auto", "", "", "test-key", prefs)
-    ui.fields = {"region": Mock(), "api_key": Mock()}
-    ui.fields["region"].stringValue.return_value = "cn-beijing"
+    ui.fields = {"claude_region": Mock(), "api_key": Mock()}
+    ui.fields["claude_region"].stringValue.return_value = "cn-beijing"
     ui.confirm_claude_write.return_value = True
     ui.storage.save_inference_key.side_effect = ConfigurationError("denied")
     MonitorUI.apply_claude_config(ui)
-    text, tone = ui.show_form_message.call_args.args
+    text, tone = ui.show_claude_message.call_args.args
     assert tone == "warning" and "钥匙串待保存" in text and str(settings) in text and ".bak." in text
     assert onboarding.exists()
     initial = settings.stat().st_ino
@@ -589,7 +597,7 @@ def test_partial_apply_retries_only_pending_steps_and_reconfirms_external_change
     ui.storage.save_inference_key.side_effect = None
     MonitorUI.apply_claude_config(ui)
     assert claude_code.read_document_at(settings)[0]["external"] == 1
-    assert ui.show_form_message.call_args.args[1] == "ok"
+    assert ui.show_claude_message.call_args.args[1] == "ok"
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS checksum command")
