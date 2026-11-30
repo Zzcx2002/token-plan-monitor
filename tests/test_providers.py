@@ -46,6 +46,8 @@ def test_settings_enforce_each_provider_region_policy():
     with pytest.raises(ConfigurationError):
         Settings(provider="bailian", region="cn-shanghai")
     with pytest.raises(ConfigurationError):
+        Settings(provider="bailian", region="ap-southeast-1")
+    with pytest.raises(ConfigurationError):
         Settings(provider="nope")
 
 
@@ -54,8 +56,8 @@ def test_bailian_default_base_url_is_a_valid_anthropic_endpoint():
     assert spec.claude_base_url_verified is True
     assert spec.default_claude_base_url("cn-beijing") == (
         "https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic")
-    assert spec.default_claude_base_url("ap-southeast-1").startswith(
-        "https://token-plan.ap-southeast-1.")
+    assert spec.default_claude_base_url("ap-southeast-1") == (
+        spec.default_claude_base_url("cn-beijing"))
     # An empty region must still resolve to the provider default region.
     assert normalize_base_url(spec.default_claude_base_url(""))[0] == (
         spec.default_claude_base_url("cn-beijing"))

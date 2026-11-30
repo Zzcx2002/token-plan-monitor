@@ -90,8 +90,9 @@ class MacNotifier:
     #: delivering once the user answers.
     _PENDING_LIMIT = 8
 
-    def __init__(self, on_click=None, *, center=None, legacy_center=None):
+    def __init__(self, on_click=None, *, center=None, legacy_center=None, on_status_change=None):
         self.on_click = on_click
+        self.on_status_change = on_status_change
         # Diagnostic hooks (notify probe): system-level present/response
         # callbacks, independent of the main-thread click dispatch.
         self.on_present = None
@@ -108,6 +109,7 @@ class MacNotifier:
         # lands on a background queue. Both touch the pending queue.
         self._pending: list[AlertEvent] = []
         self._pending_lock = threading.Lock()
+        self._auth_in_flight = False
         self._delegate = _NotificationDelegate.alloc().initWithOwner_(self)
         if center is not None:
             # Test injection: skip bundle discovery and use the given centers.
@@ -132,10 +134,14 @@ class MacNotifier:
             self._UN = UN
             self._center = UN.UNUserNotificationCenter.currentNotificationCenter()
             self._center.setDelegate_(self._delegate)
+            # Assume undetermined until the async query answers so an early
+            # alert holds and requests authorization instead of bypassing it.
+            self._status = "not_determined"
             self._refresh_status()
         except Exception:
             logger.exception("UserNotifications unavailable; trying legacy path")
             self._center = None
+            self._status = "unavailable"
         if self._center is None:
             try:
                 self._legacy_center = A.NSUserNotificationCenter.defaultUserNotificationCenter()
@@ -145,16 +151,23 @@ class MacNotifier:
                 logger.exception("Legacy notifications unavailable too")
                 self._legacy_center = None
 
+    def _set_status(self, new_status: str) -> None:
+        old_status = self._status
+        self._status = new_status
+        if new_status != old_status and self.on_status_change is not None:
+            callback = self.on_status_change
+            F.NSOperationQueue.mainQueue().addOperationWithBlock_(lambda: callback(new_status))
+
     def _refresh_status(self) -> None:
         if self._center is None:
             return
 
         def handler(settings):
-            self._status = {
+            self._set_status({
                 self._UN.UNAuthorizationStatusAuthorized: "authorized",
                 self._UN.UNAuthorizationStatusDenied: "denied",
                 self._UN.UNAuthorizationStatusNotDetermined: "not_determined",
-            }.get(settings.authorizationStatus(), "not_determined")
+            }.get(settings.authorizationStatus(), "not_determined"))
 
         self._center.getNotificationSettingsWithCompletionHandler_(handler)
 
@@ -165,9 +178,15 @@ class MacNotifier:
     def request_authorization(self) -> None:
         if self._center is None:
             return
+        with self._pending_lock:
+            if self._auth_in_flight:
+                return
+            self._auth_in_flight = True
 
         def handler(granted, error):
-            self._status = "authorized" if granted else "denied"
+            with self._pending_lock:
+                self._auth_in_flight = False
+            self._set_status("authorized" if granted else "denied")
             if error is not None:
                 # Surfaced by the notify probe; a denied-with-error request is
                 # a system policy answer, not a user decision.
@@ -183,6 +202,8 @@ class MacNotifier:
                 handler,
             )
         except Exception:
+            with self._pending_lock:
+                self._auth_in_flight = False
             logger.exception("Could not request notification authorization")
 
     def _click_on_main_thread(self) -> None:
@@ -268,7 +289,7 @@ class MacNotifier:
             # swallow exactly the alerts this feature exists for. Alerts
             # are rare events; keeping each in history is the right trade.
             request = self._UN.UNNotificationRequest.requestWithIdentifier_content_trigger_(
-                f"{event.category}-{event.kind}-{int(time.time())}", content, None,
+                f"{event.category}-{event.kind}-{time.time_ns()}", content, None,
             )
 
             def delivered(error):

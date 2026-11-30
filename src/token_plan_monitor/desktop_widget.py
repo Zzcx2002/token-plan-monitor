@@ -319,7 +319,7 @@ class DesktopWidget:
             x, y = self._clamp_position(x, y, width, height)
             self._size = (width, height)
             self.window.geometry(f"{width}x{height}+{x}+{y}")
-        self.render(self._state, self.card.display)
+        self.render(self._state, self._display)
 
     def set_theme(self, colors: Mapping[str,str], shadow_opacity: float) -> None:
         self.colors=colors
@@ -511,7 +511,7 @@ class DesktopWidget:
             )
             self._hover_label.pack()
             self._hover = hover
-        summary=hover_summary(self._state, self.card.display)
+        summary = hover_summary(self._state, self._display)
         self._hover_label.config(text=summary)
         self._hover.update_idletasks()
         width = self._hover.winfo_reqwidth()
@@ -616,7 +616,7 @@ class DesktopWidget:
             menu.add_command(label=line, state="disabled")
         menu.add_separator()
         menu.add_command(label="打开详细用量", command=self.on_open)
-        display = self.card.display
+        display = self._display
         menu.add_command(label=display.action, command=self._quota_action,
                          state="normal" if display.action_enabled else "disabled")
         self._menu_topmost = tk.BooleanVar(self.window, self.topmost)
@@ -635,10 +635,26 @@ class DesktopWidget:
             menu.grab_release()
 
     def _quota_action(self) -> None:
-        if self.card.display.command == "check-credentials":
+        if self._display.command == "check-credentials":
             self.on_settings()
         else:
             self.on_refresh()
+
+    def reclamp(self) -> None:
+        if self._closed or not self.visible or not self.window.winfo_exists():
+            return
+        width, height = self._size
+        if self.window.winfo_viewable():
+            x, y = self.window.winfo_x(), self.window.winfo_y()
+        elif self._preferences.x is not None and self._preferences.y is not None:
+            x, y = self._preferences.x, self._preferences.y
+        else:
+            x, y = self._default_position()
+        new_x, new_y = self._clamp_position(x, y, width, height)
+        if (new_x, new_y) != (x, y):
+            self.window.geometry(f"{width}x{height}+{new_x}+{new_y}")
+            set_rounded_region(self.window, round(20 * dpi_scale(self.window)))
+            self._save_preferences(replace(self._preferences, x=new_x, y=new_y))
 
     def _default_position(self) -> tuple[int, int]:
         width, height = self._size

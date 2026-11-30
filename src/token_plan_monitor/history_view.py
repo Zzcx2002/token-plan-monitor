@@ -19,7 +19,7 @@ from __future__ import annotations
 import tkinter as tk
 import tkinter.font as tkfont
 from datetime import UTC, datetime
-from tkinter import ttk
+from tkinter import messagebox, ttk
 from typing import Mapping
 
 from .appearance import OUTER_PADDING, SECTION_GAP
@@ -35,7 +35,7 @@ from .history_chart import (
     x_scale,
     y_scale,
 )
-from .models import MonitorViewState
+from .models import PROVIDER_REGIONS, MonitorViewState, QueryError
 from .presentation import (
     HISTORY_RANGE_LABELS,
     HISTORY_RESET_LABEL,
@@ -340,6 +340,7 @@ class HistoryWindow:
         self.footer: ttk.Frame | None = None
         self.context_label: ttk.Label | None = None
         self.refresh_button: ttk.Button | None = None
+        self.assign_button: ttk.Button | None = None
         self.range_var: tk.StringVar | None = None
         self.range_buttons: dict[str, ttk.Radiobutton] = {}
         self.state: MonitorViewState = MonitorViewState()
@@ -421,6 +422,10 @@ class HistoryWindow:
             padding=(app.px(OUTER_PADDING), 0, app.px(OUTER_PADDING), app.px(12)),
         )
         self.footer.pack(fill="x")
+        self.assign_button = ttk.Button(
+            self.footer, text="", style="Secondary.TButton",
+            command=self._assign_legacy_region,
+        )
         self.refresh_button = ttk.Button(
             self.footer, text="立即刷新", style="Primary.TButton",
             command=app._quota_action,
@@ -464,6 +469,7 @@ class HistoryWindow:
         self.window = None
         self.body = None
         self.doc = None
+        self.assign_button = None
         self.charts = {}
         self.geometries = {}
         app.history = None
@@ -500,7 +506,7 @@ class HistoryWindow:
         if plot_width != self._last_plot_width:
             if self._resize_after is not None:
                 self.window.after_cancel(self._resize_after)
-            self._resize_after = self.window.after_idle(self._rebuild_document)
+            self._resize_after = self.window.after(80, self._rebuild_document)
 
     def _on_range_change(self) -> None:
         self.range_key = self.range_var.get()
@@ -568,12 +574,75 @@ class HistoryWindow:
             self.filters.pack_forget()
         if self.context_label is not None:
             self.context_label.configure(text=history_context_line(state, plan))
+        if self.assign_button is not None:
+            count = state.unassigned_history
+            if count > 0:
+                self.assign_button.configure(text=f"为 {count} 条旧记录指定地域…")
+                if not self.assign_button.winfo_manager():
+                    self.assign_button.pack(side="left")
+            elif self.assign_button.winfo_manager():
+                self.assign_button.pack_forget()
         if self.refresh_button is not None:
             display = quota_display(state)
             self.refresh_button.configure(
                 text=display.action, state="normal" if display.action_enabled else "disabled",
             )
         self._rebuild_document()
+
+    def _assign_legacy_region(self) -> None:
+        state = self.state
+        if state.unassigned_history <= 0 or self.window is None or not self.window.winfo_exists():
+            return
+        app = self.app
+        dialog = tk.Toplevel(self.window)
+        dialog.title("旧历史属于哪个地域？")
+        dialog.configure(background=app.colors["surface"])
+        dialog.resizable(False, False)
+        dialog.transient(self.window)
+        dialog.grab_set()
+        app._apply_icon(dialog)
+        body = ttk.Frame(dialog, padding=app.px(OUTER_PADDING))
+        body.pack(fill="both", expand=True)
+        ttk.Label(
+            body,
+            text=f"{state.provider_label}当前账号的 {state.unassigned_history} 条旧记录将一起归入所选地域。",
+            wraplength=app.px(320),
+            justify="left",
+        ).pack(anchor="w", pady=(0, app.px(10)))
+        choices = PROVIDER_REGIONS.get(state.provider)
+        if choices:
+            region_var = tk.StringVar(dialog, state.region if state.region in choices else choices[0])
+            field: ttk.Combobox | ttk.Entry = ttk.Combobox(
+                body, textvariable=region_var, state="readonly", values=list(choices), width=28,
+            )
+            field.pack(fill="x", pady=(0, app.px(12)))
+        else:
+            field = ttk.Entry(body, width=30)
+            field.insert(0, state.region)
+            field.pack(fill="x", pady=(0, app.px(12)))
+        actions = ttk.Frame(body)
+        actions.pack(fill="x")
+
+        def close_dialog(_event=None) -> None:
+            if dialog.winfo_exists():
+                dialog.destroy()
+
+        def confirm() -> None:
+            region = field.get().strip()
+            try:
+                app.monitor.assign_legacy_history(region, state.revision)
+            except QueryError as exc:
+                messagebox.showerror("无法归入旧历史", exc.message, parent=dialog)
+                return
+            close_dialog()
+
+        ttk.Button(actions, text="确认归入", style="Primary.TButton", command=confirm).pack(side="right")
+        ttk.Button(actions, text="取消", style="Secondary.TButton", command=close_dialog).pack(
+            side="right", padx=(0, app.px(8))
+        )
+        dialog.bind("<Escape>", close_dialog)
+        dialog.protocol("WM_DELETE_WINDOW", close_dialog)
+        field.focus_set()
 
     def _rebuild_document(self, *, focus_disclosure: bool = False) -> None:
         if self.doc is None or self.window is None or not self._laid_out:

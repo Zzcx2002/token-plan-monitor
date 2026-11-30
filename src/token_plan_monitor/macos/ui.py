@@ -232,7 +232,10 @@ class MonitorUI(
         # Quota alert delivery. The bundle guard inside MacNotifier makes this
         # safe in source runs and preview (it reports "unavailable" there);
         # clicks route back to the details window on the main thread.
-        self.notifier = MacNotifier(on_click=self.show_details)
+        self.notifier = MacNotifier(
+            on_click=self.show_details,
+            on_status_change=self.refresh_alert_status,
+        )
         if getattr(self.monitor, "notifier", None) is None:
             self.monitor.notifier = self.notifier.notify
 

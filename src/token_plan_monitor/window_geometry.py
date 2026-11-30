@@ -18,6 +18,7 @@ class WindowGeometry:
         self.initialized = False
         self.pending: str | None = None
         self.size = storage.load_window_size(name)
+        self._last_normal_size: tuple[float, float] | None = None
         window.resizable(True, True)
         self.set_minimum(minimum)
         window.bind("<Configure>", self._changed, add=True)
@@ -44,9 +45,18 @@ class WindowGeometry:
         self.window.geometry(f"{width}x{height}")
         self.initialized = True
 
+    def _is_normal(self) -> bool:
+        if self.window.state() in ("zoomed", "iconic"):
+            return False
+        chrome = getattr(self.window, "_chrome", None)
+        return chrome is None or chrome.normal
+
     def _changed(self, event: tk.Event) -> None:
         if event.widget != self.window or not self.initialized:
             return
+        if self._is_normal() and min(event.width, event.height) > 1:
+            scale = dpi_scale(self.window)
+            self._last_normal_size = (event.width / scale, event.height / scale)
         if self.pending:
             self.window.after_cancel(self.pending)
         self.pending = self.window.after(350, self.flush)
@@ -57,17 +67,17 @@ class WindowGeometry:
             self.pending = None
         if not self.initialized or not self.window.winfo_exists():
             return
-        if self.window.state() in ("zoomed", "iconic"):
-            return
-        chrome=getattr(self.window,"_chrome",None)
-        if chrome is not None and not chrome.normal:
-            return
-        width, height = self.window.winfo_width(), self.window.winfo_height()
-        if min(width, height) <= 1:
-            return
-        scale = dpi_scale(self.window)
-        size = width/scale, height/scale
-        if size == self.size:
+        size: tuple[float, float] | None
+        if self._is_normal():
+            width, height = self.window.winfo_width(), self.window.winfo_height()
+            if min(width, height) <= 1:
+                return
+            scale = dpi_scale(self.window)
+            size = width / scale, height / scale
+            self._last_normal_size = size
+        else:
+            size = self._last_normal_size
+        if size is None or size == self.size:
             return
         self.size = size
         try:

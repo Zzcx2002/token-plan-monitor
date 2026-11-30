@@ -80,3 +80,26 @@ def test_non_normal_window_does_not_overwrite_restored_size(tmp_path, state):
     controller.initialized = True
     controller.flush()
     assert storage.load_window_size("popup") == (440, 500)
+
+
+@pytest.mark.parametrize("state", ["zoomed", "iconic"])
+def test_normal_resize_before_minimize_or_maximize_still_persists(tmp_path, monkeypatch, state):
+    from token_plan_monitor import window_geometry as module
+    storage = Storage(tmp_path)
+    storage.save_window_size("popup", (440, 500))
+    window = Mock()
+    window.state.return_value = "normal"
+    window.winfo_exists.return_value = True
+    window.after.return_value = "after-token"
+    monkeypatch.setattr(module, "dpi_scale", lambda _: 1.0)
+    controller = WindowGeometry(window, storage, "popup", (360, 220))
+    controller.initialized = True
+
+    event = Mock(widget=window, width=620, height=540)
+    controller._changed(event)
+    window.state.return_value = state
+    window.winfo_width.return_value = 1920
+    window.winfo_height.return_value = 1080
+    controller.flush()
+
+    assert storage.load_window_size("popup") == (620.0, 540.0)

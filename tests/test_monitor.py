@@ -1043,3 +1043,62 @@ def test_start_restarts_after_stop_timeout(tmp_path):
     finally:
         release_query.set()
         monitor.stop()
+
+
+def test_client_factory_exception_keeps_monitor_alive_and_clears_refreshing(tmp_path):
+    storage = configured_storage(tmp_path)
+    attempts = {"count": 0}
+
+    def flaky_factory(settings, credentials):
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            raise RuntimeError("boom in factory")
+        return type("C", (), {"query": lambda self: snapshot()})()
+
+    monitor = UsageMonitor(storage, client_factory=flaky_factory)
+    try:
+        monitor.start()
+        wait_for(lambda: monitor.get_state().status == "error" and not monitor.get_state().is_refreshing)
+        assert monitor._thread is not None and monitor._thread.is_alive()
+        monitor.request_refresh()
+        wait_for(lambda: monitor.get_state().status == "ok" and not monitor.get_state().is_refreshing)
+    finally:
+        monitor.stop()
+
+
+def test_trends_overflow_or_failure_does_not_kill_monitor_loop(tmp_path, monkeypatch):
+    storage = configured_storage(tmp_path)
+    now = [datetime(2026, 11, 17, 10, 0, tzinfo=UTC)]
+
+    def exploding_trends(*args, **kwargs):
+        raise OverflowError("date value out of range")
+
+    monkeypatch.setattr("token_plan_monitor.monitor.trends_for_snapshot", exploding_trends)
+    monitor = UsageMonitor(
+        storage,
+        client_factory=lambda *_: type("C", (), {"query": lambda self: snapshot()})(),
+        clock=lambda: now[0],
+    )
+    try:
+        monitor.start()
+        wait_for(lambda: monitor.get_state().status == "ok" and not monitor.get_state().is_refreshing)
+        assert monitor.get_state().trends == ()
+        assert monitor._thread is not None and monitor._thread.is_alive()
+    finally:
+        monitor.stop()
+
+
+def test_compute_trend_handles_extreme_remaining_overflow():
+    from token_plan_monitor.trends import compute_trend
+    from token_plan_monitor.history import HistoryEntry
+    from token_plan_monitor.models import QuotaWindow
+
+    t0 = datetime(2026, 11, 17, 9, 0, tzinfo=UTC)
+    t1 = datetime(2026, 11, 17, 10, 0, tzinfo=UTC)
+    entries = [
+        HistoryEntry(t0, "0" * 12, "agent_plan", (QuotaWindow("five_hour", -1e15),)),
+        HistoryEntry(t1, "0" * 12, "agent_plan", (QuotaWindow("five_hour", -1e15 + 0.02),)),
+    ]
+    trend = compute_trend(entries, "five_hour", t1, t1 + timedelta(hours=4))
+    assert trend.exhausted_at is None
+    assert trend.resets_before_exhaustion is None

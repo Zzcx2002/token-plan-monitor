@@ -287,10 +287,14 @@ def test_claude_validation_falls_back_to_the_provider_default_region():
 
 def test_claude_validation_accepts_every_supported_bailian_region():
     from urllib.parse import urlsplit
-    for region in ("cn-beijing", "ap-southeast-1"):
+    from token_plan_monitor.models import PROVIDER_REGIONS
+    for region in PROVIDER_REGIONS["bailian"]:
         request = validate_claude_configuration("bailian", region, "auto", "", "", "", "key")
         host = urlsplit(request.base_url).hostname
         assert host == f"token-plan.{region}.maas.aliyuncs.com", host
+    with pytest.raises(FieldValidationError) as failure:
+        validate_claude_configuration("bailian", "ap-southeast-1", "auto", "", "", "", "key")
+    assert failure.value.field == "region"
 
 
 def test_claude_provider_switch_does_not_seed_another_providers_official_address():

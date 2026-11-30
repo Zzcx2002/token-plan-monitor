@@ -251,12 +251,13 @@ def alert_notification(event: AlertEvent, provider_name: str) -> tuple[str, str]
     """Title and body for a system notification; the single copy source for
     every platform's notifier."""
     label = WINDOW_LABELS.get(event.kind, event.kind)
+    shown = max(0.0, min(100.0, event.remaining_percent))
     if event.category == "reset":
         title = f"{provider_name} · {label}窗口已重置"
-        body = f"剩余回到 {event.remaining_percent:.1f}%，新周期开始。"
+        body = f"剩余回到 {shown:.1f}%，新周期开始。"
     else:
         title = f"{provider_name} · {label}额度偏低"
-        body = f"剩余 {event.remaining_percent:.1f}%，低于阈值 {event.threshold_percent}%。"
+        body = f"剩余 {shown:.1f}%，低于阈值 {event.threshold_percent}%。"
     if event.exhausted_at is not None:
         body += f" 预计 {_short_time(event.exhausted_at)} 耗尽"
         if event.resets_before_exhaustion is False:

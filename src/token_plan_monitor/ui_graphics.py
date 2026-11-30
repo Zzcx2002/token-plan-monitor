@@ -151,6 +151,9 @@ class QuotaRing(tk.Label):
             self._photo = ImageTk.PhotoImage(image, master=self)
             self.configure(image=self._photo)
 
+    def set_theme(self, colors: Mapping[str, str]) -> None:
+        self.configure(background=colors["card"])
+
 
 def progress_bar_image(width: int, height: int, value: float, trough: str,
                        start: str, end: str) -> Image.Image:
@@ -248,6 +251,12 @@ class RoundedProgress(tk.Canvas):
     def set(self, value: float, color: str, start: str | None = None) -> None:
         self.value = min(100.0,max(0.0,value))
         self.color,self.start_color = color,start or mix_color(color,"#FFFFFF",0.3)
+        self._redraw()
+
+    def set_theme(self, colors: Mapping[str, str]) -> None:
+        self.configure(background=colors["card"])
+        self.trough = colors["trough"]
+        self._key = None
         self._redraw()
 
     def _redraw(self) -> None:
@@ -371,6 +380,10 @@ class ScrollableBody(tk.Frame):
         if event.widget==self and self._wrap_pending is not None:
             self.after_cancel(self._wrap_pending)
             self._wrap_pending=None
+
+    def set_theme(self, colors: Mapping[str, str]) -> None:
+        self.configure(bg=colors["surface"])
+        self.canvas.configure(bg=colors["surface"])
 
     def _wrap_labels(self,event:tk.Event) -> None:
         if self._wrap_pending is None:

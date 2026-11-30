@@ -460,3 +460,162 @@ def test_window_chrome_wndproc_never_reenters_tcl(monkeypatch):
     chrome._wndproc(100, 0x46, 0, ctypes.addressof(pos))
     assert (pos.x, pos.y, pos.cx, pos.cy) == (0, 24, 1920, 1016)
     assert (pos.flags & 0x3) == 0
+
+    # WM_SYSCOMMAND (minimize/maximize) must not re-enter Tcl or flush geometry.
+    assert chrome._wndproc(100, 0x112, 0xF020, 0) == 0
+    assert chrome._wndproc(100, 0x112, 0xF030, 0) == 0
+
+    # WM_DISPLAYCHANGE fires on_display_change without touching Tcl.
+    display_events = []
+    chrome._on_display_change = lambda: display_events.append("changed")
+    assert chrome._wndproc(100, 0x007E, 0, 0) == 0
+    assert display_events == ["changed"]
+
+
+def test_process_events_coalesces_display_change_and_reclamps():
+    app = _new_ui_stub()
+    reclamped = []
+    app.desktop_widget = SimpleNamespace(reclamp=lambda: reclamped.append(True))
+    app.popup = None
+    app._events.put(("display_change", None))
+    app._events.put(("display_change", None))
+
+    app._process_events()
+
+    assert reclamped == [True]
+
+
+def test_hidden_desktop_widget_set_quota_style_preserves_latest_display():
+    from datetime import UTC, datetime
+
+    widget = dw_mod.DesktopWidget.__new__(dw_mod.DesktopWidget)
+    widget._closed = False
+    widget._preferences = WidgetPreferences(visible=False)
+    widget._size = (320, 180)
+    widget.geometry = SimpleNamespace(set_minimum=lambda *_: None)
+    old_state = MonitorViewState(status="unconfigured")
+    old_display = quota_display(old_state)
+    new_snapshot = UsageSnapshot(
+        "agent_plan", datetime(2026, 11, 17, 10, 0, tzinfo=UTC), (QuotaWindow("five_hour", 30.0),)
+    )
+    new_state = MonitorViewState(status="ok", snapshot=new_snapshot)
+    new_display = quota_display(new_state)
+
+    widget._state = old_state
+    widget._display = old_display
+    widget._dirty_render = False
+    widget._spinner_after = None
+    widget.card = SimpleNamespace(quota_style="default", display=old_display)
+    widget.window = SimpleNamespace(
+        winfo_viewable=lambda: False,
+        tk=SimpleNamespace(call=lambda *_: 96 / 72),
+    )
+
+    widget.render(new_state, new_display)
+    assert widget._display == new_display
+    assert widget.card.display == old_display
+
+    widget.set_quota_style("ring")
+    assert widget._display == new_display
+
+
+def test_history_window_resize_debounce_and_legacy_assign_button():
+    import token_plan_monitor.history_view as hv_mod
+
+    history = hv_mod.HistoryWindow.__new__(hv_mod.HistoryWindow)
+    history._laid_out = True
+    history._last_plot_width = 300.0
+    history._resize_after = None
+    history._plot_width = lambda: 420.0
+    history._rebuild_document = lambda: None
+    fake_window = _FakeRoot()
+    history.window = fake_window
+
+    history._on_canvas_resize(SimpleNamespace())
+    history._on_canvas_resize(SimpleNamespace())
+    assert [delay for delay, _, _ in fake_window.after_calls] == [80, 80]
+    assert fake_window.cancelled == [fake_window.after_calls[0][2]]
+
+    packed = {"state": False, "text": ""}
+
+    class _FakeAssignButton:
+        def configure(self, **kwargs):
+            if "text" in kwargs:
+                packed["text"] = kwargs["text"]
+
+        def winfo_manager(self):
+            return "pack" if packed["state"] else ""
+
+        def pack(self, **_kwargs):
+            packed["state"] = True
+
+        def pack_forget(self):
+            packed["state"] = False
+
+    history.assign_button = _FakeAssignButton()
+    history.state = MonitorViewState()
+    history.plan = None
+    history.kind = None
+    history.plan_selector = SimpleNamespace(configure=lambda **_: None, pack=lambda **_: None, pack_forget=lambda: None, current=lambda *_: None)
+    history.kind_selector = SimpleNamespace(configure=lambda **_: None, pack=lambda **_: None, pack_forget=lambda: None, current=lambda *_: None)
+    history.filters = SimpleNamespace(pack=lambda **_: None, pack_forget=lambda: None)
+    history.context_label = None
+    history.refresh_button = None
+    history.window = SimpleNamespace(title=lambda *_: None)
+
+    history.render(MonitorViewState(unassigned_history=12))
+    assert packed == {"state": True, "text": "为 12 条旧记录指定地域…"}
+    history.render(MonitorViewState(unassigned_history=0))
+    assert packed["state"] is False
+
+
+def test_set_theme_updates_custom_widgets_via_set_theme_without_hex_remap(monkeypatch):
+    from token_plan_monitor.appearance import LIGHT
+
+    app = _new_ui_stub()
+    app.theme = LIGHT
+    app.colors = dict(LIGHT.colors)
+    app.theme_mode = "light"
+    app.quota_style = "default"
+    app.settings_window = None
+    app.popup = None
+    app._tooltips = []
+    app._configure_style = lambda: None
+    app._render_state = lambda _state: None
+
+    class _FakeTypedWidget:
+        def __init__(self):
+            self.themed = []
+
+        def winfo_children(self):
+            return []
+
+        def set_theme(self, colors):
+            self.themed.append(colors)
+
+    panel = ug_mod.RoundedPanel.__new__(ug_mod.RoundedPanel)
+    panel._themed = []
+    panel.winfo_children = lambda: []
+    panel.set_theme = lambda colors: panel._themed.append(colors)
+
+    progress = ug_mod.RoundedProgress.__new__(ug_mod.RoundedProgress)
+    progress._themed = []
+    progress.winfo_children = lambda: []
+    progress.set_theme = lambda colors: progress._themed.append(colors)
+
+    ring = ug_mod.QuotaRing.__new__(ug_mod.QuotaRing)
+    ring._themed = []
+    ring.winfo_children = lambda: []
+    ring.set_theme = lambda colors: ring._themed.append(colors)
+
+    body = ug_mod.ScrollableBody.__new__(ug_mod.ScrollableBody)
+    body._themed = []
+    body.winfo_children = lambda: []
+    body.set_theme = lambda colors: body._themed.append(colors)
+
+    app.root = SimpleNamespace(winfo_children=lambda: [panel, progress, ring, body])
+    app._set_theme("dark")
+
+    for widget in (panel, progress, ring, body):
+        assert len(widget._themed) == 1
+        assert widget._themed[0]["surface"] == app.colors["surface"]

@@ -213,6 +213,9 @@ def test_alert_notification_copy_names_provider_window_and_threshold():
     )
     _, body = alert_notification(burning, "火山方舟")
     assert "预计" in body and "耗尽" in body and "早于重置" in body
+    overage = AlertEvent("low_quota", "five_hour", "volcengine", -3.2, 10, "Agent Plan")
+    _, overage_body = alert_notification(overage, "火山方舟")
+    assert "剩余 0.0%" in overage_body and "-3.2" not in overage_body
 
 
 def test_native_tooltip_is_bounded_without_splitting_surrogate_pairs():

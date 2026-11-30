@@ -98,8 +98,11 @@ def compute_trend(
     if rate > MIN_RATE_PERCENT_PER_HOUR:
         used = samples[-1][1] if observed_used_percent is None else observed_used_percent
         remaining = max(0.0, 100.0 - used)
-        exhausted_at = observed_at + timedelta(hours=remaining / rate)
-        if reset_at is not None:
+        try:
+            exhausted_at = observed_at + timedelta(hours=remaining / rate)
+        except OverflowError:
+            exhausted_at = None
+        if exhausted_at is not None and reset_at is not None:
             resets_before = reset_at <= exhausted_at
 
     absolute_rate: float | None = None

@@ -112,8 +112,10 @@ class ChromeButton(tk.Canvas):
 
 class WindowChrome:
     def __init__(self, window: tk.Toplevel, title: str, colors: Mapping[str, str],
-                 font_family: str, on_close: Callable[[], None]):
+                 font_family: str, on_close: Callable[[], None],
+                 *, on_display_change: Callable[[], None] | None = None):
         self.window, self.colors, self.on_close = window, colors, on_close
+        self._on_display_change = on_display_change
         self.hwnd = 0
         self.old_proc = 0
         self.pending: str | None = None
@@ -215,8 +217,10 @@ class WindowChrome:
                     pos.x, pos.y, pos.cx, pos.cy = left, top, right - left, bottom - top
                     pos.flags &= ~0x3  # Apply both size and position.
                 return result
-            if message == 0x112 and (wparam & 0xfff0) in (0xf020, 0xf030):
-                self._flush_size()  # Save restored size before minimizing/maximizing.
+            if message == 0x007E:  # WM_DISPLAYCHANGE
+                callback = getattr(self, "_on_display_change", None)
+                if callback is not None:
+                    callback()
             if message == 0x82:  # WM_NCDESTROY
                 old = self.old_proc
                 self.user.SetWindowLongPtrW(hwnd, -4, old)

@@ -30,7 +30,7 @@ PLAN_TYPES = ("agent_plan", "coding_plan", "token_plan")
 # provider registry (which depends on this module).
 PROVIDER_REGIONS: dict[str, tuple[str, ...] | None] = {
     PROVIDER_VOLCENGINE: None,
-    PROVIDER_BAILIAN: ("cn-beijing", "ap-southeast-1"),
+    PROVIDER_BAILIAN: ("cn-beijing",),
 }
 
 #: A model id safe to write into Claude Code config: the character set the

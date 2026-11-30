@@ -144,6 +144,14 @@ class SettingsWindowMixin:
         y += self.alert_status_label.frame().size.height + T.ROW_GAP
         return end_group(body, card_start, y, width)
 
+    def refresh_alert_status(self, _status=None):
+        if (self.settings is None or not self.settings.isVisible()
+                or not hasattr(self, "alert_status_label")):
+            return
+        text, color = self._alert_status_copy()
+        self.alert_status_label.setStringValue_(text)
+        self.alert_status_label.setTextColor_(color)
+
     def build_settings(self, current, page):
         # The explicit order spans the scrolling form and the pinned footer.
         self.settings.setAutorecalculatesKeyViewLoop_(False)

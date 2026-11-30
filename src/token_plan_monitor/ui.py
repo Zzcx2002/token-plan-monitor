@@ -307,7 +307,6 @@ class MonitorUI:
             self.storage.save_appearance(preferences)
             if self._settings_dialog is not None:
                 self._settings_dialog.original_mode=mode
-        old=self.colors
         selected=resolve_theme(mode)
         self.theme_mode=mode
         if self._settings_dialog is not None and self._settings_dialog.theme_var is not None:
@@ -317,33 +316,24 @@ class MonitorUI:
         self.theme=selected
         self.colors=dict(selected.colors)
         self._configure_style()
-        # ttk uses semantic styles; classic Tk surfaces require explicit updates.
-        remap={value:self.colors[key] for key,value in old.items()}
-        for key in ("highlight","trough","border","muted","text","surface","card"):
-            remap[old[key]]=self.colors[key]
+        # Update themed custom widgets explicitly by role instead of remapping
+        # hex strings (different semantic keys can share a hex color).
         def visit(widget: tk.Misc) -> None:
             for child in widget.winfo_children():
                 visit(child)
-            if not isinstance(widget,ttk.Widget):
-                for option in ("background","foreground","highlightbackground","insertbackground"):
-                    try:
-                        value=str(widget.cget(option))
-                        if value in remap:
-                            widget.configure(**{option:remap[value]})
-                    except tk.TclError:
-                        pass
-            if isinstance(widget,RoundedPanel):
+            if isinstance(widget, (RoundedPanel, RoundedProgress, QuotaRing, ScrollableBody)):
                 widget.set_theme(self.colors)
-            elif isinstance(widget,RoundedProgress):
-                widget.trough=self.colors["trough"]
-                widget._key=None
-                widget._redraw()
         visit(self.root)
         for tip in self._tooltips:
             tip.hide()
         history_window = self.history.window if self.history is not None else None
+        if self.history is not None and history_window is not None and history_window.winfo_exists():
+            for chart in self.history.charts.values():
+                chart.set_theme(self.colors)
+            self.history._configure_treeview_style()
         for window in (self.popup,self.settings_window,history_window):
             if window is not None and window.winfo_exists():
+                window.configure(background=self.colors["surface"])
                 window._shadow_opacity=self.theme.shadow_opacity
                 apply_window_effects(window,self.colors["surface"])
                 window._chrome.set_theme(self.colors)
@@ -543,6 +533,9 @@ class MonitorUI:
                     return
                 if command == "state":
                     latest_state = payload
+                elif command == "display_change":
+                    if "display_change" not in commands:
+                        commands.append(command)
                 else:
                     commands.append(command)
             if latest_state is not None:
@@ -568,6 +561,8 @@ class MonitorUI:
                         self.desktop_widget.set_visible(not self.desktop_widget.visible)
                     elif command == "toggle_topmost" and self.desktop_widget is not None:
                         self.desktop_widget.toggle_topmost()
+                    elif command == "display_change":
+                        self._reclamp_visible_windows()
                 except Exception:
                     logger.exception("Failed to process tray command: %s", command)
             try:
@@ -602,7 +597,10 @@ class MonitorUI:
         self.popup=popup
         self.popup_geometry=WindowGeometry(popup,self.storage,"popup",(360,340))
         popup._geometry=self.popup_geometry
-        popup._chrome=WindowChrome(popup,"订阅用量",self.colors,self.font_family,popup.withdraw)
+        popup._chrome=WindowChrome(
+            popup,"订阅用量",self.colors,self.font_family,popup.withdraw,
+            on_display_change=lambda: self._events.put(("display_change", None)),
+        )
         self.popup_body=ScrollableBody(popup,self.colors)
         self.popup_body.pack(fill="both",expand=True)
         container=self.popup_body.content
@@ -707,6 +705,25 @@ class MonitorUI:
     def _request_refresh(self) -> None:
         if self._state.status != "unconfigured" and not self._state.is_refreshing:
             self.monitor.request_refresh()
+
+    def _reclamp_visible_windows(self) -> None:
+        if self.desktop_widget is not None:
+            self.desktop_widget.reclamp()
+        if (self.popup is not None and self.popup.winfo_exists()
+                and self.popup.winfo_viewable()):
+            self._clamp_toplevel_to_work_area(self.popup)
+
+    @staticmethod
+    def _clamp_toplevel_to_work_area(window: tk.Toplevel) -> None:
+        left, top, right, bottom = window_work_area(window)
+        width, height = window.winfo_width(), window.winfo_height()
+        if min(width, height) <= 1:
+            return
+        x, y = window.winfo_x(), window.winfo_y()
+        new_x = min(max(x, left), max(left, right - width))
+        new_y = min(max(y, top), max(top, bottom - height))
+        if (new_x, new_y) != (x, y):
+            window.geometry(f"+{new_x}+{new_y}")
 
     def show_popup(self) -> None:
         if self.popup is None:
