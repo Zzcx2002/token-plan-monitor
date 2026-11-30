@@ -12,23 +12,33 @@ from typing import Any, Mapping
 
 THEME_MODES = ("light", "dark", "system")
 THEME_LABELS = {"light": "浅色", "dark": "深色", "system": "跟随系统"}
+QUOTA_STYLE_LABEL = "剩余额度图形"
+QUOTA_STYLE_LABELS = {"default": "默认", "ring": "圆环"}
+QUOTA_STYLES = tuple(QUOTA_STYLE_LABELS)
 
 
 @dataclass(frozen=True)
 class AppearancePreferences:
     theme: str = "system"
+    quota_style: str = "default"
 
     def __post_init__(self) -> None:
         if self.theme not in THEME_MODES:
             raise ValueError("Unknown appearance theme")
+        if self.quota_style not in QUOTA_STYLES:
+            raise ValueError("Unknown quota style")
 
     def to_dict(self) -> dict[str, str]:
-        return {"theme": self.theme}
+        return {"theme": self.theme, "quota_style": self.quota_style}
 
     @classmethod
     def from_dict(cls, value: Any) -> AppearancePreferences:
-        mode = value.get("theme") if isinstance(value, dict) else None
-        return cls(mode if isinstance(mode, str) and mode in THEME_MODES else "system")
+        if not isinstance(value, dict):
+            return cls()
+        mode = value.get("theme")
+        quota_style = value.get("quota_style")
+        return cls(mode if mode in THEME_MODES else "system",
+                   quota_style if quota_style in QUOTA_STYLES else "default")
 
 
 @dataclass(frozen=True)
@@ -85,6 +95,59 @@ def resolve_theme(mode: str) -> Theme:
 OUTER_PADDING = 16
 SECTION_GAP = 10
 ROW_PADDING = 8
+RING_CARD_MIN_HEIGHT = 168
+CARD_RING_SIZE = 66
+CARD_RING_STROKE = 4
+DETAIL_RING_SIZE = 24
+DETAIL_RING_STROKE = 3
+RING_CARD_MARGIN = 16
+RING_CARD_HEADER_CENTER = 20
+RING_CARD_FOOTER_INSET = 8
+RING_CARD_PERCENT_SIZE = 9
+# Allow a point for the antialiased edge, plus four points of air inside the stroke.
+RING_CARD_VALUE_WIDTH = CARD_RING_SIZE - 2 * (1 + CARD_RING_STROKE + 4)
+RING_ACTION_HEIGHT = 32
+RING_GAP = 8
+RING_DETAIL_ROW_HEIGHT = 48
+RING_DETAIL_PERIOD_WIDTH = 56
+RING_DETAIL_VALUE_WIDTH = 76
+RING_DETAIL_INFO_GAP = 12
+RING_DETAIL_INFO_MIN_WIDTH = 136
+RING_DETAIL_MAX_HEIGHT = 420
+
+
+@dataclass(frozen=True)
+class RingFonts:
+    title: int
+    value: int
+    period: int
+    caption: int
+    action: int
+    icon: int
+
+
+RING_CARD_FONTS = RingFonts(title=12, value=13, period=11, caption=10, action=11, icon=14)
+RING_DETAIL_FONTS = RingFonts(title=16, value=18, period=12, caption=11, action=12, icon=12)
+
+
+@dataclass(frozen=True)
+class RingCardLayout:
+    column_width: float
+    centers: tuple[float, ...]
+    ring_top: float
+    footer_center: float
+
+
+def ring_card_layout(width: float, height: float, count: int) -> RingCardLayout:
+    columns = max(1, count)
+    gaps = (columns - 1) * RING_GAP
+    column_width = min(104, (width - 2 * RING_CARD_MARGIN - gaps) / columns)
+    start = (width - columns * column_width - gaps) / 2
+    centers = tuple(start + column_width / 2 + index * (column_width + RING_GAP)
+                    for index in range(count))
+    ring_top = 47 + max(0, height - RING_CARD_MIN_HEIGHT) / 2
+    footer_center = height - RING_CARD_FOOTER_INSET - RING_ACTION_HEIGHT / 2
+    return RingCardLayout(column_width, centers, ring_top, footer_center)
 
 
 def installed_fonts(families: tuple[str, ...]) -> tuple[str, str]:

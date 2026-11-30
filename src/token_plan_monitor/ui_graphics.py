@@ -12,7 +12,7 @@ from tkinter import ttk
 from typing import Any, Callable, Mapping
 
 from PIL import Image, ImageDraw, ImageFilter, ImageTk
-from .appearance import LIGHT, Theme
+from .appearance import LIGHT, RING_ACTION_HEIGHT, Theme
 
 
 def dpi_scale(widget: tk.Misc) -> float:
@@ -93,6 +93,39 @@ def rounded_photo(width: int, height: int, *, radius: int, fill: str,
     return ImageTk.PhotoImage(image)
 
 
+@lru_cache(maxsize=96)
+def quota_ring_image(diameter: int, stroke: int, remaining: float, track: str,
+                     color: str) -> Image.Image:
+    scale = 3
+    size = diameter * scale
+    inset = scale
+    box = (inset, inset, size - inset - 1, size - inset - 1)
+    image = Image.new("RGBA", (size, size))
+    draw = ImageDraw.Draw(image)
+    draw.ellipse(box, outline=track, width=stroke * scale)
+    if remaining >= 100:
+        draw.ellipse(box, outline=color, width=stroke * scale)
+    elif remaining > 0:
+        draw.arc(box, -90, -90 + remaining * 3.6, fill=color, width=stroke * scale)
+    return image.resize((diameter, diameter), Image.Resampling.LANCZOS)
+
+
+class QuotaRing(tk.Label):
+    def __init__(self, master: tk.Misc, diameter: int, stroke: int, background: str):
+        super().__init__(master, background=background, borderwidth=0, highlightthickness=0,
+                         padx=0, pady=0)
+        self.diameter, self.stroke = diameter, stroke
+        self._ring_image = None
+        self._photo = None
+
+    def set(self, remaining: float, track: str, color: str) -> None:
+        image = quota_ring_image(self.diameter, self.stroke, remaining, track, color)
+        if image is not self._ring_image:
+            self._ring_image = image
+            self._photo = ImageTk.PhotoImage(image, master=self)
+            self.configure(image=self._photo)
+
+
 class RoundedPanel(tk.Frame):
     def __init__(self, master: tk.Misc, *, radius: int = 14, fill: str,
                  outline: str, background: str, padding: int | tuple[int,int] = (16,14)):
@@ -170,19 +203,21 @@ def configure_rounded_buttons(style: ttk.Style, theme: Theme = LIGHT) -> None:
     px=lambda value:max(1,round(value*scale))
     tag=f"{theme.name}{round(scale*100)}"
     cache=getattr(style.master,"_mac_button_images",{})
-    for name in ("Primary","Secondary"):
+    button_heights = {"Primary": 38, "Secondary": 38, "RingCard.Primary": RING_ACTION_HEIGHT,
+                      "RingDetail.Primary": RING_ACTION_HEIGHT, "RingDetail.Secondary": RING_ACTION_HEIGHT}
+    for name, height in button_heights.items():
         element=f"Mac{tag}{name}.background"
         if element not in style.element_names():
             images=[]
             for state in ("normal","disabled","pressed","active","focus"):
-                if name=="Primary":
+                if name.endswith("Primary"):
                     top=colors[{"normal":"button_top","focus":"button_top","active":"button_hover",
                                 "pressed":"button_pressed","disabled":"button_disabled"}[state]]
                     bottom=colors["button_bottom"] if state in ("normal","focus","active") else top
                 else:
                     top=bottom=colors[{"normal":"card","focus":"card","active":"hover",
                                        "pressed":"pressed","disabled":"surface"}[state]]
-                images.append(rounded_photo(px(88),px(38),radius=px(9),fill=top,end_fill=bottom,
+                images.append(rounded_photo(px(88),px(height),radius=px(9),fill=top,end_fill=bottom,
                     outline=colors["focus"] if state=="focus" else None,
                     background=colors["surface"],shadow=False))
             style.element_create(element,"image",images[0],("disabled",images[1]),
@@ -280,7 +315,8 @@ class ScrollableBody(tk.Frame):
         self._wrap_pending=None
         def visit(parent:tk.Misc) -> None:
             for child in parent.winfo_children():
-                if isinstance(child,(tk.Label,ttk.Label)) and float(child.cget("wraplength") or 0)>0:
+                if (isinstance(child, (tk.Label, ttk.Label)) and getattr(child, "_wrap_to_parent", True)
+                        and float(child.cget("wraplength") or 0) > 0):
                     if child.master.winfo_width()<100:
                         continue
                     inset=64 if child.master==self.content else 24

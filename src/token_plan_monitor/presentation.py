@@ -1,18 +1,19 @@
 from __future__ import annotations
 
-from datetime import datetime
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 
 from .alerts import AlertEvent
-from .history_chart import ChartSample
+from .history_chart import ChartGeometry, ChartSample
 from .models import MonitorViewState, QuotaWindow, WindowTrend, WINDOW_ORDER
 from .trends import MIN_RATE_PERCENT_PER_HOUR
 
 WINDOW_LABELS = {"five_hour": "5 小时", "weekly": "每周", "monthly": "每月"}
 STATUS_LABELS = {
     "empty": "暂无数据",
-    "unconfigured": "待配置",
+    "unconfigured": "尚未连接",
     "ok": "数据正常",
-    "stale": "数据过期",
+    "stale": "刷新失败",
     "error": "查询失败",
 }
 PLAN_LABELS = {
@@ -24,23 +25,14 @@ PLAN_LABELS = {
 
 def status_text(state: MonitorViewState) -> str:
     if state.is_refreshing:
-        return "正在刷新…"
+        return "正在重试…" if state.status in ("stale", "error") else "正在刷新…"
+    if state.status == "ok" and state.snapshot_from_cache:
+        return "待核验"
     return STATUS_LABELS.get(state.status, state.status)
 
 
 def state_tone(state: MonitorViewState) -> str:
-    if state.status == "unconfigured":
-        return "unconfigured"
-    if state.status == "error":
-        return "error"
-    if state.status == "stale":
-        return "warning"
-    if state.snapshot and any(
-        window.remaining_percent < state.alert_threshold_percent
-        for window in state.snapshot.windows
-    ):
-        return "warning"
-    return "ok"
+    return quota_display(state).tone
 
 
 def _windows(state: MonitorViewState) -> dict[str, QuotaWindow]:
@@ -56,12 +48,106 @@ def display_remaining(window: QuotaWindow) -> float:
     remaining goes negative. Charts clamp for drawing, alerts and trends read
     the raw number; text surfaces use this so the UI never shows "剩余 -3.2%".
     """
-    return max(0.0, min(100.0, window.remaining_percent))
+    return remaining_percent(window.used_percent)
+
+
+def remaining_percent(used_percent: float) -> float:
+    return max(0.0, min(100.0, 100 - used_percent))
 
 
 def compact_remaining(state: MonitorViewState, kind: str) -> str:
     window = _windows(state).get(kind)
     return f"{display_remaining(window):.1f}%" if window is not None else "—"
+
+
+def primary_action(state: MonitorViewState) -> tuple[str, str]:
+    if state.status == "unconfigured":
+        return "连接账号", "check-credentials"
+    if state.error_category in ("authentication", "configuration"):
+        return "检查凭据", "check-credentials"
+    if state.is_refreshing:
+        return status_text(state), "refresh"
+    if state.status in ("stale", "error"):
+        return "重试", "refresh"
+    return "立即刷新", "refresh"
+
+
+@dataclass(frozen=True)
+class QuotaReading:
+    window: QuotaWindow
+    value: str
+    risk: str
+    tone: str
+    reset: str
+    forecast: str
+    trend: WindowTrend | None
+
+    @property
+    def kind(self) -> str:
+        return self.window.kind
+
+    @property
+    def summary(self) -> str:
+        return " · ".join(part for part in (self.risk, self.reset, self.forecast) if part)
+
+
+@dataclass(frozen=True)
+class QuotaDisplay:
+    readings: tuple[QuotaReading, ...]
+    status: str
+    updated: str
+    tone: str
+    action: str
+    command: str
+    action_enabled: bool
+
+
+def quota_display(state: MonitorViewState, now: datetime | None = None) -> QuotaDisplay:
+    now = now or datetime.now(UTC)
+    historical = state.snapshot_from_cache or state.status == "stale"
+    windows = _windows(state)
+    trends = {trend.kind: trend for trend in state.trends}
+    readings = []
+    for kind in WINDOW_ORDER:
+        if kind not in windows:
+            continue
+        window = windows[kind]
+        reset_at = window.reset_at
+        reset_pending = reset_at is not None and reset_at <= now
+        reset = f"{_short_time(reset_at, now)} 重置" if reset_at and not reset_pending else ""
+        risk, tone = "", "neutral"
+        value = f"{display_remaining(window):.1f}%"
+        if reset_pending:
+            risk, tone = "重置待确认", "warning"
+        elif window.remaining_percent <= 0:
+            risk, tone = "已耗尽", "error"
+        elif window.remaining_percent < state.alert_threshold_percent:
+            risk, tone = "偏低", "warning"
+            if round(window.remaining_percent, 1) == state.alert_threshold_percent:
+                value = f"<{state.alert_threshold_percent}%"
+        trend = trends.get(kind) if not historical and not reset_pending and state.status == "ok" else None
+        forecast = ""
+        if trend and trend.exhausted_at:
+            if trend.exhausted_at <= now:
+                trend = replace(trend, exhausted_at=None, resets_before_exhaustion=None)
+            elif trend.resets_before_exhaustion is False:
+                forecast = f"预计 {_short_time(trend.exhausted_at, now)} 耗尽"
+        readings.append(QuotaReading(window, value, risk, tone, reset, forecast, trend))
+
+    updated = ""
+    if state.snapshot:
+        stamp = state.snapshot.queried_at.astimezone().strftime("%m-%d %H:%M")
+        previous = historical or any(row.risk == "重置待确认" for row in readings)
+        updated = f"{'上次记录' if previous else '更新于'} {stamp}"
+    tone = state.status if state.status in ("unconfigured", "error") else "ok"
+    if state.status == "stale" or state.snapshot_from_cache or any(row.risk for row in readings):
+        tone = "warning"
+    status = status_text(state)
+    if status == STATUS_LABELS["ok"] and any(row.risk == "重置待确认" for row in readings):
+        status = "周期待核验"
+    action, command = primary_action(state)
+    return QuotaDisplay(tuple(readings), status, updated, tone, action, command,
+                        command != "refresh" or not state.is_refreshing)
 
 
 def lowest_windows(state: MonitorViewState) -> frozenset[str]:
@@ -93,12 +179,15 @@ def card_title(state: MonitorViewState) -> str:
     return f"{state.provider_label} · {plan}"
 
 
-def hover_summary(state: MonitorViewState) -> str:
-    heading = f"{state.provider_label} · {status_text(state)}"
-    if state.snapshot is not None:
-        five_hour = compact_remaining(state, "five_hour")
-        weekly = compact_remaining(state, "weekly")
-        return f"{heading}\n5小时 剩余 {five_hour} · 每周 剩余 {weekly}"
+def hover_summary(state: MonitorViewState, display: QuotaDisplay | None = None) -> str:
+    display = display or quota_display(state)
+    heading = f"{state.provider_label} · {display.status}"
+    if display.readings:
+        detail = " · ".join(
+            f"{WINDOW_LABELS[row.kind]} 剩余 {row.value}{' ' + row.risk if row.risk else ''}"
+            for row in display.readings
+        )
+        return f"{heading}\n{detail}\n{display.updated}"
     if state.status == "unconfigured":
         detail = "打开设置以查询容量"
     elif state.is_refreshing:
@@ -117,34 +206,28 @@ def truncate_utf16(text: str, max_units: int = 127) -> str:
     return encoded[: max_units * 2].decode("utf-16-le", errors="ignore")
 
 
-def tray_tooltip(state: MonitorViewState) -> str:
-    return truncate_utf16(hover_summary(state))
+def tray_tooltip(state: MonitorViewState, display: QuotaDisplay | None = None) -> str:
+    return truncate_utf16(hover_summary(state, display))
 
 
-def menu_context_line(state: MonitorViewState) -> str:
-    if state.snapshot is None:
-        return f"状态：{status_text(state)}"
-    updated = format_datetime(state.snapshot.queried_at)
-    return f"{status_text(state)} · 更新于 {updated}"
+def menu_context_line(state: MonitorViewState, display: QuotaDisplay | None = None) -> str:
+    display = display or quota_display(state)
+    if not display.updated:
+        return f"状态：{display.status}"
+    return f"{display.status} · {display.updated}"
 
 
-def menu_window_line(state: MonitorViewState, kind: str) -> str:
-    label = WINDOW_LABELS[kind]
-    window = _windows(state).get(kind)
-    if window is None:
-        return f"{label}：暂无数据"
-    return (
-        f"{label}：剩余 {display_remaining(window):.1f}% · "
-        f"已用 {window.used_percent:.1f}%"
-    )
+def menu_window_line(row: QuotaReading) -> str:
+    parts = [f"{WINDOW_LABELS[row.kind]}：剩余 {row.value}"]
+    if row.risk:
+        parts.append(row.risk)
+    parts.append(f"已用 {row.window.used_percent:.1f}%")
+    return " · ".join(parts)
 
 
 def menu_lines(state: MonitorViewState) -> tuple[str, ...]:
-    if state.snapshot is None:
-        return (menu_context_line(state),)
-    return (menu_context_line(state),) + tuple(
-        menu_window_line(state, kind) for kind in WINDOW_ORDER
-    )
+    display = quota_display(state)
+    return (menu_context_line(state, display), *(menu_window_line(row) for row in display.readings))
 
 
 def format_datetime(value: datetime) -> str:
@@ -157,9 +240,9 @@ def format_number(value: float | None) -> str:
     return f"{value:.3f}".rstrip("0").rstrip(".")
 
 
-def _short_time(value: datetime) -> str:
+def _short_time(value: datetime, now: datetime | None = None) -> str:
     local = value.astimezone()
-    if local.date() != datetime.now().astimezone().date():
+    if local.date() != (now or datetime.now(UTC)).astimezone().date():
         return local.strftime("%m-%d %H:%M")
     return local.strftime("%H:%M")
 
@@ -219,27 +302,47 @@ HISTORY_THRESHOLD_LABEL = "告警线"
 HISTORY_RESET_LABEL = "重置"
 HISTORY_TABLE_TITLE = "数据列表"
 HISTORY_TABLE_COLLAPSE = "收起数据列表"
-HISTORY_TABLE_HEADERS = {"time": "时间", "percent": "已用%", "absolute": "绝对值"}
+HISTORY_TABLE_HEADERS = {"time": "时间", "remaining": "剩余 %", "percent": "已用 %", "absolute": "绝对值"}
 
 
 def history_chart_title(kind: str) -> str:
-    return f"{WINDOW_LABELS[kind]} · 已用%"
+    return f"{WINDOW_LABELS[kind]} · 剩余 %"
 
 
-def history_context_line(state: MonitorViewState) -> str:
-    parts = [state.provider_label]
-    if state.snapshot is not None:
-        parts.append(
-            state.snapshot.plan_name
-            or PLAN_LABELS.get(state.snapshot.plan_type, state.snapshot.plan_type)
-        )
-    parts.append("当前账号")
+def history_plans(state: MonitorViewState) -> tuple[str, ...]:
+    current = (state.snapshot.plan_type,) if state.snapshot else ()
+    return tuple(dict.fromkeys((*current, *(row.plan_type for row in reversed(state.history)))))
+
+
+def history_windows(state: MonitorViewState, plan: str | None) -> tuple[str, ...]:
+    kinds = {window.kind for row in state.history if row.plan_type == plan for window in row.windows}
+    if state.snapshot and state.snapshot.plan_type == plan:
+        kinds.update(window.kind for window in state.snapshot.windows)
+    return tuple(kind for kind in WINDOW_ORDER if kind in kinds)
+
+
+def history_coverage(geometry: ChartGeometry) -> str:
+    if not geometry.samples:
+        return "所选时段没有这个周期的记录。"
+    first = history_table_time(geometry.samples[0].queried_at)
+    last = history_table_time(geometry.samples[-1].queried_at)
+    span = f"{first} – {last}" if first != last else first
+    return f"记录 {span} · {geometry.sample_count} 次采样"
+
+
+def history_context_line(state: MonitorViewState, plan: str | None = None) -> str:
+    parts = [state.provider_label, state.region, "当前账号"]
+    plans = history_plans(state)
+    plan = plan or (plans[0] if plans else None)
+    if plan:
+        parts.append(PLAN_LABELS.get(plan, plan))
     # "更新于" names the data's age, not the last attempt: a failed refresh
     # keeps the previous snapshot, and labelling it with the failure time
     # disagreed with the tray menu (menu_context_line) for the same state.
-    updated = max((row.queried_at for row in state.history),
+    updated = max((row.queried_at for row in state.history if row.plan_type == plan),
                   default=None)
-    if state.snapshot and (updated is None or state.snapshot.queried_at > updated):
+    if (state.snapshot and state.snapshot.plan_type == plan
+            and (updated is None or state.snapshot.queried_at > updated)):
         updated = state.snapshot.queried_at
     if updated:
         parts.append(f"更新于 {format_datetime(updated)}")
@@ -267,8 +370,8 @@ def history_table_time(value: datetime) -> str:
     return value.astimezone().strftime("%m-%d %H:%M")
 
 
-def history_threshold_label(used_percent: float) -> str:
-    return f"{HISTORY_THRESHOLD_LABEL} {used_percent:.0f}%"
+def history_threshold_label(threshold_percent: float) -> str:
+    return f"{HISTORY_THRESHOLD_LABEL} · 剩余 {threshold_percent:.0f}%"
 
 
 def history_absolute_header(unit_label: str) -> str:
@@ -279,7 +382,7 @@ def history_tooltip_lines(sample: ChartSample, unit_label: str) -> tuple[str, ..
     """Value leads, label follows; the absolute line appears ONLY when this
     sample reported both quota and used -- never a fabricated amount."""
     lines = [
-        f"已用 {sample.used_percent:.1f}%",
+        f"剩余 {remaining_percent(sample.used_percent):.1f}% · 已用 {sample.used_percent:.1f}%",
         history_table_time(sample.queried_at),
     ]
     if sample.quota is not None and sample.used is not None:
@@ -293,8 +396,8 @@ def history_chart_accessibility(
     kind: str, latest: ChartSample | None, range_key: str
 ) -> str:
     label = (
-        f"{WINDOW_LABELS[kind]}已用百分比曲线，范围{HISTORY_RANGE_LABELS[range_key]}"
+        f"{WINDOW_LABELS[kind]}剩余百分比曲线，范围{HISTORY_RANGE_LABELS[range_key]}"
     )
     if latest is None:
         return label + "，暂无记录"
-    return label + f"，最新已用 {latest.used_percent:.1f}%"
+    return label + f"，最新剩余 {remaining_percent(latest.used_percent):.1f}%"

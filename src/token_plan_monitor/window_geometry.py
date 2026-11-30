@@ -15,15 +15,19 @@ class WindowGeometry:
     def __init__(self, window: tk.Toplevel, storage: Storage, name: str,
                  minimum: tuple[int, int]):
         self.window, self.storage, self.name = window, storage, name
-        self.minimum = minimum
         self.initialized = False
         self.pending: str | None = None
         self.size = storage.load_window_size(name)
         window.resizable(True, True)
-        window.minsize(*(round(n*dpi_scale(window)) for n in minimum))
+        self.set_minimum(minimum)
         window.bind("<Configure>", self._changed, add=True)
         window.bind("<Unmap>", self._unmap, add=True)
         window.bind("<Destroy>", self._destroy, add=True)
+
+    def set_minimum(self, minimum: tuple[int, int]) -> None:
+        self.minimum = minimum
+        scale = dpi_scale(self.window)
+        self.window.minsize(*(round(n * scale) for n in minimum))
 
     def fit(self, default: tuple[int, int]) -> None:
         if self.initialized:

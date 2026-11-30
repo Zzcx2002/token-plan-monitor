@@ -11,14 +11,29 @@ def test_invalid_or_missing_appearance_uses_system(value):
     assert AppearancePreferences.from_dict(value).theme=="system"
 
 
+@pytest.mark.parametrize("value", [None, {}, [], {"theme": "dark"},
+                                   {"quota_style": False}, {"quota_style": []},
+                                   {"quota_style": "other"}])
+def test_missing_or_invalid_quota_style_uses_default(value):
+    assert AppearancePreferences.from_dict(value).quota_style == "default"
+
+
+def test_quota_style_and_theme_fall_back_independently():
+    assert AppearancePreferences.from_dict({"theme": "dark", "quota_style": 1}) == AppearancePreferences("dark")
+    assert AppearancePreferences.from_dict({"theme": [], "quota_style": "ring"}) == AppearancePreferences(
+        "system", "ring")
+
+
 @pytest.mark.parametrize("mode",["light","dark","system"])
-def test_appearance_roundtrip_is_independent_of_account_files(tmp_path,mode):
+@pytest.mark.parametrize("quota_style", ["default", "ring"])
+def test_appearance_roundtrip_is_independent_of_account_files(tmp_path, mode, quota_style):
     storage=Storage(tmp_path)
     storage.config_path.write_text("existing account settings",encoding="utf-8")
     storage.widget_path.write_text("existing widget settings",encoding="utf-8")
     (tmp_path / 'snapshot.json').write_text("existing snapshot",encoding="utf-8")
-    storage.save_appearance(AppearancePreferences(mode))
-    assert storage.load_appearance().theme==mode
+    preferences = AppearancePreferences(mode, quota_style)
+    storage.save_appearance(preferences)
+    assert storage.load_appearance() == preferences
     assert storage.config_path.read_text()=="existing account settings"
     assert storage.widget_path.read_text()=="existing widget settings"
     assert (tmp_path / 'snapshot.json').read_text()=="existing snapshot"
