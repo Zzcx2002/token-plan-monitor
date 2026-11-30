@@ -7,7 +7,7 @@ import logging
 import tkinter as tk
 from typing import Callable, Mapping
 
-from .ui_graphics import dpi_scale, native_handle
+from .ui_graphics import dpi_scale, native_handle, work_area_for_hwnd
 
 logger = logging.getLogger(__name__)
 LRESULT = ctypes.c_ssize_t
@@ -15,6 +15,34 @@ LRESULT = ctypes.c_ssize_t
 WNDPROC = getattr(ctypes, "WINFUNCTYPE", ctypes.CFUNCTYPE)(
     LRESULT, wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM
 )
+
+
+class _WINDOWPOS(ctypes.Structure):
+    _fields_ = [
+        ("hwnd", wt.HWND),
+        ("after", wt.HWND),
+        ("x", ctypes.c_int),
+        ("y", ctypes.c_int),
+        ("cx", ctypes.c_int),
+        ("cy", ctypes.c_int),
+        ("flags", wt.UINT),
+    ]
+
+
+class _MINMAXINFO(ctypes.Structure):
+    _fields_ = [
+        (name, wt.POINT)
+        for name in ("reserved", "max_size", "max_position", "min_track", "max_track")
+    ]
+
+
+class _MONITORINFO(ctypes.Structure):
+    _fields_ = [
+        ("size", wt.DWORD),
+        ("monitor", wt.RECT),
+        ("work", wt.RECT),
+        ("flags", wt.DWORD),
+    ]
 
 
 def resize_hit(x: int, y: int, width: int, height: int, edge: int) -> int:
@@ -130,6 +158,10 @@ class WindowChrome:
         self.user.IsZoomed.argtypes = [wt.HWND]
         self.user.IsIconic.argtypes = [wt.HWND]
         self.user.ShowWindow.argtypes = [wt.HWND, ctypes.c_int]
+        self.user.MonitorFromWindow.argtypes = [wt.HWND, wt.DWORD]
+        self.user.MonitorFromWindow.restype = wt.HANDLE
+        self.user.GetMonitorInfoW.argtypes = [wt.HANDLE, ctypes.c_void_p]
+        self._resize_edge = max(4, round(6 * dpi_scale(self.window)))
         self._install()
 
     @property
@@ -162,8 +194,12 @@ class WindowChrome:
                 x, y = ctypes.c_short(lparam & 0xffff).value, ctypes.c_short((lparam >> 16) & 0xffff).value
                 if self.user.IsZoomed(hwnd):
                     return 1
-                return resize_hit(x-rect.left, y-rect.top, rect.right-rect.left,
-                                  rect.bottom-rect.top, round(6*dpi_scale(self.window)))
+                return resize_hit(x - rect.left, y - rect.top, rect.right - rect.left,
+                                  rect.bottom - rect.top, self._resize_edge)
+            if message == 0x02E0:  # WM_DPICHANGED
+                dpi = (wparam >> 16) & 0xFFFF
+                if dpi > 0:
+                    self._resize_edge = max(4, round(6 * dpi / 96))
             if message == 0x24:  # WM_GETMINMAXINFO; native maximization uses the work area
                 result = self._previous(hwnd, message, wparam, lparam)
                 self._max_bounds(hwnd, lparam)
@@ -172,15 +208,12 @@ class WindowChrome:
                 result = self._previous(hwnd, message, wparam, lparam)
                 # Tk adds its cached native frame margins after GETMINMAXINFO.
                 # The frameless client must stop at the work area, not beyond it.
-                class Position(ctypes.Structure):
-                    _fields_ = [("hwnd", wt.HWND), ("after", wt.HWND),
-                                ("x", ctypes.c_int), ("y", ctypes.c_int),
-                                ("cx", ctypes.c_int), ("cy", ctypes.c_int), ("flags", wt.UINT)]
-                pos = ctypes.cast(lparam, ctypes.POINTER(Position)).contents
-                from .ui_graphics import window_work_area
-                left, top, right, bottom = window_work_area(self.window)
-                pos.x, pos.y, pos.cx, pos.cy = left, top, right-left, bottom-top
-                pos.flags &= ~0x3  # Apply both size and position.
+                area = work_area_for_hwnd(hwnd)
+                if area is not None:
+                    pos = ctypes.cast(lparam, ctypes.POINTER(_WINDOWPOS)).contents
+                    left, top, right, bottom = area
+                    pos.x, pos.y, pos.cx, pos.cy = left, top, right - left, bottom - top
+                    pos.flags &= ~0x3  # Apply both size and position.
                 return result
             if message == 0x112 and (wparam & 0xfff0) in (0xf020, 0xf030):
                 self._flush_size()  # Save restored size before minimizing/maximizing.
@@ -198,19 +231,12 @@ class WindowChrome:
         return self.user.CallWindowProcW(self.old_proc, hwnd, message, wparam, lparam)
 
     def _max_bounds(self, hwnd: int, address: int) -> None:
-        class MinMax(ctypes.Structure):
-            _fields_ = [(name, wt.POINT) for name in ("reserved", "max_size", "max_position", "min_track", "max_track")]
-        class MonitorInfo(ctypes.Structure):
-            _fields_ = [("size", wt.DWORD), ("monitor", wt.RECT), ("work", wt.RECT), ("flags", wt.DWORD)]
-        self.user.MonitorFromWindow.argtypes = [wt.HWND, wt.DWORD]
-        self.user.MonitorFromWindow.restype = wt.HANDLE
-        self.user.GetMonitorInfoW.argtypes = [wt.HANDLE, ctypes.c_void_p]
-        info = MonitorInfo()
+        info = _MONITORINFO()
         info.size = ctypes.sizeof(info)
         if self.user.GetMonitorInfoW(self.user.MonitorFromWindow(hwnd, 2), ctypes.byref(info)):
-            value = ctypes.cast(address, ctypes.POINTER(MinMax)).contents
-            value.max_position = wt.POINT(info.work.left-info.monitor.left, info.work.top-info.monitor.top)
-            value.max_size = wt.POINT(info.work.right-info.work.left, info.work.bottom-info.work.top)
+            value = ctypes.cast(address, ctypes.POINTER(_MINMAXINFO)).contents
+            value.max_position = wt.POINT(info.work.left - info.monitor.left, info.work.top - info.monitor.top)
+            value.max_size = wt.POINT(info.work.right - info.work.left, info.work.bottom - info.work.top)
 
     def _flush_size(self) -> None:
         controller = getattr(self.window, "_geometry", None)

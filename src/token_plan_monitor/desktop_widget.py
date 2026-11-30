@@ -9,7 +9,7 @@ from dataclasses import replace
 from tkinter import ttk
 from typing import Any, Callable, Mapping
 
-from PIL import Image, ImageDraw, ImageTk
+from PIL import ImageTk
 
 from .appearance import (
     CARD_RING_SIZE, CARD_RING_STROKE, RING_ACTION_HEIGHT, RING_CARD_FONTS, RING_CARD_FOOTER_INSET,
@@ -28,8 +28,8 @@ from .presentation import (
 )
 from .storage import Storage
 from .ui_graphics import (
-    RoundedPanel, apply_window_effects, dpi_scale, gradient_image, install_window_effects,
-    quota_ring_image, rounded_photo, set_rounded_region,
+    RoundedPanel, apply_window_effects, dpi_scale, install_window_effects,
+    progress_bar_image, quota_ring_image, rounded_photo, set_rounded_region,
 )
 from .window_geometry import WindowGeometry
 
@@ -186,20 +186,13 @@ class QuotaCard(tk.Canvas):
             self.create_text(x,65*s+extra*.6,text=row.value,font=self.value_font,fill=value_color,anchor="w")
             if row.risk:
                 self.create_text(x,85*s+extra*.8,text=row.risk,font=self.label_font,fill=value_color,anchor="w")
-            bar_width,bar_height=max(1,round(column_width)),max(3,round(4*s))
-            bar=Image.new("RGBA",(bar_width*3,bar_height*3))
-            mask=Image.new("L",bar.size)
-            ImageDraw.Draw(mask).rounded_rectangle((0,0,bar.width-1,bar.height-1),radius=bar.height//2,fill=255)
-            bar.paste(c["trough"],(0,0,bar.width,bar.height))
-            fill=round(bar.width*remaining/100)
-            if fill:
-                end=c[color_key]
-                start=c.get(f"{color_key}_start", end)
-                bar.paste(gradient_image(fill,bar.height,start,end,True),(0,0))
-            bar.putalpha(mask)
-            image=ImageTk.PhotoImage(bar.resize((bar_width,bar_height),Image.Resampling.LANCZOS))
+            bar_width, bar_height = max(1, round(column_width)), max(3, round(4 * s))
+            end = c[color_key]
+            start = c.get(f"{color_key}_start", end)
+            bar = progress_bar_image(bar_width, bar_height, remaining, c["trough"], start, end)
+            image = ImageTk.PhotoImage(bar)
             self._progress_images.append(image)
-            self.create_image(x,95*s+extra,image=image,anchor="nw")
+            self.create_image(x, 95 * s + extra, image=image, anchor="nw")
 
     def _draw_rings(self, layout: RingCardLayout) -> None:
         s, colors = self.scale, self.colors
@@ -262,6 +255,8 @@ class DesktopWidget:
         self.MIN_WIDTH = round(CARD_MIN_WIDTH*dpi_scale(root))
         self._spinner_after = None
         self._state = MonitorViewState(status="unconfigured")
+        self._display = quota_display(self._state)
+        self._dirty_render = False
         self._preferences = storage.load_widget_preferences()
         self._hover: tk.Toplevel | None = None
         self._hover_label: tk.Label | None = None
@@ -332,8 +327,11 @@ class DesktopWidget:
         self.window._shadow_opacity=shadow_opacity
         self.card.colors=colors
         self.card._surface_key=None
-        self.card.draw()
-        apply_window_effects(self.window,colors["surface"])
+        if self.visible:
+            self.card.draw()
+            apply_window_effects(self.window,colors["surface"])
+        else:
+            self._dirty_render = True
         if self._hover is not None:
             self._hover.destroy()
             self._hover=None
@@ -352,11 +350,25 @@ class DesktopWidget:
         for child in widget.winfo_children():
             self._bind_recursive(child)
 
+    def _cancel_spinner(self) -> None:
+        if self._spinner_after is not None:
+            try:
+                self.root.after_cancel(self._spinner_after)
+            except tk.TclError:
+                pass
+            self._spinner_after = None
+
     def render(self, state: MonitorViewState, display: QuotaDisplay | None = None) -> None:
         if self._closed:
             return
-        self._state=state
+        self._state = state
         display = display or quota_display(state)
+        self._display = display
+        if not self.visible:
+            self._dirty_render = True
+            self._cancel_spinner()
+            return
+        self._dirty_render = False
         self.card.render(state, display)
         if display.command == "check-credentials" and not display.readings:
             use_rings = self.card.quota_style == "ring"
@@ -376,12 +388,18 @@ class DesktopWidget:
             self._show_hover()
 
     def _spin(self) -> None:
-        self._spinner_after=None
-        if self._closed or not self._state.is_refreshing:
+        self._spinner_after = None
+        if self._closed or not self._state.is_refreshing or not self.visible:
             return
-        self.card.phase=(self.card.phase-30)%360
-        self.card.draw()
-        self._spinner_after=self.root.after(90,self._spin)
+        try:
+            if self.window.winfo_viewable():
+                self.card.phase = (self.card.phase - 30) % 360
+                self.card.draw()
+        except Exception:
+            logger.exception("Desktop widget spinner tick failed")
+        finally:
+            if not self._closed and self._state.is_refreshing and self.visible:
+                self._spinner_after = self.root.after(90, self._spin)
 
     def _fit_to_content(self) -> None:
         if self._closed or self.geometry.initialized:
@@ -395,6 +413,8 @@ class DesktopWidget:
     def show(self) -> None:
         if self._closed:
             return
+        if self._dirty_render:
+            self.render(self._state, self._display)
         self._fit_to_content()
         width, height = self._size
         if self._preferences.x is None or self._preferences.y is None:
@@ -407,12 +427,15 @@ class DesktopWidget:
         self.window.attributes("-topmost", self._preferences.topmost)
         apply_window_effects(self.window, self.colors["surface"])
         set_rounded_region(self.window, round(20*dpi_scale(self.window)))
+        if self._state.is_refreshing and self._spinner_after is None:
+            self._spin()
 
     def set_visible(self, visible: bool) -> None:
         self._save_preferences(replace(self._preferences, visible=visible))
         if visible:
             self.show()
         else:
+            self._cancel_spinner()
             self._cancel_hover()
             self.window.withdraw()
 

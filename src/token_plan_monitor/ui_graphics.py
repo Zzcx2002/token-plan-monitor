@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ctypes
+from ctypes import wintypes as wt
 import tkinter as tk
 try:
     import winreg
@@ -15,28 +16,53 @@ from PIL import Image, ImageDraw, ImageFilter, ImageTk
 from .appearance import LIGHT, RING_ACTION_HEIGHT, Theme
 
 
+class _MONITORINFO(ctypes.Structure):
+    _fields_ = [
+        ("size", wt.DWORD),
+        ("monitor", wt.RECT),
+        ("work", wt.RECT),
+        ("flags", wt.DWORD),
+    ]
+
+
+_WORK_AREA_USER: Any = None
+
+
 def dpi_scale(widget: tk.Misc) -> float:
     return max(0.75, float(widget.tk.call("tk", "scaling")) / (96 / 72))
 
 
-def window_work_area(window: tk.Misc) -> tuple[int,int,int,int]:
-    from ctypes import wintypes as wt
-    class MonitorInfo(ctypes.Structure):
-        _fields_=[("size",wt.DWORD),("monitor",wt.RECT),("work",wt.RECT),("flags",wt.DWORD)]
+def work_area_for_hwnd(hwnd: int) -> tuple[int, int, int, int] | None:
+    """Return monitor work area for a native HWND without calling into Tcl."""
+    global _WORK_AREA_USER
+    if not hwnd:
+        return None
     try:
-        user=ctypes.windll.user32
-        user.MonitorFromWindow.argtypes=[ctypes.c_void_p,wt.DWORD]
-        user.MonitorFromWindow.restype=ctypes.c_void_p
-        user.GetMonitorInfoW.argtypes=[ctypes.c_void_p,ctypes.c_void_p]
-        monitor=user.MonitorFromWindow(native_handle(window),2)
-        info=MonitorInfo()
-        info.size=ctypes.sizeof(info)
-        if user.GetMonitorInfoW(monitor,ctypes.byref(info)):
-            rect=info.work
-            return rect.left,rect.top,rect.right,rect.bottom
-    except (AttributeError,OSError,tk.TclError):
+        user = ctypes.windll.user32
+        if user is not _WORK_AREA_USER:
+            user.MonitorFromWindow.argtypes = [ctypes.c_void_p, wt.DWORD]
+            user.MonitorFromWindow.restype = ctypes.c_void_p
+            user.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+            _WORK_AREA_USER = user
+        monitor = user.MonitorFromWindow(hwnd, 2)
+        info = _MONITORINFO()
+        info.size = ctypes.sizeof(info)
+        if monitor and user.GetMonitorInfoW(monitor, ctypes.byref(info)):
+            rect = info.work
+            return rect.left, rect.top, rect.right, rect.bottom
+    except (AttributeError, OSError):
+        return None
+    return None
+
+
+def window_work_area(window: tk.Misc) -> tuple[int, int, int, int]:
+    try:
+        area = work_area_for_hwnd(native_handle(window))
+        if area is not None:
+            return area
+    except (AttributeError, OSError, tk.TclError):
         pass
-    return 0,0,window.winfo_screenwidth(),window.winfo_screenheight()
+    return 0, 0, window.winfo_screenwidth(), window.winfo_screenheight()
 
 
 def mix_color(first: str, second: str, amount: float) -> str:
@@ -56,7 +82,7 @@ def gradient_image(width: int, height: int, start: str, end: str, horizontal: bo
     return _gradient_strip(width if horizontal else height,start,end,horizontal).resize((width,height))
 
 
-@lru_cache(maxsize=64)
+@lru_cache(maxsize=16)
 def rounded_image(width: int, height: int, radius: int, fill: str,
                   end_fill: str | None = None, outline: str | None = None,
                   shadow: bool = False) -> Image.Image:
@@ -126,6 +152,29 @@ class QuotaRing(tk.Label):
             self.configure(image=self._photo)
 
 
+def progress_bar_image(width: int, height: int, value: float, trough: str,
+                       start: str, end: str) -> Image.Image:
+    """Render a rounded horizontal progress bar image with 3x supersampling."""
+    clamped = min(100.0, max(0.0, value))
+    width, height = max(1, width), max(1, height)
+    scale = 3
+    image = rounded_image(width, height, height // 2, trough).resize((width * scale, height * scale))
+    filled = round(width * scale * clamped / 100)
+    if filled > 0:
+        mask = Image.new("L", image.size)
+        ImageDraw.Draw(mask).rounded_rectangle(
+            (0, 0, max(height * scale, filled) - 1, height * scale - 1),
+            radius=height * scale // 2,
+            fill=255,
+        )
+        # Crop after rounding so a tiny positive quota never overstates its width.
+        ImageDraw.Draw(mask).rectangle((filled, 0, width * scale, height * scale), fill=0)
+        overlay = Image.new("RGBA", image.size)
+        overlay.paste(gradient_image(filled, image.height, start, end, True), (0, 0))
+        image.paste(overlay, (0, 0), mask)
+    return image.resize((width, height), Image.Resampling.LANCZOS)
+
+
 class RoundedPanel(tk.Frame):
     def __init__(self, master: tk.Misc, *, radius: int = 14, fill: str,
                  outline: str, background: str, padding: int | tuple[int,int] = (16,14)):
@@ -133,6 +182,7 @@ class RoundedPanel(tk.Frame):
         self.radius, self.fill, self.outline = round(radius*dpi_scale(master)), fill, None
         self._image = None
         self._image_size = (0,0)
+        self._redraw_after: str | None = None
         self._background = tk.Label(self, background=background, borderwidth=0, highlightthickness=0)
         self._background.place(x=0,y=0,relwidth=1,relheight=1)
         self.content = tk.Frame(self,background=fill,borderwidth=0,highlightthickness=0)
@@ -140,9 +190,35 @@ class RoundedPanel(tk.Frame):
         self.content.pack(fill="both",expand=True,padx=inset,pady=inset,
                           ipadx=round((padding[0] if isinstance(padding,tuple) else padding)*dpi_scale(master)),
                           ipady=round((padding[1] if isinstance(padding,tuple) else padding)*dpi_scale(master)))
-        self.bind("<Configure>", self._redraw)
+        self.bind("<Configure>", self._schedule_redraw)
+        self.bind("<Destroy>", self._on_destroy)
+
+    def _cancel_redraw(self) -> None:
+        if self._redraw_after is not None:
+            try:
+                self.after_cancel(self._redraw_after)
+            except tk.TclError:
+                pass
+            self._redraw_after = None
+
+    def _on_destroy(self, event: tk.Event | None = None) -> None:
+        if event is None or event.widget is self:
+            self._cancel_redraw()
+
+    def _schedule_redraw(self, event: tk.Event | None = None) -> None:
+        size = self.winfo_width(), self.winfo_height()
+        if size == self._image_size or min(size) <= 1:
+            return
+        if self._image is None:
+            self._redraw()
+            return
+        self._cancel_redraw()
+        self._redraw_after = self.after(50, self._redraw)
 
     def _redraw(self, event: tk.Event | None = None) -> None:
+        self._redraw_after = None
+        if not self.winfo_exists():
+            return
         size = self.winfo_width(), self.winfo_height()
         if size == self._image_size or min(size)<=1:
             return
@@ -152,6 +228,7 @@ class RoundedPanel(tk.Frame):
         self._background.configure(image=self._image)
 
     def set_theme(self, colors: Mapping[str,str]) -> None:
+        self._cancel_redraw()
         self.fill,self.outline = colors["card"],None
         self.configure(background=colors["surface"])
         self._background.configure(background=colors["surface"])
@@ -179,19 +256,7 @@ class RoundedProgress(tk.Canvas):
         if min(width,height)<=1 or key==self._key:
             return
         self._key = key
-        scale=3
-        image=rounded_image(width,height,height//2,self.trough).resize((width*scale,height*scale))
-        filled=round(width*scale*self.value/100)
-        if filled>0:
-            mask=Image.new("L",image.size)
-            ImageDraw.Draw(mask).rounded_rectangle((0,0,max(height*scale,filled)-1,height*scale-1),
-                                                   radius=height*scale//2,fill=255)
-            # Crop after rounding so a tiny positive quota never overstates its width.
-            ImageDraw.Draw(mask).rectangle((filled,0,width*scale,height*scale),fill=0)
-            overlay=Image.new("RGBA",image.size)
-            overlay.paste(gradient_image(filled,image.height,self.start_color,self.color,True),(0,0))
-            image.paste(overlay,(0,0),mask)
-        image=image.resize((width,height),Image.Resampling.LANCZOS)
+        image = progress_bar_image(width, height, self.value, self.trough, self.start_color, self.color)
         self._image=ImageTk.PhotoImage(image)
         self.delete("all")
         self.create_image(0,0,image=self._image,anchor="nw")

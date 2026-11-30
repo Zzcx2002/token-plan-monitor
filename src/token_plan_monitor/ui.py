@@ -16,7 +16,7 @@ import pystray
 from . import claude_code
 from .assets import make_tray_icon
 from .appearance import (
-    DETAIL_RING_SIZE, DETAIL_RING_STROKE, LIGHT, OUTER_PADDING, RING_CARD_FONTS, RING_DETAIL_FONTS,
+    DETAIL_RING_SIZE, DETAIL_RING_STROKE, OUTER_PADDING, RING_CARD_FONTS, RING_DETAIL_FONTS,
     RING_DETAIL_INFO_GAP, RING_DETAIL_INFO_MIN_WIDTH, RING_DETAIL_MAX_HEIGHT, RING_DETAIL_PERIOD_WIDTH,
     RING_DETAIL_ROW_HEIGHT, RING_DETAIL_VALUE_WIDTH, RING_GAP, THEME_LABELS,
     AppearancePreferences, installed_fonts, resolve_theme,
@@ -60,7 +60,6 @@ from .window_chrome import WindowChrome
 
 APP_ICON_PATH = resource_path("assets", "app.ico")
 POPUP_WIDTH = 440
-COLORS = LIGHT.colors
 
 logger = logging.getLogger(__name__)
 
@@ -88,7 +87,12 @@ class MonitorUI:
         self.colors = dict(self.theme.colors)
         self._details_expanded: set[str] = set()
         self._settings_dialog: SettingsDialog | None = None
-        self._theme_poll_after = None
+        self._theme_poll_after: str | None = None
+        self._event_poll_after: str | None = None
+        self._tray_icons: dict[str, Any] = {}
+        self._icon_tone: str | None = None
+        self._alert_lock = threading.Lock()
+        self._pending_alerts: list[Any] = []
         self._tooltips = []
         # Claude Code hookup: per-provider form memory so a provider switch
         # never discards typed choices. Non-secret drafts also persist to
@@ -358,12 +362,17 @@ class MonitorUI:
             self._render_popup()
 
     def _poll_theme(self) -> None:
-        self._theme_poll_after=None
+        self._theme_poll_after = None
         if self._closing:
             return
-        if self.theme_mode=="system":
-            self._set_theme("system")
-        self._theme_poll_after=self.root.after(2000,self._poll_theme)
+        try:
+            if self.theme_mode == "system":
+                self._set_theme("system")
+        except Exception:
+            logger.exception("Theme poll failed")
+        finally:
+            if not self._closing:
+                self._theme_poll_after = self.root.after(2000, self._poll_theme)
 
     def _show_theme_menu(self) -> None:
         menu=tk.Menu(self.popup,tearoff=False)
@@ -391,21 +400,32 @@ class MonitorUI:
             self._details_expanded.symmetric_difference_update({kind})
         self._render_state(self._state)
 
+    def _tray_icon_for(self, tone: str) -> Any:
+        icon = self._tray_icons.get(tone)
+        if icon is None:
+            icon = make_tray_icon(tone)
+            self._tray_icons[tone] = icon
+        return icon
+
     def run(self) -> None:
         self.monitor.start()
         self._state = self.monitor.get_state()
         self._create_popup()
         self._create_desktop_widget()
         self._render_state(self._state)
-        self.icon = pystray.Icon(
+        icon = pystray.Icon(
             "token-plan-monitor",
-            make_tray_icon("unconfigured"),
+            self._tray_icon_for("unconfigured"),
             "火山方舟用量监控",
             menu=self._create_tray_menu(),
         )
-        self.icon.run_detached()
+        icon.run_detached()
+        with self._alert_lock:
+            self.icon = icon
+        self._icon_tone = "unconfigured"
+        self._flush_pending_alerts()
         self._render_state(self._state)
-        self.root.after(100, self._process_events)
+        self._event_poll_after = self.root.after(100, self._process_events)
         if self._state.status == "unconfigured":
             self.root.after(200, self.open_settings)
         try:
@@ -507,43 +527,66 @@ class MonitorUI:
         return callback
 
     def _process_events(self) -> None:
+        self._event_poll_after = None
         if self._closing:
             return
         try:
+            latest_state = None
+            commands: list[str] = []
             while True:
-                command, payload = self._events.get_nowait()
-                if command == "state":
-                    self._render_state(payload)
-                    if self._settings_dialog is not None:
-                        self._settings_dialog.update_account_query(payload)
-                elif command == "show":
-                    self.show_popup()
-                elif command == "history":
-                    self.open_history()
-                elif command == "refresh":
-                    self._request_refresh()
-                elif command == "quota-action":
-                    self._quota_action()
-                elif command == "settings":
-                    self.open_settings()
-                elif command == "toggle_widget" and self.desktop_widget is not None:
-                    self.desktop_widget.set_visible(not self.desktop_widget.visible)
-                elif command == "toggle_topmost" and self.desktop_widget is not None:
-                    self.desktop_widget.toggle_topmost()
-                elif command == "exit":
+                try:
+                    command, payload = self._events.get_nowait()
+                except queue.Empty:
+                    break
+                if command == "exit":
                     self.shutdown()
                     return
-        except queue.Empty:
-            pass
-        now = datetime.now(UTC)
-        second = int(now.timestamp())
-        if second != self._display_second:
-            self._display_second = second
-            display = quota_display(self._state, now)
-            if display != self._display:
-                self._render_state(self._state)
-        self._drain_model_catalog()
-        self.root.after(100, self._process_events)
+                if command == "state":
+                    latest_state = payload
+                else:
+                    commands.append(command)
+            if latest_state is not None:
+                try:
+                    self._render_state(latest_state)
+                    if self._settings_dialog is not None:
+                        self._settings_dialog.update_account_query(latest_state)
+                except Exception:
+                    logger.exception("Failed to render latest monitor state")
+            for command in commands:
+                try:
+                    if command == "show":
+                        self.show_popup()
+                    elif command == "history":
+                        self.open_history()
+                    elif command == "refresh":
+                        self._request_refresh()
+                    elif command == "quota-action":
+                        self._quota_action()
+                    elif command == "settings":
+                        self.open_settings()
+                    elif command == "toggle_widget" and self.desktop_widget is not None:
+                        self.desktop_widget.set_visible(not self.desktop_widget.visible)
+                    elif command == "toggle_topmost" and self.desktop_widget is not None:
+                        self.desktop_widget.toggle_topmost()
+                except Exception:
+                    logger.exception("Failed to process tray command: %s", command)
+            try:
+                now = datetime.now(UTC)
+                second = int(now.timestamp())
+                if second != self._display_second:
+                    self._display_second = second
+                    display = quota_display(self._state, now)
+                    if display != self._display:
+                        self._render_state(self._state)
+            except Exception:
+                logger.exception("Failed to refresh display clock")
+            try:
+                self._drain_model_catalog()
+            except Exception:
+                logger.exception("Failed to drain model catalog updates")
+        finally:
+            if not self._closing:
+                self._event_poll_after = self.root.after(100, self._process_events)
 
     def _create_popup(self) -> None:
         popup=tk.Toplevel(self.root)
@@ -669,13 +712,16 @@ class MonitorUI:
         if self.popup is None:
             return
         self._fit_popup()
-        self.popup.deiconify()
         if not self._popup_positioned:
-            self.popup.update_idletasks()
-            width, height = self.popup.winfo_width(), self.popup.winfo_height()
-            left,top,right,bottom=window_work_area(self.popup)
-            x=left+max(0,(right-left-width)//2)
-            y=top+max(0,(bottom-top-height)//2)
+            size = getattr(self.popup_geometry, "pixel_size", None)
+            if size is not None:
+                width, height = size
+            else:
+                self.popup.update_idletasks()
+                width, height = self.popup.winfo_reqwidth(), self.popup.winfo_reqheight()
+            left, top, right, bottom = window_work_area(self.popup)
+            x = left + max(0, (right - left - width) // 2)
+            y = top + max(0, (bottom - top - height) // 2)
             self.popup.geometry(f"{width}x{height}+{x}+{y}")
             self._popup_positioned = True
         self.popup.deiconify()
@@ -696,7 +742,6 @@ class MonitorUI:
         if use_rings:
             available = min(available, self.px(RING_DETAIL_MAX_HEIGHT) - footer)
         height=self.popup_body.fit(available)+footer
-        self._popup_size=(width,height)
         self.popup_geometry.fit((width,height))
 
     def _render_state(self, state: MonitorViewState) -> None:
@@ -708,7 +753,9 @@ class MonitorUI:
         if self.desktop_widget is not None:
             self.desktop_widget.render(state, display)
         if self.icon is not None:
-            self.icon.icon = make_tray_icon(display.tone)
+            if display.tone != self._icon_tone:
+                self.icon.icon = self._tray_icon_for(display.tone)
+                self._icon_tone = display.tone
             self.icon.title = tray_tooltip(state, display)
             self._update_tray_menu()
         if self.history is not None and self.history.window is not None:
@@ -777,7 +824,7 @@ class MonitorUI:
         self.empty_title_label.config(text=title)
         self.empty_text_label.config(text=text)
 
-    def _notify_alert(self,event) -> None:
+    def _notify_alert(self, event) -> None:
         """Quota alert channel: a pystray tray balloon.
 
         pystray 0.19.5's Windows backend only implements ``notify(message,
@@ -785,13 +832,36 @@ class MonitorUI:
         open the details window -- a documented platform limitation. Users
         open the usage popup by clicking the tray icon itself instead.
         """
-        if self.icon is None:
-            return
-        title,body=alert_notification(event,provider_label(event.provider))
+        with self._alert_lock:
+            icon = self.icon
+            if icon is None:
+                key = (event.category, event.kind)
+                self._pending_alerts = [
+                    queued for queued in self._pending_alerts
+                    if (queued.category, queued.kind) != key
+                ]
+                self._pending_alerts.append(event)
+                if len(self._pending_alerts) > 8:
+                    self._pending_alerts = self._pending_alerts[-8:]
+                return
+        self._deliver_alert(icon, event)
+
+    def _deliver_alert(self, icon: Any, event: Any) -> None:
+        title, body = alert_notification(event, provider_label(event.provider))
         try:
-            self.icon.notify(body,title)
+            icon.notify(body, title)
         except Exception:
             logger.exception("Tray notification failed")
+
+    def _flush_pending_alerts(self) -> None:
+        with self._alert_lock:
+            icon = self.icon
+            if icon is None or not self._pending_alerts:
+                return
+            pending = self._pending_alerts
+            self._pending_alerts = []
+        for event in pending:
+            self._deliver_alert(icon, event)
 
     def _render_window(self, widgets: dict[str, Any], row: QuotaReading, unit: str) -> None:
         window = row.window
@@ -1142,9 +1212,14 @@ class MonitorUI:
         self._claude_key_drafts.clear()
         self._claude_drafts.clear()
         self._pending_claude_writes.clear()
-        if self._theme_poll_after is not None:
-            self.root.after_cancel(self._theme_poll_after)
-            self._theme_poll_after=None
+        for handle_attr in ("_theme_poll_after", "_event_poll_after"):
+            handle = getattr(self, handle_attr, None)
+            if handle is not None:
+                try:
+                    self.root.after_cancel(handle)
+                except tk.TclError:
+                    pass
+                setattr(self, handle_attr, None)
         history_window = self.history.window if self.history is not None else None
         for window in (self.popup,self.settings_window,history_window):
             if window is not None and window.winfo_exists():

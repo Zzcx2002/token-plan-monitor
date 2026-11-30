@@ -1,0 +1,462 @@
+"""Cross-platform unit tests for Windows UI hardening, caching, and WNDPROC safety."""
+from __future__ import annotations
+
+import ctypes
+from ctypes import wintypes as wt
+import importlib.util
+import logging
+import queue
+import sys
+import threading
+from types import ModuleType, SimpleNamespace
+
+from PIL import Image
+
+from token_plan_monitor.alerts import AlertEvent
+from token_plan_monitor.models import MonitorViewState, QuotaWindow, UsageSnapshot, WidgetPreferences
+from token_plan_monitor.presentation import quota_display
+import token_plan_monitor.ui_graphics as ug_mod
+import token_plan_monitor.window_chrome as wc_mod
+
+
+def _import_windows_modules():
+    """Import Windows-only UI modules on non-Windows hosts without leaking stubs."""
+    added_windll = not hasattr(ctypes, "windll")
+    added_pystray = "pystray" not in sys.modules and importlib.util.find_spec("pystray") is None
+    if added_windll:
+        ctypes.windll = SimpleNamespace(
+            user32=SimpleNamespace(
+                MonitorFromPoint=SimpleNamespace(),
+                GetMonitorInfoW=SimpleNamespace(),
+                SystemParametersInfoW=SimpleNamespace(),
+            )
+        )
+    if added_pystray:
+        sys.modules["pystray"] = ModuleType("pystray")
+    try:
+        import token_plan_monitor.desktop_widget as desktop_widget
+        import token_plan_monitor.ui as ui
+        return desktop_widget, ui
+    finally:
+        if added_windll and hasattr(ctypes, "windll"):
+            delattr(ctypes, "windll")
+        if added_pystray:
+            sys.modules.pop("pystray", None)
+
+
+dw_mod, ui_mod = _import_windows_modules()
+
+
+class _FakeRoot:
+    def __init__(self):
+        self.after_calls: list[tuple[int, object, str]] = []
+        self.cancelled: list[str] = []
+        self._seq = 0
+
+    def after(self, delay, callback):
+        self._seq += 1
+        token = f"after-{self._seq}"
+        self.after_calls.append((delay, callback, token))
+        return token
+
+    def after_cancel(self, token):
+        self.cancelled.append(token)
+
+
+def _new_ui_stub() -> ui_mod.MonitorUI:
+    app = ui_mod.MonitorUI.__new__(ui_mod.MonitorUI)
+    app.root = _FakeRoot()
+    app._closing = False
+    app._events = queue.Queue()
+    app._theme_poll_after = None
+    app._event_poll_after = None
+    app._tray_icons = {}
+    app._icon_tone = None
+    app._alert_lock = threading.Lock()
+    app._pending_alerts = []
+    app._settings_dialog = None
+    app._display_second = None
+    app._state = MonitorViewState()
+    app._display = quota_display(app._state)
+    app._details_expanded = set()
+    app.desktop_widget = None
+    app.history = None
+    app.icon = None
+    app.theme_mode = "system"
+    app._drain_model_catalog = lambda: None
+    app._render_popup = lambda: None
+    app._update_tray_menu = lambda: None
+    return app
+
+
+def test_poll_theme_logs_and_reschedules_on_exception(caplog):
+    app = _new_ui_stub()
+    app._set_theme = lambda mode: (_ for _ in ()).throw(RuntimeError("theme boom"))
+
+    with caplog.at_level(logging.ERROR):
+        app._poll_theme()
+
+    assert "Theme poll failed" in caplog.text
+    assert len(app.root.after_calls) == 1
+    assert app.root.after_calls[0][0] == 2000
+    assert app._theme_poll_after == app.root.after_calls[0][2]
+
+    app._closing = True
+    app._poll_theme()
+    assert len(app.root.after_calls) == 1
+
+
+def test_process_events_coalesces_states_keeps_commands_and_recovers(caplog):
+    app = _new_ui_stub()
+    rendered: list[MonitorViewState] = []
+    dialog_updates: list[MonitorViewState] = []
+    called: list[str] = []
+
+    app._render_state = lambda state: rendered.append(state)
+    app._settings_dialog = SimpleNamespace(update_account_query=dialog_updates.append)
+
+    def failing_show():
+        called.append("show")
+        raise RuntimeError("show failed")
+
+    app.show_popup = failing_show
+    app.open_history = lambda: called.append("history")
+
+    s1 = MonitorViewState(status="empty", revision=1)
+    s2 = MonitorViewState(status="stale", revision=2)
+    s3 = MonitorViewState(status="ok", revision=3)
+    app._events.put(("state", s1))
+    app._events.put(("show", None))
+    app._events.put(("state", s2))
+    app._events.put(("history", None))
+    app._events.put(("state", s3))
+
+    with caplog.at_level(logging.ERROR):
+        app._process_events()
+
+    assert rendered == [s3]
+    assert dialog_updates == [s3]
+    assert called == ["show", "history"]
+    assert "Failed to process tray command: show" in caplog.text
+    assert len(app.root.after_calls) == 1
+    assert app.root.after_calls[0][0] == 100
+    assert app._event_poll_after == app.root.after_calls[0][2]
+
+
+def test_process_events_stops_pump_on_exit():
+    app = _new_ui_stub()
+    closed = []
+
+    def fake_shutdown():
+        closed.append(True)
+        app._closing = True
+
+    app.shutdown = fake_shutdown
+    app._events.put(("state", MonitorViewState(status="ok")))
+    app._events.put(("exit", None))
+
+    app._process_events()
+
+    assert closed == [True]
+    assert app.root.after_calls == []
+
+
+def test_render_state_caches_tray_icon_by_tone(monkeypatch):
+    app = _new_ui_stub()
+    created: list[str] = []
+
+    def fake_make_tray_icon(tone: str):
+        created.append(tone)
+        return f"icon-{tone}"
+
+    monkeypatch.setattr(ui_mod, "make_tray_icon", fake_make_tray_icon)
+
+    class _Icon:
+        def __init__(self):
+            self.icon_sets = []
+            self._icon = None
+            self.title = ""
+
+        @property
+        def icon(self):
+            return self._icon
+
+        @icon.setter
+        def icon(self, value):
+            self._icon = value
+            self.icon_sets.append(value)
+
+    app.icon = _Icon()
+    ok_state = MonitorViewState(
+        status="ok",
+        snapshot=UsageSnapshot("agent_plan", app._state.snapshot.queried_at if app._state.snapshot else __import__("datetime").datetime.now(__import__("datetime").UTC), (QuotaWindow("five_hour", 20.0),)),
+    )
+    err_state = MonitorViewState(status="error", error="network")
+
+    app._render_state(ok_state)
+    app._render_state(ok_state)
+    app._render_state(err_state)
+    app._render_state(ok_state)
+
+    assert created == ["ok", "error"]
+    assert app.icon.icon_sets == ["icon-ok", "icon-error", "icon-ok"]
+
+
+def test_startup_alerts_buffered_deduped_bounded_and_flushed():
+    app = _new_ui_stub()
+    for index in range(10):
+        app._notify_alert(AlertEvent("low_quota", f"k{index}", "volcengine", float(index), 10))
+    # Duplicate key replaces prior entry without growing beyond 8.
+    updated = AlertEvent("low_quota", "k9", "volcengine", 1.5, 10)
+    app._notify_alert(updated)
+
+    assert len(app._pending_alerts) == 8
+    assert app._pending_alerts[-1] is updated
+    assert [e.kind for e in app._pending_alerts] == ["k2", "k3", "k4", "k5", "k6", "k7", "k8", "k9"]
+
+    delivered = []
+    app.icon = SimpleNamespace(notify=lambda body, title: delivered.append((title, body)))
+    app._flush_pending_alerts()
+    assert len(delivered) == 8
+    assert "1.5%" in delivered[-1][1]
+    assert app._pending_alerts == []
+
+    # When icon is already present, alerts deliver immediately.
+    app._notify_alert(AlertEvent("reset", "five_hour", "volcengine", 100.0, 10))
+    assert len(delivered) == 9
+
+
+def _new_widget_stub(*, visible: bool) -> dw_mod.DesktopWidget:
+    widget = dw_mod.DesktopWidget.__new__(dw_mod.DesktopWidget)
+    widget.root = _FakeRoot()
+    widget._closed = False
+    widget._spinner_after = None
+    widget._state = MonitorViewState(status="unconfigured")
+    widget._display = quota_display(widget._state)
+    widget._dirty_render = False
+    widget._preferences = WidgetPreferences(visible=visible, x=10, y=10)
+    widget._hover = None
+    widget._hover_after = None
+    widget._hover_label = None
+    widget.colors = {"surface": "#FFFFFF"}
+    widget.MIN_WIDTH = 340
+    widget._size = (340, 133)
+
+    widget.storage = SimpleNamespace(save_widget_preferences=lambda prefs: None)
+    widget.on_preferences_changed = lambda: None
+    widget.card = SimpleNamespace(
+        phase=0,
+        quota_style="default",
+        colors=widget.colors,
+        _surface_key=None,
+        scale=1.0,
+        render_calls=[],
+        draw_calls=0,
+        winfo_reqwidth=lambda: 340,
+        winfo_reqheight=lambda: 133,
+    )
+
+    def _card_render(state, display):
+        widget.card.render_calls.append((state, display))
+
+    def _card_draw():
+        widget.card.draw_calls += 1
+
+    widget.card.render = _card_render
+    widget.card.draw = _card_draw
+
+    widget.action_button = SimpleNamespace(
+        configure=lambda **kw: None,
+        place=lambda **kw: None,
+        place_forget=lambda: None,
+    )
+    widget.geometry = SimpleNamespace(initialized=True, pixel_size=(340, 133), fit=lambda s: None)
+
+    window_state = {"viewable": visible, "withdrawn": not visible, "geometries": [], "topmost": []}
+    widget.window = SimpleNamespace(
+        _state=window_state,
+        winfo_viewable=lambda: window_state["viewable"],
+        update_idletasks=lambda: None,
+        geometry=lambda g: window_state["geometries"].append(g),
+        deiconify=lambda: window_state.update(viewable=True, withdrawn=False),
+        withdraw=lambda: window_state.update(viewable=False, withdrawn=True),
+        attributes=lambda k, v: window_state["topmost"].append((k, v)),
+        configure=lambda **kw: None,
+    )
+    widget._clamp_position = lambda x, y, w, h: (x, y)
+    return widget
+
+
+def test_desktop_widget_skips_hidden_render_and_flushes_on_show(monkeypatch):
+    monkeypatch.setattr(dw_mod, "apply_window_effects", lambda *args, **kwargs: None)
+    monkeypatch.setattr(dw_mod, "set_rounded_region", lambda *args, **kwargs: None)
+    monkeypatch.setattr(dw_mod, "dpi_scale", lambda _: 1.0)
+
+    widget = _new_widget_stub(visible=False)
+    refreshing = MonitorViewState(status="ok", is_refreshing=True)
+
+    widget.render(refreshing)
+    assert widget._dirty_render is True
+    assert widget.card.render_calls == []
+    assert widget.root.after_calls == []
+
+    # Calling _spin while hidden must do nothing and must not reschedule.
+    widget._spin()
+    assert widget.card.draw_calls == 0
+    assert widget.root.after_calls == []
+
+    # Showing flushes pending render and starts the spinner.
+    widget._preferences = WidgetPreferences(visible=True, x=10, y=10)
+    widget.show()
+    assert widget._dirty_render is False
+    assert len(widget.card.render_calls) == 1
+    assert len(widget.root.after_calls) == 1
+    assert widget.root.after_calls[0][0] == 90
+
+    # Hiding cancels the pending spinner.
+    token = widget._spinner_after
+    widget.set_visible(False)
+    assert token in widget.root.cancelled
+    assert widget._spinner_after is None
+    assert widget.window._state["withdrawn"] is True
+
+
+def test_desktop_widget_spin_recovers_from_draw_exception_and_skips_unviewable(caplog):
+    widget = _new_widget_stub(visible=True)
+    widget._state = MonitorViewState(status="ok", is_refreshing=True)
+
+    # Unviewable: skips draw, still reschedules while visible & refreshing.
+    widget.window._state["viewable"] = False
+    widget._spin()
+    assert widget.card.draw_calls == 0
+    assert len(widget.root.after_calls) == 1
+
+    # Viewable + draw failure: logs and reschedules.
+    widget.window._state["viewable"] = True
+
+    def broken_draw():
+        raise RuntimeError("canvas failure")
+
+    widget.card.draw = broken_draw
+    with caplog.at_level(logging.ERROR):
+        widget._spin()
+    assert "Desktop widget spinner tick failed" in caplog.text
+    assert len(widget.root.after_calls) == 2
+
+
+def test_rounded_panel_debounces_configure_and_progress_bar_image(monkeypatch):
+    panel = ug_mod.RoundedPanel.__new__(ug_mod.RoundedPanel)
+    panel.radius = 14
+    panel.fill = "#FFFFFF"
+    panel.outline = None
+    panel._image = None
+    panel._image_size = (0, 0)
+    panel._redraw_after = None
+
+    state = {"width": 200, "height": 100, "exists": True, "after": [], "cancelled": [], "seq": 0, "photos": 0}
+    panel.winfo_width = lambda: state["width"]
+    panel.winfo_height = lambda: state["height"]
+    panel.winfo_exists = lambda: state["exists"]
+    panel.cget = lambda key: "#F2F3F6"
+    panel.configure = lambda **kw: None
+    panel._background = SimpleNamespace(configure=lambda **kw: None)
+    panel.content = SimpleNamespace(configure=lambda **kw: None)
+
+    def fake_after(delay, fn):
+        state["seq"] += 1
+        token = f"p-{state['seq']}"
+        state["after"].append((delay, fn, token))
+        return token
+
+    panel.after = fake_after
+    panel.after_cancel = lambda token: state["cancelled"].append(token)
+    monkeypatch.setattr(ug_mod, "rounded_photo", lambda *a, **kw: state.__setitem__("photos", state["photos"] + 1) or object())
+
+    # First paint is synchronous so initial render never flickers.
+    panel._schedule_redraw()
+    assert state["photos"] == 1
+    assert state["after"] == []
+
+    # Subsequent Configure events are debounced at 50ms.
+    state["width"] = 220
+    panel._schedule_redraw()
+    state["width"] = 240
+    panel._schedule_redraw()
+    assert state["photos"] == 1
+    assert len(state["after"]) == 2
+    assert state["cancelled"] == [state["after"][0][2]]
+
+    # Firing the debounced callback redraws once at the latest size.
+    state["after"][-1][1]()
+    assert state["photos"] == 2
+    assert panel._image_size == (240, 100)
+
+    # Progress bar image clamps cleanly across edge values.
+    zero_img = ug_mod.progress_bar_image(120, 6, 0.0, "#E0E0E0", "#55B2FF", "#007AFF")
+    neg_img = ug_mod.progress_bar_image(120, 6, -15.0, "#E0E0E0", "#55B2FF", "#007AFF")
+    tiny_img = ug_mod.progress_bar_image(120, 6, 0.8, "#E0E0E0", "#55B2FF", "#007AFF")
+    full_img = ug_mod.progress_bar_image(120, 6, 100.0, "#E0E0E0", "#55B2FF", "#007AFF")
+    for img in (zero_img, neg_img, tiny_img, full_img):
+        assert isinstance(img, Image.Image)
+        assert img.size == (120, 6)
+    assert zero_img.tobytes() == neg_img.tobytes()
+    assert tiny_img.tobytes() != zero_img.tobytes()
+
+
+def test_window_chrome_wndproc_never_reenters_tcl(monkeypatch):
+    chrome = wc_mod.WindowChrome.__new__(wc_mod.WindowChrome)
+    chrome.hwnd = 100
+    chrome.old_proc = 200
+    chrome._resize_edge = 6
+
+    class _ForbiddenTkWindow:
+        def __getattr__(self, name):
+            raise AssertionError(f"WNDPROC touched Tk window attribute: {name}")
+
+    chrome.window = _ForbiddenTkWindow()
+
+    def fake_get_window_rect(hwnd, rect_ptr):
+        rect = ctypes.cast(rect_ptr, ctypes.POINTER(wt.RECT)).contents
+        rect.left, rect.top, rect.right, rect.bottom = 100, 50, 500, 350
+        return 1
+
+    fake_user = SimpleNamespace(
+        GetWindowRect=fake_get_window_rect,
+        IsZoomed=lambda hwnd: 0,
+        CallWindowProcW=lambda old, hwnd, msg, wp, lp: 0,
+    )
+    chrome.user = fake_user
+
+    # WM_NCHITTEST at top-left corner (102, 52) -> local (2, 2) -> HTTOPLEFT (13)
+    lparam = (52 << 16) | 102
+    assert chrome._wndproc(100, 0x84, 0, lparam) == 13
+
+    # WM_DPICHANGED to 192 DPI (200%) updates cached _resize_edge to 12 without Tcl.
+    chrome._wndproc(100, 0x02E0, (192 << 16) | 192, 0)
+    assert chrome._resize_edge == 12
+    # Local (10, 10) is now inside the 12px border -> HTTOPLEFT (13).
+    assert chrome._wndproc(100, 0x84, 0, (60 << 16) | 110) == 13
+
+    # WM_WINDOWPOSCHANGING while zoomed uses work_area_for_hwnd without touching window.
+    fake_user.IsZoomed = lambda hwnd: 1
+
+    def fake_get_monitor_info(monitor, info_ptr):
+        info = ctypes.cast(info_ptr, ctypes.POINTER(ug_mod._MONITORINFO)).contents
+        info.work = wt.RECT(0, 24, 1920, 1040)
+        return 1
+
+    monkeypatch.setattr(
+        ctypes,
+        "windll",
+        SimpleNamespace(
+            user32=SimpleNamespace(
+                MonitorFromWindow=lambda hwnd, flags: 999,
+                GetMonitorInfoW=fake_get_monitor_info,
+            )
+        ),
+        raising=False,
+    )
+    pos = wc_mod._WINDOWPOS(hwnd=100, after=0, x=0, y=0, cx=800, cy=600, flags=0x3)
+    chrome._wndproc(100, 0x46, 0, ctypes.addressof(pos))
+    assert (pos.x, pos.y, pos.cx, pos.cy) == (0, 24, 1920, 1016)
+    assert (pos.flags & 0x3) == 0
