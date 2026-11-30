@@ -173,7 +173,7 @@ def quota_ring_image(diameter: int, stroke: int, remaining: float, track: str,
             tx = cx + radius * cos(tip_rad)
             ty = cx + radius * sin(tip_rad)
             bead_r = max(2.0, stroke_px * 0.42)
-            tip_fill = mix_color(end_color or color, "#FFFFFF", 0.85)
+            tip_fill = mix_color(end_color or color, "#FFFFFF", 0.68)
             draw.ellipse((tx - bead_r, ty - bead_r, tx + bead_r, ty + bead_r), fill=tip_fill)
 
     if threshold is not None and 0.0 < threshold < 100.0 and diameter >= 40:
@@ -253,7 +253,7 @@ def progress_bar_image(width: int, height: int, value: float, trough: str,
             tip_w = 2 * scale
             tip_x = max(scale, filled - tip_w - scale)
             tip_pad = scale
-            tip_fill = mix_color(end, "#FFFFFF", 0.85)
+            tip_fill = mix_color(end, "#FFFFFF", 0.68)
             ImageDraw.Draw(overlay).rounded_rectangle(
                 (tip_x, tip_pad, tip_x + tip_w - 1, height * scale - 1 - tip_pad),
                 radius=scale,

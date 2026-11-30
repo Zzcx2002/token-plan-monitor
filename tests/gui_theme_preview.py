@@ -58,36 +58,31 @@ def render(mode:str,scale:float) -> None:
                 monitor.state=app._state=state
                 app._render_state(state)
                 app.show_popup()
-                for expanded in (False,True):
-                    if bool(app._details_expanded) != expanded:
-                        app._toggle_details()
-                    pump(app)
-                    assert_layout(app.popup,app.popup_body)
-                    if state.snapshot:
-                        for window in state.snapshot.windows:
-                            row=app.rows[window.kind]
-                            assert row["progress"].value==window.remaining_percent
-                            if expanded and state.snapshot.plan_type=="coding_plan":
-                                assert "AFP" not in row["details"].cget("text")
-                    card=app.desktop_widget.card
-                    for item in card.find_all():
-                        if card.type(item)=="text":
-                            x1,y1,x2,y2=card.bbox(item)
-                            assert min(x1,y1)>=0 and x2<=card.winfo_width() and y2<=card.winfo_height()
-                    suffix=f"{mode}-{round(scale*100)}-{name}-{'expanded' if expanded else 'collapsed'}"
-                    app.desktop_widget.window.withdraw()
-                    app.popup.geometry("+40+40")
-                    app.popup.lift()
-                    pump(app)
-                    capture_screen(app.popup,f"theme-popup-{suffix}.png")
-                    if scale==1 and name=="agent":
-                        capture_screen(app.popup,f"theme-{mode}-popup-{'expanded' if expanded else 'collapsed'}.png")
-                        app.desktop_widget.window.deiconify()
-                        app.desktop_widget.window.geometry("+600+40")
-                        app.desktop_widget.window.lift()
-                        pump(app)
-                        capture_screen(card,f"theme-{mode}-widget.png")
+                pump(app)
+                assert_layout(app.popup,app.popup_body)
+                if state.snapshot:
+                    for window in state.snapshot.windows:
+                        row=app.rows[window.kind]
+                        assert row["progress"].value==window.remaining_percent
+                card=app.desktop_widget.card
+                for item in card.find_all():
+                    if card.type(item)=="text":
+                        x1,y1,x2,y2=card.bbox(item)
+                        assert min(x1,y1)>=0 and x2<=card.winfo_width() and y2<=card.winfo_height()
+                suffix=f"{mode}-{round(scale*100)}-{name}"
+                app.desktop_widget.window.withdraw()
+                app.popup.geometry("+40+40")
+                app.popup.lift()
+                pump(app)
+                capture_screen(app.popup,f"theme-popup-{suffix}.png")
+                if scale==1 and name=="agent":
+                    capture_screen(app.popup,f"theme-{mode}-popup.png")
                     app.desktop_widget.window.deiconify()
+                    app.desktop_widget.window.geometry("+600+40")
+                    app.desktop_widget.window.lift()
+                    pump(app)
+                    capture_screen(card,f"theme-{mode}-widget.png")
+                app.desktop_widget.window.deiconify()
             app.open_settings()
             pump(app)
             assert_layout(app.settings_window,app.settings_body)

@@ -10,14 +10,17 @@ from token_plan_monitor.models import (
 )
 from token_plan_monitor.presentation import (
     PLAN_LABELS,
+    card_shows_updated,
     card_title,
     compact_remaining,
+    detail_caption,
     format_datetime,
     history_context_line,
     hover_summary,
     headroom_level,
     menu_lines,
     quota_display,
+    reset_countdown,
     state_tone,
     tray_tooltip,
     alert_notification,
@@ -336,3 +339,33 @@ def test_headroom_level_classifies_remaining_bands_and_threshold():
     assert headroom_level(QuotaWindow("five_hour", 65.0), "warning", "偏低", 40) == "critical"
     # Reset pending stays tight rather than abundant when remaining is high.
     assert headroom_level(QuotaWindow("five_hour", 10.0), "warning", "重置待确认", 10) == "tight"
+
+
+def test_reset_countdown_and_detail_caption_omit_filler():
+    now = datetime(2026, 11, 30, 10, 0, tzinfo=UTC)
+    assert reset_countdown(None, now) == ""
+    assert reset_countdown(now, now) == ""
+    assert reset_countdown(now + timedelta(seconds=45), now) == "不到 1 分钟后重置"
+    assert reset_countdown(now + timedelta(minutes=25), now) == "25 分钟后重置"
+    assert reset_countdown(now + timedelta(hours=3, minutes=40), now) == "3 小时 40 分钟后重置"
+    assert reset_countdown(now + timedelta(days=2, hours=5), now) == "2 天 5 小时后重置"
+
+    # Percent-only window omits absolute quota filler, keeps countdown.
+    state = sample_state()
+    with_reset = replace(
+        state,
+        snapshot=replace(
+            state.snapshot,
+            windows=(
+                QuotaWindow("five_hour", 25.0, reset_at=now + timedelta(hours=2)),
+                QuotaWindow("weekly", 40.0, used=400.0, quota=1000.0, reset_at=now + timedelta(days=3)),
+            ),
+        ),
+    )
+    display = quota_display(with_reset, now)
+    assert detail_caption(display.readings[0], "Credits") == "2 小时后重置"
+    assert detail_caption(display.readings[1], "Credits") == "3 天后重置 · 剩 600 / 1000 Credits"
+
+    assert not card_shows_updated(with_reset, display)
+    stale = replace(with_reset, status="stale")
+    assert card_shows_updated(stale, quota_display(stale, now))

@@ -158,7 +158,7 @@ class SettingsWindowMixin:
         text, color = self._alert_status_copy()
         self.alert_status_box = _stretch(T.surface(
             body, T.PAGE_INSET, y, field_width, 28,
-            fill="well-inset", corner=6, behind=False, border="hairline", border_width=0.75))
+            fill="well-inset", corner=6, behind=False))
         self.alert_status_label = _stretch(text_label(
             body, text, T.PAGE_INSET + 10, y + 6, max(1, field_width - 20), 12, color=color))
         self.alert_status_label.setAccessibilityLabel_("系统通知状态")
@@ -323,10 +323,8 @@ class SettingsWindowMixin:
             selected = self.quota_style == style_key
             card_bg = T.surface(
                 body, cx, y, card_w, card_h,
-                fill="slot-active" if selected else "well-inset",
-                corner=10, behind=False,
-                border="accent" if selected else "hairline",
-                border_width=1.5 if selected else 0.75)
+                fill="info-tint" if selected else "well-inset",
+                corner=10, behind=False)
             self.quota_style_cards[style_key] = card_bg
             if style_key == "ring":
                 mini_ring = QuotaRing.alloc().initWithFrame_(rect(10, 13, 30, 30))
@@ -384,9 +382,7 @@ class SettingsWindowMixin:
         selected_key = QUOTA_STYLES[idx] if 0 <= idx < len(QUOTA_STYLES) else self.quota_style
         for key, card in getattr(self, "quota_style_cards", {}).items():
             selected = key == selected_key
-            card.fill = "slot-active" if selected else "well-inset"
-            card.border_role = "accent" if selected else "hairline"
-            card.border_width = 1.5 if selected else 0.75
+            card.fill = "info-tint" if selected else "well-inset"
             card.setNeedsDisplay_(True)
 
     def select_quota_style_card(self, key):

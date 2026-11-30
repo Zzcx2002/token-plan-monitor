@@ -21,6 +21,7 @@ from .models import CARD_MIN_WIDTH, CacheError, MonitorViewState, WidgetPreferen
 from .presentation import (
     QuotaDisplay,
     WINDOW_LABELS,
+    card_shows_updated,
     card_title,
     display_remaining,
     headroom_for_reading,
@@ -163,7 +164,8 @@ class QuotaCard(tk.Canvas):
         if message:
             self.create_text(dot_x-10*s, header_y, text=message, font=caption_font,
                              fill=c["muted"] if state.is_refreshing else colour, anchor="e")
-        if display.updated:
+        show_updated = card_shows_updated(state, display)
+        if show_updated:
             footer_y = layout.footer_center*s if layout is not None else height-12*s
             self.create_text(inset, footer_y, text=display.updated, font=caption_font, fill=c["muted"], anchor="w")
         self._progress_images=[]
@@ -173,22 +175,23 @@ class QuotaCard(tk.Canvas):
                              font=caption_font, fill=c["muted"], anchor="w")
             return
         if layout is not None:
-            self._draw_rings(layout)
+            self._draw_rings(layout, show_updated=show_updated)
             return
         margin,gutter=18*s,8*s
         count=len(display.readings)
         column_width=(width-2*margin-(count-1)*gutter)/count
+        y_shift = 0 if show_updated else 8 * s
         for index,row in enumerate(display.readings):
             x=margin+index*(column_width+gutter)
-            label=WINDOW_LABELS[row.kind]+"剩余"
+            label=WINDOW_LABELS[row.kind]
             value_color = c["text"] if row.tone == "neutral" else c[row.tone]
             remaining = display_remaining(row.window)
             headroom = headroom_for_reading(row, state.alert_threshold_percent)
             start, end = headroom_palette(c, headroom)
-            self.create_text(x,43*s+extra*.35,text=label,font=self.label_font,fill=c["muted"],anchor="w")
-            self.create_text(x,65*s+extra*.6,text=row.value,font=self.value_font,fill=value_color,anchor="w")
+            self.create_text(x,43*s+extra*.35+y_shift,text=label,font=self.label_font,fill=c["muted"],anchor="w")
+            self.create_text(x,65*s+extra*.6+y_shift,text=row.value,font=self.value_font,fill=value_color,anchor="w")
             if row.risk:
-                self.create_text(x,85*s+extra*.8,text=row.risk,font=self.label_font,fill=value_color,anchor="w")
+                self.create_text(x,85*s+extra*.8+y_shift,text=row.risk,font=self.label_font,fill=value_color,anchor="w")
             bar_width, bar_height = max(1, round(column_width)), max(4, round(CARD_BAR_HEIGHT * s))
             thresh_color = headroom_threshold_color(c, remaining, state.alert_threshold_percent)
             bar = progress_bar_image(
@@ -199,12 +202,12 @@ class QuotaCard(tk.Canvas):
             )
             image = ImageTk.PhotoImage(bar)
             self._progress_images.append(image)
-            self.create_image(x, 95 * s + extra, image=image, anchor="nw")
+            self.create_image(x, 95 * s + extra + y_shift, image=image, anchor="nw")
 
-    def _draw_rings(self, layout: RingCardLayout) -> None:
+    def _draw_rings(self, layout: RingCardLayout, *, show_updated: bool = True) -> None:
         s, colors = self.scale, self.colors
         diameter = round(CARD_RING_SIZE * s)
-        ring_top = layout.ring_top * s
+        ring_top = (layout.ring_top + (0 if show_updated else 6)) * s
         threshold = float(self.state.alert_threshold_percent)
         number_font, unit_font = self.ring_value_font, self.ring_percent_font
         baseline = ring_top + diameter / 2 + number_font.metrics("ascent") - number_font.metrics("linespace") / 2
@@ -226,7 +229,7 @@ class QuotaCard(tk.Canvas):
             image = ImageTk.PhotoImage(arc, master=self)
             self._progress_images.append(image)
             self.create_image(x, ring_top, image=image, anchor="n", tags=("quota-ring", row.kind))
-            self.create_text(x, ring_top - RING_GAP*s, text=WINDOW_LABELS[row.kind] + "剩余",
+            self.create_text(x, ring_top - RING_GAP*s, text=WINDOW_LABELS[row.kind],
                              font=self.ring_period_font, fill=colors["muted"])
             number, unit = (row.value[:-1], "%") if row.value.endswith("%") else (row.value, "")
             number_width = number_font.measure(number)

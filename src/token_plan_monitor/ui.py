@@ -46,14 +46,12 @@ from .presentation import (
     QuotaReading,
     alert_notification,
     card_title,
+    detail_caption,
     display_remaining,
-    format_datetime as _format_datetime,
-    format_number as _format_number,
     headroom_for_reading,
     menu_context_line,
     menu_window_line,
     quota_display,
-    trend_line,
     tray_tooltip,
 )
 from .storage import Storage
@@ -87,7 +85,6 @@ class MonitorUI:
         self.quota_style = appearance.quota_style
         self.theme = resolve_theme(self.theme_mode)
         self.colors = dict(self.theme.colors)
-        self._details_expanded: set[str] = set()
         self._settings_dialog: SettingsDialog | None = None
         self._theme_poll_after: str | None = None
         self._event_poll_after: str | None = None
@@ -384,14 +381,6 @@ class MonitorUI:
         finally:
             menu.grab_release()
 
-    def _toggle_details(self, kind: str | None = None) -> None:
-        if kind is None:
-            kinds = {row.kind for row in self._display.readings}
-            self._details_expanded = set() if kinds <= self._details_expanded else kinds
-        else:
-            self._details_expanded.symmetric_difference_update({kind})
-        self._render_state(self._state)
-
     def _tray_icon_for(self, tone: str) -> Any:
         icon = self._tray_icons.get(tone)
         if icon is None:
@@ -657,18 +646,13 @@ class MonitorUI:
             ring.grid_remove()
             remaining = ttk.Label(frame, text="", style="Remaining.TLabel")
             remaining.grid(row=0, column=2, sticky="w")
-            disclosure = ttk.Button(frame, text="展开", style="Secondary.TButton",
-                                    command=lambda chosen=kind: self._toggle_details(chosen))
-            disclosure.grid(row=0, column=4, sticky="e")
             summary = ttk.Label(frame, text="", style="CardMuted.TLabel", wraplength=self.px(268), justify="left")
-            summary.grid(row=1, column=0, columnspan=5, sticky="w")
+            summary.grid(row=1, column=0, columnspan=4, sticky="w")
             progress = RoundedProgress(frame, background=self.colors["card"], trough=self.colors["trough"],
                                        height=self.px(POPUP_BAR_HEIGHT))
-            progress.grid(row=2, column=0, columnspan=5, sticky="ew", pady=(self.px(4), 0))
-            details = ttk.Label(frame, text="", style="CardMuted.TLabel", wraplength=self.px(268), justify="left")
+            progress.grid(row=2, column=0, columnspan=4, sticky="ew", pady=(self.px(4), 0))
             widgets = {"frame": frame, "period": period, "remaining": remaining, "summary": summary,
-                       "progress": progress, "ring": ring, "details": details, "disclosure": disclosure,
-                       "style": "default"}
+                       "progress": progress, "ring": ring, "style": "default"}
             self.rows[kind] = widgets
             frame.bind("<Configure>", lambda event, row=widgets: self._layout_ring_summary(row, event.width), add=True)
         self._visible_quota_kinds = None
@@ -764,9 +748,6 @@ class MonitorUI:
         self.popup_geometry.fit((width,height))
 
     def _render_state(self, state: MonitorViewState) -> None:
-        if (state.provider, state.region, state.revision) != (
-                self._state.provider, self._state.region, self._state.revision):
-            self._details_expanded.clear()
         self._state = state
         display = self._display = quota_display(state)
         if self.desktop_widget is not None:
@@ -892,11 +873,17 @@ class MonitorUI:
         widgets["remaining"].configure(text=row.value, style=prefix + style.get(row.tone, "Remaining.TLabel"))
         summary_style = {"warning": "CardWarning.TLabel", "error": "CardError.TLabel"}
         tone_style = summary_style.get(row.tone, "CardWarning.TLabel" if row.forecast else "CardMuted.TLabel")
-        overview = row.summary or " "
+        caption = detail_caption(row, unit)
         if use_rings:
-            reset = " · ".join(filter(None, (row.risk, row.reset)))
-            overview = "\n".join(filter(None, (reset, row.forecast)))
+            overview = "\n".join(filter(None, (caption, row.forecast)))
+        else:
+            overview = " · ".join(filter(None, (caption, row.forecast)))
         widgets["summary"].configure(text=overview, style=prefix + tone_style)
+        if not use_rings:
+            if overview:
+                widgets["summary"].grid()
+            else:
+                widgets["summary"].grid_remove()
         percent = display_remaining(window)
         threshold = float(self._state.alert_threshold_percent)
         headroom = headroom_for_reading(row, threshold)
@@ -923,18 +910,6 @@ class MonitorUI:
                 threshold_color=thresh_color,
             )
             widgets["progress"].grid()
-        if row.kind in self._details_expanded:
-            used = f"已用 {window.used_percent:.1f}%"
-            if window.used is not None and window.quota is not None:
-                used += f" · {_format_number(window.used)} / {_format_number(window.quota)} {unit}"
-            reset = _format_datetime(window.reset_at) if window.reset_at else "未知"
-            lines = (used, f"记录中的重置时间 {reset}", trend_line(row.trend, window, unit))
-            widgets["details"].configure(text="\n".join(filter(None, lines)))
-            widgets["details"].grid(row=3, column=0, columnspan=5, sticky="w", pady=(self.px(5), 0))
-            widgets["disclosure"].configure(text="收起")
-        else:
-            widgets["details"].grid_remove()
-            widgets["disclosure"].configure(text="展开")
 
     def _style_quota_row(self, widgets: dict[str, Any], prefix: str, use_rings: bool) -> None:
         widgets["style"] = self.quota_style
@@ -947,13 +922,11 @@ class MonitorUI:
         frame.columnconfigure(3, weight=int(use_rings))
         widgets["period"].configure(style=f"{prefix}Section.TLabel")
         widgets["period"].grid_configure(padx=(0, 0 if use_rings else self.px(12)))
-        widgets["disclosure"].configure(style=f"{prefix}Secondary.TButton")
-        widgets["details"].configure(style=f"{prefix}CardMuted.TLabel")
         summary = widgets["summary"]
         summary._wrap_to_parent = not use_rings
         if not use_rings:
             summary.configure(wraplength=self.px(268))
-            summary.grid(row=1, column=0, columnspan=5, padx=0, sticky="w")
+            summary.grid(row=1, column=0, columnspan=4, padx=0, sticky="w")
 
     def _layout_ring_summary(self, widgets: dict[str, Any], width: int) -> None:
         if widgets["style"] != "ring":
@@ -965,7 +938,7 @@ class MonitorUI:
         inner_width = width - 2*self.px(8) if width > 1 else self.px(340)
         leading = self.px(RING_DETAIL_PERIOD_WIDTH + RING_GAP)
         fixed_width = leading + self.px(DETAIL_RING_SIZE) + self.px(RING_GAP) + self.px(RING_DETAIL_VALUE_WIDTH)
-        inline_width = inner_width - fixed_width - 2*self.px(RING_DETAIL_INFO_GAP) - widgets["disclosure"].winfo_reqwidth()
+        inline_width = inner_width - fixed_width - 2*self.px(RING_DETAIL_INFO_GAP)
         inline = inline_width >= self.px(RING_DETAIL_INFO_MIN_WIDTH)
         wrap = inline_width if inline else max(self.px(40), inner_width - leading)
         if int(summary.cget("wraplength")) != wrap:
@@ -973,7 +946,7 @@ class MonitorUI:
         row, column = (0, 3) if inline else (1, 1)
         current = summary.grid_info()
         if (current.get("row"), current.get("column")) != (row, column):
-            summary.grid(row=row, column=column, columnspan=1 if inline else 4,
+            summary.grid(row=row, column=column, columnspan=1 if inline else 3,
                          padx=self.px(RING_DETAIL_INFO_GAP) if inline else 0, sticky="w")
 
     def open_settings(self, page: str | None = None) -> None:

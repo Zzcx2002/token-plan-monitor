@@ -210,11 +210,11 @@ def disclosure_image(expanded, size=11):
     return image.imageWithSymbolConfiguration_(configuration)
 
 
-def card_surface(parent, y, width, height, x=T.CARD_INSET, *, border="hairline",
+def card_surface(parent, y, width, height, x=T.CARD_INSET, *, border=None,
                  corner=T.RADIUS_BENTO):
-    """The raised rounded panel a card's content sits on, with subtle hairline separation."""
+    """The raised rounded panel a card's content sits on, using tonal elevation without strokes."""
     return T.surface(parent, x, y, width, height, fill="card",
-                     corner=corner, border=border, border_width=0.75)
+                     corner=corner, border=border, border_width=0.0)
 
 
 def group_title(parent, text, y, width):
@@ -780,10 +780,98 @@ class CardRefreshButton(FocusButton):
         self = super().initWithFrame_(frame)
         if self is None:
             return None
+        self.setBordered_(False)
+        self.setWantsLayer_(True)
         self._desired_image_position = A.NSImageOnly
         self._spinning = False
         self._spin_view = None
+        self._hovered = False
+        self._revealed = True
+        self._tracking_area = None
+        self._animate_hover = False
+        self.setContentTintColor_(SECONDARY)
         return self
+
+    def wantsUpdateLayer(self):
+        return True
+
+    def updateTrackingAreas(self):
+        if getattr(self, "_tracking_area", None) is not None:
+            self.removeTrackingArea_(self._tracking_area)
+        self._tracking_area = A.NSTrackingArea.alloc().initWithRect_options_owner_userInfo_(
+            self.bounds(),
+            A.NSTrackingMouseEnteredAndExited | A.NSTrackingActiveAlways | A.NSTrackingInVisibleRect,
+            self,
+            None,
+        )
+        self.addTrackingArea_(self._tracking_area)
+        super().updateTrackingAreas()
+
+    def mouseEntered_(self, event):
+        if self.isEnabled() and not getattr(self, "_hovered", False):
+            self._hovered = True
+            self._animate_hover = not M.prefers_reduced_motion()
+            self.setContentTintColor_(TEXT)
+            self.setNeedsDisplay_(True)
+
+    def mouseExited_(self, event):
+        if getattr(self, "_hovered", False):
+            self._hovered = False
+            self._animate_hover = not M.prefers_reduced_motion()
+            self.setContentTintColor_(SECONDARY)
+            self.setNeedsDisplay_(True)
+
+    def becomeFirstResponder(self):
+        accepted = super().becomeFirstResponder()
+        if accepted:
+            parent = self.superview()
+            owner = getattr(parent, "owner", None) if parent is not None else None
+            if owner is not None and hasattr(owner, "update_refresh_visibility"):
+                owner.update_refresh_visibility(animate=True)
+        return accepted
+
+    def resignFirstResponder(self):
+        resigned = super().resignFirstResponder()
+        if resigned:
+            parent = self.superview()
+            owner = getattr(parent, "owner", None) if parent is not None else None
+            if owner is not None and hasattr(owner, "update_refresh_visibility"):
+                owner.update_refresh_visibility(animate=True)
+        return resigned
+
+    def updateLayer(self):
+        layer = self.layer()
+        old_bg = layer.backgroundColor()
+        has_title = bool(self.title())
+        layer.setCornerCurve_(T.CORNER_CURVE)
+        layer.setCornerRadius_(8.0 if has_title else self.bounds().size.height / 2.0)
+        if getattr(self, "_hovered", False):
+            bg = T.HOVER_PILL
+        elif has_title:
+            bg = T.WELL_INSET
+        else:
+            bg = T.CLEAR
+        layer.setBackgroundColor_(bg.CGColor())
+        if getattr(self, "_animate_hover", False):
+            self._animate_hover = False
+            M.animate_color(layer, "backgroundColor", old_bg, layer.backgroundColor(),
+                            M.DUR_FAST, key="motion.refresh-hover")
+
+    def viewDidChangeEffectiveAppearance(self):
+        self.setNeedsDisplay_(True)
+        super().viewDidChangeEffectiveAppearance()
+
+    @python_method
+    def set_revealed(self, revealed: bool, *, animate: bool = True) -> None:
+        target = 1.0 if revealed else 0.0
+        old_alpha = float(self.alphaValue())
+        if abs(old_alpha - target) < 1e-4 and getattr(self, "_revealed", True) == bool(revealed):
+            return
+        self._revealed = bool(revealed)
+        self.setAlphaValue_(target)
+        if animate and self.window() is not None and not M.prefers_reduced_motion():
+            M.animate_scalar(self.layer(), "opacity", old_alpha, target,
+                             M.DUR_FAST, M.curve_enter(), key="motion.card-hover")
 
     def setImagePosition_(self, position):
         self._desired_image_position = position
@@ -877,6 +965,26 @@ class DetailsWindow(A.NSWindow):
 
 class CardView(FlippedView):
     resize_margin = 8
+
+    def updateTrackingAreas(self):
+        if getattr(self, "_card_tracking_area", None) is not None:
+            self.removeTrackingArea_(self._card_tracking_area)
+        self._card_tracking_area = A.NSTrackingArea.alloc().initWithRect_options_owner_userInfo_(
+            self.bounds(),
+            A.NSTrackingMouseEnteredAndExited | A.NSTrackingActiveAlways | A.NSTrackingInVisibleRect,
+            self,
+            None,
+        )
+        self.addTrackingArea_(self._card_tracking_area)
+        super().updateTrackingAreas()
+
+    def mouseEntered_(self, event):
+        if getattr(self, "owner", None) is not None and hasattr(self.owner, "set_card_hovered"):
+            self.owner.set_card_hovered(True)
+
+    def mouseExited_(self, event):
+        if getattr(self, "owner", None) is not None and hasattr(self.owner, "set_card_hovered"):
+            self.owner.set_card_hovered(False)
 
     def hitTest_(self, point):
         # Buttons stay interactive, including while disabled; labels remain draggable.

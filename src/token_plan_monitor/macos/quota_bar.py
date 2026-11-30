@@ -214,13 +214,8 @@ class QuotaBar(A.NSView):
     def updateLayer(self):
         root = self.layer()
         depleted = self._percent <= 0.0
-        if depleted:
-            root.setBackgroundColor_(T.DEPLETED_TRACK.CGColor())
-            root.setBorderWidth_(0.75)
-            root.setBorderColor_(T.DEPLETED_TRACK_BORDER.CGColor())
-        else:
-            root.setBackgroundColor_(T.WELL_INSET.CGColor())
-            root.setBorderWidth_(0.0)
+        root.setBackgroundColor_((T.DEPLETED_TRACK if depleted else T.WELL_INSET).CGColor())
+        root.setBorderWidth_(0.0)
         self._ticks_layer.setStrokeColor_(T.HEADROOM_TICK.CGColor())
         start_c, end_c = T.headroom_colors(self._headroom)
         self._fill_gradient.setColors_([start_c.CGColor(), end_c.CGColor()])

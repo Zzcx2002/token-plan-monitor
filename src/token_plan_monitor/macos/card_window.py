@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from math import ceil
 
 import AppKit as A
 import Foundation as F
@@ -21,7 +20,7 @@ from ..appearance import (
     ring_card_layout,
 )
 from ..models import CARD_MIN_HEIGHT, CARD_MIN_WIDTH, QueryError, WINDOW_ORDER
-from ..presentation import WINDOW_LABELS, card_title, hover_summary
+from ..presentation import WINDOW_LABELS, card_shows_updated, card_title, hover_summary
 from . import motion as M
 from . import theme as T
 from .layout import clamp_card, fit_card_size, lowest_windows
@@ -88,6 +87,35 @@ class CardWindowMixin:
         if self.details is not None and self.details.isVisible():
             self.render_details()
 
+    def _layout_card_header(self, width, margin, *, title_gap, header_center_y=None, title_height=18):
+        show_pill = bool(getattr(self, "_card_show_pill", False))
+        show_text = bool(getattr(self, "_card_show_text", False))
+        btn_size = 26
+        btn_x = width - margin - btn_size
+        if not show_text:
+            if header_center_y is None:
+                self.card_refresh_button.setFrame_(rect(btn_x, 8, btn_size, btn_size))
+            else:
+                center_view_at_y(self.card_refresh_button, btn_x, header_center_y - 2, btn_size, btn_size)
+        pill_w = self.card_status_pill.frame().size.width
+        pill_h = self.card_status_pill.frame().size.height
+        right_bound = (btn_x - 6) if not show_text else (width - margin)
+        if show_pill:
+            pill_x = max(margin + 1, right_bound - pill_w)
+            if header_center_y is None:
+                self.card_status_pill.setFrame_(rect(pill_x, 10, pill_w, pill_h))
+            else:
+                center_view_at_y(self.card_status_pill, pill_x, header_center_y - 3, pill_w, pill_h)
+            title_right = pill_x - title_gap
+        else:
+            title_right = right_bound
+        title_w = max(1, title_right - margin)
+        if header_center_y is None:
+            self.card_title.setFrame_(rect(margin, 11, title_w, title_height))
+        else:
+            center_view_at_y(self.card_title, margin, header_center_y, title_w, title_height)
+        return show_text, bool(getattr(self, "_card_show_updated", False))
+
     def layout_card(self):
         if not hasattr(self, "card_refresh_button"):
             return
@@ -98,68 +126,79 @@ class CardWindowMixin:
         margin, gutter = 14, 8
         count = max(1, len(self.display.readings))
         column_width = max(1, (size.width - margin * 2 - gutter * (count - 1)) / count)
-        pill_w = self.card_status_pill.frame().size.width
-        pill_h = self.card_status_pill.frame().size.height
-        pill_x = max(margin + 1, size.width - margin - pill_w)
         title_height, _, caption_height, updated_height = self.card_default_heights
-        self.card_status_pill.setFrame_(rect(pill_x, 11, pill_w, pill_h))
-        self.card_title.setFrame_(rect(margin, 11, max(1, pill_x - 8 - margin), title_height))
-        slot_top = 33
-        slot_height = max(62, size.height - 74)
+        show_text, show_updated = self._layout_card_header(
+            size.width, margin, title_gap=8, title_height=title_height,
+        )
+        has_footer = show_text or show_updated
+
+        slot_top = 32
+        bottom_pad = 42 if has_footer else 14
+        slot_height = max(59, size.height - slot_top - bottom_pad)
         bar_h = max(5, min(CARD_BAR_HEIGHT, 6))
-        bar_y = slot_top + 39
+        inner_top = slot_top + max(2, (slot_height - 58) / 2)
+        bar_y = inner_top + 36
         for index, reading in enumerate(self.display.readings):
             kind = reading.kind
             x = margin + index * (column_width + gutter)
             self.card_slots[kind].setFrame_(rect(x, slot_top, column_width, slot_height))
             inner_x = x + 8
             inner_w = max(1, column_width - 16)
-            self.card_titles[kind].setFrame_(rect(inner_x, slot_top + 3, inner_w, caption_height))
-            self.card_values[kind].setFrame_(rect(inner_x, slot_top + 15, inner_w, self.card_metric_height))
+            self.card_titles[kind].setFrame_(rect(inner_x, inner_top, inner_w, caption_height))
+            self.card_values[kind].setFrame_(rect(inner_x, inner_top + 12, inner_w, self.card_metric_height))
             self.card_bars[kind].setFrame_(rect(inner_x, bar_y, inner_w, bar_h))
-            self.card_risks[kind].setFrame_(rect(inner_x, bar_y + bar_h, inner_w, caption_height))
+            self.card_risks[kind].setFrame_(rect(inner_x, bar_y + bar_h + 1, inner_w, caption_height))
         self.card_empty_slot.setFrame_(rect(margin, slot_top, size.width - 2 * margin, slot_height))
         center_view_at_y(self.card_empty, margin + 8, slot_top + slot_height / 2,
                          max(1, size.width - 2 * (margin + 8)), 20)
-        button_width = 88 if self.card_refresh_button.title() else 32
-        button_x = size.width - 12 - button_width
-        self.card_refresh_button.setFrame_(rect(button_x, size.height - 44, button_width, 32))
-        footer_width = max(1, button_x - margin - 8)
-        self.card_updated.setFrame_(rect(margin, size.height - 32, footer_width, updated_height))
+        if show_text:
+            button_width = 88
+            button_x = size.width - 12 - button_width
+            self.card_refresh_button.setFrame_(rect(button_x, size.height - 36, button_width, 28))
+            footer_width = max(1, button_x - margin - 8)
+        else:
+            footer_width = max(1, size.width - 2 * margin)
+        self.card_updated.setFrame_(rect(margin, size.height - 29, footer_width, updated_height))
 
     def layout_ring_card(self, size):
         readings = self.display.readings
         layout = ring_card_layout(size.width, size.height, len(readings))
         margin = RING_CARD_MARGIN
-        pill_w = self.card_status_pill.frame().size.width
-        pill_h = self.card_status_pill.frame().size.height
-        pill_x = max(margin + 1, size.width - margin - pill_w)
         # Wrapping AppKit labels put the visible text above their frame center.
-        header_y = RING_CARD_HEADER_CENTER + 1
-        center_view_at_y(self.card_title, margin, header_y, max(1, pill_x - margin - RING_GAP), 18)
-        center_view_at_y(self.card_status_pill, pill_x, header_y - 3, pill_w, pill_h)
-        slot_top = max(32, layout.ring_top - 15)
-        slot_bottom = layout.ring_top + CARD_RING_SIZE + RING_GAP + 8
+        show_text, show_updated = self._layout_card_header(
+            size.width, margin, title_gap=RING_GAP,
+            header_center_y=RING_CARD_HEADER_CENTER + 1, title_height=18,
+        )
+        has_footer = show_text or show_updated
+
+        ring_top = layout.ring_top + (6 if not has_footer else 0)
+        slot_top = max(32, ring_top - 16)
+        slot_bottom = ring_top + CARD_RING_SIZE + RING_GAP + 10
         slot_height = max(76, slot_bottom - slot_top)
         for reading, center in zip(readings, layout.centers):
             kind = reading.kind
             x = center - layout.column_width / 2
             self.card_slots[kind].setFrame_(rect(x, slot_top, layout.column_width, slot_height))
-            self.card_rings[kind].setFrame_(rect(center - CARD_RING_SIZE / 2, layout.ring_top,
+            self.card_rings[kind].setFrame_(rect(center - CARD_RING_SIZE / 2, ring_top,
                                                  CARD_RING_SIZE, CARD_RING_SIZE))
-            center_view_at_y(self.card_titles[kind], x, layout.ring_top - RING_GAP + 2, layout.column_width, 16)
-            center_view_at_y(self.card_values[kind], x, layout.ring_top + CARD_RING_SIZE / 2 + 2.5,
+            center_view_at_y(self.card_titles[kind], x, ring_top - RING_GAP + 2, layout.column_width, 16)
+            center_view_at_y(self.card_values[kind], x, ring_top + CARD_RING_SIZE / 2 + 2.5,
                              layout.column_width, 22)
-            center_view_at_y(self.card_risks[kind], x, layout.ring_top + CARD_RING_SIZE + RING_GAP,
+            center_view_at_y(self.card_risks[kind], x, ring_top + CARD_RING_SIZE + RING_GAP,
                              layout.column_width, 14)
-        self.card_empty_slot.setFrame_(rect(margin, 40, size.width - 2 * margin, max(64, size.height - 88)))
-        center_view_at_y(self.card_empty, margin + 8, size.height / 2, size.width - 2 * (margin + 8), 20)
-        button_width = 88 if self.card_refresh_button.title() else RING_ACTION_HEIGHT
-        button_x = size.width - margin - button_width
-        center_view_at_y(self.card_refresh_button, button_x, layout.footer_center,
-                         button_width, RING_ACTION_HEIGHT)
-        center_view_at_y(self.card_updated, margin, layout.footer_center + 2,
-                         max(1, button_x - margin - RING_GAP), 16)
+        empty_bottom = 48 if has_footer else 16
+        self.card_empty_slot.setFrame_(rect(margin, 38, size.width - 2 * margin, max(64, size.height - 38 - empty_bottom)))
+        center_view_at_y(self.card_empty, margin + 8, 38 + max(64, size.height - 38 - empty_bottom) / 2,
+                         size.width - 2 * (margin + 8), 20)
+        if show_text:
+            button_width = 88
+            button_x = size.width - margin - button_width
+            center_view_at_y(self.card_refresh_button, button_x, layout.footer_center,
+                             button_width, RING_ACTION_HEIGHT)
+            footer_width = max(1, button_x - margin - RING_GAP)
+        else:
+            footer_width = max(1, size.width - 2 * margin)
+        center_view_at_y(self.card_updated, margin, layout.footer_center + 2, footer_width, 16)
 
     def ring_card_value(self, value, color):
         text = F.NSMutableAttributedString.alloc().initWithString_attributes_(value, {
@@ -185,7 +224,7 @@ class CardWindowMixin:
             effect.layer().setCornerRadius_(T.RADIUS_HUD)
             effect.layer().setCornerCurve_(T.CORNER_CURVE)
             effect.layer().setMasksToBounds_(True)
-            effect.layer().setBorderWidth_(1.0)
+            effect.layer().setBorderWidth_(0.0)
             self.card_view.addSubview_(effect)
             self.materials = [effect]
             self.card_title = text_label(self.card_view, "", 16, 11, 160,
@@ -197,7 +236,7 @@ class CardWindowMixin:
             self.card_status = self.card_status_pill._label
             self.card_empty_slot = T.surface(
                 self.card_view, 16, 40, 288, 68, fill="slot", corner=T.RADIUS_BENTO,
-                behind=False, border="hairline", border_width=0.75)
+                behind=False)
             self.card_empty_slot.setAccessibilityElement_(False)
             self.card_slots = {}
             self.card_bars = {}
@@ -205,7 +244,7 @@ class CardWindowMixin:
             for i, kind in enumerate(WINDOW_ORDER):
                 x = 14 + i * 100
                 slot = T.surface(self.card_view, x, 34, 94, 60, fill="slot",
-                                 corner=T.RADIUS_BENTO, behind=False, border="hairline", border_width=0.75)
+                                 corner=T.RADIUS_BENTO, behind=False)
                 slot.setAccessibilityElement_(False)
                 self.card_slots[kind] = slot
                 self.card_titles[kind] = text_label(self.card_view, "", x + 8, 38, 80,
@@ -274,6 +313,9 @@ class CardWindowMixin:
         for view, font in zip((self.card_title, self.card_status, self.card_updated, self.card_refresh_button), fonts):
             view.setFont_(font)
         self.card_status_pill.set_status(text, tone_role)
+        show_pill = display.status != "数据正常" or self.state.is_refreshing
+        self._card_show_pill = show_pill
+        self.card_status_pill.setHidden_(not show_pill)
         alignment = A.NSTextAlignmentCenter if use_rings else A.NSTextAlignmentLeft
         animate_data = had_values and self.card.isVisible() and not M.prefers_reduced_motion()
         threshold = float(self.state.alert_threshold_percent)
@@ -291,16 +333,21 @@ class CardWindowMixin:
             if row is None:
                 continue
             is_lowest = kind in lowest and len(readings) > 1
-            slot.fill = "slot-active" if (is_lowest or row.tone != "neutral") else "slot"
-            slot.border_role = row.tone if row.tone != "neutral" else ("accent" if is_lowest else "hairline")
-            slot.border_width = 1.0 if (is_lowest or row.tone != "neutral") else 0.75
+            if row.tone != "neutral":
+                slot.fill = f"{row.tone}-tint"
+            elif is_lowest:
+                slot.fill = "slot-active"
+            else:
+                slot.fill = "slot"
+            slot.border_role = None
+            slot.border_width = 0.0
             slot.setNeedsDisplay_(True)
             if use_rings:
                 ring.set_reading(row, threshold_percent=threshold, animate=animate_data)
             else:
                 bar.set_reading(row, threshold_percent=threshold, animate=animate_data)
             tone = TEXT if row.tone == "neutral" else T.tone(row.tone)
-            self.card_titles[kind].setStringValue_(WINDOW_LABELS[kind] + "剩余")
+            self.card_titles[kind].setStringValue_(WINDOW_LABELS[kind])
             self.card_titles[kind].setFont_(period_font)
             value = self.card_values[kind]
             if use_rings:
@@ -316,8 +363,12 @@ class CardWindowMixin:
         self.card_empty.setHidden_(bool(readings))
         self.card_empty_slot.setHidden_(bool(readings))
         self.card_empty.setStringValue_("连接账号后查看套餐余量" if self.state.status == "unconfigured" else "尚无套餐余量记录")
-        self.card_updated.setStringValue_(display.updated)
+        show_updated = card_shows_updated(self.state, display)
+        self._card_show_updated = show_updated
+        self.card_updated.setStringValue_(display.updated if show_updated else "")
+        self.card_updated.setHidden_(not show_updated)
         show_text = display.action in ("连接账号", "检查凭据", "重试")
+        self._card_show_text = show_text
         self.card_refresh_button.setTitle_(display.action if show_text else "")
         self.card_refresh_button.setImage_(self.card_ring_refresh_image if use_rings else self.card_refresh_image)
         self.card_refresh_button.setImagePosition_(A.NSNoImage if show_text else A.NSImageOnly)
@@ -328,8 +379,26 @@ class CardWindowMixin:
         self.card_view.setToolTip_(hover_summary(self.state, display) + "\n拖动移动，边缘或角落调整大小")
         self.layout_card()
         self.card_refresh_button.set_refreshing(self.state.is_refreshing, visible=self.card.isVisible())
-        self.card_status_pill.set_pulsing(tone_role == "info" and self.card.isVisible())
+        self.card_refresh_button.setNeedsDisplay_(True)
+        self.update_refresh_visibility(animate=False)
+        self.card_status_pill.set_pulsing(show_pill and tone_role == "info" and self.card.isVisible())
         self.apply_materials()
+
+    def set_card_hovered(self, hovered: bool) -> None:
+        self._card_hovered = bool(hovered)
+        self.update_refresh_visibility(animate=True)
+
+    def update_refresh_visibility(self, *, animate: bool = True) -> None:
+        if not hasattr(self, "card_refresh_button") or self.card is None:
+            return
+        focused = self.card.isKeyWindow() and self.card.firstResponder() is self.card_refresh_button
+        revealed = bool(
+            getattr(self, "_card_show_text", False)
+            or self.state.is_refreshing
+            or getattr(self, "_card_hovered", False)
+            or focused
+        )
+        self.card_refresh_button.set_revealed(revealed, animate=animate)
 
     def apply_materials(self):
         reduced = A.NSWorkspace.sharedWorkspace().accessibilityDisplayShouldReduceTransparency()
@@ -340,15 +409,13 @@ class CardWindowMixin:
             # that AppKit no longer tints: capture it inside the view's own
             # appearance or a light-mode white box survives the switch to dark.
             captured_bg = []
-            captured_border = []
 
             def _capture():
                 captured_bg.append(color.CGColor())
-                captured_border.append(T.HUD_BORDER.CGColor())
 
             effect.effectiveAppearance().performAsCurrentDrawingAppearance_(_capture)
             effect.layer().setBackgroundColor_(captured_bg[0])
-            effect.layer().setBorderColor_(captured_border[0])
+            effect.layer().setBorderWidth_(0.0)
 
     def position_card(self, *, animate=False):
         if not self.card:

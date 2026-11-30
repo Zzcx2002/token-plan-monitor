@@ -32,8 +32,6 @@ def check_quota_rings(app, storage, mode):
     edges = replace(base, snapshot=replace(base.snapshot, windows=windows))
     app._render_state(edges)
     app.popup.geometry(f"{app.px(360)}x{app.px(340)}+40+40")
-    app._details_expanded.clear()
-    app.rows["weekly"]["disclosure"].invoke()
     width, height = app.px(CARD_MIN_WIDTH), app.px(BAR_CARD_MIN_HEIGHT)
     x = card.window.winfo_x()
     _, _, _, bottom = card._work_area(x, card.window.winfo_y(), width, height)
@@ -63,8 +61,6 @@ def check_quota_rings(app, storage, mode):
     assert dialog.messages["preferences"] == ("偏好已保存", "ok")
     dialog.cancel_button.invoke()
     pump(app)
-    assert app._details_expanded == {"weekly"}
-    assert "已用 75.0%" in app.rows["weekly"]["details"].cget("text")
     assert app.quota_style == "ring"
     assert storage.load_appearance() == replace(original, quota_style="ring")
     assert card._size == (width, app.px(RING_CARD_MIN_HEIGHT))
@@ -107,8 +103,7 @@ def check_quota_rings(app, storage, mode):
             )
             assert row["ring"]._ring_image.tobytes() == expected.tobytes()
             ring_center_y = row["ring"].winfo_y() + row["ring"].winfo_height() / 2
-            assert row["disclosure"].winfo_height() == app.px(RING_ACTION_HEIGHT)
-            for item in (row["period"], row["remaining"], row["disclosure"]):
+            for item in (row["period"], row["remaining"]):
                 assert abs(item.winfo_y() + item.winfo_height() / 2 - ring_center_y) <= 1
         for item in card.card.find_all():
             if card.card.type(item) == "text" or item in rings:
@@ -117,16 +112,15 @@ def check_quota_rings(app, storage, mode):
 
     app._render_state(edges)
     pump(app)
-    disclosure = app.rows["weekly"]["disclosure"]
-    disclosure.focus_force()
+    app.refresh_button.focus_force()
     app.popup.geometry(f"{app.px(640)}x{app.px(420)}+40+40")
     pump(app)
     assert app.rows["weekly"]["summary"].grid_info()["row"] == 0
-    assert app.popup.focus_get() is disclosure
+    assert app.popup.focus_get() is app.refresh_button
     assert_layout(app.popup, app.popup_body)
     other = "dark" if mode == "light" else "light"
     app._set_theme(other, persist=True)
-    assert app.popup.focus_get() is disclosure
+    assert app.popup.focus_get() is app.refresh_button
     assert storage.load_appearance() == AppearancePreferences(other, "ring")
     assert app.rows["weekly"]["ring"].winfo_ismapped()
     app.monitor.request_refresh.assert_not_called()

@@ -9,7 +9,6 @@ import Foundation as F
 from ..appearance import (
     DETAIL_BAR_HEIGHT,
     DETAIL_RING_SIZE,
-    RING_ACTION_HEIGHT,
     RING_DETAIL_FONTS,
     RING_DETAIL_INFO_GAP,
     RING_DETAIL_INFO_MIN_WIDTH,
@@ -22,12 +21,10 @@ from ..appearance import (
 from ..presentation import (
     WINDOW_LABELS,
     card_title,
+    detail_caption,
     display_remaining,
     format_datetime,
-    format_number,
-    trend_line,
 )
-from . import motion as M
 from . import theme as T
 from .layout import lowest_windows
 from .quota_bar import QuotaBar
@@ -41,7 +38,6 @@ from .widgets import (
     button,
     card_surface,
     center_view_at_y,
-    disclosure_image,
     document_begin,
     document_end,
     label,
@@ -93,7 +89,7 @@ class DetailsWindowMixin:
                                          role="caption", color=SECONDARY, numeric=True)
         self.header_reason_banner = T.surface(
             self.details_header, T.PAGE_INSET, 58, 432, 26,
-            fill="warning-tint", corner=6, behind=False, border="warning", border_width=0.75)
+            fill="warning-tint", corner=6, behind=False)
         self.header_reason_banner.setHidden_(True)
         self.header_reason = text_label(self.header_reason_banner, "", 10, 4, 412,
                                         role="detail")
@@ -168,7 +164,6 @@ class DetailsWindowMixin:
         self.header_reason.setStringValue_(reason)
         banner_role = "error" if self.state.status == "error" else "warning"
         self.header_reason_banner.fill = f"{banner_role}-tint"
-        self.header_reason_banner.border_role = banner_role
         self.header_reason_banner.setNeedsDisplay_(True)
         self.header_reason.setTextColor_(
             T.tone("error") if self.state.status == "error"
@@ -181,19 +176,14 @@ class DetailsWindowMixin:
         self.primary_button.setEnabled_(display.action_enabled)
         self.render_details_document(animate_rings=self.details.isVisible())
 
-    def render_details_document(self, focus=None, *, animate_rings=False,
-                                animate_disclosure=None):
+    def render_details_document(self, focus=None, *, animate_rings=False):
         if not hasattr(self, "details_scroll"):
             return
         content, origin, content_width, width = document_begin(self.details_scroll)
-        responder = self.details.firstResponder()
-        if focus is None and isinstance(responder, A.NSButton):
-            focus = responder.identifier()
         prev_rings = dict(getattr(self, "_details_ring_values", {}))
         new_rings = {}
         y = 10
         reason = self.header_reason.stringValue()
-        disclosures = []
         lowest = lowest_windows(self.state)
         if self.display.readings:
             start_y = y
@@ -202,15 +192,13 @@ class DetailsWindowMixin:
                 if index:
                     T.surface(content, T.PAGE_INSET + T.GUTTER, y, width, T.SEAM_HEIGHT, fill="seam")
                     y += T.SEAM_HEIGHT + 4
-                y, disclosure = self.quota_row(
+                y = self.quota_row(
                     content, y, width, row,
                     is_lowest=(row.kind in lowest and len(self.display.readings) > 1),
                     animate_ring=animate_rings and row.kind in prev_rings,
                     prev_ring_percent=prev_rings.get(row.kind),
-                    animate_expand=(animate_disclosure == row.kind),
                 )
                 new_rings[row.kind] = display_remaining(row.window)
-                disclosures.append(disclosure)
             y += 6
             card_surface(content, start_y, content_width - T.PAGE_INSET, y - start_y, x=T.PAGE_INSET)
             y += T.GUTTER
@@ -237,106 +225,49 @@ class DetailsWindowMixin:
             y += T.GROUP_GAP
         self._details_ring_values = new_rings
         document_end(self.details_scroll, content, content_width, y, origin)
-        key_order = [*disclosures, self.details_history_button, self.settings_button, self.primary_button]
+        key_order = [self.details_history_button, self.settings_button, self.primary_button]
         for current, following in zip(key_order, key_order[1:] + key_order[:1]):
             current.setNextKeyView_(following)
-        for disclosure in disclosures:
-            if disclosure.identifier() == focus:
-                self.details.makeFirstResponder_(disclosure)
-                break
 
     def quota_row(self, content, y, width, row, *, is_lowest=False,
-                  animate_ring=False, prev_ring_percent=None, animate_expand=False):
+                  animate_ring=False, prev_ring_percent=None):
         x = T.PAGE_INSET + T.GUTTER
         kind = WINDOW_LABELS[row.kind]
         tone = TEXT if row.tone == "neutral" else T.tone(row.tone)
+        unit = self.provider_spec.unit_label
+        summary = detail_caption(row, unit)
         use_ring = self.quota_style == "ring"
         if use_ring:
-            end_y = self.ring_quota_row(
-                content, x, y, width, row, kind, tone,
+            return self.ring_quota_row(
+                content, x, y, width, row, kind, tone, summary,
                 is_lowest=is_lowest, animate_ring=animate_ring,
                 prev_ring_percent=prev_ring_percent,
             )
-        else:
-            kind_lbl = text_label(content, kind, x, y + 12, 57, role="kind")
-            if is_lowest and row.tone == "neutral" and width >= 360:
-                kind_lbl.setToolTip_("当前剩余最低窗口")
-            value = text_label(content, row.value, x + 60, y + 7, 92, role="metric",
-                               color=tone, numeric=True)
-            value.setAccessibilityLabel_(f"{kind}剩余 {row.value}")
-            summary = " · ".join(part for part in (row.risk, row.reset) if part)
-            label(content, summary, x + 158, y + (6 if row.forecast else 12), width - 196,
+        kind_lbl = text_label(content, kind, x, y + 12, 57, role="kind")
+        if is_lowest and row.tone == "neutral" and width >= 360:
+            kind_lbl.setToolTip_("当前剩余最低窗口")
+        value = text_label(content, row.value, x + 60, y + 7, 92, role="metric",
+                           color=tone, numeric=True)
+        value.setAccessibilityLabel_(f"{kind}剩余 {row.value}")
+        info_w = max(1, width - 158)
+        if summary:
+            label(content, summary, x + 158, y + (6 if row.forecast else 12), info_w,
                   role="caption", color=SECONDARY if row.tone == "neutral" else tone)
-            if row.forecast:
-                label(content, row.forecast, x + 158, y + 22, width - 196,
-                      role="caption", color=T.tone("warning"))
-            progress = QuotaBar.alloc().initWithFrame_(rect(x, y + 41, width, DETAIL_BAR_HEIGHT))
-            progress.set_reading(
-                row,
-                threshold_percent=float(self.state.alert_threshold_percent),
-                animate=animate_ring,
-                from_percent=prev_ring_percent,
-            )
-            progress.setAccessibilityLabel_(f"{kind}剩余容量")
-            content.addSubview_(progress)
-            end_y = y + 58
-        expanded = row.kind in self.details_expanded
-        button_size = RING_ACTION_HEIGHT if use_ring else T.BUTTON_HEIGHT
-        button_y = y + ((RING_DETAIL_ROW_HEIGHT - button_size) / 2 if use_ring else 4)
-        disclosure = button(content, "", x + width - button_size, button_y, button_size,
-                            self.actions, f"quota-detail:{row.kind}", bezel="recessed", height=button_size)
-        disclosure.setImage_(disclosure_image(expanded, RING_DETAIL_FONTS.icon if use_ring else 11))
-        disclosure.setImagePosition_(A.NSImageOnly)
-        description = f"{'收起' if expanded else '展开'}{kind}详情"
-        disclosure.setAccessibilityLabel_(description)
-        disclosure.setAccessibilityExpanded_(expanded)
-        disclosure.setToolTip_(description)
-        if expanded:
-            window = row.window
-            unit = self.provider_spec.unit_label
-            box_y = end_y + 2
-            pad = 10
-            col_gap = 12
-            col_w = max(1, (width - 2 * pad - col_gap) / 2)
-            left_x = pad
-            right_x = left_x + col_w + col_gap
-            detail_box = T.surface(
-                content, x, box_y, width, 1,
-                fill="well-inset", corner=8, behind=False, border="hairline", border_width=0.75,
-            )
-            cur_y = 8
-            # Row 1: Used % | Absolute quota
-            h1 = label(detail_box, "已用比例", left_x, cur_y, col_w, role="caption", color=SECONDARY)
-            h2 = label(detail_box, f"绝对用量 ({unit})" if window.quota is not None else "计量口径",
-                       right_x, cur_y, col_w, role="caption", color=SECONDARY)
-            cur_y += max(h1, h2) - 2
-            used_text = f"{window.used_percent:.1f}%"
-            if window.quota is not None and window.used is not None:
-                rem_abs = max(0.0, window.quota - window.used)
-                abs_text = f"{format_number(window.used)} / {format_number(window.quota)} · 剩 {format_number(rem_abs)}"
-            else:
-                abs_text = "仅提供百分比"
-            v1 = label(detail_box, used_text, left_x, cur_y, col_w, role="detail", bold=True, numeric=True)
-            v2 = label(detail_box, abs_text, right_x, cur_y, col_w, role="detail", bold=True, numeric=True)
-            cur_y += max(v1, v2) + 4
-            # Row 2: Reset time | Pace / Trend
-            h3 = label(detail_box, "记录中的重置时间", left_x, cur_y, col_w, role="caption", color=SECONDARY)
-            h4 = label(detail_box, "消耗节奏", right_x, cur_y, col_w, role="caption", color=SECONDARY)
-            cur_y += max(h3, h4) - 2
-            reset = format_datetime(window.reset_at) if window.reset_at else "未知"
-            caption = trend_line(row.trend, window, unit) or "暂无速率记录"
-            v3 = label(detail_box, reset, left_x, cur_y, col_w, role="caption", numeric=True)
-            v4 = label(detail_box, caption, right_x, cur_y, col_w, role="caption",
-                       color=T.tone("warning") if row.forecast else TEXT, numeric=True)
-            cur_y += max(v3, v4) + 6
-            detail_box.setFrameSize_(F.NSMakeSize(width, cur_y))
-            if animate_expand:
-                M.animate_entrance(detail_box.layer(), dy=-6.0, fade=True,
-                                   duration=M.DUR_STANDARD, key="motion.detail-expand")
-            end_y = box_y + cur_y + 8
-        return end_y, disclosure
+        if row.forecast:
+            label(content, row.forecast, x + 158, y + (22 if summary else 12), info_w,
+                  role="caption", color=T.tone("warning"))
+        progress = QuotaBar.alloc().initWithFrame_(rect(x, y + 41, width, DETAIL_BAR_HEIGHT))
+        progress.set_reading(
+            row,
+            threshold_percent=float(self.state.alert_threshold_percent),
+            animate=animate_ring,
+            from_percent=prev_ring_percent,
+        )
+        progress.setAccessibilityLabel_(f"{kind}剩余容量")
+        content.addSubview_(progress)
+        return y + 58
 
-    def ring_quota_row(self, content, x, y, width, row, kind, tone, *,
+    def ring_quota_row(self, content, x, y, width, row, kind, tone, summary, *,
                        is_lowest=False, animate_ring=False, prev_ring_percent=None):
         fonts = RING_DETAIL_FONTS
         center_y = y + RING_DETAIL_ROW_HEIGHT / 2
@@ -362,10 +293,9 @@ class DetailsWindowMixin:
         value.setAccessibilityLabel_(f"{kind}剩余 {row.value}")
 
         info_x = value_x + RING_DETAIL_VALUE_WIDTH + RING_DETAIL_INFO_GAP
-        info_width = x + width - RING_ACTION_HEIGHT - RING_DETAIL_INFO_GAP - info_x
+        info_width = x + width - info_x
         below = info_width < RING_DETAIL_INFO_MIN_WIDTH
         bottom = y + RING_DETAIL_ROW_HEIGHT
-        summary = " · ".join(part for part in (row.risk, row.reset) if part)
         color = SECONDARY if row.tone == "neutral" else tone
         lines = [(text, fill) for text, fill in ((summary, color), (row.forecast, T.tone("warning"))) if text]
         if below:

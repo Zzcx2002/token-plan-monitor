@@ -78,7 +78,6 @@ def _new_ui_stub() -> ui_mod.MonitorUI:
     app._display_second = None
     app._state = MonitorViewState()
     app._display = quota_display(app._state)
-    app._details_expanded = set()
     app.desktop_widget = None
     app.history = None
     app.icon = None

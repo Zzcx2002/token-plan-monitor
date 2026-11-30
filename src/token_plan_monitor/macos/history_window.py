@@ -317,7 +317,7 @@ class HistoryWindowMixin:
             for idx, (title_text, val_text, val_color) in enumerate(metrics):
                 kx = T.PAGE_INSET + idx * (kpi_w + kpi_gap)
                 T.surface(content, kx, y, kpi_w, kpi_h, fill="card",
-                          corner=10, behind=True, border="hairline", border_width=0.75)
+                          corner=10, behind=True)
                 label(content, title_text, kx + 12, y + 8, max(1, kpi_w - 24),
                       role="caption", color=SECONDARY)
                 label(content, val_text, kx + 12, y + 25, max(1, kpi_w - 24),

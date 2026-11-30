@@ -17,7 +17,7 @@ import Quartz
 from PyObjCTools import AppHelper
 
 from ..appearance import (
-    CARD_RING_SIZE, DETAIL_RING_SIZE, QUOTA_STYLE_LABEL, RING_ACTION_HEIGHT, RING_CARD_FOOTER_INSET,
+    CARD_RING_SIZE, DETAIL_RING_SIZE, QUOTA_STYLE_LABEL, RING_CARD_FOOTER_INSET,
     RING_CARD_MARGIN, RING_CARD_MIN_HEIGHT, RING_CARD_VALUE_WIDTH, RING_DETAIL_MAX_HEIGHT, ring_card_layout,
 )
 from ..history import HistoryEntry, account_fingerprint
@@ -27,7 +27,7 @@ from ..models import (
     AlertSettings, CARD_MIN_HEIGHT, CARD_MIN_WIDTH, CacheError, Credentials, MonitorViewState, QuotaWindow,
     UsageSnapshot,
 )
-from ..presentation import card_title, display_remaining, format_datetime, headroom_for_reading, history_table_time
+from ..presentation import WINDOW_LABELS, card_shows_updated, card_title, display_remaining, format_datetime, headroom_for_reading, history_table_time
 from ..providers import get_provider
 from ..storage import Storage
 from ..trends import trends_for_snapshot
@@ -391,7 +391,8 @@ def assert_status_tone(ui, state, name):
     _, expected = status_presentation(state)
     assert srgb(ui.header_status.textColor()) == srgb(expected), (
         name, "details status tone", srgb(ui.header_status.textColor()), srgb(expected))
-    assert srgb(ui.card_status.textColor()) == srgb(expected), (name, "card status tone")
+    if not ui.card_status_pill.isHidden():
+        assert srgb(ui.card_status.textColor()) == srgb(expected), (name, "card status tone")
     if state.status == "error":
         assert srgb(ui.header_reason.textColor()) == srgb(expected), (
             name, "reason tone follows the failing state")
@@ -503,9 +504,6 @@ def check_quota_rings(ui, storage, artifacts):
         windows[0], replace(windows[1], used_percent=75), replace(windows[2], used_percent=104))))
     ui.render(edges)
     ui.show_details()
-    ui.details_expanded.clear()
-    ui.command("quota-detail:weekly")
-    assert ui.details.firstResponder().identifier() == "quota-detail:weekly"
 
     frame = ui.card.frame()
     ui.card.setFrame_display_(F.NSMakeRect(frame.origin.x, frame.origin.y, CARD_MIN_WIDTH, CARD_MIN_HEIGHT), True)
@@ -544,8 +542,6 @@ def check_quota_rings(ui, storage, artifacts):
     assert storage.load_appearance() == replace(original, quota_style="ring")
     assert ui.card.frame().size.height == ui.card.contentMinSize().height == RING_CARD_MIN_HEIGHT
     assert storage.load_widget_preferences().height == RING_CARD_MIN_HEIGHT
-    assert ui.details_expanded == {"weekly"}
-    assert ui.details.firstResponder().identifier() == "quota-detail:weekly"
     capture(ui.settings, artifacts / "settings-quota-style.png")
     ui.close_settings()
     capture(ui.card, artifacts / "card-quota-rings.png")
@@ -566,16 +562,16 @@ def check_quota_rings(ui, storage, artifacts):
         assert_card_refresh_layout(ui)
         size = ui.card_view.bounds().size
         layout = ring_card_layout(size.width, size.height, len(readings))
-        assert abs(F.NSMidY(ui.card_updated.frame()) - layout.footer_center) <= 2
+        assert ui.card_updated.isHidden() == (not card_shows_updated(state, ui.display))
+        if not ui.card_updated.isHidden():
+            assert abs(F.NSMidY(ui.card_updated.frame()) - layout.footer_center) <= 2
         for reading, detail, center in zip(readings, detail_rings, layout.centers):
             ring = ui.card_rings[reading.kind]
             assert ring.frame().size.width == CARD_RING_SIZE
             assert detail.frame().size.width == DETAIL_RING_SIZE
             assert isclose(F.NSMidX(ring.frame()), center)
-            disclosure = next(view for view in children
-                              if view.identifier() == f"quota-detail:{reading.kind}")
-            assert disclosure.frame().size.height == RING_ACTION_HEIGHT
-            assert isclose(F.NSMidY(detail.frame()), F.NSMidY(disclosure.frame()))
+            assert ui.card_titles[reading.kind].stringValue() == WINDOW_LABELS[reading.kind]
+            assert ui.card_slots[reading.kind].border_width == 0.0
             for indicator in (detail, ring):
                 percent = display_remaining(reading.window)
                 assert isclose(indicator._fill.strokeEnd(), percent / 100, abs_tol=1e-6), (
@@ -589,7 +585,7 @@ def check_quota_rings(ui, storage, artifacts):
             assert abs(F.NSMidY(value.frame()) - F.NSMidY(ring.frame())) <= 3
             measured = value.attributedStringValue().size()
             assert measured.width <= RING_CARD_VALUE_WIDTH, (reading.value, measured.width)
-            assert F.NSMaxY(ui.card_risks[reading.kind].frame()) <= ui.card_refresh_button.frame().origin.y
+            assert F.NSMaxY(ui.card_risks[reading.kind].frame()) <= size.height
     compact_frame = ui.card.frame()
     ui.card.setFrame_display_(F.NSMakeRect(compact_frame.origin.x, compact_frame.origin.y, 520, 208), True)
     ui.render(scenarios["stale"])
@@ -658,7 +654,7 @@ def card_refresh_probe_points(ui):
     for px in (x + 1, x + width - 1):
         for py in (y + 1, y + height - 1):
             inside.append(F.NSMakePoint(px, py))
-    for label in (ui.card_updated,):
+    for label in (ui.card_updated,) if not ui.card_updated.isHidden() else ():
         bounds = label.frame()
         outside.append(F.NSMakePoint(
             bounds.origin.x + bounds.size.width / 2,
@@ -672,11 +668,26 @@ def assert_card_refresh_layout(ui):
     frame = button.frame()
     hit = button.hitFrame()
     size = ui.card_view.bounds().size
-    assert frame.size.width >= 32 and frame.size.height >= 32
+    show_text = bool(button.title())
+    if show_text:
+        assert frame.size.width >= 32 and frame.size.height >= 28
+        right = RING_CARD_MARGIN if ui.quota_style == "ring" else 12
+        bottom = RING_CARD_FOOTER_INSET if ui.quota_style == "ring" else 8
+        assert round(size.width - frame.origin.x - frame.size.width) == right
+        assert round(size.height - frame.origin.y - frame.size.height) == bottom
+        assert button.alphaValue() == 1.0
+    else:
+        assert frame.size.width >= 24 and frame.size.height >= 24
+        margin = RING_CARD_MARGIN if ui.quota_style == "ring" else 14
+        assert round(size.width - frame.origin.x - frame.size.width) == margin
+        assert frame.origin.y <= 16
+        ui.set_card_hovered(False)
+        if not ui.state.is_refreshing:
+            assert button.alphaValue() == 0.0
+        ui.set_card_hovered(True)
+        assert button.alphaValue() == 1.0
+        ui.set_card_hovered(False)
     assert hit == frame
-    right, bottom = (RING_CARD_MARGIN, RING_CARD_FOOTER_INSET) if ui.quota_style == "ring" else (12, 12)
-    assert round(size.width - frame.origin.x - frame.size.width) == right
-    assert round(size.height - frame.origin.y - frame.size.height) == bottom
     inside, outside = card_refresh_probe_points(ui)
     for point in inside:
         assert card_hit_test(ui, point) == button
@@ -694,8 +705,8 @@ def assert_card_refresh_layout(ui):
     corner = F.NSMakePoint(size.width - 2, size.height - 2)
     assert card_hit_test(ui, corner) == ui.card_view
     assert ui.card_view._edges_at(corner) == frozenset({"right", "bottom"})
-    for label in (ui.card_updated,):
-        assert label.frame().origin.x + label.frame().size.width <= frame.origin.x
+    if show_text and not ui.card_updated.isHidden():
+        assert ui.card_updated.frame().origin.x + ui.card_updated.frame().size.width <= frame.origin.x
     expected_tip = ui.display.action
     assert button.toolTip() == expected_tip
     assert button.view_stringForToolTip_point_userData_(
@@ -797,7 +808,7 @@ def check_card_interactions_and_resize(ui, storage):
     ui.card_view.mouseDown_(event)
     ui.card_view.mouseUp_(event)
     assert not ui.details.isVisible()
-    for point in (F.NSMakePoint(350, 20), F.NSMakePoint(300, 100), F.NSMakePoint(30, 120)):
+    for point in (F.NSMakePoint(200, 20), F.NSMakePoint(300, 100), F.NSMakePoint(30, 120)):
         assert card_hit_test(ui, point) == ui.card_view
     assert ui.card_view._edges_at(F.NSMakePoint(0, 0)) == frozenset({"left", "top"})
     assert ui.card_view._edges_at(F.NSMakePoint(383, 132)) == frozenset({"right", "bottom"})
@@ -934,13 +945,18 @@ def main(argv=None):
                         assert ui.card_values[reading.kind].stringValue() == reading.value
                         assert ui.card_risks[reading.kind].stringValue() == reading.risk
                     if name in ("cached", "expired"):
+                        assert not ui.card_updated.isHidden()
                         assert ui.card_updated.stringValue().startswith("上次记录")
                         assert not any("预计" in text for text in collect_texts(ui.details_scroll.documentView()))
+                    if name == "agent":
+                        assert ui.card_updated.isHidden()
+                        assert ui.card_status_pill.isHidden()
                     assert ui.card_title.stringValue() == card_title(state)
                     # The status must fit on one line: a frame narrower than the
                     # cell needs wraps it onto a second, clipped line.
-                    assert ui.card_status.frame().size.width >= ui.card_status.cell().cellSizeForBounds_(
-                        F.NSMakeRect(0, 0, 10000, 10000)).width
+                    if not ui.card_status_pill.isHidden():
+                        assert ui.card_status.frame().size.width >= ui.card_status.cell().cellSizeForBounds_(
+                            F.NSMakeRect(0, 0, 10000, 10000)).width
                     assert_details_width(ui)
                     assert_card_refresh_layout(ui)
                     assert ui.card_refresh_button.isEnabled() == ui.display.action_enabled
@@ -978,27 +994,17 @@ def main(argv=None):
                     ui.layout_details()
                     ui.render_details_document()
                     assert_details_width(ui)
-                # Trend captions render from the real pure rules, and the
-                # percent-only plan never gains a fabricated absolute amount.
+                # Inline details omit verbose filler strings ("仅提供百分比", "暂无速率记录", "未知")
+                # and surface reset countdown + exhaustion forecasts directly.
                 ui.render(states()["trend"])
                 ui.render_details_document()
                 texts = collect_texts(ui.details_scroll.documentView())
                 assert any("预计" in t and "耗尽" in t for t in texts), texts
-                disclosure = next(view for view in ui.details_scroll.documentView().subviews()
-                                  if view.identifier() == "quota-detail:weekly")
-                assert disclosure.accessibilityLabel() == "展开每周详情"
-                ui.details.makeFirstResponder_(disclosure)
-                disclosure.keyDown_(key_event(ui.details, " ", 49))
-                ui.render(states()["trend"])
-                assert ui.details.firstResponder().identifier() == "quota-detail:weekly"
-                texts = collect_texts(ui.details_scroll.documentView())
-                assert any("近期无消耗" in t for t in texts)
+                assert any("后重置" in t for t in texts), texts
+                assert all("仅提供百分比" not in t and "暂无速率记录" not in t and t != "未知" for t in texts), texts
                 ui.render(states()["trend_percent_only"])
-                ui.command("quota-detail:monthly")
                 texts = collect_texts(ui.details_scroll.documentView())
-                trend_lines = [t for t in texts if "消耗约" in t]
-                assert trend_lines and all("%/小时" in t for t in trend_lines), texts
-                assert all("Credits" not in t and "AFP" not in t for t in trend_lines)
+                assert all("仅提供百分比" not in t and "Credits" not in t and "AFP" not in t for t in texts), texts
 
                 # --- History window: charts built by the real pure rules ---
                 # Layers are asserted by NAME and count, never by reading a

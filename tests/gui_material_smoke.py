@@ -94,7 +94,7 @@ def main():
             app._render_state(partial)
             partial_texts = [canvas.itemcget(item, "text") for item in canvas.find_all()
                              if canvas.type(item) == "text"]
-            assert "每月剩余" not in partial_texts and "—" not in partial_texts
+            assert "每月" not in partial_texts and "—" not in partial_texts
             app._render_state(state)
             from token_plan_monitor.history import QuotaSource
             source = QuotaSource(state.provider, "cn-beijing", "0" * 12)
@@ -103,20 +103,18 @@ def main():
             initial_card=card.window
             initial_popup=app.popup
             initial_position=(card.window.winfo_x(),card.window.winfo_y())
-            app._toggle_details()
             app._render_state(replace(state,is_refreshing=True))
             app._render_state(state)
-            assert app._details_expanded
             app._set_theme("dark",persist=True)
             app.root.after(80,app.root.quit)
             app.root.mainloop()
-            assert app.theme.name=="dark" and app._details_expanded
+            assert app.theme.name=="dark"
             assert app.popup is initial_popup and card.window is initial_card
             assert (card.window.winfo_x(),card.window.winfo_y())==initial_position
             assert app._state.snapshot is state.snapshot
             assert app.storage.snapshot_path(source).read_bytes()==cache_before
             assert monitor.refreshes==0 and monitor.configuration_updates==0
-            # Trends use the same shared meanings in collapsed and expanded rows.
+            # Inline summary shows meaningful forecasts without filler trend strings.
             normal = WindowTrend(kind="five_hour", sample_count=6,
                                  span_seconds=10800, percent_per_hour=2.5,
                                  absolute_per_hour=123.4)
@@ -130,15 +128,11 @@ def main():
                                span_seconds=60, percent_per_hour=None)
             trending = replace(state, trends=(normal, exhausting, thin))
             app._render_state(trending)
-            five_hour = app.rows["five_hour"]["details"]
-            assert "消耗约 2.5%/小时" in five_hour.cget("text")
-            assert "约 123.4 AFP/小时" in five_hour.cget("text")
             weekly = app.rows["weekly"]["summary"]
             assert "耗尽" in weekly.cget("text")
             assert weekly.cget("style") == "CardWarning.TLabel"
-            assert "记录不足，持续使用后可预测" in app.rows["monthly"]["details"].cget("text")
+            assert "记录不足" not in app.rows["monthly"]["summary"].cget("text")
             app._render_state(state)
-            assert "消耗约" not in five_hour.cget("text")
             app.open_settings("preferences")
             app.root.after(80,app.root.quit)
             app.root.mainloop()
@@ -151,7 +145,6 @@ def main():
                         if isinstance(w,ttk.Button) and w.cget("text")=="取消")
             cancel.invoke()
             assert app.theme_mode=="dark" and app.theme.name=="dark"
-            assert app._details_expanded
             with patch("token_plan_monitor.appearance.system_theme",return_value="light"):
                 app._set_theme("system",persist=True)
                 assert app.theme.name=="light"
@@ -308,7 +301,6 @@ def main():
             assert app.storage.load_appearance().theme=="dark"
             assert monitor.configuration_updates==updates and monitor.refreshes==0
             assert app.storage._keyring.writes==writes
-            assert not app._details_expanded
             card.close()
             app.root.after(80, app.root.quit)
             app.root.mainloop()

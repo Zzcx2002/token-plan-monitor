@@ -184,7 +184,6 @@ class MonitorUI(
         self.quota_style = appearance.quota_style
         self.status_item = None
         self.details = None
-        self.details_expanded = set()
         self._details_ring_values = {}
         self._card_bar_ratios = {}
         self._live_ui = False
@@ -399,13 +398,6 @@ class MonitorUI(
             self.toggle_history_table(command.split(":", 1)[1])
         elif command.startswith("quota-style-card:"):
             self.select_quota_style_card(command.split(":", 1)[1])
-        elif command.startswith("quota-detail:"):
-            kind = command.split(":", 1)[1]
-            self.details_expanded.symmetric_difference_update({kind})
-            self.render_details_document(
-                focus=command,
-                animate_disclosure=kind if kind in self.details_expanded else None,
-            )
         elif command in handlers:
             handlers[command]()
 
@@ -437,7 +429,6 @@ class MonitorUI(
 
     def render(self, state):
         if (state.provider, state.region, state.revision) != (self.state.provider, self.state.region, self.state.revision):
-            self.details_expanded.clear()
             self.history_plan = self.history_kind = None
             self.history_table_expanded.clear()
         self.state = state

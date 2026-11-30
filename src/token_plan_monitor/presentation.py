@@ -140,7 +140,7 @@ def quota_display(state: MonitorViewState, now: datetime | None = None) -> Quota
         window = windows[kind]
         reset_at = window.reset_at
         reset_pending = reset_at is not None and reset_at <= now
-        reset = f"{_short_time(reset_at, now)} 重置" if reset_at and not reset_pending else ""
+        reset = reset_countdown(reset_at, now) if reset_at and not reset_pending else ""
         risk, tone = "", "neutral"
         value = f"{display_remaining(window):.1f}%"
         if reset_pending:
@@ -176,6 +176,28 @@ def quota_display(state: MonitorViewState, now: datetime | None = None) -> Quota
     return QuotaDisplay(tuple(readings), status, updated, tone, action, command,
                         command != "refresh" or not state.is_refreshing,
                         float(state.alert_threshold_percent))
+
+
+def card_shows_updated(state: MonitorViewState, display: QuotaDisplay | None = None) -> bool:
+    """Only surface timestamps on the compact card when data is stale, cached, or pending reset."""
+    display = display or quota_display(state)
+    if not display.updated:
+        return False
+    return (
+        state.status in ("stale", "error")
+        or state.snapshot_from_cache
+        or any(row.risk == "重置待确认" for row in display.readings)
+    )
+
+
+def detail_caption(row: QuotaReading, unit_label: str) -> str:
+    """Concise inline detail summary without filler strings like '未知' or '仅提供百分比'."""
+    parts = [part for part in (row.risk, row.reset) if part]
+    window = row.window
+    if window.quota is not None and window.used is not None:
+        rem_abs = max(0.0, window.quota - window.used)
+        parts.append(f"剩 {format_number(rem_abs)} / {format_number(window.quota)} {unit_label}")
+    return " · ".join(parts)
 
 
 def lowest_windows(state: MonitorViewState) -> frozenset[str]:
@@ -266,6 +288,25 @@ def format_number(value: float | None) -> str:
     if value is None:
         return "—"
     return f"{value:.3f}".rstrip("0").rstrip(".")
+
+
+def reset_countdown(value: datetime | None, now: datetime | None = None) -> str:
+    """Human-friendly countdown until ``value``, or empty string when unknown/past."""
+    if value is None:
+        return ""
+    seconds = (value - (now or datetime.now(UTC))).total_seconds()
+    if seconds <= 0:
+        return ""
+    total_minutes = int(seconds // 60)
+    if total_minutes < 1:
+        return "不到 1 分钟后重置"
+    if total_minutes < 60:
+        return f"{total_minutes} 分钟后重置"
+    total_hours, mins = divmod(total_minutes, 60)
+    if total_hours < 24:
+        return f"{total_hours} 小时 {mins} 分钟后重置" if mins else f"{total_hours} 小时后重置"
+    days, hours = divmod(total_hours, 24)
+    return f"{days} 天 {hours} 小时后重置" if hours else f"{days} 天后重置"
 
 
 def _short_time(value: datetime, now: datetime | None = None) -> str:

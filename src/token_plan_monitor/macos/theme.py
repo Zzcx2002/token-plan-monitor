@@ -217,28 +217,28 @@ HEADROOM_TICK = dynamic(
 )
 HEADROOM_THRESHOLD = dynamic(
     "headroom-threshold",
-    A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.76, 0.38, 0.04, 0.88),
-    A.NSColor.colorWithSRGBRed_green_blue_alpha_(1.00, 0.72, 0.37, 0.92),
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.76, 0.38, 0.04, 0.68),
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(1.00, 0.72, 0.37, 0.74),
 )
 HEADROOM_THRESHOLD_ACTIVE = dynamic(
     "headroom-threshold-active",
-    A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.78, 0.15, 0.12, 0.94),
-    A.NSColor.colorWithSRGBRed_green_blue_alpha_(1.00, 0.52, 0.52, 0.96),
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.78, 0.15, 0.12, 0.78),
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(1.00, 0.52, 0.52, 0.82),
 )
 HEADROOM_TIP = dynamic(
     "headroom-tip",
-    _gray(1.0, 0.92),
-    _gray(1.0, 0.95),
+    _gray(1.0, 0.80),
+    _gray(1.0, 0.84),
 )
 RING_TRACK = dynamic(
     "ring-track",
-    _gray(0.0, 0.11),
-    _gray(1.0, 0.15),
+    _gray(0.0, 0.09),
+    _gray(1.0, 0.13),
 )
 DEPLETED_TRACK = dynamic(
     "depleted-track",
-    A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.76, 0.16, 0.12, 0.14),
-    A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.98, 0.45, 0.45, 0.24),
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.76, 0.16, 0.12, 0.12),
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.98, 0.45, 0.45, 0.19),
 )
 DEPLETED_TRACK_BORDER = dynamic(
     "depleted-track-border",
@@ -257,13 +257,18 @@ HUD_BORDER = dynamic(
 )
 HUD_SLOT = dynamic(
     "hud-slot",
-    A.NSColor.colorWithSRGBRed_green_blue_alpha_(1.0, 1.0, 1.0, 0.56),
-    A.NSColor.colorWithSRGBRed_green_blue_alpha_(1.0, 1.0, 1.0, 0.06),
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(1.0, 1.0, 1.0, 0.52),
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(1.0, 1.0, 1.0, 0.065),
 )
 HUD_SLOT_ACTIVE = dynamic(
     "hud-slot-active",
-    A.NSColor.colorWithSRGBRed_green_blue_alpha_(1.0, 1.0, 1.0, 0.86),
-    A.NSColor.colorWithSRGBRed_green_blue_alpha_(1.0, 1.0, 1.0, 0.11),
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(1.0, 1.0, 1.0, 0.84),
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(1.0, 1.0, 1.0, 0.12),
+)
+HOVER_PILL = dynamic(
+    "hover-pill",
+    _gray(0.0, 0.07),
+    _gray(1.0, 0.12),
 )
 WELL_INSET = dynamic(
     "well-inset",
