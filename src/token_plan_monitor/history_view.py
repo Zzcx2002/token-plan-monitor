@@ -28,13 +28,14 @@ from .history_chart import (
     X_AXIS_HEIGHT,
     Y_AXIS_WIDTH,
     RANGE_KEYS,
+    SAMPLE_HIT_DISTANCE,
     ChartGeometry,
     build_chart,
     nearest_sample,
     x_scale,
     y_scale,
 )
-from .models import MonitorViewState, WINDOW_ORDER
+from .models import MonitorViewState
 from .presentation import (
     HISTORY_RANGE_LABELS,
     HISTORY_RESET_LABEL,
@@ -42,15 +43,22 @@ from .presentation import (
     HISTORY_TABLE_HEADERS,
     HISTORY_TABLE_TITLE,
     HISTORY_WINDOW_TITLE,
+    PLAN_LABELS,
+    WINDOW_LABELS,
     format_number,
     history_absolute_header,
     history_axis_time,
     history_chart_title,
     history_context_line,
+    history_coverage,
     history_empty_text,
+    history_plans,
     history_table_time,
     history_threshold_label,
     history_tooltip_lines,
+    history_windows,
+    quota_display,
+    remaining_percent,
 )
 from .providers import get_provider
 from .ui_graphics import (
@@ -70,7 +78,7 @@ _PANEL_CHROME_X = 2 * (14 + 12)
 _FALLBACK_PLOT_WIDTH = 360
 #: Default window height, matching the macOS history panel; taller documents
 #: scroll inside the body instead of growing the window to the screen.
-_DEFAULT_HEIGHT = 640
+_DEFAULT_HEIGHT = 500
 _MIN_BODY_HEIGHT = 220
 
 #: Chart color role -> Tk theme color key. The Tk palette has no dedicated
@@ -198,7 +206,7 @@ class HistoryChart(tk.Canvas):
             )
         self.create_text(
             gutter + plot_width, max(0, geometry.threshold_y - 14 * s),
-            text=history_threshold_label(geometry.threshold_used_percent),
+            text=history_threshold_label(geometry.threshold_percent),
             anchor="ne", font=self.caption_font, fill=role("threshold"),
             tags="threshold-label",
         )
@@ -207,7 +215,8 @@ class HistoryChart(tk.Canvas):
                 geometry.latest.queried_at, geometry.range_start,
                 geometry.range_end, plot_width,
             )
-            cy = y_scale(geometry.latest.used_percent, plot_height)
+            remaining = remaining_percent(geometry.latest.used_percent)
+            cy = y_scale(remaining, plot_height)
             self.create_oval(
                 cx - 6 * s, cy - 6 * s, cx + 6 * s, cy + 6 * s,
                 fill=role("ring"), outline="", tags="endpoint-ring",
@@ -216,7 +225,7 @@ class HistoryChart(tk.Canvas):
                 cx - 4 * s, cy - 4 * s, cx + 4 * s, cy + 4 * s,
                 fill=role("series"), outline="", tags="endpoint",
             )
-            text = f"{geometry.latest.used_percent:.1f}%"
+            text = f"{remaining:.1f}%"
             left = cx + 8 * s
             anchor = "w"
             if left + self.endpoint_font.measure(text) > gutter + plot_width:
@@ -239,7 +248,7 @@ class HistoryChart(tk.Canvas):
         """Pure readout for the crosshair position (smokes call this directly)."""
         if self.geometry is None:
             return None
-        sample = nearest_sample(self.geometry, x_plot)
+        sample = nearest_sample(self.geometry, x_plot, hit_distance=SAMPLE_HIT_DISTANCE*self.scale)
         if sample is None:
             return None
         return history_tooltip_lines(sample, self.unit_label)
@@ -249,7 +258,7 @@ class HistoryChart(tk.Canvas):
         if geometry is None:
             return
         x_plot = event.x - self._gutter
-        sample = nearest_sample(geometry, x_plot)
+        sample = nearest_sample(geometry, x_plot, hit_distance=SAMPLE_HIT_DISTANCE*self.scale)
         if sample is None or not (0 <= event.y <= geometry.plot_height):
             self.hide_tooltip()
             return
@@ -335,6 +344,13 @@ class HistoryWindow:
         self.range_buttons: dict[str, ttk.Radiobutton] = {}
         self.state: MonitorViewState = MonitorViewState()
         self.range_key = RANGE_KEYS[0]
+        self.plan: str | None = None
+        self.kind: str | None = None
+        self.plan_choices: tuple[str, ...] = ()
+        self.kind_choices: tuple[str, ...] = ()
+        self.chart_end = datetime.now(UTC)
+        self.disclosure: ttk.Button | None = None
+        self.table: ttk.Treeview | None = None
         self.table_expanded: set[str] = set()
         self.charts: dict[str, HistoryChart] = {}
         self.geometries: dict[str, ChartGeometry] = {}
@@ -361,7 +377,7 @@ class HistoryWindow:
         )
         window.protocol("WM_DELETE_WINDOW", self.close)
         window.bind("<Escape>", lambda event: self.close())
-        window.bind("<Return>", lambda event: app._request_refresh())
+        window.bind("<Return>", self._activate_shortcut)
 
         self.header = ttk.Frame(window, style="Card.TFrame")
         self.header.pack(
@@ -384,6 +400,16 @@ class HistoryWindow:
             button.pack(side="left", padx=2)
             self.range_buttons[key] = button
 
+        self.filters = ttk.Frame(self.header, style="Card.TFrame")
+        self.plan_selector = ttk.Combobox(self.filters, state="readonly", width=14)
+        self.plan_selector.bind("<<ComboboxSelected>>", self._select_plan)
+        self.kind_selector = ttk.Combobox(self.filters, state="readonly", width=9)
+        self.kind_selector.bind("<<ComboboxSelected>>", self._select_kind)
+        for index, key in enumerate(RANGE_KEYS):
+            for arrow, step in (("Left", -1), ("Right", 1)):
+                target = RANGE_KEYS[max(0, min(len(RANGE_KEYS) - 1, index + step))]
+                self.range_buttons[key].bind(f"<{arrow}>", lambda event, value=target: self._focus_range(value))
+
         self.body = ScrollableBody(window, app.colors)
         self.body.pack(fill="both", expand=True)
         self.doc = ttk.Frame(self.body.content, style="Card.TFrame")
@@ -397,7 +423,7 @@ class HistoryWindow:
         self.footer.pack(fill="x")
         self.refresh_button = ttk.Button(
             self.footer, text="立即刷新", style="Primary.TButton",
-            command=app._request_refresh,
+            command=app._quota_action,
         )
         self.refresh_button.pack(side="right")
         ttk.Button(
@@ -478,6 +504,26 @@ class HistoryWindow:
 
     def _on_range_change(self) -> None:
         self.range_key = self.range_var.get()
+        self.chart_end = datetime.now(UTC)
+        self._rebuild_document()
+
+    def _focus_range(self, value: str) -> str:
+        self.range_buttons[value].focus_set()
+        self.range_var.set(value)
+        self._on_range_change()
+        return "break"
+
+    def _activate_shortcut(self, event) -> None:
+        if not isinstance(event.widget, (ttk.Button, ttk.Radiobutton, ttk.Combobox, ttk.Treeview)):
+            self.app._quota_action()
+
+    def _select_plan(self, event) -> None:
+        self.plan = self.plan_choices[self.plan_selector.current()]
+        self.kind = None
+        self.render(self.state)
+
+    def _select_kind(self, event) -> None:
+        self.kind = self.kind_choices[self.kind_selector.current()]
         self._rebuild_document()
 
     def _plot_width(self) -> float:
@@ -492,55 +538,88 @@ class HistoryWindow:
 
     # ---------------------------------------------------------------- render
     def render(self, state: MonitorViewState) -> None:
+        if (state.provider, state.region, state.revision) != (
+                self.state.provider, self.state.region, self.state.revision):
+            self.plan = self.kind = None
+            self.table_expanded.clear()
         self.state = state
         if not self._laid_out or self.window is None:
             return
         self.window.title(f"{state.provider_label} · {HISTORY_WINDOW_TITLE}")
+        self.chart_end = datetime.now(UTC)
+        self.plan_choices = history_plans(state)
+        plan = self.plan if self.plan in self.plan_choices else self.plan_choices[0] if self.plan_choices else None
+        self.kind_choices = history_windows(state, plan)
+        if self.kind not in self.kind_choices:
+            self.kind = self.kind_choices[0] if self.kind_choices else None
+        for selector, choices, selected, labels in (
+                (self.plan_selector, self.plan_choices, plan, PLAN_LABELS),
+                (self.kind_selector, self.kind_choices, self.kind, WINDOW_LABELS)):
+            selector.configure(values=[labels.get(item, item) for item in choices])
+            if selected:
+                selector.current(choices.index(selected))
+            if len(choices) > 1:
+                selector.pack(side="left", padx=(0, 8))
+            else:
+                selector.pack_forget()
+        if len(self.plan_choices) > 1 or len(self.kind_choices) > 1:
+            self.filters.pack(anchor="w", pady=(6, 0))
+        else:
+            self.filters.pack_forget()
         if self.context_label is not None:
-            self.context_label.configure(text=history_context_line(state))
+            self.context_label.configure(text=history_context_line(state, plan))
         if self.refresh_button is not None:
+            display = quota_display(state)
             self.refresh_button.configure(
-                text="正在刷新…" if state.is_refreshing else "立即刷新",
-                state="disabled" if state.is_refreshing else "normal",
+                text=display.action, state="normal" if display.action_enabled else "disabled",
             )
         self._rebuild_document()
 
-    def _rebuild_document(self) -> None:
+    def _rebuild_document(self, *, focus_disclosure: bool = False) -> None:
         if self.doc is None or self.window is None or not self._laid_out:
             return
         self._resize_after = None
         self._scroll_fraction = self.body.canvas.yview()[0]
+        focus = self.window.focus_get()
+        focus_disclosure = focus_disclosure or (self.disclosure is not None and focus == self.disclosure)
+        old_table = self.table
+        selected = old_table.selection() if old_table is not None else ()
+        table_scroll = old_table.yview()[0] if old_table is not None else 0
+        self.disclosure = self.table = None
         for child in self.doc.winfo_children():
             child.destroy()
         self.charts = {}
         self.geometries = {}
         self._configure_treeview_style()
         state = self.state
-        snapshot = state.snapshot
-        if snapshot is None:
+        if state.error and state.status in ("stale", "error"):
+            ttk.Label(self.doc, text=state.error, style="Warning.TLabel",
+                      wraplength=self.app.px(375)).pack(anchor="w", pady=(0, self.app.px(6)))
+        kind = self.kind
+        if kind is None:
             self._empty_panel(history_empty_text(state, "no_history"))
             self._restore_scroll()
             return
-        now = (
-            state.last_attempt_at
-            or snapshot.queried_at
-            or datetime.now(UTC)
-        )
         unit_label = get_provider(state.provider).unit_label
-        present = {window.kind for window in snapshot.windows}
+        plan = self.plan if self.plan in self.plan_choices else self.plan_choices[0]
         plot_width = self._plot_width()
         self._last_plot_width = plot_width
         plot_height = round(PLOT_HEIGHT * dpi_scale(self.window))
-        for kind in WINDOW_ORDER:
-            if kind not in present:
-                continue
-            geometry = build_chart(
-                state.history, kind, now=now, range_key=self.range_key,
-                plot_width=plot_width, plot_height=plot_height,
-                alert_threshold_percent=state.alert_threshold_percent,
-            )
-            self.geometries[kind] = geometry
-            self._kind_panel(kind, geometry, unit_label)
+        geometry = build_chart(
+            state.history, kind, now=self.chart_end, range_key=self.range_key,
+            plot_width=plot_width, plot_height=plot_height,
+            alert_threshold_percent=state.alert_threshold_percent, plan_type=plan)
+        self.geometries[kind] = geometry
+        self._kind_panel(kind, geometry, unit_label)
+        if self.table is not None and old_table is not None:
+            if selected and self.table.exists(selected[0]):
+                self.table.selection_set(selected[0])
+                self.table.focus(selected[0])
+            self.table.yview_moveto(table_scroll)
+            if focus == old_table:
+                self.table.focus_set()
+        if focus_disclosure and self.disclosure is not None:
+            self.disclosure.focus_set()
         self._restore_scroll()
 
     def _empty_panel(self, text: str) -> None:
@@ -569,13 +648,10 @@ class HistoryWindow:
         content = panel.content
         ttk.Label(
             content, text=history_chart_title(kind), style="Section.TLabel",
-        ).pack(anchor="w", pady=(0, 8))
+        ).pack(anchor="w", pady=(0, 4))
+        note = history_coverage(geometry) if self.state.history else history_empty_text(self.state, "no_history")
+        ttk.Label(content, text=note, style="CardMuted.TLabel").pack(anchor="w", pady=(0, 8))
         if geometry.empty_reason == "no_history":
-            ttk.Label(
-                content,
-                text=history_empty_text(self.state, "no_history"),
-                style="CardMuted.TLabel",
-            ).pack(anchor="w")
             return
         chart = HistoryChart(content, app.colors, app.font_family)
         chart.pack(anchor="w", fill="x")
@@ -587,12 +663,13 @@ class HistoryWindow:
                 style="CardMuted.TLabel",
             ).pack(anchor="w", pady=(6, 0))
         expanded = kind in self.table_expanded
-        ttk.Button(
+        self.disclosure = ttk.Button(
             content,
             text=HISTORY_TABLE_COLLAPSE if expanded else HISTORY_TABLE_TITLE,
             style="Secondary.TButton",
             command=lambda chosen=kind: self._toggle_table(chosen),
-        ).pack(anchor="w", pady=(8, 0))
+        )
+        self.disclosure.pack(anchor="w", pady=(8, 0))
         if expanded:
             self._build_table(content, geometry, unit_label)
 
@@ -601,34 +678,35 @@ class HistoryWindow:
             self.table_expanded.discard(kind)
         else:
             self.table_expanded.add(kind)
-        self._rebuild_document()
+        self._rebuild_document(focus_disclosure=True)
 
     def _build_table(
         self, parent: tk.Misc, geometry: ChartGeometry, unit_label: str
     ) -> None:
-        columns = ["time", "percent"]
-        titles = {
-            "time": HISTORY_TABLE_HEADERS["time"],
-            "percent": HISTORY_TABLE_HEADERS["percent"],
-        }
+        columns = ["time", "remaining", "percent"]
+        titles = dict(HISTORY_TABLE_HEADERS)
         if geometry.has_absolute:
             columns.append("absolute")
             titles["absolute"] = history_absolute_header(unit_label)
         holder = ttk.Frame(parent, style="Card.TFrame")
         holder.pack(anchor="w", fill="x", pady=(8, 0))
-        # The viewport caps at twelve rows but the Treeview keeps every row
-        # reachable by scrolling -- the table exists so no value is gated.
         table = ttk.Treeview(
             holder, columns=columns, show="headings",
-            height=min(12, max(1, len(geometry.rows))),
-            style="History.Treeview",
+            height=min(8, len(geometry.samples)),
+            style="History.Treeview", takefocus=True,
         )
+        self.table = table
         for key in columns:
             table.heading(key, text=titles[key])
-            table.column(key, width=140 if key == "time" else 100, anchor="w")
-        for row in geometry.rows:
+            table.column(key, width=self.app.px(98 if key == "time" else 72), anchor="w")
+        seen = {}
+        for row in reversed(geometry.samples):
+            stamp = row.queried_at.isoformat()
+            count = seen.get(stamp, 0)
+            seen[stamp] = count + 1
             values = [
                 history_table_time(row.queried_at),
+                f"{remaining_percent(row.used_percent):.1f}%",
                 f"{row.used_percent:.1f}%",
             ]
             if "absolute" in columns:
@@ -638,11 +716,11 @@ class HistoryWindow:
                     values.append(
                         f"{format_number(row.used)} / {format_number(row.quota)}"
                     )
-            table.insert("", "end", values=values)
+            table.insert("", "end", iid=f"{geometry.kind}:{stamp}:{count}", values=values)
         scrollbar = ttk.Scrollbar(holder, orient="vertical", command=table.yview)
         table.configure(yscrollcommand=scrollbar.set)
         table.pack(side="left", fill="x", expand=True)
-        if len(geometry.rows) > 12:
+        if len(geometry.samples) > 8:
             scrollbar.pack(side="right", fill="y")
 
     def _configure_treeview_style(self) -> None:
@@ -668,6 +746,8 @@ class HistoryWindow:
     def _restore_scroll(self) -> None:
         if self.window is None:
             return
+        if self._scroll_after is not None:
+            self.window.after_cancel(self._scroll_after)
         fraction = self._scroll_fraction
 
         def apply() -> None:

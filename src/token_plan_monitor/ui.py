@@ -15,20 +15,24 @@ import pystray
 
 from . import claude_code
 from .assets import make_tray_icon
-from .appearance import (AppearancePreferences, LIGHT, THEME_LABELS, resolve_theme,
-                         installed_fonts, OUTER_PADDING, SECTION_GAP, ROW_PADDING)
+from .appearance import (
+    DETAIL_RING_SIZE, DETAIL_RING_STROKE, LIGHT, OUTER_PADDING, RING_CARD_FONTS, RING_DETAIL_FONTS,
+    RING_DETAIL_INFO_GAP, RING_DETAIL_INFO_MIN_WIDTH, RING_DETAIL_MAX_HEIGHT, RING_DETAIL_PERIOD_WIDTH,
+    RING_DETAIL_ROW_HEIGHT, RING_DETAIL_VALUE_WIDTH, RING_GAP, THEME_LABELS,
+    AppearancePreferences, installed_fonts, resolve_theme,
+)
 from .claude_code import ClaudeConfigError
 from .desktop_widget import DesktopWidget
 from .history_view import HistoryWindow
-from .model_catalog import fetch_model_ids, merge_model_options
-from .ui_graphics import (RoundedPanel, RoundedProgress, ScrollableBody, Tooltip, dpi_scale, window_work_area,
-                          install_window_effects, apply_window_effects, configure_rounded_buttons)
+from .model_catalog import catalog_origin, fetch_model_ids, merge_model_options, official_catalog
+from .ui_graphics import (
+    QuotaRing, RoundedPanel, RoundedProgress, ScrollableBody, Tooltip, apply_window_effects,
+    configure_rounded_buttons, dpi_scale, install_window_effects, window_work_area,
+)
 from .models import (
     ClaudeProviderPrefs,
     MonitorViewState,
     QueryError,
-    QuotaWindow,
-    WindowTrend,
     provider_label,
 )
 from .monitor import UsageMonitor
@@ -37,15 +41,16 @@ from .providers import get_provider
 from .settings_rules import resolve_claude_seed
 from .settings_view import SettingsDialog
 from .presentation import (
-    PLAN_LABELS,
     WINDOW_LABELS,
+    QuotaReading,
     alert_notification,
+    card_title,
+    display_remaining,
     format_datetime as _format_datetime,
     format_number as _format_number,
     menu_context_line,
     menu_window_line,
-    state_tone,
-    status_text as presentation_status_text,
+    quota_display,
     trend_line,
     tray_tooltip,
 )
@@ -72,13 +77,16 @@ class MonitorUI:
         self._events: queue.Queue[tuple[str, Any]] = queue.Queue()
         self._closing = False
         self._state = MonitorViewState()
-        self._layout_key: tuple[Any, ...] | None = None
+        self._display = quota_display(self._state)
+        self._display_second = None
         self._menu_key: tuple[Any, ...] | None = None
         self._popup_positioned = False
-        self.theme_mode = storage.load_appearance().theme
+        appearance = storage.load_appearance()
+        self.theme_mode = appearance.theme
+        self.quota_style = appearance.quota_style
         self.theme = resolve_theme(self.theme_mode)
         self.colors = dict(self.theme.colors)
-        self._details_expanded = False
+        self._details_expanded: set[str] = set()
         self._settings_dialog: SettingsDialog | None = None
         self._theme_poll_after = None
         self._tooltips = []
@@ -121,7 +129,6 @@ class MonitorUI:
         self.empty_frame: tk.Frame | None = None
         self.empty_title_label: ttk.Label | None = None
         self.empty_text_label: ttk.Label | None = None
-        self.empty_action_button: ttk.Button | None = None
         self.refresh_button: ttk.Button | None = None
         self.rows: dict[str, dict[str, Any]] = {}
         self.settings_window: tk.Toplevel | None = None
@@ -203,6 +210,9 @@ class MonitorUI:
             background=self.colors["card"],
             foreground=self.colors["warning"],
         )
+        style.configure("ErrorRemaining.TLabel", font=(self.latin_font, 18, "bold"),
+                        background=self.colors["card"], foreground=self.colors["error"])
+        style.configure("CardError.TLabel", background=self.colors["card"], foreground=self.colors["error"])
         style.configure(
             "EmptyTitle.TLabel",
             font=(self.font_family, 12, "bold"),
@@ -221,7 +231,7 @@ class MonitorUI:
             foreground=self.colors["accent_active"],
             padding=(12, 8),
         )
-        style.configure("TButton", padding=(self.px(14), self.px(7)), borderwidth=0, focusthickness=2)
+        style.configure("TButton", padding=(self.px(12), self.px(8)), borderwidth=0, focusthickness=2)
         style.configure("Toolbar.TButton",padding=(self.px(6),self.px(4)),font=("Segoe UI Symbol",12),
                         background=self.colors["surface"],foreground=self.colors["text"])
         style.configure(
@@ -252,13 +262,15 @@ class MonitorUI:
             background=[("pressed", self.colors["pressed"]), ("active", self.colors["hover"])],
         )
         configure_rounded_buttons(style, self.theme)
+        self._configure_ring_styles(style)
         style.configure("TEntry", fieldbackground=self.colors["card"], padding=self.px(9),
-                        bordercolor=self.colors["border"], lightcolor=self.colors["border"],
-                        darkcolor=self.colors["border"], foreground=self.colors["text"],
+                        bordercolor=self.colors["muted"], lightcolor=self.colors["muted"],
+                        darkcolor=self.colors["muted"], foreground=self.colors["text"],
                         insertcolor=self.colors["text"])
         style.map("TEntry", bordercolor=[("focus", self.colors["accent"])],
                   lightcolor=[("focus", self.colors["accent"])],
                   darkcolor=[("focus", self.colors["accent"])])
+        style.configure("TCombobox", padding=(self.px(6), self.px(7)))
 
         style.configure("FieldError.TLabel",background=self.colors["card"],foreground=self.colors["error"])
         style.configure("Theme.TRadiobutton",background=self.colors["card"],foreground=self.colors["text"],
@@ -271,8 +283,21 @@ class MonitorUI:
         style.map("Card.TCheckbutton",background=[("active",self.colors["hover"])],
                   foreground=[("selected",self.colors["accent"])])
 
+    def _configure_ring_styles(self, style: ttk.Style) -> None:
+        sizes = RING_DETAIL_FONTS
+        style.configure("RingDetail.Title.TLabel", font=(self.font_family, -self.px(sizes.title), "bold"))
+        style.configure("RingDetail.Section.TLabel", font=(self.font_family, -self.px(sizes.period)))
+        for label in ("Muted", "Error", "Warning", "CardMuted", "CardWarning", "CardError"):
+            style.configure(f"RingDetail.{label}.TLabel", font=(self.font_family, -self.px(sizes.caption)))
+        for label in ("Remaining", "WarningRemaining", "ErrorRemaining"):
+            style.configure(f"RingDetail.{label}.TLabel", font=(self.latin_font, -self.px(sizes.value), "bold"))
+        for button, size in (("RingDetail.Primary", sizes.action), ("RingDetail.Secondary", sizes.action),
+                             ("RingCard.Primary", RING_CARD_FONTS.action)):
+            style.configure(f"{button}.TButton", font=(self.font_family, -self.px(size)),
+                            padding=(self.px(10), self.px(4)))
+
     def _set_theme(self, mode: str, *, persist: bool = False) -> None:
-        preferences=AppearancePreferences(mode)
+        preferences = AppearancePreferences(mode, self.quota_style)
         if persist:
             self.storage.save_appearance(preferences)
             if self._settings_dialog is not None:
@@ -321,14 +346,22 @@ class MonitorUI:
             self.desktop_widget.set_theme(self.colors,self.theme.shadow_opacity)
         self._render_state(self._state)
 
+    def _set_quota_style(self, style: str) -> None:
+        if style == self.quota_style:
+            return
+        self.quota_style = style
+        if self.desktop_widget is not None:
+            self.desktop_widget.set_quota_style(style)
+        if self.popup is not None:
+            self._style_popup()
+            self._render_popup()
+
     def _poll_theme(self) -> None:
         self._theme_poll_after=None
         if self._closing:
             return
         if self.theme_mode=="system":
             self._set_theme("system")
-        if self.updated_label is not None and self._state.snapshot is not None:
-            self.updated_label.configure(text=self._updated_text(self._state.snapshot.queried_at))
         self._theme_poll_after=self.root.after(2000,self._poll_theme)
 
     def _show_theme_menu(self) -> None:
@@ -349,11 +382,13 @@ class MonitorUI:
         finally:
             menu.grab_release()
 
-    def _toggle_details(self) -> None:
-        self._details_expanded=not self._details_expanded
-        self.details_button.configure(text="▾ 收起详情" if self._details_expanded else "▸ 展开详情")
+    def _toggle_details(self, kind: str | None = None) -> None:
+        if kind is None:
+            kinds = {row.kind for row in self._display.readings}
+            self._details_expanded = set() if kinds <= self._details_expanded else kinds
+        else:
+            self._details_expanded.symmetric_difference_update({kind})
         self._render_state(self._state)
-        self._fit_popup()
 
     def run(self) -> None:
         self.monitor.start()
@@ -383,23 +418,18 @@ class MonitorUI:
             self.storage,
             on_open=self.show_popup,
             on_refresh=self._request_refresh,
-            on_settings=self.open_settings,
+            on_settings=lambda: self.open_settings("account"),
             on_exit=self.shutdown,
             on_preferences_changed=self._on_widget_preferences_changed,
             colors=self.colors,
             font_family=self.font_family,
             shadow_opacity=self.theme.shadow_opacity,
+            quota_style=self.quota_style,
         )
 
     def _create_tray_menu(self) -> pystray.Menu:
-        def has_snapshot(item: Any) -> bool:
-            return self._state.snapshot is not None
-
-        def window_text(kind: str) -> Any:
-            return lambda item: menu_window_line(self._state, kind)
-
-        def refresh_enabled(item: Any) -> bool:
-            return self._state.status != "unconfigured" and not self._state.is_refreshing
+        def window_text(kind: str) -> str:
+            return next((menu_window_line(row) for row in self._display.readings if row.kind == kind), "")
 
         def widget_checked(item: Any) -> bool:
             return self.desktop_widget.visible if self.desktop_widget else True
@@ -409,14 +439,14 @@ class MonitorUI:
 
         return pystray.Menu(
             pystray.MenuItem(
-                lambda item: menu_context_line(self._state), None, enabled=False
+                lambda item: menu_context_line(self._state, self._display), None, enabled=False
             ),
             *(
                 pystray.MenuItem(
-                    window_text(kind),
+                    lambda item, chosen=kind: window_text(chosen),
                     None,
                     enabled=False,
-                    visible=has_snapshot,
+                    visible=lambda item, chosen=kind: bool(window_text(chosen)),
                 )
                 for kind in WINDOW_LABELS
             ),
@@ -431,9 +461,9 @@ class MonitorUI:
                 self._tray_command("history"),
             ),
             pystray.MenuItem(
-                "立即刷新",
-                self._tray_command("refresh"),
-                enabled=refresh_enabled,
+                lambda item: self._display.action,
+                self._tray_command("quota-action"),
+                enabled=lambda item: self._display.action_enabled,
             ),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(
@@ -458,11 +488,10 @@ class MonitorUI:
         if self.icon is None:
             return
         key = (
-            tray_tooltip(self._state),
-            menu_context_line(self._state),
-            *(menu_window_line(self._state, kind) for kind in WINDOW_LABELS),
-            self._state.status,
-            self._state.is_refreshing,
+            tray_tooltip(self._state, self._display),
+            menu_context_line(self._state, self._display),
+            self._display.action,
+            self._display.action_enabled,
             self.desktop_widget.visible if self.desktop_widget else True,
             self.desktop_widget.topmost if self.desktop_widget else True,
         )
@@ -483,14 +512,17 @@ class MonitorUI:
             while True:
                 command, payload = self._events.get_nowait()
                 if command == "state":
-                    self._state = payload
                     self._render_state(payload)
+                    if self._settings_dialog is not None:
+                        self._settings_dialog.update_account_query(payload)
                 elif command == "show":
                     self.show_popup()
                 elif command == "history":
                     self.open_history()
                 elif command == "refresh":
                     self._request_refresh()
+                elif command == "quota-action":
+                    self._quota_action()
                 elif command == "settings":
                     self.open_settings()
                 elif command == "toggle_widget" and self.desktop_widget is not None:
@@ -502,13 +534,20 @@ class MonitorUI:
                     return
         except queue.Empty:
             pass
+        now = datetime.now(UTC)
+        second = int(now.timestamp())
+        if second != self._display_second:
+            self._display_second = second
+            display = quota_display(self._state, now)
+            if display != self._display:
+                self._render_state(self._state)
         self._drain_model_catalog()
         self.root.after(100, self._process_events)
 
     def _create_popup(self) -> None:
         popup=tk.Toplevel(self.root)
         popup.withdraw()
-        popup.title("火山方舟订阅容量")
+        popup.title("套餐用量")
         popup.configure(background=self.colors["surface"])
         popup.resizable(True,True)
         popup.protocol("WM_DELETE_WINDOW",popup.withdraw)
@@ -517,7 +556,7 @@ class MonitorUI:
         self._apply_icon(popup)
         install_window_effects(popup,self.colors["surface"])
         self.popup=popup
-        self.popup_geometry=WindowGeometry(popup,self.storage,"popup",(360,220))
+        self.popup_geometry=WindowGeometry(popup,self.storage,"popup",(360,340))
         popup._geometry=self.popup_geometry
         popup._chrome=WindowChrome(popup,"订阅用量",self.colors,self.font_family,popup.withdraw)
         self.popup_body=ScrollableBody(popup,self.colors)
@@ -526,18 +565,21 @@ class MonitorUI:
         header=popup._chrome.actions
         self.theme_button=ttk.Button(header,text="◐",style="Toolbar.TButton",width=2,command=self._show_theme_menu)
         self.theme_button.pack(side="left")
-        settings_button=ttk.Button(header,text="⚙",style="Toolbar.TButton",width=2,command=self.open_settings)
-        settings_button.pack(side="left")
-        for widget,text in ((self.theme_button,"切换外观：浅色、深色或跟随系统"),(settings_button,"打开设置")):
-            self._tooltips.append(Tooltip(widget,text,lambda:self.colors))
-        self.plan_label=ttk.Label(container,text="Agent Plan / Coding Plan",style="Plan.TLabel",
-                                  wraplength=round(240*dpi_scale(popup)))
+        self.popup_secondary_buttons = (
+            ttk.Button(header, text="用量历史", command=self.open_history),
+            ttk.Button(header, text="设置", command=self.open_settings),
+        )
+        for button in self.popup_secondary_buttons:
+            button.pack(side="left", padx=2)
+        self._tooltips.append(Tooltip(self.theme_button,"切换外观：浅色、深色或跟随系统",lambda:self.colors))
+        self.plan_label=ttk.Label(container,text="",style="Title.TLabel",wraplength=self.px(292))
         self.plan_label.pack(anchor="w")
         self.header_status_label=ttk.Label(container,text="",style="Muted.TLabel")
         self.header_status_label.pack(anchor="w",pady=(8,0))
-        self.status_label=ttk.Label(container,text="",wraplength=round(360*dpi_scale(popup)),justify="left")
+        self.status_label=ttk.Label(container,text="",justify="left")
         self.content_frame=ttk.Frame(container)
-        self.content_frame.pack(fill="both",expand=True,pady=(SECTION_GAP,0))
+        self.content_frame.pack(fill="both",expand=True,pady=(6,0))
+        self.error_details = ttk.Label(container, wraplength=self.px(290), justify="left")
         self.quota_frame=ttk.Frame(self.content_frame)
         self._create_quota_cards(self.quota_frame)
         self._create_empty_panel(self.content_frame)
@@ -545,42 +587,47 @@ class MonitorUI:
         self.popup_footer.pack(fill="x")
         self.updated_label=ttk.Label(self.popup_footer,text="尚未更新",style="Muted.TLabel")
         self.updated_label.pack(side="left")
-        self.refresh_button=ttk.Button(self.popup_footer,text="刷新",style="Primary.TButton",command=self._request_refresh)
+        self.refresh_button=ttk.Button(self.popup_footer,text="刷新",style="Primary.TButton",command=self._quota_action)
         self.refresh_button.pack(side="right")
+        self._style_popup()
+
+    def _style_popup(self) -> None:
+        prefix = "RingDetail." if self.quota_style == "ring" else ""
+        self.plan_label.configure(style=f"{prefix}Title.TLabel")
+        self.updated_label.configure(style=f"{prefix}Muted.TLabel")
+        self.refresh_button.configure(style=f"{prefix}Primary.TButton")
+        for button in self.popup_secondary_buttons:
+            button.configure(style=f"{prefix}Secondary.TButton")
 
     def _create_quota_cards(self,parent:ttk.Frame) -> None:
         self.quota_panel=RoundedPanel(parent,radius=14,fill=self.colors["card"],
             outline=self.colors["border"],background=self.colors["surface"],padding=(9,3))
         self.quota_panel.pack(fill="x")
-        for kind in ("five_hour","weekly","monthly"):
-            frame=ttk.Frame(self.quota_panel.content,style="Card.TFrame",padding=(self.px(8),self.px(ROW_PADDING)))
-            frame.columnconfigure(0,weight=1)
-            ttk.Label(frame,text=WINDOW_LABELS[kind],style="Section.TLabel").grid(row=0,column=0,sticky="w")
-            remaining=ttk.Label(frame,text="—",style="Remaining.TLabel")
-            remaining.grid(row=0,column=1,sticky="e")
-            progress=RoundedProgress(frame,background=self.colors["card"],trough=self.colors["trough"],
-                                     height=max(4,round(5*dpi_scale(parent))))
-            progress.grid(row=1,column=0,columnspan=2,sticky="ew",pady=(self.px(5),self.px(6)))
-            reset=ttk.Label(frame,text="重置时间暂无",style="CardMuted.TLabel",
-                            wraplength=round(320*dpi_scale(parent)))
-            reset.grid(row=2,column=0,columnspan=2,sticky="w")
-            details=ttk.Frame(frame,style="Card.TFrame")
-            used=ttk.Label(details,text="",style="CardMuted.TLabel")
-            used.pack(anchor="w")
-            absolute=ttk.Label(details,text="",style="CardMuted.TLabel",
-                               wraplength=round(320*dpi_scale(parent)),justify="left")
-            absolute.pack(anchor="w",pady=(4,0))
-            full_reset=ttk.Label(details,text="",style="CardMuted.TLabel")
-            full_reset.pack(anchor="w",pady=(4,0))
-            trend=ttk.Label(details,text="",style="CardMuted.TLabel",
-                            wraplength=round(320*dpi_scale(parent)),justify="left")
-            trend.pack(anchor="w",pady=(4,0))
-            separator=tk.Frame(self.quota_panel.content,bg=self.colors["border"],height=1)
-            self.rows[kind]={"frame":frame,"remaining":remaining,"used":used,"progress":progress,
-                              "absolute":absolute,"reset":reset,"full_reset":full_reset,
-                              "trend":trend,"details":details,"separator":separator}
-        self.details_button=ttk.Button(parent,text="▸ 展开详情",style="Secondary.TButton",command=self._toggle_details)
-        self.details_button.pack(anchor="w",pady=(SECTION_GAP,0))
+        for kind in WINDOW_LABELS:
+            frame = ttk.Frame(self.quota_panel.content, style="Card.TFrame", padding=(self.px(8), self.px(4)))
+            frame.columnconfigure(2, weight=1)
+            period = ttk.Label(frame, text=WINDOW_LABELS[kind], style="Section.TLabel")
+            period.grid(row=0, column=0, sticky="w", padx=(0, self.px(12)))
+            ring = QuotaRing(frame, self.px(DETAIL_RING_SIZE), self.px(DETAIL_RING_STROKE), self.colors["card"])
+            ring.grid(row=0, column=1, padx=(0, self.px(RING_GAP)))
+            ring.grid_remove()
+            remaining = ttk.Label(frame, text="", style="Remaining.TLabel")
+            remaining.grid(row=0, column=2, sticky="w")
+            disclosure = ttk.Button(frame, text="展开", style="Secondary.TButton",
+                                    command=lambda chosen=kind: self._toggle_details(chosen))
+            disclosure.grid(row=0, column=4, sticky="e")
+            summary = ttk.Label(frame, text="", style="CardMuted.TLabel", wraplength=self.px(268), justify="left")
+            summary.grid(row=1, column=0, columnspan=5, sticky="w")
+            progress = RoundedProgress(frame, background=self.colors["card"], trough=self.colors["trough"],
+                                       height=self.px(3))
+            progress.grid(row=2, column=0, columnspan=5, sticky="ew", pady=(self.px(4), 0))
+            details = ttk.Label(frame, text="", style="CardMuted.TLabel", wraplength=self.px(268), justify="left")
+            widgets = {"frame": frame, "period": period, "remaining": remaining, "summary": summary,
+                       "progress": progress, "ring": ring, "details": details, "disclosure": disclosure,
+                       "style": "default"}
+            self.rows[kind] = widgets
+            frame.bind("<Configure>", lambda event, row=widgets: self._layout_ring_summary(row, event.width), add=True)
+        self._visible_quota_kinds = None
 
     def _create_empty_panel(self, parent: ttk.Frame) -> None:
         panel = RoundedPanel(
@@ -607,13 +654,11 @@ class MonitorUI:
             justify="left",
         )
         self.empty_text_label.pack(anchor="w", fill="x", pady=(7, 14))
-        self.empty_action_button = ttk.Button(
-            frame,
-            text="去设置",
-            style="Primary.TButton",
-            command=self.open_settings,
-        )
-        self.empty_action_button.pack(anchor="w")
+    def _quota_action(self) -> None:
+        if self._display.command == "check-credentials":
+            self.open_settings("account")
+        else:
+            self._request_refresh()
 
     def _request_refresh(self) -> None:
         if self._state.status != "unconfigured" and not self._state.is_refreshing:
@@ -637,10 +682,9 @@ class MonitorUI:
         self.popup.focus_force()
 
     def _fit_popup(self) -> None:
-        if self.popup is None:
+        if self.popup is None or self.popup_geometry.initialized:
             return
-        if self.popup_geometry.initialized:
-            return
+        use_rings = self.quota_style == "ring"
         self.popup.update_idletasks()
         scale=dpi_scale(self.popup)
         width=max(round(POPUP_WIDTH*scale),self.popup_body.content.winfo_reqwidth())
@@ -648,148 +692,89 @@ class MonitorUI:
         width=min(width,right-left-40)
         footer=self.popup_footer.winfo_reqheight()+self.popup._chrome.header.winfo_reqheight()+self.px(8)
         available=max(180,bottom-top-70-footer)
+        if use_rings:
+            available = min(available, self.px(RING_DETAIL_MAX_HEIGHT) - footer)
         height=self.popup_body.fit(available)+footer
         self._popup_size=(width,height)
         self.popup_geometry.fit((width,height))
 
     def _render_state(self, state: MonitorViewState) -> None:
+        if (state.provider, state.region, state.revision) != (
+                self._state.provider, self._state.region, self._state.revision):
+            self._details_expanded.clear()
+        self._state = state
+        display = self._display = quota_display(state)
         if self.desktop_widget is not None:
-            self.desktop_widget.render(state)
+            self.desktop_widget.render(state, display)
         if self.icon is not None:
-            self.icon.icon = make_tray_icon(state_tone(state))
-            self.icon.title = tray_tooltip(state)
+            self.icon.icon = make_tray_icon(display.tone)
+            self.icon.title = tray_tooltip(state, display)
             self._update_tray_menu()
         if self.history is not None and self.history.window is not None:
             self.history.render(state)
+        self._render_popup()
+
+    def _render_popup(self) -> None:
         if self.plan_label is None or self.content_frame is None:
             return
-        snapshot = state.snapshot
-        plan_text = (
-            snapshot.plan_name or PLAN_LABELS.get(snapshot.plan_type, snapshot.plan_type)
-            if snapshot
-            else "火山方舟 Agent Plan / Coding Plan"
-        )
-        self.plan_label.config(text=plan_text)
-        status_text = presentation_status_text(state)
-        status_style = (
-            "Error.TLabel"
-            if state.status == "error"
-            else "Warning.TLabel"
-            if state.status == "stale"
-            else "Success.TLabel"
-            if state.status == "ok" and not state.is_refreshing
-            else "Muted.TLabel"
-        )
-        self.header_status_label.config(text="" if state.status=="ok" and not state.is_refreshing else status_text, style=status_style)
-        if state.status=="ok" and not state.is_refreshing:
+        state, display = self._state, self._display
+        self.plan_label.config(text=card_title(state))
+        status_style = {"error": "Error.TLabel", "warning": "Warning.TLabel"}.get(display.tone, "Muted.TLabel")
+        if self.quota_style == "ring":
+            status_style = "RingDetail." + status_style
+        self.header_status_label.config(text=display.status, style=status_style)
+        if display.status == "数据正常":
             self.header_status_label.pack_forget()
         else:
-            self.header_status_label.pack(before=self.content_frame,anchor="w",pady=(8,0))
-
-        banner_text = ""
-        banner_style = "WarningBanner.TLabel"
-        if state.is_refreshing and snapshot:
-            banner_text = "正在刷新，当前显示上次成功查询的数据。"
-            banner_style = "InfoBanner.TLabel"
-        elif state.status == "stale" or (state.error and snapshot):
-            banner_text = f"数据可能过期 · {state.error or '请检查网络后重试'}"
-        if banner_text:
-            self.status_label.config(text=banner_text, style=banner_style)
-            self.status_label.pack(
-                before=self.content_frame, fill="x", pady=(12, 0)
-            )
+            self.header_status_label.pack(before=self.content_frame, anchor="w", pady=(4, 0))
+        if state.error:
+            reason = " ".join(state.error.split())
+            brief = reason if len(reason) <= 24 else reason[:24] + "…"
+            self.status_label.configure(text=brief, style=status_style)
+            self.status_label.pack(before=self.content_frame, fill="x", pady=(4, 0))
+            if brief != state.error:
+                self.error_details.configure(text=state.error, style=status_style)
+                self.error_details.pack(fill="x", pady=(self.px(8), 0))
+            else:
+                self.error_details.pack_forget()
         else:
             self.status_label.pack_forget()
-        self.updated_label.config(
-            text=(
-                self._updated_text(snapshot.queried_at)
-                if snapshot
-                else "尚未更新"
-            )
-        )
-
-        windows = {window.kind: window for window in snapshot.windows} if snapshot else {}
-        visible_kinds = tuple(kind for kind in WINDOW_LABELS if kind in windows)
+            self.error_details.pack_forget()
+        self.updated_label.config(text=display.updated)
+        self.refresh_button.config(text=display.action, state="normal" if display.action_enabled else "disabled")
         unit = get_provider(state.provider).unit_label
-        trends = {item.kind: item for item in state.trends}
-        for kind, row in self.rows.items():
-            window = windows.get(kind)
-            if window is not None:
-                self._render_window(row, window, unit, state.alert_threshold_percent,
-                                    trends.get(kind))
-
-        empty_key: tuple[str, str, str] | None = None
-        if not visible_kinds:
-            empty_key = self._render_empty_state(state)
-        self._set_popup_layout(bool(visible_kinds), visible_kinds)
-        layout_key = (
-            bool(visible_kinds),
-            visible_kinds,
-            plan_text,
-            banner_text,
-            empty_key,
-        )
-        self._layout_key = layout_key
-        self._fit_popup()
-
-        refresh_disabled = state.status == "unconfigured" or state.is_refreshing
-        self.refresh_button.config(
-            text="刷新中…" if state.is_refreshing else "刷新",
-            state="disabled" if refresh_disabled else "!disabled",
-        )
-
-    def _set_popup_layout(self,has_quota:bool,visible_kinds:tuple[str,...]) -> None:
-        if has_quota:
-            self.empty_frame.pack_forget()
-            self.quota_frame.pack(fill="x")
-            for kind in WINDOW_LABELS:
-                row=self.rows[kind]
-                row["frame"].pack_forget()
-                row["separator"].pack_forget()
-                if kind in visible_kinds:
-                    row["frame"].pack(fill="x")
-        else:
-            self.quota_frame.pack_forget()
-            self.empty_frame.pack(fill="x")
-
-    def _render_empty_state(self, state: MonitorViewState) -> tuple[str, str, str]:
+        for reading in display.readings:
+            self._render_window(self.rows[reading.kind], reading, unit)
+        kinds = tuple(reading.kind for reading in display.readings)
+        if not kinds:
+            self._render_empty_state(state)
+        if kinds != self._visible_quota_kinds:
+            self._visible_quota_kinds = kinds
+            if kinds:
+                self.empty_frame.pack_forget()
+                self.quota_frame.pack(fill="x")
+                for kind, row in self.rows.items():
+                    row["frame"].pack_forget()
+                    if kind in kinds:
+                        row["frame"].pack(fill="x")
+            else:
+                self.quota_frame.pack_forget()
+                self.empty_frame.pack(fill="x")
+    def _render_empty_state(self, state: MonitorViewState) -> None:
         if state.status == "unconfigured":
-            title = "尚未配置用量查询"
-            text = "添加火山账号 AK/SK 后，即可在桌面查看订阅容量。"
-            action = "去设置"
-            command = self.open_settings
+            title = "连接服务商账号"
+            text = f"添加{state.provider_label}账号的 AK/SK 后即可查看套餐余量。"
         elif state.status == "error":
             title = "暂时无法获取用量"
-            text = state.error or "请检查网络连接后重试。"
-            action = "重试"
-            command = self._request_refresh
+            text = "可使用下方操作恢复查询。"
         elif state.is_refreshing:
-            title = "正在获取订阅容量"
-            text = "查询完成后，这里会显示 5 小时、每周和每月配额。"
-            action = ""
-            command = None
+            title = "正在查询套餐余量"
+            text = "查询成功后会在这里显示服务商提供的周期。"
         else:
-            title = "暂无用量的数据"
-            text = "可以立即查询，或打开设置检查账号与刷新配置。"
-            action = "立即刷新"
-            command = self._request_refresh
+            title = "尚无套餐余量记录"
+            text = "可立即刷新查询。"
         self.empty_title_label.config(text=title)
         self.empty_text_label.config(text=text)
-        if action:
-            self.empty_action_button.config(text=action, command=command)
-            self.empty_action_button.pack(anchor="w")
-        else:
-            self.empty_action_button.pack_forget()
-        return title, text, action
-
-    @staticmethod
-    def _updated_text(value:datetime) -> str:
-        age=max(0,(datetime.now(UTC)-value).total_seconds())
-        if age<60:
-            return "刚刚更新"
-        if age<3600:
-            return f"{int(age//60)} 分钟前更新"
-        return f"更新于 {value.astimezone():%m-%d %H:%M}"
 
     def _notify_alert(self,event) -> None:
         """Quota alert channel: a pystray tray balloon.
@@ -807,60 +792,98 @@ class MonitorUI:
         except Exception:
             logger.exception("Tray notification failed")
 
-    def _render_window(self,row:dict[str,Any],window:QuotaWindow,unit:str="AFP",threshold:int=10,
-                       trend:WindowTrend|None=None) -> None:
-        warning=window.remaining_percent<threshold
-        row["remaining"].configure(text=f"{window.remaining_percent:.1f}%",
-            style="WarningRemaining.TLabel" if warning else "Remaining.TLabel")
-        row["used"].configure(text=f"已用 {window.used_percent:.1f}%")
-        row["progress"].set(window.remaining_percent,self.colors["warning"] if warning else self.colors["accent"],
-                              self.colors["warning_start"] if warning else self.colors["accent_start"])
-        has_absolute=window.quota is not None and window.used is not None
-        if has_absolute:
-            row["absolute"].configure(text=f"{unit} 剩余 {_format_number(window.remaining_absolute)} · "
-                f"已用 {_format_number(window.used)} / 总额 {_format_number(window.quota)}")
-            row["absolute"].pack(anchor="w",pady=(4,0),before=row["full_reset"])
+    def _render_window(self, widgets: dict[str, Any], row: QuotaReading, unit: str) -> None:
+        window = row.window
+        use_rings = self.quota_style == "ring"
+        prefix = "RingDetail." if use_rings else ""
+        if widgets["style"] != self.quota_style:
+            self._style_quota_row(widgets, prefix, use_rings)
+        style = {"warning": "WarningRemaining.TLabel", "error": "ErrorRemaining.TLabel"}
+        widgets["remaining"].configure(text=row.value, style=prefix + style.get(row.tone, "Remaining.TLabel"))
+        summary_style = {"warning": "CardWarning.TLabel", "error": "CardError.TLabel"}
+        tone_style = summary_style.get(row.tone, "CardWarning.TLabel" if row.forecast else "CardMuted.TLabel")
+        overview = row.summary or " "
+        if use_rings:
+            reset = " · ".join(filter(None, (row.risk, row.reset)))
+            overview = "\n".join(filter(None, (reset, row.forecast)))
+        widgets["summary"].configure(text=overview, style=prefix + tone_style)
+        color = self.colors["accent" if row.tone == "neutral" else row.tone]
+        percent = display_remaining(window)
+        if use_rings:
+            widgets["progress"].grid_remove()
+            widgets["ring"].set(percent, self.colors["trough"], color)
+            widgets["ring"].grid()
+            self._layout_ring_summary(widgets, widgets["frame"].winfo_width())
         else:
-            row["absolute"].pack_forget()
-        if window.reset_at:
-            local=window.reset_at.astimezone()
-            delta=(window.reset_at-datetime.now(UTC)).total_seconds()
-            if 0<delta<86400:
-                summary=f"约 {max(1,round(delta/3600))} 小时后重置" if delta>=3600 else f"约 {max(1,round(delta/60))} 分钟后重置"
-            else:
-                summary=f"{local.month} 月 {local.day} 日 {local:%H:%M} 重置"
-            full=_format_datetime(window.reset_at)
+            widgets["ring"].grid_remove()
+            start = self.colors["warning_start"] if row.tone == "warning" else color
+            widgets["progress"].set(percent, color, start)
+            widgets["progress"].grid()
+        if row.kind in self._details_expanded:
+            used = f"已用 {window.used_percent:.1f}%"
+            if window.used is not None and window.quota is not None:
+                used += f" · {_format_number(window.used)} / {_format_number(window.quota)} {unit}"
+            reset = _format_datetime(window.reset_at) if window.reset_at else "未知"
+            lines = (used, f"记录中的重置时间 {reset}", trend_line(row.trend, window, unit))
+            widgets["details"].configure(text="\n".join(filter(None, lines)))
+            widgets["details"].grid(row=3, column=0, columnspan=5, sticky="w", pady=(self.px(5), 0))
+            widgets["disclosure"].configure(text="收起")
         else:
-            summary,full="重置时间暂无","暂无"
-        row["reset"].configure(text=("剩余偏低 · " if warning else "")+summary)
-        row["full_reset"].configure(text=f"完整重置时间：{full}")
-        caption = trend_line(trend, window, unit)
-        if caption:
-            exhausting = (
-                trend is not None
-                and trend.exhausted_at is not None
-                and trend.resets_before_exhaustion is False
-            )
-            row["trend"].configure(
-                text=caption,
-                style="CardWarning.TLabel" if exhausting else "CardMuted.TLabel",
-            )
-            row["trend"].pack(anchor="w",pady=(4,0))
-        else:
-            row["trend"].pack_forget()
-        if self._details_expanded:
-            row["details"].grid(row=3,column=0,columnspan=2,sticky="ew",pady=(10,0))
-        else:
-            row["details"].grid_remove()
+            widgets["details"].grid_remove()
+            widgets["disclosure"].configure(text="展开")
 
-    def open_settings(self) -> None:
-        if self._settings_dialog is not None and self._settings_dialog.window is not None:
-            self._settings_dialog.focus()
+    def _style_quota_row(self, widgets: dict[str, Any], prefix: str, use_rings: bool) -> None:
+        widgets["style"] = self.quota_style
+        frame = widgets["frame"]
+        frame.configure(padding=(self.px(8), 0 if use_rings else self.px(4)))
+        frame.rowconfigure(0, minsize=self.px(RING_DETAIL_ROW_HEIGHT) if use_rings else 0)
+        frame.columnconfigure(0, minsize=self.px(RING_DETAIL_PERIOD_WIDTH + RING_GAP) if use_rings else 0)
+        frame.columnconfigure(2, weight=0 if use_rings else 1,
+                              minsize=self.px(RING_DETAIL_VALUE_WIDTH) if use_rings else 0)
+        frame.columnconfigure(3, weight=int(use_rings))
+        widgets["period"].configure(style=f"{prefix}Section.TLabel")
+        widgets["period"].grid_configure(padx=(0, 0 if use_rings else self.px(12)))
+        widgets["disclosure"].configure(style=f"{prefix}Secondary.TButton")
+        widgets["details"].configure(style=f"{prefix}CardMuted.TLabel")
+        summary = widgets["summary"]
+        summary._wrap_to_parent = not use_rings
+        if not use_rings:
+            summary.configure(wraplength=self.px(268))
+            summary.grid(row=1, column=0, columnspan=5, padx=0, sticky="w")
+
+    def _layout_ring_summary(self, widgets: dict[str, Any], width: int) -> None:
+        if widgets["style"] != "ring":
             return
-        dialog=SettingsDialog(self)
-        self._settings_dialog=dialog
-        self.settings_window=dialog.open()
-        self.settings_body=dialog.body
+        summary = widgets["summary"]
+        if not summary.cget("text"):
+            summary.grid_remove()
+            return
+        inner_width = width - 2*self.px(8) if width > 1 else self.px(340)
+        leading = self.px(RING_DETAIL_PERIOD_WIDTH + RING_GAP)
+        fixed_width = leading + self.px(DETAIL_RING_SIZE) + self.px(RING_GAP) + self.px(RING_DETAIL_VALUE_WIDTH)
+        inline_width = inner_width - fixed_width - 2*self.px(RING_DETAIL_INFO_GAP) - widgets["disclosure"].winfo_reqwidth()
+        inline = inline_width >= self.px(RING_DETAIL_INFO_MIN_WIDTH)
+        wrap = inline_width if inline else max(self.px(40), inner_width - leading)
+        if int(summary.cget("wraplength")) != wrap:
+            summary.configure(wraplength=wrap)
+        row, column = (0, 3) if inline else (1, 1)
+        current = summary.grid_info()
+        if (current.get("row"), current.get("column")) != (row, column):
+            summary.grid(row=row, column=column, columnspan=1 if inline else 4,
+                         padx=self.px(RING_DETAIL_INFO_GAP) if inline else 0, sticky="w")
+
+    def open_settings(self, page: str | None = None) -> None:
+        if self._settings_dialog is not None and self._settings_dialog.window is not None:
+            if page:
+                self._settings_dialog.show_page(page)
+            self._settings_dialog.focus()
+        else:
+            dialog = SettingsDialog(self)
+            self._settings_dialog = dialog
+            self.settings_window = dialog.open(page or "account")
+            self.settings_body = dialog.body
+        if page == "account":
+            self._settings_dialog.focus_account()
 
     def open_history(self) -> None:
         if self.history is not None and self.history.window is not None:
@@ -916,7 +939,9 @@ class MonitorUI:
 
     def stored_inference_key(self, provider: str) -> str | None:
         """Best-known inference key for the "leave blank to keep" semantics."""
-        return self._claude_key_drafts.get(provider) or self.inference_key
+        dialog = self._settings_dialog
+        return self._claude_key_drafts.get(provider) or (
+            self.inference_key if dialog is not None and dialog.claude_provider == provider else None)
 
     def stash_claude_draft(self, provider: str) -> None:
         """Remember the open form's Claude values before a rebuild or save.
@@ -925,7 +950,7 @@ class MonitorUI:
         inference key stays in memory only, for as long as this process runs.
         """
         dialog = self._settings_dialog
-        if dialog is None or dialog.claude_panel is None:
+        if dialog is None or dialog.claude_panel is None or dialog.claude_provider != provider:
             return
         _popup, _custom, _base, key_text, prefs = dialog.claude_form_values()
         self._claude_drafts[provider] = prefs
@@ -975,7 +1000,7 @@ class MonitorUI:
         self._catalog_status[provider] = (text, tone)
         dialog = self._settings_dialog
         if (dialog is not None and dialog.window is not None
-                and dialog.provider == provider and dialog.claude_panel is not None):
+                and dialog.claude_provider == provider and dialog.claude_panel is not None):
             dialog.claude_panel.set_status(text, tone)
 
     def catalog_fetch_target(self, provider: str) -> tuple[str, str]:
@@ -983,14 +1008,14 @@ class MonitorUI:
         spec = get_provider(provider)
         dialog = self._settings_dialog
         base_url = key = ""
-        on_this_provider = dialog is not None and dialog.provider == provider
+        on_this_provider = dialog is not None and dialog.claude_provider == provider
         if on_this_provider and dialog.claude_panel is not None:
             base_url = dialog.claude_panel.entries["base_url"].get().strip()
             key = dialog.claude_panel.entries["api_key"].get().strip()
         if not base_url:
             region = ""
             if on_this_provider:
-                region = dialog.entries["region"].get().strip()
+                region = dialog.entries["claude_region"].get().strip()
             base_url = spec.default_claude_base_url(region or spec.default_region)
         if not key:
             key = self.stored_inference_key(provider) or ""
@@ -1001,9 +1026,14 @@ class MonitorUI:
         if provider in self._catalog_inflight:
             return
         base_url, key = self.catalog_fetch_target(provider)
-        if not key or claude_code.ANTHROPIC_PATH not in base_url:
+        if not key:
             return
-        self._start_model_fetch(provider, base_url, key)
+        try:
+            origin = catalog_origin(base_url)
+        except QueryError:
+            return
+        if official_catalog(provider, base_url, origin):
+            self._start_model_fetch(provider, base_url, key)
 
     def refresh_models(self, provider: str) -> None:
         """Manual refresh button: force a re-pull with the current form values."""
@@ -1013,9 +1043,18 @@ class MonitorUI:
         if not key:
             self.set_catalog_status(provider, "请先填写推理 API Key", "warning")
             return
-        if claude_code.ANTHROPIC_PATH not in base_url:
-            self.set_catalog_status(provider, "该 Base URL 不支持在线获取模型", "warning")
+        try:
+            origin = catalog_origin(base_url)
+        except QueryError as exc:
+            self.set_catalog_status(provider, exc.message, "warning")
             return
+        if not official_catalog(provider, base_url, origin):
+            if not messagebox.askyesno(
+                    "向自定义地址发送推理 Key？",
+                    f"获取在线模型会将{get_provider(provider).label}的推理 Key 发送至 {origin}。",
+                    parent=self.settings_window):
+                self.set_catalog_status(provider, "已取消在线刷新", "neutral")
+                return
         self._start_model_fetch(provider, base_url, key)
 
     def _start_model_fetch(self, provider: str, base_url: str, key: str) -> None:
@@ -1060,7 +1099,7 @@ class MonitorUI:
             )
             dialog = self._settings_dialog
             if (dialog is not None and dialog.window is not None
-                    and dialog.provider == provider
+                    and dialog.claude_provider == provider
                     and not self._applying_claude
                     and dialog.claude_panel is not None):
                 options = merge_model_options(get_provider(provider).claude_models, ids)
