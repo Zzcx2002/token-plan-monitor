@@ -93,6 +93,7 @@ class UsageMonitor:
             self._state = MonitorViewState(
                 status=status,
                 snapshot=snapshot,
+                snapshot_from_cache=snapshot is not None,
                 error=error,
                 error_category="configuration" if error else None,
                 revision=0,
@@ -155,68 +156,69 @@ class UsageMonitor:
                 self.request_refresh()
 
     def update_configuration(
-        self, settings: Settings, credentials: Credentials
-    ) -> None:
+        self, settings: Settings, credentials: Credentials, *, query: bool = False
+    ) -> tuple[int, int]:
+        """Apply the source and return its revision and last completed attempt."""
         with self._lock:
-            if settings == self._settings and credentials == self._credentials:
-                # Re-saving identical settings is a no-op: bumping the revision
-                # here would discard an in-flight query fetched with these very
-                # credentials and pay for a full re-query nothing asked for.
-                # Settings/Credentials are frozen, normalized dataclasses, so
-                # == is a reliable deep comparison (alert threshold included).
-                unchanged = True
-            else:
-                unchanged = False
-                # Switching provider invalidates the cached snapshot just like
-                # switching accounts does: it was fetched from a different service.
-                provider_changed = settings.provider != self._settings.provider
-                account_changed = provider_changed or credentials != self._credentials
-                # Region changes the endpoint the data comes from, so it
-                # invalidates in-flight results just like an account switch.
-                source_changed = account_changed or settings.region != self._settings.region
-                if source_changed and self._credentials is not None:
+            source_changed = (
+                credentials != self._credentials
+                or settings.provider != self._settings.provider
+                or settings.region != self._settings.region
+            )
+            if source_changed:
+                if self._credentials is not None:
                     previous_source = QuotaSource.for_credentials(self._settings, self._credentials)
                     self._source_alerts[previous_source] = self._alert_armed
-                interval_changed = settings.refresh_minutes != self._settings.refresh_minutes
+                source = QuotaSource.for_credentials(settings, credentials)
+                snapshot = self.storage.load_snapshot(source)
+                history, count = self._source_history(source)
                 self._settings = settings
                 self._credentials = credentials
-                if source_changed:
-                    source = QuotaSource.for_credentials(settings, credentials)
-                    snapshot = self.storage.load_snapshot(source)
-                    history, count = self._source_history(source)
-                    self._state = replace(
-                        self._state,
-                        status="ok" if snapshot is not None else "empty",
-                        snapshot=snapshot,
-                        last_attempt_at=None,
-                        error=None,
-                        error_category=None,
-                        revision=self._state.revision + 1,
-                        provider=settings.provider,
-                        alert_threshold_percent=settings.alert.threshold_percent,
-                        region=settings.region, unassigned_history=count,
-                        trends=trends_for_snapshot(history, snapshot) if snapshot else (),
-                        history=history,
-                    )
-                    self._pending = True
-                    self._next_run = None
-                    self._alert_armed = self._source_alerts.pop(source, {})
-                    self._wake.set()
-                else:
-                    last = self._state.last_attempt_at
-                    if interval_changed and last is not None and not self._in_flight:
-                        elapsed = max(0.0, (self.clock() - last).total_seconds())
-                        remaining = max(0.0, settings.refresh_minutes * 60 - elapsed)
-                        self._next_run = time.monotonic() + remaining
-                        self._wake.set()
-                    self._state = replace(
-                        self._state,
-                        alert_threshold_percent=settings.alert.threshold_percent,
-                    )
-        if unchanged:
-            self._publish()
-            return
+                self._state = replace(
+                    self._state,
+                    status="ok" if snapshot is not None else "empty",
+                    snapshot=snapshot,
+                    snapshot_from_cache=snapshot is not None,
+                    is_refreshing=False,
+                    last_attempt_at=None,
+                    error=None,
+                    error_category=None,
+                    revision=self._state.revision + 1,
+                    provider=settings.provider,
+                    alert_threshold_percent=settings.alert.threshold_percent,
+                    region=settings.region, unassigned_history=count,
+                    trends=trends_for_snapshot(history, snapshot) if snapshot else (),
+                    history=history,
+                )
+                self._next_run = None
+                self._alert_armed = self._source_alerts.pop(source, {})
+                self.request_refresh()
+            else:
+                self._apply_preferences(settings)
+                # A query already in flight for this source satisfies an
+                # explicit connection check. The receipt predates its result.
+                if query and not self._state.is_refreshing:
+                    self.request_refresh()
+            receipt = self._state.revision, self._state.attempt_id
         self._publish()
+        return receipt
+
+    def update_preferences(self, settings: Settings) -> None:
+        with self._lock:
+            self._apply_preferences(replace(
+                self._settings, refresh_minutes=settings.refresh_minutes, alert=settings.alert))
+        self._publish()
+
+    def _apply_preferences(self, settings: Settings) -> None:
+        interval_changed = settings.refresh_minutes != self._settings.refresh_minutes
+        self._settings = settings
+        last = self._state.last_attempt_at
+        if interval_changed and last is not None and not self._in_flight:
+            elapsed = max(0.0, (self.clock() - last).total_seconds())
+            remaining = max(0.0, settings.refresh_minutes * 60 - elapsed)
+            self._next_run = time.monotonic() + remaining
+            self._wake.set()
+        self._state = replace(self._state, alert_threshold_percent=settings.alert.threshold_percent)
 
     def get_state(self) -> MonitorViewState:
         with self._lock:
@@ -384,6 +386,7 @@ class UsageMonitor:
                         error=cache_warning,
                         last_attempt_at=self.clock(),
                         revision=revision,
+                        attempt_id=self._state.attempt_id + 1,
                         provider=settings.provider, region=settings.region,
                         unassigned_history=self._state.unassigned_history,
                         alert_threshold_percent=current_settings.alert.threshold_percent,
@@ -417,6 +420,8 @@ class UsageMonitor:
                         error_category=error.category,
                         last_attempt_at=self.clock(),
                         revision=revision,
+                        attempt_id=self._state.attempt_id + 1,
+                        snapshot_from_cache=self._state.snapshot_from_cache,
                         provider=settings.provider, region=settings.region,
                         unassigned_history=self._state.unassigned_history,
                         alert_threshold_percent=current_settings.alert.threshold_percent,

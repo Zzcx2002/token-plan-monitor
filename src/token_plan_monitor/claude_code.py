@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 from urllib.parse import SplitResult, urlsplit
 
-from .models import CacheError, ConfigurationError
+from .models import CacheError, ConfigurationError, PROVIDER_BAILIAN, PROVIDER_VOLCENGINE
 
 ENV_BASE_URL = "ANTHROPIC_BASE_URL"
 ENV_AUTH_TOKEN = "ANTHROPIC_AUTH_TOKEN"
@@ -140,6 +140,23 @@ def url_transport_error(parsed: SplitResult) -> str | None:
     return None
 
 
+def provider_for_base_url(base_url: str) -> str | None:
+    """Recognize official hosts while allowing custom proxy URLs."""
+    try:
+        host = urlsplit(base_url).hostname or ""
+    except ValueError:
+        return None
+    if host in {urlsplit(url).hostname for url in ARK_PLAN_URLS.values()}:
+        return PROVIDER_VOLCENGINE
+    if host.endswith((".aliyuncs.com", ".qianwenaiapi.com")) and (
+        host.startswith(("token-plan.", "dashscope.", "dashscope-"))
+        or ".dashscope." in host
+        or ".maas." in host
+    ):
+        return PROVIDER_BAILIAN
+    return None
+
+
 def normalize_base_url(raw: str, provider: str = "bailian") -> tuple[str, str | None]:
     """Return (anthropic base URL, value it was rewritten from).
 
@@ -159,6 +176,9 @@ def normalize_base_url(raw: str, provider: str = "bailian") -> tuple[str, str | 
         raise ConfigurationError(transport_error)
     if not parsed.netloc:
         raise ConfigurationError("Base URL 缺少主机名")
+    recognized = provider_for_base_url(trimmed)
+    if recognized is not None and recognized != provider:
+        raise ConfigurationError("Base URL 与所选服务商不匹配")
 
     if provider == "volcengine" and trimmed in ARK_PLAN_URLS.values():
         return trimmed, None

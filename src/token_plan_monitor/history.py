@@ -146,7 +146,7 @@ def should_append(
     """
     if last is None:
         return True
-    if _values_signature(last) != _values_signature(new):
+    if last.plan_type != new.plan_type or _values_signature(last) != _values_signature(new):
         return True
     return (new.queried_at - last.queried_at).total_seconds() >= min_gap_seconds
 

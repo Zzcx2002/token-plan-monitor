@@ -576,6 +576,10 @@ class MonitorViewState:
     history: tuple[HistoryEntry, ...] = ()
     region: str = DEFAULT_REGION
     unassigned_history: int = 0
+    snapshot_from_cache: bool = False
+    # Counts completed queries for this monitor. Together with revision this
+    # lets the account form distinguish its result from an earlier attempt.
+    attempt_id: int = 0
 
     @property
     def provider_label(self) -> str:

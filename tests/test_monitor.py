@@ -18,6 +18,7 @@ from token_plan_monitor.models import (
     UsageSnapshot,
 )
 from token_plan_monitor.monitor import UsageMonitor
+from token_plan_monitor.settings_rules import account_query_result
 from token_plan_monitor.storage import Storage
 
 
@@ -165,13 +166,16 @@ def test_settings_revision_discards_old_credential_result(tmp_path):
     try:
         monitor.start()
         assert entered.wait(2)
-        monitor.update_configuration(Settings(), Credentials("AKLT-b", "new-secret"))
+        receipt = monitor.update_configuration(Settings(), Credentials("AKLT-b", "new-secret"), query=True)
+        assert account_query_result(monitor.get_state(), receipt) is None
         release.set()
         wait_for(
             lambda: monitor.get_state().snapshot is not None
             and monitor.get_state().snapshot.plan_name == "New account"
         )
         assert monitor.get_state().snapshot.plan_name == "New account"
+        assert account_query_result(monitor.get_state(), receipt) == "success"
+        assert monitor.get_state().attempt_id == 1
     finally:
         release.set()
         monitor.stop()
@@ -202,10 +206,12 @@ def test_resaving_identical_settings_keeps_the_in_flight_result(tmp_path):
         # Saving the very same settings mid-query must not bump the revision:
         # the in-flight result was fetched with these exact credentials.
         monitor.update_configuration(Settings(), Credentials("AKLT-a", "secret"))
+        receipt = monitor.update_configuration(Settings(), Credentials("AKLT-a", "secret"), query=True)
         assert monitor.get_state().revision == revision
         release.set()
         wait_for(lambda: monitor.get_state().status == "ok")
         assert monitor.get_state().snapshot.plan_name == "Agent Plan Large"
+        assert account_query_result(monitor.get_state(), receipt) == "success"
         assert storage.load_snapshot(SOURCE).plan_name == "Agent Plan Large"
         history = storage.load_history("volcengine", account_fingerprint("AKLT-a"))
         assert len(history) == 1
@@ -663,6 +669,7 @@ def test_offline_restart_keeps_the_cached_forecast_until_a_fresh_query(tmp_path)
     try:
         monitor.start()
         wait_for(lambda: monitor.get_state().status == "stale")
+        assert monitor.get_state().snapshot_from_cache
         cached_trend, = monitor.get_state().trends
         assert cached_trend.exhausted_at == expected_exhaustion
         assert cached_trend.resets_before_exhaustion is False
@@ -670,6 +677,7 @@ def test_offline_restart_keeps_the_cached_forecast_until_a_fresh_query(tmp_path)
         online.set()
         monitor.request_refresh()
         wait_for(lambda: monitor.get_state().status == "ok")
+        assert not monitor.get_state().snapshot_from_cache
         fresh_trend, = monitor.get_state().trends
         assert fresh_trend.percent_per_hour == pytest.approx(19.5)
         assert fresh_trend.exhausted_at == expected_exhaustion + timedelta(hours=1 / 19.5)

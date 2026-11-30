@@ -129,7 +129,14 @@ def trends_for_snapshot(
     History deduplication can omit the observation itself. Conversely, a cached
     snapshot can predate some history rows if a later cache write failed.
     """
-    eligible = [entry for entry in entries if entry.queried_at <= snapshot.queried_at]
+    eligible = []
+    for entry in reversed(entries):
+        if entry.queried_at > snapshot.queried_at:
+            continue
+        if entry.plan_type != snapshot.plan_type:
+            break
+        eligible.append(entry)
+    eligible.reverse()
     return tuple(
         compute_trend(eligible, window.kind, snapshot.queried_at, window.reset_at,
                       observed_used_percent=window.used_percent)

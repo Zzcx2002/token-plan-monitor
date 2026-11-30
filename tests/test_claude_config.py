@@ -656,3 +656,27 @@ def test_apply_request_refuses_to_read_a_directory_as_a_file(tmp_path):
 
 def test_request_repr_does_not_leak_the_inference_key():
     assert "sk-sp-NEW" not in repr(make_request())
+
+
+@pytest.mark.parametrize("url, expected", [
+    ("https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic", "bailian"),
+    ("https://token-plan.maas.qianwenaiapi.com/apps/anthropic", "bailian"),
+    ("https://coding.dashscope.aliyuncs.com/apps/anthropic", "bailian"),
+    ("https://coding-intl.dashscope.aliyuncs.com/apps/anthropic", "bailian"),
+    ("https://dashscope-intl.aliyuncs.com/compatible-mode/v1", "bailian"),
+    ("https://ark.cn-beijing.volces.com/api/coding", "volcengine"),
+    ("https://ark.cn-beijing.volces.com/api/plan", "volcengine"),
+    ("https://proxy.example.com/anthropic", None),
+])
+def test_provider_for_base_url_recognizes_official_hosts_and_proxies(url, expected):
+    assert cc.provider_for_base_url(url) == expected
+
+
+def test_normalize_base_url_rejects_cross_provider_official_hosts():
+    with pytest.raises(ConfigurationError):
+        cc.normalize_base_url("https://coding.dashscope.aliyuncs.com/apps/anthropic", provider="volcengine")
+    with pytest.raises(ConfigurationError):
+        cc.normalize_base_url("https://ark.cn-beijing.volces.com/api/coding", provider="bailian")
+    assert cc.normalize_base_url("https://proxy.example.com/apps/anthropic", provider="volcengine") == (
+        "https://proxy.example.com/apps/anthropic", None
+    )

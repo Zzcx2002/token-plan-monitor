@@ -273,7 +273,7 @@ def test_open_switch_and_cancel_send_no_custom_catalog_requests():
 
     ui = Mock()
     ui._catalog_inflight = set()
-    ui.settings_provider = "bailian"
+    ui.claude_provider = "bailian"
     ui._catalog_fetch_target.return_value = ("https://proxy.example:8443/apps/anthropic", "test-key")
     for provider in ("bailian", "volcengine"):
         MonitorUI._maybe_auto_fetch(ui, provider)
