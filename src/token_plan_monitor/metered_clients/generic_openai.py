@@ -12,7 +12,7 @@ from ..metered_models import (
     PointsBalance,
     optional_decimal,
 )
-from ..metered_providers import validate_upstream_url
+from ..metered_providers import validate_resolved_host, validate_upstream_url
 from ..models import QueryError
 from .base import BaseHttpMeteredClient
 
@@ -65,6 +65,7 @@ class GenericOpenAIMeteredClient(BaseHttpMeteredClient):
         return ()
 
     def test_connection(self) -> str:
+        validate_resolved_host(urlsplit(self._upstream_url).hostname or "")
         url = f"{self._upstream_url}/models"
         try:
             self._request_json(

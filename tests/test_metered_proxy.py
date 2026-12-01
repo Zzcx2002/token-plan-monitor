@@ -171,6 +171,7 @@ def test_loopback_proxy_sse_usage_and_zero_prompt_logging():
         label="DeepSeek",
         proxy_inject_key=True,
     )
+    proxy.set_proxy_token("test-local-token")
     proxy.update_routes((cfg,), {"ds-main": "sk-injected"})
 
     body = json.dumps(
@@ -183,6 +184,7 @@ def test_loopback_proxy_sse_usage_and_zero_prompt_logging():
     raw_req = (
         f"POST /p/ds-main/v1/chat/completions HTTP/1.1\r\n"
         f"Host: 127.0.0.1:18765\r\n"
+        f"X-TPM-Proxy-Token: test-local-token\r\n"
         f"Content-Type: application/json\r\n"
         f"Content-Length: {len(body)}\r\n\r\n"
     ).encode("utf-8") + body
@@ -217,11 +219,13 @@ def test_loopback_proxy_sse_usage_and_zero_prompt_logging():
         session_factory=lambda: _FakeUpstreamSession(anthropic_chunks, "text/event-stream", []),
     )
     cfg_mm = MeteredAccountConfig(account_id="mm", provider="xiaomi_mimo", label="MiMo", proxy_inject_key=True)
+    proxy_ant.set_proxy_token("test-local-token")
     proxy_ant.update_routes((cfg_mm,), {"mm": "sk-mm"})
     ant_body = json.dumps({"model": "claude-sonnet-4", "stream": True, "messages": []}).encode("utf-8")
     ant_req = (
         f"POST /p/mm/anthropic/v1/messages HTTP/1.1\r\n"
         f"Host: 127.0.0.1:18765\r\n"
+        f"X-TPM-Proxy-Token: test-local-token\r\n"
         f"Content-Type: application/json\r\n"
         f"Content-Length: {len(ant_body)}\r\n\r\n"
     ).encode("utf-8") + ant_body
@@ -251,10 +255,11 @@ def test_loopback_proxy_sse_usage_and_zero_prompt_logging():
             extra_headers={"Content-Encoding": "gzip"},
         ),
     )
+    proxy_gzip.set_proxy_token("test-local-token")
     proxy_gzip.update_routes((cfg,), {"ds-main": "sk-injected"})
     gz_resp = _dispatch_via_socketpair(
         proxy_gzip,
-        b"POST /p/ds-main/v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept-Encoding: gzip, br\r\nContent-Length: 2\r\n\r\n{}",
+        b"POST /p/ds-main/v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nX-TPM-Proxy-Token: test-local-token\r\nAccept-Encoding: gzip, br\r\nContent-Length: 2\r\n\r\n{}",
     )
     assert "HTTP/1.1 200" in gz_resp
     assert "content-encoding" not in gz_resp.lower()
@@ -411,3 +416,107 @@ def test_proxy_chunked_request_body_and_anthropic_reasoning_sse(monkeypatch):
     )
     resp_413 = _dispatch_via_socketpair(proxy, too_big)
     assert "HTTP/1.1 413" in resp_413
+
+
+def test_proxy_fail_closed_auth_volc_route_responses_api_and_stream_errors(monkeypatch):
+    import requests
+    import token_plan_monitor.metered_proxy as proxy_mod
+
+    # 1. Fail-closed 503 when proxy_inject_key=True and proxy_token is missing
+    proxy_no_tok = MeteredLocalProxy(
+        on_event=lambda _e: None,
+        session_factory=lambda: _FakeUpstreamSession([b"{}"], "application/json", []),
+    )
+    cfg_inj = MeteredAccountConfig(account_id="ds", provider="deepseek", label="DS", proxy_inject_key=True)
+    proxy_no_tok.update_routes((cfg_inj,), {"ds": "sk-secret"})
+    resp_503 = _dispatch_via_socketpair(
+        proxy_no_tok,
+        b"POST /p/ds/v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 2\r\n\r\n{}",
+    )
+    assert "HTTP/1.1 503" in resp_503
+
+    # 2. Volcengine /api/v3 + /v1/responses dedup & no stream_options on /v1/responses
+    volc_cfg = MeteredAccountConfig(account_id="vc", provider="volcengine_metered", label="Volc")
+    events: list[MeteredLedgerEvent] = []
+    recorded: list[dict] = []
+    responses_chunks = [
+        b'data: {"type":"response.completed","response":{"model":"gpt-5","usage":{"input_tokens":120,"input_tokens_details":{"cached_tokens":20},"output_tokens":45,"output_tokens_details":{"reasoning_tokens":15}}}}\n\n',
+    ]
+    proxy = MeteredLocalProxy(
+        on_event=events.append,
+        clock=lambda: datetime(2026, 12, 1, 12, 30, tzinfo=UTC),
+        session_factory=lambda: _FakeUpstreamSession(responses_chunks, "text/event-stream", recorded),
+    )
+    proxy.update_routes((volc_cfg,), {})
+    req_body = json.dumps({"model": "gpt-5", "stream": True, "input": "hi"}).encode("utf-8")
+    raw_req = (
+        f"POST /p/vc/v1/responses HTTP/1.1\r\n"
+        f"Host: 127.0.0.1:18765\r\n"
+        f"Content-Encoding: gzip\r\n"
+        f"Content-Type: application/json\r\n"
+        f"Content-Length: {len(req_body)}\r\n\r\n"
+    ).encode("utf-8") + req_body
+    resp_ok = _dispatch_via_socketpair(proxy, raw_req)
+    assert "HTTP/1.1 200" in resp_ok
+    assert recorded[0]["url"] == "https://ark.cn-beijing.volces.com/api/v3/responses"
+    assert recorded[0]["headers"].get("Content-Encoding") == "gzip"
+    sent_payload = json.loads(recorded[0]["data"].decode("utf-8"))
+    assert "stream_options" not in sent_payload
+    assert len(events) == 1
+    assert events[0].usage.input_tokens == 100
+    assert events[0].usage.cache_read_tokens == 20
+    assert events[0].usage.output_tokens == 45
+    assert events[0].usage.reasoning_tokens == 15
+
+    # 3. Non-stream overflow clears buffer instead of truncating mid-JSON
+    monkeypatch.setattr(proxy_mod, "MAX_NON_STREAM_CAPTURE_BYTES", 20)
+    ov_events: list[MeteredLedgerEvent] = []
+    proxy_ov = MeteredLocalProxy(
+        on_event=ov_events.append,
+        session_factory=lambda: _FakeUpstreamSession(
+            [b'{"model":"deepseek-chat",', b'"usage":{"prompt_tokens":1,"completion_tokens":1}}'],
+            "application/json",
+            [],
+        ),
+    )
+    proxy_ov.update_routes((MeteredAccountConfig(account_id="ds2", provider="deepseek", label="DS2"),), {})
+    ov_resp = _dispatch_via_socketpair(
+        proxy_ov,
+        b"POST /p/ds2/v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 2\r\n\r\n{}",
+    )
+    assert "HTTP/1.1 200" in ov_resp
+    assert ov_events == []
+
+    # 4. Mid-stream upstream error does not crash thread and records already-received SSE usage
+    class _BrokenStreamResp:
+        status_code = 200
+        headers = {"Content-Type": "text/event-stream"}
+
+        def iter_content(self, chunk_size: int = 8192):
+            yield b'data: {"id":"1","model":"deepseek-chat","usage":{"prompt_tokens":50,"completion_tokens":10}}\n\n'
+            raise requests.exceptions.ChunkedEncodingError("mid-stream disconnect")
+
+        def close(self):
+            pass
+
+    class _BrokenSession:
+        def request(self, **_kw):
+            return _BrokenStreamResp()
+
+        def close(self):
+            pass
+
+    stream_err_events: list[MeteredLedgerEvent] = []
+    proxy_err = MeteredLocalProxy(
+        on_event=stream_err_events.append,
+        clock=lambda: datetime(2026, 12, 1, 12, 30, tzinfo=UTC),
+        session_factory=lambda: _BrokenSession(),
+    )
+    proxy_err.update_routes((MeteredAccountConfig(account_id="ds3", provider="deepseek", label="DS3"),), {})
+    err_stream_resp = _dispatch_via_socketpair(
+        proxy_err,
+        b"POST /p/ds3/v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 2\r\n\r\n{}",
+    )
+    assert "HTTP/1.1 200" in err_stream_resp
+    assert len(stream_err_events) == 1
+    assert stream_err_events[0].usage.output_tokens == 10

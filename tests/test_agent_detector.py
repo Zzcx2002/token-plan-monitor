@@ -143,3 +143,55 @@ def test_antigravity_language_server_and_descendant_cpu_aggregation():
     # npx -> claude wrapper chain produces a single session (pid 500 root)
     assert [s.agent_id for s in sessions].count("claude_code") == 1
     assert by_id["claude_code"].pid == 500
+
+
+def test_extract_comm_ignores_app_paths_in_arguments():
+    raw = (
+        "  401     1   1.0 /usr/bin/rg rg /Applications/Cursor.app/Contents/MacOS/Cursor\n"
+        "  402     1   8.0 /opt/homebrew/bin/claude claude --editor /Applications/Cursor.app/Contents/MacOS/Cursor\n"
+    )
+    samples = parse_ps_output(raw)
+    assert samples[0].comm == "/usr/bin/rg"
+    assert samples[1].comm == "/opt/homebrew/bin/claude"
+    assert match_process(samples[0], AGENT_CATALOG, ()) is None
+    matched = match_process(samples[1], AGENT_CATALOG, ())
+    assert matched is not None and matched[0] == "claude_code"
+
+
+def test_agent_monitor_sampler_none_preserves_hooks_and_suppresses_startup_notify(tmp_path, monkeypatch):
+    import token_plan_monitor.agent_hooks as hooks_mod
+    from token_plan_monitor.agent_hooks import write_hook_event
+    from token_plan_monitor.agent_monitor import AgentActivityMonitor
+    from token_plan_monitor.storage import Storage
+
+    monkeypatch.setattr(hooks_mod, "_resolve_ancestor_pid", lambda: None)
+    t0 = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
+    now = t0
+    storage = Storage(tmp_path)
+    write_hook_event(
+        tmp_path,
+        agent_id="claude_code",
+        phase="completed",
+        session_id="preexisting",
+        detail="任务已完成",
+        pid=4242,
+        now=t0,
+    )
+    notified = []
+    mon = AgentActivityMonitor(
+        storage,
+        clock=lambda: now,
+        process_sampler=lambda: None,
+        state_dir=tmp_path / "agent-state",
+        on_notify=notified.append,
+    )
+    snap = mon.poll_once()
+    # Transient sampler failure (None) must NOT wipe the live hook file, and initial poll suppresses notify
+    assert len(snap.sessions) == 1
+    assert snap.sessions[0].pid == 4242
+    assert notified == []
+
+    # Disabling preferences mid-flight prevents stale polls from publishing
+    mon.update_preferences(AgentPreferences(enabled=False))
+    snap_disabled = mon.poll_once()
+    assert snap_disabled.sessions == ()

@@ -170,7 +170,23 @@ class HistoryWindowMixin:
         self.history_footer.setFrame_(
             rect(0, size.height - HISTORY_FOOTER_HEIGHT, size.width, HISTORY_FOOTER_HEIGHT))
         self.history_close_button.setFrameOrigin_(F.NSMakePoint(size.width - T.PAGE_INSET - 100, 12))
-        title_w = max(1, size.width - 2 * T.PAGE_INSET - (190 if not self.history_plan_control.isHidden() else 0))
+        right_edge = size.width - T.PAGE_INSET
+        if hasattr(self, "history_mode_pill") and not self.history_mode_pill.isHidden():
+            pill_w = self.history_mode_pill.frame().size.width
+            pill_x = right_edge - pill_w
+            self.history_mode_pill.setFrameOrigin_(F.NSMakePoint(pill_x, 11))
+            right_edge = pill_x - 8
+        if not self.history_plan_control.isHidden():
+            plan_w = self.history_plan_control.frame().size.width
+            plan_x = max(T.PAGE_INSET + 120, right_edge - plan_w)
+            self.history_plan_control.setFrameOrigin_(F.NSMakePoint(plan_x, 10))
+            right_edge = plan_x - 8
+        if hasattr(self, "history_metered_account_control") and not self.history_metered_account_control.isHidden():
+            acct_w = self.history_metered_account_control.frame().size.width
+            acct_x = max(T.PAGE_INSET + 120, right_edge - acct_w)
+            self.history_metered_account_control.setFrameOrigin_(F.NSMakePoint(acct_x, 10))
+            right_edge = acct_x - 8
+        title_w = max(1, right_edge - T.PAGE_INSET)
         self.history_title.setFrameSize_(F.NSMakeSize(title_w, self.history_title.frame().size.height))
         self.history_context.setFrameSize_(F.NSMakeSize(
             size.width - 2 * T.PAGE_INSET, self.history_context.frame().size.height))
@@ -178,6 +194,7 @@ class HistoryWindowMixin:
     def render_history(self, *, animate_chart=False):
         if not hasattr(self, "history_root"):
             self.create_history_shell()
+        self.history_end = datetime.now(UTC)
         has_metered = bool(getattr(self, "metered_state", None) and self.metered_state.accounts)
         is_metered = getattr(self, "view_mode", "plan") == "metered"
         if hasattr(self, "history_mode_pill"):
@@ -227,7 +244,6 @@ class HistoryWindowMixin:
             self.history_metered_metric_control.setHidden_(True)
         self.history_title.setStringValue_(HISTORY_WINDOW_TITLE)
         self.history.setTitle_(f"{self.state.provider_label} · {HISTORY_WINDOW_TITLE}")
-        self.history_end = datetime.now(UTC)
         plans = history_plans(self.state)
         if plans != getattr(self, "history_plan_choices", None):
             self.history_plan_control.removeAllItems()
@@ -337,8 +353,11 @@ class HistoryWindowMixin:
         if old_table is not None:
             table_scroll = old_table.enclosingScrollView().contentView().bounds().origin
             index = old_table.selectedRow()
-            if index >= 0:
-                selected_at = self._history_table_sources[0]._rows[index].queried_at
+            sources = getattr(self, "_history_table_sources", ())
+            if index >= 0 and sources and hasattr(sources[0], "_rows"):
+                rows = sources[0]._rows
+                if index < len(rows):
+                    selected_at = rows[index].queried_at
         if focus is None and isinstance(responder, A.NSView):
             focus = responder.identifier()
         y = 12

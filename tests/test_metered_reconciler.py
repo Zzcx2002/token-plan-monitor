@@ -177,3 +177,109 @@ def test_cross_account_same_currency_model_breakdown_keeps_local_events():
     rows = build_model_breakdown(events, bills, month_prefix=month_prefix, top_n=6)
     models = {r.model: r.cost for r in rows}
     assert models == {"doubao-seed-1-6": Decimal("3.00"), "deepseek-chat": Decimal("1.20")}
+
+
+def test_dedup_keeps_higher_output_tokens_and_widened_120s_window():
+    ts = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
+    partial = MeteredLedgerEvent(
+        event_id="cl-same-req",
+        timestamp=ts,
+        account_id="local_claude_log",
+        provider="openai_compatible",
+        model="claude-sonnet-4",
+        usage=TokenUsageBreakdown(100, 12, 0, 0, 0, 1),
+        estimated_cost=Decimal("0.01"),
+        cache_saved_cost=None,
+        currency="USD",
+        source="local_log",
+    )
+    final = MeteredLedgerEvent(
+        event_id="cl-same-req",
+        timestamp=ts + timedelta(seconds=1),
+        account_id="local_claude_log",
+        provider="openai_compatible",
+        model="claude-sonnet-4",
+        usage=TokenUsageBreakdown(100, 350, 0, 0, 0, 1),
+        estimated_cost=Decimal("0.05"),
+        cache_saved_cost=None,
+        currency="USD",
+        source="local_log",
+    )
+    proxy_slow = MeteredLedgerEvent(
+        event_id="px-slow",
+        timestamp=ts + timedelta(seconds=45),
+        account_id="acct-1",
+        provider="openai_compatible",
+        model="claude-sonnet-4",
+        usage=TokenUsageBreakdown(100, 350, 0, 0, 0, 1),
+        estimated_cost=Decimal("0.05"),
+        cache_saved_cost=None,
+        currency="USD",
+        source="local_proxy",
+    )
+    deduped = deduplicate_events([partial, final, proxy_slow])
+    assert [e.event_id for e in deduped] == ["px-slow"]
+
+    only_logs = deduplicate_events([partial, final])
+    assert len(only_logs) == 1
+    assert only_logs[0].usage.output_tokens == 350
+
+
+def test_reconcile_prevents_mixed_currency_sum_and_supersedes_cross_currency_bill():
+    now = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
+    today_str = now.astimezone().strftime("%Y-%m-%d")
+    cfg = MeteredAccountConfig(account_id="vc", provider="volcengine_metered", label="Volc", currency="CNY")
+    bills = [
+        OfficialDailyBill(
+            date=today_str,
+            account_id="vc",
+            model="doubao-seed-1-6",
+            usage=TokenUsageBreakdown(1000, 200, 0, 0, 0, 1),
+            actual_cost=Decimal("2.00"),
+            currency="CNY",
+        )
+    ]
+    # Wildcard USD estimate on the same day must be superseded by the official CNY bill
+    events = [
+        MeteredLedgerEvent(
+            event_id="px-usd",
+            timestamp=now,
+            account_id="vc",
+            provider="volcengine_metered",
+            model="claude-sonnet-4",
+            usage=TokenUsageBreakdown(100, 50, 0, 0, 0, 1),
+            estimated_cost=Decimal("0.50"),
+            cache_saved_cost=None,
+            currency="USD",
+        )
+    ]
+    acct_state = reconcile_account(cfg, balance=None, bills=bills, events=events, now=now)
+    assert acct_state.today_cost == Decimal("2.00")
+    assert acct_state.display_currency == "CNY"
+    assert len(acct_state.daily_buckets) == 1
+
+    # Display currency tracks balance currency when config.currency differs
+    cfg_ds = MeteredAccountConfig(account_id="ds", provider="deepseek", label="DS", currency="CNY")
+    from token_plan_monitor.metered_models import MeteredBalance
+    from token_plan_monitor.metered_presentation import metered_details_view_model
+
+    bal_usd = MeteredBalance(currency="USD", total_available=Decimal("10.00"), queried_at=now)
+    ev_usd = [
+        MeteredLedgerEvent(
+            event_id="px-ds",
+            timestamp=now,
+            account_id="ds",
+            provider="deepseek",
+            model="deepseek-chat",
+            usage=TokenUsageBreakdown(100, 50, 0, 0, 0, 1),
+            estimated_cost=Decimal("1.25"),
+            cache_saved_cost=None,
+            currency="USD",
+        )
+    ]
+    ds_state = reconcile_account(cfg_ds, balance=bal_usd, bills=(), events=ev_usd, now=now)
+    assert ds_state.display_currency == "USD"
+    view = build_view_state([ds_state], events=ev_usd, bills=(), now=now)
+    vm = metered_details_view_model(view)
+    assert "$" in vm.accounts[0].today_text
+    assert "¥" not in vm.accounts[0].today_text

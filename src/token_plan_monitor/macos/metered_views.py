@@ -50,6 +50,8 @@ def _rect(x: float, y: float, w: float, h: float):
 class SegmentedPillView(T.SurfaceView):
     """Compact two-option pill switcher (``套餐 | 按量``) with GPU sliding thumb."""
 
+    is_interactive_control = True
+
     def initWithFrame_(self, frame):
         self = super().initWithFrame_(frame)
         if self is None:
@@ -158,17 +160,26 @@ class StackedBreakdownBar(A.NSView):
 
         w = self.bounds().size.width
         h = self.bounds().size.height
-        total = sum(float(r.cost) for r in rows if r.cost > 0)
+        currencies = {r.currency for r in rows if r.cost > 0}
+        use_tokens = len(currencies) > 1
+        non_zero = [
+            r for r in rows
+            if (r.usage.total_tokens if use_tokens else r.cost) > 0
+        ]
+        total = sum(
+            (float(r.usage.total_tokens) if use_tokens else float(r.cost))
+            for r in non_zero
+        )
         if total <= 0 or w <= 0:
             self.setNeedsDisplay_(True)
             return
 
         x = 0.0
         gap = 1.5
-        non_zero = [r for r in rows if r.cost > 0]
         avail_w = max(1.0, w - gap * max(0, len(non_zero) - 1))
         for idx, row in enumerate(non_zero):
-            frac = float(row.cost) / total
+            val = float(row.usage.total_tokens) if use_tokens else float(row.cost)
+            frac = val / total
             seg_w = max(3.0, avail_w * frac)
             if idx == len(non_zero) - 1:
                 seg_w = max(2.0, w - x)

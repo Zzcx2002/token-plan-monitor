@@ -55,23 +55,26 @@ def _extract_comm_from_args(args: str) -> str:
         return ""
     lower = args.lower()
     marker = ".app/contents/macos/"
-    idx = lower.rfind(marker)
-    if idx != -1:
-        after = idx + len(marker)
-        tail = args[after:]
-        cuts = [pos for pos in (tail.find(" -"), tail.find(" /")) if pos != -1]
-        exe_part = tail[: min(cuts)] if cuts else tail
-        return exe_part.strip() or args[:after].strip()
-    if args.startswith("/") and any(
-        seg in lower for seg in (".app/", ".framework/", ".xpc/", ".bundle/", "/application support/")
-    ):
+    if args.startswith("/"):
+        idx = lower.find(marker)
+        if idx != -1 and " -" not in lower[:idx] and " /" not in lower[:idx]:
+            after = idx + len(marker)
+            tail = args[after:]
+            cuts = [pos for pos in (tail.find(" -"), tail.find(" /")) if pos != -1]
+            exe_part = tail[: min(cuts)] if cuts else tail
+            return exe_part.strip() or args[:after].strip()
         cuts = [pos for pos in (args.find(" -"), args.find(" /", 1)) if pos != -1]
         candidate = (args[: min(cuts)] if cuts else args).strip()
-        base = candidate.rsplit("/", 1)[-1].strip()
-        if " " in base:
-            base = base.split(None, 1)[0]
-        if base:
-            return base
+        cand_lower = candidate.lower()
+        if any(
+            seg in cand_lower
+            for seg in (".app/", ".framework/", ".xpc/", ".bundle/", "/application support/")
+        ):
+            base = candidate.rsplit("/", 1)[-1].strip()
+            if " " in base:
+                base = base.split(None, 1)[0]
+            if base:
+                return base
     return args.split(None, 1)[0]
 
 
@@ -99,8 +102,8 @@ def parse_ps_output(output: str, *, exclude_pid: int | None = None) -> list[Proc
     return samples
 
 
-def sample_processes_macos() -> list[ProcessSample]:
-    """Sample local processes on macOS via ``ps``."""
+def sample_processes_macos() -> list[ProcessSample] | None:
+    """Sample local processes on macOS via ``ps``, returning ``None`` on transient failure."""
     try:
         proc = subprocess.run(
             ["ps", "-ww", "-eo", "pid=,ppid=,pcpu=,args="],
@@ -110,9 +113,9 @@ def sample_processes_macos() -> list[ProcessSample]:
             check=False,
         )
     except (OSError, subprocess.SubprocessError):
-        return []
+        return None
     if proc.returncode != 0:
-        return []
+        return None
     return parse_ps_output(proc.stdout, exclude_pid=os.getpid())
 
 
@@ -206,7 +209,7 @@ def _read_windows_process_details(
     return cpu_pct, cmdline
 
 
-def sample_processes_windows() -> list[ProcessSample]:
+def sample_processes_windows() -> list[ProcessSample] | None:
     """Sample local processes on Windows via Win32 Toolhelp32 snapshot."""
     if sys.platform != "win32":
         return []
@@ -264,7 +267,7 @@ def sample_processes_windows() -> list[ProcessSample]:
 
     handle = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
     if handle == INVALID_HANDLE:
-        return []
+        return None
 
     own_pid = os.getpid()
     now_mono = time.monotonic()
@@ -308,7 +311,7 @@ def sample_processes_windows() -> list[ProcessSample]:
     return samples
 
 
-def sample_processes(platform: str | None = None) -> list[ProcessSample]:
+def sample_processes(platform: str | None = None) -> list[ProcessSample] | None:
     target = platform or sys.platform
     if target == "darwin":
         return sample_processes_macos()

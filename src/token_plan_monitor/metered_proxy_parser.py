@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import unquote, urlsplit
@@ -129,8 +130,8 @@ def resolve_target_url(route: ProxyAccountRoute, rest_path: str, query: str) -> 
     else:
         base = route.upstream_url
 
-    # Avoid doubling /v1 when client already sends /v1/chat/completions onto a .../v1 base
-    if base.endswith("/v1") and (clean_rest == "v1" or clean_rest.startswith("v1/")):
+    # Avoid doubling /v1 when client sends /v1/chat/completions onto a .../v1 or .../v3 base
+    if re.search(r"/v\d+$", base) and (clean_rest == "v1" or clean_rest.startswith("v1/")):
         clean_rest = clean_rest[3:] if clean_rest.startswith("v1/") else ""
     url = f"{base}/{clean_rest}" if clean_rest else base
     if query:
@@ -164,8 +165,7 @@ def _maybe_inject_stream_usage(body: bytes, rest_path: str) -> tuple[bytes, str 
 
     if (
         is_stream
-        and "anthropic" not in rest_path
-        and "messages" not in rest_path
+        and "chat/completions" in rest_path.lower()
         and "stream_options" not in payload
     ):
         payload["stream_options"] = {"include_usage": True}
@@ -190,12 +190,18 @@ def extract_usage_from_payload(payload: Any) -> tuple[str | None, TokenUsageBrea
     model = payload.get("model")
     model_str = str(model).strip() if isinstance(model, str) and model.strip() else None
 
-    # Anthropic message_start embeds usage inside payload["message"]
+    # Anthropic message_start embeds usage inside payload["message"];
+    # OpenAI Responses API response.completed embeds inside payload["response"].
     msg = payload.get("message")
+    resp_obj = payload.get("response")
     if isinstance(msg, dict):
         if not model_str and isinstance(msg.get("model"), str):
             model_str = msg["model"].strip()
         usage_obj = msg.get("usage")
+    elif isinstance(resp_obj, dict):
+        if not model_str and isinstance(resp_obj.get("model"), str):
+            model_str = resp_obj["model"].strip()
+        usage_obj = resp_obj.get("usage")
     else:
         usage_obj = payload.get("usage")
 
@@ -231,11 +237,27 @@ def extract_usage_from_payload(payload: Any) -> tuple[str | None, TokenUsageBrea
             requests=1,
         )
 
-    # Anthropic style (input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens)
+    # OpenAI Responses API & Anthropic style
     if "input_tokens" in usage_obj or "output_tokens" in usage_obj:
+        in_tok = _non_neg(usage_obj.get("input_tokens", 0))
+        out_tok = _non_neg(usage_obj.get("output_tokens", 0))
+        if "input_tokens_details" in usage_obj or "output_tokens_details" in usage_obj:
+            in_details = usage_obj.get("input_tokens_details")
+            cached = _non_neg(in_details.get("cached_tokens", 0)) if isinstance(in_details, dict) else 0
+            uncached_in = max(0, in_tok - cached) if cached <= in_tok else in_tok
+            out_details = usage_obj.get("output_tokens_details")
+            reasoning = _non_neg(out_details.get("reasoning_tokens", 0)) if isinstance(out_details, dict) else 0
+            return model_str, TokenUsageBreakdown(
+                input_tokens=uncached_in,
+                output_tokens=out_tok,
+                cache_read_tokens=cached,
+                cache_write_tokens=0,
+                reasoning_tokens=reasoning,
+                requests=1,
+            )
         return model_str, TokenUsageBreakdown(
-            input_tokens=_non_neg(usage_obj.get("input_tokens", 0)),
-            output_tokens=_non_neg(usage_obj.get("output_tokens", 0)),
+            input_tokens=in_tok,
+            output_tokens=out_tok,
             cache_read_tokens=_non_neg(usage_obj.get("cache_read_input_tokens", 0)),
             cache_write_tokens=_non_neg(usage_obj.get("cache_creation_input_tokens", 0)),
             reasoning_tokens=_non_neg(usage_obj.get("thinking_tokens", 0)),

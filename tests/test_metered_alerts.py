@@ -99,3 +99,28 @@ def test_spend_spike_ignores_foreign_currency_events():
     )
     alerts, _, _ = evaluate_metered_alerts([acct], [foreign_event], {}, {}, now=now, enabled=True)
     assert alerts == []
+
+
+def test_alerts_skip_cross_currency_budget_and_balance_comparison():
+    now = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
+    cfg = MeteredAccountConfig(
+        account_id="ds",
+        provider="deepseek",
+        label="DeepSeek",
+        currency="CNY",
+        balance_alert_threshold=Decimal("50"),
+        daily_budget=Decimal("10"),
+        monthly_budget=Decimal("20"),
+    )
+    from token_plan_monitor.metered_models import MeteredBalance
+
+    acct = MeteredAccountState(
+        config=cfg,
+        status="ok",
+        balance=MeteredBalance(currency="USD", total_available=Decimal("5"), queried_at=now),
+        today_cost=Decimal("15"),
+        month_cost=Decimal("25"),
+        display_currency="USD",
+    )
+    alerts, _, _ = evaluate_metered_alerts([acct], (), {}, {}, now=now, enabled=True)
+    assert alerts == []

@@ -356,14 +356,21 @@ def metered_details_view_model(state: MeteredViewState) -> MeteredDetailsViewMod
             bal_breakdown = ""
             points_chips = ()
 
+        disp_curr = acct.display_currency
         b_ratio: float | None = None
         b_text = ""
         if cfg.monthly_budget is not None and cfg.monthly_budget > ZERO:
-            b_ratio = min(1.0, max(0.0, float(acct.month_cost / cfg.monthly_budget)))
-            b_text = f"月预算 {format_money(acct.month_cost, cfg.currency)} / {format_money(cfg.monthly_budget, cfg.currency)}"
+            if disp_curr == cfg.currency:
+                b_ratio = min(1.0, max(0.0, float(acct.month_cost / cfg.monthly_budget)))
+                b_text = f"月预算 {format_money(acct.month_cost, disp_curr)} / {format_money(cfg.monthly_budget, cfg.currency)}"
+            else:
+                b_text = f"月预算 {format_money(cfg.monthly_budget, cfg.currency)}（实际按 {disp_curr} 结算）"
         elif cfg.daily_budget is not None and cfg.daily_budget > ZERO:
-            b_ratio = min(1.0, max(0.0, float(acct.today_cost / cfg.daily_budget)))
-            b_text = f"日预算 {format_money(acct.today_cost, cfg.currency)} / {format_money(cfg.daily_budget, cfg.currency)}"
+            if disp_curr == cfg.currency:
+                b_ratio = min(1.0, max(0.0, float(acct.today_cost / cfg.daily_budget)))
+                b_text = f"日预算 {format_money(acct.today_cost, disp_curr)} / {format_money(cfg.daily_budget, cfg.currency)}"
+            else:
+                b_text = f"日预算 {format_money(cfg.daily_budget, cfg.currency)}（实际按 {disp_curr} 结算）"
 
         source_badge = {
             "official": "官方账单",
@@ -392,8 +399,8 @@ def metered_details_view_model(state: MeteredViewState) -> MeteredDetailsViewMod
                 balance_value=bal_val,
                 balance_breakdown=bal_breakdown,
                 points_chips=points_chips,
-                today_text=f"今日 {format_money(acct.today_cost, cfg.currency)}",
-                month_text=f"本月 {format_money(acct.month_cost, cfg.currency)}",
+                today_text=f"今日 {format_money(acct.today_cost, disp_curr)}",
+                month_text=f"本月 {format_money(acct.month_cost, disp_curr)}",
                 budget_ratio=b_ratio,
                 budget_text=b_text,
                 cache_text=cache_txt,

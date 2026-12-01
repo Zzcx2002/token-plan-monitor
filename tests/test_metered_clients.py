@@ -261,3 +261,34 @@ def test_bailian_and_volcengine_pagination_truncation_flag(monkeypatch):
     v_client = create_metered_client(v_cfg, credentials=creds, session=v_sess)
     v_client.fetch_daily_bills(date(2026, 12, 1), date(2026, 12, 1))
     assert v_client.last_bills_truncated is True
+
+
+def test_generic_openai_test_connection_ssrf_dns_and_no_proxy(monkeypatch):
+    import socket
+    from token_plan_monitor.metered_clients.generic_openai import GenericOpenAIMeteredClient
+    from token_plan_monitor.metered_providers import validate_resolved_host
+    from token_plan_monitor.models import ConfigurationError
+
+    cfg = MeteredAccountConfig(
+        account_id="compat",
+        provider="openai_compatible",
+        label="Compat",
+        base_url="https://internal-rebind.example.com/v1",
+    )
+    client = GenericOpenAIMeteredClient(cfg, api_key="sk-test", session=_FakeSession(lambda _kw: _FakeResponse(200, {})))
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda *_a, **_kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443))],
+    )
+    monkeypatch.delenv("HTTPS_PROXY", raising=False)
+    monkeypatch.delenv("https_proxy", raising=False)
+    monkeypatch.delenv("ALL_PROXY", raising=False)
+    monkeypatch.delenv("all_proxy", raising=False)
+    with pytest.raises(ConfigurationError):
+        client.test_connection()
+
+    monkeypatch.setenv("HTTPS_PROXY", "http://corp-proxy:8080")
+    monkeypatch.setenv("NO_PROXY", "internal-rebind.example.com")
+    with pytest.raises(ConfigurationError):
+        validate_resolved_host("internal-rebind.example.com")

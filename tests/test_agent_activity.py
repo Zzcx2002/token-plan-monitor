@@ -246,3 +246,34 @@ def test_merge_agent_signals_prioritizes_hook_over_session_log_over_process(tmp_
     assert len(live_snap.sessions) == 1
     assert live_snap.sessions[0].agent_id == "claude_code"
     assert live_snap.sessions[0].source == "session_log"
+
+
+def test_completed_hook_does_not_suppress_newer_running_log_or_process():
+    prefs = AgentPreferences()
+    t0 = _dt(0)
+    t1 = _dt(4)
+    codex_completed_hook = AgentSession(
+        "codex", "Codex", "completed", "hook", "hook:codex:t1",
+        "回合已完成", t0, t0, pid=100,
+    )
+    codex_new_log = AgentSession(
+        "codex", "Codex", "running", "session_log", "log:codex:t1",
+        "思考中", t1, t1,
+    )
+    codex_proc_active = AgentSession(
+        "codex", "Codex", "running", "process_active", "proc:codex:200",
+        "进程活跃", t1, t1, pid=200,
+    )
+    snap = merge_agent_signals(
+        [codex_completed_hook],
+        [codex_proc_active],
+        prefs,
+        None,
+        t1,
+        log_sessions=[codex_new_log],
+    )
+    assert any(s.source == "session_log" and s.phase == "running" for s in snap.sessions)
+
+    # Even without log_sessions, active process on another PID is not suppressed by completed hook
+    snap2 = merge_agent_signals([codex_completed_hook], [codex_proc_active], prefs, None, t1)
+    assert any(s.source == "process_active" and s.phase == "running" for s in snap2.sessions)

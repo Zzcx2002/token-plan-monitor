@@ -232,6 +232,7 @@ class MonitorUI(
         self.settings = None
         self.card = None
         self.history = None
+        self.history_end = datetime.now(UTC)
         self.history_range = "24h"
         self.history_plan = None
         self.history_kind = None
@@ -568,9 +569,18 @@ class MonitorUI(
             self.render_details_document(animate_rings=False)
 
     def render_metered(self, state):
+        prev_has_metered = bool(getattr(self, "metered_state", None) and self.metered_state.accounts)
         self.metered_state = state
         self._update_status_item()
+        has_metered = bool(state and state.accounts)
         if self.view_mode != "metered":
+            if has_metered != prev_has_metered:
+                if self.card is not None and self.card.isVisible():
+                    self.render_card()
+                if self.details is not None and self.details.isVisible():
+                    self.render_details()
+                if self.history is not None and self.history.isVisible():
+                    self.render_history(animate_chart=False)
             return
         if self.card is not None and self.card.isVisible():
             self.render_card()

@@ -25,19 +25,29 @@ from .metered_models import (
 )
 
 ZERO = Decimal("0")
-DEDUP_WINDOW_SECONDS = 5.0
+DEDUP_WINDOW_SECONDS = 120.0
+SYNTHETIC_LOG_ACCOUNT_IDS = frozenset(("local_claude_log", "local_codex_log"))
 
 
 def deduplicate_events(events: Iterable[MeteredLedgerEvent]) -> tuple[MeteredLedgerEvent, ...]:
-    """Deduplicate by ``event_id`` and collapse proxy vs log overlap within ±5s.
+    """Deduplicate by ``event_id`` and collapse proxy vs log overlap within ±120s.
 
     When both ``local_proxy`` and ``local_log`` observe the exact same call
-    (same model, input/output tokens, within ±5 seconds), ``local_proxy`` wins.
+    (same model, input/output tokens, within ±120 seconds), ``local_proxy`` wins.
+    When multiple ``local_log`` lines share the same ``event_id`` (e.g. Claude
+    Code incremental blocks for one ``requestId``), the higher-token record wins.
     """
     by_id: dict[str, MeteredLedgerEvent] = {}
     for ev in events:
         existing = by_id.get(ev.event_id)
-        if existing is None or (existing.source != "local_proxy" and ev.source == "local_proxy"):
+        if existing is None:
+            by_id[ev.event_id] = ev
+        elif existing.source != "local_proxy" and ev.source == "local_proxy":
+            by_id[ev.event_id] = ev
+        elif existing.source == ev.source and (
+            (ev.usage.output_tokens, ev.usage.total_tokens)
+            > (existing.usage.output_tokens, existing.usage.total_tokens)
+        ):
             by_id[ev.event_id] = ev
 
     ordered = sorted(
@@ -112,6 +122,7 @@ def build_model_breakdown(
     # Prefer official bill numbers per (account_id, date, currency) where official bills exist,
     # and local events for remaining account/date/currency combinations.
     official_keys: set[tuple[str, str, str]] = set()
+    official_dates: set[tuple[str, str]] = set()
     official_model_cost: dict[tuple[str, str], Decimal] = defaultdict(lambda: ZERO)
     official_model_usage: dict[tuple[str, str], TokenUsageBreakdown] = defaultdict(TokenUsageBreakdown)
 
@@ -119,6 +130,7 @@ def build_model_breakdown(
         if not bill.date.startswith(month_prefix):
             continue
         official_keys.add((bill.account_id, bill.date, bill.currency))
+        official_dates.add((bill.account_id, bill.date))
         key = (bill.currency, bill.model)
         official_model_cost[key] += bill.actual_cost
         official_model_usage[key] = official_model_usage[key] + bill.usage
@@ -131,7 +143,10 @@ def build_model_breakdown(
         local_date = ev.timestamp.astimezone().strftime("%Y-%m-%d")
         if not local_date.startswith(month_prefix):
             continue
-        if (ev.account_id, local_date, ev.currency) in official_keys:
+        if (ev.account_id, local_date, ev.currency) in official_keys or (
+            ev.account_id,
+            local_date,
+        ) in official_dates:
             continue
         key = (ev.currency, ev.model)
         if ev.estimated_cost is not None:
@@ -210,10 +225,12 @@ def reconcile_account(
     # Group official bills by (date, currency)
     bill_cost_map: dict[tuple[str, str], Decimal] = defaultdict(lambda: ZERO)
     bill_usage_map: dict[tuple[str, str], TokenUsageBreakdown] = defaultdict(TokenUsageBreakdown)
+    official_dates: set[str] = set()
     for bill in bill_list:
         key = (bill.date, bill.currency)
         bill_cost_map[key] += bill.actual_cost
         bill_usage_map[key] = bill_usage_map[key] + bill.usage
+        official_dates.add(bill.date)
 
     # Group local events by (local_date, currency)
     ev_cost_map: dict[tuple[str, str], Decimal] = defaultdict(lambda: ZERO)
@@ -234,6 +251,9 @@ def reconcile_account(
     buckets: list[DailyCostBucket] = []
     for d_str, currency in all_keys:
         has_bill = (d_str, currency) in bill_cost_map
+        if not has_bill and d_str in official_dates:
+            # Official bills for this date supersede local estimates even across currencies.
+            continue
         has_ev = (d_str, currency) in ev_usage_map
         official_c = bill_cost_map[(d_str, currency)] if has_bill else None
         estimated_c = ev_cost_map[(d_str, currency)] if (d_str, currency) in ev_has_priced else None
@@ -270,7 +290,10 @@ def reconcile_account(
     primary_currency = balance.currency if balance is not None else config.currency
 
     today_buckets = [b for b in buckets if b.date == today_str]
-    today_primary = [b for b in today_buckets if b.currency == primary_currency] or today_buckets
+    today_primary = [b for b in today_buckets if b.currency == primary_currency]
+    if not today_primary and today_buckets:
+        fallback_curr = today_buckets[0].currency
+        today_primary = [b for b in today_buckets if b.currency == fallback_curr]
     today_cost = sum((b.primary_cost for b in today_primary), ZERO)
     today_usage = TokenUsageBreakdown()
     for b in today_buckets:
@@ -278,13 +301,21 @@ def reconcile_account(
     today_status = "official" if any(b.status in ("official", "reconciled") for b in today_primary) else "estimated"
 
     month_buckets = [b for b in buckets if b.date.startswith(month_prefix)]
-    month_primary = [b for b in month_buckets if b.currency == primary_currency] or month_buckets
+    month_primary = [b for b in month_buckets if b.currency == primary_currency]
+    if not month_primary and month_buckets:
+        fallback_curr = month_buckets[0].currency
+        month_primary = [b for b in month_buckets if b.currency == fallback_curr]
     month_cost = sum((b.primary_cost for b in month_primary), ZERO)
     month_usage = TokenUsageBreakdown()
     cache_saved_month = ZERO
+    display_currency = (
+        month_primary[0].currency
+        if month_primary
+        else (today_primary[0].currency if today_primary else primary_currency)
+    )
     for b in month_buckets:
         month_usage = month_usage + b.usage
-        if b.currency == primary_currency:
+        if b.currency == display_currency:
             cache_saved_month += b.cache_saved_cost
 
     if any(b.status in ("official", "reconciled") for b in month_primary):
@@ -314,6 +345,7 @@ def reconcile_account(
         error=error,
         error_category=error_category,
         bills_truncated=bills_truncated,
+        display_currency=display_currency,
     )
 
 
@@ -340,6 +372,12 @@ def build_view_state(
     deduped = tuple(events) if already_deduped else deduplicate_events(events)
     bill_list = list(bills)
 
+    has_official_real = any(
+        acct.config.account_id not in SYNTHETIC_LOG_ACCOUNT_IDS
+        and (acct.today_status in ("official", "reconciled") or acct.month_status in ("official", "reconciled"))
+        for acct in account_states
+    )
+
     all_buckets: list[DailyCostBucket] = []
     for acct in account_states:
         all_buckets.extend(acct.daily_buckets)
@@ -351,6 +389,8 @@ def build_view_state(
     total_tokens_month = 0
 
     for b in all_buckets:
+        if has_official_real and b.account_id in SYNTHETIC_LOG_ACCOUNT_IDS:
+            continue
         if b.date == today_str:
             totals_today_map[b.currency] += b.primary_cost
         if b.date.startswith(month_prefix):

@@ -51,7 +51,7 @@ logger = logging.getLogger(__name__)
 
 MAX_REQUEST_BODY_BYTES = 32 * 1024 * 1024
 MAX_NON_STREAM_CAPTURE_BYTES = 2 * 1024 * 1024
-_HOP_BY_HOP_HEADERS = frozenset(
+_BASE_HOP_BY_HOP_HEADERS = frozenset(
     {
         "connection",
         "keep-alive",
@@ -64,10 +64,12 @@ _HOP_BY_HOP_HEADERS = frozenset(
         "host",
         "content-length",
         "accept-encoding",
-        "content-encoding",
         "x-tpm-proxy-token",
     }
 )
+_REQ_HOP_BY_HOP_HEADERS = _BASE_HOP_BY_HOP_HEADERS
+_RESP_HOP_BY_HOP_HEADERS = _BASE_HOP_BY_HOP_HEADERS | frozenset({"content-encoding"})
+_HOP_BY_HOP_HEADERS = _RESP_HOP_BY_HOP_HEADERS
 
 __all__ = [
     "MAX_NON_STREAM_CAPTURE_BYTES",
@@ -157,21 +159,23 @@ class _ProxyRequestHandler(http.server.BaseHTTPRequestHandler):
 
         if route.config.proxy_inject_key:
             expected_token = self.proxy_owner.proxy_token
-            if expected_token:
-                candidates = [
-                    self.headers.get("X-TPM-Proxy-Token"),
-                    self.headers.get("x-api-key"),
-                    _extract_bearer_token(self.headers.get("Authorization")),
-                ]
-                matched = any(
-                    isinstance(cand, str)
-                    and cand.strip()
-                    and hmac.compare_digest(cand.strip(), expected_token)
-                    for cand in candidates
-                )
-                if not matched:
-                    self._send_json_error(401, "Missing or invalid local proxy token")
-                    return None
+            if not expected_token:
+                self._send_json_error(503, "Local proxy authentication token unavailable")
+                return None
+            candidates = [
+                self.headers.get("X-TPM-Proxy-Token"),
+                self.headers.get("x-api-key"),
+                _extract_bearer_token(self.headers.get("Authorization")),
+            ]
+            matched = any(
+                isinstance(cand, str)
+                and cand.strip()
+                and hmac.compare_digest(cand.strip(), expected_token)
+                for cand in candidates
+            )
+            if not matched:
+                self._send_json_error(401, "Missing or invalid local proxy token")
+                return None
             if not route.api_key:
                 self._send_json_error(503, "Account API key not configured for proxy key injection")
                 return None
@@ -180,7 +184,7 @@ class _ProxyRequestHandler(http.server.BaseHTTPRequestHandler):
             try:
                 validate_resolved_host(
                     urlsplit(target_url).hostname or "",
-                    resolver=self.proxy_owner._dns_resolver or socket.getaddrinfo,
+                    resolver=self.proxy_owner._dns_resolver,
                 )
             except ConfigurationError as exc:
                 self._send_json_error(403, exc.message)
@@ -211,10 +215,17 @@ class _ProxyRequestHandler(http.server.BaseHTTPRequestHandler):
         return b""
 
     def _build_upstream_headers(self, route: ProxyAccountRoute, rest_path: str) -> dict[str, str]:
+        conn_nominated = {
+            tok.strip().lower()
+            for hdr in self.headers.get_all("Connection", ())
+            for tok in hdr.split(",")
+            if tok.strip()
+        }
+        skip = _REQ_HOP_BY_HOP_HEADERS | conn_nominated
         fwd_headers = {
             k: v
             for k, v in self.headers.items()
-            if k.lower() not in _HOP_BY_HOP_HEADERS
+            if k.lower() not in skip
         }
         fwd_headers["Accept-Encoding"] = "identity"
         if route.config.proxy_inject_key and route.api_key:
@@ -265,9 +276,16 @@ class _ProxyRequestHandler(http.server.BaseHTTPRequestHandler):
             content_type = (resp.headers.get("Content-Type") or "").lower()
             sse_mode = is_stream or "text/event-stream" in content_type
 
+            resp_conn_nominated = {
+                tok.strip().lower()
+                for tok in (resp.headers.get("Connection") or "").split(",")
+                if tok.strip()
+            }
+            resp_skip = _RESP_HOP_BY_HOP_HEADERS | resp_conn_nominated
+
             self.send_response(resp.status_code)
             for k, v in resp.headers.items():
-                if k.lower() in _HOP_BY_HOP_HEADERS:
+                if k.lower() in resp_skip:
                     continue
                 self.send_header(k, v)
             self.send_header("Connection", "close")
@@ -276,23 +294,39 @@ class _ProxyRequestHandler(http.server.BaseHTTPRequestHandler):
 
             sse_acc = _SSEUsageAccumulator(fallback_model=req_model) if sse_mode else None
             non_stream_buf = bytearray()
+            non_stream_overflow = False
+            client_aborted = False
 
-            for chunk in resp.iter_content(chunk_size=8192):
-                if not chunk:
-                    continue
-                self.wfile.write(chunk)
-                self.wfile.flush()
-                if sse_acc is not None:
-                    sse_acc.feed_bytes(chunk)
-                elif len(non_stream_buf) + len(chunk) <= MAX_NON_STREAM_CAPTURE_BYTES:
-                    non_stream_buf.extend(chunk)
+            try:
+                for chunk in resp.iter_content(chunk_size=8192):
+                    if not chunk:
+                        continue
+                    try:
+                        self.wfile.write(chunk)
+                        self.wfile.flush()
+                    except (BrokenPipeError, ConnectionResetError):
+                        client_aborted = True
+                        break
+                    if sse_acc is not None:
+                        sse_acc.feed_bytes(chunk)
+                    elif not non_stream_overflow:
+                        if len(non_stream_buf) + len(chunk) <= MAX_NON_STREAM_CAPTURE_BYTES:
+                            non_stream_buf.extend(chunk)
+                        else:
+                            non_stream_overflow = True
+                            non_stream_buf.clear()
+            except (requests.RequestException, OSError) as exc:
+                logger.warning("Metered proxy upstream stream interrupted: %s", type(exc).__name__)
+
+            if client_aborted:
+                return
 
             latency_ms = int((time.monotonic() - started) * 1000)
             final_model = req_model
             usage: TokenUsageBreakdown | None = None
             if sse_acc is not None:
                 final_model, usage = sse_acc.finish()
-            elif non_stream_buf:
+            elif non_stream_buf and not non_stream_overflow:
                 try:
                     parsed_resp = json.loads(non_stream_buf.decode("utf-8"))
                     parsed_model, usage = extract_usage_from_payload(parsed_resp)

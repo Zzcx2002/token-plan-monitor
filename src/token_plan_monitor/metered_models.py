@@ -779,6 +779,14 @@ class MeteredAccountState:
     error: str | None = None
     error_category: str | None = None
     bills_truncated: bool = False
+    display_currency: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.display_currency:
+            fallback = self.balance.currency if self.balance is not None else self.config.currency
+            object.__setattr__(self, "display_currency", normalize_currency(fallback))
+        else:
+            object.__setattr__(self, "display_currency", normalize_currency(self.display_currency))
 
 
 @dataclass(frozen=True)

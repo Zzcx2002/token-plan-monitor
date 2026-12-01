@@ -145,13 +145,35 @@ class MeteredSettingsMixin:
         key_views.append(self.metered_provider_popup)
         y += T.ROW_GAP
 
+        creating_new = bool(getattr(self, "_metered_creating_new", False))
+        provider_changed = (
+            current_acct is not None
+            and provider != current_acct.provider
+        )
         acct_id_val = current_acct.account_id if current_acct else f"{provider.split('_')[0]}-main"
-        acct_label_val = current_acct.label if current_acct else spec.short_label
-        acct_curr_val = current_acct.currency if current_acct else spec.default_currency
-        acct_base_val = current_acct.base_url if current_acct else spec.default_upstream_url
+        acct_label_val = (
+            spec.short_label if provider_changed
+            else (current_acct.label if current_acct else spec.short_label)
+        )
+        acct_curr_val = (
+            spec.default_currency if provider_changed
+            else (current_acct.currency if current_acct else spec.default_currency)
+        )
+        acct_base_val = (
+            spec.default_upstream_url if provider_changed
+            else (current_acct.base_url if current_acct else spec.default_upstream_url)
+        )
         acct_enabled_val = current_acct.enabled if current_acct else True
-        acct_reuse_val = current_acct.reuse_plan_credentials if current_acct else spec.supports_reuse_plan_credentials
-        acct_inject_val = current_acct.proxy_inject_key if current_acct else False
+        if provider_changed:
+            acct_reuse_val = spec.supports_reuse_plan_credentials
+        elif current_acct is not None:
+            acct_reuse_val = current_acct.reuse_plan_credentials
+        else:
+            acct_reuse_val = spec.supports_reuse_plan_credentials if creating_new else False
+        acct_inject_val = (
+            False if spec.auth_kind == "ak_sk" or provider_changed
+            else (current_acct.proxy_inject_key if current_acct else False)
+        )
 
         self.metered_enabled_btn, y = checkbox(body, "启用此按量账号监控", acct_enabled_val, y, field_width)
         y += 4
@@ -202,9 +224,14 @@ class MeteredSettingsMixin:
 
         self.metered_inject_key_btn, y = checkbox(
             body, "通过本地代理自动注入该账号 API Key", acct_inject_val, y, field_width)
+        if spec.auth_kind == "ak_sk":
+            self.metered_inject_key_btn.setState_(A.NSControlStateValueOff)
+            self.metered_inject_key_btn.setEnabled_(False)
         y += 4
 
-        proxy_url = f"http://127.0.0.1:{prefs.proxy.port}/p/{acct_id_val}/v1"
+        base_norm = acct_base_val.rstrip("/")
+        proxy_suffix = "/v1" if base_norm.endswith("/v1") else ""
+        proxy_url = f"http://127.0.0.1:{prefs.proxy.port}/p/{acct_id_val}{proxy_suffix}"
         copy_btn = CopyPillButton.alloc().initWithFrame_(rect(T.PAGE_INSET, y, 168, 26))
         copy_btn.setBezelStyle_(A.NSBezelStyleRounded)
         copy_btn.setFont_(T.sized_font(12, "medium"))
@@ -431,6 +458,17 @@ class MeteredSettingsMixin:
             if getattr(self, "metered_reuse_btn", None) is not None
             else False
         )
+        existing_acct = next(
+            (a for a in self.storage.load_metered_preferences().accounts if a.account_id == acct_id),
+            None,
+        )
+        preserve_region = existing_acct.region if existing_acct is not None else "cn-beijing"
+        preserve_refresh = existing_acct.refresh_minutes if existing_acct is not None else 15
+        inject_key = (
+            False
+            if spec.auth_kind == "ak_sk"
+            else self.metered_inject_key_btn.state() == A.NSControlStateValueOn
+        )
         try:
             acct = MeteredAccountConfig(
                 account_id=acct_id,
@@ -438,13 +476,15 @@ class MeteredSettingsMixin:
                 label=label_txt,
                 enabled=self.metered_enabled_btn.state() == A.NSControlStateValueOn,
                 base_url=base_url,
+                region=preserve_region,
                 reuse_plan_credentials=reuse,
                 currency=currency,
+                refresh_minutes=preserve_refresh,
                 daily_budget=daily_b,
                 monthly_budget=monthly_b,
                 balance_alert_threshold=bal_t,
                 spike_10m_threshold=spike_t,
-                proxy_inject_key=self.metered_inject_key_btn.state() == A.NSControlStateValueOn,
+                proxy_inject_key=inject_key,
             )
         except QueryError as exc:
             target = "m_id" if "ID" in exc.message else "m_label"
@@ -637,7 +677,7 @@ class MeteredSettingsMixin:
                 alert_enabled=self.metered_alert_enabled_btn.state() == A.NSControlStateValueOn,
             )
             self.storage.save_metered_preferences(next_prefs)
-            self.metered_monitor.update_preferences(next_prefs)
+            self.metered_monitor.update_preferences(next_prefs, force_refresh=True)
             if next_prefs.alert_enabled:
                 self.notifier.request_authorization()
             self._build_metered_page(selected_id=saved_id)

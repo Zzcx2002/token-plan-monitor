@@ -64,12 +64,12 @@ def evaluate_metered_alerts(
         if not cfg.enabled:
             continue
 
-        # 1. Low balance alert
+        # 1. Low balance alert (thresholds are configured in cfg.currency)
         bal = acct.balance
         avail = bal.effective_available if bal is not None else None
         bal_currency = bal.currency if bal is not None else cfg.currency
         bal_key = (cfg.account_id, "low_balance")
-        if avail is not None and cfg.balance_alert_threshold is not None:
+        if avail is not None and cfg.balance_alert_threshold is not None and bal_currency == cfg.currency:
             if avail < cfg.balance_alert_threshold:
                 if bal_key not in next_armed:
                     alerts.append(
@@ -88,30 +88,32 @@ def evaluate_metered_alerts(
                 next_armed.pop(bal_key, None)
 
         # 2. Daily & monthly budget 80% / 100% alerts
-        _check_budget_pair(
-            alerts,
-            next_armed,
-            account_id=cfg.account_id,
-            account_label=cfg.label,
-            provider=cfg.provider,
-            currency=bal_currency,
-            spent=acct.today_cost,
-            budget=cfg.daily_budget,
-            period_prefix="daily_budget",
-            marker=day_marker,
-        )
-        _check_budget_pair(
-            alerts,
-            next_armed,
-            account_id=cfg.account_id,
-            account_label=cfg.label,
-            provider=cfg.provider,
-            currency=bal_currency,
-            spent=acct.month_cost,
-            budget=cfg.monthly_budget,
-            period_prefix="monthly_budget",
-            marker=month_marker,
-        )
+        spend_currency = acct.display_currency
+        if spend_currency == cfg.currency:
+            _check_budget_pair(
+                alerts,
+                next_armed,
+                account_id=cfg.account_id,
+                account_label=cfg.label,
+                provider=cfg.provider,
+                currency=spend_currency,
+                spent=acct.today_cost,
+                budget=cfg.daily_budget,
+                period_prefix="daily_budget",
+                marker=day_marker,
+            )
+            _check_budget_pair(
+                alerts,
+                next_armed,
+                account_id=cfg.account_id,
+                account_label=cfg.label,
+                provider=cfg.provider,
+                currency=spend_currency,
+                spent=acct.month_cost,
+                budget=cfg.monthly_budget,
+                period_prefix="monthly_budget",
+                marker=month_marker,
+            )
 
         # 3. 10-minute rolling spend spike
         if cfg.spike_10m_threshold is not None and cfg.spike_10m_threshold > ZERO:
@@ -120,7 +122,7 @@ def evaluate_metered_alerts(
                     ev.estimated_cost
                     for ev in event_list
                     if ev.account_id == cfg.account_id
-                    and ev.currency == bal_currency
+                    and ev.currency == cfg.currency
                     and ev.timestamp >= spike_cutoff
                     and ev.estimated_cost is not None
                 ),
@@ -135,7 +137,7 @@ def evaluate_metered_alerts(
                             account_id=cfg.account_id,
                             account_label=cfg.label,
                             provider=cfg.provider,
-                            currency=bal_currency,
+                            currency=cfg.currency,
                             current_value=recent_spend,
                             threshold_value=cfg.spike_10m_threshold,
                             detail="10 分钟内花费突增",

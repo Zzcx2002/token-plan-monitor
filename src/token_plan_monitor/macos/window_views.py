@@ -70,6 +70,10 @@ class CardView(FlippedView):
                 hit_frame = child.hitFrame() if isinstance(child, CardRefreshButton) else child.frame()
                 if F.NSPointInRect(local_point, hit_frame):
                     return child
+            elif getattr(child, "is_interactive_control", False):
+                if F.NSPointInRect(local_point, child.frame()):
+                    hit = child.hitTest_(local_point)
+                    return hit if hit is not None else child
             elif getattr(child, "is_agent_strip", False):
                 if not self._edges_at(local_point) and F.NSPointInRect(local_point, child.frame()):
                     return child

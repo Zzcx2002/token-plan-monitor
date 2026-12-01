@@ -41,6 +41,8 @@ MAX_PERSISTED_CURSORS = 500
 class _FileCursor:
     mtime_ns: int
     offset: int
+    last_model: str = ""
+    last_total_tokens: int = -1
 
 
 class MeteredLogReader:
@@ -55,8 +57,12 @@ class MeteredLogReader:
         cursor_path: Path | None = None,
     ) -> None:
         home = Path.home()
-        self.claude_root = claude_root or (home / ".claude" / "projects")
-        self.codex_root = codex_root or (home / ".codex" / "sessions")
+        claude_env = (os.environ.get("CLAUDE_CONFIG_DIR") or "").strip()
+        codex_env = (os.environ.get("CODEX_HOME") or "").strip()
+        default_claude = (Path(claude_env).expanduser() if claude_env else home / ".claude") / "projects"
+        default_codex = (Path(codex_env).expanduser() if codex_env else home / ".codex") / "sessions"
+        self.claude_root = claude_root or default_claude
+        self.codex_root = codex_root or default_codex
         self._pricing_overrides = pricing_overrides or (lambda: ())
         self._cursor_path = cursor_path
         self._cursors: dict[Path, _FileCursor] = {}
@@ -83,7 +89,18 @@ class MeteredLogReader:
                 isinstance(mtime_ns, int) and not isinstance(mtime_ns, bool) and mtime_ns >= 0
                 and isinstance(offset, int) and not isinstance(offset, bool) and offset >= 0
             ):
-                self._cursors[Path(raw_path)] = _FileCursor(mtime_ns=mtime_ns, offset=offset)
+                last_model = info.get("last_model")
+                last_total = info.get("last_total_tokens")
+                self._cursors[Path(raw_path)] = _FileCursor(
+                    mtime_ns=mtime_ns,
+                    offset=offset,
+                    last_model=last_model if isinstance(last_model, str) else "",
+                    last_total_tokens=(
+                        last_total
+                        if isinstance(last_total, int) and not isinstance(last_total, bool)
+                        else -1
+                    ),
+                )
 
     def _save_cursors(self) -> None:
         if self._cursor_path is None:
@@ -96,7 +113,12 @@ class MeteredLogReader:
         payload = {
             "v": 1,
             "cursors": {
-                str(p): {"mtime_ns": cur.mtime_ns, "offset": cur.offset}
+                str(p): {
+                    "mtime_ns": cur.mtime_ns,
+                    "offset": cur.offset,
+                    "last_model": cur.last_model,
+                    "last_total_tokens": cur.last_total_tokens,
+                }
                 for p, cur in items
             },
         }
@@ -165,8 +187,12 @@ class MeteredLogReader:
             if cursor is not None and cursor.mtime_ns == st.st_mtime_ns and cursor.offset >= st.st_size:
                 continue
             start_offset = 0
+            last_model = ""
+            last_total = -1
             if cursor is not None and cursor.offset <= st.st_size:
                 start_offset = cursor.offset
+                last_model = cursor.last_model
+                last_total = cursor.last_total_tokens
             try:
                 with path.open("rb") as handle:
                     handle.seek(start_offset)
@@ -191,7 +217,12 @@ class MeteredLogReader:
                             MAX_READ_BYTES_PER_FILE,
                             path.name,
                         )
-                        self._cursors[path] = _FileCursor(mtime_ns=st.st_mtime_ns, offset=skipped_to)
+                        self._cursors[path] = _FileCursor(
+                            mtime_ns=st.st_mtime_ns,
+                            offset=skipped_to,
+                            last_model=last_model,
+                            last_total_tokens=last_total,
+                        )
                         dirty = True
                         continue
             except OSError:
@@ -199,22 +230,35 @@ class MeteredLogReader:
 
             complete = chunk[: last_nl + 1]
             consumed_offset = start_offset + len(complete)
-            self._cursors[path] = _FileCursor(mtime_ns=st.st_mtime_ns, offset=min(consumed_offset, new_offset))
-            dirty = True
 
             line_offset = start_offset
             for raw_bytes in complete[:-1].split(b"\n"):
                 line_len = len(raw_bytes) + 1
                 raw_line = raw_bytes.decode("utf-8", errors="replace").rstrip("\r")
                 if raw_line.strip():
-                    ev = (
-                        _parse_claude_line(raw_line, path=path, offset_hint=line_offset, overrides=overrides)
-                        if kind == "claude"
-                        else _parse_codex_line(raw_line, path=path, offset_hint=line_offset, overrides=overrides)
-                    )
+                    if kind == "claude":
+                        ev = _parse_claude_line(
+                            raw_line, path=path, offset_hint=line_offset, overrides=overrides
+                        )
+                    else:
+                        ev, last_model, last_total = _parse_codex_line_with_state(
+                            raw_line,
+                            path=path,
+                            offset_hint=line_offset,
+                            overrides=overrides,
+                            fallback_model=last_model,
+                            last_total_tokens=last_total,
+                        )
                     if ev is not None:
                         events.append(ev)
                 line_offset += line_len
+            self._cursors[path] = _FileCursor(
+                mtime_ns=st.st_mtime_ns,
+                offset=min(consumed_offset, new_offset),
+                last_model=last_model,
+                last_total_tokens=last_total,
+            )
+            dirty = True
         return events, dirty
 
 
@@ -281,31 +325,55 @@ def _parse_claude_line(
     )
 
 
-def _parse_codex_line(
+def _parse_codex_line_with_state(
     line: str,
     *,
     path: Path,
     offset_hint: int,
     overrides: tuple[ModelPriceRule, ...],
-) -> MeteredLedgerEvent | None:
+    fallback_model: str = "",
+    last_total_tokens: int = -1,
+) -> tuple[MeteredLedgerEvent | None, str, int]:
     try:
         obj = json.loads(line)
     except json.JSONDecodeError:
-        return None
+        return None, fallback_model, last_total_tokens
     if not isinstance(obj, dict):
-        return None
+        return None, fallback_model, last_total_tokens
 
     payload = obj.get("payload") if isinstance(obj.get("payload"), dict) else obj
+    raw_model = payload.get("model") or obj.get("model")
+    if isinstance(raw_model, str) and raw_model.strip():
+        updated_model = raw_model.strip()
+    else:
+        updated_model = fallback_model
+
     usage_obj: dict[str, Any] | None = None
-    if isinstance(payload.get("info"), dict) and isinstance(payload["info"].get("last_token_usage"), dict):
-        usage_obj = payload["info"]["last_token_usage"]
+    info_obj = payload.get("info")
+    if isinstance(info_obj, dict) and isinstance(info_obj.get("last_token_usage"), dict):
+        usage_obj = info_obj["last_token_usage"]
     elif isinstance(payload.get("usage"), dict):
         usage_obj = payload["usage"]
     elif obj.get("type") == "token_count" and isinstance(obj.get("usage"), dict):
         usage_obj = obj["usage"]
 
     if not isinstance(usage_obj, dict):
-        return None
+        return None, updated_model, last_total_tokens
+
+    cur_total = -1
+    if isinstance(info_obj, dict) and isinstance(info_obj.get("total_token_usage"), dict):
+        tot_u = info_obj["total_token_usage"]
+        tot_val = _non_neg(tot_u.get("total_tokens", 0))
+        if tot_val == 0:
+            tot_val = (
+                _non_neg(tot_u.get("input_tokens", 0))
+                + _non_neg(tot_u.get("output_tokens", 0))
+                + _non_neg(tot_u.get("reasoning_output_tokens", 0))
+            )
+        if tot_val > 0:
+            if tot_val == last_total_tokens:
+                return None, updated_model, last_total_tokens
+            cur_total = tot_val
 
     in_tok = _non_neg(usage_obj.get("input_tokens", usage_obj.get("prompt_tokens", 0)))
     cached = _non_neg(usage_obj.get("cached_input_tokens", usage_obj.get("cache_read_input_tokens", 0)))
@@ -314,11 +382,16 @@ def _parse_codex_line(
     out_tok = _non_neg(usage_obj.get("output_tokens", usage_obj.get("completion_tokens", 0)))
     reasoning = _non_neg(usage_obj.get("reasoning_output_tokens", usage_obj.get("reasoning_tokens", 0)))
     if in_tok + out_tok + cached + reasoning == 0:
-        return None
+        return None, updated_model, (cur_total if cur_total >= 0 else last_total_tokens)
 
-    model = str(payload.get("model") or obj.get("model") or "gpt-5").strip()
+    model = updated_model or "gpt-5"
     ts = _parse_log_timestamp(obj.get("timestamp") or payload.get("timestamp"))
-    raw_id = obj.get("id") or payload.get("id") or f"{path.name}:{offset_hint}:{ts.isoformat()}"
+    next_total = cur_total if cur_total >= 0 else last_total_tokens
+    raw_id = (
+        obj.get("id")
+        or payload.get("id")
+        or (f"{path.name}:tot:{cur_total}" if cur_total >= 0 else f"{path.name}:{offset_hint}")
+    )
     event_id = "cx-" + hashlib.sha256(str(raw_id).encode("utf-8")).hexdigest()[:16]
     usage = TokenUsageBreakdown(
         input_tokens=in_tok,
@@ -335,7 +408,7 @@ def _parse_codex_line(
         overrides=overrides,
         fallback_currency="USD",
     )
-    return MeteredLedgerEvent(
+    ev = MeteredLedgerEvent(
         event_id=event_id,
         timestamp=ts,
         account_id=CODEX_LOG_ACCOUNT_ID,
@@ -350,6 +423,20 @@ def _parse_codex_line(
         latency_ms=0,
         source="local_log",
     )
+    return ev, updated_model, next_total
+
+
+def _parse_codex_line(
+    line: str,
+    *,
+    path: Path,
+    offset_hint: int,
+    overrides: tuple[ModelPriceRule, ...],
+) -> MeteredLedgerEvent | None:
+    ev, _, _ = _parse_codex_line_with_state(
+        line, path=path, offset_hint=offset_hint, overrides=overrides
+    )
+    return ev
 
 
 def _parse_log_timestamp(raw: Any) -> datetime:

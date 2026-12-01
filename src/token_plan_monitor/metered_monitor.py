@@ -200,11 +200,14 @@ class MeteredMonitor:
         prefs: MeteredPreferences,
         *,
         pricing_overrides: tuple[ModelPriceRule, ...] | None = None,
+        force_refresh: bool = False,
     ) -> None:
         with self._lock:
-            old_ids = {a.account_id for a in self._prefs.accounts}
+            old_by_id = {a.account_id: a for a in self._prefs.accounts}
+            old_ids = set(old_by_id)
             new_ids = {a.account_id for a in prefs.accounts}
-            for removed in old_ids - new_ids:
+            removed_ids = old_ids - new_ids
+            for removed in removed_ids:
                 self._balances.pop(removed, None)
                 self._bills.pop(removed, None)
                 self._bills_truncated.pop(removed, None)
@@ -212,13 +215,32 @@ class MeteredMonitor:
                 self._last_sync.pop(removed, None)
                 self._next_poll.pop(removed, None)
                 self._pending_accounts.discard(removed)
+                self._spike_cooldowns.pop(removed, None)
+                for key in [k for k in self._armed_alerts if k[0] == removed]:
+                    self._armed_alerts.pop(key, None)
+            if removed_ids:
+                self._events = [e for e in self._events if e.account_id not in removed_ids]
+                self._known_event_ids = {e.event_id for e in self._events}
 
             self._prefs = prefs
             if pricing_overrides is not None:
                 self._pricing_overrides = pricing_overrides
             for acct in prefs.accounts:
-                if acct.enabled and acct.account_id not in self._last_sync:
+                prev_acct = old_by_id.get(acct.account_id)
+                config_changed = prev_acct is not None and (
+                    prev_acct.provider != acct.provider
+                    or prev_acct.base_url != acct.base_url
+                    or prev_acct.region != acct.region
+                    or prev_acct.reuse_plan_credentials != acct.reuse_plan_credentials
+                    or prev_acct.enabled != acct.enabled
+                )
+                if acct.enabled and (
+                    acct.account_id not in self._last_sync
+                    or config_changed
+                    or force_refresh
+                ):
                     self._pending_accounts.add(acct.account_id)
+                    self._next_poll.pop(acct.account_id, None)
 
         self._sync_proxy(prefs)
 
@@ -475,12 +497,21 @@ class MeteredMonitor:
             if not cfg.enabled or time.monotonic() < self._next_log_poll:
                 return
             self._next_log_poll = time.monotonic() + self.LOG_POLL_SECONDS
-            known_ids = set(self._known_event_ids)
+            known_ranks = {
+                e.event_id: (1 if e.source == "local_proxy" else 0, e.usage.output_tokens, e.usage.total_tokens)
+                for e in self._events
+            }
 
         new_events = self._log_reader.poll(cfg)
         if not new_events:
             return
-        unseen = [ev for ev in new_events if ev.event_id not in known_ids]
+        unseen: list[MeteredLedgerEvent] = []
+        for ev in new_events:
+            rank = (1 if ev.source == "local_proxy" else 0, ev.usage.output_tokens, ev.usage.total_tokens)
+            prev_rank = known_ranks.get(ev.event_id)
+            if prev_rank is None or rank > prev_rank:
+                known_ranks[ev.event_id] = rank
+                unseen.append(ev)
         if not unseen:
             return
         for ev in unseen:
@@ -490,10 +521,17 @@ class MeteredMonitor:
                 logger.exception("Failed persisting log-reader event")
         with self._lock:
             added = False
+            by_id = {e.event_id: e for e in self._events}
             for ev in unseen:
-                if ev.event_id not in self._known_event_ids:
-                    self._known_event_ids.add(ev.event_id)
+                existing = by_id.get(ev.event_id)
+                if existing is None or (
+                    existing.source != "local_proxy"
+                    and (ev.usage.output_tokens, ev.usage.total_tokens)
+                    > (existing.usage.output_tokens, existing.usage.total_tokens)
+                ):
                     self._events.append(ev)
+                    by_id[ev.event_id] = ev
+                    self._known_event_ids.add(ev.event_id)
                     added = True
             if not added:
                 return

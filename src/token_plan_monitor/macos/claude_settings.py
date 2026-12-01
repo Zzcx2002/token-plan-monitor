@@ -205,10 +205,10 @@ class ClaudeSettingsMixin:
         url = claude_code.metered_proxy_anthropic_url(state.proxy_port, acct.config.account_id)
         self.fields["base_url"].setStringValue_(url)
         msg = f"已填入按量代理路由：{acct.config.label}"
-        if acct.config.proxy_inject_key and "inference_key" in self.fields and hasattr(self, "metered_monitor"):
+        if acct.config.proxy_inject_key and "api_key" in self.fields and hasattr(self, "metered_monitor"):
             token = self.metered_monitor.get_proxy_token()
             if token:
-                self.fields["inference_key"].setStringValue_(token)
+                self.fields["api_key"].setStringValue_(token)
                 msg += "（已填入本地代理令牌）"
         self.show_form_message(msg, "ok")
 

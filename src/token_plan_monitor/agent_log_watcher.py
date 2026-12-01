@@ -50,7 +50,6 @@ _CODEX_THINKING_EVENT_PAYLOADS = frozenset((
     "user_message",
     "agent_reasoning",
     "exec_command_begin",
-    "token_count",
     "item_completed",
 ))
 
@@ -71,12 +70,15 @@ def _is_unsafe_path(path: Path) -> bool:
 def _read_tail_dicts(path: Path, max_bytes: int) -> list[dict[str, Any]]:
     """Read up to ``max_bytes`` from the end of a JSONL file and decode dicts."""
     try:
-        size = path.stat().st_size
-        if size <= 0:
-            return []
         with path.open("rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            if size <= 0:
+                return []
             if size > max_bytes:
                 handle.seek(size - max_bytes)
+            else:
+                handle.seek(0)
             chunk = handle.read(max_bytes)
     except OSError:
         return []
@@ -152,7 +154,9 @@ def _classify_codex_tail(records: list[dict[str, Any]]) -> _LogTailState | None:
             if ptype in _CODEX_THINKING_RESPONSE_PAYLOADS:
                 return _LogTailState(kind="thinking", detail="思考中")
             if ptype == "message":
-                return _LogTailState(kind="message", detail="回复中")
+                if isinstance(payload, dict) and payload.get("role") == "assistant":
+                    return _LogTailState(kind="message", detail="回复中")
+                continue
     return None
 
 
@@ -201,8 +205,12 @@ class AgentLogWatcher:
         antigravity_root: Path | None = None,
     ) -> None:
         home = Path.home()
-        self.claude_root = claude_root if claude_root is not None else (home / ".claude" / "projects")
-        self.codex_root = codex_root if codex_root is not None else (home / ".codex" / "sessions")
+        claude_env = (os.environ.get("CLAUDE_CONFIG_DIR") or "").strip()
+        codex_env = (os.environ.get("CODEX_HOME") or "").strip()
+        default_claude = (Path(claude_env).expanduser() if claude_env else home / ".claude") / "projects"
+        default_codex = (Path(codex_env).expanduser() if codex_env else home / ".codex") / "sessions"
+        self.claude_root = claude_root if claude_root is not None else default_claude
+        self.codex_root = codex_root if codex_root is not None else default_codex
         self.antigravity_root = (
             antigravity_root
             if antigravity_root is not None
@@ -222,6 +230,9 @@ class AgentLogWatcher:
             return cached[2]
         records = _read_tail_dicts(path, self.TAIL_READ_BYTES)
         state = classifier(records)
+        if state is None and st.st_size > self.TAIL_READ_BYTES:
+            records = _read_tail_dicts(path, self.TAIL_READ_BYTES * 8)
+            state = classifier(records)
         self._cache[path] = (st.st_mtime_ns, st.st_size, state)
         return state
 

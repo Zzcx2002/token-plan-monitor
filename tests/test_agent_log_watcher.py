@@ -137,3 +137,47 @@ def test_antigravity_transcript_states_and_corrupt_lines(tmp_path: Path):
     assert len(done) == 1
     assert done[0].phase == "completed"
     assert watcher.poll(prefs, now + timedelta(seconds=12)) == []
+
+
+def test_codex_ignores_user_messages_and_trailing_token_count_and_retries_large_tail(tmp_path: Path, monkeypatch):
+    from token_plan_monitor.agent_log_watcher import AgentLogWatcher
+
+    now = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
+    prefs = AgentPreferences()
+    watcher = _watcher(tmp_path)
+    codex_file = tmp_path / "codex" / "2026" / "rollout-2.jsonl"
+
+    # Developer/user context message should not register as assistant "回复中",
+    # and trailing token_count after task_complete should keep "completed".
+    _write_jsonl(
+        codex_file,
+        [
+            {"type": "response_item", "payload": {"type": "message", "role": "developer", "content": "sys"}},
+            {"type": "event_msg", "payload": {"type": "task_complete"}},
+            {"type": "event_msg", "payload": {"type": "token_count"}},
+        ],
+        mtime=now - timedelta(seconds=3),
+    )
+    sessions = watcher.poll(prefs, now)
+    assert len(sessions) == 1
+    assert sessions[0].phase == "completed"
+
+    # >TAIL_READ_BYTES single line followed by ignored progress record retries with larger window
+    claude_file = tmp_path / "claude" / "proj" / "huge.jsonl"
+    _write_jsonl(
+        claude_file,
+        [
+            {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash"}]}},
+            {"type": "progress", "padding": "x" * 70000},
+        ],
+        mtime=now - timedelta(seconds=2),
+    )
+    sessions2 = watcher.poll(prefs, now)
+    assert any(s.agent_id == "claude_code" and s.phase == "running" for s in sessions2)
+
+    # Env vars CLAUDE_CONFIG_DIR and CODEX_HOME are respected for default roots
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "custom-claude"))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "custom-codex"))
+    env_watcher = AgentLogWatcher()
+    assert env_watcher.claude_root == tmp_path / "custom-claude" / "projects"
+    assert env_watcher.codex_root == tmp_path / "custom-codex" / "sessions"

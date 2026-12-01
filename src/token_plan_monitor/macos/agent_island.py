@@ -94,6 +94,8 @@ class AgentIslandView(A.NSView):
         self._dragged = False
 
     def mouseDragged_(self, event):
+        if getattr(self, "_press_point", None) is None or getattr(self, "_origin", None) is None:
+            return
         point = A.NSEvent.mouseLocation()
         dx = point.x - self._press_point.x
         dy = point.y - self._press_point.y
@@ -244,6 +246,7 @@ class AgentIslandMixin:
             if elapsed:
                 width += 8.0 + 40.0
             width = max(ISLAND_COMPACT_MIN_WIDTH, min(ISLAND_COMPACT_MAX_WIDTH, width + 12.0))
+            self._last_compact_width = width
             return width, ISLAND_COMPACT_HEIGHT
         rows = min(4, len(sessions))
         height = 38.0 + max(1, rows) * 32.0 + 34.0
@@ -259,12 +262,13 @@ class AgentIslandMixin:
         if hasattr(self, "_island_rows_views"):
             self._island_rows_views.clear()
 
-    def _layout_island_contents(self, width: float, height: float, sessions):
+    def _layout_island_contents(self, width: float, height: float, sessions, *, visible: bool | None = None):
         headline, phase, elapsed, overflow = island_headline(
             getattr(self, "agent_snapshot", None),
             include_idle=self.agent_preferences.island_show_idle,
         )
-        visible = self.agent_island is not None and self.agent_island.isVisible()
+        if visible is None:
+            visible = self.agent_island is not None and self.agent_island.isVisible()
         self.island_indicator.set_phase(phase, visible=visible, animate=True)
         self.island_headline.setStringValue_(headline)
 
@@ -393,12 +397,12 @@ class AgentIslandMixin:
             self.sync_agent_island_visibility(animate=animate)
             return
 
-        self.sync_agent_island_visibility(animate=animate)
         width, height = self._compute_island_geometry(sessions)
         self._position_agent_island(width, height, animate=animate)
-        self._layout_island_contents(width, height, sessions)
+        self._layout_island_contents(width, height, sessions, visible=True)
         self.island_view.setAccessibilityLabel_(agent_accessibility_summary(self.agent_snapshot))
         self.apply_island_materials()
+        self.sync_agent_island_visibility(animate=animate)
 
     def refresh_agent_island_clock(self):
         if (getattr(self, "agent_island", None) is None
@@ -435,6 +439,8 @@ class AgentIslandMixin:
                         anchor=(0.5, 0.0), key="motion.island-show",
                     )
         else:
+            self._island_hovered = False
+            self._cancel_island_hover_timer()
             if hasattr(self, "island_indicator"):
                 self.island_indicator.set_phase("none", visible=False)
             self._clear_island_rows()
@@ -496,10 +502,17 @@ class AgentIslandMixin:
         if self.agent_island is None:
             return
         frame = self.agent_island.frame()
+        compact_w = getattr(self, "_last_compact_width", ISLAND_COMPACT_MIN_WIDTH)
+        if getattr(self, "_island_expanded", False) or frame.size.height > ISLAND_COMPACT_HEIGHT + 1.0:
+            compact_x = round(frame.origin.x + (frame.size.width - compact_w) / 2.0)
+            compact_y = round(frame.origin.y + frame.size.height - ISLAND_COMPACT_HEIGHT)
+        else:
+            compact_x = round(frame.origin.x)
+            compact_y = round(frame.origin.y)
         self.agent_preferences = replace(
             self.agent_preferences,
-            island_x=round(frame.origin.x),
-            island_y=round(frame.origin.y),
+            island_x=compact_x,
+            island_y=compact_y,
         )
         try:
             self.storage.save_agent_preferences(self.agent_preferences)

@@ -97,16 +97,42 @@ class MeteredStorageMixin:
             count = self._metered_append_counts.get(path, 0) + 1
             self._metered_append_counts[path] = count
             need_prune = count >= 200
+            current_size = 0
             if not need_prune:
                 try:
-                    need_prune = path.stat().st_size >= 4 * 1024 * 1024
+                    current_size = path.stat().st_size
+                    last_size = self._metered_last_prune_size.get(path, 0)
+                    need_prune = (
+                        current_size >= 4 * 1024 * 1024
+                        and (current_size - last_size) >= 2 * 1024 * 1024
+                    )
                 except OSError:
                     need_prune = False
             if need_prune:
                 self._metered_append_counts[path] = 0
                 self._prune_metered_events_if_needed(path, event.timestamp)
+                try:
+                    self._metered_last_prune_size[path] = path.stat().st_size
+                except OSError:
+                    self._metered_last_prune_size[path] = current_size
+
+    def _prune_expired_event_files(self, events_dir: Path, now: datetime) -> None:
+        cutoff_month = (now.astimezone(UTC) - timedelta(days=METERED_RETENTION_DAYS)).strftime("%Y-%m")
+        for candidate in events_dir.glob("*.*.jsonl"):
+            parts = candidate.stem.rsplit(".", 1)
+            if len(parts) != 2:
+                continue
+            month_tag = parts[1]
+            if len(month_tag) == 7 and month_tag[4] == "-" and month_tag < cutoff_month:
+                try:
+                    candidate.unlink(missing_ok=True)
+                    self._metered_append_counts.pop(candidate, None)
+                    self._metered_last_prune_size.pop(candidate, None)
+                except OSError:
+                    pass
 
     def _prune_metered_events_if_needed(self, path: Path, now: datetime) -> None:
+        self._prune_expired_event_files(path.parent, now)
         try:
             with path.open("r", encoding="utf-8", errors="replace") as handle:
                 lines = handle.readlines()

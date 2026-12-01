@@ -44,6 +44,7 @@ logger = logging.getLogger(__name__)
 
 HOOK_SCHEMA_VERSION = 1
 MAX_STATE_FILE_BYTES = 4096
+MAX_HOOK_STDIN_BYTES = 256 * 1024
 HOOK_RUNNING_TTL_SECONDS = 120.0
 HOOK_COMPLETED_TTL_SECONDS = 12.0
 HOOK_WAITING_TTL_SECONDS = 600.0
@@ -52,6 +53,8 @@ CLAUDE_HOOK_MARKER = "token-plan-monitor-agent-hook"
 CLAUDE_HOOK_EVENTS: tuple[tuple[str, bool], ...] = (
     ("UserPromptSubmit", False),
     ("PreToolUse", True),
+    ("PostToolUse", True),
+    ("PostToolUseFailure", True),
     ("PermissionRequest", True),
     ("Stop", False),
     ("SessionEnd", False),
@@ -302,6 +305,24 @@ def read_hook_sessions(
     return sessions
 
 
+_JSON_STRING_FIELD_RE = {
+    key: re.compile(rf'"{key}"\s*:\s*"((?:[^"\\]|\\.)*)"')
+    for key in ("hook_event_name", "tool_name", "session_id", "notification_type")
+}
+
+
+def _extract_partial_json_fields(raw_text: str) -> dict[str, str]:
+    extracted: dict[str, str] = {}
+    for key, pattern in _JSON_STRING_FIELD_RE.items():
+        match = pattern.search(raw_text)
+        if match:
+            try:
+                extracted[key] = json.loads(f'"{match.group(1)}"')
+            except ValueError:
+                extracted[key] = match.group(1)
+    return extracted
+
+
 def parse_claude_hook_payload(
     raw_stdin: str, *, event_override: str | None = None
 ) -> tuple[str, str, str]:
@@ -313,7 +334,7 @@ def parse_claude_hook_payload(
             if isinstance(parsed, dict):
                 payload = parsed
         except ValueError:
-            payload = {}
+            payload = _extract_partial_json_fields(raw_stdin)
 
     event = (event_override or payload.get("hook_event_name") or "").strip()
     tool_name = sanitize_detail(payload.get("tool_name", ""), max_length=28)
@@ -323,7 +344,7 @@ def parse_claude_hook_payload(
         return "running", "思考中", session_id
     if event == "PreToolUse":
         return "running", (f"执行 {tool_name}" if tool_name else "执行工具"), session_id
-    if event == "PostToolUse":
+    if event in ("PostToolUse", "PostToolUseFailure"):
         return "running", (f"处理 {tool_name} 结果" if tool_name else "处理结果"), session_id
     if event == "PermissionRequest":
         return "waiting_approval", (f"等待确认 · {tool_name}" if tool_name else "等待权限确认"), session_id
@@ -386,11 +407,11 @@ def handle_hook_cli(
     raw_stdin = stdin_text
     if raw_stdin is None:
         try:
-            if not sys.stdin.isatty():
-                raw_stdin = sys.stdin.read(MAX_STATE_FILE_BYTES * 2)
+            if sys.stdin is not None and not sys.stdin.isatty():
+                raw_stdin = sys.stdin.read(MAX_HOOK_STDIN_BYTES)
             else:
                 raw_stdin = ""
-        except OSError:
+        except (OSError, AttributeError, ValueError):
             raw_stdin = ""
 
     target_dir = Path(ns.data_dir) if ns.data_dir else (data_dir or data_directory())
@@ -441,7 +462,7 @@ def default_hook_argv(agent_id: str = "claude_code") -> list[str]:
                 exe_path = sibling
         return [str(exe_path), "agent-hook", "--agent", agent_id, "--marker", CLAUDE_HOOK_MARKER]
     return [
-        str(Path(sys.executable).resolve()),
+        os.path.abspath(sys.executable),
         "-m",
         "token_plan_monitor",
         "agent-hook",

@@ -4,6 +4,7 @@ from __future__ import annotations
 import ipaddress
 import os
 import socket
+import urllib.request
 from dataclasses import dataclass
 from typing import Any, Callable
 from urllib.parse import urlsplit
@@ -201,19 +202,23 @@ def validate_upstream_url(url: str) -> str:
 def validate_resolved_host(
     host: str,
     *,
-    resolver: Callable[..., Any] = socket.getaddrinfo,
+    resolver: Callable[..., Any] | None = None,
 ) -> None:
     """Validate that a target upstream hostname does not resolve to local/private IPs."""
     clean = (host or "").strip()
     if _is_forbidden_host(clean):
         raise ConfigurationError("上游 Base URL 不允许指向本机或内网地址")
-    # Respect explicit outbound corporate proxy when using the system resolver
-    if resolver is socket.getaddrinfo and any(
-        os.environ.get(var) for var in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy")
+    # Respect explicit outbound corporate proxy when using the system resolver,
+    # unless NO_PROXY routes this host directly.
+    active_resolver = resolver if resolver is not None else socket.getaddrinfo
+    if (
+        resolver is None
+        and any(os.environ.get(var) for var in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"))
+        and not urllib.request.proxy_bypass_environment(clean)
     ):
         return
     try:
-        infos = resolver(clean, 443, type=socket.SOCK_STREAM)
+        infos = active_resolver(clean, 443, type=socket.SOCK_STREAM)
     except OSError:
         # Let the HTTP client raise NetworkError on transient/offline DNS failure
         return

@@ -205,3 +205,53 @@ def test_windows_hook_command_uses_double_quotes_and_preserves_backslashes(monke
         r'"C:\Program Files\TokenPlanMonitor\TokenPlanMonitor.exe" agent-hook --agent codex'
     )
     assert r"C:\\Program Files\\TokenPlanMonitor\\TokenPlanMonitor.exe" in custom_snippet
+
+
+def test_hook_cli_none_stdin_oversized_payload_venv_symlink_and_posttooluse(tmp_path, monkeypatch):
+    import os
+    import sys
+    import token_plan_monitor.agent_hooks as hooks_mod
+    from token_plan_monitor.agent_hooks import (
+        CLAUDE_HOOK_EVENTS,
+        default_hook_argv,
+        handle_hook_cli,
+        parse_claude_hook_payload,
+    )
+
+    assert any(name == "PostToolUse" for name, _ in CLAUDE_HOOK_EVENTS)
+
+    # 1. sys.stdin is None (Windows --windowed) must not crash
+    monkeypatch.setattr(sys, "stdin", None)
+    monkeypatch.setattr(hooks_mod, "_resolve_ancestor_pid", lambda: None)
+    rc = handle_hook_cli(
+        ["--agent", "codex", "--data-dir", str(tmp_path), '{"type":"agent-turn-complete","thread-id":"t1"}']
+    )
+    assert rc == 0
+    sessions = read_hook_sessions(agent_state_dir(tmp_path), None, datetime.now(UTC))
+    assert any(s.agent_id == "codex" and s.phase == "completed" for s in sessions)
+
+    # 2. Oversized truncated Claude payload (>8KB) preserves real session_id via partial regex fallback
+    big_prefix = (
+        '{"session_id":"real-sess-99","hook_event_name":"PreToolUse","tool_name":"Write",'
+        '"tool_input":{"content":"' + ("x" * 20000)
+    )
+    phase, detail, sid = parse_claude_hook_payload(big_prefix)
+    assert phase == "running"
+    assert sid == "real-sess-99"
+    assert "Write" in detail
+
+    # 3. Non-frozen default_hook_argv preserves venv symlink path without dereferencing
+    venv_bin = tmp_path / "venv" / "bin"
+    venv_bin.mkdir(parents=True)
+    host_py = tmp_path / "host-python"
+    host_py.write_text("", encoding="utf-8")
+    venv_py = venv_bin / "python"
+    try:
+        os.symlink(host_py, venv_py)
+    except OSError:
+        venv_py = None
+    if venv_py is not None:
+        monkeypatch.setattr(hooks_mod, "is_frozen", lambda: False)
+        monkeypatch.setattr(sys, "executable", str(venv_py))
+        argv = default_hook_argv("claude_code")
+        assert argv[0] == os.path.abspath(str(venv_py))

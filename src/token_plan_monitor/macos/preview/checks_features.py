@@ -105,9 +105,15 @@ def check_metered_ui(ui, storage, artifacts):
     ui.render_metered(m_state)
     ui.set_view_mode("metered", animate=False)
 
-    # 1. Card in metered mode
+    # 1. Card in metered mode & CardView hitTest_ reaches card_mode_pill
+    import Foundation as F
     assert not ui.card_mode_pill.isHidden()
     assert not ui.card_metered_slots[0].isHidden()
+    pill_frame = ui.card_mode_pill.frame()
+    pill_local = F.NSMakePoint(pill_frame.origin.x + pill_frame.size.width * 0.25, pill_frame.origin.y + pill_frame.size.height * 0.5)
+    pill_super = ui.card_view.convertPoint_toView_(pill_local, ui.card_view.superview())
+    hit_view = ui.card_view.hitTest_(pill_super)
+    assert hit_view in ui.card_mode_pill._buttons, f"Expected pill button hit, got {hit_view}"
     ui.card.displayIfNeeded()
     capture(ui.card, artifacts / "card-metered.png")
 
@@ -123,13 +129,21 @@ def check_metered_ui(ui, storage, artifacts):
     capture(ui.details, artifacts / "details-metered.png")
     ui.details.orderOut_(None)
 
-    # 3. History in metered mode (cost + tokens + table)
+    # 3. History in metered mode (cost + tokens + table + row selection rebuild)
+    import Foundation as F
+    ui.history = None
+    if hasattr(ui, "history_end"):
+        delattr(ui, "history_end")
     ui.show_history()
     ui.set_history_range("7d")
     ui.history_metered_metric_control.setSelectedSegment_(0)
     ui.select_metered_history_metric()
     ui.toggle_history_table("metered-cost")
     assert "metered-cost" in ui._history_charts
+    if ui.history_data_table is not None and ui.history_data_table.numberOfRows() > 0:
+        ui.history_data_table.selectRowIndexes_byExtendingSelection_(
+            F.NSIndexSet.indexSetWithIndex_(0), False
+        )
     ui.history.displayIfNeeded()
     capture(ui.history, artifacts / "history-metered-cost.png")
     ui.history_metered_metric_control.setSelectedSegment_(1)
@@ -137,7 +151,7 @@ def check_metered_ui(ui, storage, artifacts):
     assert "metered-tokens" in ui._history_charts
     ui.history.orderOut_(None)
 
-    # 4. Settings metered page
+    # 4. Settings metered page & zero-account non-ghost save & Claude proxy fill
     prefs = MeteredPreferences(
         accounts=(ds_cfg, mimo_cfg),
         proxy=MeteredProxyConfig(enabled=False, port=18765),
@@ -148,6 +162,27 @@ def check_metered_ui(ui, storage, artifacts):
     assert ui.settings_page == "metered"
     ui.settings.displayIfNeeded()
     capture(ui.settings, artifacts / "settings-metered.png")
+    ui.close_settings()
+
+    ui.open_settings("claude")
+    ui.metered_monitor.get_proxy_token = lambda: "test-proxy-tok"
+    inj_cfg = MeteredAccountConfig(
+        account_id="inj", provider="deepseek", label="Inject", proxy_inject_key=True
+    )
+    ui.render_metered(
+        build_view_state(
+            (reconcile_account(inj_cfg, balance=None, bills=(), events=(), now=now),),
+            proxy_running=True, proxy_port=18765, now=now,
+        )
+    )
+    ui.fill_claude_metered_proxy()
+    assert ui.fields["api_key"].stringValue() == "test-proxy-tok"
+    ui.close_settings()
+
+    storage.save_metered_preferences(MeteredPreferences())
+    ui.open_settings("metered")
+    ui.save_metered_settings()
+    assert storage.load_metered_preferences().accounts == ()
     ui.close_settings()
 
     # Restore plan mode cleanly

@@ -98,6 +98,7 @@ class Storage(MeteredStorageMixin):
         self.metered_pricing_path = self.data_dir / "metered_pricing.json"
         self.metered_dir = self.data_dir / "metered"
         self._metered_append_counts: dict[Path, int] = {}
+        self._metered_last_prune_size: dict[Path, int] = {}
         self._io_lock = threading.RLock()
         # Explicitly select the OS backend: never silently use a plaintext plugin.
         if keyring_backend is None:

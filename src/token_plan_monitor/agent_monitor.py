@@ -97,6 +97,7 @@ class AgentActivityMonitor:
         self._last_hook_read_at: datetime | None = None
         self._last_dir_sig: tuple | None = None
         self._published_once = False
+        self._prefs_gen = 0
 
     def start(self) -> None:
         with self._lock:
@@ -130,6 +131,17 @@ class AgentActivityMonitor:
                 self._thread = None
                 self._stop.clear()
                 self._wake.clear()
+            self._tracker = ProcessActivityTracker()
+            self._last_process_samples = []
+            self._last_process_at = None
+            self._last_proc_sessions = []
+            self._last_alive_pids = None
+            self._last_log_at = None
+            self._last_log_sessions = []
+            self._last_hook_sessions = []
+            self._last_hook_read_at = None
+            self._last_dir_sig = None
+            self._published_once = False
 
     def get_snapshot(self) -> AgentActivitySnapshot:
         with self._lock:
@@ -143,6 +155,7 @@ class AgentActivityMonitor:
         snapshot_to_publish: AgentActivitySnapshot | None = None
         with self._lock:
             self._prefs = prefs
+            self._prefs_gen += 1
             self._last_process_at = None
             self._last_log_at = None
             self._last_hook_read_at = None
@@ -159,6 +172,7 @@ class AgentActivityMonitor:
         now = self.clock()
         with self._lock:
             prefs = self._prefs
+            prefs_gen = self._prefs_gen
             previous = self._snapshot
             last_proc_at = self._last_process_at
             last_log_at = self._last_log_at
@@ -168,6 +182,8 @@ class AgentActivityMonitor:
         if not prefs.enabled:
             empty = AgentActivitySnapshot(sessions=(), observed_at=now)
             with self._lock:
+                if self._prefs_gen != prefs_gen:
+                    return self._snapshot
                 changed = (not self._published_once) or empty.structural_key() != self._snapshot.structural_key()
                 self._snapshot = empty
                 self._published_once = True
@@ -184,13 +200,21 @@ class AgentActivityMonitor:
         )
 
         if need_process:
-            samples = list(self.process_sampler())
-            proc_sessions, alive_pids = self._tracker.evaluate(samples, prefs, now)
-            with self._lock:
-                self._last_process_samples = samples
-                self._last_process_at = now
-                self._last_proc_sessions = list(proc_sessions)
-                self._last_alive_pids = alive_pids
+            raw_samples = self.process_sampler()
+            if raw_samples is None:
+                # Transient sampler error: keep cached process sessions and skip dead-PID pruning.
+                with self._lock:
+                    proc_sessions = list(self._last_proc_sessions)
+                    self._last_process_at = now
+                alive_pids = None
+            else:
+                samples = list(raw_samples)
+                proc_sessions, alive_pids = self._tracker.evaluate(samples, prefs, now)
+                with self._lock:
+                    self._last_process_samples = samples
+                    self._last_process_at = now
+                    self._last_proc_sessions = list(proc_sessions)
+                    self._last_alive_pids = alive_pids
         else:
             with self._lock:
                 proc_sessions = list(self._last_proc_sessions)
@@ -243,13 +267,18 @@ class AgentActivityMonitor:
         )
 
         with self._lock:
-            events, next_cooldowns = evaluate_agent_notifications(
-                self._snapshot if self._published_once else None,
-                merged,
-                prefs,
-                self._cooldowns,
-                now,
-            )
+            if self._prefs_gen != prefs_gen or not self._prefs.enabled:
+                return self._snapshot
+            if self._published_once:
+                events, next_cooldowns = evaluate_agent_notifications(
+                    self._snapshot,
+                    merged,
+                    prefs,
+                    self._cooldowns,
+                    now,
+                )
+            else:
+                events, next_cooldowns = [], dict(self._cooldowns)
             self._cooldowns = next_cooldowns
             changed = (
                 not self._published_once
@@ -268,17 +297,19 @@ class AgentActivityMonitor:
         events: list[AgentNotificationEvent],
     ) -> None:
         with self._publish_lock:
-            if self.on_snapshot is not None:
+            on_snapshot = self.on_snapshot
+            on_notify = self.on_notify
+            if on_snapshot is not None:
                 try:
-                    self.on_snapshot(snapshot)
+                    on_snapshot(snapshot)
                 except Exception:
                     logger.exception("Agent snapshot callback failed")
-            if self.on_notify is not None:
-                for event in events:
-                    try:
-                        self.on_notify(event)
-                    except Exception:
-                        logger.exception("Agent notification callback failed")
+        if on_notify is not None:
+            for event in events:
+                try:
+                    on_notify(event)
+                except Exception:
+                    logger.exception("Agent notification callback failed")
 
     def _run(self) -> None:
         while not self._stop.is_set():

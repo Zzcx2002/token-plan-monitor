@@ -483,8 +483,14 @@ def merge_agent_signals(
     procs = [s for s in process_sessions if _is_enabled(s.agent_id, prefs)]
 
     hook_pids = {s.pid for s in hooks if s.pid is not None}
-    hook_active_agents = {s.agent_id for s in hooks if s.phase in ACTIVE_PHASES}
-    hook_sids = {(s.agent_id, s.session_key.rsplit(":", 1)[-1]) for s in hooks if s.phase in ACTIVE_PHASES}
+    hook_working_agents = {s.agent_id for s in hooks if s.phase in ("running", "waiting_approval")}
+    hook_completed_agents = {s.agent_id for s in hooks if s.phase == "completed"}
+    hook_by_sid = {
+        (s.agent_id, s.session_key.rsplit(":", 1)[-1]): s
+        for s in hooks
+        if s.phase in ACTIVE_PHASES
+    }
+    hook_has_default_sid = {s.agent_id for (s_agent, sid), s in hook_by_sid.items() if sid == "default"}
 
     merged: dict[str, AgentSession] = {}
 
@@ -510,7 +516,17 @@ def merge_agent_signals(
 
     for session in logs:
         sid = session.session_key.rsplit(":", 1)[-1]
-        if (session.agent_id, sid) in hook_sids or session.agent_id in hook_active_agents:
+        matched_hook = hook_by_sid.get((session.agent_id, sid))
+        if matched_hook is not None:
+            if matched_hook.phase in ("running", "waiting_approval"):
+                continue
+            if session.phase == "completed" or session.updated_at <= matched_hook.updated_at:
+                continue
+        elif session.agent_id in hook_working_agents and (
+            session.agent_id in hook_has_default_sid or session.phase == "completed"
+        ):
+            continue
+        elif session.phase == "completed" and session.agent_id in hook_completed_agents:
             continue
         prev = prev_by_key.get(session.session_key)
         started_at = session.started_at
@@ -537,14 +553,19 @@ def merge_agent_signals(
             pid=session.pid,
         )
 
-    authoritative_active_agents = hook_active_agents | {
-        s.agent_id for s in merged.values() if s.phase in ACTIVE_PHASES
+    authoritative_working_agents = hook_working_agents | {
+        s.agent_id for s in merged.values() if s.phase in ("running", "waiting_approval")
+    }
+    authoritative_completed_agents = hook_completed_agents | {
+        s.agent_id for s in merged.values() if s.phase == "completed"
     }
 
     for session in procs:
         if session.pid is not None and session.pid in hook_pids:
             continue
-        if session.agent_id in authoritative_active_agents and session.phase in ("idle", "running"):
+        if session.agent_id in authoritative_working_agents and session.phase in ("idle", "running"):
+            continue
+        if session.agent_id in authoritative_completed_agents and session.phase == "idle":
             continue
 
         prev = prev_by_key.get(session.session_key)
