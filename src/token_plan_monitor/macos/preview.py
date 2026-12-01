@@ -16,6 +16,7 @@ import Foundation as F
 import Quartz
 from PyObjCTools import AppHelper
 
+from ..agent_activity import AgentActivitySnapshot, AgentPreferences, AgentSession
 from ..appearance import (
     CARD_RING_SIZE, DETAIL_RING_SIZE, QUOTA_STYLE_LABEL, RING_CARD_FOOTER_INSET,
     RING_CARD_MARGIN, RING_CARD_MIN_HEIGHT, RING_CARD_VALUE_WIDTH, RING_DETAIL_MAX_HEIGHT, ring_card_layout,
@@ -218,6 +219,113 @@ class FakeMonitor:
                              snapshot=None if error else result.snapshot, is_refreshing=False,
                              attempt_id=self.state.attempt_id + 1)
         self.on_state(self.state)
+
+
+class FakeAgentMonitor:
+    def __init__(self, snapshot=None):
+        self.snapshot = snapshot or AgentActivitySnapshot()
+        self.prefs = AgentPreferences()
+        self.state_dir = None
+    def start(self):
+        pass
+    def stop(self):
+        pass
+    def get_snapshot(self):
+        return self.snapshot
+    def update_preferences(self, prefs):
+        self.prefs = prefs
+
+
+def agent_smoke_snapshots():
+    now = datetime.now(UTC)
+    running = AgentActivitySnapshot(
+        sessions=(
+            AgentSession("claude_code", "Claude Code", "running", "hook", "hook:claude_code:1",
+                         "执行 Edit · card_window.py", now - timedelta(seconds=84), now, 101),
+            AgentSession("antigravity", "Antigravity", "idle", "process", "proc:antigravity",
+                         "进程待机", None, now, 102),
+        ),
+        observed_at=now,
+    )
+    waiting = AgentActivitySnapshot(
+        sessions=(
+            AgentSession("codex", "Codex", "waiting_approval", "hook", "hook:codex:1",
+                         "等待确认 · Bash", now - timedelta(seconds=19), now, 201),
+            AgentSession("claude_code", "Claude Code", "running", "hook", "hook:claude_code:2",
+                         "思考中", now - timedelta(seconds=42), now, 202),
+            AgentSession("antigravity", "Antigravity", "running", "process_active", "proc:antigravity",
+                         "进程活跃", now - timedelta(seconds=15), now, 203),
+        ),
+        observed_at=now,
+    )
+    completed = AgentActivitySnapshot(
+        sessions=(
+            AgentSession("claude_code", "Claude Code", "completed", "hook", "hook:claude_code:1",
+                         "任务已完成", now - timedelta(seconds=120), now, 101),
+        ),
+        observed_at=now,
+    )
+    return {"running": running, "waiting": waiting, "completed": completed, "empty": AgentActivitySnapshot()}
+
+
+def check_agent_indicators(ui, storage, artifacts):
+    snaps = agent_smoke_snapshots()
+    base_h = ui.card.frame().size.height
+    ui.render_agents(snaps["running"])
+    assert ui.agent_island is not None and ui.agent_island.isVisible()
+    assert not ui.card_agent_strip.isHidden()
+    assert ui.card.frame().size.height >= base_h + 20
+    assert ui.card_agent_strip.frame().origin.y >= 90
+    ui.card.displayIfNeeded()
+    ui.agent_island.displayIfNeeded()
+    capture(ui.card, artifacts / "card-agent-running.png")
+    capture(ui.agent_island, artifacts / "island-compact.png")
+
+    ui.render_agents(snaps["waiting"])
+    assert ui.make_menu().numberOfItems() >= 10
+    assert not ui.island_overflow.isHidden()
+    ui.toggle_agent_island_expanded(True)
+    assert ui._island_expanded
+    assert not ui.island_rows_container.isHidden()
+    ui.agent_island.displayIfNeeded()
+    capture(ui.agent_island, artifacts / "island-expanded.png")
+    ui.toggle_agent_island_expanded(False)
+
+    ui.show_details()
+    assert_details_width(ui)
+    details_texts = collect_texts(ui.details_scroll.documentView())
+    assert any("本机 Agent 状态" in t for t in details_texts), details_texts
+    assert any("Codex" in t for t in details_texts), details_texts
+    ui.details.displayIfNeeded()
+    capture(ui.details, artifacts / "details-agent-running.png")
+    ui.details.orderOut_(None)
+
+    ui.open_settings("agents")
+    assert ui.settings_page == "agents"
+    assert ui.settings_tabs.segmentCount() == 4
+    ui.fields["agent_custom"].setStringValue_("bad;token!")
+    ui.save_settings()
+    assert "无效" in ui.setting_error.stringValue()
+    ui.fields["agent_custom"].setStringValue_("aider, goose")
+    ui.save_settings()
+    saved = storage.load_agent_preferences()
+    assert [s.label for s in saved.custom_agents] == ["aider", "goose"]
+    ui._confirm_override = True
+    ui.install_claude_hook_action()
+    ui._confirm_override = None
+    assert "已接入" in ui.agent_hook_status_label.stringValue()
+    ui.settings.displayIfNeeded()
+    capture(ui.settings, artifacts / "settings-agents.png")
+    ui.remove_claude_hook_action()
+    assert "未接入" in ui.agent_hook_status_label.stringValue()
+    ui.close_settings()
+
+    ui.render_agents(snaps["completed"])
+    assert ui.agent_island.isVisible()
+    ui.render_agents(snaps["empty"])
+    assert not ui.agent_island.isVisible()
+    assert ui.card_agent_strip.isHidden()
+    assert abs(ui.card.frame().size.height - base_h) < 1.0
 
 
 def collect_texts(view):
@@ -886,7 +994,7 @@ def main(argv=None):
             A.NSApplication.sharedApplication().setAppearance_(A.NSAppearance.appearanceNamed_(
                 A.NSAppearanceNameAqua if args.appearance == "light"
                 else A.NSAppearanceNameDarkAqua))
-        ui = MonitorUI(FakeMonitor(states()[args.state]), storage)
+        ui = MonitorUI(FakeMonitor(states()[args.state]), storage, agent_monitor=FakeAgentMonitor())
         # Deterministic smoke in bare preview AND inside the bundle: never pop
         # a real authorization dialog from a save. Real delivery/authorization
         # is exercised by the manual bundle checklist, not by smoke.
@@ -894,6 +1002,7 @@ def main(argv=None):
             authorization_status=lambda: "unavailable",
             request_authorization=lambda: None,
             notify=lambda event: None,
+            notify_agent=lambda event: None,
         )
         # Hermetic Claude Code target: never read or write a real ~/.claude.
         claude_home = Path(temporary) / "claude-home"
@@ -1654,6 +1763,7 @@ def main(argv=None):
                 ui.details.performClose_(None)
                 assert not ui.details.isVisible()
                 check_quota_rings(ui, storage, args.artifacts)
+                check_agent_indicators(ui, storage, args.artifacts)
                 assert "winreg" not in __import__("sys").modules
                 # Explicit UTF-8: inside the py2app bundle the preferred
                 # encoding is ASCII, and the report carries non-ASCII copy.

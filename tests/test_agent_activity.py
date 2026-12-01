@@ -1,0 +1,142 @@
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from token_plan_monitor.agent_activity import (
+    DEFAULT_ENABLED_AGENTS,
+    AgentActivitySnapshot,
+    AgentPreferences,
+    AgentSession,
+    evaluate_agent_notifications,
+    merge_agent_signals,
+    parse_custom_patterns,
+)
+from token_plan_monitor.storage import Storage
+
+
+def _dt(seconds: int = 0) -> datetime:
+    return datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC) + timedelta(seconds=seconds)
+
+
+def test_agent_preferences_defensive_round_trip(tmp_path):
+    prefs = AgentPreferences(
+        enabled=True,
+        show_on_card=False,
+        show_floating_island=True,
+        island_show_idle=True,
+        island_x=420,
+        island_y=12,
+        notify_on_complete=False,
+        notify_on_approval=True,
+        notify_cooldown_seconds=45,
+        enabled_agents=("claude_code", "antigravity"),
+        custom_agents=parse_custom_patterns("aider, goose"),
+    )
+    storage = Storage(tmp_path)
+    storage.save_agent_preferences(prefs)
+    assert storage.load_agent_preferences() == prefs
+
+    # Corrupt individual fields fall back cleanly without raising.
+    corrupt = AgentPreferences.from_dict({
+        "enabled": "yes",
+        "notify_cooldown_seconds": 9999,
+        "enabled_agents": ["claude_code", "unknown_agent", 123],
+        "island_x": True,
+    })
+    assert corrupt.enabled is True
+    assert corrupt.notify_cooldown_seconds == 600
+    assert corrupt.enabled_agents == ("claude_code",)
+    assert corrupt.island_x is None
+    assert AgentPreferences.from_dict("not-a-dict").enabled_agents == DEFAULT_ENABLED_AGENTS
+
+
+def test_parse_custom_patterns_validates_and_dedupes():
+    specs = parse_custom_patterns("aider, goose, aider, my-agent")
+    assert [s.label for s in specs] == ["aider", "goose", "my-agent"]
+    assert specs[0].agent_id == "custom:aider"
+    with pytest.raises(ValueError):
+        parse_custom_patterns("bad;command!")
+
+
+def test_merge_agent_signals_prioritizes_hook_and_synthesizes_completion():
+    prefs = AgentPreferences()
+    t0 = _dt(0)
+    hook_running = AgentSession(
+        "claude_code", "Claude Code", "running", "hook", "hook:claude_code:1",
+        "执行 Bash", t0, t0, pid=1001,
+    )
+    proc_idle = AgentSession(
+        "claude_code", "Claude Code", "idle", "process", "proc:claude_code:1001",
+        "进程待机", None, t0, pid=1001,
+    )
+    antigravity_proc = AgentSession(
+        "antigravity", "Antigravity", "idle", "process", "proc:antigravity",
+        "进程待机", None, t0, pid=2002,
+    )
+    snap1 = merge_agent_signals([hook_running], [proc_idle, antigravity_proc], prefs, None, t0)
+    # Hook overrides matching PID and suppresses redundant idle row for claude_code.
+    assert [s.agent_id for s in snap1.sessions] == ["claude_code", "antigravity"]
+    assert snap1.sessions[0].source == "hook"
+    assert snap1.sessions[0].phase == "running"
+    assert snap1.tray_activity == "running"
+
+    # Long-running process (>8s) dropping to idle produces a 8s completed dwell state.
+    proc_active = AgentSession(
+        "codex", "Codex", "running", "process_active", "proc:codex:3003",
+        "进程活跃", _dt(0), _dt(0), pid=3003,
+    )
+    snap_active = merge_agent_signals([], [proc_active], prefs, None, _dt(0))
+    proc_back_idle = AgentSession(
+        "codex", "Codex", "idle", "process", "proc:codex:3003",
+        "进程待机", None, _dt(12), pid=3003,
+    )
+    snap_done = merge_agent_signals([], [proc_back_idle], prefs, snap_active, _dt(12))
+    assert snap_done.sessions[0].phase == "completed"
+
+    # After 8s dwell window expires, it settles back to idle.
+    snap_idle = merge_agent_signals([], [proc_back_idle], prefs, snap_done, _dt(21))
+    assert snap_idle.sessions[0].phase == "idle"
+
+
+def test_merge_agent_signals_grace_period_prevents_flicker():
+    prefs = AgentPreferences()
+    running = AgentSession(
+        "claude_code", "Claude Code", "running", "hook", "hook:claude_code:1",
+        "思考中", _dt(0), _dt(0), pid=1001,
+    )
+    snap1 = merge_agent_signals([running], [], prefs, None, _dt(0))
+    # Vanished within 2.5s grace window -> held briefly.
+    snap2 = merge_agent_signals([], [], prefs, snap1, _dt(1))
+    assert len(snap2.sessions) == 1
+    # Gone past grace window -> cleared.
+    snap3 = merge_agent_signals([], [], prefs, snap2, _dt(5))
+    assert snap3.sessions == ()
+
+
+def test_evaluate_agent_notifications_respects_transitions_and_cooldown():
+    prefs = AgentPreferences(notify_cooldown_seconds=30)
+    prev = AgentActivitySnapshot(
+        sessions=(AgentSession("codex", "Codex", "running", "hook", "k1", "", _dt(0), _dt(0)),),
+        observed_at=_dt(0),
+    )
+    wait_snap = AgentActivitySnapshot(
+        sessions=(AgentSession("codex", "Codex", "waiting_approval", "hook", "k1", "等待确认 · Bash", _dt(0), _dt(5)),),
+        observed_at=_dt(5),
+    )
+    events, cooldowns = evaluate_agent_notifications(prev, wait_snap, prefs, {}, _dt(5))
+    assert len(events) == 1
+    assert events[0].category == "agent_waiting_approval"
+
+    # Staying in waiting_approval does not re-notify.
+    events2, cooldowns = evaluate_agent_notifications(wait_snap, wait_snap, prefs, cooldowns, _dt(10))
+    assert events2 == []
+
+    # Re-entering waiting_approval within 30s cooldown is suppressed.
+    events3, cooldowns = evaluate_agent_notifications(prev, wait_snap, prefs, cooldowns, _dt(20))
+    assert events3 == []
+
+    # Past 30s cooldown notifies again.
+    events4, _ = evaluate_agent_notifications(prev, wait_snap, prefs, cooldowns, _dt(40))
+    assert len(events4) == 1

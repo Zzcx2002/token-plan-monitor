@@ -100,6 +100,19 @@ def test_tones_differ_from_each_other_in_both_appearances(in_appearance):
         assert len(resolved) == len(theme.TONE_VALUES), name
 
 
+def test_island_tokens_resolve_distinct_light_and_dark(in_appearance):
+    in_appearance(A.NSAppearanceNameAqua)
+    light_bg = channel_values(theme.ISLAND_SURFACE)
+    light_border = channel_values(theme.ISLAND_BORDER)
+    in_appearance(A.NSAppearanceNameDarkAqua)
+    dark_bg = channel_values(theme.ISLAND_SURFACE)
+    dark_border = channel_values(theme.ISLAND_BORDER)
+    assert light_bg != dark_bg
+    assert light_border != dark_border
+    assert theme._surface_fill_color("island") is theme.ISLAND_SURFACE
+    assert theme._surface_border_color("island") is theme.ISLAND_BORDER
+
+
 def test_surfaces_stay_ordered_page_card_well(in_appearance):
     """Elevation is the whole layering system now that nothing has a stroke.
 

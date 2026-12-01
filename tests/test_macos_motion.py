@@ -11,6 +11,7 @@ from token_plan_monitor.appearance import CARD_RING_SIZE
 from token_plan_monitor.history import HistoryEntry
 from token_plan_monitor.history_chart import PLOT_HEIGHT, X_AXIS_HEIGHT, build_chart
 from token_plan_monitor.macos import motion as M
+from token_plan_monitor.macos.agent_widgets import ActivityWaveView, PhaseIndicatorView
 from token_plan_monitor.macos.chart import ChartView
 from token_plan_monitor.macos.quota_bar import QuotaBar
 from token_plan_monitor.macos.quota_ring import QuotaRing
@@ -201,3 +202,40 @@ def test_quota_bar_keeps_model_state_final_and_respects_reduced_motion(monkeypat
     assert bar.headroom == "critical"
     assert bar._fill_holder.isHidden()
     assert bar._tip_layer.isHidden()
+
+
+def test_agent_wave_and_phase_indicator_respect_reduced_motion_and_visibility(monkeypatch):
+    wave = ActivityWaveView.alloc().initWithFrame_(F.NSMakeRect(0, 0, 14, 14))
+    monkeypatch.setattr(M, "prefers_reduced_motion", lambda: True)
+    wave.set_active(True)
+    assert all(bar.animationForKey_("motion.wave") is None for bar in wave._bars)
+
+    monkeypatch.setattr(M, "prefers_reduced_motion", lambda: False)
+    wave.set_active(True)
+    assert all(bar.animationForKey_("motion.wave") is not None for bar in wave._bars)
+    wave.set_active(False)
+    assert all(bar.animationForKey_("motion.wave") is None for bar in wave._bars)
+
+    ind = PhaseIndicatorView.alloc().initWithFrame_(F.NSMakeRect(0, 0, 14, 14))
+    ind.set_phase("waiting_approval", visible=True, animate=True)
+    assert ind._icon.layer().animationForKey_("motion.pulse") is not None
+    ind.set_phase("completed", visible=True, animate=True)
+    assert ind._icon.layer().animationForKey_("motion.pulse") is None
+    assert ind._icon.layer().animationForKey_("motion.complete-pop") is not None
+    ind.set_phase("running", visible=False, animate=False)
+    assert all(bar.animationForKey_("motion.wave") is None for bar in ind._wave._bars)
+
+
+def test_exit_curve_and_spring_scale_respect_reduced_motion(monkeypatch):
+    assert M.DUR_EXIT < M.DUR_STANDARD
+    assert M.curve_exit() is not None
+    layer = Quartz.CALayer.layer()
+    layer.setFrame_(F.NSMakeRect(0, 0, 200, 32))
+
+    monkeypatch.setattr(M, "prefers_reduced_motion", lambda: True)
+    M.animate_spring_scale(layer)
+    assert layer.animationForKey_("motion.spring-scale") is None
+
+    monkeypatch.setattr(M, "prefers_reduced_motion", lambda: False)
+    M.animate_spring_scale(layer)
+    assert layer.animationForKey_("motion.spring-scale") is not None
