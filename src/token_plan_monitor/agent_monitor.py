@@ -21,6 +21,7 @@ from .agent_activity import (
 )
 from .agent_detector import ProcessActivityTracker, ProcessSample, sample_processes
 from .agent_hooks import agent_state_dir, read_hook_sessions
+from .agent_log_watcher import AgentLogWatcher
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +50,8 @@ class AgentActivityMonitor:
     HOOK_TICK_SECONDS = 0.5
     PROCESS_IDLE_SECONDS = 2.5
     PROCESS_ACTIVE_SECONDS = 1.5
+    LOG_IDLE_SECONDS = 1.5
+    LOG_ACTIVE_SECONDS = 1.0
 
     def __init__(
         self,
@@ -59,6 +62,7 @@ class AgentActivityMonitor:
         clock: Callable[[], datetime] | None = None,
         process_sampler: Callable[[], Iterable[ProcessSample]] | None = None,
         state_dir: Path | None = None,
+        log_watcher: AgentLogWatcher | None = None,
     ) -> None:
         self.storage = storage
         self.on_snapshot = on_snapshot
@@ -66,6 +70,12 @@ class AgentActivityMonitor:
         self.clock = clock or (lambda: datetime.now(UTC))
         self.process_sampler = process_sampler or sample_processes
         self.state_dir = state_dir or agent_state_dir(getattr(storage, "data_dir", None))
+        if log_watcher is not None:
+            self.log_watcher: AgentLogWatcher | None = log_watcher
+        elif process_sampler is None:
+            self.log_watcher = AgentLogWatcher()
+        else:
+            self.log_watcher = None
 
         self._lock = threading.RLock()
         self._publish_lock = threading.RLock()
@@ -81,6 +91,8 @@ class AgentActivityMonitor:
         self._last_process_at: datetime | None = None
         self._last_proc_sessions: list[Any] = []
         self._last_alive_pids: set[int] | None = None
+        self._last_log_at: datetime | None = None
+        self._last_log_sessions: list[Any] = []
         self._last_hook_sessions: list[Any] = []
         self._last_hook_read_at: datetime | None = None
         self._last_dir_sig: tuple | None = None
@@ -132,6 +144,7 @@ class AgentActivityMonitor:
         with self._lock:
             self._prefs = prefs
             self._last_process_at = None
+            self._last_log_at = None
             self._last_hook_read_at = None
             self._last_dir_sig = None
             if not prefs.enabled:
@@ -148,6 +161,7 @@ class AgentActivityMonitor:
             prefs = self._prefs
             previous = self._snapshot
             last_proc_at = self._last_process_at
+            last_log_at = self._last_log_at
             last_sig = self._last_dir_sig
             last_hook_read_at = self._last_hook_read_at
 
@@ -200,12 +214,32 @@ class AgentActivityMonitor:
             with self._lock:
                 hook_sessions = list(self._last_hook_sessions)
 
+        log_interval = (
+            self.LOG_ACTIVE_SECONDS if previous.has_live_activity else self.LOG_IDLE_SECONDS
+        )
+        need_log = self.log_watcher is not None and (
+            need_process
+            or last_log_at is None
+            or (now - last_log_at).total_seconds() >= log_interval
+        )
+        if need_log and self.log_watcher is not None:
+            log_sessions = self.log_watcher.poll(prefs, now)
+            with self._lock:
+                self._last_log_sessions = list(log_sessions)
+                self._last_log_at = now
+        elif self.log_watcher is not None:
+            with self._lock:
+                log_sessions = list(self._last_log_sessions)
+        else:
+            log_sessions = []
+
         merged = merge_agent_signals(
             hook_sessions,
             proc_sessions,
             prefs,
             previous,
             now,
+            log_sessions=log_sessions,
         )
 
         with self._lock:

@@ -5,7 +5,13 @@ import tkinter as tk
 from tkinter import ttk
 from typing import Any
 
-from .agent_presentation import PHASE_LABELS, SOURCE_LABELS, agent_summary_pill, format_elapsed
+from .agent_presentation import (
+    PHASE_LABELS,
+    SOURCE_LABELS,
+    agent_summary_pill,
+    format_elapsed,
+    visible_hud_sessions,
+)
 from .appearance import (
     DETAIL_RING_SIZE,
     DETAIL_RING_STROKE,
@@ -276,7 +282,7 @@ class PopupMixin:
             "ok": "Card.TLabel",
         }.get(pill_role, "CardMuted.TLabel")
         status_lbl.configure(text=pill_text, style=style)
-        sessions = snap.sessions if snap is not None else ()
+        sessions = visible_hud_sessions(snap, include_idle=False)
         if not sessions:
             body = "未检测到活跃 Agent · 点击「配置…」可接入 Hook"
         else:

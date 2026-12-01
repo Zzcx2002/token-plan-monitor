@@ -249,37 +249,6 @@ class AgentIslandMixin:
         height = 38.0 + max(1, rows) * 32.0 + 34.0
         return ISLAND_EXPANDED_WIDTH, height
 
-    def _layout_island_contents(self, width: float, height: float, sessions):
-        headline, phase, elapsed, overflow = island_headline(
-            getattr(self, "agent_snapshot", None),
-            include_idle=self.agent_preferences.island_show_idle,
-        )
-        visible = self.agent_island is not None and self.agent_island.isVisible()
-        self.island_indicator.set_phase(phase, visible=visible, animate=True)
-        self.island_headline.setStringValue_(headline)
-
-        right_edge = width - 12.0
-        if elapsed:
-            self.island_elapsed.setStringValue_(elapsed)
-            self.island_elapsed.setHidden_(False)
-            self.island_elapsed.setFrame_(rect(right_edge - 42.0, 8.0, 42.0, 16.0))
-            right_edge -= 48.0
-        else:
-            self.island_elapsed.setHidden_(True)
-
-        if overflow > 0 and not self._island_expanded:
-            self.island_overflow_label.setStringValue_(f"+{overflow}")
-            ow = max(24.0, self.island_overflow_label.intrinsicContentSize().width + 12.0)
-            self.island_overflow.setFrame_(rect(right_edge - ow, 7.0, ow, 18.0))
-            self.island_overflow_label.setFrame_(rect(6.0, 1.5, ow - 10.0, 15.0))
-            self.island_overflow.setHidden_(False)
-            right_edge -= ow + 6.0
-        else:
-            self.island_overflow.setHidden_(True)
-
-        head_x = 30.0
-        self.island_headline.setFrame_(rect(head_x, 7.5, max(20.0, right_edge - head_x), 17.0))
-
     def _clear_island_rows(self):
         for ind in getattr(self, "_island_row_indicators", ()):
             ind.set_phase("none", visible=False)

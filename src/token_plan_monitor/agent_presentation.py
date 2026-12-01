@@ -30,6 +30,7 @@ PHASE_TONE_ROLES: dict[str, str] = {
 SOURCE_LABELS: dict[str, str] = {
     "hook": "Hook 精确",
     "state_file": "状态上报",
+    "session_log": "会话日志",
     "process_active": "进程活跃",
     "process": "进程待机",
 }
@@ -149,18 +150,14 @@ def agent_summary_pill(snapshot: AgentActivitySnapshot | None) -> tuple[str, str
         return f"{running} 个活跃", "info"
     if completed > 0:
         return "刚刚完成", "ok"
-    return f"{len(snapshot.idle_sessions)} 个待机", "muted"
+    return "空闲", "muted"
 
 
 def agent_accessibility_summary(snapshot: AgentActivitySnapshot | None) -> str:
     """Atomic contextual description for screen readers without bare numbers."""
     sessions = visible_hud_sessions(snapshot, include_idle=False)
     if not sessions:
-        idle = snapshot.idle_sessions if snapshot is not None else ()
-        if not idle:
-            return "当前没有运行中的 AI Agent"
-        names = "，".join(s.label for s in idle[:3])
-        return f"{len(idle)} 个 Agent 待机中：{names}"
+        return "当前没有运行中的 AI Agent"
     parts = [f"{s.label}{PHASE_LABELS.get(s.phase, '')}" for s in sessions[:3]]
     suffix = f" 等共 {len(sessions)} 个" if len(sessions) > 3 else ""
     return f"AI Agent 状态：{'，'.join(parts)}{suffix}"
@@ -181,21 +178,20 @@ def agent_hover_line(snapshot: AgentActivitySnapshot | None) -> str:
 
 
 def agent_menu_lines(snapshot: AgentActivitySnapshot | None) -> tuple[str, ...]:
-    """Menu summary lines describing active (or idle) local agents."""
+    """Menu summary lines describing active local agents."""
     if snapshot is None or not snapshot.sessions:
         return ()
     active = visible_hud_sessions(snapshot, include_idle=False)
-    if active:
-        lines = []
-        for s in active[:3]:
-            phase_text = PHASE_LABELS.get(s.phase, s.phase)
-            suffix = f"（{s.detail}）" if s.detail and s.detail != phase_text else ""
-            lines.append(f"Agent：{s.label} · {phase_text}{suffix}")
-        if len(active) > 3:
-            lines.append(f"另有 {len(active) - 3} 个活跃 Agent")
-        return tuple(lines)
-    idle_names = " / ".join(agent_display_label(s.agent_id, short=True) for s in snapshot.idle_sessions[:3])
-    return (f"Agent 待机：{idle_names}",)
+    if not active:
+        return ()
+    lines = []
+    for s in active[:3]:
+        phase_text = PHASE_LABELS.get(s.phase, s.phase)
+        suffix = f"（{s.detail}）" if s.detail and s.detail != phase_text else ""
+        lines.append(f"Agent：{s.label} · {phase_text}{suffix}")
+    if len(active) > 3:
+        lines.append(f"另有 {len(active) - 3} 个活跃 Agent")
+    return tuple(lines)
 
 
 def agent_notification_copy(event: AgentNotificationEvent) -> tuple[str, str]:

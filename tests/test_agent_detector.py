@@ -2,11 +2,12 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
-from token_plan_monitor.agent_activity import AgentPreferences, parse_custom_patterns
+from token_plan_monitor.agent_activity import AGENT_CATALOG, AgentPreferences, parse_custom_patterns
 from token_plan_monitor.agent_detector import (
     ProcessActivityTracker,
     ProcessSample,
     _WindowsCpuEstimator,
+    match_process,
     parse_ps_output,
 )
 
@@ -28,7 +29,8 @@ def test_tracker_matches_builtin_and_custom_agents_with_ema_smoothing():
     tracker = ProcessActivityTracker()
     t0 = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
 
-    # First sample: high CPU alone does not trigger running immediately (requires 2 samples).
+    # First sample: high CPU alone does not trigger running immediately (requires 2 samples),
+    # and idle resident processes are hidden.
     samples_hot = [
         ProcessSample(10, 1, 12.0, "/usr/local/bin/claude", "claude"),
         ProcessSample(11, 1, 0.3, "/usr/local/bin/codex", "codex"),
@@ -39,17 +41,16 @@ def test_tracker_matches_builtin_and_custom_agents_with_ema_smoothing():
     ]
     s1, alive = tracker.evaluate(samples_hot, prefs, t0)
     assert alive == {10, 11, 12, 13, 14, 15}
-    by_id = {s.agent_id: s for s in s1}
-    assert set(by_id) == {"claude_code", "codex", "antigravity", "custom:aider"}
-    assert all(s.phase == "idle" for s in s1)
+    assert s1 == []
 
-    # Second consecutive hot sample promotes claude, antigravity, and custom:aider to running.
+    # Second consecutive hot sample promotes claude, antigravity, and custom:aider to running;
+    # idle codex remains hidden.
     s2, _ = tracker.evaluate(samples_hot, prefs, t0 + timedelta(seconds=2))
     by_id2 = {s.agent_id: s for s in s2}
+    assert set(by_id2) == {"claude_code", "antigravity", "custom:aider"}
     assert by_id2["claude_code"].phase == "running"
     assert by_id2["claude_code"].source == "process_active"
     assert by_id2["antigravity"].phase == "running"
-    assert by_id2["codex"].phase == "idle"
     assert by_id2["custom:aider"].phase == "running"
 
 
@@ -88,3 +89,57 @@ def test_windows_cpu_estimator_computes_percentage_and_prunes():
     est.prune({200})
     # After pruning pid 100, next reading seeds baseline again
     assert est.update(100, 15_000_000, 14.0) == 0.0
+
+
+def test_parse_ps_output_and_match_ignore_macos_space_helpers_and_daemons():
+    raw = (
+        "  285 99795  0.5 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/158.0/Helpers/Codex (Aperitif).app/Contents/MacOS/Codex (Aperitif) --type=utility\n"
+        "  286 99795  2.0 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/158.0/Helpers/Codex (Aperitif Renderer).app/Contents/MacOS/Codex (Aperitif Renderer) --type=renderer\n"
+        "  295   285  0.1 /Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex -c features.code_mode_host=true app-server\n"
+        "  513 99795  0.1 /Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex -c forced_login_method=chatgpt exec-server\n"
+        "  514     1  0.1 /usr/local/bin/codex mcp-server\n"
+        "  334 99795  0.0 /Users/a12250/.codex/computer-use/Codex Computer Use.app/Contents/MacOS/SkyComputerUseService\n"
+        "99822     1  0.0 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/158.0/Helpers/browser_crashpad_handler --monitor-self\n"
+        "84863     1  0.0 /Applications/Antigravity.app/Contents/Frameworks/Squirrel.framework/Resources/ShipIt com.google.antigravity.ShipIt /Users/a12250/Library/Caches/com.google.antigravity.ShipIt\n"
+        " 2665  2652 25.0 /Applications/Antigravity.app/Contents/Frameworks/Antigravity Helper.app/Contents/MacOS/Antigravity Helper --type=gpu-process\n"
+        "22204 22179  1.0 node /Users/a12250/Documents/claude_projects/public/scientific-illustrator/scripts/live-server.mjs\n"
+    )
+    samples = parse_ps_output(raw)
+    assert len(samples) == 10
+    for sample in samples:
+        assert match_process(sample, AGENT_CATALOG, ()) is None, f"Unexpected match: {sample}"
+
+    # Interactive codex prompts mentioning 'mcp' must still match codex.
+    for prompt_sample in (
+        ProcessSample(701, 1, 5.0, "codex", 'codex "fix mcp bug"'),
+        ProcessSample(702, 1, 5.0, "codex", 'codex exec "check mcp"'),
+    ):
+        matched = match_process(prompt_sample, AGENT_CATALOG, ())
+        assert matched is not None and matched[0] == "codex"
+
+
+def test_antigravity_language_server_and_descendant_cpu_aggregation():
+    prefs = AgentPreferences()
+    tracker = ProcessActivityTracker()
+    t0 = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
+    samples = [
+        # Antigravity 2.0 language_server at 6.0% CPU (threshold 4.0)
+        ProcessSample(
+            2880, 2652, 6.0,
+            "language_server",
+            "/Applications/Antigravity.app/Contents/Resources/bin/language_server --standalone --override_ide_name antigravity",
+        ),
+        # Claude CLI parent at 0.0% CPU with wrapper + busy pytest descendant at 15.0% CPU
+        ProcessSample(500, 1, 0.0, "npx", "npx @anthropic-ai/claude-code"),
+        ProcessSample(501, 500, 0.0, "claude", "claude"),
+        ProcessSample(502, 501, 15.0, "pytest", "pytest -q"),
+    ]
+    assert tracker.evaluate(samples, prefs, t0)[0] == []
+    sessions, _ = tracker.evaluate(samples, prefs, t0 + timedelta(seconds=2))
+    by_id = {s.agent_id: s for s in sessions}
+    assert set(by_id) == {"antigravity", "claude_code"}
+    assert by_id["antigravity"].phase == "running"
+    assert by_id["claude_code"].phase == "running"
+    # npx -> claude wrapper chain produces a single session (pid 500 root)
+    assert [s.agent_id for s in sessions].count("claude_code") == 1
+    assert by_id["claude_code"].pid == 500

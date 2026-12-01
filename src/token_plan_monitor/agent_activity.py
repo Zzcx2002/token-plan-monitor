@@ -54,7 +54,7 @@ AGENT_CATALOG: tuple[AgentCatalogEntry, ...] = (
         default_enabled=True,
         supports_claude_hook=True,
         process_names=("claude", "claude-code"),
-        arg_markers=("@anthropic-ai/claude-code", "/claude", "\\claude.exe"),
+        arg_markers=("@anthropic-ai/claude-code", "/.bin/claude", "/claude.js", "/claude.mjs", "/claude.cjs", "\\claude.exe"),
         cpu_active_threshold=3.5,
         is_ide_host=False,
     ),
@@ -66,7 +66,7 @@ AGENT_CATALOG: tuple[AgentCatalogEntry, ...] = (
         default_enabled=True,
         supports_claude_hook=False,
         process_names=("codex",),
-        arg_markers=("@openai/codex", "/codex", "\\codex.exe"),
+        arg_markers=("@openai/codex", "/.bin/codex", "/codex.js", "/codex.mjs", "/codex.cjs", "\\codex.exe"),
         cpu_active_threshold=3.5,
         is_ide_host=False,
     ),
@@ -80,6 +80,7 @@ AGENT_CATALOG: tuple[AgentCatalogEntry, ...] = (
         process_names=(
             "antigravity",
             "agy",
+            "language_server",
             "language_server_macos_arm",
             "language_server_macos_x64",
             "language_server_windows_x64",
@@ -108,7 +109,7 @@ AGENT_CATALOG: tuple[AgentCatalogEntry, ...] = (
         default_enabled=False,
         supports_claude_hook=False,
         process_names=("opencode",),
-        arg_markers=("/opencode", "opencode"),
+        arg_markers=("@opencode-ai/", "/.bin/opencode", "/opencode.js", "/opencode.mjs"),
         cpu_active_threshold=3.5,
         is_ide_host=False,
     ),
@@ -120,7 +121,7 @@ AGENT_CATALOG: tuple[AgentCatalogEntry, ...] = (
         default_enabled=False,
         supports_claude_hook=False,
         process_names=("gemini",),
-        arg_markers=("@google/gemini-cli", "/gemini"),
+        arg_markers=("@google/gemini-cli", "/.bin/gemini", "/gemini.js", "/gemini.mjs"),
         cpu_active_threshold=3.5,
         is_ide_host=False,
     ),
@@ -368,7 +369,7 @@ class AgentSession:
     def __post_init__(self) -> None:
         if self.phase not in AGENT_PHASES:
             raise ValueError(f"Unknown agent phase: {self.phase}")
-        if self.source not in ("hook", "state_file", "process_active", "process"):
+        if self.source not in ("hook", "state_file", "session_log", "process_active", "process"):
             raise ValueError(f"Unknown agent source: {self.source}")
         object.__setattr__(self, "label", sanitize_detail(self.label, max_length=40) or self.agent_id)
         object.__setattr__(self, "detail", sanitize_detail(self.detail, max_length=60))
@@ -465,10 +466,11 @@ def merge_agent_signals(
     previous: AgentActivitySnapshot | None,
     now: datetime,
     *,
+    log_sessions: Iterable[AgentSession] = (),
     completed_dwell_seconds: float = 8.0,
     exit_grace_seconds: float = 2.5,
 ) -> AgentActivitySnapshot:
-    """Fuse hook/state-file events and process heuristics with hysteresis and dwell."""
+    """Fuse hook/state-file, session-log, and process signals with hysteresis and dwell."""
     now_utc = now.astimezone(UTC) if now.tzinfo else now.replace(tzinfo=UTC)
     if not prefs.enabled:
         return AgentActivitySnapshot(sessions=(), observed_at=now_utc)
@@ -477,10 +479,12 @@ def merge_agent_signals(
     prev_by_key: dict[str, AgentSession] = {s.session_key: s for s in prev_sessions}
 
     hooks = [s for s in hook_sessions if _is_enabled(s.agent_id, prefs)]
+    logs = [s for s in log_sessions if _is_enabled(s.agent_id, prefs)]
     procs = [s for s in process_sessions if _is_enabled(s.agent_id, prefs)]
 
     hook_pids = {s.pid for s in hooks if s.pid is not None}
     hook_active_agents = {s.agent_id for s in hooks if s.phase in ACTIVE_PHASES}
+    hook_sids = {(s.agent_id, s.session_key.rsplit(":", 1)[-1]) for s in hooks if s.phase in ACTIVE_PHASES}
 
     merged: dict[str, AgentSession] = {}
 
@@ -504,18 +508,44 @@ def merge_agent_signals(
             pid=session.pid,
         )
 
+    for session in logs:
+        sid = session.session_key.rsplit(":", 1)[-1]
+        if (session.agent_id, sid) in hook_sids or session.agent_id in hook_active_agents:
+            continue
+        prev = prev_by_key.get(session.session_key)
+        started_at = session.started_at
+        updated_at = session.updated_at
+        if session.phase in ("running", "waiting_approval"):
+            if prev is not None and prev.started_at is not None and prev.phase in ("running", "waiting_approval"):
+                started_at = prev.started_at
+            elif started_at is None:
+                started_at = session.updated_at
+        elif session.phase == "completed" and prev is not None:
+            if prev.started_at is not None:
+                started_at = prev.started_at
+            if prev.phase == "completed":
+                updated_at = prev.updated_at
+        merged[session.session_key] = AgentSession(
+            agent_id=session.agent_id,
+            label=session.label,
+            phase=session.phase,
+            source=session.source,
+            session_key=session.session_key,
+            detail=session.detail,
+            started_at=started_at,
+            updated_at=updated_at,
+            pid=session.pid,
+        )
+
+    authoritative_active_agents = hook_active_agents | {
+        s.agent_id for s in merged.values() if s.phase in ACTIVE_PHASES
+    }
+
     for session in procs:
         if session.pid is not None and session.pid in hook_pids:
             continue
-        if session.agent_id in hook_active_agents and session.phase == "idle":
-            # Hook already represents the active session for this agent; do not
-            # add a redundant idle row for the same agent unless it's a distinct PID.
+        if session.agent_id in authoritative_active_agents and session.phase in ("idle", "running"):
             continue
-        if session.agent_id in hook_active_agents and session.phase == "running":
-            # Hook owns authoritative phase/detail when active for CLI agents.
-            entry = catalog_entry_for(session.agent_id)
-            if entry is None or not entry.is_ide_host:
-                continue
 
         prev = prev_by_key.get(session.session_key)
         phase = session.phase
@@ -577,6 +607,10 @@ def merge_agent_signals(
     # Carry forward brief exit grace or completed dwell for sessions that vanished
     for prev in prev_sessions:
         if prev.session_key in merged or not _is_enabled(prev.agent_id, prefs):
+            continue
+        if prev.source == "session_log" and prev.agent_id in hook_active_agents:
+            continue
+        if prev.source in ("process", "process_active") and prev.agent_id in authoritative_active_agents:
             continue
         age = (now_utc - prev.updated_at).total_seconds()
         if prev.phase == "completed" and age < completed_dwell_seconds:

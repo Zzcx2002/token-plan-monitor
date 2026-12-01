@@ -25,6 +25,7 @@ from ..agent_presentation import (
     agent_accessibility_summary,
     agent_summary_pill,
     format_elapsed,
+    visible_hud_sessions,
 )
 from ..metered_presentation import format_money, format_tokens, metered_details_view_model
 from ..presentation import (
@@ -416,7 +417,7 @@ class DetailsWindowMixin:
         config_btn.setAccessibilityLabel_("配置 Agent 运行提示")
         y += max(24, header_lbl.frame().size.height) + 6
 
-        sessions = snapshot.sessions if snapshot is not None else ()
+        sessions = visible_hud_sessions(snapshot, include_idle=False)
         if not sessions:
             y += label(
                 content,

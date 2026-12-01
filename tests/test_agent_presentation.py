@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 from token_plan_monitor.agent_activity import AgentActivitySnapshot, AgentNotificationEvent, AgentSession
 from token_plan_monitor.agent_presentation import (
+    SOURCE_LABELS,
     agent_accessibility_summary,
     agent_chips,
     agent_hover_line,
@@ -79,3 +80,15 @@ def test_make_tray_icon_renders_top_left_agent_dot():
     # Center of top-left badge at (11, 11) differs clearly when active.
     assert running.getpixel((11, 11)) != base.getpixel((11, 11))
     assert waiting.getpixel((11, 11)) != running.getpixel((11, 11))
+
+
+def test_idle_only_snapshot_is_hidden_across_presentation_helpers():
+    now = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
+    idle_snap = AgentActivitySnapshot(
+        sessions=(AgentSession("claude_code", "Claude Code", "idle", "process", "k1", "进程待机", None, now),),
+        observed_at=now,
+    )
+    assert agent_summary_pill(idle_snap) == ("空闲", "muted")
+    assert agent_menu_lines(idle_snap) == ()
+    assert agent_accessibility_summary(idle_snap) == "当前没有运行中的 AI Agent"
+    assert SOURCE_LABELS["session_log"] == "会话日志"

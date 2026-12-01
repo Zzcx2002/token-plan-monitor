@@ -161,19 +161,88 @@ def test_agent_monitor_does_not_re_evaluate_cached_samples_between_process_polls
         process_sampler=sampler,
         state_dir=tmp_path / "agent-state",
     )
-    # First poll: 1 hot sample -> idle (requires 2 fresh samples)
+    # First poll: 1 hot sample -> not yet promoted, idle is hidden
     snap1 = mon.poll_once()
     assert sample_calls == 1
-    assert snap1.sessions[0].phase == "idle"
+    assert snap1.sessions == ()
 
-    # Poll 0.5s later (below PROCESS_IDLE_SECONDS=2.5s): must NOT re-evaluate cached sample to promote to running
+    # Poll 1s later (below PROCESS_IDLE_SECONDS=2.5s): must NOT re-evaluate cached sample to promote to running
     now = _dt(1)
     snap2 = mon.poll_once()
     assert sample_calls == 1
-    assert snap2.sessions[0].phase == "idle"
+    assert snap2.sessions == ()
 
-    # Poll 3s later: fresh hot sample promotes to running
+    # Poll 4s later: fresh hot sample promotes to running
     now = _dt(4)
     snap3 = mon.poll_once()
     assert sample_calls == 2
+    assert len(snap3.sessions) == 1
     assert snap3.sessions[0].phase == "running"
+
+
+def test_merge_agent_signals_prioritizes_hook_over_session_log_over_process(tmp_path):
+    from token_plan_monitor.agent_log_watcher import AgentLogWatcher
+    from token_plan_monitor.agent_monitor import AgentActivityMonitor
+
+    prefs = AgentPreferences()
+    t0 = _dt(0)
+    hook_claude = AgentSession(
+        "claude_code", "Claude Code", "waiting_approval", "hook", "hook:claude_code:s1",
+        "等待确认 · Bash", t0, t0, pid=101,
+    )
+    log_claude = AgentSession(
+        "claude_code", "Claude Code", "running", "session_log", "log:claude_code:s1",
+        "思考中", t0, t0,
+    )
+    log_codex = AgentSession(
+        "codex", "Codex", "running", "session_log", "log:codex:r1",
+        "执行 shell_command", t0, t0,
+    )
+    proc_codex = AgentSession(
+        "codex", "Codex", "running", "process_active", "proc:codex:202",
+        "进程活跃", t0, t0, pid=202,
+    )
+    proc_agy = AgentSession(
+        "antigravity", "Antigravity", "running", "process_active", "proc:antigravity",
+        "进程活跃", t0, t0, pid=303,
+    )
+    snap = merge_agent_signals(
+        [hook_claude],
+        [proc_codex, proc_agy],
+        prefs,
+        None,
+        t0,
+        log_sessions=[log_claude, log_codex],
+    )
+    by_id = {s.agent_id: s for s in snap.sessions}
+    assert set(by_id) == {"claude_code", "codex", "antigravity"}
+    assert by_id["claude_code"].source == "hook"
+    assert by_id["claude_code"].phase == "waiting_approval"
+    assert by_id["codex"].source == "session_log"
+    assert by_id["antigravity"].source == "process_active"
+
+    # Integration with AgentActivityMonitor + injected AgentLogWatcher
+    import json
+    import os
+
+    claude_file = tmp_path / "claude" / "p" / "sess.jsonl"
+    claude_file.parent.mkdir(parents=True, exist_ok=True)
+    claude_file.write_text(json.dumps({"type": "api-request"}) + "\n", encoding="utf-8")
+    now = _dt(10)
+    os.utime(claude_file, (now.timestamp(), now.timestamp()))
+
+    mon = AgentActivityMonitor(
+        Storage(tmp_path),
+        clock=lambda: now,
+        process_sampler=lambda: [],
+        state_dir=tmp_path / "agent-state",
+        log_watcher=AgentLogWatcher(
+            claude_root=tmp_path / "claude",
+            codex_root=tmp_path / "codex",
+            antigravity_root=tmp_path / "antigravity",
+        ),
+    )
+    live_snap = mon.poll_once()
+    assert len(live_snap.sessions) == 1
+    assert live_snap.sessions[0].agent_id == "claude_code"
+    assert live_snap.sessions[0].source == "session_log"
