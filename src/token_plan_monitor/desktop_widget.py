@@ -11,6 +11,8 @@ from typing import Any, Callable, Mapping
 
 from PIL import ImageTk
 
+from .agent_activity import AgentActivitySnapshot
+from .agent_presentation import agent_chips, visible_hud_sessions
 from .appearance import (
     CARD_BAR_HEIGHT, CARD_RING_SIZE, CARD_RING_STROKE, RING_ACTION_HEIGHT, RING_CARD_FONTS,
     RING_CARD_FOOTER_INSET, RING_CARD_HEADER_CENTER, RING_CARD_MARGIN, RING_CARD_MIN_HEIGHT,
@@ -99,16 +101,33 @@ class QuotaCard(tk.Canvas):
                          highlightthickness=0,borderwidth=0)
         self.state=MonitorViewState(status="unconfigured")
         self.display=quota_display(self.state)
+        self.agent_snapshot = AgentActivitySnapshot()
+        self.show_agents = True
         self.phase=0
         self._surface_key=None
         self._surface=None
         self._progress_images=[]
         self.bind("<Configure>",lambda event:self.draw())
 
-    def render(self, state: MonitorViewState, display: QuotaDisplay) -> None:
+    def render(
+        self,
+        state: MonitorViewState,
+        display: QuotaDisplay,
+        *,
+        agent_snapshot: AgentActivitySnapshot | None = None,
+        show_agents: bool | None = None,
+    ) -> None:
         self.state=state
         self.display=display
+        if agent_snapshot is not None:
+            self.agent_snapshot = agent_snapshot
+        if show_agents is not None:
+            self.show_agents = show_agents
         self.draw()
+
+    @property
+    def has_agent_strip(self) -> bool:
+        return bool(self.show_agents and visible_hud_sessions(self.agent_snapshot, include_idle=False))
 
     def _fit_title(self, text: str, max_width: float, font: tkfont.Font) -> str:
         """Ellipsize the card title so it never reaches the status dot/message."""
@@ -165,6 +184,9 @@ class QuotaCard(tk.Canvas):
             self.create_text(dot_x-10*s, header_y, text=message, font=caption_font,
                              fill=c["muted"] if state.is_refreshing else colour, anchor="e")
         show_updated = card_shows_updated(state, display)
+        agent_reserve = 22 * s if self.has_agent_strip else 0
+        if self.has_agent_strip:
+            self._draw_agent_strip(width, height, inset, show_updated=show_updated)
         if show_updated:
             footer_y = layout.footer_center*s if layout is not None else height-12*s
             self.create_text(inset, footer_y, text=display.updated, font=caption_font, fill=c["muted"], anchor="w")
@@ -180,7 +202,7 @@ class QuotaCard(tk.Canvas):
         margin,gutter=18*s,8*s
         count=len(display.readings)
         column_width=(width-2*margin-(count-1)*gutter)/count
-        y_shift = 0 if show_updated else 8 * s
+        y_shift = (0 if show_updated else 8 * s) - agent_reserve * 0.45
         for index,row in enumerate(display.readings):
             x=margin+index*(column_width+gutter)
             label=WINDOW_LABELS[row.kind]
@@ -202,7 +224,30 @@ class QuotaCard(tk.Canvas):
             )
             image = ImageTk.PhotoImage(bar)
             self._progress_images.append(image)
-            self.create_image(x, 95 * s + extra + y_shift, image=image, anchor="nw")
+            self.create_image(x, 95 * s + extra + y_shift - agent_reserve * 0.35, image=image, anchor="nw")
+
+    def _draw_agent_strip(self, width: float, height: float, inset: float, *, show_updated: bool) -> None:
+        s, c = self.scale, self.colors
+        chips, overflow = agent_chips(self.agent_snapshot, max_visible=2, include_idle=False)
+        if not chips:
+            return
+        cy = height - (32 * s if show_updated else 16 * s)
+        x = inset
+        font = self.ring_caption_font if self.quota_style == "ring" else self.label_font
+        for chip in chips:
+            text = f"{chip.short_label} {chip.phase_label}"
+            tw = font.measure(text)
+            pill_w = tw + 22 * s
+            if x + pill_w > width - inset:
+                break
+            dot_c = {"warning": c["warning"], "info": c["accent"], "ok": c["success"]}.get(chip.tone_role, c["muted"])
+            bg_c = c["warning_surface"] if chip.tone_role == "warning" else c["info_surface"]
+            self.create_rectangle(x, cy - 9 * s, x + pill_w, cy + 9 * s, fill=bg_c, outline=c["border"])
+            self.create_oval(x + 6 * s, cy - 3 * s, x + 12 * s, cy + 3 * s, fill=dot_c, outline="")
+            self.create_text(x + 16 * s, cy, text=text, font=font, fill=c["text"], anchor="w")
+            x += pill_w + 6 * s
+        if overflow > 0 and x + 28 * s <= width - inset:
+            self.create_text(x + 2 * s, cy, text=f"+{overflow}", font=font, fill=c["muted"], anchor="w")
 
     def _draw_rings(self, layout: RingCardLayout, *, show_updated: bool = True) -> None:
         s, colors = self.scale, self.colors
@@ -276,6 +321,8 @@ class DesktopWidget:
         self._spinner_after = None
         self._state = MonitorViewState(status="unconfigured")
         self._display = quota_display(self._state)
+        self._agent_snapshot = AgentActivitySnapshot()
+        self._show_agents = True
         self._dirty_render = False
         self._preferences = storage.load_widget_preferences()
         self._hover: tk.Toplevel | None = None
@@ -377,6 +424,22 @@ class DesktopWidget:
             except tk.TclError:
                 pass
             self._spinner_after = None
+
+    def set_agent_activity(
+        self,
+        snapshot: AgentActivitySnapshot,
+        *,
+        show_on_card: bool,
+    ) -> None:
+        if self._closed:
+            return
+        self._agent_snapshot = snapshot
+        self._show_agents = show_on_card
+        if hasattr(self.card, "agent_snapshot"):
+            self.card.agent_snapshot = snapshot
+        if hasattr(self.card, "show_agents"):
+            self.card.show_agents = show_on_card
+        self.render(self._state, self._display)
 
     def render(self, state: MonitorViewState, display: QuotaDisplay | None = None) -> None:
         if self._closed:

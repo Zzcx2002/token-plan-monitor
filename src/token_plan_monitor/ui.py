@@ -13,7 +13,20 @@ from typing import Any
 
 import pystray
 
+from dataclasses import replace
+
 from . import claude_code
+from .agent_activity import AgentActivitySnapshot, AgentNotificationEvent, AgentPreferences
+from .agent_island_tk import AgentIslandWindow
+from .agent_monitor import AgentActivityMonitor
+from .agent_presentation import (
+    PHASE_LABELS,
+    SOURCE_LABELS,
+    agent_menu_lines,
+    agent_notification_copy,
+    agent_summary_pill,
+    format_elapsed,
+)
 from .assets import make_tray_icon
 from .appearance import (
     DETAIL_RING_SIZE, DETAIL_RING_STROKE, OUTER_PADDING, POPUP_BAR_HEIGHT, RING_CARD_FONTS,
@@ -65,7 +78,13 @@ logger = logging.getLogger(__name__)
 
 
 class MonitorUI:
-    def __init__(self, monitor: UsageMonitor, storage: Storage):
+    def __init__(
+        self,
+        monitor: UsageMonitor,
+        storage: Storage,
+        *,
+        agent_monitor: AgentActivityMonitor | None = None,
+    ):
         self.monitor = monitor
         self.storage = storage
         self.monitor.on_state = lambda state: self._events.put(("state", state))
@@ -78,6 +97,13 @@ class MonitorUI:
         self._state = MonitorViewState()
         self._display = quota_display(self._state)
         self._display_second = None
+        self.agent_preferences = storage.load_agent_preferences()
+        self._agent_snapshot = AgentActivitySnapshot()
+        self.agent_monitor = agent_monitor if agent_monitor is not None else AgentActivityMonitor(
+            storage,
+            on_snapshot=lambda snap: self._events.put(("agent", snap)),
+            on_notify=self._notify_agent,
+        )
         self._menu_key: tuple[Any, ...] | None = None
         self._popup_positioned = False
         appearance = storage.load_appearance()
@@ -88,8 +114,8 @@ class MonitorUI:
         self._settings_dialog: SettingsDialog | None = None
         self._theme_poll_after: str | None = None
         self._event_poll_after: str | None = None
-        self._tray_icons: dict[str, Any] = {}
-        self._icon_tone: str | None = None
+        self._tray_icons: dict[tuple[str, str], Any] = {}
+        self._icon_key: tuple[str, str] | None = None
         self._alert_lock = threading.Lock()
         self._pending_alerts: list[Any] = []
         self._tooltips = []
@@ -139,6 +165,10 @@ class MonitorUI:
         self.settings_body: ScrollableBody | None = None
         self.history: HistoryWindow | None = None
         self.desktop_widget: DesktopWidget | None = None
+        self.agent_island: AgentIslandWindow | None = None
+        self.agent_panel: RoundedPanel | None = None
+        self.agent_status_label: ttk.Label | None = None
+        self.agent_rows_label: ttk.Label | None = None
         self.icon: pystray.Icon | None = None
         self._theme_poll_after = self.root.after(2000, self._poll_theme)
 
@@ -338,6 +368,8 @@ class MonitorUI:
                 window._chrome.set_theme(self.colors)
         if self.desktop_widget is not None:
             self.desktop_widget.set_theme(self.colors,self.theme.shadow_opacity)
+        if getattr(self, "agent_island", None) is not None:
+            self.agent_island.set_theme(self.colors)
         self._render_state(self._state)
 
     def _set_quota_style(self, style: str) -> None:
@@ -381,31 +413,41 @@ class MonitorUI:
         finally:
             menu.grab_release()
 
-    def _tray_icon_for(self, tone: str) -> Any:
-        icon = self._tray_icons.get(tone)
+    def _tray_icon_for(self, tone: str, agent_activity: str = "none") -> Any:
+        key = (tone, agent_activity) if agent_activity != "none" else tone
+        icon = self._tray_icons.get(key)
         if icon is None:
-            icon = make_tray_icon(tone)
-            self._tray_icons[tone] = icon
+            icon = (
+                make_tray_icon(tone)
+                if agent_activity == "none"
+                else make_tray_icon(tone, agent_activity=agent_activity)
+            )
+            self._tray_icons[key] = icon
         return icon
 
     def run(self) -> None:
         self.monitor.start()
+        self.agent_monitor.start()
         self._state = self.monitor.get_state()
+        self._agent_snapshot = self.agent_monitor.get_snapshot()
         self._create_popup()
         self._create_desktop_widget()
+        self._create_agent_island()
         self._render_state(self._state)
+        self._render_agents(self._agent_snapshot)
         icon = pystray.Icon(
             "token-plan-monitor",
-            self._tray_icon_for("unconfigured"),
+            self._tray_icon_for("unconfigured", "none"),
             "火山方舟用量监控",
             menu=self._create_tray_menu(),
         )
         icon.run_detached()
         with self._alert_lock:
             self.icon = icon
-        self._icon_tone = "unconfigured"
+        self._icon_key = ("unconfigured", "none")
         self._flush_pending_alerts()
         self._render_state(self._state)
+        self._render_agents(self._agent_snapshot)
         self._event_poll_after = self.root.after(100, self._process_events)
         if self._state.status == "unconfigured":
             self.root.after(200, self.open_settings)
@@ -413,6 +455,35 @@ class MonitorUI:
             self.root.mainloop()
         finally:
             self.shutdown()
+
+    def _create_agent_island(self) -> None:
+        self.agent_island = AgentIslandWindow(
+            self.root,
+            colors=self.colors,
+            font_family=self.font_family,
+            on_open=self.show_popup,
+            on_save_position=self._save_agent_island_position,
+            initial_pos=(self.agent_preferences.island_x, self.agent_preferences.island_y),
+        )
+
+    def _save_agent_island_position(self, x: int, y: int) -> None:
+        self.agent_preferences = replace(self.agent_preferences, island_x=x, island_y=y)
+        try:
+            self.storage.save_agent_preferences(self.agent_preferences)
+        except Exception:
+            pass
+
+    def _toggle_agent_island(self) -> None:
+        self.agent_preferences = replace(
+            self.agent_preferences,
+            show_floating_island=not self.agent_preferences.show_floating_island,
+        )
+        try:
+            self.storage.save_agent_preferences(self.agent_preferences)
+        except Exception:
+            pass
+        self.agent_monitor.update_preferences(self.agent_preferences)
+        self._render_agents(self._agent_snapshot)
 
     def _create_desktop_widget(self) -> None:
         self.desktop_widget = DesktopWidget(
@@ -439,6 +510,13 @@ class MonitorUI:
         def topmost_checked(item: Any) -> bool:
             return self.desktop_widget.topmost if self.desktop_widget else True
 
+        def island_checked(item: Any) -> bool:
+            return self.agent_preferences.show_floating_island
+
+        def agent_line_text() -> str:
+            lines = agent_menu_lines(self._agent_snapshot)
+            return lines[0] if lines else ""
+
         return pystray.Menu(
             pystray.MenuItem(
                 lambda item: menu_context_line(self._state, self._display), None, enabled=False
@@ -451,6 +529,12 @@ class MonitorUI:
                     visible=lambda item, chosen=kind: bool(window_text(chosen)),
                 )
                 for kind in WINDOW_LABELS
+            ),
+            pystray.MenuItem(
+                lambda item: agent_line_text(),
+                None,
+                enabled=False,
+                visible=lambda item: bool(agent_line_text()),
             ),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(
@@ -474,6 +558,11 @@ class MonitorUI:
                 checked=widget_checked,
             ),
             pystray.MenuItem(
+                "Agent 悬浮胶囊",
+                self._tray_command("toggle_agent_island"),
+                checked=island_checked,
+            ),
+            pystray.MenuItem(
                 "卡片置顶",
                 self._tray_command("toggle_topmost"),
                 checked=topmost_checked,
@@ -489,13 +578,17 @@ class MonitorUI:
     def _update_tray_menu(self) -> None:
         if self.icon is None:
             return
+        agent_snap = getattr(self, "_agent_snapshot", None)
+        agent_prefs = getattr(self, "agent_preferences", None)
         key = (
-            tray_tooltip(self._state, self._display),
+            tray_tooltip(self._state, self._display, agent_snapshot=agent_snap),
             menu_context_line(self._state, self._display),
+            agent_menu_lines(agent_snap),
             self._display.action,
             self._display.action_enabled,
             self.desktop_widget.visible if self.desktop_widget else True,
             self.desktop_widget.topmost if self.desktop_widget else True,
+            agent_prefs.show_floating_island if agent_prefs is not None else True,
         )
         if key != self._menu_key:
             self._menu_key = key
@@ -513,6 +606,7 @@ class MonitorUI:
             return
         try:
             latest_state = None
+            latest_agent = None
             commands: list[str] = []
             while True:
                 try:
@@ -524,6 +618,8 @@ class MonitorUI:
                     return
                 if command == "state":
                     latest_state = payload
+                elif command == "agent":
+                    latest_agent = payload
                 elif command == "display_change":
                     if "display_change" not in commands:
                         commands.append(command)
@@ -536,6 +632,11 @@ class MonitorUI:
                         self._settings_dialog.update_account_query(latest_state)
                 except Exception:
                     logger.exception("Failed to render latest monitor state")
+            if latest_agent is not None:
+                try:
+                    self._render_agents(latest_agent)
+                except Exception:
+                    logger.exception("Failed to render latest agent activity")
             for command in commands:
                 try:
                     if command == "show":
@@ -552,6 +653,8 @@ class MonitorUI:
                         self.desktop_widget.set_visible(not self.desktop_widget.visible)
                     elif command == "toggle_topmost" and self.desktop_widget is not None:
                         self.desktop_widget.toggle_topmost()
+                    elif command == "toggle_agent_island":
+                        self._toggle_agent_island()
                     elif command == "display_change":
                         self._reclamp_visible_windows()
                 except Exception:
@@ -564,6 +667,8 @@ class MonitorUI:
                     display = quota_display(self._state, now)
                     if display != self._display:
                         self._render_state(self._state)
+                    if getattr(self, "agent_island", None) is not None:
+                        self.agent_island.tick_clock()
             except Exception:
                 logger.exception("Failed to refresh display clock")
             try:
@@ -616,6 +721,7 @@ class MonitorUI:
         self.quota_frame=ttk.Frame(self.content_frame)
         self._create_quota_cards(self.quota_frame)
         self._create_empty_panel(self.content_frame)
+        self._create_agent_panel(self.content_frame)
         self.popup_footer=ttk.Frame(popup,padding=(self.px(OUTER_PADDING),0,self.px(OUTER_PADDING),self.px(12)))
         self.popup_footer.pack(fill="x")
         self.updated_label=ttk.Label(self.popup_footer,text="尚未更新",style="Muted.TLabel")
@@ -682,6 +788,30 @@ class MonitorUI:
             justify="left",
         )
         self.empty_text_label.pack(anchor="w", fill="x", pady=(7, 14))
+    def _create_agent_panel(self, parent: ttk.Frame) -> None:
+        panel = RoundedPanel(
+            parent,
+            radius=14,
+            fill=self.colors["card"],
+            outline=self.colors["border"],
+            background=self.colors["surface"],
+            padding=(12, 8),
+        )
+        self.agent_panel = panel
+        frame = panel.content
+        top = ttk.Frame(frame, style="Card.TFrame")
+        top.pack(fill="x")
+        ttk.Label(top, text="本机 Agent 状态", style="Section.TLabel").pack(side="left")
+        self.agent_status_label = ttk.Label(top, text="空闲", style="CardMuted.TLabel")
+        self.agent_status_label.pack(side="left", padx=(self.px(8), 0))
+        ttk.Button(top, text="配置…", style="Secondary.TButton",
+                   command=lambda: self.open_settings("agents")).pack(side="right")
+        self.agent_rows_label = ttk.Label(
+            frame, text="", style="CardMuted.TLabel",
+            wraplength=self.px(POPUP_WIDTH - 104), justify="left",
+        )
+        self.agent_rows_label.pack(anchor="w", fill="x", pady=(self.px(6), 0))
+
     def _quota_action(self) -> None:
         if self._display.command == "check-credentials":
             self.open_settings("account")
@@ -747,17 +877,88 @@ class MonitorUI:
         height=self.popup_body.fit(available)+footer
         self.popup_geometry.fit((width,height))
 
+    def _update_tray_icon(self) -> None:
+        if self.icon is None:
+            return
+        agent_prefs = getattr(self, "agent_preferences", None)
+        agent_snap = getattr(self, "_agent_snapshot", None)
+        activity = (
+            agent_snap.tray_activity
+            if (agent_snap is not None and (agent_prefs is None or agent_prefs.enabled))
+            else "none"
+        )
+        key = (self._display.tone, activity)
+        if key != getattr(self, "_icon_key", None):
+            self.icon.icon = self._tray_icon_for(self._display.tone, activity)
+            self._icon_key = key
+        self.icon.title = tray_tooltip(
+            self._state, self._display, agent_snapshot=agent_snap,
+        )
+        self._update_tray_menu()
+
+    def _render_agents(self, snapshot: AgentActivitySnapshot) -> None:
+        self._agent_snapshot = snapshot
+        if self.desktop_widget is not None:
+            self.desktop_widget.set_agent_activity(
+                snapshot,
+                show_on_card=self.agent_preferences.enabled and self.agent_preferences.show_on_card,
+            )
+        if getattr(self, "agent_island", None) is not None:
+            self.agent_island.update_state(
+                snapshot,
+                enabled=self.agent_preferences.enabled and self.agent_preferences.show_floating_island,
+                show_idle=self.agent_preferences.island_show_idle,
+            )
+        self._update_tray_icon()
+        self._render_popup_agents()
+
+    def _render_popup_agents(self) -> None:
+        agent_panel = getattr(self, "agent_panel", None)
+        status_lbl = getattr(self, "agent_status_label", None)
+        rows_lbl = getattr(self, "agent_rows_label", None)
+        if agent_panel is None or status_lbl is None or rows_lbl is None:
+            return
+        agent_prefs = getattr(self, "agent_preferences", None)
+        if agent_prefs is not None and not agent_prefs.enabled:
+            agent_panel.pack_forget()
+            return
+        snap = getattr(self, "_agent_snapshot", None)
+        pill_text, pill_role = agent_summary_pill(snap)
+        style = {
+            "warning": "Warning.TLabel",
+            "info": "Card.TLabel",
+            "ok": "Card.TLabel",
+        }.get(pill_role, "CardMuted.TLabel")
+        status_lbl.configure(text=pill_text, style=style)
+        sessions = snap.sessions if snap is not None else ()
+        if not sessions:
+            body = "未检测到活跃 Agent · 点击「配置…」可接入 Hook"
+        else:
+            lines = []
+            for s in sessions[:5]:
+                phase_text = PHASE_LABELS.get(s.phase, s.phase)
+                src_text = SOURCE_LABELS.get(s.source, s.source)
+                elapsed = format_elapsed(s.started_at) if s.phase in ("running", "waiting_approval") else ""
+                detail_text = s.detail
+                if detail_text.startswith(f"{phase_text} · "):
+                    detail_text = detail_text[len(phase_text) + 3:]
+                parts = [f"{s.label} · {phase_text}"]
+                if detail_text and detail_text != phase_text:
+                    parts.append(detail_text)
+                if elapsed:
+                    parts.append(elapsed)
+                parts.append(src_text)
+                lines.append(" · ".join(parts))
+            body = "\n".join(lines)
+        rows_lbl.configure(text=body)
+        agent_panel.pack(fill="x", pady=(self.px(8), 0))
+
     def _render_state(self, state: MonitorViewState) -> None:
         self._state = state
         display = self._display = quota_display(state)
         if self.desktop_widget is not None:
             self.desktop_widget.render(state, display)
-        if self.icon is not None:
-            if display.tone != self._icon_tone:
-                self.icon.icon = self._tray_icon_for(display.tone)
-                self._icon_tone = display.tone
-            self.icon.title = tray_tooltip(state, display)
-            self._update_tray_menu()
+        self._update_tray_icon()
         if self.history is not None and self.history.window is not None:
             self.history.render(state)
         self._render_popup()
@@ -808,6 +1009,7 @@ class MonitorUI:
             else:
                 self.quota_frame.pack_forget()
                 self.empty_frame.pack(fill="x")
+        self._render_popup_agents()
     def _render_empty_state(self, state: MonitorViewState) -> None:
         if state.status == "unconfigured":
             title = "连接服务商账号"
@@ -824,6 +1026,9 @@ class MonitorUI:
         self.empty_title_label.config(text=title)
         self.empty_text_label.config(text=text)
 
+    def _notify_agent(self, event: AgentNotificationEvent) -> None:
+        self._notify_alert(event)
+
     def _notify_alert(self, event) -> None:
         """Quota alert channel: a pystray tray balloon.
 
@@ -835,10 +1040,10 @@ class MonitorUI:
         with self._alert_lock:
             icon = self.icon
             if icon is None:
-                key = (event.category, event.kind)
+                key = (event.category, event.agent_id if isinstance(event, AgentNotificationEvent) else event.kind)
                 self._pending_alerts = [
                     queued for queued in self._pending_alerts
-                    if (queued.category, queued.kind) != key
+                    if (queued.category, queued.agent_id if isinstance(queued, AgentNotificationEvent) else queued.kind) != key
                 ]
                 self._pending_alerts.append(event)
                 if len(self._pending_alerts) > 8:
@@ -847,7 +1052,10 @@ class MonitorUI:
         self._deliver_alert(icon, event)
 
     def _deliver_alert(self, icon: Any, event: Any) -> None:
-        title, body = alert_notification(event, provider_label(event.provider))
+        if isinstance(event, AgentNotificationEvent):
+            title, body = agent_notification_copy(event)
+        else:
+            title, body = alert_notification(event, provider_label(event.provider))
         try:
             icon.notify(body, title)
         except Exception:
@@ -1233,6 +1441,10 @@ class MonitorUI:
                 if controller:
                     controller.flush()
         self.monitor.stop()
+        if hasattr(self, "agent_monitor") and self.agent_monitor is not None:
+            self.agent_monitor.stop()
+        if self.agent_island is not None:
+            self.agent_island.close()
         if self.desktop_widget is not None:
             self.desktop_widget.close()
         if self.icon is not None:

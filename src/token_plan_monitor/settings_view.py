@@ -16,6 +16,21 @@ from dataclasses import replace
 from tkinter import ttk
 
 from . import claude_code
+from .agent_activity import (
+    AGENT_CATALOG,
+    AgentPreferences,
+    format_custom_patterns,
+    parse_custom_patterns,
+)
+from .agent_hooks import (
+    apply_claude_hook_install,
+    codex_hook_snippet,
+    default_hook_command,
+    generic_hook_guide,
+    inspect_claude_hooks,
+    plan_claude_hook_install,
+    remove_claude_hook_install,
+)
 from .appearance import (
     OUTER_PADDING,
     QUOTA_STYLE_LABEL,
@@ -134,7 +149,7 @@ class SettingsDialog:
         self.tabs = ttk.Frame(window, padding=(app.px(OUTER_PADDING), app.px(8)))
         self.tabs.pack(fill="x")
         self.page_var = tk.StringVar(window, page)
-        pages = (("account", "账号"), ("preferences", "偏好"), ("claude", "Claude Code"))
+        pages = (("account", "账号"), ("preferences", "偏好"), ("agents", "Agent 监控"), ("claude", "Claude Code"))
         buttons = []
         for key, label in pages:
             tab = ttk.Radiobutton(self.tabs, text=label, value=key, variable=self.page_var,
@@ -164,6 +179,7 @@ class SettingsDialog:
         self.claude_provider_var = tk.StringVar(window)
         self._build_account(self.settings.provider)
         self._build_preferences()
+        self._build_agents()
         self._build_claude(self.settings.provider)
         self.show_page(page)
         window.after_idle(self._fit)
@@ -291,6 +307,73 @@ class SettingsDialog:
         ttk.Checkbutton(alerts, text="窗口重置时提醒", variable=self.alert_reset,
                         style="Card.TCheckbutton").grid(row=5, column=0, sticky="w", pady=(6, 0))
 
+    def _build_agents(self) -> None:
+        app = self.app
+        prefs = getattr(app, "agent_preferences", None) or app.storage.load_agent_preferences()
+
+        carriers = self._panel("agents", "运行提示载体")
+        self.agent_enabled_var = tk.BooleanVar(self.window, prefs.enabled)
+        self.agent_card_var = tk.BooleanVar(self.window, prefs.show_on_card)
+        self.agent_island_var = tk.BooleanVar(self.window, prefs.show_floating_island)
+        self.agent_island_idle_var = tk.BooleanVar(self.window, prefs.island_show_idle)
+        for row_idx, (text, var) in enumerate((
+            ("启用本机 AI Agent 运行状态提示", self.agent_enabled_var),
+            ("在桌面额度卡片内显示紧凑 Agent 状态条", self.agent_card_var),
+            ("显示独立悬浮胶囊（有活跃 Agent 时浮现）", self.agent_island_var),
+            ("待机时也保持显示悬浮胶囊", self.agent_island_idle_var),
+        ), start=1):
+            ttk.Checkbutton(carriers, text=text, variable=var, style="Card.TCheckbutton").grid(
+                row=row_idx, column=0, sticky="w", pady=(2, 2))
+
+        notif = self._panel("agents", "任务状态通知")
+        self.agent_notify_complete_var = tk.BooleanVar(self.window, prefs.notify_on_complete)
+        self.agent_notify_approval_var = tk.BooleanVar(self.window, prefs.notify_on_approval)
+        ttk.Checkbutton(notif, text="Agent 完成任务或结束长运行后发送通知",
+                        variable=self.agent_notify_complete_var, style="Card.TCheckbutton").grid(
+                            row=1, column=0, sticky="w", pady=(2, 2))
+        ttk.Checkbutton(notif, text="Agent 等待权限确认/审批时提醒",
+                        variable=self.agent_notify_approval_var, style="Card.TCheckbutton").grid(
+                            row=2, column=0, sticky="w", pady=(2, 2))
+
+        monitored = self._panel("agents", "监控的 Agent")
+        grid_frame = ttk.Frame(monitored, style="Card.TFrame")
+        grid_frame.grid(row=1, column=0, sticky="ew")
+        self.agent_catalog_vars: dict[str, tk.BooleanVar] = {}
+        for idx, entry in enumerate(AGENT_CATALOG):
+            var = tk.BooleanVar(self.window, entry.agent_id in prefs.enabled_agents)
+            self.agent_catalog_vars[entry.agent_id] = var
+            ttk.Checkbutton(grid_frame, text=entry.label, variable=var,
+                            style="Card.TCheckbutton").grid(
+                                row=idx // 2, column=idx % 2, sticky="w", padx=(0, app.px(16)), pady=2)
+        self._entry(monitored, "agent_custom", "自定义进程关键字（逗号分隔，例如 aider, goose）",
+                    format_custom_patterns(prefs.custom_agents), 2)
+
+        hooks = self._panel("agents", "Hook 精确状态接入（可选）")
+        settings_path, _ = app.resolve_claude_paths()
+        installed = inspect_claude_hooks(settings_path)
+        self.agent_hook_status = ttk.Label(
+            hooks,
+            text=("Claude Code Hook：已接入" if installed else "Claude Code Hook：未接入（使用进程活跃度兜底）"),
+            style="Card.TLabel" if installed else "CardMuted.TLabel",
+            wraplength=app.px(440), justify="left",
+        )
+        self.agent_hook_status.grid(row=1, column=0, sticky="w", pady=(2, 6))
+        btn_row = ttk.Frame(hooks, style="Card.TFrame")
+        btn_row.grid(row=2, column=0, sticky="ew")
+        self.agent_install_hook_btn = ttk.Button(
+            btn_row,
+            text="重新写入 Hook…" if installed else "配置 Claude Code Hook…",
+            command=self._install_claude_hook,
+        )
+        self.agent_install_hook_btn.pack(side="left")
+        self.agent_remove_hook_btn = ttk.Button(
+            btn_row, text="移除 Hook", command=self._remove_claude_hook,
+            state="normal" if installed else "disabled",
+        )
+        self.agent_remove_hook_btn.pack(side="left", padx=(app.px(6), 0))
+        ttk.Button(btn_row, text="复制 Codex / 通用命令",
+                   command=self._copy_agent_hook).pack(side="left", padx=(app.px(6), 0))
+
     def _build_claude(self, provider):
         app = self.app
         for child in self.pages["claude"].winfo_children():
@@ -409,6 +492,8 @@ class SettingsDialog:
     def _save(self) -> None:
         if self.page == "preferences":
             self._save_preferences()
+        elif self.page == "agents":
+            self._save_agents()
         elif self.page == "account" and self.account_query is None:
             self._save_account()
 
@@ -503,6 +588,88 @@ class SettingsDialog:
             self.show_form_message(exc.message)
             return
         self.show_form_message("偏好已保存", "ok")
+
+    def _save_agents(self) -> None:
+        app = self.app
+        self._clear_errors(("agent_custom",))
+        try:
+            custom_specs = parse_custom_patterns(self.entries["agent_custom"].get())
+            enabled_agents = tuple(
+                entry.agent_id for entry in AGENT_CATALOG
+                if self.agent_catalog_vars[entry.agent_id].get()
+            )
+            current = getattr(app, "agent_preferences", None) or app.storage.load_agent_preferences()
+            prefs = AgentPreferences(
+                enabled=self.agent_enabled_var.get(),
+                show_on_card=self.agent_card_var.get(),
+                show_floating_island=self.agent_island_var.get(),
+                island_show_idle=self.agent_island_idle_var.get(),
+                island_x=current.island_x,
+                island_y=current.island_y,
+                notify_on_complete=self.agent_notify_complete_var.get(),
+                notify_on_approval=self.agent_notify_approval_var.get(),
+                notify_cooldown_seconds=current.notify_cooldown_seconds,
+                enabled_agents=enabled_agents,
+                custom_agents=custom_specs,
+            )
+            app.storage.save_agent_preferences(prefs)
+            app.agent_preferences = prefs
+            app.agent_monitor.update_preferences(prefs)
+            app._render_agents(app._agent_snapshot)
+        except ValueError as exc:
+            self._show_validation_error(str(exc), "agent_custom")
+            return
+        except QueryError as exc:
+            self.show_form_message(exc.message)
+            return
+        self.show_form_message("Agent 监控配置已保存", "ok")
+
+    def _install_claude_hook(self) -> None:
+        app = self.app
+        settings_path, _ = app.resolve_claude_paths()
+        command = default_hook_command("claude_code")
+        if not app.confirm_claude_write(plan_claude_hook_install(settings_path, command)):
+            return
+        try:
+            backup = apply_claude_hook_install(settings_path, command)
+        except Exception as exc:
+            self.show_form_message(getattr(exc, "message", str(exc)))
+            return
+        self._refresh_agent_hook_status()
+        msg = "Claude Code Hook 已写入" + (f"（备份：{backup.name}）" if backup else "")
+        self.show_form_message(msg, "ok")
+
+    def _remove_claude_hook(self) -> None:
+        settings_path, _ = self.app.resolve_claude_paths()
+        try:
+            backup = remove_claude_hook_install(settings_path)
+        except Exception as exc:
+            self.show_form_message(getattr(exc, "message", str(exc)))
+            return
+        self._refresh_agent_hook_status()
+        self.show_form_message(
+            f"已移除 Claude Code Hook（备份：{backup.name}）" if backup else "未发现本工具写入的 Hook",
+            "ok" if backup else "neutral",
+        )
+
+    def _copy_agent_hook(self) -> None:
+        if self.window is None:
+            return
+        state_dir = getattr(getattr(self.app, "agent_monitor", None), "state_dir", None)
+        text = codex_hook_snippet() + "\n\n" + generic_hook_guide(state_dir)
+        self.window.clipboard_clear()
+        self.window.clipboard_append(text)
+        self.show_form_message("已复制 Codex / 通用 Hook 命令到剪贴板", "ok")
+
+    def _refresh_agent_hook_status(self) -> None:
+        settings_path, _ = self.app.resolve_claude_paths()
+        installed = inspect_claude_hooks(settings_path)
+        self.agent_hook_status.configure(
+            text=("Claude Code Hook：已接入" if installed else "Claude Code Hook：未接入（使用进程活跃度兜底）"),
+            style="Card.TLabel" if installed else "CardMuted.TLabel",
+        )
+        self.agent_install_hook_btn.configure(text="重新写入 Hook…" if installed else "配置 Claude Code Hook…")
+        self.agent_remove_hook_btn.configure(state="normal" if installed else "disabled")
 
     # ------------------------------------------------------------ Claude panel
     def claude_form_values(self):
