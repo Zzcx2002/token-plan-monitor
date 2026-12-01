@@ -131,7 +131,7 @@ HISTORY_HEADER_HEIGHT = 104
 HISTORY_FOOTER_HEIGHT = 58
 HISTORY_TABLE_ROW_HEIGHT = 20
 HISTORY_TABLE_MAX_HEIGHT = 264
-SETTINGS_PAGES = ("account", "preferences", "claude")
+SETTINGS_PAGES = ("account", "preferences", "agents", "claude")
 
 
 def _stretch(view):
@@ -992,11 +992,15 @@ class CardView(FlippedView):
             return None
         local_point = self.convertPoint_fromView_(point, self.superview())
         for child in reversed(list(self.subviews())):
-            if not isinstance(child, A.NSButton) or child.isHidden():
+            if child.isHidden():
                 continue
-            hit_frame = child.hitFrame() if isinstance(child, CardRefreshButton) else child.frame()
-            if F.NSPointInRect(local_point, hit_frame):
-                return child
+            if isinstance(child, A.NSButton):
+                hit_frame = child.hitFrame() if isinstance(child, CardRefreshButton) else child.frame()
+                if F.NSPointInRect(local_point, hit_frame):
+                    return child
+            elif getattr(child, "is_agent_strip", False):
+                if not self._edges_at(local_point) and F.NSPointInRect(local_point, child.frame()):
+                    return child
         return self
 
     def acceptsFirstMouse_(self, event):

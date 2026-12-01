@@ -7,12 +7,15 @@ from datetime import UTC, datetime
 import AppKit as A
 import Foundation as F
 
+from ..agent_activity import AgentActivitySnapshot
+from ..agent_monitor import AgentActivityMonitor
 from ..assets import make_tray_icon
 from ..history_chart import RANGE_KEYS
 from ..model_catalog import fetch_model_ids
 from ..models import DEFAULT_PROVIDER
 from ..presentation import hover_summary, menu_lines, quota_display
 from ..providers import get_provider
+from .agent_island import AgentIslandMixin
 from .card_window import CardWindowMixin
 from .claude_settings import ClaudeSettingsMixin
 from .details_window import DetailsWindowMixin
@@ -110,12 +113,15 @@ class Actions(F.NSObject):
     def wake_(self, notification):
         self.owner.monitor.refresh_if_due()
         self.owner.position_card()
+        self.owner.render_agent_island(animate=False)
 
     def screenChanged_(self, notification):
         self.owner.position_card()
+        self.owner.render_agent_island(animate=False)
 
     def accessibilityChanged_(self, notification):
         self.owner.apply_materials()
+        self.owner.apply_island_materials()
         _, tone_role = status_tone_role(self.owner.state, self.owner.display)
         if self.owner.card is not None and self.owner.card.isVisible():
             if hasattr(self.owner, "card_refresh_button"):
@@ -123,9 +129,15 @@ class Actions(F.NSObject):
                     self.owner.state.is_refreshing, visible=True)
             if hasattr(self.owner, "card_status_pill"):
                 self.owner.card_status_pill.set_pulsing(tone_role == "info")
+            if hasattr(self.owner, "card_agent_strip"):
+                self.owner.card_agent_strip.update(
+                    self.owner.agent_snapshot, visible=True, include_idle=False,
+                    animate=False, on_click=self.owner.show_details,
+                )
         if self.owner.details is not None and self.owner.details.isVisible():
             if hasattr(self.owner, "header_status_pill"):
                 self.owner.header_status_pill.set_pulsing(tone_role == "info")
+        self.owner.render_agent_island(animate=False)
 
     def focusChanged_(self, notification):
         # This observer sees every window's updates (details, card, alerts); the
@@ -137,6 +149,7 @@ class Actions(F.NSObject):
         # Surfaces and text re-resolve themselves; only the reduce-transparency
         # fallback holds a frozen CGColor, and this re-takes it.
         self.owner.apply_materials()
+        self.owner.apply_island_materials()
 
     def applicationShouldTerminateAfterLastWindowClosed_(self, application):
         return False
@@ -152,20 +165,24 @@ class Actions(F.NSObject):
         if window == self.owner.settings:
             self.owner.close_settings()
         else:
-            if window == self.owner.details and hasattr(self.owner, "header_status_pill"):
-                self.owner.header_status_pill.set_pulsing(False)
+            if window == self.owner.details:
+                if hasattr(self.owner, "header_status_pill"):
+                    self.owner.header_status_pill.set_pulsing(False)
+                if hasattr(self.owner, "stop_details_agent_animations"):
+                    self.owner.stop_details_agent_animations()
             window.orderOut_(None)
         return False
 
 
 class MonitorUI(
+    AgentIslandMixin,
     DetailsWindowMixin,
     HistoryWindowMixin,
     CardWindowMixin,
     SettingsWindowMixin,
     ClaudeSettingsMixin,
 ):
-    def __init__(self, monitor, storage):
+    def __init__(self, monitor, storage, *, agent_monitor=None):
         self.monitor = monitor
         self.storage = storage
         self.app = A.NSApplication.sharedApplication()
@@ -179,6 +196,10 @@ class MonitorUI(
         self.display = quota_display(self.state)
         self._display_second = None
         self.preferences = storage.load_widget_preferences()
+        self.agent_preferences = storage.load_agent_preferences()
+        self.agent_snapshot = AgentActivitySnapshot()
+        self.agent_events = queue.SimpleQueue()
+        self.agent_island = None
         appearance = storage.load_appearance()
         self.theme_mode = appearance.theme
         self.quota_style = appearance.quota_style
@@ -255,6 +276,11 @@ class MonitorUI(
         )
         if getattr(self.monitor, "notifier", None) is None:
             self.monitor.notifier = self.notifier.notify
+        self.agent_monitor = agent_monitor if agent_monitor is not None else AgentActivityMonitor(
+            storage,
+            on_snapshot=self.agent_events.put,
+            on_notify=self.notifier.notify_agent,
+        )
 
     def run(self):
         self.setup()
@@ -298,8 +324,11 @@ class MonitorUI(
         if self.theme_mode != "system":
             self.apply_appearance_theme(self.theme_mode)
         self.create_card()
+        self.create_agent_island()
         self.monitor.start()
+        self.agent_monitor.start()
         self.render(self.monitor.get_state())
+        self.render_agents(self.agent_monitor.get_snapshot())
         self.timer = F.NSTimer.timerWithTimeInterval_target_selector_userInfo_repeats_(
             0.1, self.actions, "tick:", None, True)
         F.NSRunLoop.mainRunLoop().addTimer_forMode_(self.timer, F.NSRunLoopCommonModes)
@@ -336,11 +365,12 @@ class MonitorUI(
     def make_menu(self, include_details=True):
         menu = A.NSMenu.alloc().initWithTitle_(TITLE)
         menu.setAutoenablesItems_(False)
-        for line in menu_lines(self.state):
+        for line in menu_lines(self.state, agent_snapshot=self.agent_snapshot):
             item = menu.addItemWithTitle_action_keyEquivalent_(line, None, "")
             item.setEnabled_(False)
         menu.addItem_(A.NSMenuItem.separatorItem())
-        entries = ((self.display.action, self.display.command), ("桌面卡片", "card"), ("显示模式", "display-mode"),
+        entries = ((self.display.action, self.display.command), ("桌面卡片", "card"),
+                   ("Agent 悬浮胶囊", "agent-island"), ("显示模式", "display-mode"),
                    ("卡片置顶", "topmost"), ("设置…", "settings"), ("退出", "exit"))
         if include_details:
             entries = (("打开用量详情", "details"), ("用量历史", "history")) + entries
@@ -359,8 +389,12 @@ class MonitorUI(
                     mode_item.setRepresentedObject_(mode_command)
                     mode_item.setState_(A.NSControlStateValueOn if self.preferences.desktop_mode == desktop else A.NSControlStateValueOff)
                 item.setSubmenu_(modes)
-            if command in ("card", "topmost"):
-                checked = self.preferences.visible if command == "card" else self.preferences.topmost
+            if command in ("card", "topmost", "agent-island"):
+                checked = (
+                    self.preferences.visible if command == "card"
+                    else self.preferences.topmost if command == "topmost"
+                    else self.agent_preferences.show_floating_island
+                )
                 item.setState_(A.NSControlStateValueOn if checked else A.NSControlStateValueOff)
             if command == "topmost":
                 item.setEnabled_(not self.preferences.desktop_mode)
@@ -371,6 +405,12 @@ class MonitorUI(
     def command(self, command):
         handlers = {"details": self.show_details, "refresh": self.monitor.request_refresh,
                     "card": self.toggle_card, "topmost": self.toggle_topmost,
+                    "agent-island": self.toggle_agent_island_pref,
+                    "hide-agent-island": self.hide_agent_island_pref,
+                    "open-agents-settings": lambda: self.open_settings("agents"),
+                    "install-claude-hook": self.install_claude_hook_action,
+                    "remove-claude-hook": self.remove_claude_hook_action,
+                    "copy-agent-hook": self.copy_agent_hook_action,
                     "floating-mode": lambda: self.set_desktop_mode(False),
                     "desktop-mode": lambda: self.set_desktop_mode(True),
                     "settings": self.open_settings, "save": self.save_settings,
@@ -427,6 +467,15 @@ class MonitorUI(
         if latest is not None:
             self.render(latest)
 
+        latest_agent = None
+        while True:
+            try:
+                latest_agent = self.agent_events.get_nowait()
+            except queue.Empty:
+                break
+        if latest_agent is not None:
+            self.render_agents(latest_agent)
+
     def render(self, state):
         if (state.provider, state.region, state.revision) != (self.state.provider, self.state.region, self.state.revision):
             self.history_plan = self.history_kind = None
@@ -437,6 +486,15 @@ class MonitorUI(
             self.render_history()
         self.update_account_query(state)
 
+    def render_agents(self, snapshot):
+        self.agent_snapshot = snapshot
+        self._update_status_item()
+        if self.card is not None and self.card.isVisible():
+            self.render_card()
+        if self.details is not None and self.details.isVisible():
+            self.render_details()
+        self.render_agent_island(animate=True)
+
     def refresh_display_clock(self):
         now = datetime.now(UTC)
         second = int(now.timestamp())
@@ -446,21 +504,30 @@ class MonitorUI(
         display = quota_display(self.state, now)
         if display != self.display:
             self.render_quota(display)
+        self.refresh_agent_island_clock()
+
+    def _update_status_item(self):
+        if self.status_item is None:
+            return
+        tone = self.display.tone
+        activity = self.agent_snapshot.tray_activity if self.agent_preferences.enabled else "none"
+        cache_key = (tone, activity)
+        image = self._icon_cache.get(cache_key)
+        if image is None:
+            data = F.NSData.dataWithBytes_length_(*self.icon_data(activity))
+            image = A.NSImage.alloc().initWithData_(data)
+            image.setSize_(F.NSMakeSize(20, 20))
+            self._icon_cache[cache_key] = image
+        if image is not self.status_image:
+            self.status_image = image
+            self.status_item.button().setImage_(image)
+        self.status_item.button().setToolTip_(
+            hover_summary(self.state, self.display, agent_snapshot=self.agent_snapshot)
+        )
 
     def render_quota(self, display):
         self.display = display
-        if self.status_item is not None:
-            tone = display.tone
-            image = self._icon_cache.get(tone)
-            if image is None:
-                data = F.NSData.dataWithBytes_length_(*self.icon_data())
-                image = A.NSImage.alloc().initWithData_(data)
-                image.setSize_(F.NSMakeSize(20, 20))
-                self._icon_cache[tone] = image
-            if image is not self.status_image:
-                self.status_image = image
-                self.status_item.button().setImage_(image)
-            self.status_item.button().setToolTip_(hover_summary(self.state, display))
+        self._update_status_item()
         # Hidden windows must not render: an orderOut_'d details window used
         # to rebuild every NSTextField + measurement on each refresh, and the
         # card repainted even while hidden. The show paths (show_details,
@@ -471,10 +538,10 @@ class MonitorUI(
         if self.details is not None and self.details.isVisible():
             self.render_details()
 
-    def icon_data(self):
+    def icon_data(self, agent_activity="none"):
         import io
         output = io.BytesIO()
-        make_tray_icon(self.display.tone).save(output, format="PNG")
+        make_tray_icon(self.display.tone, agent_activity=agent_activity).save(output, format="PNG")
         data = output.getvalue()
         return data, len(data)
 
@@ -488,12 +555,21 @@ class MonitorUI(
         self._pending_claude_writes.clear()
         if self.timer:
             self.timer.invalidate()
+        self._cancel_island_hover_timer()
+        if hasattr(self, "_clear_island_rows"):
+            self._clear_island_rows()
+        if hasattr(self, "stop_details_agent_animations"):
+            self.stop_details_agent_animations()
         self.monitor.on_state = None
         self.monitor.stop()
+        if hasattr(self, "agent_monitor") and self.agent_monitor is not None:
+            self.agent_monitor.on_snapshot = None
+            self.agent_monitor.on_notify = None
+            self.agent_monitor.stop()
         F.NSNotificationCenter.defaultCenter().removeObserver_(self.actions)
         A.NSWorkspace.sharedWorkspace().notificationCenter().removeObserver_(self.actions)
         A.NSDistributedNotificationCenter.defaultCenter().removeObserver_(self.actions)
-        for window in (self.details, self.settings, self.card, self.history):
+        for window in (self.details, self.settings, self.card, self.history, self.agent_island):
             if window:
                 window.orderOut_(None)
         if self.status_item:

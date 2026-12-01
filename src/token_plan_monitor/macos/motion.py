@@ -20,6 +20,7 @@ import Quartz
 
 # Routine UI durations stay under 300ms; scale subtly with distance.
 DUR_FAST = 0.12
+DUR_EXIT = 0.14
 DUR_PRESS = 0.14
 DUR_STANDARD = 0.18
 DUR_COLOR = 0.18
@@ -54,6 +55,11 @@ def _bezier(name: str, x1: float, y1: float, x2: float, y2: float):
 def curve_enter():
     """Decisive deceleration for entrances, reveals, and value transitions."""
     return _bezier("enter", 0.22, 1.0, 0.36, 1.0)
+
+
+def curve_exit():
+    """Asymmetric fast exit curve for dismissing floating surfaces."""
+    return _bezier("exit", 0.32, 0.72, 0.0, 1.0)
 
 
 def curve_move():
@@ -248,6 +254,63 @@ def set_pulse_animation(layer, active: bool, *, min_opacity: float = 0.35,
     pulse.setTimingFunction_(curve_ease_in_out())
     pulse.setRemovedOnCompletion_(False)
     layer.addAnimation_forKey_(pulse, key)
+
+
+def animate_spring_scale(layer, from_scale: float = 0.94, *,
+                         stiffness: float = 340.0, damping: float = 34.0,
+                         anchor: tuple[float, float] = (0.5, 0.0),
+                         key: str = "motion.spring-scale") -> None:
+    """Critically damped CASpringAnimation scale settle (no cheap bounce)."""
+    if layer is None or prefers_reduced_motion():
+        return
+    set_anchor_preserving_frame(layer, anchor[0], anchor[1])
+    spring = Quartz.CASpringAnimation.animationWithKeyPath_("transform.scale")
+    spring.setFromValue_(float(from_scale))
+    spring.setToValue_(1.0)
+    spring.setMass_(1.0)
+    spring.setStiffness_(float(stiffness))
+    spring.setDamping_(float(damping))
+    spring.setDuration_(spring.settlingDuration())
+    spring.setRemovedOnCompletion_(True)
+    layer.addAnimation_forKey_(spring, key)
+
+
+def set_wave_animation(bar_layers, active: bool, *, period: float = 0.9,
+                       key: str = "motion.wave") -> None:
+    """Drive staggered GPU scale-Y breathing on 3 equalizer bars."""
+    layers = [layer for layer in (bar_layers or ()) if layer is not None]
+    if not layers:
+        return
+    if not active or prefers_reduced_motion():
+        for layer in layers:
+            layer.removeAnimationForKey_(key)
+        return
+    now = Quartz.CACurrentMediaTime()
+    offsets = (0.0, period * 0.2, period * 0.4)
+    for idx, layer in enumerate(layers):
+        if layer.animationForKey_(key) is not None:
+            continue
+        set_anchor_preserving_frame(layer, 0.5, 0.5)
+        anim = Quartz.CABasicAnimation.animationWithKeyPath_("transform.scale.y")
+        anim.setFromValue_(0.35)
+        anim.setToValue_(1.0)
+        anim.setDuration_(period * 0.5)
+        anim.setAutoreverses_(True)
+        anim.setRepeatCount_(float("inf"))
+        anim.setTimingFunction_(curve_ease_in_out())
+        anim.setBeginTime_(now - offsets[idx % len(offsets)])
+        anim.setRemovedOnCompletion_(False)
+        layer.addAnimation_forKey_(anim, key)
+
+
+def animate_completion_pop(layer, *, key: str = "motion.complete-pop") -> None:
+    """Single crisp completion confirmation settle (0.72 -> 1.0 + fade)."""
+    if layer is None or prefers_reduced_motion():
+        return
+    animate_entrance(
+        layer, from_scale=0.72, fade=True, duration=DUR_MOVE,
+        timing_fn=curve_enter(), key=key,
+    )
 
 
 def fade_out_window(window: A.NSWindow, *, duration: float = DUR_FAST,

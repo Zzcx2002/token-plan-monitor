@@ -24,6 +24,8 @@ import AppKit as A
 import Foundation as F
 import objc
 
+from ..agent_activity import AgentNotificationEvent
+from ..agent_presentation import agent_notification_copy
 from ..alerts import AlertEvent
 from ..models import provider_label
 from ..presentation import alert_notification
@@ -211,16 +213,34 @@ class MacNotifier:
             return
         F.NSOperationQueue.mainQueue().addOperationWithBlock_(self.on_click)
 
-    def _enqueue_pending(self, event: AlertEvent) -> None:
-        key = (event.category, event.kind)
+    def _enqueue_pending(self, event: AlertEvent | AgentNotificationEvent) -> None:
+        key = self._event_dedupe_key(event)
         with self._pending_lock:
             self._pending = [
                 item for item in self._pending
-                if (item.category, item.kind) != key
+                if self._event_dedupe_key(item) != key
             ]
             self._pending.append(event)
             if len(self._pending) > self._PENDING_LIMIT:
                 self._pending = self._pending[-self._PENDING_LIMIT:]
+
+    @staticmethod
+    def _event_dedupe_key(event: AlertEvent | AgentNotificationEvent) -> tuple[str, str]:
+        if isinstance(event, AgentNotificationEvent):
+            return (event.category, event.agent_id)
+        return (event.category, event.kind)
+
+    @staticmethod
+    def _event_copy(event: AlertEvent | AgentNotificationEvent) -> tuple[str, str]:
+        if isinstance(event, AgentNotificationEvent):
+            return agent_notification_copy(event)
+        return alert_notification(event, provider_label(event.provider))
+
+    @staticmethod
+    def _event_request_id(event: AlertEvent | AgentNotificationEvent) -> str:
+        if isinstance(event, AgentNotificationEvent):
+            return f"{event.category}-{event.agent_id}-{time.time_ns()}"
+        return f"{event.category}-{event.kind}-{time.time_ns()}"
 
     def _flush_pending(self, granted: bool) -> None:
         with self._pending_lock:
@@ -242,6 +262,12 @@ class MacNotifier:
                 self._deliver_legacy(event)
 
     def notify(self, event: AlertEvent) -> None:
+        self._dispatch_notification(event)
+
+    def notify_agent(self, event: AgentNotificationEvent) -> None:
+        self._dispatch_notification(event)
+
+    def _dispatch_notification(self, event: AlertEvent | AgentNotificationEvent) -> None:
         self._refresh_status()
         legacy = None if self.legacy_dead else self._legacy_center
         path = delivery_path(self._center, legacy, self._status)
@@ -267,8 +293,8 @@ class MacNotifier:
             return
         logger.info("Notification suppressed (no delivery path): %s", event.category)
 
-    def _deliver_un(self, event: AlertEvent) -> None:
-        title, body = alert_notification(event, provider_label(event.provider))
+    def _deliver_un(self, event: AlertEvent | AgentNotificationEvent) -> None:
+        title, body = self._event_copy(event)
         try:
             content = self._UN.UNMutableNotificationContent.alloc().init()
             content.setTitle_(title)
@@ -289,7 +315,7 @@ class MacNotifier:
             # swallow exactly the alerts this feature exists for. Alerts
             # are rare events; keeping each in history is the right trade.
             request = self._UN.UNNotificationRequest.requestWithIdentifier_content_trigger_(
-                f"{event.category}-{event.kind}-{time.time_ns()}", content, None,
+                self._event_request_id(event), content, None,
             )
 
             def delivered(error):
@@ -307,8 +333,8 @@ class MacNotifier:
             logger.exception("Could not deliver UN notification")
             self._deliver_legacy(event)
 
-    def _deliver_legacy(self, event: AlertEvent) -> None:
-        title, body = alert_notification(event, provider_label(event.provider))
+    def _deliver_legacy(self, event: AlertEvent | AgentNotificationEvent) -> None:
+        title, body = self._event_copy(event)
 
         def deliver():
             try:

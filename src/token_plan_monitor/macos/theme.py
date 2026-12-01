@@ -57,6 +57,7 @@ LABEL_GAP = 4
 
 RADIUS_CARD = 12
 RADIUS_HUD = 16
+RADIUS_ISLAND = 16
 RADIUS_BENTO = 12
 RADIUS_FIELD = 7
 # Apple's continuous corner (the "squircle"): the same radius reads visibly
@@ -285,6 +286,16 @@ PRIMARY_BTN_DISABLED = dynamic(
     A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.0, 0.42, 0.88, 0.42),
     A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.03, 0.44, 0.88, 0.42),
 )
+ISLAND_SURFACE = dynamic(
+    "island-surface",
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.98, 0.98, 0.99, 0.92),
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.14, 0.14, 0.16, 0.92),
+)
+ISLAND_BORDER = dynamic(
+    "island-border",
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.0, 0.0, 0.0, 0.12),
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(1.0, 1.0, 1.0, 0.16),
+)
 CLEAR = A.NSColor.clearColor()
 
 # --- History chart tokens ------------------------------------------------------
@@ -320,6 +331,7 @@ _RADII = {
     "slot": RADIUS_BENTO,
     "slot-active": RADIUS_BENTO,
     "well-inset": RADIUS_FIELD + 2,
+    "island": RADIUS_ISLAND,
     "page": 0,
     "seam": 0,
 }
@@ -457,6 +469,8 @@ def _surface_fill_color(role):
         return HUD_SLOT_ACTIVE
     if role == "well-inset":
         return WELL_INSET
+    if role == "island":
+        return ISLAND_SURFACE
     if role == "clear":
         return CLEAR
     if role and role.endswith("-tint"):
@@ -471,6 +485,8 @@ def _surface_border_color(role):
         return CARD_BORDER
     if role == "hud":
         return HUD_BORDER
+    if role == "island":
+        return ISLAND_BORDER
     if role == "accent":
         return ACCENT
     if role == "seam":

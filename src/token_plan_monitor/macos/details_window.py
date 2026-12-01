@@ -18,6 +18,14 @@ from ..appearance import (
     RING_DETAIL_VALUE_WIDTH,
     RING_GAP,
 )
+from ..agent_presentation import (
+    PHASE_LABELS,
+    PHASE_TONE_ROLES,
+    SOURCE_LABELS,
+    agent_accessibility_summary,
+    agent_summary_pill,
+    format_elapsed,
+)
 from ..presentation import (
     WINDOW_LABELS,
     card_title,
@@ -26,6 +34,7 @@ from ..presentation import (
     format_datetime,
 )
 from . import theme as T
+from .agent_widgets import PhaseIndicatorView
 from .layout import lowest_windows
 from .quota_bar import QuotaBar
 from .quota_ring import QuotaRing
@@ -179,6 +188,7 @@ class DetailsWindowMixin:
     def render_details_document(self, focus=None, *, animate_rings=False):
         if not hasattr(self, "details_scroll"):
             return
+        self.stop_details_agent_animations()
         content, origin, content_width, width = document_begin(self.details_scroll)
         prev_rings = dict(getattr(self, "_details_ring_values", {}))
         new_rings = {}
@@ -223,6 +233,9 @@ class DetailsWindowMixin:
             card_surface(content, start_y, max(1, content_width - 24),
                          y - start_y, x=T.PAGE_INSET)
             y += T.GROUP_GAP
+        agent_prefs = getattr(self, "agent_preferences", None)
+        if agent_prefs is not None and agent_prefs.enabled:
+            y = self._render_details_agents_section(content, y, content_width, width)
         self._details_ring_values = new_rings
         document_end(self.details_scroll, content, content_width, y, origin)
         key_order = [self.details_history_button, self.settings_button, self.primary_button]
@@ -309,3 +322,86 @@ class DetailsWindowMixin:
                 center_view_at_y(info, info_x, line_y + 2, info_width, info.frame().size.height)
                 line_y += 14
         return bottom
+
+    def stop_details_agent_animations(self):
+        for ind in getattr(self, "_details_agent_indicators", ()):
+            ind.set_phase("none", visible=False)
+        if hasattr(self, "_details_agent_indicators"):
+            self._details_agent_indicators.clear()
+
+    def _render_details_agents_section(self, content, y, content_width, width):
+        snapshot = getattr(self, "agent_snapshot", None)
+        if not hasattr(self, "_details_agent_indicators"):
+            self._details_agent_indicators = []
+        x = T.PAGE_INSET + T.GUTTER
+        start_y = y
+        y += T.GUTTER
+
+        header_lbl = text_label(content, "本机 Agent 状态", x, y + 1, 140, role="kind", bold=True)
+        pill_text, pill_role = agent_summary_pill(snapshot)
+        pill = StatusPill.alloc().initWithFrame_(rect(x + 120, y, 80, 20))
+        pill.set_status(pill_text, pill_role)
+        pill_x = x + header_lbl.intrinsicContentSize().width + 10
+        pill.setFrameOrigin_(F.NSMakePoint(pill_x, y))
+        content.addSubview_(pill)
+        pill.set_pulsing(pill_role == "warning" and self.details.isVisible())
+
+        config_btn = button(
+            content, "配置…", x + width - 64, y - 2, 64,
+            self.actions, "open-agents-settings", bezel="recessed", height=24,
+        )
+        config_btn.setFont_(T.sized_font(11.5, "medium"))
+        config_btn.setAccessibilityLabel_("配置 Agent 运行提示")
+        y += max(24, header_lbl.frame().size.height) + 6
+
+        sessions = snapshot.sessions if snapshot is not None else ()
+        if not sessions:
+            y += label(
+                content,
+                "未检测到活跃 Agent · 可在设置中配置 Claude Code Hook 获取精确进度与审批提醒",
+                x, y, width, role="detail", color=SECONDARY,
+            ) + T.GUTTER
+        else:
+            for index, session in enumerate(sessions[:6]):
+                if index:
+                    T.surface(content, x, y, width, T.SEAM_HEIGHT, fill="seam")
+                    y += T.SEAM_HEIGHT + 6
+                ind = PhaseIndicatorView.alloc().initWithFrame_(rect(x, y + 3, 14, 14))
+                ind.set_phase(session.phase, visible=self.details.isVisible(), animate=False)
+                content.addSubview_(ind)
+                self._details_agent_indicators.append(ind)
+
+                phase_text = PHASE_LABELS.get(session.phase, session.phase)
+                tone_role = PHASE_TONE_ROLES.get(session.phase, "muted")
+                fg = SECONDARY if tone_role == "muted" else T.tone(tone_role)
+                name_lbl = text_label(content, session.label, x + 20, y + 1, 112, role="body", bold=True)
+                name_lbl.setMaximumNumberOfLines_(1)
+                name_lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
+
+                elapsed = format_elapsed(session.started_at) if session.phase in ("running", "waiting_approval") else ""
+                source_text = SOURCE_LABELS.get(session.source, session.source)
+                detail_text = session.detail
+                if detail_text.startswith(f"{phase_text} · "):
+                    detail_text = detail_text[len(phase_text) + 3:]
+                meta_parts = [phase_text]
+                if detail_text and detail_text != phase_text:
+                    meta_parts.append(detail_text)
+                if elapsed:
+                    meta_parts.append(elapsed)
+                meta_parts.append(source_text)
+                meta_lbl = text_label(
+                    content, " · ".join(meta_parts),
+                    x + 134, y + 2, max(1, width - 134),
+                    role="caption", color=fg, numeric=True,
+                )
+                meta_lbl.setMaximumNumberOfLines_(1)
+                meta_lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
+                y += max(22, meta_lbl.frame().size.height) + 6
+            if len(sessions) > 6:
+                y += label(content, f"另有 {len(sessions) - 6} 个会话未展开", x, y, width,
+                           role="caption", color=SECONDARY) + 4
+            y += 4
+
+        card = card_surface(content, start_y, max(1, content_width - T.PAGE_INSET), y - start_y, x=T.PAGE_INSET)
+        card.setAccessibilityLabel_(agent_accessibility_summary(snapshot))
+        return y + T.GROUP_GAP

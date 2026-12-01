@@ -21,8 +21,10 @@ from ..appearance import (
 )
 from ..models import CARD_MIN_HEIGHT, CARD_MIN_WIDTH, QueryError, WINDOW_ORDER
 from ..presentation import WINDOW_LABELS, card_shows_updated, card_title, hover_summary
+from ..agent_presentation import visible_hud_sessions
 from . import motion as M
 from . import theme as T
+from .agent_widgets import AgentStripView
 from .layout import clamp_card, fit_card_size, lowest_windows
 from .quota_bar import QuotaBar
 from .quota_ring import QuotaRing
@@ -130,10 +132,12 @@ class CardWindowMixin:
         show_text, show_updated = self._layout_card_header(
             size.width, margin, title_gap=8, title_height=title_height,
         )
+        show_agents = bool(getattr(self, "_card_show_agents", False))
         has_footer = show_text or show_updated
 
         slot_top = 32
-        bottom_pad = 42 if has_footer else 14
+        agent_reserve = 26 if show_agents else 0
+        bottom_pad = (42 if has_footer else 14) + agent_reserve
         slot_height = max(59, size.height - slot_top - bottom_pad)
         bar_h = max(5, min(CARD_BAR_HEIGHT, 6))
         inner_top = slot_top + max(2, (slot_height - 58) / 2)
@@ -151,6 +155,16 @@ class CardWindowMixin:
         self.card_empty_slot.setFrame_(rect(margin, slot_top, size.width - 2 * margin, slot_height))
         center_view_at_y(self.card_empty, margin + 8, slot_top + slot_height / 2,
                          max(1, size.width - 2 * (margin + 8)), 20)
+        if show_agents and hasattr(self, "card_agent_strip"):
+            strip_y = size.height - (64 if has_footer else 34)
+            strip_w = max(1, size.width - 2 * margin)
+            prev_w = self.card_agent_strip.frame().size.width
+            self.card_agent_strip.setFrame_(rect(margin, strip_y, strip_w, 24))
+            if abs(prev_w - strip_w) > 0.5 and getattr(self, "agent_snapshot", None) is not None:
+                self.card_agent_strip.update(
+                    self.agent_snapshot, visible=self.card.isVisible(),
+                    include_idle=False, animate=False, on_click=self.show_details,
+                )
         if show_text:
             button_width = 88
             button_x = size.width - 12 - button_width
@@ -169,9 +183,11 @@ class CardWindowMixin:
             size.width, margin, title_gap=RING_GAP,
             header_center_y=RING_CARD_HEADER_CENTER + 1, title_height=18,
         )
+        show_agents = bool(getattr(self, "_card_show_agents", False))
         has_footer = show_text or show_updated
 
-        ring_top = layout.ring_top + (6 if not has_footer else 0)
+        ring_top = layout.ring_top + (6 if not has_footer else 0) - (13 if show_agents else 0)
+        ring_top = max(36, ring_top)
         slot_top = max(32, ring_top - 16)
         slot_bottom = ring_top + CARD_RING_SIZE + RING_GAP + 10
         slot_height = max(76, slot_bottom - slot_top)
@@ -186,10 +202,20 @@ class CardWindowMixin:
                              layout.column_width, 22)
             center_view_at_y(self.card_risks[kind], x, ring_top + CARD_RING_SIZE + RING_GAP,
                              layout.column_width, 14)
-        empty_bottom = 48 if has_footer else 16
+        empty_bottom = (48 if has_footer else 16) + (28 if show_agents else 0)
         self.card_empty_slot.setFrame_(rect(margin, 38, size.width - 2 * margin, max(64, size.height - 38 - empty_bottom)))
         center_view_at_y(self.card_empty, margin + 8, 38 + max(64, size.height - 38 - empty_bottom) / 2,
                          size.width - 2 * (margin + 8), 20)
+        if show_agents and hasattr(self, "card_agent_strip"):
+            strip_y = size.height - (62 if has_footer else 34)
+            strip_w = max(1, size.width - 2 * margin)
+            prev_w = self.card_agent_strip.frame().size.width
+            self.card_agent_strip.setFrame_(rect(margin, strip_y, strip_w, 24))
+            if abs(prev_w - strip_w) > 0.5 and getattr(self, "agent_snapshot", None) is not None:
+                self.card_agent_strip.update(
+                    self.agent_snapshot, visible=self.card.isVisible(),
+                    include_idle=False, animate=False, on_click=self.show_details,
+                )
         if show_text:
             button_width = 88
             button_x = size.width - margin - button_width
@@ -293,6 +319,9 @@ class CardWindowMixin:
             self.card_refresh_button.setAccessibilityLabel_("立即刷新")
             self.card_refresh_button.setToolTip_("立即刷新")
             self.card.setInitialFirstResponder_(self.card_refresh_button)
+            self.card_agent_strip = AgentStripView.alloc().initWithFrame_(rect(14, 100, 320, 24))
+            self.card_agent_strip.setHidden_(True)
+            self.card_view.addSubview_(self.card_agent_strip)
         display = self.display
         self.card_title.setStringValue_(card_title(self.state))
         text, tone_role = status_tone_role(self.state, display)
@@ -376,8 +405,28 @@ class CardWindowMixin:
         self.card_refresh_button.setEnabled_(display.action_enabled)
         self.card_refresh_button.setAccessibilityLabel_(display.action)
         self.card_refresh_button.setToolTip_(display.action)
-        self.card_view.setToolTip_(hover_summary(self.state, display) + "\n拖动移动，边缘或角落调整大小")
+        self.card_view.setToolTip_(hover_summary(self.state, display, agent_snapshot=getattr(self, "agent_snapshot", None)) + "\n拖动移动，边缘或角落调整大小")
+        agent_prefs = getattr(self, "agent_preferences", None)
+        agent_snap = getattr(self, "agent_snapshot", None)
+        show_agents = bool(
+            agent_prefs is not None
+            and agent_prefs.enabled
+            and agent_prefs.show_on_card
+            and visible_hud_sessions(agent_snap, include_idle=False)
+        )
+        self._card_show_agents = show_agents
+        extra_h = 26 if show_agents else 0
+        self.card.setContentMinSize_(F.NSMakeSize(CARD_MIN_WIDTH, self.card_min_height + extra_h))
+        self.position_card(animate=had_values and self.card.isVisible())
         self.layout_card()
+        if hasattr(self, "card_agent_strip"):
+            self.card_agent_strip.update(
+                agent_snap if show_agents else None,
+                visible=self.card.isVisible(),
+                include_idle=False,
+                animate=had_values and self.card.isVisible(),
+                on_click=self.show_details,
+            )
         self.card_refresh_button.set_refreshing(self.state.is_refreshing, visible=self.card.isVisible())
         self.card_refresh_button.setNeedsDisplay_(True)
         self.update_refresh_visibility(animate=False)
@@ -423,13 +472,20 @@ class CardWindowMixin:
         screens = [(s.visibleFrame().origin.x, s.visibleFrame().origin.y,
                     s.visibleFrame().size.width, s.visibleFrame().size.height) for s in A.NSScreen.screens()]
         size = self.card.frame().size
+        prev_extra = getattr(self, "_card_agent_extra_height", 0)
+        new_extra = 26 if getattr(self, "_card_show_agents", False) else 0
+        min_h = self.card_min_height + new_extra
+        desired_h = max(min_h, size.height - prev_extra + new_extra)
         width, height = fit_card_size(
-            self.preferences.x, self.preferences.y, size.width, size.height, screens,
-            min_height=self.card_min_height,
+            self.preferences.x, self.preferences.y, size.width, desired_h, screens,
+            min_height=min_h,
         )
-        x, y = clamp_card(self.preferences.x, self.preferences.y, width, height, screens)
-        target = rect(x, y, width, height)
         current = self.card.frame()
+        raw_y = self.preferences.y
+        if prev_extra != new_extra and current.size.height > 0:
+            raw_y = round(F.NSMaxY(current) - height)
+        x, y = clamp_card(self.preferences.x, raw_y, width, height, screens)
+        target = rect(x, y, width, height)
         changed = (
             abs(current.origin.x - x) > 0.5
             or abs(current.origin.y - y) > 0.5
@@ -441,16 +497,21 @@ class CardWindowMixin:
             self.card.setFrame_display_animate_(target, True, True)
         else:
             self.card.setFrame_display_(target, True)
-        self.preferences = replace(self.preferences, x=x, y=y, width=width, height=height)
+        self._card_agent_extra_height = new_extra
+        if new_extra == 0:
+            self.preferences = replace(self.preferences, x=x, y=y, width=width, height=height)
+        else:
+            self.preferences = replace(self.preferences, x=x, y=y, width=width)
 
     def clamp_and_save_card(self):
         frame = self.card.frame()
+        extra_h = getattr(self, "_card_agent_extra_height", 0)
         self.preferences = replace(
             self.preferences,
             x=round(frame.origin.x),
             y=round(frame.origin.y),
             width=round(frame.size.width),
-            height=round(frame.size.height),
+            height=max(self.card_min_height, round(frame.size.height) - extra_h),
         )
         self.position_card(animate=True)
         self.save_preferences()
@@ -486,6 +547,8 @@ class CardWindowMixin:
             if hasattr(self, "card_refresh_button"):
                 self.card_refresh_button.set_refreshing(False, visible=False)
                 self.card_status_pill.set_pulsing(False)
+            if hasattr(self, "card_agent_strip"):
+                self.card_agent_strip.set_animations_active(False)
             if (animate and self.card.isVisible()
                     and getattr(self, "_live_ui", False) and not M.prefers_reduced_motion()):
                 M.fade_out_window(self.card, duration=M.DUR_FAST)
