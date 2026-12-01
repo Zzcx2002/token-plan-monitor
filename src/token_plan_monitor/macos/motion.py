@@ -355,3 +355,56 @@ def cancel_window_fade(window: A.NSWindow) -> None:
     key = id(window)
     _FADE_TOKENS[key] = _FADE_TOKENS.get(key, 0) + 1
     window.setAlphaValue_(1.0)
+
+
+def animate_segment_slide(layer, from_x: float, to_x: float,
+                          duration: float = 0.20, *,
+                          key: str = "motion.segment-slide") -> None:
+    """Slide a segmented pill selection indicator without touching layout constraints."""
+    if layer is None or prefers_reduced_motion():
+        return
+    dx = float(from_x) - float(to_x)
+    if abs(dx) < 0.5:
+        return
+    animate_scalar(layer, "transform.translation.x", dx, 0.0,
+                   duration, curve_move(), key=key)
+
+
+def animate_number_tick(layer, direction: int = 1,
+                        duration: float = 0.22, *,
+                        key: str = "motion.number-tick") -> None:
+    """Subtle directional tick (opacity + 4pt vertical glide) for live meter updates."""
+    if layer is None or prefers_reduced_motion():
+        return
+    dy = 4.0 if direction >= 0 else -4.0
+    ty = Quartz.CABasicAnimation.animationWithKeyPath_("transform.translation.y")
+    ty.setFromValue_(dy)
+    ty.setToValue_(0.0)
+    op = Quartz.CABasicAnimation.animationWithKeyPath_("opacity")
+    op.setFromValue_(0.65)
+    op.setToValue_(1.0)
+    group = Quartz.CAAnimationGroup.animation()
+    group.setAnimations_([ty, op])
+    group.setDuration_(duration)
+    group.setTimingFunction_(curve_enter())
+    group.setRemovedOnCompletion_(True)
+    layer.addAnimation_forKey_(group, key)
+
+
+def animate_disclosure_reveal(layer, *, opening: bool = True,
+                              key: str = "motion.disclosure") -> None:
+    """Asymmetric reveal for expandable model cost details (enter 200ms / exit 140ms)."""
+    if layer is None or prefers_reduced_motion():
+        return
+    if opening:
+        animate_entrance(layer, dy=6.0, fade=True, duration=0.20,
+                         timing_fn=curve_enter(), key=key)
+    else:
+        animate_scalar(layer, "opacity", 1.0, 0.0, DUR_EXIT, curve_exit(), key=key)
+
+
+def animate_error_shake(layer, *, distance: float = 4.0,
+                        duration: float = 0.22,
+                        key: str = "motion.shake") -> None:
+    """Validation failure horizontal micro-shake (GPU transform only)."""
+    animate_shake(layer, distance=distance, duration=duration, key=key)

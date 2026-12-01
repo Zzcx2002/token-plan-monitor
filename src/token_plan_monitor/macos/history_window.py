@@ -7,6 +7,8 @@ import AppKit as A
 import Foundation as F
 
 from ..history_chart import PLOT_HEIGHT, RANGE_KEYS, X_AXIS_HEIGHT, Y_AXIS_WIDTH, build_chart
+from ..metered_chart import METERED_METRIC_KEYS, METERED_METRIC_LABELS, build_metered_chart
+from ..metered_presentation import format_currency_pairs, format_money, format_tokens
 from ..models import PROVIDER_REGIONS, QueryError
 from ..presentation import (
     HISTORY_RANGE_LABELS,
@@ -28,6 +30,7 @@ from ..presentation import (
 from . import motion as M
 from . import theme as T
 from .chart import ChartView, HistoryTableDataSource
+from .metered_views import MeteredChartView, MeteredTableDataSource, SegmentedPillView
 from .widgets import (
     FocusButton,
     HISTORY_FOOTER_HEIGHT,
@@ -110,6 +113,38 @@ class HistoryWindowMixin:
         self.history_plan_control.setIdentifier_("history-plan")
         self.history_plan_control.setAccessibilityLabel_("历史套餐")
         self.history_header.addSubview_(self.history_plan_control)
+
+        self.history_mode_pill = SegmentedPillView.alloc().initWithFrame_(
+            rect(HISTORY_WIDTH - T.PAGE_INSET - 112, 11, 112, 22))
+        self.history_mode_pill.setAutoresizingMask_(A.NSViewMinXMargin)
+        self.history_mode_pill.configure(
+            ("套餐", "按量"), 0,
+            lambda idx: self.set_view_mode("metered" if idx == 1 else "plan"),
+        )
+        self.history_mode_pill.setHidden_(True)
+        self.history_header.addSubview_(self.history_mode_pill)
+
+        self.history_metered_account_control = A.NSPopUpButton.alloc().initWithFrame_pullsDown_(
+            rect(HISTORY_WIDTH - T.PAGE_INSET - 304, 10, 184, 28), False)
+        self.history_metered_account_control.setAutoresizingMask_(A.NSViewMinXMargin)
+        self.history_metered_account_control.setTarget_(self.actions)
+        self.history_metered_account_control.setAction_("menuAction:")
+        self.history_metered_account_control.setIdentifier_("metered-history-account")
+        self.history_metered_account_control.setHidden_(True)
+        self.history_header.addSubview_(self.history_metered_account_control)
+
+        self.history_metered_metric_control = KeyboardSegments.alloc().initWithFrame_(
+            rect(HISTORY_WIDTH - T.PAGE_INSET - 246, 62, 246, 30))
+        self.history_metered_metric_control.setAutoresizingMask_(A.NSViewMinXMargin)
+        self.history_metered_metric_control.setSegmentCount_(len(METERED_METRIC_KEYS))
+        for idx, mkey in enumerate(METERED_METRIC_KEYS):
+            self.history_metered_metric_control.setLabel_forSegment_(METERED_METRIC_LABELS[mkey], idx)
+            self.history_metered_metric_control.setWidth_forSegment_(80, idx)
+        self.history_metered_metric_control.setTarget_(self.actions)
+        self.history_metered_metric_control.setAction_("menuAction:")
+        self.history_metered_metric_control.setIdentifier_("metered-history-metric")
+        self.history_metered_metric_control.setHidden_(True)
+        self.history_header.addSubview_(self.history_metered_metric_control)
         self.history_refresh_button = button(
             self.history_footer, "立即刷新", T.PAGE_INSET, 12, 124, self.actions, "refresh",
             key="\r", accent=True)
@@ -143,6 +178,54 @@ class HistoryWindowMixin:
     def render_history(self, *, animate_chart=False):
         if not hasattr(self, "history_root"):
             self.create_history_shell()
+        has_metered = bool(getattr(self, "metered_state", None) and self.metered_state.accounts)
+        is_metered = getattr(self, "view_mode", "plan") == "metered"
+        if hasattr(self, "history_mode_pill"):
+            self.history_mode_pill.setHidden_(not (has_metered or is_metered))
+            if has_metered or is_metered:
+                self.history_mode_pill.set_selected(1 if is_metered else 0, animate=False)
+
+        if is_metered:
+            self.history.setTitle_("API 按量监控 · 用量历史")
+            self.history_title.setStringValue_("按量花费与 Token 历史")
+            self.history_plan_control.setHidden_(True)
+            self.history_kind_control.setHidden_(True)
+            self.history_assign_button.setHidden_(True)
+            self.history_metered_account_control.setHidden_(False)
+            self.history_metered_metric_control.setHidden_(False)
+
+            acct_choices = [None] + [a.config.account_id for a in self.metered_state.accounts]
+            acct_titles = ["全部按量账号"] + [a.config.label for a in self.metered_state.accounts]
+            if acct_choices != getattr(self, "_metered_history_account_choices", None):
+                self.history_metered_account_control.removeAllItems()
+                self.history_metered_account_control.addItemsWithTitles_(acct_titles)
+            self._metered_history_account_choices = acct_choices
+            sel_id = getattr(self, "metered_history_account", None)
+            if sel_id not in acct_choices:
+                sel_id = None
+                self.metered_history_account = None
+            self.history_metered_account_control.selectItemAtIndex_(acct_choices.index(sel_id))
+
+            metric = getattr(self, "metered_history_metric", "cost")
+            if metric not in METERED_METRIC_KEYS:
+                metric = "cost"
+            self.history_metered_metric_control.setSelectedSegment_(METERED_METRIC_KEYS.index(metric))
+
+            month_val, _ = format_currency_pairs(self.metered_state.totals_month)
+            self.history_context.setStringValue_(
+                f"本月累计 {month_val} · {format_tokens(self.metered_state.total_tokens_month)} tokens"
+            )
+            self.history_refresh_button.setTitle_("立即刷新")
+            self.history_refresh_button.setIdentifier_("metered-refresh")
+            self.history_refresh_button.setEnabled_(True)
+            self.layout_history()
+            self.render_history_document(animate_chart=animate_chart)
+            return
+
+        if hasattr(self, "history_metered_account_control"):
+            self.history_metered_account_control.setHidden_(True)
+            self.history_metered_metric_control.setHidden_(True)
+        self.history_title.setStringValue_(HISTORY_WINDOW_TITLE)
         self.history.setTitle_(f"{self.state.provider_label} · {HISTORY_WINDOW_TITLE}")
         self.history_end = datetime.now(UTC)
         plans = history_plans(self.state)
@@ -186,6 +269,19 @@ class HistoryWindowMixin:
         index = self.history_kind_control.selectedSegment()
         if 0 <= index < len(self.history_kind_choices):
             self.history_kind = self.history_kind_choices[index]
+            self.render_history_document(animate_chart=True)
+
+    def select_metered_history_account(self):
+        choices = getattr(self, "_metered_history_account_choices", [None])
+        idx = self.history_metered_account_control.indexOfSelectedItem()
+        if 0 <= idx < len(choices):
+            self.metered_history_account = choices[idx]
+            self.render_history_document(animate_chart=True)
+
+    def select_metered_history_metric(self):
+        idx = self.history_metered_metric_control.selectedSegment()
+        if 0 <= idx < len(METERED_METRIC_KEYS):
+            self.metered_history_metric = METERED_METRIC_KEYS[idx]
             self.render_history_document(animate_chart=True)
 
     def assign_history_region(self):
@@ -251,6 +347,13 @@ class HistoryWindowMixin:
         self._history_table_sources = []
         self.history_data_table = None
         self.history_disclosure = None
+        if getattr(self, "view_mode", "plan") == "metered":
+            y = self._render_metered_history_document(
+                content, y, content_width, width,
+                animate_chart=animate_chart, animate_table=animate_table,
+            )
+            document_end(self.history_scroll, content, content_width, y, origin)
+            return
         kind = self.history_kind
         plan = self.history_plan_choices[0] if self.history_plan not in self.history_plan_choices and self.history_plan_choices else self.history_plan
         if self.state.error and self.state.status in ("stale", "error"):
@@ -396,6 +499,119 @@ class HistoryWindowMixin:
         self._history_table_sources.append(source)
         table.setDataSource_(source)
         scroll.setDocumentView_(table)
+        table.tile()
+        header_h = table.headerView().frame().size.height if table.headerView() is not None else 24.0
+        scroll.contentView().scrollToPoint_(F.NSMakePoint(0, -header_h))
+        scroll.reflectScrolledClipView_(scroll.contentView())
+        content.addSubview_(scroll)
+        if animate:
+            M.animate_entrance(M.ensure_layer(scroll), dy=-6.0, fade=True,
+                               duration=M.DUR_STANDARD, key="motion.history-table")
+        self.history_data_table = table
+        return scroll_height
+
+    def _render_metered_history_document(
+        self, content, y, content_width, width, *, animate_chart=False, animate_table=False
+    ):
+        x = T.PAGE_INSET + T.GUTTER
+        card_w = max(1, content_width - T.PAGE_INSET)
+        sel_acct = getattr(self, "metered_history_account", None)
+        metric = getattr(self, "metered_history_metric", "cost")
+
+        acct_obj = next(
+            (a for a in self.metered_state.accounts if a.config.account_id == sel_acct),
+            None,
+        )
+        currency = acct_obj.config.currency if acct_obj is not None else (
+            self.metered_state.accounts[0].config.currency if self.metered_state.accounts else "CNY"
+        )
+        daily_budget = acct_obj.config.daily_budget if acct_obj is not None else None
+        raw_events = self.metered_state.events
+        geom = build_metered_chart(
+            self.metered_state.daily_buckets,
+            raw_events,
+            self.history_range,
+            metric,
+            max(1.0, width - Y_AXIS_WIDTH),
+            account_id=sel_acct,
+            daily_budget=daily_budget,
+            currency=currency,
+            now=self.history_end,
+        )
+        self._history_geometries[f"metered:{metric}"] = geom
+
+        start = y
+        y += 12
+        table_key = f"metered-{metric}"
+        expanded = table_key in self.history_table_expanded
+        btn_w = 132
+        if geom.rows:
+            self.history_disclosure = button(
+                content, HISTORY_TABLE_COLLAPSE if expanded else HISTORY_TABLE_TITLE,
+                x + width - btn_w, y - 2, btn_w, self.actions, f"history-table:{table_key}",
+                view_type=FocusButton, bezel="recessed", height=28,
+            )
+            self.history_disclosure.setImage_(disclosure_image(expanded, 10))
+            self.history_disclosure.setImagePosition_(A.NSImageRight)
+        title_w = max(1, width - (btn_w + 10 if geom.rows else 0))
+        y += label(content, f"按量 · {METERED_METRIC_LABELS.get(metric, metric)}（{currency}）",
+                   x, y, title_w, role="kind", bold=True)
+        subtitle = "实心柱为官方账单，虚线框为实时估算" if metric == "cost" else (
+            "蓝=输入 · 绿=缓存命中 · 琥珀=输出 · 紫=推理" if metric == "tokens" else "提示词缓存命中占比"
+        )
+        y += label(content, subtitle, x, y + 2, title_w, role="caption", color=SECONDARY) + 12
+
+        if geom.empty_reason:
+            y += label(content, geom.empty_reason, x, y, width, role="body", color=SECONDARY) + 12
+        else:
+            chart = MeteredChartView.alloc().initWithFrame_(rect(x, y, width, PLOT_HEIGHT + X_AXIS_HEIGHT))
+            chart.set_chart(geom, animate=animate_chart)
+            chart.setIdentifier_(f"metered-chart-{metric}")
+            content.addSubview_(chart)
+            self._history_charts[table_key] = chart
+            y += PLOT_HEIGHT + X_AXIS_HEIGHT + 8
+            if expanded and geom.rows:
+                y += self._metered_history_table(content, geom, y, width, animate=animate_table) + 8
+
+        card_surface(content, start, card_w, y - start, x=T.PAGE_INSET)
+        return y + 8
+
+    def _metered_history_table(self, content, geom, y, width, *, animate=False):
+        columns = [
+            ("bucket", "时间", 72.0),
+            ("source", "口径", 76.0),
+            ("cost", "花费", 88.0),
+            ("tokens", "Tokens", 88.0),
+            ("cache", "缓存命中", max(60.0, width - 324.0)),
+        ]
+        row_count = len(geom.rows)
+        table_height = max(1, row_count) * HISTORY_TABLE_ROW_HEIGHT
+        scroll_height = min(HISTORY_TABLE_MAX_HEIGHT, table_height + 24)
+        scroll = A.NSScrollView.alloc().initWithFrame_(
+            rect(T.PAGE_INSET + T.GUTTER, y, width, scroll_height))
+        scroll.setHasVerticalScroller_(True)
+        scroll.setBorderType_(A.NSNoBorder)
+        scroll.setDrawsBackground_(False)
+        table = A.NSTableView.alloc().initWithFrame_(rect(0, 0, width, table_height))
+        table.setIdentifier_(f"metered-table-{geom.metric_key}")
+        table.setRowHeight_(HISTORY_TABLE_ROW_HEIGHT)
+        table.setUsesAlternatingRowBackgroundColors_(True)
+        table.setHeaderView_(A.NSTableHeaderView.alloc().initWithFrame_(rect(0, 0, width, 24)))
+        for key, title, col_w in columns:
+            col = A.NSTableColumn.alloc().initWithIdentifier_(key)
+            col.setTitle_(title)
+            col.setWidth_(col_w)
+            col.setMinWidth_(40)
+            col.setDataCell_(A.NSTextFieldCell.alloc().init())
+            table.addTableColumn_(col)
+        source = MeteredTableDataSource.alloc().initWithRows_(geom.rows)
+        self._history_table_sources.append(source)
+        table.setDataSource_(source)
+        scroll.setDocumentView_(table)
+        table.tile()
+        header_h = table.headerView().frame().size.height if table.headerView() is not None else 24.0
+        scroll.contentView().scrollToPoint_(F.NSMakePoint(0, -header_h))
+        scroll.reflectScrolledClipView_(scroll.contentView())
         content.addSubview_(scroll)
         if animate:
             M.animate_entrance(M.ensure_layer(scroll), dy=-6.0, fade=True,

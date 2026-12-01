@@ -175,7 +175,25 @@ class ClaudeSettingsMixin:
                                "⚠ 该服务商的 Anthropic 兼容端点未经验证，请填写服务商提供的地址并自行确认。",
                                y, field_width, 12,
                                color=T.tone("warning")) + T.ROW_GAP
+        metered_state = getattr(self, "metered_state", None)
+        if metered_state is not None and metered_state.proxy_running and metered_state.accounts:
+            proxy_btn = button(
+                body, "通过本地计量代理路由", T.PAGE_INSET, y, 168,
+                self.actions, "use-metered-proxy-claude", bezel="recessed", height=24,
+            )
+            proxy_btn.setFont_(T.sized_font(11.5, "medium"))
+            key_views.append(proxy_btn)
+            y += 28
         return end_group(body, card_start, y, width), key_views
+
+    def fill_claude_metered_proxy(self):
+        state = getattr(self, "metered_state", None)
+        if state is None or not state.accounts or "base_url" not in self.fields:
+            return
+        acct = next((a for a in state.accounts if a.config.enabled), state.accounts[0])
+        url = claude_code.metered_proxy_anthropic_url(state.proxy_port, acct.config.account_id)
+        self.fields["base_url"].setStringValue_(url)
+        self.show_form_message(f"已填入按量代理路由：{acct.config.label}", "ok")
 
     def _build_model_rows(self, body, y, width, key, title, custom_title,
                           model_id, custom, placeholder=""):

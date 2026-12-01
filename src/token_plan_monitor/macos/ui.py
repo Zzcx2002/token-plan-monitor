@@ -11,6 +11,9 @@ from ..agent_activity import AgentActivitySnapshot
 from ..agent_monitor import AgentActivityMonitor
 from ..assets import make_tray_icon
 from ..history_chart import RANGE_KEYS
+from ..metered_models import MeteredViewState
+from ..metered_monitor import MeteredMonitor
+from ..metered_presentation import metered_hover_line, metered_menu_lines
 from ..model_catalog import fetch_model_ids
 from ..models import DEFAULT_PROVIDER
 from ..presentation import hover_summary, menu_lines, quota_display
@@ -112,6 +115,8 @@ class Actions(F.NSObject):
 
     def wake_(self, notification):
         self.owner.monitor.refresh_if_due()
+        if hasattr(self.owner, "metered_monitor") and self.owner.metered_monitor is not None:
+            self.owner.metered_monitor.refresh_if_due()
         self.owner.position_card()
         self.owner.render_agent_island(animate=False)
 
@@ -182,7 +187,7 @@ class MonitorUI(
     SettingsWindowMixin,
     ClaudeSettingsMixin,
 ):
-    def __init__(self, monitor, storage, *, agent_monitor=None):
+    def __init__(self, monitor, storage, *, agent_monitor=None, metered_monitor=None):
         self.monitor = monitor
         self.storage = storage
         self.app = A.NSApplication.sharedApplication()
@@ -200,6 +205,13 @@ class MonitorUI(
         self.agent_snapshot = AgentActivitySnapshot()
         self.agent_events = queue.SimpleQueue()
         self.agent_island = None
+        self.metered_events = queue.SimpleQueue()
+        self.metered_state = MeteredViewState()
+        self.view_mode = "plan"
+        self.metered_expanded_accounts = set()
+        self.metered_history_account = None
+        self.metered_history_metric = "cost"
+        self.metered_history_currency = "CNY"
         appearance = storage.load_appearance()
         self.theme_mode = appearance.theme
         self.quota_style = appearance.quota_style
@@ -281,6 +293,11 @@ class MonitorUI(
             on_snapshot=self.agent_events.put,
             on_notify=self.notifier.notify_agent,
         )
+        self.metered_monitor = metered_monitor if metered_monitor is not None else MeteredMonitor(
+            storage,
+            on_state=self.metered_events.put,
+            on_alert=self.notifier.notify_metered,
+        )
 
     def run(self):
         self.setup()
@@ -327,8 +344,10 @@ class MonitorUI(
         self.create_agent_island()
         self.monitor.start()
         self.agent_monitor.start()
+        self.metered_monitor.start()
         self.render(self.monitor.get_state())
         self.render_agents(self.agent_monitor.get_snapshot())
+        self.render_metered(self.metered_monitor.get_state())
         self.timer = F.NSTimer.timerWithTimeInterval_target_selector_userInfo_repeats_(
             0.1, self.actions, "tick:", None, True)
         F.NSRunLoop.mainRunLoop().addTimer_forMode_(self.timer, F.NSRunLoopCommonModes)
@@ -368,10 +387,15 @@ class MonitorUI(
         for line in menu_lines(self.state, agent_snapshot=self.agent_snapshot):
             item = menu.addItemWithTitle_action_keyEquivalent_(line, None, "")
             item.setEnabled_(False)
+        for line in metered_menu_lines(self.metered_state):
+            item = menu.addItemWithTitle_action_keyEquivalent_(line, None, "")
+            item.setEnabled_(False)
         menu.addItem_(A.NSMenuItem.separatorItem())
-        entries = ((self.display.action, self.display.command), ("桌面卡片", "card"),
-                   ("Agent 悬浮胶囊", "agent-island"), ("显示模式", "display-mode"),
-                   ("卡片置顶", "topmost"), ("设置…", "settings"), ("退出", "exit"))
+        entries = ((self.display.action, self.display.command), ("按量监控", "open-metered-details"),
+                   ("按量设置…", "open-metered-settings"),
+                   ("桌面卡片", "card"), ("Agent 悬浮胶囊", "agent-island"),
+                   ("显示模式", "display-mode"), ("卡片置顶", "topmost"),
+                   ("设置…", "settings"), ("退出", "exit"))
         if include_details:
             entries = (("打开用量详情", "details"), ("用量历史", "history")) + entries
         for title, command in entries:
@@ -403,7 +427,22 @@ class MonitorUI(
         return menu
 
     def command(self, command):
-        handlers = {"details": self.show_details, "refresh": self.monitor.request_refresh,
+        handlers = {"details": self.show_details, "refresh": self.refresh_active_mode,
+                    "open-metered-details": self.open_metered_details,
+                    "open-metered-settings": lambda: self.open_settings("metered"),
+                    "mode-plan": lambda: self.set_view_mode("plan"),
+                    "mode-metered": lambda: self.set_view_mode("metered"),
+                    "metered-refresh": self.metered_monitor.request_refresh,
+                    "metered-new-account": self.metered_new_account_action,
+                    "metered-delete-account": self.metered_delete_account_action,
+                    "metered-test-account": self.metered_test_account_action,
+                    "metered-add-price": self.metered_add_price_action,
+                    "metered-account-popup": lambda: self.provider_changed("metered-select"),
+                    "metered-provider-popup": lambda: self.provider_changed("metered-provider"),
+                    "metered-reuse-toggle": self.metered_reuse_toggled,
+                    "metered-history-account": self.select_metered_history_account,
+                    "metered-history-metric": self.select_metered_history_metric,
+                    "use-metered-proxy-claude": self.fill_claude_metered_proxy,
                     "card": self.toggle_card, "topmost": self.toggle_topmost,
                     "agent-island": self.toggle_agent_island_pref,
                     "hide-agent-island": self.hide_agent_island_pref,
@@ -436,6 +475,8 @@ class MonitorUI(
                     "exit": lambda: self.app.terminate_(None)}
         if command.startswith("history-table:"):
             self.toggle_history_table(command.split(":", 1)[1])
+        elif command.startswith("metered-expand:"):
+            self.toggle_metered_account_expand(command.split(":", 1)[1])
         elif command.startswith("quota-style-card:"):
             self.select_quota_style_card(command.split(":", 1)[1])
         elif command in handlers:
@@ -475,6 +516,55 @@ class MonitorUI(
                 break
         if latest_agent is not None:
             self.render_agents(latest_agent)
+
+        latest_metered = None
+        while True:
+            try:
+                latest_metered = self.metered_events.get_nowait()
+            except queue.Empty:
+                break
+        if latest_metered is not None:
+            self.render_metered(latest_metered)
+
+    def refresh_active_mode(self):
+        if self.view_mode == "metered":
+            self.metered_monitor.request_refresh()
+        else:
+            self.monitor.request_refresh()
+
+    def set_view_mode(self, mode: str, *, animate: bool = True):
+        mode = "metered" if mode == "metered" else "plan"
+        if self.view_mode == mode:
+            return
+        self.view_mode = mode
+        if self.card is not None and self.card.isVisible():
+            self.render_card()
+        if self.details is not None and self.details.isVisible():
+            self.render_details()
+        if self.history is not None and self.history.isVisible():
+            self.render_history(animate_chart=animate)
+
+    def open_metered_details(self):
+        self.set_view_mode("metered", animate=False)
+        self.show_details()
+
+    def toggle_metered_account_expand(self, account_id: str):
+        if account_id in self.metered_expanded_accounts:
+            self.metered_expanded_accounts.discard(account_id)
+        else:
+            self.metered_expanded_accounts.add(account_id)
+        if self.details is not None and self.details.isVisible():
+            self.render_details_document(animate_rings=False)
+
+    def render_metered(self, state):
+        self.metered_state = state
+        self._update_status_item()
+        if self.card is not None and self.card.isVisible():
+            self.render_card()
+        if self.details is not None and self.details.isVisible():
+            self.render_details()
+        if self.history is not None and self.history.isVisible() and self.view_mode == "metered":
+            self.render_history(animate_chart=False)
 
     def render(self, state):
         if (state.provider, state.region, state.revision) != (self.state.provider, self.state.region, self.state.revision):
@@ -521,9 +611,9 @@ class MonitorUI(
         if image is not self.status_image:
             self.status_image = image
             self.status_item.button().setImage_(image)
-        self.status_item.button().setToolTip_(
-            hover_summary(self.state, self.display, agent_snapshot=self.agent_snapshot)
-        )
+        tip = hover_summary(self.state, self.display, agent_snapshot=self.agent_snapshot)
+        m_line = metered_hover_line(self.metered_state)
+        self.status_item.button().setToolTip_(f"{tip}\n{m_line}" if m_line else tip)
 
     def render_quota(self, display):
         self.display = display
@@ -566,6 +656,10 @@ class MonitorUI(
             self.agent_monitor.on_snapshot = None
             self.agent_monitor.on_notify = None
             self.agent_monitor.stop()
+        if hasattr(self, "metered_monitor") and self.metered_monitor is not None:
+            self.metered_monitor.on_state = None
+            self.metered_monitor.on_alert = None
+            self.metered_monitor.stop()
         F.NSNotificationCenter.defaultCenter().removeObserver_(self.actions)
         A.NSWorkspace.sharedWorkspace().notificationCenter().removeObserver_(self.actions)
         A.NSDistributedNotificationCenter.defaultCenter().removeObserver_(self.actions)

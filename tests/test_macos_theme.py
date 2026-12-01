@@ -319,3 +319,22 @@ def test_headroom_colors_resolve_distinctly_in_both_appearances(in_appearance):
         assert channel_values(theme.HEADROOM_THRESHOLD)[3] > 0.5
         assert channel_values(theme.DEPLETED_TRACK)[3] > 0.0
     assert resolved["light"] != resolved["dark"]
+
+
+@pytest.mark.parametrize("appearance_name", APPEARANCES)
+@pytest.mark.parametrize("role", sorted(theme.METERED_TONE_VALUES))
+def test_metered_tones_clear_wcag_aa_on_every_surface(appearance_name, role):
+    _, key = APPEARANCES[appearance_name]
+    light, dark = theme.METERED_TONE_VALUES[role]
+    foreground = light if key == "light" else dark
+    for surface, background in theme.SURFACE_VALUES[key].items():
+        assert contrast(foreground, background) >= 4.5, (role, key, surface)
+
+
+def test_metered_tones_resolve_per_appearance(in_appearance):
+    resolved = {}
+    for name, key in APPEARANCES.values():
+        in_appearance(name)
+        resolved[key] = {role: channel_values(theme.metered_tone(role)) for role in theme.METERED_TONE_VALUES}
+        assert len(set(resolved[key].values())) == len(theme.METERED_TONE_VALUES)
+    assert resolved["light"] != resolved["dark"]

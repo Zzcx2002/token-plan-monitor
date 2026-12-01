@@ -1,0 +1,230 @@
+from __future__ import annotations
+
+from datetime import UTC, date, datetime
+from decimal import Decimal
+import json
+
+import pytest
+
+from token_plan_monitor.metered_clients import create_metered_client
+from token_plan_monitor.metered_models import MeteredAccountConfig
+from token_plan_monitor.metered_providers import validate_upstream_url
+from token_plan_monitor.models import AuthenticationError, ConfigurationError, Credentials
+
+
+class _FakeResponse:
+    def __init__(self, status_code: int, payload: object) -> None:
+        self.status_code = status_code
+        self._payload = payload
+
+    def json(self):
+        return self._payload
+
+
+class _FakeSession:
+    def __init__(self, handler) -> None:
+        self.handler = handler
+        self.calls: list[dict] = []
+
+    def request(self, **kwargs):
+        self.calls.append(kwargs)
+        return self.handler(kwargs)
+
+    def close(self) -> None:
+        pass
+
+
+def test_ssrf_url_validation():
+    assert validate_upstream_url("https://api.openai.com/v1/") == "https://api.openai.com/v1"
+    for bad in (
+        "http://api.openai.com/v1",
+        "https://127.0.0.1:8080/v1",
+        "https://10.0.0.1/v1",
+        "https://169.254.169.254/latest",
+        "https://localhost/v1",
+        "https://user:pass@api.openai.com/v1",
+    ):
+        with pytest.raises(ConfigurationError):
+            validate_upstream_url(bad)
+
+
+def test_deepseek_client_balance_and_auth_error():
+    cfg = MeteredAccountConfig(account_id="ds", provider="deepseek", label="DeepSeek", currency="CNY")
+    sess = _FakeSession(
+        lambda kw: _FakeResponse(
+            200,
+            {
+                "is_available": True,
+                "balance_infos": [
+                    {
+                        "currency": "CNY",
+                        "total_balance": "28.50",
+                        "granted_balance": "10.00",
+                        "topped_up_balance": "18.50",
+                    },
+                    {"currency": "USD", "total_balance": "2.00"},
+                ],
+            },
+        )
+    )
+    client = create_metered_client(cfg, api_key="sk-ds-1", session=sess, clock=lambda: datetime(2026, 12, 1, tzinfo=UTC))
+    bal = client.fetch_balance()
+    assert bal.currency == "CNY"
+    assert bal.total_available == Decimal("28.50")
+    assert bal.cash_balance == Decimal("18.50")
+    assert bal.granted_balance == Decimal("10.00")
+    assert len(bal.points) == 2
+    assert sess.calls[0]["allow_redirects"] is False
+
+    bad_sess = _FakeSession(lambda kw: _FakeResponse(401, {"error": {"message": "invalid key"}}))
+    bad_client = create_metered_client(cfg, api_key="bad", session=bad_sess)
+    with pytest.raises(AuthenticationError):
+        bad_client.fetch_balance()
+
+
+def test_mimo_client_balance_and_31day_chunked_daily_bills():
+    cfg = MeteredAccountConfig(account_id="mm", provider="xiaomi_mimo", label="MiMo", currency="CNY")
+    seen_ranges: list[tuple[str, str]] = []
+
+    def handle(kw):
+        url = kw["url"]
+        if url.endswith("/balance"):
+            return _FakeResponse(
+                200,
+                {
+                    "data": {
+                        "currency": "CNY",
+                        "total_available": "150.00",
+                        "cash_balance": "100.00",
+                        "granted_balance": "30.00",
+                        "credit_balance": "20.00",
+                        "points": "8800",
+                    }
+                },
+            )
+        p = kw["params"]
+        seen_ranges.append((p["start_date"], p["end_date"]))
+        return _FakeResponse(
+            200,
+            {
+                "data": {
+                    "items": [
+                        {
+                            "date": p["start_date"],
+                            "model": "mimo-v2.6-pro",
+                            "actual_amount": "3.20",
+                            "original_amount": "4.00",
+                            "discount_amount": "0.50",
+                            "grant_amount": "0.30",
+                            "input_tokens": 50000,
+                            "output_tokens": 12000,
+                            "cached_tokens": 20000,
+                            "requests": 15,
+                        }
+                    ]
+                }
+            },
+        )
+
+    client = create_metered_client(cfg, api_key="sk-mm", session=_FakeSession(handle), clock=lambda: datetime(2026, 12, 1, tzinfo=UTC))
+    bal = client.fetch_balance()
+    assert bal.total_available == Decimal("150.00")
+    assert any(p.label == "平台积分" and p.remaining == Decimal("8800") for p in bal.points)
+
+    bills = client.fetch_daily_bills(date(2026, 10, 1), date(2026, 11, 10))
+    assert len(seen_ranges) == 2
+    assert seen_ranges[0] == ("2026-10-01", "2026-10-31")
+    assert seen_ranges[1] == ("2026-11-01", "2026-11-10")
+    assert len(bills) == 2
+    assert bills[0].actual_cost == Decimal("3.20")
+    assert bills[0].grant_offset == Decimal("0.30")
+    assert bills[0].usage.cache_read_tokens == 20000
+
+
+def test_bailian_and_volcengine_metered_clients():
+    creds = Credentials("AK123", "SK456")
+
+    def bailian_handle(kw):
+        action = kw["headers"]["x-acs-action"]
+        if action == "QueryAccountBalance":
+            return _FakeResponse(
+                200,
+                {
+                    "Success": True,
+                    "Data": {
+                        "Currency": "CNY",
+                        "AvailableAmount": "1,234.56",
+                        "AvailableCashAmount": "1,000.00",
+                        "CreditAmount": "234.56",
+                    },
+                },
+            )
+        return _FakeResponse(
+            200,
+            {
+                "Success": True,
+                "Data": {
+                    "Items": [
+                        {
+                            "ProductCode": "bailian",
+                            "BillingDate": "2026-12-01",
+                            "InstanceConfig": "qwen3.8-max",
+                            "PretaxAmount": "5.40",
+                            "Currency": "CNY",
+                        },
+                        {
+                            "ProductCode": "ecs",
+                            "BillingDate": "2026-12-01",
+                            "PretaxAmount": "99.00",
+                        },
+                    ]
+                },
+            },
+        )
+
+    b_cfg = MeteredAccountConfig(account_id="bl", provider="bailian_metered", label="百炼", currency="CNY")
+    b_client = create_metered_client(b_cfg, credentials=creds, session=_FakeSession(bailian_handle), clock=lambda: datetime(2026, 12, 1, tzinfo=UTC))
+    b_bal = b_client.fetch_balance()
+    assert b_bal.total_available == Decimal("1234.56")
+    b_bills = b_client.fetch_daily_bills(date(2026, 12, 1), date(2026, 12, 1))
+    assert len(b_bills) == 1
+    assert b_bills[0].actual_cost == Decimal("5.40")
+
+    def volc_handle(kw):
+        if "Action=QueryBalanceAcct" in kw["url"]:
+            return _FakeResponse(
+                200,
+                {
+                    "Result": {
+                        "Currency": "CNY",
+                        "AvailableBalance": "88.00",
+                        "CashBalance": "60.00",
+                        "CouponAmount": "28.00",
+                    }
+                },
+            )
+        return _FakeResponse(
+            200,
+            {
+                "Result": {
+                    "List": [
+                        {
+                            "Product": "方舟大模型",
+                            "ExpenseDate": "2026-12-01",
+                            "ModelName": "doubao-seed-1-6",
+                            "PayableAmount": "2.15",
+                            "Currency": "CNY",
+                        }
+                    ]
+                }
+            },
+        )
+
+    v_cfg = MeteredAccountConfig(account_id="vc", provider="volcengine_metered", label="火山", currency="CNY")
+    v_client = create_metered_client(v_cfg, credentials=creds, session=_FakeSession(volc_handle), clock=lambda: datetime(2026, 12, 1, tzinfo=UTC))
+    v_bal = v_client.fetch_balance()
+    assert v_bal.total_available == Decimal("88.00")
+    assert v_bal.granted_balance == Decimal("28.00")
+    v_bills = v_client.fetch_daily_bills(date(2026, 12, 1), date(2026, 12, 1))
+    assert len(v_bills) == 1
+    assert v_bills[0].actual_cost == Decimal("2.15")

@@ -20,12 +20,14 @@ from ..appearance import (
     ring_card_layout,
 )
 from ..models import CARD_MIN_HEIGHT, CARD_MIN_WIDTH, QueryError, WINDOW_ORDER
+from ..metered_presentation import metered_card_view_model
 from ..presentation import WINDOW_LABELS, card_shows_updated, card_title, hover_summary
 from ..agent_presentation import visible_hud_sessions
 from . import motion as M
 from . import theme as T
 from .agent_widgets import AgentStripView
 from .layout import clamp_card, fit_card_size, lowest_windows
+from .metered_views import SegmentedPillView
 from .quota_bar import QuotaBar
 from .quota_ring import QuotaRing
 from .widgets import (
@@ -111,6 +113,14 @@ class CardWindowMixin:
             title_right = pill_x - title_gap
         else:
             title_right = right_bound
+        if hasattr(self, "card_mode_pill") and not self.card_mode_pill.isHidden():
+            mode_w, mode_h = 84, 20
+            mode_x = max(margin + 40, title_right - mode_w)
+            if header_center_y is None:
+                self.card_mode_pill.setFrame_(rect(mode_x, 10, mode_w, mode_h))
+            else:
+                center_view_at_y(self.card_mode_pill, mode_x, header_center_y - 3, mode_w, mode_h)
+            title_right = mode_x - 6
         title_w = max(1, title_right - margin)
         if header_center_y is None:
             self.card_title.setFrame_(rect(margin, 11, title_w, title_height))
@@ -122,6 +132,9 @@ class CardWindowMixin:
         if not hasattr(self, "card_refresh_button"):
             return
         size = self.card_view.bounds().size
+        if getattr(self, "view_mode", "plan") == "metered":
+            self.layout_metered_card(size)
+            return
         if self.quota_style == "ring":
             self.layout_ring_card(size)
             return
@@ -322,6 +335,56 @@ class CardWindowMixin:
             self.card_agent_strip = AgentStripView.alloc().initWithFrame_(rect(14, 100, 320, 24))
             self.card_agent_strip.setHidden_(True)
             self.card_view.addSubview_(self.card_agent_strip)
+            self.card_mode_pill = SegmentedPillView.alloc().initWithFrame_(rect(160, 10, 84, 20))
+            self.card_mode_pill.configure(
+                ("套餐", "按量"), 0,
+                lambda idx: self.set_view_mode("metered" if idx == 1 else "plan"),
+            )
+            self.card_mode_pill.setHidden_(True)
+            self.card_view.addSubview_(self.card_mode_pill)
+            self._card_metered_prev_values = {}
+            self.card_metered_slots = []
+            self.card_metered_titles = []
+            self.card_metered_values = []
+            self.card_metered_subs = []
+            self.card_metered_bars = []
+            for idx in range(3):
+                slot = T.surface(self.card_view, 14 + idx * 100, 34, 94, 60, fill="slot",
+                                 corner=T.RADIUS_BENTO, behind=False)
+                slot.setHidden_(True)
+                self.card_metered_slots.append(slot)
+                t_lbl = text_label(self.card_view, "", 22, 38, 80, role="caption", color=SECONDARY)
+                v_lbl = text_label(self.card_view, "—", 22, 51, 80, role="metric", bold=True, numeric=True)
+                s_lbl = text_label(self.card_view, "", 22, 82, 80, role="caption", color=SECONDARY)
+                for lbl_v in (t_lbl, v_lbl, s_lbl):
+                    lbl_v.setMaximumNumberOfLines_(1)
+                    lbl_v.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
+                    lbl_v.setHidden_(True)
+                bar_track = T.surface(self.card_view, 22, 75, 80, 5, fill="well-inset", corner=2.5, behind=False)
+                bar_fill = T.surface(bar_track, 0, 0, 0, 5, fill="metered-cost_official", corner=2.5, behind=False)
+                bar_track._fill = bar_fill
+                bar_track.setHidden_(True)
+                self.card_metered_titles.append(t_lbl)
+                self.card_metered_values.append(v_lbl)
+                self.card_metered_subs.append(s_lbl)
+                self.card_metered_bars.append(bar_track)
+        has_metered = bool(getattr(self, "metered_state", None) and self.metered_state.accounts)
+        if hasattr(self, "card_mode_pill"):
+            self.card_mode_pill.setHidden_(not has_metered)
+            if has_metered:
+                self.card_mode_pill.set_selected(
+                    1 if getattr(self, "view_mode", "plan") == "metered" else 0,
+                    animate=False,
+                )
+        if getattr(self, "view_mode", "plan") == "metered":
+            self._render_metered_card(had_values)
+            return
+        for idx in range(len(getattr(self, "card_metered_slots", ()))):
+            self.card_metered_slots[idx].setHidden_(True)
+            self.card_metered_titles[idx].setHidden_(True)
+            self.card_metered_values[idx].setHidden_(True)
+            self.card_metered_subs[idx].setHidden_(True)
+            self.card_metered_bars[idx].setHidden_(True)
         display = self.display
         self.card_title.setStringValue_(card_title(self.state))
         text, tone_role = status_tone_role(self.state, display)
@@ -431,6 +494,122 @@ class CardWindowMixin:
         self.card_refresh_button.setNeedsDisplay_(True)
         self.update_refresh_visibility(animate=False)
         self.card_status_pill.set_pulsing(show_pill and tone_role == "info" and self.card.isVisible())
+        self.apply_materials()
+
+    def layout_metered_card(self, size):
+        margin, gutter = 14, 8
+        count = 3
+        column_width = max(1, (size.width - margin * 2 - gutter * (count - 1)) / count)
+        title_height, _, caption_height, updated_height = self.card_default_heights
+        show_text, show_updated = self._layout_card_header(
+            size.width, margin, title_gap=8, title_height=title_height,
+        )
+        show_agents = bool(getattr(self, "_card_show_agents", False))
+        has_footer = show_text or show_updated
+        slot_top = 32
+        agent_reserve = 26 if show_agents else 0
+        bottom_pad = (42 if has_footer else 14) + agent_reserve
+        slot_height = max(59, size.height - slot_top - bottom_pad)
+        inner_top = slot_top + max(2, (slot_height - 58) / 2)
+        for idx in range(3):
+            x = margin + idx * (column_width + gutter)
+            self.card_metered_slots[idx].setFrame_(rect(x, slot_top, column_width, slot_height))
+            inner_x = x + 8
+            inner_w = max(1, column_width - 16)
+            self.card_metered_titles[idx].setFrame_(rect(inner_x, inner_top, inner_w, caption_height))
+            self.card_metered_values[idx].setFrame_(rect(inner_x, inner_top + 12, inner_w, self.card_metric_height))
+            bar = self.card_metered_bars[idx]
+            bar.setFrame_(rect(inner_x, inner_top + 36, inner_w, 5))
+            ratio = getattr(bar, "_ratio", None)
+            if ratio is not None:
+                bar._fill.setFrame_(rect(0, 0, max(0.0, inner_w * min(1.0, max(0.0, ratio))), 5))
+            self.card_metered_subs[idx].setFrame_(rect(inner_x, inner_top + 43, inner_w, caption_height))
+        if show_agents and hasattr(self, "card_agent_strip"):
+            strip_y = size.height - (64 if has_footer else 34)
+            self.card_agent_strip.setFrame_(rect(margin, strip_y, max(1, size.width - 2 * margin), 24))
+        self.card_updated.setFrame_(rect(margin, size.height - 29, max(1, size.width - 2 * margin), updated_height))
+
+    def _render_metered_card(self, had_values: bool):
+        for kind in WINDOW_ORDER:
+            self.card_slots[kind].setHidden_(True)
+            self.card_rings[kind].setHidden_(True)
+            self.card_bars[kind].setHidden_(True)
+            self.card_titles[kind].setHidden_(True)
+            self.card_values[kind].setHidden_(True)
+            self.card_risks[kind].setHidden_(True)
+        self.card_empty.setHidden_(True)
+        self.card_empty_slot.setHidden_(True)
+
+        vm = metered_card_view_model(self.metered_state)
+        self.card_title.setFont_(self.card_default_fonts[0])
+        self.card_title.setStringValue_(vm.title)
+        self.card_status_pill.set_status(vm.status_badge, vm.status_tone)
+        show_pill = vm.status_badge != "按量正常"
+        self._card_show_pill = show_pill
+        self.card_status_pill.setHidden_(not show_pill)
+
+        animate_tick = had_values and self.card.isVisible() and not M.prefers_reduced_motion()
+        for idx, col in enumerate(vm.columns):
+            slot = self.card_metered_slots[idx]
+            t_lbl = self.card_metered_titles[idx]
+            v_lbl = self.card_metered_values[idx]
+            s_lbl = self.card_metered_subs[idx]
+            bar = self.card_metered_bars[idx]
+            for v in (slot, t_lbl, v_lbl, s_lbl):
+                v.setHidden_(False)
+            slot.fill = f"{col.tone}-tint" if col.tone in ("warning", "error") else ("slot-active" if idx == 0 else "slot")
+            slot.setNeedsDisplay_(True)
+            t_lbl.setStringValue_(col.title)
+            prev_val = self._card_metered_prev_values.get(idx)
+            val_font = self.card_metric_font if len(col.value) <= 6 else T.metric_sized(16, "semibold")
+            v_lbl.setFont_(val_font)
+            v_lbl.setStringValue_(col.value)
+            v_lbl.setTextColor_(TEXT if col.tone == "neutral" else T.tone(col.tone))
+            if animate_tick and prev_val is not None and prev_val != col.value:
+                M.animate_number_tick(M.ensure_layer(v_lbl), direction=1)
+            self._card_metered_prev_values[idx] = col.value
+
+            s_lbl.setStringValue_(col.subtitle)
+            s_lbl.setTextColor_(SECONDARY if col.tone == "neutral" else T.tone(col.tone))
+            bar._ratio = col.progress_ratio
+            bar.setHidden_(col.progress_ratio is None)
+            if col.progress_ratio is not None:
+                bar._fill.fill = "warning-dot" if col.progress_ratio >= 0.8 else "metered-cost_official"
+                bar._fill.setNeedsDisplay_(True)
+
+        self._card_show_text = False
+        self._card_show_updated = bool(vm.updated_text)
+        self.card_updated.setStringValue_(vm.updated_text)
+        self.card_updated.setHidden_(not vm.updated_text)
+        self.card_refresh_button.setTitle_("")
+        self.card_refresh_button.setImage_(self.card_refresh_image)
+        self.card_refresh_button.setImagePosition_(A.NSImageOnly)
+        self.card_refresh_button.setIdentifier_("metered-refresh")
+        self.card_refresh_button.setEnabled_(True)
+        self.card_refresh_button.setToolTip_("立即刷新按量数据")
+
+        agent_prefs = getattr(self, "agent_preferences", None)
+        agent_snap = getattr(self, "agent_snapshot", None)
+        show_agents = bool(
+            agent_prefs is not None
+            and agent_prefs.enabled
+            and agent_prefs.show_on_card
+            and visible_hud_sessions(agent_snap, include_idle=False)
+        )
+        self._card_show_agents = show_agents
+        extra_h = 26 if show_agents else 0
+        self.card.setContentMinSize_(F.NSMakeSize(CARD_MIN_WIDTH, self.card_min_height + extra_h))
+        self.position_card(animate=False)
+        self.layout_card()
+        if hasattr(self, "card_agent_strip"):
+            self.card_agent_strip.update(
+                agent_snap if show_agents else None,
+                visible=self.card.isVisible(),
+                include_idle=False,
+                animate=False,
+                on_click=self.show_details,
+            )
+        self.update_refresh_visibility(animate=False)
         self.apply_materials()
 
     def set_card_hovered(self, hovered: bool) -> None:

@@ -159,6 +159,16 @@ def provider_for_base_url(base_url: str) -> str | None:
     return None
 
 
+def metered_proxy_anthropic_url(port: int, account_id: str) -> str:
+    """Return the local loopback Anthropic-compatible proxy URL for one metered account."""
+    if isinstance(port, bool) or not isinstance(port, int) or not 1024 <= port <= 65535:
+        raise ConfigurationError("本地代理端口无效")
+    clean = (account_id or "").strip()
+    if not clean:
+        raise ConfigurationError("按量账号 ID 不能为空")
+    return f"http://127.0.0.1:{port}/p/{clean}/anthropic"
+
+
 def normalize_base_url(raw: str, provider: str = "bailian") -> tuple[str, str | None]:
     """Return (anthropic base URL, value it was rewritten from).
 
@@ -181,6 +191,13 @@ def normalize_base_url(raw: str, provider: str = "bailian") -> tuple[str, str | 
     recognized = provider_for_base_url(trimmed)
     if recognized is not None and recognized != provider:
         raise ConfigurationError("Base URL 与所选服务商不匹配")
+
+    if (
+        parsed.hostname in ("127.0.0.1", "localhost")
+        and parsed.path.startswith("/p/")
+        and parsed.path.rstrip("/").endswith("/anthropic")
+    ):
+        return trimmed, None
 
     if provider == "volcengine" and trimmed in ARK_PLAN_URLS.values():
         return trimmed, None

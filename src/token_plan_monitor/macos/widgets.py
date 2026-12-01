@@ -131,7 +131,7 @@ HISTORY_HEADER_HEIGHT = 104
 HISTORY_FOOTER_HEIGHT = 58
 HISTORY_TABLE_ROW_HEIGHT = 20
 HISTORY_TABLE_MAX_HEIGHT = 264
-SETTINGS_PAGES = ("account", "preferences", "agents", "claude")
+SETTINGS_PAGES = ("account", "metered", "preferences", "agents", "claude")
 
 
 def _stretch(view):
@@ -961,6 +961,19 @@ class CardPanel(A.NSPanel):
 class DetailsWindow(A.NSWindow):
     def cancelOperation_(self, sender):
         self.performClose_(sender)
+
+    def performKeyEquivalent_(self, event):
+        flags = event.modifierFlags() & A.NSDeviceIndependentModifierFlagsMask
+        if flags == A.NSEventModifierFlagCommand:
+            chars = str(event.charactersIgnoringModifiers() or "")
+            owner = getattr(self, "owner", None)
+            if chars == "1" and owner is not None and hasattr(owner, "set_view_mode"):
+                owner.set_view_mode("plan", animate=False)
+                return True
+            if chars == "2" and owner is not None and hasattr(owner, "set_view_mode"):
+                owner.set_view_mode("metered", animate=False)
+                return True
+        return super().performKeyEquivalent_(event)
 
 
 class CardView(FlippedView):

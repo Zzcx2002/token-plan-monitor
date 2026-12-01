@@ -26,6 +26,7 @@ from ..agent_presentation import (
     agent_summary_pill,
     format_elapsed,
 )
+from ..metered_presentation import format_money, format_tokens, metered_details_view_model
 from ..presentation import (
     WINDOW_LABELS,
     card_title,
@@ -33,9 +34,11 @@ from ..presentation import (
     display_remaining,
     format_datetime,
 )
+from . import motion as M
 from . import theme as T
 from .agent_widgets import PhaseIndicatorView
 from .layout import lowest_windows
+from .metered_views import SegmentedPillView, StackedBreakdownBar
 from .quota_bar import QuotaBar
 from .quota_ring import QuotaRing
 from .widgets import (
@@ -64,6 +67,7 @@ class DetailsWindowMixin:
         if first_open:
             height = RING_DETAIL_MAX_HEIGHT if use_ring else 520
             self.details = self.window(TITLE, 480, height, window_type=DetailsWindow)
+            self.details.owner = self
         self.render_details()
         if first_open:
             root_size = self.details_root.bounds().size
@@ -94,6 +98,13 @@ class DetailsWindowMixin:
         self.header_status_pill = StatusPill.alloc().initWithFrame_(rect(360, 13, 96, 20))
         self.details_header.addSubview_(self.header_status_pill)
         self.header_status = self.header_status_pill._label
+        self.details_mode_pill = SegmentedPillView.alloc().initWithFrame_(rect(210, 12, 136, 22))
+        self.details_mode_pill.configure(
+            ("订阅套餐", "按量 API"), 0,
+            lambda idx: self.set_view_mode("metered" if idx == 1 else "plan"),
+        )
+        self.details_mode_pill.setHidden_(True)
+        self.details_header.addSubview_(self.details_mode_pill)
         self.header_updated = text_label(self.details_header, "", T.PAGE_INSET, 38, 432,
                                          role="caption", color=SECONDARY, numeric=True)
         self.header_reason_banner = T.surface(
@@ -134,7 +145,13 @@ class DetailsWindowMixin:
         pill_h = self.header_status_pill.frame().size.height
         pill_x = max(T.PAGE_INSET + 80, size.width - T.PAGE_INSET - pill_w)
         self.header_status_pill.setFrame_(rect(pill_x, 13, pill_w, pill_h))
-        self.header_title.setFrame_(rect(T.PAGE_INSET, 10, max(1, pill_x - T.GUTTER - T.PAGE_INSET),
+        right_edge = pill_x
+        if hasattr(self, "details_mode_pill") and not self.details_mode_pill.isHidden():
+            mode_w, mode_h = 136, 22
+            mode_x = max(T.PAGE_INSET + 90, pill_x - T.GUTTER - mode_w)
+            self.details_mode_pill.setFrame_(rect(mode_x, 12, mode_w, mode_h))
+            right_edge = mode_x
+        self.header_title.setFrame_(rect(T.PAGE_INSET, 10, max(1, right_edge - T.GUTTER - T.PAGE_INSET),
                                          self.header_title.frame().size.height))
         self.header_updated.setFrame_(rect(T.PAGE_INSET, 37, max(1, size.width - 2 * T.PAGE_INSET),
                                            self.header_updated.frame().size.height))
@@ -159,6 +176,41 @@ class DetailsWindowMixin:
                      self.details_default_fonts[2], *self.details_default_fonts[3:])
         for view, font in zip((*self.details_labels, *self.details_buttons), fonts):
             view.setFont_(font)
+        has_metered = bool(getattr(self, "metered_state", None) and self.metered_state.accounts)
+        is_metered = getattr(self, "view_mode", "plan") == "metered"
+        if hasattr(self, "details_mode_pill"):
+            self.details_mode_pill.setHidden_(not (has_metered or is_metered))
+            if has_metered or is_metered:
+                self.details_mode_pill.set_selected(1 if is_metered else 0, animate=False)
+
+        if is_metered:
+            self.details.setTitle_("API 按量监控")
+            self.header_title.setStringValue_("API 按量监控")
+            self.header_title.setToolTip_("API 按量监控")
+            m_state = self.metered_state
+            if m_state.proxy_error:
+                self.header_status_pill.set_status("代理异常", "error")
+            elif m_state.proxy_running:
+                self.header_status_pill.set_status("实时计量", "info")
+            elif m_state.accounts:
+                self.header_status_pill.set_status("按量正常", "ok")
+            else:
+                self.header_status_pill.set_status("未配置", "muted")
+            updated_txt = m_state.updated_at.astimezone().strftime("更新于 %m-%d %H:%M") if m_state.updated_at else "等待首次同步"
+            self.header_updated.setStringValue_(updated_txt)
+            self.header_updated.setToolTip_(None)
+            self.header_reason.setStringValue_(m_state.proxy_error or "")
+            self.header_reason_banner.fill = "error-tint"
+            self.header_reason_banner.setNeedsDisplay_(True)
+            self.header_reason.setTextColor_(T.tone("error") if m_state.proxy_error else SECONDARY)
+            self.layout_details()
+            self.header_status_pill.set_pulsing(False)
+            self.primary_button.setTitle_("立即刷新")
+            self.primary_button.setIdentifier_("metered-refresh")
+            self.primary_button.setEnabled_(True)
+            self.render_details_document(animate_rings=False)
+            return
+
         self.details.setTitle_(self.app_title())
         title = card_title(self.state)
         self.header_title.setStringValue_(title)
@@ -193,6 +245,16 @@ class DetailsWindowMixin:
         prev_rings = dict(getattr(self, "_details_ring_values", {}))
         new_rings = {}
         y = 10
+        if getattr(self, "view_mode", "plan") == "metered":
+            y = self._render_metered_details_document(content, y, content_width, width)
+            agent_prefs = getattr(self, "agent_preferences", None)
+            if agent_prefs is not None and agent_prefs.enabled:
+                y = self._render_details_agents_section(content, y, content_width, width)
+            document_end(self.details_scroll, content, content_width, y, origin)
+            key_order = [self.details_history_button, self.settings_button, self.primary_button]
+            for current, following in zip(key_order, key_order[1:] + key_order[:1]):
+                current.setNextKeyView_(following)
+            return
         reason = self.header_reason.stringValue()
         lowest = lowest_windows(self.state)
         if self.display.readings:
@@ -404,4 +466,169 @@ class DetailsWindowMixin:
 
         card = card_surface(content, start_y, max(1, content_width - T.PAGE_INSET), y - start_y, x=T.PAGE_INSET)
         card.setAccessibilityLabel_(agent_accessibility_summary(snapshot))
+        return y + T.GROUP_GAP
+
+    def _render_metered_details_document(self, content, y, content_width, width):
+        vm = metered_details_view_model(self.metered_state)
+        card_w = max(1, content_width - T.PAGE_INSET)
+
+        # 1. Top 3-column KPI Bento row
+        kpi_gap = T.BENTO_GAP
+        kpi_w = max(1, (card_w - 2 * kpi_gap) / 3.0)
+        kpi_h = 64
+        for idx, kpi in enumerate(vm.kpis):
+            kx = T.PAGE_INSET + idx * (kpi_w + kpi_gap)
+            T.surface(content, kx, y, kpi_w, kpi_h, fill="card", corner=T.RADIUS_CARD, behind=True)
+            t_lbl = text_label(content, kpi.title, kx + 10, y + 8, max(1, kpi_w - 20), role="caption", color=SECONDARY)
+            t_lbl.setMaximumNumberOfLines_(1)
+            val_color = TEXT if kpi.tone == "neutral" else T.tone(kpi.tone)
+            v_lbl = text_label(content, kpi.value, kx + 10, y + 23, max(1, kpi_w - 20),
+                               role="plan", bold=True, color=val_color, numeric=True)
+            v_lbl.setMaximumNumberOfLines_(1)
+            v_lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
+            s_lbl = text_label(content, kpi.subtitle, kx + 10, y + 44, max(1, kpi_w - 20),
+                               role="caption", color=SECONDARY, numeric=True)
+            s_lbl.setMaximumNumberOfLines_(1)
+            s_lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
+        y += kpi_h + T.ROW_GAP
+
+        # 2. Proxy / Passive Log Reader Status Banner
+        banner_fill = f"{vm.proxy_tone}-tint" if vm.proxy_tone in ("info", "ok", "error") else "well-inset"
+        banner_h = 26
+        banner = T.surface(content, T.PAGE_INSET, y, card_w, banner_h, fill=banner_fill, corner=7, behind=True)
+        banner_color = SECONDARY if vm.proxy_tone == "neutral" else T.tone(vm.proxy_tone)
+        b_lbl = text_label(content, vm.proxy_banner, T.PAGE_INSET + 10, y + 5, max(1, card_w - 20),
+                           role="caption", color=banner_color)
+        b_lbl.setMaximumNumberOfLines_(1)
+        b_lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
+        y += banner_h + T.GUTTER
+
+        # 3. Empty state or Per-account Cards
+        if not vm.accounts:
+            start_y = y
+            y += T.CARD_PAD
+            y += label(content, vm.empty_hint, T.PAGE_INSET + T.GUTTER, y, width, role="body", color=SECONDARY) + T.ROW_GAP
+            open_btn = button(content, "前往按量设置…", T.PAGE_INSET + T.GUTTER, y, 128,
+                              self.actions, "open-metered-settings", accent=True, height=28)
+            y += open_btn.frame().size.height + T.CARD_PAD
+            card_surface(content, start_y, card_w, y - start_y, x=T.PAGE_INSET)
+            return y + T.GROUP_GAP
+
+        expanded = getattr(self, "metered_expanded_accounts", set())
+        for acct in vm.accounts:
+            start_y = y
+            y += T.CARD_PAD
+            x = T.PAGE_INSET + T.GUTTER
+
+            # Header row: SF Symbol + title + provider/source + balance + status pill
+            icon_view = A.NSImageView.alloc().initWithFrame_(rect(x, y + 2, 16, 16))
+            sym = A.NSImage.imageWithSystemSymbolName_accessibilityDescription_(acct.sf_symbol, acct.provider_label)
+            if sym is not None:
+                icon_view.setImage_(sym)
+                icon_view.setContentTintColor_(T.metered_tone("cost_official"))
+            content.addSubview_(icon_view)
+
+            bal_lbl = text_label(content, acct.balance_value, x + width - 140, y - 1, 140,
+                                 role="plan", bold=True, color=TEXT, numeric=True)
+            bal_lbl.setAlignment_(A.NSTextAlignmentRight)
+            bal_lbl.setMaximumNumberOfLines_(1)
+
+            title_lbl = text_label(content, acct.title, x + 22, y, max(1, width - 170), role="kind", bold=True)
+            title_lbl.setMaximumNumberOfLines_(1)
+            title_lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
+            y += max(20, title_lbl.frame().size.height) + 2
+
+            # Sub-header: provider + source micro-badge + status pill
+            pill = StatusPill.alloc().initWithFrame_(rect(x + width - 84, y, 84, 18))
+            pill.set_status(acct.status_label, acct.status_tone)
+            content.addSubview_(pill)
+            meta_txt = f"{acct.provider_label} · {acct.source_badge}"
+            meta_lbl = text_label(content, meta_txt, x + 22, y + 1, max(1, width - 114),
+                                  role="caption", color=SECONDARY)
+            meta_lbl.setMaximumNumberOfLines_(1)
+            y += 20
+
+            # Cash / granted / credit breakdown
+            if acct.balance_breakdown:
+                y += label(content, acct.balance_breakdown, x, y, width,
+                           role="caption", color=SECONDARY, numeric=True) + 4
+
+            # Points / Credits / Granted Chips (first-class prominence)
+            if acct.points_chips:
+                chip_x = x
+                chip_row_h = 20
+                for chip_text in acct.points_chips:
+                    chip_w = min(width, max(82.0, len(chip_text) * 8.5 + 16.0))
+                    if chip_x + chip_w > x + width:
+                        chip_x = x
+                        y += chip_row_h + 4
+                    T.surface(content, chip_x, y, chip_w, chip_row_h, fill="metered-points-tint", corner=6, behind=False)
+                    c_lbl = text_label(content, chip_text, chip_x + 8, y + 2, chip_w - 16,
+                                       role="caption", color=T.metered_tone("points"), numeric=True)
+                    c_lbl.setMaximumNumberOfLines_(1)
+                    chip_x += chip_w + 6
+                y += chip_row_h + 6
+
+            # Spend summary line
+            spend_parts = [acct.today_text, acct.month_text]
+            if acct.cache_text:
+                spend_parts.append(acct.cache_text)
+            y += label(content, " · ".join(spend_parts), x, y, width, role="detail", color=TEXT, numeric=True) + 4
+
+            # Optional budget progress bar
+            if acct.budget_ratio is not None:
+                if acct.budget_text:
+                    y += label(content, acct.budget_text, x, y, width, role="caption", color=SECONDARY, numeric=True) + 3
+                b_track = T.surface(content, x, y, width, 6, fill="well-inset", corner=3, behind=False)
+                b_fill_role = "warning-dot" if acct.budget_ratio >= 0.8 else "metered-cost_official"
+                T.surface(b_track, 0, 0, max(2.0, width * acct.budget_ratio), 6, fill=b_fill_role, corner=3, behind=False)
+                y += 10
+
+            if acct.error_text:
+                y += label(content, acct.error_text, x, y, width, role="caption", color=T.tone("error")) + 4
+
+            # Expandable Top Model Breakdown
+            if acct.model_rows:
+                is_open = acct.account_id in expanded
+                arrow = "▾" if is_open else "▸"
+                exp_btn = button(
+                    content, f"模型成本分布 {arrow}", x, y, 124,
+                    self.actions, f"metered-expand:{acct.account_id}",
+                    bezel="recessed", height=22,
+                )
+                exp_btn.setFont_(T.sized_font(11.5, "medium"))
+                y += 26
+                if is_open:
+                    detail_box = T.surface(content, x, y, width, 10, fill="well-inset", corner=8, behind=False)
+                    box_y = 8
+                    bar = StackedBreakdownBar.alloc().initWithFrame_(rect(10, box_y, max(1, width - 20), 8))
+                    detail_box.addSubview_(bar)
+                    bar.set_rows(acct.model_rows)
+                    box_y += 14
+                    for m_row in acct.model_rows:
+                        m_cost = format_money(m_row.cost, m_row.currency, precise=True)
+                        if m_row.has_unpriced and m_row.cost == 0:
+                            m_cost = "未配置单价"
+                        m_tok = format_tokens(m_row.usage.total_tokens) if m_row.usage.total_tokens else "—"
+                        row_lbl = text_label(
+                            detail_box, f"{m_row.model}", 10, box_y, max(1, width - 160),
+                            role="caption", color=TEXT,
+                        )
+                        row_lbl.setMaximumNumberOfLines_(1)
+                        row_lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
+                        val_lbl = text_label(
+                            detail_box, f"{m_tok} · {m_cost}", max(10, width - 150), box_y, 140,
+                            role="caption", color=SECONDARY, numeric=True,
+                        )
+                        val_lbl.setAlignment_(A.NSTextAlignmentRight)
+                        box_y += 18
+                    box_y += 4
+                    detail_box.setFrameSize_(F.NSMakeSize(width, box_y))
+                    M.animate_disclosure_reveal(M.ensure_layer(detail_box), opening=True)
+                    y += box_y + 4
+
+            y += T.CARD_PAD - 2
+            card_surface(content, start_y, card_w, y - start_y, x=T.PAGE_INSET)
+            y += T.ROW_GAP
+
         return y + T.GROUP_GAP

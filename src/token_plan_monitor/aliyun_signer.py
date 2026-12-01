@@ -39,9 +39,13 @@ CONSOLE_GATEWAY_ACTIONS = {
 }
 CONSOLE_GATEWAY_PRODUCT = "sfm_bailian"
 
+# Alibaba Cloud BSS OpenAPI (billing & account balance).
+BSS_HOST = "business.aliyuncs.com"
+BSS_API_VERSION = "2017-12-14"
+
 # Every host this application is willing to talk to.
 OFFICIAL_HOSTS = frozenset(
-    set(MODEL_STUDIO_HOSTS.values()) | set(CONSOLE_GATEWAY_HOSTS.values())
+    set(MODEL_STUDIO_HOSTS.values()) | set(CONSOLE_GATEWAY_HOSTS.values()) | {BSS_HOST}
 )
 
 

@@ -279,3 +279,23 @@ def test_bundle_init_assumes_not_determined_before_async_settings_reply(cocoa, m
     assert changes == ["authorized"]
     assert len(center.added) == 2
     assert len({req[0] for req, _ in center.added}) == 2
+
+
+def test_metered_alert_notification_copy_and_dedupe_key():
+    from decimal import Decimal
+    from token_plan_monitor.metered_alerts import MeteredAlertEvent
+
+    ev = MeteredAlertEvent(
+        category="low_balance",
+        account_id="ds-main",
+        account_label="DeepSeek 主力",
+        provider="deepseek",
+        currency="CNY",
+        current_value=Decimal("12.00"),
+        threshold_value=Decimal("20.00"),
+    )
+    assert nt.MacNotifier._event_dedupe_key(ev) == ("low_balance", "ds-main")
+    title, body = nt.MacNotifier._event_copy(ev)
+    assert "DeepSeek 主力" in title
+    assert "¥12.00" in body
+    assert nt.MacNotifier._event_request_id(ev).startswith("low_balance-ds-main-")

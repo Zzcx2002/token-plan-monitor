@@ -27,6 +27,8 @@ import objc
 from ..agent_activity import AgentNotificationEvent
 from ..agent_presentation import agent_notification_copy
 from ..alerts import AlertEvent
+from ..metered_alerts import MeteredAlertEvent
+from ..metered_presentation import metered_alert_notification
 from ..models import provider_label
 from ..presentation import alert_notification
 
@@ -225,21 +227,33 @@ class MacNotifier:
                 self._pending = self._pending[-self._PENDING_LIMIT:]
 
     @staticmethod
-    def _event_dedupe_key(event: AlertEvent | AgentNotificationEvent) -> tuple[str, str]:
+    def _event_dedupe_key(
+        event: AlertEvent | AgentNotificationEvent | MeteredAlertEvent,
+    ) -> tuple[str, str]:
         if isinstance(event, AgentNotificationEvent):
             return (event.category, event.agent_id)
+        if isinstance(event, MeteredAlertEvent):
+            return (event.category, event.account_id)
         return (event.category, event.kind)
 
     @staticmethod
-    def _event_copy(event: AlertEvent | AgentNotificationEvent) -> tuple[str, str]:
+    def _event_copy(
+        event: AlertEvent | AgentNotificationEvent | MeteredAlertEvent,
+    ) -> tuple[str, str]:
         if isinstance(event, AgentNotificationEvent):
             return agent_notification_copy(event)
+        if isinstance(event, MeteredAlertEvent):
+            return metered_alert_notification(event)
         return alert_notification(event, provider_label(event.provider))
 
     @staticmethod
-    def _event_request_id(event: AlertEvent | AgentNotificationEvent) -> str:
+    def _event_request_id(
+        event: AlertEvent | AgentNotificationEvent | MeteredAlertEvent,
+    ) -> str:
         if isinstance(event, AgentNotificationEvent):
             return f"{event.category}-{event.agent_id}-{time.time_ns()}"
+        if isinstance(event, MeteredAlertEvent):
+            return f"{event.category}-{event.account_id}-{time.time_ns()}"
         return f"{event.category}-{event.kind}-{time.time_ns()}"
 
     def _flush_pending(self, granted: bool) -> None:
@@ -267,7 +281,12 @@ class MacNotifier:
     def notify_agent(self, event: AgentNotificationEvent) -> None:
         self._dispatch_notification(event)
 
-    def _dispatch_notification(self, event: AlertEvent | AgentNotificationEvent) -> None:
+    def notify_metered(self, event: MeteredAlertEvent) -> None:
+        self._dispatch_notification(event)
+
+    def _dispatch_notification(
+        self, event: AlertEvent | AgentNotificationEvent | MeteredAlertEvent
+    ) -> None:
         self._refresh_status()
         legacy = None if self.legacy_dead else self._legacy_center
         path = delivery_path(self._center, legacy, self._status)
@@ -300,7 +319,13 @@ class MacNotifier:
             content.setTitle_(title)
             content.setBody_(body)
             content.setSound_(self._UN.UNNotificationSound.defaultSound())
-            if event.category == "low_quota":
+            if event.category in (
+                "low_quota",
+                "low_balance",
+                "daily_budget_100",
+                "monthly_budget_100",
+                "spend_spike",
+            ):
                 # Running out of quota mid-session is time-sensitive: under
                 # Focus/DND a default-level alert is silently stored (seen
                 # in unc:dnd logs as "not intelligentlyBrokethrough"), which

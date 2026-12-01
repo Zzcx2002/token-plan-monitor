@@ -268,6 +268,156 @@ def agent_smoke_snapshots():
     return {"running": running, "waiting": waiting, "completed": completed, "empty": AgentActivitySnapshot()}
 
 
+def check_metered_ui(ui, storage, artifacts):
+    """Exercise pay-as-you-go card, details, history, and settings surfaces offline."""
+    from datetime import date, timedelta
+    from decimal import Decimal
+    from token_plan_monitor.metered_models import (
+        FxConversionConfig,
+        MeteredAccountConfig,
+        MeteredBalance,
+        MeteredLedgerEvent,
+        MeteredPreferences,
+        MeteredProxyConfig,
+        OfficialDailyBill,
+        PointsBalance,
+        TokenUsageBreakdown,
+    )
+    from token_plan_monitor.metered_reconciler import build_view_state, reconcile_account
+
+    now = datetime.now(UTC)
+    today_d = now.astimezone().date()
+    ds_cfg = MeteredAccountConfig(
+        account_id="ds-main", provider="deepseek", label="DeepSeek 主力",
+        currency="CNY", monthly_budget=Decimal("100"), balance_alert_threshold=Decimal("20"),
+    )
+    mimo_cfg = MeteredAccountConfig(
+        account_id="mimo-main", provider="xiaomi_mimo", label="小米 MiMo",
+        currency="CNY", daily_budget=Decimal("25"), monthly_budget=Decimal("200"),
+    )
+    compat_cfg = MeteredAccountConfig(
+        account_id="openrouter-usd", provider="openai_compatible", label="OpenRouter",
+        base_url="https://openrouter.ai/api/v1", currency="USD",
+    )
+
+    ds_bal = MeteredBalance(
+        currency="CNY",
+        total_available=Decimal("18.40"),
+        cash_balance=Decimal("12.40"),
+        granted_balance=Decimal("6.00"),
+        points=(PointsBalance("赠金余额", Decimal("6.00"), unit="CNY"),),
+        queried_at=now,
+        is_available=True,
+    )
+    mimo_bal = MeteredBalance(
+        currency="CNY",
+        total_available=Decimal("142.50"),
+        cash_balance=Decimal("100.00"),
+        granted_balance=Decimal("22.50"),
+        credit_balance=Decimal("20.00"),
+        points=(
+            PointsBalance("赠金余额", Decimal("22.50"), unit="CNY"),
+            PointsBalance("平台积分", Decimal("12500"), Decimal("20000"), unit="积分"),
+        ),
+        queried_at=now,
+        is_available=True,
+    )
+
+    bills = [
+        OfficialDailyBill(
+            date=(today_d - timedelta(days=2)).isoformat(),
+            account_id="mimo-main", model="mimo-v2.6-pro",
+            usage=TokenUsageBreakdown(120_000, 35_000, 80_000, 0, 0, 42),
+            actual_cost=Decimal("4.85"), currency="CNY",
+            original_cost=Decimal("6.10"), discount_cost=Decimal("1.25"),
+        ),
+        OfficialDailyBill(
+            date=(today_d - timedelta(days=1)).isoformat(),
+            account_id="mimo-main", model="mimo-v2.6-pro",
+            usage=TokenUsageBreakdown(90_000, 28_000, 60_000, 0, 0, 31),
+            actual_cost=Decimal("3.70"), currency="CNY",
+        ),
+    ]
+    events = [
+        MeteredLedgerEvent(
+            event_id="ev-1", timestamp=now - timedelta(minutes=15),
+            account_id="ds-main", provider="deepseek", model="deepseek-chat",
+            usage=TokenUsageBreakdown(45_000, 12_000, 180_000, 0, 0, 18),
+            estimated_cost=Decimal("2.42"), cache_saved_cost=Decimal("0.32"),
+            currency="CNY", pricing_rule_id="builtin.deepseek.chat",
+        ),
+        MeteredLedgerEvent(
+            event_id="ev-2", timestamp=now - timedelta(minutes=5),
+            account_id="openrouter-usd", provider="openai_compatible", model="claude-sonnet-4",
+            usage=TokenUsageBreakdown(20_000, 6_000, 50_000, 0, 0, 8),
+            estimated_cost=Decimal("0.48"), cache_saved_cost=Decimal("0.14"),
+            currency="USD", pricing_rule_id="builtin.global.claude-sonnet-4",
+        ),
+    ]
+
+    acct_states = (
+        reconcile_account(ds_cfg, balance=ds_bal, bills=(), events=events, now=now),
+        reconcile_account(mimo_cfg, balance=mimo_bal, bills=bills, events=events, now=now),
+        reconcile_account(compat_cfg, balance=None, bills=(), events=events, now=now),
+    )
+    fx = FxConversionConfig(enabled=True, target_currency="CNY", rates=(("USD", Decimal("7.25")),))
+    m_state = build_view_state(
+        acct_states, events=events, bills=bills, fx_config=fx,
+        proxy_running=True, proxy_port=18765, log_reader_active=True, revision=1, now=now,
+    )
+    ui.render_metered(m_state)
+    ui.set_view_mode("metered", animate=False)
+
+    # 1. Card in metered mode
+    assert not ui.card_mode_pill.isHidden()
+    assert not ui.card_metered_slots[0].isHidden()
+    ui.card.displayIfNeeded()
+    capture(ui.card, artifacts / "card-metered.png")
+
+    # 2. Details in metered mode (including expanded model breakdown & points chips)
+    ui.metered_expanded_accounts.add("ds-main")
+    ui.show_details()
+    assert_details_width(ui)
+    details_texts = collect_texts(ui.details_scroll.documentView())
+    assert any("DeepSeek" in t for t in details_texts), details_texts
+    assert any("平台积分" in t for t in details_texts), details_texts
+    assert any("参考 ≈" in t for t in details_texts), details_texts
+    ui.details.displayIfNeeded()
+    capture(ui.details, artifacts / "details-metered.png")
+    ui.details.orderOut_(None)
+
+    # 3. History in metered mode (cost + tokens + table)
+    ui.show_history()
+    ui.set_history_range("7d")
+    ui.history_metered_metric_control.setSelectedSegment_(0)
+    ui.select_metered_history_metric()
+    ui.toggle_history_table("metered-cost")
+    assert "metered-cost" in ui._history_charts
+    ui.history.displayIfNeeded()
+    capture(ui.history, artifacts / "history-metered-cost.png")
+    ui.history_metered_metric_control.setSelectedSegment_(1)
+    ui.select_metered_history_metric()
+    assert "metered-tokens" in ui._history_charts
+    ui.history.orderOut_(None)
+
+    # 4. Settings metered page
+    prefs = MeteredPreferences(
+        accounts=(ds_cfg, mimo_cfg),
+        proxy=MeteredProxyConfig(enabled=False, port=18765),
+        fx=fx,
+    )
+    storage.save_metered_preferences(prefs)
+    ui.open_settings("metered")
+    assert ui.settings_page == "metered"
+    ui.settings.displayIfNeeded()
+    capture(ui.settings, artifacts / "settings-metered.png")
+    ui.close_settings()
+
+    # Restore plan mode cleanly
+    ui.set_view_mode("plan", animate=False)
+    ui.render_metered(type(m_state)())
+
+
 def check_agent_indicators(ui, storage, artifacts):
     snaps = agent_smoke_snapshots()
     base_h = ui.card.frame().size.height
@@ -302,7 +452,7 @@ def check_agent_indicators(ui, storage, artifacts):
 
     ui.open_settings("agents")
     assert ui.settings_page == "agents"
-    assert ui.settings_tabs.segmentCount() == 4
+    assert ui.settings_tabs.segmentCount() == 5
     ui.fields["agent_custom"].setStringValue_("bad;token!")
     ui.save_settings()
     assert "无效" in ui.setting_error.stringValue()
@@ -1764,6 +1914,7 @@ def main(argv=None):
                 assert not ui.details.isVisible()
                 check_quota_rings(ui, storage, args.artifacts)
                 check_agent_indicators(ui, storage, args.artifacts)
+                check_metered_ui(ui, storage, args.artifacts)
                 assert "winreg" not in __import__("sys").modules
                 # Explicit UTF-8: inside the py2app bundle the preferred
                 # encoding is ASCII, and the report carries non-ASCII copy.

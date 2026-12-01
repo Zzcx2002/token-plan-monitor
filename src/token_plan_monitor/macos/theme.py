@@ -114,6 +114,15 @@ TONE_VALUES = {
     "info": ((0.0, 0.30, 0.63), (0.52, 0.76, 1.0)),
 }
 
+# Pay-as-you-go semantic palette (every pair clears WCAG >= 4.5:1 on both cards/pages).
+METERED_TONE_VALUES = {
+    "cost_official": ((0.00, 0.30, 0.63), (0.52, 0.76, 1.00)),
+    "cost_estimate": ((0.52, 0.27, 0.00), (1.00, 0.74, 0.32)),
+    "token_cache": ((0.05, 0.38, 0.20), (0.38, 0.85, 0.56)),
+    "token_reasoning": ((0.38, 0.16, 0.66), (0.81, 0.70, 1.00)),
+    "points": ((0.00, 0.37, 0.42), (0.38, 0.84, 0.90)),
+}
+
 # The surfaces each tone is written on, as measured from rasterized captures:
 # light text sits on a 1.000 card or the 0.925 page, dark on 0.274 / 0.198.
 SURFACE_VALUES = {
@@ -158,6 +167,18 @@ _TONES = {
                   A.NSColor.colorWithSRGBRed_green_blue_alpha_(*light, 1),
                   A.NSColor.colorWithSRGBRed_green_blue_alpha_(*dark, 1))
     for role, (light, dark) in TONE_VALUES.items()
+}
+_METERED_TONES = {
+    role: dynamic("metered." + role,
+                  A.NSColor.colorWithSRGBRed_green_blue_alpha_(*light, 1),
+                  A.NSColor.colorWithSRGBRed_green_blue_alpha_(*dark, 1))
+    for role, (light, dark) in METERED_TONE_VALUES.items()
+}
+_METERED_TINTS = {
+    role: dynamic("metered.tint." + role,
+                  A.NSColor.colorWithSRGBRed_green_blue_alpha_(*light, 0.11),
+                  A.NSColor.colorWithSRGBRed_green_blue_alpha_(*dark, 0.18))
+    for role, (light, dark) in METERED_TONE_VALUES.items()
 }
 
 # Soft tinted fills for status pills, alert banners, and highlighted Bento slots.
@@ -349,6 +370,16 @@ def tone(role):
     return _TONES[role]
 
 
+def metered_tone(role):
+    """Dynamic color for pay-as-you-go cost, token, and points semantics."""
+    return _METERED_TONES[role]
+
+
+def metered_tint(role):
+    """Soft dynamic tint matching a metered semantic tone."""
+    return _METERED_TINTS[role]
+
+
 def tone_tint(role):
     """Soft tinted fill matching a semantic tone."""
     return _TONE_TINTS.get(role, _TONE_TINTS["neutral"])
@@ -473,6 +504,12 @@ def _surface_fill_color(role):
         return ISLAND_SURFACE
     if role == "clear":
         return CLEAR
+    if role and role.startswith("metered-"):
+        sub = role[len("metered-"):]
+        if sub.endswith("-tint"):
+            return metered_tint(sub[:-5])
+        if sub in _METERED_TONES:
+            return metered_tone(sub)
     if role and role.endswith("-tint"):
         return tone_tint(role[:-5])
     if role and role.endswith("-dot"):

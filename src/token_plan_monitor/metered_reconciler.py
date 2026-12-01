@@ -1,0 +1,386 @@
+"""Pure reconciliation and aggregation engine for dual-track metered billing.
+
+Combines Track A (official control-plane balances and daily bills) with Track B
+(local proxy events and passive agent log events) using exact ``Decimal`` math.
+No IO, no platform imports.
+"""
+from __future__ import annotations
+
+from collections import defaultdict
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from typing import Iterable, Sequence
+
+from .metered_models import (
+    DailyCostBucket,
+    FxConversionConfig,
+    MeteredAccountConfig,
+    MeteredAccountState,
+    MeteredBalance,
+    MeteredLedgerEvent,
+    MeteredViewState,
+    ModelCostSummary,
+    OfficialDailyBill,
+    TokenUsageBreakdown,
+)
+
+ZERO = Decimal("0")
+DEDUP_WINDOW_SECONDS = 5.0
+
+
+def deduplicate_events(events: Iterable[MeteredLedgerEvent]) -> tuple[MeteredLedgerEvent, ...]:
+    """Deduplicate by ``event_id`` and collapse proxy vs log overlap within ±5s.
+
+    When both ``local_proxy`` and ``local_log`` observe the exact same call
+    (same model, input/output tokens, within ±5 seconds), ``local_proxy`` wins.
+    """
+    by_id: dict[str, MeteredLedgerEvent] = {}
+    for ev in events:
+        existing = by_id.get(ev.event_id)
+        if existing is None or (existing.source != "local_proxy" and ev.source == "local_proxy"):
+            by_id[ev.event_id] = ev
+
+    ordered = sorted(
+        by_id.values(),
+        key=lambda e: (e.timestamp, 0 if e.source == "local_proxy" else 1, e.event_id),
+    )
+
+    kept: list[MeteredLedgerEvent] = []
+    # Track recent proxy signatures: (model_lower, input_tokens, output_tokens) -> [timestamps]
+    proxy_signatures: dict[tuple[str, int, int], list[datetime]] = defaultdict(list)
+
+    for ev in ordered:
+        if ev.source == "local_proxy":
+            sig = (ev.model.lower(), ev.usage.input_tokens, ev.usage.output_tokens)
+            proxy_signatures[sig].append(ev.timestamp)
+            kept.append(ev)
+
+    for ev in ordered:
+        if ev.source == "local_proxy":
+            continue
+        sig = (ev.model.lower(), ev.usage.input_tokens, ev.usage.output_tokens)
+        candidates = proxy_signatures.get(sig, ())
+        overlaps = any(
+            abs((ev.timestamp - ts).total_seconds()) <= DEDUP_WINDOW_SECONDS
+            for ts in candidates
+        )
+        if not overlaps:
+            kept.append(ev)
+
+    kept.sort(key=lambda e: e.timestamp)
+    return tuple(kept)
+
+
+def approx_converted(
+    totals: Sequence[tuple[str, Decimal]] | dict[str, Decimal],
+    fx: FxConversionConfig,
+) -> tuple[str, Decimal] | None:
+    """Compute optional reference FX total (strictly labeled with ``≈`` in UI).
+
+    Returns ``None`` if FX is disabled, totals are empty, or any non-target
+    currency lacks a positive manual rate.
+    """
+    if not fx.enabled or not totals:
+        return None
+    items = totals.items() if isinstance(totals, dict) else totals
+    rates = fx.rate_map()
+    total = ZERO
+    has_non_zero_or_any = False
+    for currency, amount in items:
+        has_non_zero_or_any = True
+        if currency == fx.target_currency:
+            total += amount
+        else:
+            rate = rates.get(currency)
+            if rate is None or rate <= ZERO:
+                return None
+            total += amount * rate
+    if not has_non_zero_or_any:
+        return None
+    return (fx.target_currency, total.quantize(Decimal("0.01")))
+
+
+def build_model_breakdown(
+    events: Iterable[MeteredLedgerEvent],
+    bills: Iterable[OfficialDailyBill],
+    *,
+    month_prefix: str,
+    top_n: int = 4,
+) -> tuple[ModelCostSummary, ...]:
+    """Aggregate monthly model costs and fold tail into ``其他`` with Decimal conservation."""
+    # Group by (currency, model)
+    # Prefer official bill numbers for dates that have official bills, and local events for remaining dates.
+    official_dates_by_currency: set[str] = set()
+    official_model_cost: dict[tuple[str, str], Decimal] = defaultdict(lambda: ZERO)
+    official_model_usage: dict[tuple[str, str], TokenUsageBreakdown] = defaultdict(TokenUsageBreakdown)
+
+    for bill in bills:
+        if not bill.date.startswith(month_prefix):
+            continue
+        official_dates_by_currency.add(f"{bill.date}|{bill.currency}")
+        key = (bill.currency, bill.model)
+        official_model_cost[key] += bill.actual_cost
+        official_model_usage[key] = official_model_usage[key] + bill.usage
+
+    est_model_cost: dict[tuple[str, str], Decimal] = defaultdict(lambda: ZERO)
+    est_model_usage: dict[tuple[str, str], TokenUsageBreakdown] = defaultdict(TokenUsageBreakdown)
+    est_unpriced: set[tuple[str, str]] = set()
+
+    for ev in events:
+        local_date = ev.timestamp.astimezone().strftime("%Y-%m-%d")
+        if not local_date.startswith(month_prefix):
+            continue
+        if f"{local_date}|{ev.currency}" in official_dates_by_currency:
+            continue
+        key = (ev.currency, ev.model)
+        if ev.estimated_cost is not None:
+            est_model_cost[key] += ev.estimated_cost
+        else:
+            est_unpriced.add(key)
+        est_model_usage[key] = est_model_usage[key] + ev.usage
+
+    combined_keys = set(official_model_cost) | set(est_model_cost) | set(est_model_usage)
+    by_currency: dict[str, list[ModelCostSummary]] = defaultdict(list)
+    for currency, model in combined_keys:
+        cost = official_model_cost[(currency, model)] + est_model_cost[(currency, model)]
+        usage = official_model_usage[(currency, model)] + est_model_usage[(currency, model)]
+        by_currency[currency].append(
+            ModelCostSummary(
+                model=model,
+                currency=currency,
+                cost=cost,
+                usage=usage,
+                is_other=False,
+                has_unpriced=(currency, model) in est_unpriced,
+            )
+        )
+
+    result: list[ModelCostSummary] = []
+    for currency in sorted(by_currency):
+        rows = sorted(
+            by_currency[currency],
+            key=lambda r: (r.cost, r.usage.total_tokens, r.model),
+            reverse=True,
+        )
+        head = rows[:top_n]
+        tail = rows[top_n:]
+        result.extend(head)
+        if tail:
+            tail_cost = sum((r.cost for r in tail), ZERO)
+            tail_usage = TokenUsageBreakdown()
+            for r in tail:
+                tail_usage = tail_usage + r.usage
+            result.append(
+                ModelCostSummary(
+                    model="其他",
+                    currency=currency,
+                    cost=tail_cost,
+                    usage=tail_usage,
+                    is_other=True,
+                    has_unpriced=any(r.has_unpriced for r in tail),
+                )
+            )
+    return tuple(result)
+
+
+def reconcile_account(
+    config: MeteredAccountConfig,
+    *,
+    balance: MeteredBalance | None,
+    bills: Iterable[OfficialDailyBill],
+    events: Iterable[MeteredLedgerEvent],
+    status: str = "ok",
+    last_synced_at: datetime | None = None,
+    error: str | None = None,
+    error_category: str | None = None,
+    now: datetime | None = None,
+) -> MeteredAccountState:
+    """Fuse Track A official bills & balance with Track B real-time events for one account."""
+    current_now = (now or datetime.now(UTC)).astimezone()
+    today_str = current_now.strftime("%Y-%m-%d")
+    month_prefix = current_now.strftime("%Y-%m")
+
+    bill_list = [b for b in bills if b.account_id == config.account_id]
+    ev_list = [e for e in deduplicate_events(events) if e.account_id == config.account_id]
+
+    # Group official bills by (date, currency)
+    bill_cost_map: dict[tuple[str, str], Decimal] = defaultdict(lambda: ZERO)
+    bill_usage_map: dict[tuple[str, str], TokenUsageBreakdown] = defaultdict(TokenUsageBreakdown)
+    for bill in bill_list:
+        key = (bill.date, bill.currency)
+        bill_cost_map[key] += bill.actual_cost
+        bill_usage_map[key] = bill_usage_map[key] + bill.usage
+
+    # Group local events by (local_date, currency)
+    ev_cost_map: dict[tuple[str, str], Decimal] = defaultdict(lambda: ZERO)
+    ev_has_priced: set[tuple[str, str]] = set()
+    ev_saved_map: dict[tuple[str, str], Decimal] = defaultdict(lambda: ZERO)
+    ev_usage_map: dict[tuple[str, str], TokenUsageBreakdown] = defaultdict(TokenUsageBreakdown)
+    for ev in ev_list:
+        d_str = ev.timestamp.astimezone().strftime("%Y-%m-%d")
+        key = (d_str, ev.currency)
+        if ev.estimated_cost is not None:
+            ev_cost_map[key] += ev.estimated_cost
+            ev_has_priced.add(key)
+        if ev.cache_saved_cost is not None:
+            ev_saved_map[key] += ev.cache_saved_cost
+        ev_usage_map[key] = ev_usage_map[key] + ev.usage
+
+    all_keys = sorted(set(bill_cost_map) | set(ev_usage_map))
+    buckets: list[DailyCostBucket] = []
+    for d_str, currency in all_keys:
+        has_bill = (d_str, currency) in bill_cost_map
+        has_ev = (d_str, currency) in ev_usage_map
+        official_c = bill_cost_map[(d_str, currency)] if has_bill else None
+        estimated_c = ev_cost_map[(d_str, currency)] if (d_str, currency) in ev_has_priced else None
+
+        if has_bill and has_ev:
+            bucket_status = "reconciled"
+            primary = official_c if official_c is not None else ZERO
+            usage = bill_usage_map[(d_str, currency)]
+            if usage.total_tokens == 0:
+                usage = ev_usage_map[(d_str, currency)]
+        elif has_bill:
+            bucket_status = "official"
+            primary = official_c if official_c is not None else ZERO
+            usage = bill_usage_map[(d_str, currency)]
+        else:
+            bucket_status = "estimated"
+            primary = estimated_c if estimated_c is not None else ZERO
+            usage = ev_usage_map[(d_str, currency)]
+
+        buckets.append(
+            DailyCostBucket(
+                date=d_str,
+                account_id=config.account_id,
+                currency=currency,
+                official_cost=official_c,
+                estimated_cost=estimated_c,
+                primary_cost=primary,
+                cache_saved_cost=ev_saved_map[(d_str, currency)],
+                status=bucket_status,
+                usage=usage,
+            )
+        )
+
+    primary_currency = balance.currency if balance is not None else config.currency
+
+    today_buckets = [b for b in buckets if b.date == today_str]
+    today_primary = [b for b in today_buckets if b.currency == primary_currency] or today_buckets
+    today_cost = sum((b.primary_cost for b in today_primary), ZERO)
+    today_usage = TokenUsageBreakdown()
+    for b in today_buckets:
+        today_usage = today_usage + b.usage
+    today_status = "official" if any(b.status in ("official", "reconciled") for b in today_primary) else "estimated"
+
+    month_buckets = [b for b in buckets if b.date.startswith(month_prefix)]
+    month_primary = [b for b in month_buckets if b.currency == primary_currency] or month_buckets
+    month_cost = sum((b.primary_cost for b in month_primary), ZERO)
+    month_usage = TokenUsageBreakdown()
+    cache_saved_month = ZERO
+    for b in month_buckets:
+        month_usage = month_usage + b.usage
+        if b.currency == primary_currency:
+            cache_saved_month += b.cache_saved_cost
+
+    if any(b.status in ("official", "reconciled") for b in month_primary):
+        if any(b.status == "estimated" for b in month_primary):
+            month_status = "reconciled"
+        else:
+            month_status = "official"
+    else:
+        month_status = "estimated"
+
+    breakdown = build_model_breakdown(ev_list, bill_list, month_prefix=month_prefix, top_n=4)
+
+    return MeteredAccountState(
+        config=config,
+        status=status,
+        balance=balance,
+        today_cost=today_cost,
+        today_status=today_status,
+        month_cost=month_cost,
+        month_status=month_status,
+        month_usage=month_usage,
+        today_usage=today_usage,
+        cache_saved_month=cache_saved_month,
+        model_breakdown=breakdown,
+        daily_buckets=tuple(buckets),
+        last_synced_at=last_synced_at,
+        error=error,
+        error_category=error_category,
+    )
+
+
+def build_view_state(
+    account_states: Sequence[MeteredAccountState],
+    *,
+    events: Iterable[MeteredLedgerEvent] = (),
+    bills: Iterable[OfficialDailyBill] = (),
+    fx_config: FxConversionConfig = FxConversionConfig(),
+    proxy_running: bool = False,
+    proxy_port: int = 18765,
+    proxy_error: str | None = None,
+    log_reader_active: bool = False,
+    revision: int = 0,
+    now: datetime | None = None,
+) -> MeteredViewState:
+    """Assemble the global ``MeteredViewState`` across all configured accounts."""
+    current_now = now or datetime.now(UTC)
+    local_now = current_now.astimezone()
+    today_str = local_now.strftime("%Y-%m-%d")
+    month_prefix = local_now.strftime("%Y-%m")
+
+    deduped = deduplicate_events(events)
+    bill_list = list(bills)
+
+    all_buckets: list[DailyCostBucket] = []
+    for acct in account_states:
+        all_buckets.extend(acct.daily_buckets)
+    all_buckets.sort(key=lambda b: (b.date, b.account_id, b.currency))
+
+    totals_today_map: dict[str, Decimal] = defaultdict(lambda: ZERO)
+    totals_month_map: dict[str, Decimal] = defaultdict(lambda: ZERO)
+    saved_month_map: dict[str, Decimal] = defaultdict(lambda: ZERO)
+    total_tokens_month = 0
+
+    for b in all_buckets:
+        if b.date == today_str:
+            totals_today_map[b.currency] += b.primary_cost
+        if b.date.startswith(month_prefix):
+            totals_month_map[b.currency] += b.primary_cost
+            if b.cache_saved_cost > ZERO:
+                saved_month_map[b.currency] += b.cache_saved_cost
+            total_tokens_month += b.usage.total_tokens
+
+    totals_today = tuple(sorted(totals_today_map.items()))
+    totals_month = tuple(sorted(totals_month_map.items()))
+    cache_saved_month = tuple(sorted(saved_month_map.items()))
+
+    one_min_ago = current_now - timedelta(seconds=60)
+    live_tokens = sum(
+        ev.usage.total_tokens for ev in deduped if ev.timestamp >= one_min_ago
+    )
+
+    model_summaries = build_model_breakdown(deduped, bill_list, month_prefix=month_prefix, top_n=6)
+
+    return MeteredViewState(
+        revision=revision,
+        accounts=tuple(account_states),
+        daily_buckets=tuple(all_buckets),
+        events=deduped,
+        model_summaries=model_summaries,
+        totals_today=totals_today,
+        totals_month=totals_month,
+        approx_today=approx_converted(totals_today, fx_config),
+        approx_month=approx_converted(totals_month, fx_config),
+        cache_saved_month=cache_saved_month,
+        total_tokens_month=total_tokens_month,
+        proxy_running=proxy_running,
+        proxy_port=proxy_port,
+        proxy_error=proxy_error,
+        log_reader_active=log_reader_active,
+        live_tokens_per_min=live_tokens,
+        updated_at=current_now,
+        fx_config=fx_config,
+    )

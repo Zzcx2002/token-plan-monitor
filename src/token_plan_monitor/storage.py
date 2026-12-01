@@ -8,7 +8,7 @@ import sys
 import tempfile
 import threading
 from dataclasses import asdict
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
@@ -25,6 +25,17 @@ from .history import (
     prune,
     should_append,
 )
+from .metered_models import (
+    ACCOUNT_ID_PATTERN,
+    METERED_MAX_EVENTS_PER_MONTH_FILE,
+    METERED_RETENTION_DAYS,
+    METERED_SCHEMA_VERSION,
+    MeteredBalance,
+    MeteredLedgerEvent,
+    MeteredPreferences,
+    OfficialDailyBill,
+)
+from .metered_pricing import ModelPriceRule
 
 from .models import (
     DEFAULT_PROVIDER,
@@ -94,6 +105,9 @@ class Storage:
         self.claude_path = self.data_dir / "claude.json"
         self.models_path = self.data_dir / "models.json"
         self.agents_path = self.data_dir / "agents.json"
+        self.metered_path = self.data_dir / "metered.json"
+        self.metered_pricing_path = self.data_dir / "metered_pricing.json"
+        self.metered_dir = self.data_dir / "metered"
         self._io_lock = threading.RLock()
         # Explicitly select the OS backend: never silently use a plaintext plugin.
         if keyring_backend is None:
@@ -493,6 +507,218 @@ class Storage:
                 self.models_path,
                 {"schema_version": SCHEMA_VERSION, "providers": providers},
             )
+
+    # ------------------------------------------------------------------
+    # Pay-as-you-go (metered) preferences, pricing overrides, ledgers & secrets
+    # ------------------------------------------------------------------
+
+    def load_metered_preferences(self) -> MeteredPreferences:
+        with self._io_lock:
+            value = self._read_json(self.metered_path)
+        if value is None:
+            return MeteredPreferences()
+        if value.get("schema_version") != METERED_SCHEMA_VERSION:
+            return MeteredPreferences()
+        return MeteredPreferences.from_dict(value)
+
+    def save_metered_preferences(self, preferences: MeteredPreferences) -> None:
+        with self._io_lock:
+            self._write_json(self.metered_path, preferences.to_dict())
+
+    def load_pricing_overrides(self) -> tuple[ModelPriceRule, ...]:
+        with self._io_lock:
+            value = self._read_json(self.metered_pricing_path)
+        if value is None or value.get("schema_version") != METERED_SCHEMA_VERSION:
+            return ()
+        raw_rules = value.get("rules")
+        if not isinstance(raw_rules, list):
+            return ()
+        rules: list[ModelPriceRule] = []
+        for item in raw_rules:
+            try:
+                rules.append(ModelPriceRule.from_dict(item))
+            except (KeyError, TypeError, ValueError):
+                continue
+        return tuple(rules)
+
+    def save_pricing_overrides(self, rules: tuple[ModelPriceRule, ...] | list[ModelPriceRule]) -> None:
+        with self._io_lock:
+            self._write_json(
+                self.metered_pricing_path,
+                {
+                    "schema_version": METERED_SCHEMA_VERSION,
+                    "rules": [rule.to_dict() for rule in rules],
+                },
+            )
+
+    def _safe_account_id(self, account_id: str) -> str:
+        clean = (account_id or "").strip()
+        if ACCOUNT_ID_PATTERN.fullmatch(clean) is None:
+            raise ConfigurationError("按量账号 ID 格式无效")
+        return clean
+
+    def _metered_events_dir(self) -> Path:
+        return self.metered_dir / "events"
+
+    def _metered_bills_dir(self) -> Path:
+        return self.metered_dir / "bills"
+
+    def append_metered_event(self, event: MeteredLedgerEvent) -> None:
+        account_id = self._safe_account_id(event.account_id)
+        month_tag = event.timestamp.astimezone(UTC).strftime("%Y-%m")
+        path = self._metered_events_dir() / f"{account_id}.{month_tag}.jsonl"
+        with self._io_lock:
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with path.open("a", encoding="utf-8", newline="\n") as handle:
+                    handle.write(event.to_line() + "\n")
+                    handle.flush()
+            except OSError as exc:
+                raise CacheError(f"无法写入按量计量事件：{path.name}") from exc
+            self._prune_metered_events_if_needed(path, event.timestamp)
+
+    def _prune_metered_events_if_needed(self, path: Path, now: datetime) -> None:
+        try:
+            with path.open("r", encoding="utf-8", errors="replace") as handle:
+                lines = handle.readlines()
+        except OSError:
+            return
+        if len(lines) <= METERED_MAX_EVENTS_PER_MONTH_FILE:
+            return
+        cutoff = now - timedelta(days=METERED_RETENTION_DAYS)
+        kept: list[MeteredLedgerEvent] = []
+        for line in lines:
+            ev = MeteredLedgerEvent.from_line(line)
+            if ev is not None and ev.timestamp >= cutoff:
+                kept.append(ev)
+        kept = kept[-METERED_MAX_EVENTS_PER_MONTH_FILE:]
+        try:
+            descriptor, tmp_name = tempfile.mkstemp(
+                dir=path.parent, prefix=f"{path.name}.", suffix=".tmp"
+            )
+            tmp = Path(tmp_name)
+            try:
+                with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
+                    for ev in kept:
+                        handle.write(ev.to_line() + "\n")
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(tmp, path)
+            except BaseException:
+                tmp.unlink(missing_ok=True)
+                raise
+        except OSError:
+            logger.warning("Could not rotate metered event log %s", path.name)
+
+    def load_metered_events(
+        self,
+        account_id: str | None = None,
+        *,
+        since: datetime | None = None,
+    ) -> list[MeteredLedgerEvent]:
+        events_dir = self._metered_events_dir()
+        with self._io_lock:
+            if not events_dir.is_dir():
+                return []
+            if account_id is not None:
+                safe_id = self._safe_account_id(account_id)
+                paths = sorted(events_dir.glob(f"{safe_id}.*.jsonl"))
+            else:
+                paths = sorted(events_dir.glob("*.jsonl"))
+            rows: list[MeteredLedgerEvent] = []
+            for path in paths:
+                try:
+                    with path.open("r", encoding="utf-8", errors="replace") as handle:
+                        for line in handle:
+                            ev = MeteredLedgerEvent.from_line(line)
+                            if ev is None:
+                                continue
+                            if since is not None and ev.timestamp < since:
+                                continue
+                            rows.append(ev)
+                except OSError:
+                    continue
+        rows.sort(key=lambda e: e.timestamp)
+        return rows
+
+    def save_official_bills(
+        self,
+        account_id: str,
+        bills: tuple[OfficialDailyBill, ...] | list[OfficialDailyBill],
+        *,
+        balance: MeteredBalance | None = None,
+    ) -> None:
+        safe_id = self._safe_account_id(account_id)
+        path = self._metered_bills_dir() / f"{safe_id}.json"
+        payload: dict[str, Any] = {
+            "schema_version": METERED_SCHEMA_VERSION,
+            "account_id": safe_id,
+            "bills": [b.to_dict() for b in bills],
+            "balance": balance.to_dict() if balance is not None else None,
+        }
+        with self._io_lock:
+            self._write_json(path, payload)
+
+    def load_official_bills(
+        self, account_id: str
+    ) -> tuple[list[OfficialDailyBill], MeteredBalance | None]:
+        safe_id = self._safe_account_id(account_id)
+        path = self._metered_bills_dir() / f"{safe_id}.json"
+        with self._io_lock:
+            value = self._read_json(path)
+        if value is None or value.get("schema_version") != METERED_SCHEMA_VERSION:
+            return [], None
+        bills: list[OfficialDailyBill] = []
+        for item in value.get("bills") or []:
+            try:
+                bills.append(OfficialDailyBill.from_dict(item))
+            except (KeyError, TypeError, ValueError):
+                continue
+        balance: MeteredBalance | None = None
+        raw_balance = value.get("balance")
+        if isinstance(raw_balance, dict):
+            try:
+                balance = MeteredBalance.from_dict(raw_balance)
+            except (KeyError, TypeError, ValueError):
+                balance = None
+        return bills, balance
+
+    def load_metered_secret(self, account_id: str, kind: str) -> str | None:
+        safe_id = self._safe_account_id(account_id)
+        if kind not in ("api_key", "access_key_id", "secret_access_key"):
+            raise ConfigurationError("未知的按量凭据类型")
+        username = f"metered:{safe_id}:{kind}"
+        try:
+            value = self._keyring.get_password(KEYRING_SERVICE, username)
+        except Exception as exc:
+            raise ConfigurationError(f"无法读取{self.credential_store_name}") from exc
+        return value.strip() if isinstance(value, str) and value.strip() else None
+
+    def save_metered_secret(self, account_id: str, kind: str, value: str) -> None:
+        safe_id = self._safe_account_id(account_id)
+        if kind not in ("api_key", "access_key_id", "secret_access_key"):
+            raise ConfigurationError("未知的按量凭据类型")
+        secret = (value or "").strip()
+        if not secret:
+            raise ConfigurationError("按量凭据不能为空")
+        username = f"metered:{safe_id}:{kind}"
+        try:
+            self._keyring.set_password(KEYRING_SERVICE, username, secret)
+        except Exception as exc:
+            raise ConfigurationError(f"无法保存到{self.credential_store_name}") from exc
+
+    def delete_metered_secrets(self, account_id: str) -> None:
+        safe_id = self._safe_account_id(account_id)
+        deleter = getattr(self._keyring, "delete_password", None)
+        if not callable(deleter):
+            return
+        for kind in ("api_key", "access_key_id", "secret_access_key"):
+            username = f"metered:{safe_id}:{kind}"
+            try:
+                deleter(KEYRING_SERVICE, username)
+            except Exception:
+                # Missing entry is normal during cleanup.
+                continue
 
     def _read_json(self, path: Path) -> dict[str, Any] | None:
         try:

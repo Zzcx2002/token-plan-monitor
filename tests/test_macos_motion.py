@@ -239,3 +239,52 @@ def test_exit_curve_and_spring_scale_respect_reduced_motion(monkeypatch):
     monkeypatch.setattr(M, "prefers_reduced_motion", lambda: False)
     M.animate_spring_scale(layer)
     assert layer.animationForKey_("motion.spring-scale") is not None
+
+
+def test_metered_motion_helpers_and_views_respect_reduced_motion(monkeypatch):
+    from decimal import Decimal
+    from token_plan_monitor.metered_chart import build_metered_chart
+    from token_plan_monitor.metered_models import DailyCostBucket, TokenUsageBreakdown
+    from token_plan_monitor.macos.metered_views import MeteredChartView, SegmentedPillView
+
+    layer = Quartz.CALayer.layer()
+    layer.setFrame_(F.NSMakeRect(0, 0, 80, 20))
+
+    monkeypatch.setattr(M, "prefers_reduced_motion", lambda: True)
+    M.animate_segment_slide(layer, 0.0, 44.0)
+    M.animate_number_tick(layer, direction=1)
+    M.animate_disclosure_reveal(layer, opening=True)
+    M.animate_error_shake(layer)
+    assert not list(layer.animationKeys() or [])
+
+    pill = SegmentedPillView.alloc().initWithFrame_(F.NSMakeRect(0, 0, 120, 24))
+    pill.set_selected(1, animate=True)
+    assert pill._thumb.layer().animationForKey_("motion.segment-slide") is None
+
+    monkeypatch.setattr(M, "prefers_reduced_motion", lambda: False)
+    M.animate_number_tick(layer, direction=1)
+    assert layer.animationForKey_("motion.number-tick") is not None
+    M.animate_disclosure_reveal(layer, opening=False)
+    assert layer.animationForKey_("motion.disclosure") is not None
+    M.animate_error_shake(layer)
+    assert layer.animationForKey_("motion.shake") is not None
+
+    pill.set_selected(0, animate=True)
+    assert pill._thumb.layer().animationForKey_("motion.segment-slide") is not None
+
+    now = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
+    buckets = (
+        DailyCostBucket(
+            date=now.astimezone().strftime("%Y-%m-%d"),
+            account_id="ds",
+            currency="CNY",
+            estimated_cost=Decimal("2.0"),
+            primary_cost=Decimal("2.0"),
+            status="estimated",
+            usage=TokenUsageBreakdown(100, 50, 100, 0, 0, 1),
+        ),
+    )
+    geom = build_metered_chart(buckets, (), "7d", "cache_rate", 320.0, now=now)
+    chart = MeteredChartView.alloc().initWithFrame_(F.NSMakeRect(0, 0, 360, PLOT_HEIGHT + X_AXIS_HEIGHT))
+    chart.set_chart(geom, animate=True)
+    assert chart.geometry is geom
