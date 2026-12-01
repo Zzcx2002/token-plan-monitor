@@ -15,6 +15,7 @@ from typing import Any, Callable
 import keyring
 from .paths import data_directory
 
+from .agent_activity import AgentPreferences
 from .appearance import AppearancePreferences
 from .history import (
     HISTORY_MAX_ROWS,
@@ -92,6 +93,7 @@ class Storage:
         self.appearance_path = self.data_dir / "appearance.json"
         self.claude_path = self.data_dir / "claude.json"
         self.models_path = self.data_dir / "models.json"
+        self.agents_path = self.data_dir / "agents.json"
         self._io_lock = threading.RLock()
         # Explicitly select the OS backend: never silently use a plaintext plugin.
         if keyring_backend is None:
@@ -126,6 +128,25 @@ class Storage:
     def save_appearance(self, preferences: AppearancePreferences) -> None:
         with self._io_lock:
             self._write_json(self.appearance_path, preferences.to_dict())
+
+    def load_agent_preferences(self) -> AgentPreferences:
+        with self._io_lock:
+            value = self._read_json(self.agents_path)
+        if value is None:
+            return AgentPreferences()
+        try:
+            if value.get("schema_version") != SCHEMA_VERSION:
+                raise ValueError("Incompatible agent preferences")
+            return AgentPreferences.from_dict(value.get("agents"))
+        except (AttributeError, TypeError, ValueError):
+            return AgentPreferences()
+
+    def save_agent_preferences(self, preferences: AgentPreferences) -> None:
+        with self._io_lock:
+            self._write_json(
+                self.agents_path,
+                {"schema_version": SCHEMA_VERSION, "agents": preferences.to_dict()},
+            )
 
     def load_settings(self) -> Settings:
         with self._io_lock:

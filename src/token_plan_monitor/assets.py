@@ -91,7 +91,13 @@ def make_brand_icon(size: int = 256) -> Image.Image:
     return image.resize((size, size), Image.Resampling.LANCZOS)
 
 
-def make_tray_icon(status: str = "ok") -> Image.Image:
+AGENT_ACTIVITY_COLORS = {
+    "running": "#0A84FF",
+    "waiting_approval": "#FF9F0A",
+}
+
+
+def make_tray_icon(status: str = "ok", agent_activity: str = "none") -> Image.Image:
     """Use the application identity with a shape-and-color status badge."""
     image = make_brand_icon(64)
     scale = 4
@@ -125,4 +131,18 @@ def make_tray_icon(status: str = "ok") -> Image.Image:
         )
     badge = badge.resize((22, 22), Image.Resampling.LANCZOS)
     image.alpha_composite(badge, (40, 40))
+
+    agent_color = AGENT_ACTIVITY_COLORS.get(agent_activity)
+    if agent_color is not None:
+        dot_size = 18 * scale
+        dot = Image.new("RGBA", (dot_size, dot_size), (0, 0, 0, 0))
+        dot_draw = ImageDraw.Draw(dot)
+        dot_draw.ellipse((0, 0, dot_size - 1, dot_size - 1), fill="white")
+        dot_inset = 3 * scale
+        dot_draw.ellipse(
+            (dot_inset, dot_inset, dot_size - dot_inset - 1, dot_size - dot_inset - 1),
+            fill=agent_color,
+        )
+        dot = dot.resize((18, 18), Image.Resampling.LANCZOS)
+        image.alpha_composite(dot, (2, 2))
     return image

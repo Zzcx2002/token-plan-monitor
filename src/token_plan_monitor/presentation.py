@@ -2,11 +2,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
+from .agent_presentation import agent_hover_line, agent_menu_lines
 from .alerts import AlertEvent
 from .history_chart import ChartGeometry, ChartSample
 from .models import MonitorViewState, QuotaWindow, WindowTrend, WINDOW_ORDER
 from .trends import MIN_RATE_PERCENT_PER_HOUR
+
+if TYPE_CHECKING:
+    from .agent_activity import AgentActivitySnapshot
 
 WINDOW_LABELS = {"five_hour": "5 小时", "weekly": "每周", "monthly": "每月"}
 STATUS_LABELS = {
@@ -229,7 +234,12 @@ def card_title(state: MonitorViewState) -> str:
     return f"{state.provider_label} · {plan}"
 
 
-def hover_summary(state: MonitorViewState, display: QuotaDisplay | None = None) -> str:
+def hover_summary(
+    state: MonitorViewState,
+    display: QuotaDisplay | None = None,
+    *,
+    agent_snapshot: AgentActivitySnapshot | None = None,
+) -> str:
     display = display or quota_display(state)
     heading = f"{state.provider_label} · {display.status}"
     if display.readings:
@@ -237,16 +247,17 @@ def hover_summary(state: MonitorViewState, display: QuotaDisplay | None = None) 
             f"{WINDOW_LABELS[row.kind]} 剩余 {row.value}{' ' + row.risk if row.risk else ''}"
             for row in display.readings
         )
-        return f"{heading}\n{detail}\n{display.updated}"
-    if state.status == "unconfigured":
-        detail = "打开设置以查询容量"
+        text = f"{heading}\n{detail}\n{display.updated}"
+    elif state.status == "unconfigured":
+        text = f"{heading}\n打开设置以查询容量"
     elif state.is_refreshing:
-        detail = "正在获取最新容量"
+        text = f"{heading}\n正在获取最新容量"
     elif state.status == "error":
-        detail = "可右键重试或打开详情"
+        text = f"{heading}\n可右键重试或打开详情"
     else:
-        detail = "尚未获取容量数据"
-    return f"{heading}\n{detail}"
+        text = f"{heading}\n尚未获取容量数据"
+    agent_line = agent_hover_line(agent_snapshot)
+    return f"{text}\n{agent_line}" if agent_line else text
 
 
 def truncate_utf16(text: str, max_units: int = 127) -> str:
@@ -256,8 +267,13 @@ def truncate_utf16(text: str, max_units: int = 127) -> str:
     return encoded[: max_units * 2].decode("utf-16-le", errors="ignore")
 
 
-def tray_tooltip(state: MonitorViewState, display: QuotaDisplay | None = None) -> str:
-    return truncate_utf16(hover_summary(state, display))
+def tray_tooltip(
+    state: MonitorViewState,
+    display: QuotaDisplay | None = None,
+    *,
+    agent_snapshot: AgentActivitySnapshot | None = None,
+) -> str:
+    return truncate_utf16(hover_summary(state, display, agent_snapshot=agent_snapshot))
 
 
 def menu_context_line(state: MonitorViewState, display: QuotaDisplay | None = None) -> str:
@@ -275,9 +291,15 @@ def menu_window_line(row: QuotaReading) -> str:
     return " · ".join(parts)
 
 
-def menu_lines(state: MonitorViewState) -> tuple[str, ...]:
+def menu_lines(
+    state: MonitorViewState,
+    *,
+    agent_snapshot: AgentActivitySnapshot | None = None,
+) -> tuple[str, ...]:
     display = quota_display(state)
-    return (menu_context_line(state, display), *(menu_window_line(row) for row in display.readings))
+    lines = [menu_context_line(state, display), *(menu_window_line(row) for row in display.readings)]
+    lines.extend(agent_menu_lines(agent_snapshot))
+    return tuple(lines)
 
 
 def format_datetime(value: datetime) -> str:

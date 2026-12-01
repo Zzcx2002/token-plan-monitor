@@ -161,6 +161,9 @@ def _run_windows_self_check() -> int:
 
 
 def main() -> None:
+    if len(sys.argv) >= 2 and sys.argv[1] == "agent-hook":
+        from .agent_hooks import handle_hook_cli
+        raise SystemExit(handle_hook_cli(sys.argv[2:]))
     if sys.platform == "win32" and "--self-check" in sys.argv:
         raise SystemExit(_run_windows_self_check())
     if sys.platform == "darwin" and ("--preview" in sys.argv or "--smoke-test" in sys.argv):

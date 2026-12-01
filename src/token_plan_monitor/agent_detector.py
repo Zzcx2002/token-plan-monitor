@@ -1,0 +1,329 @@
+"""Cross-platform local process scanner and smoothed activity tracker for AI agents.
+
+Uses stdlib only:
+- macOS: ``ps -eo pid=,ppid=,pcpu=,comm=,args=`` with a 1.5s timeout.
+- Windows: Win32 ``CreateToolhelp32Snapshot`` / ``Process32FirstW`` via ctypes
+  (zero console flash, millisecond latency).
+"""
+from __future__ import annotations
+
+import ctypes
+import ctypes.wintypes as wintypes
+import logging
+import os
+import subprocess
+import sys
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Iterable
+
+from .agent_activity import (
+    AGENT_CATALOG_BY_ID,
+    AgentCatalogEntry,
+    AgentPreferences,
+    AgentSession,
+    CustomAgentSpec,
+)
+
+logger = logging.getLogger(__name__)
+
+_INTERPRETER_NAMES = frozenset(("node", "nodejs", "bun", "deno", "python", "python3", "uv", "npx", "pnpm"))
+_IGNORED_BINARIES = frozenset((
+    "rg", "grep", "egrep", "fgrep", "ps", "top", "htop", "pgrep", "pkill",
+    "git", "vim", "nvim", "vi", "nano", "less", "more", "cat", "tail", "head",
+    "sed", "awk", "find", "ls", "zsh", "bash", "sh", "fish", "tmux", "screen",
+    "tokenplanmonitor", "token-plan-monitor", "token_plan_monitor",
+))
+
+
+@dataclass(frozen=True)
+class ProcessSample:
+    """One OS process observation."""
+
+    pid: int
+    ppid: int
+    cpu_percent: float
+    comm: str
+    args: str = ""
+
+
+def _extract_comm_from_args(args: str) -> str:
+    """Extract executable path/name from ``ps`` ``args=`` even when paths contain spaces."""
+    lower = args.lower()
+    marker = ".app/contents/macos/"
+    idx = lower.find(marker)
+    if idx != -1:
+        after = idx + len(marker)
+        tail = args[after:]
+        flag_pos = tail.find(" -")
+        exe_part = tail[:flag_pos] if flag_pos != -1 else tail
+        return exe_part.strip() or args[:after].strip()
+    return args.split(None, 1)[0] if args else ""
+
+
+def parse_ps_output(output: str, *, exclude_pid: int | None = None) -> list[ProcessSample]:
+    """Parse ``ps -eo pid=,ppid=,pcpu=,args=`` output safely."""
+    samples: list[ProcessSample] = []
+    for line in output.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        parts = stripped.split(None, 3)
+        if len(parts) < 4:
+            continue
+        try:
+            pid = int(parts[0])
+            ppid = int(parts[1])
+            cpu = float(parts[2].replace(",", "."))
+        except ValueError:
+            continue
+        if pid <= 0 or (exclude_pid is not None and pid == exclude_pid):
+            continue
+        args = parts[3]
+        comm = _extract_comm_from_args(args)
+        samples.append(ProcessSample(pid=pid, ppid=ppid, cpu_percent=max(0.0, cpu), comm=comm, args=args))
+    return samples
+
+
+def sample_processes_macos() -> list[ProcessSample]:
+    """Sample local processes on macOS via ``ps``."""
+    try:
+        proc = subprocess.run(
+            ["ps", "-eo", "pid=,ppid=,pcpu=,args="],
+            capture_output=True,
+            text=True,
+            timeout=1.5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if proc.returncode != 0:
+        return []
+    return parse_ps_output(proc.stdout, exclude_pid=os.getpid())
+
+
+def sample_processes_windows() -> list[ProcessSample]:
+    """Sample local processes on Windows via Win32 Toolhelp32 snapshot."""
+    if sys.platform != "win32":
+        return []
+
+    TH32CS_SNAPPROCESS = 0x00000002
+    INVALID_HANDLE = wintypes.HANDLE(-1).value
+
+    class PROCESSENTRY32W(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD),
+            ("cntUsage", wintypes.DWORD),
+            ("th32ProcessID", wintypes.DWORD),
+            ("th32DefaultHeapID", ctypes.c_void_p),
+            ("th32ModuleID", wintypes.DWORD),
+            ("cntThreads", wintypes.DWORD),
+            ("th32ParentProcessID", wintypes.DWORD),
+            ("pcPriClassBase", wintypes.LONG),
+            ("dwFlags", wintypes.DWORD),
+            ("szExeFile", wintypes.WCHAR * 260),
+        ]
+
+    kernel32 = ctypes.windll.kernel32
+    kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+    kernel32.Process32FirstW.restype = wintypes.BOOL
+    kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+    kernel32.Process32NextW.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    handle = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+    if handle == INVALID_HANDLE:
+        return []
+
+    own_pid = os.getpid()
+    samples: list[ProcessSample] = []
+    try:
+        entry = PROCESSENTRY32W()
+        entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+        ok = kernel32.Process32FirstW(handle, ctypes.byref(entry))
+        while ok:
+            pid = int(entry.th32ProcessID)
+            if pid > 0 and pid != own_pid:
+                exe = str(entry.szExeFile)
+                samples.append(
+                    ProcessSample(
+                        pid=pid,
+                        ppid=int(entry.th32ParentProcessID),
+                        cpu_percent=0.0,
+                        comm=exe,
+                        args=exe,
+                    )
+                )
+            ok = kernel32.Process32NextW(handle, ctypes.byref(entry))
+    finally:
+        kernel32.CloseHandle(handle)
+    return samples
+
+
+def sample_processes(platform: str | None = None) -> list[ProcessSample]:
+    target = platform or sys.platform
+    if target == "darwin":
+        return sample_processes_macos()
+    if target == "win32":
+        return sample_processes_windows()
+    return []
+
+
+def _normalize_exe_name(comm: str) -> str:
+    raw = (comm or "").strip().replace("\\", "/")
+    base = Path(raw).name.lower() if raw else ""
+    if base.endswith(".exe"):
+        base = base[:-4]
+    return base
+
+
+def _is_self_process(args_lower: str) -> bool:
+    return (
+        "token_plan_monitor" in args_lower
+        or "token-plan-monitor" in args_lower
+        or "tokenplanmonitor" in args_lower
+    )
+
+
+def _match_entry(
+    sample: ProcessSample,
+    exe: str,
+    args_lower: str,
+    entry: AgentCatalogEntry,
+) -> bool:
+    if exe in entry.process_names:
+        if exe.startswith("language_server_"):
+            return "antigravity" in args_lower or "agy" in args_lower
+        return True
+    if exe in _INTERPRETER_NAMES:
+        tokens = args_lower.split()
+        for token in tokens[1:4]:
+            token_base = _normalize_exe_name(token)
+            if token_base in entry.process_names:
+                return True
+            if any(marker in token for marker in entry.arg_markers):
+                return True
+    if entry.is_ide_host and any(marker in args_lower for marker in entry.arg_markers if ".app" in marker):
+        # Match main macOS app bundle helper / renderer only when binary matches or is helper
+        if exe == entry.agent_id or exe in entry.process_names:
+            return True
+    return False
+
+
+def match_process(
+    sample: ProcessSample,
+    enabled_entries: Iterable[AgentCatalogEntry],
+    custom_specs: Iterable[CustomAgentSpec],
+) -> tuple[str, str, float, bool] | None:
+    """Return ``(agent_id, label, cpu_threshold, is_ide_host)`` or None."""
+    exe = _normalize_exe_name(sample.comm)
+    if not exe or exe in _IGNORED_BINARIES:
+        return None
+    args_lower = (sample.args or sample.comm).lower()
+    if _is_self_process(args_lower):
+        return None
+
+    for entry in enabled_entries:
+        if _match_entry(sample, exe, args_lower, entry):
+            return entry.agent_id, entry.label, entry.cpu_active_threshold, entry.is_ide_host
+
+    for spec in custom_specs:
+        pat = spec.pattern.lower()
+        if exe == pat or exe.startswith(pat + "-") or (exe in _INTERPRETER_NAMES and pat in args_lower):
+            return spec.agent_id, spec.label, 3.5, False
+    return None
+
+
+@dataclass
+class _PidActivityState:
+    ema_cpu: float = 0.0
+    active_streak: int = 0
+    quiet_streak: int = 0
+    is_active: bool = False
+
+
+class ProcessActivityTracker:
+    """Two-sample smoothed EMA tracker converting raw processes into ``AgentSession``s."""
+
+    def __init__(self) -> None:
+        self._pids: dict[int, _PidActivityState] = {}
+
+    def evaluate(
+        self,
+        samples: Iterable[ProcessSample],
+        prefs: AgentPreferences,
+        now: datetime,
+    ) -> tuple[list[AgentSession], set[int]]:
+        sample_list = list(samples)
+        alive_pids = {s.pid for s in sample_list}
+
+        if not prefs.enabled:
+            self._pids.clear()
+            return [], alive_pids
+
+        enabled_entries = [
+            AGENT_CATALOG_BY_ID[agent_id]
+            for agent_id in prefs.enabled_agents
+            if agent_id in AGENT_CATALOG_BY_ID
+        ]
+
+        # Collapse multiple processes belonging to one IDE host (e.g. Antigravity
+        # helper + language_server) by choosing the highest-activity match.
+        best_per_agent_key: dict[str, tuple[AgentSession, float]] = {}
+        seen_matched_pids: set[int] = set()
+
+        for sample in sample_list:
+            matched = match_process(sample, enabled_entries, prefs.custom_agents)
+            if matched is None:
+                continue
+            agent_id, label, threshold, is_ide_host = matched
+            seen_matched_pids.add(sample.pid)
+
+            state = self._pids.get(sample.pid)
+            if state is None:
+                state = _PidActivityState(ema_cpu=sample.cpu_percent)
+                self._pids[sample.pid] = state
+            else:
+                state.ema_cpu = 0.6 * sample.cpu_percent + 0.4 * state.ema_cpu
+
+            if state.ema_cpu >= threshold:
+                state.active_streak += 1
+                state.quiet_streak = 0
+                if state.active_streak >= 2:
+                    state.is_active = True
+            else:
+                state.quiet_streak += 1
+                state.active_streak = 0
+                if state.quiet_streak >= 2:
+                    state.is_active = False
+
+            phase = "running" if state.is_active else "idle"
+            source = "process_active" if state.is_active else "process"
+            detail = "进程活跃" if state.is_active else "进程待机"
+            session_key = f"proc:{agent_id}" if is_ide_host else f"proc:{agent_id}:{sample.pid}"
+            candidate = AgentSession(
+                agent_id=agent_id,
+                label=label,
+                phase=phase,
+                source=source,
+                session_key=session_key,
+                detail=detail,
+                updated_at=now,
+                pid=sample.pid,
+            )
+            existing = best_per_agent_key.get(session_key)
+            if existing is None or (
+                (phase == "running" and existing[0].phase != "running")
+                or (phase == existing[0].phase and state.ema_cpu > existing[1])
+            ):
+                best_per_agent_key[session_key] = (candidate, state.ema_cpu)
+
+        for stale_pid in list(self._pids):
+            if stale_pid not in seen_matched_pids:
+                del self._pids[stale_pid]
+
+        return [pair[0] for pair in best_per_agent_key.values()], alive_pids
