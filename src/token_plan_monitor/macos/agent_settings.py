@@ -1,0 +1,214 @@
+"""Agent monitoring & hook configuration settings page for macOS."""
+from __future__ import annotations
+
+import AppKit as A
+import Foundation as F
+
+from ..agent_activity import (
+    AGENT_CATALOG,
+    AgentPreferences,
+    format_custom_patterns,
+    parse_custom_patterns,
+)
+from ..agent_hooks import (
+    apply_claude_hook_install,
+    codex_hook_snippet,
+    default_hook_command,
+    generic_hook_guide,
+    inspect_claude_hooks,
+    plan_claude_hook_install,
+    remove_claude_hook_install,
+)
+from ..models import QueryError
+from . import theme as T
+from .widgets import (
+    SECONDARY,
+    _stretch,
+    button,
+    checkbox,
+    end_group,
+    form_row,
+    group_title,
+    stretch_label,
+    text_label,
+)
+
+
+class AgentSettingsMixin:
+    def _build_agents_page(self):
+        body, width, field_width = self.settings_document("agents")
+        prefs = getattr(self, "agent_preferences", None) or self.storage.load_agent_preferences()
+
+        y = group_title(body, "运行提示载体", T.GUTTER, field_width)
+        start = y
+        self.agent_enabled_btn, y = checkbox(
+            body, "启用本机 AI Agent 运行状态提示", prefs.enabled, y + T.CARD_PAD, field_width)
+        self.agent_card_btn, y = checkbox(
+            body, "在桌面额度卡片内显示紧凑 Agent 状态条", prefs.show_on_card, y, field_width)
+        self.agent_island_btn, y = checkbox(
+            body, "显示独立悬浮胶囊（灵动岛样式，有活跃 Agent 时浮现）",
+            prefs.show_floating_island, y, field_width)
+        self.agent_island_idle_btn, y = checkbox(
+            body, "待机时也保持显示悬浮胶囊", prefs.island_show_idle, y, field_width)
+        y = end_group(body, start, y, width)
+
+        y = group_title(body, "任务状态通知", y, field_width)
+        start = y
+        self.agent_notify_complete_btn, y = checkbox(
+            body, "Agent 完成任务或结束长运行后发送通知",
+            prefs.notify_on_complete, y + T.CARD_PAD, field_width)
+        self.agent_notify_approval_btn, y = checkbox(
+            body, "Agent 等待权限确认/审批时提醒",
+            prefs.notify_on_approval, y, field_width)
+        y = end_group(body, start, y, width)
+
+        y = group_title(body, "监控的 Agent", y, field_width)
+        start = y
+        y += T.CARD_PAD
+        self.agent_catalog_buttons = {}
+        order = []
+        for entry in AGENT_CATALOG:
+            btn, y = checkbox(
+                body, entry.label, entry.agent_id in prefs.enabled_agents, y, field_width,
+            )
+            self.agent_catalog_buttons[entry.agent_id] = btn
+            order.append(btn)
+        y += 4
+        y, self.fields["agent_custom"], self.field_wells["agent_custom"] = form_row(
+            body, "自定义进程关键字（逗号分隔，例如 aider, goose）",
+            format_custom_patterns(prefs.custom_agents), False, y, field_width)
+        y = end_group(body, start, y + T.ROW_GAP, width)
+
+        y = group_title(body, "Hook 精确状态接入（可选）", y, field_width)
+        start = y
+        y += T.CARD_PAD
+        settings_path, _ = self.resolve_claude_paths()
+        installed = inspect_claude_hooks(settings_path)
+        status_text = (
+            "Claude Code Hook：已接入（可实时识别思考 / 工具执行 / 等待确认 / 完成）"
+            if installed
+            else "Claude Code Hook：未接入（当前通过本机进程活跃度兜底检测）"
+        )
+        self.agent_hook_status_label = _stretch(text_label(
+            body, status_text, T.PAGE_INSET, y, field_width,
+            role="detail", color=T.tone("ok") if installed else SECONDARY,
+        ))
+        y += self.agent_hook_status_label.frame().size.height + T.ROW_GAP
+
+        self.agent_install_hook_btn = button(
+            body, "重新写入 Hook…" if installed else "配置 Claude Code Hook…",
+            T.PAGE_INSET, y, 168, self.actions, "install-claude-hook",
+        )
+        self.agent_remove_hook_btn = button(
+            body, "移除 Hook", T.PAGE_INSET + 178, y, 92,
+            self.actions, "remove-claude-hook",
+        )
+        self.agent_remove_hook_btn.setEnabled_(installed)
+        self.agent_copy_hook_btn = button(
+            body, "复制 Codex / 通用接入命令", T.PAGE_INSET + 278, y,
+            max(130, field_width - 278), self.actions, "copy-agent-hook",
+        )
+        y += T.BUTTON_HEIGHT + T.ROW_GAP
+        agent_mon = getattr(self, "agent_monitor", None)
+        y += stretch_label(
+            body,
+            generic_hook_guide(getattr(agent_mon, "state_dir", None)),
+            y, field_width, role="caption", color=SECONDARY,
+        )
+        y = end_group(body, start, y + T.ROW_GAP, width)
+
+        body.setFrameSize_(F.NSMakeSize(width, y))
+        self.settings_key_order["agents"] = [
+            self.agent_enabled_btn, self.agent_card_btn,
+            self.agent_island_btn, self.agent_island_idle_btn,
+            self.agent_notify_complete_btn, self.agent_notify_approval_btn,
+            *order, self.fields["agent_custom"],
+            self.agent_install_hook_btn, self.agent_remove_hook_btn, self.agent_copy_hook_btn,
+        ]
+
+    def save_agent_preferences(self):
+        try:
+            custom_specs = parse_custom_patterns(str(self.fields["agent_custom"].stringValue()))
+            enabled_agents = tuple(
+                entry.agent_id
+                for entry in AGENT_CATALOG
+                if self.agent_catalog_buttons[entry.agent_id].state() == A.NSControlStateValueOn
+            )
+            current = getattr(self, "agent_preferences", None) or self.storage.load_agent_preferences()
+            next_prefs = AgentPreferences(
+                enabled=self.agent_enabled_btn.state() == A.NSControlStateValueOn,
+                show_on_card=self.agent_card_btn.state() == A.NSControlStateValueOn,
+                show_floating_island=self.agent_island_btn.state() == A.NSControlStateValueOn,
+                island_show_idle=self.agent_island_idle_btn.state() == A.NSControlStateValueOn,
+                island_x=current.island_x,
+                island_y=current.island_y,
+                notify_on_complete=self.agent_notify_complete_btn.state() == A.NSControlStateValueOn,
+                notify_on_approval=self.agent_notify_approval_btn.state() == A.NSControlStateValueOn,
+                notify_cooldown_seconds=current.notify_cooldown_seconds,
+                enabled_agents=enabled_agents,
+                custom_agents=custom_specs,
+            )
+            self.storage.save_agent_preferences(next_prefs)
+            self.agent_preferences = next_prefs
+            if hasattr(self, "agent_monitor") and self.agent_monitor is not None:
+                self.agent_monitor.update_preferences(next_prefs)
+            if (next_prefs.notify_on_complete or next_prefs.notify_on_approval) and next_prefs.enabled:
+                self.notifier.request_authorization()
+            self.render_agents(self.agent_snapshot)
+        except ValueError as exc:
+            self.show_form_message(str(exc))
+            self.focus_settings_field("agent_custom", shake=True)
+            return
+        except QueryError as exc:
+            self.show_form_message(exc.message)
+            return
+        self.show_form_message("Agent 监控配置已保存", "ok")
+
+    def install_claude_hook_action(self):
+        settings_path, _ = self.resolve_claude_paths()
+        command = default_hook_command("claude_code")
+        preview = plan_claude_hook_install(settings_path, command)
+        if not self.confirm_claude_write(preview):
+            return
+        try:
+            backup = apply_claude_hook_install(settings_path, command)
+        except Exception as exc:
+            self.show_form_message(getattr(exc, "message", str(exc)))
+            return
+        self._refresh_agent_hook_status()
+        msg = "Claude Code Hook 已写入" + (f"（原文件已备份至 {backup.name}）" if backup else "")
+        self.show_form_message(msg, "ok")
+
+    def remove_claude_hook_action(self):
+        settings_path, _ = self.resolve_claude_paths()
+        try:
+            backup = remove_claude_hook_install(settings_path)
+        except Exception as exc:
+            self.show_form_message(getattr(exc, "message", str(exc)))
+            return
+        self._refresh_agent_hook_status()
+        if backup is None:
+            self.show_form_message("未发现本工具写入的 Claude Code Hook", "neutral")
+        else:
+            self.show_form_message(f"已移除 Claude Code Hook（备份：{backup.name}）", "ok")
+
+    def copy_agent_hook_action(self):
+        agent_mon = getattr(self, "agent_monitor", None)
+        text = codex_hook_snippet() + "\n\n" + generic_hook_guide(getattr(agent_mon, "state_dir", None))
+        pb = A.NSPasteboard.generalPasteboard()
+        pb.clearContents()
+        pb.setString_forType_(text, A.NSPasteboardTypeString)
+        self.show_form_message("已复制 Codex / 通用 Hook 接入命令到剪贴板", "ok")
+
+    def _refresh_agent_hook_status(self):
+        if not hasattr(self, "agent_hook_status_label"):
+            return
+        settings_path, _ = self.resolve_claude_paths()
+        installed = inspect_claude_hooks(settings_path)
+        self.agent_hook_status_label.setStringValue_(
+            "Claude Code Hook：已接入（可实时识别思考 / 工具执行 / 等待确认 / 完成）"
+            if installed else "Claude Code Hook：未接入（当前通过本机进程活跃度兜底检测）"
+        )
+        self.agent_hook_status_label.setTextColor_(T.tone("ok") if installed else SECONDARY)
+        self.agent_install_hook_btn.setTitle_("重新写入 Hook…" if installed else "配置 Claude Code Hook…")
+        self.agent_remove_hook_btn.setEnabled_(installed)

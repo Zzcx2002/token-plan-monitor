@@ -19,10 +19,12 @@ from ..models import DEFAULT_PROVIDER
 from ..presentation import hover_summary, menu_lines, quota_display
 from ..providers import get_provider
 from .agent_island import AgentIslandMixin
+from .agent_settings import AgentSettingsMixin
 from .card_window import CardWindowMixin
 from .claude_settings import ClaudeSettingsMixin
 from .details_window import DetailsWindowMixin
 from .history_window import HistoryWindowMixin
+from .metered_settings import MeteredSettingsMixin
 from .notifications import MacNotifier
 from .settings_window import SettingsWindowMixin
 from .widgets import (
@@ -186,6 +188,8 @@ class MonitorUI(
     HistoryWindowMixin,
     CardWindowMixin,
     SettingsWindowMixin,
+    AgentSettingsMixin,
+    MeteredSettingsMixin,
     ClaudeSettingsMixin,
 ):
     def __init__(self, monitor, storage, *, agent_monitor=None, metered_monitor=None):

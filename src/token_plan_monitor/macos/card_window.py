@@ -255,119 +255,147 @@ class CardWindowMixin:
             return
         had_values = hasattr(self, "card_values")
         if not had_values:
-            effect = A.NSVisualEffectView.alloc().initWithFrame_(self.card_view.bounds())
-            effect.setAutoresizingMask_(A.NSViewWidthSizable | A.NSViewHeightSizable)
-            effect.setMaterial_(A.NSVisualEffectMaterialPopover)
-            effect.setBlendingMode_(A.NSVisualEffectBlendingModeBehindWindow)
-            effect.setWantsLayer_(True)
-            effect.layer().setCornerRadius_(T.RADIUS_HUD)
-            effect.layer().setCornerCurve_(T.CORNER_CURVE)
-            effect.layer().setMasksToBounds_(True)
-            effect.layer().setBorderWidth_(0.0)
-            self.card_view.addSubview_(effect)
-            self.materials = [effect]
-            self.card_title = text_label(self.card_view, "", 16, 11, 160,
-                                          role="kind", bold=True)
-            self.card_title.setMaximumNumberOfLines_(1)
-            self.card_title.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
-            self.card_status_pill = StatusPill.alloc().initWithFrame_(rect(200, 11, 80, 20))
-            self.card_view.addSubview_(self.card_status_pill)
-            self.card_status = self.card_status_pill._label
-            self.card_empty_slot = T.surface(
-                self.card_view, 16, 40, 288, 68, fill="slot", corner=T.RADIUS_BENTO,
-                behind=False)
-            self.card_empty_slot.setAccessibilityElement_(False)
-            self.card_slots = {}
-            self.card_bars = {}
-            self.card_titles, self.card_values, self.card_risks, self.card_rings = {}, {}, {}, {}
-            for i, kind in enumerate(WINDOW_ORDER):
-                x = 14 + i * 100
-                slot = T.surface(self.card_view, x, 34, 94, 60, fill="slot",
-                                 corner=T.RADIUS_BENTO, behind=False)
-                slot.setAccessibilityElement_(False)
-                self.card_slots[kind] = slot
-                self.card_titles[kind] = text_label(self.card_view, "", x + 8, 38, 80,
-                                                    role="caption", color=SECONDARY)
-                ring = QuotaRing.alloc().initWithFrame_(rect(x, 51, CARD_RING_SIZE, CARD_RING_SIZE))
-                ring.setHidden_(True)
-                self.card_rings[kind] = ring
-                self.card_view.addSubview_(ring)
-                self.card_values[kind] = text_label(self.card_view, "—", x + 8, 51, 80,
-                                                    role="metric", bold=True,
-                                                    numeric=True)
-                self.card_values[kind].setAccessibilityLabel_(f"{WINDOW_LABELS[kind]}剩余容量")
-                bar = QuotaBar.alloc().initWithFrame_(rect(x + 8, 75, 80, CARD_BAR_HEIGHT))
-                bar.setAccessibilityElement_(False)
-                self.card_bars[kind] = bar
-                self.card_view.addSubview_(bar)
-                self.card_risks[kind] = text_label(self.card_view, "", x + 8, 82, 80, role="caption")
-            metric = self.card_values[WINDOW_ORDER[0]]
-            self.card_metric_font = metric.font()
-            self.card_metric_height = metric.frame().size.height
-            self.card_ring_font = T.metric_sized(RING_CARD_FONTS.value)
-            self.card_percent_font = T.metric_sized(RING_CARD_PERCENT_SIZE)
-            self.card_ring_alignment = A.NSMutableParagraphStyle.alloc().init()
-            self.card_ring_alignment.setAlignment_(A.NSTextAlignmentCenter)
-            while (self.ring_card_value("100.0%", TEXT).size().width > RING_CARD_VALUE_WIDTH
-                   and self.card_ring_font.pointSize() > 1):
-                self.card_ring_font = T.metric_sized(self.card_ring_font.pointSize() - 0.5)
-            self.card_empty = text_label(self.card_view, "", 24, 57, 272, role="body", color=SECONDARY)
-            self.card_empty.setAlignment_(A.NSTextAlignmentCenter)
-            self.card_updated = text_label(self.card_view, "", 16, 108, 220,
-                                           role="caption", color=SECONDARY, numeric=True)
-            self.card_refresh_button = button(
-                self.card_view, "", 304, 116, 32, self.actions, "refresh",
-                key="\r", view_type=CardRefreshButton,
+            self._ensure_card_subviews()
+        if self._sync_card_mode(had_values):
+            return
+        display = self.display
+        use_rings = self.quota_style == "ring"
+        animate_data = had_values and self.card.isVisible() and not M.prefers_reduced_motion()
+        tone_role = self._render_card_header(display, use_rings)
+        self._render_card_slots(display, use_rings, animate_data)
+        self._render_card_footer_and_agents(display, use_rings, had_values, tone_role)
+
+    def _ensure_card_subviews(self):
+        effect = A.NSVisualEffectView.alloc().initWithFrame_(self.card_view.bounds())
+        effect.setAutoresizingMask_(A.NSViewWidthSizable | A.NSViewHeightSizable)
+        effect.setMaterial_(A.NSVisualEffectMaterialPopover)
+        effect.setBlendingMode_(A.NSVisualEffectBlendingModeBehindWindow)
+        effect.setWantsLayer_(True)
+        effect.layer().setCornerRadius_(T.RADIUS_HUD)
+        effect.layer().setCornerCurve_(T.CORNER_CURVE)
+        effect.layer().setMasksToBounds_(True)
+        effect.layer().setBorderWidth_(0.0)
+        self.card_view.addSubview_(effect)
+        self.materials = [effect]
+        self.card_title = text_label(self.card_view, "", 16, 11, 160, role="kind", bold=True)
+        self.card_title.setMaximumNumberOfLines_(1)
+        self.card_title.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
+        self.card_status_pill = StatusPill.alloc().initWithFrame_(rect(200, 11, 80, 20))
+        self.card_view.addSubview_(self.card_status_pill)
+        self.card_status = self.card_status_pill._label
+        self.card_empty_slot = T.surface(
+            self.card_view, 16, 40, 288, 68, fill="slot", corner=T.RADIUS_BENTO, behind=False
+        )
+        self.card_empty_slot.setAccessibilityElement_(False)
+        self.card_slots, self.card_bars = {}, {}
+        self.card_titles, self.card_values, self.card_risks, self.card_rings = {}, {}, {}, {}
+        for i, kind in enumerate(WINDOW_ORDER):
+            x = 14 + i * 100
+            slot = T.surface(
+                self.card_view, x, 34, 94, 60, fill="slot", corner=T.RADIUS_BENTO, behind=False
             )
-            self.card_refresh_image = A.NSImage.imageWithSystemSymbolName_accessibilityDescription_(
-                "arrow.clockwise", "立即刷新")
-            icon = A.NSImageSymbolConfiguration.configurationWithPointSize_weight_(
-                RING_CARD_FONTS.icon, A.NSFontWeightMedium)
-            self.card_ring_refresh_image = self.card_refresh_image.imageWithSymbolConfiguration_(icon)
-            self.card_default_fonts = tuple(view.font() for view in (
-                self.card_title, self.card_status, self.card_updated, self.card_refresh_button))
-            self.card_default_heights = tuple(view.frame().size.height for view in (
-                self.card_title, self.card_status, self.card_titles[WINDOW_ORDER[0]], self.card_updated))
-            self.card_refresh_button.setImagePosition_(A.NSImageOnly)
-            self.card_refresh_button.setAccessibilityLabel_("立即刷新")
-            self.card_refresh_button.setToolTip_("立即刷新")
-            self.card.setInitialFirstResponder_(self.card_refresh_button)
-            self.card_agent_strip = AgentStripView.alloc().initWithFrame_(rect(14, 100, 320, 24))
-            self.card_agent_strip.setHidden_(True)
-            self.card_view.addSubview_(self.card_agent_strip)
-            self.card_mode_pill = SegmentedPillView.alloc().initWithFrame_(rect(160, 10, 84, 20))
-            self.card_mode_pill.configure(
-                ("套餐", "按量"), 0,
-                lambda idx: self.set_view_mode("metered" if idx == 1 else "plan"),
+            slot.setAccessibilityElement_(False)
+            self.card_slots[kind] = slot
+            self.card_titles[kind] = text_label(
+                self.card_view, "", x + 8, 38, 80, role="caption", color=SECONDARY
             )
-            self.card_mode_pill.setHidden_(True)
-            self.card_view.addSubview_(self.card_mode_pill)
-            self._card_metered_prev_values = {}
-            self.card_metered_slots = []
-            self.card_metered_titles = []
-            self.card_metered_values = []
-            self.card_metered_subs = []
-            self.card_metered_bars = []
-            for idx in range(3):
-                slot = T.surface(self.card_view, 14 + idx * 100, 34, 94, 60, fill="slot",
-                                 corner=T.RADIUS_BENTO, behind=False)
-                slot.setHidden_(True)
-                self.card_metered_slots.append(slot)
-                t_lbl = text_label(self.card_view, "", 22, 38, 80, role="caption", color=SECONDARY)
-                v_lbl = text_label(self.card_view, "—", 22, 51, 80, role="metric", bold=True, numeric=True)
-                s_lbl = text_label(self.card_view, "", 22, 82, 80, role="caption", color=SECONDARY)
-                for lbl_v in (t_lbl, v_lbl, s_lbl):
-                    lbl_v.setMaximumNumberOfLines_(1)
-                    lbl_v.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
-                    lbl_v.setHidden_(True)
-                bar_track = T.surface(self.card_view, 22, 75, 80, 5, fill="well-inset", corner=2.5, behind=False)
-                bar_fill = T.surface(bar_track, 0, 0, 0, 5, fill="metered-cost_official", corner=2.5, behind=False)
-                bar_track._fill = bar_fill
-                bar_track.setHidden_(True)
-                self.card_metered_titles.append(t_lbl)
-                self.card_metered_values.append(v_lbl)
-                self.card_metered_subs.append(s_lbl)
-                self.card_metered_bars.append(bar_track)
+            ring = QuotaRing.alloc().initWithFrame_(rect(x, 51, CARD_RING_SIZE, CARD_RING_SIZE))
+            ring.setHidden_(True)
+            self.card_rings[kind] = ring
+            self.card_view.addSubview_(ring)
+            self.card_values[kind] = text_label(
+                self.card_view, "—", x + 8, 51, 80, role="metric", bold=True, numeric=True
+            )
+            self.card_values[kind].setAccessibilityLabel_(f"{WINDOW_LABELS[kind]}剩余容量")
+            bar = QuotaBar.alloc().initWithFrame_(rect(x + 8, 75, 80, CARD_BAR_HEIGHT))
+            bar.setAccessibilityElement_(False)
+            self.card_bars[kind] = bar
+            self.card_view.addSubview_(bar)
+            self.card_risks[kind] = text_label(self.card_view, "", x + 8, 82, 80, role="caption")
+        metric = self.card_values[WINDOW_ORDER[0]]
+        self.card_metric_font = metric.font()
+        self.card_metric_height = metric.frame().size.height
+        self.card_ring_font = T.metric_sized(RING_CARD_FONTS.value)
+        self.card_percent_font = T.metric_sized(RING_CARD_PERCENT_SIZE)
+        self.card_ring_alignment = A.NSMutableParagraphStyle.alloc().init()
+        self.card_ring_alignment.setAlignment_(A.NSTextAlignmentCenter)
+        while (
+            self.ring_card_value("100.0%", TEXT).size().width > RING_CARD_VALUE_WIDTH
+            and self.card_ring_font.pointSize() > 1
+        ):
+            self.card_ring_font = T.metric_sized(self.card_ring_font.pointSize() - 0.5)
+        self.card_empty = text_label(self.card_view, "", 24, 57, 272, role="body", color=SECONDARY)
+        self.card_empty.setAlignment_(A.NSTextAlignmentCenter)
+        self.card_updated = text_label(
+            self.card_view, "", 16, 108, 220, role="caption", color=SECONDARY, numeric=True
+        )
+        self.card_refresh_button = button(
+            self.card_view, "", 304, 116, 32, self.actions, "refresh",
+            key="\r", view_type=CardRefreshButton,
+        )
+        self.card_refresh_image = A.NSImage.imageWithSystemSymbolName_accessibilityDescription_(
+            "arrow.clockwise", "立即刷新"
+        )
+        icon = A.NSImageSymbolConfiguration.configurationWithPointSize_weight_(
+            RING_CARD_FONTS.icon, A.NSFontWeightMedium
+        )
+        self.card_ring_refresh_image = self.card_refresh_image.imageWithSymbolConfiguration_(icon)
+        self.card_default_fonts = tuple(
+            view.font()
+            for view in (self.card_title, self.card_status, self.card_updated, self.card_refresh_button)
+        )
+        self.card_default_heights = tuple(
+            view.frame().size.height
+            for view in (
+                self.card_title, self.card_status, self.card_titles[WINDOW_ORDER[0]], self.card_updated
+            )
+        )
+        self.card_refresh_button.setImagePosition_(A.NSImageOnly)
+        self.card_refresh_button.setAccessibilityLabel_("立即刷新")
+        self.card_refresh_button.setToolTip_("立即刷新")
+        self.card.setInitialFirstResponder_(self.card_refresh_button)
+        self.card_agent_strip = AgentStripView.alloc().initWithFrame_(rect(14, 100, 320, 24))
+        self.card_agent_strip.setHidden_(True)
+        self.card_view.addSubview_(self.card_agent_strip)
+        self.card_mode_pill = SegmentedPillView.alloc().initWithFrame_(rect(160, 10, 84, 20))
+        self.card_mode_pill.configure(
+            ("套餐", "按量"), 0, lambda idx: self.set_view_mode("metered" if idx == 1 else "plan"),
+        )
+        self.card_mode_pill.setHidden_(True)
+        self.card_view.addSubview_(self.card_mode_pill)
+        self._ensure_metered_card_subviews()
+
+    def _ensure_metered_card_subviews(self):
+        self._card_metered_prev_values = {}
+        self.card_metered_slots = []
+        self.card_metered_titles = []
+        self.card_metered_values = []
+        self.card_metered_subs = []
+        self.card_metered_bars = []
+        for idx in range(3):
+            slot = T.surface(
+                self.card_view, 14 + idx * 100, 34, 94, 60,
+                fill="slot", corner=T.RADIUS_BENTO, behind=False,
+            )
+            slot.setHidden_(True)
+            self.card_metered_slots.append(slot)
+            t_lbl = text_label(self.card_view, "", 22, 38, 80, role="caption", color=SECONDARY)
+            v_lbl = text_label(self.card_view, "—", 22, 51, 80, role="metric", bold=True, numeric=True)
+            s_lbl = text_label(self.card_view, "", 22, 82, 80, role="caption", color=SECONDARY)
+            for lbl_v in (t_lbl, v_lbl, s_lbl):
+                lbl_v.setMaximumNumberOfLines_(1)
+                lbl_v.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
+                lbl_v.setHidden_(True)
+            bar_track = T.surface(self.card_view, 22, 75, 80, 5, fill="well-inset", corner=2.5, behind=False)
+            bar_fill = T.surface(bar_track, 0, 0, 0, 5, fill="metered-cost_official", corner=2.5, behind=False)
+            bar_track._fill = bar_fill
+            bar_track.setHidden_(True)
+            self.card_metered_titles.append(t_lbl)
+            self.card_metered_values.append(v_lbl)
+            self.card_metered_subs.append(s_lbl)
+            self.card_metered_bars.append(bar_track)
+
+    def _sync_card_mode(self, had_values: bool) -> bool:
         has_metered = bool(getattr(self, "metered_state", None) and self.metered_state.accounts)
         if hasattr(self, "card_mode_pill"):
             self.card_mode_pill.setHidden_(not has_metered)
@@ -378,39 +406,49 @@ class CardWindowMixin:
                 )
         if getattr(self, "view_mode", "plan") == "metered":
             self._render_metered_card(had_values)
-            return
+            return True
         for idx in range(len(getattr(self, "card_metered_slots", ()))):
             self.card_metered_slots[idx].setHidden_(True)
             self.card_metered_titles[idx].setHidden_(True)
             self.card_metered_values[idx].setHidden_(True)
             self.card_metered_subs[idx].setHidden_(True)
             self.card_metered_bars[idx].setHidden_(True)
-        display = self.display
+        return False
+
+    def _render_card_header(self, display, use_rings: bool) -> str:
         self.card_title.setStringValue_(card_title(self.state))
         text, tone_role = status_tone_role(self.state, display)
-        readings = {row.kind: row for row in display.readings}
-        lowest = lowest_windows(self.state)
-        use_rings = self.quota_style == "ring"
-        fonts = self.card_default_fonts
-        period_font = caption_font = T.label_font(role="caption")
         if use_rings:
             sizes = RING_CARD_FONTS
-            period_font = T.sized_font(sizes.period, "medium")
-            caption_font = T.sized_font(sizes.caption)
-            fonts = (T.sized_font(sizes.title, "semibold"), T.sized_font(11, "semibold"),
-                     T.metric_sized(sizes.caption, "regular"), T.sized_font(sizes.action, "medium"))
+            fonts = (
+                T.sized_font(sizes.title, "semibold"),
+                T.sized_font(11, "semibold"),
+                T.metric_sized(sizes.caption, "regular"),
+                T.sized_font(sizes.action, "medium"),
+            )
         else:
-            fonts = (self.card_default_fonts[0], T.sized_font(11, "semibold"),
-                     self.card_default_fonts[2], self.card_default_fonts[3])
+            fonts = (
+                self.card_default_fonts[0],
+                T.sized_font(11, "semibold"),
+                self.card_default_fonts[2],
+                self.card_default_fonts[3],
+            )
         for view, font in zip((self.card_title, self.card_status, self.card_updated, self.card_refresh_button), fonts):
             view.setFont_(font)
         self.card_status_pill.set_status(text, tone_role)
         show_pill = display.status != "数据正常" or self.state.is_refreshing
         self._card_show_pill = show_pill
         self.card_status_pill.setHidden_(not show_pill)
+        return tone_role
+
+    def _render_card_slots(self, display, use_rings: bool, animate_data: bool) -> None:
+        readings = {row.kind: row for row in display.readings}
+        lowest = lowest_windows(self.state)
+        period_font = T.sized_font(RING_CARD_FONTS.period, "medium") if use_rings else T.label_font(role="caption")
+        caption_font = T.sized_font(RING_CARD_FONTS.caption) if use_rings else T.label_font(role="caption")
         alignment = A.NSTextAlignmentCenter if use_rings else A.NSTextAlignmentLeft
-        animate_data = had_values and self.card.isVisible() and not M.prefers_reduced_motion()
         threshold = float(self.state.alert_threshold_percent)
+
         for kind in WINDOW_ORDER:
             row = readings.get(kind)
             ring = self.card_rings[kind]
@@ -454,7 +492,11 @@ class CardWindowMixin:
             self.card_risks[kind].setTextColor_(tone)
         self.card_empty.setHidden_(bool(readings))
         self.card_empty_slot.setHidden_(bool(readings))
-        self.card_empty.setStringValue_("连接账号后查看套餐余量" if self.state.status == "unconfigured" else "尚无套餐余量记录")
+        self.card_empty.setStringValue_(
+            "连接账号后查看套餐余量" if self.state.status == "unconfigured" else "尚无套餐余量记录"
+        )
+
+    def _render_card_footer_and_agents(self, display, use_rings: bool, had_values: bool, tone_role: str) -> None:
         show_updated = card_shows_updated(self.state, display)
         self._card_show_updated = show_updated
         self.card_updated.setStringValue_(display.updated if show_updated else "")
@@ -468,7 +510,10 @@ class CardWindowMixin:
         self.card_refresh_button.setEnabled_(display.action_enabled)
         self.card_refresh_button.setAccessibilityLabel_(display.action)
         self.card_refresh_button.setToolTip_(display.action)
-        self.card_view.setToolTip_(hover_summary(self.state, display, agent_snapshot=getattr(self, "agent_snapshot", None)) + "\n拖动移动，边缘或角落调整大小")
+        self.card_view.setToolTip_(
+            hover_summary(self.state, display, agent_snapshot=getattr(self, "agent_snapshot", None))
+            + "\n拖动移动，边缘或角落调整大小"
+        )
         agent_prefs = getattr(self, "agent_preferences", None)
         agent_snap = getattr(self, "agent_snapshot", None)
         show_agents = bool(
@@ -493,7 +538,7 @@ class CardWindowMixin:
         self.card_refresh_button.set_refreshing(self.state.is_refreshing, visible=self.card.isVisible())
         self.card_refresh_button.setNeedsDisplay_(True)
         self.update_refresh_visibility(animate=False)
-        self.card_status_pill.set_pulsing(show_pill and tone_role == "info" and self.card.isVisible())
+        self.card_status_pill.set_pulsing(self._card_show_pill and tone_role == "info" and self.card.isVisible())
         self.apply_materials()
 
     def layout_metered_card(self, size):
