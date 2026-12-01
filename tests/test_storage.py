@@ -645,3 +645,54 @@ def test_non_darwin_refuses_plaintext_keyring(tmp_path, monkeypatch):
         storage.save_credentials(Credentials("ak", "sk"))
     with pytest.raises(ConfigurationError):
         storage.load_credentials()
+
+
+def test_metered_preferences_degrades_gracefully_and_account_cleanup(tmp_path):
+    from datetime import UTC, datetime
+    from decimal import Decimal
+    from token_plan_monitor.metered_models import (
+        MeteredLedgerEvent,
+        OfficialDailyBill,
+        TokenUsageBreakdown,
+    )
+
+    storage = Storage(tmp_path, FakeKeyring())
+    storage.metered_path.parent.mkdir(parents=True, exist_ok=True)
+    # Malformed top-level field (e.g. non-int schema or broken account entry) must not crash
+    storage.metered_path.write_text('{"schema_version": 1, "accounts": [{"account_id": "bad", "refresh_minutes": "nan"}]}', encoding="utf-8")
+    loaded = storage.load_metered_preferences()
+    assert loaded.accounts == ()
+
+    # Saving bills and events then calling delete_metered_account_data removes all files
+    now = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
+    storage.save_official_bills(
+        "acct-1",
+        [
+            OfficialDailyBill(
+                date="2026-12-01",
+                account_id="acct-1",
+                model="deepseek-chat",
+                usage=TokenUsageBreakdown(10, 5, 0, 0, 0, 1),
+                actual_cost=Decimal("0.1"),
+            )
+        ],
+    )
+    storage.append_metered_event(
+        MeteredLedgerEvent(
+            event_id="ev-1",
+            timestamp=now,
+            account_id="acct-1",
+            provider="deepseek",
+            model="deepseek-chat",
+            usage=TokenUsageBreakdown(10, 5, 0, 0, 0, 1),
+            estimated_cost=Decimal("0.1"),
+            cache_saved_cost=None,
+            currency="CNY",
+        )
+    )
+    assert (storage._metered_bills_dir() / "acct-1.json").is_file()
+    assert list(storage._metered_events_dir().glob("acct-1.*.jsonl"))
+
+    storage.delete_metered_account_data("acct-1")
+    assert not (storage._metered_bills_dir() / "acct-1.json").exists()
+    assert not list(storage._metered_events_dir().glob("acct-1.*.jsonl"))

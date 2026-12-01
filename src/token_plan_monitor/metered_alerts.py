@@ -120,6 +120,7 @@ def evaluate_metered_alerts(
                     ev.estimated_cost
                     for ev in event_list
                     if ev.account_id == cfg.account_id
+                    and ev.currency == bal_currency
                     and ev.timestamp >= spike_cutoff
                     and ev.estimated_cost is not None
                 ),
@@ -134,7 +135,7 @@ def evaluate_metered_alerts(
                             account_id=cfg.account_id,
                             account_label=cfg.label,
                             provider=cfg.provider,
-                            currency=cfg.currency,
+                            currency=bal_currency,
                             current_value=recent_spend,
                             threshold_value=cfg.spike_10m_threshold,
                             detail="10 分钟内花费突增",

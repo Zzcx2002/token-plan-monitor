@@ -259,3 +259,155 @@ def test_loopback_proxy_sse_usage_and_zero_prompt_logging():
     assert "HTTP/1.1 200" in gz_resp
     assert "content-encoding" not in gz_resp.lower()
     assert gzip_recorded[0]["headers"]["Accept-Encoding"] == "identity"
+
+
+def test_proxy_rejects_bad_host_origin_and_encoded_traversal():
+    proxy = MeteredLocalProxy(
+        on_event=lambda _e: None,
+        session_factory=lambda: _FakeUpstreamSession([b"{}"], "application/json", []),
+    )
+    cfg = MeteredAccountConfig(account_id="ds", provider="deepseek", label="DS")
+    proxy.update_routes((cfg,), {})
+
+    bad_host = _dispatch_via_socketpair(
+        proxy,
+        b"GET /p/ds/v1/models HTTP/1.1\r\nHost: evil.example.com\r\n\r\n",
+    )
+    assert "HTTP/1.1 403" in bad_host
+
+    bad_origin = _dispatch_via_socketpair(
+        proxy,
+        b"POST /p/ds/v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:18765\r\nOrigin: https://evil.com\r\nContent-Length: 2\r\n\r\n{}",
+    )
+    assert "HTTP/1.1 403" in bad_origin
+
+    bad_fetch_site = _dispatch_via_socketpair(
+        proxy,
+        b"GET /p/ds/v1/models HTTP/1.1\r\nHost: localhost:18765\r\nSec-Fetch-Site: cross-site\r\n\r\n",
+    )
+    assert "HTTP/1.1 403" in bad_fetch_site
+
+    assert parse_proxy_route_path("/p/ds/%2e%2e/secret") is None
+    assert parse_proxy_route_path("/p/ds/%252e%252e/secret") is None
+
+
+def test_proxy_token_auth_and_dns_ssrf_guard():
+    recorded: list[dict] = []
+    proxy = MeteredLocalProxy(
+        on_event=lambda _e: None,
+        session_factory=lambda: _FakeUpstreamSession([b"{}"], "application/json", recorded),
+        proxy_token="tpm_local_secret123",
+    )
+    cfg = MeteredAccountConfig(
+        account_id="ds",
+        provider="deepseek",
+        label="DS",
+        proxy_inject_key=True,
+    )
+    proxy.update_routes((cfg,), {"ds": "sk-real-upstream"})
+
+    no_tok = _dispatch_via_socketpair(
+        proxy,
+        b"POST /p/ds/v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:18765\r\nContent-Length: 2\r\n\r\n{}",
+    )
+    assert "HTTP/1.1 401" in no_tok
+
+    wrong_tok = _dispatch_via_socketpair(
+        proxy,
+        b"POST /p/ds/v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:18765\r\nAuthorization: Bearer wrong\r\nContent-Length: 2\r\n\r\n{}",
+    )
+    assert "HTTP/1.1 401" in wrong_tok
+
+    good_tok = _dispatch_via_socketpair(
+        proxy,
+        b"POST /p/ds/v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:18765\r\nX-TPM-Proxy-Token: tpm_local_secret123\r\nContent-Length: 2\r\n\r\n{}",
+    )
+    assert "HTTP/1.1 200" in good_tok
+    assert recorded[0]["headers"]["Authorization"] == "Bearer sk-real-upstream"
+    assert "x-tpm-proxy-token" not in {k.lower() for k in recorded[0]["headers"]}
+
+    # Missing upstream api_key with proxy_inject_key=True must return 503 and never leak local token upstream
+    recorded_missing: list[dict] = []
+    proxy_missing_key = MeteredLocalProxy(
+        on_event=lambda _e: None,
+        session_factory=lambda: _FakeUpstreamSession([b"{}"], "application/json", recorded_missing),
+        proxy_token="tpm_local_secret123",
+    )
+    proxy_missing_key.update_routes((cfg,), {})
+    resp_503 = _dispatch_via_socketpair(
+        proxy_missing_key,
+        b"POST /p/ds/v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:18765\r\nX-TPM-Proxy-Token: tpm_local_secret123\r\nContent-Length: 2\r\n\r\n{}",
+    )
+    assert "HTTP/1.1 503" in resp_503
+    assert recorded_missing == []
+
+    # DNS resolving to private IP must be rejected at request time
+    import socket
+
+    ssrf_proxy = MeteredLocalProxy(
+        on_event=lambda _e: None,
+        session_factory=lambda: _FakeUpstreamSession([b"{}"], "application/json", []),
+        dns_resolver=lambda *_a, **_kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.5", 443))],
+    )
+    cfg_compat = MeteredAccountConfig(
+        account_id="compat",
+        provider="openai_compatible",
+        label="Compat",
+        base_url="https://rebind.example.com/v1",
+    )
+    ssrf_proxy.update_routes((cfg_compat,), {})
+    ssrf_resp = _dispatch_via_socketpair(
+        ssrf_proxy,
+        b"GET /p/compat/models HTTP/1.1\r\nHost: 127.0.0.1:18765\r\n\r\n",
+    )
+    assert "HTTP/1.1 403" in ssrf_resp
+
+
+def test_proxy_chunked_request_body_and_anthropic_reasoning_sse(monkeypatch):
+    import token_plan_monitor.metered_proxy as proxy_mod
+
+    events: list[MeteredLedgerEvent] = []
+    recorded: list[dict] = []
+    anthropic_chunks = [
+        b'data: {"type":"message_start","message":{"model":"claude-sonnet-4","usage":{"input_tokens":100,"cache_read_input_tokens":50,"thinking_tokens":20}}}\n\n',
+        b'data: {"type":"message_delta","usage":{"output_tokens":80,"cache_creation_input_tokens":30,"thinking_tokens":45}}\n\n',
+    ]
+    proxy = MeteredLocalProxy(
+        on_event=events.append,
+        clock=lambda: datetime(2026, 12, 1, 12, 30, tzinfo=UTC),
+        session_factory=lambda: _FakeUpstreamSession(anthropic_chunks, "text/event-stream", recorded),
+    )
+    cfg = MeteredAccountConfig(account_id="mm", provider="xiaomi_mimo", label="MiMo")
+    proxy.update_routes((cfg,), {})
+
+    payload = json.dumps({"model": "claude-sonnet-4", "stream": True, "messages": []}).encode("utf-8")
+    part1, part2 = payload[:15], payload[15:]
+    chunked_body = (
+        f"{len(part1):x}\r\n".encode("ascii") + part1 + b"\r\n"
+        + f"{len(part2):x}\r\n".encode("ascii") + part2 + b"\r\n"
+        + b"0\r\n\r\n"
+    )
+    raw_req = (
+        b"POST /p/mm/anthropic/v1/messages HTTP/1.1\r\n"
+        b"Host: 127.0.0.1:18765\r\n"
+        b"Content-Type: application/json\r\n"
+        b"Transfer-Encoding: chunked\r\n\r\n"
+    ) + chunked_body
+
+    resp = _dispatch_via_socketpair(proxy, raw_req)
+    assert "HTTP/1.1 200" in resp
+    assert recorded[0]["data"] == payload
+    assert len(events) == 1
+    assert events[0].usage.cache_write_tokens == 30
+    assert events[0].usage.reasoning_tokens == 45
+
+    # Chunked payload exceeding MAX_REQUEST_BODY_BYTES returns 413
+    monkeypatch.setattr(proxy_mod, "MAX_REQUEST_BODY_BYTES", 10)
+    too_big = (
+        b"POST /p/mm/anthropic/v1/messages HTTP/1.1\r\n"
+        b"Host: 127.0.0.1:18765\r\n"
+        b"Transfer-Encoding: chunked\r\n\r\n"
+        b"f\r\n123456789012345\r\n0\r\n\r\n"
+    )
+    resp_413 = _dispatch_via_socketpair(proxy, too_big)
+    assert "HTTP/1.1 413" in resp_413

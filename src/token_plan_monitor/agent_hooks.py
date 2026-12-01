@@ -17,6 +17,7 @@ import logging
 import os
 import re
 import shlex
+import subprocess
 import sys
 import tempfile
 import time
@@ -57,6 +58,53 @@ CLAUDE_HOOK_EVENTS: tuple[tuple[str, bool], ...] = (
 )
 
 _SAFE_TOKEN = re.compile(r"[^A-Za-z0-9._-]+")
+_SHELL_WRAPPERS = frozenset({
+    "sh", "bash", "zsh", "fish", "dash", "ksh", "csh", "tcsh",
+    "cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe",
+})
+
+
+def _resolve_ancestor_pid() -> int | None:
+    """Resolve the nearest non-shell ancestor PID so subshell wrappers don't orphan hook files."""
+    if sys.platform == "win32":
+        return None
+    try:
+        proc = subprocess.run(
+            ["ps", "-eo", "pid=,ppid=,comm="],
+            capture_output=True,
+            text=True,
+            timeout=0.5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    parent_map: dict[int, tuple[int, str]] = {}
+    for line in proc.stdout.splitlines():
+        parts = line.strip().split(None, 2)
+        if len(parts) < 3:
+            continue
+        try:
+            pid_val = int(parts[0])
+            ppid_val = int(parts[1])
+        except ValueError:
+            continue
+        comm_base = Path(parts[2].strip()).name.lower()
+        parent_map[pid_val] = (ppid_val, comm_base)
+
+    cur = os.getppid()
+    for _ in range(8):
+        if cur <= 1:
+            return None
+        info = parent_map.get(cur)
+        if info is None:
+            return None
+        ppid_val, comm_base = info
+        if comm_base not in _SHELL_WRAPPERS:
+            return cur
+        cur = ppid_val
+    return None
 
 
 def agent_state_dir(data_dir: Path | None = None) -> Path:
@@ -132,7 +180,11 @@ def write_hook_event(
     if started_at is None and phase in ("running", "waiting_approval"):
         started_at = now_utc
 
-    resolved_pid = pid if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 else os.getppid()
+    resolved_pid = (
+        pid
+        if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0
+        else _resolve_ancestor_pid()
+    )
     payload = {
         "schema_version": HOOK_SCHEMA_VERSION,
         "agent_id": safe_agent,
@@ -379,18 +431,33 @@ def handle_hook_cli(
     return 0
 
 
-def default_hook_command(agent_id: str = "claude_code") -> str:
-    """Return a shell-safe command invoking this tool's fast hook entrypoint."""
+def default_hook_argv(agent_id: str = "claude_code") -> list[str]:
+    """Return argv list invoking this tool's fast hook entrypoint."""
     if is_frozen():
         exe_path = Path(sys.executable).resolve()
         if sys.platform == "darwin" and exe_path.name == "python":
             sibling = exe_path.with_name("TokenPlanMonitor")
             if sibling.is_file():
                 exe_path = sibling
-        exe = shlex.quote(str(exe_path))
-        return f"{exe} agent-hook --agent {agent_id} --marker {CLAUDE_HOOK_MARKER}"
-    py = shlex.quote(str(Path(sys.executable).resolve()))
-    return f"{py} -m token_plan_monitor agent-hook --agent {agent_id} --marker {CLAUDE_HOOK_MARKER}"
+        return [str(exe_path), "agent-hook", "--agent", agent_id, "--marker", CLAUDE_HOOK_MARKER]
+    return [
+        str(Path(sys.executable).resolve()),
+        "-m",
+        "token_plan_monitor",
+        "agent-hook",
+        "--agent",
+        agent_id,
+        "--marker",
+        CLAUDE_HOOK_MARKER,
+    ]
+
+
+def default_hook_command(agent_id: str = "claude_code") -> str:
+    """Return a shell-safe command invoking this tool's fast hook entrypoint."""
+    argv = default_hook_argv(agent_id)
+    if sys.platform == "win32":
+        return subprocess.list2cmdline(argv)
+    return shlex.join(argv)
 
 
 def _is_our_hook_item(item: Any) -> bool:
@@ -512,8 +579,18 @@ def remove_claude_hook_install(
 
 
 def codex_hook_snippet(command: str | None = None) -> str:
-    cmd = command or default_hook_command("codex")
-    parts = shlex.split(cmd)
+    if command is None:
+        parts = default_hook_argv("codex")
+    else:
+        is_posix = sys.platform != "win32"
+        raw_parts = shlex.split(command, posix=is_posix)
+        if is_posix:
+            parts = raw_parts
+        else:
+            parts = [
+                p[1:-1] if len(p) >= 2 and p.startswith('"') and p.endswith('"') else p
+                for p in raw_parts
+            ]
     quoted = ", ".join(json.dumps(part) for part in [*parts, "--event", "agent-turn-complete"])
     return f"# 添加到 ~/.codex/config.toml\nnotify = [{quoted}]"
 

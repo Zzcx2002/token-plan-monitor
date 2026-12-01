@@ -112,3 +112,99 @@ def test_metered_monitor_isolated_errors_and_alerts(tmp_path):
         assert any(a.category == "low_balance" and a.account_id == "mimo-ok" for a in alerts)
     finally:
         mon.stop()
+
+
+def test_metered_monitor_preserves_prior_month_bills_and_polls_openrouter_and_proxy_token(tmp_path):
+    kr = _MemoryKeyring()
+    storage = Storage(data_dir=tmp_path, keyring_backend=kr)
+    # Dec 5: early-month backfill not active, prior month bills cached in November
+    now = datetime(2026, 12, 5, 12, 0, tzinfo=UTC)
+
+    mimo_cfg = MeteredAccountConfig(
+        account_id="mm-1",
+        provider="xiaomi_mimo",
+        label="MiMo",
+        proxy_inject_key=True,
+    )
+    or_cfg = MeteredAccountConfig(
+        account_id="or-1",
+        provider="openai_compatible",
+        label="OpenRouter",
+        base_url="https://openrouter.ai/api/v1",
+        currency="USD",
+    )
+    storage.save_metered_preferences(MeteredPreferences(accounts=(mimo_cfg, or_cfg)))
+    storage.save_metered_secret("mm-1", "api_key", "sk-mm")
+    storage.save_official_bills(
+        "mm-1",
+        [
+            OfficialDailyBill(
+                date="2026-11-28",
+                account_id="mm-1",
+                model="mimo-v2.6-pro",
+                usage=TokenUsageBreakdown(100, 50, 0, 0, 0, 1),
+                actual_cost=Decimal("9.99"),
+                currency="CNY",
+            )
+        ],
+    )
+
+    class _StubClient:
+        def __init__(self, cfg: MeteredAccountConfig):
+            self.cfg = cfg
+
+        def fetch_balance(self):
+            if self.cfg.account_id == "or-1":
+                return MeteredBalance(currency="USD", total_available=Decimal("42.00"), queried_at=now)
+            return MeteredBalance(currency="CNY", total_available=Decimal("100.00"), queried_at=now)
+
+        def fetch_daily_bills(self, start_d, end_d):
+            if self.cfg.account_id == "mm-1":
+                return (
+                    OfficialDailyBill(
+                        date="2026-12-05",
+                        account_id="mm-1",
+                        model="mimo-v2.6-pro",
+                        usage=TokenUsageBreakdown(100, 50, 0, 0, 0, 1),
+                        actual_cost=Decimal("2.50"),
+                        currency="CNY",
+                    ),
+                )
+            return ()
+
+        def close(self):
+            pass
+
+    ready = threading.Event()
+
+    def on_state(st):
+        by_id = {a.config.account_id: a for a in st.accounts}
+        if (
+            by_id.get("mm-1") and by_id["mm-1"].status == "ok"
+            and by_id.get("or-1") and by_id["or-1"].balance is not None
+        ):
+            ready.set()
+
+    mon = MeteredMonitor(
+        storage,
+        on_state=on_state,
+        client_factory=lambda cfg, **kw: _StubClient(cfg),
+        clock=lambda: now,
+    )
+    mon.start()
+    try:
+        assert ready.wait(timeout=3.0)
+        st = mon.get_state()
+        by_id = {a.config.account_id: a for a in st.accounts}
+        # OpenRouter balance was polled despite openai_compatible provider
+        assert by_id["or-1"].balance.total_available == Decimal("42.00")
+        # November official bill was preserved alongside December bill
+        mm_dates = {b.date for b in by_id["mm-1"].daily_buckets}
+        assert "2026-11-28" in mm_dates
+        assert "2026-12-05" in mm_dates
+        # Proxy token auto-generation works
+        tok = mon.get_proxy_token()
+        assert tok is not None and tok.startswith("tpm_local_")
+        assert mon.get_proxy_token() == tok
+    finally:
+        mon.stop()

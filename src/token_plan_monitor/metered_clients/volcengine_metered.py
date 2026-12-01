@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from collections import defaultdict
 from datetime import date
 from decimal import Decimal
@@ -20,9 +21,12 @@ from ..models import AuthenticationError, Credentials, ProviderError, TransientP
 from ..volcengine_signer import OPENAPI_HOST, sign_request
 from .base import BaseHttpMeteredClient, require_dict
 
+logger = logging.getLogger(__name__)
+
 BILLING_SERVICE = "billing"
 BILLING_VERSION = "2022-01-01"
 ARK_PRODUCT_KEYWORDS = ("ark", "方舟", "doubao", "豆包", "maas", "model")
+MAX_BILL_PAGES = 50
 
 
 class VolcengineMeteredClient(BaseHttpMeteredClient):
@@ -31,6 +35,7 @@ class VolcengineMeteredClient(BaseHttpMeteredClient):
     def __init__(self, config: MeteredAccountConfig, credentials: Credentials, **kwargs) -> None:
         super().__init__(config, **kwargs)
         self.credentials = credentials
+        self.last_bills_truncated = False
 
     def _call_billing(self, action: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         body_bytes = json.dumps(payload, separators=(",", ":")).encode("utf-8") if payload else b""
@@ -99,6 +104,7 @@ class VolcengineMeteredClient(BaseHttpMeteredClient):
         )
 
     def fetch_daily_bills(self, start_date: date, end_date: date) -> tuple[OfficialDailyBill, ...]:
+        self.last_bills_truncated = False
         if end_date < start_date:
             return ()
         periods: list[str] = []
@@ -118,7 +124,7 @@ class VolcengineMeteredClient(BaseHttpMeteredClient):
         for period in periods:
             offset = 0
             limit = 100
-            for _ in range(10):
+            for page_idx in range(MAX_BILL_PAGES):
                 body = self._call_billing(
                     "ListSplitBillDetail",
                     {
@@ -150,6 +156,13 @@ class VolcengineMeteredClient(BaseHttpMeteredClient):
                     grouped_grant[key] += optional_decimal(item.get("CouponAmount")) or Decimal("0")
                 if len(items) < limit:
                     break
+                if page_idx == MAX_BILL_PAGES - 1:
+                    self.last_bills_truncated = True
+                    logger.warning(
+                        "Volcengine split bill truncated at %d pages for period %s",
+                        MAX_BILL_PAGES,
+                        period,
+                    )
                 offset += limit
 
         bills: list[OfficialDailyBill] = []

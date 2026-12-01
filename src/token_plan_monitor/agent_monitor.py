@@ -79,6 +79,10 @@ class AgentActivityMonitor:
         self._cooldowns: dict[tuple[str, str], datetime] = {}
         self._last_process_samples: list[ProcessSample] = []
         self._last_process_at: datetime | None = None
+        self._last_proc_sessions: list[Any] = []
+        self._last_alive_pids: set[int] | None = None
+        self._last_hook_sessions: list[Any] = []
+        self._last_hook_read_at: datetime | None = None
         self._last_dir_sig: tuple | None = None
         self._published_once = False
 
@@ -124,14 +128,18 @@ class AgentActivityMonitor:
             return self._prefs
 
     def update_preferences(self, prefs: AgentPreferences) -> None:
+        snapshot_to_publish: AgentActivitySnapshot | None = None
         with self._lock:
             self._prefs = prefs
             self._last_process_at = None
+            self._last_hook_read_at = None
+            self._last_dir_sig = None
             if not prefs.enabled:
                 self._snapshot = AgentActivitySnapshot(sessions=(), observed_at=self.clock())
+                snapshot_to_publish = self._snapshot
         self._wake.set()
-        if not prefs.enabled:
-            self._publish(self._snapshot, [])
+        if snapshot_to_publish is not None:
+            self._publish(snapshot_to_publish, [])
 
     def poll_once(self) -> AgentActivitySnapshot:
         """Execute one deterministic poll cycle (useful for tests and initial seeding)."""
@@ -141,6 +149,7 @@ class AgentActivityMonitor:
             previous = self._snapshot
             last_proc_at = self._last_process_at
             last_sig = self._last_dir_sig
+            last_hook_read_at = self._last_hook_read_at
 
         if not prefs.enabled:
             empty = AgentActivitySnapshot(sessions=(), observed_at=now)
@@ -162,21 +171,35 @@ class AgentActivityMonitor:
 
         if need_process:
             samples = list(self.process_sampler())
+            proc_sessions, alive_pids = self._tracker.evaluate(samples, prefs, now)
             with self._lock:
                 self._last_process_samples = samples
                 self._last_process_at = now
+                self._last_proc_sessions = list(proc_sessions)
+                self._last_alive_pids = alive_pids
         else:
             with self._lock:
-                samples = list(self._last_process_samples)
+                proc_sessions = list(self._last_proc_sessions)
+                alive_pids = self._last_alive_pids
 
         current_sig = _dir_signature(self.state_dir)
         hook_changed = current_sig != last_sig
-        if hook_changed:
+        need_hook_read = (
+            hook_changed
+            or need_process
+            or last_hook_read_at is None
+            or (now - last_hook_read_at).total_seconds() >= 2.0
+        )
+        if need_hook_read:
+            hook_sessions = read_hook_sessions(self.state_dir, alive_pids, now)
             with self._lock:
                 self._last_dir_sig = current_sig
+                self._last_hook_sessions = list(hook_sessions)
+                self._last_hook_read_at = now
+        else:
+            with self._lock:
+                hook_sessions = list(self._last_hook_sessions)
 
-        proc_sessions, alive_pids = self._tracker.evaluate(samples, prefs, now)
-        hook_sessions = read_hook_sessions(self.state_dir, alive_pids, now)
         merged = merge_agent_signals(
             hook_sessions,
             proc_sessions,
@@ -229,5 +252,7 @@ class AgentActivityMonitor:
                 self.poll_once()
             except Exception:
                 logger.exception("Unexpected agent monitor error")
-            self._wake.wait(self.HOOK_TICK_SECONDS)
+            with self._lock:
+                enabled = self._prefs.enabled
+            self._wake.wait(self.HOOK_TICK_SECONDS if enabled else None)
             self._wake.clear()

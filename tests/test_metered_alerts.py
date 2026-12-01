@@ -74,3 +74,28 @@ def test_low_balance_budget_and_spike_alerts():
     assert "daily_budget_80" in cats3
     assert "spend_spike" in cats3
     assert "low_balance" not in cats3  # Still below threshold, hasn't recovered
+
+
+def test_spend_spike_ignores_foreign_currency_events():
+    now = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
+    cfg = MeteredAccountConfig(
+        account_id="ds",
+        provider="deepseek",
+        label="DeepSeek",
+        currency="CNY",
+        spike_10m_threshold=Decimal("5"),
+    )
+    acct = MeteredAccountState(config=cfg, status="ok")
+    foreign_event = MeteredLedgerEvent(
+        event_id="fx-1",
+        timestamp=now - timedelta(minutes=1),
+        account_id="ds",
+        provider="deepseek",
+        model="deepseek-chat",
+        usage=TokenUsageBreakdown(1000, 1000, 0, 0, 0, 1),
+        estimated_cost=Decimal("10"),
+        cache_saved_cost=None,
+        currency="USD",
+    )
+    alerts, _, _ = evaluate_metered_alerts([acct], [foreign_event], {}, {}, now=now, enabled=True)
+    assert alerts == []

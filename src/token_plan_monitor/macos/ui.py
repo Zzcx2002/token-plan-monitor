@@ -112,6 +112,7 @@ class Actions(F.NSObject):
         self.owner.refresh_display_clock()
         self.owner.flush_settings_rebuild()
         self.owner.drain_model_catalog()
+        self.owner.drain_metered_test()
 
     def wake_(self, notification):
         self.owner.monitor.refresh_if_due()
@@ -207,6 +208,10 @@ class MonitorUI(
         self.agent_island = None
         self.metered_events = queue.SimpleQueue()
         self.metered_state = MeteredViewState()
+        self._metered_test_events = queue.SimpleQueue()
+        self._metered_test_seq = 0
+        self._metered_test_inflight = False
+        self.metered_test_btn = None
         self.view_mode = "plan"
         self.metered_expanded_accounts = set()
         self.metered_history_account = None
@@ -351,7 +356,9 @@ class MonitorUI(
         self.timer = F.NSTimer.timerWithTimeInterval_target_selector_userInfo_repeats_(
             0.1, self.actions, "tick:", None, True)
         F.NSRunLoop.mainRunLoop().addTimer_forMode_(self.timer, F.NSRunLoopCommonModes)
-        if self.state.status == "unconfigured":
+        if self.state.status == "unconfigured" and not any(
+            a.config.enabled for a in self.metered_state.accounts
+        ):
             self.open_settings()
 
     def window(self, title, width, height, *, window_type=A.NSWindow):
@@ -559,11 +566,13 @@ class MonitorUI(
     def render_metered(self, state):
         self.metered_state = state
         self._update_status_item()
+        if self.view_mode != "metered":
+            return
         if self.card is not None and self.card.isVisible():
             self.render_card()
         if self.details is not None and self.details.isVisible():
             self.render_details()
-        if self.history is not None and self.history.isVisible() and self.view_mode == "metered":
+        if self.history is not None and self.history.isVisible():
             self.render_history(animate_chart=False)
 
     def render(self, state):
@@ -651,6 +660,7 @@ class MonitorUI(
         if hasattr(self, "stop_details_agent_animations"):
             self.stop_details_agent_animations()
         self.monitor.on_state = None
+        self.monitor.notifier = None
         self.monitor.stop()
         if hasattr(self, "agent_monitor") and self.agent_monitor is not None:
             self.agent_monitor.on_snapshot = None

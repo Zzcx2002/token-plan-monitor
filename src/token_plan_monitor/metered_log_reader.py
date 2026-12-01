@@ -11,6 +11,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
+import os
+import tempfile
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -25,10 +28,13 @@ from .metered_models import (
 from .metered_pricing import ModelPriceRule, estimate_cost
 from .models import datetime_from_iso
 
+logger = logging.getLogger(__name__)
+
 CLAUDE_LOG_ACCOUNT_ID = "local_claude_log"
 CODEX_LOG_ACCOUNT_ID = "local_codex_log"
 MAX_FILES_PER_ROOT = 200
 MAX_READ_BYTES_PER_FILE = 1024 * 1024
+MAX_PERSISTED_CURSORS = 500
 
 
 @dataclass
@@ -46,22 +52,89 @@ class MeteredLogReader:
         claude_root: Path | None = None,
         codex_root: Path | None = None,
         pricing_overrides: Callable[[], tuple[ModelPriceRule, ...]] | None = None,
+        cursor_path: Path | None = None,
     ) -> None:
         home = Path.home()
         self.claude_root = claude_root or (home / ".claude" / "projects")
         self.codex_root = codex_root or (home / ".codex" / "sessions")
         self._pricing_overrides = pricing_overrides or (lambda: ())
+        self._cursor_path = cursor_path
         self._cursors: dict[Path, _FileCursor] = {}
+        self._load_cursors()
+
+    def _load_cursors(self) -> None:
+        if self._cursor_path is None:
+            return
+        try:
+            raw = json.loads(self._cursor_path.read_text(encoding="utf-8"))
+        except (FileNotFoundError, OSError, UnicodeError, json.JSONDecodeError):
+            return
+        if not isinstance(raw, dict):
+            return
+        entries = raw.get("cursors")
+        if not isinstance(entries, dict):
+            return
+        for raw_path, info in entries.items():
+            if not isinstance(raw_path, str) or not isinstance(info, dict):
+                continue
+            mtime_ns = info.get("mtime_ns")
+            offset = info.get("offset")
+            if (
+                isinstance(mtime_ns, int) and not isinstance(mtime_ns, bool) and mtime_ns >= 0
+                and isinstance(offset, int) and not isinstance(offset, bool) and offset >= 0
+            ):
+                self._cursors[Path(raw_path)] = _FileCursor(mtime_ns=mtime_ns, offset=offset)
+
+    def _save_cursors(self) -> None:
+        if self._cursor_path is None:
+            return
+        items = sorted(
+            self._cursors.items(),
+            key=lambda kv: kv[1].mtime_ns,
+            reverse=True,
+        )[:MAX_PERSISTED_CURSORS]
+        payload = {
+            "v": 1,
+            "cursors": {
+                str(p): {"mtime_ns": cur.mtime_ns, "offset": cur.offset}
+                for p, cur in items
+            },
+        }
+        try:
+            self._cursor_path.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp_name = tempfile.mkstemp(
+                dir=self._cursor_path.parent,
+                prefix=f"{self._cursor_path.name}.",
+                suffix=".tmp",
+            )
+            tmp = Path(tmp_name)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+                    json.dump(payload, handle, ensure_ascii=False, separators=(",", ":"))
+                    handle.write("\n")
+                os.replace(tmp, self._cursor_path)
+            except BaseException:
+                tmp.unlink(missing_ok=True)
+                raise
+        except OSError:
+            logger.warning("Could not persist log reader cursors")
 
     def poll(self, config: MeteredLogReaderConfig) -> list[MeteredLedgerEvent]:
         if not config.enabled:
             return []
         overrides = self._pricing_overrides()
         events: list[MeteredLedgerEvent] = []
+        dirty = False
         if config.claude_enabled:
-            events.extend(self._scan_root(self.claude_root, kind="claude", overrides=overrides))
+            evs, d1 = self._scan_root(self.claude_root, kind="claude", overrides=overrides)
+            events.extend(evs)
+            dirty = dirty or d1
         if config.codex_enabled:
-            events.extend(self._scan_root(self.codex_root, kind="codex", overrides=overrides))
+            evs, d2 = self._scan_root(self.codex_root, kind="codex", overrides=overrides)
+            events.extend(evs)
+            dirty = dirty or d2
+        if dirty:
+            self._save_cursors()
         return events
 
     def _scan_root(
@@ -70,24 +143,24 @@ class MeteredLogReader:
         *,
         kind: str,
         overrides: tuple[ModelPriceRule, ...],
-    ) -> list[MeteredLedgerEvent]:
+    ) -> tuple[list[MeteredLedgerEvent], bool]:
         if not root.is_dir():
-            return []
+            return [], False
         try:
-            candidates = sorted(
-                root.rglob("*.jsonl"),
-                key=lambda p: p.stat().st_mtime_ns if p.exists() else 0,
-                reverse=True,
-            )[:MAX_FILES_PER_ROOT]
+            stat_pairs: list[tuple[Path, os.stat_result]] = []
+            for p in root.rglob("*.jsonl"):
+                try:
+                    stat_pairs.append((p, p.stat()))
+                except OSError:
+                    continue
+            stat_pairs.sort(key=lambda pair: pair[1].st_mtime_ns, reverse=True)
+            candidates = stat_pairs[:MAX_FILES_PER_ROOT]
         except OSError:
-            return []
+            return [], False
 
         events: list[MeteredLedgerEvent] = []
-        for path in candidates:
-            try:
-                st = path.stat()
-            except OSError:
-                continue
+        dirty = False
+        for path, st in candidates:
             cursor = self._cursors.get(path)
             if cursor is not None and cursor.mtime_ns == st.st_mtime_ns and cursor.offset >= st.st_size:
                 continue
@@ -99,27 +172,50 @@ class MeteredLogReader:
                     handle.seek(start_offset)
                     chunk = handle.read(MAX_READ_BYTES_PER_FILE)
                     new_offset = handle.tell()
+                    last_nl = chunk.rfind(b"\n")
+                    if last_nl < 0:
+                        if len(chunk) < MAX_READ_BYTES_PER_FILE:
+                            continue
+                        skipped_to = start_offset + len(chunk)
+                        while True:
+                            more = handle.read(MAX_READ_BYTES_PER_FILE)
+                            if not more:
+                                break
+                            nl_idx = more.find(b"\n")
+                            if nl_idx >= 0:
+                                skipped_to += nl_idx + 1
+                                break
+                            skipped_to += len(more)
+                        logger.warning(
+                            "Skipped oversized log line (>%d bytes) in %s",
+                            MAX_READ_BYTES_PER_FILE,
+                            path.name,
+                        )
+                        self._cursors[path] = _FileCursor(mtime_ns=st.st_mtime_ns, offset=skipped_to)
+                        dirty = True
+                        continue
             except OSError:
                 continue
-            # Only advance up to the last complete newline so partial lines aren't dropped
-            last_nl = chunk.rfind(b"\n")
-            if last_nl < 0:
-                continue
+
             complete = chunk[: last_nl + 1]
             consumed_offset = start_offset + len(complete)
             self._cursors[path] = _FileCursor(mtime_ns=st.st_mtime_ns, offset=min(consumed_offset, new_offset))
+            dirty = True
 
-            for line_no, raw_line in enumerate(complete.decode("utf-8", errors="replace").splitlines()):
-                if not raw_line.strip():
-                    continue
-                ev = (
-                    _parse_claude_line(raw_line, path=path, offset_hint=start_offset + line_no, overrides=overrides)
-                    if kind == "claude"
-                    else _parse_codex_line(raw_line, path=path, offset_hint=start_offset + line_no, overrides=overrides)
-                )
-                if ev is not None:
-                    events.append(ev)
-        return events
+            line_offset = start_offset
+            for raw_bytes in complete[:-1].split(b"\n"):
+                line_len = len(raw_bytes) + 1
+                raw_line = raw_bytes.decode("utf-8", errors="replace").rstrip("\r")
+                if raw_line.strip():
+                    ev = (
+                        _parse_claude_line(raw_line, path=path, offset_hint=line_offset, overrides=overrides)
+                        if kind == "claude"
+                        else _parse_codex_line(raw_line, path=path, offset_hint=line_offset, overrides=overrides)
+                    )
+                    if ev is not None:
+                        events.append(ev)
+                line_offset += line_len
+        return events, dirty
 
 
 def _parse_claude_line(

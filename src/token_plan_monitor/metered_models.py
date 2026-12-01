@@ -778,6 +778,7 @@ class MeteredAccountState:
     last_synced_at: datetime | None = None
     error: str | None = None
     error_category: str | None = None
+    bills_truncated: bool = False
 
 
 @dataclass(frozen=True)

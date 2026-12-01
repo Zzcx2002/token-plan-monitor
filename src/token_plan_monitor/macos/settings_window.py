@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import logging
 from math import ceil
+import queue
+import threading
 
 import AppKit as A
 import Foundation as F
@@ -993,6 +996,8 @@ class SettingsWindowMixin:
 
         btn_new = button(body, "新增账号", T.PAGE_INSET, y, 88, self.actions, "metered-new-account", bezel="recessed", height=26)
         btn_test = button(body, "测试连接", T.PAGE_INSET + 96, y, 88, self.actions, "metered-test-account", bezel="recessed", height=26)
+        btn_test.setEnabled_(not getattr(self, "_metered_test_inflight", False))
+        self.metered_test_btn = btn_test
         btn_del = button(body, "删除账号", T.PAGE_INSET + 192, y, 88, self.actions, "metered-delete-account", bezel="recessed", height=26)
         btn_del.setEnabled_(current_acct is not None)
         y += 32
@@ -1128,6 +1133,24 @@ class SettingsWindowMixin:
         y += T.ROW_GAP
         self.metered_stream_usage_btn, y = checkbox(
             body, "流式请求自动附带 include_usage", prefs.proxy.inject_stream_usage, y, field_width)
+        y += 4
+        proxy_token = None
+        if hasattr(self, "metered_monitor") and self.metered_monitor is not None:
+            try:
+                proxy_token = self.metered_monitor.get_proxy_token()
+            except Exception:
+                proxy_token = None
+        tok_btn = CopyPillButton.alloc().initWithFrame_(rect(T.PAGE_INSET, y, 168, 26))
+        tok_btn.setBezelStyle_(A.NSBezelStyleRounded)
+        tok_btn.setFont_(T.sized_font(12, "medium"))
+        tok_btn.configure("复制本地代理令牌", proxy_token or "")
+        tok_btn.setEnabled_(bool(proxy_token))
+        body.addSubview_(tok_btn)
+        self.metered_copy_token_btn = tok_btn
+        tok_hint = "启用 Key 注入时，客户端需携带此本地令牌" if proxy_token else "本地代理令牌暂不可用"
+        stretch_label(body, tok_hint, y + 4, field_width - 180, role="caption", color=SECONDARY)
+        body.subviews()[-1].setFrameOrigin_(F.NSMakePoint(T.PAGE_INSET + 178, y + 4))
+        y += 30
         y += T.ROW_GAP
         self.metered_log_enabled_btn, y = checkbox(
             body, "开启免代理本机 Agent 日志被动计量", prefs.log_reader.enabled, y, field_width,
@@ -1205,9 +1228,22 @@ class SettingsWindowMixin:
         self.show_settings_page("metered")
         self.focus_settings_field("m_id")
 
+    def _confirm_delete_metered_account(self, account_id: str) -> bool:
+        if getattr(self, "_confirm_override", None) is not None:
+            return bool(self._confirm_override)
+        box = A.NSAlert.alloc().init()
+        box.setMessageText_(f"删除按量账号「{account_id}」？")
+        box.setInformativeText_("将删除该账号保存的凭据、官方账单缓存和本地事件记录。")
+        box.addButtonWithTitle_("删除")
+        box.addButtonWithTitle_("取消")
+        box.setAlertStyle_(A.NSAlertStyleWarning)
+        return box.runModal() == A.NSAlertFirstButtonReturn
+
     def metered_delete_account_action(self):
         sel_id = getattr(self, "_metered_selected_id", None)
         if not sel_id:
+            return
+        if not self._confirm_delete_metered_account(sel_id):
             return
         prefs = self.storage.load_metered_preferences()
         remaining = tuple(a for a in prefs.accounts if a.account_id != sel_id)
@@ -1222,6 +1258,7 @@ class SettingsWindowMixin:
         )
         self.storage.save_metered_preferences(next_prefs)
         self.storage.delete_metered_secrets(sel_id)
+        self.storage.delete_metered_account_data(sel_id)
         if hasattr(self, "metered_monitor"):
             self.metered_monitor.update_preferences(next_prefs)
         self._build_metered_page()
@@ -1305,13 +1342,57 @@ class SettingsWindowMixin:
     def metered_test_account_action(self):
         try:
             acct, api_key, creds = self._collect_metered_account_from_form()
-            msg = self.metered_monitor.test_account(acct, api_key=api_key, credentials=creds)
-            self.show_form_message(msg, "ok")
         except FieldValidationError as exc:
             self.show_form_message(exc.message, "error")
             self.focus_settings_field(exc.field, shake=True)
+            return
         except QueryError as exc:
             self.show_form_message(exc.message, "error")
+            return
+
+        self._metered_test_seq = getattr(self, "_metered_test_seq", 0) + 1
+        seq = self._metered_test_seq
+        self._metered_test_inflight = True
+        if getattr(self, "metered_test_btn", None) is not None:
+            self.metered_test_btn.setEnabled_(False)
+        self.show_form_message("正在测试连接…", "neutral")
+
+        def worker():
+            try:
+                msg = self.metered_monitor.test_account(acct, api_key=api_key, credentials=creds)
+                self._metered_test_events.put((seq, True, msg))
+            except QueryError as exc:
+                self._metered_test_events.put((seq, False, exc.message))
+            except Exception as exc:
+                logging.getLogger(__name__).exception("Unexpected error testing metered account")
+                self._metered_test_events.put((seq, False, str(exc) or "连接测试失败"))
+
+        threading.Thread(target=worker, name="metered-test-account", daemon=True).start()
+
+    def drain_metered_test(self):
+        events = getattr(self, "_metered_test_events", None)
+        if events is None:
+            return
+        latest = None
+        while True:
+            try:
+                latest = events.get_nowait()
+            except queue.Empty:
+                break
+        if latest is None:
+            return
+        seq, ok, message = latest
+        if seq != getattr(self, "_metered_test_seq", 0):
+            return
+        self._metered_test_inflight = False
+        if getattr(self, "metered_test_btn", None) is not None:
+            self.metered_test_btn.setEnabled_(True)
+        if (
+            self.settings is not None
+            and self.settings.isVisible()
+            and getattr(self, "settings_page", None) == "metered"
+        ):
+            self.show_form_message(message, "ok" if ok else "error")
 
     def metered_add_price_action(self):
         prefix = str(self.fields["m_price_prefix"].stringValue()).strip().lower()
@@ -1369,18 +1450,19 @@ class SettingsWindowMixin:
                 claude_enabled=self.metered_log_claude_btn.state() == A.NSControlStateValueOn,
                 codex_enabled=self.metered_log_codex_btn.state() == A.NSControlStateValueOn,
             )
+            prefs = self.storage.load_metered_preferences()
             usd_raw = str(self.fields["m_fx_usd"].stringValue()).strip() or "7.25"
             try:
                 usd_rate = parse_decimal(usd_raw, field_name="fx_usd")
+                preserved_rates = [(c, r) for c, r in prefs.fx.rates if c != "USD"]
                 fx_cfg = FxConversionConfig(
                     enabled=self.metered_fx_enabled_btn.state() == A.NSControlStateValueOn,
-                    target_currency="CNY",
-                    rates=(("USD", usd_rate),),
+                    target_currency=prefs.fx.target_currency,
+                    rates=tuple([("USD", usd_rate), *preserved_rates]),
                 )
             except (ValueError, QueryError) as exc:
                 raise FieldValidationError("m_fx_usd", "参考汇率必须是大于 0 的数字") from exc
 
-            prefs = self.storage.load_metered_preferences()
             accounts = list(prefs.accounts)
 
             # Save account edits when an account exists, user is creating one, or entered credentials

@@ -140,3 +140,40 @@ def test_evaluate_agent_notifications_respects_transitions_and_cooldown():
     # Past 30s cooldown notifies again.
     events4, _ = evaluate_agent_notifications(prev, wait_snap, prefs, cooldowns, _dt(40))
     assert len(events4) == 1
+
+
+def test_agent_monitor_does_not_re_evaluate_cached_samples_between_process_polls(tmp_path):
+    from token_plan_monitor.agent_detector import ProcessSample
+    from token_plan_monitor.agent_monitor import AgentActivityMonitor
+
+    storage = Storage(tmp_path)
+    now = _dt(0)
+    sample_calls = 0
+
+    def sampler():
+        nonlocal sample_calls
+        sample_calls += 1
+        return [ProcessSample(123, 1, 20.0, "claude", "claude")]
+
+    mon = AgentActivityMonitor(
+        storage,
+        clock=lambda: now,
+        process_sampler=sampler,
+        state_dir=tmp_path / "agent-state",
+    )
+    # First poll: 1 hot sample -> idle (requires 2 fresh samples)
+    snap1 = mon.poll_once()
+    assert sample_calls == 1
+    assert snap1.sessions[0].phase == "idle"
+
+    # Poll 0.5s later (below PROCESS_IDLE_SECONDS=2.5s): must NOT re-evaluate cached sample to promote to running
+    now = _dt(1)
+    snap2 = mon.poll_once()
+    assert sample_calls == 1
+    assert snap2.sessions[0].phase == "idle"
+
+    # Poll 3s later: fresh hot sample promotes to running
+    now = _dt(4)
+    snap3 = mon.poll_once()
+    assert sample_calls == 2
+    assert snap3.sessions[0].phase == "running"

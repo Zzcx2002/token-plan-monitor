@@ -13,6 +13,7 @@ import Foundation as F
 
 from .. import claude_code
 from ..claude_code import ClaudeConfigError
+from ..metered_log_reader import CLAUDE_LOG_ACCOUNT_ID, CODEX_LOG_ACCOUNT_ID
 from ..model_catalog import catalog_origin, merge_model_options, official_catalog
 from ..models import ClaudeProviderPrefs, QueryError
 from ..providers import get_provider
@@ -188,12 +189,28 @@ class ClaudeSettingsMixin:
 
     def fill_claude_metered_proxy(self):
         state = getattr(self, "metered_state", None)
-        if state is None or not state.accounts or "base_url" not in self.fields:
+        if state is None or "base_url" not in self.fields:
             return
-        acct = next((a for a in state.accounts if a.config.enabled), state.accounts[0])
+        real_accounts = [
+            a for a in state.accounts
+            if a.config.account_id not in (CLAUDE_LOG_ACCOUNT_ID, CODEX_LOG_ACCOUNT_ID)
+        ]
+        if not real_accounts:
+            self.show_form_message("请先在「按量」设置页添加按量账号", "error")
+            return
+        if not state.proxy_running:
+            self.show_form_message("请先在「按量」设置页开启本地计量代理", "error")
+            return
+        acct = next((a for a in real_accounts if a.config.enabled), real_accounts[0])
         url = claude_code.metered_proxy_anthropic_url(state.proxy_port, acct.config.account_id)
         self.fields["base_url"].setStringValue_(url)
-        self.show_form_message(f"已填入按量代理路由：{acct.config.label}", "ok")
+        msg = f"已填入按量代理路由：{acct.config.label}"
+        if acct.config.proxy_inject_key and "inference_key" in self.fields and hasattr(self, "metered_monitor"):
+            token = self.metered_monitor.get_proxy_token()
+            if token:
+                self.fields["inference_key"].setStringValue_(token)
+                msg += "（已填入本地代理令牌）"
+        self.show_form_message(msg, "ok")
 
     def _build_model_rows(self, body, y, width, key, title, custom_title,
                           model_id, custom, placeholder=""):

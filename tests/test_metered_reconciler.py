@@ -144,3 +144,36 @@ def test_model_breakdown_decimal_conservation():
     assert len(rows) == 5
     assert rows[-1].is_other is True
     assert sum((r.cost for r in rows), Decimal("0")) == sum((e.estimated_cost for e in events), Decimal("0"))
+
+
+def test_cross_account_same_currency_model_breakdown_keeps_local_events():
+    now = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
+    today_str = now.astimezone().strftime("%Y-%m-%d")
+    month_prefix = now.astimezone().strftime("%Y-%m")
+    # Volcengine has an official CNY bill for today, while DeepSeek only has local CNY events
+    bills = [
+        OfficialDailyBill(
+            date=today_str,
+            account_id="volc-1",
+            model="doubao-seed-1-6",
+            usage=TokenUsageBreakdown(1000, 200, 0, 0, 0, 1),
+            actual_cost=Decimal("3.00"),
+            currency="CNY",
+        )
+    ]
+    events = [
+        MeteredLedgerEvent(
+            event_id="ev-ds",
+            timestamp=now,
+            account_id="ds-1",
+            provider="deepseek",
+            model="deepseek-chat",
+            usage=TokenUsageBreakdown(500, 100, 0, 0, 0, 1),
+            estimated_cost=Decimal("1.20"),
+            cache_saved_cost=None,
+            currency="CNY",
+        )
+    ]
+    rows = build_model_breakdown(events, bills, month_prefix=month_prefix, top_n=6)
+    models = {r.model: r.cost for r in rows}
+    assert models == {"doubao-seed-1-6": Decimal("3.00"), "deepseek-chat": Decimal("1.20")}

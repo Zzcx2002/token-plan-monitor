@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from collections import defaultdict
 from datetime import date
 from decimal import Decimal
@@ -20,7 +21,10 @@ from ..metered_models import (
 from ..models import Credentials, ProviderError
 from .base import BaseHttpMeteredClient, require_dict
 
+logger = logging.getLogger(__name__)
+
 BAILIAN_PRODUCT_KEYWORDS = ("bailian", "dashscope", "百炼", "modelstudio", "sfm_bailian")
+MAX_BILL_PAGES = 50
 
 
 def _parse_bss_amount(value: Any) -> Decimal | None:
@@ -36,6 +40,7 @@ class BailianMeteredClient(BaseHttpMeteredClient):
     def __init__(self, config: MeteredAccountConfig, credentials: Credentials, **kwargs) -> None:
         super().__init__(config, **kwargs)
         self.credentials = credentials
+        self.last_bills_truncated = False
 
     def _call_bss(self, action: str, params: dict[str, str] | None = None) -> dict[str, Any]:
         query = canonical_query(params)
@@ -93,6 +98,7 @@ class BailianMeteredClient(BaseHttpMeteredClient):
         )
 
     def fetch_daily_bills(self, start_date: date, end_date: date) -> tuple[OfficialDailyBill, ...]:
+        self.last_bills_truncated = False
         if end_date < start_date:
             return ()
         cycles: list[str] = []
@@ -111,11 +117,11 @@ class BailianMeteredClient(BaseHttpMeteredClient):
 
         for cycle in cycles:
             next_token = ""
-            for _ in range(10):  # Bounded pagination guard
+            for page_idx in range(MAX_BILL_PAGES):  # Bounded pagination guard
                 params: dict[str, str] = {
                     "BillingCycle": cycle,
                     "Granularity": "DAILY",
-                    "MaxResults": "100",
+                    "MaxResults": "300",
                 }
                 if next_token:
                     params["NextToken"] = next_token
@@ -144,6 +150,13 @@ class BailianMeteredClient(BaseHttpMeteredClient):
                 next_token = str(data.get("NextToken") or "").strip()
                 if not next_token:
                     break
+                if page_idx == MAX_BILL_PAGES - 1:
+                    self.last_bills_truncated = True
+                    logger.warning(
+                        "Bailian instance bill truncated at %d pages for cycle %s",
+                        MAX_BILL_PAGES,
+                        cycle,
+                    )
 
         bills: list[OfficialDailyBill] = []
         for (b_date, model, curr), cost in sorted(grouped_cost.items()):

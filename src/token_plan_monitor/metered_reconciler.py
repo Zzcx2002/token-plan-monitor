@@ -109,15 +109,16 @@ def build_model_breakdown(
 ) -> tuple[ModelCostSummary, ...]:
     """Aggregate monthly model costs and fold tail into ``其他`` with Decimal conservation."""
     # Group by (currency, model)
-    # Prefer official bill numbers for dates that have official bills, and local events for remaining dates.
-    official_dates_by_currency: set[str] = set()
+    # Prefer official bill numbers per (account_id, date, currency) where official bills exist,
+    # and local events for remaining account/date/currency combinations.
+    official_keys: set[tuple[str, str, str]] = set()
     official_model_cost: dict[tuple[str, str], Decimal] = defaultdict(lambda: ZERO)
     official_model_usage: dict[tuple[str, str], TokenUsageBreakdown] = defaultdict(TokenUsageBreakdown)
 
     for bill in bills:
         if not bill.date.startswith(month_prefix):
             continue
-        official_dates_by_currency.add(f"{bill.date}|{bill.currency}")
+        official_keys.add((bill.account_id, bill.date, bill.currency))
         key = (bill.currency, bill.model)
         official_model_cost[key] += bill.actual_cost
         official_model_usage[key] = official_model_usage[key] + bill.usage
@@ -130,7 +131,7 @@ def build_model_breakdown(
         local_date = ev.timestamp.astimezone().strftime("%Y-%m-%d")
         if not local_date.startswith(month_prefix):
             continue
-        if f"{local_date}|{ev.currency}" in official_dates_by_currency:
+        if (ev.account_id, local_date, ev.currency) in official_keys:
             continue
         key = (ev.currency, ev.model)
         if ev.estimated_cost is not None:
@@ -193,6 +194,8 @@ def reconcile_account(
     last_synced_at: datetime | None = None,
     error: str | None = None,
     error_category: str | None = None,
+    bills_truncated: bool = False,
+    already_deduped: bool = False,
     now: datetime | None = None,
 ) -> MeteredAccountState:
     """Fuse Track A official bills & balance with Track B real-time events for one account."""
@@ -201,7 +204,8 @@ def reconcile_account(
     month_prefix = current_now.strftime("%Y-%m")
 
     bill_list = [b for b in bills if b.account_id == config.account_id]
-    ev_list = [e for e in deduplicate_events(events) if e.account_id == config.account_id]
+    source_events = events if already_deduped else deduplicate_events(events)
+    ev_list = [e for e in source_events if e.account_id == config.account_id]
 
     # Group official bills by (date, currency)
     bill_cost_map: dict[tuple[str, str], Decimal] = defaultdict(lambda: ZERO)
@@ -309,6 +313,7 @@ def reconcile_account(
         last_synced_at=last_synced_at,
         error=error,
         error_category=error_category,
+        bills_truncated=bills_truncated,
     )
 
 
@@ -323,6 +328,7 @@ def build_view_state(
     proxy_error: str | None = None,
     log_reader_active: bool = False,
     revision: int = 0,
+    already_deduped: bool = False,
     now: datetime | None = None,
 ) -> MeteredViewState:
     """Assemble the global ``MeteredViewState`` across all configured accounts."""
@@ -331,7 +337,7 @@ def build_view_state(
     today_str = local_now.strftime("%Y-%m-%d")
     month_prefix = local_now.strftime("%Y-%m")
 
-    deduped = deduplicate_events(events)
+    deduped = tuple(events) if already_deduped else deduplicate_events(events)
     bill_list = list(bills)
 
     all_buckets: list[DailyCostBucket] = []

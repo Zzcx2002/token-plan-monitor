@@ -13,10 +13,11 @@ import logging
 import os
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Iterable
+from typing import Any, Iterable
 
 from .agent_activity import (
     AGENT_CATALOG_BY_ID,
@@ -103,6 +104,96 @@ def sample_processes_macos() -> list[ProcessSample]:
     return parse_ps_output(proc.stdout, exclude_pid=os.getpid())
 
 
+class _WindowsCpuEstimator:
+    """Computes per-PID CPU% from successive 100ns kernel+user time snapshots."""
+
+    def __init__(self) -> None:
+        self._prev: dict[int, tuple[int, float]] = {}
+
+    def update(self, pid: int, total_100ns: int, now_mono: float) -> float:
+        prev = self._prev.get(pid)
+        self._prev[pid] = (total_100ns, now_mono)
+        if prev is None:
+            return 0.0
+        prev_100ns, prev_mono = prev
+        delta_wall = now_mono - prev_mono
+        delta_cpu = (total_100ns - prev_100ns) / 10_000_000.0
+        if delta_wall <= 0.0 or delta_cpu < 0.0:
+            return 0.0
+        return (delta_cpu / delta_wall) * 100.0
+
+    def prune(self, alive_pids: set[int]) -> None:
+        for pid in list(self._prev):
+            if pid not in alive_pids:
+                del self._prev[pid]
+
+
+_WINDOWS_CPU_ESTIMATOR = _WindowsCpuEstimator()
+_CANDIDATE_WIN_EXES: frozenset[str] = frozenset(
+    {name for entry in AGENT_CATALOG_BY_ID.values() for name in entry.process_names}
+    | set(_INTERPRETER_NAMES)
+)
+
+
+def _read_windows_process_details(
+    kernel32: Any,
+    ntdll: Any,
+    pid: int,
+    *,
+    fetch_cmdline: bool,
+    now_mono: float,
+) -> tuple[float, str | None]:
+    """Query Windows CPU% and optional command line for one process handle."""
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    PROCESS_CMDLINE_INFO_CLASS = 60
+    MAX_CMDLINE_BYTES = 32768
+
+    class _UNICODE_STRING(ctypes.Structure):
+        _fields_ = [
+            ("Length", wintypes.USHORT),
+            ("MaximumLength", wintypes.USHORT),
+            ("Buffer", wintypes.LPWSTR),
+        ]
+
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        return 0.0, None
+    cpu_pct = 0.0
+    cmdline: str | None = None
+    try:
+        ct = wintypes.FILETIME()
+        et = wintypes.FILETIME()
+        kt = wintypes.FILETIME()
+        ut = wintypes.FILETIME()
+        if kernel32.GetProcessTimes(
+            handle, ctypes.byref(ct), ctypes.byref(et), ctypes.byref(kt), ctypes.byref(ut)
+        ):
+            k_100ns = (kt.dwHighDateTime << 32) | kt.dwLowDateTime
+            u_100ns = (ut.dwHighDateTime << 32) | ut.dwLowDateTime
+            cpu_pct = _WINDOWS_CPU_ESTIMATOR.update(pid, k_100ns + u_100ns, now_mono)
+
+        if fetch_cmdline and ntdll is not None:
+            needed = wintypes.ULONG(0)
+            ntdll.NtQueryInformationProcess(
+                handle, PROCESS_CMDLINE_INFO_CLASS, None, 0, ctypes.byref(needed)
+            )
+            buf_len = int(needed.value)
+            if 0 < buf_len <= MAX_CMDLINE_BYTES:
+                buf = ctypes.create_string_buffer(buf_len)
+                status = ntdll.NtQueryInformationProcess(
+                    handle, PROCESS_CMDLINE_INFO_CLASS, buf, buf_len, ctypes.byref(needed)
+                )
+                if status == 0:
+                    ustr = _UNICODE_STRING.from_buffer(buf)
+                    if ustr.Buffer and ustr.Length > 0:
+                        cmdline = ctypes.wstring_at(ustr.Buffer, ustr.Length // 2)
+    except Exception:
+        pass
+    finally:
+        kernel32.CloseHandle(handle)
+    return cpu_pct, cmdline
+
+
 def sample_processes_windows() -> list[ProcessSample]:
     """Sample local processes on Windows via Win32 Toolhelp32 snapshot."""
     if sys.platform != "win32":
@@ -132,14 +223,40 @@ def sample_processes_windows() -> list[ProcessSample]:
     kernel32.Process32FirstW.restype = wintypes.BOOL
     kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
     kernel32.Process32NextW.restype = wintypes.BOOL
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.GetProcessTimes.argtypes = [
+        wintypes.HANDLE,
+        ctypes.POINTER(wintypes.FILETIME),
+        ctypes.POINTER(wintypes.FILETIME),
+        ctypes.POINTER(wintypes.FILETIME),
+        ctypes.POINTER(wintypes.FILETIME),
+    ]
+    kernel32.GetProcessTimes.restype = wintypes.BOOL
     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
     kernel32.CloseHandle.restype = wintypes.BOOL
+
+    ntdll = getattr(ctypes.windll, "ntdll", None)
+    if ntdll is not None:
+        try:
+            ntdll.NtQueryInformationProcess.argtypes = [
+                wintypes.HANDLE,
+                wintypes.ULONG,
+                ctypes.c_void_p,
+                wintypes.ULONG,
+                ctypes.POINTER(wintypes.ULONG),
+            ]
+            ntdll.NtQueryInformationProcess.restype = wintypes.LONG
+        except Exception:
+            ntdll = None
 
     handle = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
     if handle == INVALID_HANDLE:
         return []
 
     own_pid = os.getpid()
+    now_mono = time.monotonic()
+    alive_pids: set[int] = set()
     samples: list[ProcessSample] = []
     try:
         entry = PROCESSENTRY32W()
@@ -148,19 +265,34 @@ def sample_processes_windows() -> list[ProcessSample]:
         while ok:
             pid = int(entry.th32ProcessID)
             if pid > 0 and pid != own_pid:
+                alive_pids.add(pid)
                 exe = str(entry.szExeFile)
+                norm = _normalize_exe_name(exe)
+                cpu_pct = 0.0
+                args = exe
+                if norm in _CANDIDATE_WIN_EXES:
+                    cpu_pct, cmdline = _read_windows_process_details(
+                        kernel32,
+                        ntdll,
+                        pid,
+                        fetch_cmdline=(norm in _INTERPRETER_NAMES),
+                        now_mono=now_mono,
+                    )
+                    if cmdline:
+                        args = cmdline
                 samples.append(
                     ProcessSample(
                         pid=pid,
                         ppid=int(entry.th32ParentProcessID),
-                        cpu_percent=0.0,
+                        cpu_percent=cpu_pct,
                         comm=exe,
-                        args=exe,
+                        args=args,
                     )
                 )
             ok = kernel32.Process32NextW(handle, ctypes.byref(entry))
     finally:
         kernel32.CloseHandle(handle)
+        _WINDOWS_CPU_ESTIMATOR.prune(alive_pids)
     return samples
 
 

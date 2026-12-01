@@ -7,9 +7,11 @@ never written to disk or logs.
 """
 from __future__ import annotations
 
+import hmac
 import http.server
 import json
 import logging
+import socket
 import socketserver
 import threading
 import time
@@ -17,7 +19,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Callable
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 import requests
 
@@ -29,7 +31,7 @@ from .metered_models import (
     TokenUsageBreakdown,
 )
 from .metered_pricing import ModelPriceRule, estimate_cost
-from .metered_providers import resolve_account_upstream_url
+from .metered_providers import resolve_account_upstream_url, validate_resolved_host
 from .models import ConfigurationError
 
 logger = logging.getLogger(__name__)
@@ -50,8 +52,88 @@ _HOP_BY_HOP_HEADERS = frozenset(
         "content-length",
         "accept-encoding",
         "content-encoding",
+        "x-tpm-proxy-token",
     }
 )
+
+
+class _ProxyHttpError(Exception):
+    def __init__(self, status_code: int, message: str) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.message = message
+
+
+def _has_unsafe_path(rest: str) -> bool:
+    decoded = unquote(unquote(rest))
+    for candidate in (rest, decoded):
+        if "\\" in candidate or "\x00" in candidate:
+            return True
+        if any(ord(ch) < 32 for ch in candidate):
+            return True
+        if any(seg in ("..", ".") for seg in candidate.split("/") if seg):
+            return True
+    return False
+
+
+def _is_allowed_loopback_host(host_header: str | None) -> bool:
+    if not host_header or not host_header.strip():
+        return False
+    raw = host_header.strip()
+    if "@" in raw:
+        return False
+    try:
+        parsed = urlsplit(f"http://{raw}")
+    except ValueError:
+        return False
+    return parsed.hostname in ("127.0.0.1", "localhost", "::1")
+
+
+def _extract_bearer_token(auth_header: str | None) -> str | None:
+    if not auth_header:
+        return None
+    parts = auth_header.strip().split(None, 1)
+    if len(parts) == 2 and parts[0].lower() == "bearer":
+        tok = parts[1].strip()
+        return tok or None
+    return None
+
+
+def _read_chunked_body(rfile: Any, max_bytes: int = MAX_REQUEST_BODY_BYTES) -> bytes:
+    """Decode an HTTP/1.1 Transfer-Encoding: chunked request body up to max_bytes."""
+    out = bytearray()
+    while True:
+        size_line = rfile.readline(65536)
+        if not size_line:
+            raise _ProxyHttpError(400, "Truncated chunked header")
+        if not size_line.endswith(b"\n"):
+            raise _ProxyHttpError(400, "Oversized chunked header line")
+        raw_size = size_line.rstrip(b"\r\n").split(b";", 1)[0].strip()
+        if not raw_size:
+            raise _ProxyHttpError(400, "Empty chunked size")
+        try:
+            chunk_size = int(raw_size, 16)
+        except ValueError as exc:
+            raise _ProxyHttpError(400, "Invalid chunked size") from exc
+        if chunk_size < 0:
+            raise _ProxyHttpError(400, "Invalid negative chunk size")
+        if chunk_size == 0:
+            while True:
+                trailer = rfile.readline(65536)
+                if not trailer or trailer in (b"\r\n", b"\n"):
+                    break
+                if not trailer.endswith(b"\n"):
+                    raise _ProxyHttpError(400, "Oversized chunked trailer")
+            return bytes(out)
+        if len(out) + chunk_size > max_bytes:
+            raise _ProxyHttpError(413, "Request body too large")
+        chunk_data = rfile.read(chunk_size)
+        if len(chunk_data) != chunk_size:
+            raise _ProxyHttpError(400, "Truncated chunked body")
+        out.extend(chunk_data)
+        crlf = rfile.readline(4)
+        if crlf not in (b"\r\n", b"\n"):
+            raise _ProxyHttpError(400, "Invalid chunk terminator")
 
 
 @dataclass(frozen=True)
@@ -73,11 +155,9 @@ def parse_proxy_route_path(raw_path: str) -> tuple[str, str, str] | None:
         account_id, rest = tail.split("/", 1)
     else:
         account_id, rest = tail, ""
-    if not account_id:
+    if not account_id or _has_unsafe_path(account_id):
         return None
-    if any(seg in ("..", ".") for seg in rest.split("/") if seg):
-        return None
-    if "\\" in rest:
+    if _has_unsafe_path(rest):
         return None
     return account_id, rest, parts.query
 
@@ -85,7 +165,7 @@ def parse_proxy_route_path(raw_path: str) -> tuple[str, str, str] | None:
 def resolve_target_url(route: ProxyAccountRoute, rest_path: str, query: str) -> str:
     """Build final upstream HTTPS URL from validated account base + request subpath."""
     clean_rest = rest_path.lstrip("/")
-    if any(seg in ("..", ".") for seg in clean_rest.split("/") if seg) or "\\" in clean_rest:
+    if _has_unsafe_path(clean_rest):
         raise ConfigurationError("代理请求路径包含非法片段")
     if clean_rest.startswith("anthropic/"):
         base = route.anthropic_upstream_url or route.upstream_url
@@ -270,6 +350,8 @@ class _SSEUsageAccumulator:
             self.cache_write_tokens = usage.cache_write_tokens
             if usage.output_tokens:
                 self.output_tokens = usage.output_tokens
+            if usage.reasoning_tokens:
+                self.reasoning_tokens = usage.reasoning_tokens
         elif obj.get("type") == "message_delta":
             if usage.output_tokens:
                 self.output_tokens = usage.output_tokens
@@ -277,6 +359,10 @@ class _SSEUsageAccumulator:
                 self.input_tokens = usage.input_tokens
             if usage.cache_read_tokens:
                 self.cache_read_tokens = usage.cache_read_tokens
+            if usage.cache_write_tokens:
+                self.cache_write_tokens = usage.cache_write_tokens
+            if usage.reasoning_tokens:
+                self.reasoning_tokens = usage.reasoning_tokens
         else:
             # OpenAI / DeepSeek final usage chunk contains complete counts
             self.input_tokens = usage.input_tokens
@@ -301,18 +387,33 @@ class MeteredLocalProxy:
         pricing_overrides: Callable[[], tuple[ModelPriceRule, ...]] | None = None,
         clock: Callable[[], datetime] | None = None,
         session_factory: Callable[[], requests.Session] | None = None,
+        proxy_token: str | None = None,
+        dns_resolver: Callable[..., Any] | None = None,
     ) -> None:
         self._on_event = on_event
         self._pricing_overrides = pricing_overrides or (lambda: ())
         self._clock = clock or (lambda: datetime.now(UTC))
+        self._uses_custom_session = session_factory is not None
         self._session_factory = session_factory or requests.Session
+        self._dns_resolver = dns_resolver
 
         self._lock = threading.RLock()
+        self._lifecycle_lock = threading.RLock()
+        self._proxy_token: str | None = (proxy_token or "").strip() or None
         self._routes: dict[str, ProxyAccountRoute] = {}
         self._config = MeteredProxyConfig()
         self._server: _ThreadedHTTPServer | None = None
         self._thread: threading.Thread | None = None
         self._bound_port: int | None = None
+
+    @property
+    def proxy_token(self) -> str | None:
+        with self._lock:
+            return self._proxy_token
+
+    def set_proxy_token(self, token: str | None) -> None:
+        with self._lock:
+            self._proxy_token = (token or "").strip() or None
 
     @property
     def is_running(self) -> bool:
@@ -374,6 +475,13 @@ class MeteredLocalProxy:
                 self._handle("DELETE")
 
             def _handle(self, method: str) -> None:
+                if not _is_allowed_loopback_host(self.headers.get("Host")):
+                    self._send_json_error(403, "Forbidden Host header")
+                    return
+                if self.headers.get("Origin") is not None or self.headers.get("Sec-Fetch-Site") is not None:
+                    self._send_json_error(403, "Browser cross-origin requests are forbidden")
+                    return
+
                 parsed = parse_proxy_route_path(self.path)
                 if parsed is None:
                     self._send_json_error(404, "Invalid metered proxy route; expected /p/<account_id>/...")
@@ -389,9 +497,45 @@ class MeteredLocalProxy:
                     self._send_json_error(400, exc.message)
                     return
 
+                if route.config.proxy_inject_key:
+                    expected_token = proxy_owner.proxy_token
+                    if expected_token:
+                        candidates = [
+                            self.headers.get("X-TPM-Proxy-Token"),
+                            self.headers.get("x-api-key"),
+                            _extract_bearer_token(self.headers.get("Authorization")),
+                        ]
+                        matched = any(
+                            isinstance(cand, str) and cand.strip() and hmac.compare_digest(cand.strip(), expected_token)
+                            for cand in candidates
+                        )
+                        if not matched:
+                            self._send_json_error(401, "Missing or invalid local proxy token")
+                            return
+                    if not route.api_key:
+                        self._send_json_error(503, "Account API key not configured for proxy key injection")
+                        return
+
+                if proxy_owner._dns_resolver is not None or not proxy_owner._uses_custom_session:
+                    try:
+                        validate_resolved_host(
+                            urlsplit(target_url).hostname or "",
+                            resolver=proxy_owner._dns_resolver or socket.getaddrinfo,
+                        )
+                    except ConfigurationError as exc:
+                        self._send_json_error(403, exc.message)
+                        return
+
+                transfer_encoding = (self.headers.get("Transfer-Encoding") or "").lower()
                 raw_len = self.headers.get("Content-Length")
                 body = b""
-                if raw_len is not None:
+                if "chunked" in transfer_encoding:
+                    try:
+                        body = _read_chunked_body(self.rfile, MAX_REQUEST_BODY_BYTES)
+                    except _ProxyHttpError as exc:
+                        self._send_json_error(exc.status_code, exc.message)
+                        return
+                elif raw_len is not None:
                     try:
                         content_len = int(raw_len)
                     except ValueError:
@@ -419,9 +563,18 @@ class MeteredLocalProxy:
                 }
                 fwd_headers["Accept-Encoding"] = "identity"
                 if route.config.proxy_inject_key and route.api_key:
-                    if "anthropic" in rest_path or "x-api-key" in {k.lower() for k in fwd_headers}:
+                    has_x_api_key = "x-api-key" in {k.lower() for k in fwd_headers}
+                    if "anthropic" in rest_path or has_x_api_key:
+                        fwd_headers = {
+                            k: v for k, v in fwd_headers.items()
+                            if k.lower() not in ("x-api-key", "authorization")
+                        }
                         fwd_headers["x-api-key"] = route.api_key
                     else:
+                        fwd_headers = {
+                            k: v for k, v in fwd_headers.items()
+                            if k.lower() != "authorization"
+                        }
                         fwd_headers["Authorization"] = f"Bearer {route.api_key}"
 
                 started = time.monotonic()
@@ -510,45 +663,47 @@ class MeteredLocalProxy:
         return Handler
 
     def start(self, config: MeteredProxyConfig) -> int:
-        with self._lock:
-            if self._server is not None and self._config.port == config.port:
+        with self._lifecycle_lock:
+            with self._lock:
+                if self._server is not None and self._config.port == config.port:
+                    self._config = config
+                    return self.port
+            self.stop()
+            handler_cls = self._make_handler_class()
+            server = _ThreadedHTTPServer((PROXY_BIND_HOST, config.port), handler_cls)
+            actual_port = int(server.server_address[1])
+            thread = threading.Thread(
+                target=server.serve_forever,
+                name="metered-local-proxy",
+                daemon=True,
+            )
+            with self._lock:
                 self._config = config
-                return self.port
-        self.stop()
-        handler_cls = self._make_handler_class()
-        server = _ThreadedHTTPServer((PROXY_BIND_HOST, config.port), handler_cls)
-        actual_port = int(server.server_address[1])
-        thread = threading.Thread(
-            target=server.serve_forever,
-            name="metered-local-proxy",
-            daemon=True,
-        )
-        with self._lock:
-            self._config = config
-            self._server = server
-            self._bound_port = actual_port
-            self._thread = thread
-        thread.start()
-        return actual_port
+                self._server = server
+                self._bound_port = actual_port
+                self._thread = thread
+            thread.start()
+            return actual_port
 
     def stop(self) -> None:
-        with self._lock:
-            server = self._server
-            thread = self._thread
-            self._server = None
-            self._thread = None
-            self._bound_port = None
-        if server is not None:
-            try:
-                server.shutdown()
-            except Exception:
-                pass
-            try:
-                server.server_close()
-            except Exception:
-                pass
-        if thread is not None and thread is not threading.current_thread():
-            thread.join(timeout=2.0)
+        with self._lifecycle_lock:
+            with self._lock:
+                server = self._server
+                thread = self._thread
+                self._server = None
+                self._thread = None
+                self._bound_port = None
+            if server is not None:
+                try:
+                    server.shutdown()
+                except Exception:
+                    pass
+                try:
+                    server.server_close()
+                except Exception:
+                    pass
+            if thread is not None and thread is not threading.current_thread():
+                thread.join(timeout=2.0)
 
     def _emit_event(
         self,

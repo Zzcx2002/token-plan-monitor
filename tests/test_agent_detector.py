@@ -3,7 +3,12 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 from token_plan_monitor.agent_activity import AgentPreferences, parse_custom_patterns
-from token_plan_monitor.agent_detector import ProcessActivityTracker, ProcessSample, parse_ps_output
+from token_plan_monitor.agent_detector import (
+    ProcessActivityTracker,
+    ProcessSample,
+    _WindowsCpuEstimator,
+    parse_ps_output,
+)
 
 
 def test_parse_ps_output_excludes_self_and_handles_commas():
@@ -71,3 +76,15 @@ def test_parse_ps_output_handles_app_paths_with_spaces():
     assert len(samples) == 2
     assert samples[0].comm == "Antigravity"
     assert samples[1].comm == "Electron"
+
+
+def test_windows_cpu_estimator_computes_percentage_and_prunes():
+    est = _WindowsCpuEstimator()
+    # First snapshot seeds baseline at 0.0%
+    assert est.update(100, 5_000_000, 10.0) == 0.0
+    # 2 seconds later, 0.5 seconds (5_000_000 * 100ns) of CPU time -> 25.0%
+    pct = est.update(100, 10_000_000, 12.0)
+    assert abs(pct - 25.0) < 0.01
+    est.prune({200})
+    # After pruning pid 100, next reading seeds baseline again
+    assert est.update(100, 15_000_000, 14.0) == 0.0

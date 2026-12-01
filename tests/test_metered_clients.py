@@ -228,3 +228,36 @@ def test_bailian_and_volcengine_metered_clients():
     v_bills = v_client.fetch_daily_bills(date(2026, 12, 1), date(2026, 12, 1))
     assert len(v_bills) == 1
     assert v_bills[0].actual_cost == Decimal("2.15")
+
+
+def test_bailian_and_volcengine_pagination_truncation_flag(monkeypatch):
+    import token_plan_monitor.metered_clients.bailian_metered as bl_mod
+    import token_plan_monitor.metered_clients.volcengine_metered as vc_mod
+
+    creds = Credentials("AK123", "SK456")
+    monkeypatch.setattr(bl_mod, "MAX_BILL_PAGES", 2)
+    monkeypatch.setattr(vc_mod, "MAX_BILL_PAGES", 2)
+
+    b_cfg = MeteredAccountConfig(account_id="bl", provider="bailian_metered", label="百炼", currency="CNY")
+    b_sess = _FakeSession(
+        lambda kw: _FakeResponse(
+            200,
+            {
+                "Success": True,
+                "Data": {
+                    "Items": [{"ProductCode": "bailian", "BillingDate": "2026-12-01", "PretaxAmount": "1.00"}],
+                    "NextToken": "still-more",
+                },
+            },
+        )
+    )
+    b_client = create_metered_client(b_cfg, credentials=creds, session=b_sess)
+    b_client.fetch_daily_bills(date(2026, 12, 1), date(2026, 12, 1))
+    assert b_client.last_bills_truncated is True
+
+    v_cfg = MeteredAccountConfig(account_id="vc", provider="volcengine_metered", label="火山", currency="CNY")
+    full_page = [{"Product": "方舟大模型", "ExpenseDate": "2026-12-01", "PayableAmount": "0.10"} for _ in range(100)]
+    v_sess = _FakeSession(lambda kw: _FakeResponse(200, {"Result": {"List": full_page}}))
+    v_client = create_metered_client(v_cfg, credentials=creds, session=v_sess)
+    v_client.fetch_daily_bills(date(2026, 12, 1), date(2026, 12, 1))
+    assert v_client.last_bills_truncated is True

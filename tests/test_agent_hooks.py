@@ -164,3 +164,44 @@ def test_default_hook_command_prefers_macos_bundle_launcher(tmp_path, monkeypatc
     cmd = default_hook_command("claude_code")
     assert str(launcher.resolve()) in cmd
     assert "agent-hook --agent claude_code" in cmd
+
+
+def test_write_hook_event_omitting_pid_does_not_get_killed_as_dead_subshell(tmp_path, monkeypatch):
+    import token_plan_monitor.agent_hooks as hooks_mod
+
+    monkeypatch.setattr(hooks_mod, "_resolve_ancestor_pid", lambda: None)
+    now = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
+    written = write_hook_event(
+        tmp_path,
+        agent_id="claude_code",
+        phase="running",
+        session_id="subshell-sess",
+        detail="执行 Bash",
+        now=now,
+    )
+    assert written is not None
+    sessions = read_hook_sessions(agent_state_dir(tmp_path), {9999}, now + timedelta(seconds=5))
+    assert len(sessions) == 1
+    assert sessions[0].pid is None
+    assert sessions[0].phase == "running"
+
+
+def test_windows_hook_command_uses_double_quotes_and_preserves_backslashes(monkeypatch):
+    import sys
+    import token_plan_monitor.agent_hooks as hooks_mod
+
+    monkeypatch.setattr(hooks_mod, "is_frozen", lambda: True)
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(sys, "executable", r"C:\Program Files\TokenPlanMonitor\TokenPlanMonitor.exe")
+    cmd = default_hook_command("claude_code")
+    assert "'" not in cmd
+    assert cmd.startswith('"')
+    assert r'C:\Program Files\TokenPlanMonitor\TokenPlanMonitor.exe"' in cmd
+
+    snippet = codex_hook_snippet()
+    assert "TokenPlanMonitor.exe" in snippet
+    assert "notify =" in snippet
+    custom_snippet = codex_hook_snippet(
+        r'"C:\Program Files\TokenPlanMonitor\TokenPlanMonitor.exe" agent-hook --agent codex'
+    )
+    assert r"C:\\Program Files\\TokenPlanMonitor\\TokenPlanMonitor.exe" in custom_snippet

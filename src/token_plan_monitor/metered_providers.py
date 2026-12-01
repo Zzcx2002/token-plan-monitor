@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import ipaddress
+import os
+import socket
 from dataclasses import dataclass
+from typing import Any, Callable
 from urllib.parse import urlsplit
 
 from .metered_models import (
@@ -193,6 +196,32 @@ def validate_upstream_url(url: str) -> str:
     if parsed.query or parsed.fragment:
         raise ConfigurationError("上游 Base URL 不允许包含查询参数或锚点")
     return text
+
+
+def validate_resolved_host(
+    host: str,
+    *,
+    resolver: Callable[..., Any] = socket.getaddrinfo,
+) -> None:
+    """Validate that a target upstream hostname does not resolve to local/private IPs."""
+    clean = (host or "").strip()
+    if _is_forbidden_host(clean):
+        raise ConfigurationError("上游 Base URL 不允许指向本机或内网地址")
+    # Respect explicit outbound corporate proxy when using the system resolver
+    if resolver is socket.getaddrinfo and any(
+        os.environ.get(var) for var in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy")
+    ):
+        return
+    try:
+        infos = resolver(clean, 443, type=socket.SOCK_STREAM)
+    except OSError:
+        # Let the HTTP client raise NetworkError on transient/offline DNS failure
+        return
+    for info in infos:
+        sockaddr = info[4] if len(info) > 4 else ()
+        addr = sockaddr[0] if sockaddr else ""
+        if addr and _is_forbidden_host(str(addr)):
+            raise ConfigurationError("上游域名解析指向本机或内网地址")
 
 
 def resolve_account_upstream_url(

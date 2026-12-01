@@ -100,3 +100,52 @@ def test_incremental_claude_and_codex_log_parsing(tmp_path):
     events2 = reader.poll(cfg)
     assert len(events2) == 1
     assert events2[0].model == "claude-haiku-4"
+
+
+def test_log_reader_cursor_persistence_and_oversized_line_recovery(tmp_path, monkeypatch):
+    import token_plan_monitor.metered_log_reader as lr_mod
+
+    claude_dir = tmp_path / "claude" / "proj"
+    claude_dir.mkdir(parents=True)
+    log_file = claude_dir / "session.jsonl"
+    cursor_file = tmp_path / "log_cursors.json"
+
+    # Line without explicit requestId/uuid (tests deterministic byte offset id)
+    line1 = json.dumps(
+        {
+            "timestamp": "2026-12-01T10:00:00Z",
+            "message": {"model": "claude-sonnet-4", "usage": {"input_tokens": 100, "output_tokens": 50}},
+        }
+    )
+    log_file.write_text(line1 + "\n", encoding="utf-8")
+
+    cfg = MeteredLogReaderConfig(enabled=True, claude_enabled=True, codex_enabled=False)
+    reader1 = MeteredLogReader(claude_root=tmp_path / "claude", codex_root=tmp_path / "codex", cursor_path=cursor_file)
+    evs1 = reader1.poll(cfg)
+    assert len(evs1) == 1
+    assert cursor_file.is_file()
+
+    # Restarted reader loading persisted cursors must NOT re-read line1
+    reader2 = MeteredLogReader(claude_root=tmp_path / "claude", codex_root=tmp_path / "codex", cursor_path=cursor_file)
+    assert reader2.poll(cfg) == []
+
+    # Now test oversized line recovery (> MAX_READ_BYTES_PER_FILE) followed by a normal line
+    monkeypatch.setattr(lr_mod, "MAX_READ_BYTES_PER_FILE", 256)
+    big_line = json.dumps({"padding": "x" * 400})
+    normal_line = json.dumps(
+        {
+            "uuid": "after-big",
+            "timestamp": "2026-12-01T10:05:00Z",
+            "message": {"model": "claude-haiku-4", "usage": {"input_tokens": 50, "output_tokens": 25}},
+        }
+    )
+    with log_file.open("a", encoding="utf-8") as handle:
+        handle.write(big_line + "\n" + normal_line + "\n")
+
+    # First poll skips the oversized line and advances cursor past it
+    evs_skip = reader2.poll(cfg)
+    assert evs_skip == []
+    # Next poll reads the normal line right after the oversized line without stalling
+    evs_after = reader2.poll(cfg)
+    assert len(evs_after) == 1
+    assert evs_after[0].model == "claude-haiku-4"

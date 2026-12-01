@@ -108,6 +108,7 @@ class Storage:
         self.metered_path = self.data_dir / "metered.json"
         self.metered_pricing_path = self.data_dir / "metered_pricing.json"
         self.metered_dir = self.data_dir / "metered"
+        self._metered_append_counts: dict[Path, int] = {}
         self._io_lock = threading.RLock()
         # Explicitly select the OS backend: never silently use a plaintext plugin.
         if keyring_backend is None:
@@ -205,7 +206,8 @@ class Storage:
         return self.data_dir / "snapshots" / source.provider / source.region / f"{source.account}.json"
 
     def load_snapshot(self, source: QuotaSource) -> UsageSnapshot | None:
-        value = self._read_json(self.snapshot_path(source))
+        with self._io_lock:
+            value = self._read_json(self.snapshot_path(source))
         if value is None:
             return None
         try:
@@ -216,15 +218,17 @@ class Storage:
             return None
 
     def save_snapshot(self, snapshot: UsageSnapshot, source: QuotaSource, *, commit=os.replace) -> None:
-        self._write_json(self.snapshot_path(source), {
-            "schema_version": SCHEMA_VERSION, "source": asdict(source), "snapshot": snapshot.to_dict(),
-        }, commit=commit)
+        with self._io_lock:
+            self._write_json(self.snapshot_path(source), {
+                "schema_version": SCHEMA_VERSION, "source": asdict(source), "snapshot": snapshot.to_dict(),
+            }, commit=commit)
 
     def clear_snapshot(self, source: QuotaSource) -> None:
-        try:
-            self.snapshot_path(source).unlink(missing_ok=True)
-        except OSError as exc:
-            raise CacheError("无法清除旧用量缓存") from exc
+        with self._io_lock:
+            try:
+                self.snapshot_path(source).unlink(missing_ok=True)
+            except OSError as exc:
+                raise CacheError("无法清除旧用量缓存") from exc
 
     def history_path(self, provider: str, region: str = DEFAULT_REGION) -> Path:
         get_provider(provider)
@@ -517,9 +521,13 @@ class Storage:
             value = self._read_json(self.metered_path)
         if value is None:
             return MeteredPreferences()
-        if value.get("schema_version") != METERED_SCHEMA_VERSION:
+        try:
+            if value.get("schema_version") != METERED_SCHEMA_VERSION:
+                raise ConfigurationError("按量配置版本不兼容")
+            return MeteredPreferences.from_dict(value)
+        except (ConfigurationError, KeyError, TypeError, ValueError) as exc:
+            logger.warning("Could not load metered preferences (%s); using defaults", exc)
             return MeteredPreferences()
-        return MeteredPreferences.from_dict(value)
 
     def save_metered_preferences(self, preferences: MeteredPreferences) -> None:
         with self._io_lock:
@@ -575,7 +583,17 @@ class Storage:
                     handle.flush()
             except OSError as exc:
                 raise CacheError(f"无法写入按量计量事件：{path.name}") from exc
-            self._prune_metered_events_if_needed(path, event.timestamp)
+            count = self._metered_append_counts.get(path, 0) + 1
+            self._metered_append_counts[path] = count
+            need_prune = count >= 200
+            if not need_prune:
+                try:
+                    need_prune = path.stat().st_size >= 4 * 1024 * 1024
+                except OSError:
+                    need_prune = False
+            if need_prune:
+                self._metered_append_counts[path] = 0
+                self._prune_metered_events_if_needed(path, event.timestamp)
 
     def _prune_metered_events_if_needed(self, path: Path, now: datetime) -> None:
         try:
@@ -719,6 +737,41 @@ class Storage:
             except Exception:
                 # Missing entry is normal during cleanup.
                 continue
+
+    def delete_metered_account_data(self, account_id: str) -> None:
+        safe_id = self._safe_account_id(account_id)
+        with self._io_lock:
+            bill_path = self._metered_bills_dir() / f"{safe_id}.json"
+            try:
+                bill_path.unlink(missing_ok=True)
+            except OSError:
+                logger.warning("Could not delete official bill cache %s", bill_path.name)
+            events_dir = self._metered_events_dir()
+            if events_dir.is_dir():
+                for path in events_dir.glob(f"{safe_id}.*.jsonl"):
+                    self._metered_append_counts.pop(path, None)
+                    try:
+                        path.unlink(missing_ok=True)
+                    except OSError:
+                        logger.warning("Could not delete metered event log %s", path.name)
+
+    def load_metered_proxy_token(self) -> str | None:
+        username = "metered:__proxy__:token"
+        try:
+            value = self._keyring.get_password(KEYRING_SERVICE, username)
+        except Exception as exc:
+            raise ConfigurationError(f"无法读取{self.credential_store_name}") from exc
+        return value.strip() if isinstance(value, str) and value.strip() else None
+
+    def save_metered_proxy_token(self, token: str) -> None:
+        secret = (token or "").strip()
+        if not secret:
+            raise ConfigurationError("本地代理令牌不能为空")
+        username = "metered:__proxy__:token"
+        try:
+            self._keyring.set_password(KEYRING_SERVICE, username, secret)
+        except Exception as exc:
+            raise ConfigurationError(f"无法保存到{self.credential_store_name}") from exc
 
     def _read_json(self, path: Path) -> dict[str, Any] | None:
         try:
