@@ -1,0 +1,219 @@
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+
+from token_plan_monitor.agent_activity import AGENT_CATALOG, AgentPreferences, parse_custom_patterns
+from token_plan_monitor.agent_detector import (
+    ProcessActivityTracker,
+    ProcessSample,
+    _WindowsCpuEstimator,
+    match_process,
+    parse_ps_output,
+)
+
+
+def test_parse_ps_output_excludes_self_and_handles_commas():
+    raw = (
+        "  101     1  14,5 /usr/local/bin/claude claude --dangerously-skip-permissions\n"
+        "  102     1   0.2 /usr/bin/rg rg claude\n"
+        "  999     1   5.0 python3 python3 -m token_plan_monitor\n"
+    )
+    samples = parse_ps_output(raw, exclude_pid=999)
+    assert len(samples) == 2
+    assert samples[0].pid == 101
+    assert samples[0].cpu_percent == 14.5
+
+
+def test_tracker_matches_builtin_and_custom_agents_with_ema_smoothing():
+    prefs = AgentPreferences(custom_agents=parse_custom_patterns("aider"))
+    tracker = ProcessActivityTracker()
+    t0 = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
+
+    # First sample: high CPU alone does not trigger running immediately (requires 2 samples),
+    # and idle resident processes are hidden.
+    samples_hot = [
+        ProcessSample(10, 1, 12.0, "/usr/local/bin/claude", "claude"),
+        ProcessSample(11, 1, 0.3, "/usr/local/bin/codex", "codex"),
+        ProcessSample(12, 1, 22.0, "/Applications/Antigravity.app/Contents/MacOS/Antigravity", "Antigravity"),
+        ProcessSample(13, 1, 1.0, "/usr/bin/rg", "rg claude codex antigravity"),
+        ProcessSample(14, 1, 8.0, "/opt/bin/aider", "aider --model sonnet"),
+        ProcessSample(15, 1, 99.0, "python3", "python3 -m token_plan_monitor"),
+    ]
+    s1, alive = tracker.evaluate(samples_hot, prefs, t0)
+    assert alive == {10, 11, 12, 13, 14, 15}
+    assert s1 == []
+
+    # Second consecutive hot sample promotes claude, antigravity, and custom:aider to running;
+    # idle codex remains hidden.
+    s2, _ = tracker.evaluate(samples_hot, prefs, t0 + timedelta(seconds=2))
+    by_id2 = {s.agent_id: s for s in s2}
+    assert set(by_id2) == {"claude_code", "antigravity", "custom:aider"}
+    assert by_id2["claude_code"].phase == "running"
+    assert by_id2["claude_code"].source == "process_active"
+    assert by_id2["antigravity"].phase == "running"
+    assert by_id2["custom:aider"].phase == "running"
+
+
+def test_tracker_matches_node_wrapped_cli():
+    prefs = AgentPreferences()
+    tracker = ProcessActivityTracker()
+    t0 = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
+    samples = [
+        ProcessSample(201, 1, 8.0, "/opt/homebrew/bin/node", "node /opt/homebrew/bin/codex"),
+    ]
+    tracker.evaluate(samples, prefs, t0)
+    sessions, _ = tracker.evaluate(samples, prefs, t0 + timedelta(seconds=2))
+    assert len(sessions) == 1
+    assert sessions[0].agent_id == "codex"
+    assert sessions[0].phase == "running"
+
+
+def test_parse_ps_output_handles_app_paths_with_spaces():
+    raw = (
+        "  301     1  18.2 /Applications/Antigravity.app/Contents/MacOS/Antigravity --no-sandbox\n"
+        "  302     1   2.0 /Applications/Visual Studio Code.app/Contents/MacOS/Electron --type=renderer\n"
+    )
+    samples = parse_ps_output(raw)
+    assert len(samples) == 2
+    assert samples[0].comm == "Antigravity"
+    assert samples[1].comm == "Electron"
+
+
+def test_windows_cpu_estimator_computes_percentage_and_prunes():
+    est = _WindowsCpuEstimator()
+    # First snapshot seeds baseline at 0.0%
+    assert est.update(100, 5_000_000, 10.0) == 0.0
+    # 2 seconds later, 0.5 seconds (5_000_000 * 100ns) of CPU time -> 25.0%
+    pct = est.update(100, 10_000_000, 12.0)
+    assert abs(pct - 25.0) < 0.01
+    est.prune({200})
+    # After pruning pid 100, next reading seeds baseline again
+    assert est.update(100, 15_000_000, 14.0) == 0.0
+
+
+def test_parse_ps_output_and_match_ignore_macos_space_helpers_and_daemons():
+    raw = (
+        "  285 99795  0.5 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/158.0/Helpers/Codex (Aperitif).app/Contents/MacOS/Codex (Aperitif) --type=utility\n"
+        "  286 99795  2.0 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/158.0/Helpers/Codex (Aperitif Renderer).app/Contents/MacOS/Codex (Aperitif Renderer) --type=renderer\n"
+        "  295   285  0.1 /Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex -c features.code_mode_host=true app-server\n"
+        "  513 99795  0.1 /Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex -c forced_login_method=chatgpt exec-server\n"
+        "  514     1  0.1 /usr/local/bin/codex mcp-server\n"
+        "  334 99795  0.0 /Users/a12250/.codex/computer-use/Codex Computer Use.app/Contents/MacOS/SkyComputerUseService\n"
+        "99822     1  0.0 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/158.0/Helpers/browser_crashpad_handler --monitor-self\n"
+        "84863     1  0.0 /Applications/Antigravity.app/Contents/Frameworks/Squirrel.framework/Resources/ShipIt com.google.antigravity.ShipIt /Users/a12250/Library/Caches/com.google.antigravity.ShipIt\n"
+        " 2665  2652 25.0 /Applications/Antigravity.app/Contents/Frameworks/Antigravity Helper.app/Contents/MacOS/Antigravity Helper --type=gpu-process\n"
+        "22204 22179  1.0 node /Users/a12250/Documents/claude_projects/public/scientific-illustrator/scripts/live-server.mjs\n"
+    )
+    samples = parse_ps_output(raw)
+    assert len(samples) == 10
+    for sample in samples:
+        assert match_process(sample, AGENT_CATALOG, ()) is None, f"Unexpected match: {sample}"
+
+    # Interactive codex prompts mentioning 'mcp' must still match codex.
+    for prompt_sample in (
+        ProcessSample(701, 1, 5.0, "codex", 'codex "fix mcp bug"'),
+        ProcessSample(702, 1, 5.0, "codex", 'codex exec "check mcp"'),
+    ):
+        matched = match_process(prompt_sample, AGENT_CATALOG, ())
+        assert matched is not None and matched[0] == "codex"
+
+
+def test_antigravity_language_server_and_descendant_cpu_aggregation():
+    prefs = AgentPreferences()
+    tracker = ProcessActivityTracker()
+    t0 = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
+    samples = [
+        # Antigravity 2.0 language_server at 6.0% CPU (threshold 4.0)
+        ProcessSample(
+            2880, 2652, 6.0,
+            "language_server",
+            "/Applications/Antigravity.app/Contents/Resources/bin/language_server --standalone --override_ide_name antigravity",
+        ),
+        # Claude CLI parent at 0.0% CPU with wrapper + busy pytest descendant at 15.0% CPU
+        ProcessSample(500, 1, 0.0, "npx", "npx @anthropic-ai/claude-code"),
+        ProcessSample(501, 500, 0.0, "claude", "claude"),
+        ProcessSample(502, 501, 15.0, "pytest", "pytest -q"),
+    ]
+    assert tracker.evaluate(samples, prefs, t0)[0] == []
+    sessions, _ = tracker.evaluate(samples, prefs, t0 + timedelta(seconds=2))
+    by_id = {s.agent_id: s for s in sessions}
+    assert set(by_id) == {"antigravity", "claude_code"}
+    assert by_id["antigravity"].phase == "running"
+    assert by_id["claude_code"].phase == "running"
+    # npx -> claude wrapper chain produces a single session (pid 500 root)
+    assert [s.agent_id for s in sessions].count("claude_code") == 1
+    assert by_id["claude_code"].pid == 500
+
+
+def test_extract_comm_ignores_app_paths_in_arguments():
+    raw = (
+        "  401     1   1.0 /usr/bin/rg rg /Applications/Cursor.app/Contents/MacOS/Cursor\n"
+        "  402     1   8.0 /opt/homebrew/bin/claude claude --editor /Applications/Cursor.app/Contents/MacOS/Cursor\n"
+    )
+    samples = parse_ps_output(raw)
+    assert samples[0].comm == "/usr/bin/rg"
+    assert samples[1].comm == "/opt/homebrew/bin/claude"
+    assert match_process(samples[0], AGENT_CATALOG, ()) is None
+    matched = match_process(samples[1], AGENT_CATALOG, ())
+    assert matched is not None and matched[0] == "claude_code"
+
+
+def test_agent_monitor_sampler_none_preserves_hooks_and_suppresses_startup_notify(tmp_path, monkeypatch):
+    import token_plan_monitor.agent_hooks as hooks_mod
+    from token_plan_monitor.agent_hooks import write_hook_event
+    from token_plan_monitor.agent_monitor import AgentActivityMonitor
+    from token_plan_monitor.storage import Storage
+
+    monkeypatch.setattr(hooks_mod, "_resolve_ancestor_pid", lambda: None)
+    t0 = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
+    now = t0
+    storage = Storage(tmp_path)
+    write_hook_event(
+        tmp_path,
+        agent_id="claude_code",
+        phase="completed",
+        session_id="preexisting",
+        detail="任务已完成",
+        pid=4242,
+        now=t0,
+    )
+    notified = []
+    mon = AgentActivityMonitor(
+        storage,
+        clock=lambda: now,
+        process_sampler=lambda: None,
+        state_dir=tmp_path / "agent-state",
+        on_notify=notified.append,
+    )
+    snap = mon.poll_once()
+    # Transient sampler failure (None) must NOT wipe the live hook file, and initial poll suppresses notify
+    assert len(snap.sessions) == 1
+    assert snap.sessions[0].pid == 4242
+    assert notified == []
+
+    # Disabling preferences mid-flight prevents stale polls from publishing
+    mon.update_preferences(AgentPreferences(enabled=False))
+    snap_disabled = mon.poll_once()
+    assert snap_disabled.sessions == ()
+
+
+def test_tracker_promotes_explicit_headless_child_cli_as_subagent():
+    prefs = AgentPreferences()
+    tracker = ProcessActivityTracker()
+    t0 = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
+    samples = [
+        ProcessSample(600, 1, 10.0, "claude", "claude"),
+        ProcessSample(601, 600, 12.0, "claude", "claude -p summarize"),
+        ProcessSample(700, 1, 9.0, "codex", "codex"),
+        ProcessSample(701, 700, 11.0, "codex", "codex exec check"),
+    ]
+    tracker.evaluate(samples, prefs, t0)
+    sessions, _ = tracker.evaluate(samples, prefs, t0 + timedelta(seconds=2))
+    mains = [s for s in sessions if not s.is_subagent]
+    subs = [s for s in sessions if s.is_subagent]
+    assert {s.agent_id for s in mains} == {"claude_code", "codex"}
+    assert {s.agent_id for s in subs} == {"claude_code", "codex"}
+    by_sub_agent = {s.agent_id: s for s in subs}
+    assert by_sub_agent["claude_code"].parent_session_id == "pid:600"
+    assert by_sub_agent["claude_code"].subagent_type == "CLI"
+    assert by_sub_agent["codex"].parent_session_id == "pid:700"

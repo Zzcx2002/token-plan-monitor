@@ -12,23 +12,33 @@ from typing import Any, Mapping
 
 THEME_MODES = ("light", "dark", "system")
 THEME_LABELS = {"light": "浅色", "dark": "深色", "system": "跟随系统"}
+QUOTA_STYLE_LABEL = "剩余额度图形"
+QUOTA_STYLE_LABELS = {"default": "默认", "ring": "圆环"}
+QUOTA_STYLES = tuple(QUOTA_STYLE_LABELS)
 
 
 @dataclass(frozen=True)
 class AppearancePreferences:
     theme: str = "system"
+    quota_style: str = "default"
 
     def __post_init__(self) -> None:
         if self.theme not in THEME_MODES:
             raise ValueError("Unknown appearance theme")
+        if self.quota_style not in QUOTA_STYLES:
+            raise ValueError("Unknown quota style")
 
     def to_dict(self) -> dict[str, str]:
-        return {"theme": self.theme}
+        return {"theme": self.theme, "quota_style": self.quota_style}
 
     @classmethod
     def from_dict(cls, value: Any) -> AppearancePreferences:
-        mode = value.get("theme") if isinstance(value, dict) else None
-        return cls(mode if isinstance(mode, str) and mode in THEME_MODES else "system")
+        if not isinstance(value, dict):
+            return cls()
+        mode = value.get("theme")
+        quota_style = value.get("quota_style")
+        return cls(mode if mode in THEME_MODES else "system",
+                   quota_style if quota_style in QUOTA_STYLES else "default")
 
 
 @dataclass(frozen=True)
@@ -47,6 +57,13 @@ LIGHT = Theme("light", MappingProxyType({
     "button_text": "#FFFFFF", "success": "#248A3D",
     "warning": "#B85A00", "warning_start": "#F6B34E", "warning_surface": "#FFF3E2",
     "error": "#C92A39", "info_surface": "#E7F1FF", "trough": "#E5E8EE",
+    "subagent": "#6129A8", "subagent_surface": "#F2ECFA",
+    "headroom_abundant_start": "#16A34A", "headroom_abundant": "#34C759",
+    "headroom_steady_start": "#0066E6", "headroom_steady": "#3B9BFF",
+    "headroom_tight_start": "#D97706", "headroom_tight": "#F59E0B",
+    "headroom_critical_start": "#DC2626", "headroom_critical": "#F97316",
+    "headroom_tick": "#C4C9D4", "headroom_threshold": "#C2600A",
+    "depleted_trough": "#FDE8E8",
     "card_top": "#FFFFFF", "card_bottom": "#F0F3F8", "highlight": "#FFFFFF",
     "hover": "#EAEFF6", "pressed": "#DFE6EF", "focus": "#007AFF",
 }), 0.14)
@@ -60,6 +77,13 @@ DARK = Theme("dark", MappingProxyType({
     "button_text": "#101922", "success": "#68D391",
     "warning": "#FFB75E", "warning_start": "#FFD28C", "warning_surface": "#382C20",
     "error": "#FF8791", "info_surface": "#203249", "trough": "#353942",
+    "subagent": "#CFB3FF", "subagent_surface": "#2E253D",
+    "headroom_abundant_start": "#22C55E", "headroom_abundant": "#4ADE80",
+    "headroom_steady_start": "#2584F5", "headroom_steady": "#68B5FF",
+    "headroom_tight_start": "#F59E0B", "headroom_tight": "#FCD34D",
+    "headroom_critical_start": "#EF4444", "headroom_critical": "#FB923C",
+    "headroom_tick": "#525866", "headroom_threshold": "#FFB75E",
+    "depleted_trough": "#4A262A",
     "card_top": "#2B2E35", "card_bottom": "#22252B", "highlight": "#454A55",
     "hover": "#30353E", "pressed": "#393F49", "focus": "#70BEFF",
 }), 0.30)
@@ -85,6 +109,62 @@ def resolve_theme(mode: str) -> Theme:
 OUTER_PADDING = 16
 SECTION_GAP = 10
 ROW_PADDING = 8
+CARD_BAR_HEIGHT = 6
+DETAIL_BAR_HEIGHT = 7
+POPUP_BAR_HEIGHT = 5
+RING_CARD_MIN_HEIGHT = 168
+CARD_RING_SIZE = 66
+CARD_RING_STROKE = 4
+DETAIL_RING_SIZE = 24
+DETAIL_RING_STROKE = 3
+RING_CARD_MARGIN = 16
+RING_CARD_HEADER_CENTER = 20
+RING_CARD_FOOTER_INSET = 8
+RING_CARD_PERCENT_SIZE = 9
+# Allow a point for the antialiased edge, plus four points of air inside the stroke.
+RING_CARD_VALUE_WIDTH = CARD_RING_SIZE - 2 * (1 + CARD_RING_STROKE + 4)
+RING_ACTION_HEIGHT = 32
+RING_GAP = 8
+RING_DETAIL_ROW_HEIGHT = 48
+RING_DETAIL_PERIOD_WIDTH = 56
+RING_DETAIL_VALUE_WIDTH = 76
+RING_DETAIL_INFO_GAP = 12
+RING_DETAIL_INFO_MIN_WIDTH = 136
+RING_DETAIL_MAX_HEIGHT = 420
+
+
+@dataclass(frozen=True)
+class RingFonts:
+    title: int
+    value: int
+    period: int
+    caption: int
+    action: int
+    icon: int
+
+
+RING_CARD_FONTS = RingFonts(title=12, value=13, period=11, caption=10, action=11, icon=14)
+RING_DETAIL_FONTS = RingFonts(title=16, value=18, period=12, caption=11, action=12, icon=12)
+
+
+@dataclass(frozen=True)
+class RingCardLayout:
+    column_width: float
+    centers: tuple[float, ...]
+    ring_top: float
+    footer_center: float
+
+
+def ring_card_layout(width: float, height: float, count: int) -> RingCardLayout:
+    columns = max(1, count)
+    gaps = (columns - 1) * RING_GAP
+    column_width = min(104, (width - 2 * RING_CARD_MARGIN - gaps) / columns)
+    start = (width - columns * column_width - gaps) / 2
+    centers = tuple(start + column_width / 2 + index * (column_width + RING_GAP)
+                    for index in range(count))
+    ring_top = 47 + max(0, height - RING_CARD_MIN_HEIGHT) / 2
+    footer_center = height - RING_CARD_FOOTER_INSET - RING_ACTION_HEIGHT / 2
+    return RingCardLayout(column_width, centers, ring_top, footer_center)
 
 
 def installed_fonts(families: tuple[str, ...]) -> tuple[str, str]:
@@ -96,3 +176,19 @@ def installed_fonts(families: tuple[str, ...]) -> tuple[str, str]:
     latin = choose(("SF Pro Text", "SF Pro Display", "Segoe UI"))
     chinese = choose(("PingFang SC", "苹方-简", "Microsoft YaHei UI"))
     return chinese, latin
+
+
+def headroom_palette(colors: Mapping[str, str], level: str) -> tuple[str, str]:
+    """Return ``(start_hex, end_hex)`` for a headroom tier."""
+    key = f"headroom_{level}" if f"headroom_{level}" in colors else "headroom_steady"
+    end = colors.get(key, colors["accent"])
+    start = colors.get(f"{key}_start", end)
+    return start, end
+
+
+def headroom_threshold_color(colors: Mapping[str, str], remaining: float,
+                             threshold: float) -> str | None:
+    """Return the threshold tick color, highlighted when remaining drops below threshold."""
+    if remaining < threshold:
+        return colors["error"]
+    return colors.get("headroom_threshold")

@@ -1,0 +1,323 @@
+"""Background local AI agent activity monitor thread.
+
+Polls local ``agent-state/`` mtime every 0.5s for near-instant hook updates and
+samples OS processes adaptively every 1.5-2.5s. Completely isolated from the
+network quota refresh loop in ``monitor.py``.
+"""
+from __future__ import annotations
+
+import logging
+import threading
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Callable, Iterable
+
+from .agent_activity import (
+    AgentActivitySnapshot,
+    AgentNotificationEvent,
+    AgentPreferences,
+    evaluate_agent_notifications,
+    merge_agent_signals,
+)
+from .agent_detector import ProcessActivityTracker, ProcessSample, sample_processes
+from .agent_hooks import agent_state_dir, read_hook_sessions
+from .agent_log_watcher import AgentLogWatcher
+
+logger = logging.getLogger(__name__)
+
+
+def _dir_signature(state_dir: Path) -> tuple[int, tuple[tuple[str, int, int], ...]]:
+    """Fast stat-based change signature for ``agent-state/`` (zero file reads)."""
+    try:
+        dir_mtime = state_dir.stat().st_mtime_ns
+        items: list[tuple[str, int, int]] = []
+        for entry in state_dir.iterdir():
+            if entry.suffix == ".json" and not entry.name.startswith("."):
+                try:
+                    st = entry.stat()
+                    items.append((entry.name, st.st_mtime_ns, st.st_size))
+                except OSError:
+                    continue
+        items.sort()
+        return dir_mtime, tuple(items)
+    except OSError:
+        return 0, ()
+
+
+class AgentActivityMonitor:
+    """Watches local hooks + processes and publishes ``AgentActivitySnapshot`` updates."""
+
+    HOOK_TICK_SECONDS = 0.5
+    PROCESS_IDLE_SECONDS = 2.5
+    PROCESS_ACTIVE_SECONDS = 1.5
+    LOG_IDLE_SECONDS = 1.5
+    LOG_ACTIVE_SECONDS = 1.0
+
+    def __init__(
+        self,
+        storage: Any,
+        *,
+        on_snapshot: Callable[[AgentActivitySnapshot], None] | None = None,
+        on_notify: Callable[[AgentNotificationEvent], None] | None = None,
+        clock: Callable[[], datetime] | None = None,
+        process_sampler: Callable[[], Iterable[ProcessSample]] | None = None,
+        state_dir: Path | None = None,
+        log_watcher: AgentLogWatcher | None = None,
+    ) -> None:
+        self.storage = storage
+        self.on_snapshot = on_snapshot
+        self.on_notify = on_notify
+        self.clock = clock or (lambda: datetime.now(UTC))
+        self.process_sampler = process_sampler or sample_processes
+        self.state_dir = state_dir or agent_state_dir(getattr(storage, "data_dir", None))
+        if log_watcher is not None:
+            self.log_watcher: AgentLogWatcher | None = log_watcher
+        elif process_sampler is None:
+            self.log_watcher = AgentLogWatcher()
+        else:
+            self.log_watcher = None
+
+        self._lock = threading.RLock()
+        self._publish_lock = threading.RLock()
+        self._wake = threading.Event()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+        self._prefs = AgentPreferences()
+        self._snapshot = AgentActivitySnapshot()
+        self._tracker = ProcessActivityTracker()
+        self._cooldowns: dict[tuple[str, str], datetime] = {}
+        self._last_process_samples: list[ProcessSample] = []
+        self._last_process_at: datetime | None = None
+        self._last_proc_sessions: list[Any] = []
+        self._last_alive_pids: set[int] | None = None
+        self._last_log_at: datetime | None = None
+        self._last_log_sessions: list[Any] = []
+        self._last_hook_sessions: list[Any] = []
+        self._last_hook_read_at: datetime | None = None
+        self._last_dir_sig: tuple | None = None
+        self._published_once = False
+        self._prefs_gen = 0
+
+    def start(self) -> None:
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                return
+            self._stop.clear()
+            self._wake.clear()
+            try:
+                self._prefs = self.storage.load_agent_preferences()
+            except Exception:
+                logger.exception("Could not load agent preferences; using defaults")
+                self._prefs = AgentPreferences()
+            self._snapshot = AgentActivitySnapshot()
+            self._published_once = False
+            self._thread = threading.Thread(
+                target=self._run,
+                name="agent-activity-monitor",
+                daemon=True,
+            )
+            self._thread.start()
+        self._wake.set()
+
+    def stop(self, timeout: float = 2.0) -> None:
+        self._stop.set()
+        self._wake.set()
+        thread = self._thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=timeout)
+        with self._lock:
+            if self._thread is not None and not self._thread.is_alive():
+                self._thread = None
+                self._stop.clear()
+                self._wake.clear()
+            self._tracker = ProcessActivityTracker()
+            self._last_process_samples = []
+            self._last_process_at = None
+            self._last_proc_sessions = []
+            self._last_alive_pids = None
+            self._last_log_at = None
+            self._last_log_sessions = []
+            self._last_hook_sessions = []
+            self._last_hook_read_at = None
+            self._last_dir_sig = None
+            self._published_once = False
+
+    def get_snapshot(self) -> AgentActivitySnapshot:
+        with self._lock:
+            return self._snapshot
+
+    def get_preferences(self) -> AgentPreferences:
+        with self._lock:
+            return self._prefs
+
+    def update_preferences(self, prefs: AgentPreferences) -> None:
+        snapshot_to_publish: AgentActivitySnapshot | None = None
+        with self._lock:
+            self._prefs = prefs
+            self._prefs_gen += 1
+            self._last_process_at = None
+            self._last_log_at = None
+            self._last_hook_read_at = None
+            self._last_dir_sig = None
+            if not prefs.enabled:
+                self._snapshot = AgentActivitySnapshot(sessions=(), observed_at=self.clock())
+                snapshot_to_publish = self._snapshot
+        self._wake.set()
+        if snapshot_to_publish is not None:
+            self._publish(snapshot_to_publish, [])
+
+    def poll_once(self) -> AgentActivitySnapshot:
+        """Execute one deterministic poll cycle (useful for tests and initial seeding)."""
+        now = self.clock()
+        with self._lock:
+            prefs = self._prefs
+            prefs_gen = self._prefs_gen
+            previous = self._snapshot
+            last_proc_at = self._last_process_at
+            last_log_at = self._last_log_at
+            last_sig = self._last_dir_sig
+            last_hook_read_at = self._last_hook_read_at
+
+        if not prefs.enabled:
+            empty = AgentActivitySnapshot(sessions=(), observed_at=now)
+            with self._lock:
+                if self._prefs_gen != prefs_gen:
+                    return self._snapshot
+                changed = (not self._published_once) or empty.structural_key() != self._snapshot.structural_key()
+                self._snapshot = empty
+                self._published_once = True
+            if changed:
+                self._publish(empty, [])
+            return empty
+
+        process_interval = (
+            self.PROCESS_ACTIVE_SECONDS if previous.has_live_activity else self.PROCESS_IDLE_SECONDS
+        )
+        need_process = (
+            last_proc_at is None
+            or (now - last_proc_at).total_seconds() >= process_interval
+        )
+
+        if need_process:
+            raw_samples = self.process_sampler()
+            if raw_samples is None:
+                # Transient sampler error: keep cached process sessions and skip dead-PID pruning.
+                with self._lock:
+                    proc_sessions = list(self._last_proc_sessions)
+                    self._last_process_at = now
+                alive_pids = None
+            else:
+                samples = list(raw_samples)
+                proc_sessions, alive_pids = self._tracker.evaluate(samples, prefs, now)
+                with self._lock:
+                    self._last_process_samples = samples
+                    self._last_process_at = now
+                    self._last_proc_sessions = list(proc_sessions)
+                    self._last_alive_pids = alive_pids
+        else:
+            with self._lock:
+                proc_sessions = list(self._last_proc_sessions)
+                alive_pids = self._last_alive_pids
+
+        current_sig = _dir_signature(self.state_dir)
+        hook_changed = current_sig != last_sig
+        need_hook_read = (
+            hook_changed
+            or need_process
+            or last_hook_read_at is None
+            or (now - last_hook_read_at).total_seconds() >= 2.0
+        )
+        if need_hook_read:
+            hook_sessions = read_hook_sessions(self.state_dir, alive_pids, now)
+            with self._lock:
+                self._last_dir_sig = current_sig
+                self._last_hook_sessions = list(hook_sessions)
+                self._last_hook_read_at = now
+        else:
+            with self._lock:
+                hook_sessions = list(self._last_hook_sessions)
+
+        log_interval = (
+            self.LOG_ACTIVE_SECONDS if previous.has_live_activity else self.LOG_IDLE_SECONDS
+        )
+        need_log = self.log_watcher is not None and (
+            need_process
+            or last_log_at is None
+            or (now - last_log_at).total_seconds() >= log_interval
+        )
+        if need_log and self.log_watcher is not None:
+            log_sessions = self.log_watcher.poll(prefs, now)
+            with self._lock:
+                self._last_log_sessions = list(log_sessions)
+                self._last_log_at = now
+        elif self.log_watcher is not None:
+            with self._lock:
+                log_sessions = list(self._last_log_sessions)
+        else:
+            log_sessions = []
+
+        merged = merge_agent_signals(
+            hook_sessions,
+            proc_sessions,
+            prefs,
+            previous,
+            now,
+            log_sessions=log_sessions,
+        )
+
+        with self._lock:
+            if self._prefs_gen != prefs_gen or not self._prefs.enabled:
+                return self._snapshot
+            if self._published_once:
+                events, next_cooldowns = evaluate_agent_notifications(
+                    self._snapshot,
+                    merged,
+                    prefs,
+                    self._cooldowns,
+                    now,
+                )
+            else:
+                events, next_cooldowns = [], dict(self._cooldowns)
+            self._cooldowns = next_cooldowns
+            changed = (
+                not self._published_once
+                or merged.structural_key() != self._snapshot.structural_key()
+            )
+            self._snapshot = merged
+            self._published_once = True
+
+        if changed or events:
+            self._publish(merged, events)
+        return merged
+
+    def _publish(
+        self,
+        snapshot: AgentActivitySnapshot,
+        events: list[AgentNotificationEvent],
+    ) -> None:
+        with self._publish_lock:
+            on_snapshot = self.on_snapshot
+            on_notify = self.on_notify
+            if on_snapshot is not None:
+                try:
+                    on_snapshot(snapshot)
+                except Exception:
+                    logger.exception("Agent snapshot callback failed")
+        if on_notify is not None:
+            for event in events:
+                try:
+                    on_notify(event)
+                except Exception:
+                    logger.exception("Agent notification callback failed")
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            try:
+                self.poll_once()
+            except Exception:
+                logger.exception("Unexpected agent monitor error")
+            with self._lock:
+                enabled = self._prefs.enabled
+            self._wake.wait(self.HOOK_TICK_SECONDS if enabled else None)
+            self._wake.clear()

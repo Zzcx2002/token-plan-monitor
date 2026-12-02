@@ -100,6 +100,19 @@ def test_tones_differ_from_each_other_in_both_appearances(in_appearance):
         assert len(resolved) == len(theme.TONE_VALUES), name
 
 
+def test_island_tokens_resolve_distinct_light_and_dark(in_appearance):
+    in_appearance(A.NSAppearanceNameAqua)
+    light_bg = channel_values(theme.ISLAND_SURFACE)
+    light_border = channel_values(theme.ISLAND_BORDER)
+    in_appearance(A.NSAppearanceNameDarkAqua)
+    dark_bg = channel_values(theme.ISLAND_SURFACE)
+    dark_border = channel_values(theme.ISLAND_BORDER)
+    assert light_bg != dark_bg
+    assert light_border != dark_border
+    assert theme._surface_fill_color("island") is theme.ISLAND_SURFACE
+    assert theme._surface_border_color("island") is theme.ISLAND_BORDER
+
+
 def test_surfaces_stay_ordered_page_card_well(in_appearance):
     """Elevation is the whole layering system now that nothing has a stroke.
 
@@ -282,3 +295,46 @@ def test_chart_tokens_resolve_per_appearance(in_appearance):
     light, dark = resolved.values()
     assert light[0] != dark[0]
     assert light[1] != dark[1]
+
+
+def test_primary_button_clears_wcag_aa_for_white_text(in_appearance):
+    for name, _ in APPEARANCES.values():
+        in_appearance(name)
+        bg = channel_values(theme.PRIMARY_BTN)[:3]
+        assert contrast((1.0, 1.0, 1.0), bg) >= 4.5, (name, bg)
+
+
+def test_headroom_colors_resolve_distinctly_in_both_appearances(in_appearance):
+    resolved = {}
+    for name, key in APPEARANCES.values():
+        in_appearance(name)
+        levels = {}
+        for level in ("abundant", "steady", "tight", "critical"):
+            start_c, end_c = theme.headroom_colors(level)
+            levels[level] = (channel_values(start_c), channel_values(end_c))
+        assert len({pair[0] for pair in levels.values()}) == 4, key
+        assert len({pair[1] for pair in levels.values()}) == 4, key
+        resolved[key] = levels
+        assert channel_values(theme.HEADROOM_TICK)[3] > 0.0
+        assert channel_values(theme.HEADROOM_THRESHOLD)[3] > 0.5
+        assert channel_values(theme.DEPLETED_TRACK)[3] > 0.0
+    assert resolved["light"] != resolved["dark"]
+
+
+@pytest.mark.parametrize("appearance_name", APPEARANCES)
+@pytest.mark.parametrize("role", sorted(theme.METERED_TONE_VALUES))
+def test_metered_tones_clear_wcag_aa_on_every_surface(appearance_name, role):
+    _, key = APPEARANCES[appearance_name]
+    light, dark = theme.METERED_TONE_VALUES[role]
+    foreground = light if key == "light" else dark
+    for surface, background in theme.SURFACE_VALUES[key].items():
+        assert contrast(foreground, background) >= 4.5, (role, key, surface)
+
+
+def test_metered_tones_resolve_per_appearance(in_appearance):
+    resolved = {}
+    for name, key in APPEARANCES.values():
+        in_appearance(name)
+        resolved[key] = {role: channel_values(theme.metered_tone(role)) for role in theme.METERED_TONE_VALUES}
+        assert len(set(resolved[key].values())) == len(theme.METERED_TONE_VALUES)
+    assert resolved["light"] != resolved["dark"]

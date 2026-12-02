@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import ctypes
+from ctypes import wintypes as wt
+from math import cos, radians, sin
 import tkinter as tk
 try:
     import winreg
@@ -12,31 +14,56 @@ from tkinter import ttk
 from typing import Any, Callable, Mapping
 
 from PIL import Image, ImageDraw, ImageFilter, ImageTk
-from .appearance import LIGHT, Theme
+from .appearance import LIGHT, RING_ACTION_HEIGHT, Theme
+
+
+class _MONITORINFO(ctypes.Structure):
+    _fields_ = [
+        ("size", wt.DWORD),
+        ("monitor", wt.RECT),
+        ("work", wt.RECT),
+        ("flags", wt.DWORD),
+    ]
+
+
+_WORK_AREA_USER: Any = None
 
 
 def dpi_scale(widget: tk.Misc) -> float:
     return max(0.75, float(widget.tk.call("tk", "scaling")) / (96 / 72))
 
 
-def window_work_area(window: tk.Misc) -> tuple[int,int,int,int]:
-    from ctypes import wintypes as wt
-    class MonitorInfo(ctypes.Structure):
-        _fields_=[("size",wt.DWORD),("monitor",wt.RECT),("work",wt.RECT),("flags",wt.DWORD)]
+def work_area_for_hwnd(hwnd: int) -> tuple[int, int, int, int] | None:
+    """Return monitor work area for a native HWND without calling into Tcl."""
+    global _WORK_AREA_USER
+    if not hwnd:
+        return None
     try:
-        user=ctypes.windll.user32
-        user.MonitorFromWindow.argtypes=[ctypes.c_void_p,wt.DWORD]
-        user.MonitorFromWindow.restype=ctypes.c_void_p
-        user.GetMonitorInfoW.argtypes=[ctypes.c_void_p,ctypes.c_void_p]
-        monitor=user.MonitorFromWindow(native_handle(window),2)
-        info=MonitorInfo()
-        info.size=ctypes.sizeof(info)
-        if user.GetMonitorInfoW(monitor,ctypes.byref(info)):
-            rect=info.work
-            return rect.left,rect.top,rect.right,rect.bottom
-    except (AttributeError,OSError,tk.TclError):
+        user = ctypes.windll.user32
+        if user is not _WORK_AREA_USER:
+            user.MonitorFromWindow.argtypes = [ctypes.c_void_p, wt.DWORD]
+            user.MonitorFromWindow.restype = ctypes.c_void_p
+            user.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+            _WORK_AREA_USER = user
+        monitor = user.MonitorFromWindow(hwnd, 2)
+        info = _MONITORINFO()
+        info.size = ctypes.sizeof(info)
+        if monitor and user.GetMonitorInfoW(monitor, ctypes.byref(info)):
+            rect = info.work
+            return rect.left, rect.top, rect.right, rect.bottom
+    except (AttributeError, OSError):
+        return None
+    return None
+
+
+def window_work_area(window: tk.Misc) -> tuple[int, int, int, int]:
+    try:
+        area = work_area_for_hwnd(native_handle(window))
+        if area is not None:
+            return area
+    except (AttributeError, OSError, tk.TclError):
         pass
-    return 0,0,window.winfo_screenwidth(),window.winfo_screenheight()
+    return 0, 0, window.winfo_screenwidth(), window.winfo_screenheight()
 
 
 def mix_color(first: str, second: str, amount: float) -> str:
@@ -56,7 +83,7 @@ def gradient_image(width: int, height: int, start: str, end: str, horizontal: bo
     return _gradient_strip(width if horizontal else height,start,end,horizontal).resize((width,height))
 
 
-@lru_cache(maxsize=64)
+@lru_cache(maxsize=16)
 def rounded_image(width: int, height: int, radius: int, fill: str,
                   end_fill: str | None = None, outline: str | None = None,
                   shadow: bool = False) -> Image.Image:
@@ -93,6 +120,154 @@ def rounded_photo(width: int, height: int, *, radius: int, fill: str,
     return ImageTk.PhotoImage(image)
 
 
+@lru_cache(maxsize=96)
+def quota_ring_image(diameter: int, stroke: int, remaining: float, track: str,
+                     color: str, *, end_color: str | None = None,
+                     threshold: float | None = None, show_ticks: bool = True,
+                     show_tip: bool = True, depleted_track: str | None = None,
+                     tick_color: str | None = None,
+                     threshold_color: str | None = None) -> Image.Image:
+    scale = 3
+    size = diameter * scale
+    inset = scale
+    box = (inset, inset, size - inset - 1, size - inset - 1)
+    cx = (size - 1) / 2.0
+    radius = (size - 2 * inset - 1) / 2.0
+    stroke_px = stroke * scale
+    image = Image.new("RGBA", (size, size))
+    draw = ImageDraw.Draw(image)
+    clamped = min(100.0, max(0.0, remaining))
+    active_track = depleted_track if (clamped <= 0.0 and depleted_track) else track
+    draw.ellipse(box, outline=active_track, width=stroke_px)
+
+    if show_ticks and diameter >= 40:
+        tick_rgb = tick_color or mix_color(active_track, "#808590", 0.35)
+        inner_r = radius - stroke_px / 2.0
+        outer_r = radius + stroke_px / 2.0
+        for frac in (0.0, 0.25, 0.50, 0.75):
+            rad = radians(-90.0 + frac * 360.0)
+            draw.line(
+                (cx + inner_r * cos(rad), cx + inner_r * sin(rad),
+                 cx + outer_r * cos(rad), cx + outer_r * sin(rad)),
+                fill=tick_rgb,
+                width=max(1, scale),
+            )
+
+    if clamped >= 100.0 and (end_color is None or end_color == color):
+        draw.ellipse(box, outline=color, width=stroke_px)
+    elif clamped > 0.0:
+        if end_color is None or end_color == color:
+            draw.arc(box, -90.0, -90.0 + clamped * 3.6, fill=color, width=stroke_px)
+        else:
+            steps = max(8, min(36, round(clamped * 0.36)))
+            total_deg = clamped * 3.6
+            for idx in range(steps):
+                t0 = idx / steps
+                t1 = (idx + 1) / steps
+                a0 = -90.0 + t0 * total_deg
+                a1 = -90.0 + min(total_deg, t1 * total_deg + 1.0)
+                seg_color = mix_color(color, end_color, (t0 + t1) * 0.5)
+                draw.arc(box, a0, a1, fill=seg_color, width=stroke_px)
+        if show_tip and diameter >= 40 and clamped < 100.0:
+            tip_rad = radians(-90.0 + clamped * 3.6)
+            tx = cx + radius * cos(tip_rad)
+            ty = cx + radius * sin(tip_rad)
+            bead_r = max(2.0, stroke_px * 0.42)
+            tip_fill = mix_color(end_color or color, "#FFFFFF", 0.68)
+            draw.ellipse((tx - bead_r, ty - bead_r, tx + bead_r, ty + bead_r), fill=tip_fill)
+
+    if threshold is not None and 0.0 < threshold < 100.0 and diameter >= 40:
+        rad = radians(-90.0 + threshold * 3.6)
+        inner_r = radius - stroke_px * 0.65
+        outer_r = radius + stroke_px * 0.65
+        t_color = threshold_color or "#F59E0B"
+        draw.line(
+            (cx + inner_r * cos(rad), cx + inner_r * sin(rad),
+             cx + outer_r * cos(rad), cx + outer_r * sin(rad)),
+            fill=t_color,
+            width=max(2, round(1.5 * scale)),
+        )
+    return image.resize((diameter, diameter), Image.Resampling.LANCZOS)
+
+
+class QuotaRing(tk.Label):
+    def __init__(self, master: tk.Misc, diameter: int, stroke: int, background: str):
+        super().__init__(master, background=background, borderwidth=0, highlightthickness=0,
+                         padx=0, pady=0)
+        self.diameter, self.stroke = diameter, stroke
+        self._ring_image = None
+        self._photo = None
+
+    def set(self, remaining: float, track: str, color: str, *,
+            end_color: str | None = None, threshold: float | None = None,
+            show_ticks: bool = True, show_tip: bool = True,
+            depleted_track: str | None = None, tick_color: str | None = None,
+            threshold_color: str | None = None) -> None:
+        image = quota_ring_image(
+            self.diameter, self.stroke, remaining, track, color,
+            end_color=end_color, threshold=threshold, show_ticks=show_ticks,
+            show_tip=show_tip, depleted_track=depleted_track,
+            tick_color=tick_color, threshold_color=threshold_color,
+        )
+        if image is not self._ring_image:
+            self._ring_image = image
+            self._photo = ImageTk.PhotoImage(image, master=self)
+            self.configure(image=self._photo)
+
+    def set_theme(self, colors: Mapping[str, str]) -> None:
+        self.configure(background=colors["card"])
+
+
+def progress_bar_image(width: int, height: int, value: float, trough: str,
+                       start: str, end: str, *, threshold: float | None = None,
+                       show_ticks: bool = True, show_tip: bool = True,
+                       depleted_trough: str | None = None, tick_color: str | None = None,
+                       threshold_color: str | None = None) -> Image.Image:
+    """Render a rounded horizontal progress bar image with 3x supersampling."""
+    clamped = min(100.0, max(0.0, value))
+    width, height = max(1, width), max(1, height)
+    scale = 3
+    active_trough = depleted_trough if (clamped <= 0.0 and depleted_trough) else trough
+    image = rounded_image(width, height, height // 2, active_trough).resize((width * scale, height * scale))
+    draw = ImageDraw.Draw(image)
+    if show_ticks and width >= 48 and height >= 4:
+        tick_rgb = tick_color or mix_color(active_trough, "#808590", 0.35)
+        pad = max(scale, round(height * scale * 0.18))
+        for frac in (0.25, 0.50, 0.75):
+            tx = round(width * scale * frac)
+            draw.line((tx, pad, tx, height * scale - 1 - pad), fill=tick_rgb, width=scale)
+
+    filled = round(width * scale * clamped / 100)
+    if filled > 0:
+        mask = Image.new("L", image.size)
+        ImageDraw.Draw(mask).rounded_rectangle(
+            (0, 0, max(height * scale, filled) - 1, height * scale - 1),
+            radius=height * scale // 2,
+            fill=255,
+        )
+        # Crop after rounding so a tiny positive quota never overstates its width.
+        ImageDraw.Draw(mask).rectangle((filled, 0, width * scale, height * scale), fill=0)
+        overlay = Image.new("RGBA", image.size)
+        overlay.paste(gradient_image(filled, image.height, start, end, True), (0, 0))
+        if show_tip and clamped < 100.0 and filled >= 6 * scale and height >= 4:
+            tip_w = 2 * scale
+            tip_x = max(scale, filled - tip_w - scale)
+            tip_pad = scale
+            tip_fill = mix_color(end, "#FFFFFF", 0.68)
+            ImageDraw.Draw(overlay).rounded_rectangle(
+                (tip_x, tip_pad, tip_x + tip_w - 1, height * scale - 1 - tip_pad),
+                radius=scale,
+                fill=tip_fill,
+            )
+        image.paste(overlay, (0, 0), mask)
+
+    if threshold is not None and 0.0 < threshold < 100.0 and width >= 24:
+        tx = max(scale, min(width * scale - scale - 1, round(width * scale * threshold / 100.0)))
+        t_color = threshold_color or "#F59E0B"
+        draw.line((tx, 0, tx, height * scale - 1), fill=t_color, width=max(2, round(1.5 * scale)))
+    return image.resize((width, height), Image.Resampling.LANCZOS)
+
+
 class RoundedPanel(tk.Frame):
     def __init__(self, master: tk.Misc, *, radius: int = 14, fill: str,
                  outline: str, background: str, padding: int | tuple[int,int] = (16,14)):
@@ -100,6 +275,7 @@ class RoundedPanel(tk.Frame):
         self.radius, self.fill, self.outline = round(radius*dpi_scale(master)), fill, None
         self._image = None
         self._image_size = (0,0)
+        self._redraw_after: str | None = None
         self._background = tk.Label(self, background=background, borderwidth=0, highlightthickness=0)
         self._background.place(x=0,y=0,relwidth=1,relheight=1)
         self.content = tk.Frame(self,background=fill,borderwidth=0,highlightthickness=0)
@@ -107,9 +283,35 @@ class RoundedPanel(tk.Frame):
         self.content.pack(fill="both",expand=True,padx=inset,pady=inset,
                           ipadx=round((padding[0] if isinstance(padding,tuple) else padding)*dpi_scale(master)),
                           ipady=round((padding[1] if isinstance(padding,tuple) else padding)*dpi_scale(master)))
-        self.bind("<Configure>", self._redraw)
+        self.bind("<Configure>", self._schedule_redraw)
+        self.bind("<Destroy>", self._on_destroy)
+
+    def _cancel_redraw(self) -> None:
+        if self._redraw_after is not None:
+            try:
+                self.after_cancel(self._redraw_after)
+            except tk.TclError:
+                pass
+            self._redraw_after = None
+
+    def _on_destroy(self, event: tk.Event | None = None) -> None:
+        if event is None or event.widget is self:
+            self._cancel_redraw()
+
+    def _schedule_redraw(self, event: tk.Event | None = None) -> None:
+        size = self.winfo_width(), self.winfo_height()
+        if size == self._image_size or min(size) <= 1:
+            return
+        if self._image is None:
+            self._redraw()
+            return
+        self._cancel_redraw()
+        self._redraw_after = self.after(50, self._redraw)
 
     def _redraw(self, event: tk.Event | None = None) -> None:
+        self._redraw_after = None
+        if not self.winfo_exists():
+            return
         size = self.winfo_width(), self.winfo_height()
         if size == self._image_size or min(size)<=1:
             return
@@ -119,6 +321,7 @@ class RoundedPanel(tk.Frame):
         self._background.configure(image=self._image)
 
     def set_theme(self, colors: Mapping[str,str]) -> None:
+        self._cancel_redraw()
         self.fill,self.outline = colors["card"],None
         self.configure(background=colors["surface"])
         self._background.configure(background=colors["surface"])
@@ -131,34 +334,53 @@ class RoundedProgress(tk.Canvas):
     def __init__(self, master: tk.Misc, *, background: str, trough: str, height: int = 6):
         super().__init__(master,height=height,width=1,background=background,borderwidth=0,highlightthickness=0)
         self.trough,self.value,self.color,self.start_color = trough,0.0,"#007AFF","#55B2FF"
+        self.threshold: float | None = None
+        self.show_ticks = True
+        self.show_tip = True
+        self.depleted_trough: str | None = None
+        self.tick_color: str | None = None
+        self.threshold_color: str | None = None
         self._image = None
         self._key = None
         self.bind("<Configure>",lambda event:self._redraw())
 
-    def set(self, value: float, color: str, start: str | None = None) -> None:
+    def set(self, value: float, color: str, start: str | None = None, *,
+            threshold: float | None = None, show_ticks: bool = True,
+            show_tip: bool = True, depleted_trough: str | None = None,
+            tick_color: str | None = None, threshold_color: str | None = None) -> None:
         self.value = min(100.0,max(0.0,value))
         self.color,self.start_color = color,start or mix_color(color,"#FFFFFF",0.3)
+        self.threshold = threshold
+        self.show_ticks = show_ticks
+        self.show_tip = show_tip
+        self.depleted_trough = depleted_trough
+        self.tick_color = tick_color
+        self.threshold_color = threshold_color
+        self._redraw()
+
+    def set_theme(self, colors: Mapping[str, str]) -> None:
+        self.configure(background=colors["card"])
+        self.trough = colors["trough"]
+        self.depleted_trough = colors.get("depleted_trough")
+        self.tick_color = colors.get("headroom_tick")
+        self.threshold_color = colors.get("headroom_threshold")
+        self._key = None
         self._redraw()
 
     def _redraw(self) -> None:
         width,height = self.winfo_width(),self.winfo_height()
-        key = width,height,self.value,self.color,self.start_color,self.trough
+        key = (width, height, self.value, self.color, self.start_color, self.trough,
+               self.threshold, self.show_ticks, self.show_tip, self.depleted_trough,
+               self.tick_color, self.threshold_color)
         if min(width,height)<=1 or key==self._key:
             return
         self._key = key
-        scale=3
-        image=rounded_image(width,height,height//2,self.trough).resize((width*scale,height*scale))
-        filled=round(width*scale*self.value/100)
-        if filled>0:
-            mask=Image.new("L",image.size)
-            ImageDraw.Draw(mask).rounded_rectangle((0,0,max(height*scale,filled)-1,height*scale-1),
-                                                   radius=height*scale//2,fill=255)
-            # Crop after rounding so a tiny positive quota never overstates its width.
-            ImageDraw.Draw(mask).rectangle((filled,0,width*scale,height*scale),fill=0)
-            overlay=Image.new("RGBA",image.size)
-            overlay.paste(gradient_image(filled,image.height,self.start_color,self.color,True),(0,0))
-            image.paste(overlay,(0,0),mask)
-        image=image.resize((width,height),Image.Resampling.LANCZOS)
+        image = progress_bar_image(
+            width, height, self.value, self.trough, self.start_color, self.color,
+            threshold=self.threshold, show_ticks=self.show_ticks, show_tip=self.show_tip,
+            depleted_trough=self.depleted_trough, tick_color=self.tick_color,
+            threshold_color=self.threshold_color,
+        )
         self._image=ImageTk.PhotoImage(image)
         self.delete("all")
         self.create_image(0,0,image=self._image,anchor="nw")
@@ -170,19 +392,21 @@ def configure_rounded_buttons(style: ttk.Style, theme: Theme = LIGHT) -> None:
     px=lambda value:max(1,round(value*scale))
     tag=f"{theme.name}{round(scale*100)}"
     cache=getattr(style.master,"_mac_button_images",{})
-    for name in ("Primary","Secondary"):
+    button_heights = {"Primary": 38, "Secondary": 38, "RingCard.Primary": RING_ACTION_HEIGHT,
+                      "RingDetail.Primary": RING_ACTION_HEIGHT, "RingDetail.Secondary": RING_ACTION_HEIGHT}
+    for name, height in button_heights.items():
         element=f"Mac{tag}{name}.background"
         if element not in style.element_names():
             images=[]
             for state in ("normal","disabled","pressed","active","focus"):
-                if name=="Primary":
+                if name.endswith("Primary"):
                     top=colors[{"normal":"button_top","focus":"button_top","active":"button_hover",
                                 "pressed":"button_pressed","disabled":"button_disabled"}[state]]
                     bottom=colors["button_bottom"] if state in ("normal","focus","active") else top
                 else:
                     top=bottom=colors[{"normal":"card","focus":"card","active":"hover",
                                        "pressed":"pressed","disabled":"surface"}[state]]
-                images.append(rounded_photo(px(88),px(38),radius=px(9),fill=top,end_fill=bottom,
+                images.append(rounded_photo(px(88),px(height),radius=px(9),fill=top,end_fill=bottom,
                     outline=colors["focus"] if state=="focus" else None,
                     background=colors["surface"],shadow=False))
             style.element_create(element,"image",images[0],("disabled",images[1]),
@@ -272,6 +496,10 @@ class ScrollableBody(tk.Frame):
             self.after_cancel(self._wrap_pending)
             self._wrap_pending=None
 
+    def set_theme(self, colors: Mapping[str, str]) -> None:
+        self.configure(bg=colors["surface"])
+        self.canvas.configure(bg=colors["surface"])
+
     def _wrap_labels(self,event:tk.Event) -> None:
         if self._wrap_pending is None:
             self._wrap_pending=self.after_idle(self._apply_wrap)
@@ -280,7 +508,8 @@ class ScrollableBody(tk.Frame):
         self._wrap_pending=None
         def visit(parent:tk.Misc) -> None:
             for child in parent.winfo_children():
-                if isinstance(child,(tk.Label,ttk.Label)) and float(child.cget("wraplength") or 0)>0:
+                if (isinstance(child, (tk.Label, ttk.Label)) and getattr(child, "_wrap_to_parent", True)
+                        and float(child.cget("wraplength") or 0) > 0):
                     if child.master.winfo_width()<100:
                         continue
                     inset=64 if child.master==self.content else 24

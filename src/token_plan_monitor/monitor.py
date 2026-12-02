@@ -5,6 +5,7 @@ import threading
 import time
 from dataclasses import replace
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any, Callable
 
 from .models import (
@@ -16,7 +17,7 @@ from .models import (
     Settings,
 )
 from .alerts import AlertEvent, evaluate
-from .history import HISTORY_MAX_ROWS, account_fingerprint, entry_from_snapshot
+from .history import HISTORY_MAX_ROWS, QuotaSource, account_fingerprint, entry_from_snapshot
 from .providers import create_client
 from .storage import Storage
 from .trends import trends_for_snapshot
@@ -40,8 +41,10 @@ class UsageMonitor:
         self.notifier = notifier
         # Per-window alert arming, in memory only (see alerts.py).
         self._alert_armed: dict[str, bool] = {}
+        self._source_alerts: dict[QuotaSource, dict[str, bool]] = {}
 
         self._lock = threading.RLock()
+        self._publish_lock = threading.RLock()
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -59,7 +62,7 @@ class UsageMonitor:
 
     def start(self) -> None:
         with self._lock:
-            if self._thread is not None:
+            if self._thread is not None and self._thread.is_alive():
                 return
             # A stop() before any start() leaves the stop flag set; a fresh
             # start always begins with a clean signal state.
@@ -67,13 +70,14 @@ class UsageMonitor:
             self._wake.clear()
             self._settings = self.storage.load_settings()
             provider = self._settings.provider
-            snapshot = self.storage.load_snapshot()
             try:
                 self._credentials = self.storage.load_credentials(provider)
                 error = None
             except ConfigurationError as exc:
                 self._credentials = None
                 error = exc.message
+            snapshot = (self.storage.load_snapshot(QuotaSource.for_credentials(self._settings, self._credentials))
+                        if self._credentials is not None else None)
             status = (
                 "unconfigured"
                 if self._credentials is None
@@ -83,25 +87,21 @@ class UsageMonitor:
             # the history window immediately instead of waiting for the first
             # refresh. One bounded read, consistent with the settings/snapshot/
             # keychain reads start() already does on this thread.
-            history: tuple = ()
+            history, unassigned = (), 0
             if self._credentials is not None:
-                try:
-                    history = tuple(self.storage.load_history(
-                        provider,
-                        account_fingerprint(self._credentials.access_key_id),
-                        limit=HISTORY_MAX_ROWS,
-                    ))
-                except CacheError as exc:
-                    logger.warning("Could not seed history at startup: %s", exc.message)
+                source = QuotaSource.for_credentials(self._settings, self._credentials)
+                history, unassigned = self._source_history(source)
             self._state = MonitorViewState(
                 status=status,
                 snapshot=snapshot,
+                snapshot_from_cache=snapshot is not None,
                 error=error,
                 error_category="configuration" if error else None,
                 revision=0,
                 provider=provider,
                 alert_threshold_percent=self._settings.alert.threshold_percent,
-                history=history,
+                history=history, region=self._settings.region, unassigned_history=unassigned,
+                trends=trends_for_snapshot(history, snapshot) if snapshot else (),
             )
             self._pending = self._credentials is not None
             if self._pending:
@@ -112,6 +112,31 @@ class UsageMonitor:
                 daemon=True,
             )
             self._thread.start()
+        self._publish()
+
+    def _source_history(self, source):
+        try:
+            history = self.storage.load_history(source.provider, source.account, limit=HISTORY_MAX_ROWS,
+                                                region=source.region)
+            return tuple(history), self.storage.unassigned_history_count(source)
+        except CacheError as exc:
+            logger.warning("Could not read source history: %s", exc.message)
+            return (), 0
+
+    def assign_legacy_history(self, region: str, revision: int) -> None:
+        with self._lock:
+            if self._credentials is None or revision != self._state.revision:
+                raise ConfigurationError("当前账号已切换，请重新选择")
+            source = QuotaSource.for_credentials(self._settings, self._credentials)
+            self.storage.assign_legacy_history(source, region)
+            history, count = self._source_history(source)
+            snapshot = self._state.snapshot
+            self._state = replace(self._state, history=history, unassigned_history=count,
+                                  trends=trends_for_snapshot(history, snapshot) if snapshot else (),
+                                  revision=revision + 1)
+            if self._in_flight:
+                self._pending = True
+                self._wake.set()
         self._publish()
 
     def request_refresh(self) -> None:
@@ -132,66 +157,69 @@ class UsageMonitor:
                 self.request_refresh()
 
     def update_configuration(
-        self, settings: Settings, credentials: Credentials
-    ) -> None:
-        should_clear_cache = False
+        self, settings: Settings, credentials: Credentials, *, query: bool = False
+    ) -> tuple[int, int]:
+        """Apply the source and return its revision and last completed attempt."""
         with self._lock:
-            if settings == self._settings and credentials == self._credentials:
-                # Re-saving identical settings is a no-op: bumping the revision
-                # here would discard an in-flight query fetched with these very
-                # credentials and pay for a full re-query nothing asked for.
-                # Settings/Credentials are frozen, normalized dataclasses, so
-                # == is a reliable deep comparison (alert threshold included).
-                unchanged = True
-            else:
-                unchanged = False
-                # Switching provider invalidates the cached snapshot just like
-                # switching accounts does: it was fetched from a different service.
-                provider_changed = settings.provider != self._settings.provider
-                account_changed = provider_changed or credentials != self._credentials
-                # Region changes the endpoint the data comes from, so it
-                # invalidates in-flight results just like an account switch.
-                source_changed = account_changed or settings.region != self._settings.region
+            source_changed = (
+                credentials != self._credentials
+                or settings.provider != self._settings.provider
+                or settings.region != self._settings.region
+            )
+            if source_changed:
+                if self._credentials is not None:
+                    previous_source = QuotaSource.for_credentials(self._settings, self._credentials)
+                    self._source_alerts[previous_source] = self._alert_armed
+                source = QuotaSource.for_credentials(settings, credentials)
+                snapshot = self.storage.load_snapshot(source)
+                history, count = self._source_history(source)
                 self._settings = settings
                 self._credentials = credentials
-                if source_changed:
-                    self._state = replace(
-                        self._state,
-                        status="empty" if account_changed else self._state.status,
-                        snapshot=None if account_changed else self._state.snapshot,
-                        error=None,
-                        error_category=None,
-                        revision=self._state.revision + 1,
-                        provider=settings.provider,
-                        alert_threshold_percent=settings.alert.threshold_percent,
-                        trends=() if account_changed else self._state.trends,
-                        history=() if account_changed else self._state.history,
-                    )
-                    self._pending = True
-                    self._next_run = None
-                    should_clear_cache = account_changed
-                    if account_changed:
-                        self._alert_armed = {}
-                    self._wake.set()
-                else:
-                    # Only refresh interval / alert choices changed: the query
-                    # source is untouched, so an in-flight result stays valid
-                    # and must not be discarded. No revision bump, no forced
-                    # re-query; the new interval takes effect at the next
-                    # completion, which reschedules from the current settings.
-                    self._state = replace(
-                        self._state,
-                        alert_threshold_percent=settings.alert.threshold_percent,
-                    )
-        if unchanged:
-            self._publish()
-            return
-        if should_clear_cache:
-            try:
-                self.storage.clear_snapshot()
-            except CacheError as exc:
-                logger.warning("Could not clear old snapshot: %s", exc.message)
+                self._state = replace(
+                    self._state,
+                    status="ok" if snapshot is not None else "empty",
+                    snapshot=snapshot,
+                    snapshot_from_cache=snapshot is not None,
+                    is_refreshing=False,
+                    last_attempt_at=None,
+                    error=None,
+                    error_category=None,
+                    revision=self._state.revision + 1,
+                    provider=settings.provider,
+                    alert_threshold_percent=settings.alert.threshold_percent,
+                    region=settings.region, unassigned_history=count,
+                    trends=trends_for_snapshot(history, snapshot) if snapshot else (),
+                    history=history,
+                )
+                self._next_run = None
+                self._alert_armed = self._source_alerts.pop(source, {})
+                self.request_refresh()
+            else:
+                self._apply_preferences(settings)
+                # A query already in flight for this source satisfies an
+                # explicit connection check. The receipt predates its result.
+                if query and not self._state.is_refreshing:
+                    self.request_refresh()
+            receipt = self._state.revision, self._state.attempt_id
         self._publish()
+        return receipt
+
+    def update_preferences(self, settings: Settings) -> None:
+        with self._lock:
+            self._apply_preferences(replace(
+                self._settings, refresh_minutes=settings.refresh_minutes, alert=settings.alert))
+        self._publish()
+
+    def _apply_preferences(self, settings: Settings) -> None:
+        interval_changed = settings.refresh_minutes != self._settings.refresh_minutes
+        self._settings = settings
+        last = self._state.last_attempt_at
+        if interval_changed and last is not None and not self._in_flight:
+            elapsed = max(0.0, (self.clock() - last).total_seconds())
+            remaining = max(0.0, settings.refresh_minutes * 60 - elapsed)
+            self._next_run = time.monotonic() + remaining
+            self._wake.set()
+        self._state = replace(self._state, alert_threshold_percent=settings.alert.threshold_percent)
 
     def get_state(self) -> MonitorViewState:
         with self._lock:
@@ -232,8 +260,28 @@ class UsageMonitor:
             self._run_loop()
         finally:
             # The loop thread owns the client; release its session on exit.
+            need_publish = False
             with self._lock:
                 self._retire_client()
+                if self._thread is threading.current_thread():
+                    self._thread = None
+                    self._in_flight = False
+                    self._pending = False
+                    self._next_run = None
+                    if self._state.is_refreshing:
+                        self._state = replace(self._state, is_refreshing=False)
+                        need_publish = not self._stop.is_set()
+            if need_publish:
+                self._publish()
+
+    def _commit_snapshot(self, revision, temporary, path):
+        # Serialize only the final rename with source switches. Encoding, I/O and
+        # fsync have already finished outside the UI lock.
+        with self._lock:
+            if self._state.revision != revision:
+                return False
+            temporary.replace(path)
+            return True
 
     def _run_loop(self) -> None:
         while not self._stop.is_set():
@@ -259,20 +307,30 @@ class UsageMonitor:
                 settings = self._settings
                 credentials = self._credentials
                 previous_snapshot = self._state.snapshot
-                # Rebuild only when the query source changes. Constructors
-                # are cheap (no network), so this stays under the lock; the
-                # old session is closed here on the monitor thread, never on
-                # the UI thread that calls update_configuration.
+                # Reuse the client only when the query source has not changed;
+                # constructors run outside the lock in the try block below so a
+                # factory failure is handled identically to a query error.
                 key = (settings.provider, settings.region, credentials)
-                if self._client is None or key != self._client_key:
+                if self._client is not None and key != self._client_key:
                     self._retire_client()
-                    self._client = self.client_factory(settings, credentials)
-                    self._client_key = key
-                client = self._client
+                reuse_client = self._client if key == self._client_key else None
                 self._state = replace(self._state, is_refreshing=True)
             self._publish()
 
+            client = reuse_client
+            adopted = reuse_client is not None
             try:
+                if client is None:
+                    client = self.client_factory(settings, credentials)
+                    with self._lock:
+                        current_key = (
+                            (self._settings.provider, self._settings.region, self._credentials)
+                            if self._credentials is not None else None
+                        )
+                        if self._client is None and key == current_key:
+                            self._client = client
+                            self._client_key = key
+                            adopted = True
                 snapshot = client.query()
                 error: QueryError | None = None
             except QueryError as exc:
@@ -282,6 +340,14 @@ class UsageMonitor:
                 logger.exception("Unexpected quota refresh failure")
                 snapshot = None
                 error = QueryError("刷新失败，请稍后重试")
+            finally:
+                if client is not None and not adopted:
+                    close = getattr(client, "close", None)
+                    if callable(close):
+                        try:
+                            close()
+                        except Exception:
+                            logger.exception("Could not close transient quota client")
 
             cache_warning: str | None = None
             trends: tuple = ()
@@ -291,43 +357,49 @@ class UsageMonitor:
                     current = revision == self._state.revision
                 if current:
                     try:
-                        self.storage.save_snapshot(snapshot)
-                    except CacheError as exc:
-                        cache_warning = exc.message
-                    # History is best-effort: a failed append is logged, never
-                    # surfaced as a cache warning and never fails the refresh.
-                    account = account_fingerprint(credentials.access_key_id)
-                    entries = None
-                    try:
-                        # One read per refresh: append_history returns the
-                        # retained rows (all accounts), so trends and the raw
-                        # state rows come from the same parse -- the file is
-                        # no longer read twice back-to-back.
-                        entries = self.storage.append_history(
-                            entry_from_snapshot(snapshot, account),
-                            settings.provider,
-                        )
-                    except CacheError as exc:
-                        logger.warning("Could not append history: %s", exc.message)
-                    if entries is None:
-                        # Append failed (e.g. disk full); a plain read may still
-                        # work, so history survives a write-only fault.
+                        source = QuotaSource.for_credentials(settings, credentials)
                         try:
-                            entries = self.storage.load_history(
-                                settings.provider, account, limit=HISTORY_MAX_ROWS
+                            self.storage.save_snapshot(snapshot, source,
+                                                       commit=partial(self._commit_snapshot, revision))
+                        except CacheError as exc:
+                            cache_warning = exc.message
+                        # History is best-effort: a failed append is logged, never
+                        # surfaced as a cache warning and never fails the refresh.
+                        account = account_fingerprint(credentials.access_key_id)
+                        entries = None
+                        try:
+                            # One read per refresh: append_history returns the
+                            # retained rows (all accounts), so trends and the raw
+                            # state rows come from the same parse -- the file is
+                            # no longer read twice back-to-back.
+                            entries = self.storage.append_history(
+                                entry_from_snapshot(snapshot, account),
+                                settings.provider, region=settings.region,
                             )
                         except CacheError as exc:
-                            logger.warning("Could not load history for trends: %s", exc.message)
-                    if entries is not None:
-                        # The full retention cap (not the 2000-row default):
-                        # a 90-day chart at the 15-minute cadence needs ~8640
-                        # rows. Filtering/slicing in memory is free -- the
-                        # rows are already parsed.
-                        history = [
-                            item for item in entries if item.account == account
-                        ][-HISTORY_MAX_ROWS:]
-                        trends = trends_for_snapshot(history, snapshot, self.clock())
-                        history_rows = tuple(history)
+                            logger.warning("Could not append history: %s", exc.message)
+                        if entries is None:
+                            # Append failed (e.g. disk full); a plain read may still
+                            # work, so history survives a write-only fault.
+                            try:
+                                entries = self.storage.load_history(
+                                    settings.provider, account, limit=HISTORY_MAX_ROWS, region=settings.region
+                                )
+                            except CacheError as exc:
+                                logger.warning("Could not load history for trends: %s", exc.message)
+                        if entries is not None:
+                            # The full retention cap (not the 2000-row default):
+                            # a 90-day chart at the 15-minute cadence needs ~8640
+                            # rows. Filtering/slicing in memory is free -- the
+                            # rows are already parsed.
+                            history = [
+                                item for item in entries if item.account == account
+                            ][-HISTORY_MAX_ROWS:]
+                            history_rows = tuple(history)
+                            trends = trends_for_snapshot(history, snapshot)
+                    except Exception:
+                        logger.exception("Unexpected post-query history/trend failure")
+                        trends = ()
 
             events: list[AlertEvent] = []
             with self._lock:
@@ -349,27 +421,33 @@ class UsageMonitor:
                         error=cache_warning,
                         last_attempt_at=self.clock(),
                         revision=revision,
-                        provider=settings.provider,
+                        attempt_id=self._state.attempt_id + 1,
+                        provider=settings.provider, region=settings.region,
+                        unassigned_history=self._state.unassigned_history,
                         alert_threshold_percent=current_settings.alert.threshold_percent,
                         trends=trends,
                         history=history_rows,
                     )
-                    events, self._alert_armed = evaluate(
-                        previous_snapshot, snapshot, current_settings.alert,
-                        self._alert_armed, settings.provider,
-                    )
-                    if events:
-                        # Attach the fresh trend context so the notification
-                        # can say when the quota is estimated to run out.
-                        by_kind = {trend.kind: trend for trend in trends}
-                        events = [
-                            replace(
-                                event,
-                                exhausted_at=by_kind[event.kind].exhausted_at,
-                                resets_before_exhaustion=by_kind[event.kind].resets_before_exhaustion,
-                            ) if event.kind in by_kind else event
-                            for event in events
-                        ]
+                    try:
+                        events, self._alert_armed = evaluate(
+                            previous_snapshot, snapshot, current_settings.alert,
+                            self._alert_armed, settings.provider,
+                        )
+                        if events:
+                            # Attach the fresh trend context so the notification
+                            # can say when the quota is estimated to run out.
+                            by_kind = {trend.kind: trend for trend in trends}
+                            events = [
+                                replace(
+                                    event,
+                                    exhausted_at=by_kind[event.kind].exhausted_at,
+                                    resets_before_exhaustion=by_kind[event.kind].resets_before_exhaustion,
+                                ) if event.kind in by_kind else event
+                                for event in events
+                            ]
+                    except Exception:
+                        logger.exception("Alert evaluation failed")
+                        events = []
                 else:
                     assert error is not None
                     previous = self._state.snapshot
@@ -381,7 +459,10 @@ class UsageMonitor:
                         error_category=error.category,
                         last_attempt_at=self.clock(),
                         revision=revision,
-                        provider=settings.provider,
+                        attempt_id=self._state.attempt_id + 1,
+                        snapshot_from_cache=self._state.snapshot_from_cache,
+                        provider=settings.provider, region=settings.region,
+                        unassigned_history=self._state.unassigned_history,
                         alert_threshold_percent=current_settings.alert.threshold_percent,
                         # Like the retained snapshot, trends and history rows
                         # survive a failed refresh instead of blanking out.
@@ -408,10 +489,12 @@ class UsageMonitor:
                     logger.exception("Alert notifier failed")
 
     def _publish(self) -> None:
-        if self.on_state is None:
-            return
-        state = self.get_state()
-        try:
-            self.on_state(state)
-        except Exception:
-            logger.exception("State listener failed")
+        with self._publish_lock:
+            listener = self.on_state
+            if listener is None:
+                return
+            state = self.get_state()
+            try:
+                listener(state)
+            except Exception:
+                logger.exception("State listener failed")

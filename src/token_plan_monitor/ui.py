@@ -1,67 +1,58 @@
 from __future__ import annotations
 
 import logging
-import os
 import queue
 import threading
 import tkinter as tk
 import tkinter.font as tkfont
+from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
-from datetime import datetime, UTC
-from tkinter import messagebox, ttk
+from tkinter import ttk
 from typing import Any
 
 import pystray
 
-from . import claude_code
+from .agent_activity import AgentActivitySnapshot, AgentNotificationEvent
+from .agent_island_tk import AgentIslandWindow
+from .agent_monitor import AgentActivityMonitor
+from .agent_presentation import agent_menu_lines, agent_notification_copy
+from .appearance import installed_fonts, resolve_theme
 from .assets import make_tray_icon
-from .appearance import (AppearancePreferences, LIGHT, THEME_LABELS, resolve_theme,
-                         installed_fonts, OUTER_PADDING, SECTION_GAP, ROW_PADDING)
-from .claude_code import ClaudeConfigError
 from .desktop_widget import DesktopWidget
 from .history_view import HistoryWindow
-from .model_catalog import fetch_model_ids, merge_model_options
-from .ui_graphics import (RoundedPanel, RoundedProgress, ScrollableBody, Tooltip, dpi_scale, window_work_area,
-                          install_window_effects, apply_window_effects, configure_rounded_buttons)
-from .models import (
-    ClaudeProviderPrefs,
-    MonitorViewState,
-    QueryError,
-    QuotaWindow,
-    WindowTrend,
-    provider_label,
-)
+from .model_catalog import fetch_model_ids
+from .models import ClaudeProviderPrefs, MonitorViewState, provider_label
 from .monitor import UsageMonitor
 from .paths import resource_path
-from .providers import get_provider
-from .settings_rules import resolve_claude_seed
-from .settings_view import SettingsDialog
 from .presentation import (
-    PLAN_LABELS,
     WINDOW_LABELS,
     alert_notification,
-    format_datetime as _format_datetime,
-    format_number as _format_number,
     menu_context_line,
     menu_window_line,
-    state_tone,
-    status_text as presentation_status_text,
-    trend_line,
+    quota_display,
     tray_tooltip,
 )
+from .settings_view import SettingsDialog
 from .storage import Storage
-from .window_geometry import WindowGeometry
-from .window_chrome import WindowChrome
+from .ui_claude import ClaudeHookupMixin
+from .ui_graphics import ScrollableBody, dpi_scale, window_work_area
+from .ui_popup import POPUP_WIDTH, PopupMixin
+from .ui_theme import ThemeMixin
 
 APP_ICON_PATH = resource_path("assets", "app.ico")
-POPUP_WIDTH = 440
-COLORS = LIGHT.colors
 
 logger = logging.getLogger(__name__)
 
 
-class MonitorUI:
-    def __init__(self, monitor: UsageMonitor, storage: Storage):
+class MonitorUI(ThemeMixin, PopupMixin, ClaudeHookupMixin):
+    def __init__(
+        self,
+        monitor: UsageMonitor,
+        storage: Storage,
+        *,
+        agent_monitor: AgentActivityMonitor | None = None,
+    ):
         self.monitor = monitor
         self.storage = storage
         self.monitor.on_state = lambda state: self._events.put(("state", state))
@@ -72,15 +63,29 @@ class MonitorUI:
         self._events: queue.Queue[tuple[str, Any]] = queue.Queue()
         self._closing = False
         self._state = MonitorViewState()
-        self._layout_key: tuple[Any, ...] | None = None
+        self._display = quota_display(self._state)
+        self._display_second = None
+        self.agent_preferences = storage.load_agent_preferences()
+        self._agent_snapshot = AgentActivitySnapshot()
+        self.agent_monitor = agent_monitor if agent_monitor is not None else AgentActivityMonitor(
+            storage,
+            on_snapshot=lambda snap: self._events.put(("agent", snap)),
+            on_notify=self._notify_agent,
+        )
         self._menu_key: tuple[Any, ...] | None = None
         self._popup_positioned = False
-        self.theme_mode = storage.load_appearance().theme
+        appearance = storage.load_appearance()
+        self.theme_mode = appearance.theme
+        self.quota_style = appearance.quota_style
         self.theme = resolve_theme(self.theme_mode)
         self.colors = dict(self.theme.colors)
-        self._details_expanded = False
         self._settings_dialog: SettingsDialog | None = None
-        self._theme_poll_after = None
+        self._theme_poll_after: str | None = None
+        self._event_poll_after: str | None = None
+        self._tray_icons: dict[tuple[str, str], Any] = {}
+        self._icon_key: tuple[str, str] | None = None
+        self._alert_lock = threading.Lock()
+        self._pending_alerts: list[Any] = []
         self._tooltips = []
         # Claude Code hookup: per-provider form memory so a provider switch
         # never discards typed choices. Non-secret drafts also persist to
@@ -88,6 +93,7 @@ class MonitorUI:
         # on shutdown. Mirrors the macOS shell's app-level ownership.
         self._claude_drafts: dict[str, ClaudeProviderPrefs] = {}
         self._claude_key_drafts: dict[str, str] = {}
+        self._pending_claude_writes: dict[str, tuple[Any, Any]] = {}
         # Live model catalogue: background threads only hand results back
         # through this queue; every Tk mutation happens in the 100ms drain.
         self._catalog_events: queue.SimpleQueue = queue.SimpleQueue()
@@ -121,13 +127,16 @@ class MonitorUI:
         self.empty_frame: tk.Frame | None = None
         self.empty_title_label: ttk.Label | None = None
         self.empty_text_label: ttk.Label | None = None
-        self.empty_action_button: ttk.Button | None = None
         self.refresh_button: ttk.Button | None = None
         self.rows: dict[str, dict[str, Any]] = {}
         self.settings_window: tk.Toplevel | None = None
         self.settings_body: ScrollableBody | None = None
         self.history: HistoryWindow | None = None
         self.desktop_widget: DesktopWidget | None = None
+        self.agent_island: AgentIslandWindow | None = None
+        self.agent_panel: RoundedPanel | None = None
+        self.agent_status_label: ttk.Label | None = None
+        self.agent_rows_label: ttk.Label | None = None
         self.icon: pystray.Icon | None = None
         self._theme_poll_after = self.root.after(2000, self._poll_theme)
 
@@ -146,230 +155,42 @@ class MonitorUI:
     def px(self,value:int) -> int:
         return round(value*dpi_scale(self.root))
 
-    def _configure_style(self) -> None:
-        style = ttk.Style(self.root)
-        if "clam" in style.theme_names():
-            style.theme_use("clam")
-        style.configure(
-            ".",
-            font=(self.font_family, 10),
-            background=self.colors["surface"],
-            foreground=self.colors["text"],
-        )
-        style.configure("TFrame", background=self.colors["surface"])
-        style.configure(
-            "Card.TFrame",
-            background=self.colors["card"],
-            bordercolor=self.colors["border"],
-            borderwidth=0,
-            relief="flat",
-        )
-        style.configure("TLabel", background=self.colors["surface"], foreground=self.colors["text"])
-        style.configure(
-            "Card.TLabel", background=self.colors["card"], foreground=self.colors["text"]
-        )
-        style.configure(
-            "Title.TLabel", font=(self.font_family, 15, "bold"), foreground=self.colors["text"]
-        )
-        style.configure(
-            "Section.TLabel",
-            font=(self.font_family, 10, "bold"),
-            background=self.colors["card"],
-            foreground=self.colors["text"],
-        )
-        style.configure("Muted.TLabel", foreground=self.colors["muted"])
-        style.configure("Plan.TLabel", font=(self.latin_font, 10), foreground=self.colors["muted"])
-        style.configure(
-            "CardMuted.TLabel", background=self.colors["card"], foreground=self.colors["muted"]
-        )
-        style.configure(
-            "CardWarning.TLabel", background=self.colors["card"], foreground=self.colors["warning"]
-        )
-        style.configure(
-            "CardSuccess.TLabel", background=self.colors["card"], foreground=self.colors["success"]
-        )
-        style.configure("Success.TLabel", foreground=self.colors["success"])
-        style.configure("Error.TLabel", foreground=self.colors["error"])
-        style.configure("Warning.TLabel", foreground=self.colors["warning"])
-        style.configure(
-            "Remaining.TLabel",
-            font=(self.latin_font, 18, "bold"),
-            background=self.colors["card"],
-            foreground=self.colors["text"],
-        )
-        style.configure(
-            "WarningRemaining.TLabel",
-            font=(self.latin_font, 18, "bold"),
-            background=self.colors["card"],
-            foreground=self.colors["warning"],
-        )
-        style.configure(
-            "EmptyTitle.TLabel",
-            font=(self.font_family, 12, "bold"),
-            background=self.colors["card"],
-            foreground=self.colors["text"],
-        )
-        style.configure(
-            "WarningBanner.TLabel",
-            background=self.colors["warning_surface"],
-            foreground=self.colors["warning"],
-            padding=(12, 8),
-        )
-        style.configure(
-            "InfoBanner.TLabel",
-            background=self.colors["info_surface"],
-            foreground=self.colors["accent_active"],
-            padding=(12, 8),
-        )
-        style.configure("TButton", padding=(self.px(14), self.px(7)), borderwidth=0, focusthickness=2)
-        style.configure("Toolbar.TButton",padding=(self.px(6),self.px(4)),font=("Segoe UI Symbol",12),
-                        background=self.colors["surface"],foreground=self.colors["text"])
-        style.configure(
-            "Primary.TButton",
-            font=(self.font_family, 9, "bold"),
-            foreground=self.colors["button_text"],
-            background=self.colors["accent"],
-            focuscolor=self.colors["accent"],
-        )
-        style.map(
-            "Primary.TButton",
-            background=[
-                ("disabled", self.colors["button_disabled"]),
-                ("pressed", self.colors["accent_active"]),
-                ("active", self.colors["accent_active"]),
-            ],
-            foreground=[("disabled", self.colors["muted"])],
-        )
-        style.configure(
-            "Secondary.TButton",
-            background=self.colors["card"],
-            foreground=self.colors["text"],
-            bordercolor=self.colors["border"],
-            borderwidth=0,
-        )
-        style.map(
-            "Secondary.TButton",
-            background=[("pressed", self.colors["pressed"]), ("active", self.colors["hover"])],
-        )
-        configure_rounded_buttons(style, self.theme)
-        style.configure("TEntry", fieldbackground=self.colors["card"], padding=self.px(9),
-                        bordercolor=self.colors["border"], lightcolor=self.colors["border"],
-                        darkcolor=self.colors["border"], foreground=self.colors["text"],
-                        insertcolor=self.colors["text"])
-        style.map("TEntry", bordercolor=[("focus", self.colors["accent"])],
-                  lightcolor=[("focus", self.colors["accent"])],
-                  darkcolor=[("focus", self.colors["accent"])])
-
-        style.configure("FieldError.TLabel",background=self.colors["card"],foreground=self.colors["error"])
-        style.configure("Theme.TRadiobutton",background=self.colors["card"],foreground=self.colors["text"],
-                        padding=(self.px(10),self.px(8)),indicatorcolor=self.colors["card"],focuscolor=self.colors["focus"])
-        style.map("Theme.TRadiobutton",background=[("selected",self.colors["info_surface"]),
-                                                    ("active",self.colors["hover"])],
-                  foreground=[("selected",self.colors["accent"])])
-        style.configure("Card.TCheckbutton",background=self.colors["card"],foreground=self.colors["text"],
-                        padding=(self.px(4),self.px(4)),indicatorcolor=self.colors["card"],focuscolor=self.colors["focus"])
-        style.map("Card.TCheckbutton",background=[("active",self.colors["hover"])],
-                  foreground=[("selected",self.colors["accent"])])
-
-    def _set_theme(self, mode: str, *, persist: bool = False) -> None:
-        preferences=AppearancePreferences(mode)
-        if persist:
-            self.storage.save_appearance(preferences)
-            if self._settings_dialog is not None:
-                self._settings_dialog.original_mode=mode
-        old=self.colors
-        selected=resolve_theme(mode)
-        self.theme_mode=mode
-        if self._settings_dialog is not None and self._settings_dialog.theme_var is not None:
-            self._settings_dialog.theme_var.set(mode)
-        if selected.name==self.theme.name:
-            return
-        self.theme=selected
-        self.colors=dict(selected.colors)
-        self._configure_style()
-        # ttk uses semantic styles; classic Tk surfaces require explicit updates.
-        remap={value:self.colors[key] for key,value in old.items()}
-        for key in ("highlight","trough","border","muted","text","surface","card"):
-            remap[old[key]]=self.colors[key]
-        def visit(widget: tk.Misc) -> None:
-            for child in widget.winfo_children():
-                visit(child)
-            if not isinstance(widget,ttk.Widget):
-                for option in ("background","foreground","highlightbackground","insertbackground"):
-                    try:
-                        value=str(widget.cget(option))
-                        if value in remap:
-                            widget.configure(**{option:remap[value]})
-                    except tk.TclError:
-                        pass
-            if isinstance(widget,RoundedPanel):
-                widget.set_theme(self.colors)
-            elif isinstance(widget,RoundedProgress):
-                widget.trough=self.colors["trough"]
-                widget._key=None
-                widget._redraw()
-        visit(self.root)
-        for tip in self._tooltips:
-            tip.hide()
-        history_window = self.history.window if self.history is not None else None
-        for window in (self.popup,self.settings_window,history_window):
-            if window is not None and window.winfo_exists():
-                window._shadow_opacity=self.theme.shadow_opacity
-                apply_window_effects(window,self.colors["surface"])
-                window._chrome.set_theme(self.colors)
-        if self.desktop_widget is not None:
-            self.desktop_widget.set_theme(self.colors,self.theme.shadow_opacity)
-        self._render_state(self._state)
-
-    def _poll_theme(self) -> None:
-        self._theme_poll_after=None
-        if self._closing:
-            return
-        if self.theme_mode=="system":
-            self._set_theme("system")
-        if self.updated_label is not None and self._state.snapshot is not None:
-            self.updated_label.configure(text=self._updated_text(self._state.snapshot.queried_at))
-        self._theme_poll_after=self.root.after(2000,self._poll_theme)
-
-    def _show_theme_menu(self) -> None:
-        menu=tk.Menu(self.popup,tearoff=False)
-        self._theme_menu=menu
-        self._theme_var=tk.StringVar(self.root,self.theme_mode)
-        def choose(mode: str) -> None:
-            try:
-                self._set_theme(mode,persist=True)
-            except QueryError as exc:
-                messagebox.showerror("无法保存外观",exc.message,parent=self.popup)
-        for mode,label in THEME_LABELS.items():
-            menu.add_radiobutton(label=label,value=mode,variable=self._theme_var,
-                                 command=lambda value=mode:choose(value))
-        try:
-            menu.tk_popup(self.theme_button.winfo_rootx(),
-                          self.theme_button.winfo_rooty()+self.theme_button.winfo_height())
-        finally:
-            menu.grab_release()
-
-    def _toggle_details(self) -> None:
-        self._details_expanded=not self._details_expanded
-        self.details_button.configure(text="▾ 收起详情" if self._details_expanded else "▸ 展开详情")
-        self._render_state(self._state)
-        self._fit_popup()
+    def _tray_icon_for(self, tone: str, agent_activity: str = "none") -> Any:
+        key = (tone, agent_activity) if agent_activity != "none" else tone
+        icon = self._tray_icons.get(key)
+        if icon is None:
+            icon = (
+                make_tray_icon(tone)
+                if agent_activity == "none"
+                else make_tray_icon(tone, agent_activity=agent_activity)
+            )
+            self._tray_icons[key] = icon
+        return icon
 
     def run(self) -> None:
         self.monitor.start()
+        self.agent_monitor.start()
         self._state = self.monitor.get_state()
+        self._agent_snapshot = self.agent_monitor.get_snapshot()
         self._create_popup()
         self._create_desktop_widget()
+        self._create_agent_island()
         self._render_state(self._state)
-        self.icon = pystray.Icon(
+        self._render_agents(self._agent_snapshot)
+        icon = pystray.Icon(
             "token-plan-monitor",
-            make_tray_icon("unconfigured"),
+            self._tray_icon_for("unconfigured", "none"),
             "火山方舟用量监控",
             menu=self._create_tray_menu(),
         )
-        self.icon.run_detached()
+        icon.run_detached()
+        with self._alert_lock:
+            self.icon = icon
+        self._icon_key = ("unconfigured", "none")
+        self._flush_pending_alerts()
         self._render_state(self._state)
-        self.root.after(100, self._process_events)
+        self._render_agents(self._agent_snapshot)
+        self._event_poll_after = self.root.after(100, self._process_events)
         if self._state.status == "unconfigured":
             self.root.after(200, self.open_settings)
         try:
@@ -377,29 +198,53 @@ class MonitorUI:
         finally:
             self.shutdown()
 
+    def _create_agent_island(self) -> None:
+        self.agent_island = AgentIslandWindow(
+            self.root,
+            colors=self.colors,
+            font_family=self.font_family,
+            on_open=self.show_popup,
+            on_save_position=self._save_agent_island_position,
+            initial_pos=(self.agent_preferences.island_x, self.agent_preferences.island_y),
+        )
+
+    def _save_agent_island_position(self, x: int, y: int) -> None:
+        self.agent_preferences = replace(self.agent_preferences, island_x=x, island_y=y)
+        try:
+            self.storage.save_agent_preferences(self.agent_preferences)
+        except Exception:
+            pass
+
+    def _toggle_agent_island(self) -> None:
+        self.agent_preferences = replace(
+            self.agent_preferences,
+            show_floating_island=not self.agent_preferences.show_floating_island,
+        )
+        try:
+            self.storage.save_agent_preferences(self.agent_preferences)
+        except Exception:
+            pass
+        self.agent_monitor.update_preferences(self.agent_preferences)
+        self._render_agents(self._agent_snapshot)
+
     def _create_desktop_widget(self) -> None:
         self.desktop_widget = DesktopWidget(
             self.root,
             self.storage,
             on_open=self.show_popup,
             on_refresh=self._request_refresh,
-            on_settings=self.open_settings,
+            on_settings=lambda: self.open_settings("account"),
             on_exit=self.shutdown,
             on_preferences_changed=self._on_widget_preferences_changed,
             colors=self.colors,
             font_family=self.font_family,
             shadow_opacity=self.theme.shadow_opacity,
+            quota_style=self.quota_style,
         )
 
     def _create_tray_menu(self) -> pystray.Menu:
-        def has_snapshot(item: Any) -> bool:
-            return self._state.snapshot is not None
-
-        def window_text(kind: str) -> Any:
-            return lambda item: menu_window_line(self._state, kind)
-
-        def refresh_enabled(item: Any) -> bool:
-            return self._state.status != "unconfigured" and not self._state.is_refreshing
+        def window_text(kind: str) -> str:
+            return next((menu_window_line(row) for row in self._display.readings if row.kind == kind), "")
 
         def widget_checked(item: Any) -> bool:
             return self.desktop_widget.visible if self.desktop_widget else True
@@ -407,18 +252,31 @@ class MonitorUI:
         def topmost_checked(item: Any) -> bool:
             return self.desktop_widget.topmost if self.desktop_widget else True
 
+        def island_checked(item: Any) -> bool:
+            return self.agent_preferences.show_floating_island
+
+        def agent_line_text() -> str:
+            lines = agent_menu_lines(self._agent_snapshot)
+            return lines[0] if lines else ""
+
         return pystray.Menu(
             pystray.MenuItem(
-                lambda item: menu_context_line(self._state), None, enabled=False
+                lambda item: menu_context_line(self._state, self._display), None, enabled=False
             ),
             *(
                 pystray.MenuItem(
-                    window_text(kind),
+                    lambda item, chosen=kind: window_text(chosen),
                     None,
                     enabled=False,
-                    visible=has_snapshot,
+                    visible=lambda item, chosen=kind: bool(window_text(chosen)),
                 )
                 for kind in WINDOW_LABELS
+            ),
+            pystray.MenuItem(
+                lambda item: agent_line_text(),
+                None,
+                enabled=False,
+                visible=lambda item: bool(agent_line_text()),
             ),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(
@@ -431,15 +289,20 @@ class MonitorUI:
                 self._tray_command("history"),
             ),
             pystray.MenuItem(
-                "立即刷新",
-                self._tray_command("refresh"),
-                enabled=refresh_enabled,
+                lambda item: self._display.action,
+                self._tray_command("quota-action"),
+                enabled=lambda item: self._display.action_enabled,
             ),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(
                 "桌面卡片",
                 self._tray_command("toggle_widget"),
                 checked=widget_checked,
+            ),
+            pystray.MenuItem(
+                "Agent 悬浮胶囊",
+                self._tray_command("toggle_agent_island"),
+                checked=island_checked,
             ),
             pystray.MenuItem(
                 "卡片置顶",
@@ -457,14 +320,17 @@ class MonitorUI:
     def _update_tray_menu(self) -> None:
         if self.icon is None:
             return
+        agent_snap = getattr(self, "_agent_snapshot", None)
+        agent_prefs = getattr(self, "agent_preferences", None)
         key = (
-            tray_tooltip(self._state),
-            menu_context_line(self._state),
-            *(menu_window_line(self._state, kind) for kind in WINDOW_LABELS),
-            self._state.status,
-            self._state.is_refreshing,
+            tray_tooltip(self._state, self._display, agent_snapshot=agent_snap),
+            menu_context_line(self._state, self._display),
+            agent_menu_lines(agent_snap),
+            self._display.action,
+            self._display.action_enabled,
             self.desktop_widget.visible if self.desktop_widget else True,
             self.desktop_widget.topmost if self.desktop_widget else True,
+            agent_prefs.show_floating_island if agent_prefs is not None else True,
         )
         if key != self._menu_key:
             self._menu_key = key
@@ -477,321 +343,156 @@ class MonitorUI:
         return callback
 
     def _process_events(self) -> None:
+        self._event_poll_after = None
         if self._closing:
             return
         try:
+            latest_state = None
+            latest_agent = None
+            commands: list[str] = []
             while True:
-                command, payload = self._events.get_nowait()
-                if command == "state":
-                    self._state = payload
-                    self._render_state(payload)
-                elif command == "show":
-                    self.show_popup()
-                elif command == "history":
-                    self.open_history()
-                elif command == "refresh":
-                    self._request_refresh()
-                elif command == "settings":
-                    self.open_settings()
-                elif command == "toggle_widget" and self.desktop_widget is not None:
-                    self.desktop_widget.set_visible(not self.desktop_widget.visible)
-                elif command == "toggle_topmost" and self.desktop_widget is not None:
-                    self.desktop_widget.toggle_topmost()
-                elif command == "exit":
+                try:
+                    command, payload = self._events.get_nowait()
+                except queue.Empty:
+                    break
+                if command == "exit":
                     self.shutdown()
                     return
-        except queue.Empty:
-            pass
-        self._drain_model_catalog()
-        self.root.after(100, self._process_events)
-
-    def _create_popup(self) -> None:
-        popup=tk.Toplevel(self.root)
-        popup.withdraw()
-        popup.title("火山方舟订阅容量")
-        popup.configure(background=self.colors["surface"])
-        popup.resizable(True,True)
-        popup.protocol("WM_DELETE_WINDOW",popup.withdraw)
-        popup.bind("<Escape>",lambda event:popup.withdraw())
-        popup.bind("<F5>",lambda event:self._request_refresh())
-        self._apply_icon(popup)
-        install_window_effects(popup,self.colors["surface"])
-        self.popup=popup
-        self.popup_geometry=WindowGeometry(popup,self.storage,"popup",(360,220))
-        popup._geometry=self.popup_geometry
-        popup._chrome=WindowChrome(popup,"订阅用量",self.colors,self.font_family,popup.withdraw)
-        self.popup_body=ScrollableBody(popup,self.colors)
-        self.popup_body.pack(fill="both",expand=True)
-        container=self.popup_body.content
-        header=popup._chrome.actions
-        self.theme_button=ttk.Button(header,text="◐",style="Toolbar.TButton",width=2,command=self._show_theme_menu)
-        self.theme_button.pack(side="left")
-        settings_button=ttk.Button(header,text="⚙",style="Toolbar.TButton",width=2,command=self.open_settings)
-        settings_button.pack(side="left")
-        for widget,text in ((self.theme_button,"切换外观：浅色、深色或跟随系统"),(settings_button,"打开设置")):
-            self._tooltips.append(Tooltip(widget,text,lambda:self.colors))
-        self.plan_label=ttk.Label(container,text="Agent Plan / Coding Plan",style="Plan.TLabel",
-                                  wraplength=round(240*dpi_scale(popup)))
-        self.plan_label.pack(anchor="w")
-        self.header_status_label=ttk.Label(container,text="",style="Muted.TLabel")
-        self.header_status_label.pack(anchor="w",pady=(8,0))
-        self.status_label=ttk.Label(container,text="",wraplength=round(360*dpi_scale(popup)),justify="left")
-        self.content_frame=ttk.Frame(container)
-        self.content_frame.pack(fill="both",expand=True,pady=(SECTION_GAP,0))
-        self.quota_frame=ttk.Frame(self.content_frame)
-        self._create_quota_cards(self.quota_frame)
-        self._create_empty_panel(self.content_frame)
-        self.popup_footer=ttk.Frame(popup,padding=(self.px(OUTER_PADDING),0,self.px(OUTER_PADDING),self.px(12)))
-        self.popup_footer.pack(fill="x")
-        self.updated_label=ttk.Label(self.popup_footer,text="尚未更新",style="Muted.TLabel")
-        self.updated_label.pack(side="left")
-        self.refresh_button=ttk.Button(self.popup_footer,text="刷新",style="Primary.TButton",command=self._request_refresh)
-        self.refresh_button.pack(side="right")
-
-    def _create_quota_cards(self,parent:ttk.Frame) -> None:
-        self.quota_panel=RoundedPanel(parent,radius=14,fill=self.colors["card"],
-            outline=self.colors["border"],background=self.colors["surface"],padding=(9,3))
-        self.quota_panel.pack(fill="x")
-        for kind in ("five_hour","weekly","monthly"):
-            frame=ttk.Frame(self.quota_panel.content,style="Card.TFrame",padding=(self.px(8),self.px(ROW_PADDING)))
-            frame.columnconfigure(0,weight=1)
-            ttk.Label(frame,text=WINDOW_LABELS[kind],style="Section.TLabel").grid(row=0,column=0,sticky="w")
-            remaining=ttk.Label(frame,text="—",style="Remaining.TLabel")
-            remaining.grid(row=0,column=1,sticky="e")
-            progress=RoundedProgress(frame,background=self.colors["card"],trough=self.colors["trough"],
-                                     height=max(4,round(5*dpi_scale(parent))))
-            progress.grid(row=1,column=0,columnspan=2,sticky="ew",pady=(self.px(5),self.px(6)))
-            reset=ttk.Label(frame,text="重置时间暂无",style="CardMuted.TLabel",
-                            wraplength=round(320*dpi_scale(parent)))
-            reset.grid(row=2,column=0,columnspan=2,sticky="w")
-            details=ttk.Frame(frame,style="Card.TFrame")
-            used=ttk.Label(details,text="",style="CardMuted.TLabel")
-            used.pack(anchor="w")
-            absolute=ttk.Label(details,text="",style="CardMuted.TLabel",
-                               wraplength=round(320*dpi_scale(parent)),justify="left")
-            absolute.pack(anchor="w",pady=(4,0))
-            full_reset=ttk.Label(details,text="",style="CardMuted.TLabel")
-            full_reset.pack(anchor="w",pady=(4,0))
-            trend=ttk.Label(details,text="",style="CardMuted.TLabel",
-                            wraplength=round(320*dpi_scale(parent)),justify="left")
-            trend.pack(anchor="w",pady=(4,0))
-            separator=tk.Frame(self.quota_panel.content,bg=self.colors["border"],height=1)
-            self.rows[kind]={"frame":frame,"remaining":remaining,"used":used,"progress":progress,
-                              "absolute":absolute,"reset":reset,"full_reset":full_reset,
-                              "trend":trend,"details":details,"separator":separator}
-        self.details_button=ttk.Button(parent,text="▸ 展开详情",style="Secondary.TButton",command=self._toggle_details)
-        self.details_button.pack(anchor="w",pady=(SECTION_GAP,0))
-
-    def _create_empty_panel(self, parent: ttk.Frame) -> None:
-        panel = RoundedPanel(
-            parent,
-            radius=14,
-            fill=self.colors["card"],
-            outline=self.colors["border"],
-            background=self.colors["surface"],
-            padding=(12, 8),
-        )
-        self.empty_frame = panel
-        frame = panel.content
-        self.empty_title_label = ttk.Label(
-            frame,
-            text="尚未配置用量查询",
-            style="EmptyTitle.TLabel",
-        )
-        self.empty_title_label.pack(anchor="w")
-        self.empty_text_label = ttk.Label(
-            frame,
-            text="",
-            style="CardMuted.TLabel",
-            wraplength=self.px(POPUP_WIDTH - 112),
-            justify="left",
-        )
-        self.empty_text_label.pack(anchor="w", fill="x", pady=(7, 14))
-        self.empty_action_button = ttk.Button(
-            frame,
-            text="去设置",
-            style="Primary.TButton",
-            command=self.open_settings,
-        )
-        self.empty_action_button.pack(anchor="w")
+                if command == "state":
+                    latest_state = payload
+                elif command == "agent":
+                    latest_agent = payload
+                elif command == "display_change":
+                    if "display_change" not in commands:
+                        commands.append(command)
+                else:
+                    commands.append(command)
+            if latest_state is not None:
+                try:
+                    self._render_state(latest_state)
+                    if self._settings_dialog is not None:
+                        self._settings_dialog.update_account_query(latest_state)
+                except Exception:
+                    logger.exception("Failed to render latest monitor state")
+            if latest_agent is not None:
+                try:
+                    self._render_agents(latest_agent)
+                except Exception:
+                    logger.exception("Failed to render latest agent activity")
+            for command in commands:
+                try:
+                    if command == "show":
+                        self.show_popup()
+                    elif command == "history":
+                        self.open_history()
+                    elif command == "refresh":
+                        self._request_refresh()
+                    elif command == "quota-action":
+                        self._quota_action()
+                    elif command == "settings":
+                        self.open_settings()
+                    elif command == "toggle_widget" and self.desktop_widget is not None:
+                        self.desktop_widget.set_visible(not self.desktop_widget.visible)
+                    elif command == "toggle_topmost" and self.desktop_widget is not None:
+                        self.desktop_widget.toggle_topmost()
+                    elif command == "toggle_agent_island":
+                        self._toggle_agent_island()
+                    elif command == "display_change":
+                        self._reclamp_visible_windows()
+                except Exception:
+                    logger.exception("Failed to process tray command: %s", command)
+            try:
+                now = datetime.now(UTC)
+                second = int(now.timestamp())
+                if second != self._display_second:
+                    self._display_second = second
+                    display = quota_display(self._state, now)
+                    if display != self._display:
+                        self._render_state(self._state)
+                    if getattr(self, "agent_island", None) is not None:
+                        self.agent_island.tick_clock()
+            except Exception:
+                logger.exception("Failed to refresh display clock")
+            try:
+                self._drain_model_catalog()
+            except Exception:
+                logger.exception("Failed to drain model catalog updates")
+        finally:
+            if not self._closing:
+                self._event_poll_after = self.root.after(100, self._process_events)
 
     def _request_refresh(self) -> None:
         if self._state.status != "unconfigured" and not self._state.is_refreshing:
             self.monitor.request_refresh()
 
-    def show_popup(self) -> None:
-        if self.popup is None:
-            return
-        self._fit_popup()
-        self.popup.deiconify()
-        if not self._popup_positioned:
-            self.popup.update_idletasks()
-            width, height = self.popup.winfo_width(), self.popup.winfo_height()
-            left,top,right,bottom=window_work_area(self.popup)
-            x=left+max(0,(right-left-width)//2)
-            y=top+max(0,(bottom-top-height)//2)
-            self.popup.geometry(f"{width}x{height}+{x}+{y}")
-            self._popup_positioned = True
-        self.popup.deiconify()
-        self.popup.lift()
-        self.popup.focus_force()
-
-    def _fit_popup(self) -> None:
-        if self.popup is None:
-            return
-        if self.popup_geometry.initialized:
-            return
-        self.popup.update_idletasks()
-        scale=dpi_scale(self.popup)
-        width=max(round(POPUP_WIDTH*scale),self.popup_body.content.winfo_reqwidth())
-        left,top,right,bottom=window_work_area(self.popup)
-        width=min(width,right-left-40)
-        footer=self.popup_footer.winfo_reqheight()+self.popup._chrome.header.winfo_reqheight()+self.px(8)
-        available=max(180,bottom-top-70-footer)
-        height=self.popup_body.fit(available)+footer
-        self._popup_size=(width,height)
-        self.popup_geometry.fit((width,height))
-
-    def _render_state(self, state: MonitorViewState) -> None:
+    def _reclamp_visible_windows(self) -> None:
         if self.desktop_widget is not None:
-            self.desktop_widget.render(state)
-        if self.icon is not None:
-            self.icon.icon = make_tray_icon(state_tone(state))
-            self.icon.title = tray_tooltip(state)
-            self._update_tray_menu()
-        if self.history is not None and self.history.window is not None:
-            self.history.render(state)
-        if self.plan_label is None or self.content_frame is None:
-            return
-        snapshot = state.snapshot
-        plan_text = (
-            snapshot.plan_name or PLAN_LABELS.get(snapshot.plan_type, snapshot.plan_type)
-            if snapshot
-            else "火山方舟 Agent Plan / Coding Plan"
-        )
-        self.plan_label.config(text=plan_text)
-        status_text = presentation_status_text(state)
-        status_style = (
-            "Error.TLabel"
-            if state.status == "error"
-            else "Warning.TLabel"
-            if state.status == "stale"
-            else "Success.TLabel"
-            if state.status == "ok" and not state.is_refreshing
-            else "Muted.TLabel"
-        )
-        self.header_status_label.config(text="" if state.status=="ok" and not state.is_refreshing else status_text, style=status_style)
-        if state.status=="ok" and not state.is_refreshing:
-            self.header_status_label.pack_forget()
-        else:
-            self.header_status_label.pack(before=self.content_frame,anchor="w",pady=(8,0))
-
-        banner_text = ""
-        banner_style = "WarningBanner.TLabel"
-        if state.is_refreshing and snapshot:
-            banner_text = "正在刷新，当前显示上次成功查询的数据。"
-            banner_style = "InfoBanner.TLabel"
-        elif state.status == "stale" or (state.error and snapshot):
-            banner_text = f"数据可能过期 · {state.error or '请检查网络后重试'}"
-        if banner_text:
-            self.status_label.config(text=banner_text, style=banner_style)
-            self.status_label.pack(
-                before=self.content_frame, fill="x", pady=(12, 0)
-            )
-        else:
-            self.status_label.pack_forget()
-        self.updated_label.config(
-            text=(
-                self._updated_text(snapshot.queried_at)
-                if snapshot
-                else "尚未更新"
-            )
-        )
-
-        windows = {window.kind: window for window in snapshot.windows} if snapshot else {}
-        visible_kinds = tuple(kind for kind in WINDOW_LABELS if kind in windows)
-        unit = get_provider(state.provider).unit_label
-        trends = {item.kind: item for item in state.trends}
-        for kind, row in self.rows.items():
-            window = windows.get(kind)
-            if window is not None:
-                self._render_window(row, window, unit, state.alert_threshold_percent,
-                                    trends.get(kind))
-
-        empty_key: tuple[str, str, str] | None = None
-        if not visible_kinds:
-            empty_key = self._render_empty_state(state)
-        self._set_popup_layout(bool(visible_kinds), visible_kinds)
-        layout_key = (
-            bool(visible_kinds),
-            visible_kinds,
-            plan_text,
-            banner_text,
-            empty_key,
-        )
-        self._layout_key = layout_key
-        self._fit_popup()
-
-        refresh_disabled = state.status == "unconfigured" or state.is_refreshing
-        self.refresh_button.config(
-            text="刷新中…" if state.is_refreshing else "刷新",
-            state="disabled" if refresh_disabled else "!disabled",
-        )
-
-    def _set_popup_layout(self,has_quota:bool,visible_kinds:tuple[str,...]) -> None:
-        if has_quota:
-            self.empty_frame.pack_forget()
-            self.quota_frame.pack(fill="x")
-            for kind in WINDOW_LABELS:
-                row=self.rows[kind]
-                row["frame"].pack_forget()
-                row["separator"].pack_forget()
-                if kind in visible_kinds:
-                    row["frame"].pack(fill="x")
-        else:
-            self.quota_frame.pack_forget()
-            self.empty_frame.pack(fill="x")
-
-    def _render_empty_state(self, state: MonitorViewState) -> tuple[str, str, str]:
-        if state.status == "unconfigured":
-            title = "尚未配置用量查询"
-            text = "添加火山账号 AK/SK 后，即可在桌面查看订阅容量。"
-            action = "去设置"
-            command = self.open_settings
-        elif state.status == "error":
-            title = "暂时无法获取用量"
-            text = state.error or "请检查网络连接后重试。"
-            action = "重试"
-            command = self._request_refresh
-        elif state.is_refreshing:
-            title = "正在获取订阅容量"
-            text = "查询完成后，这里会显示 5 小时、每周和每月配额。"
-            action = ""
-            command = None
-        else:
-            title = "暂无用量的数据"
-            text = "可以立即查询，或打开设置检查账号与刷新配置。"
-            action = "立即刷新"
-            command = self._request_refresh
-        self.empty_title_label.config(text=title)
-        self.empty_text_label.config(text=text)
-        if action:
-            self.empty_action_button.config(text=action, command=command)
-            self.empty_action_button.pack(anchor="w")
-        else:
-            self.empty_action_button.pack_forget()
-        return title, text, action
+            self.desktop_widget.reclamp()
+        if (self.popup is not None and self.popup.winfo_exists()
+                and self.popup.winfo_viewable()):
+            self._clamp_toplevel_to_work_area(self.popup)
 
     @staticmethod
-    def _updated_text(value:datetime) -> str:
-        age=max(0,(datetime.now(UTC)-value).total_seconds())
-        if age<60:
-            return "刚刚更新"
-        if age<3600:
-            return f"{int(age//60)} 分钟前更新"
-        return f"更新于 {value.astimezone():%m-%d %H:%M}"
+    def _clamp_toplevel_to_work_area(window: tk.Toplevel) -> None:
+        left, top, right, bottom = window_work_area(window)
+        width, height = window.winfo_width(), window.winfo_height()
+        if min(width, height) <= 1:
+            return
+        x, y = window.winfo_x(), window.winfo_y()
+        new_x = min(max(x, left), max(left, right - width))
+        new_y = min(max(y, top), max(top, bottom - height))
+        if (new_x, new_y) != (x, y):
+            window.geometry(f"+{new_x}+{new_y}")
 
-    def _notify_alert(self,event) -> None:
+    def _update_tray_icon(self) -> None:
+        if self.icon is None:
+            return
+        agent_prefs = getattr(self, "agent_preferences", None)
+        agent_snap = getattr(self, "_agent_snapshot", None)
+        activity = (
+            agent_snap.tray_activity
+            if (agent_snap is not None and (agent_prefs is None or agent_prefs.enabled))
+            else "none"
+        )
+        key = (self._display.tone, activity)
+        if key != getattr(self, "_icon_key", None):
+            self.icon.icon = self._tray_icon_for(self._display.tone, activity)
+            self._icon_key = key
+        self.icon.title = tray_tooltip(
+            self._state, self._display, agent_snapshot=agent_snap,
+        )
+        self._update_tray_menu()
+
+    def _render_agents(self, snapshot: AgentActivitySnapshot) -> None:
+        self._agent_snapshot = snapshot
+        if self.desktop_widget is not None:
+            self.desktop_widget.set_agent_activity(
+                snapshot,
+                show_on_card=self.agent_preferences.enabled and self.agent_preferences.show_on_card,
+            )
+        if getattr(self, "agent_island", None) is not None:
+            self.agent_island.update_state(
+                snapshot,
+                enabled=self.agent_preferences.enabled and self.agent_preferences.show_floating_island,
+                show_idle=self.agent_preferences.island_show_idle,
+            )
+        self._update_tray_icon()
+        self._render_popup_agents()
+
+    def _render_state(self, state: MonitorViewState) -> None:
+        self._state = state
+        display = self._display = quota_display(state)
+        if self.desktop_widget is not None:
+            self.desktop_widget.render(state, display)
+        self._update_tray_icon()
+        if self.history is not None and self.history.window is not None:
+            self.history.render(state)
+        self._render_popup()
+
+    def _notify_agent(self, event: AgentNotificationEvent) -> None:
+        self._notify_alert(event)
+
+    def _notify_alert(self, event) -> None:
         """Quota alert channel: a pystray tray balloon.
 
         pystray 0.19.5's Windows backend only implements ``notify(message,
@@ -799,68 +500,52 @@ class MonitorUI:
         open the details window -- a documented platform limitation. Users
         open the usage popup by clicking the tray icon itself instead.
         """
-        if self.icon is None:
-            return
-        title,body=alert_notification(event,provider_label(event.provider))
+        with self._alert_lock:
+            icon = self.icon
+            if icon is None:
+                key = (event.category, event.agent_id if isinstance(event, AgentNotificationEvent) else event.kind)
+                self._pending_alerts = [
+                    queued for queued in self._pending_alerts
+                    if (queued.category, queued.agent_id if isinstance(queued, AgentNotificationEvent) else queued.kind) != key
+                ]
+                self._pending_alerts.append(event)
+                if len(self._pending_alerts) > 8:
+                    self._pending_alerts = self._pending_alerts[-8:]
+                return
+        self._deliver_alert(icon, event)
+
+    def _deliver_alert(self, icon: Any, event: Any) -> None:
+        if isinstance(event, AgentNotificationEvent):
+            title, body = agent_notification_copy(event)
+        else:
+            title, body = alert_notification(event, provider_label(event.provider))
         try:
-            self.icon.notify(body,title)
+            icon.notify(body, title)
         except Exception:
             logger.exception("Tray notification failed")
 
-    def _render_window(self,row:dict[str,Any],window:QuotaWindow,unit:str="AFP",threshold:int=10,
-                       trend:WindowTrend|None=None) -> None:
-        warning=window.remaining_percent<threshold
-        row["remaining"].configure(text=f"{window.remaining_percent:.1f}%",
-            style="WarningRemaining.TLabel" if warning else "Remaining.TLabel")
-        row["used"].configure(text=f"已用 {window.used_percent:.1f}%")
-        row["progress"].set(window.remaining_percent,self.colors["warning"] if warning else self.colors["accent"],
-                              self.colors["warning_start"] if warning else self.colors["accent_start"])
-        has_absolute=window.quota is not None and window.used is not None
-        if has_absolute:
-            row["absolute"].configure(text=f"{unit} 剩余 {_format_number(window.remaining_absolute)} · "
-                f"已用 {_format_number(window.used)} / 总额 {_format_number(window.quota)}")
-            row["absolute"].pack(anchor="w",pady=(4,0),before=row["full_reset"])
-        else:
-            row["absolute"].pack_forget()
-        if window.reset_at:
-            local=window.reset_at.astimezone()
-            delta=(window.reset_at-datetime.now(UTC)).total_seconds()
-            if 0<delta<86400:
-                summary=f"约 {max(1,round(delta/3600))} 小时后重置" if delta>=3600 else f"约 {max(1,round(delta/60))} 分钟后重置"
-            else:
-                summary=f"{local.month} 月 {local.day} 日 {local:%H:%M} 重置"
-            full=_format_datetime(window.reset_at)
-        else:
-            summary,full="重置时间暂无","暂无"
-        row["reset"].configure(text=("剩余偏低 · " if warning else "")+summary)
-        row["full_reset"].configure(text=f"完整重置时间：{full}")
-        caption = trend_line(trend, window, unit)
-        if caption:
-            exhausting = (
-                trend is not None
-                and trend.exhausted_at is not None
-                and trend.resets_before_exhaustion is False
-            )
-            row["trend"].configure(
-                text=caption,
-                style="CardWarning.TLabel" if exhausting else "CardMuted.TLabel",
-            )
-            row["trend"].pack(anchor="w",pady=(4,0))
-        else:
-            row["trend"].pack_forget()
-        if self._details_expanded:
-            row["details"].grid(row=3,column=0,columnspan=2,sticky="ew",pady=(10,0))
-        else:
-            row["details"].grid_remove()
+    def _flush_pending_alerts(self) -> None:
+        with self._alert_lock:
+            icon = self.icon
+            if icon is None or not self._pending_alerts:
+                return
+            pending = self._pending_alerts
+            self._pending_alerts = []
+        for event in pending:
+            self._deliver_alert(icon, event)
 
-    def open_settings(self) -> None:
+    def open_settings(self, page: str | None = None) -> None:
         if self._settings_dialog is not None and self._settings_dialog.window is not None:
+            if page:
+                self._settings_dialog.show_page(page)
             self._settings_dialog.focus()
-            return
-        dialog=SettingsDialog(self)
-        self._settings_dialog=dialog
-        self.settings_window=dialog.open()
-        self.settings_body=dialog.body
+        else:
+            dialog = SettingsDialog(self)
+            self._settings_dialog = dialog
+            self.settings_window = dialog.open(page or "account")
+            self.settings_body = dialog.body
+        if page == "account":
+            self._settings_dialog.focus_account()
 
     def open_history(self) -> None:
         if self.history is not None and self.history.window is not None:
@@ -869,202 +554,6 @@ class MonitorUI:
         window = HistoryWindow(self)
         self.history = window
         window.open(self._state)
-
-    # ------------------------------------------------------- Claude Code hookup
-    def claude_seed(self, provider: str) -> dict[str, str]:
-        """Initial Claude section values for one provider: draft → live → prefs.
-
-        Mirrors the macOS shell: the layering itself is the pure
-        `resolve_claude_seed`; this only gathers the three sources. Falling
-        back to the live file rather than to blank keeps a provider switch
-        from wiping the base URL and model the user can see they had.
-        """
-        try:
-            prefs = self.storage.load_claude_prefs(provider)
-        except QueryError:
-            prefs = ClaudeProviderPrefs()
-        live_base_url = live_model = live_auto = live_subagent = ""
-        try:
-            document, _ = claude_code.read_document_at(self.resolve_claude_paths()[0])
-        except (ClaudeConfigError, QueryError):
-            document = None
-        env = document.get("env") if isinstance(document, dict) else None
-        if isinstance(env, dict):
-            # Only non-secret fields are echoed; the token in the live file is
-            # deliberately never surfaced into a text field.
-            live_base_url = str(env.get(claude_code.ENV_BASE_URL) or "").strip()
-            live_model = str(env.get(claude_code.ENV_MODEL) or "").strip()
-            live_auto = str(env.get(claude_code.ENV_AUTO_MODE) or "").strip()
-            live_subagent = str(env.get(claude_code.ENV_SUBAGENT) or "").strip()
-        return resolve_claude_seed(
-            get_provider(provider), self._claude_drafts.get(provider), prefs,
-            live_base_url, live_model, live_auto,
-            model_options=self.effective_claude_options(provider),
-            live_subagent_model=live_subagent,
-        )
-
-    def effective_claude_options(self, provider: str):
-        """Static catalogue merged with any cached live models for the provider."""
-        spec = get_provider(provider)
-        try:
-            fetched = self.storage.load_model_catalog(provider)
-        except QueryError:
-            fetched = ()
-        if fetched:
-            return merge_model_options(spec.claude_models, fetched)
-        return spec.claude_models
-
-    def stored_inference_key(self, provider: str) -> str | None:
-        """Best-known inference key for the "leave blank to keep" semantics."""
-        return self._claude_key_drafts.get(provider) or self.inference_key
-
-    def stash_claude_draft(self, provider: str) -> None:
-        """Remember the open form's Claude values before a rebuild or save.
-
-        Non-secret fields go to claude.json as well as the session draft; the
-        inference key stays in memory only, for as long as this process runs.
-        """
-        dialog = self._settings_dialog
-        if dialog is None or dialog.claude_panel is None:
-            return
-        _popup, _custom, _base, key_text, prefs = dialog.claude_form_values()
-        self._claude_drafts[provider] = prefs
-        if key_text.strip():
-            self._claude_key_drafts[provider] = key_text.strip()
-        try:
-            self.storage.save_claude_prefs(prefs, provider)
-        except QueryError:
-            pass
-
-    def resolve_claude_paths(self) -> tuple[Path, Path]:
-        """Resolve both write targets from the real environment at call time.
-
-        `claude_paths_override` lets the offline smoke point the whole write
-        at a temp directory instead of a real `~/.claude`.
-        """
-        if self.claude_paths_override is not None:
-            return self.claude_paths_override
-        environ, home = dict(os.environ), Path.home()
-        return (claude_code.resolve_settings_path(environ, home),
-                claude_code.resolve_onboarding_path(environ, home))
-
-    def confirm_claude_write(self, lines: list[str]) -> bool:
-        """The write confirmation, with an injectable seam for the smoke."""
-        if self._confirm_override is not None:
-            if callable(self._confirm_override):
-                return bool(self._confirm_override(lines))
-            return bool(self._confirm_override)
-        parent = self.settings_window if self.settings_window is not None else self.root
-        return messagebox.askyesno(
-            "写入 Claude Code 配置？", "\n".join(lines), parent=parent
-        )
-
-    # --------------------------------------------------------- model catalogue
-    def catalog_status_for(self, provider: str) -> tuple[str, str]:
-        if provider in self._catalog_status:
-            return self._catalog_status[provider]
-        try:
-            fetched = self.storage.load_model_catalog(provider)
-        except QueryError:
-            fetched = ()
-        if fetched:
-            return (f"已缓存 {len(fetched)} 个在线模型", "neutral")
-        return ("使用内置模型清单，可在线刷新", "neutral")
-
-    def set_catalog_status(self, provider: str, text: str, tone: str) -> None:
-        self._catalog_status[provider] = (text, tone)
-        dialog = self._settings_dialog
-        if (dialog is not None and dialog.window is not None
-                and dialog.provider == provider and dialog.claude_panel is not None):
-            dialog.claude_panel.set_status(text, tone)
-
-    def catalog_fetch_target(self, provider: str) -> tuple[str, str]:
-        """Resolve (base_url, key) from the live form, then stored defaults."""
-        spec = get_provider(provider)
-        dialog = self._settings_dialog
-        base_url = key = ""
-        on_this_provider = dialog is not None and dialog.provider == provider
-        if on_this_provider and dialog.claude_panel is not None:
-            base_url = dialog.claude_panel.entries["base_url"].get().strip()
-            key = dialog.claude_panel.entries["api_key"].get().strip()
-        if not base_url:
-            region = ""
-            if on_this_provider:
-                region = dialog.entries["region"].get().strip()
-            base_url = spec.default_claude_base_url(region or spec.default_region)
-        if not key:
-            key = self.stored_inference_key(provider) or ""
-        return base_url, key
-
-    def maybe_auto_fetch(self, provider: str) -> None:
-        """Auto-pull on open / provider switch when a key and URL exist."""
-        if provider in self._catalog_inflight:
-            return
-        base_url, key = self.catalog_fetch_target(provider)
-        if not key or claude_code.ANTHROPIC_PATH not in base_url:
-            return
-        self._start_model_fetch(provider, base_url, key)
-
-    def refresh_models(self, provider: str) -> None:
-        """Manual refresh button: force a re-pull with the current form values."""
-        if provider in self._catalog_inflight:
-            return
-        base_url, key = self.catalog_fetch_target(provider)
-        if not key:
-            self.set_catalog_status(provider, "请先填写推理 API Key", "warning")
-            return
-        if claude_code.ANTHROPIC_PATH not in base_url:
-            self.set_catalog_status(provider, "该 Base URL 不支持在线获取模型", "warning")
-            return
-        self._start_model_fetch(provider, base_url, key)
-
-    def _start_model_fetch(self, provider: str, base_url: str, key: str) -> None:
-        self._catalog_inflight.add(provider)
-        self.set_catalog_status(provider, "正在在线获取模型列表…", "neutral")
-        threading.Thread(
-            target=self._fetch_models_worker,
-            args=(provider, base_url, key),
-            name=f"model-catalog-{provider}",
-            daemon=True,
-        ).start()
-
-    def _fetch_models_worker(self, provider: str, base_url: str, key: str) -> None:
-        try:
-            ids = self._fetch_model_ids(base_url, key)
-            self._catalog_events.put((provider, ids, None))
-        except QueryError as exc:
-            self._catalog_events.put((provider, None, exc.message))
-        except Exception:
-            logger.exception("Unexpected model catalogue fetch failure")
-            self._catalog_events.put((provider, None, "模型列表获取失败"))
-
-    def _drain_model_catalog(self) -> None:
-        """Apply background fetch results on the Tk thread; never block on it."""
-        while True:
-            try:
-                provider, ids, error = self._catalog_events.get_nowait()
-            except queue.Empty:
-                return
-            self._catalog_inflight.discard(provider)
-            if error is not None:
-                self.set_catalog_status(
-                    provider, f"在线获取失败：{error}，已用内置清单", "warning"
-                )
-                continue
-            try:
-                self.storage.save_model_catalog(provider, ids)
-            except QueryError:
-                pass
-            self.set_catalog_status(
-                provider, f"已在线更新模型列表（{len(ids)} 个）", "ok"
-            )
-            dialog = self._settings_dialog
-            if (dialog is not None and dialog.window is not None
-                    and dialog.provider == provider
-                    and not self._applying_claude
-                    and dialog.claude_panel is not None):
-                options = merge_model_options(get_provider(provider).claude_models, ids)
-                dialog.claude_panel.apply_catalog_options(options)
 
     def _close_settings(self,window:tk.Toplevel|None=None,*,commit:bool=False) -> None:
         # App-level entry point kept for existing callers; SettingsDialog owns
@@ -1100,9 +589,15 @@ class MonitorUI:
         # Never leave a drafted inference key reachable past this process.
         self._claude_key_drafts.clear()
         self._claude_drafts.clear()
-        if self._theme_poll_after is not None:
-            self.root.after_cancel(self._theme_poll_after)
-            self._theme_poll_after=None
+        self._pending_claude_writes.clear()
+        for handle_attr in ("_theme_poll_after", "_event_poll_after"):
+            handle = getattr(self, handle_attr, None)
+            if handle is not None:
+                try:
+                    self.root.after_cancel(handle)
+                except tk.TclError:
+                    pass
+                setattr(self, handle_attr, None)
         history_window = self.history.window if self.history is not None else None
         for window in (self.popup,self.settings_window,history_window):
             if window is not None and window.winfo_exists():
@@ -1110,6 +605,10 @@ class MonitorUI:
                 if controller:
                     controller.flush()
         self.monitor.stop()
+        if hasattr(self, "agent_monitor") and self.agent_monitor is not None:
+            self.agent_monitor.stop()
+        if self.agent_island is not None:
+            self.agent_island.close()
         if self.desktop_widget is not None:
             self.desktop_widget.close()
         if self.icon is not None:

@@ -236,3 +236,66 @@ def test_denied_authorization_with_dead_legacy_drops_pending(cocoa, monkeypatch)
     center.auth_handlers[0](False, None)
     assert notifier.legacy_dead is True
     assert notifier._pending == []
+
+
+def test_bundle_init_assumes_not_determined_before_async_settings_reply(cocoa, monkeypatch):
+    monkeypatch.setitem(sys.modules, "UserNotifications", fake_un_module())
+    deferred_handlers = []
+
+    class DeferredCenter(FakeUNCenter):
+        def getNotificationSettingsWithCompletionHandler_(self, handler):
+            deferred_handlers.append(handler)
+
+    center = DeferredCenter(0)
+    sys.modules["UserNotifications"].UNUserNotificationCenter = types.SimpleNamespace(
+        currentNotificationCenter=lambda: center
+    )
+    fake_bundle = types.SimpleNamespace(
+        bundleIdentifier=lambda: "com.example.app",
+        bundlePath=lambda: "/Applications/Test.app",
+    )
+    monkeypatch.setattr(
+        nt,
+        "F",
+        types.SimpleNamespace(
+            NSBundle=types.SimpleNamespace(mainBundle=lambda: fake_bundle),
+            NSOperationQueue=nt.F.NSOperationQueue,
+        ),
+    )
+
+    changes = []
+    notifier = nt.MacNotifier(on_status_change=changes.append)
+    assert notifier.authorization_status() == "not_determined"
+
+    # Two simultaneous alerts before settings callback lands enqueue and only prompt once.
+    notifier.notify(make_event(kind="five_hour"))
+    notifier.notify(make_event(kind="weekly"))
+    assert center.added == []
+    assert len(center.auth_handlers) == 1
+    assert len(notifier._pending) == 2
+
+    center.auth_handlers[0](True, None)
+    assert notifier.authorization_status() == "authorized"
+    assert changes == ["authorized"]
+    assert len(center.added) == 2
+    assert len({req[0] for req, _ in center.added}) == 2
+
+
+def test_metered_alert_notification_copy_and_dedupe_key():
+    from decimal import Decimal
+    from token_plan_monitor.metered_alerts import MeteredAlertEvent
+
+    ev = MeteredAlertEvent(
+        category="low_balance",
+        account_id="ds-main",
+        account_label="DeepSeek 主力",
+        provider="deepseek",
+        currency="CNY",
+        current_value=Decimal("12.00"),
+        threshold_value=Decimal("20.00"),
+    )
+    assert nt.MacNotifier._event_dedupe_key(ev) == ("low_balance", "ds-main")
+    title, body = nt.MacNotifier._event_copy(ev)
+    assert "DeepSeek 主力" in title
+    assert "¥12.00" in body
+    assert nt.MacNotifier._event_request_id(ev).startswith("low_balance-ds-main-")

@@ -30,7 +30,7 @@ PLAN_TYPES = ("agent_plan", "coding_plan", "token_plan")
 # provider registry (which depends on this module).
 PROVIDER_REGIONS: dict[str, tuple[str, ...] | None] = {
     PROVIDER_VOLCENGINE: None,
-    PROVIDER_BAILIAN: ("cn-beijing", "ap-southeast-1"),
+    PROVIDER_BAILIAN: ("cn-beijing",),
 }
 
 #: A model id safe to write into Claude Code config: the character set the
@@ -574,6 +574,12 @@ class MonitorViewState:
     #: refreshes, cleared on account/provider change. Both shells feed this
     #: into the shared history_chart geometry builder.
     history: tuple[HistoryEntry, ...] = ()
+    region: str = DEFAULT_REGION
+    unassigned_history: int = 0
+    snapshot_from_cache: bool = False
+    # Counts completed queries for this monitor. Together with revision this
+    # lets the account form distinguish its result from an earlier attempt.
+    attempt_id: int = 0
 
     @property
     def provider_label(self) -> str:

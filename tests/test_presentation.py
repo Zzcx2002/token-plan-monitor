@@ -10,12 +10,17 @@ from token_plan_monitor.models import (
 )
 from token_plan_monitor.presentation import (
     PLAN_LABELS,
+    card_shows_updated,
     card_title,
     compact_remaining,
+    detail_caption,
     format_datetime,
     history_context_line,
     hover_summary,
+    headroom_level,
     menu_lines,
+    quota_display,
+    reset_countdown,
     state_tone,
     tray_tooltip,
     alert_notification,
@@ -42,14 +47,12 @@ def sample_state() -> MonitorViewState:
 
 def test_hover_is_concise_and_menu_has_all_three_windows():
     state = sample_state()
-    assert hover_summary(state) == (
-        "火山方舟 · 数据正常\n5小时 剩余 75.4% · 每周 剩余 41.8%"
-    )
+    assert "5 小时 剩余 75.4% · 每周 剩余 41.8% · 每月 剩余 8.6% 偏低" in hover_summary(state)
     lines = menu_lines(state)
     assert len(lines) == 4
     assert "5 小时：剩余 75.4% · 已用 24.6%" in lines
     assert "每周：剩余 41.8% · 已用 58.2%" in lines
-    assert "每月：剩余 8.6% · 已用 91.4%" in lines
+    assert "每月：剩余 8.6% · 偏低 · 已用 91.4%" in lines
     assert "更新于" in lines[0]
     assert all("AFP" not in line for line in lines)
 
@@ -82,7 +85,7 @@ def test_history_context_line_labels_data_age_not_failed_attempt():
     assert f"更新于 {format_datetime(state.snapshot.queried_at)}" in line
     # Without a snapshot there is no data age: the attempt time is all there is.
     bare = replace(state, snapshot=None)
-    assert f"更新于 {format_datetime(state.last_attempt_at)}" in history_context_line(bare)
+    assert f"上次尝试 {format_datetime(state.last_attempt_at)}" in history_context_line(bare)
 
 
 def test_missing_windows_and_empty_states_are_explicit():
@@ -93,11 +96,15 @@ def test_missing_windows_and_empty_states_are_explicit():
     )
     assert compact_remaining(state, "five_hour") == "75.4%"
     assert compact_remaining(state, "weekly") == "—"
-    assert "每周：暂无数据" in menu_lines(state)
+    assert len(menu_lines(state)) == 2
+    monthly = replace(state, provider="bailian", snapshot=replace(
+        state.snapshot, plan_type="token_plan", windows=(QuotaWindow("monthly", 37.5),)))
+    assert "每月 剩余 62.5%" in hover_summary(monthly)
+    assert "5 小时" not in hover_summary(monthly)
 
     unconfigured = MonitorViewState(status="unconfigured")
-    assert hover_summary(unconfigured) == "火山方舟 · 待配置\n打开设置以查询容量"
-    assert menu_lines(unconfigured) == ("状态：待配置",)
+    assert hover_summary(unconfigured) == "火山方舟 · 尚未连接\n打开设置以查询容量"
+    assert menu_lines(unconfigured) == ("状态：尚未连接",)
 
 
 def test_refreshing_stale_and_error_states_remain_textual():
@@ -107,7 +114,8 @@ def test_refreshing_stale_and_error_states_remain_textual():
     assert "75.4%" in hover_summary(refreshing)
 
     stale = replace(state, status="stale", error="网络超时")
-    assert "数据过期" in hover_summary(stale)
+    assert "刷新失败" in hover_summary(stale)
+    assert "上次记录" in hover_summary(replace(stale, is_refreshing=True))
     assert state_tone(stale) == "warning"
 
     error = MonitorViewState(status="error", error="网络超时")
@@ -118,6 +126,34 @@ def test_refreshing_stale_and_error_states_remain_textual():
 def test_low_quota_and_unconfigured_tones():
     assert state_tone(sample_state()) == "warning"
     assert state_tone(MonitorViewState(status="unconfigured")) == "unconfigured"
+
+
+def test_cache_and_expired_cycles_keep_the_record_without_forecasting():
+    state = sample_state()
+    now = state.snapshot.queried_at
+    window = QuotaWindow("five_hour", 80, now + timedelta(hours=2))
+    trend = WindowTrend("five_hour", 6, 3600, 20.0, now + timedelta(hours=1), False)
+    state = replace(state, snapshot=replace(state.snapshot, windows=(window,)), trends=(trend,))
+    assert quota_display(state, now).readings[0].forecast.startswith("预计")
+    cached = quota_display(replace(state, snapshot_from_cache=True), now)
+    assert cached.status == "待核验" and cached.updated.startswith("上次记录")
+    assert cached.readings[0].trend is None
+    retry = quota_display(replace(state, status="stale", is_refreshing=True), now)
+    assert retry.status == "正在重试…" and not retry.action_enabled
+    assert retry.readings[0].trend is None
+    passed = quota_display(state, now + timedelta(hours=1))
+    assert passed.readings[0].forecast == "" and passed.readings[0].trend.exhausted_at is None
+    expired = quota_display(state, window.reset_at)
+    assert expired.readings[0].value == "20.0%" and expired.readings[0].risk == "重置待确认"
+    assert expired.updated.startswith("上次记录")
+
+
+def test_quota_risk_distinguishes_empty_equal_and_almost_equal():
+    state = sample_state()
+    state = replace(state, snapshot=replace(state.snapshot, windows=(
+        QuotaWindow("five_hour", 100), QuotaWindow("weekly", 90), QuotaWindow("monthly", 90.01))))
+    assert [(row.value, row.risk) for row in quota_display(state).readings] == [
+        ("0.0%", "已耗尽"), ("10.0%", ""), ("<10%", "偏低")]
 
 
 def test_low_quota_tone_follows_the_configured_threshold():
@@ -181,6 +217,9 @@ def test_alert_notification_copy_names_provider_window_and_threshold():
     )
     _, body = alert_notification(burning, "火山方舟")
     assert "预计" in body and "耗尽" in body and "早于重置" in body
+    overage = AlertEvent("low_quota", "five_hour", "volcengine", -3.2, 10, "Agent Plan")
+    _, overage_body = alert_notification(overage, "火山方舟")
+    assert "剩余 0.0%" in overage_body and "-3.2" not in overage_body
 
 
 def test_native_tooltip_is_bounded_without_splitting_surrogate_pairs():
@@ -226,7 +265,7 @@ HISTORY_MOMENT = datetime(2026, 11, 16, 8, 30, tzinfo=UTC)
 def test_history_tooltip_leads_with_value_and_never_invents_absolutes():
     reported = ChartSample(HISTORY_MOMENT, 42.3, 5000.0, 2115.0, None)
     lines = history_tooltip_lines(reported, "AFP")
-    assert lines[0] == "已用 42.3%"
+    assert lines[0] == "剩余 57.7% · 已用 42.3%"
     assert lines[1] == history_table_time(HISTORY_MOMENT)
     assert lines[2] == "AFP 2115 / 5000"
     percent_only = ChartSample(HISTORY_MOMENT, 42.3, None, None, None)
@@ -250,13 +289,13 @@ def test_history_axis_and_table_time_formats_follow_the_range():
 
 
 def test_history_titles_threshold_and_accessibility_copy():
-    assert history_chart_title("five_hour") == "5 小时 · 已用%"
-    assert history_chart_title("weekly") == "每周 · 已用%"
-    assert history_threshold_label(90.0) == "告警线 90%"
+    assert history_chart_title("five_hour") == "5 小时 · 剩余 %"
+    assert history_chart_title("weekly") == "每周 · 剩余 %"
+    assert history_threshold_label(10.0) == "告警线 · 剩余 10%"
     assert history_absolute_header("AFP") == "绝对值（AFP）"
     latest = ChartSample(HISTORY_MOMENT, 28.0, None, None, None)
     label = history_chart_accessibility("five_hour", latest, "24h")
-    assert "5 小时" in label and "24小时" in label and "最新已用 28.0%" in label
+    assert "5 小时" in label and "24小时" in label and "最新剩余 72.0%" in label
     assert history_chart_accessibility("weekly", None, "7d").endswith("暂无记录")
 
 
@@ -271,9 +310,10 @@ def test_history_empty_and_thin_copy_stay_honest():
 
 def test_history_context_line_names_provider_plan_account_and_update():
     line = history_context_line(sample_state())
-    assert line.startswith("火山方舟 · Agent Plan Large · 当前账号 · 更新于 ")
+    assert line.startswith("火山方舟 · cn-beijing · 当前账号 · Agent Plan · 更新于 ")
+    assert "future_plan" in history_context_line(sample_state(), plan="future_plan")
     bare = MonitorViewState(status="empty", provider="bailian")
-    assert history_context_line(bare) == "阿里云百炼 · 当前账号 · 暂无数据"
+    assert history_context_line(bare) == "阿里云百炼 · cn-beijing · 当前账号 · 暂无数据"
 
 
 def test_card_title_names_provider_and_plan_with_fallbacks():
@@ -284,3 +324,48 @@ def test_card_title_names_provider_and_plan_with_fallbacks():
     # No snapshot yet (unconfigured/empty/error): provider alone.
     bare = MonitorViewState(status="unconfigured", provider="bailian")
     assert card_title(bare) == "阿里云百炼"
+
+
+def test_headroom_level_classifies_remaining_bands_and_threshold():
+    assert headroom_level(QuotaWindow("five_hour", 0.0), "neutral", "", 10) == "abundant"
+    assert headroom_level(QuotaWindow("five_hour", 40.0), "neutral", "", 10) == "abundant"
+    assert headroom_level(QuotaWindow("five_hour", 40.1), "neutral", "", 10) == "steady"
+    assert headroom_level(QuotaWindow("five_hour", 70.0), "neutral", "", 10) == "steady"
+    assert headroom_level(QuotaWindow("five_hour", 70.1), "neutral", "", 10) == "tight"
+    assert headroom_level(QuotaWindow("five_hour", 90.0), "neutral", "", 10) == "tight"
+    assert headroom_level(QuotaWindow("five_hour", 90.1), "warning", "偏低", 10) == "critical"
+    assert headroom_level(QuotaWindow("five_hour", 103.0), "error", "已耗尽", 10) == "critical"
+    # Higher user threshold shifts critical boundary accordingly.
+    assert headroom_level(QuotaWindow("five_hour", 65.0), "warning", "偏低", 40) == "critical"
+    # Reset pending stays tight rather than abundant when remaining is high.
+    assert headroom_level(QuotaWindow("five_hour", 10.0), "warning", "重置待确认", 10) == "tight"
+
+
+def test_reset_countdown_and_detail_caption_omit_filler():
+    now = datetime(2026, 11, 30, 10, 0, tzinfo=UTC)
+    assert reset_countdown(None, now) == ""
+    assert reset_countdown(now, now) == ""
+    assert reset_countdown(now + timedelta(seconds=45), now) == "不到 1 分钟后重置"
+    assert reset_countdown(now + timedelta(minutes=25), now) == "25 分钟后重置"
+    assert reset_countdown(now + timedelta(hours=3, minutes=40), now) == "3 小时 40 分钟后重置"
+    assert reset_countdown(now + timedelta(days=2, hours=5), now) == "2 天 5 小时后重置"
+
+    # Percent-only window omits absolute quota filler, keeps countdown.
+    state = sample_state()
+    with_reset = replace(
+        state,
+        snapshot=replace(
+            state.snapshot,
+            windows=(
+                QuotaWindow("five_hour", 25.0, reset_at=now + timedelta(hours=2)),
+                QuotaWindow("weekly", 40.0, used=400.0, quota=1000.0, reset_at=now + timedelta(days=3)),
+            ),
+        ),
+    )
+    display = quota_display(with_reset, now)
+    assert detail_caption(display.readings[0], "Credits") == "2 小时后重置"
+    assert detail_caption(display.readings[1], "Credits") == "3 天后重置 · 剩 600 / 1000 Credits"
+
+    assert not card_shows_updated(with_reset, display)
+    stale = replace(with_reset, status="stale")
+    assert card_shows_updated(stale, quota_display(stale, now))

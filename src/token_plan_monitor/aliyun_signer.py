@@ -23,7 +23,6 @@ CONTENT_TYPE = "application/json"
 # Model Studio control plane, used to mint a console access token from AK/SK.
 MODEL_STUDIO_HOSTS = {
     "cn-beijing": "modelstudio.cn-beijing.aliyuncs.com",
-    "ap-southeast-1": "modelstudio.ap-southeast-1.aliyuncs.com",
 }
 TOKEN_ACTION = "GenerateCLIAccessToken"
 TOKEN_API_VERSION = "2026-02-10"
@@ -33,18 +32,20 @@ TOKEN_PATH = "/modelstudio/cli/generateAccessToken"
 # site is supported: the gateway parameters below are its BAILIAN_ALIYUN site.
 CONSOLE_GATEWAY_HOSTS = {
     "cn-beijing": "bailian-cs.console.aliyun.com",
-    "ap-southeast-1": "modelstudio-cs.console.aliyun.com",
 }
 CONSOLE_GATEWAY_PATH = "/cli/api.json"
 CONSOLE_GATEWAY_ACTIONS = {
     "cn-beijing": "BroadScopeAspnGateway",
-    "ap-southeast-1": "IntlBroadScopeAspnGateway",
 }
 CONSOLE_GATEWAY_PRODUCT = "sfm_bailian"
 
+# Alibaba Cloud BSS OpenAPI (billing & account balance).
+BSS_HOST = "business.aliyuncs.com"
+BSS_API_VERSION = "2017-12-14"
+
 # Every host this application is willing to talk to.
 OFFICIAL_HOSTS = frozenset(
-    set(MODEL_STUDIO_HOSTS.values()) | set(CONSOLE_GATEWAY_HOSTS.values())
+    set(MODEL_STUDIO_HOSTS.values()) | set(CONSOLE_GATEWAY_HOSTS.values()) | {BSS_HOST}
 )
 
 

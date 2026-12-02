@@ -1,0 +1,405 @@
+from __future__ import annotations
+
+import json
+import os
+import sys
+from datetime import UTC, datetime, timedelta
+
+from token_plan_monitor.agent_hooks import (
+    CLAUDE_HOOK_MARKER,
+    agent_state_dir,
+    apply_claude_hook_install,
+    codex_hook_snippet,
+    default_hook_command,
+    handle_hook_cli,
+    inspect_claude_hooks,
+    parse_claude_hook_payload,
+    plan_claude_hook_install,
+    read_hook_sessions,
+    remove_claude_hook_install,
+    write_hook_event,
+)
+
+
+def test_parse_claude_hook_payload_strips_secrets_and_control_chars():
+    payload = json.dumps({
+        "session_id": "sess-123",
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash\x1b[31m",
+        "tool_input": {"command": "SECRET_TOKEN=sk-secret"},
+        "prompt": "do not persist my prompt",
+    })
+    phase, detail, sid = parse_claude_hook_payload(payload)
+    assert phase == "running"
+    assert sid == "sess-123"
+    assert "Bash" in detail
+    assert "sk-secret" not in detail
+    assert "prompt" not in detail
+
+    wait_phase, wait_detail, _ = parse_claude_hook_payload(
+        json.dumps({"hook_event_name": "PermissionRequest", "tool_name": "Edit"})
+    )
+    assert wait_phase == "waiting_approval"
+    assert "Edit" in wait_detail
+
+    done_phase, _, _ = parse_claude_hook_payload(json.dumps({"hook_event_name": "Stop"}))
+    assert done_phase == "completed"
+
+
+def test_write_and_read_hook_sessions_with_dead_pid_and_ttl(tmp_path):
+    now = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
+    written = write_hook_event(
+        tmp_path,
+        agent_id="claude_code",
+        phase="running",
+        session_id="s1",
+        detail="执行 Read",
+        pid=4321,
+        now=now,
+    )
+    assert written is not None
+    assert written.exists()
+    if os.name == "posix":
+        assert (written.stat().st_mode & 0o777) == 0o600
+
+    state_dir = agent_state_dir(tmp_path)
+    sessions = read_hook_sessions(state_dir, {4321}, now + timedelta(seconds=5))
+    assert len(sessions) == 1
+    assert sessions[0].phase == "running"
+    assert sessions[0].detail == "执行 Read"
+
+    # Dead PID cleans up the stale file automatically.
+    after_dead = read_hook_sessions(state_dir, {9999}, now + timedelta(seconds=5))
+    assert after_dead == []
+    assert not written.exists()
+
+
+def test_write_hook_event_rejects_symlinks(tmp_path):
+    state_dir = agent_state_dir(tmp_path)
+    state_dir.mkdir(parents=True)
+    target = tmp_path / "outside.json"
+    target.write_text("keep", encoding="utf-8")
+    # Even if an unrelated symlink file exists, read_hook_sessions skips it.
+    sym = state_dir / "bad__link__000.json"
+    try:
+        sym.symlink_to(target)
+    except OSError:
+        return
+    assert read_hook_sessions(state_dir, None, datetime.now(UTC)) == []
+
+
+def test_handle_hook_cli_fast_path(tmp_path):
+    payload = json.dumps({
+        "session_id": "cli-1",
+        "hook_event_name": "PermissionRequest",
+        "tool_name": "Write",
+    })
+    rc = handle_hook_cli(
+        ["--agent", "claude_code", "--pid", "777", "--data-dir", str(tmp_path)],
+        stdin_text=payload,
+    )
+    assert rc == 0
+    sessions = read_hook_sessions(agent_state_dir(tmp_path), {777}, datetime.now(UTC))
+    assert len(sessions) == 1
+    assert sessions[0].phase == "waiting_approval"
+    assert "Write" in sessions[0].detail
+
+
+def test_claude_hook_install_preserves_existing_hooks_and_uninstalls_cleanly(tmp_path):
+    settings_path = tmp_path / "settings.json"
+    settings_path.write_text(
+        json.dumps({
+            "model": "claude-sonnet-4-5",
+            "hooks": {
+                "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "echo user-hook"}]}]
+            },
+        }),
+        encoding="utf-8",
+    )
+    cmd = default_hook_command("claude_code")
+    assert "#" not in cmd
+    assert CLAUDE_HOOK_MARKER in cmd
+    assert "notify =" in codex_hook_snippet(cmd)
+    assert len(plan_claude_hook_install(settings_path, cmd)) >= 4
+    assert not inspect_claude_hooks(settings_path)
+
+    backup = apply_claude_hook_install(settings_path, cmd, clock=lambda: 1700000000.0)
+    assert backup is not None and backup.exists()
+    assert inspect_claude_hooks(settings_path)
+
+    doc = json.loads(settings_path.read_text(encoding="utf-8"))
+    assert doc["model"] == "claude-sonnet-4-5"
+    pre_tool = doc["hooks"]["PreToolUse"]
+    assert any("echo user-hook" in json.dumps(item) for item in pre_tool)
+    assert any(CLAUDE_HOOK_MARKER in json.dumps(item) for item in pre_tool)
+
+    # Re-applying is idempotent (no duplicate marker entries).
+    apply_claude_hook_install(settings_path, cmd, clock=lambda: 1700000001.0)
+    doc2 = json.loads(settings_path.read_text(encoding="utf-8"))
+    marker_count = sum(1 for item in doc2["hooks"]["PreToolUse"] if CLAUDE_HOOK_MARKER in json.dumps(item))
+    assert marker_count == 1
+
+    # Removal restores user hook without touching unrelated keys.
+    rm_backup = remove_claude_hook_install(settings_path, clock=lambda: 1700000002.0)
+    assert rm_backup is not None
+    assert not inspect_claude_hooks(settings_path)
+    doc3 = json.loads(settings_path.read_text(encoding="utf-8"))
+    assert doc3["model"] == "claude-sonnet-4-5"
+    assert len(doc3["hooks"]["PreToolUse"]) == 1
+
+
+def test_default_hook_command_prefers_macos_bundle_launcher(tmp_path, monkeypatch):
+    import sys
+    import token_plan_monitor.agent_hooks as hooks_mod
+
+    macos_dir = tmp_path / "TokenPlanMonitor.app/Contents/MacOS"
+    macos_dir.mkdir(parents=True)
+    py_bin = macos_dir / "python"
+    launcher = macos_dir / "TokenPlanMonitor"
+    py_bin.write_text("", encoding="utf-8")
+    launcher.write_text("", encoding="utf-8")
+
+    monkeypatch.setattr(hooks_mod, "is_frozen", lambda: True)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(sys, "executable", str(py_bin))
+    cmd = default_hook_command("claude_code")
+    assert str(launcher.resolve()) in cmd
+    assert "agent-hook --agent claude_code" in cmd
+
+
+def test_write_hook_event_omitting_pid_does_not_get_killed_as_dead_subshell(tmp_path, monkeypatch):
+    import token_plan_monitor.agent_hooks as hooks_mod
+
+    monkeypatch.setattr(hooks_mod, "_resolve_ancestor_pid", lambda: None)
+    now = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
+    written = write_hook_event(
+        tmp_path,
+        agent_id="claude_code",
+        phase="running",
+        session_id="subshell-sess",
+        detail="执行 Bash",
+        now=now,
+    )
+    assert written is not None
+    sessions = read_hook_sessions(agent_state_dir(tmp_path), {9999}, now + timedelta(seconds=5))
+    assert len(sessions) == 1
+    assert sessions[0].pid is None
+    assert sessions[0].phase == "running"
+
+
+def test_windows_hook_command_uses_double_quotes_and_preserves_backslashes(monkeypatch):
+    import sys
+    import token_plan_monitor.agent_hooks as hooks_mod
+
+    monkeypatch.setattr(hooks_mod, "is_frozen", lambda: True)
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(sys, "executable", r"C:\Program Files\TokenPlanMonitor\TokenPlanMonitor.exe")
+    cmd = default_hook_command("claude_code")
+    assert "'" not in cmd
+    assert cmd.startswith('"')
+    assert r'C:\Program Files\TokenPlanMonitor\TokenPlanMonitor.exe"' in cmd
+
+    snippet = codex_hook_snippet()
+    assert "TokenPlanMonitor.exe" in snippet
+    assert "notify =" in snippet
+    custom_snippet = codex_hook_snippet(
+        r'"C:\Program Files\TokenPlanMonitor\TokenPlanMonitor.exe" agent-hook --agent codex'
+    )
+    assert r"C:\\Program Files\\TokenPlanMonitor\\TokenPlanMonitor.exe" in custom_snippet
+
+
+def test_hook_cli_none_stdin_oversized_payload_venv_symlink_and_posttooluse(tmp_path, monkeypatch):
+    import os
+    import sys
+    import token_plan_monitor.agent_hooks as hooks_mod
+    from token_plan_monitor.agent_hooks import (
+        CLAUDE_HOOK_EVENTS,
+        default_hook_argv,
+        handle_hook_cli,
+        parse_claude_hook_payload,
+    )
+
+    assert any(name == "PostToolUse" for name, _ in CLAUDE_HOOK_EVENTS)
+
+    # 1. sys.stdin is None (Windows --windowed) must not crash
+    monkeypatch.setattr(sys, "stdin", None)
+    monkeypatch.setattr(hooks_mod, "_resolve_ancestor_pid", lambda: None)
+    rc = handle_hook_cli(
+        ["--agent", "codex", "--data-dir", str(tmp_path), '{"type":"agent-turn-complete","thread-id":"t1"}']
+    )
+    assert rc == 0
+    sessions = read_hook_sessions(agent_state_dir(tmp_path), None, datetime.now(UTC))
+    assert any(s.agent_id == "codex" and s.phase == "completed" for s in sessions)
+
+    # 2. Oversized truncated Claude payload (>8KB) preserves real session_id via partial regex fallback
+    big_prefix = (
+        '{"session_id":"real-sess-99","hook_event_name":"PreToolUse","tool_name":"Write",'
+        '"tool_input":{"content":"' + ("x" * 20000)
+    )
+    phase, detail, sid = parse_claude_hook_payload(big_prefix)
+    assert phase == "running"
+    assert sid == "real-sess-99"
+    assert "Write" in detail
+
+    # 3. Non-frozen default_hook_argv preserves venv symlink path without dereferencing
+    venv_bin = tmp_path / "venv" / "bin"
+    venv_bin.mkdir(parents=True)
+    host_py = tmp_path / "host-python"
+    host_py.write_text("", encoding="utf-8")
+    venv_py = venv_bin / "python"
+    try:
+        os.symlink(host_py, venv_py)
+    except OSError:
+        venv_py = None
+    if venv_py is not None:
+        monkeypatch.setattr(hooks_mod, "is_frozen", lambda: False)
+        monkeypatch.setattr(sys, "executable", str(venv_py))
+        argv = default_hook_argv("claude_code")
+        assert argv[0] == os.path.abspath(str(venv_py))
+
+
+def test_claude_subagent_hooks_isolation_and_cli_flags(tmp_path, monkeypatch):
+    import token_plan_monitor.agent_hooks as hooks_mod
+    from token_plan_monitor.agent_hooks import (
+        claude_hooks_support_subagents,
+        parse_claude_hook_event,
+    )
+
+    monkeypatch.setattr(hooks_mod, "_resolve_ancestor_pid", lambda: None)
+
+    # 1. Legacy hook install lacks SubagentStart/SubagentStop; new install supports both
+    legacy_path = tmp_path / "legacy-settings.json"
+    legacy_path.write_text(json.dumps({
+        "hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": f"echo {CLAUDE_HOOK_MARKER}"}]}]}
+    }), encoding="utf-8")
+    assert inspect_claude_hooks(legacy_path) is True
+    assert claude_hooks_support_subagents(legacy_path) is False
+
+    modern_path = tmp_path / "modern-settings.json"
+    apply_claude_hook_install(modern_path, default_hook_command("claude_code"), clock=lambda: 1700000010.0)
+    assert claude_hooks_support_subagents(modern_path) is True
+
+    # 2. Main session + SubagentStart + Subagent PreToolUse + SubagentStop never clobber main session
+    assert handle_hook_cli(
+        ["--agent", "claude_code", "--data-dir", str(tmp_path)],
+        stdin_text=json.dumps({"session_id": "main-1", "hook_event_name": "UserPromptSubmit"}),
+    ) == 0
+    assert handle_hook_cli(
+        ["--agent", "claude_code", "--data-dir", str(tmp_path)],
+        stdin_text=json.dumps({
+            "session_id": "main-1",
+            "hook_event_name": "SubagentStart",
+            "agent_id": "sub-77",
+            "agent_type": "Explore",
+        }),
+    ) == 0
+    assert handle_hook_cli(
+        ["--agent", "claude_code", "--data-dir", str(tmp_path)],
+        stdin_text=json.dumps({
+            "session_id": "main-1",
+            "hook_event_name": "PermissionRequest",
+            "tool_name": "Bash",
+            "agent_id": "sub-77",
+            "agent_type": "Explore",
+        }),
+    ) == 0
+
+    sessions = read_hook_sessions(agent_state_dir(tmp_path), None, datetime.now(UTC))
+    mains = [s for s in sessions if not s.is_subagent]
+    subs = [s for s in sessions if s.is_subagent]
+    assert len(mains) == 1 and mains[0].phase == "running"
+    assert len(subs) == 1
+    assert subs[0].phase == "waiting_approval"
+    assert subs[0].parent_session_id == "main-1"
+    assert subs[0].subagent_id == "sub-77"
+    assert subs[0].subagent_type == "Explore"
+
+    # SubagentStop marks ONLY sub-77 completed, keeping main-1 running
+    assert handle_hook_cli(
+        ["--agent", "claude_code", "--data-dir", str(tmp_path)],
+        stdin_text=json.dumps({
+            "session_id": "main-1",
+            "hook_event_name": "SubagentStop",
+            "agent_id": "sub-77",
+            "agent_type": "Explore",
+        }),
+    ) == 0
+    sessions_after = read_hook_sessions(agent_state_dir(tmp_path), None, datetime.now(UTC))
+    mains_after = [s for s in sessions_after if not s.is_subagent]
+    subs_after = [s for s in sessions_after if s.is_subagent]
+    assert mains_after[0].phase == "running"
+    assert subs_after[0].phase == "completed"
+
+    # 3. CLI --subagent flags and oversized payload extraction
+    assert handle_hook_cli([
+        "--agent", "antigravity",
+        "--data-dir", str(tmp_path),
+        "--subagent",
+        "--parent-session", "conv-main",
+        "--session", "conv-sub-1",
+        "--subagent-type", "Researcher",
+        "--phase", "running",
+        "--detail", "搜索代码",
+    ]) == 0
+    all_sessions = read_hook_sessions(agent_state_dir(tmp_path), None, datetime.now(UTC))
+    agy_subs = [s for s in all_sessions if s.agent_id == "antigravity" and s.is_subagent]
+    assert len(agy_subs) == 1
+    assert agy_subs[0].parent_session_id == "conv-main"
+    assert agy_subs[0].subagent_type == "Researcher"
+
+    big_sub = (
+        '{"session_id":"main-9","hook_event_name":"PreToolUse","tool_name":"Grep",'
+        '"agent_id":"ag-9","agent_type":"Plan","tool_input":{"q":"' + ("a" * 15000)
+    )
+    parsed = parse_claude_hook_event(big_sub)
+    assert parsed.is_subagent is True
+    assert parsed.parent_session_id == "main-9"
+    assert parsed.subagent_id == "ag-9"
+    assert parsed.subagent_type == "Plan"
+
+    # 4. Subsequent PreToolUse/SubagentStop omitting agent_type preserves earlier subagent_type,
+    #    and SessionEnd cleans up child subagent state files for that parent_session_id.
+    assert handle_hook_cli(
+        ["--agent", "claude_code", "--data-dir", str(tmp_path)],
+        stdin_text=json.dumps({
+            "session_id": "main-1",
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Read",
+            "agent_id": "sub-77",
+        }),
+    ) == 0
+    preserved = [
+        s for s in read_hook_sessions(agent_state_dir(tmp_path), None, datetime.now(UTC))
+        if s.subagent_id == "sub-77"
+    ]
+    assert len(preserved) == 1 and preserved[0].subagent_type == "Explore"
+
+    assert handle_hook_cli(
+        ["--agent", "claude_code", "--data-dir", str(tmp_path)],
+        stdin_text=json.dumps({"session_id": "main-1", "hook_event_name": "SessionEnd"}),
+    ) == 0
+    remaining_claude = [
+        s for s in read_hook_sessions(agent_state_dir(tmp_path), None, datetime.now(UTC))
+        if s.agent_id == "claude_code"
+    ]
+    assert remaining_claude == []
+
+
+def test_agent_hooks_hot_path_does_not_import_claude_code() -> None:
+    import subprocess
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys, token_plan_monitor.agent_hooks as h; "
+                "assert 'token_plan_monitor.claude_code' not in sys.modules; "
+                "assert hasattr(h, 'inspect_claude_hooks')"
+            ),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr or proc.stdout

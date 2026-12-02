@@ -10,9 +10,8 @@ from ..models import (
     CARD_MAX_DIMENSION,
     CARD_MIN_HEIGHT,
     CARD_MIN_WIDTH,
-    MonitorViewState,
 )
-from ..presentation import lowest_windows
+from ..presentation import lowest_windows, primary_action
 from ..settings_rules import (
     FieldValidationError,
     resolve_claude_seed,
@@ -35,16 +34,6 @@ __all__ = [
     "validate_claude_configuration",
     "validate_configuration",
 ]
-
-
-def primary_action(state: MonitorViewState) -> tuple[str, str]:
-    if state.status == "unconfigured":
-        return "连接账号", "check-credentials"
-    if state.error_category in ("authentication", "configuration"):
-        return "检查凭据", "check-credentials"
-    if state.status in ("stale", "error"):
-        return "重试", "refresh"
-    return "立即刷新", "refresh"
 
 
 #: Trailing entry of every model popup; its value lives in the custom text
@@ -103,21 +92,22 @@ def _nearest_screen(x: float | None, y: float | None, width: float, height: floa
 
 
 def fit_card_size(x: float | None, y: float | None, width: float, height: float,
-                  screens: list[ScreenRect]) -> tuple[int, int]:
+                  screens: list[ScreenRect], *, min_height: int = CARD_MIN_HEIGHT) -> tuple[int, int]:
     """Restore the minimum size without letting a card exceed its nearest display."""
     width = max(CARD_MIN_WIDTH, min(round(width), CARD_MAX_DIMENSION))
-    height = max(CARD_MIN_HEIGHT, min(round(height), CARD_MAX_DIMENSION))
+    height = max(min_height, min(round(height), CARD_MAX_DIMENSION))
     if not screens:
         return width, height
     _, _, screen_width, screen_height = _nearest_screen(x, y, width, height, screens)
     return (
         min(width, max(CARD_MIN_WIDTH, round(screen_width))),
-        min(height, max(CARD_MIN_HEIGHT, round(screen_height))),
+        min(height, max(min_height, round(screen_height))),
     )
 
 
 def resize_card_frame(frame: FrameRect, dx: float, dy: float, edges: frozenset[str],
-                      screen: ScreenRect | None = None) -> tuple[int, int, int, int]:
+                      screen: ScreenRect | None = None, *,
+                      min_height: int = CARD_MIN_HEIGHT) -> tuple[int, int, int, int]:
     """Resize a Cocoa frame while anchoring the edges opposite the dragged ones."""
     x, y, width, height = frame
     right, top = x + width, y + height
@@ -130,11 +120,11 @@ def resize_card_frame(frame: FrameRect, dx: float, dy: float, edges: frozenset[s
         width = min(max(CARD_MIN_WIDTH, width + dx), max(CARD_MIN_WIDTH, maximum))
     if "bottom" in edges:
         maximum = top - screen[1] if screen else CARD_MAX_DIMENSION
-        height = min(max(CARD_MIN_HEIGHT, height - dy), max(CARD_MIN_HEIGHT, maximum))
+        height = min(max(min_height, height - dy), max(min_height, maximum))
         y = top - height
     elif "top" in edges:
         maximum = screen[1] + screen[3] - y if screen else CARD_MAX_DIMENSION
-        height = min(max(CARD_MIN_HEIGHT, height + dy), max(CARD_MIN_HEIGHT, maximum))
+        height = min(max(min_height, height + dy), max(min_height, maximum))
     return round(x), round(y), round(width), round(height)
 
 

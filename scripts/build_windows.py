@@ -28,7 +28,7 @@ HIDDEN_IMPORTS = (
     "pystray._win32",
     "keyring.backends.Windows",
 )
-NOTICE_FILES = ("THIRD_PARTY_NOTICES.md", "licenses")
+NOTICE_FILES = ("LICENSE", "THIRD_PARTY_NOTICES.md", "licenses")
 
 
 def run(*args: str) -> None:

@@ -656,3 +656,53 @@ def test_apply_request_refuses_to_read_a_directory_as_a_file(tmp_path):
 
 def test_request_repr_does_not_leak_the_inference_key():
     assert "sk-sp-NEW" not in repr(make_request())
+
+
+@pytest.mark.parametrize("url, expected", [
+    ("https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic", "bailian"),
+    ("https://token-plan.maas.qianwenaiapi.com/apps/anthropic", "bailian"),
+    ("https://coding.dashscope.aliyuncs.com/apps/anthropic", "bailian"),
+    ("https://coding-intl.dashscope.aliyuncs.com/apps/anthropic", "bailian"),
+    ("https://dashscope-intl.aliyuncs.com/compatible-mode/v1", "bailian"),
+    ("https://ark.cn-beijing.volces.com/api/coding", "volcengine"),
+    ("https://ark.cn-beijing.volces.com/api/plan", "volcengine"),
+    ("https://proxy.example.com/anthropic", None),
+])
+def test_provider_for_base_url_recognizes_official_hosts_and_proxies(url, expected):
+    assert cc.provider_for_base_url(url) == expected
+
+
+def test_normalize_base_url_rejects_cross_provider_official_hosts():
+    with pytest.raises(ConfigurationError):
+        cc.normalize_base_url("https://coding.dashscope.aliyuncs.com/apps/anthropic", provider="volcengine")
+    with pytest.raises(ConfigurationError):
+        cc.normalize_base_url("https://ark.cn-beijing.volces.com/api/coding", provider="bailian")
+    assert cc.normalize_base_url("https://proxy.example.com/apps/anthropic", provider="volcengine") == (
+        "https://proxy.example.com/apps/anthropic", None
+    )
+
+
+def test_url_transport_error_rejects_non_http_local_schemes():
+    from urllib.parse import urlsplit
+
+    assert cc.url_transport_error(urlsplit("ftp://localhost/apps/anthropic")) is not None
+    assert cc.url_transport_error(urlsplit("file://127.0.0.1/apps/anthropic")) is not None
+    assert cc.url_transport_error(urlsplit("http://localhost:8080/apps/anthropic")) is None
+    assert cc.url_transport_error(urlsplit("https://example.com/apps/anthropic")) is None
+
+
+def test_strip_jsonc_rejects_unterminated_block_comment():
+    with pytest.raises(cc.ClaudeConfigError):
+        cc.strip_jsonc('{"env": {}}\n/* unclosed comment')
+
+
+def test_backup_file_uses_unique_temp_and_leaves_no_tmp(tmp_path):
+    import os
+    settings = tmp_path / "settings.json"
+    settings.write_text('{"env": {"ANTHROPIC_AUTH_TOKEN": "secret"}}\n', encoding="utf-8")
+    backup = cc.backup_file(settings, 12345.0)
+    assert backup is not None and backup.exists()
+    assert backup.read_text(encoding="utf-8") == settings.read_text(encoding="utf-8")
+    assert list(tmp_path.glob("*.tmp")) == []
+    if os.name == "posix":
+        assert (backup.stat().st_mode & 0o077) == 0

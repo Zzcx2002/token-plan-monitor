@@ -6,24 +6,40 @@ import logging
 import tkinter as tk
 import tkinter.font as tkfont
 from dataclasses import replace
+from tkinter import ttk
 from typing import Any, Callable, Mapping
 
-from .models import CacheError, MonitorViewState, WINDOW_ORDER, WidgetPreferences
+from PIL import ImageTk
+
+from .agent_activity import AgentActivitySnapshot
+from .agent_presentation import agent_chips, visible_hud_sessions
+from .appearance import (
+    CARD_BAR_HEIGHT, CARD_RING_SIZE, CARD_RING_STROKE, RING_ACTION_HEIGHT, RING_CARD_FONTS,
+    RING_CARD_FOOTER_INSET, RING_CARD_HEADER_CENTER, RING_CARD_MARGIN, RING_CARD_MIN_HEIGHT,
+    RING_CARD_PERCENT_SIZE, RING_CARD_VALUE_WIDTH, RING_GAP, RingCardLayout, headroom_palette,
+    headroom_threshold_color, installed_fonts, ring_card_layout,
+)
+from .models import CARD_MIN_WIDTH, CacheError, MonitorViewState, WidgetPreferences
 from .presentation import (
+    QuotaDisplay,
     WINDOW_LABELS,
+    card_shows_updated,
     card_title,
-    compact_remaining,
+    display_remaining,
+    headroom_for_reading,
     hover_summary,
-    lowest_windows,
     menu_lines,
-    state_tone,
+    quota_display,
 )
 from .storage import Storage
+from .ui_graphics import (
+    RoundedPanel, apply_window_effects, dpi_scale, install_window_effects,
+    progress_bar_image, quota_ring_image, rounded_photo, set_rounded_region,
+)
 from .window_geometry import WindowGeometry
-from .appearance import installed_fonts
-from .ui_graphics import RoundedPanel, set_rounded_region, apply_window_effects, install_window_effects, rounded_photo, dpi_scale, gradient_image
 
 logger = logging.getLogger(__name__)
+BAR_CARD_MIN_HEIGHT = 124
 
 
 class RECT(ctypes.Structure):
@@ -60,40 +76,72 @@ _user32.SystemParametersInfoW.restype = wintypes.BOOL
 
 class QuotaCard(tk.Canvas):
     """Draw labels on the gradient itself, without opaque label rectangles."""
-    def __init__(self, master: tk.Misc, colors: Mapping[str,str], font_family: str):
+    def __init__(self, master: tk.Misc, colors: Mapping[str,str], font_family: str,
+                 quota_style: str = "default"):
         self.scale=dpi_scale(master)
         self.colors,self.font_family=colors,font_family
+        self.quota_style = quota_style
         self.title_font=tkfont.Font(family=font_family,size=9,weight="bold")
         self.label_font=tkfont.Font(family=font_family,size=9)
-        self.value_font=tkfont.Font(family=installed_fonts(tkfont.families(master))[1],size=18,weight="bold")
+        latin_font = installed_fonts(tkfont.families(master))[1]
+        self.value_font = tkfont.Font(family=latin_font, size=18, weight="bold")
+        sizes = RING_CARD_FONTS
+        self.ring_title_font = tkfont.Font(root=master, family=font_family, size=-round(sizes.title * self.scale))
+        self.ring_period_font = tkfont.Font(root=master, family=font_family, size=-round(sizes.period * self.scale))
+        self.ring_caption_font = tkfont.Font(root=master, family=font_family, size=-round(sizes.caption * self.scale))
+        self.ring_value_font = tkfont.Font(root=master, family=latin_font,
+                                           size=-round(sizes.value * self.scale), weight="bold")
+        self.ring_percent_font = tkfont.Font(root=master, family=latin_font,
+                                             size=-round(RING_CARD_PERCENT_SIZE * self.scale), weight="bold")
+        value_budget = RING_CARD_VALUE_WIDTH * self.scale - self.ring_percent_font.measure("%")
+        while self.ring_value_font.measure("100.0") > value_budget and self.ring_value_font.cget("size") < -1:
+            self.ring_value_font.configure(size=self.ring_value_font.cget("size") + 1)
         width=max(round(304*self.scale),self.value_font.measure("100.0%")*3+round(52*self.scale))
-        super().__init__(master,width=width,height=round(124*self.scale),bg=colors["surface"],
+        super().__init__(master,width=width,height=round(BAR_CARD_MIN_HEIGHT*self.scale),bg=colors["surface"],
                          highlightthickness=0,borderwidth=0)
         self.state=MonitorViewState(status="unconfigured")
+        self.display=quota_display(self.state)
+        self.agent_snapshot = AgentActivitySnapshot()
+        self.show_agents = True
         self.phase=0
         self._surface_key=None
         self._surface=None
         self._progress_images=[]
         self.bind("<Configure>",lambda event:self.draw())
 
-    def render(self,state:MonitorViewState) -> None:
+    def render(
+        self,
+        state: MonitorViewState,
+        display: QuotaDisplay,
+        *,
+        agent_snapshot: AgentActivitySnapshot | None = None,
+        show_agents: bool | None = None,
+    ) -> None:
         self.state=state
+        self.display=display
+        if agent_snapshot is not None:
+            self.agent_snapshot = agent_snapshot
+        if show_agents is not None:
+            self.show_agents = show_agents
         self.draw()
 
-    def _fit_title(self,text:str,max_width:float) -> str:
+    @property
+    def has_agent_strip(self) -> bool:
+        return bool(self.show_agents and visible_hud_sessions(self.agent_snapshot, include_idle=False))
+
+    def _fit_title(self, text: str, max_width: float, font: tkfont.Font) -> str:
         """Ellipsize the card title so it never reaches the status dot/message."""
         if max_width<=0:
             return ""
-        if self.title_font.measure(text)<=max_width:
+        if font.measure(text)<=max_width:
             return text
-        if self.title_font.measure("…")>max_width:
+        if font.measure("…")>max_width:
             return ""
-        while text and self.title_font.measure(text+"…")>max_width:
+        while text and font.measure(text+"…")>max_width:
             text=text[:-1]
         return text+"…"
 
     def draw(self) -> None:
-        from PIL import Image, ImageDraw, ImageTk
         c,s=self.colors,self.scale
         width,height=self.winfo_width(),self.winfo_height()
         if min(width,height)<=1:
@@ -106,60 +154,151 @@ class QuotaCard(tk.Canvas):
             self._surface_key=key
         self.delete("all")
         self.create_image(0,0,image=self._surface,anchor="nw")
-        extra=max(0,height-124*s)
+        extra=max(0,height-BAR_CARD_MIN_HEIGHT*s)
         state=self.state
-        tone=state_tone(state)
+        display=self.display
+        use_rings = self.quota_style == "ring"
+        layout = ring_card_layout(width/s, height/s, len(display.readings)) if use_rings else None
+        inset = (RING_CARD_MARGIN if use_rings else 18) * s
+        header_y = RING_CARD_HEADER_CENTER * s
+        title_font = self.ring_title_font if use_rings else self.title_font
+        caption_font = self.ring_caption_font if use_rings else self.label_font
+        tone=display.tone
         colour=c[{"ok":"success","warning":"warning","error":"error","unconfigured":"muted"}[tone]]
-        dot_x=width-21*s
+        dot_x = width - inset - 3*s
         message=None
-        if not state.is_refreshing and tone!="ok":
-            message={"warning":"数据过期" if state.status=="stale" else "剩余偏低",
-                     "error":"连接异常","unconfigured":"待配置"}[tone]
+        if display.status != "数据正常":
+            message=display.status
         # The title names the provider plus the active plan/tier, matching the
         # macOS desktop card. It shares the top row with the status dot and any
         # status message on the right, so ellipsize to the space left of them.
-        right_edge=dot_x-10*s-self.label_font.measure(message) if message else dot_x-4*s
-        title=self._fit_title(card_title(state),right_edge-10*s-18*s)
-        self.create_text(18*s,20*s,text=title,font=self.title_font,fill=c["text"],anchor="w")
+        right_edge=dot_x-10*s-caption_font.measure(message) if message else dot_x-4*s
+        title = self._fit_title(card_title(state), right_edge - 10*s - inset, title_font)
+        self.create_text(inset, header_y, text=title, font=title_font, fill=c["text"], anchor="w")
         if state.is_refreshing:
             self.create_arc(dot_x-4*s,16*s,dot_x+4*s,24*s,start=self.phase,extent=270,
                             style="arc",outline=c["accent"],width=max(1,round(2*s)))
         else:
             self.create_oval(dot_x-3*s,17*s,dot_x+3*s,23*s,fill=colour,outline="")
-            if message:
-                self.create_text(dot_x-10*s,20*s,text=message,font=self.label_font,fill=colour,anchor="e")
-        windows={w.kind:w for w in state.snapshot.windows} if state.snapshot else {}
-        lowest=lowest_windows(state)
+        if message:
+            self.create_text(dot_x-10*s, header_y, text=message, font=caption_font,
+                             fill=c["muted"] if state.is_refreshing else colour, anchor="e")
+        show_updated = card_shows_updated(state, display)
+        agent_reserve = 22 * s if self.has_agent_strip else 0
+        if self.has_agent_strip:
+            self._draw_agent_strip(width, height, inset, show_updated=show_updated)
+        if show_updated:
+            footer_y = layout.footer_center*s if layout is not None else height-12*s
+            self.create_text(inset, footer_y, text=display.updated, font=caption_font, fill=c["muted"], anchor="w")
         self._progress_images=[]
+        if not display.readings:
+            empty = "连接账号后查看套餐余量" if state.status == "unconfigured" else "尚无套餐余量记录"
+            self.create_text(inset, height/2 if use_rings else 55*s+extra/2, text=empty,
+                             font=caption_font, fill=c["muted"], anchor="w")
+            return
+        if layout is not None:
+            self._draw_rings(layout, show_updated=show_updated)
+            return
         margin,gutter=18*s,8*s
-        column_width=(width-2*margin-2*gutter)/3
-        for index,kind in enumerate(WINDOW_ORDER):
+        count=len(display.readings)
+        column_width=(width-2*margin-(count-1)*gutter)/count
+        y_shift = (0 if show_updated else 8 * s) - agent_reserve * 0.45
+        for index,row in enumerate(display.readings):
             x=margin+index*(column_width+gutter)
-            label=WINDOW_LABELS[kind]+"剩余"+(" · 最低" if kind in lowest else "")
-            self.create_text(x,49*s+extra*.35,text=label,font=self.label_font,fill=c["muted"],anchor="w")
-            window=windows.get(kind)
-            warning=window is not None and window.remaining_percent<state.alert_threshold_percent
-            self.create_text(x,76*s+extra*.65,text=compact_remaining(state,kind),font=self.value_font,
-                             fill=c["warning"] if warning else c["text"],anchor="w")
-            bar_width,bar_height=max(1,round(column_width)),max(3,round(4*s))
-            bar=Image.new("RGBA",(bar_width*3,bar_height*3))
-            mask=Image.new("L",bar.size)
-            ImageDraw.Draw(mask).rounded_rectangle((0,0,bar.width-1,bar.height-1),radius=bar.height//2,fill=255)
-            bar.paste(c["trough"],(0,0,bar.width,bar.height))
-            if window:
-                fill=round(bar.width*window.remaining_percent/100)
-                if fill:
-                    gradient=gradient_image(fill,bar.height,c["warning_start"] if warning else c["accent_start"],
-                                            c["warning"] if warning else c["accent"],True)
-                    bar.paste(gradient,(0,0))
-            bar.putalpha(mask)
-            image=ImageTk.PhotoImage(bar.resize((bar_width,bar_height),Image.Resampling.LANCZOS))
+            label=WINDOW_LABELS[row.kind]
+            value_color = c["text"] if row.tone == "neutral" else c[row.tone]
+            remaining = display_remaining(row.window)
+            headroom = headroom_for_reading(row, state.alert_threshold_percent)
+            start, end = headroom_palette(c, headroom)
+            self.create_text(x,43*s+extra*.35+y_shift,text=label,font=self.label_font,fill=c["muted"],anchor="w")
+            self.create_text(x,65*s+extra*.6+y_shift,text=row.value,font=self.value_font,fill=value_color,anchor="w")
+            if row.risk:
+                self.create_text(x,85*s+extra*.8+y_shift,text=row.risk,font=self.label_font,fill=value_color,anchor="w")
+            bar_width, bar_height = max(1, round(column_width)), max(4, round(CARD_BAR_HEIGHT * s))
+            thresh_color = headroom_threshold_color(c, remaining, state.alert_threshold_percent)
+            bar = progress_bar_image(
+                bar_width, bar_height, remaining, c["trough"], start, end,
+                threshold=float(state.alert_threshold_percent), show_ticks=True, show_tip=True,
+                depleted_trough=c.get("depleted_trough"), tick_color=c.get("headroom_tick"),
+                threshold_color=thresh_color,
+            )
+            image = ImageTk.PhotoImage(bar)
             self._progress_images.append(image)
-            self.create_image(x,101*s+extra,image=image,anchor="nw")
+            self.create_image(x, 95 * s + extra + y_shift - agent_reserve * 0.35, image=image, anchor="nw")
+
+    def _draw_agent_strip(self, width: float, height: float, inset: float, *, show_updated: bool) -> None:
+        s, c = self.scale, self.colors
+        chips, overflow = agent_chips(self.agent_snapshot, max_visible=2, include_idle=False)
+        if not chips:
+            return
+        cy = height - (32 * s if show_updated else 16 * s)
+        x = inset
+        font = self.ring_caption_font if self.quota_style == "ring" else self.label_font
+        for chip in chips:
+            if chip.is_subagent:
+                text = f"{chip.short_label} ↳ {chip.subagent_type} {chip.phase_label}"
+            elif chip.subagent_count > 0:
+                text = f"{chip.short_label} {chip.phase_label} · ↳{chip.subagent_count}"
+            else:
+                text = f"{chip.short_label} {chip.phase_label}"
+            tw = font.measure(text)
+            pill_w = tw + 22 * s
+            if x + pill_w > width - inset:
+                break
+            dot_c = {"warning": c["warning"], "info": c["accent"], "ok": c["success"]}.get(chip.tone_role, c["muted"])
+            if chip.is_subagent and chip.phase != "waiting_approval":
+                dot_c = c["subagent"]
+                bg_c = c["subagent_surface"]
+            else:
+                bg_c = c["warning_surface"] if chip.tone_role == "warning" else c["info_surface"]
+            self.create_rectangle(x, cy - 9 * s, x + pill_w, cy + 9 * s, fill=bg_c, outline=c["border"])
+            self.create_oval(x + 6 * s, cy - 3 * s, x + 12 * s, cy + 3 * s, fill=dot_c, outline="")
+            self.create_text(x + 16 * s, cy, text=text, font=font, fill=c["text"], anchor="w")
+            x += pill_w + 6 * s
+        if overflow > 0 and x + 28 * s <= width - inset:
+            self.create_text(x + 2 * s, cy, text=f"+{overflow}", font=font, fill=c["muted"], anchor="w")
+
+    def _draw_rings(self, layout: RingCardLayout, *, show_updated: bool = True) -> None:
+        s, colors = self.scale, self.colors
+        diameter = round(CARD_RING_SIZE * s)
+        ring_top = (layout.ring_top + (0 if show_updated else 6)) * s
+        threshold = float(self.state.alert_threshold_percent)
+        number_font, unit_font = self.ring_value_font, self.ring_percent_font
+        baseline = ring_top + diameter / 2 + number_font.metrics("ascent") - number_font.metrics("linespace") / 2
+        for row, center in zip(self.display.readings, layout.centers):
+            x = center * s
+            value_color = colors["text" if row.tone == "neutral" else row.tone]
+            remaining = display_remaining(row.window)
+            headroom = headroom_for_reading(row, threshold)
+            start, end = headroom_palette(colors, headroom)
+            thresh_color = headroom_threshold_color(colors, remaining, threshold)
+            arc = quota_ring_image(
+                diameter, round(CARD_RING_STROKE * s), remaining,
+                colors["trough"], start, end_color=end, threshold=threshold,
+                show_ticks=True, show_tip=True,
+                depleted_track=colors.get("depleted_trough"),
+                tick_color=colors.get("headroom_tick"),
+                threshold_color=thresh_color,
+            )
+            image = ImageTk.PhotoImage(arc, master=self)
+            self._progress_images.append(image)
+            self.create_image(x, ring_top, image=image, anchor="n", tags=("quota-ring", row.kind))
+            self.create_text(x, ring_top - RING_GAP*s, text=WINDOW_LABELS[row.kind],
+                             font=self.ring_period_font, fill=colors["muted"])
+            number, unit = (row.value[:-1], "%") if row.value.endswith("%") else (row.value, "")
+            number_width = number_font.measure(number)
+            left = x - (number_width + unit_font.measure(unit)) / 2
+            self.create_text(left, baseline - number_font.metrics("ascent"), text=number,
+                             font=number_font, fill=value_color, anchor="nw", tags=("quota-ring-value", row.kind))
+            self.create_text(left + number_width, baseline - unit_font.metrics("ascent"), text=unit,
+                             font=unit_font, fill=value_color, anchor="nw", tags=("quota-ring-unit", row.kind))
+            if row.risk:
+                self.create_text(x, ring_top + diameter + RING_GAP*s, text=row.risk,
+                                 font=self.ring_caption_font, fill=value_color)
 
 
 class DesktopWidget:
-    MIN_WIDTH = 320
+    MIN_WIDTH = CARD_MIN_WIDTH
     DRAG_THRESHOLD = 5
 
     def __init__(
@@ -175,6 +314,7 @@ class DesktopWidget:
         colors: Mapping[str, str],
         font_family: str,
         shadow_opacity: float = 0.14,
+        quota_style: str = "default",
     ):
         self.root = root
         self.storage = storage
@@ -186,9 +326,13 @@ class DesktopWidget:
         self.colors = colors
         self.font_family = font_family
         self._padding = 0
-        self.MIN_WIDTH = round(320*dpi_scale(root))
+        self.MIN_WIDTH = round(CARD_MIN_WIDTH*dpi_scale(root))
         self._spinner_after = None
         self._state = MonitorViewState(status="unconfigured")
+        self._display = quota_display(self._state)
+        self._agent_snapshot = AgentActivitySnapshot()
+        self._show_agents = True
+        self._dirty_render = False
         self._preferences = storage.load_widget_preferences()
         self._hover: tk.Toplevel | None = None
         self._hover_label: tk.Label | None = None
@@ -208,9 +352,10 @@ class DesktopWidget:
         self.window.configure(background=colors["surface"])
         self.window.attributes("-topmost", self._preferences.topmost)
         install_window_effects(self.window, self.colors["surface"], round(20*dpi_scale(self.window)))
-        self.geometry=WindowGeometry(self.window,storage,"widget",(320,124))
+        self.geometry = WindowGeometry(self.window, storage, "widget", (
+            CARD_MIN_WIDTH, RING_CARD_MIN_HEIGHT if quota_style == "ring" else BAR_CARD_MIN_HEIGHT))
         self._resize_press=None
-        self._create_card()
+        self._create_card(quota_style)
         self.window.bind("<Configure>",self._on_size,add=True)
         self._bind_recursive(self.window)
         self.render(self._state)
@@ -227,9 +372,30 @@ class DesktopWidget:
     def topmost(self) -> bool:
         return self._preferences.topmost
 
-    def _create_card(self) -> None:
-        self.card=QuotaCard(self.window,self.colors,self.font_family)
+    def _create_card(self, quota_style: str) -> None:
+        self.card=QuotaCard(self.window,self.colors,self.font_family,quota_style)
         self.card.pack(fill="both",expand=True,padx=self._padding,pady=self._padding)
+        self.action_button=ttk.Button(self.card,text="连接账号",style="Primary.TButton",command=self._quota_action)
+
+    def set_quota_style(self, style: str) -> None:
+        self.card.quota_style = style
+        minimum_height = RING_CARD_MIN_HEIGHT if style == "ring" else BAR_CARD_MIN_HEIGHT
+        self.geometry.set_minimum((CARD_MIN_WIDTH, minimum_height))
+        width, height = self._size
+        target_height = round(minimum_height * dpi_scale(self.window))
+        if height < target_height:
+            if self.window.winfo_viewable():
+                x, y = self.window.winfo_x(), self.window.winfo_y()
+            elif self._preferences.x is not None and self._preferences.y is not None:
+                x, y = self._preferences.x, self._preferences.y
+            else:
+                x, y = self._default_position()
+            _, top, _, bottom = self._work_area(x, y, width, height)
+            height = min(target_height, bottom - top)
+            x, y = self._clamp_position(x, y, width, height)
+            self._size = (width, height)
+            self.window.geometry(f"{width}x{height}+{x}+{y}")
+        self.render(self._state, self._display)
 
     def set_theme(self, colors: Mapping[str,str], shadow_opacity: float) -> None:
         self.colors=colors
@@ -237,14 +403,19 @@ class DesktopWidget:
         self.window._shadow_opacity=shadow_opacity
         self.card.colors=colors
         self.card._surface_key=None
-        self.card.draw()
-        apply_window_effects(self.window,colors["surface"])
+        if self.visible:
+            self.card.draw()
+            apply_window_effects(self.window,colors["surface"])
+        else:
+            self._dirty_render = True
         if self._hover is not None:
             self._hover.destroy()
             self._hover=None
             self._hover_label=None
 
     def _bind_recursive(self, widget: tk.Misc) -> None:
+        if widget is self.action_button:
+            return
         widget.bind("<Motion>",self._resize_cursor,add=True)
         widget.bind("<Enter>", self._on_enter, add=True)
         widget.bind("<Leave>", self._on_leave, add=True)
@@ -255,11 +426,53 @@ class DesktopWidget:
         for child in widget.winfo_children():
             self._bind_recursive(child)
 
-    def render(self, state: MonitorViewState) -> None:
+    def _cancel_spinner(self) -> None:
+        if self._spinner_after is not None:
+            try:
+                self.root.after_cancel(self._spinner_after)
+            except tk.TclError:
+                pass
+            self._spinner_after = None
+
+    def set_agent_activity(
+        self,
+        snapshot: AgentActivitySnapshot,
+        *,
+        show_on_card: bool,
+    ) -> None:
         if self._closed:
             return
-        self._state=state
-        self.card.render(state)
+        self._agent_snapshot = snapshot
+        self._show_agents = show_on_card
+        if hasattr(self.card, "agent_snapshot"):
+            self.card.agent_snapshot = snapshot
+        if hasattr(self.card, "show_agents"):
+            self.card.show_agents = show_on_card
+        self.render(self._state, self._display)
+
+    def render(self, state: MonitorViewState, display: QuotaDisplay | None = None) -> None:
+        if self._closed:
+            return
+        self._state = state
+        display = display or quota_display(state)
+        self._display = display
+        if not self.visible:
+            self._dirty_render = True
+            self._cancel_spinner()
+            return
+        self._dirty_render = False
+        self.card.render(state, display)
+        if display.command == "check-credentials" and not display.readings:
+            use_rings = self.card.quota_style == "ring"
+            style = "RingCard.Primary.TButton" if use_rings else "Primary.TButton"
+            self.action_button.configure(text=display.action, style=style)
+            margin = RING_CARD_MARGIN if use_rings else 12
+            bottom = RING_CARD_FOOTER_INSET if use_rings else 10
+            self.action_button.place(relx=1, rely=1, x=-round(margin*self.card.scale),
+                                     y=-round(bottom*self.card.scale), anchor="se",
+                                     height=round(RING_ACTION_HEIGHT*self.card.scale))
+        else:
+            self.action_button.place_forget()
         self._fit_to_content()
         if state.is_refreshing and self._spinner_after is None:
             self._spin()
@@ -267,12 +480,18 @@ class DesktopWidget:
             self._show_hover()
 
     def _spin(self) -> None:
-        self._spinner_after=None
-        if self._closed or not self._state.is_refreshing:
+        self._spinner_after = None
+        if self._closed or not self._state.is_refreshing or not self.visible:
             return
-        self.card.phase=(self.card.phase-30)%360
-        self.card.draw()
-        self._spinner_after=self.root.after(90,self._spin)
+        try:
+            if self.window.winfo_viewable():
+                self.card.phase = (self.card.phase - 30) % 360
+                self.card.draw()
+        except Exception:
+            logger.exception("Desktop widget spinner tick failed")
+        finally:
+            if not self._closed and self._state.is_refreshing and self.visible:
+                self._spinner_after = self.root.after(90, self._spin)
 
     def _fit_to_content(self) -> None:
         if self._closed or self.geometry.initialized:
@@ -286,6 +505,8 @@ class DesktopWidget:
     def show(self) -> None:
         if self._closed:
             return
+        if self._dirty_render:
+            self.render(self._state, self._display)
         self._fit_to_content()
         width, height = self._size
         if self._preferences.x is None or self._preferences.y is None:
@@ -298,12 +519,15 @@ class DesktopWidget:
         self.window.attributes("-topmost", self._preferences.topmost)
         apply_window_effects(self.window, self.colors["surface"])
         set_rounded_region(self.window, round(20*dpi_scale(self.window)))
+        if self._state.is_refreshing and self._spinner_after is None:
+            self._spin()
 
     def set_visible(self, visible: bool) -> None:
         self._save_preferences(replace(self._preferences, visible=visible))
         if visible:
             self.show()
         else:
+            self._cancel_spinner()
             self._cancel_hover()
             self.window.withdraw()
 
@@ -379,9 +603,7 @@ class DesktopWidget:
             )
             self._hover_label.pack()
             self._hover = hover
-        summary=hover_summary(self._state)
-        if self._state.snapshot:
-            summary+=f"\n每月剩余 {compact_remaining(self._state,'monthly')} · 更新于 {self._state.snapshot.queried_at.astimezone():%H:%M}"
+        summary = hover_summary(self._state, self._display)
         self._hover_label.config(text=summary)
         self._hover.update_idletasks()
         width = self._hover.winfo_reqwidth()
@@ -398,9 +620,12 @@ class DesktopWidget:
         set_rounded_region(self._hover, round(16*dpi_scale(self._hover)))
 
     def _on_size(self,event:tk.Event) -> None:
-        if event.widget==self.window and self._size!=(event.width,event.height):
-            self._size=(event.width,event.height)
-            set_rounded_region(self.window,round(20*dpi_scale(self.window)))
+        # Mapping can deliver a 1×1 placeholder event before the restored size.
+        if event.widget != self.window or min(event.width, event.height) <= 1:
+            return
+        if self._size != (event.width, event.height):
+            self._size = (event.width, event.height)
+            set_rounded_region(self.window, round(20*dpi_scale(self.window)))
 
     def _edge(self,event:tk.Event) -> str:
         x,y=event.x_root-self.window.winfo_rootx(),event.y_root-self.window.winfo_rooty()
@@ -434,7 +659,8 @@ class DesktopWidget:
             edge,sx,sy,x,y,w,h=self._resize_press
             dx,dy=event.x_root-sx,event.y_root-sy
             left,top,right,bottom=self._work_area(x,y,w,h)
-            minw,minh=(round(n*dpi_scale(self.window)) for n in (320,124))
+            scale = dpi_scale(self.window)
+            minw, minh = (round(n * scale) for n in self.geometry.minimum)
             nw=min(max(minw,w+dx if "e" in edge else w-dx if "w" in edge else w),right-left)
             nh=min(max(minh,h+dy if "s" in edge else h-dy if "n" in edge else h),bottom-top)
             nx=x+w-nw if "w" in edge else x
@@ -482,12 +708,9 @@ class DesktopWidget:
             menu.add_command(label=line, state="disabled")
         menu.add_separator()
         menu.add_command(label="打开详细用量", command=self.on_open)
-        refresh_state = (
-            "disabled"
-            if self._state.status == "unconfigured" or self._state.is_refreshing
-            else "normal"
-        )
-        menu.add_command(label="立即刷新", command=self.on_refresh, state=refresh_state)
+        display = self._display
+        menu.add_command(label=display.action, command=self._quota_action,
+                         state="normal" if display.action_enabled else "disabled")
         self._menu_topmost = tk.BooleanVar(self.window, self.topmost)
         menu.add_checkbutton(
             label="置顶显示",
@@ -502,6 +725,28 @@ class DesktopWidget:
             menu.tk_popup(event.x_root, event.y_root)
         finally:
             menu.grab_release()
+
+    def _quota_action(self) -> None:
+        if self._display.command == "check-credentials":
+            self.on_settings()
+        else:
+            self.on_refresh()
+
+    def reclamp(self) -> None:
+        if self._closed or not self.visible or not self.window.winfo_exists():
+            return
+        width, height = self._size
+        if self.window.winfo_viewable():
+            x, y = self.window.winfo_x(), self.window.winfo_y()
+        elif self._preferences.x is not None and self._preferences.y is not None:
+            x, y = self._preferences.x, self._preferences.y
+        else:
+            x, y = self._default_position()
+        new_x, new_y = self._clamp_position(x, y, width, height)
+        if (new_x, new_y) != (x, y):
+            self.window.geometry(f"{width}x{height}+{new_x}+{new_y}")
+            set_rounded_region(self.window, round(20 * dpi_scale(self.window)))
+            self._save_preferences(replace(self._preferences, x=new_x, y=new_y))
 
     def _default_position(self) -> tuple[int, int]:
         width, height = self._size

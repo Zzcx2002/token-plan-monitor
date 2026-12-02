@@ -37,7 +37,7 @@ Two providers today: **Volcengine Ark (火山方舟)** — Agent Plan / Coding P
 
 | Platform | Version | Download | Requirements |
 | --- | --- | --- | --- |
-| macOS | v0.2.1 | [TokenPlanMonitor-0.2.1-arm64.dmg](https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.2.1/TokenPlanMonitor-0.2.1-arm64.dmg) | macOS 14+ · Apple Silicon (arm64) |
+| macOS | v0.4.0 | [TokenPlanMonitor-0.4.0-arm64.dmg](https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.4.0/TokenPlanMonitor-0.4.0-arm64.dmg) | macOS 14+ · Apple Silicon (arm64) |
 | Windows | v0.3.0 | [TokenPlanMonitor-0.3.0-win64.zip](https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.3.0/TokenPlanMonitor-0.3.0-win64.zip) | Windows 10 / 11 · 64-bit |
 
 Full install steps, SHA-256 checksums and Gatekeeper / SmartScreen first-launch guidance are under [Install](#install); the [product site download section](https://zzcx2002.github.io/token-plan-monitor/en/#download) links to the same files. Windows can also [run from source](#run-from-source).
@@ -78,7 +78,7 @@ Full install steps, SHA-256 checksums and Gatekeeper / SmartScreen first-launch 
 
 | | macOS | Windows |
 | --- | --- | --- |
-| Distribution | DMG on GitHub Releases (latest is v0.2.1, see note below) | portable zip on GitHub Releases (from v0.3.0), or run from source |
+| Distribution | DMG on GitHub Releases (latest is v0.4.0, see note below) | portable zip on GitHub Releases (from v0.3.0), or run from source |
 | Requirements | macOS 14 or later, Apple Silicon (arm64) only | Windows 10 / 11 64-bit (exe); Python 3.11+ for source runs |
 | Providers | Volcengine Ark + Model Studio, switchable in Settings | same two, switchable in Settings |
 | Desktop card | three columns (5-hour / weekly / monthly), floating card or desktop component | three columns (5-hour / weekly / monthly), draggable, resizable, pinnable or hideable |
@@ -122,17 +122,17 @@ Notes: Ark's Coding Plan overview page no longer publishes exact request counts 
 
 ### macOS
 
-Download [TokenPlanMonitor-0.2.1-arm64.dmg](https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.2.1/TokenPlanMonitor-0.2.1-arm64.dmg) from the [GitHub Release v0.2.1](https://github.com/Zzcx2002/token-plan-monitor/releases/tag/v0.2.1) page, open it, drag `TokenPlanMonitor.app` into Applications, and launch it. The app bundles its own Python runtime — you do not need to install anything else.
+Download [TokenPlanMonitor-0.4.0-arm64.dmg](https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.4.0/TokenPlanMonitor-0.4.0-arm64.dmg) from the [GitHub Release v0.4.0](https://github.com/Zzcx2002/token-plan-monitor/releases/tag/v0.4.0) page, open it, drag `TokenPlanMonitor.app` into Applications, and launch it. The app bundles its own Python runtime — you do not need to install anything else.
 
-To confirm the download is intact, put the DMG and the [SHA-256 checksum file](https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.2.1/TokenPlanMonitor-0.2.1-arm64.dmg.sha256) in the same folder and run:
+To confirm the download is intact, put the DMG and the [SHA-256 checksum file](https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.4.0/TokenPlanMonitor-0.4.0-arm64.dmg.sha256) in the same folder and run:
 
 ```sh
-shasum -a 256 -c TokenPlanMonitor-0.2.1-arm64.dmg.sha256
+shasum -a 256 -c TokenPlanMonitor-0.4.0-arm64.dmg.sha256
 ```
 
-This first release is only ad-hoc signed locally: no Developer ID signature, no Apple notarization. A copy downloaded from the network may be blocked by Gatekeeper on first launch. Once you are satisfied with the source, use **Open Anyway** under System Settings → Privacy & Security, then confirm **Open**. Do **not** turn off your system security protections or strip the app's quarantine attribute.
+The bundle is only ad-hoc signed locally: no Developer ID signature, no Apple notarization. A copy downloaded from the network may be blocked by Gatekeeper on first launch. Once you are satisfied with the source, use **Open Anyway** under System Settings → Privacy & Security, then confirm **Open**. Do **not** turn off your system security protections or strip the app's quarantine attribute.
 
-> v0.3.0 focuses on the Windows side and shared cross-platform code; **no new macOS DMG is built for it**. macOS users stay on v0.2.1 above — no feature is missing.
+> `v0.4.0` ships the macOS Apple Silicon DMG first; the Windows portable zip stays at `v0.3.0`. Windows users wanting `v0.4.0` features can [run from source](#run-from-source).
 
 ### Windows
 
@@ -233,7 +233,7 @@ Single-click the tray icon to open the usage popup (hover for a summary, right-c
 
 ### Usage history and low-quota alerts
 
-- **History**: every successful query appends one row to `history/<provider>.jsonl` (see the data directory below), containing only the percentages/amounts the API reported plus a one-way fingerprint of the AccessKey ID — never credentials. Unchanged values are recorded at most once per 15 minutes; any change is recorded immediately. Retention is 90 days and 10,000 rows per file with automatic rotation. Switching provider or account does **not** clear history (trends only use the current account and window cycle); delete the file to remove it.
+- **History**: every successful query appends one row to `history/<provider>.<region>.jsonl` (see the data directory below), containing only the percentages/amounts the API reported plus a one-way fingerprint of the AccessKey ID — never credentials. Unchanged values are recorded at most once per 15 minutes; any change is recorded immediately. Retention is 90 days and 10,000 rows per file with automatic rotation. Switching provider or account does **not** clear history (trends only use the current account and window cycle); delete the file to remove it. On macOS, the history window can assign the current account’s legacy rows to a region once. The original file is retained.
 - **History window**: the menu's 用量历史 (Usage history) opens a standalone window with one used-% line/area chart per quota window present in the current snapshot (fixed 0–100 axis). A single range selector at the top (24小时 / 7天 / 30天 / 90天 — 24 hours / 7 / 30 / 90 days, default 24 hours; 90 days is the retention cap) rescopes every chart at once. Each window cycle is its own line segment — **the line breaks at resets, never connects across them** — with a hairline and a 重置 (Reset) caption at the cut (captions drop out automatically when cycles are too dense); the alert threshold is a dashed reference line at the used-% where remaining drops below it. Hovering shows a crosshair and a value-first tooltip (used %, time, and absolutes only when the API reported them); each chart has a 数据列表 (Data list) disclosure table so every bucketed sample is readable without hovering. Only the **current account**'s history is shown; percent-only plans never display fabricated absolutes; thin evidence says so in words. History is seeded from disk at launch and retained across failed refreshes. Both platforms draw from the same layout data: macOS renders natively while Windows uses a Tk Canvas, so the look is not pixel-identical, but the data, reset breaks, threshold lines and interactions match.
 - **Alerts**: the Settings "低额度告警" group toggles system notifications, sets the threshold (1–99%) and optionally reminds on window resets. A window notifies once per downward crossing; recovery above the threshold or a window reset re-arms it, so there is no repeat spam. Restarting the app while still low reminds once more.
 - **Channels**: macOS uses Notification Center (authorization is requested once; if denied it falls back to the legacy notification API, and if that is unavailable the Settings window says so honestly); clicking a notification opens the details window. Low-quota notifications are **time-sensitive**, so they can break through Focus/Do Not Disturb (requires the system "Allow Time-Sensitive Notifications" toggle, on by default). After an ad-hoc-signed rebuild macOS may ask for authorization again. Windows uses a tray balloon toast. Because pystray 0.19.5 exposes no notification-click callback on Windows, **clicking the toast does not open the app**; single-click or right-click the tray icon to open the usage popup and menu instead. Source runs and `--preview` never send system notifications; the Settings window explains why.
@@ -277,7 +277,7 @@ Why touch a tier: in Claude Code `model: "opus"` is only an alias — what actua
 - Rewriting `settings.json` drops `//` and `/* */` comments and key order (values are unaffected); `~/.claude.json` is re-serialized wholesale with the same permission tightening, and created if absent.
 - Official docs only promise hot reload for permissions / hooks / apiKeyHelper edits, not for `env` or `model`, so **start a new Claude Code session** to confirm it took.
 
-**Base URL and models**: an empty Base URL uses the provider default, and the Region interpolated into that address is validated first — same format-and-supported-region rule as credential saving. URLs carrying credentials (`https://user:pass@host`) are refused outright: everything before the `@` is not the host, so a plausible-looking domain can silently become the machine your key is sent to. For Model Studio the default is the verified `https://token-plan.<region>.maas.aliyuncs.com/apps/anthropic`; pasting an OpenAI-compatible address (`/compatible-mode/v1`) is rewritten automatically, and a proxy host you own under a known domain is kept verbatim. Model Studio ships a model catalogue (default `auto`); custom model IDs may contain only letters, digits and `. _ : / + -`. **Volcengine Ark has no verifiable Anthropic-compatible endpoint** (official material only gives the `/api/v3` OpenAI-compatible address and states the BaseUrl must be supplied by the user), so that field is left empty for you to fill, the UI marks it ⚠ unverified, and its model list is empty — type the model ID yourself.
+**Base URL and models**: an empty Base URL uses the provider default, and the Region interpolated into that address is validated first — same format-and-supported-region rule as credential saving. URLs carrying credentials (`https://user:pass@host`) are refused outright: everything before the `@` is not the host, so a plausible-looking domain can silently become the machine your key is sent to. For Model Studio the default is the verified `https://token-plan.<region>.maas.aliyuncs.com/apps/anthropic`; pasting an OpenAI-compatible address (`/compatible-mode/v1`) is rewritten automatically, and a proxy host you own under a known domain is kept verbatim. Model Studio ships a model catalogue (default `auto`); custom model IDs may contain only letters, digits and `. _ : / + -`. On macOS, select the Ark Agent Plan endpoint `https://ark.cn-beijing.volces.com/api/plan` or the Coding Plan endpoint `https://ark.cn-beijing.volces.com/api/coding`, then enter the model ID.
 
 **Auto mode classifier model (optional)**: Claude Code's auto mode judges whether each command is safe using a small classifier model. The setting defaults to "不设置" (not set), in which case `CLAUDE_CODE_AUTO_MODE_MODEL` is never written or modified — a value you put in the file by hand is preserved as is. Once you pick a model it is updated with the same write, itemized in the confirmation list. **Pick a lightweight model** (e.g. `qwen3.6-flash`): a heavy classifier tends to time out its judgement, and auto mode then holds tool calls back and asks for a retry (verified against Claude Code 2.1.322; older versions may ignore the key, harmlessly).
 
@@ -293,8 +293,8 @@ Switching back and forth between providers remembers each one's model and Base U
 ~/Library/Application Support/TokenPlanMonitor/
   config.json         provider, region, refresh interval, alert settings
   claude.json         Claude Code choices (model / base URL, never the key)
-  snapshot.json       last successful usage cache
-  history/<provider>.jsonl   append-only usage history (percentages/amounts + AK fingerprint, 90-day / 10k-row rotation)
+  snapshots/<provider>/<region>/<account>.json       last successful usage cache
+  history/<provider>.<region>.jsonl   append-only usage history (percentages/amounts + AK fingerprint, 90-day / 10k-row rotation)
   widget.json         card position, size, visibility, top-most state, display mode
   instance-*.lock     single-instance lock; the file survives exit, the OS releases the lock
 ~/Library/Logs/TokenPlanMonitor/app.log     sanitized run log
@@ -304,13 +304,15 @@ AK/SK go only into the macOS login keychain under service `TokenPlanMonitor`, wi
 
 | Purpose | Account |
 | --- | --- |
-| Volcengine Ark control plane | `volcengine_access_key_id` / `volcengine_secret_access_key` |
-| Model Studio control plane | `bailian_access_key_id` / `bailian_secret_access_key` |
+| Volcengine Ark control plane | `volcengine_credentials` |
+| Model Studio control plane | `bailian_credentials` |
 | Inference key for Claude Code | `volcengine_inference_api_key` / `bailian_inference_api_key` |
+
+Older pairs with the suffixes `_access_key_id` and `_secret_access_key` remain readable.
 
 Switching providers never reads or overwrites the other provider's credentials, and control-plane AK/SK are never reused as inference keys. Denying keychain access surfaces an error — it does **not** fall back to a plaintext file.
 
-To remove everything: delete exactly the accounts above in Keychain Access, delete the data and log directories above, and delete what the hookup wrote under `~/.claude` — `settings.json` with its plaintext key and every `settings.json.bak.*` copy of it. Changing provider or credentials clears the old snapshot (history is kept per provider; delete the matching file under `history/` to remove it); nothing is migrated automatically from Windows.
+To remove everything: delete exactly the accounts above in Keychain Access, delete the data and log directories above, and delete what the hookup wrote under `~/.claude` — `settings.json` with its plaintext key and every `settings.json.bak.*` copy of it. Changing provider, region or credentials selects that source’s snapshot (history is kept per provider; delete the matching file under `history/` to remove it); nothing is migrated automatically from Windows.
 
 ### Windows
 

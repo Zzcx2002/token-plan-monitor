@@ -48,8 +48,11 @@ def test_entrypoint_does_not_import_windows_ui():
 
 def test_settings_keep_secret_and_validate_limits():
     old = Credentials("old", "secret")
-    settings, credentials = validate_configuration("volcengine", "new", "", "cn-beijing", "15", old)
-    assert credentials == Credentials("new", "secret")
+    settings, credentials = validate_configuration("volcengine", "old", "", "cn-beijing", "15", old)
+    assert credentials == old
+    with pytest.raises(FieldValidationError) as failure:
+        validate_configuration("volcengine", "new", "", "cn-beijing", "15", old)
+    assert failure.value.field == "sk"
     assert settings.refresh_minutes == 15
     assert settings.provider == "volcengine"
     for interval in ("4", "1441", "1.5", "abc"):
@@ -284,10 +287,22 @@ def test_claude_validation_falls_back_to_the_provider_default_region():
 
 def test_claude_validation_accepts_every_supported_bailian_region():
     from urllib.parse import urlsplit
-    for region in ("cn-beijing", "ap-southeast-1"):
+    from token_plan_monitor.models import PROVIDER_REGIONS
+    for region in PROVIDER_REGIONS["bailian"]:
         request = validate_claude_configuration("bailian", region, "auto", "", "", "", "key")
         host = urlsplit(request.base_url).hostname
         assert host == f"token-plan.{region}.maas.aliyuncs.com", host
+    with pytest.raises(FieldValidationError) as failure:
+        validate_claude_configuration("bailian", "ap-southeast-1", "auto", "", "", "", "key")
+    assert failure.value.field == "region"
+
+
+def test_claude_provider_switch_does_not_seed_another_providers_official_address():
+    bailian_url = "https://token-plan.maas.qianwenaiapi.com/apps/anthropic"
+    seed = resolve_claude_seed(get_provider("volcengine"), None, None, live_base_url=bailian_url)
+    assert seed["claude_base_url"] == ""
+    with pytest.raises(FieldValidationError, match="服务商不匹配"):
+        validate_claude_configuration("volcengine", "cn-beijing", "model", "", bailian_url, "key", None)
 
 
 def test_claude_request_repr_hides_the_inference_key():
@@ -451,6 +466,18 @@ def test_seed_resolves_subagent_from_a_lower_layer_when_the_draft_lacks_it():
     assert seed["claude_auto_model"] == "qwen3.6-flash"
 
 
+def test_complete_form_draft_preserves_empty_optional_choices():
+    draft = ClaudeProviderPrefs(model="auto")
+    prefs = ClaudeProviderPrefs(subagent_custom_model="saved-subagent")
+    seed = resolve_claude_seed(
+        get_provider("bailian"), draft, prefs, live_auto_model="qwen3.8-flash",
+        restore_optional_draft=True,
+    )
+
+    assert seed["claude_auto_model"] == seed["claude_auto_custom"] == ""
+    assert seed["claude_subagent_model"] == seed["claude_subagent_custom"] == ""
+
+
 def test_claude_validation_subagent_is_optional_and_field_tagged():
     request = validate_claude_configuration(
         "bailian", "cn-beijing", "auto", "", "", "", "key")
@@ -524,3 +551,99 @@ def test_model_popup_restore_demotes_retired_ids_to_the_custom_field():
 
 def test_custom_marker_copy_is_shared():
     assert CUSTOM_MODEL_MARKER == "自定义模型 ID…"
+
+
+@pytest.mark.parametrize("suffix", ["plan", "coding"])
+def test_ark_claude_endpoint_round_trip(suffix, tmp_path):
+    from token_plan_monitor.claude_code import apply_request, read_document_at, ENV_BASE_URL
+
+    url = f"https://ark.cn-beijing.volces.com/api/{suffix}"
+    request = validate_claude_configuration("volcengine", "cn-beijing", "model", "", url, "example", None)
+    assert request.base_url_verified
+    path = tmp_path / "settings.json"
+    apply_request(request, path)
+    assert read_document_at(path)[0]["env"][ENV_BASE_URL] == url
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS apply flow")
+def test_partial_apply_retries_only_pending_steps_and_reconfirms_external_changes(tmp_path):
+    from unittest.mock import Mock
+    from token_plan_monitor.macos.ui import MonitorUI
+    from token_plan_monitor import claude_code
+
+    ui = Mock()
+    ui._applying_claude = False
+    ui._pending_claude_writes, ui._claude_key_drafts, ui._claude_drafts = {}, {}, {}
+    settings, onboarding = tmp_path / "settings.json", tmp_path / "onboarding.json"
+    settings.write_text('{"other": 1}')
+    ui.resolve_claude_paths.return_value = (settings, onboarding)
+    ui.claude_provider = "bailian"
+    prefs = ClaudeProviderPrefs(model="auto")
+    ui.claude_form_values.return_value = ("auto", "", "", "test-key", prefs)
+    ui.fields = {"claude_region": Mock(), "api_key": Mock()}
+    ui.fields["claude_region"].stringValue.return_value = "cn-beijing"
+    ui.confirm_claude_write.return_value = True
+    ui.storage.save_inference_key.side_effect = ConfigurationError("denied")
+    MonitorUI.apply_claude_config(ui)
+    text, tone = ui.show_claude_message.call_args.args
+    assert tone == "warning" and "钥匙串待保存" in text and str(settings) in text and ".bak." in text
+    assert onboarding.exists()
+    initial = settings.stat().st_ino
+    ui.storage.load_claude_prefs.return_value = ui.storage.save_claude_prefs.call_args.args[0]
+    MonitorUI.apply_claude_config(ui)
+    assert settings.stat().st_ino == initial and ui.confirm_claude_write.call_count == 1
+    ui.storage.save_claude_prefs.assert_called_once()
+    settings.write_text('{"external": 1}')
+    ui.confirm_claude_write.return_value = False
+    MonitorUI.apply_claude_config(ui)
+    assert ui.confirm_claude_write.call_count == 2 and settings.read_text() == '{"external": 1}'
+    ui.confirm_claude_write.return_value = True
+    ui.storage.save_inference_key.side_effect = None
+    MonitorUI.apply_claude_config(ui)
+    assert claude_code.read_document_at(settings)[0]["external"] == 1
+    assert ui.show_claude_message.call_args.args[1] == "ok"
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS checksum command")
+def test_dmg_and_checksum_rebuild_together(tmp_path, monkeypatch):
+    import hashlib
+    from scripts import build_macos
+
+    image = tmp_path / "test.dmg"
+    checksum = tmp_path / "test.dmg.sha256"
+    for payload in (b"first build", b"rebuilt image"):
+        monkeypatch.setattr(build_macos, "run", lambda *args: args[-1].write_bytes(payload))
+        build_macos.build_disk_image(tmp_path, image)
+        assert checksum.read_text() == f"{hashlib.sha256(payload).hexdigest()}  test.dmg\n"
+        subprocess.run(["shasum", "-a", "256", "-c", checksum.name], cwd=tmp_path, check=True)
+
+    previous = (image.read_bytes(), checksum.read_bytes())
+    def broken(*args):
+        raise OSError("image creation failed")
+    monkeypatch.setattr(build_macos, "run", broken)
+    with pytest.raises(OSError):
+        build_macos.build_disk_image(tmp_path, image)
+    assert (image.read_bytes(), checksum.read_bytes()) == previous
+
+    monkeypatch.setattr(build_macos, "run", lambda *args: args[-1].write_bytes(b"newer"))
+    original_replace = type(image).replace
+    def fail_checksum_install(path, target):
+        if target == checksum and path.name == checksum.name:
+            raise OSError("checksum rename failed")
+        return original_replace(path, target)
+    monkeypatch.setattr(type(image), "replace", fail_checksum_install)
+    with pytest.raises(OSError):
+        build_macos.build_disk_image(tmp_path, image)
+    assert (image.read_bytes(), checksum.read_bytes()) == previous
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS AppKit only")
+def test_chart_view_tracking_area_includes_mouse_entered_and_exited():
+    import AppKit
+    from token_plan_monitor.macos.chart import ChartView
+
+    view = ChartView.alloc().initWithFrame_(AppKit.NSMakeRect(0, 0, 320, 180))
+    view.updateTrackingAreas()
+    areas = list(view.trackingAreas())
+    assert len(areas) == 1
+    assert (areas[0].options() & AppKit.NSTrackingMouseEnteredAndExited) != 0

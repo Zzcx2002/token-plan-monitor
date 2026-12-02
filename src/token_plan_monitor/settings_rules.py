@@ -7,13 +7,14 @@ offline test suite. The macOS package re-exports these names from
 """
 from __future__ import annotations
 
-from .claude_code import ClaudeApplyRequest, normalize_base_url
+from .claude_code import ARK_PLAN_URLS, ClaudeApplyRequest, normalize_base_url, provider_for_base_url
 from .models import (
     HEAVY_ID_MARKS,
     MODEL_ID_PATTERN,
     AlertSettings,
     ConfigurationError,
     Credentials,
+    MonitorViewState,
     Settings,
     validate_region,
 )
@@ -46,6 +47,21 @@ def validate_configuration(provider: str, ak: str, sk: str, region: str, interva
         raise FieldValidationError(
             "sk", _field_prompt("首次连接请填写", spec.secret_key_label)
         )
+    if not sk.strip() and existing is not None and ak.strip() != existing.access_key_id:
+        raise FieldValidationError("sk", _field_prompt("更换 AccessKey ID 后请填写", spec.secret_key_label))
+    minutes, alerts = validate_preferences(interval, alert_enabled, alert_threshold, alert_reset)
+    try:
+        # An empty region falls back to the provider default rather than failing.
+        settings = Settings(provider=provider, region=region.strip() or spec.default_region,
+                            refresh_minutes=minutes, alert=alerts)
+    except ConfigurationError as exc:
+        raise FieldValidationError("region", exc.message) from exc
+    credentials = Credentials(ak, sk.strip() or (existing.secret_access_key if existing else ""))
+    return settings, credentials
+
+
+def validate_preferences(interval: str, alert_enabled: bool, alert_threshold: str,
+                         alert_reset: bool) -> tuple[int, AlertSettings]:
     try:
         minutes = int(interval.strip())
     except ValueError as exc:
@@ -58,17 +74,18 @@ def validate_configuration(provider: str, ak: str, sk: str, region: str, interva
         raise FieldValidationError("alert_threshold", "阈值必须是 1–99 的整数") from exc
     if not 1 <= threshold <= 99:
         raise FieldValidationError("alert_threshold", "阈值必须在 1–99 之间")
-    try:
-        # An empty region falls back to the provider default rather than failing.
-        settings = Settings(provider=provider, region=region.strip() or spec.default_region,
-                            refresh_minutes=minutes,
-                            alert=AlertSettings(enabled=alert_enabled,
-                                                threshold_percent=threshold,
-                                                notify_on_reset=alert_reset))
-    except ConfigurationError as exc:
-        raise FieldValidationError("region", exc.message) from exc
-    credentials = Credentials(ak, sk.strip() or (existing.secret_access_key if existing else ""))
-    return settings, credentials
+    return minutes, AlertSettings(enabled=alert_enabled, threshold_percent=threshold,
+                                  notify_on_reset=alert_reset)
+
+
+def account_query_result(state: MonitorViewState, receipt: tuple[int, int]) -> str | None:
+    revision, attempt = receipt
+    if state.revision > revision:
+        return "superseded"
+    if state.revision < revision or state.attempt_id <= attempt:
+        return None
+    live = state.status == "ok" and state.snapshot is not None and not state.snapshot_from_cache
+    return "success" if live else "failure"
 
 
 def _looks_lightweight(model: str, spec) -> bool:
@@ -110,10 +127,10 @@ def validate_claude_configuration(provider: str, region: str, popup_model: str,
     base_url = base_url_text.strip() or spec.default_claude_base_url(region_value)
     if not base_url:
         raise FieldValidationError(
-            "base_url", f"{spec.label}没有已验证的 Anthropic 兼容地址，请自行填写"
+            "base_url", f"请选择{spec.label}套餐对应的 Anthropic 地址，或填写兼容代理地址"
         )
     try:
-        normalized, rewritten_from = normalize_base_url(base_url)
+        normalized, rewritten_from = normalize_base_url(base_url, provider)
     except ConfigurationError as exc:
         raise FieldValidationError("base_url", exc.message) from exc
 
@@ -142,7 +159,8 @@ def validate_claude_configuration(provider: str, region: str, popup_model: str,
         model=model,
         api_key=api_key,
         rewritten_from=rewritten_from,
-        base_url_verified=spec.claude_base_url_verified,
+        base_url_verified=(normalized in ARK_PLAN_URLS.values() if provider == "volcengine"
+                           else normalized == spec.default_claude_base_url(region_value)),
         auto_mode_model=auto_model,
         auto_mode_model_lightweight=(
             _looks_lightweight(auto_model, spec) if auto_model else True),
@@ -152,7 +170,7 @@ def validate_claude_configuration(provider: str, region: str, popup_model: str,
 
 def resolve_claude_seed(spec, draft, prefs, live_base_url="", live_model="",
                         live_auto_model="", model_options=None,
-                        live_subagent_model=""):
+                        live_subagent_model="", *, restore_optional_draft=False):
     """Initial values: draft → **live config** → saved prefs → provider default.
 
     Why this order:
@@ -168,8 +186,9 @@ def resolve_claude_seed(spec, draft, prefs, live_base_url="", live_model="",
 
     `model` and `custom_model` are taken as a pair from one layer so a draft's
     popup choice is never merged with an older layer's free-form id; the auto
-    mode and subagent pairs obey the same rule and have no default -- "unset"
-    is a value.
+    mode and subagent pairs obey the same rule. With `restore_optional_draft`,
+    an empty pair in a captured form is a selected placeholder. A partial
+    draft can still fall back to live config or prefs for each missing pair.
 
     `model_options` overrides the catalogue used to decide popup-vs-custom. The
     UI passes the live-merged catalogue so a freshly fetched model lands in the
@@ -190,21 +209,24 @@ def resolve_claude_seed(spec, draft, prefs, live_base_url="", live_model="",
                        prefs.auto_mode_model or "", prefs.auto_mode_custom_model or "",
                        prefs.subagent_model or "", prefs.subagent_custom_model or ""))
 
-    model = custom = base_url = auto = auto_custom = subagent = subagent_custom = ""
+    model = custom = base_url = ""
+    auto_pair = subagent_pair = None
+    if restore_optional_draft and draft is not None:
+        auto_pair = (draft.auto_mode_model, draft.auto_mode_custom_model)
+        subagent_pair = (draft.subagent_model, draft.subagent_custom_model)
     for (layer_model, layer_custom, layer_base, layer_auto, layer_auto_custom,
             layer_subagent, layer_subagent_custom) in layers:
         if not model and not custom and (layer_model or layer_custom):
             model, custom = layer_model, layer_custom
-        if not auto and not auto_custom and (layer_auto or layer_auto_custom):
-            auto, auto_custom = layer_auto, layer_auto_custom
-        if not subagent and not subagent_custom and (layer_subagent or layer_subagent_custom):
-            subagent, subagent_custom = layer_subagent, layer_subagent_custom
-        if not base_url and layer_base:
+        if auto_pair is None and (layer_auto or layer_auto_custom):
+            auto_pair = (layer_auto, layer_auto_custom)
+        if subagent_pair is None and (layer_subagent or layer_subagent_custom):
+            subagent_pair = (layer_subagent, layer_subagent_custom)
+        if not base_url and layer_base and provider_for_base_url(layer_base) in (None, spec.id):
             base_url = layer_base
-        # Every pair must be resolved before stopping, or a draft that lacks one
-        # would hide a lower layer's value for it.
-        if model and base_url and auto and (subagent or subagent_custom):
-            break
+
+    auto, auto_custom = auto_pair or ("", "")
+    subagent, subagent_custom = subagent_pair or ("", "")
 
     options = model_options if model_options is not None else spec.claude_models
     known = [option.id for option in options]

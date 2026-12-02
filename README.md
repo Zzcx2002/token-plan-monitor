@@ -35,7 +35,7 @@
 
 | 平台 | 版本 | 下载 | 系统要求 |
 | --- | --- | --- | --- |
-| macOS | v0.2.1 | [TokenPlanMonitor-0.2.1-arm64.dmg](https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.2.1/TokenPlanMonitor-0.2.1-arm64.dmg) | macOS 14+ · Apple Silicon (arm64) |
+| macOS | v0.4.0 | [TokenPlanMonitor-0.4.0-arm64.dmg](https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.4.0/TokenPlanMonitor-0.4.0-arm64.dmg) | macOS 14+ · Apple Silicon (arm64) |
 | Windows | v0.3.0 | [TokenPlanMonitor-0.3.0-win64.zip](https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.3.0/TokenPlanMonitor-0.3.0-win64.zip) | Windows 10 / 11 · 64 位 |
 
 完整安装步骤、SHA-256 校验与 Gatekeeper / SmartScreen 首次打开说明见下方[安装](#安装)；同样的下载入口也在[产品官网下载区](https://zzcx2002.github.io/token-plan-monitor/#download)。Windows 还可以[从源码运行](#从源码运行)。
@@ -75,7 +75,7 @@
 
 | | macOS | Windows |
 | --- | --- | --- |
-| 获取方式 | GitHub Release 的 DMG（最新 v0.2.1，说明见下） | GitHub Release 的便携 zip（v0.3.0 起），也可源码运行 |
+| 获取方式 | GitHub Release 的 DMG（最新 v0.4.0，说明见下） | GitHub Release 的便携 zip（v0.3.0 起），也可源码运行 |
 | 系统要求 | macOS 14 及以上，仅 Apple Silicon（arm64） | Windows 10 / 11 64 位（exe）；源码运行需 Python 3.11+ |
 | 服务商 | 火山方舟 + 阿里云百炼，设置中可切换 | 相同，设置中可切换 |
 | 桌面卡片 | 三列（5 小时 / 每周 / 每月），可切换悬浮卡片或桌面组件 | 三列（5 小时 / 每周 / 每月），可拖动、缩放、置顶或隐藏 |
@@ -119,17 +119,17 @@
 
 ### macOS
 
-从 [GitHub Release v0.2.1](https://github.com/Zzcx2002/token-plan-monitor/releases/tag/v0.2.1) 下载 [TokenPlanMonitor-0.2.1-arm64.dmg](https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.2.1/TokenPlanMonitor-0.2.1-arm64.dmg)，打开后把 `TokenPlanMonitor.app` 拖进 Applications，双击启动。应用自带 Python 运行时，不需要另外安装任何东西。
+从 [GitHub Release v0.4.0](https://github.com/Zzcx2002/token-plan-monitor/releases/tag/v0.4.0) 下载 [TokenPlanMonitor-0.4.0-arm64.dmg](https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.4.0/TokenPlanMonitor-0.4.0-arm64.dmg)，打开后把 `TokenPlanMonitor.app` 拖进 Applications，双击启动。应用自带 Python 运行时，不需要另外安装任何东西。
 
-想确认下载完整，把 DMG 和 [SHA-256 校验文件](https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.2.1/TokenPlanMonitor-0.2.1-arm64.dmg.sha256) 放在同一目录后执行：
+想确认下载完整，把 DMG 和 [SHA-256 校验文件](https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.4.0/TokenPlanMonitor-0.4.0-arm64.dmg.sha256) 放在同一目录后执行：
 
 ```sh
-shasum -a 256 -c TokenPlanMonitor-0.2.1-arm64.dmg.sha256
+shasum -a 256 -c TokenPlanMonitor-0.4.0-arm64.dmg.sha256
 ```
 
-首版只有本地 ad-hoc 签名，没有 Developer ID 签名，也没有 Apple 公证。从网络下载的副本首次打开可能被 Gatekeeper 阻止；确认来源后，在系统设置「隐私与安全性」里点「仍要打开」，再确认「打开」。**不要**关闭系统安全保护，也不要删除应用的 quarantine 属性。
+本地仅作 ad-hoc 签名，没有 Developer ID 签名，也没有 Apple 公证。从网络下载的副本首次打开可能被 Gatekeeper 阻止；确认来源后，在系统设置「隐私与安全性」里点「仍要打开」，再确认「打开」。**不要**关闭系统安全保护，也不要删除应用的 quarantine 属性。
 
-> v0.3.0 的变化集中在 Windows 侧与两端共享代码，**没有重新构建 macOS DMG**；macOS 用户继续使用上面的 v0.2.1 即可，功能不缺失。
+> `v0.4.0` 当前先发布 macOS Apple Silicon DMG；Windows 便携 zip 仍保持 `v0.3.0`，如需在 Windows 上使用 `v0.4.0` 新功能，可直接[从源码运行](#从源码运行)。
 
 ### Windows
 
@@ -230,7 +230,7 @@ powershell -NoProfile -File .\scripts\New-AppShortcuts.ps1
 
 ### 用量历史与低额度告警
 
-- **历史**：每次成功查询追加一行到 `history/<服务商>.jsonl`（见下文数据目录），只含接口已报告的百分比/额度数字和 AccessKey ID 的单向指纹，不含任何凭据。数值没变化时 15 分钟内只记一条，有变化立即记录；保留 90 天、单文件上限 1 万行，超出自动轮转。切换服务商或账号**不清历史**（趋势只按当前账号和当前窗口周期计算），想删除直接删文件。
+- **历史**：每次成功查询追加一行到 `history/<服务商>.<地域>.jsonl`（见下文数据目录），只含接口已报告的百分比/额度数字和 AccessKey ID 的单向指纹，不含任何凭据。数值没变化时 15 分钟内只记一条，有变化立即记录；保留 90 天、单文件上限 1 万行，超出自动轮转。切换服务商或账号**不清历史**（趋势只按当前账号和当前窗口周期计算），想删除直接删文件。 macOS 历史窗口可为当前账号的旧版记录一次性指定地域。原始文件保留。
 - **历史窗口**：托盘/菜单栏菜单「用量历史」打开独立窗口，按当前快照里实际存在的窗口各画一张已用%折线/面积图（固定 0–100 轴）。顶部一行时间范围选择器（24小时 / 7天 / 30天 / 90天，默认 24小时，90 天即保留上限）同步作用于全部图表。每个窗口周期一条独立线段，**重置处断开不连线**，重置位置有细线与「重置」标注（周期过密时自动省略标注）；告警阈值画成虚线参考线（剩余低于阈值即告警的位置）。悬停显示十字线与提示（数值领先：已用%、时间，绝对值仅在接口报告过时显示）；每张图下有「数据列表」披露表格，不悬停也能读到每个采样桶的数值。只展示**当前账号**的历史；只报比例的套餐绝不显示编造的绝对额度；记录不足时如实说明。启动时从磁盘播种历史，刷新失败保留上次数据。两端图表由同一套布局数据驱动：macOS 用原生绘图，Windows 用 Tk Canvas 渲染，视觉不是像素级一致，但数据、断点、阈值线与交互行为相同。
 - **告警**：设置窗「低额度告警」组可开关系统通知、设阈值（1–99%）、可选「窗口重置时提醒」。任一窗口剩余下穿阈值时通知一次；剩余回到阈值以上或窗口重置后自动重新启用，不会重复轰炸。重启应用后若仍低于阈值会再提醒一次。
 - **通知渠道**：macOS 走通知中心（首次会请求授权；被拒绝时降级为旧版通知 API，再不可用则在设置窗如实说明），点击通知打开用量详情；低额度通知为**时效性通知**，专注/勿扰模式下也可突破（需系统「允许时效性通知」开启，默认开）。ad-hoc 签名重新构建后系统可能要求重新授权。Windows 走托盘气泡提示；受 pystray 0.19.5 的能力限制，**点击气泡不会打开应用**（该库的 Windows 通知没有点击回调），请单击或右键托盘图标打开用量弹窗与菜单。源码运行 / `--preview` 模式不发系统通知，设置窗会说明原因。
@@ -274,7 +274,7 @@ powershell -NoProfile -File .\scripts\New-AppShortcuts.ps1
 - 重写 `settings.json` 会丢掉 `//`、`/* */` 注释和键的顺序（值不受影响）；`~/.claude.json` 会被整体重新格式化并同样收紧权限，不存在时会被创建。
 - 官方只承诺 permissions / hooks / apiKeyHelper 一类编辑会热重载，没点名 `env` 和 `model`，所以**请重开一个 Claude Code 会话**确认生效。
 
-**Base URL 与模型**：留空时用服务商默认地址，而拼进这个地址的 Region 会先按「格式 + 该服务商支持的地域」校验，与保存凭据用的是同一条规则。带账号密码的地址（`https://user:pass@host`）一律拒绝：`@` 之前的部分不是主机名，看起来正规的域名可能被悄悄替换成别的主机，而密钥正要发往那里。百炼默认是已验证的 `https://token-plan.<region>.maas.aliyuncs.com/apps/anthropic`，粘贴 OpenAI 兼容地址（`/compatible-mode/v1`）会被自动改写，填你自己域名下的代理地址可以原样保留；百炼提供一份模型清单（默认 `auto`），自定义模型 ID 只能包含字母、数字和 `. _ : / + -`。**火山方舟没有可验证的 Anthropic 兼容端点**（官方只给 `/api/v3` 的 OpenAI 兼容地址，且说明 BaseUrl 需由使用者提供），所以该字段留空、需要你自己填，界面会标 ⚠ 未经验证，模型也只能手填 ID。
+**Base URL 与模型**：留空时用服务商默认地址，而拼进这个地址的 Region 会先按「格式 + 该服务商支持的地域」校验，与保存凭据用的是同一条规则。带账号密码的地址（`https://user:pass@host`）一律拒绝：`@` 之前的部分不是主机名，看起来正规的域名可能被悄悄替换成别的主机，而密钥正要发往那里。百炼默认是已验证的 `https://token-plan.<region>.maas.aliyuncs.com/apps/anthropic`，粘贴 OpenAI 兼容地址（`/compatible-mode/v1`）会被自动改写，填你自己域名下的代理地址可以原样保留；百炼提供一份模型清单（默认 `auto`），自定义模型 ID 只能包含字母、数字和 `. _ : / + -`。火山方舟在 macOS 设置中可选择 [Agent Plan](https://docs.volcengine.com/docs/ark/agent-plan-personal-claude-code?lang=zh) 或 [Coding Plan](https://console.volcengine.com/ark/region%3Acn-beijing/docs/coding-plan-personal-ai-other-tools)。两个官方地址分别为 `https://ark.cn-beijing.volces.com/api/plan` 和 `https://ark.cn-beijing.volces.com/api/coding`，模型 ID 可自行填写。
 
 **Auto mode 分类模型（可选）**：Claude Code 的 auto mode 用一个轻量模型（分类器）判断每条命令是否安全。设置里默认是「不设置」，此时 `CLAUDE_CODE_AUTO_MODE_MODEL` 完全不写入、也不改动（你在文件里手写的值原样保留）。选择后会随一次写入一并更新，确认清单会逐条说明。**建议选轻量模型**（如 `qwen3.6-flash`）：分类模型偏重时判断容易超时，auto mode 会因此拦下工具调用、要求重试（实测该键在 Claude Code 2.1.322 生效；更早版本可能忽略它，忽略时不影响其他配置）。
 
@@ -290,24 +290,24 @@ powershell -NoProfile -File .\scripts\New-AppShortcuts.ps1
 ~/Library/Application Support/TokenPlanMonitor/
   config.json         服务商、Region、刷新间隔和告警设置
   claude.json         Claude Code 接入选择（模型 / Base URL，不含 Key）
-  snapshot.json       最近成功的用量缓存
-  history/<服务商>.jsonl   追加式用量历史（百分比/额度 + AK 指纹，90 天 / 1 万行轮转）
+  snapshots/<服务商>/<地域>/<账号指纹>.json   对应来源最近成功的用量缓存
+  history/<服务商>.<地域>.jsonl   追加式用量历史（百分比/额度 + AK 指纹，90 天 / 1 万行轮转）
   widget.json         卡片位置、尺寸、可见性、置顶状态和桌面组件模式
   instance-*.lock     单实例锁；退出后保留文件，由系统释放锁
 ~/Library/Logs/TokenPlanMonitor/app.log     脱敏运行日志
 ```
 
-AK/SK 只存 macOS 登录钥匙串，service 为 `TokenPlanMonitor`，每个服务商各用独立的一对 account：
+AK/SK 只存 macOS 登录钥匙串，service 为 `TokenPlanMonitor`，每个服务商的 AK/SK 合存为一条记录。升级后仍可读取旧的两个条目（后缀为 `_access_key_id` 和 `_secret_access_key`）：
 
 | 用途 | account |
 | --- | --- |
-| 火山方舟控制面 | `volcengine_access_key_id` / `volcengine_secret_access_key` |
-| 百炼控制面 | `bailian_access_key_id` / `bailian_secret_access_key` |
+| 火山方舟控制面 | `volcengine_credentials` |
+| 百炼控制面 | `bailian_credentials` |
 | 接入 Claude Code 的推理 Key | `volcengine_inference_api_key` / `bailian_inference_api_key` |
 
 切换服务商不会读取或覆盖另一家的凭据，控制面 AK/SK 与推理 Key 互不复用。拒绝钥匙串访问会直接报错，**不会**降级成明文文件。
 
-彻底清除：在「钥匙串访问」里只删除上面这几条 account，删掉上面的数据目录和日志目录，并删掉接入 Claude Code 时写到 `~/.claude` 的内容——`settings.json` 里的明文 Key 以及它的每一份 `settings.json.bak.*` 备份。更换服务商或凭据时旧快照会被清除（历史记录按服务商保留，可手动删 `history/` 下对应文件），不会自动迁移 Windows 的配置。
+彻底清除：在「钥匙串访问」里只删除上面这几条 account，删掉上面的数据目录和日志目录，并删掉接入 Claude Code 时写到 `~/.claude` 的内容——`settings.json` 里的明文 Key 以及它的每一份 `settings.json.bak.*` 备份。切换服务商、地域或账号时只读取对应来源的快照（历史记录按服务商保留，可手动删 `history/` 下对应文件），不会自动迁移 Windows 的配置。
 
 ### Windows
 

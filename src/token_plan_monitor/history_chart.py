@@ -23,6 +23,7 @@ from bisect import bisect_left
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from itertools import groupby
 
 from .history import HistoryEntry
 from .trends import RESET_JUMP_TOLERANCE_PERCENT
@@ -57,6 +58,7 @@ RESET_CAPTION_MIN_GAP = 44.0
 #: the segment breaks still communicate every reset.
 MAX_RESET_MARKS = 24
 MIN_CHART_SAMPLES = 2
+SAMPLE_HIT_DISTANCE = 12.0
 
 
 @dataclass(frozen=True)
@@ -68,6 +70,7 @@ class ChartSample:
     quota: float | None
     used: float | None
     reset_at: datetime | None
+    plan_segment: int = 0
 
 
 @dataclass(frozen=True)
@@ -111,7 +114,7 @@ class ChartGeometry:
     #: (x, time) along the range.
     x_ticks: tuple[tuple[float, datetime], ...]
     threshold_y: float
-    threshold_used_percent: float
+    threshold_percent: float
     #: Bucket rows, newest first (the table's order).
     rows: tuple[ChartBucketRow, ...]
     latest: ChartSample | None
@@ -124,27 +127,36 @@ class ChartGeometry:
 
 
 def window_samples(
-    entries: Sequence[HistoryEntry], kind: str, start: datetime, end: datetime
+    entries: Sequence[HistoryEntry], kind: str, start: datetime, end: datetime,
+    plan_type: str | None = None,
 ) -> tuple[ChartSample, ...]:
     """In-range observations of one window kind, ascending by time.
 
     Rows missing the kind are skipped, never fatal (mirrors trends.py).
     """
-    samples = [
+    ordered = sorted((entry for entry in entries if start <= entry.queried_at <= end),
+                     key=lambda entry: entry.queried_at)
+    return tuple(
         ChartSample(
             queried_at=entry.queried_at,
             used_percent=window.used_percent,
             quota=window.quota,
             used=window.used,
             reset_at=window.reset_at,
+            plan_segment=segment,
         )
-        for entry in entries
-        if start <= entry.queried_at <= end
+        for segment, (plan, rows) in enumerate(groupby(ordered, key=lambda entry: entry.plan_type))
+        if plan_type is None or plan == plan_type
+        for entry in rows
         for window in entry.windows
         if window.kind == kind
-    ]
-    samples.sort(key=lambda sample: sample.queried_at)
-    return tuple(samples)
+    )
+
+
+def _plan_changed(previous: ChartSample, sample: ChartSample) -> bool:
+    return previous.plan_segment != sample.plan_segment or (
+        previous.quota is not None and sample.quota is not None and previous.quota != sample.quota
+    )
 
 
 def split_cycles(
@@ -170,7 +182,7 @@ def split_cycles(
                 sample.used_percent
                 < previous.used_percent - RESET_JUMP_TOLERANCE_PERCENT
             )
-            if reset_changed or usage_dropped:
+            if _plan_changed(previous, sample) or reset_changed or usage_dropped:
                 cycles.append([])
         if not cycles:
             cycles.append([])
@@ -250,6 +262,7 @@ def build_chart(
     plot_width: float,
     plot_height: float = PLOT_HEIGHT,
     alert_threshold_percent: int = 10,
+    plan_type: str | None = None,
 ) -> ChartGeometry:
     """Full draw-ready geometry for one window over one range.
 
@@ -261,7 +274,7 @@ def build_chart(
     delta = RANGE_DELTAS[range_key]
     start = now - delta
     end = now
-    samples = window_samples(entries, kind, start, end)
+    samples = window_samples(entries, kind, start, end, plan_type)
     sample_count = len(samples)
     if sample_count == 0:
         empty_reason: str | None = "no_history"
@@ -280,7 +293,7 @@ def build_chart(
         # One bucketing pass serves both the draw points and the table rows.
         groups = _bucket_groups(cycle_samples, start, bucket_seconds)
         points = tuple(
-            (x_scale(t, start, end, plot_width), y_scale(percent, plot_height))
+            (x_scale(t, start, end, plot_width), y_scale(100 - percent, plot_height))
             for t, percent in _cycle_points(groups)
         )
         cycles.append(ChartCycle(points=points, samples=tuple(cycle_samples)))
@@ -298,7 +311,6 @@ def build_chart(
     rows.reverse()  # newest first for the table
 
     reset_marks = _reset_marks(cycles, start, end, plot_width)
-    threshold_used_percent = float(100 - alert_threshold_percent)
     return ChartGeometry(
         kind=kind,
         range_key=range_key,
@@ -321,8 +333,8 @@ def build_chart(
             (x_scale(t, start, end, plot_width), t)
             for t in time_ticks(start, end, range_key)
         ),
-        threshold_y=y_scale(threshold_used_percent, plot_height),
-        threshold_used_percent=threshold_used_percent,
+        threshold_y=y_scale(alert_threshold_percent, plot_height),
+        threshold_percent=float(alert_threshold_percent),
         rows=tuple(rows),
         latest=samples[-1] if samples else None,
         sample_count=sample_count,
@@ -345,13 +357,13 @@ def _reset_marks(
     The first cycle may begin mid-cycle (its earlier part is left of the
     range); that clipped edge is NOT a reset and gets no mark at x=0.
     """
-    cuts = len(cycles) - 1
-    if cuts <= 0 or cuts > MAX_RESET_MARKS:
-        return ()
     xs = [
         x_scale(cycle.samples[0].queried_at, start, end, plot_width)
-        for cycle in cycles[1:]
+        for before, cycle in zip(cycles, cycles[1:])
+        if not _plan_changed(before.samples[-1], cycle.samples[0])
     ]
+    if len(xs) > MAX_RESET_MARKS:
+        return ()
     marks: list[tuple[float, bool]] = []
     for index, x in enumerate(xs):
         previous = xs[index - 1] if index > 0 else 0.0
@@ -364,7 +376,7 @@ def _reset_marks(
     return tuple(marks)
 
 
-def nearest_sample(geometry: ChartGeometry, x: float) -> ChartSample | None:
+def nearest_sample(geometry: ChartGeometry, x: float, *, hit_distance: float = SAMPLE_HIT_DISTANCE) -> ChartSample | None:
     """The sample whose x is closest to ``x`` (the crosshair snaps to it).
 
     None when x is outside the plot or there are no samples -- the caller
@@ -374,10 +386,7 @@ def nearest_sample(geometry: ChartGeometry, x: float) -> ChartSample | None:
         return None
     xs = geometry.sample_xs
     index = bisect_left(xs, x)
-    if index == 0:
-        return geometry.samples[0]
-    if index == len(xs):
-        return geometry.samples[-1]
-    before = geometry.samples[index - 1]
-    after = geometry.samples[index]
-    return before if x - xs[index - 1] <= xs[index] - x else after
+    low = max(0, index - 1)
+    high = min(index, len(xs) - 1)
+    closest = low if abs(x - xs[low]) <= abs(x - xs[high]) else high
+    return geometry.samples[closest] if abs(x - xs[closest]) <= hit_distance else None

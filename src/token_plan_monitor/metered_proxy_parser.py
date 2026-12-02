@@ -1,0 +1,353 @@
+"""Pure HTTP route, body, and SSE/JSON usage parsing helpers for the local metering proxy."""
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass
+from typing import Any
+from urllib.parse import unquote, urlsplit
+
+from .metered_models import MeteredAccountConfig, TokenUsageBreakdown
+from .models import ConfigurationError
+
+
+class _ProxyHttpError(Exception):
+    def __init__(self, status_code: int, message: str) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.message = message
+
+
+def _has_unsafe_path(rest: str) -> bool:
+    decoded = unquote(unquote(rest))
+    for candidate in (rest, decoded):
+        if "\\" in candidate or "\x00" in candidate:
+            return True
+        if any(ord(ch) < 32 for ch in candidate):
+            return True
+        if any(seg in ("..", ".") for seg in candidate.split("/") if seg):
+            return True
+    return False
+
+
+def _is_allowed_loopback_host(host_header: str | None) -> bool:
+    if not host_header or not host_header.strip():
+        return False
+    raw = host_header.strip()
+    if "@" in raw:
+        return False
+    try:
+        parsed = urlsplit(f"http://{raw}")
+    except ValueError:
+        return False
+    return parsed.hostname in ("127.0.0.1", "localhost", "::1")
+
+
+def _extract_bearer_token(auth_header: str | None) -> str | None:
+    if not auth_header:
+        return None
+    parts = auth_header.strip().split(None, 1)
+    if len(parts) == 2 and parts[0].lower() == "bearer":
+        tok = parts[1].strip()
+        return tok or None
+    return None
+
+
+def _read_chunked_body(rfile: Any, max_bytes: int = 32 * 1024 * 1024) -> bytes:
+    """Decode an HTTP/1.1 Transfer-Encoding: chunked request body up to max_bytes."""
+    out = bytearray()
+    while True:
+        size_line = rfile.readline(65536)
+        if not size_line:
+            raise _ProxyHttpError(400, "Truncated chunked header")
+        if not size_line.endswith(b"\n"):
+            raise _ProxyHttpError(400, "Oversized chunked header line")
+        raw_size = size_line.rstrip(b"\r\n").split(b";", 1)[0].strip()
+        if not raw_size:
+            raise _ProxyHttpError(400, "Empty chunked size")
+        try:
+            chunk_size = int(raw_size, 16)
+        except ValueError as exc:
+            raise _ProxyHttpError(400, "Invalid chunked size") from exc
+        if chunk_size < 0:
+            raise _ProxyHttpError(400, "Invalid negative chunk size")
+        if chunk_size == 0:
+            while True:
+                trailer = rfile.readline(65536)
+                if not trailer or trailer in (b"\r\n", b"\n"):
+                    break
+                if not trailer.endswith(b"\n"):
+                    raise _ProxyHttpError(400, "Oversized chunked trailer")
+            return bytes(out)
+        if len(out) + chunk_size > max_bytes:
+            raise _ProxyHttpError(413, "Request body too large")
+        chunk_data = rfile.read(chunk_size)
+        if len(chunk_data) != chunk_size:
+            raise _ProxyHttpError(400, "Truncated chunked body")
+        out.extend(chunk_data)
+        crlf = rfile.readline(4)
+        if crlf not in (b"\r\n", b"\n"):
+            raise _ProxyHttpError(400, "Invalid chunk terminator")
+
+
+@dataclass(frozen=True)
+class ProxyAccountRoute:
+    config: MeteredAccountConfig
+    upstream_url: str
+    anthropic_upstream_url: str
+    api_key: str | None = None
+
+
+def parse_proxy_route_path(raw_path: str) -> tuple[str, str, str] | None:
+    """Parse ``/p/<account_id>/<rest_path>?query`` -> ``(account_id, rest_path, query)``."""
+    parts = urlsplit(raw_path)
+    path = parts.path
+    if not path.startswith("/p/"):
+        return None
+    tail = path[3:]
+    if "/" in tail:
+        account_id, rest = tail.split("/", 1)
+    else:
+        account_id, rest = tail, ""
+    if not account_id or _has_unsafe_path(account_id):
+        return None
+    if _has_unsafe_path(rest):
+        return None
+    return account_id, rest, parts.query
+
+
+def resolve_target_url(route: ProxyAccountRoute, rest_path: str, query: str) -> str:
+    """Build final upstream HTTPS URL from validated account base + request subpath."""
+    clean_rest = rest_path.lstrip("/")
+    if _has_unsafe_path(clean_rest):
+        raise ConfigurationError("代理请求路径包含非法片段")
+    if clean_rest.startswith("anthropic/"):
+        base = route.anthropic_upstream_url or route.upstream_url
+        clean_rest = clean_rest[len("anthropic/"):]
+    elif clean_rest == "anthropic":
+        base = route.anthropic_upstream_url or route.upstream_url
+        clean_rest = ""
+    else:
+        base = route.upstream_url
+
+    # Avoid doubling /v1 when client sends /v1/chat/completions onto a .../v1 or .../v3 base
+    if re.search(r"/v\d+$", base) and (clean_rest == "v1" or clean_rest.startswith("v1/")):
+        clean_rest = clean_rest[3:] if clean_rest.startswith("v1/") else ""
+    url = f"{base}/{clean_rest}" if clean_rest else base
+    if query:
+        url = f"{url}?{query}"
+
+    base_parts = urlsplit(base)
+    final_parts = urlsplit(url)
+    if (
+        final_parts.scheme != "https"
+        or final_parts.scheme != base_parts.scheme
+        or final_parts.netloc != base_parts.netloc
+    ):
+        raise ConfigurationError("代理目标地址与上游域名不一致")
+    return url
+
+
+def _maybe_inject_stream_usage(body: bytes, rest_path: str) -> tuple[bytes, str | None, bool]:
+    """Return ``(forward_body, request_model, is_stream)`` without storing prompt text."""
+    if not body:
+        return body, None, False
+    try:
+        payload = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return body, None, False
+    if not isinstance(payload, dict):
+        return body, None, False
+
+    model = payload.get("model")
+    req_model = str(model).strip() if isinstance(model, str) and model.strip() else None
+    is_stream = bool(payload.get("stream", False))
+
+    if (
+        is_stream
+        and "chat/completions" in rest_path.lower()
+        and "stream_options" not in payload
+    ):
+        payload["stream_options"] = {"include_usage": True}
+        try:
+            updated = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            return updated, req_model, True
+        except (TypeError, ValueError):
+            return body, req_model, True
+    return body, req_model, is_stream
+
+
+def _non_neg(value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return 0
+    return value
+
+
+def extract_usage_from_payload(payload: Any) -> tuple[str | None, TokenUsageBreakdown | None]:
+    """Extract normalized ``(model, TokenUsageBreakdown)`` from an OpenAI or Anthropic JSON dict."""
+    if not isinstance(payload, dict):
+        return None, None
+    model = payload.get("model")
+    model_str = str(model).strip() if isinstance(model, str) and model.strip() else None
+
+    # Anthropic message_start embeds usage inside payload["message"];
+    # OpenAI Responses API response.completed embeds inside payload["response"].
+    msg = payload.get("message")
+    resp_obj = payload.get("response")
+    if isinstance(msg, dict):
+        if not model_str and isinstance(msg.get("model"), str):
+            model_str = msg["model"].strip()
+        usage_obj = msg.get("usage")
+    elif isinstance(resp_obj, dict):
+        if not model_str and isinstance(resp_obj.get("model"), str):
+            model_str = resp_obj["model"].strip()
+        usage_obj = resp_obj.get("usage")
+    else:
+        usage_obj = payload.get("usage")
+
+    if not isinstance(usage_obj, dict):
+        return model_str, None
+
+    # OpenAI / DeepSeek / Volcengine / MiMo style
+    if "prompt_tokens" in usage_obj or "completion_tokens" in usage_obj:
+        prompt_tokens = _non_neg(usage_obj.get("prompt_tokens", 0))
+        completion_tokens = _non_neg(usage_obj.get("completion_tokens", 0))
+
+        cached = _non_neg(usage_obj.get("prompt_cache_hit_tokens", 0))
+        details = usage_obj.get("prompt_tokens_details")
+        if isinstance(details, dict):
+            cached = max(cached, _non_neg(details.get("cached_tokens", 0)))
+
+        # OpenAI/DeepSeek report cached_tokens inside prompt_tokens; subtract so input_tokens = uncached input
+        uncached_input = max(0, prompt_tokens - cached) if cached <= prompt_tokens else prompt_tokens
+        if "prompt_cache_miss_tokens" in usage_obj:
+            uncached_input = _non_neg(usage_obj.get("prompt_cache_miss_tokens", uncached_input))
+
+        reasoning = 0
+        comp_details = usage_obj.get("completion_tokens_details")
+        if isinstance(comp_details, dict):
+            reasoning = _non_neg(comp_details.get("reasoning_tokens", 0))
+
+        return model_str, TokenUsageBreakdown(
+            input_tokens=uncached_input,
+            output_tokens=completion_tokens,
+            cache_read_tokens=cached,
+            cache_write_tokens=0,
+            reasoning_tokens=reasoning,
+            requests=1,
+        )
+
+    # OpenAI Responses API & Anthropic style
+    if "input_tokens" in usage_obj or "output_tokens" in usage_obj:
+        in_tok = _non_neg(usage_obj.get("input_tokens", 0))
+        out_tok = _non_neg(usage_obj.get("output_tokens", 0))
+        if "input_tokens_details" in usage_obj or "output_tokens_details" in usage_obj:
+            in_details = usage_obj.get("input_tokens_details")
+            cached = _non_neg(in_details.get("cached_tokens", 0)) if isinstance(in_details, dict) else 0
+            uncached_in = max(0, in_tok - cached) if cached <= in_tok else in_tok
+            out_details = usage_obj.get("output_tokens_details")
+            reasoning = _non_neg(out_details.get("reasoning_tokens", 0)) if isinstance(out_details, dict) else 0
+            return model_str, TokenUsageBreakdown(
+                input_tokens=uncached_in,
+                output_tokens=out_tok,
+                cache_read_tokens=cached,
+                cache_write_tokens=0,
+                reasoning_tokens=reasoning,
+                requests=1,
+            )
+        return model_str, TokenUsageBreakdown(
+            input_tokens=in_tok,
+            output_tokens=out_tok,
+            cache_read_tokens=_non_neg(usage_obj.get("cache_read_input_tokens", 0)),
+            cache_write_tokens=_non_neg(usage_obj.get("cache_creation_input_tokens", 0)),
+            reasoning_tokens=_non_neg(usage_obj.get("thinking_tokens", 0)),
+            requests=1,
+        )
+
+    return model_str, None
+
+
+class _SSEUsageAccumulator:
+    """Incrementally captures final token usage from OpenAI or Anthropic SSE data lines."""
+
+    def __init__(self, fallback_model: str | None = None) -> None:
+        self.model: str | None = fallback_model
+        self.input_tokens = 0
+        self.output_tokens = 0
+        self.cache_read_tokens = 0
+        self.cache_write_tokens = 0
+        self.reasoning_tokens = 0
+        self.has_usage = False
+        self._buf = bytearray()
+
+    def feed_bytes(self, chunk: bytes) -> None:
+        self._buf.extend(chunk)
+        while True:
+            idx = self._buf.find(b"\n")
+            if idx < 0:
+                if len(self._buf) > 512 * 1024:
+                    # Drop oversized non-JSON line buffers safely
+                    self._buf.clear()
+                break
+            line_bytes = bytes(self._buf[:idx]).rstrip(b"\r")
+            del self._buf[: idx + 1]
+            self._process_line(line_bytes)
+
+    def finish(self) -> tuple[str | None, TokenUsageBreakdown | None]:
+        if self._buf:
+            self._process_line(bytes(self._buf).rstrip(b"\r"))
+            self._buf.clear()
+        if not self.has_usage:
+            return self.model, None
+        return self.model, TokenUsageBreakdown(
+            input_tokens=self.input_tokens,
+            output_tokens=self.output_tokens,
+            cache_read_tokens=self.cache_read_tokens,
+            cache_write_tokens=self.cache_write_tokens,
+            reasoning_tokens=self.reasoning_tokens,
+            requests=1,
+        )
+
+    def _process_line(self, raw: bytes) -> None:
+        if not raw.startswith(b"data:"):
+            return
+        data_part = raw[5:].strip()
+        if not data_part or data_part == b"[DONE]":
+            return
+        try:
+            obj = json.loads(data_part.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return
+        model_str, usage = extract_usage_from_payload(obj)
+        if model_str:
+            self.model = model_str
+        if usage is None:
+            return
+        self.has_usage = True
+        # Anthropic sends input/cache tokens in message_start and final output_tokens in message_delta
+        if obj.get("type") == "message_start":
+            self.input_tokens = usage.input_tokens
+            self.cache_read_tokens = usage.cache_read_tokens
+            self.cache_write_tokens = usage.cache_write_tokens
+            if usage.output_tokens:
+                self.output_tokens = usage.output_tokens
+            if usage.reasoning_tokens:
+                self.reasoning_tokens = usage.reasoning_tokens
+        elif obj.get("type") == "message_delta":
+            if usage.output_tokens:
+                self.output_tokens = usage.output_tokens
+            if usage.input_tokens:
+                self.input_tokens = usage.input_tokens
+            if usage.cache_read_tokens:
+                self.cache_read_tokens = usage.cache_read_tokens
+            if usage.cache_write_tokens:
+                self.cache_write_tokens = usage.cache_write_tokens
+            if usage.reasoning_tokens:
+                self.reasoning_tokens = usage.reasoning_tokens
+        else:
+            # OpenAI / DeepSeek final usage chunk contains complete counts
+            self.input_tokens = usage.input_tokens
+            self.output_tokens = usage.output_tokens
+            self.cache_read_tokens = usage.cache_read_tokens
+            self.cache_write_tokens = usage.cache_write_tokens
+            self.reasoning_tokens = usage.reasoning_tokens

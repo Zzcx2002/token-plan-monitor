@@ -1,7 +1,7 @@
 """Exercise the Windows usage-history window with fake data, no cloud or tray.
 
-Covers the same document rules as the macOS history panel: one chart per
-present quota window, cycles that never connect across a reset, range
+Covers the same document rules as the macOS history panel: one selected
+quota window at a time, cycles that never connect across a reset, range
 switching, hover tooltips fed by the shared pure helpers, the 数据列表
 disclosure table (absolute column only when absolutes exist), thin/empty
 captions, theme redraw and window lifecycle.
@@ -22,7 +22,6 @@ from token_plan_monitor.models import (
     WINDOW_ORDER,
 )
 from token_plan_monitor.presentation import (
-    HISTORY_EMPTY_NO_DATA,
     HISTORY_EMPTY_UNCONFIGURED,
     HISTORY_TABLE_COLLAPSE,
     HISTORY_TABLE_TITLE,
@@ -32,8 +31,8 @@ from token_plan_monitor.presentation import (
 from token_plan_monitor.storage import Storage
 from token_plan_monitor.ui import MonitorUI
 
-BASE_TIME = datetime(2026, 11, 16, 8, tzinfo=UTC)
-NOW = BASE_TIME + timedelta(hours=24)
+NOW = datetime.now(UTC)
+BASE_TIME = NOW - timedelta(hours=24)
 ACCOUNT = "a1b2c3d4e5f6"
 
 
@@ -161,11 +160,9 @@ def main():
             assert HISTORY_WINDOW_TITLE in window.title()
             assert history.context_label.cget("text")
 
-            # One chart per present window, in WINDOW_ORDER.
-            assert tuple(history.charts) == WINDOW_ORDER
-            assert tuple(history.geometries) == WINDOW_ORDER
+            assert history.kind_choices == WINDOW_ORDER
+            assert tuple(history.charts) == ("five_hour",)
             five = history.charts["five_hour"]
-            weekly = history.charts["weekly"]
             five_geo = history.geometries["five_hour"]
             # The reset survived as a path break: two cycles, one hairline,
             # two drawn line/area pairs and no connection across the cut.
@@ -174,17 +171,22 @@ def main():
             assert len(five.find_withtag("series")) == 2
             assert len(five.find_withtag("area")) == 2
             assert len(five.find_withtag("threshold")) == 1
+            history.kind_selector.current(1)
+            history._select_kind(None)
+            weekly = history.charts["weekly"]
             weekly_geo = history.geometries["weekly"]
             assert len(weekly_geo.cycles) == 1
             assert len(weekly.find_withtag("series")) == 1
             assert weekly_geo.has_absolute is True
+            history.kind_selector.current(0)
+            history._select_kind(None)
 
-            # Range buttons rebuild every chart at the selected range.
+            # Range changes keep the selected cycle.
             for key in ("7d", "30d", "90d", "24h"):
                 history.range_buttons[key].invoke()
                 pump(app)
                 assert history.range_key == key
-                assert tuple(history.charts) == WINDOW_ORDER
+                assert tuple(history.charts) == ("five_hour",)
                 assert all(g.range_key == key
                            for g in history.geometries.values())
             five = history.charts["five_hour"]
@@ -193,12 +195,14 @@ def main():
             # Hover: crosshair appears, tooltip text comes from the shared
             # presentation helper and carries the absolute line for this plan.
             assert five.tooltip_lines_at(-1.0) is None
-            lines = five.tooltip_lines_at(0.0)
-            assert lines is not None and lines[0].startswith("已用 ")
+            sample_x = five_geo.sample_xs[-1]
+            lines = five.tooltip_lines_at(sample_x)
+            assert lines is not None and lines[0].startswith("剩余 ")
             assert any("AFP" in line for line in lines)
+            hover_x = round(five._gutter + sample_x)
             five.event_generate(
-                "<Motion>", x=five._gutter + 10, y=20,
-                rootx=five.winfo_rootx() + five._gutter + 10,
+                "<Motion>", x=hover_x, y=20,
+                rootx=five.winfo_rootx() + hover_x,
                 rooty=five.winfo_rooty() + 20,
             )
             assert five._tooltip is not None and five._tooltip.winfo_exists()
@@ -222,16 +226,16 @@ def main():
             assert len(tables) == 1
             table = tables[0]
             columns = table_columns(table)
-            assert columns == ("time", "percent", "absolute")
+            assert columns == ("time", "remaining", "percent", "absolute")
             headings = {key: table.heading(key)["text"] for key in columns}
             assert headings["absolute"] == "绝对值（AFP）"
             rows = table.get_children()
-            assert len(rows) == len(five_geo.rows)
+            assert len(rows) == five_geo.sample_count
             first_values = table.item(rows[0])["values"]
             assert str(first_values[1]).endswith("%")
-            assert "/" in str(first_values[2])
+            assert "/" in str(first_values[3])
             # The table keeps the same newest-first order as the geometry.
-            assert first_values[1] == f"{five_geo.rows[0].used_percent:.1f}%"
+            assert first_values[2] == f"{five_geo.latest.used_percent:.1f}%"
             button(window, HISTORY_TABLE_COLLAPSE).invoke()
             pump(app)
             assert treeviews(window) == []
@@ -246,12 +250,12 @@ def main():
             assert all(not g.has_absolute
                        for g in history.geometries.values())
             five = history.charts["five_hour"]
-            lines = five.tooltip_lines_at(0.0)
+            lines = five.tooltip_lines_at(history.geometries["five_hour"].sample_xs[-1])
             assert len(lines) == 2 and all("AFP" not in line for line in lines)
             button(window, HISTORY_TABLE_TITLE).invoke()
             pump(app)
             table = treeviews(window)[0]
-            assert table_columns(table) == ("time", "percent")
+            assert table_columns(table) == ("time", "remaining", "percent")
             button(window, HISTORY_TABLE_COLLAPSE).invoke()
             pump(app)
 
@@ -263,7 +267,7 @@ def main():
             ),)
             app._render_state(state_with(thin_entries))
             pump(app)
-            assert tuple(history.charts) == WINDOW_ORDER
+            assert tuple(history.charts) == ("five_hour",)
             thin_chart = history.charts["five_hour"]
             assert history.geometries["five_hour"].empty_reason == "thin"
             assert len(thin_chart.find_withtag("series")) == 0
@@ -293,9 +297,10 @@ def main():
             )
             app._render_state(no_data_state)
             pump(app)
-            assert "monthly" not in history.charts
-            assert "five_hour" in history.charts
-            assert HISTORY_EMPTY_NO_DATA in label_texts(window)
+            history.kind_selector.current(2)
+            history._select_kind(None)
+            assert history.charts == {}
+            assert "所选时段没有这个周期的记录。" in label_texts(window)
 
             # No snapshot at all: one empty card, zero charts, shared copy.
             app._render_state(MonitorViewState(status="unconfigured"))

@@ -49,18 +49,24 @@ import Quartz
 PAGE_INSET = 24
 CARD_INSET = 12        # settings cards; details uses PAGE_INSET
 GUTTER = 12
+CARD_PAD = 14
+BENTO_GAP = 10
 GROUP_GAP = 16
 ROW_GAP = 8
 LABEL_GAP = 4
 
-RADIUS_CARD = 10
-RADIUS_FIELD = 6
+RADIUS_CARD = 12
+RADIUS_HUD = 16
+RADIUS_ISLAND = 16
+RADIUS_BENTO = 12
+RADIUS_FIELD = 7
 # Apple's continuous corner (the "squircle"): the same radius reads visibly
 # softer than a circular arc, and it is the shape every system panel uses.
 CORNER_CURVE = Quartz.kCACornerCurveContinuous
 
-FIELD_HEIGHT = 28
+FIELD_HEIGHT = 32
 WELL_PAD_X = 9
+NUMERIC_FIELD_WIDTH = 96
 BUTTON_HEIGHT = 32
 SEAM_HEIGHT = 1
 
@@ -106,6 +112,16 @@ TONE_VALUES = {
     "warning": ((0.48, 0.29, 0.02), (1.0, 0.72, 0.37)),
     "error": ((0.66, 0.12, 0.09), (1.0, 0.62, 0.62)),
     "info": ((0.0, 0.30, 0.63), (0.52, 0.76, 1.0)),
+    "subagent": ((0.38, 0.16, 0.66), (0.81, 0.70, 1.00)),
+}
+
+# Pay-as-you-go semantic palette (every pair clears WCAG >= 4.5:1 on both cards/pages).
+METERED_TONE_VALUES = {
+    "cost_official": ((0.00, 0.30, 0.63), (0.52, 0.76, 1.00)),
+    "cost_estimate": ((0.52, 0.27, 0.00), (1.00, 0.74, 0.32)),
+    "token_cache": ((0.05, 0.38, 0.20), (0.38, 0.85, 0.56)),
+    "token_reasoning": ((0.38, 0.16, 0.66), (0.81, 0.70, 1.00)),
+    "points": ((0.00, 0.37, 0.42), (0.38, 0.84, 0.90)),
 }
 
 # The surfaces each tone is written on, as measured from rasterized captures:
@@ -143,7 +159,8 @@ CARD = dynamic("card", A.NSColor.controlBackgroundColor(),
 # Input wells recess instead: they sit inside a card, and textBackgroundColor is
 # the dark recess (0.119 under a 0.274 card) but pure white in light, which is
 # exactly the card color -- an invisible field. Light uses a flat near-white.
-FIELD = dynamic("field", _gray(0.957), A.NSColor.textBackgroundColor())
+FIELD = dynamic("field", _gray(0.976), A.NSColor.textBackgroundColor())
+FIELD_OUTLINE = dynamic("field-outline", _gray(0.55), _gray(0.48))
 PAGE = A.NSColor.windowBackgroundColor()
 
 _TONES = {
@@ -152,6 +169,163 @@ _TONES = {
                   A.NSColor.colorWithSRGBRed_green_blue_alpha_(*dark, 1))
     for role, (light, dark) in TONE_VALUES.items()
 }
+_METERED_TONES = {
+    role: dynamic("metered." + role,
+                  A.NSColor.colorWithSRGBRed_green_blue_alpha_(*light, 1),
+                  A.NSColor.colorWithSRGBRed_green_blue_alpha_(*dark, 1))
+    for role, (light, dark) in METERED_TONE_VALUES.items()
+}
+_METERED_TINTS = {
+    role: dynamic("metered.tint." + role,
+                  A.NSColor.colorWithSRGBRed_green_blue_alpha_(*light, 0.11),
+                  A.NSColor.colorWithSRGBRed_green_blue_alpha_(*dark, 0.18))
+    for role, (light, dark) in METERED_TONE_VALUES.items()
+}
+
+# Soft tinted fills for status pills, alert banners, and highlighted Bento slots.
+TONE_TINT_VALUES = {
+    "ok": ((0.08, 0.54, 0.24, 0.11), (0.20, 0.83, 0.45, 0.18)),
+    "warning": ((0.72, 0.40, 0.02, 0.11), (0.98, 0.72, 0.24, 0.18)),
+    "error": ((0.76, 0.16, 0.12, 0.11), (0.98, 0.45, 0.45, 0.18)),
+    "info": ((0.0, 0.48, 1.0, 0.10), (0.38, 0.68, 1.0, 0.18)),
+    "subagent": ((0.44, 0.22, 0.76, 0.10), (0.72, 0.56, 1.00, 0.18)),
+    "neutral": ((0.0, 0.48, 1.0, 0.10), (0.38, 0.68, 1.0, 0.16)),
+}
+TONE_DOT_VALUES = {
+    "ok": ((0.14, 0.54, 0.24), (0.20, 0.83, 0.60)),
+    "warning": ((0.85, 0.47, 0.02), (0.98, 0.75, 0.14)),
+    "error": ((0.86, 0.15, 0.15), (0.97, 0.44, 0.44)),
+    "info": ((0.0, 0.48, 1.0), (0.25, 0.61, 1.0)),
+    "subagent": ((0.48, 0.24, 0.80), (0.78, 0.64, 1.00)),
+    "neutral": ((0.0, 0.48, 1.0), (0.25, 0.61, 1.0)),
+}
+SUBAGENT_RAIL = dynamic(
+    "subagent-rail",
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.42, 0.22, 0.72, 0.36),
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.78, 0.66, 1.00, 0.42),
+)
+_TONE_TINTS = {
+    role: dynamic("tone-tint-" + role,
+                  A.NSColor.colorWithSRGBRed_green_blue_alpha_(*light),
+                  A.NSColor.colorWithSRGBRed_green_blue_alpha_(*dark))
+    for role, (light, dark) in TONE_TINT_VALUES.items()
+}
+_TONE_DOTS = {
+    role: dynamic("tone-dot-" + role,
+                  A.NSColor.colorWithSRGBRed_green_blue_alpha_(*light, 1),
+                  A.NSColor.colorWithSRGBRed_green_blue_alpha_(*dark, 1))
+    for role, (light, dark) in TONE_DOT_VALUES.items()
+}
+HEADROOM_START_VALUES = {
+    "abundant": ((0.09, 0.64, 0.29), (0.13, 0.77, 0.37)),
+    "steady": ((0.00, 0.40, 0.90), (0.15, 0.52, 0.96)),
+    "tight": ((0.85, 0.47, 0.02), (0.96, 0.62, 0.04)),
+    "critical": ((0.86, 0.15, 0.15), (0.94, 0.27, 0.27)),
+}
+HEADROOM_END_VALUES = {
+    "abundant": ((0.20, 0.78, 0.35), (0.29, 0.87, 0.50)),
+    "steady": ((0.23, 0.61, 1.00), (0.41, 0.71, 1.00)),
+    "tight": ((0.96, 0.62, 0.04), (0.99, 0.83, 0.30)),
+    "critical": ((0.98, 0.45, 0.09), (0.98, 0.57, 0.24)),
+}
+_HEADROOM_START = {
+    level: dynamic("headroom-start-" + level,
+                   A.NSColor.colorWithSRGBRed_green_blue_alpha_(*light, 1),
+                   A.NSColor.colorWithSRGBRed_green_blue_alpha_(*dark, 1))
+    for level, (light, dark) in HEADROOM_START_VALUES.items()
+}
+_HEADROOM_END = {
+    level: dynamic("headroom-end-" + level,
+                   A.NSColor.colorWithSRGBRed_green_blue_alpha_(*light, 1),
+                   A.NSColor.colorWithSRGBRed_green_blue_alpha_(*dark, 1))
+    for level, (light, dark) in HEADROOM_END_VALUES.items()
+}
+HEADROOM_TICK = dynamic(
+    "headroom-tick",
+    _gray(0.0, 0.16),
+    _gray(1.0, 0.18),
+)
+HEADROOM_THRESHOLD = dynamic(
+    "headroom-threshold",
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.76, 0.38, 0.04, 0.68),
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(1.00, 0.72, 0.37, 0.74),
+)
+HEADROOM_THRESHOLD_ACTIVE = dynamic(
+    "headroom-threshold-active",
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.78, 0.15, 0.12, 0.78),
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(1.00, 0.52, 0.52, 0.82),
+)
+HEADROOM_TIP = dynamic(
+    "headroom-tip",
+    _gray(1.0, 0.80),
+    _gray(1.0, 0.84),
+)
+RING_TRACK = dynamic(
+    "ring-track",
+    _gray(0.0, 0.09),
+    _gray(1.0, 0.13),
+)
+DEPLETED_TRACK = dynamic(
+    "depleted-track",
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.76, 0.16, 0.12, 0.12),
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.98, 0.45, 0.45, 0.19),
+)
+DEPLETED_TRACK_BORDER = dynamic(
+    "depleted-track-border",
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.76, 0.16, 0.12, 0.36),
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.98, 0.45, 0.45, 0.48),
+)
+CARD_BORDER = dynamic(
+    "card-border",
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.0, 0.0, 0.0, 0.08),
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(1.0, 1.0, 1.0, 0.11),
+)
+HUD_BORDER = dynamic(
+    "hud-border",
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.0, 0.0, 0.0, 0.10),
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(1.0, 1.0, 1.0, 0.15),
+)
+HUD_SLOT = dynamic(
+    "hud-slot",
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(1.0, 1.0, 1.0, 0.52),
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(1.0, 1.0, 1.0, 0.065),
+)
+HUD_SLOT_ACTIVE = dynamic(
+    "hud-slot-active",
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(1.0, 1.0, 1.0, 0.84),
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(1.0, 1.0, 1.0, 0.12),
+)
+HOVER_PILL = dynamic(
+    "hover-pill",
+    _gray(0.0, 0.07),
+    _gray(1.0, 0.12),
+)
+WELL_INSET = dynamic(
+    "well-inset",
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.0, 0.0, 0.0, 0.038),
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.0, 0.0, 0.0, 0.24),
+)
+PRIMARY_BTN = dynamic(
+    "primary-btn",
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.0, 0.42, 0.88, 1.0),
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.03, 0.44, 0.88, 1.0),
+)
+PRIMARY_BTN_DISABLED = dynamic(
+    "primary-btn-disabled",
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.0, 0.42, 0.88, 0.42),
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.03, 0.44, 0.88, 0.42),
+)
+ISLAND_SURFACE = dynamic(
+    "island-surface",
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.98, 0.98, 0.99, 0.92),
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.14, 0.14, 0.16, 0.92),
+)
+ISLAND_BORDER = dynamic(
+    "island-border",
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.0, 0.0, 0.0, 0.12),
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(1.0, 1.0, 1.0, 0.16),
+)
+CLEAR = A.NSColor.clearColor()
 
 # --- History chart tokens ------------------------------------------------------
 # The series stroke reuses tone("info") -- no new registration: that pair
@@ -180,7 +354,16 @@ _WEIGHTS = {
 
 # Corner radius per surface role. Page and seam fill a whole window band, so
 # rounding them would clip the window's own edges.
-_RADII = {"card": RADIUS_CARD, "field": RADIUS_FIELD, "page": 0, "seam": 0}
+_RADII = {
+    "card": RADIUS_CARD,
+    "field": RADIUS_FIELD,
+    "slot": RADIUS_BENTO,
+    "slot-active": RADIUS_BENTO,
+    "well-inset": RADIUS_FIELD + 2,
+    "island": RADIUS_ISLAND,
+    "page": 0,
+    "seam": 0,
+}
 
 
 def is_dark(appearance):
@@ -193,6 +376,32 @@ def is_dark(appearance):
 def tone(role):
     """Status tone as a dynamic color: assign it once, it follows the system."""
     return _TONES[role]
+
+
+def metered_tone(role):
+    """Dynamic color for pay-as-you-go cost, token, and points semantics."""
+    return _METERED_TONES[role]
+
+
+def metered_tint(role):
+    """Soft dynamic tint matching a metered semantic tone."""
+    return _METERED_TINTS[role]
+
+
+def tone_tint(role):
+    """Soft tinted fill matching a semantic tone."""
+    return _TONE_TINTS.get(role, _TONE_TINTS["neutral"])
+
+
+def tone_dot(role):
+    """Vibrant dot / ring-accent color matching a semantic tone."""
+    return _TONE_DOTS.get(role, _TONE_DOTS["neutral"])
+
+
+def headroom_colors(level):
+    """Gradient ``(start, end)`` dynamic colors for a visual headroom level."""
+    key = level if level in _HEADROOM_START else "steady"
+    return _HEADROOM_START[key], _HEADROOM_END[key]
 
 
 # --- Type ramp ---------------------------------------------------------------
@@ -286,16 +495,59 @@ def role_size(role):
     return ROLES[role][0]
 
 
-class SurfaceView(A.NSView):
-    """A rounded, borderless panel: the inset-grouped card the shell draws with.
+def _surface_fill_color(role):
+    if role == "seam":
+        return SEPARATOR
+    if role == "field":
+        return FIELD
+    if role == "page":
+        return PAGE
+    if role == "slot":
+        return HUD_SLOT
+    if role == "slot-active":
+        return HUD_SLOT_ACTIVE
+    if role == "well-inset":
+        return WELL_INSET
+    if role == "island":
+        return ISLAND_SURFACE
+    if role == "clear":
+        return CLEAR
+    if role and role.startswith("metered-"):
+        sub = role[len("metered-"):]
+        if sub.endswith("-tint"):
+            return metered_tint(sub[:-5])
+        if sub in _METERED_TONES:
+            return metered_tone(sub)
+    if role and role.endswith("-tint"):
+        return tone_tint(role[:-5])
+    if role and role.endswith("-dot"):
+        return tone_dot(role[:-4])
+    return CARD
 
-    Cards carry no stroke. Depth comes from the fill being raised above the page
-    plus the continuous corner, matching System Settings. The only line the
-    shell draws at all is the 1pt seam under the action bar.
-    """
+
+def _surface_border_color(role):
+    if role == "hairline":
+        return CARD_BORDER
+    if role == "hud":
+        return HUD_BORDER
+    if role == "island":
+        return ISLAND_BORDER
+    if role == "accent":
+        return ACCENT
+    if role == "seam":
+        return SEPARATOR
+    if role in _TONES or role == "neutral":
+        return tone_dot(role)
+    return None
+
+
+class SurfaceView(A.NSView):
+    """A rounded panel: the inset-grouped / Bento card the shell draws with."""
 
     fill = "card"
     corner = None
+    border_role = None
+    border_width = 1.0
 
     def isFlipped(self):
         return True
@@ -312,11 +564,22 @@ class SurfaceView(A.NSView):
         # appearance current, so CGColor() resolves to the right half of each
         # pair. viewDidChangeEffectiveAppearance below re-runs this on a switch.
         layer = self.layer()
-        color = {"seam": SEPARATOR, "field": FIELD, "page": PAGE}.get(self.fill, CARD)
+        color = _surface_fill_color(self.fill)
         layer.setBackgroundColor_(color.CGColor())
-        layer.setCornerRadius_(self.corner if self.corner is not None
-                               else _RADII[self.fill])
+        if self.corner == "pill":
+            radius = self.bounds().size.height / 2.0
+        elif self.corner is not None:
+            radius = self.corner
+        else:
+            radius = _RADII.get(self.fill, RADIUS_CARD)
+        layer.setCornerRadius_(radius)
         layer.setCornerCurve_(CORNER_CURVE)
+        border_color = _surface_border_color(self.border_role)
+        if border_color is not None and self.border_width > 0:
+            layer.setBorderWidth_(self.border_width)
+            layer.setBorderColor_(border_color.CGColor())
+        else:
+            layer.setBorderWidth_(0.0)
 
     def viewDidChangeEffectiveAppearance(self):
         # Re-resolve the stored CGColor for the new appearance. AppKit runs
@@ -325,7 +588,8 @@ class SurfaceView(A.NSView):
         A.NSView.viewDidChangeEffectiveAppearance(self)
 
 
-def surface(parent, x, y, width, height, fill="card", corner=None, behind=True, cls=None):
+def surface(parent, x, y, width, height, fill="card", corner=None, behind=True,
+            cls=None, border=None, border_width=1.0):
     """Add a surface panel at ``x, y``.
 
     ``behind=True`` (the default) pushes the panel under every sibling, which is
@@ -338,6 +602,8 @@ def surface(parent, x, y, width, height, fill="card", corner=None, behind=True, 
     view.setWantsLayer_(True)
     view.fill = fill
     view.corner = corner
+    view.border_role = border
+    view.border_width = border_width
     if behind:
         parent.addSubview_positioned_relativeTo_(view, A.NSWindowBelow, None)
     else:

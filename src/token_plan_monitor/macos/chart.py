@@ -35,8 +35,10 @@ from ..presentation import (
     history_chart_accessibility,
     history_table_time,
     history_threshold_label,
+    remaining_percent,
     history_tooltip_lines,
 )
+from . import motion as M
 from . import theme as T
 
 # Role -> dynamic color. Resolved inside updateLayer, never at build time.
@@ -111,7 +113,11 @@ class ChartView(A.NSView):
         self.geometry = None
         self.unit_label = ""
         self._color_layers = []   # (layer, role) pairs re-resolved on appearance
+        self._series_layers = []
+        self._area_layers = []
+        self._endpoint_layers = []
         self._crosshair = None
+        self._last_crosshair_x = None
         self._tooltip = None
         self._tooltip_sample = None
         self._tooltip_plot_width = None
@@ -120,7 +126,7 @@ class ChartView(A.NSView):
 
     # --- construction --------------------------------------------------------
 
-    def set_chart(self, geometry: ChartGeometry, unit_label: str) -> None:
+    def set_chart(self, geometry: ChartGeometry, unit_label: str, *, animate: bool = False) -> None:
         self.geometry = geometry
         self.unit_label = unit_label
         for layer in list(self.layer().sublayers() or []):
@@ -128,7 +134,11 @@ class ChartView(A.NSView):
         for view in list(self.subviews()):
             view.removeFromSuperview()
         self._color_layers = []
+        self._series_layers = []
+        self._area_layers = []
+        self._endpoint_layers = []
         self._crosshair = None
+        self._last_crosshair_x = None
         self._tooltip = None
         self._tooltip_sample = None
         self._tooltip_plot_width = None
@@ -139,6 +149,15 @@ class ChartView(A.NSView):
             self._build_labels()
         finally:
             Quartz.CATransaction.commit()
+        if animate and not M.prefers_reduced_motion():
+            for line in self._series_layers:
+                M.animate_stroke_draw(line, 0.0, 1.0, duration=M.DUR_DATA, key="motion.chart-draw")
+            for area in self._area_layers:
+                M.animate_scalar(area, "opacity", 0.0, 1.0, M.DUR_MOVE,
+                                 M.curve_enter(), delay=0.05, key="motion.chart-area")
+            for endpoint in self._endpoint_layers:
+                M.animate_entrance(endpoint, from_scale=0.6, fade=True,
+                                   duration=M.DUR_STANDARD, key="motion.chart-endpoint")
         self.setAccessibilityElement_(True)
         self.setAccessibilityRole_(A.NSAccessibilityImageRole)
         self.setAccessibilityLabel_(
@@ -182,6 +201,7 @@ class ChartView(A.NSView):
             area.setFillColor_(T.CHART_AREA.CGColor())
             area.setStrokeColor_(None)
             self._add_layer(area, "area", f"area-{index}")
+            self._area_layers.append(area)
             line = Quartz.CAShapeLayer.alloc().init()
             line.setPath_(path)
             line.setLineWidth_(2)
@@ -190,6 +210,7 @@ class ChartView(A.NSView):
             line.setStrokeColor_(T.tone("info").CGColor())
             line.setFillColor_(None)
             self._add_layer(line, "series", f"series-{index}")
+            self._series_layers.append(line)
         # Alert threshold: a dashed reference line (dashes read "threshold",
         # which is exactly what it is -- the solid grid never dashes).
         threshold = Quartz.CAShapeLayer.alloc().init()
@@ -212,15 +233,17 @@ class ChartView(A.NSView):
         if geometry.latest is not None:
             x = Y_AXIS_WIDTH + x_scale(
                 geometry.latest.queried_at, geometry.range_start, geometry.range_end, plot_width)
-            y = y_scale(geometry.latest.used_percent, plot_height)
+            y = y_scale(remaining_percent(geometry.latest.used_percent), plot_height)
             ring = Quartz.CALayer.alloc().init()
             ring.setFrame_(_rect(x - 6, y - 6, 12, 12))
             ring.setCornerRadius_(6)
             self._add_layer(ring, "ring", "endpoint-ring")
+            self._endpoint_layers.append(ring)
             dot = Quartz.CALayer.alloc().init()
             dot.setFrame_(_rect(x - 4, y - 4, 8, 8))
             dot.setCornerRadius_(4)
             self._add_layer(dot, "series-fill", "endpoint")
+            self._endpoint_layers.append(dot)
         # Crosshair: hidden until hover; the whole plot width is the hit target.
         crosshair = Quartz.CALayer.alloc().init()
         crosshair.setFrame_(_rect(Y_AXIS_WIDTH, 0, 1, plot_height))
@@ -259,7 +282,7 @@ class ChartView(A.NSView):
             _axis_label(self, HISTORY_RESET_LABEL, left, plot_height - caption_height - 2,
                         width, align="right", name=f"reset-caption-{index}")
         # Threshold label: text wears a text token, never the series color.
-        text = history_threshold_label(geometry.threshold_used_percent)
+        text = history_threshold_label(geometry.threshold_percent)
         font = T.label_font(role="caption", numeric=True)
         width = _text_width(text, font) + 4
         left = max(Y_AXIS_WIDTH, view_width - width - 2)
@@ -267,12 +290,13 @@ class ChartView(A.NSView):
         _axis_label(self, text, left, top, width, align="right", name="threshold-label")
         # The single direct value label: the latest sample, beside its dot.
         if geometry.latest is not None:
-            text = f"{geometry.latest.used_percent:.1f}%"
+            remaining = remaining_percent(geometry.latest.used_percent)
+            text = f"{remaining:.1f}%"
             font = T.label_font(role="caption", bold=True, numeric=True)
             width = _text_width(text, font) + 4
             x = Y_AXIS_WIDTH + x_scale(
                 geometry.latest.queried_at, geometry.range_start, geometry.range_end, plot_width)
-            y = y_scale(geometry.latest.used_percent, plot_height)
+            y = y_scale(remaining, plot_height)
             left = x + 8 if x + 8 + width <= view_width else max(Y_AXIS_WIDTH, x - width - 8)
             # Above the dot, never centered on the line it names; a dot at the
             # very top flips the label below instead of clipping it.
@@ -306,7 +330,10 @@ class ChartView(A.NSView):
             self.removeTrackingArea_(self._tracking_area)
         self._tracking_area = A.NSTrackingArea.alloc().initWithRect_options_owner_userInfo_(
             self.bounds(),
-            A.NSTrackingMouseMoved | A.NSTrackingActiveInKeyWindow | A.NSTrackingInVisibleRect,
+            A.NSTrackingMouseEnteredAndExited
+            | A.NSTrackingMouseMoved
+            | A.NSTrackingActiveInKeyWindow
+            | A.NSTrackingInVisibleRect,
             self, None)
         self.addTrackingArea_(self._tracking_area)
         super(ChartView, self).updateTrackingAreas()
@@ -346,8 +373,22 @@ class ChartView(A.NSView):
         plot_width = self._plot_width()
         crosshair_x = Y_AXIS_WIDTH + x_scale(
             sample.queried_at, self.geometry.range_start, self.geometry.range_end, plot_width)
-        self._crosshair.setFrame_(_rect(crosshair_x, 0, 1, self.geometry.plot_height))
-        self._crosshair.setHidden_(False)
+        was_open = self._tooltip is not None
+        old_crosshair_x = self._last_crosshair_x
+        Quartz.CATransaction.begin()
+        Quartz.CATransaction.setDisableActions_(True)
+        try:
+            self._crosshair.setFrame_(_rect(crosshair_x, 0, 1, self.geometry.plot_height))
+            self._crosshair.setHidden_(False)
+        finally:
+            Quartz.CATransaction.commit()
+        if (was_open and old_crosshair_x is not None
+                and abs(crosshair_x - old_crosshair_x) > 0.5
+                and not M.prefers_reduced_motion()):
+            M.animate_scalar(self._crosshair, "position.x",
+                             old_crosshair_x + 0.5, crosshair_x + 0.5,
+                             0.07, M.curve_enter(), key="motion.crosshair")
+        self._last_crosshair_x = crosshair_x
         if (self._tooltip is not None and sample == self._tooltip_sample
                 and plot_width == self._tooltip_plot_width):
             # Same snapped sample at the same width: the panel already shows
@@ -367,8 +408,9 @@ class ChartView(A.NSView):
         if left + width > self.frame().size.width - 4:
             left = crosshair_x - width - 8
         left = max(4.0, left)
-        panel = T.surface(self, left, 4, width, height, fill="field",
-                          corner=T.RADIUS_FIELD, behind=False)
+        panel = T.surface(self, left, 4, width, height, fill="card",
+                          corner=T.RADIUS_FIELD, behind=False,
+                          border="hairline", border_width=1.0)
         panel.setIdentifier_("chart-tooltip")
         y = pad_y
         for index, (text, font) in enumerate(zip(lines, fonts)):
@@ -378,6 +420,11 @@ class ChartView(A.NSView):
             view.setFrame_(_rect(pad_x, y, width - 2 * pad_x, heights[index]))
             panel.addSubview_(view)
             y += heights[index] + gap
+        if not was_open:
+            anchor_x = 0.0 if left > crosshair_x else 1.0
+            M.animate_entrance(M.ensure_layer(panel), from_scale=0.96, fade=True,
+                               duration=M.DUR_PRESS, anchor=(anchor_x, 0.25),
+                               key="motion.tooltip")
         self._tooltip = panel
         self._tooltip_sample = sample
         self._tooltip_plot_width = plot_width
@@ -385,6 +432,7 @@ class ChartView(A.NSView):
     def hide_tooltip(self) -> None:
         if self._crosshair is not None:
             self._crosshair.setHidden_(True)
+        self._last_crosshair_x = None
         self._remove_tooltip()
 
     def _remove_tooltip(self):
@@ -421,6 +469,8 @@ class HistoryTableDataSource(F.NSObject):
         key = str(column.identifier())
         if key == "time":
             return history_table_time(entry.queried_at)
+        if key == "remaining":
+            return f"{remaining_percent(entry.used_percent):.1f}%"
         if key == "percent":
             return f"{entry.used_percent:.1f}%"
         if key == "absolute":

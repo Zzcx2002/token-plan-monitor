@@ -1,9 +1,10 @@
+import json
 import threading
 import time
 import pytest
 from datetime import UTC, datetime, timedelta
 
-from token_plan_monitor.history import HistoryEntry, account_fingerprint, entry_from_snapshot
+from token_plan_monitor.history import HistoryEntry, QuotaSource, account_fingerprint, entry_from_snapshot
 from token_plan_monitor.models import (
     AlertSettings,
     CacheError,
@@ -17,7 +18,11 @@ from token_plan_monitor.models import (
     UsageSnapshot,
 )
 from token_plan_monitor.monitor import UsageMonitor
+from token_plan_monitor.settings_rules import account_query_result
 from token_plan_monitor.storage import Storage
+
+
+SOURCE = QuotaSource("volcengine", "cn-beijing", account_fingerprint("AKLT-a"))
 
 
 class FakeKeyring:
@@ -68,7 +73,7 @@ def test_successful_refresh_updates_and_persists_snapshot(tmp_path):
         monitor.start()
         wait_for(lambda: monitor.get_state().status == "ok")
         assert monitor.get_state().snapshot.plan_name == "Agent Plan Large"
-        assert storage.load_snapshot().plan_name == "Agent Plan Large"
+        assert storage.load_snapshot(SOURCE).plan_name == "Agent Plan Large"
     finally:
         monitor.stop()
 
@@ -161,13 +166,16 @@ def test_settings_revision_discards_old_credential_result(tmp_path):
     try:
         monitor.start()
         assert entered.wait(2)
-        monitor.update_configuration(Settings(), Credentials("AKLT-b", "new-secret"))
+        receipt = monitor.update_configuration(Settings(), Credentials("AKLT-b", "new-secret"), query=True)
+        assert account_query_result(monitor.get_state(), receipt) is None
         release.set()
         wait_for(
             lambda: monitor.get_state().snapshot is not None
             and monitor.get_state().snapshot.plan_name == "New account"
         )
         assert monitor.get_state().snapshot.plan_name == "New account"
+        assert account_query_result(monitor.get_state(), receipt) == "success"
+        assert monitor.get_state().attempt_id == 1
     finally:
         release.set()
         monitor.stop()
@@ -198,11 +206,13 @@ def test_resaving_identical_settings_keeps_the_in_flight_result(tmp_path):
         # Saving the very same settings mid-query must not bump the revision:
         # the in-flight result was fetched with these exact credentials.
         monitor.update_configuration(Settings(), Credentials("AKLT-a", "secret"))
+        receipt = monitor.update_configuration(Settings(), Credentials("AKLT-a", "secret"), query=True)
         assert monitor.get_state().revision == revision
         release.set()
         wait_for(lambda: monitor.get_state().status == "ok")
         assert monitor.get_state().snapshot.plan_name == "Agent Plan Large"
-        assert storage.load_snapshot().plan_name == "Agent Plan Large"
+        assert account_query_result(monitor.get_state(), receipt) == "success"
+        assert storage.load_snapshot(SOURCE).plan_name == "Agent Plan Large"
         history = storage.load_history("volcengine", account_fingerprint("AKLT-a"))
         assert len(history) == 1
         time.sleep(0.05)
@@ -451,7 +461,7 @@ def test_provider_switch_clears_the_cached_snapshot(tmp_path):
         assert state.provider == "bailian"
         assert state.snapshot is None
         assert state.status == "empty"
-        assert storage.load_snapshot() is None
+        assert storage.load_snapshot(SOURCE) is None
         release.set()
         wait_for(lambda: len(seen) == 2)
         assert seen == ["volcengine", "bailian"]
@@ -472,7 +482,7 @@ def test_resaving_the_same_provider_keeps_the_cached_snapshot(tmp_path):
         wait_for(lambda: monitor.get_state().status == "ok")
         monitor.update_configuration(Settings(), Credentials("AKLT-a", "secret"))
         assert monitor.get_state().snapshot is not None
-        assert storage.load_snapshot() is not None
+        assert storage.load_snapshot(SOURCE) is not None
     finally:
         monitor.stop()
 
@@ -499,7 +509,7 @@ def test_successful_refresh_appends_history_for_the_active_account(tmp_path):
 
 def test_history_append_failure_never_fails_the_refresh(tmp_path):
     class BrokenHistoryStorage(Storage):
-        def append_history(self, entry, provider):
+        def append_history(self, entry, provider, *, region):
             raise CacheError("disk on fire")
 
     keyring = FakeKeyring()
@@ -630,6 +640,51 @@ def test_trends_come_from_history_and_survive_a_failed_refresh(tmp_path):
         monitor.stop()
 
 
+def test_offline_restart_keeps_the_cached_forecast_until_a_fresh_query(tmp_path):
+    storage = configured_storage(tmp_path)
+    queried_at = datetime(2026, 11, 26, 17, tzinfo=UTC)
+    reset_at = queried_at + timedelta(hours=1, minutes=30)
+    expected_exhaustion = queried_at + timedelta(hours=1)
+
+    def observation(at, used_percent):
+        return UsageSnapshot(
+            "agent_plan", at, (QuotaWindow("five_hour", used_percent, reset_at),),
+        )
+
+    cached = observation(queried_at, 80)
+    storage.save_snapshot(cached, SOURCE)
+    for item in (observation(queried_at - timedelta(hours=1), 60), cached):
+        storage.append_history(entry_from_snapshot(item, SOURCE.account), SOURCE.provider)
+
+    online = threading.Event()
+
+    class Client:
+        def query(self):
+            if not online.is_set():
+                raise NetworkError("离线")
+            return observation(expected_exhaustion, 99)
+
+    monitor = UsageMonitor(storage, client_factory=lambda *_: Client(),
+                           clock=lambda: expected_exhaustion)
+    try:
+        monitor.start()
+        wait_for(lambda: monitor.get_state().status == "stale")
+        assert monitor.get_state().snapshot_from_cache
+        cached_trend, = monitor.get_state().trends
+        assert cached_trend.exhausted_at == expected_exhaustion
+        assert cached_trend.resets_before_exhaustion is False
+
+        online.set()
+        monitor.request_refresh()
+        wait_for(lambda: monitor.get_state().status == "ok")
+        assert not monitor.get_state().snapshot_from_cache
+        fresh_trend, = monitor.get_state().trends
+        assert fresh_trend.percent_per_hour == pytest.approx(19.5)
+        assert fresh_trend.exhausted_at == expected_exhaustion + timedelta(hours=1 / 19.5)
+    finally:
+        monitor.stop()
+
+
 def test_history_rows_ride_the_state_filter_account_and_survive_failure(tmp_path):
     storage = configured_storage(tmp_path, "AKLT-a")
     account = account_fingerprint("AKLT-a")
@@ -669,14 +724,14 @@ def test_history_rows_ride_the_state_filter_account_and_survive_failure(tmp_path
         wait_for(lambda: monitor.get_state().status == "stale")
         assert monitor.get_state().history == rows
         monitor.update_configuration(Settings(), Credentials("AKLT-b", "secret"))
-        assert monitor.get_state().history == ()
+        assert {row.account for row in monitor.get_state().history} == {other}
     finally:
         monitor.stop()
 
 
 def test_history_is_seeded_at_startup_before_the_first_refresh(tmp_path):
     storage = configured_storage(tmp_path, "AKLT-a")
-    storage.save_snapshot(snapshot())
+    storage.save_snapshot(snapshot(), SOURCE)
     account = account_fingerprint("AKLT-a")
     storage.append_history(
         HistoryEntry(
@@ -735,10 +790,10 @@ def test_history_read_failure_blanks_rows_but_not_the_refresh(tmp_path):
     class BrokenReadStorage(Storage):
         # The refresh's single read now happens inside append_history; the
         # fallback load_history must fail too for the rows to blank out.
-        def append_history(self, entry, provider):
+        def append_history(self, entry, provider, *, region):
             raise CacheError("disk on fire")
 
-        def load_history(self, provider, account=None, limit=2000):
+        def load_history(self, provider, account=None, limit=2000, *, region):
             raise CacheError("disk on fire")
 
     storage = BrokenReadStorage(tmp_path, FakeKeyring())
@@ -761,7 +816,7 @@ def test_history_read_failure_blanks_rows_but_not_the_refresh(tmp_path):
 
 def test_history_write_failure_still_shows_rows_via_the_read_fallback(tmp_path):
     class WriteOnlyFailureStorage(Storage):
-        def append_history(self, entry, provider):
+        def append_history(self, entry, provider, *, region):
             raise CacheError("disk full")
 
     storage = WriteOnlyFailureStorage(tmp_path, FakeKeyring())
@@ -812,3 +867,238 @@ def test_alert_threshold_reaches_every_view_state(tmp_path):
         assert monitor.get_state().alert_threshold_percent == 45
     finally:
         monitor.stop()
+
+
+def test_switch_during_snapshot_write_then_restart_offline(tmp_path, monkeypatch):
+    storage = configured_storage(tmp_path)
+    staged, release = threading.Event(), threading.Event()
+    original = storage.save_snapshot
+
+    def pause(snapshot, source, *, commit):
+        def while_staged(temporary, target):
+            staged.set()
+            assert release.wait(3)
+            return commit(temporary, target)
+        original(snapshot, source, commit=while_staged)
+
+    monkeypatch.setattr(storage, "save_snapshot", pause)
+    class Client:
+        def __init__(self, settings, credentials):
+            self.provider = settings.provider
+
+        def query(self):
+            if self.provider == "volcengine":
+                return snapshot("Old account")
+            raise NetworkError("offline")
+
+    monitor = UsageMonitor(storage, client_factory=Client)
+    try:
+        monitor.start()
+        assert staged.wait(2)
+        settings, credentials = Settings(provider="bailian"), Credentials("other-ak", "other-sk")
+        storage.save_settings(settings)
+        storage.save_credentials(credentials, settings.provider)
+        monitor.update_configuration(settings, credentials)
+        release.set()
+        wait_for(lambda: monitor.get_state().status == "error")
+        assert storage.load_snapshot(SOURCE) is None
+    finally:
+        release.set()
+        monitor.stop()
+    (tmp_path / "snapshot.json").write_text(json.dumps({"schema_version": 1, "snapshot": snapshot().to_dict()}))
+    restarted = UsageMonitor(storage, client_factory=Client)
+    try:
+        restarted.start()
+        wait_for(lambda: restarted.get_state().status == "error")
+        assert restarted.get_state().snapshot is None
+    finally:
+        restarted.stop()
+
+
+def test_region_switch_and_manual_legacy_assignment_are_isolated(tmp_path):
+    from dataclasses import replace
+
+    storage = configured_storage(tmp_path)
+    sample = replace(snapshot(), queried_at=datetime.now(UTC))
+    entry = entry_from_snapshot(sample, SOURCE.account)
+    legacy = tmp_path / "history" / "volcengine.jsonl"
+    legacy.parent.mkdir()
+    legacy.write_text(entry.to_line() + "\n")
+    raw = legacy.read_bytes()
+    storage.save_snapshot(sample, SOURCE)
+    storage.append_history(entry, SOURCE.provider)
+
+    class Offline:
+        def query(self):
+            raise NetworkError("offline")
+
+    monitor = UsageMonitor(storage, client_factory=lambda *_: Offline())
+    try:
+        monitor.start()
+        wait_for(lambda: monitor.get_state().status == "stale")
+        assert monitor.get_state().unassigned_history == 1
+        monitor.update_configuration(Settings(region="cn-shanghai"), Credentials("AKLT-a", "secret"))
+        wait_for(lambda: monitor.get_state().status == "error")
+        state = monitor.get_state()
+        assert state.snapshot is None and not state.history and not state.trends
+        monitor.assign_legacy_history("cn-shanghai", state.revision)
+        assert monitor.get_state().history == (entry,)
+        assert monitor.get_state().unassigned_history == 0
+        storage.assign_legacy_history(SOURCE, "cn-shanghai")
+        assert storage.load_history(SOURCE.provider, SOURCE.account, region="cn-shanghai") == [entry]
+        assert storage.unassigned_history_count(SOURCE) == 0
+        assert legacy.read_bytes() == raw
+    finally:
+        monitor.stop()
+
+
+def test_interval_change_rearms_idle_deadline_and_refreshes_when_due(tmp_path):
+    storage = configured_storage(tmp_path)
+    storage.save_settings(Settings(refresh_minutes=1440))
+    now = [datetime.now(UTC)]
+    calls = []
+    class Client:
+        def query(self):
+            calls.append(1)
+            return snapshot()
+    monitor = UsageMonitor(storage, client_factory=lambda *_: Client(), clock=lambda: now[0])
+    creds = Credentials("AKLT-a", "secret")
+    try:
+        monitor.start()
+        wait_for(lambda: monitor.get_state().status == "ok")
+        now[0] += timedelta(minutes=2)
+        monitor.update_configuration(Settings(refresh_minutes=5), creds)
+        assert monitor._next_run - time.monotonic() == pytest.approx(180, abs=1)
+        monitor.update_configuration(Settings(refresh_minutes=20), creds)
+        assert monitor._next_run - time.monotonic() == pytest.approx(1080, abs=1)
+        assert len(calls) == 1
+        now[0] += timedelta(minutes=6)
+        monitor.update_configuration(Settings(refresh_minutes=5), creds)
+        wait_for(lambda: len(calls) == 2 and not monitor.get_state().is_refreshing)
+    finally:
+        monitor.stop()
+
+
+def test_publish_is_serialized_and_safe_when_cleared(tmp_path):
+    storage = configured_storage(tmp_path)
+    published = []
+    entered = threading.Event()
+    release = threading.Event()
+
+    def slow_listener(state):
+        if len(published) == 0:
+            entered.set()
+            release.wait(timeout=2.0)
+        published.append(state.revision)
+
+    monitor = UsageMonitor(storage, client_factory=lambda *_: type("C", (), {"query": lambda self: snapshot()})(), on_state=slow_listener)
+    try:
+        with monitor._lock:
+            monitor._state = monitor._state.__class__(revision=0)
+        t1 = threading.Thread(target=monitor._publish)
+        t1.start()
+        assert entered.wait(timeout=2.0)
+        with monitor._lock:
+            monitor._state = monitor._state.__class__(revision=1)
+        t2 = threading.Thread(target=monitor._publish)
+        t2.start()
+        time.sleep(0.05)
+        release.set()
+        t1.join(timeout=2.0)
+        t2.join(timeout=2.0)
+        assert published == [0, 1]
+        monitor.on_state = None
+        monitor._publish()
+    finally:
+        release.set()
+        monitor.stop()
+
+
+def test_start_restarts_after_stop_timeout(tmp_path):
+    storage = configured_storage(tmp_path)
+    in_query = threading.Event()
+    release_query = threading.Event()
+    calls = []
+
+    class SlowClient:
+        def query(self):
+            calls.append(1)
+            in_query.set()
+            release_query.wait(timeout=2.0)
+            return snapshot()
+
+    monitor = UsageMonitor(storage, client_factory=lambda *_: SlowClient())
+    try:
+        monitor.start()
+        assert in_query.wait(timeout=2.0)
+        old_thread = monitor._thread
+        monitor.stop(timeout=0.01)
+        assert old_thread is not None and old_thread.is_alive()
+        release_query.set()
+        old_thread.join(timeout=2.0)
+        assert not old_thread.is_alive()
+        monitor.start()
+        assert monitor._thread is not None and monitor._thread.is_alive()
+        wait_for(lambda: len(calls) >= 2)
+    finally:
+        release_query.set()
+        monitor.stop()
+
+
+def test_client_factory_exception_keeps_monitor_alive_and_clears_refreshing(tmp_path):
+    storage = configured_storage(tmp_path)
+    attempts = {"count": 0}
+
+    def flaky_factory(settings, credentials):
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            raise RuntimeError("boom in factory")
+        return type("C", (), {"query": lambda self: snapshot()})()
+
+    monitor = UsageMonitor(storage, client_factory=flaky_factory)
+    try:
+        monitor.start()
+        wait_for(lambda: monitor.get_state().status == "error" and not monitor.get_state().is_refreshing)
+        assert monitor._thread is not None and monitor._thread.is_alive()
+        monitor.request_refresh()
+        wait_for(lambda: monitor.get_state().status == "ok" and not monitor.get_state().is_refreshing)
+    finally:
+        monitor.stop()
+
+
+def test_trends_overflow_or_failure_does_not_kill_monitor_loop(tmp_path, monkeypatch):
+    storage = configured_storage(tmp_path)
+    now = [datetime(2026, 11, 17, 10, 0, tzinfo=UTC)]
+
+    def exploding_trends(*args, **kwargs):
+        raise OverflowError("date value out of range")
+
+    monkeypatch.setattr("token_plan_monitor.monitor.trends_for_snapshot", exploding_trends)
+    monitor = UsageMonitor(
+        storage,
+        client_factory=lambda *_: type("C", (), {"query": lambda self: snapshot()})(),
+        clock=lambda: now[0],
+    )
+    try:
+        monitor.start()
+        wait_for(lambda: monitor.get_state().status == "ok" and not monitor.get_state().is_refreshing)
+        assert monitor.get_state().trends == ()
+        assert monitor._thread is not None and monitor._thread.is_alive()
+    finally:
+        monitor.stop()
+
+
+def test_compute_trend_handles_extreme_remaining_overflow():
+    from token_plan_monitor.trends import compute_trend
+    from token_plan_monitor.history import HistoryEntry
+    from token_plan_monitor.models import QuotaWindow
+
+    t0 = datetime(2026, 11, 17, 9, 0, tzinfo=UTC)
+    t1 = datetime(2026, 11, 17, 10, 0, tzinfo=UTC)
+    entries = [
+        HistoryEntry(t0, "0" * 12, "agent_plan", (QuotaWindow("five_hour", -1e15),)),
+        HistoryEntry(t1, "0" * 12, "agent_plan", (QuotaWindow("five_hour", -1e15 + 0.02),)),
+    ]
+    trend = compute_trend(entries, "five_hour", t1, t1 + timedelta(hours=4))
+    assert trend.exhausted_at is None
+    assert trend.resets_before_exhaustion is None

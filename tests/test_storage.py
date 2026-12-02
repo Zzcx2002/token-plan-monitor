@@ -1,9 +1,10 @@
 import json
+import sys
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from token_plan_monitor.history import HISTORY_MAX_ROWS, HistoryEntry, account_fingerprint
+from token_plan_monitor.history import HISTORY_MAX_ROWS, HistoryEntry, QuotaSource, account_fingerprint
 from token_plan_monitor.models import (
     DEFAULT_PROVIDER,
     AlertSettings,
@@ -24,6 +25,9 @@ from token_plan_monitor.storage import KEYRING_SERVICE, Storage
 _DEFAULT_SPEC = get_provider(DEFAULT_PROVIDER)
 AK_USERNAME = _DEFAULT_SPEC.access_key_username
 SK_USERNAME = _DEFAULT_SPEC.secret_key_username
+
+
+SOURCE = QuotaSource("volcengine", "cn-beijing", account_fingerprint("AKLT-a"))
 
 
 class FakeKeyring:
@@ -58,17 +62,18 @@ def test_settings_and_snapshot_round_trip(tmp_path):
     storage = Storage(tmp_path, FakeKeyring())
     settings = Settings(region="cn-shanghai", refresh_minutes=30)
     storage.save_settings(settings)
-    storage.save_snapshot(sample_snapshot())
+    storage.save_snapshot(sample_snapshot(), SOURCE)
     assert storage.load_settings() == settings
-    assert storage.load_snapshot() == sample_snapshot()
+    assert storage.load_snapshot(SOURCE) == sample_snapshot()
 
 
 def test_corrupt_or_incompatible_json_falls_back_safely(tmp_path):
     storage = Storage(tmp_path, FakeKeyring())
     storage.config_path.write_text("not json", encoding="utf-8")
-    storage.snapshot_path.write_text("[]", encoding="utf-8")
+    storage.snapshot_path(SOURCE).parent.mkdir(parents=True)
+    storage.snapshot_path(SOURCE).write_text("[]", encoding="utf-8")
     assert storage.load_settings() == Settings()
-    assert storage.load_snapshot() is None
+    assert storage.load_snapshot(SOURCE) is None
     storage.config_path.write_text(
         json.dumps({"schema_version": 99, "settings": {}}), encoding="utf-8"
     )
@@ -78,7 +83,7 @@ def test_corrupt_or_incompatible_json_falls_back_safely(tmp_path):
         encoding="utf-8",
     )
     assert storage.load_settings() == Settings()
-    storage.snapshot_path.write_text(
+    storage.snapshot_path(SOURCE).write_text(
         json.dumps(
             {
                 "schema_version": 1,
@@ -91,7 +96,7 @@ def test_corrupt_or_incompatible_json_falls_back_safely(tmp_path):
         ),
         encoding="utf-8",
     )
-    assert storage.load_snapshot() is None
+    assert storage.load_snapshot(SOURCE) is None
 
 
 def test_legacy_config_without_alert_key_keeps_existing_settings(tmp_path):
@@ -230,14 +235,16 @@ def test_credentials_use_only_authorized_entries_and_never_enter_json(tmp_path):
     credentials = Credentials("AKLT-test", "very-secret")
     storage.save_credentials(credentials)
     storage.save_settings(Settings())
-    storage.save_snapshot(sample_snapshot())
-    assert keyring.values == {
-        (KEYRING_SERVICE, SK_USERNAME): "very-secret",
-        (KEYRING_SERVICE, AK_USERNAME): "AKLT-test",
-    }
+    storage.save_snapshot(sample_snapshot(), SOURCE)
+    if sys.platform == "darwin":
+        assert set(keyring.values) == {(KEYRING_SERVICE, "volcengine_credentials")}
+    else:
+        assert keyring.values == {
+            (KEYRING_SERVICE, SK_USERNAME): "very-secret", (KEYRING_SERVICE, AK_USERNAME): "AKLT-test",
+        }
     assert storage.load_credentials() == credentials
     serialized = storage.config_path.read_text(encoding="utf-8")
-    serialized += storage.snapshot_path.read_text(encoding="utf-8")
+    serialized += storage.snapshot_path(SOURCE).read_text(encoding="utf-8")
     assert "very-secret" not in serialized
     assert "AKLT-test" not in serialized
 
@@ -303,10 +310,10 @@ def test_corrupt_widget_preferences_fall_back_to_defaults(tmp_path):
 
 def test_clear_snapshot_is_idempotent(tmp_path):
     storage = Storage(tmp_path, FakeKeyring())
-    storage.save_snapshot(sample_snapshot())
-    storage.clear_snapshot()
-    storage.clear_snapshot()
-    assert storage.load_snapshot() is None
+    storage.save_snapshot(sample_snapshot(), SOURCE)
+    storage.clear_snapshot(SOURCE)
+    storage.clear_snapshot(SOURCE)
+    assert storage.load_snapshot(SOURCE) is None
 
 
 def test_provider_credentials_are_isolated_in_the_vault(tmp_path):
@@ -322,7 +329,7 @@ def test_provider_credentials_are_isolated_in_the_vault(tmp_path):
     assert storage.load_credentials("bailian") == bailian
 
     # Losing one provider's secret never leaks into the other provider's pair.
-    keyring.values.pop((KEYRING_SERVICE, "volcengine_secret_access_key"))
+    keyring.values.pop((KEYRING_SERVICE, "volcengine_credentials" if sys.platform == "darwin" else SK_USERNAME))
     assert storage.load_credentials("volcengine") is None
     assert storage.load_credentials("bailian") == bailian
 
@@ -331,9 +338,9 @@ def test_provider_secrets_never_reach_the_json_files(tmp_path):
     storage = Storage(tmp_path, FakeKeyring())
     storage.save_credentials(Credentials("LTAI-bailian", "bailian-secret"), "bailian")
     storage.save_settings(Settings(provider="bailian", region="cn-beijing"))
-    storage.save_snapshot(sample_snapshot())
+    storage.save_snapshot(sample_snapshot(), SOURCE)
     serialized = storage.config_path.read_text(encoding="utf-8")
-    serialized += storage.snapshot_path.read_text(encoding="utf-8")
+    serialized += storage.snapshot_path(SOURCE).read_text(encoding="utf-8")
     assert "bailian-secret" not in serialized
     assert "LTAI-bailian" not in serialized
 
@@ -345,11 +352,8 @@ def test_inference_keys_are_isolated_per_provider(tmp_path):
     storage.save_credentials(Credentials("AKLT", "ak-secret"), "volcengine")
     assert storage.load_inference_key("bailian") == "sk-sp-bailian"
     assert storage.load_inference_key("volcengine") is None
-    assert {name for _, name in keyring.values} == {
-        "bailian_inference_api_key",
-        "volcengine_access_key_id",
-        "volcengine_secret_access_key",
-    }
+    expected = {"volcengine_credentials"} if sys.platform == "darwin" else {AK_USERNAME, SK_USERNAME}
+    assert {name for _, name in keyring.values} == expected | {"bailian_inference_api_key"}
     with pytest.raises(ConfigurationError):
         storage.save_inference_key("   ", "bailian")
 
@@ -360,10 +364,10 @@ def test_inference_key_never_reaches_the_json_files(tmp_path):
     storage.save_claude_prefs(
         ClaudeProviderPrefs(model="qwen3.8-max", base_url="https://x/apps/anthropic"), "bailian")
     storage.save_settings(Settings(provider="bailian"))
-    storage.save_snapshot(sample_snapshot())
+    storage.save_snapshot(sample_snapshot(), SOURCE)
     serialized = "".join(
         path.read_text(encoding="utf-8")
-        for path in (storage.config_path, storage.snapshot_path, storage.claude_path))
+        for path in (storage.config_path, storage.snapshot_path(SOURCE), storage.claude_path))
     assert "sk-sp-secret" not in serialized
 
 
@@ -415,7 +419,7 @@ def test_history_append_and_load_round_trip(tmp_path):
     storage = Storage(tmp_path, FakeKeyring())
     entry = history_entry()
     storage.append_history(entry, "volcengine")
-    assert storage.history_path("volcengine") == tmp_path / "history" / "volcengine.jsonl"
+    assert storage.history_path("volcengine") == tmp_path / "history" / "volcengine.cn-beijing.jsonl"
     assert storage.load_history("volcengine") == [entry]
     assert storage.load_history("bailian") == []
     with pytest.raises(ConfigurationError):
@@ -561,3 +565,134 @@ def test_history_io_errors_surface_as_cache_error(tmp_path):
         storage.append_history(history_entry(), "volcengine")
     with pytest.raises(CacheError):
         storage.load_history("volcengine")
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS vault migration")
+def test_failed_mac_pair_rotation_preserves_previous_pair(tmp_path, monkeypatch):
+    ring = FakeKeyring()
+    storage = Storage(tmp_path, ring)
+    old = Credentials("old-ak", "old-sk")
+    ring.values.update({(KEYRING_SERVICE, AK_USERNAME): old.access_key_id,
+                        (KEYRING_SERVICE, SK_USERNAME): old.secret_access_key})
+    assert storage.load_credentials() == old
+    storage.save_credentials(old)
+    def deny(*args):
+        raise RuntimeError("denied")
+    monkeypatch.setattr(ring, "set_password", deny)
+    with pytest.raises(ConfigurationError):
+        storage.save_credentials(Credentials("new-ak", "new-sk"))
+    assert storage.load_credentials() == old
+
+
+def test_concurrent_history_and_window_size_writes(tmp_path):
+    import threading
+    storage = Storage(tmp_path, FakeKeyring())
+    errors = []
+
+    def write_sizes(prefix):
+        try:
+            for i in range(15):
+                storage.save_window_size(f"{prefix}-{i}", (300.0 + i, 400.0))
+        except Exception as exc:
+            errors.append(exc)
+
+    def write_history(offset):
+        try:
+            for i in range(20):
+                entry = history_entry(
+                    minutes=offset * 100 + i,
+                    percent=float((offset + i) % 100),
+                    account=SOURCE.account,
+                )
+                storage.append_history(entry, "volcengine", region="cn-beijing")
+                storage.load_history("volcengine", SOURCE.account, region="cn-beijing")
+        except Exception as exc:
+            errors.append(exc)
+
+    threads = [
+        threading.Thread(target=write_sizes, args=("a",)),
+        threading.Thread(target=write_sizes, args=("b",)),
+        threading.Thread(target=write_history, args=(0,)),
+        threading.Thread(target=write_history, args=(1,)),
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=5.0)
+    assert not errors
+    for prefix in ("a", "b"):
+        for i in range(15):
+            assert storage.load_window_size(f"{prefix}-{i}") == (300.0 + i, 400.0)
+
+
+def test_write_cleans_temp_file_on_non_os_error(tmp_path):
+    storage = Storage(tmp_path, FakeKeyring())
+    with pytest.raises(TypeError):
+        storage._write_json(storage.config_path, {"bad": object()})
+    assert list(tmp_path.glob("*.tmp")) == []
+
+
+def test_non_darwin_refuses_plaintext_keyring(tmp_path, monkeypatch):
+    import keyring
+
+    class PlaintextKeyring:
+        pass
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(keyring, "get_keyring", lambda: PlaintextKeyring())
+    storage = Storage(tmp_path)
+    with pytest.raises(ConfigurationError):
+        storage.save_credentials(Credentials("ak", "sk"))
+    with pytest.raises(ConfigurationError):
+        storage.load_credentials()
+
+
+def test_metered_preferences_degrades_gracefully_and_account_cleanup(tmp_path):
+    from datetime import UTC, datetime
+    from decimal import Decimal
+    from token_plan_monitor.metered_models import (
+        MeteredLedgerEvent,
+        OfficialDailyBill,
+        TokenUsageBreakdown,
+    )
+
+    storage = Storage(tmp_path, FakeKeyring())
+    storage.metered_path.parent.mkdir(parents=True, exist_ok=True)
+    # Malformed top-level field (e.g. non-int schema or broken account entry) must not crash
+    storage.metered_path.write_text('{"schema_version": 1, "accounts": [{"account_id": "bad", "refresh_minutes": "nan"}]}', encoding="utf-8")
+    loaded = storage.load_metered_preferences()
+    assert loaded.accounts == ()
+
+    # Saving bills and events then calling delete_metered_account_data removes all files
+    now = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
+    storage.save_official_bills(
+        "acct-1",
+        [
+            OfficialDailyBill(
+                date="2026-12-01",
+                account_id="acct-1",
+                model="deepseek-chat",
+                usage=TokenUsageBreakdown(10, 5, 0, 0, 0, 1),
+                actual_cost=Decimal("0.1"),
+            )
+        ],
+    )
+    storage.append_metered_event(
+        MeteredLedgerEvent(
+            event_id="ev-1",
+            timestamp=now,
+            account_id="acct-1",
+            provider="deepseek",
+            model="deepseek-chat",
+            usage=TokenUsageBreakdown(10, 5, 0, 0, 0, 1),
+            estimated_cost=Decimal("0.1"),
+            cache_saved_cost=None,
+            currency="CNY",
+        )
+    )
+    assert (storage._metered_bills_dir() / "acct-1.json").is_file()
+    assert list(storage._metered_events_dir().glob("acct-1.*.jsonl"))
+
+    storage.delete_metered_account_data("acct-1")
+    assert not (storage._metered_bills_dir() / "acct-1.json").exists()
+    assert not list(storage._metered_events_dir().glob("acct-1.*.jsonl"))

@@ -10,6 +10,7 @@ touch a real `~/.claude`.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -20,7 +21,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 from urllib.parse import SplitResult, urlsplit
 
-from .models import CacheError, ConfigurationError
+from .models import CacheError, ConfigurationError, PROVIDER_BAILIAN, PROVIDER_VOLCENGINE
 
 ENV_BASE_URL = "ANTHROPIC_BASE_URL"
 ENV_AUTH_TOKEN = "ANTHROPIC_AUTH_TOKEN"
@@ -42,6 +43,10 @@ TIER_KEYS_BY_ALIAS = {
 ALL_TIER_KEYS = (*TIER_KEYS_BY_ALIAS.values(), ENV_SUBAGENT)
 
 ANTHROPIC_PATH = "/apps/anthropic"
+ARK_PLAN_URLS = {
+    "agent_plan": "https://ark.cn-beijing.volces.com/api/plan",
+    "coding_plan": "https://ark.cn-beijing.volces.com/api/coding",
+}
 #: Hosts whose root URL means "the Anthropic endpoint lives under /apps/anthropic".
 _REWRITABLE_HOSTS = ("dashscope", "maas.aliyuncs.com", "token-plan")
 
@@ -100,6 +105,7 @@ class ApplyResult:
     removed_keys: tuple[str, ...]
     preserved_env_keys: int
     created: bool
+    written_digest: str
 
 
 # ----------------------------------------------------------------------
@@ -123,7 +129,9 @@ def url_transport_error(parsed: SplitResult) -> str | None:
     policy: the key never leaves over plaintext HTTP or to a host smuggled in
     through userinfo.
     """
-    if parsed.scheme != "https" and parsed.hostname not in ("localhost", "127.0.0.1"):
+    if parsed.scheme != "https" and not (
+        parsed.scheme == "http" and parsed.hostname in ("localhost", "127.0.0.1")
+    ):
         return "Base URL 必须使用 https（本机调试可用 http://localhost）"
     if "@" in parsed.netloc:
         # Everything before the @ is userinfo, not the host. A URL like
@@ -134,7 +142,34 @@ def url_transport_error(parsed: SplitResult) -> str | None:
     return None
 
 
-def normalize_base_url(raw: str) -> tuple[str, str | None]:
+def provider_for_base_url(base_url: str) -> str | None:
+    """Recognize official hosts while allowing custom proxy URLs."""
+    try:
+        host = urlsplit(base_url).hostname or ""
+    except ValueError:
+        return None
+    if host in {urlsplit(url).hostname for url in ARK_PLAN_URLS.values()}:
+        return PROVIDER_VOLCENGINE
+    if host.endswith((".aliyuncs.com", ".qianwenaiapi.com")) and (
+        host.startswith(("token-plan.", "dashscope.", "dashscope-"))
+        or ".dashscope." in host
+        or ".maas." in host
+    ):
+        return PROVIDER_BAILIAN
+    return None
+
+
+def metered_proxy_anthropic_url(port: int, account_id: str) -> str:
+    """Return the local loopback Anthropic-compatible proxy URL for one metered account."""
+    if isinstance(port, bool) or not isinstance(port, int) or not 1024 <= port <= 65535:
+        raise ConfigurationError("本地代理端口无效")
+    clean = (account_id or "").strip()
+    if not clean:
+        raise ConfigurationError("按量账号 ID 不能为空")
+    return f"http://127.0.0.1:{port}/p/{clean}/anthropic"
+
+
+def normalize_base_url(raw: str, provider: str = "bailian") -> tuple[str, str | None]:
     """Return (anthropic base URL, value it was rewritten from).
 
     Claude Code speaks Anthropic Messages only, so an OpenAI compatible-mode URL
@@ -153,18 +188,32 @@ def normalize_base_url(raw: str) -> tuple[str, str | None]:
         raise ConfigurationError(transport_error)
     if not parsed.netloc:
         raise ConfigurationError("Base URL 缺少主机名")
+    recognized = provider_for_base_url(trimmed)
+    if recognized is not None and recognized != provider:
+        raise ConfigurationError("Base URL 与所选服务商不匹配")
 
+    if (
+        parsed.hostname in ("127.0.0.1", "localhost")
+        and parsed.path.startswith("/p/")
+        and parsed.path.rstrip("/").endswith("/anthropic")
+    ):
+        return trimmed, None
+
+    if provider == "volcengine" and trimmed in ARK_PLAN_URLS.values():
+        return trimmed, None
     if ANTHROPIC_PATH in parsed.path:
         return trimmed, None
 
-    if "/compatible-mode" in parsed.path:
+    if provider == "bailian" and "/compatible-mode" in parsed.path:
         rewritten = re.sub(r"/compatible-mode(/v\d+)?", ANTHROPIC_PATH, trimmed)
         return rewritten.rstrip("/"), raw.strip()
 
-    if parsed.hostname and any(part in parsed.hostname for part in _REWRITABLE_HOSTS):
+    if provider == "bailian" and parsed.hostname and any(part in parsed.hostname for part in _REWRITABLE_HOSTS):
         if parsed.path in ("", "/"):
             return f"{trimmed}{ANTHROPIC_PATH}", raw.strip()
 
+    if provider == "volcengine":
+        raise ConfigurationError("请选择方舟套餐对应的 Anthropic 地址，或填写兼容代理地址")
     raise ConfigurationError(
         f"Claude Code 需要 Anthropic 兼容地址，收到的是 {trimmed}"
         f"；请使用以 {ANTHROPIC_PATH} 结尾的地址"
@@ -282,9 +331,15 @@ def strip_jsonc(text: str) -> str:
             continue
         if char == "/" and nxt == "*":
             index += 2
-            while index < length - 1 and not (text[index] == "*" and text[index + 1] == "/"):
+            closed = False
+            while index < length - 1:
+                if text[index] == "*" and text[index + 1] == "/":
+                    index += 2
+                    closed = True
+                    break
                 index += 1
-            index += 2
+            if not closed:
+                raise ClaudeConfigError("JSON 块注释未闭合（缺少 */）")
             continue
         uncommented.append(char)
         index += 1
@@ -409,7 +464,7 @@ def describe_changes(
     if request.rewritten_from:
         lines.append(f"已把你填写的地址改写为 Anthropic 端点：{request.rewritten_from}")
     if not request.base_url_verified:
-        lines.append("⚠ 该服务商的 Anthropic 兼容端点未经验证，地址可能需要自行修正")
+        lines.append("⚠ 此自定义 Anthropic 地址未经验证，请核对接收推理 Key 的主机")
     if had_comments:
         lines.append("⚠ 原文件含 JSON 注释，重写后注释与键顺序将丢失（写入前会自动备份）")
     lines.append(
@@ -434,14 +489,21 @@ def read_document_at(path: Path) -> tuple[dict[str, Any] | None, bool]:
     content: silently replacing a hand-tuned config with `{}` would be worse
     than doing nothing.
     """
+    document, comments, _ = read_document_version(path)
+    return document, comments
+
+
+def read_document_version(path: Path) -> tuple[dict[str, Any] | None, bool, str]:
+    """Hash the exact bytes reviewed by the user, including JSONC comments."""
     try:
-        text = path.read_text(encoding="utf-8")
+        raw = path.read_bytes()
+        text = raw.decode("utf-8")
     except FileNotFoundError:
-        return None, False
+        return None, False, ""
     except (OSError, UnicodeError) as exc:
         raise ClaudeConfigError(f"无法读取 {path.name}") from exc
     had_comments = strip_jsonc(text) != text
-    return parse_settings_document(text), had_comments
+    return parse_settings_document(text), had_comments, hashlib.sha256(raw).hexdigest()
 
 
 #: Newest app-named backups to keep. Every backup after the first apply holds
@@ -472,18 +534,26 @@ def backup_file(path: Path, now: float) -> Path | None:
     if not path.exists():
         return None
     target = path.with_name(f"{path.name}.bak.{int(now)}")
-    temporary = path.with_name(f"{target.name}.tmp")
+    temporary: Path | None = None
     try:
         payload = path.read_bytes()
-        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        descriptor, temporary_name = tempfile.mkstemp(
+            dir=path.parent, prefix=f"{target.name}.", suffix=".tmp"
+        )
+        temporary = Path(temporary_name)
         with os.fdopen(descriptor, "wb") as handle:
             handle.write(payload)
-        os.chmod(temporary, 0o600)     # the create mode is masked by the umask
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temporary, 0o600)
         os.replace(temporary, target)
         os.chmod(target, 0o600)        # belt and braces, mirroring the writer above
-    except OSError as exc:
-        _discard(temporary)
-        raise ClaudeConfigError(f"无法备份 {path.name}") from exc
+    except BaseException as exc:
+        if temporary is not None:
+            _discard(temporary)
+        if isinstance(exc, OSError):
+            raise ClaudeConfigError(f"无法备份 {path.name}") from exc
+        raise
     _tighten_legacy_backups(path)
     _prune_old_backups(path)
     return target
@@ -528,7 +598,7 @@ def _tighten_legacy_backups(path: Path) -> None:
             pass
 
 
-def write_document_atomic(path: Path, document: Mapping[str, Any]) -> None:
+def write_document_atomic(path: Path, document: Mapping[str, Any]) -> str:
     """Write pretty JSON with owner-only permissions.
 
     The temp name is unique (mkstemp, 0600 from creation): a fixed `.tmp`
@@ -547,9 +617,9 @@ def write_document_atomic(path: Path, document: Mapping[str, Any]) -> None:
                 handle.write(payload)
                 handle.flush()
                 os.fsync(handle.fileno())
+            os.chmod(temporary, 0o600)
             os.replace(temporary, path)
-            # Tighten a pre-existing 0644 file: it is about to hold a token.
-            os.chmod(path, 0o600)
+            return hashlib.sha256(payload).hexdigest()
         except OSError:
             # Cleanup must never replace the real cause with its own error.
             _discard(temporary)
@@ -571,17 +641,30 @@ def apply_request(
     settings_path: Path,
     *,
     clock: Callable[[], float] = time.time,
+    expected_version: str | None = None,
 ) -> ApplyResult:
     """Read → validate → patch → backup → write. Aborts with zero writes on damage."""
-    document, had_comments = read_document_at(settings_path)
+    document, had_comments, digest = read_document_version(settings_path)
+    if expected_version is not None and expected_version != digest:
+        raise ClaudeConfigError("配置已被其他程序修改，请重新查看并确认")
     if document is not None and "env" in document and not isinstance(document["env"], dict):
         # Overwriting a non-object env would discard data we cannot interpret.
         raise ClaudeConfigError("settings.json 的 env 不是 JSON 对象")
     patch = compute_env_patch(request, document)
     created = document is None
-    backup_path = backup_file(settings_path, clock())
     merged = merge_settings(document or {}, patch)
-    write_document_atomic(settings_path, merged)
+    backup_path = None
+    # A confirmed retry can recover after a restart without replacing an
+    # already-correct file or making a backup of the same key again.
+    unchanged = expected_version is not None and document == merged and not had_comments
+    if unchanged and os.name == "posix":
+        try:
+            unchanged = not (settings_path.stat().st_mode & 0o077)
+        except OSError as exc:
+            raise ClaudeConfigError(f"无法检查 {settings_path.name} 的权限") from exc
+    if not unchanged:
+        backup_path = backup_file(settings_path, clock())
+        digest = write_document_atomic(settings_path, merged)
 
     env = merged["env"]
     preserved = len([key for key in env if key not in patch.touched_env_keys])
@@ -592,7 +675,7 @@ def apply_request(
         added_keys=tuple(patch.add_if_absent),
         removed_keys=tuple(patch.remove),
         preserved_env_keys=preserved,
-        created=created,
+        created=created, written_digest=digest,
     )
 
 

@@ -40,9 +40,10 @@ class Monitor(FakeMonitor):
     def request_refresh(self):
         self.refreshes+=1
 
-    def update_configuration(self, settings, credentials):
+    def update_configuration(self, settings, credentials, *, query=False):
         self.saved = (settings, credentials)
         self.configuration_updates += 1
+        return super().update_configuration(settings, credentials, query=query)
 
 
 def descendants(widget):
@@ -51,12 +52,10 @@ def descendants(widget):
         yield from descendants(child)
 
 
-def is_packed(label):
-    # pack_info raises TclError on a forgotten widget instead of returning {}.
-    try:
-        return bool(label.pack_info())
-    except tk.TclError:
-        return False
+def finish_connection(app, monitor):
+    state = monitor.finish_query()
+    app._render_state(state)
+    app._settings_dialog.update_account_query(state)
 
 
 def main():
@@ -82,11 +81,8 @@ def main():
             assert card_title(state) in texts
             for kind in ("five_hour", "weekly", "monthly"):
                 assert WINDOW_LABELS[kind] + "剩余" in joined
-            assert "每周剩余 · 最低" in texts
-            assert sum("· 最低" in text for text in texts) == 1
             assert "75.4%" in texts and "41.8%" in texts and "61.4%" in texts
-            # A snapshot missing the monthly window keeps the third column and
-            # renders an em dash instead of dropping it.
+            # Only returned quota windows appear on the card.
             partial = replace(
                 state,
                 snapshot=replace(
@@ -98,32 +94,27 @@ def main():
             app._render_state(partial)
             partial_texts = [canvas.itemcget(item, "text") for item in canvas.find_all()
                              if canvas.type(item) == "text"]
-            assert "每月剩余" in partial_texts and "—" in partial_texts
+            assert "每月" not in partial_texts and "—" not in partial_texts
             app._render_state(state)
-            app.storage.save_snapshot(state.snapshot)
-            cache_before=app.storage.snapshot_path.read_bytes()
+            from token_plan_monitor.history import QuotaSource
+            source = QuotaSource(state.provider, "cn-beijing", "0" * 12)
+            app.storage.save_snapshot(state.snapshot, source)
+            cache_before=app.storage.snapshot_path(source).read_bytes()
             initial_card=card.window
             initial_popup=app.popup
             initial_position=(card.window.winfo_x(),card.window.winfo_y())
-            app._toggle_details()
             app._render_state(replace(state,is_refreshing=True))
             app._render_state(state)
-            assert app._details_expanded
             app._set_theme("dark",persist=True)
             app.root.after(80,app.root.quit)
             app.root.mainloop()
-            assert app.theme.name=="dark" and app._details_expanded
+            assert app.theme.name=="dark"
             assert app.popup is initial_popup and card.window is initial_card
             assert (card.window.winfo_x(),card.window.winfo_y())==initial_position
             assert app._state.snapshot is state.snapshot
-            assert app.storage.snapshot_path.read_bytes()==cache_before
+            assert app.storage.snapshot_path(source).read_bytes()==cache_before
             assert monitor.refreshes==0 and monitor.configuration_updates==0
-            # Trend captions in the expanded details pane: no trend hides the
-            # label, a normal rate shows the muted caption with absolute units,
-            # exhaustion before reset switches to the warning style, and thin
-            # evidence still gets an honest caption.
-            for row in app.rows.values():
-                assert not is_packed(row["trend"])
+            # Inline summary shows meaningful forecasts without filler trend strings.
             normal = WindowTrend(kind="five_hour", sample_count=6,
                                  span_seconds=10800, percent_per_hour=2.5,
                                  absolute_per_hour=123.4)
@@ -137,24 +128,12 @@ def main():
                                span_seconds=60, percent_per_hour=None)
             trending = replace(state, trends=(normal, exhausting, thin))
             app._render_state(trending)
-            five_hour = app.rows["five_hour"]["trend"]
-            assert is_packed(five_hour)
-            assert "消耗约 2.5%/小时" in five_hour.cget("text")
-            assert "约 123.4 AFP/小时" in five_hour.cget("text")
-            assert five_hour.cget("style") == "CardMuted.TLabel"
-            weekly = app.rows["weekly"]["trend"]
-            assert is_packed(weekly)
+            weekly = app.rows["weekly"]["summary"]
             assert "耗尽" in weekly.cget("text")
             assert weekly.cget("style") == "CardWarning.TLabel"
-            monthly = app.rows["monthly"]["trend"]
-            assert is_packed(monthly)
-            assert monthly.cget("text") == "记录不足，持续使用后可预测"
-            assert monthly.cget("style") == "CardMuted.TLabel"
-            # A later render without trends hides every caption again.
+            assert "记录不足" not in app.rows["monthly"]["summary"].cget("text")
             app._render_state(state)
-            for row in app.rows.values():
-                assert not is_packed(row["trend"])
-            app.open_settings()
+            app.open_settings("preferences")
             app.root.after(80,app.root.quit)
             app.root.mainloop()
             light=next(w for w in descendants(app.settings_window)
@@ -166,7 +145,6 @@ def main():
                         if isinstance(w,ttk.Button) and w.cget("text")=="取消")
             cancel.invoke()
             assert app.theme_mode=="dark" and app.theme.name=="dark"
-            assert app._details_expanded
             with patch("token_plan_monitor.appearance.system_theme",return_value="light"):
                 app._set_theme("system",persist=True)
                 assert app.theme.name=="light"
@@ -223,7 +201,7 @@ def main():
             app.root.after(80, app.root.quit)
             app.root.mainloop()
             buttons = [w for w in descendants(app.settings_window) if isinstance(w, ttk.Button)]
-            save = next(w for w in buttons if w.cget('text') == '保存设置')
+            save = next(w for w in buttons if w.cget('text') == '保存并查询')
             save.invoke()
             app.root.after(80,app.root.quit)
             app.root.mainloop()
@@ -231,23 +209,22 @@ def main():
             assert app._settings_errors["access_key"].cget("text")
             # ttk.Combobox subclasses ttk.Entry in this Tk build; the provider
             # selector must not be mistaken for a credential field.
-            entries = [w for w in descendants(app.settings_window)
-                       if isinstance(w, ttk.Entry) and not isinstance(w, ttk.Combobox)]
-            entries[0].insert(0, 'offline-test-access-key')
-            entries[1].insert(0, 'offline-test-secret')
+            app._settings_entries["access_key"].insert(0, "offline-test-access-key")
+            app._settings_entries["secret_key"].insert(0, "offline-test-secret")
             save.invoke()
             app.root.after(80, app.root.quit)
             app.root.mainloop()
+            assert app.settings_window is not None
+            finish_connection(app, monitor)
             assert app.settings_window is None
             assert monitor.saved[0].refresh_minutes == 15
             assert app.storage.load_credentials().access_key_id == 'offline-test-access-key'
-            # Alert panel: a bad threshold is a field error that keeps the
-            # dialog; a valid one persists and reaches update_configuration.
-            app.open_settings()
+            # Preferences validate and save independently of the account.
+            app.open_settings("preferences")
             app.root.after(80, app.root.quit)
             app.root.mainloop()
             save = next(w for w in descendants(app.settings_window)
-                        if isinstance(w, ttk.Button) and w.cget('text') == '保存设置')
+                        if isinstance(w, ttk.Button) and w.cget('text') == '保存偏好')
             app._settings_entries["alert_threshold"].delete(0, "end")
             app._settings_entries["alert_threshold"].insert(0, "0")
             save.invoke()
@@ -258,6 +235,8 @@ def main():
             app._settings_entries["alert_threshold"].delete(0, "end")
             app._settings_entries["alert_threshold"].insert(0, "25")
             app._settings_alert_reset.set(True)
+            save.invoke()
+            app._settings_dialog.show_page("account")
             # Real provider switch: an unsupported region falls back to the
             # provider default, interval and alert values carry over, and the
             # form shows the new provider's own (empty) vault pair.
@@ -277,10 +256,11 @@ def main():
             app._settings_entries["access_key"].insert(0, "bailian-test-ak")
             app._settings_entries["secret_key"].insert(0, "bailian-test-sk")
             save = next(w for w in descendants(app.settings_window)
-                        if isinstance(w, ttk.Button) and w.cget('text') == '保存设置')
+                        if isinstance(w, ttk.Button) and w.cget('text') == '保存并查询')
             save.invoke()
             app.root.after(80, app.root.quit)
             app.root.mainloop()
+            finish_connection(app, monitor)
             assert app.settings_window is None
             saved_alert = app.storage.load_settings().alert
             assert saved_alert.threshold_percent == 25 and saved_alert.notify_on_reset
@@ -307,20 +287,20 @@ def main():
             assert app.settings_window is None
             updates=monitor.configuration_updates
             writes=app.storage._keyring.writes
-            app.open_settings()
+            app.open_settings("preferences")
             app.root.after(80,app.root.quit)
             app.root.mainloop()
             dark=next(w for w in descendants(app.settings_window)
                       if isinstance(w,ttk.Radiobutton) and w.cget("text")=="深色")
             dark.invoke()
             save=next(w for w in descendants(app.settings_window)
-                      if isinstance(w,ttk.Button) and w.cget("text")=="保存设置")
+                      if isinstance(w,ttk.Button) and w.cget("text")=="保存偏好")
             save.invoke()
-            assert app.settings_window is None
+            assert app.settings_window is not None
+            app._settings_dialog.close()
             assert app.storage.load_appearance().theme=="dark"
             assert monitor.configuration_updates==updates and monitor.refreshes==0
             assert app.storage._keyring.writes==writes
-            assert app._details_expanded
             card.close()
             app.root.after(80, app.root.quit)
             app.root.mainloop()

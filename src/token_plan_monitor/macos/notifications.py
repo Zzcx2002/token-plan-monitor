@@ -24,7 +24,11 @@ import AppKit as A
 import Foundation as F
 import objc
 
+from ..agent_activity import AgentNotificationEvent
+from ..agent_presentation import agent_notification_copy
 from ..alerts import AlertEvent
+from ..metered_alerts import MeteredAlertEvent
+from ..metered_presentation import metered_alert_notification
 from ..models import provider_label
 from ..presentation import alert_notification
 
@@ -90,8 +94,9 @@ class MacNotifier:
     #: delivering once the user answers.
     _PENDING_LIMIT = 8
 
-    def __init__(self, on_click=None, *, center=None, legacy_center=None):
+    def __init__(self, on_click=None, *, center=None, legacy_center=None, on_status_change=None):
         self.on_click = on_click
+        self.on_status_change = on_status_change
         # Diagnostic hooks (notify probe): system-level present/response
         # callbacks, independent of the main-thread click dispatch.
         self.on_present = None
@@ -108,6 +113,7 @@ class MacNotifier:
         # lands on a background queue. Both touch the pending queue.
         self._pending: list[AlertEvent] = []
         self._pending_lock = threading.Lock()
+        self._auth_in_flight = False
         self._delegate = _NotificationDelegate.alloc().initWithOwner_(self)
         if center is not None:
             # Test injection: skip bundle discovery and use the given centers.
@@ -132,10 +138,14 @@ class MacNotifier:
             self._UN = UN
             self._center = UN.UNUserNotificationCenter.currentNotificationCenter()
             self._center.setDelegate_(self._delegate)
+            # Assume undetermined until the async query answers so an early
+            # alert holds and requests authorization instead of bypassing it.
+            self._status = "not_determined"
             self._refresh_status()
         except Exception:
             logger.exception("UserNotifications unavailable; trying legacy path")
             self._center = None
+            self._status = "unavailable"
         if self._center is None:
             try:
                 self._legacy_center = A.NSUserNotificationCenter.defaultUserNotificationCenter()
@@ -145,16 +155,23 @@ class MacNotifier:
                 logger.exception("Legacy notifications unavailable too")
                 self._legacy_center = None
 
+    def _set_status(self, new_status: str) -> None:
+        old_status = self._status
+        self._status = new_status
+        if new_status != old_status and self.on_status_change is not None:
+            callback = self.on_status_change
+            F.NSOperationQueue.mainQueue().addOperationWithBlock_(lambda: callback(new_status))
+
     def _refresh_status(self) -> None:
         if self._center is None:
             return
 
         def handler(settings):
-            self._status = {
+            self._set_status({
                 self._UN.UNAuthorizationStatusAuthorized: "authorized",
                 self._UN.UNAuthorizationStatusDenied: "denied",
                 self._UN.UNAuthorizationStatusNotDetermined: "not_determined",
-            }.get(settings.authorizationStatus(), "not_determined")
+            }.get(settings.authorizationStatus(), "not_determined"))
 
         self._center.getNotificationSettingsWithCompletionHandler_(handler)
 
@@ -165,9 +182,15 @@ class MacNotifier:
     def request_authorization(self) -> None:
         if self._center is None:
             return
+        with self._pending_lock:
+            if self._auth_in_flight:
+                return
+            self._auth_in_flight = True
 
         def handler(granted, error):
-            self._status = "authorized" if granted else "denied"
+            with self._pending_lock:
+                self._auth_in_flight = False
+            self._set_status("authorized" if granted else "denied")
             if error is not None:
                 # Surfaced by the notify probe; a denied-with-error request is
                 # a system policy answer, not a user decision.
@@ -183,6 +206,8 @@ class MacNotifier:
                 handler,
             )
         except Exception:
+            with self._pending_lock:
+                self._auth_in_flight = False
             logger.exception("Could not request notification authorization")
 
     def _click_on_main_thread(self) -> None:
@@ -190,16 +215,46 @@ class MacNotifier:
             return
         F.NSOperationQueue.mainQueue().addOperationWithBlock_(self.on_click)
 
-    def _enqueue_pending(self, event: AlertEvent) -> None:
-        key = (event.category, event.kind)
+    def _enqueue_pending(self, event: AlertEvent | AgentNotificationEvent) -> None:
+        key = self._event_dedupe_key(event)
         with self._pending_lock:
             self._pending = [
                 item for item in self._pending
-                if (item.category, item.kind) != key
+                if self._event_dedupe_key(item) != key
             ]
             self._pending.append(event)
             if len(self._pending) > self._PENDING_LIMIT:
                 self._pending = self._pending[-self._PENDING_LIMIT:]
+
+    @staticmethod
+    def _event_dedupe_key(
+        event: AlertEvent | AgentNotificationEvent | MeteredAlertEvent,
+    ) -> tuple[str, str]:
+        if isinstance(event, AgentNotificationEvent):
+            return (event.category, event.agent_id)
+        if isinstance(event, MeteredAlertEvent):
+            return (event.category, event.account_id)
+        return (event.category, event.kind)
+
+    @staticmethod
+    def _event_copy(
+        event: AlertEvent | AgentNotificationEvent | MeteredAlertEvent,
+    ) -> tuple[str, str]:
+        if isinstance(event, AgentNotificationEvent):
+            return agent_notification_copy(event)
+        if isinstance(event, MeteredAlertEvent):
+            return metered_alert_notification(event)
+        return alert_notification(event, provider_label(event.provider))
+
+    @staticmethod
+    def _event_request_id(
+        event: AlertEvent | AgentNotificationEvent | MeteredAlertEvent,
+    ) -> str:
+        if isinstance(event, AgentNotificationEvent):
+            return f"{event.category}-{event.agent_id}-{time.time_ns()}"
+        if isinstance(event, MeteredAlertEvent):
+            return f"{event.category}-{event.account_id}-{time.time_ns()}"
+        return f"{event.category}-{event.kind}-{time.time_ns()}"
 
     def _flush_pending(self, granted: bool) -> None:
         with self._pending_lock:
@@ -221,6 +276,17 @@ class MacNotifier:
                 self._deliver_legacy(event)
 
     def notify(self, event: AlertEvent) -> None:
+        self._dispatch_notification(event)
+
+    def notify_agent(self, event: AgentNotificationEvent) -> None:
+        self._dispatch_notification(event)
+
+    def notify_metered(self, event: MeteredAlertEvent) -> None:
+        self._dispatch_notification(event)
+
+    def _dispatch_notification(
+        self, event: AlertEvent | AgentNotificationEvent | MeteredAlertEvent
+    ) -> None:
         self._refresh_status()
         legacy = None if self.legacy_dead else self._legacy_center
         path = delivery_path(self._center, legacy, self._status)
@@ -246,14 +312,20 @@ class MacNotifier:
             return
         logger.info("Notification suppressed (no delivery path): %s", event.category)
 
-    def _deliver_un(self, event: AlertEvent) -> None:
-        title, body = alert_notification(event, provider_label(event.provider))
+    def _deliver_un(self, event: AlertEvent | AgentNotificationEvent) -> None:
+        title, body = self._event_copy(event)
         try:
             content = self._UN.UNMutableNotificationContent.alloc().init()
             content.setTitle_(title)
             content.setBody_(body)
             content.setSound_(self._UN.UNNotificationSound.defaultSound())
-            if event.category == "low_quota":
+            if event.category in (
+                "low_quota",
+                "low_balance",
+                "daily_budget_100",
+                "monthly_budget_100",
+                "spend_spike",
+            ):
                 # Running out of quota mid-session is time-sensitive: under
                 # Focus/DND a default-level alert is silently stored (seen
                 # in unc:dnd logs as "not intelligentlyBrokethrough"), which
@@ -268,7 +340,7 @@ class MacNotifier:
             # swallow exactly the alerts this feature exists for. Alerts
             # are rare events; keeping each in history is the right trade.
             request = self._UN.UNNotificationRequest.requestWithIdentifier_content_trigger_(
-                f"{event.category}-{event.kind}-{int(time.time())}", content, None,
+                self._event_request_id(event), content, None,
             )
 
             def delivered(error):
@@ -286,8 +358,8 @@ class MacNotifier:
             logger.exception("Could not deliver UN notification")
             self._deliver_legacy(event)
 
-    def _deliver_legacy(self, event: AlertEvent) -> None:
-        title, body = alert_notification(event, provider_label(event.provider))
+    def _deliver_legacy(self, event: AlertEvent | AgentNotificationEvent) -> None:
+        title, body = self._event_copy(event)
 
         def deliver():
             try:

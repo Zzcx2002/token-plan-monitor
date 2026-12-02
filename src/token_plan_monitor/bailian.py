@@ -173,6 +173,7 @@ class BailianClient:
         try:
             return self._gateway_call(api, data, self._ensure_token())
         except _TokenExpired as exc:
+            self._token = None
             raise AuthenticationError(
                 "阿里云百炼控制台会话无效，请检查 AK/SK 及其权限"
             ) from exc
@@ -222,6 +223,8 @@ class BailianClient:
             "Authorization": f"Bearer {token}",
         }
         response = self._request("POST", url, headers, body)
+        if response.status_code == 401:
+            raise _TokenExpired("HTTP 401")
         envelope = self._decode_json(response, "阿里云百炼控制台网关")
         if not isinstance(envelope, dict):
             raise ParseError("控制台网关响应顶层必须是 JSON 对象")
@@ -229,7 +232,7 @@ class BailianClient:
         if isinstance(node, dict) and node.get("success") is False:
             code, message = _gateway_error(node)
             # The console reports an expired session as e.g. Console.NotLogined.
-            if "notlogined" in code.lower():
+            if response.status_code != 403 and "notlogined" in code.lower():
                 raise _TokenExpired(code)
             detail = safe_error(code, message)
             lowered = code.lower()
@@ -321,18 +324,23 @@ def parse_token_plan_windows(payload: Any) -> tuple[QuotaWindow, ...]:
     """
     if not isinstance(payload, dict):
         raise ParseError("Token Plan 用量响应格式无效")
-    discovered: dict[str, dict[str, float]] = {}
+    discovered: dict[str, dict[str, Any]] = {}
     for field, value in payload.items():
         match = WINDOW_FIELD_PATTERN.match(field)
         if match is None:
             continue
-        number = _optional_number(value)
-        if number is None:
-            continue
         count, unit, kind = match.groups()
+        if kind == "Percentage":
+            parsed_value: Any = _optional_number(value)
+            if parsed_value is None:
+                continue
+        else:
+            if value is None:
+                continue
+            parsed_value = value
         key = f"per{count}{unit}"
         window = discovered.setdefault(key, {"hours": float(int(count)) * UNIT_HOURS[unit]})
-        window["percentage" if kind == "Percentage" else "reset_time"] = number
+        window["percentage" if kind == "Percentage" else "reset_time"] = parsed_value
 
     windows: list[QuotaWindow] = []
     seen: set[str] = set()
@@ -344,14 +352,17 @@ def parse_token_plan_windows(payload: Any) -> tuple[QuotaWindow, ...]:
         if percentage is None:
             continue
         seen.add(mapped)
-        windows.append(
-            QuotaWindow(
-                kind=mapped,
-                # The API reports a usage ratio in [0, 1], not a percentage.
-                used_percent=percentage * 100.0,
-                reset_at=parse_reset_time(window.get("reset_time")),
+        try:
+            windows.append(
+                QuotaWindow(
+                    kind=mapped,
+                    # The API reports a usage ratio in [0, 1], not a percentage.
+                    used_percent=percentage * 100.0,
+                    reset_at=parse_reset_time(window.get("reset_time")),
+                )
             )
-        )
+        except ValueError as exc:
+            raise ParseError("Token Plan 用量数值无效") from exc
     return tuple(windows)
 
 
@@ -387,15 +398,18 @@ def parse_coding_plan_windows(instance: Any) -> tuple[QuotaWindow, ...]:
         # used value, so an unlimited/absent window is skipped entirely.
         if used is None or total is None or total <= 0:
             continue
-        windows.append(
-            QuotaWindow(
-                kind=kind,
-                used_percent=used / total * 100.0,
-                reset_at=parse_reset_time(quota_info.get(f"{prefix}QuotaNextRefreshTime")),
-                quota=total,
-                used=used,
+        try:
+            windows.append(
+                QuotaWindow(
+                    kind=kind,
+                    used_percent=used / total * 100.0,
+                    reset_at=parse_reset_time(quota_info.get(f"{prefix}QuotaNextRefreshTime")),
+                    quota=total,
+                    used=used,
+                )
             )
-        )
+        except ValueError as exc:
+            raise ParseError("Coding Plan 用量数值无效") from exc
     return tuple(windows)
 
 

@@ -21,11 +21,19 @@ CONTENT_TYPE = "application/json; charset=utf-8"
 SIGNED_HEADERS = "host;x-date;x-content-sha256;content-type"
 
 
-def canonical_query(action: str, region: str) -> str:
-    pairs = sorted(
-        (("Action", action), ("Region", region), ("Version", API_VERSION)),
-        key=lambda pair: pair[0],
-    )
+def canonical_query(
+    action: str,
+    region: str,
+    *,
+    version: str = API_VERSION,
+    extra_query: dict[str, str] | None = None,
+) -> str:
+    items: dict[str, str] = {"Action": action, "Region": region, "Version": version}
+    if extra_query:
+        for k, v in extra_query.items():
+            if v not in (None, ""):
+                items[str(k)] = str(v)
+    pairs = sorted(items.items(), key=lambda pair: pair[0])
     return "&".join(
         f"{_uri_encode(key)}={_uri_encode(value)}" for key, value in pairs
     )
@@ -37,6 +45,11 @@ def sign_request(
     action: str,
     region: str,
     now: datetime | None = None,
+    *,
+    service: str = SERVICE,
+    version: str = API_VERSION,
+    body: bytes = b"",
+    extra_query: dict[str, str] | None = None,
 ) -> SignedRequest:
     if not access_key_id.strip() or not secret_access_key.strip():
         raise ConfigurationError("火山方舟 AK/SK 未配置")
@@ -48,8 +61,7 @@ def sign_request(
         raise ValueError("Signing timestamp must be timezone-aware")
     timestamp = timestamp.astimezone(UTC)
 
-    query = canonical_query(action, region)
-    body = b""
+    query = canonical_query(action, region, version=version, extra_query=extra_query)
     x_date = timestamp.strftime("%Y%m%dT%H%M%SZ")
     short_date = timestamp.strftime("%Y%m%d")
     content_hash = hashlib.sha256(body).hexdigest()
@@ -64,7 +76,7 @@ def sign_request(
         f"POST\n/\n{query}\n{canonical_headers}\n"
         f"{SIGNED_HEADERS}\n{content_hash}"
     )
-    credential_scope = f"{short_date}/{region}/{SERVICE}/request"
+    credential_scope = f"{short_date}/{region}/{service}/request"
     string_to_sign = (
         f"HMAC-SHA256\n{x_date}\n{credential_scope}\n"
         f"{sha256_hex(canonical_request.encode('utf-8'))}"
@@ -72,7 +84,7 @@ def sign_request(
 
     k_date = _hmac(secret_access_key.encode("utf-8"), short_date.encode("ascii"))
     k_region = _hmac(k_date, region.encode("utf-8"))
-    k_service = _hmac(k_region, SERVICE.encode("ascii"))
+    k_service = _hmac(k_region, service.encode("ascii"))
     k_signing = _hmac(k_service, b"request")
     signature = hmac.new(
         k_signing, string_to_sign.encode("utf-8"), hashlib.sha256

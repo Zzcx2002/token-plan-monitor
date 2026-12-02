@@ -28,8 +28,9 @@ class Monitor(FakeMonitor):
         super().__init__()
         self.updates = []
 
-    def update_configuration(self, settings, credentials):
+    def update_configuration(self, settings, credentials, *, query=False):
         self.updates.append((settings, credentials))
+        return super().update_configuration(settings, credentials, query=query)
 
 
 def descendants(widget):
@@ -106,24 +107,32 @@ def main():
             dialog._schedule_rebuild()
             pump(app)
             assert dialog.provider == "bailian"
-            app._settings_entries["access_key"].delete(0, "end")
-            app._settings_entries["access_key"].insert(0, "bailian-ak-new")
             keyring_writes = storage._keyring.writes
-            button(app.settings_window, "保存设置").invoke()
+            button(app.settings_window, "保存并查询").invoke()
+            assert app.settings_window is not None and dialog.account_query is not None
+            failure = monitor.finish_query("鉴权失败")
+            app._render_state(failure)
+            dialog.update_account_query(failure)
+            assert app.settings_window is not None
+            assert "已保存，查询失败" in dialog._general_error.cget("text")
+            assert app._settings_entries["access_key"].get() == "bailian-ak"
+            button(app.settings_window, "保存并查询").invoke()
+            success = monitor.finish_query()
+            app._render_state(success)
+            dialog.update_account_query(success)
             pump(app)
             assert app.settings_window is None
-            assert len(monitor.updates) == 1
-            new_settings, new_credentials = monitor.updates[0]
+            assert len(monitor.updates) == 2
+            new_settings, new_credentials = monitor.updates[-1]
             assert new_settings.provider == "bailian"
             assert new_settings.region == "cn-beijing"
             assert new_settings.refresh_minutes == 15
             assert new_settings.alert.notify_on_reset is False
-            assert new_credentials.access_key_id == "bailian-ak-new"
+            assert new_credentials.access_key_id == "bailian-ak"
             assert new_credentials.secret_access_key == "bailian-sk"
             assert storage.load_settings().provider == "bailian"
-            # Only the bailian pair changed (one vault write per entry, SK
-            # first); the volcengine pair is never touched by the switch.
-            assert storage._keyring.writes == keyring_writes + 2
+            # Reusing the stored pair does not rewrite either provider in the vault.
+            assert storage._keyring.writes == keyring_writes
             assert storage.load_credentials("bailian").secret_access_key == "bailian-sk"
             volc = storage.load_credentials("volcengine")
             assert volc.access_key_id == "volc-ak" and volc.secret_access_key == "volc-sk"

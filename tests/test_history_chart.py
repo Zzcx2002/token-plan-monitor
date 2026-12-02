@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -135,8 +136,8 @@ def test_reset_inside_one_pixel_bucket_still_yields_two_cycles():
     entries = [entry(0, 80), entry(15, 5), entry(30, 9)]
     geometry = chart(entries, width=4.0)
     assert len(geometry.cycles) == 2
-    assert geometry.cycles[0].points[-1][1] == pytest.approx(y_scale(80, PLOT_HEIGHT))
-    assert geometry.cycles[1].points[0][1] == pytest.approx(y_scale(5, PLOT_HEIGHT))
+    assert geometry.cycles[0].points[-1][1] == pytest.approx(y_scale(20, PLOT_HEIGHT))
+    assert geometry.cycles[1].points[0][1] == pytest.approx(y_scale(95, PLOT_HEIGHT))
 
 
 def test_bucket_count_is_bounded_per_cycle():
@@ -161,7 +162,7 @@ def test_scales_map_edges_and_clamp_for_drawing_only():
     # The sample itself keeps the reported out-of-range value.
     geometry = chart([entry(0, 120), entry(15, 130)])
     assert geometry.samples[-1].used_percent == 130
-    assert geometry.cycles[0].points[-1][1] == pytest.approx(0.0)
+    assert geometry.cycles[0].points[-1][1] == pytest.approx(PLOT_HEIGHT)
 
 
 def test_time_ticks_step_and_count_per_range():
@@ -185,6 +186,7 @@ def test_nearest_sample_snaps_and_respects_the_plot_bounds():
     assert nearest_sample(geometry, x_mid - 1).used_percent == 20
     assert nearest_sample(geometry, -1) is None
     assert nearest_sample(geometry, WIDTH + 1) is None
+    assert nearest_sample(geometry, WIDTH / 2) is None
     assert nearest_sample(chart([]), WIDTH / 2) is None
 
 
@@ -213,10 +215,18 @@ def test_percent_only_never_invents_absolute_numbers():
 
 def test_threshold_line_sits_at_the_alert_boundary():
     geometry = chart([entry(0, 10), entry(15, 12)], threshold=10)
-    assert geometry.threshold_used_percent == pytest.approx(90.0)
-    assert geometry.threshold_y == pytest.approx(y_scale(90, PLOT_HEIGHT))
+    assert geometry.threshold_percent == pytest.approx(10.0)
+    assert geometry.threshold_y == pytest.approx(y_scale(10, PLOT_HEIGHT))
     strict = chart([entry(0, 10), entry(15, 12)], threshold=25)
-    assert strict.threshold_used_percent == pytest.approx(75.0)
+    assert strict.threshold_percent == pytest.approx(25.0)
+
+
+def test_filter_keeps_a_plan_switch_as_a_gap_even_when_the_other_plan_is_hidden():
+    entries = [entry(0, 10), replace(entry(15, 20), plan_type="coding_plan"), entry(30, 30)]
+    geometry = build_chart(entries, "five_hour", now=NOW, range_key="24h",
+                           plot_width=WIDTH, plan_type="agent_plan")
+    assert [sample.used_percent for sample in geometry.samples] == [10, 30]
+    assert len(geometry.cycles) == 2 and geometry.reset_marks == ()
 
 
 def test_reset_marks_are_density_gated():
