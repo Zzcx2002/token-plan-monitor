@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Callable
@@ -21,43 +20,16 @@ from .agent_activity import (
     agent_display_label,
     sanitize_detail,
 )
-
-_CLAUDE_IGNORED_TYPES = frozenset((
-    "ai-title",
-    "mode",
-    "atis-latch",
-    "last-prompt",
-    "file-history-delta",
-    "attachment",
-    "tools-used",
-    "cost-state",
-    "progress",
-    "summary",
-    "queue-operation",
-))
-_CLAUDE_COMPLETED_SYSTEM_SUBTYPES = frozenset(("turn_duration", "stop_hook_summary"))
-_CLAUDE_ACTIVE_TYPES = frozenset(("api-request", "api-request-blob", "user"))
-
-_CODEX_COMPLETED_PAYLOADS = frozenset(("task_complete", "turn_aborted", "turn_complete"))
-_CODEX_TOOL_PAYLOADS = frozenset(("function_call", "custom_tool_call"))
-_CODEX_THINKING_RESPONSE_PAYLOADS = frozenset((
-    "reasoning",
-    "function_call_output",
-    "custom_tool_call_output",
-))
-_CODEX_THINKING_EVENT_PAYLOADS = frozenset((
-    "task_started",
-    "user_message",
-    "agent_reasoning",
-    "exec_command_begin",
-    "item_completed",
-))
-
-
-@dataclass(frozen=True)
-class _LogTailState:
-    kind: str  # "thinking" | "tool" | "message" | "completed"
-    detail: str
+from .agent_log_parsers import (
+    _LogTailState,
+    _SessionLineage,
+    classify_antigravity_tail as _classify_antigravity_tail,
+    classify_claude_tail as _classify_claude_tail,
+    classify_codex_tail as _classify_codex_tail,
+    parse_antigravity_head_meta,
+    parse_antigravity_invocations,
+    parse_codex_head_meta,
+)
 
 
 def _is_unsafe_path(path: Path) -> bool:
@@ -98,84 +70,41 @@ def _read_tail_dicts(path: Path, max_bytes: int) -> list[dict[str, Any]]:
     return records
 
 
-def _classify_claude_tail(records: list[dict[str, Any]]) -> _LogTailState | None:
-    for obj in reversed(records):
-        rec_type = str(obj.get("type") or "").strip()
-        if not rec_type or rec_type in _CLAUDE_IGNORED_TYPES:
+def _read_head_dicts(path: Path, max_bytes: int = 8192) -> list[dict[str, Any]]:
+    """Read up to ``max_bytes`` from the beginning of a JSONL file and decode dicts."""
+    try:
+        with path.open("rb") as handle:
+            chunk = handle.read(max_bytes)
+    except OSError:
+        return []
+    records: list[dict[str, Any]] = []
+    for raw in chunk.splitlines():
+        if not raw.strip():
             continue
-        if rec_type == "system":
-            subtype = str(obj.get("subtype") or "").strip()
-            if subtype in _CLAUDE_COMPLETED_SYSTEM_SUBTYPES:
-                return _LogTailState(kind="completed", detail="回合已完成")
+        try:
+            obj = json.loads(raw.decode("utf-8", errors="replace"))
+        except (ValueError, UnicodeError):
             continue
-        if rec_type == "assistant":
-            message = obj.get("message")
-            if not isinstance(message, dict):
-                return _LogTailState(kind="thinking", detail="思考中")
-            stop_reason = message.get("stop_reason")
-            content = message.get("content")
-            tool_name = ""
-            has_tool_use = stop_reason == "tool_use"
-            if isinstance(content, list):
-                for item in reversed(content):
-                    if isinstance(item, dict) and item.get("type") == "tool_use":
-                        has_tool_use = True
-                        tool_name = sanitize_detail(item.get("name", ""), max_length=28)
-                        break
-            if has_tool_use:
-                detail = f"执行 {tool_name}" if tool_name else "执行工具"
-                return _LogTailState(kind="tool", detail=detail)
-            if stop_reason in ("end_turn", "stop_sequence"):
-                return _LogTailState(kind="completed", detail="回合已完成")
-            return _LogTailState(kind="thinking", detail="思考中")
-        if rec_type in _CLAUDE_ACTIVE_TYPES:
-            return _LogTailState(kind="thinking", detail="思考中")
-    return None
+        if isinstance(obj, dict):
+            records.append(obj)
+    return records
 
 
-def _classify_codex_tail(records: list[dict[str, Any]]) -> _LogTailState | None:
-    for obj in reversed(records):
-        rec_type = str(obj.get("type") or "").strip()
-        if not rec_type or rec_type == "token_usage_record":
-            continue
-        payload = obj.get("payload")
-        ptype = str(payload.get("type") or "").strip() if isinstance(payload, dict) else ""
-        if rec_type == "event_msg":
-            if ptype in _CODEX_COMPLETED_PAYLOADS:
-                return _LogTailState(kind="completed", detail="回合已完成")
-            if ptype in _CODEX_THINKING_EVENT_PAYLOADS:
-                return _LogTailState(kind="thinking", detail="思考中")
-        elif rec_type == "response_item":
-            if ptype in _CODEX_TOOL_PAYLOADS:
-                raw_name = payload.get("name", "") if isinstance(payload, dict) else ""
-                tool_name = sanitize_detail(raw_name, max_length=28)
-                detail = f"执行 {tool_name}" if tool_name else "执行工具"
-                return _LogTailState(kind="tool", detail=detail)
-            if ptype in _CODEX_THINKING_RESPONSE_PAYLOADS:
-                return _LogTailState(kind="thinking", detail="思考中")
-            if ptype == "message":
-                if isinstance(payload, dict) and payload.get("role") == "assistant":
-                    return _LogTailState(kind="message", detail="回复中")
-                continue
-    return None
-
-
-def _classify_antigravity_tail(records: list[dict[str, Any]]) -> _LogTailState | None:
-    for obj in reversed(records):
-        rec_type = str(obj.get("type") or "").strip()
-        if not rec_type:
-            continue
-        if rec_type == "PLANNER_RESPONSE":
-            has_tools = bool(obj.get("tool_calls") or obj.get("toolCalls"))
-            status = str(obj.get("status") or "").strip().upper()
-            if not has_tools and status == "DONE":
-                return _LogTailState(kind="completed", detail="回合已完成")
-            if has_tools:
-                return _LogTailState(kind="tool", detail="执行工具")
-            return _LogTailState(kind="thinking", detail="思考中")
-        if rec_type in ("GENERIC", "USER_INPUT"):
-            return _LogTailState(kind="thinking", detail="思考中")
-    return None
+def _read_raw_tail_bytes(path: Path, max_bytes: int = 65536) -> bytes:
+    """Read up to ``max_bytes`` from the end of a file for structural ID matching."""
+    try:
+        with path.open("rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            if size <= 0:
+                return b""
+            if size > max_bytes:
+                handle.seek(size - max_bytes)
+            else:
+                handle.seek(0)
+            return handle.read(max_bytes)
+    except OSError:
+        return b""
 
 
 class AgentLogWatcher:
@@ -217,7 +146,85 @@ class AgentLogWatcher:
             else (home / ".gemini" / "antigravity" / "brain")
         )
         self._cache: dict[Path, tuple[int, int, _LogTailState | None]] = {}
+        self._head_cache: dict[Path, tuple[int, int, _SessionLineage]] = {}
+        self._meta_cache: dict[Path, tuple[int, int, str]] = {}
+        self._agy_invoke_cache: dict[Path, tuple[int, int, tuple[tuple[int, str], ...], bytes]] = {}
         self._started_at: dict[str, datetime] = {}
+
+    def _read_claude_subagent_type(self, jsonl_path: Path) -> str:
+        meta_path = jsonl_path.with_name(f"{jsonl_path.stem}.meta.json")
+        if _is_unsafe_path(meta_path):
+            return ""
+        try:
+            st = meta_path.stat()
+        except OSError:
+            return ""
+        if st.st_size <= 0 or st.st_size > 4096:
+            return ""
+        cached = self._meta_cache.get(meta_path)
+        if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+            return cached[2]
+        sub_type = ""
+        try:
+            doc = json.loads(meta_path.read_text(encoding="utf-8"))
+            if isinstance(doc, dict):
+                raw_type = doc.get("agentType") or doc.get("agent_type") or ""
+                sub_type = sanitize_detail(raw_type, max_length=28)
+        except (OSError, UnicodeError, ValueError):
+            sub_type = ""
+        self._meta_cache[meta_path] = (st.st_mtime_ns, st.st_size, sub_type)
+        return sub_type
+
+    def _resolve_claude_lineage(self, path: Path, state: _LogTailState | None) -> _SessionLineage:
+        in_subagents_dir = path.parent.name == "subagents"
+        is_sub = in_subagents_dir or bool(state and state.is_subagent)
+        if not is_sub:
+            return _SessionLineage(is_subagent=False)
+        parent_sid = (
+            path.parent.parent.name
+            if in_subagents_dir and path.parent.parent.name
+            else (state.parent_session_id if state else None)
+        )
+        sub_id = (
+            (state.subagent_id if state and state.subagent_id else None)
+            or (path.stem.removeprefix("agent-") or path.stem)
+        )
+        sub_type = self._read_claude_subagent_type(path) if in_subagents_dir else ""
+        return _SessionLineage(
+            is_subagent=True,
+            parent_session_id=sanitize_detail(parent_sid or "", max_length=64) or None,
+            subagent_id=sanitize_detail(sub_id, max_length=64) or None,
+            subagent_type=sub_type,
+        )
+
+    def _read_codex_head_meta(self, path: Path, st: os.stat_result) -> _SessionLineage:
+        cached = self._head_cache.get(path)
+        if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+            return cached[2]
+        lineage = parse_codex_head_meta(_read_head_dicts(path, 8192), path.stem)
+        self._head_cache[path] = (st.st_mtime_ns, st.st_size, lineage)
+        return lineage
+
+    def _read_antigravity_head_meta(self, path: Path, st: os.stat_result, conv_id: str) -> _SessionLineage:
+        cached = self._head_cache.get(path)
+        if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+            return cached[2]
+        lineage = parse_antigravity_head_meta(_read_head_dicts(path, 8192), conv_id)
+        self._head_cache[path] = (st.st_mtime_ns, st.st_size, lineage)
+        return lineage
+
+    def _read_antigravity_invocations_cached(
+        self, path: Path, st: os.stat_result
+    ) -> tuple[tuple[tuple[int, str], ...], bytes]:
+        cached = self._agy_invoke_cache.get(path)
+        if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+            return cached[2], cached[3]
+        raw_tail = _read_raw_tail_bytes(path, self.TAIL_READ_BYTES)
+        inv_tuple = parse_antigravity_invocations(
+            raw_tail, skip_first_partial=st.st_size > self.TAIL_READ_BYTES,
+        )
+        self._agy_invoke_cache[path] = (st.st_mtime_ns, st.st_size, inv_tuple, raw_tail)
+        return inv_tuple, raw_tail
 
     def _read_cached(
         self,
@@ -312,6 +319,7 @@ class AgentLogWatcher:
         completed_ttl: float,
         message_ttl: float = 0.0,
         active_keys: set[str],
+        lineage: _SessionLineage | None = None,
     ) -> AgentSession | None:
         if state is None:
             return None
@@ -333,7 +341,17 @@ class AgentLogWatcher:
             phase = "running"
 
         mtime_utc = datetime.fromtimestamp(st.st_mtime_ns / 1_000_000_000.0, tz=UTC)
-        session_key = f"log:{agent_id}:{session_id[:36]}"
+        is_sub = bool(lineage and lineage.is_subagent)
+        parent_sid = lineage.parent_session_id if lineage else None
+        sub_id = (lineage.subagent_id or session_id) if is_sub and lineage else None
+        sub_type = lineage.subagent_type if is_sub and lineage else ""
+        if is_sub:
+            p_part = (parent_sid or "orphan")[:24]
+            s_part = (sub_id or session_id)[:24]
+            session_key = f"log:{agent_id}:{p_part}:sub:{s_part}"
+        else:
+            session_key = f"log:{agent_id}:{session_id[:36]}"
+
         if phase == "running":
             active_keys.add(session_key)
             started_at = self._started_at.setdefault(session_key, mtime_utc)
@@ -350,7 +368,152 @@ class AgentLogWatcher:
             started_at=started_at,
             updated_at=mtime_utc,
             pid=None,
+            is_subagent=is_sub,
+            parent_session_id=parent_sid,
+            subagent_id=sub_id,
+            subagent_type=sub_type,
         )
+
+    def _poll_claude(
+        self,
+        now_utc: datetime,
+        active_keys: set[str],
+        seen_paths: set[Path],
+        seen_meta_paths: set[Path],
+    ) -> list[AgentSession]:
+        sessions: list[AgentSession] = []
+        for path, st, age in self._iter_recent_jsonl(self.claude_root, now_utc):
+            seen_paths.add(path)
+            state = self._read_cached(path, st, _classify_claude_tail)
+            lineage = self._resolve_claude_lineage(path, state)
+            if path.parent.name == "subagents":
+                seen_meta_paths.add(path.with_name(f"{path.stem}.meta.json"))
+            sess = self._emit_from_state(
+                agent_id="claude_code",
+                session_id=path.stem,
+                state=state,
+                st=st,
+                age=age,
+                running_ttl=self.CLAUDE_RUNNING_TTL,
+                tool_ttl=self.CLAUDE_TOOL_TTL,
+                completed_ttl=self.CLAUDE_COMPLETED_TTL,
+                active_keys=active_keys,
+                lineage=lineage,
+            )
+            if sess is not None:
+                sessions.append(sess)
+        return sessions
+
+    def _poll_codex(
+        self,
+        now_utc: datetime,
+        active_keys: set[str],
+        seen_paths: set[Path],
+    ) -> list[AgentSession]:
+        sessions: list[AgentSession] = []
+        for path, st, age in self._iter_recent_jsonl(self.codex_root, now_utc):
+            seen_paths.add(path)
+            state = self._read_cached(path, st, _classify_codex_tail)
+            lineage = self._read_codex_head_meta(path, st)
+            sess = self._emit_from_state(
+                agent_id="codex",
+                session_id=lineage.canonical_session_id or path.stem,
+                state=state,
+                st=st,
+                age=age,
+                running_ttl=self.CODEX_RUNNING_TTL,
+                tool_ttl=self.CODEX_TOOL_TTL,
+                completed_ttl=self.CODEX_COMPLETED_TTL,
+                message_ttl=self.CODEX_MESSAGE_TTL,
+                active_keys=active_keys,
+                lineage=lineage,
+            )
+            if sess is not None:
+                sessions.append(sess)
+        return sessions
+
+    def _poll_antigravity(
+        self,
+        now_utc: datetime,
+        active_keys: set[str],
+        seen_paths: set[Path],
+    ) -> list[AgentSession]:
+        agy_entries = self._iter_recent_antigravity(now_utc)
+        agy_items: list[tuple[str, Path, os.stat_result, float, _LogTailState | None, _SessionLineage]] = []
+        for conv_id, path, st, age in agy_entries:
+            seen_paths.add(path)
+            state = self._read_cached(path, st, _classify_antigravity_tail)
+            lineage = self._read_antigravity_head_meta(path, st, conv_id)
+            agy_items.append((conv_id, path, st, age, state, lineage))
+
+        # Cross-link active sibling Antigravity transcripts when parent invokes invoke_subagent
+        sub_links: dict[str, tuple[str, str]] = {}
+        all_conv_ids = [item[0] for item in agy_items]
+        if len(all_conv_ids) > 1:
+            for p_conv, p_path, p_st, _age, _state, p_lineage in agy_items:
+                if p_lineage.is_subagent:
+                    continue
+                invocations, raw_tail = self._read_antigravity_invocations_cached(p_path, p_st)
+                if not invocations or not raw_tail:
+                    continue
+                for cand_conv in all_conv_ids:
+                    if cand_conv == p_conv or len(cand_conv) < 8:
+                        continue
+                    pos = raw_tail.find(cand_conv.encode("utf-8"))
+                    if pos == -1:
+                        continue
+                    role_hint = ""
+                    for inv_offset, inv_role in invocations:
+                        if inv_offset <= pos:
+                            role_hint = inv_role
+                        else:
+                            break
+                    if not role_hint:
+                        role_hint = invocations[0][1]
+                    sub_links.setdefault(cand_conv, (p_conv, role_hint))
+
+        sessions: list[AgentSession] = []
+        for conv_id, path, st, age, state, lineage in agy_items:
+            if conv_id in sub_links:
+                p_conv, role_hint = sub_links[conv_id]
+                lineage = _SessionLineage(
+                    is_subagent=True,
+                    parent_session_id=lineage.parent_session_id or p_conv,
+                    subagent_id=lineage.subagent_id or conv_id,
+                    subagent_type=lineage.subagent_type or role_hint,
+                )
+            sess = self._emit_from_state(
+                agent_id="antigravity",
+                session_id=conv_id,
+                state=state,
+                st=st,
+                age=age,
+                running_ttl=self.ANTIGRAVITY_RUNNING_TTL,
+                tool_ttl=self.ANTIGRAVITY_TOOL_TTL,
+                completed_ttl=self.ANTIGRAVITY_COMPLETED_TTL,
+                active_keys=active_keys,
+                lineage=lineage,
+            )
+            if sess is not None:
+                sessions.append(sess)
+        return sessions
+
+    def _prune_caches(
+        self,
+        active_keys: set[str],
+        seen_paths: set[Path],
+        seen_meta_paths: set[Path],
+    ) -> None:
+        for stale_key in list(self._started_at):
+            if stale_key not in active_keys:
+                del self._started_at[stale_key]
+        for cache in (self._cache, self._head_cache, self._agy_invoke_cache):
+            for cached_path in list(cache):
+                if cached_path not in seen_paths:
+                    del cache[cached_path]
+        for cached_meta in list(self._meta_cache):
+            if cached_meta not in seen_meta_paths:
+                del self._meta_cache[cached_meta]
 
     def poll(self, prefs: AgentPreferences, now: datetime) -> list[AgentSession]:
         if not prefs.enabled:
@@ -362,67 +525,14 @@ class AgentLogWatcher:
         sessions: list[AgentSession] = []
         active_keys: set[str] = set()
         seen_paths: set[Path] = set()
+        seen_meta_paths: set[Path] = set()
 
         if "claude_code" in enabled:
-            for path, st, age in self._iter_recent_jsonl(self.claude_root, now_utc):
-                seen_paths.add(path)
-                state = self._read_cached(path, st, _classify_claude_tail)
-                sess = self._emit_from_state(
-                    agent_id="claude_code",
-                    session_id=path.stem,
-                    state=state,
-                    st=st,
-                    age=age,
-                    running_ttl=self.CLAUDE_RUNNING_TTL,
-                    tool_ttl=self.CLAUDE_TOOL_TTL,
-                    completed_ttl=self.CLAUDE_COMPLETED_TTL,
-                    active_keys=active_keys,
-                )
-                if sess is not None:
-                    sessions.append(sess)
-
+            sessions.extend(self._poll_claude(now_utc, active_keys, seen_paths, seen_meta_paths))
         if "codex" in enabled:
-            for path, st, age in self._iter_recent_jsonl(self.codex_root, now_utc):
-                seen_paths.add(path)
-                state = self._read_cached(path, st, _classify_codex_tail)
-                sess = self._emit_from_state(
-                    agent_id="codex",
-                    session_id=path.stem,
-                    state=state,
-                    st=st,
-                    age=age,
-                    running_ttl=self.CODEX_RUNNING_TTL,
-                    tool_ttl=self.CODEX_TOOL_TTL,
-                    completed_ttl=self.CODEX_COMPLETED_TTL,
-                    message_ttl=self.CODEX_MESSAGE_TTL,
-                    active_keys=active_keys,
-                )
-                if sess is not None:
-                    sessions.append(sess)
-
+            sessions.extend(self._poll_codex(now_utc, active_keys, seen_paths))
         if "antigravity" in enabled:
-            for conv_id, path, st, age in self._iter_recent_antigravity(now_utc):
-                seen_paths.add(path)
-                state = self._read_cached(path, st, _classify_antigravity_tail)
-                sess = self._emit_from_state(
-                    agent_id="antigravity",
-                    session_id=conv_id,
-                    state=state,
-                    st=st,
-                    age=age,
-                    running_ttl=self.ANTIGRAVITY_RUNNING_TTL,
-                    tool_ttl=self.ANTIGRAVITY_TOOL_TTL,
-                    completed_ttl=self.ANTIGRAVITY_COMPLETED_TTL,
-                    active_keys=active_keys,
-                )
-                if sess is not None:
-                    sessions.append(sess)
+            sessions.extend(self._poll_antigravity(now_utc, active_keys, seen_paths))
 
-        for stale_key in list(self._started_at):
-            if stale_key not in active_keys:
-                del self._started_at[stale_key]
-        for cached_path in list(self._cache):
-            if cached_path not in seen_paths:
-                del self._cache[cached_path]
-
+        self._prune_caches(active_keys, seen_paths, seen_meta_paths)
         return sessions

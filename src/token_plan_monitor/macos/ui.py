@@ -18,6 +18,7 @@ from ..model_catalog import fetch_model_ids
 from ..models import DEFAULT_PROVIDER
 from ..presentation import hover_summary, menu_lines, quota_display
 from ..providers import get_provider
+from .agent_details import AgentDetailsMixin
 from .agent_island import AgentIslandMixin
 from .agent_settings import AgentSettingsMixin
 from .card_window import CardWindowMixin
@@ -184,6 +185,7 @@ class Actions(F.NSObject):
 
 class MonitorUI(
     AgentIslandMixin,
+    AgentDetailsMixin,
     DetailsWindowMixin,
     HistoryWindowMixin,
     CardWindowMixin,
@@ -218,6 +220,8 @@ class MonitorUI(
         self.metered_test_btn = None
         self.view_mode = "plan"
         self.metered_expanded_accounts = set()
+        self.collapsed_agent_groups = set()
+        self._just_toggled_agent_group = None
         self.metered_history_account = None
         self.metered_history_metric = "cost"
         self.metered_history_currency = "CNY"
@@ -565,6 +569,16 @@ class MonitorUI(
             self.metered_expanded_accounts.discard(account_id)
         else:
             self.metered_expanded_accounts.add(account_id)
+        if self.details is not None and self.details.isVisible():
+            self.render_details_document(animate_rings=False)
+
+    def toggle_agent_group_collapse(self, group_key: str):
+        if group_key in self.collapsed_agent_groups:
+            self.collapsed_agent_groups.discard(group_key)
+            self._just_toggled_agent_group = (group_key, True)
+        else:
+            self.collapsed_agent_groups.add(group_key)
+            self._just_toggled_agent_group = (group_key, False)
         if self.details is not None and self.details.isVisible():
             self.render_details_document(animate_rings=False)
 

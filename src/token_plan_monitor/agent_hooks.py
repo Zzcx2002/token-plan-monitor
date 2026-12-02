@@ -1,4 +1,4 @@
-"""Local agent hook state protocol, fast CLI entrypoint, and safe Claude hook patcher.
+"""Local agent hook state protocol and fast CLI entrypoint.
 
 Privacy & safety invariants:
 - Hook payloads are sanitized to ``agent_id``, ``session_id``, ``phase``,
@@ -20,22 +20,16 @@ import shlex
 import subprocess
 import sys
 import tempfile
-import time
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any
 
 from .agent_activity import (
     AGENT_PHASES,
     AgentSession,
     agent_display_label,
     sanitize_detail,
-)
-from .claude_code import (
-    ClaudeConfigError,
-    backup_file,
-    read_document_version,
-    write_document_atomic,
 )
 from .models import datetime_from_iso, datetime_to_iso
 from .paths import data_directory, is_frozen
@@ -49,16 +43,6 @@ HOOK_RUNNING_TTL_SECONDS = 120.0
 HOOK_COMPLETED_TTL_SECONDS = 12.0
 HOOK_WAITING_TTL_SECONDS = 600.0
 CLAUDE_HOOK_MARKER = "token-plan-monitor-agent-hook"
-
-CLAUDE_HOOK_EVENTS: tuple[tuple[str, bool], ...] = (
-    ("UserPromptSubmit", False),
-    ("PreToolUse", True),
-    ("PostToolUse", True),
-    ("PostToolUseFailure", True),
-    ("PermissionRequest", True),
-    ("Stop", False),
-    ("SessionEnd", False),
-)
 
 _SAFE_TOKEN = re.compile(r"[^A-Za-z0-9._-]+")
 _SHELL_WRAPPERS = frozenset({
@@ -133,6 +117,32 @@ def _is_unsafe_path(path: Path) -> bool:
         return True
 
 
+def _cleanup_child_subagent_files(state_dir: Path, safe_agent: str, clean_sid: str) -> None:
+    """Remove subagent state files linked to ``clean_sid`` when the parent exits."""
+    try:
+        for entry in state_dir.iterdir():
+            if entry.suffix != ".json" or entry.name.startswith(".") or _is_unsafe_path(entry):
+                continue
+            try:
+                if entry.stat().st_size > MAX_STATE_FILE_BYTES:
+                    continue
+                doc = json.loads(entry.read_text(encoding="utf-8"))
+            except (OSError, UnicodeError, ValueError):
+                continue
+            if (
+                isinstance(doc, dict)
+                and doc.get("agent_id") == safe_agent
+                and doc.get("is_subagent") is True
+                and doc.get("parent_session_id") == clean_sid
+            ):
+                try:
+                    entry.unlink(missing_ok=True)
+                except OSError:
+                    pass
+    except OSError:
+        pass
+
+
 def write_hook_event(
     data_dir: Path,
     *,
@@ -143,6 +153,10 @@ def write_hook_event(
     pid: int | None = None,
     source: str = "hook",
     now: datetime | None = None,
+    is_subagent: bool = False,
+    parent_session_id: str | None = None,
+    subagent_id: str | None = None,
+    subagent_type: str = "",
 ) -> Path | None:
     """Atomically write or remove a local agent-state JSON document."""
     safe_agent = _safe_filename_part(agent_id, "")
@@ -158,7 +172,16 @@ def write_hook_event(
         logger.warning("Refusing to write agent state into symlinked directory: %s", state_dir)
         return None
     state_dir.mkdir(parents=True, exist_ok=True)
-    target = state_dir / _state_filename(safe_agent, session_id)
+    clean_parent_sid = sanitize_detail(parent_session_id or session_id or "default", max_length=64) or "default"
+    clean_sub_id = sanitize_detail(subagent_id or "", max_length=64) or None
+    clean_sub_type = sanitize_detail(subagent_type, max_length=28)
+    is_sub = bool(is_subagent)
+    file_session_key = (
+        f"{clean_parent_sid}__sub__{clean_sub_id or 'subagent'}"
+        if is_sub
+        else (session_id or "default")
+    )
+    target = state_dir / _state_filename(safe_agent, file_session_key)
     if _is_unsafe_path(target):
         logger.warning("Refusing to overwrite symlinked state file: %s", target)
         return None
@@ -168,6 +191,9 @@ def write_hook_event(
             target.unlink(missing_ok=True)
         except OSError:
             pass
+        if not is_sub:
+            clean_sid = sanitize_detail(session_id or "default", max_length=64) or "default"
+            _cleanup_child_subagent_files(state_dir, safe_agent, clean_sid)
         return None
 
     now_utc = now.astimezone(UTC) if now and now.tzinfo else (now.replace(tzinfo=UTC) if now else datetime.now(UTC))
@@ -176,8 +202,11 @@ def write_hook_event(
         try:
             if target.stat().st_size <= MAX_STATE_FILE_BYTES:
                 existing = json.loads(target.read_text(encoding="utf-8"))
-                if isinstance(existing, dict) and existing.get("phase") in ("running", "waiting_approval"):
-                    started_at = datetime_from_iso(existing.get("started_at"))
+                if isinstance(existing, dict):
+                    if existing.get("phase") in ("running", "waiting_approval"):
+                        started_at = datetime_from_iso(existing.get("started_at"))
+                    if is_sub and not clean_sub_type and isinstance(existing.get("subagent_type"), str):
+                        clean_sub_type = sanitize_detail(existing["subagent_type"], max_length=28)
         except Exception:
             started_at = None
     if started_at is None and phase in ("running", "waiting_approval"):
@@ -188,7 +217,7 @@ def write_hook_event(
         if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0
         else _resolve_ancestor_pid()
     )
-    payload = {
+    payload: dict[str, Any] = {
         "schema_version": HOOK_SCHEMA_VERSION,
         "agent_id": safe_agent,
         "session_id": sanitize_detail(session_id or "default", max_length=64) or "default",
@@ -199,6 +228,13 @@ def write_hook_event(
         "started_at": datetime_to_iso(started_at),
         "updated_at": datetime_to_iso(now_utc),
     }
+    if is_sub:
+        payload["is_subagent"] = True
+        payload["parent_session_id"] = clean_parent_sid
+        if clean_sub_id:
+            payload["subagent_id"] = clean_sub_id
+        if clean_sub_type:
+            payload["subagent_type"] = clean_sub_type
     raw = (json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
     descriptor, temp_name = tempfile.mkstemp(dir=state_dir, prefix=f".{target.stem}.", suffix=".tmp")
     temp_path = Path(temp_name)
@@ -289,17 +325,39 @@ def read_hook_sessions(
         if source not in ("hook", "state_file"):
             source = "hook"
         raw_sid = str(doc.get("session_id") or "default")
+        is_sub = bool(doc.get("is_subagent", False))
+        raw_parent_sid = doc.get("parent_session_id")
+        parent_sid = (
+            sanitize_detail(raw_parent_sid, max_length=64) or None
+            if isinstance(raw_parent_sid, str)
+            else (sanitize_detail(raw_sid, max_length=64) if is_sub else None)
+        )
+        raw_sub_id = doc.get("subagent_id")
+        sub_id = (
+            sanitize_detail(raw_sub_id, max_length=64) or None
+            if isinstance(raw_sub_id, str)
+            else None
+        )
+        sub_type = sanitize_detail(doc.get("subagent_type", ""), max_length=28)
+        if is_sub:
+            session_key = f"hook:{agent_id}:{parent_sid or raw_sid}:sub:{sub_id or 'subagent'}"
+        else:
+            session_key = f"hook:{agent_id}:{raw_sid}"
         sessions.append(
             AgentSession(
                 agent_id=agent_id,
                 label=agent_display_label(agent_id),
                 phase=phase,
                 source=source,
-                session_key=f"hook:{agent_id}:{raw_sid}",
+                session_key=session_key,
                 detail=sanitize_detail(doc.get("detail", "")),
                 started_at=started_at,
                 updated_at=updated_at,
                 pid=valid_pid,
+                is_subagent=is_sub,
+                parent_session_id=parent_sid,
+                subagent_id=sub_id,
+                subagent_type=sub_type,
             )
         )
     return sessions
@@ -307,8 +365,28 @@ def read_hook_sessions(
 
 _JSON_STRING_FIELD_RE = {
     key: re.compile(rf'"{key}"\s*:\s*"((?:[^"\\]|\\.)*)"')
-    for key in ("hook_event_name", "tool_name", "session_id", "notification_type")
+    for key in (
+        "hook_event_name",
+        "tool_name",
+        "session_id",
+        "notification_type",
+        "agent_id",
+        "agent_type",
+    )
 }
+
+
+@dataclass(frozen=True)
+class ParsedHookEvent:
+    """Sanitized structural outcome parsed from a local agent hook payload."""
+
+    phase: str
+    detail: str
+    session_id: str
+    is_subagent: bool = False
+    parent_session_id: str | None = None
+    subagent_id: str | None = None
+    subagent_type: str = ""
 
 
 def _extract_partial_json_fields(raw_text: str) -> dict[str, str]:
@@ -323,10 +401,10 @@ def _extract_partial_json_fields(raw_text: str) -> dict[str, str]:
     return extracted
 
 
-def parse_claude_hook_payload(
+def parse_claude_hook_event(
     raw_stdin: str, *, event_override: str | None = None
-) -> tuple[str, str, str]:
-    """Extract (phase, detail, session_id) from a Claude Code hook JSON stdin."""
+) -> ParsedHookEvent:
+    """Extract sanitized phase, detail, session, and subagent lineage from Claude Code hook JSON."""
     payload: dict[str, Any] = {}
     if raw_stdin and raw_stdin.strip():
         try:
@@ -339,27 +417,75 @@ def parse_claude_hook_payload(
     event = (event_override or payload.get("hook_event_name") or "").strip()
     tool_name = sanitize_detail(payload.get("tool_name", ""), max_length=28)
     session_id = sanitize_detail(payload.get("session_id", "default"), max_length=48) or "default"
+    sub_id = sanitize_detail(payload.get("agent_id", ""), max_length=48)
+    sub_type = sanitize_detail(payload.get("agent_type", ""), max_length=28)
+
+    if event == "SubagentStart":
+        detail = f"启动 {sub_type}" if sub_type else "子代理启动"
+        return ParsedHookEvent(
+            phase="running",
+            detail=detail,
+            session_id=session_id,
+            is_subagent=True,
+            parent_session_id=session_id,
+            subagent_id=sub_id or "subagent",
+            subagent_type=sub_type,
+        )
+    if event == "SubagentStop":
+        return ParsedHookEvent(
+            phase="completed",
+            detail="子代理已完成",
+            session_id=session_id,
+            is_subagent=True,
+            parent_session_id=session_id,
+            subagent_id=sub_id or "subagent",
+            subagent_type=sub_type,
+        )
+
+    is_sub = bool(sub_id)
+    parent_sid = session_id if is_sub else None
+    resolved_sub_id = sub_id or None
 
     if event == "UserPromptSubmit":
-        return "running", "思考中", session_id
-    if event == "PreToolUse":
-        return "running", (f"执行 {tool_name}" if tool_name else "执行工具"), session_id
-    if event in ("PostToolUse", "PostToolUseFailure"):
-        return "running", (f"处理 {tool_name} 结果" if tool_name else "处理结果"), session_id
-    if event == "PermissionRequest":
-        return "waiting_approval", (f"等待确认 · {tool_name}" if tool_name else "等待权限确认"), session_id
-    if event == "Notification":
+        phase, detail = "running", "思考中"
+    elif event == "PreToolUse":
+        phase, detail = "running", (f"执行 {tool_name}" if tool_name else "执行工具")
+    elif event in ("PostToolUse", "PostToolUseFailure"):
+        phase, detail = "running", (f"处理 {tool_name} 结果" if tool_name else "处理结果")
+    elif event == "PermissionRequest":
+        phase, detail = "waiting_approval", (f"等待确认 · {tool_name}" if tool_name else "等待权限确认")
+    elif event == "Notification":
         notif_type = str(payload.get("notification_type") or "").strip()
         if notif_type == "permission_prompt":
-            return "waiting_approval", "等待权限确认", session_id
-        if notif_type == "idle_prompt":
-            return "idle", "等待输入", session_id
-        return "running", "运行中", session_id
-    if event in ("Stop", "TaskCompleted", "SubagentStop"):
-        return "completed", "任务已完成", session_id
-    if event == "SessionEnd":
-        return "remove", "", session_id
-    return "running", (f"执行 {tool_name}" if tool_name else "运行中"), session_id
+            phase, detail = "waiting_approval", "等待权限确认"
+        elif notif_type == "idle_prompt":
+            phase, detail = "idle", "等待输入"
+        else:
+            phase, detail = "running", "运行中"
+    elif event in ("Stop", "TaskCompleted"):
+        phase, detail = "completed", "任务已完成"
+    elif event == "SessionEnd":
+        phase, detail = "remove", ""
+    else:
+        phase, detail = "running", (f"执行 {tool_name}" if tool_name else "运行中")
+
+    return ParsedHookEvent(
+        phase=phase,
+        detail=detail,
+        session_id=session_id,
+        is_subagent=is_sub,
+        parent_session_id=parent_sid,
+        subagent_id=resolved_sub_id,
+        subagent_type=sub_type,
+    )
+
+
+def parse_claude_hook_payload(
+    raw_stdin: str, *, event_override: str | None = None
+) -> tuple[str, str, str]:
+    """Extract (phase, detail, session_id) from a Claude Code hook JSON stdin."""
+    parsed = parse_claude_hook_event(raw_stdin, event_override=event_override)
+    return parsed.phase, parsed.detail, parsed.session_id
 
 
 def parse_codex_hook_payload(
@@ -398,6 +524,9 @@ def handle_hook_cli(
     parser.add_argument("--data-dir", default="")
     parser.add_argument("--source", default="hook")
     parser.add_argument("--marker", default="")
+    parser.add_argument("--subagent", action="store_true", default=False)
+    parser.add_argument("--parent-session", default="")
+    parser.add_argument("--subagent-type", default="")
     parser.add_argument("extra", nargs="*")
     try:
         ns, _ = parser.parse_known_args(argv)
@@ -419,6 +548,10 @@ def handle_hook_cli(
     session_id = ns.session or "default"
     phase = ns.phase.strip()
     detail = ns.detail.strip()
+    is_subagent = bool(ns.subagent)
+    parent_session_id = ns.parent_session.strip() or None
+    subagent_id: str | None = (ns.session.strip() or "subagent") if is_subagent else None
+    subagent_type = ns.subagent_type.strip()
 
     if not phase:
         if agent_id == "codex":
@@ -427,9 +560,20 @@ def handle_hook_cli(
                 extra_json, event_override=ns.event or None
             )
         else:
-            phase, parsed_detail, parsed_sid = parse_claude_hook_payload(
+            parsed_ev = parse_claude_hook_event(
                 raw_stdin, event_override=ns.event or None
             )
+            phase = parsed_ev.phase
+            parsed_detail = parsed_ev.detail
+            parsed_sid = parsed_ev.session_id
+            if parsed_ev.is_subagent:
+                is_subagent = True
+                if parent_session_id is None:
+                    parent_session_id = parsed_ev.parent_session_id
+                if subagent_id is None or subagent_id == "subagent":
+                    subagent_id = parsed_ev.subagent_id
+                if not subagent_type:
+                    subagent_type = parsed_ev.subagent_type
         if not detail:
             detail = parsed_detail
         if not ns.session:
@@ -446,6 +590,10 @@ def handle_hook_cli(
             detail=detail,
             pid=ns.pid if ns.pid > 0 else None,
             source=ns.source,
+            is_subagent=is_subagent,
+            parent_session_id=parent_session_id,
+            subagent_id=subagent_id,
+            subagent_type=subagent_type,
         )
     except Exception:
         logger.exception("Failed to write agent hook state")
@@ -481,145 +629,21 @@ def default_hook_command(agent_id: str = "claude_code") -> str:
     return shlex.join(argv)
 
 
-def _is_our_hook_item(item: Any) -> bool:
-    if not isinstance(item, dict):
-        return False
-    hooks = item.get("hooks")
-    if not isinstance(hooks, list):
-        return False
-    for entry in hooks:
-        if isinstance(entry, dict) and CLAUDE_HOOK_MARKER in str(entry.get("command", "")):
-            return True
-    return False
+_LAZY_INSTALL_EXPORTS = frozenset({
+    "CLAUDE_HOOK_EVENTS",
+    "_is_our_hook_item",
+    "inspect_claude_hooks",
+    "claude_hooks_support_subagents",
+    "plan_claude_hook_install",
+    "apply_claude_hook_install",
+    "remove_claude_hook_install",
+    "codex_hook_snippet",
+    "generic_hook_guide",
+})
 
 
-def inspect_claude_hooks(settings_path: Path) -> bool:
-    """Return True if our marker hook command is installed in ``settings_path``."""
-    try:
-        document, _, _ = read_document_version(settings_path)
-    except ClaudeConfigError:
-        return False
-    if not document:
-        return False
-    hooks = document.get("hooks")
-    if not isinstance(hooks, dict):
-        return False
-    for entries in hooks.values():
-        if isinstance(entries, list) and any(_is_our_hook_item(item) for item in entries):
-            return True
-    return False
-
-
-def plan_claude_hook_install(settings_path: Path, command: str) -> list[str]:
-    """Return human-readable preview lines before modifying ``settings_path``."""
-    events = "、".join(name for name, _ in CLAUDE_HOOK_EVENTS)
-    return [
-        f"写入目标：{settings_path}",
-        f"将注册以下 Claude Code Hook 事件：{events}",
-        f"执行命令：{command}",
-        "仅记录会话阶段与工具名，不读取提示词、源码或密钥",
-        "保留现有模型、env、permissions 及你已有的其他 hooks；写入前自动创建时间戳备份",
-    ]
-
-
-def apply_claude_hook_install(
-    settings_path: Path,
-    command: str,
-    *,
-    clock: Callable[[], float] = time.time,
-) -> Path | None:
-    """Merge our Claude Code hooks into ``settings_path`` without dropping user config."""
-    document, _, _ = read_document_version(settings_path)
-    merged = dict(document or {})
-    hooks_value = merged.get("hooks")
-    if hooks_value is not None and not isinstance(hooks_value, dict):
-        raise ClaudeConfigError("settings.json 的 hooks 不是 JSON 对象")
-    hooks: dict[str, Any] = dict(hooks_value) if isinstance(hooks_value, dict) else {}
-
-    for event_name, use_matcher in CLAUDE_HOOK_EVENTS:
-        existing_list = hooks.get(event_name)
-        if existing_list is not None and not isinstance(existing_list, list):
-            raise ClaudeConfigError(f"settings.json 的 hooks.{event_name} 不是数组")
-        filtered = [item for item in (existing_list or []) if not _is_our_hook_item(item)]
-        hook_entry: dict[str, Any] = {
-            "hooks": [
-                {
-                    "type": "command",
-                    "command": f"{command} --event {event_name}",
-                    "timeout": 5,
-                }
-            ]
-        }
-        if use_matcher:
-            hook_entry["matcher"] = "*"
-        filtered.append(hook_entry)
-        hooks[event_name] = filtered
-
-    merged["hooks"] = hooks
-    backup = backup_file(settings_path, clock())
-    write_document_atomic(settings_path, merged)
-    return backup
-
-
-def remove_claude_hook_install(
-    settings_path: Path,
-    *,
-    clock: Callable[[], float] = time.time,
-) -> Path | None:
-    """Remove only our marker hooks from ``settings_path``, keeping everything else."""
-    document, _, _ = read_document_version(settings_path)
-    if not document:
-        return None
-    hooks_value = document.get("hooks")
-    if not isinstance(hooks_value, dict):
-        return None
-
-    changed = False
-    next_hooks: dict[str, Any] = {}
-    for event_name, entries in hooks_value.items():
-        if isinstance(entries, list):
-            kept = [item for item in entries if not _is_our_hook_item(item)]
-            if len(kept) != len(entries):
-                changed = True
-            if kept:
-                next_hooks[event_name] = kept
-        else:
-            next_hooks[event_name] = entries
-
-    if not changed:
-        return None
-
-    merged = dict(document)
-    if next_hooks:
-        merged["hooks"] = next_hooks
-    else:
-        merged.pop("hooks", None)
-    backup = backup_file(settings_path, clock())
-    write_document_atomic(settings_path, merged)
-    return backup
-
-
-def codex_hook_snippet(command: str | None = None) -> str:
-    if command is None:
-        parts = default_hook_argv("codex")
-    else:
-        is_posix = sys.platform != "win32"
-        raw_parts = shlex.split(command, posix=is_posix)
-        if is_posix:
-            parts = raw_parts
-        else:
-            parts = [
-                p[1:-1] if len(p) >= 2 and p.startswith('"') and p.endswith('"') else p
-                for p in raw_parts
-            ]
-    quoted = ", ".join(json.dumps(part) for part in [*parts, "--event", "agent-turn-complete"])
-    return f"# 添加到 ~/.codex/config.toml\nnotify = [{quoted}]"
-
-
-def generic_hook_guide(state_dir: Path | None = None, command: str | None = None) -> str:
-    cmd = command or default_hook_command("antigravity")
-    folder = state_dir or agent_state_dir()
-    return (
-        f"命令行上报：{cmd} --phase running --detail \"执行中\"\n"
-        f"或直接写入 JSON 到：{folder}/<name>.json"
-    )
+def __getattr__(name: str) -> Any:
+    if name in _LAZY_INSTALL_EXPORTS:
+        from . import agent_hook_install
+        return getattr(agent_hook_install, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

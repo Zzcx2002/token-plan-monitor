@@ -213,13 +213,27 @@ def check_agent_indicators(ui, storage, artifacts):
     capture(ui.agent_island, artifacts / "island-expanded.png")
     ui.toggle_agent_island_expanded(False)
 
+    ui.render_agents(snaps["subagents"])
+    assert not ui.island_subagent_badge.isHidden()
+    ui.agent_island.displayIfNeeded()
+    capture(ui.agent_island, artifacts / "island-compact-subagent.png")
+    ui.toggle_agent_island_expanded(True)
+    ui.agent_island.displayIfNeeded()
+    capture(ui.agent_island, artifacts / "island-expanded-subagent.png")
+    ui.toggle_agent_island_expanded(False)
+
     ui.show_details()
     assert_details_width(ui)
     details_texts = collect_texts(ui.details_scroll.documentView())
     assert any("本机 Agent 状态" in t for t in details_texts), details_texts
-    assert any("Codex" in t for t in details_texts), details_texts
+    assert any("Explore" in t for t in details_texts), details_texts
+    assert any("Plan" in t for t in details_texts), details_texts
     ui.details.displayIfNeeded()
-    capture(ui.details, artifacts / "details-agent-running.png")
+    capture(ui.details, artifacts / "details-agent-subagents.png")
+    ui.toggle_agent_group_collapse("hook:claude_code:s1")
+    collapsed_texts = collect_texts(ui.details_scroll.documentView())
+    assert not any("Explore" in t for t in collapsed_texts)
+    ui.toggle_agent_group_collapse("hook:claude_code:s1")
     ui.details.orderOut_(None)
 
     ui.open_settings("agents")

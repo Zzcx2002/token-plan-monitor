@@ -224,6 +224,29 @@ def agent_smoke_snapshots():
         ),
         observed_at=now,
     )
+    subagents = AgentActivitySnapshot(
+        sessions=(
+            AgentSession(
+                "claude_code", "Claude Code", "running", "hook", "hook:claude_code:s1",
+                "执行 Task", now - timedelta(seconds=64), now, 101,
+            ),
+            AgentSession(
+                "claude_code", "Claude Code", "running", "hook", "hook:claude_code:s1:sub:a1",
+                "执行 Grep", now - timedelta(seconds=21), now, 101,
+                is_subagent=True, parent_session_id="s1", subagent_id="a1", subagent_type="Explore",
+            ),
+            AgentSession(
+                "claude_code", "Claude Code", "waiting_approval", "hook", "hook:claude_code:s1:sub:a2",
+                "等待确认 · Bash", now - timedelta(seconds=9), now, 101,
+                is_subagent=True, parent_session_id="s1", subagent_id="a2", subagent_type="Plan",
+            ),
+            AgentSession(
+                "codex", "Codex", "running", "session_log", "log:codex:t2",
+                "思考中", now - timedelta(seconds=33), now, None,
+            ),
+        ),
+        observed_at=now,
+    )
     completed = AgentActivitySnapshot(
         sessions=(
             AgentSession("claude_code", "Claude Code", "completed", "hook", "hook:claude_code:1",
@@ -231,4 +254,10 @@ def agent_smoke_snapshots():
         ),
         observed_at=now,
     )
-    return {"running": running, "waiting": waiting, "completed": completed, "empty": AgentActivitySnapshot()}
+    return {
+        "running": running,
+        "waiting": waiting,
+        "subagents": subagents,
+        "completed": completed,
+        "empty": AgentActivitySnapshot(),
+    }

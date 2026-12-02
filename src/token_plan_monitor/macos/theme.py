@@ -112,6 +112,7 @@ TONE_VALUES = {
     "warning": ((0.48, 0.29, 0.02), (1.0, 0.72, 0.37)),
     "error": ((0.66, 0.12, 0.09), (1.0, 0.62, 0.62)),
     "info": ((0.0, 0.30, 0.63), (0.52, 0.76, 1.0)),
+    "subagent": ((0.38, 0.16, 0.66), (0.81, 0.70, 1.00)),
 }
 
 # Pay-as-you-go semantic palette (every pair clears WCAG >= 4.5:1 on both cards/pages).
@@ -187,6 +188,7 @@ TONE_TINT_VALUES = {
     "warning": ((0.72, 0.40, 0.02, 0.11), (0.98, 0.72, 0.24, 0.18)),
     "error": ((0.76, 0.16, 0.12, 0.11), (0.98, 0.45, 0.45, 0.18)),
     "info": ((0.0, 0.48, 1.0, 0.10), (0.38, 0.68, 1.0, 0.18)),
+    "subagent": ((0.44, 0.22, 0.76, 0.10), (0.72, 0.56, 1.00, 0.18)),
     "neutral": ((0.0, 0.48, 1.0, 0.10), (0.38, 0.68, 1.0, 0.16)),
 }
 TONE_DOT_VALUES = {
@@ -194,8 +196,14 @@ TONE_DOT_VALUES = {
     "warning": ((0.85, 0.47, 0.02), (0.98, 0.75, 0.14)),
     "error": ((0.86, 0.15, 0.15), (0.97, 0.44, 0.44)),
     "info": ((0.0, 0.48, 1.0), (0.25, 0.61, 1.0)),
+    "subagent": ((0.48, 0.24, 0.80), (0.78, 0.64, 1.00)),
     "neutral": ((0.0, 0.48, 1.0), (0.25, 0.61, 1.0)),
 }
+SUBAGENT_RAIL = dynamic(
+    "subagent-rail",
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.42, 0.22, 0.72, 0.36),
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.78, 0.66, 1.00, 0.42),
+)
 _TONE_TINTS = {
     role: dynamic("tone-tint-" + role,
                   A.NSColor.colorWithSRGBRed_green_blue_alpha_(*light),

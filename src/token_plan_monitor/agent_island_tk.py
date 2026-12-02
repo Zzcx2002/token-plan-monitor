@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import tkinter as tk
+import tkinter.font as tkfont
 from typing import Callable, Mapping
 
 from PIL import ImageTk
 
 from .agent_activity import AgentActivitySnapshot
-from .agent_presentation import island_headline, visible_hud_sessions
+from .agent_presentation import island_headline_info, visible_hud_sessions
 from .ui_graphics import dpi_scale, install_window_effects, rounded_photo, set_rounded_region
 
 
@@ -32,6 +33,9 @@ class AgentIslandWindow:
         self.on_open = on_open
         self.on_save_position = on_save_position
         self.scale = dpi_scale(root)
+        self._bold_font = tkfont.Font(root=root, family=font_family, size=9, weight="bold")
+        self._meta_font = tkfont.Font(root=root, family=font_family, size=9)
+        self._badge_font = tkfont.Font(root=root, family=font_family, size=8, weight="bold")
         self._pos = initial_pos
         self._drag_press: tuple[int, int, int, int] | None = None
         self._dragged = False
@@ -126,14 +130,26 @@ class AgentIslandWindow:
 
     def _redraw(self) -> None:
         s, c = self.scale, self.colors
-        headline, phase, elapsed, overflow = island_headline(
+        info = island_headline_info(
             self._last_snapshot, include_idle=self._show_idle,
         )
-        if not headline:
+        if not info.headline:
             return
-        text = headline + (f" +{overflow}" if overflow > 0 else "")
-        right = f"  {elapsed}" if elapsed else ""
-        w = max(round(168 * s), min(round(290 * s), round((len(text) * 11 + len(right) * 8 + 42) * s)))
+        text = info.headline + (f" +{info.overflow}" if info.overflow > 0 else "")
+        sub_tag = f"↳{info.subagent_count}" if info.subagent_count > 0 else ""
+
+        bold_font = self._bold_font
+        meta_font = self._meta_font
+        badge_font = self._badge_font
+
+        elapsed_w = (meta_font.measure(info.elapsed) + 10 * s) if info.elapsed else 0
+        pill_w = max(round(26 * s), badge_font.measure(sub_tag) + round(10 * s)) if sub_tag else 0
+        sub_extra = (pill_w + 6 * s) if sub_tag else 0
+        text_w = bold_font.measure(text)
+        w = max(
+            round(168 * s),
+            min(round(320 * s), round(24 * s + text_w + 8 * s + sub_extra + elapsed_w + 10 * s)),
+        )
         h = round(32 * s)
         self.canvas.configure(width=w, height=h, background=c["surface"])
         self._photo = rounded_photo(w, h, radius=round(16 * s), fill=c["card_top"], end_fill=c["card_bottom"])
@@ -144,21 +160,44 @@ class AgentIslandWindow:
             "waiting_approval": c["warning"],
             "running": c["accent"],
             "completed": c["success"],
-        }.get(phase, c["muted"])
-        if phase == "idle":
+        }.get(info.phase, c["muted"])
+        if info.phase == "idle":
             self.canvas.create_oval(10 * s, 12 * s, 18 * s, 20 * s, outline=dot_color, width=max(1, round(1.5 * s)))
         else:
             self.canvas.create_oval(10 * s, 12 * s, 18 * s, 20 * s, fill=dot_color, outline="")
 
-        self.canvas.create_text(
-            24 * s, h / 2, text=text,
-            font=(self.font_family, 9, "bold"), fill=c["text"], anchor="w",
-        )
-        if elapsed:
+        right_edge = w - 10 * s
+        if info.elapsed:
             self.canvas.create_text(
-                w - 10 * s, h / 2, text=elapsed,
-                font=(self.font_family, 9), fill=c["muted"], anchor="e",
+                right_edge, h / 2, text=info.elapsed,
+                font=meta_font, fill=c["muted"], anchor="e",
             )
+            right_edge -= elapsed_w
+        if sub_tag:
+            px1 = right_edge - pill_w
+            px2 = right_edge
+            py1, py2 = 7 * s, h - 7 * s
+            self.canvas.create_rectangle(
+                px1, py1, px2, py2,
+                fill=c["subagent_surface"], outline=c["subagent"],
+            )
+            self.canvas.create_text(
+                (px1 + px2) / 2, h / 2, text=sub_tag,
+                font=badge_font, fill=c["subagent"], anchor="center",
+            )
+            right_edge = px1 - 6 * s
+
+        max_text_w = max(40 * s, right_edge - 24 * s - 4 * s)
+        shown_text = text
+        if bold_font.measure(shown_text) > max_text_w:
+            while len(shown_text) > 1 and bold_font.measure(shown_text + "…") > max_text_w:
+                shown_text = shown_text[:-1]
+            shown_text = shown_text.rstrip() + "…"
+
+        self.canvas.create_text(
+            24 * s, h / 2, text=shown_text,
+            font=bold_font, fill=c["text"], anchor="w",
+        )
         self._ensure_positioned()
 
     def _on_press(self, event: tk.Event) -> None:

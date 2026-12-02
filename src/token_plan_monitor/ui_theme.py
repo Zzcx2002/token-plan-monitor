@@ -65,6 +65,7 @@ class ThemeMixin:
         style.configure("CardMuted.TLabel", background=self.colors["card"], foreground=self.colors["muted"])
         style.configure("CardWarning.TLabel", background=self.colors["card"], foreground=self.colors["warning"])
         style.configure("CardSuccess.TLabel", background=self.colors["card"], foreground=self.colors["success"])
+        style.configure("CardSubagent.TLabel", background=self.colors["card"], foreground=self.colors["subagent"])
         style.configure("Success.TLabel", foreground=self.colors["success"])
         style.configure("Error.TLabel", foreground=self.colors["error"])
         style.configure("Warning.TLabel", foreground=self.colors["warning"])

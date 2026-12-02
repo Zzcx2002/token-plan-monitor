@@ -69,6 +69,13 @@ def test_body_text_contrast(theme):
             assert (second+0.05)/(first+0.05)>=4.5
 
 
+@pytest.mark.parametrize("theme", [LIGHT, DARK])
+def test_subagent_tokens_clear_wcag_aa_contrast(theme):
+    for bg in ("card", "surface", "subagent_surface"):
+        first, second = sorted([luminance(theme.colors["subagent"]), luminance(theme.colors[bg])])
+        assert (second + 0.05) / (first + 0.05) >= 4.5, (theme.name, bg)
+
+
 @pytest.mark.parametrize("theme",[LIGHT,DARK])
 def test_primary_button_text_contrast(theme):
     for key in ("button_top","button_bottom","button_hover","button_pressed"):

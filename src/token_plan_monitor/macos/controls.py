@@ -53,8 +53,8 @@ class StatusPill(T.SurfaceView):
                 self._dot.layer().backgroundColor(),
             )
         pill_role = "info" if tone_role == "info" else tone_role
-        self.fill = f"{pill_role}-tint" if pill_role in ("ok", "warning", "error", "info", "neutral") else "well-inset"
-        self._dot.fill = f"{pill_role}-dot" if pill_role in ("ok", "warning", "error", "info", "neutral") else "seam"
+        self.fill = f"{pill_role}-tint" if pill_role in ("ok", "warning", "error", "info", "subagent", "neutral") else "well-inset"
+        self._dot.fill = f"{pill_role}-dot" if pill_role in ("ok", "warning", "error", "info", "subagent", "neutral") else "seam"
         self._tone = tone_role
         self._label.setStringValue_(text)
         fg = T.SECONDARY if tone_role == "muted" else (T.tone("info") if tone_role == "neutral" else T.tone(tone_role))

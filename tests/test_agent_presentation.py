@@ -12,7 +12,10 @@ from token_plan_monitor.agent_presentation import (
     agent_notification_copy,
     agent_summary_pill,
     format_elapsed,
+    format_session_meta,
+    group_agent_sessions,
     island_headline,
+    island_headline_info,
 )
 from token_plan_monitor.assets import make_tray_icon
 from token_plan_monitor.models import MonitorViewState
@@ -92,3 +95,89 @@ def test_idle_only_snapshot_is_hidden_across_presentation_helpers():
     assert agent_menu_lines(idle_snap) == ()
     assert agent_accessibility_summary(idle_snap) == "当前没有运行中的 AI Agent"
     assert SOURCE_LABELS["session_log"] == "会话日志"
+
+
+def test_subagent_grouping_chips_headline_and_notifications():
+    now = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
+    snap = AgentActivitySnapshot(
+        sessions=(
+            AgentSession("claude_code", "Claude Code", "running", "hook", "hook:claude_code:s1",
+                         "执行 Task", now - timedelta(seconds=60), now, pid=100),
+            AgentSession("claude_code", "Claude Code", "running", "hook", "hook:claude_code:s1:sub:a1",
+                         "执行 Grep", now - timedelta(seconds=20), now, pid=100,
+                         is_subagent=True, parent_session_id="s1", subagent_id="a1", subagent_type="Explore"),
+            AgentSession("claude_code", "Claude Code", "waiting_approval", "hook", "hook:claude_code:s1:sub:a2",
+                         "等待确认 · Bash", now - timedelta(seconds=5), now, pid=100,
+                         is_subagent=True, parent_session_id="s1", subagent_id="a2", subagent_type="Plan"),
+            AgentSession("codex", "Codex", "running", "session_log", "log:codex:t2",
+                         "思考中", now - timedelta(seconds=10), now),
+            AgentSession("antigravity", "Antigravity", "running", "session_log", "log:antigravity:orphan:sub:c9",
+                         "执行工具", now - timedelta(seconds=8), now,
+                         is_subagent=True, parent_session_id="missing", subagent_id="c9", subagent_type="Researcher"),
+        ),
+        observed_at=now,
+    )
+    groups = group_agent_sessions(snap)
+    assert len(groups) == 3
+    assert groups[0].parent is not None and groups[0].parent.agent_id == "claude_code"
+    assert len(groups[0].subagents) == 2
+    assert groups[0].effective_phase == "waiting_approval"
+    assert groups[2].parent is None and groups[2].subagents[0].subagent_type == "Researcher"
+
+    chips, overflow = agent_chips(snap, max_visible=2, now=now)
+    assert len(chips) == 2
+    assert overflow == 1
+    assert chips[0].agent_id == "claude_code"
+    assert chips[0].subagent_count == 2
+    assert chips[0].subagent_waiting_count == 1
+    assert chips[0].phase == "waiting_approval"
+
+    info = island_headline_info(snap, now=now)
+    assert info.headline == "Claude ↳ Plan · 等待确认"
+    assert info.phase == "waiting_approval"
+    assert info.subagent_count == 3
+    assert info.overflow == 2
+    assert info.lead_is_subagent is True
+
+    assert agent_summary_pill(snap) == ("1 个子代理待确认", "warning")
+    assert "↳2" in agent_hover_line(snap)
+    assert "含 2 个子代理" in agent_accessibility_summary(snap)
+    menu = agent_menu_lines(snap)
+    assert any("└─ Plan · 等待确认" in line for line in menu)
+
+    sub_title, _ = agent_notification_copy(
+        AgentNotificationEvent(
+            "agent_waiting_approval", "claude_code", "Claude Code",
+            "hook:claude_code:s1:sub:a2", "等待确认 · Bash",
+            is_subagent=True, subagent_type="Plan",
+        )
+    )
+    assert sub_title == "Claude Code · Plan 等待确认"
+
+
+def test_format_session_meta_trims_phase_prefix_and_formats_source() -> None:
+    now = datetime(2026, 4, 15, 10, 5, 0, tzinfo=UTC)
+    running = AgentSession(
+        agent_id="claude_code",
+        label="Claude Code",
+        phase="running",
+        source="hook",
+        session_key="hook:claude_code:s1",
+        detail="执行中 · Edit",
+        started_at=now - timedelta(seconds=65),
+        updated_at=now,
+    )
+    assert format_session_meta(running, include_source=True, now=now) == "执行中 · Edit · 01:05 · Hook 精确"
+    assert format_session_meta(running, include_source=False, now=now) == "执行中 · Edit · 01:05"
+
+    completed = AgentSession(
+        agent_id="codex",
+        label="Codex",
+        phase="completed",
+        source="session_log",
+        session_key="log:codex:c1",
+        detail="已完成",
+        started_at=now - timedelta(seconds=30),
+        updated_at=now,
+    )
+    assert format_session_meta(completed, include_source=True, now=now) == "已完成 · 会话日志"

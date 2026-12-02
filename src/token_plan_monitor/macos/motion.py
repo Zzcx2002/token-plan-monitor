@@ -408,3 +408,68 @@ def animate_error_shake(layer, *, distance: float = 4.0,
                         key: str = "motion.shake") -> None:
     """Validation failure horizontal micro-shake (GPU transform only)."""
     animate_shake(layer, distance=distance, duration=duration, key=key)
+
+
+def animate_badge_bump(layer, *, duration: float = DUR_STANDARD,
+                       key: str = "motion.badge-bump") -> None:
+    """Crisp scale-in confirmation when subagent count badge updates."""
+    if layer is None or prefers_reduced_motion():
+        return
+    set_anchor_preserving_frame(layer, 0.5, 0.5)
+    scale = Quartz.CABasicAnimation.animationWithKeyPath_("transform.scale")
+    scale.setFromValue_(0.84)
+    scale.setToValue_(1.0)
+    op = Quartz.CABasicAnimation.animationWithKeyPath_("opacity")
+    op.setFromValue_(0.60)
+    op.setToValue_(1.0)
+    group = Quartz.CAAnimationGroup.animation()
+    group.setAnimations_([scale, op])
+    group.setDuration_(duration)
+    group.setTimingFunction_(curve_enter())
+    group.setRemovedOnCompletion_(True)
+    layer.addAnimation_forKey_(group, key)
+
+
+def animate_branch_row_enter(row_layer, rail_layer=None, *,
+                             delay: float = 0.0, duration: float = 0.20,
+                             key: str = "motion.branch-enter") -> None:
+    """Staggered GPU reveal for newly attached subagent rows and branch rails."""
+    if row_layer is None or prefers_reduced_motion():
+        return
+    clamped_delay = max(0.0, min(0.14, float(delay)))
+    ty = Quartz.CABasicAnimation.animationWithKeyPath_("transform.translation.y")
+    ty.setFromValue_(-5.0)
+    ty.setToValue_(0.0)
+    op = Quartz.CABasicAnimation.animationWithKeyPath_("opacity")
+    op.setFromValue_(0.0)
+    op.setToValue_(1.0)
+    group = Quartz.CAAnimationGroup.animation()
+    group.setAnimations_([ty, op])
+    group.setDuration_(duration)
+    group.setTimingFunction_(curve_enter())
+    if clamped_delay > 0.0:
+        group.setBeginTime_(Quartz.CACurrentMediaTime() + clamped_delay)
+        group.setFillMode_(Quartz.kCAFillModeBackwards)
+    group.setRemovedOnCompletion_(True)
+    row_layer.addAnimation_forKey_(group, key)
+    if rail_layer is not None:
+        animate_scalar(
+            rail_layer, "strokeEnd", 0.0, 1.0,
+            duration, curve_enter(), delay=clamped_delay, key=f"{key}.rail",
+        )
+
+
+def animate_chevron_rotate(layer, *, expanded: bool,
+                           key: str = "motion.chevron") -> None:
+    """Asymmetric rotation settle for collapsible subagent disclosure indicators."""
+    if layer is None or prefers_reduced_motion():
+        return
+    set_anchor_preserving_frame(layer, 0.5, 0.5)
+    sign = 1.0 if layer.isGeometryFlipped() else -1.0
+    from_angle = -sign * (pi * 0.5) if expanded else sign * (pi * 0.5)
+    duration = 0.20 if expanded else DUR_EXIT
+    timing = curve_enter() if expanded else curve_exit()
+    animate_scalar(
+        layer, "transform.rotation.z", from_angle, 0.0,
+        duration, timing, key=key,
+    )

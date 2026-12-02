@@ -235,13 +235,22 @@ class QuotaCard(tk.Canvas):
         x = inset
         font = self.ring_caption_font if self.quota_style == "ring" else self.label_font
         for chip in chips:
-            text = f"{chip.short_label} {chip.phase_label}"
+            if chip.is_subagent:
+                text = f"{chip.short_label} ↳ {chip.subagent_type} {chip.phase_label}"
+            elif chip.subagent_count > 0:
+                text = f"{chip.short_label} {chip.phase_label} · ↳{chip.subagent_count}"
+            else:
+                text = f"{chip.short_label} {chip.phase_label}"
             tw = font.measure(text)
             pill_w = tw + 22 * s
             if x + pill_w > width - inset:
                 break
             dot_c = {"warning": c["warning"], "info": c["accent"], "ok": c["success"]}.get(chip.tone_role, c["muted"])
-            bg_c = c["warning_surface"] if chip.tone_role == "warning" else c["info_surface"]
+            if chip.is_subagent and chip.phase != "waiting_approval":
+                dot_c = c["subagent"]
+                bg_c = c["subagent_surface"]
+            else:
+                bg_c = c["warning_surface"] if chip.tone_role == "warning" else c["info_surface"]
             self.create_rectangle(x, cy - 9 * s, x + pill_w, cy + 9 * s, fill=bg_c, outline=c["border"])
             self.create_oval(x + 6 * s, cy - 3 * s, x + 12 * s, cy + 3 * s, fill=dot_c, outline="")
             self.create_text(x + 16 * s, cy, text=text, font=font, fill=c["text"], anchor="w")

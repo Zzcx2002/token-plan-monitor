@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from datetime import UTC, datetime, timedelta
 
 from token_plan_monitor.agent_hooks import (
@@ -255,3 +256,150 @@ def test_hook_cli_none_stdin_oversized_payload_venv_symlink_and_posttooluse(tmp_
         monkeypatch.setattr(sys, "executable", str(venv_py))
         argv = default_hook_argv("claude_code")
         assert argv[0] == os.path.abspath(str(venv_py))
+
+
+def test_claude_subagent_hooks_isolation_and_cli_flags(tmp_path, monkeypatch):
+    import token_plan_monitor.agent_hooks as hooks_mod
+    from token_plan_monitor.agent_hooks import (
+        claude_hooks_support_subagents,
+        parse_claude_hook_event,
+    )
+
+    monkeypatch.setattr(hooks_mod, "_resolve_ancestor_pid", lambda: None)
+
+    # 1. Legacy hook install lacks SubagentStart/SubagentStop; new install supports both
+    legacy_path = tmp_path / "legacy-settings.json"
+    legacy_path.write_text(json.dumps({
+        "hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": f"echo {CLAUDE_HOOK_MARKER}"}]}]}
+    }), encoding="utf-8")
+    assert inspect_claude_hooks(legacy_path) is True
+    assert claude_hooks_support_subagents(legacy_path) is False
+
+    modern_path = tmp_path / "modern-settings.json"
+    apply_claude_hook_install(modern_path, default_hook_command("claude_code"), clock=lambda: 1700000010.0)
+    assert claude_hooks_support_subagents(modern_path) is True
+
+    # 2. Main session + SubagentStart + Subagent PreToolUse + SubagentStop never clobber main session
+    assert handle_hook_cli(
+        ["--agent", "claude_code", "--data-dir", str(tmp_path)],
+        stdin_text=json.dumps({"session_id": "main-1", "hook_event_name": "UserPromptSubmit"}),
+    ) == 0
+    assert handle_hook_cli(
+        ["--agent", "claude_code", "--data-dir", str(tmp_path)],
+        stdin_text=json.dumps({
+            "session_id": "main-1",
+            "hook_event_name": "SubagentStart",
+            "agent_id": "sub-77",
+            "agent_type": "Explore",
+        }),
+    ) == 0
+    assert handle_hook_cli(
+        ["--agent", "claude_code", "--data-dir", str(tmp_path)],
+        stdin_text=json.dumps({
+            "session_id": "main-1",
+            "hook_event_name": "PermissionRequest",
+            "tool_name": "Bash",
+            "agent_id": "sub-77",
+            "agent_type": "Explore",
+        }),
+    ) == 0
+
+    sessions = read_hook_sessions(agent_state_dir(tmp_path), None, datetime.now(UTC))
+    mains = [s for s in sessions if not s.is_subagent]
+    subs = [s for s in sessions if s.is_subagent]
+    assert len(mains) == 1 and mains[0].phase == "running"
+    assert len(subs) == 1
+    assert subs[0].phase == "waiting_approval"
+    assert subs[0].parent_session_id == "main-1"
+    assert subs[0].subagent_id == "sub-77"
+    assert subs[0].subagent_type == "Explore"
+
+    # SubagentStop marks ONLY sub-77 completed, keeping main-1 running
+    assert handle_hook_cli(
+        ["--agent", "claude_code", "--data-dir", str(tmp_path)],
+        stdin_text=json.dumps({
+            "session_id": "main-1",
+            "hook_event_name": "SubagentStop",
+            "agent_id": "sub-77",
+            "agent_type": "Explore",
+        }),
+    ) == 0
+    sessions_after = read_hook_sessions(agent_state_dir(tmp_path), None, datetime.now(UTC))
+    mains_after = [s for s in sessions_after if not s.is_subagent]
+    subs_after = [s for s in sessions_after if s.is_subagent]
+    assert mains_after[0].phase == "running"
+    assert subs_after[0].phase == "completed"
+
+    # 3. CLI --subagent flags and oversized payload extraction
+    assert handle_hook_cli([
+        "--agent", "antigravity",
+        "--data-dir", str(tmp_path),
+        "--subagent",
+        "--parent-session", "conv-main",
+        "--session", "conv-sub-1",
+        "--subagent-type", "Researcher",
+        "--phase", "running",
+        "--detail", "搜索代码",
+    ]) == 0
+    all_sessions = read_hook_sessions(agent_state_dir(tmp_path), None, datetime.now(UTC))
+    agy_subs = [s for s in all_sessions if s.agent_id == "antigravity" and s.is_subagent]
+    assert len(agy_subs) == 1
+    assert agy_subs[0].parent_session_id == "conv-main"
+    assert agy_subs[0].subagent_type == "Researcher"
+
+    big_sub = (
+        '{"session_id":"main-9","hook_event_name":"PreToolUse","tool_name":"Grep",'
+        '"agent_id":"ag-9","agent_type":"Plan","tool_input":{"q":"' + ("a" * 15000)
+    )
+    parsed = parse_claude_hook_event(big_sub)
+    assert parsed.is_subagent is True
+    assert parsed.parent_session_id == "main-9"
+    assert parsed.subagent_id == "ag-9"
+    assert parsed.subagent_type == "Plan"
+
+    # 4. Subsequent PreToolUse/SubagentStop omitting agent_type preserves earlier subagent_type,
+    #    and SessionEnd cleans up child subagent state files for that parent_session_id.
+    assert handle_hook_cli(
+        ["--agent", "claude_code", "--data-dir", str(tmp_path)],
+        stdin_text=json.dumps({
+            "session_id": "main-1",
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Read",
+            "agent_id": "sub-77",
+        }),
+    ) == 0
+    preserved = [
+        s for s in read_hook_sessions(agent_state_dir(tmp_path), None, datetime.now(UTC))
+        if s.subagent_id == "sub-77"
+    ]
+    assert len(preserved) == 1 and preserved[0].subagent_type == "Explore"
+
+    assert handle_hook_cli(
+        ["--agent", "claude_code", "--data-dir", str(tmp_path)],
+        stdin_text=json.dumps({"session_id": "main-1", "hook_event_name": "SessionEnd"}),
+    ) == 0
+    remaining_claude = [
+        s for s in read_hook_sessions(agent_state_dir(tmp_path), None, datetime.now(UTC))
+        if s.agent_id == "claude_code"
+    ]
+    assert remaining_claude == []
+
+
+def test_agent_hooks_hot_path_does_not_import_claude_code() -> None:
+    import subprocess
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys, token_plan_monitor.agent_hooks as h; "
+                "assert 'token_plan_monitor.claude_code' not in sys.modules; "
+                "assert hasattr(h, 'inspect_claude_hooks')"
+            ),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr or proc.stdout

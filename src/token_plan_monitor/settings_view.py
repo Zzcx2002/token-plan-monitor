@@ -22,15 +22,15 @@ from .agent_activity import (
     format_custom_patterns,
     parse_custom_patterns,
 )
-from .agent_hooks import (
+from .agent_hook_install import (
     apply_claude_hook_install,
     codex_hook_snippet,
-    default_hook_command,
     generic_hook_guide,
     inspect_claude_hooks,
     plan_claude_hook_install,
     remove_claude_hook_install,
 )
+from .agent_hooks import default_hook_command
 from .appearance import (
     OUTER_PADDING,
     QUOTA_STYLE_LABEL,
@@ -314,13 +314,19 @@ class SettingsDialog:
 
         notif = self._panel("agents", "任务状态通知")
         self.agent_notify_complete_var = tk.BooleanVar(self.window, prefs.notify_on_complete)
+        self.agent_notify_subagent_complete_var = tk.BooleanVar(
+            self.window, prefs.notify_on_subagent_complete
+        )
         self.agent_notify_approval_var = tk.BooleanVar(self.window, prefs.notify_on_approval)
         ttk.Checkbutton(notif, text="Agent 完成任务或结束长运行后发送通知",
                         variable=self.agent_notify_complete_var, style="Card.TCheckbutton").grid(
                             row=1, column=0, sticky="w", pady=(2, 2))
+        ttk.Checkbutton(notif, text="子代理完成任务时也发送通知",
+                        variable=self.agent_notify_subagent_complete_var, style="Card.TCheckbutton").grid(
+                            row=2, column=0, sticky="w", pady=(2, 2))
         ttk.Checkbutton(notif, text="Agent 等待权限确认/审批时提醒",
                         variable=self.agent_notify_approval_var, style="Card.TCheckbutton").grid(
-                            row=2, column=0, sticky="w", pady=(2, 2))
+                            row=3, column=0, sticky="w", pady=(2, 2))
 
         monitored = self._panel("agents", "监控的 Agent")
         grid_frame = ttk.Frame(monitored, style="Card.TFrame")
@@ -594,6 +600,7 @@ class SettingsDialog:
                 island_x=current.island_x,
                 island_y=current.island_y,
                 notify_on_complete=self.agent_notify_complete_var.get(),
+                notify_on_subagent_complete=self.agent_notify_subagent_complete_var.get(),
                 notify_on_approval=self.agent_notify_approval_var.get(),
                 notify_cooldown_seconds=current.notify_cooldown_seconds,
                 enabled_agents=enabled_agents,

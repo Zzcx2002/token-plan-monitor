@@ -277,3 +277,72 @@ def test_completed_hook_does_not_suppress_newer_running_log_or_process():
     # Even without log_sessions, active process on another PID is not suppressed by completed hook
     snap2 = merge_agent_signals([codex_completed_hook], [codex_proc_active], prefs, None, t1)
     assert any(s.source == "process_active" and s.phase == "running" for s in snap2.sessions)
+
+
+def test_subagent_fusion_carry_forward_and_notification_policy(tmp_path):
+    t0 = _dt(0)
+    t1 = _dt(1)
+    t2 = _dt(4)
+    prefs = AgentPreferences()
+    assert prefs.notify_on_subagent_complete is False
+
+    # Round-trip notify_on_subagent_complete
+    prefs_on = AgentPreferences(notify_on_subagent_complete=True)
+    storage = Storage(tmp_path)
+    storage.save_agent_preferences(prefs_on)
+    assert storage.load_agent_preferences().notify_on_subagent_complete is True
+
+    # Main hook must NOT suppress subagent session_log for the same agent_id
+    main_hook = AgentSession(
+        "claude_code", "Claude Code", "running", "hook", "hook:claude_code:s1",
+        "执行 Task", t0, t0, pid=100,
+    )
+    sub_log = AgentSession(
+        "claude_code", "Claude Code", "running", "session_log", "log:claude_code:s1:sub:a1",
+        "执行 Grep", t0, t0,
+        is_subagent=True, parent_session_id="s1", subagent_id="a1", subagent_type="Explore",
+    )
+    sub_hook_override = AgentSession(
+        "claude_code", "Claude Code", "waiting_approval", "hook", "hook:claude_code:s1:sub:a1",
+        "等待确认 · Bash", t1, t1, pid=100,
+        is_subagent=True, parent_session_id="s1", subagent_id="a1", subagent_type="Explore",
+    )
+    snap1 = merge_agent_signals([main_hook], [], prefs, None, t0, log_sessions=[sub_log])
+    assert len(snap1.main_sessions) == 1
+    assert len(snap1.subagent_sessions) == 1
+    assert snap1.subagent_sessions[0].source == "session_log"
+
+    # Subagent hook overrides matching subagent log by (agent_id, subagent_id)
+    snap2 = merge_agent_signals(
+        [main_hook, sub_hook_override], [], prefs, snap1, t1, log_sessions=[sub_log],
+    )
+    assert len(snap2.subagent_sessions) == 1
+    assert snap2.subagent_sessions[0].source == "hook"
+    assert snap2.subagent_sessions[0].phase == "waiting_approval"
+
+    # Vanishing subagent log within grace window carries forward cleanly without NameError
+    snap3 = merge_agent_signals([main_hook], [], prefs, snap1, t1, log_sessions=[])
+    assert len(snap3.subagent_sessions) == 1
+    snap4 = merge_agent_signals([main_hook], [], prefs, snap3, t2, log_sessions=[])
+    assert snap4.subagent_sessions == ()
+
+    # Notifications: subagent waiting_approval ALWAYS notifies; completed is silent unless opted in
+    events_wait, cd = evaluate_agent_notifications(snap1, snap2, prefs, {}, t1)
+    assert len(events_wait) == 1
+    assert events_wait[0].category == "agent_waiting_approval"
+    assert events_wait[0].is_subagent is True
+    assert events_wait[0].subagent_type == "Explore"
+
+    sub_done = AgentSession(
+        "claude_code", "Claude Code", "completed", "hook", "hook:claude_code:s1:sub:a1",
+        "子代理已完成", t0, t2, pid=100,
+        is_subagent=True, parent_session_id="s1", subagent_id="a1", subagent_type="Explore",
+    )
+    snap_done = AgentActivitySnapshot(sessions=(main_hook, sub_done), observed_at=t2)
+    events_silent, _ = evaluate_agent_notifications(snap2, snap_done, prefs, cd, t2)
+    assert events_silent == []
+
+    events_opt_in, _ = evaluate_agent_notifications(snap2, snap_done, prefs_on, cd, t2)
+    assert len(events_opt_in) == 1
+    assert events_opt_in[0].category == "agent_completed"
+    assert events_opt_in[0].is_subagent is True

@@ -288,3 +288,76 @@ def test_metered_motion_helpers_and_views_respect_reduced_motion(monkeypatch):
     chart = MeteredChartView.alloc().initWithFrame_(F.NSMakeRect(0, 0, 360, PLOT_HEIGHT + X_AXIS_HEIGHT))
     chart.set_chart(geom, animate=True)
     assert chart.geometry is geom
+
+
+def test_subagent_motion_primitives_and_widgets(monkeypatch, tmp_path):
+    from token_plan_monitor.macos.agent_widgets import SubagentBadgeView, SubagentBranchRailView
+
+    row_layer = Quartz.CALayer.layer()
+    row_layer.setFrame_(F.NSMakeRect(0, 0, 240, 24))
+    rail = SubagentBranchRailView.alloc().initWithFrame_(F.NSMakeRect(0, 0, 16, 24))
+    rail.configure(has_more_siblings=True, elbow_y=12.0)
+    assert rail._rail_layer.path() is not None
+
+    monkeypatch.setattr(M, "prefers_reduced_motion", lambda: True)
+    M.animate_badge_bump(row_layer)
+    M.animate_branch_row_enter(row_layer, rail._rail_layer, delay=0.05)
+    M.animate_chevron_rotate(row_layer, expanded=True)
+    assert not list(row_layer.animationKeys() or [])
+    assert not list(rail._rail_layer.animationKeys() or [])
+
+    monkeypatch.setattr(M, "prefers_reduced_motion", lambda: False)
+    M.animate_badge_bump(row_layer)
+    assert row_layer.animationForKey_("motion.badge-bump") is not None
+    M.animate_branch_row_enter(row_layer, rail._rail_layer, delay=0.05)
+    assert row_layer.animationForKey_("motion.branch-enter") is not None
+    assert rail._rail_layer.animationForKey_("motion.branch-enter.rail") is not None
+    M.animate_chevron_rotate(row_layer, expanded=False)
+    assert row_layer.animationForKey_("motion.chevron") is not None
+
+    badge = SubagentBadgeView.alloc().initWithFrame_(F.NSMakeRect(0, 0, 44, 18))
+    w1 = badge.set_count(2)
+    w2 = badge.set_role("Explore")
+    assert w1 > 20 and w2 > 36
+    assert badge.acceptsFirstResponder() is False
+    w3 = badge.set_count(2, on_click=lambda: None, collapsible=True, expanded=True)
+    assert w3 > w1
+    assert badge.acceptsFirstResponder() is True
+    assert not badge._chevron.isHidden()
+
+    # Live island subagent count transitions (1 -> 2) trigger badge bump animation
+    from token_plan_monitor.agent_activity import AgentActivitySnapshot, AgentSession
+    from token_plan_monitor.macos.preview.fixtures import FakeAgentMonitor, FakeMonitor, states
+    from token_plan_monitor.macos.ui import MonitorUI
+    from token_plan_monitor.storage import Storage
+
+    ui = MonitorUI(FakeMonitor(next(iter(states().values()))), Storage(tmp_path), agent_monitor=FakeAgentMonitor())
+    ui.create_agent_island()
+    try:
+        ui._live_ui = True
+        now = datetime.now(UTC)
+        snap1 = AgentActivitySnapshot(
+            sessions=(
+                AgentSession("claude_code", "Claude Code", "running", "hook", "hook:claude_code:s1",
+                             "执行 Task", now, now, 101),
+                AgentSession("claude_code", "Claude Code", "running", "hook", "hook:claude_code:s1:sub:a1",
+                             "执行 Grep", now, now, 101,
+                             is_subagent=True, parent_session_id="s1", subagent_id="a1", subagent_type="Explore"),
+            ),
+            observed_at=now,
+        )
+        snap2 = AgentActivitySnapshot(
+            sessions=(
+                *snap1.sessions,
+                AgentSession("claude_code", "Claude Code", "running", "hook", "hook:claude_code:s1:sub:a2",
+                             "执行 Read", now, now, 101,
+                             is_subagent=True, parent_session_id="s1", subagent_id="a2", subagent_type="Plan"),
+            ),
+            observed_at=now,
+        )
+        ui.render_agents(snap1)
+        assert ui.island_subagent_badge.layer().animationForKey_("motion.badge-bump") is None
+        ui.render_agents(snap2)
+        assert ui.island_subagent_badge.layer().animationForKey_("motion.badge-bump") is not None
+    finally:
+        ui.shutdown()

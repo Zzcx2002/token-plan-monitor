@@ -376,6 +376,30 @@ def _is_language_server(exe: str) -> bool:
     return exe == "language_server" or exe.startswith("language_server_")
 
 
+def _is_explicit_subagent_cli(agent_id: str, args_lower: str) -> bool:
+    tokens = args_lower.split()
+    if not tokens:
+        return False
+    if agent_id == "claude_code":
+        return "-p" in tokens[1:] or "--print" in tokens[1:]
+    if agent_id == "codex":
+        i = 1
+        if _normalize_exe_name(tokens[0]) in _INTERPRETER_NAMES:
+            while i < len(tokens) and tokens[i].startswith("-"):
+                i += 1
+            i += 1
+        while i < len(tokens):
+            tok = tokens[i]
+            if tok in _CODEX_VALUE_FLAGS:
+                i += 2
+                continue
+            if tok.startswith("-"):
+                i += 1
+                continue
+            return tok == "exec"
+    return False
+
+
 def _match_entry(
     sample: ProcessSample,
     exe: str,
@@ -484,18 +508,29 @@ class ProcessActivityTracker:
             if matched is not None:
                 matched_by_pid[sample.pid] = (sample, *matched)
 
-        # Deduplicate parent-child same-agent wrapper chains (e.g. npx -> node -> claude).
+        # Deduplicate parent-child same-agent wrapper chains (e.g. npx -> node -> claude),
+        # while promoting explicit headless child CLI invocations (e.g. claude -p / codex exec).
         suppressed_pids: set[int] = set()
+        subagent_parent_by_pid: dict[int, int] = {}
         for pid, (sample, agent_id, _, _, is_ide_host) in matched_by_pid.items():
             if is_ide_host:
                 continue
+            args_lower = (sample.args or sample.comm).lower()
+            is_explicit_sub = _is_explicit_subagent_cli(agent_id, args_lower)
             cur_ppid = sample.ppid
             for _ in range(4):
                 if cur_ppid <= 1:
                     break
                 ancestor = matched_by_pid.get(cur_ppid)
                 if ancestor is not None and ancestor[1] == agent_id:
-                    suppressed_pids.add(pid)
+                    anc_sample = ancestor[0]
+                    anc_exe = _normalize_exe_name(anc_sample.comm)
+                    anc_args = (anc_sample.args or anc_sample.comm).lower()
+                    # Wrapper parent (npx/node/bun) launching the exact same subagent CLI should still deduplicate.
+                    if is_explicit_sub and anc_exe not in _INTERPRETER_NAMES and not _is_explicit_subagent_cli(agent_id, anc_args):
+                        subagent_parent_by_pid[pid] = cur_ppid
+                    else:
+                        suppressed_pids.add(pid)
                     break
                 parent_sample = sample_by_pid.get(cur_ppid)
                 if parent_sample is None:
@@ -548,17 +583,36 @@ class ProcessActivityTracker:
             if not state.is_active:
                 continue
 
-            session_key = f"proc:{agent_id}" if is_ide_host else f"proc:{agent_id}:{pid}"
-            candidate = AgentSession(
-                agent_id=agent_id,
-                label=label,
-                phase="running",
-                source="process_active",
-                session_key=session_key,
-                detail="进程活跃",
-                updated_at=now,
-                pid=pid,
-            )
+            parent_pid = subagent_parent_by_pid.get(pid)
+            is_sub = parent_pid is not None
+            if is_sub:
+                session_key = f"proc:{agent_id}:pid:{parent_pid}:sub:{pid}"
+                candidate = AgentSession(
+                    agent_id=agent_id,
+                    label=label,
+                    phase="running",
+                    source="process_active",
+                    session_key=session_key,
+                    detail="子进程活跃",
+                    updated_at=now,
+                    pid=pid,
+                    is_subagent=True,
+                    parent_session_id=f"pid:{parent_pid}",
+                    subagent_id=f"pid:{pid}",
+                    subagent_type="CLI",
+                )
+            else:
+                session_key = f"proc:{agent_id}" if is_ide_host else f"proc:{agent_id}:{pid}"
+                candidate = AgentSession(
+                    agent_id=agent_id,
+                    label=label,
+                    phase="running",
+                    source="process_active",
+                    session_key=session_key,
+                    detail="进程活跃",
+                    updated_at=now,
+                    pid=pid,
+                )
             existing = best_per_agent_key.get(session_key)
             if existing is None or state.ema_cpu > existing[1]:
                 best_per_agent_key[session_key] = (candidate, state.ema_cpu)

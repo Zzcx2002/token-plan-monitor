@@ -10,15 +10,16 @@ from ..agent_activity import (
     format_custom_patterns,
     parse_custom_patterns,
 )
-from ..agent_hooks import (
+from ..agent_hook_install import (
     apply_claude_hook_install,
+    claude_hooks_support_subagents,
     codex_hook_snippet,
-    default_hook_command,
     generic_hook_guide,
     inspect_claude_hooks,
     plan_claude_hook_install,
     remove_claude_hook_install,
 )
+from ..agent_hooks import default_hook_command
 from ..models import QueryError
 from . import theme as T
 from .widgets import (
@@ -57,6 +58,9 @@ class AgentSettingsMixin:
         self.agent_notify_complete_btn, y = checkbox(
             body, "Agent 完成任务或结束长运行后发送通知",
             prefs.notify_on_complete, y + T.CARD_PAD, field_width)
+        self.agent_notify_subagent_complete_btn, y = checkbox(
+            body, "子代理完成任务时也发送通知",
+            prefs.notify_on_subagent_complete, y, field_width)
         self.agent_notify_approval_btn, y = checkbox(
             body, "Agent 等待权限确认/审批时提醒",
             prefs.notify_on_approval, y, field_width)
@@ -84,14 +88,19 @@ class AgentSettingsMixin:
         y += T.CARD_PAD
         settings_path, _ = self.resolve_claude_paths()
         installed = inspect_claude_hooks(settings_path)
-        status_text = (
-            "Claude Code Hook：已接入（可实时识别思考 / 工具执行 / 等待确认 / 完成）"
-            if installed
-            else "Claude Code Hook：未接入（当前通过本机进程活跃度兜底检测）"
-        )
+        has_sub = claude_hooks_support_subagents(settings_path) if installed else False
+        if installed and has_sub:
+            status_text = "Claude Code Hook：已接入（含主会话与子代理实时追踪）"
+            status_color = T.tone("ok")
+        elif installed:
+            status_text = "Claude Code Hook：已接入（建议重新写入以启用 Subagent 精确追踪）"
+            status_color = T.tone("warning")
+        else:
+            status_text = "Claude Code Hook：未接入（当前通过本机进程活跃度兜底检测）"
+            status_color = SECONDARY
         self.agent_hook_status_label = _stretch(text_label(
             body, status_text, T.PAGE_INSET, y, field_width,
-            role="detail", color=T.tone("ok") if installed else SECONDARY,
+            role="detail", color=status_color,
         ))
         y += self.agent_hook_status_label.frame().size.height + T.ROW_GAP
 
@@ -121,7 +130,8 @@ class AgentSettingsMixin:
         self.settings_key_order["agents"] = [
             self.agent_enabled_btn, self.agent_card_btn,
             self.agent_island_btn, self.agent_island_idle_btn,
-            self.agent_notify_complete_btn, self.agent_notify_approval_btn,
+            self.agent_notify_complete_btn, self.agent_notify_subagent_complete_btn,
+            self.agent_notify_approval_btn,
             *order, self.fields["agent_custom"],
             self.agent_install_hook_btn, self.agent_remove_hook_btn, self.agent_copy_hook_btn,
         ]
@@ -143,6 +153,7 @@ class AgentSettingsMixin:
                 island_x=current.island_x,
                 island_y=current.island_y,
                 notify_on_complete=self.agent_notify_complete_btn.state() == A.NSControlStateValueOn,
+                notify_on_subagent_complete=self.agent_notify_subagent_complete_btn.state() == A.NSControlStateValueOn,
                 notify_on_approval=self.agent_notify_approval_btn.state() == A.NSControlStateValueOn,
                 notify_cooldown_seconds=current.notify_cooldown_seconds,
                 enabled_agents=enabled_agents,
@@ -205,10 +216,21 @@ class AgentSettingsMixin:
             return
         settings_path, _ = self.resolve_claude_paths()
         installed = inspect_claude_hooks(settings_path)
-        self.agent_hook_status_label.setStringValue_(
-            "Claude Code Hook：已接入（可实时识别思考 / 工具执行 / 等待确认 / 完成）"
-            if installed else "Claude Code Hook：未接入（当前通过本机进程活跃度兜底检测）"
-        )
-        self.agent_hook_status_label.setTextColor_(T.tone("ok") if installed else SECONDARY)
+        has_sub = claude_hooks_support_subagents(settings_path) if installed else False
+        if installed and has_sub:
+            self.agent_hook_status_label.setStringValue_(
+                "Claude Code Hook：已接入（含主会话与子代理实时追踪）"
+            )
+            self.agent_hook_status_label.setTextColor_(T.tone("ok"))
+        elif installed:
+            self.agent_hook_status_label.setStringValue_(
+                "Claude Code Hook：已接入（建议重新写入以启用 Subagent 精确追踪）"
+            )
+            self.agent_hook_status_label.setTextColor_(T.tone("warning"))
+        else:
+            self.agent_hook_status_label.setStringValue_(
+                "Claude Code Hook：未接入（当前通过本机进程活跃度兜底检测）"
+            )
+            self.agent_hook_status_label.setTextColor_(SECONDARY)
         self.agent_install_hook_btn.setTitle_("重新写入 Hook…" if installed else "配置 Claude Code Hook…")
         self.agent_remove_hook_btn.setEnabled_(installed)

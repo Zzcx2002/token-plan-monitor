@@ -181,3 +181,156 @@ def test_codex_ignores_user_messages_and_trailing_token_count_and_retries_large_
     env_watcher = AgentLogWatcher()
     assert env_watcher.claude_root == tmp_path / "custom-claude" / "projects"
     assert env_watcher.codex_root == tmp_path / "custom-codex" / "sessions"
+
+
+def test_subagent_detection_across_claude_codex_and_antigravity_logs(tmp_path: Path):
+    now = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
+    prefs = AgentPreferences()
+    watcher = _watcher(tmp_path)
+
+    # 1. Claude Code subagent under <session>/subagents/agent-<id>.jsonl + .meta.json + sidechain
+    claude_sub = tmp_path / "claude" / "proj" / "sess-parent-1" / "subagents" / "agent-a99.jsonl"
+    _write_jsonl(
+        claude_sub,
+        [{
+            "type": "assistant",
+            "isSidechain": True,
+            "sessionId": "sess-parent-1",
+            "agentId": "a99",
+            "message": {"stop_reason": "tool_use", "content": [{"type": "tool_use", "name": "Grep"}]},
+        }],
+        mtime=now - timedelta(seconds=2),
+    )
+    meta_file = claude_sub.with_name("agent-a99.meta.json")
+    meta_file.write_text(json.dumps({"agentType": "Explore"}), encoding="utf-8")
+
+    # 2. Codex subagent rollout with session_meta.payload.source.subagent.thread_spawn
+    codex_main = tmp_path / "codex" / "2026" / "rollout-main.jsonl"
+    _write_jsonl(
+        codex_main,
+        [
+            {"type": "session_meta", "payload": {"id": "thr-main-1", "source": "cli"}},
+            {"type": "event_msg", "payload": {"type": "task_started"}},
+        ],
+        mtime=now - timedelta(seconds=3),
+    )
+    codex_sub = tmp_path / "codex" / "2026" / "rollout-sub.jsonl"
+    _write_jsonl(
+        codex_sub,
+        [
+            {
+                "type": "session_meta",
+                "payload": {
+                    "id": "thr-sub-1",
+                    "source": {
+                        "subagent": {
+                            "thread_spawn": {
+                                "parent_thread_id": "thr-main-1",
+                                "depth": 1,
+                                "agent_role": "worker",
+                            }
+                        }
+                    },
+                },
+            },
+            {"type": "response_item", "payload": {"type": "function_call", "name": "apply_patch"}},
+        ],
+        mtime=now - timedelta(seconds=2),
+    )
+
+    # 3. Antigravity parent transcript referencing sibling subagent conv_id via invoke_subagent
+    agy_parent = tmp_path / "antigravity" / "conv-parent" / ".system_generated" / "logs" / "transcript.jsonl"
+    _write_jsonl(
+        agy_parent,
+        [
+            {"type": "USER_INPUT", "source": "USER_EXPLICIT"},
+            {
+                "type": "PLANNER_RESPONSE",
+                "status": "RUNNING",
+                "tool_calls": [{"name": "invoke_subagent", "args": {"Role": "Codebase Researcher", "Prompt": "secret"}}],
+            },
+            {"type": "GENERIC", "text": "spawned conv-child-1"},
+        ],
+        mtime=now - timedelta(seconds=2),
+    )
+    agy_child = tmp_path / "antigravity" / "conv-child-1" / ".system_generated" / "logs" / "transcript.jsonl"
+    _write_jsonl(
+        agy_child,
+        [
+            {"type": "USER_INPUT", "source": "SUBAGENT_DELEGATION"},
+            {"type": "PLANNER_RESPONSE", "status": "RUNNING", "tool_calls": [{"name": "read_file"}]},
+        ],
+        mtime=now - timedelta(seconds=1),
+    )
+
+    sessions = watcher.poll(prefs, now)
+    claude_subs = [s for s in sessions if s.agent_id == "claude_code" and s.is_subagent]
+    assert len(claude_subs) == 1
+    assert claude_subs[0].parent_session_id == "sess-parent-1"
+    assert claude_subs[0].subagent_id == "a99"
+    assert claude_subs[0].subagent_type == "Explore"
+    assert claude_subs[0].detail == "执行 Grep"
+
+    codex_mains = [s for s in sessions if s.agent_id == "codex" and not s.is_subagent]
+    codex_subs = [s for s in sessions if s.agent_id == "codex" and s.is_subagent]
+    assert len(codex_mains) == 1
+    assert len(codex_subs) == 1
+    assert codex_subs[0].parent_session_id == "thr-main-1"
+    assert codex_subs[0].subagent_type == "worker"
+
+    agy_subs = [s for s in sessions if s.agent_id == "antigravity" and s.is_subagent]
+    assert len(agy_subs) == 1
+    assert agy_subs[0].parent_session_id == "conv-parent"
+    assert agy_subs[0].subagent_type == "Codebase Researcher"
+    assert "secret" not in agy_subs[0].detail
+
+
+def test_antigravity_parallel_subagents_distinct_roles_and_cache(tmp_path: Path, monkeypatch):
+    import token_plan_monitor.agent_log_watcher as mod
+
+    now = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
+    prefs = AgentPreferences()
+    watcher = _watcher(tmp_path)
+
+    agy_parent = tmp_path / "antigravity" / "conv-main-9" / ".system_generated" / "logs" / "transcript.jsonl"
+    _write_jsonl(
+        agy_parent,
+        [
+            {"type": "USER_INPUT", "source": "USER_EXPLICIT"},
+            {
+                "type": "PLANNER_RESPONSE",
+                "status": "RUNNING",
+                "tool_calls": [{"name": "invoke_subagent", "args": {"Role": "Codebase Researcher"}}],
+            },
+            {"type": "GENERIC", "text": "spawned conv-sub-alpha"},
+            {
+                "type": "PLANNER_RESPONSE",
+                "status": "RUNNING",
+                "tool_calls": [{"name": "invoke_subagent", "args": {"Role": "Browser Operator"}}],
+            },
+            {"type": "GENERIC", "text": "spawned conv-sub-beta"},
+        ],
+        mtime=now - timedelta(seconds=3),
+    )
+    for sub_id in ("conv-sub-alpha", "conv-sub-beta"):
+        _write_jsonl(
+            tmp_path / "antigravity" / sub_id / ".system_generated" / "logs" / "transcript.jsonl",
+            [
+                {"type": "USER_INPUT", "source": "SUBAGENT_DELEGATION"},
+                {"type": "PLANNER_RESPONSE", "status": "RUNNING", "tool_calls": [{"name": "read_file"}]},
+            ],
+            mtime=now - timedelta(seconds=1),
+        )
+
+    sessions = watcher.poll(prefs, now)
+    by_sub = {s.subagent_id: s for s in sessions if s.agent_id == "antigravity" and s.is_subagent}
+    assert by_sub["conv-sub-alpha"].subagent_type == "Codebase Researcher"
+    assert by_sub["conv-sub-beta"].subagent_type == "Browser Operator"
+
+    # Unchanged files must hit _agy_invoke_cache without re-reading raw tail bytes.
+    def fail_raw_read(*_a, **_kw):
+        raise AssertionError("Should not re-read unchanged Antigravity transcript")
+
+    monkeypatch.setattr(mod, "_read_raw_tail_bytes", fail_raw_read)
+    sessions2 = watcher.poll(prefs, now + timedelta(seconds=1))
+    assert len([s for s in sessions2 if s.agent_id == "antigravity" and s.is_subagent]) == 2

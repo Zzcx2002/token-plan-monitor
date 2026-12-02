@@ -6,11 +6,10 @@ from tkinter import ttk
 from typing import Any
 
 from .agent_presentation import (
-    PHASE_LABELS,
-    SOURCE_LABELS,
     agent_summary_pill,
-    format_elapsed,
-    visible_hud_sessions,
+    format_session_meta,
+    group_agent_sessions,
+    subagent_display_role,
 )
 from .appearance import (
     DETAIL_RING_SIZE,
@@ -280,27 +279,28 @@ class PopupMixin:
             "warning": "Warning.TLabel",
             "info": "Card.TLabel",
             "ok": "Card.TLabel",
+            "subagent": "CardSubagent.TLabel",
         }.get(pill_role, "CardMuted.TLabel")
         status_lbl.configure(text=pill_text, style=style)
-        sessions = visible_hud_sessions(snap, include_idle=False)
-        if not sessions:
+        groups = group_agent_sessions(snap, include_idle=False)
+        if not groups:
             body = "未检测到活跃 Agent · 点击「配置…」可接入 Hook"
         else:
             lines = []
-            for s in sessions[:5]:
-                phase_text = PHASE_LABELS.get(s.phase, s.phase)
-                src_text = SOURCE_LABELS.get(s.source, s.source)
-                elapsed = format_elapsed(s.started_at) if s.phase in ("running", "waiting_approval") else ""
-                detail_text = s.detail
-                if detail_text.startswith(f"{phase_text} · "):
-                    detail_text = detail_text[len(phase_text) + 3:]
-                parts = [f"{s.label} · {phase_text}"]
-                if detail_text and detail_text != phase_text:
-                    parts.append(detail_text)
-                if elapsed:
-                    parts.append(elapsed)
-                parts.append(src_text)
-                lines.append(" · ".join(parts))
+            for g in groups[:5]:
+                if g.parent is None:
+                    s = g.subagents[0]
+                    meta = format_session_meta(s, include_source=True)
+                    lines.append(f"{s.label} ↳ {subagent_display_role(s)} · {meta}")
+                    continue
+
+                s = g.parent
+                lines.append(f"{s.label} · {format_session_meta(s, include_source=True)}")
+                for sub in g.subagents[:4]:
+                    sub_meta = format_session_meta(sub, include_source=False)
+                    lines.append(f"  └─ [{subagent_display_role(sub)}] {sub_meta}")
+                if len(g.subagents) > 4:
+                    lines.append(f"  └─ 另有 {len(g.subagents) - 4} 个子代理")
             body = "\n".join(lines)
         rows_lbl.configure(text=body)
         agent_panel.pack(fill="x", pady=(self.px(8), 0))

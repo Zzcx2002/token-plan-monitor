@@ -195,3 +195,25 @@ def test_agent_monitor_sampler_none_preserves_hooks_and_suppresses_startup_notif
     mon.update_preferences(AgentPreferences(enabled=False))
     snap_disabled = mon.poll_once()
     assert snap_disabled.sessions == ()
+
+
+def test_tracker_promotes_explicit_headless_child_cli_as_subagent():
+    prefs = AgentPreferences()
+    tracker = ProcessActivityTracker()
+    t0 = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
+    samples = [
+        ProcessSample(600, 1, 10.0, "claude", "claude"),
+        ProcessSample(601, 600, 12.0, "claude", "claude -p summarize"),
+        ProcessSample(700, 1, 9.0, "codex", "codex"),
+        ProcessSample(701, 700, 11.0, "codex", "codex exec check"),
+    ]
+    tracker.evaluate(samples, prefs, t0)
+    sessions, _ = tracker.evaluate(samples, prefs, t0 + timedelta(seconds=2))
+    mains = [s for s in sessions if not s.is_subagent]
+    subs = [s for s in sessions if s.is_subagent]
+    assert {s.agent_id for s in mains} == {"claude_code", "codex"}
+    assert {s.agent_id for s in subs} == {"claude_code", "codex"}
+    by_sub_agent = {s.agent_id: s for s in subs}
+    assert by_sub_agent["claude_code"].parent_session_id == "pid:600"
+    assert by_sub_agent["claude_code"].subagent_type == "CLI"
+    assert by_sub_agent["codex"].parent_session_id == "pid:700"
