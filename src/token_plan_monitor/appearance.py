@@ -66,6 +66,11 @@ LIGHT = Theme("light", MappingProxyType({
     "depleted_trough": "#FDE8E8",
     "card_top": "#FFFFFF", "card_bottom": "#F0F3F8", "highlight": "#FFFFFF",
     "hover": "#EAEFF6", "pressed": "#DFE6EF", "focus": "#007AFF",
+    "metered_official": "#004DA1", "metered_official_tint": "#E7F1FF",
+    "metered_estimate": "#854500", "metered_estimate_tint": "#FFF3E2",
+    "metered_cache": "#0D6133", "metered_cache_tint": "#E6F5EC",
+    "metered_reasoning": "#6129A8", "metered_reasoning_tint": "#F2ECFA",
+    "metered_points": "#005E6B", "metered_points_tint": "#E5F5F7",
 }), 0.14)
 
 DARK = Theme("dark", MappingProxyType({
@@ -86,6 +91,11 @@ DARK = Theme("dark", MappingProxyType({
     "depleted_trough": "#4A262A",
     "card_top": "#2B2E35", "card_bottom": "#22252B", "highlight": "#454A55",
     "hover": "#30353E", "pressed": "#393F49", "focus": "#70BEFF",
+    "metered_official": "#85C2FF", "metered_official_tint": "#1D3048",
+    "metered_estimate": "#FFBD52", "metered_estimate_tint": "#3B2E1B",
+    "metered_cache": "#61D98F", "metered_cache_tint": "#1B3527",
+    "metered_reasoning": "#CFB3FF", "metered_reasoning_tint": "#2E253D",
+    "metered_points": "#61D6E6", "metered_points_tint": "#18353A",
 }), 0.30)
 
 

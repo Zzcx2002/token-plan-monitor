@@ -24,12 +24,14 @@ from .agent_activity import (
 )
 from .agent_hook_install import (
     apply_claude_hook_install,
+    claude_hooks_support_subagents,
     codex_hook_snippet,
     generic_hook_guide,
     inspect_claude_hooks,
     plan_claude_hook_install,
     remove_claude_hook_install,
 )
+from .metered_settings_tk import MeteredSettingsPanel
 from .agent_hooks import default_hook_command
 from .appearance import (
     OUTER_PADDING,
@@ -82,7 +84,7 @@ _FIELD_TO_ENTRY = {
 #: The Claude panel's full-width hint labels need ~480 logical pixels and the
 #: whole form requests ~560; a smaller window would clip them, so the geometry
 #: floor matches the form's natural width instead of an arbitrary 400px.
-SETTINGS_MINIMUM_SIZE = (560, 260)
+SETTINGS_MINIMUM_SIZE = (600, 260)
 
 
 class SettingsDialog:
@@ -91,6 +93,8 @@ class SettingsDialog:
     def __init__(self, app):
         self.app = app
         self.window: tk.Toplevel | None = None
+        self.container: tk.Misc | None = None
+        self._embedded: bool = False
         self.body: ScrollableBody | None = None
         self.entries: dict[str, ttk.Entry] = {}
         self.errors: dict[str, ttk.Label] = {}
@@ -109,6 +113,7 @@ class SettingsDialog:
         self._rebuild_after: str | None = None
         self._label_to_id = {spec.label: spec.id for spec in PROVIDERS}
         self.claude_panel: ClaudePanel | None = None
+        self.metered_panel: MeteredSettingsPanel | None = None
         self.claude_provider = ""
         self.page = "account"
         self.account_query: tuple[int, int] | None = None
@@ -116,27 +121,50 @@ class SettingsDialog:
         self.account_drafts: dict[str, tuple[str, str, str]] = {}
         self.claude_regions: dict[str, str] = {}
 
-    def open(self, page: str = "account") -> tk.Toplevel:
+    def open(
+        self,
+        page: str = "account",
+        *,
+        container: tk.Misc | None = None,
+        host_window: tk.Toplevel | None = None,
+    ) -> tk.Toplevel:
         app = self.app
         self.settings = app.storage.load_settings()
         self.original_mode = app.theme_mode
-        window = tk.Toplevel(app.root)
-        window.configure(background=app.colors["surface"])
-        window.resizable(True, True)
-        window.title("设置")
-        app._apply_icon(window)
-        install_window_effects(window, app.colors["surface"])
-        self.window = window
-        window._geometry = WindowGeometry(
-            window, app.storage, "settings", SETTINGS_MINIMUM_SIZE)
-        window._chrome = WindowChrome(
-            window, "设置", app.colors, app.font_family, self.close)
-        window.protocol("WM_DELETE_WINDOW", self.close)
+        embedded = container is not None and host_window is not None
+        self._embedded = embedded
+        self.container = container if embedded else None
+        if embedded:
+            window = host_window
+            parent: tk.Misc = container
+            self.window = window
+        else:
+            window = tk.Toplevel(app.root)
+            window.withdraw()
+            window.configure(background=app.colors["surface"])
+            window.resizable(True, True)
+            window.title("设置")
+            app._apply_icon(window)
+            install_window_effects(window, app.colors["surface"], glass=False)
+            self.window = window
+            window._geometry = WindowGeometry(
+                window, app.storage, "settings", SETTINGS_MINIMUM_SIZE, cap_height=True)
+            window._chrome = WindowChrome(
+                window, "设置", app.colors, app.font_family, self.close)
+            window.protocol("WM_DELETE_WINDOW", self.close)
+            window.bind("<Escape>", lambda event: self.close())
+            parent = window
 
-        self.tabs = ttk.Frame(window, padding=(app.px(OUTER_PADDING), app.px(8)))
+        self.tabs = ttk.Frame(parent, padding=(app.px(OUTER_PADDING), app.px(8)))
         self.tabs.pack(fill="x")
         self.page_var = tk.StringVar(window, page)
-        pages = (("account", "账号"), ("preferences", "偏好"), ("agents", "Agent 监控"), ("claude", "Claude Code"))
+        pages = (
+            ("account", "账号"),
+            ("metered", "按量"),
+            ("preferences", "偏好"),
+            ("agents", "Agent 监控"),
+            ("claude", "Claude Code"),
+        )
         buttons = []
         for key, label in pages:
             tab = ttk.Radiobutton(self.tabs, text=label, value=key, variable=self.page_var,
@@ -149,27 +177,30 @@ class SettingsDialog:
                 target = buttons[max(0, min(len(buttons) - 1, index + step))]
                 tab.bind(f"<{arrow}>", lambda event, item=target: self._focus_tab(item))
 
-        self._general_error = ttk.Label(window, style="Error.TLabel", wraplength=app.px(486), justify="left")
-        self.body = ScrollableBody(window, app.colors)
+        self._general_error = ttk.Label(parent, style="Error.TLabel", wraplength=app.px(486), justify="left")
+        self.body = ScrollableBody(parent, app.colors)
         self.body.pack(fill="both", expand=True)
         self.pages = {key: ttk.Frame(self.body.content) for key, _ in pages}
-        self._footer = ttk.Frame(window, padding=(app.px(OUTER_PADDING), 0, app.px(OUTER_PADDING), app.px(12)))
+        self._footer = ttk.Frame(parent, padding=(app.px(OUTER_PADDING), 0, app.px(OUTER_PADDING), app.px(12)))
         self._footer.pack(fill="x")
         self.save_button = ttk.Button(self._footer, style="Primary.TButton", command=self._save)
         self.cancel_button = ttk.Button(self._footer, style="Secondary.TButton", command=self.close)
         self.cancel_button.pack(side="right", padx=(0, app.px(8)))
-        window.bind("<Escape>", lambda event: self.close())
 
         self.theme_var = tk.StringVar(window, app.theme_mode)
         self.quota_style_var = tk.StringVar(window, app.quota_style)
         self.provider_var = tk.StringVar(window)
         self.claude_provider_var = tk.StringVar(window)
         self._build_account(self.settings.provider)
+        self.metered_panel = MeteredSettingsPanel(self, self.pages["metered"])
         self._build_preferences()
         self._build_agents()
         self._build_claude(self.settings.provider)
         self.show_page(page)
-        window.after_idle(self._fit)
+        if not embedded:
+            self._fit()
+            window.deiconify()
+            window.lift()
         if page == "account":
             window.after_idle(self.focus_account)
         return window
@@ -342,12 +373,10 @@ class SettingsDialog:
                     format_custom_patterns(prefs.custom_agents), 2)
 
         hooks = self._panel("agents", "Hook 精确状态接入（可选）")
-        settings_path, _ = app.resolve_claude_paths()
-        installed = inspect_claude_hooks(settings_path)
         self.agent_hook_status = ttk.Label(
             hooks,
-            text=("Claude Code Hook：已接入" if installed else "Claude Code Hook：未接入（使用进程活跃度兜底）"),
-            style="Card.TLabel" if installed else "CardMuted.TLabel",
+            text="",
+            style="CardMuted.TLabel",
             wraplength=app.px(440), justify="left",
         )
         self.agent_hook_status.grid(row=1, column=0, sticky="w", pady=(2, 6))
@@ -355,17 +384,17 @@ class SettingsDialog:
         btn_row.grid(row=2, column=0, sticky="ew")
         self.agent_install_hook_btn = ttk.Button(
             btn_row,
-            text="重新写入 Hook…" if installed else "配置 Claude Code Hook…",
+            text="",
             command=self._install_claude_hook,
         )
         self.agent_install_hook_btn.pack(side="left")
         self.agent_remove_hook_btn = ttk.Button(
             btn_row, text="移除 Hook", command=self._remove_claude_hook,
-            state="normal" if installed else "disabled",
         )
         self.agent_remove_hook_btn.pack(side="left", padx=(app.px(6), 0))
         ttk.Button(btn_row, text="复制 Codex / 通用命令",
                    command=self._copy_agent_hook).pack(side="left", padx=(app.px(6), 0))
+        self._refresh_agent_hook_status()
 
     def _build_claude(self, provider):
         app = self.app
@@ -427,12 +456,17 @@ class SettingsDialog:
 
     # ----------------------------------------------------------------- helpers
     def focus(self) -> None:
+        if getattr(self, "_embedded", False) and hasattr(self.app, "_show_main_view"):
+            self.app._show_main_view("settings", show_window=True)
+            return
         if self.window is not None and self.window.winfo_exists():
             self.window.deiconify()
             self.window.lift()
             self.window.focus_force()
 
     def _fit(self) -> None:
+        if getattr(self, "_embedded", False):
+            return
         window = self.window
         if window is None or not window.winfo_exists() or window._geometry.initialized:
             return
@@ -474,17 +508,38 @@ class SettingsDialog:
             )
 
     def focus_account(self) -> None:
-        if self.account_query is None and self.page == "account":
-            self.entries["secret_key" if self.existing else "access_key"].focus_set()
+        if (
+            self.account_query is not None
+            or self.page != "account"
+            or self.window is None
+            or not self.window.winfo_exists()
+        ):
+            return
+        entry = self.entries.get("secret_key" if self.existing else "access_key")
+        if entry is None or not entry.winfo_exists():
+            return
+        try:
+            entry.focus_set()
+        except tk.TclError:
+            pass
 
     def _update_save_button(self) -> None:
         busy = self.page == "account" and self.account_query is not None
-        title = "正在查询…" if busy else "保存并查询" if self.page == "account" else "保存偏好"
+        if busy:
+            title = "正在查询…"
+        elif self.page == "account":
+            title = "保存并查询"
+        elif self.page == "metered":
+            title = "保存按量配置"
+        else:
+            title = "保存偏好"
         self.save_button.configure(text=title, state="disabled" if busy else "normal")
 
     def _save(self) -> None:
         if self.page == "preferences":
             self._save_preferences()
+        elif self.page == "metered" and self.metered_panel is not None:
+            self.metered_panel.save()
         elif self.page == "agents":
             self._save_agents()
         elif self.page == "account" and self.account_query is None:
@@ -658,11 +713,21 @@ class SettingsDialog:
     def _refresh_agent_hook_status(self) -> None:
         settings_path, _ = self.app.resolve_claude_paths()
         installed = inspect_claude_hooks(settings_path)
-        self.agent_hook_status.configure(
-            text=("Claude Code Hook：已接入" if installed else "Claude Code Hook：未接入（使用进程活跃度兜底）"),
-            style="Card.TLabel" if installed else "CardMuted.TLabel",
-        )
-        self.agent_install_hook_btn.configure(text="重新写入 Hook…" if installed else "配置 Claude Code Hook…")
+        has_sub = claude_hooks_support_subagents(settings_path) if installed else False
+        if installed and not has_sub:
+            status_text = "Claude Code Hook：已接入（旧版，建议升级以追踪子代理）"
+            status_style = "CardWarning.TLabel"
+            btn_text = "升级 Hook…"
+        elif installed:
+            status_text = "Claude Code Hook：已接入（含子代理追踪）"
+            status_style = "Card.TLabel"
+            btn_text = "重新写入 Hook…"
+        else:
+            status_text = "Claude Code Hook：未接入（使用进程活跃度兜底）"
+            status_style = "CardMuted.TLabel"
+            btn_text = "配置 Claude Code Hook…"
+        self.agent_hook_status.configure(text=status_text, style=status_style)
+        self.agent_install_hook_btn.configure(text=btn_text)
         self.agent_remove_hook_btn.configure(state="normal" if installed else "disabled")
 
     # ------------------------------------------------------------ Claude panel
@@ -803,10 +868,12 @@ class SettingsDialog:
         finally:
             app._applying_claude = False
 
-    def close(self, *, commit: bool = False) -> None:
+    def close(self, *, commit: bool = False, return_to_overview: bool = True) -> None:
         original = self.original_mode
         self.original_mode = None
         app = self.app
+        embedded = getattr(self, "_embedded", False)
+        container = getattr(self, "container", None)
         app.settings_window = None
         app.settings_body = None
         app._settings_dialog = None
@@ -814,13 +881,23 @@ class SettingsDialog:
         if window is not None and window.winfo_exists():
             if self._rebuild_after is not None:
                 window.after_cancel(self._rebuild_after)
-            window._geometry.flush()
-            window.destroy()
+            if not embedded:
+                window._geometry.flush()
+                window.destroy()
+        if embedded and container is not None and container.winfo_exists():
+            for child in list(container.winfo_children()):
+                child.destroy()
         self.window = None
+        self.container = None
+        self._embedded = False
         self.body = None
         self._rebuild_after = None
         self._rebuild_pending = None
         if not commit and original is not None:
             app._set_theme(original)
+        if embedded:
+            if return_to_overview and getattr(app, "_active_view", None) == "settings":
+                app._show_main_view("overview")
+            return
         if app.popup is not None and app.popup.winfo_viewable():
             app.popup.focus_set()

@@ -121,23 +121,25 @@ class WindowChrome:
         self.pending: str | None = None
         self.last_region: tuple[int, int, bool] | None = None
         self._callback = WNDPROC(self._wndproc)  # Retain until the HWND is destroyed.
+        scale = dpi_scale(window)
+        pad_x = round(12 * scale)
+        pad_top = round(8 * scale)
         self.header = tk.Frame(window, bg=colors["surface"], borderwidth=0)
-        self.header.pack(side="top", fill="x", padx=round(12*dpi_scale(window)),
-                         pady=(round(8*dpi_scale(window)), 0))
+        self.header.pack(side="top", fill="x")
         self.title = tk.Label(self.header, text=title, bg=colors["surface"], fg=colors["text"],
                               font=(font_family, 11, "bold"), borderwidth=0)
-        self.title.pack(side="left", padx=(round(4*dpi_scale(window)), 0))
+        self.title.pack(side="left", padx=(pad_x + round(4 * scale), 0), pady=(pad_top, 0))
         self.controls = tk.Frame(self.header, bg=colors["surface"], borderwidth=0)
-        self.controls.pack(side="right")
+        self.controls.pack(side="right", padx=(0, pad_x), pady=(pad_top, 0))
         self.buttons = {}
         for name, command in (("minimize", self.minimize), ("maximize", self.toggle_maximize),
                               ("close", on_close)):
             button = ChromeButton(self.controls, name, command, colors)
-            button.pack(side="left", padx=round(2*dpi_scale(window)))
+            button.pack(side="left", padx=round(2*scale))
             self.buttons[name] = button
         self.actions = tk.Frame(self.header, bg=colors["surface"], borderwidth=0)
-        self.actions.pack(side="right", padx=(0, round(8*dpi_scale(window))))
-        for widget in (self.header, self.title):
+        self.actions.pack(side="right", padx=(0, round(8 * scale)), pady=(pad_top, 0))
+        for widget in (self.header, self.title, self.actions, self.controls):
             widget.bind("<ButtonPress-1>", self._drag)
             widget.bind("<Double-Button-1>", lambda e: self.toggle_maximize())
         window._chrome = self
@@ -152,6 +154,8 @@ class WindowChrome:
         self.user.GetWindowLongPtrW.restype = ctypes.c_ssize_t
         self.user.CallWindowProcW.argtypes = [ctypes.c_void_p, wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
         self.user.CallWindowProcW.restype = LRESULT
+        self.user.DefWindowProcW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+        self.user.DefWindowProcW.restype = LRESULT
         self.user.SendMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
         self.user.SendMessageW.restype = LRESULT
         self.user.SetWindowPos.argtypes = [wt.HWND, wt.HWND, ctypes.c_int, ctypes.c_int,
@@ -171,6 +175,8 @@ class WindowChrome:
         return not (self.user.IsZoomed(self.hwnd) or self.user.IsIconic(self.hwnd))
 
     def _install(self) -> None:
+        if not self.window.winfo_exists():
+            return
         hwnd = native_handle(self.window)
         if hwnd == self.hwnd and self.old_proc:
             return
@@ -232,6 +238,8 @@ class WindowChrome:
         return self._previous(hwnd, message, wparam, lparam)
 
     def _previous(self, hwnd: int, message: int, wparam: int, lparam: int) -> int:
+        if not self.old_proc:
+            return self.user.DefWindowProcW(hwnd, message, wparam, lparam)
         return self.user.CallWindowProcW(self.old_proc, hwnd, message, wparam, lparam)
 
     def _max_bounds(self, hwnd: int, address: int) -> None:
@@ -261,6 +269,10 @@ class WindowChrome:
         self._schedule()
 
     def _drag(self, event: tk.Event) -> None:
+        if not self.window.winfo_exists():
+            return
+        if not self.hwnd:
+            self._install()
         self.user.ReleaseCapture()
         position = ((event.y_root & 0xffff) << 16) | (event.x_root & 0xffff)
         self.user.SendMessageW(self.hwnd, 0xA1, 2, position)  # Native caption move loop
@@ -280,6 +292,8 @@ class WindowChrome:
 
     def _region(self) -> None:
         self.pending = None
+        if not self.window.winfo_exists():
+            return
         rect = wt.RECT()
         self.user.GetWindowRect(self.hwnd, ctypes.byref(rect))
         width, height = rect.right-rect.left, rect.bottom-rect.top
@@ -305,6 +319,10 @@ class WindowChrome:
         if not self.user.SetWindowRgn(self.hwnd, region, True) and region:
             gdi.DeleteObject.argtypes = [wt.HANDLE]
             gdi.DeleteObject(region)
+
+    def set_title(self, title: str) -> None:
+        self.title.configure(text=title)
+        self.window.title(title)
 
     def set_theme(self, colors: Mapping[str, str]) -> None:
         self.colors = colors

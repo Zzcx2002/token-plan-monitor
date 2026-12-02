@@ -11,6 +11,8 @@ from .agent_presentation import (
     group_agent_sessions,
     subagent_display_role,
 )
+from .metered_presentation import format_money, format_tokens, metered_details_view_model
+from .metered_views_tk import CopyPillButton, SegmentedPill, StackedBreakdownBar
 from .appearance import (
     DETAIL_RING_SIZE,
     DETAIL_RING_STROKE,
@@ -59,11 +61,12 @@ class PopupMixin:
         popup.title("套餐用量")
         popup.configure(background=self.colors["surface"])
         popup.resizable(True, True)
-        popup.protocol("WM_DELETE_WINDOW", popup.withdraw)
-        popup.bind("<Escape>", lambda event: popup.withdraw())
+        popup.protocol("WM_DELETE_WINDOW", self._hide_main_window)
+        popup.bind("<Escape>", self._on_popup_escape)
+        popup.bind("<Return>", self._on_popup_return)
         popup.bind("<F5>", lambda event: self._request_refresh())
         self._apply_icon(popup)
-        install_window_effects(popup, self.colors["surface"])
+        install_window_effects(popup, self.colors["surface"], glass=False)
         self.popup = popup
         self.popup_geometry = WindowGeometry(popup, self.storage, "popup", (360, 340))
         popup._geometry = self.popup_geometry
@@ -72,10 +75,44 @@ class PopupMixin:
             "订阅用量",
             self.colors,
             self.font_family,
-            popup.withdraw,
+            self._hide_main_window,
             on_display_change=lambda: self._events.put(("display_change", None)),
         )
-        self.popup_body = ScrollableBody(popup, self.colors)
+        self._active_view = "overview"
+        self._overview_saved_size: tuple[int, int] | None = None
+        self._auto_expanded_size: tuple[int, int] | None = None
+        self._nav_var = tk.StringVar(popup, "overview")
+        self.nav_bar = ttk.Frame(
+            popup,
+            padding=(self.px(OUTER_PADDING), self.px(6), self.px(OUTER_PADDING), self.px(4)),
+        )
+        self.nav_bar.pack(fill="x")
+        nav_items = (("overview", "概览"), ("history", "用量历史"), ("settings", "设置"))
+        nav_buttons = []
+        for key, label in nav_items:
+            tab = ttk.Radiobutton(
+                self.nav_bar,
+                text=label,
+                value=key,
+                variable=self._nav_var,
+                style="Theme.TRadiobutton",
+                command=lambda target=key: self._navigate_main_view(target),
+            )
+            tab.pack(side="left", padx=(0, self.px(6)))
+            nav_buttons.append(tab)
+        for index, tab in enumerate(nav_buttons):
+            for arrow, step in (("Left", -1), ("Right", 1)):
+                target = nav_buttons[max(0, min(len(nav_buttons) - 1, index + step))]
+                tab.bind(f"<{arrow}>", lambda event, item=target: self._focus_nav_tab(item))
+
+        self._view_stack = ttk.Frame(popup)
+        self._view_stack.pack(fill="both", expand=True)
+        self._overview_frame = ttk.Frame(self._view_stack)
+        self._history_frame = ttk.Frame(self._view_stack)
+        self._settings_frame = ttk.Frame(self._view_stack)
+        self._overview_frame.pack(fill="both", expand=True)
+
+        self.popup_body = ScrollableBody(self._overview_frame, self.colors)
         self.popup_body.pack(fill="both", expand=True)
         container = self.popup_body.content
         header = popup._chrome.actions
@@ -83,15 +120,18 @@ class PopupMixin:
             header, text="◐", style="Toolbar.TButton", width=2, command=self._show_theme_menu
         )
         self.theme_button.pack(side="left")
-        self.popup_secondary_buttons = (
-            ttk.Button(header, text="用量历史", command=self.open_history),
-            ttk.Button(header, text="设置", command=self.open_settings),
-        )
-        for button in self.popup_secondary_buttons:
-            button.pack(side="left", padx=2)
+        self.popup_secondary_buttons = ()
         self._tooltips.append(Tooltip(self.theme_button, "切换外观：浅色、深色或跟随系统", lambda: self.colors))
-        self.plan_label = ttk.Label(container, text="", style="Title.TLabel", wraplength=self.px(292))
-        self.plan_label.pack(anchor="w")
+        title_row = ttk.Frame(container)
+        title_row.pack(fill="x")
+        self.plan_label = ttk.Label(title_row, text="", style="Title.TLabel", wraplength=self.px(250))
+        self.plan_label.pack(side="left", anchor="w")
+        self.popup_mode_pill = SegmentedPill(
+            title_row, self.colors, self.font_family,
+            labels=("套餐", "按量"), selected=0,
+            on_select=lambda idx: self.set_view_mode("metered" if idx == 1 else "plan"),
+            width=108, height=24,
+        )
         self.header_status_label = ttk.Label(container, text="", style="Muted.TLabel")
         self.header_status_label.pack(anchor="w", pady=(8, 0))
         self.status_label = ttk.Label(container, text="", justify="left")
@@ -100,10 +140,11 @@ class PopupMixin:
         self.error_details = ttk.Label(container, wraplength=self.px(290), justify="left")
         self.quota_frame = ttk.Frame(self.content_frame)
         self._create_quota_cards(self.quota_frame)
+        self.metered_frame = ttk.Frame(self.content_frame)
         self._create_empty_panel(self.content_frame)
         self._create_agent_panel(self.content_frame)
         self.popup_footer = ttk.Frame(
-            popup, padding=(self.px(OUTER_PADDING), 0, self.px(OUTER_PADDING), self.px(12))
+            self._overview_frame, padding=(self.px(OUTER_PADDING), 0, self.px(OUTER_PADDING), self.px(12))
         )
         self.popup_footer.pack(fill="x")
         self.updated_label = ttk.Label(self.popup_footer, text="尚未更新", style="Muted.TLabel")
@@ -220,32 +261,153 @@ class PopupMixin:
             justify="left",
         )
         self.agent_rows_label.pack(anchor="w", fill="x", pady=(self.px(6), 0))
+        self.agent_rows_container = ttk.Frame(frame, style="Card.TFrame")
 
     def _quota_action(self) -> None:
+        if getattr(self, "view_mode", "plan") == "metered":
+            if hasattr(self, "metered_monitor"):
+                self.metered_monitor.request_refresh()
+            return
         if self._display.command == "check-credentials":
             self.open_settings("account")
         else:
             self._request_refresh()
 
+    def _focus_nav_tab(self, tab: ttk.Radiobutton) -> str:
+        tab.invoke()
+        tab.focus_set()
+        return "break"
+
+    def _navigate_main_view(self, view: str) -> None:
+        if view == "history":
+            self.open_history()
+        elif view == "settings":
+            self.open_settings()
+        else:
+            self._show_main_view("overview")
+
+    def _apply_view_size(self, view: str) -> None:
+        if self.popup is None or not self.popup_geometry.initialized:
+            return
+        minimums = {"overview": (360, 340), "history": (480, 420), "settings": (600, 340)}
+        targets = {"overview": (360, 340), "history": (480, 500), "settings": (600, 480)}
+        self.popup_geometry.set_minimum(minimums.get(view, (360, 340)))
+        self.popup_geometry.suspend_save = view != "overview"
+        chrome = getattr(self.popup, "_chrome", None)
+        if chrome is not None and not chrome.normal:
+            return
+        self.popup.update_idletasks()
+        cur_w, cur_h = self.popup.winfo_width(), self.popup.winfo_height()
+        if min(cur_w, cur_h) <= 1 and getattr(self.popup_geometry, "pixel_size", None) is not None:
+            cur_w, cur_h = self.popup_geometry.pixel_size
+        if view == "overview":
+            if (
+                self._overview_saved_size is not None
+                and self._auto_expanded_size is not None
+                and abs(cur_w - self._auto_expanded_size[0]) <= 2
+                and abs(cur_h - self._auto_expanded_size[1]) <= 2
+            ):
+                new_w, new_h = self._overview_saved_size
+                if self._popup_positioned:
+                    left, top, right, bottom = window_work_area(self.popup)
+                    x = min(max(self.popup.winfo_x(), left), max(left, right - new_w))
+                    y = min(max(self.popup.winfo_y(), top), max(top, bottom - new_h))
+                    self.popup.geometry(f"{new_w}x{new_h}+{x}+{y}")
+                else:
+                    self.popup.geometry(f"{new_w}x{new_h}")
+            self._overview_saved_size = None
+            self._auto_expanded_size = None
+            return
+        if self._overview_saved_size is None and min(cur_w, cur_h) > 1:
+            self._overview_saved_size = (cur_w, cur_h)
+        scale = dpi_scale(self.popup)
+        target_w, target_h = (round(n * scale) for n in targets.get(view, (480, 420)))
+        left, top, right, bottom = window_work_area(self.popup)
+        new_w = min(max(cur_w, target_w), right - left - 20)
+        new_h = min(max(cur_h, target_h), bottom - top - 60)
+        if (new_w, new_h) != (cur_w, cur_h):
+            if self._popup_positioned:
+                x = min(max(self.popup.winfo_x(), left), max(left, right - new_w))
+                y = min(max(self.popup.winfo_y(), top), max(top, bottom - new_h))
+                self.popup.geometry(f"{new_w}x{new_h}+{x}+{y}")
+            else:
+                self.popup.geometry(f"{new_w}x{new_h}")
+            self._auto_expanded_size = (new_w, new_h)
+
+    def _show_main_view(self, view: str, *, show_window: bool = False) -> None:
+        if self.popup is None or not self.popup.winfo_exists():
+            return
+        if not self.popup_geometry.initialized:
+            self._fit_popup()
+        previous = getattr(self, "_active_view", "overview")
+        if previous == "settings" and view != "settings" and self._settings_dialog is not None:
+            self._settings_dialog.close(commit=False, return_to_overview=False)
+        self._active_view = view
+        self._nav_var.set(view)
+        frames = {
+            "overview": self._overview_frame,
+            "history": self._history_frame,
+            "settings": self._settings_frame,
+        }
+        for key, frame in frames.items():
+            if key == view:
+                if not frame.winfo_manager():
+                    frame.pack(fill="both", expand=True)
+            elif frame.winfo_manager():
+                frame.pack_forget()
+        titles = {"overview": "订阅用量", "history": "用量历史", "settings": "设置"}
+        self.popup._chrome.set_title(titles.get(view, "订阅用量"))
+        self._apply_view_size(view)
+        if show_window:
+            self._ensure_popup_positioned()
+            self.popup.deiconify()
+            self.popup.lift()
+            self.popup.focus_force()
+
+    def _hide_main_window(self) -> None:
+        if self.popup is None or not self.popup.winfo_exists():
+            return
+        if self._settings_dialog is not None:
+            self._settings_dialog.close(commit=False, return_to_overview=False)
+        if getattr(self, "_active_view", "overview") != "overview":
+            self._show_main_view("overview")
+        self.popup_geometry.flush()
+        self.popup.withdraw()
+
+    def _on_popup_escape(self, event: tk.Event | None = None) -> None:
+        active = getattr(self, "_active_view", "overview")
+        if active == "settings" and self._settings_dialog is not None:
+            self._settings_dialog.close(commit=False)
+            return
+        if active == "history":
+            self._show_main_view("overview")
+            return
+        self._hide_main_window()
+
+    def _on_popup_return(self, event: tk.Event | None = None) -> None:
+        if getattr(self, "_active_view", "overview") == "history" and getattr(self, "history", None) is not None:
+            self.history._activate_shortcut(event)
+
+    def _ensure_popup_positioned(self) -> None:
+        if self.popup is None or self._popup_positioned:
+            return
+        size = self._auto_expanded_size or getattr(self.popup_geometry, "pixel_size", None)
+        if size is not None:
+            width, height = size
+        else:
+            self.popup.update_idletasks()
+            width, height = self.popup.winfo_reqwidth(), self.popup.winfo_reqheight()
+        left, top, right, bottom = window_work_area(self.popup)
+        x = left + max(0, (right - left - width) // 2)
+        y = top + max(0, (bottom - top - height) // 2)
+        self.popup.geometry(f"{width}x{height}+{x}+{y}")
+        self._popup_positioned = True
+
     def show_popup(self) -> None:
         if self.popup is None:
             return
         self._fit_popup()
-        if not self._popup_positioned:
-            size = getattr(self.popup_geometry, "pixel_size", None)
-            if size is not None:
-                width, height = size
-            else:
-                self.popup.update_idletasks()
-                width, height = self.popup.winfo_reqwidth(), self.popup.winfo_reqheight()
-            left, top, right, bottom = window_work_area(self.popup)
-            x = left + max(0, (right - left - width) // 2)
-            y = top + max(0, (bottom - top - height) // 2)
-            self.popup.geometry(f"{width}x{height}+{x}+{y}")
-            self._popup_positioned = True
-        self.popup.deiconify()
-        self.popup.lift()
-        self.popup.focus_force()
+        self._show_main_view("overview", show_window=True)
 
     def _fit_popup(self) -> None:
         if self.popup is None or self.popup_geometry.initialized:
@@ -256,7 +418,13 @@ class PopupMixin:
         width = max(round(POPUP_WIDTH * scale), self.popup_body.content.winfo_reqwidth())
         left, top, right, bottom = window_work_area(self.popup)
         width = min(width, right - left - 40)
-        footer = self.popup_footer.winfo_reqheight() + self.popup._chrome.header.winfo_reqheight() + self.px(8)
+        nav_height = self.nav_bar.winfo_reqheight() if hasattr(self, "nav_bar") else 0
+        footer = (
+            self.popup_footer.winfo_reqheight()
+            + self.popup._chrome.header.winfo_reqheight()
+            + nav_height
+            + self.px(8)
+        )
         available = max(180, bottom - top - 70 - footer)
         if use_rings:
             available = min(available, self.px(RING_DETAIL_MAX_HEIGHT) - footer)
@@ -267,6 +435,7 @@ class PopupMixin:
         agent_panel = getattr(self, "agent_panel", None)
         status_lbl = getattr(self, "agent_status_label", None)
         rows_lbl = getattr(self, "agent_rows_label", None)
+        container = getattr(self, "agent_rows_container", None)
         if agent_panel is None or status_lbl is None or rows_lbl is None:
             return
         agent_prefs = getattr(self, "agent_preferences", None)
@@ -283,31 +452,251 @@ class PopupMixin:
         }.get(pill_role, "CardMuted.TLabel")
         status_lbl.configure(text=pill_text, style=style)
         groups = group_agent_sessions(snap, include_idle=False)
+        if container is not None:
+            for child in container.winfo_children():
+                child.destroy()
         if not groups:
-            body = "未检测到活跃 Agent · 点击「配置…」可接入 Hook"
+            if container is not None:
+                container.pack_forget()
+            rows_lbl.configure(text="未检测到活跃 Agent · 点击「配置…」可接入 Hook")
+            rows_lbl.pack(anchor="w", fill="x", pady=(self.px(6), 0))
         else:
-            lines = []
-            for g in groups[:5]:
-                if g.parent is None:
-                    s = g.subagents[0]
-                    meta = format_session_meta(s, include_source=True)
-                    lines.append(f"{s.label} ↳ {subagent_display_role(s)} · {meta}")
-                    continue
-
-                s = g.parent
-                lines.append(f"{s.label} · {format_session_meta(s, include_source=True)}")
-                for sub in g.subagents[:4]:
-                    sub_meta = format_session_meta(sub, include_source=False)
-                    lines.append(f"  └─ [{subagent_display_role(sub)}] {sub_meta}")
-                if len(g.subagents) > 4:
-                    lines.append(f"  └─ 另有 {len(g.subagents) - 4} 个子代理")
-            body = "\n".join(lines)
-        rows_lbl.configure(text=body)
+            rows_lbl.pack_forget()
+            collapsed = getattr(self, "collapsed_agent_groups", set())
+            if container is not None:
+                container.pack(fill="x", pady=(self.px(6), 0))
+                for g in groups[:6]:
+                    if g.parent is None:
+                        s = g.subagents[0]
+                        meta = format_session_meta(s, include_source=True)
+                        ttk.Label(
+                            container,
+                            text=f"{s.label} ↳ {subagent_display_role(s)} · {meta}",
+                            style="CardSubagent.TLabel",
+                            wraplength=self.px(POPUP_WIDTH - 104),
+                        ).pack(anchor="w", pady=(2, 0))
+                        continue
+                    s = g.parent
+                    is_col = g.group_key in collapsed
+                    prefix = ("▸ " if is_col else "▾ ") if g.subagents else "● "
+                    parent_lbl = ttk.Label(
+                        container,
+                        text=f"{prefix}{s.label} · {format_session_meta(s, include_source=True)}",
+                        style="Card.TLabel",
+                        wraplength=self.px(POPUP_WIDTH - 104),
+                        cursor="hand2" if g.subagents else "",
+                    )
+                    parent_lbl.pack(anchor="w", pady=(3, 0))
+                    if g.subagents:
+                        parent_lbl.bind(
+                            "<Button-1>",
+                            lambda _e, gk=g.group_key: self.toggle_agent_group_collapse(gk),
+                        )
+                        if not is_col:
+                            for sub in g.subagents[:4]:
+                                sub_meta = format_session_meta(sub, include_source=False)
+                                ttk.Label(
+                                    container,
+                                    text=f"  └─ [{subagent_display_role(sub)}] {sub_meta}",
+                                    style="CardSubagent.TLabel",
+                                    wraplength=self.px(POPUP_WIDTH - 120),
+                                ).pack(anchor="w")
+                            if len(g.subagents) > 4:
+                                ttk.Label(
+                                    container,
+                                    text=f"  └─ 另有 {len(g.subagents) - 4} 个子代理",
+                                    style="CardMuted.TLabel",
+                                ).pack(anchor="w")
+                if len(groups) > 6:
+                    ttk.Label(
+                        container,
+                        text=f"另有 {len(groups) - 6} 组会话未展开",
+                        style="CardMuted.TLabel",
+                    ).pack(anchor="w", pady=(2, 0))
         agent_panel.pack(fill="x", pady=(self.px(8), 0))
+
+    def _render_popup_metered(self) -> None:
+        frame = getattr(self, "metered_frame", None)
+        if frame is None:
+            return
+        for child in frame.winfo_children():
+            child.destroy()
+        metered_state = getattr(self, "_metered_state", None)
+        vm = metered_details_view_model(metered_state)
+        self.plan_label.configure(text="按量用量监控")
+        self.header_status_label.pack_forget()
+        self.status_label.pack_forget()
+        self.error_details.pack_forget()
+        self.quota_frame.pack_forget()
+        self.empty_frame.pack_forget()
+        self.updated_label.configure(text="实时按量遥测" if vm.accounts else "尚未配置按量账号")
+        self.refresh_button.configure(text="立即刷新", state="normal")
+
+        # 1. Top 3-column KPI Bento row
+        kpi_row = ttk.Frame(frame)
+        kpi_row.pack(fill="x", pady=(0, self.px(8)))
+        for idx, kpi in enumerate(vm.kpis):
+            kpi_row.columnconfigure(idx, weight=1)
+            card = RoundedPanel(
+                kpi_row, radius=12, fill=self.colors["card"],
+                outline=self.colors["border"], background=self.colors["surface"],
+                padding=(8, 6),
+            )
+            card.grid(row=0, column=idx, sticky="nsew", padx=(0 if idx == 0 else self.px(6), 0))
+            ttk.Label(card.content, text=kpi.title, style="CardMuted.TLabel").pack(anchor="w")
+            val_style = {
+                "ok": "CardSuccess.TLabel",
+                "warning": "CardWarning.TLabel",
+                "error": "CardError.TLabel",
+            }.get(kpi.tone, "Section.TLabel")
+            ttk.Label(card.content, text=kpi.value, style=val_style).pack(anchor="w", pady=(2, 0))
+            ttk.Label(card.content, text=kpi.subtitle, style="CardMuted.TLabel").pack(anchor="w")
+
+        # 2. Proxy / Passive Log Status Banner + Copy actions
+        banner = RoundedPanel(
+            frame, radius=10, fill=self.colors["card"],
+            outline=self.colors["border"], background=self.colors["surface"],
+            padding=(10, 6),
+        )
+        banner.pack(fill="x", pady=(0, self.px(8)))
+        b_style = {
+            "ok": "CardSuccess.TLabel",
+            "error": "CardError.TLabel",
+            "info": "MeteredOfficial.TLabel",
+        }.get(vm.proxy_tone, "CardMuted.TLabel")
+        ttk.Label(
+            banner.content, text=vm.proxy_banner, style=b_style,
+            wraplength=self.px(POPUP_WIDTH - 80), justify="left",
+        ).pack(anchor="w")
+        if metered_state is not None and metered_state.proxy_running:
+            copy_bar = ttk.Frame(banner.content, style="Card.TFrame")
+            copy_bar.pack(fill="x", pady=(self.px(4), 0))
+            acct_id = metered_state.accounts[0].config.account_id if metered_state.accounts else "default"
+            proxy_url = f"http://127.0.0.1:{metered_state.proxy_port}/p/{acct_id}"
+            CopyPillButton(copy_bar, "复制代理地址", proxy_url).pack(side="left", padx=(0, self.px(6)))
+            token = self.metered_monitor.get_proxy_token() if hasattr(self, "metered_monitor") else None
+            if token:
+                CopyPillButton(copy_bar, "复制代理令牌", token).pack(side="left")
+
+        # 3. Empty state or Per-account Cards
+        if not vm.accounts:
+            empty_card = RoundedPanel(
+                frame, radius=14, fill=self.colors["card"],
+                outline=self.colors["border"], background=self.colors["surface"],
+                padding=(12, 10),
+            )
+            empty_card.pack(fill="x")
+            ttk.Label(
+                empty_card.content, text=vm.empty_hint, style="CardMuted.TLabel",
+                wraplength=self.px(POPUP_WIDTH - 90), justify="left",
+            ).pack(anchor="w")
+            ttk.Button(
+                empty_card.content, text="前往按量设置…", style="Primary.TButton",
+                command=lambda: self.open_settings("metered"),
+            ).pack(anchor="w", pady=(self.px(8), 0))
+        else:
+            expanded = getattr(self, "metered_expanded_accounts", set())
+            for acct in vm.accounts:
+                acard = RoundedPanel(
+                    frame, radius=14, fill=self.colors["card"],
+                    outline=self.colors["border"], background=self.colors["surface"],
+                    padding=(10, 8),
+                )
+                acard.pack(fill="x", pady=(0, self.px(6)))
+                top = ttk.Frame(acard.content, style="Card.TFrame")
+                top.pack(fill="x")
+                ttk.Label(top, text=acct.title, style="Section.TLabel").pack(side="left")
+                ttk.Label(top, text=acct.balance_value, style="Section.TLabel").pack(side="right")
+
+                sub = ttk.Frame(acard.content, style="Card.TFrame")
+                sub.pack(fill="x", pady=(self.px(2), 0))
+                ttk.Label(sub, text=f"{acct.provider_label} · {acct.source_badge}", style="CardMuted.TLabel").pack(side="left")
+                pill_style = {
+                    "ok": "CardSuccess.TLabel",
+                    "warning": "CardWarning.TLabel",
+                    "error": "CardError.TLabel",
+                }.get(acct.status_tone, "CardMuted.TLabel")
+                ttk.Label(sub, text=acct.status_label, style=pill_style).pack(side="right")
+
+                if acct.balance_breakdown:
+                    ttk.Label(acard.content, text=acct.balance_breakdown, style="CardMuted.TLabel").pack(anchor="w", pady=(2, 0))
+                if acct.points_chips:
+                    ttk.Label(
+                        acard.content,
+                        text=" · ".join(acct.points_chips),
+                        style="MeteredPoints.TLabel",
+                        wraplength=self.px(POPUP_WIDTH - 90),
+                    ).pack(anchor="w", pady=(2, 0))
+                spend_parts = [acct.today_text, acct.month_text]
+                if acct.cache_text:
+                    spend_parts.append(acct.cache_text)
+                ttk.Label(
+                    acard.content, text=" · ".join(spend_parts), style="Card.TLabel",
+                    wraplength=self.px(POPUP_WIDTH - 90),
+                ).pack(anchor="w", pady=(self.px(4), 0))
+
+                if acct.budget_ratio is not None:
+                    if acct.budget_text:
+                        ttk.Label(acard.content, text=acct.budget_text, style="CardMuted.TLabel").pack(anchor="w", pady=(2, 0))
+                    bar = RoundedProgress(
+                        acard.content,
+                        background=self.colors["card"],
+                        trough=self.colors["trough"],
+                        height=self.px(POPUP_BAR_HEIGHT),
+                    )
+                    bar.pack(fill="x", pady=(2, 2))
+                    bar_color = self.colors["warning"] if acct.budget_ratio >= 0.8 else self.colors["metered_official"]
+                    bar.set(
+                        max(0.0, min(100.0, acct.budget_ratio * 100.0)),
+                        bar_color,
+                        self.colors["accent"],
+                        show_ticks=False,
+                    )
+
+                if acct.error_text:
+                    ttk.Label(
+                        acard.content, text=acct.error_text, style="CardError.TLabel",
+                        wraplength=self.px(POPUP_WIDTH - 90),
+                    ).pack(anchor="w", pady=(2, 0))
+
+                if acct.model_rows:
+                    is_open = acct.account_id in expanded
+                    toggle_text = f"▾ 收起模型拆解 ({len(acct.model_rows)})" if is_open else f"▸ 按模型拆解 ({len(acct.model_rows)})"
+                    ttk.Button(
+                        acard.content, text=toggle_text, style="Secondary.TButton",
+                        command=lambda aid=acct.account_id: self.toggle_metered_account_expand(aid),
+                    ).pack(anchor="w", pady=(self.px(4), 0))
+                    if is_open:
+                        sbar = StackedBreakdownBar(acard.content, self.colors, self.font_family)
+                        sbar.pack(fill="x", pady=(self.px(4), self.px(4)))
+                        sbar.set_rows(acct.model_rows)
+                        for mrow in acct.model_rows[:5]:
+                            mrow_line = f"{mrow.model} · {format_money(mrow.cost, mrow.currency)} ({format_tokens(mrow.usage.total_tokens)} tok)"
+                            ttk.Label(acard.content, text=mrow_line, style="CardMuted.TLabel").pack(anchor="w")
+
+        frame.pack(fill="x")
+        self._render_popup_agents()
 
     def _render_popup(self) -> None:
         if self.plan_label is None or self.content_frame is None:
             return
+        metered_state = getattr(self, "_metered_state", None)
+        has_metered = bool(metered_state and metered_state.accounts)
+        mode_pill = getattr(self, "popup_mode_pill", None)
+        view_mode = getattr(self, "view_mode", "plan")
+        if mode_pill is not None:
+            if has_metered or view_mode == "metered":
+                mode_pill.set_selected(1 if view_mode == "metered" else 0)
+                if not mode_pill.winfo_manager():
+                    mode_pill.pack(side="right")
+            elif mode_pill.winfo_manager():
+                mode_pill.pack_forget()
+        if view_mode == "metered":
+            self._render_popup_metered()
+            return
+        if getattr(self, "metered_frame", None) is not None and self.metered_frame.winfo_manager():
+            self.metered_frame.pack_forget()
+            self._visible_quota_kinds = None
         state, display = self._state, self._display
         self.plan_label.config(text=card_title(state))
         status_style = {"error": "Error.TLabel", "warning": "Warning.TLabel"}.get(display.tone, "Muted.TLabel")

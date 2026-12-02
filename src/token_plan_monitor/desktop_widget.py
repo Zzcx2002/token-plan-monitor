@@ -13,6 +13,8 @@ from PIL import ImageTk
 
 from .agent_activity import AgentActivitySnapshot
 from .agent_presentation import agent_chips, visible_hud_sessions
+from .metered_models import MeteredViewState
+from .metered_presentation import metered_card_view_model, metered_hover_line, metered_menu_lines
 from .appearance import (
     CARD_BAR_HEIGHT, CARD_RING_SIZE, CARD_RING_STROKE, RING_ACTION_HEIGHT, RING_CARD_FONTS,
     RING_CARD_FOOTER_INSET, RING_CARD_HEADER_CENTER, RING_CARD_MARGIN, RING_CARD_MIN_HEIGHT,
@@ -101,6 +103,9 @@ class QuotaCard(tk.Canvas):
                          highlightthickness=0,borderwidth=0)
         self.state=MonitorViewState(status="unconfigured")
         self.display=quota_display(self.state)
+        self.metered_state = MeteredViewState()
+        self.view_mode = "plan"
+        self._mode_rects: dict[str, tuple[float, float, float, float]] = {}
         self.agent_snapshot = AgentActivitySnapshot()
         self.show_agents = True
         self.phase=0
@@ -141,6 +146,99 @@ class QuotaCard(tk.Canvas):
             text=text[:-1]
         return text+"…"
 
+    def mode_hit(self, x: float, y: float) -> str | None:
+        for mode, (x1, y1, x2, y2) in self._mode_rects.items():
+            if x1 <= x <= x2 and y1 <= y <= y2:
+                return mode
+        return None
+
+    def _draw_mode_pill(self, right_x: float, header_y: float) -> float:
+        self._mode_rects.clear()
+        if not self.metered_state.accounts:
+            return right_x
+        c, s = self.colors, self.scale
+        font = self.ring_caption_font if self.quota_style == "ring" else self.label_font
+        pill_w = round(72 * s)
+        pill_h = round(18 * s)
+        x1 = right_x - pill_w
+        y1 = header_y - pill_h / 2
+        x2 = right_x
+        y2 = header_y + pill_h / 2
+        self.create_rectangle(x1, y1, x2, y2, fill=c["trough"], outline=c["border"])
+        half = pill_w / 2
+        for idx, (mode, text) in enumerate((("plan", "套餐"), ("metered", "按量"))):
+            sx1 = x1 + idx * half
+            sx2 = sx1 + half
+            if self.view_mode == mode:
+                self.create_rectangle(sx1 + 1, y1 + 1, sx2 - 1, y2 - 1, fill=c["card"], outline="")
+                fg = c["text"]
+            else:
+                fg = c["muted"]
+            self.create_text((sx1 + sx2) / 2, header_y, text=text, font=font, fill=fg, anchor="center")
+            self._mode_rects[mode] = (sx1, y1, sx2, y2)
+        return x1 - 6 * s
+
+    def _draw_metered(self, width: float, height: float, inset: float, header_y: float) -> None:
+        c, s = self.colors, self.scale
+        vm = metered_card_view_model(self.metered_state)
+        use_rings = self.quota_style == "ring"
+        title_font = self.ring_title_font if use_rings else self.title_font
+        caption_font = self.ring_caption_font if use_rings else self.label_font
+        dot_x = width - inset - 3 * s
+        tone_map = {"ok": "success", "warning": "warning", "error": "error", "info": "accent", "neutral": "muted"}
+        colour = c.get(tone_map.get(vm.status_tone, "muted"), c["muted"])
+        self.create_oval(dot_x - 3 * s, 17 * s, dot_x + 3 * s, 23 * s, fill=colour, outline="")
+        right_edge = dot_x - 8 * s
+        if vm.status_badge != "按量正常":
+            self.create_text(right_edge, header_y, text=vm.status_badge, font=caption_font, fill=colour, anchor="e")
+            right_edge -= caption_font.measure(vm.status_badge) + 8 * s
+        right_edge = self._draw_mode_pill(right_edge, header_y)
+        title = self._fit_title(vm.title, right_edge - 8 * s - inset, title_font)
+        self.create_text(inset, header_y, text=title, font=title_font, fill=c["text"], anchor="w")
+
+        agent_reserve = 22 * s if self.has_agent_strip else 0
+        if self.has_agent_strip:
+            self._draw_agent_strip(width, height, inset, show_updated=True)
+        footer_y = height - 12 * s
+        self.create_text(inset, footer_y, text=vm.updated_text, font=caption_font, fill=c["muted"], anchor="w")
+        if vm.live_rate_pill:
+            self.create_text(width - inset, footer_y, text=vm.live_rate_pill, font=caption_font,
+                             fill=c["metered_official"], anchor="e")
+
+        self._progress_images = []
+        if not vm.columns:
+            self.create_text(inset, height / 2, text="在「按量」设置页添加 API 账号",
+                             font=caption_font, fill=c["muted"], anchor="w")
+            return
+        extra = max(0, height - BAR_CARD_MIN_HEIGHT * s)
+        margin, gutter = 18 * s, 8 * s
+        count = len(vm.columns)
+        col_w = (width - 2 * margin - (count - 1) * gutter) / count
+        y_shift = -agent_reserve * 0.45
+        for idx, col in enumerate(vm.columns):
+            x = margin + idx * (col_w + gutter)
+            val_color = c["text"] if col.tone == "neutral" else c.get(col.tone, c["text"])
+            self.create_text(x, 43 * s + extra * 0.35 + y_shift, text=col.title,
+                             font=self.label_font, fill=c["muted"], anchor="w")
+            self.create_text(x, 65 * s + extra * 0.6 + y_shift, text=col.value,
+                             font=self.value_font, fill=val_color, anchor="w")
+            if col.progress_ratio is not None:
+                bar_w = max(1, round(col_w))
+                bar_h = max(4, round(CARD_BAR_HEIGHT * s))
+                pct = max(0.0, min(100.0, col.progress_ratio * 100.0))
+                bar = progress_bar_image(
+                    bar_w, bar_h, pct, c["trough"], c["metered_official"], c["accent"],
+                )
+                image = ImageTk.PhotoImage(bar)
+                self._progress_images.append(image)
+                self.create_image(x, 86 * s + extra + y_shift, image=image, anchor="nw")
+                if col.subtitle:
+                    self.create_text(x, 100 * s + extra + y_shift, text=col.subtitle,
+                                     font=caption_font, fill=c["muted"], anchor="w")
+            elif col.subtitle:
+                self.create_text(x, 88 * s + extra * 0.8 + y_shift, text=col.subtitle,
+                                 font=caption_font, fill=c["muted"], anchor="w")
+
     def draw(self) -> None:
         c,s=self.colors,self.scale
         width,height=self.winfo_width(),self.winfo_height()
@@ -161,6 +259,9 @@ class QuotaCard(tk.Canvas):
         layout = ring_card_layout(width/s, height/s, len(display.readings)) if use_rings else None
         inset = (RING_CARD_MARGIN if use_rings else 18) * s
         header_y = RING_CARD_HEADER_CENTER * s
+        if self.view_mode == "metered" and self.metered_state.accounts:
+            self._draw_metered(width, height, inset, header_y)
+            return
         title_font = self.ring_title_font if use_rings else self.title_font
         caption_font = self.ring_caption_font if use_rings else self.label_font
         tone=display.tone
@@ -169,10 +270,8 @@ class QuotaCard(tk.Canvas):
         message=None
         if display.status != "数据正常":
             message=display.status
-        # The title names the provider plus the active plan/tier, matching the
-        # macOS desktop card. It shares the top row with the status dot and any
-        # status message on the right, so ellipsize to the space left of them.
         right_edge=dot_x-10*s-caption_font.measure(message) if message else dot_x-4*s
+        right_edge = self._draw_mode_pill(right_edge, header_y)
         title = self._fit_title(card_title(state), right_edge - 10*s - inset, title_font)
         self.create_text(inset, header_y, text=title, font=title_font, fill=c["text"], anchor="w")
         if state.is_refreshing:
@@ -311,6 +410,7 @@ class DesktopWidget:
         on_settings: Callable[[], None],
         on_exit: Callable[[], None],
         on_preferences_changed: Callable[[], None],
+        on_mode_change: Callable[[str], None] | None = None,
         colors: Mapping[str, str],
         font_family: str,
         shadow_opacity: float = 0.14,
@@ -323,6 +423,7 @@ class DesktopWidget:
         self.on_settings = on_settings
         self.on_exit = on_exit
         self.on_preferences_changed = on_preferences_changed
+        self.on_mode_change = on_mode_change
         self.colors = colors
         self.font_family = font_family
         self._padding = 0
@@ -330,6 +431,9 @@ class DesktopWidget:
         self._spinner_after = None
         self._state = MonitorViewState(status="unconfigured")
         self._display = quota_display(self._state)
+        self._metered_state = MeteredViewState()
+        self._view_mode = "plan"
+        self._mode_press: str | None = None
         self._agent_snapshot = AgentActivitySnapshot()
         self._show_agents = True
         self._dirty_render = False
@@ -340,6 +444,8 @@ class DesktopWidget:
         self._press: tuple[int, int, int, int] | None = None
         self._dragged = False
         self._closed = False
+        self._menu_open = False
+        self._context_menu: tk.Menu | None = None
         self._menu_topmost: tk.BooleanVar | None = None
         self._size = (self.MIN_WIDTH, 1)
 
@@ -357,7 +463,7 @@ class DesktopWidget:
         self._resize_press=None
         self._create_card(quota_style)
         self.window.bind("<Configure>",self._on_size,add=True)
-        self._bind_recursive(self.window)
+        self._bind_recursive(self.card)
         self.render(self._state)
         if self._preferences.visible:
             self.show()
@@ -450,6 +556,17 @@ class DesktopWidget:
             self.card.show_agents = show_on_card
         self.render(self._state, self._display)
 
+    def set_metered_state(self, state: MeteredViewState, view_mode: str) -> None:
+        if self._closed:
+            return
+        self._metered_state = state
+        self._view_mode = view_mode
+        if hasattr(self.card, "metered_state"):
+            self.card.metered_state = state
+        if hasattr(self.card, "view_mode"):
+            self.card.view_mode = view_mode
+        self.render(self._state, self._display)
+
     def render(self, state: MonitorViewState, display: QuotaDisplay | None = None) -> None:
         if self._closed:
             return
@@ -462,7 +579,7 @@ class DesktopWidget:
             return
         self._dirty_render = False
         self.card.render(state, display)
-        if display.command == "check-credentials" and not display.readings:
+        if getattr(self, "_view_mode", "plan") == "plan" and display.command == "check-credentials" and not display.readings:
             use_rings = self.card.quota_style == "ring"
             style = "RingCard.Primary.TButton" if use_rings else "Primary.TButton"
             self.action_button.configure(text=display.action, style=style)
@@ -604,6 +721,9 @@ class DesktopWidget:
             self._hover_label.pack()
             self._hover = hover
         summary = hover_summary(self._state, self._display)
+        m_line = metered_hover_line(getattr(self, "_metered_state", None))
+        if m_line:
+            summary = f"{summary}\n{m_line}"
         self._hover_label.config(text=summary)
         self._hover.update_idletasks()
         width = self._hover.winfo_reqwidth()
@@ -641,6 +761,12 @@ class DesktopWidget:
 
     def _on_press(self, event: tk.Event) -> None:
         self._cancel_hover()
+        if getattr(event, "widget", None) is self.card:
+            hit_mode = self.card.mode_hit(event.x, event.y)
+            if hit_mode is not None:
+                self._mode_press = hit_mode
+                return
+        self._mode_press = None
         edge=self._edge(event)
         if edge:
             self._resize_press=(edge,event.x_root,event.y_root,self.window.winfo_x(),
@@ -679,6 +805,13 @@ class DesktopWidget:
         self.window.geometry(f"+{window_x + dx}+{window_y + dy}")
 
     def _on_release(self, event: tk.Event) -> None:
+        if self._mode_press is not None:
+            mode = self._mode_press
+            self._mode_press = None
+            if getattr(event, "widget", None) is self.card and self.card.mode_hit(event.x, event.y) == mode:
+                if self.on_mode_change is not None:
+                    self.on_mode_change(mode)
+            return
         if self._resize_press is not None:
             self._resize_press=None
             self.geometry.flush()
@@ -698,33 +831,79 @@ class DesktopWidget:
             )
             self.window.geometry(f"+{x}+{y}")
             self._save_preferences(replace(self._preferences, x=x, y=y))
+        elif getattr(self, "_view_mode", "plan") == "plan" and self._state.status == "unconfigured":
+            self.on_settings()
         else:
             self.on_open()
 
-    def _show_menu(self, event: tk.Event) -> None:
+    def _defer_menu_action(self, callback: Callable[[], None]) -> Callable[[], None]:
+        def dispatch() -> None:
+            def run() -> None:
+                if not self._closed:
+                    callback()
+
+            try:
+                self.root.after(0, run)
+            except tk.TclError:
+                pass
+
+        return dispatch
+
+    def _destroy_context_menu(self) -> None:
+        if self._context_menu is not None:
+            try:
+                self._context_menu.destroy()
+            except tk.TclError:
+                pass
+            self._context_menu = None
+
+    def _show_menu(self, event: tk.Event) -> str:
+        if self._closed or self._menu_open:
+            return "break"
         self._cancel_hover()
+        self._destroy_context_menu()
         menu = tk.Menu(self.window, tearoff=False, font=(self.font_family, 9))
+        self._context_menu = menu
         for line in menu_lines(self._state):
             menu.add_command(label=line, state="disabled")
+        metered_state = getattr(self, "_metered_state", None)
+        for line in metered_menu_lines(metered_state):
+            menu.add_command(label=line, state="disabled")
         menu.add_separator()
-        menu.add_command(label="打开详细用量", command=self.on_open)
+        menu.add_command(label="打开详细用量", command=self._defer_menu_action(self.on_open))
+        if metered_state and metered_state.accounts and getattr(self, "on_mode_change", None) is not None:
+            target = "plan" if getattr(self, "_view_mode", "plan") == "metered" else "metered"
+            label = "切换到套餐卡片" if target == "plan" else "切换到按量卡片"
+            menu.add_command(
+                label=label,
+                command=self._defer_menu_action(lambda m=target: self.on_mode_change(m)),
+            )
         display = self._display
-        menu.add_command(label=display.action, command=self._quota_action,
-                         state="normal" if display.action_enabled else "disabled")
+        menu.add_command(
+            label=display.action,
+            command=self._defer_menu_action(self._quota_action),
+            state="normal" if display.action_enabled else "disabled",
+        )
         self._menu_topmost = tk.BooleanVar(self.window, self.topmost)
         menu.add_checkbutton(
             label="置顶显示",
             variable=self._menu_topmost,
-            command=self.toggle_topmost,
+            command=self._defer_menu_action(self.toggle_topmost),
         )
-        menu.add_command(label="隐藏桌面卡片", command=lambda: self.set_visible(False))
-        menu.add_command(label="设置", command=self.on_settings)
+        menu.add_command(
+            label="隐藏桌面卡片",
+            command=self._defer_menu_action(lambda: self.set_visible(False)),
+        )
+        menu.add_command(label="设置", command=self._defer_menu_action(self.on_settings))
         menu.add_separator()
-        menu.add_command(label="退出", command=self.on_exit)
+        menu.add_command(label="退出", command=self._defer_menu_action(self.on_exit))
+        self._menu_open = True
         try:
             menu.tk_popup(event.x_root, event.y_root)
         finally:
+            self._menu_open = False
             menu.grab_release()
+        return "break"
 
     def _quota_action(self) -> None:
         if self._display.command == "check-credentials":
@@ -789,6 +968,7 @@ class DesktopWidget:
             self.root.after_cancel(self._spinner_after)
             self._spinner_after = None
         self._cancel_hover()
+        self._destroy_context_menu()
         for window in (self._hover, self.window):
             if window is not None:
                 try:

@@ -103,3 +103,14 @@ def test_unavailable_native_api_keeps_solid_background(monkeypatch):
     window = Window()
     assert graphics.apply_window_effects(window, "#F2F3F6") == graphics.WindowEffects()
     assert window.options["-transparentcolor"] == ""
+
+
+def test_glass_false_keeps_rounded_corners_without_colorkey_composition(monkeypatch):
+    user, _ = native(monkeypatch)
+    monkeypatch.setattr(graphics, "transparency_enabled", lambda: True)
+    window = Window()
+    result = graphics.apply_window_effects(window, "#F2F3F6", glass=False)
+    assert result == graphics.WindowEffects(rounded=True, glass=False, shadow=False)
+    assert window._material_glass is False
+    assert not user.SetWindowCompositionAttribute.calls
+    assert window.options["-transparentcolor"] == ""

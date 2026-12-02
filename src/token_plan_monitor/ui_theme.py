@@ -19,7 +19,10 @@ from .ui_graphics import (
     RoundedProgress,
     ScrollableBody,
     apply_window_effects,
+    combobox_palette,
+    configure_combobox,
     configure_rounded_buttons,
+    recolor_combobox_popdown,
 )
 
 logger = logging.getLogger(__name__)
@@ -66,6 +69,10 @@ class ThemeMixin:
         style.configure("CardWarning.TLabel", background=self.colors["card"], foreground=self.colors["warning"])
         style.configure("CardSuccess.TLabel", background=self.colors["card"], foreground=self.colors["success"])
         style.configure("CardSubagent.TLabel", background=self.colors["card"], foreground=self.colors["subagent"])
+        style.configure("MeteredOfficial.TLabel", background=self.colors["card"], foreground=self.colors["metered_official"])
+        style.configure("MeteredEstimate.TLabel", background=self.colors["card"], foreground=self.colors["metered_estimate"])
+        style.configure("MeteredCache.TLabel", background=self.colors["card"], foreground=self.colors["metered_cache"])
+        style.configure("MeteredPoints.TLabel", background=self.colors["card"], foreground=self.colors["metered_points"])
         style.configure("Success.TLabel", foreground=self.colors["success"])
         style.configure("Error.TLabel", foreground=self.colors["error"])
         style.configure("Warning.TLabel", foreground=self.colors["warning"])
@@ -162,6 +169,7 @@ class ThemeMixin:
             darkcolor=[("focus", self.colors["accent"])],
         )
         style.configure("TCombobox", padding=(self.px(6), self.px(7)))
+        configure_combobox(style, self.theme)
 
         style.configure("FieldError.TLabel", background=self.colors["card"], foreground=self.colors["error"])
         style.configure(
@@ -170,6 +178,8 @@ class ThemeMixin:
             foreground=self.colors["text"],
             padding=(self.px(10), self.px(8)),
             indicatorcolor=self.colors["card"],
+            indicatorbackground=self.colors["card"],
+            indicatorforeground=self.colors["accent"],
             focuscolor=self.colors["focus"],
         )
         style.map(
@@ -183,6 +193,8 @@ class ThemeMixin:
             foreground=self.colors["text"],
             padding=(self.px(4), self.px(4)),
             indicatorcolor=self.colors["card"],
+            indicatorbackground=self.colors["card"],
+            indicatorforeground=self.colors["accent"],
             focuscolor=self.colors["focus"],
         )
         style.map(
@@ -228,10 +240,14 @@ class ThemeMixin:
 
         # Update themed custom widgets explicitly by role instead of remapping
         # hex strings (different semantic keys can share a hex color).
+        palette = combobox_palette(self.theme)
+
         def visit(widget: tk.Misc) -> None:
             for child in widget.winfo_children():
                 visit(child)
-            if isinstance(widget, (RoundedPanel, RoundedProgress, QuotaRing, ScrollableBody)):
+            if isinstance(widget, ttk.Combobox):
+                recolor_combobox_popdown(widget, palette)
+            elif hasattr(widget, "set_theme"):
                 widget.set_theme(self.colors)
 
         visit(self.root)
@@ -242,11 +258,17 @@ class ThemeMixin:
             for chart in self.history.charts.values():
                 chart.set_theme(self.colors)
             self.history._configure_treeview_style()
+        seen_windows: set[int] = set()
         for window in (self.popup, self.settings_window, history_window):
-            if window is not None and window.winfo_exists():
+            if window is not None and window.winfo_exists() and id(window) not in seen_windows:
+                seen_windows.add(id(window))
                 window.configure(background=self.colors["surface"])
                 window._shadow_opacity = self.theme.shadow_opacity
-                apply_window_effects(window, self.colors["surface"])
+                apply_window_effects(
+                    window,
+                    self.colors["surface"],
+                    glass=getattr(window, "_material_glass", True),
+                )
                 window._chrome.set_theme(self.colors)
         if self.desktop_widget is not None:
             self.desktop_widget.set_theme(self.colors, self.theme.shadow_opacity)

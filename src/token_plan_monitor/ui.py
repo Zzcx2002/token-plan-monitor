@@ -21,6 +21,10 @@ from .appearance import installed_fonts, resolve_theme
 from .assets import make_tray_icon
 from .desktop_widget import DesktopWidget
 from .history_view import HistoryWindow
+from .metered_alerts import MeteredAlertEvent
+from .metered_models import MeteredViewState
+from .metered_monitor import MeteredMonitor
+from .metered_presentation import metered_alert_notification, metered_menu_lines
 from .model_catalog import fetch_model_ids
 from .models import ClaudeProviderPrefs, MonitorViewState, provider_label
 from .monitor import UsageMonitor
@@ -52,6 +56,7 @@ class MonitorUI(ThemeMixin, PopupMixin, ClaudeHookupMixin):
         storage: Storage,
         *,
         agent_monitor: AgentActivityMonitor | None = None,
+        metered_monitor: MeteredMonitor | None = None,
     ):
         self.monitor = monitor
         self.storage = storage
@@ -71,6 +76,18 @@ class MonitorUI(ThemeMixin, PopupMixin, ClaudeHookupMixin):
             storage,
             on_snapshot=lambda snap: self._events.put(("agent", snap)),
             on_notify=self._notify_agent,
+        )
+        self._metered_state = MeteredViewState()
+        self.view_mode = "plan"
+        self.metered_expanded_accounts: set[str] = set()
+        self.collapsed_agent_groups: set[str] = set()
+        self._metered_test_events: queue.SimpleQueue = queue.SimpleQueue()
+        self._metered_test_seq = 0
+        self._metered_test_inflight = False
+        self.metered_monitor = metered_monitor if metered_monitor is not None else MeteredMonitor(
+            storage,
+            on_state=lambda state: self._events.put(("metered", state)),
+            on_alert=self._notify_metered,
         )
         self._menu_key: tuple[Any, ...] | None = None
         self._popup_positioned = False
@@ -110,6 +127,7 @@ class MonitorUI(ThemeMixin, PopupMixin, ClaudeHookupMixin):
         self._applying_claude = False
 
         self.root = tk.Tk()
+        self.root.report_callback_exception = self._report_callback_exception
         self.font_family, self.latin_font = installed_fonts(tkfont.families(self.root))
         self.root.option_add("*Font", (self.font_family, 10))
         self.root.withdraw()
@@ -170,13 +188,16 @@ class MonitorUI(ThemeMixin, PopupMixin, ClaudeHookupMixin):
     def run(self) -> None:
         self.monitor.start()
         self.agent_monitor.start()
+        self.metered_monitor.start()
         self._state = self.monitor.get_state()
         self._agent_snapshot = self.agent_monitor.get_snapshot()
+        self._metered_state = self.metered_monitor.get_state()
         self._create_popup()
         self._create_desktop_widget()
         self._create_agent_island()
         self._render_state(self._state)
         self._render_agents(self._agent_snapshot)
+        self._render_metered(self._metered_state)
         icon = pystray.Icon(
             "token-plan-monitor",
             self._tray_icon_for("unconfigured", "none"),
@@ -206,6 +227,8 @@ class MonitorUI(ThemeMixin, PopupMixin, ClaudeHookupMixin):
             on_open=self.show_popup,
             on_save_position=self._save_agent_island_position,
             initial_pos=(self.agent_preferences.island_x, self.agent_preferences.island_y),
+            on_open_settings=lambda: self.open_settings("agents"),
+            on_hide=self._toggle_agent_island,
         )
 
     def _save_agent_island_position(self, x: int, y: int) -> None:
@@ -236,6 +259,7 @@ class MonitorUI(ThemeMixin, PopupMixin, ClaudeHookupMixin):
             on_settings=lambda: self.open_settings("account"),
             on_exit=self.shutdown,
             on_preferences_changed=self._on_widget_preferences_changed,
+            on_mode_change=self.set_view_mode,
             colors=self.colors,
             font_family=self.font_family,
             shadow_opacity=self.theme.shadow_opacity,
@@ -259,6 +283,10 @@ class MonitorUI(ThemeMixin, PopupMixin, ClaudeHookupMixin):
             lines = agent_menu_lines(self._agent_snapshot)
             return lines[0] if lines else ""
 
+        def metered_line_text() -> str:
+            lines = metered_menu_lines(self._metered_state)
+            return lines[0] if lines else ""
+
         return pystray.Menu(
             pystray.MenuItem(
                 lambda item: menu_context_line(self._state, self._display), None, enabled=False
@@ -273,6 +301,12 @@ class MonitorUI(ThemeMixin, PopupMixin, ClaudeHookupMixin):
                 for kind in WINDOW_LABELS
             ),
             pystray.MenuItem(
+                lambda item: metered_line_text(),
+                None,
+                enabled=False,
+                visible=lambda item: bool(metered_line_text()),
+            ),
+            pystray.MenuItem(
                 lambda item: agent_line_text(),
                 None,
                 enabled=False,
@@ -283,6 +317,10 @@ class MonitorUI(ThemeMixin, PopupMixin, ClaudeHookupMixin):
                 "打开详细用量",
                 self._tray_command("show"),
                 default=True,
+            ),
+            pystray.MenuItem(
+                "按量监控",
+                self._tray_command("metered_details"),
             ),
             pystray.MenuItem(
                 "用量历史",
@@ -309,6 +347,7 @@ class MonitorUI(ThemeMixin, PopupMixin, ClaudeHookupMixin):
                 self._tray_command("toggle_topmost"),
                 checked=topmost_checked,
             ),
+            pystray.MenuItem("按量设置…", self._tray_command("metered_settings")),
             pystray.MenuItem("设置", self._tray_command("settings")),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("退出", self._tray_command("exit")),
@@ -326,6 +365,7 @@ class MonitorUI(ThemeMixin, PopupMixin, ClaudeHookupMixin):
             tray_tooltip(self._state, self._display, agent_snapshot=agent_snap),
             menu_context_line(self._state, self._display),
             agent_menu_lines(agent_snap),
+            metered_menu_lines(getattr(self, "_metered_state", None)),
             self._display.action,
             self._display.action_enabled,
             self.desktop_widget.visible if self.desktop_widget else True,
@@ -349,6 +389,7 @@ class MonitorUI(ThemeMixin, PopupMixin, ClaudeHookupMixin):
         try:
             latest_state = None
             latest_agent = None
+            latest_metered = None
             commands: list[str] = []
             while True:
                 try:
@@ -362,6 +403,8 @@ class MonitorUI(ThemeMixin, PopupMixin, ClaudeHookupMixin):
                     latest_state = payload
                 elif command == "agent":
                     latest_agent = payload
+                elif command == "metered":
+                    latest_metered = payload
                 elif command == "display_change":
                     if "display_change" not in commands:
                         commands.append(command)
@@ -379,16 +422,25 @@ class MonitorUI(ThemeMixin, PopupMixin, ClaudeHookupMixin):
                     self._render_agents(latest_agent)
                 except Exception:
                     logger.exception("Failed to render latest agent activity")
+            if latest_metered is not None:
+                try:
+                    self._render_metered(latest_metered)
+                except Exception:
+                    logger.exception("Failed to render latest metered state")
             for command in commands:
                 try:
                     if command == "show":
                         self.show_popup()
+                    elif command == "metered_details":
+                        self.open_metered_details()
                     elif command == "history":
                         self.open_history()
                     elif command == "refresh":
                         self._request_refresh()
                     elif command == "quota-action":
                         self._quota_action()
+                    elif command == "metered_settings":
+                        self.open_settings("metered")
                     elif command == "settings":
                         self.open_settings()
                     elif command == "toggle_widget" and self.desktop_widget is not None:
@@ -417,6 +469,11 @@ class MonitorUI(ThemeMixin, PopupMixin, ClaudeHookupMixin):
                 self._drain_model_catalog()
             except Exception:
                 logger.exception("Failed to drain model catalog updates")
+            if self._settings_dialog is not None and getattr(self._settings_dialog, "metered_panel", None) is not None:
+                try:
+                    self._settings_dialog.metered_panel.drain_test_events()
+                except Exception:
+                    logger.exception("Failed to drain metered test updates")
         finally:
             if not self._closing:
                 self._event_poll_after = self.root.after(100, self._process_events)
@@ -424,6 +481,50 @@ class MonitorUI(ThemeMixin, PopupMixin, ClaudeHookupMixin):
     def _request_refresh(self) -> None:
         if self._state.status != "unconfigured" and not self._state.is_refreshing:
             self.monitor.request_refresh()
+        if getattr(self, "view_mode", "plan") == "metered" and hasattr(self, "metered_monitor"):
+            self.metered_monitor.request_refresh()
+
+    def set_view_mode(self, mode: str) -> None:
+        mode = "metered" if mode == "metered" else "plan"
+        if self.view_mode == mode:
+            return
+        self.view_mode = mode
+        if self.desktop_widget is not None:
+            self.desktop_widget.set_metered_state(self._metered_state, self.view_mode)
+        self._render_popup()
+        if self.history is not None and self.history.window is not None:
+            self.history.set_view_mode(self.view_mode)
+
+    def open_metered_details(self) -> None:
+        self.set_view_mode("metered")
+        self.show_popup()
+
+    def toggle_metered_account_expand(self, account_id: str) -> None:
+        if account_id in self.metered_expanded_accounts:
+            self.metered_expanded_accounts.discard(account_id)
+        else:
+            self.metered_expanded_accounts.add(account_id)
+        self._render_popup()
+
+    def toggle_agent_group_collapse(self, group_key: str) -> None:
+        if group_key in self.collapsed_agent_groups:
+            self.collapsed_agent_groups.discard(group_key)
+        else:
+            self.collapsed_agent_groups.add(group_key)
+        self._render_popup_agents()
+
+    def _render_metered(self, state: MeteredViewState) -> None:
+        self._metered_state = state
+        if self.desktop_widget is not None:
+            self.desktop_widget.set_metered_state(state, self.view_mode)
+        self._update_tray_menu()
+        if (
+            self.history is not None
+            and self.history.window is not None
+            and (not getattr(self.history, "_embedded", False) or getattr(self, "_active_view", None) == "history")
+        ):
+            self.history.render_metered(state)
+        self._render_popup()
 
     def _reclamp_visible_windows(self) -> None:
         if self.desktop_widget is not None:
@@ -485,11 +586,18 @@ class MonitorUI(ThemeMixin, PopupMixin, ClaudeHookupMixin):
         if self.desktop_widget is not None:
             self.desktop_widget.render(state, display)
         self._update_tray_icon()
-        if self.history is not None and self.history.window is not None:
+        if (
+            self.history is not None
+            and self.history.window is not None
+            and (not getattr(self.history, "_embedded", False) or getattr(self, "_active_view", None) == "history")
+        ):
             self.history.render(state)
         self._render_popup()
 
     def _notify_agent(self, event: AgentNotificationEvent) -> None:
+        self._notify_alert(event)
+
+    def _notify_metered(self, event: MeteredAlertEvent) -> None:
         self._notify_alert(event)
 
     def _notify_alert(self, event) -> None:
@@ -503,10 +611,21 @@ class MonitorUI(ThemeMixin, PopupMixin, ClaudeHookupMixin):
         with self._alert_lock:
             icon = self.icon
             if icon is None:
-                key = (event.category, event.agent_id if isinstance(event, AgentNotificationEvent) else event.kind)
+                if isinstance(event, AgentNotificationEvent):
+                    key = ("agent", event.category, event.agent_id)
+                elif isinstance(event, MeteredAlertEvent):
+                    key = ("metered", event.category, event.account_id)
+                else:
+                    key = ("quota", event.category, event.kind)
+                def _event_key(queued: Any) -> tuple[str, ...]:
+                    if isinstance(queued, AgentNotificationEvent):
+                        return ("agent", queued.category, queued.agent_id)
+                    if isinstance(queued, MeteredAlertEvent):
+                        return ("metered", queued.category, queued.account_id)
+                    return ("quota", queued.category, queued.kind)
                 self._pending_alerts = [
                     queued for queued in self._pending_alerts
-                    if (queued.category, queued.agent_id if isinstance(queued, AgentNotificationEvent) else queued.kind) != key
+                    if _event_key(queued) != key
                 ]
                 self._pending_alerts.append(event)
                 if len(self._pending_alerts) > 8:
@@ -517,6 +636,8 @@ class MonitorUI(ThemeMixin, PopupMixin, ClaudeHookupMixin):
     def _deliver_alert(self, icon: Any, event: Any) -> None:
         if isinstance(event, AgentNotificationEvent):
             title, body = agent_notification_copy(event)
+        elif isinstance(event, MeteredAlertEvent):
+            title, body = metered_alert_notification(event)
         else:
             title, body = alert_notification(event, provider_label(event.provider))
         try:
@@ -534,26 +655,85 @@ class MonitorUI(ThemeMixin, PopupMixin, ClaudeHookupMixin):
         for event in pending:
             self._deliver_alert(icon, event)
 
+    def _report_callback_exception(
+        self, exc: type[BaseException], val: BaseException, tb: Any
+    ) -> None:
+        logger.error("Tkinter callback failed", exc_info=(exc, val, tb))
+
     def open_settings(self, page: str | None = None) -> None:
-        if self._settings_dialog is not None and self._settings_dialog.window is not None:
+        popup = getattr(self, "popup", None)
+        embedded_host = (
+            popup is not None
+            and getattr(self, "_settings_frame", None) is not None
+            and popup.winfo_exists()
+        )
+        dialog = self._settings_dialog
+        if dialog is not None and dialog.window is not None and dialog.window.winfo_exists():
             if page:
-                self._settings_dialog.show_page(page)
-            self._settings_dialog.focus()
-        else:
-            dialog = SettingsDialog(self)
-            self._settings_dialog = dialog
-            self.settings_window = dialog.open(page or "account")
-            self.settings_body = dialog.body
-        if page == "account":
-            self._settings_dialog.focus_account()
+                dialog.show_page(page)
+            if embedded_host:
+                self._show_main_view("settings", show_window=True)
+            else:
+                dialog.focus()
+            if page == "account":
+                dialog.focus_account()
+            return
+        self._settings_dialog = None
+        self.settings_window = None
+        self.settings_body = None
+        dialog = SettingsDialog(self)
+        try:
+            if embedded_host:
+                self._fit_popup()
+                window = dialog.open(
+                    page or "account",
+                    container=self._settings_frame,
+                    host_window=self.popup,
+                )
+            else:
+                window = dialog.open(page or "account")
+        except Exception:
+            logger.exception("Failed to open settings dialog")
+            if embedded_host:
+                dialog.close(return_to_overview=False)
+            else:
+                dialog.close()
+            raise
+        self._settings_dialog = dialog
+        self.settings_window = window
+        self.settings_body = dialog.body
+        if embedded_host:
+            self._show_main_view("settings", show_window=True)
 
     def open_history(self) -> None:
-        if self.history is not None and self.history.window is not None:
-            self.history.focus()
+        popup = getattr(self, "popup", None)
+        embedded_host = (
+            popup is not None
+            and getattr(self, "_history_frame", None) is not None
+            and popup.winfo_exists()
+        )
+        if self.history is not None and self.history.window is not None and self.history.window.winfo_exists():
+            if embedded_host:
+                self._show_main_view("history", show_window=True)
+                if getattr(self, "view_mode", "plan") == "metered":
+                    self.history.render_metered(self._metered_state)
+                else:
+                    self.history.render(self._state)
+            else:
+                self.history.focus()
             return
         window = HistoryWindow(self)
         self.history = window
-        window.open(self._state)
+        if embedded_host:
+            self._fit_popup()
+            window.open(
+                self._state,
+                container=self._history_frame,
+                host_window=self.popup,
+            )
+            self._show_main_view("history", show_window=True)
+        else:
+            window.open(self._state)
 
     def _close_settings(self,window:tk.Toplevel|None=None,*,commit:bool=False) -> None:
         # App-level entry point kept for existing callers; SettingsDialog owns
@@ -599,14 +779,20 @@ class MonitorUI(ThemeMixin, PopupMixin, ClaudeHookupMixin):
                     pass
                 setattr(self, handle_attr, None)
         history_window = self.history.window if self.history is not None else None
-        for window in (self.popup,self.settings_window,history_window):
-            if window is not None and window.winfo_exists():
-                controller=getattr(window,"_geometry",None) or getattr(self,"popup_geometry",None)
+        seen_windows: set[int] = set()
+        for window in (self.popup, self.settings_window, history_window):
+            if window is not None and window.winfo_exists() and id(window) not in seen_windows:
+                seen_windows.add(id(window))
+                controller = getattr(window, "_geometry", None) or getattr(self, "popup_geometry", None)
                 if controller:
                     controller.flush()
         self.monitor.stop()
         if hasattr(self, "agent_monitor") and self.agent_monitor is not None:
             self.agent_monitor.stop()
+        if hasattr(self, "metered_monitor") and self.metered_monitor is not None:
+            self.metered_monitor.on_state = None
+            self.metered_monitor.on_alert = None
+            self.metered_monitor.stop()
         if self.agent_island is not None:
             self.agent_island.close()
         if self.desktop_widget is not None:

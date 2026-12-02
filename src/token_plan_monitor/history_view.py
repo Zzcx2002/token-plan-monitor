@@ -28,6 +28,9 @@ from .history_chart import (
     build_chart,
 )
 from .history_chart_view import HistoryChart, flatten
+from .metered_chart import METERED_METRIC_KEYS, METERED_METRIC_LABELS, MeteredChartGeometry, build_metered_chart
+from .metered_models import MeteredViewState
+from .metered_views_tk import MeteredChartCanvas, SegmentedPill
 from .models import PROVIDER_REGIONS, MonitorViewState, QueryError
 from .presentation import (
     HISTORY_RANGE_LABELS,
@@ -77,6 +80,8 @@ class HistoryWindow:
     def __init__(self, app):
         self.app = app
         self.window: tk.Toplevel | None = None
+        self.container: tk.Misc | None = None
+        self._embedded: bool = False
         self.body: ScrollableBody | None = None
         self.doc: ttk.Frame | None = None
         self.header: ttk.Frame | None = None
@@ -87,6 +92,12 @@ class HistoryWindow:
         self.range_var: tk.StringVar | None = None
         self.range_buttons: dict[str, ttk.Radiobutton] = {}
         self.state: MonitorViewState = MonitorViewState()
+        self.metered_state: MeteredViewState = getattr(app, "_metered_state", MeteredViewState())
+        self.view_mode: str = getattr(app, "view_mode", "plan")
+        self.metered_account: str | None = None
+        self.metered_metric: str = "cost"
+        self.metered_account_choices: list[str | None] = [None]
+        self.mode_pill: SegmentedPill | None = None
         self.range_key = RANGE_KEYS[0]
         self.plan: str | None = None
         self.kind: str | None = None
@@ -96,8 +107,8 @@ class HistoryWindow:
         self.disclosure: ttk.Button | None = None
         self.table: ttk.Treeview | None = None
         self.table_expanded: set[str] = set()
-        self.charts: dict[str, HistoryChart] = {}
-        self.geometries: dict[str, ChartGeometry] = {}
+        self.charts: dict[str, HistoryChart | MeteredChartCanvas] = {}
+        self.geometries: dict[str, ChartGeometry | MeteredChartGeometry] = {}
         self._laid_out = False
         self._last_plot_width = 0.0
         self._resize_after: str | None = None
@@ -105,31 +116,60 @@ class HistoryWindow:
         self._scroll_fraction = 0.0
 
     # ------------------------------------------------------------ lifecycle
-    def open(self, state: MonitorViewState) -> tk.Toplevel:
+    def open(
+        self,
+        state: MonitorViewState,
+        *,
+        container: tk.Misc | None = None,
+        host_window: tk.Toplevel | None = None,
+    ) -> tk.Toplevel:
         app = self.app
         self.state = state
-        window = tk.Toplevel(app.root)
-        window.configure(background=app.colors["surface"])
-        window.resizable(True, True)
-        window.title(HISTORY_WINDOW_TITLE)
-        app._apply_icon(window)
-        install_window_effects(window, app.colors["surface"])
-        self.window = window
-        window._geometry = WindowGeometry(window, app.storage, "history", (480, 420))
-        window._chrome = WindowChrome(
-            window, HISTORY_WINDOW_TITLE, app.colors, app.font_family, self.close
-        )
-        window.protocol("WM_DELETE_WINDOW", self.close)
-        window.bind("<Escape>", lambda event: self.close())
-        window.bind("<Return>", self._activate_shortcut)
+        self.view_mode = getattr(app, "view_mode", "plan")
+        self.metered_state = getattr(app, "_metered_state", MeteredViewState())
+        embedded = container is not None and host_window is not None
+        self._embedded = embedded
+        self.container = container if embedded else None
+        if embedded:
+            window = host_window
+            parent: tk.Misc = container
+            self.window = window
+        else:
+            window = tk.Toplevel(app.root)
+            window.configure(background=app.colors["surface"])
+            window.resizable(True, True)
+            window.title(HISTORY_WINDOW_TITLE)
+            app._apply_icon(window)
+            install_window_effects(window, app.colors["surface"], glass=False)
+            self.window = window
+            window._geometry = WindowGeometry(window, app.storage, "history", (480, 420))
+            window._chrome = WindowChrome(
+                window, HISTORY_WINDOW_TITLE, app.colors, app.font_family, self.close
+            )
+            window.protocol("WM_DELETE_WINDOW", self.close)
+            window.bind("<Escape>", lambda event: self.close())
+            window.bind("<Return>", self._activate_shortcut)
+            parent = window
 
-        self.header = ttk.Frame(window, style="Card.TFrame")
+        self.header = ttk.Frame(parent, style="Card.TFrame")
         self.header.pack(
             fill="x", padx=app.px(OUTER_PADDING), pady=(app.px(12), 0),
         )
+        title_row = ttk.Frame(self.header, style="Card.TFrame")
+        title_row.pack(fill="x")
         ttk.Label(
-            self.header, text=HISTORY_WINDOW_TITLE, style="Title.TLabel",
-        ).pack(anchor="w")
+            title_row, text=HISTORY_WINDOW_TITLE, style="Title.TLabel",
+        ).pack(side="left", anchor="w")
+        self.mode_pill = SegmentedPill(
+            title_row, app.colors, app.font_family,
+            labels=("套餐", "按量"),
+            selected=1 if self.view_mode == "metered" else 0,
+            on_select=lambda idx: self.set_view_mode("metered" if idx == 1 else "plan"),
+            bg_key="card",
+            width=108, height=24,
+        )
+        if self.metered_state.accounts or self.view_mode == "metered":
+            self.mode_pill.pack(side="right")
         self.context_label = ttk.Label(self.header, style="Muted.TLabel")
         self.context_label.pack(anchor="w", pady=(4, 8))
         range_row = ttk.Frame(self.header, style="Card.TFrame")
@@ -149,19 +189,27 @@ class HistoryWindow:
         self.plan_selector.bind("<<ComboboxSelected>>", self._select_plan)
         self.kind_selector = ttk.Combobox(self.filters, state="readonly", width=9)
         self.kind_selector.bind("<<ComboboxSelected>>", self._select_kind)
+        self.metered_acct_selector = ttk.Combobox(self.filters, state="readonly", width=16)
+        self.metered_acct_selector.bind("<<ComboboxSelected>>", self._select_metered_account)
+        self.metered_metric_selector = ttk.Combobox(
+            self.filters, state="readonly", width=12,
+            values=[METERED_METRIC_LABELS[k] for k in METERED_METRIC_KEYS],
+        )
+        self.metered_metric_selector.current(METERED_METRIC_KEYS.index(self.metered_metric))
+        self.metered_metric_selector.bind("<<ComboboxSelected>>", self._select_metered_metric)
         for index, key in enumerate(RANGE_KEYS):
             for arrow, step in (("Left", -1), ("Right", 1)):
                 target = RANGE_KEYS[max(0, min(len(RANGE_KEYS) - 1, index + step))]
                 self.range_buttons[key].bind(f"<{arrow}>", lambda event, value=target: self._focus_range(value))
 
-        self.body = ScrollableBody(window, app.colors)
+        self.body = ScrollableBody(parent, app.colors)
         self.body.pack(fill="both", expand=True)
         self.doc = ttk.Frame(self.body.content, style="Card.TFrame")
         self.doc.pack(fill="x")
         self.body.canvas.bind("<Configure>", self._on_canvas_resize, add=True)
 
         self.footer = ttk.Frame(
-            window,
+            parent,
             padding=(app.px(OUTER_PADDING), 0, app.px(OUTER_PADDING), app.px(12)),
         )
         self.footer.pack(fill="x")
@@ -185,37 +233,54 @@ class HistoryWindow:
         if self._laid_out or self.window is None:
             return
         self._laid_out = True
-        self._fit()
+        if not getattr(self, "_embedded", False):
+            self._fit()
         self.render(self.state)
-        # A tray dispatch opens from behind other windows; raise explicitly
-        # like the popup does instead of relying on implicit Toplevel focus.
-        self.window.deiconify()
-        self.window.lift()
-        self.window.focus_force()
+        if not getattr(self, "_embedded", False):
+            # A tray dispatch opens from behind other windows; raise explicitly
+            # like the popup does instead of relying on implicit Toplevel focus.
+            self.window.deiconify()
+            self.window.lift()
+            self.window.focus_force()
 
     def focus(self) -> None:
+        if getattr(self, "_embedded", False) and hasattr(self.app, "_show_main_view"):
+            self.app._show_main_view("history", show_window=True)
+            return
         if self.window is not None and self.window.winfo_exists():
             self.window.deiconify()
             self.window.lift()
             self.window.focus_force()
 
-    def close(self) -> None:
+    def close(self, *, return_to_overview: bool = True) -> None:
         app = self.app
         window = self.window
+        container = getattr(self, "container", None)
+        embedded = getattr(self, "_embedded", False)
         if window is not None and window.winfo_exists():
             if self._resize_after is not None:
                 window.after_cancel(self._resize_after)
+                self._resize_after = None
             if self._scroll_after is not None:
                 window.after_cancel(self._scroll_after)
-            window._geometry.flush()
-            window.destroy()
+                self._scroll_after = None
+            if not embedded:
+                window._geometry.flush()
+                window.destroy()
+        if embedded and container is not None and container.winfo_exists():
+            for child in list(container.winfo_children()):
+                child.destroy()
         self.window = None
+        self.container = None
+        self._embedded = False
         self.body = None
         self.doc = None
         self.assign_button = None
         self.charts = {}
         self.geometries = {}
         app.history = None
+        if embedded and return_to_overview and getattr(app, "_active_view", None) == "history":
+            app._show_main_view("overview")
 
     # ---------------------------------------------------------------- layout
     def _fit(self) -> None:
@@ -275,6 +340,70 @@ class HistoryWindow:
         self.kind = self.kind_choices[self.kind_selector.current()]
         self._rebuild_document()
 
+    def _select_metered_account(self, _event=None) -> None:
+        idx = self.metered_acct_selector.current()
+        if 0 <= idx < len(self.metered_account_choices):
+            self.metered_account = self.metered_account_choices[idx]
+            self._rebuild_document()
+
+    def _select_metered_metric(self, _event=None) -> None:
+        idx = self.metered_metric_selector.current()
+        if 0 <= idx < len(METERED_METRIC_KEYS):
+            self.metered_metric = METERED_METRIC_KEYS[idx]
+            self._rebuild_document()
+
+    def set_view_mode(self, mode: str) -> None:
+        mode = "metered" if mode == "metered" else "plan"
+        if self.view_mode == mode:
+            return
+        self.view_mode = mode
+        if self.mode_pill is not None:
+            self.mode_pill.set_selected(1 if mode == "metered" else 0)
+        if getattr(self.app, "view_mode", None) != mode and hasattr(self.app, "set_view_mode"):
+            self.app.set_view_mode(mode)
+        self._sync_filters_and_render()
+
+    def render_metered(self, state: MeteredViewState) -> None:
+        self.metered_state = state
+        if self.mode_pill is not None and self.window is not None and self.window.winfo_exists():
+            if state.accounts or self.view_mode == "metered":
+                if not self.mode_pill.winfo_manager():
+                    self.mode_pill.pack(side="right")
+            elif self.mode_pill.winfo_manager():
+                self.mode_pill.pack_forget()
+        if self.view_mode == "metered":
+            self._sync_filters_and_render()
+
+    def _sync_filters_and_render(self) -> None:
+        if not self._laid_out or self.window is None:
+            return
+        if self.view_mode == "metered":
+            self.render_metered_filters()
+            self._rebuild_document()
+        else:
+            self.render(self.state)
+
+    def render_metered_filters(self) -> None:
+        if self.window is None:
+            return
+        self.plan_selector.pack_forget()
+        self.kind_selector.pack_forget()
+        accts = list(self.metered_state.accounts)
+        self.metered_account_choices = [None, *(a.config.account_id for a in accts)]
+        labels = ["全部按量账户", *(a.config.label for a in accts)]
+        self.metered_acct_selector.configure(values=labels)
+        if self.metered_account not in self.metered_account_choices:
+            self.metered_account = None
+        self.metered_acct_selector.current(self.metered_account_choices.index(self.metered_account))
+        self.metered_acct_selector.pack(side="left", padx=(0, 8))
+        self.metered_metric_selector.current(METERED_METRIC_KEYS.index(self.metered_metric))
+        self.metered_metric_selector.pack(side="left")
+        self.filters.pack(anchor="w", pady=(6, 0))
+        if self.context_label is not None:
+            self.context_label.configure(text=f"按量计费 · {len(accts)} 个账户")
+        if self.assign_button is not None and self.assign_button.winfo_manager():
+            self.assign_button.pack_forget()
+
     def _plot_width(self) -> float:
         if self.window is None or self.doc is None:
             return float(_FALLBACK_PLOT_WIDTH)
@@ -294,7 +423,19 @@ class HistoryWindow:
         self.state = state
         if not self._laid_out or self.window is None:
             return
-        self.window.title(f"{state.provider_label} · {HISTORY_WINDOW_TITLE}")
+        if getattr(self, "view_mode", "plan") == "metered":
+            self.render_metered_filters()
+            self._rebuild_document()
+            return
+        for sel in (getattr(self, "metered_acct_selector", None), getattr(self, "metered_metric_selector", None)):
+            if sel is not None:
+                sel.pack_forget()
+        title_text = f"{state.provider_label} · {HISTORY_WINDOW_TITLE}"
+        if getattr(self, "_embedded", False):
+            if getattr(self.app, "_active_view", None) == "history" and hasattr(self.window, "_chrome"):
+                self.window._chrome.set_title(title_text)
+        else:
+            self.window.title(title_text)
         self.chart_end = datetime.now(UTC)
         self.plan_choices = history_plans(state)
         plan = self.plan if self.plan in self.plan_choices else self.plan_choices[0] if self.plan_choices else None
@@ -403,6 +544,10 @@ class HistoryWindow:
         self.charts = {}
         self.geometries = {}
         self._configure_treeview_style()
+        if getattr(self, "view_mode", "plan") == "metered":
+            self._rebuild_metered_document(focus_disclosure=focus_disclosure)
+            self._restore_scroll()
+            return
         state = self.state
         if state.error and state.status in ("stale", "error"):
             ttk.Label(self.doc, text=state.error, style="Warning.TLabel",
@@ -446,6 +591,91 @@ class HistoryWindow:
             panel.content, text=text, style="CardMuted.TLabel",
             wraplength=round(380 * dpi_scale(self.window)), justify="left",
         ).pack(anchor="w")
+
+    def _rebuild_metered_document(self, *, focus_disclosure: bool = False) -> None:
+        app = self.app
+        sel_acct = self.metered_account
+        metric = self.metered_metric
+        acct_obj = next(
+            (a for a in self.metered_state.accounts if a.config.account_id == sel_acct),
+            None,
+        )
+        currency = acct_obj.config.currency if acct_obj is not None else (
+            self.metered_state.accounts[0].config.currency if self.metered_state.accounts else "CNY"
+        )
+        daily_budget = acct_obj.config.daily_budget if acct_obj is not None else None
+        plot_width = self._plot_width()
+        self._last_plot_width = plot_width
+        geom = build_metered_chart(
+            self.metered_state.daily_buckets,
+            self.metered_state.events,
+            self.range_key,
+            metric,
+            plot_width,
+            account_id=sel_acct,
+            daily_budget=daily_budget,
+            currency=currency,
+            now=self.chart_end,
+        )
+        table_key = f"metered-{metric}"
+        self.geometries[table_key] = geom
+        if geom.empty_reason:
+            self._empty_panel(geom.empty_reason)
+            return
+
+        panel = RoundedPanel(
+            self.doc, radius=14, fill=app.colors["card"],
+            outline=app.colors["border"], background=app.colors["surface"],
+            padding=(12, 10),
+        )
+        panel.pack(fill="x", pady=(0, SECTION_GAP))
+        frame = panel.content
+        top = ttk.Frame(frame, style="Card.TFrame")
+        top.pack(fill="x")
+        ttk.Label(
+            top, text=f"按量 · {METERED_METRIC_LABELS.get(metric, metric)}（{currency}）",
+            style="Section.TLabel",
+        ).pack(side="left")
+        expanded = table_key in self.table_expanded
+        if geom.rows:
+            self.disclosure = ttk.Button(
+                top,
+                text=HISTORY_TABLE_COLLAPSE if expanded else HISTORY_TABLE_TITLE,
+                style="Secondary.TButton",
+                command=lambda k=table_key: self._toggle_table(k),
+            )
+            self.disclosure.pack(side="right")
+        subtitle = (
+            "实心柱为官方账单，虚线框为实时估算"
+            if metric == "cost"
+            else "蓝=输入 · 绿=缓存命中 · 琥珀=输出 · 紫=推理"
+            if metric == "tokens"
+            else "提示词缓存命中占比"
+        )
+        ttk.Label(frame, text=subtitle, style="CardMuted.TLabel").pack(anchor="w", pady=(2, 8))
+        chart = MeteredChartCanvas(frame, app.colors, app.font_family)
+        chart.set_chart(geom)
+        chart.pack(fill="x")
+        self.charts[table_key] = chart
+        if expanded and geom.rows:
+            self._build_metered_table(frame, geom)
+        if focus_disclosure and self.disclosure is not None:
+            self.disclosure.focus_set()
+
+    def _build_metered_table(self, parent: ttk.Frame, geom: MeteredChartGeometry) -> None:
+        columns = ("bucket", "source", "cost", "tokens", "cache")
+        headings = (("bucket", "时间", 74), ("source", "口径", 72), ("cost", "花费", 84), ("tokens", "Tokens", 84), ("cache", "缓存命中", 80))
+        tree = ttk.Treeview(
+            parent, columns=columns, show="headings", style="History.Treeview",
+            height=min(8, max(2, len(geom.rows))),
+        )
+        for key, label, width in headings:
+            tree.heading(key, text=label)
+            tree.column(key, width=self.app.px(width), anchor="w" if key in ("bucket", "source") else "e")
+        for row in geom.rows:
+            tree.insert("", "end", values=(row.bucket_label, row.source_label, row.cost_text, row.tokens_text, row.cache_text))
+        tree.pack(fill="x", pady=(self.app.px(8), 0))
+        self.table = tree
 
     def _kind_panel(
         self, kind: str, geometry: ChartGeometry, unit_label: str

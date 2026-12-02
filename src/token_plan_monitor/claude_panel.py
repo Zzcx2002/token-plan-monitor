@@ -5,6 +5,7 @@ from tkinter import ttk
 from typing import TYPE_CHECKING
 
 from . import claude_code
+from .metered_log_reader import CLAUDE_LOG_ACCOUNT_ID, CODEX_LOG_ACCOUNT_ID
 from .models import ClaudeProviderPrefs
 from .providers import get_provider
 from .ui_graphics import dpi_scale
@@ -187,16 +188,35 @@ class ClaudePanel:
         )
         self._entry(base_row + 3, "api_key", key_title, "", secret=True)
 
+        next_row = base_row + 6
+        metered_state = getattr(self.app, "_metered_state", None)
+        routed_accounts = (
+            [
+                a for a in metered_state.accounts
+                if a.config.account_id not in (CLAUDE_LOG_ACCOUNT_ID, CODEX_LOG_ACCOUNT_ID)
+            ]
+            if metered_state is not None
+            else []
+        )
+        if metered_state is not None and metered_state.proxy_running and routed_accounts:
+            ttk.Button(
+                frame,
+                text="通过本地计量代理路由",
+                style="Secondary.TButton",
+                command=self._fill_metered_proxy,
+            ).grid(row=next_row, column=0, columnspan=2, sticky="w", pady=(6, 0))
+            next_row += 1
+
         if not spec.claude_base_url_verified:
             ttk.Label(
                 frame,
                 text="⚠ 该服务商的 Anthropic 兼容端点未经验证，请填写服务商提供的地址并自行确认。",
                 style="CardWarning.TLabel",
                 wraplength=round(340 * scale),
-            ).grid(row=base_row + 6, column=0, columnspan=2, sticky="w", pady=(6, 0))
-            apply_row = base_row + 7
+            ).grid(row=next_row, column=0, columnspan=2, sticky="w", pady=(6, 0))
+            apply_row = next_row + 1
         else:
-            apply_row = base_row + 6
+            apply_row = next_row
         # No key equivalent: an accidental Enter must never trigger an
         # external config change, so the write button is click-only.
         ttk.Button(
@@ -213,6 +233,37 @@ class ClaudePanel:
         )
         self.feedback.grid(row=apply_row + 1, column=0, columnspan=2, sticky="w", pady=(6, 0))
         self.feedback.grid_remove()
+
+    def _fill_metered_proxy(self) -> None:
+        state = getattr(self.app, "_metered_state", None)
+        if state is None or not state.accounts:
+            self.dialog._claude_feedback("请先在「按量」设置页添加按量账号", "error")
+            return
+        candidates = [
+            a for a in state.accounts
+            if a.config.account_id not in (CLAUDE_LOG_ACCOUNT_ID, CODEX_LOG_ACCOUNT_ID)
+        ]
+        if not candidates:
+            self.dialog._claude_feedback("当前没有可用于代理路由的按量账号", "error")
+            return
+        if not state.proxy_running:
+            self.dialog._claude_feedback("请先在「按量」设置页开启本地计量代理", "error")
+            return
+        acct = candidates[0]
+        url = claude_code.metered_proxy_anthropic_url(state.proxy_port, acct.config.account_id)
+        url_entry = self.entries.get("base_url")
+        if url_entry is not None:
+            url_entry.delete(0, "end")
+            url_entry.insert(0, url)
+        msg = f"已填入按量代理路由：{acct.config.label}"
+        key_entry = self.entries.get("api_key")
+        if acct.config.proxy_inject_key and key_entry is not None and hasattr(self.app, "metered_monitor"):
+            token = self.app.metered_monitor.get_proxy_token()
+            if token:
+                key_entry.delete(0, "end")
+                key_entry.insert(0, token)
+                msg += "（已填入本地代理令牌）"
+        self.dialog._claude_feedback(msg, "ok")
 
     def _entry(
         self, row: int, key: str, label: str, value: str, *, secret: bool = False

@@ -3,9 +3,13 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from math import isclose
 
-import AppKit as A
-import Foundation as F
-import Quartz
+import pytest
+
+pytest.importorskip("AppKit")
+
+import AppKit as A  # noqa: E402
+import Foundation as F  # noqa: E402
+import Quartz  # noqa: E402
 
 from token_plan_monitor.appearance import CARD_RING_SIZE
 from token_plan_monitor.history import HistoryEntry

@@ -22,6 +22,9 @@ APP_NAME = "TokenPlanMonitor"
 # A package-external launcher: PyInstaller otherwise runs __main__.py as a
 # top-level script and its relative imports fail with no known parent package.
 ENTRY = ROOT / "scripts" / "windows_launcher.py"
+# Replaces PyInstaller's default manifest, so it must carry the common-controls
+# dependency and the PerMonitorV2 DPI declaration itself.
+MANIFEST = ROOT / "assets" / "TokenPlanMonitor.manifest"
 # Backends imported through backend-selection indirection: PyInstaller's static
 # analysis cannot see them, so name them explicitly.
 HIDDEN_IMPORTS = (
@@ -31,8 +34,30 @@ HIDDEN_IMPORTS = (
 NOTICE_FILES = ("LICENSE", "THIRD_PARTY_NOTICES.md", "licenses")
 
 
+def build_environment() -> dict[str, str]:
+    """Sanitized environment for the PyInstaller subprocess."""
+    env = os.environ.copy()
+    system_root = env.get("SystemRoot", r"C:\Windows")
+    allowed = (
+        Path(system_root) / "System32",
+        Path(system_root),
+        Path(system_root) / "System32" / "Wbem",
+        Path(system_root) / "SysWOW64",
+        Path(sys.executable).resolve().parent,
+    )
+    env["PATH"] = os.pathsep.join(
+        dict.fromkeys(str(path) for path in allowed)
+    )
+    return env
+
+
 def run(*args: str) -> None:
-    subprocess.run([str(arg) for arg in args], cwd=ROOT, check=True)
+    subprocess.run(
+        [str(arg) for arg in args],
+        cwd=ROOT,
+        check=True,
+        env=build_environment(),
+    )
 
 
 def remove_tree(path: Path, attempts: int = 6) -> None:
@@ -60,12 +85,15 @@ def build_application() -> Path:
     for path in (ROOT / "build", work_app):
         if path.exists():
             remove_tree(path)
+    if not MANIFEST.is_file():
+        raise RuntimeError(f"Missing Windows manifest: {MANIFEST}")
     command = [
         sys.executable, "-m", "PyInstaller",
         "--noconfirm", "--clean",
         "--windowed",
         "--name", APP_NAME,
         "--icon", str(ROOT / "assets" / "app.ico"),
+        "--manifest", str(MANIFEST),
         "--add-data", f"{ROOT / 'assets'}{os.pathsep}assets",
         # Keep the generated spec inside the gitignored build directory.
         "--specpath", str(ROOT / "build"),
@@ -96,6 +124,23 @@ def bundle_notices(work_app: Path) -> None:
     if missing:
         raise RuntimeError(f"Missing legal resources: {', '.join(missing)}")
     print("Bundled third-party notices and license texts")
+
+
+def assert_clean_crt(work_app: Path) -> None:
+    """Fail the build if OS CRT binaries were collected into the bundle."""
+    internal = work_app / "_internal"
+    offenders = sorted(
+        path.name
+        for path in internal.rglob("*.dll")
+        if path.name.lower() == "ucrtbase.dll"
+        or path.name.lower().startswith("api-ms-win-")
+    )
+    if offenders:
+        raise RuntimeError(
+            "OS CRT binaries would ship inside the app (sanitize PATH): "
+            + ", ".join(offenders)
+        )
+    print("CRT guard: no bundled ucrtbase/api-ms-win binaries")
 
 
 def run_self_check(work_app: Path) -> None:
@@ -175,6 +220,7 @@ def main() -> None:
     from token_plan_monitor import __version__
 
     work_app = build_application()
+    assert_clean_crt(work_app)
     bundle_notices(work_app)
     run_self_check(work_app)
     probe_tray_launch(work_app)

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.wintypes as wintypes
+import faulthandler
 import logging
 import sys
 import traceback
@@ -17,11 +18,30 @@ from .paths import data_directory, log_directory, resource_path
 
 SELF_CHECK_REPORT = "self-check-result.txt"
 SELF_CHECK_SERVICE = "TokenPlanMonitor.SelfCheck"
+_FATAL_LOG_HANDLE = None
+_ORIG_EXCEPTHOOK = sys.excepthook
+
+
+def _log_uncaught_exception(exc_type, exc_value, exc_tb) -> None:
+    logging.getLogger(__name__).critical(
+        "Uncaught exception", exc_info=(exc_type, exc_value, exc_tb)
+    )
+    if sys.stderr is not None and _ORIG_EXCEPTHOOK is not None:
+        _ORIG_EXCEPTHOOK(exc_type, exc_value, exc_tb)
 
 
 def configure_logging() -> None:
+    global _FATAL_LOG_HANDLE
     log_dir = log_directory()
     log_dir.mkdir(parents=True, exist_ok=True)
+    if sys.platform == "win32":
+        try:
+            if _FATAL_LOG_HANDLE is not None:
+                _FATAL_LOG_HANDLE.close()
+            _FATAL_LOG_HANDLE = (log_dir / "fatal.log").open("a", encoding="utf-8")
+            faulthandler.enable(file=_FATAL_LOG_HANDLE, all_threads=True)
+        except OSError:
+            _FATAL_LOG_HANDLE = None
     handler = RotatingFileHandler(
         log_dir / "app.log",
         maxBytes=512_000,
@@ -33,6 +53,7 @@ def configure_logging() -> None:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
         handlers=[handler],
     )
+    sys.excepthook = _log_uncaught_exception
 
 
 def _enable_dpi_awareness() -> None:
@@ -87,8 +108,12 @@ def _run_windows_self_check() -> int:
         import pystray._win32  # noqa: F401
         import requests  # noqa: F401
         import tkinter  # noqa: F401
+        import token_plan_monitor.agent_monitor  # noqa: F401
+        import token_plan_monitor.metered_monitor  # noqa: F401
+        import token_plan_monitor.metered_proxy  # noqa: F401
+        import token_plan_monitor.metered_views_tk  # noqa: F401
         check("imports: pystray._win32, keyring Windows backend, tkinter, "
-              "Pillow, requests, certifi")
+              "Pillow, requests, certifi, metered/agent modules")
         active_backend = keyring.get_keyring()
         if not isinstance(active_backend, windows_keyring.WinVaultKeyring):
             raise AssertionError(
@@ -149,6 +174,17 @@ def _run_windows_self_check() -> int:
         if keyring.get_password(SELF_CHECK_SERVICE, "probe") is not None:
             raise AssertionError("credential was not deleted")
         check("Credential Manager write/read/delete round trip")
+
+        import subprocess
+        hook_proc = subprocess.run(
+            [str(Path(sys.executable)), "agent-hook", "--agent", "claude_code", "--marker", "token-plan-monitor"],
+            input=b"{}",
+            capture_output=True,
+            timeout=15,
+        )
+        if hook_proc.returncode != 0:
+            raise AssertionError(f"frozen agent-hook failed (exit {hook_proc.returncode})")
+        check("frozen agent-hook subcommand exited 0")
 
         lines.append("SELF-CHECK OK")
         report.write_text("\n".join(lines) + "\n", encoding="utf-8")

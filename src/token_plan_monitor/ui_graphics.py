@@ -441,6 +441,86 @@ def configure_rounded_buttons(style: ttk.Style, theme: Theme = LIGHT) -> None:
     style.master._mac_button_images=cache
 
 
+def combobox_palette(theme: Theme) -> dict[str, str]:
+    """Pure colour derivation for themed ttk comboboxes and their popdown."""
+    colors = theme.colors
+    return {
+        "field": colors["card"],
+        "background": colors["card"],
+        "foreground": colors["text"],
+        "border": colors["border"],
+        "arrow": colors["text"],
+        "muted": colors["muted"],
+        "hover": colors["hover"],
+        "pressed": colors["pressed"],
+        "disabled_field": colors["trough"],
+        "select_background": colors["accent"],
+        "select_foreground": colors["button_text"],
+    }
+
+
+def configure_combobox(style: ttk.Style, theme: Theme = LIGHT) -> None:
+    """Restyle clam's TCombobox and its classic popdown Listbox per theme."""
+    palette = combobox_palette(theme)
+    style.configure(
+        "TCombobox",
+        fieldbackground=palette["field"],
+        background=palette["background"],
+        foreground=palette["foreground"],
+        bordercolor=palette["border"],
+        lightcolor=palette["border"],
+        darkcolor=palette["border"],
+        arrowcolor=palette["arrow"],
+        insertcolor=palette["foreground"],
+        selectbackground=palette["select_background"],
+        selectforeground=palette["select_foreground"],
+        relief="flat",
+    )
+    style.map(
+        "TCombobox",
+        fieldbackground=[
+            ("disabled", palette["disabled_field"]),
+            (("readonly", "focus"), palette["field"]),
+            ("readonly", palette["field"]),
+        ],
+        foreground=[
+            ("disabled", palette["muted"]),
+            (("readonly", "focus"), palette["foreground"]),
+            ("readonly", palette["foreground"]),
+        ],
+        background=[
+            ("disabled", palette["field"]),
+            ("pressed", palette["pressed"]),
+            ("active", palette["hover"]),
+        ],
+        bordercolor=[("focus", palette["select_background"])],
+        arrowcolor=[("disabled", palette["muted"])],
+    )
+    master = style.master
+    if master is not None:
+        master.option_add("*TCombobox*Listbox.background", palette["field"])
+        master.option_add("*TCombobox*Listbox.foreground", palette["foreground"])
+        master.option_add("*TCombobox*Listbox.selectBackground", palette["select_background"])
+        master.option_add("*TCombobox*Listbox.selectForeground", palette["select_foreground"])
+
+
+def recolor_combobox_popdown(combo: ttk.Combobox, palette: Mapping[str, str]) -> None:
+    """Re-theme a popdown Listbox that already exists."""
+    listbox_path = f"{combo}.popdown.f.l"
+    try:
+        if not combo.tk.call("winfo", "exists", listbox_path):
+            return
+        combo.tk.call(
+            listbox_path, "configure",
+            "-background", palette["field"],
+            "-foreground", palette["foreground"],
+            "-selectbackground", palette["select_background"],
+            "-selectforeground", palette["select_foreground"],
+        )
+    except tk.TclError:
+        pass
+
+
 class Tooltip:
     def __init__(self, widget: tk.Misc, text: str, colors: Callable[[],Mapping[str,str]]):
         self.widget,self.text,self.colors=widget,text,colors
@@ -514,6 +594,11 @@ class ScrollableBody(tk.Frame):
                         continue
                     inset=64 if child.master==self.content else 24
                     available=max(40,child.master.winfo_width()-round(inset*dpi_scale(self)))
+                    grid_info=child.grid_info()
+                    allocated=child.winfo_width()
+                    sticky=str(grid_info.get("sticky",""))
+                    if allocated>1 and "e" in sticky and "w" in sticky:
+                        available=min(available,allocated)
                     if int(float(child.cget("wraplength")))!=available:
                         child.configure(wraplength=available)
                 visit(child)
@@ -648,15 +733,16 @@ def transparency_enabled() -> bool:
         return False
 
 
-def apply_window_effects(window: tk.Toplevel, surface: str) -> WindowEffects:
+def apply_window_effects(window: tk.Toplevel, surface: str, *, glass: bool = True) -> WindowEffects:
     """Keep foreground opaque, exposing acrylic only through the surface colour.
 
     Failed/disabled composition leaves the ordinary solid Tk background intact.
     No global alpha or extra shadow window is used.
     """
     window._material_surface = surface
+    window._material_glass = glass
     rounded = enable_rounded_corners(window)
-    glass = shadow = False
+    glass_applied = shadow = False
     try:
         window.attributes("-transparentcolor", "")
     except tk.TclError:
@@ -681,7 +767,7 @@ def apply_window_effects(window: tk.Toplevel, surface: str) -> WindowEffects:
         set_style.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_size_t]
         set_style.restype = ctypes.c_size_t
         set_style(hwnd, -26, get_style(hwnd, -26) & ~0x00020000)
-        if not transparency_enabled():
+        if not glass or not transparency_enabled():
             return WindowEffects(rounded, False, shadow)
 
         class Accent(ctypes.Structure):
@@ -699,24 +785,29 @@ def apply_window_effects(window: tk.Toplevel, surface: str) -> WindowEffects:
         if compose(hwnd, ctypes.byref(data)):
             try:
                 window.attributes("-transparentcolor", surface)
-                glass = True
+                glass_applied = True
             except tk.TclError:
                 accent.state = 0
                 compose(hwnd, ctypes.byref(data))
     except (AttributeError, OSError, tk.TclError):
         pass
-    return WindowEffects(rounded, glass, shadow)
+    return WindowEffects(rounded, glass_applied, shadow)
 
 
-def install_window_effects(window: tk.Toplevel, surface: str, radius: int | None = None) -> None:
+def install_window_effects(window: tk.Toplevel, surface: str, radius: int | None = None, *, glass: bool = True) -> None:
     """Reapply after Tk has finished mapping/rebuilding the outer HWND."""
     pending: str | None = None
+    window._material_glass = glass
 
     def apply() -> None:
         nonlocal pending
         pending = None
         if window.winfo_viewable():
-            window._window_effects = apply_window_effects(window, getattr(window,"_material_surface",surface))
+            window._window_effects = apply_window_effects(
+                window,
+                getattr(window, "_material_surface", surface),
+                glass=getattr(window, "_material_glass", glass),
+            )
             if radius is not None:
                 set_rounded_region(window, radius)
 

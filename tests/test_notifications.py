@@ -10,8 +10,10 @@ import types
 
 import pytest
 
-from token_plan_monitor.alerts import AlertEvent
-from token_plan_monitor.macos import notifications as nt
+pytest.importorskip("AppKit")
+
+from token_plan_monitor.alerts import AlertEvent  # noqa: E402
+from token_plan_monitor.macos import notifications as nt  # noqa: E402
 
 
 def make_event(kind="five_hour", category="low_quota", percent=8.0):

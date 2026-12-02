@@ -1,0 +1,321 @@
+"""Unit & Tk integration tests for Windows v0.4.0 metered & agent UI parity."""
+from __future__ import annotations
+
+import json
+import tkinter as tk
+from datetime import UTC, datetime
+from decimal import Decimal
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+
+from token_plan_monitor.agent_activity import AgentActivitySnapshot, AgentSession
+from token_plan_monitor.agent_island_tk import AgentIslandWindow, _plan_island_rows
+from token_plan_monitor.appearance import DARK, LIGHT
+from token_plan_monitor.desktop_widget import DesktopWidget
+from token_plan_monitor.history_view import HistoryWindow
+from token_plan_monitor.metered_alerts import MeteredAlertEvent
+from token_plan_monitor.metered_models import (
+    DailyCostBucket,
+    MeteredAccountConfig,
+    MeteredAccountState,
+    MeteredBalance,
+    MeteredLedgerEvent,
+    MeteredPreferences,
+    MeteredViewState,
+    TokenUsageBreakdown,
+)
+from token_plan_monitor.metered_views_tk import MeteredChartCanvas, SegmentedPill, StackedBreakdownBar
+from token_plan_monitor.models import MonitorViewState
+from token_plan_monitor.storage import Storage
+from token_plan_monitor.ui import MonitorUI
+
+
+def _linear(channel: int) -> float:
+    v = channel / 255.0
+    return v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
+
+
+def _luminance(hex_color: str) -> float:
+    raw = hex_color.lstrip("#")
+    r, g, b = int(raw[0:2], 16), int(raw[2:4], 16), int(raw[4:6], 16)
+    return 0.2126 * _linear(r) + 0.7152 * _linear(g) + 0.0722 * _linear(b)
+
+
+def _contrast(fg: str, bg: str) -> float:
+    l1, l2 = _luminance(fg), _luminance(bg)
+    hi, lo = max(l1, l2), min(l1, l2)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+class _MemKeyring:
+    def __init__(self) -> None:
+        self.data: dict[tuple[str, str], str] = {}
+
+    def get_password(self, service: str, username: str) -> str | None:
+        return self.data.get((service, username))
+
+    def set_password(self, service: str, username: str, password: str) -> None:
+        self.data[(service, username)] = password
+
+    def delete_password(self, service: str, username: str) -> None:
+        self.data.pop((service, username), None)
+
+
+def _sample_metered_state(*, proxy_running: bool = True) -> MeteredViewState:
+    cfg = MeteredAccountConfig(
+        account_id="ds-main",
+        provider="deepseek",
+        label="DeepSeek",
+        enabled=True,
+        currency="CNY",
+        daily_budget=Decimal("20"),
+        proxy_inject_key=True,
+    )
+    acct_state = MeteredAccountState(
+        config=cfg,
+        status="ok",
+        balance=MeteredBalance(currency="CNY", total_available=Decimal("128.50")),
+        today_cost=Decimal("4.20"),
+        month_cost=Decimal("52.10"),
+        today_usage=TokenUsageBreakdown(input_tokens=12000, cache_read_tokens=8000, output_tokens=3000),
+    )
+    today_key = datetime.now(UTC).astimezone().strftime("%Y-%m-%d")
+    bucket = DailyCostBucket(
+        date=today_key,
+        account_id="ds-main",
+        currency="CNY",
+        official_cost=Decimal("4.20"),
+        primary_cost=Decimal("4.20"),
+        status="official",
+        usage=TokenUsageBreakdown(input_tokens=12000, cache_read_tokens=8000, output_tokens=3000),
+    )
+    event = MeteredLedgerEvent(
+        event_id="evt-1",
+        timestamp=datetime.now(UTC),
+        account_id="ds-main",
+        provider="deepseek",
+        source="local_proxy",
+        model="deepseek-chat",
+        usage=TokenUsageBreakdown(input_tokens=1000, cache_read_tokens=500, output_tokens=200),
+        estimated_cost=Decimal("0.02"),
+        cache_saved_cost=Decimal("0.005"),
+        currency="CNY",
+    )
+    return MeteredViewState(
+        accounts=(acct_state,),
+        daily_buckets=(bucket,),
+        events=(event,),
+        proxy_running=proxy_running,
+        proxy_port=18765,
+    )
+
+
+@pytest.fixture(scope="module")
+def tk_root():
+    root = tk.Tk()
+    root.withdraw()
+    yield root
+    try:
+        root.destroy()
+    except tk.TclError:
+        pass
+
+
+def _make_ui(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tk_root: tk.Tk) -> MonitorUI:
+    monkeypatch.setattr("token_plan_monitor.ui.UsageMonitor", MagicMock())
+    monkeypatch.setattr("token_plan_monitor.ui.tk.Tk", lambda: tk_root)
+    monkeypatch.setattr(tk_root, "destroy", lambda: None)
+    storage = Storage(tmp_path, keyring_backend=_MemKeyring())
+    monitor = MagicMock()
+    monitor.get_state.return_value = MonitorViewState(status="unconfigured")
+    agent_monitor = MagicMock()
+    agent_monitor.get_snapshot.return_value = AgentActivitySnapshot()
+    metered_monitor = MagicMock()
+    metered_monitor.get_state.return_value = MeteredViewState()
+    metered_monitor.get_proxy_token.return_value = "tok-local-123"
+    ui = MonitorUI(monitor, storage, agent_monitor=agent_monitor, metered_monitor=metered_monitor)
+    return ui
+
+
+def test_metered_tokens_meet_wcag_contrast() -> None:
+    keys = (
+        "metered_official",
+        "metered_estimate",
+        "metered_cache",
+        "metered_reasoning",
+        "metered_points",
+    )
+    for theme in (LIGHT, DARK):
+        for key in keys:
+            fg = theme.colors[key]
+            assert _contrast(fg, theme.colors["card"]) >= 4.5, f"{theme.name} {key} on card"
+            assert _contrast(fg, theme.colors[f"{key}_tint"]) >= 4.5, f"{theme.name} {key} on tint"
+
+
+def test_monitor_ui_metered_lifecycle_and_mode_switch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tk_root: tk.Tk
+) -> None:
+    ui = _make_ui(tmp_path, monkeypatch, tk_root)
+    try:
+        ui.metered_monitor.get_proxy_token.return_value = "tok-local-123"
+        ui._render_metered(_sample_metered_state())
+        assert ui._metered_state.accounts
+        ui.set_view_mode("metered")
+        assert ui.view_mode == "metered"
+        ui._create_popup()
+        ui._render_popup()
+        assert ui.plan_label.cget("text") == "按量用量监控"
+        # Notification formatting path
+        fake_icon = MagicMock()
+        ui.icon = fake_icon
+        ui._notify_metered(
+            MeteredAlertEvent(
+                "daily_budget_80", "ds-main", "DeepSeek", "deepseek", "CNY",
+                Decimal("18"), Decimal("20"),
+            )
+        )
+        fake_icon.notify.assert_called_once()
+    finally:
+        ui.shutdown()
+
+
+def test_settings_five_tabs_metered_save_and_claude_proxy_button(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tk_root: tk.Tk
+) -> None:
+    ui = _make_ui(tmp_path, monkeypatch, tk_root)
+    try:
+        ui._metered_state = _sample_metered_state(proxy_running=True)
+        # Old hook without SubagentStart/SubagentStop triggers upgrade prompt
+        from token_plan_monitor.agent_hooks import CLAUDE_HOOK_MARKER
+        claude_settings = tmp_path / "claude_settings.json"
+        claude_settings.write_text(
+            json.dumps({
+                "hooks": {
+                    "PreToolUse": [{"hooks": [{"type": "command", "command": f"python -m token_plan_monitor agent-hook --marker {CLAUDE_HOOK_MARKER}"}]}]
+                }
+            }),
+            encoding="utf-8",
+        )
+        ui.claude_paths_override = (claude_settings, tmp_path / ".claude.json")
+        ui.open_settings("metered")
+        dlg = ui._settings_dialog
+        assert dlg is not None
+        assert dlg.metered_panel is not None
+        assert "升级 Hook" in dlg.agent_install_hook_btn.cget("text")
+
+        # Create and save a DeepSeek metered account
+        dlg.metered_panel.build(override_provider="deepseek", creating_new=True)
+        dlg.metered_panel.entries["m_id"].delete(0, "end")
+        dlg.metered_panel.entries["m_id"].insert(0, "ds-test")
+        dlg.metered_panel.entries["m_label"].delete(0, "end")
+        dlg.metered_panel.entries["m_label"].insert(0, "DeepSeek Test")
+        dlg.metered_panel.entries["m_api_key"].insert(0, "sk-test-123456")
+        dlg.metered_panel.save()
+        saved = ui.storage.load_metered_preferences()
+        assert any(a.account_id == "ds-test" for a in saved.accounts)
+        assert ui.storage.load_metered_secret("ds-test", "api_key") == "sk-test-123456"
+
+        # Switch to Claude Code tab and fill metered proxy
+        dlg.show_page("claude")
+        assert dlg.claude_panel is not None
+        dlg.claude_panel._fill_metered_proxy()
+        assert "http://127.0.0.1:18765/p/ds-main" in dlg.claude_panel.entries["base_url"].get()
+        assert dlg.claude_panel.entries["api_key"].get() == "tok-local-123"
+    finally:
+        ui.shutdown()
+
+
+def test_desktop_widget_dual_mode_and_unconfigured_click(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tk_root: tk.Tk
+) -> None:
+    settings_called = []
+    modes_chosen = []
+    storage = Storage(tmp_path, keyring_backend=_MemKeyring())
+    widget = DesktopWidget(
+        tk_root,
+        storage,
+        on_open=lambda: None,
+        on_refresh=lambda: None,
+        on_settings=lambda: settings_called.append(True),
+        on_exit=lambda: None,
+        on_preferences_changed=lambda: None,
+        on_mode_change=lambda m: modes_chosen.append(m),
+        colors=LIGHT.colors,
+        font_family="Segoe UI",
+    )
+    try:
+        widget.window.geometry("320x168+20+20")
+        widget.window.update_idletasks()
+        widget.set_metered_state(_sample_metered_state(), "metered")
+        widget.card.draw()
+        assert widget.card.mode_hit(0, 0) is None
+        # Clicking unconfigured card in plan mode opens settings
+        widget.set_metered_state(_sample_metered_state(), "plan")
+        widget._press = (10, 10, 20, 20)
+        widget._dragged = False
+        widget._mode_press = None
+        widget._on_release(tk.Event())
+        assert settings_called == [True]
+    finally:
+        widget.close()
+
+
+def test_history_window_metered_modes_and_charts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tk_root: tk.Tk
+) -> None:
+    ui = _make_ui(tmp_path, monkeypatch, tk_root)
+    try:
+        ui._metered_state = _sample_metered_state()
+        ui.view_mode = "metered"
+        hw = HistoryWindow(ui)
+        win = hw.open(MonitorViewState(status="unconfigured"))
+        win.update_idletasks()
+        hw._laid_out = True
+        for metric in ("cost", "tokens", "cache_rate"):
+            hw.metered_metric = metric
+            hw.render_metered(ui._metered_state)
+            assert f"metered-{metric}" in hw.charts
+            assert isinstance(hw.charts[f"metered-{metric}"], MeteredChartCanvas)
+        hw.close()
+    finally:
+        ui.shutdown()
+
+
+def test_agent_island_expand_and_plan_rows(tk_root: tk.Tk) -> None:
+    now = datetime.now(UTC)
+    parent = AgentSession(
+        agent_id="claude_code", label="Claude Code",
+        phase="running", source="hook", session_key="p1",
+        detail="Editing", started_at=now, updated_at=now,
+    )
+    sub = AgentSession(
+        agent_id="claude_code", label="Claude Code",
+        phase="running", source="hook", session_key="s1",
+        detail="Searching", started_at=now, updated_at=now,
+        is_subagent=True, parent_session_id="p1", subagent_id="s1", subagent_type="Explore",
+    )
+    snap = AgentActivitySnapshot(sessions=(parent, sub))
+    from token_plan_monitor.agent_presentation import group_agent_sessions
+    groups = group_agent_sessions(snap)
+    rows, overflow = _plan_island_rows(groups, 6)
+    assert len(rows) == 2 and overflow == 0
+
+    opened, settings = [], []
+    island = AgentIslandWindow(
+        tk_root, colors=LIGHT.colors, font_family="Segoe UI",
+        on_open=lambda: opened.append(True),
+        on_save_position=lambda _x, _y: None,
+        on_open_settings=lambda: settings.append(True),
+    )
+    try:
+        island.update_state(snap, enabled=True, show_idle=False)
+        assert island._visible
+        island._expanded = True
+        island._redraw()
+        assert "details" in island._action_rects
+        assert "settings" in island._action_rects
+        island.set_theme(DARK.colors)
+    finally:
+        island.close()

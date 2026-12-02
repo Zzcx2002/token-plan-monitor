@@ -633,3 +633,274 @@ def test_set_theme_updates_custom_widgets_via_set_theme_without_hex_remap(monkey
     for widget in (panel, progress, ring, body):
         assert len(widget._themed) == 1
         assert widget._themed[0]["surface"] == app.colors["surface"]
+
+
+def test_desktop_widget_right_click_opens_menu_once_and_defers_settings(tmp_path, monkeypatch):
+    import tkinter as tk
+    from token_plan_monitor.appearance import LIGHT
+    from token_plan_monitor.storage import Storage
+
+    root = tk.Tk()
+    root.withdraw()
+    settings_calls = []
+    widget = None
+    try:
+        storage = Storage(tmp_path)
+        widget = dw_mod.DesktopWidget(
+            root,
+            storage,
+            on_open=lambda: None,
+            on_refresh=lambda: None,
+            on_settings=lambda: settings_calls.append(True),
+            on_exit=lambda: None,
+            on_preferences_changed=lambda: None,
+            colors=LIGHT.colors,
+            font_family="Segoe UI",
+        )
+        root.update()
+        popup_calls = []
+
+        def fake_tk_popup(menu_self, _x, _y, _entry=""):
+            popup_calls.append(menu_self)
+            menu_self.invoke("设置")
+            # Deferred: must not run synchronously inside TrackPopupMenu.
+            assert settings_calls == []
+
+        monkeypatch.setattr(tk.Menu, "tk_popup", fake_tk_popup)
+        widget.card.event_generate("<Button-3>", x=20, y=20, rootx=100, rooty=100)
+        assert len(popup_calls) == 1
+        assert settings_calls == []
+        root.update()
+        assert len(settings_calls) == 1
+
+        first_menu = popup_calls[0]
+        assert first_menu.winfo_exists()
+        widget.card.event_generate("<Button-3>", x=20, y=20, rootx=100, rooty=100)
+        assert len(popup_calls) == 2
+        assert not first_menu.winfo_exists()
+        root.update()
+        assert len(settings_calls) == 2
+    finally:
+        if widget is not None:
+            widget.close()
+        root.destroy()
+
+
+def test_desktop_widget_action_button_click_does_not_leak_to_card_release(tmp_path):
+    import tkinter as tk
+    from token_plan_monitor.appearance import LIGHT
+    from token_plan_monitor.storage import Storage
+
+    root = tk.Tk()
+    root.withdraw()
+    settings_calls = []
+    widget = None
+    try:
+        storage = Storage(tmp_path)
+        widget = dw_mod.DesktopWidget(
+            root,
+            storage,
+            on_open=lambda: None,
+            on_refresh=lambda: None,
+            on_settings=lambda: settings_calls.append(True),
+            on_exit=lambda: None,
+            on_preferences_changed=lambda: None,
+            colors=LIGHT.colors,
+            font_family="Segoe UI",
+        )
+        root.update()
+        btn = widget.action_button
+        btn.event_generate("<ButtonPress-1>", x=10, y=10, rootx=100, rooty=100)
+        btn.event_generate("<ButtonRelease-1>", x=10, y=10, rootx=100, rooty=100)
+        root.update()
+        assert len(settings_calls) == 1
+    finally:
+        if widget is not None:
+            widget.close()
+        root.destroy()
+
+
+def test_agent_island_menu_guards_reentry_and_defers_settings(monkeypatch):
+    import tkinter as tk
+    from token_plan_monitor.agent_island_tk import AgentIslandWindow
+    from token_plan_monitor.appearance import LIGHT
+
+    root = tk.Tk()
+    root.withdraw()
+    settings_calls = []
+    island = None
+    try:
+        island = AgentIslandWindow(
+            root,
+            colors=LIGHT.colors,
+            font_family="Segoe UI",
+            on_open=lambda: None,
+            on_save_position=lambda _x, _y: None,
+            on_open_settings=lambda: settings_calls.append(True),
+        )
+        popup_calls = []
+
+        def fake_tk_popup(menu_self, _x, _y, _entry=""):
+            popup_calls.append(menu_self)
+            assert island._show_menu(SimpleNamespace(x_root=100, y_root=100)) == "break"
+            before = len(settings_calls)
+            menu_self.invoke("Agent 监控设置…")
+            assert len(settings_calls) == before
+
+        monkeypatch.setattr(tk.Menu, "tk_popup", fake_tk_popup)
+        result = island._show_menu(SimpleNamespace(x_root=100, y_root=100))
+        assert result == "break"
+        assert len(popup_calls) == 1
+        assert settings_calls == []
+        root.update()
+        assert len(settings_calls) == 1
+
+        first_menu = popup_calls[0]
+        assert first_menu.winfo_exists()
+        island._show_menu(SimpleNamespace(x_root=100, y_root=100))
+        assert not first_menu.winfo_exists()
+        root.update()
+    finally:
+        if island is not None:
+            island.close()
+        root.destroy()
+
+
+def test_open_settings_skips_sync_focus_recreates_destroyed_and_guards_focus_account(monkeypatch):
+    import tkinter as tk
+
+    root = tk.Tk()
+    root.withdraw()
+    events = []
+
+    class _FakeDialog:
+        def __init__(self, _app):
+            self.window = tk.Toplevel(root)
+            self.window.withdraw()
+            self.body = object()
+            self.shown = []
+            self.focused = 0
+
+        def open(self, page="account"):
+            events.append(("open", page))
+            return self.window
+
+        def show_page(self, page):
+            self.shown.append(page)
+
+        def focus(self):
+            events.append(("focus",))
+
+        def focus_account(self):
+            events.append(("focus_account",))
+            self.focused += 1
+
+        def close(self):
+            if self.window.winfo_exists():
+                self.window.destroy()
+
+    monkeypatch.setattr(ui_mod, "SettingsDialog", _FakeDialog)
+    try:
+        app = _new_ui_stub()
+        app._settings_dialog = None
+        app.settings_window = None
+        app.settings_body = None
+
+        app.open_settings("account")
+        assert events == [("open", "account")]
+        first = app._settings_dialog
+
+        # External destruction should cleanly recreate on next open_settings.
+        first.window.destroy()
+        app.open_settings("account")
+        assert app._settings_dialog is not first
+        assert events == [("open", "account"), ("open", "account")]
+
+        # SettingsDialog.focus_account() must be a safe no-op after destruction.
+        from token_plan_monitor.settings_view import SettingsDialog
+
+        real_dialog = SettingsDialog(app)
+        real_dialog.page = "account"
+        real_dialog.window = app._settings_dialog.window
+        real_dialog.entries["access_key"] = tk.Entry(real_dialog.window)
+        real_dialog.window.destroy()
+        real_dialog.focus_account()
+    finally:
+        root.destroy()
+
+
+def test_report_callback_exception_logs_when_stderr_is_none(monkeypatch, caplog):
+    app = _new_ui_stub()
+    monkeypatch.setattr(sys, "stderr", None)
+    try:
+        raise RuntimeError("boom in callback")
+    except RuntimeError as exc:
+        with caplog.at_level(logging.ERROR):
+            app._report_callback_exception(RuntimeError, exc, exc.__traceback__)
+    assert "Tkinter callback failed" in caplog.text
+    assert "RuntimeError: boom in callback" in caplog.text
+
+
+def test_single_window_navigation_reuses_popup_and_rolls_back_theme(tmp_path):
+    import tkinter as tk
+    from token_plan_monitor.storage import Storage
+    from token_plan_monitor.ui_graphics import dpi_scale
+
+    refreshes = []
+    fake_monitor = SimpleNamespace(
+        on_state=None,
+        notifier=None,
+        get_state=lambda: MonitorViewState(status="unconfigured"),
+        request_refresh=lambda: refreshes.append(True),
+        start=lambda: None,
+        stop=lambda: None,
+    )
+    app = ui_mod.MonitorUI(fake_monitor, Storage(tmp_path))
+    try:
+        app._create_popup()
+        app._render_state(MonitorViewState(status="unconfigured"))
+
+        # First-open directly into settings must preserve the 600px width instead of
+        # being clobbered back to the overview width during centering.
+        app.open_settings("account")
+        app.root.update()
+        assert app.settings_window is app.popup
+        assert app.popup.winfo_width() >= round(600 * dpi_scale(app.popup))
+
+        app.show_popup()
+        app.root.update()
+        toplevels = [w for w in app.root.winfo_children() if isinstance(w, tk.Toplevel)]
+        assert toplevels == [app.popup]
+
+        app.open_history()
+        app.root.update()
+        assert app.history is not None
+        assert app.history.window is app.popup
+        assert [w for w in app.root.winfo_children() if isinstance(w, tk.Toplevel)] == [app.popup]
+
+        # Re-entering history updates the title and keeps <Return> shortcut working.
+        app._render_state(MonitorViewState(status="ok"))
+        app.show_popup()
+        app.root.update()
+        app.open_history()
+        app.root.update()
+        assert "用量历史" in app.popup.title()
+        app._on_popup_return(SimpleNamespace(widget=app.popup))
+        assert len(refreshes) == 1
+
+        app._set_theme("light", persist=True)
+        app.open_settings("preferences")
+        app.root.update()
+        assert app.settings_window is app.popup
+        assert [w for w in app.root.winfo_children() if isinstance(w, tk.Toplevel)] == [app.popup]
+
+        # Unsaved theme preview rolls back when switching back to overview.
+        app._set_theme("dark")
+        assert app.theme.name == "dark"
+        app.show_popup()
+        app.root.update()
+        assert app.theme.name == "light"
+        assert app._settings_dialog is None
+        assert app.popup.winfo_viewable()
+    finally:
+        app.shutdown()

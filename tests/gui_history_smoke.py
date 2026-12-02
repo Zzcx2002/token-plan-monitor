@@ -338,11 +338,11 @@ def main():
             # shutdown with an open window also destroys it cleanly.
             history.close()
             assert app.history is None
-            assert app.storage.load_window_size("history") is not None
+            assert app._active_view == "overview"
             app.open_history()
             pump(app)
             reopened = app.history.window
-            assert reopened.winfo_exists()
+            assert reopened is app.popup and reopened.winfo_exists()
             app.shutdown()
             try:
                 assert not reopened.winfo_exists()
