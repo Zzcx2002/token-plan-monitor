@@ -11,9 +11,11 @@ except ModuleNotFoundError:
 from dataclasses import dataclass
 from functools import lru_cache
 from tkinter import ttk
-from typing import Any, Callable, Mapping
+import tkinter.font as tkfont
+from typing import Any, Callable, Mapping, Sequence
 
 from PIL import Image, ImageDraw, ImageFilter, ImageTk
+from . import motion_tk
 from .appearance import LIGHT, RING_ACTION_HEIGHT, Theme
 
 
@@ -83,7 +85,7 @@ def gradient_image(width: int, height: int, start: str, end: str, horizontal: bo
     return _gradient_strip(width if horizontal else height,start,end,horizontal).resize((width,height))
 
 
-@lru_cache(maxsize=16)
+@lru_cache(maxsize=128)
 def rounded_image(width: int, height: int, radius: int, fill: str,
                   end_fill: str | None = None, outline: str | None = None,
                   shadow: bool = False) -> Image.Image:
@@ -118,6 +120,17 @@ def rounded_photo(width: int, height: int, *, radius: int, fill: str,
         backing.alpha_composite(image)
         image = backing
     return ImageTk.PhotoImage(image)
+
+
+def pill_photo(width: int, height: int, *, fill: str,
+               outline: str | None = None, background: str | None = None,
+               radius: int | None = None, shadow: bool = False) -> ImageTk.PhotoImage:
+    """Render a 3x supersampled anti-aliased capsule/pill PhotoImage."""
+    r = max(1, height // 2) if radius is None else max(1, radius)
+    return rounded_photo(
+        max(1, width), max(1, height), radius=r, fill=fill,
+        outline=outline, background=background, shadow=shadow,
+    )
 
 
 @lru_cache(maxsize=96)
@@ -197,12 +210,25 @@ class QuotaRing(tk.Label):
         self.diameter, self.stroke = diameter, stroke
         self._ring_image = None
         self._photo = None
+        self._has_value = False
+        self._render_args: tuple[Any, ...] | None = None
+        self._animator = motion_tk.ValueAnimator(
+            self, self._on_anim_frame, duration_ms=motion_tk.DUR_DATA, easing=motion_tk.ease_enter
+        )
 
-    def set(self, remaining: float, track: str, color: str, *,
-            end_color: str | None = None, threshold: float | None = None,
-            show_ticks: bool = True, show_tip: bool = True,
-            depleted_track: str | None = None, tick_color: str | None = None,
-            threshold_color: str | None = None) -> None:
+    def _on_anim_frame(self, val: float) -> None:
+        if self._render_args is None:
+            return
+        track, color, end_color, threshold, show_ticks, show_tip, depleted_track, tick_color, threshold_color = self._render_args
+        self._paint(val, track, color, end_color=end_color, threshold=threshold,
+                    show_ticks=show_ticks, show_tip=show_tip, depleted_track=depleted_track,
+                    tick_color=tick_color, threshold_color=threshold_color)
+
+    def _paint(self, remaining: float, track: str, color: str, *,
+               end_color: str | None = None, threshold: float | None = None,
+               show_ticks: bool = True, show_tip: bool = True,
+               depleted_track: str | None = None, tick_color: str | None = None,
+               threshold_color: str | None = None) -> None:
         image = quota_ring_image(
             self.diameter, self.stroke, remaining, track, color,
             end_color=end_color, threshold=threshold, show_ticks=show_ticks,
@@ -213,6 +239,20 @@ class QuotaRing(tk.Label):
             self._ring_image = image
             self._photo = ImageTk.PhotoImage(image, master=self)
             self.configure(image=self._photo)
+
+    def set(self, remaining: float, track: str, color: str, *,
+            end_color: str | None = None, threshold: float | None = None,
+            show_ticks: bool = True, show_tip: bool = True,
+            depleted_track: str | None = None, tick_color: str | None = None,
+            threshold_color: str | None = None) -> None:
+        target = min(100.0, max(0.0, float(remaining)))
+        self._render_args = (track, color, end_color, threshold, show_ticks, show_tip,
+                             depleted_track, tick_color, threshold_color)
+        if not self._has_value or not self.winfo_viewable():
+            self._has_value = True
+            self._animator.snap(target)
+        else:
+            self._animator.animate_to(target)
 
     def set_theme(self, colors: Mapping[str, str]) -> None:
         self.configure(background=colors["card"])
@@ -270,16 +310,21 @@ def progress_bar_image(width: int, height: int, value: float, trough: str,
 
 class RoundedPanel(tk.Frame):
     def __init__(self, master: tk.Misc, *, radius: int = 14, fill: str,
-                 outline: str, background: str, padding: int | tuple[int,int] = (16,14)):
+                 outline: str | None = None, background: str, padding: int | tuple[int,int] = (16,14),
+                 fill_key: str = "card", bg_key: str = "surface", shadow: bool | None = None):
         super().__init__(master, background=background, borderwidth=0, highlightthickness=0)
         self.radius, self.fill, self.outline = round(radius*dpi_scale(master)), fill, None
+        self._fill_key = fill_key
+        self._bg_key = bg_key
+        self._shadow = (fill_key != "well_inset") if shadow is None else shadow
         self._image = None
         self._image_size = (0,0)
         self._redraw_after: str | None = None
         self._background = tk.Label(self, background=background, borderwidth=0, highlightthickness=0)
         self._background.place(x=0,y=0,relwidth=1,relheight=1)
         self.content = tk.Frame(self,background=fill,borderwidth=0,highlightthickness=0)
-        inset = max(round(14*dpi_scale(master)),self.radius//2)
+        base_inset = 14 if self._shadow else 4
+        inset = max(round(base_inset*dpi_scale(master)),self.radius//2)
         self.content.pack(fill="both",expand=True,padx=inset,pady=inset,
                           ipadx=round((padding[0] if isinstance(padding,tuple) else padding)*dpi_scale(master)),
                           ipady=round((padding[1] if isinstance(padding,tuple) else padding)*dpi_scale(master)))
@@ -316,15 +361,23 @@ class RoundedPanel(tk.Frame):
         if size == self._image_size or min(size)<=1:
             return
         self._image_size = size
-        self._image = rounded_photo(*size,radius=self.radius,fill=self.fill,shadow=True,
+        is_dark = sum(bytes.fromhex(self.fill[1:])) < 384 if self.fill.startswith("#") and len(self.fill) == 7 else False
+        fill_key = getattr(self, "_fill_key", "card")
+        edge = self.outline or (mix_color(self.fill, "#FFFFFF", 0.08) if is_dark and fill_key == "card" else None)
+        self._image = rounded_photo(*size,radius=self.radius,fill=self.fill,outline=edge,
+                                    shadow=getattr(self, "_shadow", True),
                                     background=str(self.cget("background")))
         self._background.configure(image=self._image)
 
     def set_theme(self, colors: Mapping[str,str]) -> None:
         self._cancel_redraw()
-        self.fill,self.outline = colors["card"],None
-        self.configure(background=colors["surface"])
-        self._background.configure(background=colors["surface"])
+        fill_key = getattr(self, "_fill_key", "card")
+        bg_key = getattr(self, "_bg_key", "surface")
+        self.fill = colors.get(fill_key, colors["card"])
+        bg = colors.get(bg_key, colors["surface"])
+        self.outline = None
+        self.configure(background=bg)
+        self._background.configure(background=bg)
         self.content.configure(background=self.fill)
         self._image_size = (0,0)
         self._redraw()
@@ -342,13 +395,21 @@ class RoundedProgress(tk.Canvas):
         self.threshold_color: str | None = None
         self._image = None
         self._key = None
+        self._has_value = False
+        self._animator = motion_tk.ValueAnimator(
+            self, self._on_anim_frame, duration_ms=motion_tk.DUR_DATA, easing=motion_tk.ease_enter
+        )
         self.bind("<Configure>",lambda event:self._redraw())
+
+    def _on_anim_frame(self, val: float) -> None:
+        self.value = min(100.0, max(0.0, val))
+        self._redraw()
 
     def set(self, value: float, color: str, start: str | None = None, *,
             threshold: float | None = None, show_ticks: bool = True,
             show_tip: bool = True, depleted_trough: str | None = None,
             tick_color: str | None = None, threshold_color: str | None = None) -> None:
-        self.value = min(100.0,max(0.0,value))
+        target = min(100.0, max(0.0, float(value)))
         self.color,self.start_color = color,start or mix_color(color,"#FFFFFF",0.3)
         self.threshold = threshold
         self.show_ticks = show_ticks
@@ -356,7 +417,11 @@ class RoundedProgress(tk.Canvas):
         self.depleted_trough = depleted_trough
         self.tick_color = tick_color
         self.threshold_color = threshold_color
-        self._redraw()
+        if not self._has_value or not self.winfo_viewable():
+            self._has_value = True
+            self._animator.snap(target)
+        else:
+            self._animator.animate_to(target)
 
     def set_theme(self, colors: Mapping[str, str]) -> None:
         self.configure(background=colors["card"])
@@ -386,13 +451,324 @@ class RoundedProgress(tk.Canvas):
         self.create_image(0,0,image=self._image,anchor="nw")
 
 
+class HairlineSeam(tk.Frame):
+    """1px macOS-style hairline divider between sections or rows."""
+
+    def __init__(self, master: tk.Misc, colors: Mapping[str, str]):
+        super().__init__(
+            master,
+            height=1,
+            background=colors.get("seam", colors["border"]),
+            borderwidth=0,
+            highlightthickness=0,
+        )
+
+    def set_theme(self, colors: Mapping[str, str]) -> None:
+        self.configure(background=colors.get("seam", colors["border"]))
+
+
+class StatusPill(tk.Canvas):
+    """3x supersampled semantic status capsule with dot + text."""
+
+    def __init__(
+        self,
+        master: tk.Misc,
+        colors: Mapping[str, str],
+        font_family: str,
+        *,
+        bg_key: str = "surface",
+        height: int = 22,
+    ) -> None:
+        self.scale = dpi_scale(master)
+        self.colors = colors
+        self.font_family = font_family
+        self._bg_key = bg_key
+        self._logical_height = height
+        self._font = tkfont.Font(root=master, family=font_family, size=8, weight="bold")
+        self._text = ""
+        self._tone = "muted"
+        self._pulse_phase = 0.0
+        self._bg_photo: ImageTk.PhotoImage | None = None
+        super().__init__(
+            master,
+            width=round(64 * self.scale),
+            height=round(height * self.scale),
+            bg=colors.get(bg_key, colors["surface"]),
+            highlightthickness=0,
+            borderwidth=0,
+        )
+        self._pulse = motion_tk.PulseDriver(self, self._on_pulse)
+
+    def _tone_palette(self, role: str) -> tuple[str, str, str]:
+        c = self.colors
+        key = role if role in ("ok", "warning", "error", "info", "muted") else ("info" if role == "neutral" else "muted")
+        if role == "subagent":
+            return c["subagent_surface"], c["subagent"], c["subagent"]
+        tint = c.get(f"status_{key}_tint", c["trough"])
+        dot = c.get(f"status_{key}_dot", c["muted"])
+        fg = c.get(f"status_{key}_text", c["text"])
+        return tint, dot, fg
+
+    def set_status(self, text: str, tone_role: str = "ok") -> None:
+        self._text = text
+        self._tone = tone_role
+        self._draw()
+
+    def set_pulsing(self, active: bool) -> None:
+        self._pulse.set_active(active)
+
+    def _on_pulse(self, phase: float) -> None:
+        self._pulse_phase = phase
+        if self._text:
+            self._draw_dot()
+
+    def set_theme(self, colors: Mapping[str, str]) -> None:
+        self.colors = colors
+        self.configure(bg=colors.get(self._bg_key, colors["surface"]))
+        self._draw()
+
+    def _draw_dot(self) -> None:
+        s = self.scale
+        h = round(self._logical_height * s)
+        tint, dot, _ = self._tone_palette(self._tone)
+        dot_color = mix_color(dot, tint, 0.52 * self._pulse_phase) if self._pulse_phase > 0 else dot
+        self.delete("dot")
+        d = max(5, round(6 * s))
+        x1 = round(8 * s)
+        y1 = (h - d) / 2
+        self.create_oval(x1, y1, x1 + d, y1 + d, fill=dot_color, outline="", tags="dot")
+
+    def _draw(self) -> None:
+        s = self.scale
+        c = self.colors
+        h = round(self._logical_height * s)
+        tw = self._font.measure(self._text) if self._text else 0
+        w = max(round(36 * s), round(8 * s + 6 * s + 5 * s + tw + 9 * s))
+        tint, _dot, fg = self._tone_palette(self._tone)
+        bg = c.get(self._bg_key, c["surface"])
+        self.configure(width=w, height=h, bg=bg)
+        self._bg_photo = pill_photo(w, h, fill=tint, background=bg)
+        self.delete("all")
+        self.create_image(0, 0, image=self._bg_photo, anchor="nw")
+        self._draw_dot()
+        self.create_text(
+            round(19 * s), h / 2, text=self._text,
+            font=self._font, fill=fg, anchor="w",
+        )
+
+
+class SegmentedBar(tk.Canvas):
+    """macOS-style segmented pill control with sliding thumb and keyboard nav."""
+
+    def __init__(
+        self,
+        master: tk.Misc,
+        colors: Mapping[str, str],
+        font_family: str,
+        items: Sequence[tuple[str, str]],
+        *,
+        selected_key: str | None = None,
+        on_select: Callable[[str], None] | None = None,
+        variant: str = "compact",
+        bg_key: str = "surface",
+        variable: tk.StringVar | None = None,
+        width: int | None = None,
+    ) -> None:
+        self.scale = dpi_scale(master)
+        self.colors = colors
+        self.font_family = font_family
+        self.items = tuple(items)
+        self.on_select = on_select
+        self._variant = variant
+        self._bg_key = bg_key
+        self._variable = variable
+        self._logical_height = 32 if variant == "nav" else 28
+        font_size = 10 if variant == "nav" else 9
+        self._font = tkfont.Font(root=master, family=font_family, size=font_size, weight="bold")
+        self._hover_idx: int | None = None
+        self._trough_photo: ImageTk.PhotoImage | None = None
+        self._thumb_photo: ImageTk.PhotoImage | None = None
+        self._segments: list[tuple[str, float, float]] = []
+
+        keys = [k for k, _ in self.items]
+        init_key = selected_key if selected_key in keys else (variable.get() if variable and variable.get() in keys else (keys[0] if keys else ""))
+        self._selected_idx = keys.index(init_key) if init_key in keys else 0
+
+        pad_x = 14 if variant == "nav" else 11
+        max_label = max((self._font.measure(lbl) for _, lbl in self.items), default=40)
+        seg_w = max(round((54 if variant == "compact" else 68) * self.scale), max_label + round(2 * pad_x * self.scale))
+        total_w = round(width * self.scale) if width is not None else (seg_w * max(1, len(self.items)) + round(6 * self.scale))
+        total_h = round(self._logical_height * self.scale)
+        self._total_w = total_w
+        self._total_h = total_h
+
+        super().__init__(
+            master,
+            width=total_w,
+            height=total_h,
+            bg=colors.get(bg_key, colors["surface"]),
+            highlightthickness=0,
+            borderwidth=0,
+            takefocus=1,
+            cursor="hand2",
+        )
+        self._thumb_pos = float(self._selected_idx)
+        self._animator = motion_tk.ValueAnimator(
+            self, self._on_anim_frame, duration_ms=motion_tk.DUR_FAST, easing=motion_tk.ease_enter,
+            initial=self._thumb_pos,
+        )
+        self._trace_id: str | None = None
+        if variable is not None:
+            self._trace_id = variable.trace_add("write", self._on_var_write)
+        self.bind("<Destroy>", self._on_destroy, add=True)
+        self.bind("<Button-1>", self._on_click)
+        self.bind("<Motion>", self._on_motion)
+        self.bind("<Leave>", self._on_leave)
+        self.bind("<Left>", lambda _e: self._step(-1))
+        self.bind("<Right>", lambda _e: self._step(1))
+        self.bind("<FocusIn>", lambda _e: self._draw())
+        self.bind("<FocusOut>", lambda _e: self._draw())
+        self._draw()
+
+    def _on_destroy(self, event: tk.Event) -> None:
+        if event.widget is self and self._variable is not None and self._trace_id is not None:
+            try:
+                self._variable.trace_remove("write", self._trace_id)
+            except tk.TclError:
+                pass
+            self._trace_id = None
+
+    def _on_var_write(self, *_args: Any) -> None:
+        if self._variable is None or not self.winfo_exists():
+            return
+        val = self._variable.get()
+        for idx, (k, _) in enumerate(self.items):
+            if k == val and idx != self._selected_idx:
+                self._selected_idx = idx
+                self._animator.animate_to(float(idx))
+                break
+
+    def set_selected(self, key: str, *, animate: bool = True) -> None:
+        for idx, (k, _) in enumerate(self.items):
+            if k == key:
+                if idx != self._selected_idx:
+                    self._selected_idx = idx
+                    if self._variable is not None and self._variable.get() != key:
+                        self._variable.set(key)
+                    if animate:
+                        self._animator.animate_to(float(idx))
+                    else:
+                        self._animator.snap(float(idx))
+                return
+
+    def invoke_key(self, key: str) -> None:
+        """Programmatically select and fire callback (useful for keyboard/test parity)."""
+        self.set_selected(key, animate=False)
+        if self.on_select is not None:
+            self.on_select(key)
+
+    def _step(self, delta: int) -> str:
+        if not self.items:
+            return "break"
+        nxt = max(0, min(len(self.items) - 1, self._selected_idx + delta))
+        if nxt != self._selected_idx:
+            self._select_index(nxt)
+        return "break"
+
+    def _select_index(self, idx: int) -> None:
+        if not (0 <= idx < len(self.items)):
+            return
+        key = self.items[idx][0]
+        if idx != self._selected_idx:
+            self._selected_idx = idx
+            if self._variable is not None and self._variable.get() != key:
+                self._variable.set(key)
+            self._animator.animate_to(float(idx))
+            if self.on_select is not None:
+                self.on_select(key)
+
+    def _on_click(self, event: tk.Event) -> str:
+        self.focus_set()
+        for idx, (_key, x1, x2) in enumerate(self._segments):
+            if x1 <= event.x <= x2:
+                self._select_index(idx)
+                break
+        return "break"
+
+    def _on_motion(self, event: tk.Event) -> None:
+        hovered = None
+        for idx, (_key, x1, x2) in enumerate(self._segments):
+            if x1 <= event.x <= x2:
+                hovered = idx
+                break
+        if hovered != self._hover_idx:
+            self._hover_idx = hovered
+            self._draw()
+
+    def _on_leave(self, _event: tk.Event) -> None:
+        if self._hover_idx is not None:
+            self._hover_idx = None
+            self._draw()
+
+    def _on_anim_frame(self, pos: float) -> None:
+        self._thumb_pos = pos
+        self._draw()
+
+    def set_theme(self, colors: Mapping[str, str]) -> None:
+        self.colors = colors
+        self.configure(bg=colors.get(self._bg_key, colors["surface"]))
+        self._draw()
+
+    def _draw(self) -> None:
+        if not self.winfo_exists():
+            return
+        c, s = self.colors, self.scale
+        w, h = self._total_w, self._total_h
+        n = max(1, len(self.items))
+        pad = round(3 * s)
+        bg = c.get(self._bg_key, c["surface"])
+        focused = False
+        try:
+            focused = str(self.focus_get()) == str(self)
+        except tk.TclError:
+            pass
+        outline = c["focus"] if focused else c["border"]
+        radius = round((10 if self._variant == "nav" else 8) * s)
+        trough_fill = c.get("well_inset", c["trough"]) if self._bg_key == "card" else c["trough"]
+        self._trough_photo = pill_photo(w, h, fill=trough_fill, outline=outline, background=bg, radius=radius)
+
+        seg_w = (w - 2 * pad) / n
+        thumb_w = max(8, round(seg_w))
+        thumb_h = max(8, h - 2 * pad)
+        thumb_r = max(4, radius - pad)
+        self._thumb_photo = pill_photo(
+            thumb_w, thumb_h, fill=c["card"], outline=c["border"], background=None, radius=thumb_r,
+        )
+
+        self.delete("all")
+        self.create_image(0, 0, image=self._trough_photo, anchor="nw")
+        tx = pad + self._thumb_pos * seg_w
+        self.create_image(tx, pad, image=self._thumb_photo, anchor="nw")
+
+        self._segments = []
+        for idx, (key, label) in enumerate(self.items):
+            x1 = pad + idx * seg_w
+            x2 = x1 + seg_w
+            self._segments.append((key, x1, x2))
+            if idx == self._selected_idx or idx == self._hover_idx:
+                fg = c["text"]
+            else:
+                fg = c["muted"]
+            self.create_text((x1 + x2) / 2, h / 2, text=label, font=self._font, fill=fg, anchor="center")
+
+
 def configure_rounded_buttons(style: ttk.Style, theme: Theme = LIGHT) -> None:
     colors=theme.colors
     scale=dpi_scale(style.master)
     px=lambda value:max(1,round(value*scale))
     tag=f"{theme.name}{round(scale*100)}"
     cache=getattr(style.master,"_mac_button_images",{})
-    button_heights = {"Primary": 38, "Secondary": 38, "RingCard.Primary": RING_ACTION_HEIGHT,
+    button_heights = {"Primary": 32, "Secondary": 32, "RingCard.Primary": RING_ACTION_HEIGHT,
                       "RingDetail.Primary": RING_ACTION_HEIGHT, "RingDetail.Secondary": RING_ACTION_HEIGHT}
     for name, height in button_heights.items():
         element=f"Mac{tag}{name}.background"
@@ -406,8 +782,8 @@ def configure_rounded_buttons(style: ttk.Style, theme: Theme = LIGHT) -> None:
                 else:
                     top=bottom=colors[{"normal":"card","focus":"card","active":"hover",
                                        "pressed":"pressed","disabled":"surface"}[state]]
-                images.append(rounded_photo(px(88),px(height),radius=px(9),fill=top,end_fill=bottom,
-                    outline=colors["focus"] if state=="focus" else None,
+                images.append(rounded_photo(px(88),px(height),radius=px(8),fill=top,end_fill=bottom,
+                    outline=colors["focus"] if state=="focus" else (colors["border"] if not name.endswith("Primary") and state in ("normal", "active") else None),
                     background=colors["surface"],shadow=False))
             style.element_create(element,"image",images[0],("disabled",images[1]),
                                  ("pressed",images[2]),("active",images[3]),("focus",images[4]),
@@ -422,7 +798,10 @@ def configure_rounded_buttons(style: ttk.Style, theme: Theme = LIGHT) -> None:
               ("active",colors["hover"]), ("focus",colors["info_surface"])])
     entry=f"Mac{tag}.entry"
     if entry not in style.element_names():
-        images=[rounded_photo(px(80),px(36),radius=px(8),fill=colors["hover"],outline=None if key=="border" else colors[key],
+        field_bg = colors.get("field", colors["hover"])
+        field_outline = colors.get("field_outline", colors["border"])
+        images=[rounded_photo(px(80),px(32),radius=px(7),fill=field_bg,
+                              outline=field_outline if key=="border" else colors[key],
                               background=colors["card"]) for key in ("border","focus","error")]
         style.element_create(entry,"image",images[0],("invalid",images[2]),("focus",images[1]),border=px(10),padding=0,sticky="nsew")
         cache[entry]=images
@@ -541,9 +920,15 @@ class Tooltip:
         self.window=tk.Toplevel(self.widget)
         self.window.overrideredirect(True)
         self.window.attributes("-topmost",True)
-        tk.Label(self.window,text=self.text,bg=c["card"],fg=c["text"],padx=10,pady=6).pack()
+        self.window.configure(background=c["card"])
+        holder = tk.Frame(
+            self.window, bg=c["card"],
+            highlightbackground=c["border"], highlightthickness=1, borderwidth=0,
+        )
+        holder.pack(fill="both", expand=True)
+        tk.Label(holder,text=self.text,bg=c["card"],fg=c["text"],padx=10,pady=6).pack()
         self.window.geometry(f"+{self.widget.winfo_rootx()}+{self.widget.winfo_rooty()+self.widget.winfo_height()+6}")
-        install_window_effects(self.window,c["surface"],8)
+        install_window_effects(self.window,c["surface"],8,glass=False)
 
     def hide(self, event: tk.Event | None = None) -> None:
         if self.pending:

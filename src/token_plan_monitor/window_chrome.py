@@ -91,7 +91,7 @@ class ChromeButton(tk.Canvas):
         active = self.hover or self.focused or self.pressed
         color = "#FFFFFF" if self.icon == "close" and active else c["text"]
         if active:
-            fill = "#D94A51" if self.icon == "close" else c["pressed" if self.pressed else "hover"]
+            fill = c["error"] if self.icon == "close" else c["pressed" if self.pressed else "hover"]
             self.create_oval(2*s, 2*s, 26*s, 26*s, fill=fill, outline="")
         def line(*points: float) -> None:
             self.create_line(*(p*s for p in points), fill=color, width=max(1, round(s)), capstyle="round")

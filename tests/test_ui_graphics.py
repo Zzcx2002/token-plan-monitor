@@ -114,3 +114,64 @@ def test_glass_false_keeps_rounded_corners_without_colorkey_composition(monkeypa
     assert window._material_glass is False
     assert not user.SetWindowCompositionAttribute.calls
     assert window.options["-transparentcolor"] == ""
+
+
+def test_shared_widgets_pill_segmented_seam_and_stacked_bar():
+    from token_plan_monitor.appearance import DARK, LIGHT
+    from token_plan_monitor.metered_models import ModelCostSummary, TokenUsageBreakdown
+    from token_plan_monitor.metered_views_tk import StackedBreakdownBar
+
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        photo = graphics.pill_photo(80, 24, fill=LIGHT.colors["card"], outline=LIGHT.colors["border"])
+        assert photo.width() == 80 and photo.height() == 24
+
+        seam = graphics.HairlineSeam(root, LIGHT.colors)
+        assert seam.cget("background") == LIGHT.colors["seam"]
+        seam.set_theme(DARK.colors)
+        assert seam.cget("background") == DARK.colors["seam"]
+
+        pill = graphics.StatusPill(root, LIGHT.colors, "Segoe UI")
+        pill.set_status("数据正常", "ok")
+        assert pill._text == "数据正常"
+        pill.set_theme(DARK.colors)
+
+        selected: list[str] = []
+        var = tk.StringVar(root, "a")
+        bar = graphics.SegmentedBar(
+            root, LIGHT.colors, "Segoe UI",
+            [("a", "概览"), ("b", "历史"), ("c", "设置")],
+            on_select=selected.append, variable=var, variant="nav",
+        )
+        bar._step(1)
+        assert var.get() == "b"
+        assert selected == ["b"]
+        bar.invoke_key("c")
+        assert var.get() == "c"
+        assert selected == ["b", "c"]
+        bar.set_theme(DARK.colors)
+
+        sbar = StackedBreakdownBar(root, LIGHT.colors, "Segoe UI")
+        sbar.set_rows([
+            ModelCostSummary(model="m1", cost=3.0, currency="CNY", usage=TokenUsageBreakdown(input_tokens=100, output_tokens=50)),
+            ModelCostSummary(model="m2", cost=1.0, currency="CNY", usage=TokenUsageBreakdown(input_tokens=50, output_tokens=20)),
+        ])
+        assert len(sbar._segments) == 2
+        sbar.set_theme(DARK.colors)
+
+        card_panel = graphics.RoundedPanel(
+            root, radius=14, fill=LIGHT.colors["card"], outline=LIGHT.colors["border"],
+            background=LIGHT.colors["surface"],
+        )
+        well_panel = graphics.RoundedPanel(
+            root, radius=8, fill=LIGHT.colors["well_inset"], outline=None,
+            background=LIGHT.colors["surface"], fill_key="well_inset", shadow=False,
+        )
+        assert int(well_panel.content.pack_info()["padx"]) < int(card_panel.content.pack_info()["padx"])
+
+        # Destroying SegmentedBar must remove its StringVar trace cleanly
+        bar.destroy()
+        var.set("a")
+    finally:
+        root.destroy()

@@ -50,6 +50,9 @@ class Theme:
 
 LIGHT = Theme("light", MappingProxyType({
     "surface": "#F4F5F7", "card": "#FFFFFF", "border": "#E2E5EB",
+    "seam": "#E3E5EB", "field": "#F7F8FA", "field_outline": "#C5CAD3",
+    "well_inset": "#EEF1F5", "hud_slot": "#F6F8FB", "hud_slot_active": "#FFFFFF",
+    "island_surface": "#FAFAFC", "island_border": "#D6DAE2",
     "text": "#191B20", "muted": "#646975", "accent": "#007AFF",
     "accent_active": "#0062CC", "accent_start": "#55B2FF",
     "button_top": "#0073E6", "button_hover": "#006BDA", "button_bottom": "#0067D6",
@@ -57,7 +60,13 @@ LIGHT = Theme("light", MappingProxyType({
     "button_text": "#FFFFFF", "success": "#248A3D",
     "warning": "#B85A00", "warning_start": "#F6B34E", "warning_surface": "#FFF3E2",
     "error": "#C92A39", "info_surface": "#E7F1FF", "trough": "#E5E8EE",
-    "subagent": "#6129A8", "subagent_surface": "#F2ECFA",
+    "subagent": "#6129A8", "subagent_surface": "#F2ECFA", "subagent_rail": "#C5B0E8",
+    "status_ok_tint": "#E6F5EC", "status_ok_dot": "#248A3D", "status_ok_text": "#1A6E31",
+    "status_warning_tint": "#FFF3E2", "status_warning_dot": "#D97706", "status_warning_text": "#964A00",
+    "status_error_tint": "#FDECEC", "status_error_dot": "#DC2626", "status_error_text": "#B3202D",
+    "status_info_tint": "#E7F1FF", "status_info_dot": "#007AFF", "status_info_text": "#0056B3",
+    "status_muted_tint": "#ECEFF4", "status_muted_dot": "#646975", "status_muted_text": "#4E535F",
+    "chart_grid": "#E8EBF0", "chart_area": "#EAF3FF",
     "headroom_abundant_start": "#16A34A", "headroom_abundant": "#34C759",
     "headroom_steady_start": "#0066E6", "headroom_steady": "#3B9BFF",
     "headroom_tight_start": "#D97706", "headroom_tight": "#F59E0B",
@@ -75,14 +84,23 @@ LIGHT = Theme("light", MappingProxyType({
 
 DARK = Theme("dark", MappingProxyType({
     "surface": "#18191D", "card": "#24262B", "border": "#383C44",
+    "seam": "#333741", "field": "#1B1D22", "field_outline": "#474C57",
+    "well_inset": "#1D1F24", "hud_slot": "#2C2F37", "hud_slot_active": "#333742",
+    "island_surface": "#202228", "island_border": "#3E434E",
     "text": "#F2F3F5", "muted": "#ADB2BD", "accent": "#409CFF",
     "accent_active": "#2584E6", "accent_start": "#70BEFF",
-    "button_top": "#60B0FF", "button_hover": "#78BCFF", "button_bottom": "#409CFF",
-    "button_pressed": "#2584E6", "button_disabled": "#354A65",
-    "button_text": "#101922", "success": "#68D391",
+    "button_top": "#006CE0", "button_hover": "#0062CC", "button_bottom": "#005EC4",
+    "button_pressed": "#0052AD", "button_disabled": "#243F5E",
+    "button_text": "#FFFFFF", "success": "#68D391",
     "warning": "#FFB75E", "warning_start": "#FFD28C", "warning_surface": "#382C20",
     "error": "#FF8791", "info_surface": "#203249", "trough": "#353942",
-    "subagent": "#CFB3FF", "subagent_surface": "#2E253D",
+    "subagent": "#CFB3FF", "subagent_surface": "#2E253D", "subagent_rail": "#6E5499",
+    "status_ok_tint": "#1A3326", "status_ok_dot": "#34D399", "status_ok_text": "#68D391",
+    "status_warning_tint": "#382C20", "status_warning_dot": "#FBBF24", "status_warning_text": "#FFB75E",
+    "status_error_tint": "#3C2226", "status_error_dot": "#F87171", "status_error_text": "#FF8791",
+    "status_info_tint": "#1E314A", "status_info_dot": "#60A5FA", "status_info_text": "#85C2FF",
+    "status_muted_tint": "#2C3038", "status_muted_dot": "#ADB2BD", "status_muted_text": "#ADB2BD",
+    "chart_grid": "#30343D", "chart_area": "#1E2E42",
     "headroom_abundant_start": "#22C55E", "headroom_abundant": "#4ADE80",
     "headroom_steady_start": "#2584F5", "headroom_steady": "#68B5FF",
     "headroom_tight_start": "#F59E0B", "headroom_tight": "#FCD34D",
@@ -183,7 +201,13 @@ def installed_fonts(families: tuple[str, ...]) -> tuple[str, str]:
     def choose(candidates: tuple[str, ...]) -> str:
         return next((available[name.casefold()] for name in candidates
                      if name.casefold() in available), candidates[-1])
-    latin = choose(("SF Pro Text", "SF Pro Display", "Segoe UI"))
+    latin = choose((
+        "SF Pro Text",
+        "SF Pro Display",
+        "Segoe UI Variable Text",
+        "Segoe UI Variable Display",
+        "Segoe UI",
+    ))
     chinese = choose(("PingFang SC", "苹方-简", "Microsoft YaHei UI"))
     return chinese, latin
 

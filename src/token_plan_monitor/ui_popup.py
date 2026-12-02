@@ -39,10 +39,13 @@ from .presentation import (
 )
 from .providers import get_provider
 from .ui_graphics import (
+    HairlineSeam,
     QuotaRing,
     RoundedPanel,
     RoundedProgress,
     ScrollableBody,
+    SegmentedBar,
+    StatusPill,
     Tooltip,
     dpi_scale,
     install_window_effects,
@@ -84,26 +87,23 @@ class PopupMixin:
         self._nav_var = tk.StringVar(popup, "overview")
         self.nav_bar = ttk.Frame(
             popup,
-            padding=(self.px(OUTER_PADDING), self.px(6), self.px(OUTER_PADDING), self.px(4)),
+            padding=(self.px(OUTER_PADDING), self.px(6), self.px(OUTER_PADDING), self.px(6)),
         )
         self.nav_bar.pack(fill="x")
         nav_items = (("overview", "概览"), ("history", "用量历史"), ("settings", "设置"))
-        nav_buttons = []
-        for key, label in nav_items:
-            tab = ttk.Radiobutton(
-                self.nav_bar,
-                text=label,
-                value=key,
-                variable=self._nav_var,
-                style="Theme.TRadiobutton",
-                command=lambda target=key: self._navigate_main_view(target),
-            )
-            tab.pack(side="left", padx=(0, self.px(6)))
-            nav_buttons.append(tab)
-        for index, tab in enumerate(nav_buttons):
-            for arrow, step in (("Left", -1), ("Right", 1)):
-                target = nav_buttons[max(0, min(len(nav_buttons) - 1, index + step))]
-                tab.bind(f"<{arrow}>", lambda event, item=target: self._focus_nav_tab(item))
+        self.nav_segment = SegmentedBar(
+            self.nav_bar,
+            self.colors,
+            self.font_family,
+            nav_items,
+            selected_key="overview",
+            on_select=self._navigate_main_view,
+            variant="nav",
+            bg_key="surface",
+            variable=self._nav_var,
+        )
+        self.nav_segment.pack(anchor="w")
+        HairlineSeam(popup, self.colors).pack(fill="x")
 
         self._view_stack = ttk.Frame(popup)
         self._view_stack.pack(fill="both", expand=True)
@@ -124,30 +124,43 @@ class PopupMixin:
         self._tooltips.append(Tooltip(self.theme_button, "切换外观：浅色、深色或跟随系统", lambda: self.colors))
         title_row = ttk.Frame(container)
         title_row.pack(fill="x")
-        self.plan_label = ttk.Label(title_row, text="", style="Title.TLabel", wraplength=self.px(250))
+        self.plan_label = ttk.Label(title_row, text="", style="Title.TLabel", wraplength=self.px(230))
         self.plan_label.pack(side="left", anchor="w")
+        self.header_status_pill = StatusPill(title_row, self.colors, self.font_family, bg_key="surface", height=22)
+        self.header_status_pill.pack(side="right", anchor="e")
         self.popup_mode_pill = SegmentedPill(
             title_row, self.colors, self.font_family,
             labels=("套餐", "按量"), selected=0,
             on_select=lambda idx: self.set_view_mode("metered" if idx == 1 else "plan"),
-            width=108, height=24,
+            width=100, height=22,
         )
         self.header_status_label = ttk.Label(container, text="", style="Muted.TLabel")
-        self.header_status_label.pack(anchor="w", pady=(8, 0))
-        self.status_label = ttk.Label(container, text="", justify="left")
+        self.status_banner = RoundedPanel(
+            container,
+            radius=8,
+            fill=self.colors.get("status_warning_tint", self.colors["warning_surface"]),
+            background=self.colors["surface"],
+            padding=(8, 4),
+            fill_key="status_warning_tint",
+            bg_key="surface",
+            shadow=False,
+        )
+        self.status_label = ttk.Label(self.status_banner.content, text="", justify="left")
+        self.status_label.pack(anchor="w", fill="x")
         self.content_frame = ttk.Frame(container)
-        self.content_frame.pack(fill="both", expand=True, pady=(6, 0))
+        self.content_frame.pack(fill="both", expand=True, pady=(self.px(8), 0))
         self.error_details = ttk.Label(container, wraplength=self.px(290), justify="left")
         self.quota_frame = ttk.Frame(self.content_frame)
         self._create_quota_cards(self.quota_frame)
         self.metered_frame = ttk.Frame(self.content_frame)
         self._create_empty_panel(self.content_frame)
         self._create_agent_panel(self.content_frame)
+        HairlineSeam(self._overview_frame, self.colors).pack(fill="x")
         self.popup_footer = ttk.Frame(
-            self._overview_frame, padding=(self.px(OUTER_PADDING), 0, self.px(OUTER_PADDING), self.px(12))
+            self._overview_frame, padding=(self.px(OUTER_PADDING), self.px(8), self.px(OUTER_PADDING), self.px(10))
         )
         self.popup_footer.pack(fill="x")
-        self.updated_label = ttk.Label(self.popup_footer, text="尚未更新", style="Muted.TLabel")
+        self.updated_label = ttk.Label(self.popup_footer, text="尚未更新", style="Caption.TLabel")
         self.updated_label.pack(side="left")
         self.refresh_button = ttk.Button(
             self.popup_footer, text="刷新", style="Primary.TButton", command=self._quota_action
@@ -158,7 +171,7 @@ class PopupMixin:
     def _style_popup(self) -> None:
         prefix = "RingDetail." if self.quota_style == "ring" else ""
         self.plan_label.configure(style=f"{prefix}Title.TLabel")
-        self.updated_label.configure(style=f"{prefix}Muted.TLabel")
+        self.updated_label.configure(style=f"{prefix}Muted.TLabel" if prefix else "Caption.TLabel")
         self.refresh_button.configure(style=f"{prefix}Primary.TButton")
         for button in self.popup_secondary_buttons:
             button.configure(style=f"{prefix}Secondary.TButton")
@@ -170,11 +183,13 @@ class PopupMixin:
             fill=self.colors["card"],
             outline=self.colors["border"],
             background=self.colors["surface"],
-            padding=(9, 3),
+            padding=(9, 4),
         )
         self.quota_panel.pack(fill="x")
+        self.row_seams: dict[str, HairlineSeam] = {}
         for kind in WINDOW_LABELS:
-            frame = ttk.Frame(self.quota_panel.content, style="Card.TFrame", padding=(self.px(8), self.px(4)))
+            self.row_seams[kind] = HairlineSeam(self.quota_panel.content, self.colors)
+            frame = ttk.Frame(self.quota_panel.content, style="Card.TFrame", padding=(self.px(8), self.px(5)))
             frame.columnconfigure(2, weight=1)
             period = ttk.Label(frame, text=WINDOW_LABELS[kind], style="Section.TLabel")
             period.grid(row=0, column=0, sticky="w", padx=(0, self.px(12)))
@@ -245,8 +260,9 @@ class PopupMixin:
         top = ttk.Frame(frame, style="Card.TFrame")
         top.pack(fill="x")
         ttk.Label(top, text="本机 Agent 状态", style="Section.TLabel").pack(side="left")
+        self.agent_status_pill = StatusPill(top, self.colors, self.font_family, bg_key="card", height=20)
+        self.agent_status_pill.pack(side="left", padx=(self.px(8), 0))
         self.agent_status_label = ttk.Label(top, text="空闲", style="CardMuted.TLabel")
-        self.agent_status_label.pack(side="left", padx=(self.px(8), 0))
         ttk.Button(
             top,
             text="配置…",
@@ -272,11 +288,6 @@ class PopupMixin:
             self.open_settings("account")
         else:
             self._request_refresh()
-
-    def _focus_nav_tab(self, tab: ttk.Radiobutton) -> str:
-        tab.invoke()
-        tab.focus_set()
-        return "break"
 
     def _navigate_main_view(self, view: str) -> None:
         if view == "history":
@@ -451,6 +462,9 @@ class PopupMixin:
             "subagent": "CardSubagent.TLabel",
         }.get(pill_role, "CardMuted.TLabel")
         status_lbl.configure(text=pill_text, style=style)
+        if getattr(self, "agent_status_pill", None) is not None:
+            self.agent_status_pill.set_status(pill_text, pill_role)
+            self.agent_status_pill.set_pulsing(pill_role in ("info", "subagent"))
         groups = group_agent_sessions(snap, include_idle=False)
         if container is not None:
             for child in container.winfo_children():
@@ -469,12 +483,17 @@ class PopupMixin:
                     if g.parent is None:
                         s = g.subagents[0]
                         meta = format_session_meta(s, include_source=True)
+                        row_f = ttk.Frame(container, style="Card.TFrame")
+                        row_f.pack(anchor="w", fill="x", pady=(3, 0))
+                        tk.Label(
+                            row_f, text=subagent_display_role(s),
+                            bg=self.colors["subagent_surface"], fg=self.colors["subagent"],
+                            font=(self.font_family, 8, "bold"), padx=self.px(5), pady=1,
+                        ).pack(side="left", padx=(0, self.px(6)))
                         ttk.Label(
-                            container,
-                            text=f"{s.label} ↳ {subagent_display_role(s)} · {meta}",
-                            style="CardSubagent.TLabel",
-                            wraplength=self.px(POPUP_WIDTH - 104),
-                        ).pack(anchor="w", pady=(2, 0))
+                            row_f, text=f"{s.label} · {meta}",
+                            style="CardMuted.TLabel", wraplength=self.px(POPUP_WIDTH - 140),
+                        ).pack(side="left", anchor="w")
                         continue
                     s = g.parent
                     is_col = g.group_key in collapsed
@@ -486,7 +505,7 @@ class PopupMixin:
                         wraplength=self.px(POPUP_WIDTH - 104),
                         cursor="hand2" if g.subagents else "",
                     )
-                    parent_lbl.pack(anchor="w", pady=(3, 0))
+                    parent_lbl.pack(anchor="w", pady=(4, 0))
                     if g.subagents:
                         parent_lbl.bind(
                             "<Button-1>",
@@ -495,24 +514,33 @@ class PopupMixin:
                         if not is_col:
                             for sub in g.subagents[:4]:
                                 sub_meta = format_session_meta(sub, include_source=False)
+                                sub_row = ttk.Frame(container, style="Card.TFrame")
+                                sub_row.pack(anchor="w", fill="x", padx=(self.px(10), 0), pady=(2, 0))
+                                tk.Frame(
+                                    sub_row, width=2,
+                                    bg=self.colors.get("subagent_rail", self.colors["border"]),
+                                ).pack(side="left", fill="y", padx=(0, self.px(6)))
+                                tk.Label(
+                                    sub_row, text=subagent_display_role(sub),
+                                    bg=self.colors["subagent_surface"], fg=self.colors["subagent"],
+                                    font=(self.font_family, 8, "bold"), padx=self.px(5), pady=1,
+                                ).pack(side="left", padx=(0, self.px(6)))
                                 ttk.Label(
-                                    container,
-                                    text=f"  └─ [{subagent_display_role(sub)}] {sub_meta}",
-                                    style="CardSubagent.TLabel",
-                                    wraplength=self.px(POPUP_WIDTH - 120),
-                                ).pack(anchor="w")
+                                    sub_row, text=sub_meta,
+                                    style="CardMuted.TLabel", wraplength=self.px(POPUP_WIDTH - 150),
+                                ).pack(side="left", anchor="w")
                             if len(g.subagents) > 4:
                                 ttk.Label(
                                     container,
-                                    text=f"  └─ 另有 {len(g.subagents) - 4} 个子代理",
-                                    style="CardMuted.TLabel",
-                                ).pack(anchor="w")
+                                    text=f"另有 {len(g.subagents) - 4} 个子代理",
+                                    style="CardCaption.TLabel",
+                                ).pack(anchor="w", padx=(self.px(18), 0), pady=(2, 0))
                 if len(groups) > 6:
                     ttk.Label(
                         container,
                         text=f"另有 {len(groups) - 6} 组会话未展开",
-                        style="CardMuted.TLabel",
-                    ).pack(anchor="w", pady=(2, 0))
+                        style="CardCaption.TLabel",
+                    ).pack(anchor="w", pady=(3, 0))
         agent_panel.pack(fill="x", pady=(self.px(8), 0))
 
     def _render_popup_metered(self) -> None:
@@ -524,8 +552,22 @@ class PopupMixin:
         metered_state = getattr(self, "_metered_state", None)
         vm = metered_details_view_model(metered_state)
         self.plan_label.configure(text="按量用量监控")
+        if getattr(self, "header_status_pill", None) is not None:
+            if metered_state and metered_state.proxy_error:
+                self.header_status_pill.set_status("代理异常", "error")
+                self.header_status_pill.set_pulsing(False)
+            elif metered_state and metered_state.proxy_running:
+                self.header_status_pill.set_status("实时计量", "info")
+                self.header_status_pill.set_pulsing(True)
+            elif vm.accounts:
+                self.header_status_pill.set_status("按量正常", "ok")
+                self.header_status_pill.set_pulsing(False)
+            else:
+                self.header_status_pill.set_status("未配置", "muted")
+                self.header_status_pill.set_pulsing(False)
         self.header_status_label.pack_forget()
-        self.status_label.pack_forget()
+        if getattr(self, "status_banner", None) is not None:
+            self.status_banner.pack_forget()
         self.error_details.pack_forget()
         self.quota_frame.pack_forget()
         self.empty_frame.pack_forget()
@@ -543,31 +585,31 @@ class PopupMixin:
                 padding=(8, 6),
             )
             card.grid(row=0, column=idx, sticky="nsew", padx=(0 if idx == 0 else self.px(6), 0))
-            ttk.Label(card.content, text=kpi.title, style="CardMuted.TLabel").pack(anchor="w")
+            ttk.Label(card.content, text=kpi.title, style="CardCaption.TLabel").pack(anchor="w")
             val_style = {
-                "ok": "CardSuccess.TLabel",
-                "warning": "CardWarning.TLabel",
-                "error": "CardError.TLabel",
-            }.get(kpi.tone, "Section.TLabel")
-            ttk.Label(card.content, text=kpi.value, style=val_style).pack(anchor="w", pady=(2, 0))
-            ttk.Label(card.content, text=kpi.subtitle, style="CardMuted.TLabel").pack(anchor="w")
+                "ok": "MetricKPIOk.TLabel",
+                "warning": "MetricKPIWarning.TLabel",
+                "error": "MetricKPIError.TLabel",
+            }.get(kpi.tone, "MetricKPI.TLabel")
+            ttk.Label(card.content, text=kpi.value, style=val_style).pack(anchor="w", pady=(2, 1))
+            ttk.Label(card.content, text=kpi.subtitle, style="CardCaption.TLabel").pack(anchor="w")
 
         # 2. Proxy / Passive Log Status Banner + Copy actions
+        banner_key = f"status_{vm.proxy_tone}_tint" if vm.proxy_tone in ("info", "ok", "error") else "well_inset"
+        banner_bg = self.colors.get(banner_key, self.colors["card"])
         banner = RoundedPanel(
-            frame, radius=10, fill=self.colors["card"],
-            outline=self.colors["border"], background=self.colors["surface"],
-            padding=(10, 6),
+            frame, radius=10, fill=banner_bg,
+            outline=None, background=self.colors["surface"],
+            padding=(10, 6), fill_key=banner_key, bg_key="surface", shadow=False,
         )
         banner.pack(fill="x", pady=(0, self.px(8)))
-        b_style = {
-            "ok": "CardSuccess.TLabel",
-            "error": "CardError.TLabel",
-            "info": "MeteredOfficial.TLabel",
-        }.get(vm.proxy_tone, "CardMuted.TLabel")
-        ttk.Label(
-            banner.content, text=vm.proxy_banner, style=b_style,
-            wraplength=self.px(POPUP_WIDTH - 80), justify="left",
-        ).pack(anchor="w")
+        fg_key = f"status_{vm.proxy_tone}_text" if vm.proxy_tone in ("info", "ok", "error") else "muted"
+        tk.Label(
+            banner.content, text=vm.proxy_banner,
+            bg=banner_bg, fg=self.colors.get(fg_key, self.colors["muted"]),
+            font=(self.font_family, 9, "bold" if vm.proxy_tone == "error" else "normal"),
+            wraplength=self.px(POPUP_WIDTH - 80), justify="left", anchor="w",
+        ).pack(anchor="w", fill="x")
         if metered_state is not None and metered_state.proxy_running:
             copy_bar = ttk.Frame(banner.content, style="Card.TFrame")
             copy_bar.pack(fill="x", pady=(self.px(4), 0))
@@ -611,22 +653,21 @@ class PopupMixin:
                 sub = ttk.Frame(acard.content, style="Card.TFrame")
                 sub.pack(fill="x", pady=(self.px(2), 0))
                 ttk.Label(sub, text=f"{acct.provider_label} · {acct.source_badge}", style="CardMuted.TLabel").pack(side="left")
-                pill_style = {
-                    "ok": "CardSuccess.TLabel",
-                    "warning": "CardWarning.TLabel",
-                    "error": "CardError.TLabel",
-                }.get(acct.status_tone, "CardMuted.TLabel")
-                ttk.Label(sub, text=acct.status_label, style=pill_style).pack(side="right")
+                acct_pill = StatusPill(sub, self.colors, self.font_family, bg_key="card", height=18)
+                acct_pill.set_status(acct.status_label, acct.status_tone)
+                acct_pill.pack(side="right")
 
                 if acct.balance_breakdown:
-                    ttk.Label(acard.content, text=acct.balance_breakdown, style="CardMuted.TLabel").pack(anchor="w", pady=(2, 0))
+                    ttk.Label(acard.content, text=acct.balance_breakdown, style="CardCaption.TLabel").pack(anchor="w", pady=(2, 0))
                 if acct.points_chips:
-                    ttk.Label(
-                        acard.content,
-                        text=" · ".join(acct.points_chips),
-                        style="MeteredPoints.TLabel",
-                        wraplength=self.px(POPUP_WIDTH - 90),
-                    ).pack(anchor="w", pady=(2, 0))
+                    chips_row = ttk.Frame(acard.content, style="Card.TFrame")
+                    chips_row.pack(fill="x", pady=(self.px(4), 0))
+                    for chip_text in acct.points_chips:
+                        tk.Label(
+                            chips_row, text=chip_text,
+                            bg=self.colors["metered_points_tint"], fg=self.colors["metered_points"],
+                            font=(self.font_family, 8, "bold"), padx=self.px(6), pady=1,
+                        ).pack(side="left", padx=(0, self.px(5)))
                 spend_parts = [acct.today_text, acct.month_text]
                 if acct.cache_text:
                     spend_parts.append(acct.cache_text)
@@ -667,12 +708,22 @@ class PopupMixin:
                         command=lambda aid=acct.account_id: self.toggle_metered_account_expand(aid),
                     ).pack(anchor="w", pady=(self.px(4), 0))
                     if is_open:
-                        sbar = StackedBreakdownBar(acard.content, self.colors, self.font_family)
-                        sbar.pack(fill="x", pady=(self.px(4), self.px(4)))
+                        well = RoundedPanel(
+                            acard.content, radius=10,
+                            fill=self.colors.get("well_inset", self.colors["surface"]),
+                            background=self.colors["card"],
+                            padding=(8, 6), fill_key="well_inset", bg_key="card", shadow=False,
+                        )
+                        well.pack(fill="x", pady=(self.px(4), 0))
+                        sbar = StackedBreakdownBar(well.content, self.colors, self.font_family)
+                        sbar.pack(fill="x", pady=(0, self.px(6)))
                         sbar.set_rows(acct.model_rows)
                         for mrow in acct.model_rows[:5]:
-                            mrow_line = f"{mrow.model} · {format_money(mrow.cost, mrow.currency)} ({format_tokens(mrow.usage.total_tokens)} tok)"
-                            ttk.Label(acard.content, text=mrow_line, style="CardMuted.TLabel").pack(anchor="w")
+                            m_row_f = ttk.Frame(well.content, style="Well.TFrame")
+                            m_row_f.pack(fill="x", pady=1)
+                            ttk.Label(m_row_f, text=mrow.model, style="Well.TLabel").pack(side="left")
+                            m_right = f"{format_tokens(mrow.usage.total_tokens)} · {format_money(mrow.cost, mrow.currency)}"
+                            ttk.Label(m_row_f, text=m_right, style="WellMuted.TLabel").pack(side="right")
 
         frame.pack(fill="x")
         self._render_popup_agents()
@@ -703,22 +754,35 @@ class PopupMixin:
         if self.quota_style == "ring":
             status_style = "RingDetail." + status_style
         self.header_status_label.config(text=display.status, style=status_style)
-        if display.status == "数据正常":
-            self.header_status_label.pack_forget()
-        else:
-            self.header_status_label.pack(before=self.content_frame, anchor="w", pady=(4, 0))
+        if getattr(self, "header_status_pill", None) is not None:
+            pill_tone = (
+                "error" if state.status == "error"
+                else "warning" if (state.status == "stale" or state.snapshot_from_cache or display.status == "周期待核验")
+                else "info" if state.is_refreshing
+                else "ok" if state.status == "ok"
+                else "muted"
+            )
+            self.header_status_pill.set_status(display.status, pill_tone)
+            self.header_status_pill.set_pulsing(pill_tone == "info")
+        self.header_status_label.pack_forget()
         if state.error:
             reason = " ".join(state.error.split())
-            brief = reason if len(reason) <= 24 else reason[:24] + "…"
-            self.status_label.configure(text=brief, style=status_style)
-            self.status_label.pack(before=self.content_frame, fill="x", pady=(4, 0))
+            brief = reason if len(reason) <= 32 else reason[:32] + "…"
+            banner_key = "status_error_tint" if state.status == "error" else "status_warning_tint"
+            banner_fg = self.colors.get("status_error_text" if state.status == "error" else "status_warning_text", self.colors["error"])
+            if getattr(self, "status_banner", None) is not None:
+                self.status_banner._fill_key = banner_key
+                self.status_banner.set_theme(self.colors)
+                self.status_label.configure(text=brief, foreground=banner_fg, background=self.colors.get(banner_key, self.colors["surface"]))
+                self.status_banner.pack(before=self.content_frame, fill="x", pady=(self.px(6), 0))
             if brief != state.error:
                 self.error_details.configure(text=state.error, style=status_style)
                 self.error_details.pack(fill="x", pady=(self.px(8), 0))
             else:
                 self.error_details.pack_forget()
         else:
-            self.status_label.pack_forget()
+            if getattr(self, "status_banner", None) is not None:
+                self.status_banner.pack_forget()
             self.error_details.pack_forget()
         self.updated_label.config(text=display.updated)
         self.refresh_button.config(text=display.action, state="normal" if display.action_enabled else "disabled")
@@ -733,10 +797,14 @@ class PopupMixin:
             if kinds:
                 self.empty_frame.pack_forget()
                 self.quota_frame.pack(fill="x")
+                for seam in getattr(self, "row_seams", {}).values():
+                    seam.pack_forget()
                 for kind, row in self.rows.items():
                     row["frame"].pack_forget()
-                    if kind in kinds:
-                        row["frame"].pack(fill="x")
+                for idx, kind in enumerate(kinds):
+                    if idx > 0 and kind in getattr(self, "row_seams", {}):
+                        self.row_seams[kind].pack(fill="x", padx=self.px(8), pady=self.px(2))
+                    self.rows[kind]["frame"].pack(fill="x")
             else:
                 self.quota_frame.pack_forget()
                 self.empty_frame.pack(fill="x")

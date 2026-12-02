@@ -15,7 +15,7 @@ import tkinter as tk
 from dataclasses import replace
 from tkinter import ttk
 
-from . import claude_code
+from . import claude_code, motion_tk
 from .agent_activity import (
     AGENT_CATALOG,
     AgentPreferences,
@@ -58,8 +58,10 @@ from .settings_rules import (
     validate_preferences,
 )
 from .ui_graphics import (
+    HairlineSeam,
     RoundedPanel,
     ScrollableBody,
+    SegmentedBar,
     dpi_scale,
     install_window_effects,
     window_work_area,
@@ -165,23 +167,26 @@ class SettingsDialog:
             ("agents", "Agent 监控"),
             ("claude", "Claude Code"),
         )
-        buttons = []
-        for key, label in pages:
-            tab = ttk.Radiobutton(self.tabs, text=label, value=key, variable=self.page_var,
-                                  style="Theme.TRadiobutton",
-                                  command=lambda chosen=key: self.show_page(chosen))
-            tab.pack(side="left", padx=(0, app.px(5)))
-            buttons.append(tab)
-        for index, tab in enumerate(buttons):
-            for arrow, step in (("Left", -1), ("Right", 1)):
-                target = buttons[max(0, min(len(buttons) - 1, index + step))]
-                tab.bind(f"<{arrow}>", lambda event, item=target: self._focus_tab(item))
+        self.page_segment = SegmentedBar(
+            self.tabs,
+            app.colors,
+            app.font_family,
+            pages,
+            selected_key=page,
+            on_select=self.show_page,
+            variant="compact",
+            bg_key="surface",
+            variable=self.page_var,
+        )
+        self.page_segment.pack(anchor="w")
+        HairlineSeam(parent, app.colors).pack(fill="x")
 
         self._general_error = ttk.Label(parent, style="Error.TLabel", wraplength=app.px(486), justify="left")
         self.body = ScrollableBody(parent, app.colors)
         self.body.pack(fill="both", expand=True)
         self.pages = {key: ttk.Frame(self.body.content) for key, _ in pages}
-        self._footer = ttk.Frame(parent, padding=(app.px(OUTER_PADDING), 0, app.px(OUTER_PADDING), app.px(12)))
+        HairlineSeam(parent, app.colors).pack(fill="x")
+        self._footer = ttk.Frame(parent, padding=(app.px(OUTER_PADDING), app.px(8), app.px(OUTER_PADDING), app.px(10)))
         self._footer.pack(fill="x")
         self.save_button = ttk.Button(self._footer, style="Primary.TButton", command=self._save)
         self.cancel_button = ttk.Button(self._footer, style="Secondary.TButton", command=self.close)
@@ -204,11 +209,6 @@ class SettingsDialog:
         if page == "account":
             window.after_idle(self.focus_account)
         return window
-
-    def _focus_tab(self, tab) -> str:
-        tab.invoke()
-        tab.focus_set()
-        return "break"
 
     def show_page(self, page: str) -> None:
         self.page = page
@@ -298,22 +298,32 @@ class SettingsDialog:
         app = self.app
         current = self.settings
         appearance = self._panel("preferences", "外观")
-        selector = ttk.Frame(appearance, style="Card.TFrame")
-        selector.grid(row=1, column=0, sticky="ew")
-        for column, (mode, label) in enumerate(THEME_LABELS.items()):
-            selector.columnconfigure(column, weight=1)
-            ttk.Radiobutton(selector, text=label, value=mode, variable=self.theme_var,
-                            style="Theme.TRadiobutton",
-                            command=lambda: app._set_theme(self.theme_var.get())).grid(
-                                row=0, column=column, sticky="ew", padx=2)
+        ttk.Label(appearance, text="主题模式", style="Card.TLabel").grid(
+            row=1, column=0, sticky="w", pady=(0, app.px(4)))
+        SegmentedBar(
+            appearance,
+            app.colors,
+            app.font_family,
+            tuple(THEME_LABELS.items()),
+            selected_key=self.theme_var.get(),
+            on_select=app._set_theme,
+            variant="compact",
+            bg_key="card",
+            variable=self.theme_var,
+        ).grid(row=2, column=0, sticky="w")
+        HairlineSeam(appearance, app.colors).grid(row=3, column=0, sticky="ew", pady=(app.px(10), app.px(8)))
         ttk.Label(appearance, text=QUOTA_STYLE_LABEL, style="Card.TLabel").grid(
-            row=2, column=0, sticky="w", pady=(app.px(10), app.px(4)))
-        quota_selector = ttk.Frame(appearance, style="Card.TFrame")
-        quota_selector.grid(row=3, column=0, sticky="ew")
-        for column, (style, label) in enumerate(QUOTA_STYLE_LABELS.items()):
-            quota_selector.columnconfigure(column, weight=1)
-            ttk.Radiobutton(quota_selector, text=label, value=style, variable=self.quota_style_var,
-                            style="Theme.TRadiobutton").grid(row=0, column=column, sticky="ew", padx=2)
+            row=4, column=0, sticky="w", pady=(0, app.px(4)))
+        SegmentedBar(
+            appearance,
+            app.colors,
+            app.font_family,
+            tuple(QUOTA_STYLE_LABELS.items()),
+            selected_key=self.quota_style_var.get(),
+            variant="compact",
+            bg_key="card",
+            variable=self.quota_style_var,
+        ).grid(row=5, column=0, sticky="w")
         self._entry(self._panel("preferences", "自动刷新"), "refresh", "刷新间隔（分钟，5–1440）",
                     str(current.refresh_minutes), 1)
         alerts = self._panel("preferences", "低额度告警")
@@ -321,9 +331,11 @@ class SettingsDialog:
         self.alert_reset = tk.BooleanVar(self.window, current.alert.notify_on_reset)
         ttk.Checkbutton(alerts, text="启用系统通知（托盘提示）", variable=self.alert_enabled,
                         style="Card.TCheckbutton").grid(row=1, column=0, sticky="w")
-        self._entry(alerts, "alert_threshold", "低额度阈值（%，1–99）", str(current.alert.threshold_percent), 2)
+        HairlineSeam(alerts, app.colors).grid(row=2, column=0, sticky="ew", pady=(app.px(6), app.px(6)))
+        self._entry(alerts, "alert_threshold", "低额度阈值（%，1–99）", str(current.alert.threshold_percent), 3)
+        HairlineSeam(alerts, app.colors).grid(row=6, column=0, sticky="ew", pady=(app.px(8), app.px(6)))
         ttk.Checkbutton(alerts, text="窗口重置时提醒", variable=self.alert_reset,
-                        style="Card.TCheckbutton").grid(row=5, column=0, sticky="w", pady=(6, 0))
+                        style="Card.TCheckbutton").grid(row=7, column=0, sticky="w")
 
     def _build_agents(self) -> None:
         app = self.app
@@ -499,6 +511,7 @@ class SettingsDialog:
             )
             widget.focus_set()
             widget.selection_range(0, "end")
+            motion_tk.shake_widget(widget)
         self._fit()
         if field is not None:
             self.window.update_idletasks()

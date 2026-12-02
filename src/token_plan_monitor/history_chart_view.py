@@ -28,9 +28,9 @@ from .ui_graphics import dpi_scale
 #: chart tokens, so the roles map onto the existing semantic colors.
 _ROLE_KEYS = {
     "series": "accent",
-    "area": "info_surface",
-    "grid": "border",
-    "reset": "border",
+    "area": "chart_area",
+    "grid": "chart_grid",
+    "reset": "chart_grid",
     "threshold": "warning",
     "crosshair": "muted",
     "ring": "card",
@@ -226,11 +226,13 @@ class HistoryChart(tk.Canvas):
             tip = tk.Toplevel(self)
             tip.overrideredirect(True)
             tip.attributes("-topmost", True)
+            tip.configure(background=c["card"])
             holder = tk.Frame(
                 tip, bg=c["card"], highlightthickness=1,
                 highlightbackground=c["border"], highlightcolor=c["border"],
+                padx=8, pady=5,
             )
-            holder.pack(padx=8, pady=5)
+            holder.pack(fill="both", expand=True)
             self._tooltip = tip
             self._tooltip_holder = holder
             self._tooltip_labels = []

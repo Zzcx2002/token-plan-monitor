@@ -88,3 +88,19 @@ def test_font_selection_prefers_local_apple_fonts_and_handles_missing_families()
     assert installed_fonts(("Segoe UI", "Microsoft YaHei UI", "SF Pro Text", "PingFang SC")) == ("PingFang SC", "SF Pro Text")
     assert installed_fonts(()) == ("Microsoft YaHei UI", "Segoe UI")
     assert installed_fonts(("sf pro display", "苹方-简")) == ("苹方-简", "sf pro display")
+    assert installed_fonts(("Segoe UI", "Segoe UI Variable Text", "Microsoft YaHei UI")) == (
+        "Microsoft YaHei UI", "Segoe UI Variable Text"
+    )
+
+
+@pytest.mark.parametrize("theme", [LIGHT, DARK])
+def test_surface_and_status_pill_wcag_aa_contrast(theme):
+    for bg in ("well_inset", "hud_slot", "hud_slot_active", "island_surface"):
+        for text in ("text", "muted"):
+            first, second = sorted([luminance(theme.colors[text]), luminance(theme.colors[bg])])
+            assert (second + 0.05) / (first + 0.05) >= 4.5, (theme.name, text, bg)
+    for role in ("ok", "warning", "error", "info", "muted"):
+        fg = theme.colors[f"status_{role}_text"]
+        bg = theme.colors[f"status_{role}_tint"]
+        first, second = sorted([luminance(fg), luminance(bg)])
+        assert (second + 0.05) / (first + 0.05) >= 4.5, (theme.name, role)

@@ -6,6 +6,9 @@ import tkinter.font as tkfont
 from tkinter import ttk
 from typing import Callable, Mapping, Sequence
 
+from PIL import Image, ImageDraw, ImageTk
+
+from . import motion_tk
 from .history_chart import PLOT_HEIGHT, X_AXIS_HEIGHT, Y_AXIS_WIDTH
 from .metered_chart import (
     CostBarGeometry,
@@ -15,7 +18,7 @@ from .metered_chart import (
 )
 from .metered_models import ModelCostSummary
 from .metered_presentation import format_money
-from .ui_graphics import dpi_scale
+from .ui_graphics import dpi_scale, pill_photo
 
 _MODEL_COLOR_KEYS = (
     "metered_official",
@@ -52,6 +55,9 @@ class SegmentedPill(tk.Canvas):
         self._logical_size = (width, height)
         self._font = tkfont.Font(root=master, family=font_family, size=9, weight="bold")
         self._hover_idx: int | None = None
+        self._thumb_pos = float(self.selected)
+        self._trough_photo: ImageTk.PhotoImage | None = None
+        self._thumb_photo: ImageTk.PhotoImage | None = None
         super().__init__(
             master,
             width=round(width * self.scale),
@@ -62,6 +68,10 @@ class SegmentedPill(tk.Canvas):
             takefocus=1,
             cursor="hand2",
         )
+        self._animator = motion_tk.ValueAnimator(
+            self, self._on_anim_frame, duration_ms=motion_tk.DUR_FAST, easing=motion_tk.ease_enter,
+            initial=self._thumb_pos,
+        )
         self.bind("<Button-1>", self._on_click)
         self.bind("<Motion>", self._on_motion)
         self.bind("<Leave>", self._on_leave)
@@ -71,11 +81,15 @@ class SegmentedPill(tk.Canvas):
         self.bind("<FocusOut>", lambda _e: self._draw())
         self._draw()
 
+    def _on_anim_frame(self, pos: float) -> None:
+        self._thumb_pos = pos
+        self._draw()
+
     def set_selected(self, index: int) -> None:
         idx = 1 if index == 1 else 0
         if idx != self.selected:
             self.selected = idx
-            self._draw()
+            self._animator.animate_to(float(idx))
 
     def set_theme(self, colors: Mapping[str, str]) -> None:
         self.colors = colors
@@ -85,7 +99,7 @@ class SegmentedPill(tk.Canvas):
     def _choose(self, idx: int) -> str:
         if idx != self.selected:
             self.selected = idx
-            self._draw()
+            self._animator.animate_to(float(idx))
             if self.on_select is not None:
                 self.on_select(idx)
         return "break"
@@ -96,7 +110,7 @@ class SegmentedPill(tk.Canvas):
         self.focus_set()
         if idx != self.selected:
             self.selected = idx
-            self._draw()
+            self._animator.animate_to(float(idx))
             if self.on_select is not None:
                 self.on_select(idx)
         return "break"
@@ -114,26 +128,34 @@ class SegmentedPill(tk.Canvas):
             self._draw()
 
     def _draw(self) -> None:
+        if not self.winfo_exists():
+            return
         c, s = self.colors, self.scale
         w = round(self._logical_size[0] * s)
         h = round(self._logical_size[1] * s)
         self.delete("all")
         pad = round(2 * s)
-        r = max(4, (h - 2) // 2)
-        focus_outline = c["focus"] if str(self.focus_get()) == str(self) else c["border"]
-        _draw_rounded_rect(self, 1, 1, w - 1, h - 1, r, fill=c["trough"], outline=focus_outline)
+        focused = False
+        try:
+            focused = str(self.focus_get()) == str(self)
+        except tk.TclError:
+            pass
+        focus_outline = c["focus"] if focused else c["border"]
+        bg = c.get(self._bg_key, c["surface"])
+        trough_fill = c.get("well_inset", c["trough"]) if self._bg_key == "card" else c["trough"]
+        self._trough_photo = pill_photo(w, h, fill=trough_fill, outline=focus_outline, background=bg)
+        self.create_image(0, 0, image=self._trough_photo, anchor="nw")
 
         seg_w = (w - 2 * pad) / 2
-        sx1 = pad + self.selected * seg_w
-        sx2 = sx1 + seg_w
-        sr = max(3, (h - 2 * pad) // 2)
-        _draw_rounded_rect(self, sx1, pad, sx2, h - pad, sr, fill=c["card"], outline="")
+        sx1 = pad + self._thumb_pos * seg_w
+        thumb_w = max(6, round(seg_w))
+        thumb_h = max(6, h - 2 * pad)
+        self._thumb_photo = pill_photo(thumb_w, thumb_h, fill=c["card"], outline=c["border"], background=None)
+        self.create_image(sx1, pad, image=self._thumb_photo, anchor="nw")
 
         for idx, text in enumerate(self.labels):
             cx = pad + (idx + 0.5) * seg_w
-            if idx == self.selected:
-                fg = c["text"]
-            elif idx == self._hover_idx:
+            if idx == self.selected or idx == self._hover_idx:
                 fg = c["text"]
             else:
                 fg = c["muted"]
@@ -159,11 +181,13 @@ class StackedBreakdownBar(tk.Canvas):
         self._segments: list[tuple[float, float, str]] = []
         self._tip_font = tkfont.Font(root=master, family=font_family, size=8)
         self._tooltip: tk.Toplevel | None = None
+        self._tooltip_holder: tk.Frame | None = None
         self._tooltip_label: tk.Label | None = None
+        self._photo: ImageTk.PhotoImage | None = None
         super().__init__(
             master,
             height=round(height * self.scale),
-            bg=colors["card"],
+            bg=colors.get("well_inset", colors["card"]),
             highlightthickness=0,
             borderwidth=0,
         )
@@ -178,32 +202,46 @@ class StackedBreakdownBar(tk.Canvas):
 
     def set_theme(self, colors: Mapping[str, str]) -> None:
         self.colors = colors
-        self.configure(bg=colors["card"])
+        self.configure(bg=colors.get("well_inset", colors["card"]))
         self._draw()
 
     def _draw(self) -> None:
         c, s = self.colors, self.scale
         w = max(40, self.winfo_width() or round(240 * s))
-        h = round(self._logical_height * s)
+        h = max(4, round(self._logical_height * s))
         self.delete("all")
         self._segments.clear()
-        _draw_rounded_rect(self, 0, 0, w, h, max(2, h // 2), fill=c["trough"], outline="")
+
+        ss = 3
+        sw, sh = w * ss, h * ss
+        mask = Image.new("L", (sw, sh), 0)
+        ImageDraw.Draw(mask).rounded_rectangle((0, 0, sw - 1, sh - 1), radius=max(2 * ss, sh // 2), fill=255)
+        canvas_img = Image.new("RGBA", (sw, sh), c["trough"])
+        draw = ImageDraw.Draw(canvas_img)
+
         total = sum(float(r.cost) for r in self._rows if float(r.cost) > 0)
-        if total <= 0:
-            return
-        x = 0.0
-        for idx, row in enumerate(self._rows):
-            val = float(row.cost)
-            if val <= 0:
-                continue
-            seg_w = max(2.0 * s, w * (val / total))
-            x2 = min(float(w), x + seg_w)
-            color = c[_MODEL_COLOR_KEYS[idx % len(_MODEL_COLOR_KEYS)]]
-            self.create_rectangle(x, 0, x2, h, fill=color, outline="")
-            pct = (val / total) * 100.0
-            tip = f"{row.model} · {format_money(row.cost, row.currency)} ({pct:.0f}%)"
-            self._segments.append((x, x2, tip))
-            x = x2
+        if total > 0:
+            x = 0.0
+            for idx, row in enumerate(self._rows):
+                val = float(row.cost)
+                if val <= 0:
+                    continue
+                seg_w = max(2.0 * s, w * (val / total))
+                x2 = min(float(w), x + seg_w)
+                color = c[_MODEL_COLOR_KEYS[idx % len(_MODEL_COLOR_KEYS)]]
+                draw.rectangle((round(x * ss), 0, round(x2 * ss), sh - 1), fill=color)
+                pct = (val / total) * 100.0
+                tip = f"{row.model} · {format_money(row.cost, row.currency)} ({pct:.0f}%)"
+                self._segments.append((x, x2, tip))
+                x = x2
+
+        canvas_img.putalpha(mask)
+        bg_hex = str(self.cget("background"))
+        backing = Image.new("RGBA", (sw, sh), bg_hex)
+        backing.alpha_composite(canvas_img)
+        resized = backing.resize((w, h), Image.Resampling.LANCZOS)
+        self._photo = ImageTk.PhotoImage(resized, master=self)
+        self.create_image(0, 0, image=self._photo, anchor="nw")
 
     def _on_motion(self, event: tk.Event) -> None:
         for x1, x2, tip in self._segments:
@@ -219,17 +257,26 @@ class StackedBreakdownBar(tk.Canvas):
             win.withdraw()
             win.overrideredirect(True)
             win.attributes("-topmost", True)
+            holder = tk.Frame(
+                win, bg=c["card"],
+                highlightbackground=c["border"], highlightthickness=1, borderwidth=0,
+            )
+            holder.pack(fill="both", expand=True)
             lbl = tk.Label(
-                win, text=text, font=self._tip_font,
+                holder, text=text, font=self._tip_font,
                 bg=c["card"], fg=c["text"],
                 padx=round(8 * self.scale), pady=round(4 * self.scale),
-                relief="solid", borderwidth=1,
+                borderwidth=0,
             )
             lbl.pack()
             self._tooltip = win
+            self._tooltip_holder = holder
             self._tooltip_label = lbl
-        elif self._tooltip_label is not None:
-            self._tooltip_label.configure(text=text, bg=c["card"], fg=c["text"])
+        else:
+            if self._tooltip_holder is not None:
+                self._tooltip_holder.configure(bg=c["card"], highlightbackground=c["border"])
+            if self._tooltip_label is not None:
+                self._tooltip_label.configure(text=text, bg=c["card"], fg=c["text"])
         self._tooltip.geometry(f"+{rx + 10}+{ry - 26}")
         self._tooltip.deiconify()
 
@@ -295,9 +342,10 @@ class MeteredChartCanvas(tk.Canvas):
         )
 
         # Y grid & ticks
+        grid_color = c.get("chart_grid", c["border"])
         for label_text, ly in geom.y_ticks:
             sy = ly * y_scale_f
-            self.create_line(gutter, sy, gutter + pw, sy, fill=c["border"], tags="grid")
+            self.create_line(gutter, sy, gutter + pw, sy, fill=grid_color, tags="grid")
             self.create_text(
                 gutter - 6 * s, sy, text=label_text, anchor="e",
                 font=self.caption_font, fill=c["muted"], tags="ytick",
@@ -490,7 +538,7 @@ class CopyPillButton(ttk.Button):
             self.clipboard_append(self._copy_text)
         except tk.TclError:
             return
-        self.configure(text="已复制")
+        self.configure(text="✓ 已复制")
         if self._revert_after is not None:
             try:
                 self.after_cancel(self._revert_after)

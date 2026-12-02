@@ -54,8 +54,10 @@ from .presentation import (
 )
 from .providers import get_provider
 from .ui_graphics import (
+    HairlineSeam,
     RoundedPanel,
     ScrollableBody,
+    SegmentedBar,
     dpi_scale,
     install_window_effects,
     window_work_area,
@@ -151,11 +153,11 @@ class HistoryWindow:
             window.bind("<Return>", self._activate_shortcut)
             parent = window
 
-        self.header = ttk.Frame(parent, style="Card.TFrame")
+        self.header = ttk.Frame(parent)
         self.header.pack(
             fill="x", padx=app.px(OUTER_PADDING), pady=(app.px(12), 0),
         )
-        title_row = ttk.Frame(self.header, style="Card.TFrame")
+        title_row = ttk.Frame(self.header)
         title_row.pack(fill="x")
         ttk.Label(
             title_row, text=HISTORY_WINDOW_TITLE, style="Title.TLabel",
@@ -165,26 +167,41 @@ class HistoryWindow:
             labels=("套餐", "按量"),
             selected=1 if self.view_mode == "metered" else 0,
             on_select=lambda idx: self.set_view_mode("metered" if idx == 1 else "plan"),
-            bg_key="card",
+            bg_key="surface",
             width=108, height=24,
         )
         if self.metered_state.accounts or self.view_mode == "metered":
             self.mode_pill.pack(side="right")
-        self.context_label = ttk.Label(self.header, style="Muted.TLabel")
+        self.context_label = ttk.Label(self.header, style="Caption.TLabel")
         self.context_label.pack(anchor="w", pady=(4, 8))
-        range_row = ttk.Frame(self.header, style="Card.TFrame")
+        range_row = ttk.Frame(self.header)
         range_row.pack(anchor="w")
         self.range_var = tk.StringVar(window, self.range_key)
-        for key in RANGE_KEYS:
-            button = ttk.Radiobutton(
-                range_row, text=HISTORY_RANGE_LABELS[key], value=key,
-                variable=self.range_var, style="Theme.TRadiobutton",
-                command=self._on_range_change,
-            )
-            button.pack(side="left", padx=2)
-            self.range_buttons[key] = button
+        self.range_segment = SegmentedBar(
+            range_row,
+            app.colors,
+            app.font_family,
+            [(key, HISTORY_RANGE_LABELS[key]) for key in RANGE_KEYS],
+            selected_key=self.range_key,
+            on_select=self._on_range_selected,
+            variant="compact",
+            bg_key="surface",
+            variable=self.range_var,
+        )
+        self.range_segment.pack(side="left")
 
-        self.filters = ttk.Frame(self.header, style="Card.TFrame")
+        class _RangeButtonProxy:
+            def __init__(self, seg: SegmentedBar, k: str):
+                self._seg = seg
+                self._k = k
+            def invoke(self) -> None:
+                self._seg.invoke_key(self._k)
+            def focus_set(self) -> None:
+                self._seg.focus_set()
+
+        self.range_buttons = {key: _RangeButtonProxy(self.range_segment, key) for key in RANGE_KEYS}
+
+        self.filters = ttk.Frame(self.header)
         self.plan_selector = ttk.Combobox(self.filters, state="readonly", width=14)
         self.plan_selector.bind("<<ComboboxSelected>>", self._select_plan)
         self.kind_selector = ttk.Combobox(self.filters, state="readonly", width=9)
@@ -197,20 +214,18 @@ class HistoryWindow:
         )
         self.metered_metric_selector.current(METERED_METRIC_KEYS.index(self.metered_metric))
         self.metered_metric_selector.bind("<<ComboboxSelected>>", self._select_metered_metric)
-        for index, key in enumerate(RANGE_KEYS):
-            for arrow, step in (("Left", -1), ("Right", 1)):
-                target = RANGE_KEYS[max(0, min(len(RANGE_KEYS) - 1, index + step))]
-                self.range_buttons[key].bind(f"<{arrow}>", lambda event, value=target: self._focus_range(value))
 
+        HairlineSeam(parent, app.colors).pack(fill="x", pady=(app.px(8), 0))
         self.body = ScrollableBody(parent, app.colors)
         self.body.pack(fill="both", expand=True)
-        self.doc = ttk.Frame(self.body.content, style="Card.TFrame")
+        self.doc = ttk.Frame(self.body.content)
         self.doc.pack(fill="x")
         self.body.canvas.bind("<Configure>", self._on_canvas_resize, add=True)
 
+        HairlineSeam(parent, app.colors).pack(fill="x")
         self.footer = ttk.Frame(
             parent,
-            padding=(app.px(OUTER_PADDING), 0, app.px(OUTER_PADDING), app.px(12)),
+            padding=(app.px(OUTER_PADDING), app.px(8), app.px(OUTER_PADDING), app.px(10)),
         )
         self.footer.pack(fill="x")
         self.assign_button = ttk.Button(
@@ -316,16 +331,15 @@ class HistoryWindow:
                 self.window.after_cancel(self._resize_after)
             self._resize_after = self.window.after(80, self._rebuild_document)
 
+    def _on_range_selected(self, key: str) -> None:
+        if self.range_var is not None and self.range_var.get() != key:
+            self.range_var.set(key)
+        self._on_range_change()
+
     def _on_range_change(self) -> None:
         self.range_key = self.range_var.get()
         self.chart_end = datetime.now(UTC)
         self._rebuild_document()
-
-    def _focus_range(self, value: str) -> str:
-        self.range_buttons[value].focus_set()
-        self.range_var.set(value)
-        self._on_range_change()
-        return "break"
 
     def _activate_shortcut(self, event) -> None:
         if not isinstance(event.widget, (ttk.Button, ttk.Radiobutton, ttk.Combobox, ttk.Treeview)):

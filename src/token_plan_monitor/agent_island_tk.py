@@ -7,6 +7,7 @@ from typing import Callable, Mapping
 
 from PIL import ImageTk
 
+from . import motion_tk
 from .agent_activity import AgentActivitySnapshot
 from .agent_presentation import (
     format_elapsed,
@@ -19,6 +20,8 @@ from .agent_presentation import (
 from .ui_graphics import (
     dpi_scale,
     install_window_effects,
+    mix_color,
+    pill_photo,
     rounded_photo,
     set_rounded_region,
     window_work_area,
@@ -101,9 +104,16 @@ class AgentIslandWindow:
         self._hover_enter_after: str | None = None
         self._hover_leave_after: str | None = None
         self._action_rects: dict[str, tuple[float, float, float, float]] = {}
+        self._hover_action: str | None = None
+        self._pill_images: list[ImageTk.PhotoImage] = []
         self._last_snapshot = AgentActivitySnapshot()
         self._show_enabled = True
         self._show_idle = False
+        self._morph_progress = 0.0
+        self._morph_from_size: tuple[int, int] | None = None
+        self._anchor_cx: float | None = None
+        self._pulse_phase = 0.0
+        self._pulse_dots: list[tuple[int, str]] = []
 
         self.window = tk.Toplevel(root)
         self.window.withdraw()
@@ -123,10 +133,17 @@ class AgentIslandWindow:
 
         self.canvas.bind("<Enter>", self._on_enter)
         self.canvas.bind("<Leave>", self._on_leave)
+        self.canvas.bind("<Motion>", self._on_motion)
         self.canvas.bind("<ButtonPress-1>", self._on_press)
         self.canvas.bind("<B1-Motion>", self._on_drag)
         self.canvas.bind("<ButtonRelease-1>", self._on_release)
         self.canvas.bind("<Button-3>", self._show_menu)
+
+        self._morph_anim = motion_tk.ValueAnimator(
+            self.canvas, self._on_morph_frame,
+            duration_ms=motion_tk.DUR_STANDARD, easing=motion_tk.ease_move, initial=0.0,
+        )
+        self._pulse = motion_tk.PulseDriver(self.canvas, self._on_pulse_frame)
 
     def set_theme(self, colors: Mapping[str, str]) -> None:
         self.colors = colors
@@ -158,6 +175,44 @@ class AgentIslandWindow:
             self._visible = True
             self.window.deiconify()
             self.window.attributes("-topmost", True)
+        has_active = any(s.phase in ("running", "waiting_approval") for s in sessions)
+        self._pulse.set_active(has_active)
+
+    def _on_pulse_frame(self, phase: float) -> None:
+        self._pulse_phase = phase
+        if not self._visible or self._closed or not self._pulse_dots:
+            return
+        surface = self.colors.get("island_surface", self.colors["card_top"])
+        for item_id, base_color in self._pulse_dots:
+            color = mix_color(base_color, surface, 0.45 * phase) if phase > 0 else base_color
+            try:
+                self.canvas.itemconfigure(item_id, fill=color)
+            except tk.TclError:
+                pass
+
+    def _on_morph_frame(self, progress: float) -> None:
+        self._morph_progress = progress
+        if progress <= 0.0 or progress >= 1.0:
+            self._morph_from_size = None
+        if self._visible and not self._closed:
+            self._redraw()
+
+    def _set_expanded(self, expanded: bool) -> None:
+        if self._expanded == expanded:
+            return
+        cur_w = self.canvas.winfo_reqwidth()
+        cur_h = self.canvas.winfo_reqheight()
+        self._morph_from_size = (cur_w, cur_h)
+        if self._pos[0] is not None and self._anchor_cx is None and expanded:
+            self._anchor_cx = self.window.winfo_x() + cur_w / 2.0
+        self._expanded = expanded
+        self._hover_action = None
+        if self._visible:
+            self._morph_anim.animate_to(1.0 if expanded else 0.0)
+        else:
+            self._morph_anim.snap(1.0 if expanded else 0.0)
+        if not expanded and (self._morph_progress <= 0.0):
+            self._anchor_cx = None
 
     def tick_clock(self) -> None:
         if self._visible and not self._closed:
@@ -175,6 +230,10 @@ class AgentIslandWindow:
 
     def hide(self) -> None:
         self._cancel_hover_timers()
+        self._pulse.set_active(False)
+        self._morph_anim.snap(0.0)
+        self._morph_from_size = None
+        self._anchor_cx = None
         self._expanded = False
         self._pinned = False
         if self._visible:
@@ -184,6 +243,8 @@ class AgentIslandWindow:
     def close(self) -> None:
         self._closed = True
         self._cancel_hover_timers()
+        self._pulse.set_active(False)
+        self._morph_anim.stop()
         self._destroy_context_menu()
         try:
             self.window.destroy()
@@ -199,6 +260,8 @@ class AgentIslandWindow:
             px = max(left + 8, round((left + right - w) / 2))
             py = top + round(10 * self.scale)
         else:
+            if self._anchor_cx is not None and (self._expanded or self._morph_from_size is not None):
+                px = round(self._anchor_cx - w / 2.0)
             px = max(left, min(max(left, right - w), px))
             py = max(top, min(max(top, bottom - h), py))
         self.window.geometry(f"{w}x{h}+{px}+{py}")
@@ -248,8 +311,16 @@ class AgentIslandWindow:
             min(round(320 * s), round(24 * s + text_w + 8 * s + sub_extra + elapsed_w + 10 * s)),
         )
         h = round(32 * s)
+        surface = c.get("island_surface", c["card_top"])
+        border = c.get("island_border", c["border"])
+        if self._morph_from_size and 0.0 < self._morph_progress < 1.0:
+            t = 1.0 - self._morph_progress
+            w = max(40, round(self._morph_from_size[0] + (w - self._morph_from_size[0]) * t))
+            h = max(24, round(self._morph_from_size[1] + (h - self._morph_from_size[1]) * t))
         self.canvas.configure(width=w, height=h, background=c["surface"])
-        self._photo = rounded_photo(w, h, radius=round(16 * s), fill=c["card_top"], end_fill=c["card_bottom"])
+        self._photo = rounded_photo(w, h, radius=round(16 * s), fill=surface, outline=border)
+        self._pill_images = []
+        self._pulse_dots = []
         self.canvas.delete("all")
         self.canvas.create_image(0, 0, image=self._photo, anchor="nw")
 
@@ -257,7 +328,12 @@ class AgentIslandWindow:
         if info.phase == "idle":
             self.canvas.create_oval(10 * s, 12 * s, 18 * s, 20 * s, outline=dot_color, width=max(1, round(1.5 * s)))
         else:
-            self.canvas.create_oval(10 * s, 12 * s, 18 * s, 20 * s, fill=dot_color, outline="")
+            fill_c = mix_color(dot_color, surface, 0.45 * self._pulse_phase) if (
+                info.phase in ("running", "waiting_approval") and self._pulse_phase > 0
+            ) else dot_color
+            dot_id = self.canvas.create_oval(10 * s, 12 * s, 18 * s, 20 * s, fill=fill_c, outline="")
+            if info.phase in ("running", "waiting_approval"):
+                self._pulse_dots.append((dot_id, dot_color))
 
         right_edge = w - 10 * s
         if info.elapsed:
@@ -268,8 +344,11 @@ class AgentIslandWindow:
             right_edge -= elapsed_w
         if sub_tag:
             px1, px2 = right_edge - pill_w, right_edge
-            py1, py2 = 7 * s, h - 7 * s
-            self.canvas.create_rectangle(px1, py1, px2, py2, fill=c["subagent_surface"], outline=c["subagent"])
+            py1 = round(6 * s)
+            ph = max(14, round(h - 12 * s))
+            sub_img = pill_photo(max(18, round(pill_w)), ph, fill=c["subagent_surface"], outline=c["subagent"], background=None)
+            self._pill_images.append(sub_img)
+            self.canvas.create_image(px1, py1, image=sub_img, anchor="nw")
             self.canvas.create_text(
                 (px1 + px2) / 2, h / 2, text=sub_tag,
                 font=self._badge_font, fill=c["subagent"], anchor="center",
@@ -289,16 +368,26 @@ class AgentIslandWindow:
             self._redraw_collapsed()
             return
         rows, overflow = _plan_island_rows(groups, ISLAND_MAX_ROWS)
-        w = round(312 * s)
+        target_w = round(312 * s)
         pad_x = 12 * s
         pad_y = 10 * s
         row_h = 24 * s
         overflow_h = (16 * s) if overflow > 0 else 0
         footer_h = 26 * s
-        h = round(pad_y * 2 + len(rows) * row_h + overflow_h + footer_h)
+        target_h = round(pad_y * 2 + len(rows) * row_h + overflow_h + footer_h)
+        if self._morph_from_size and 0.0 < self._morph_progress < 1.0:
+            fw, fh = self._morph_from_size
+            w = max(40, round(fw + (target_w - fw) * self._morph_progress))
+            h = max(24, round(fh + (target_h - fh) * self._morph_progress))
+        else:
+            w, h = target_w, target_h
 
+        surface = c.get("island_surface", c["card_top"])
+        border = c.get("island_border", c["border"])
         self.canvas.configure(width=w, height=h, background=c["surface"])
-        self._photo = rounded_photo(w, h, radius=round(14 * s), fill=c["card_top"], end_fill=c["card_bottom"])
+        self._photo = rounded_photo(w, h, radius=round(14 * s), fill=surface, outline=border)
+        self._pill_images = []
+        self._pulse_dots = []
         self.canvas.delete("all")
         self.canvas.create_image(0, 0, image=self._photo, anchor="nw")
 
@@ -318,14 +407,17 @@ class AgentIslandWindow:
                 rail_x = pad_x + 6 * s
                 # Vertical + horizontal tree branch rail
                 y_bottom = (ry + row_h) if has_next else cy
-                self.canvas.create_line(rail_x, ry, rail_x, y_bottom, fill=c["border"], width=max(1, round(s)))
-                self.canvas.create_line(rail_x, cy, rail_x + 10 * s, cy, fill=c["border"], width=max(1, round(s)))
+                rail_color = c.get("subagent_rail", c["border"])
+                self.canvas.create_line(rail_x, ry, rail_x, y_bottom, fill=rail_color, width=max(1, round(s)))
+                self.canvas.create_line(rail_x, cy, rail_x + 10 * s, cy, fill=rail_color, width=max(1, round(s)))
                 role = subagent_display_role(session)
                 badge_w = self._badge_font.measure(role) + 10 * s
                 bx1 = rail_x + 13 * s
                 bx2 = bx1 + badge_w
-                self.canvas.create_rectangle(bx1, cy - 8 * s, bx2, cy + 8 * s,
-                                             fill=c["subagent_surface"], outline=c["subagent"])
+                bh = max(14, round(16 * s))
+                badge_img = pill_photo(max(18, round(badge_w)), bh, fill=c["subagent_surface"], outline=c["subagent"], background=None)
+                self._pill_images.append(badge_img)
+                self.canvas.create_image(bx1, cy - bh / 2, image=badge_img, anchor="nw")
                 self.canvas.create_text((bx1 + bx2) / 2, cy, text=role,
                                         font=self._badge_font, fill=c["subagent"], anchor="center")
                 detail_x = bx2 + 6 * s
@@ -340,7 +432,12 @@ class AgentIslandWindow:
                 self.canvas.create_text(pad_x + 12 * s, cy, text=shown, font=self._bold_font, fill=c["text"], anchor="w")
             else:
                 dot_c = self._phase_color(session.phase)
-                self.canvas.create_oval(pad_x, cy - 3.5 * s, pad_x + 7 * s, cy + 3.5 * s, fill=dot_c, outline="")
+                fill_c = mix_color(dot_c, surface, 0.45 * self._pulse_phase) if (
+                    session.phase in ("running", "waiting_approval") and self._pulse_phase > 0
+                ) else dot_c
+                dot_id = self.canvas.create_oval(pad_x, cy - 3.5 * s, pad_x + 7 * s, cy + 3.5 * s, fill=fill_c, outline="")
+                if session.phase in ("running", "waiting_approval"):
+                    self._pulse_dots.append((dot_id, dot_c))
                 meta = format_session_meta(session, include_source=False)
                 title = f"{session.label} · {meta}" if meta else session.label
                 shown = self._fit_text(title, self._bold_font, right_limit - (pad_x + 13 * s))
@@ -354,15 +451,24 @@ class AgentIslandWindow:
             )
             ry += overflow_h
 
-        self.canvas.create_line(pad_x, ry + 2 * s, w - pad_x, ry + 2 * s, fill=c["border"])
+        self.canvas.create_line(pad_x, ry + 2 * s, w - pad_x, ry + 2 * s, fill=c.get("seam", c["border"]))
         fy = ry + footer_h / 2 + 2 * s
-        det_w = self._meta_font.measure("查看详情") + 12 * s
-        self.canvas.create_text(pad_x + 2 * s, fy, text="查看详情", font=self._meta_font, fill=c["accent"], anchor="w")
+        det_w = self._meta_font.measure("查看详情") + 14 * s
+        if self._hover_action == "details":
+            h_img = pill_photo(round(det_w), round(20 * s), fill=c["hover"], background=None, radius=round(6 * s))
+            self._pill_images.append(h_img)
+            self.canvas.create_image(pad_x - 2 * s, fy - 10 * s, image=h_img, anchor="nw")
+        self.canvas.create_text(pad_x + 4 * s, fy, text="查看详情", font=self._meta_font, fill=c["accent"], anchor="w")
         self._action_rects["details"] = (pad_x, ry + 2 * s, pad_x + det_w, h)
 
         if self.on_open_settings is not None:
-            cfg_w = self._meta_font.measure("配置…") + 12 * s
-            self.canvas.create_text(w - pad_x - 2 * s, fy, text="配置…", font=self._meta_font, fill=c["muted"], anchor="e")
+            cfg_w = self._meta_font.measure("配置…") + 14 * s
+            if self._hover_action == "settings":
+                h_img = pill_photo(round(cfg_w), round(20 * s), fill=c["hover"], background=None, radius=round(6 * s))
+                self._pill_images.append(h_img)
+                self.canvas.create_image(w - pad_x - cfg_w + 2 * s, fy - 10 * s, image=h_img, anchor="nw")
+            self.canvas.create_text(w - pad_x - 4 * s, fy, text="配置…", font=self._meta_font,
+                                    fill=c["text"] if self._hover_action == "settings" else c["muted"], anchor="e")
             self._action_rects["settings"] = (w - pad_x - cfg_w, ry + 2 * s, w - pad_x, h)
         self._ensure_positioned()
 
@@ -374,9 +480,14 @@ class AgentIslandWindow:
                 pass
             self._hover_leave_after = None
         if not self._expanded and self._hover_enter_after is None:
-            self._hover_enter_after = self.root.after(350, self._hover_expand)
+            self._hover_enter_after = self.root.after(180, self._hover_expand)
 
     def _on_leave(self, _event: tk.Event) -> None:
+        if self._hover_action is not None:
+            self._hover_action = None
+            self.canvas.configure(cursor="")
+            if self._expanded:
+                self._redraw()
         if self._hover_enter_after is not None:
             try:
                 self.root.after_cancel(self._hover_enter_after)
@@ -384,19 +495,33 @@ class AgentIslandWindow:
                 pass
             self._hover_enter_after = None
         if self._expanded and not self._pinned and self._hover_leave_after is None:
-            self._hover_leave_after = self.root.after(400, self._hover_collapse)
+            self._hover_leave_after = self.root.after(260, self._hover_collapse)
+
+    def _on_motion(self, event: tk.Event) -> None:
+        if not self._expanded:
+            if self._hover_action is not None:
+                self._hover_action = None
+                self.canvas.configure(cursor="")
+            return
+        hovered = None
+        for action, (x1, y1, x2, y2) in self._action_rects.items():
+            if x1 <= event.x <= x2 and y1 <= event.y <= y2:
+                hovered = action
+                break
+        if hovered != self._hover_action:
+            self._hover_action = hovered
+            self.canvas.configure(cursor="hand2" if hovered else "")
+            self._redraw()
 
     def _hover_expand(self) -> None:
         self._hover_enter_after = None
         if not self._closed and self._visible and not self._expanded:
-            self._expanded = True
-            self._redraw()
+            self._set_expanded(True)
 
     def _hover_collapse(self) -> None:
         self._hover_leave_after = None
         if not self._closed and self._visible and self._expanded and not self._pinned:
-            self._expanded = False
-            self._redraw()
+            self._set_expanded(False)
 
     def _on_press(self, event: tk.Event) -> None:
         self._drag_press = (event.x_root, event.y_root, self.window.winfo_x(), self.window.winfo_y())
@@ -410,6 +535,7 @@ class AgentIslandWindow:
         if not self._dragged and abs(dx) + abs(dy) < self.DRAG_THRESHOLD:
             return
         self._dragged = True
+        self._anchor_cx = None
         self.window.geometry(f"+{wx + dx}+{wy + dy}")
 
     def _on_release(self, event: tk.Event) -> None:
@@ -426,20 +552,17 @@ class AgentIslandWindow:
                 if x1 <= event.x <= x2 and y1 <= event.y <= y2:
                     self._cancel_hover_timers()
                     self._pinned = False
-                    self._expanded = False
-                    self._redraw()
+                    self._set_expanded(False)
                     if action == "details":
                         self._defer_action(self.on_open)()
                     elif action == "settings" and self.on_open_settings is not None:
                         self._defer_action(self.on_open_settings)()
                     return
             self._pinned = False
-            self._expanded = False
-            self._redraw()
+            self._set_expanded(False)
         else:
             self._pinned = True
-            self._expanded = True
-            self._redraw()
+            self._set_expanded(True)
 
     def _defer_action(self, callback: Callable[[], None]) -> Callable[[], None]:
         def dispatch() -> None:

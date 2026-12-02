@@ -5,6 +5,7 @@ import logging
 import tkinter as tk
 from tkinter import messagebox, ttk
 
+from . import motion_tk
 from .appearance import (
     RING_CARD_FONTS,
     RING_DETAIL_FONTS,
@@ -58,14 +59,29 @@ class ThemeMixin:
         style.configure("Card.TLabel", background=self.colors["card"], foreground=self.colors["text"])
         style.configure("Title.TLabel", font=(self.font_family, 15, "bold"), foreground=self.colors["text"])
         style.configure(
+            "Group.TLabel",
+            font=(self.font_family, 11, "bold"),
+            background=self.colors["surface"],
+            foreground=self.colors["text"],
+        )
+        style.configure(
             "Section.TLabel",
             font=(self.font_family, 10, "bold"),
             background=self.colors["card"],
             foreground=self.colors["text"],
         )
         style.configure("Muted.TLabel", foreground=self.colors["muted"])
+        style.configure("Caption.TLabel", font=(self.font_family, 9), foreground=self.colors["muted"])
         style.configure("Plan.TLabel", font=(self.latin_font, 10), foreground=self.colors["muted"])
         style.configure("CardMuted.TLabel", background=self.colors["card"], foreground=self.colors["muted"])
+        style.configure("CardCaption.TLabel", font=(self.font_family, 9), background=self.colors["card"], foreground=self.colors["muted"])
+        style.configure("Well.TFrame", background=self.colors.get("well_inset", self.colors["surface"]), borderwidth=0, relief="flat")
+        style.configure("Well.TLabel", background=self.colors.get("well_inset", self.colors["surface"]), foreground=self.colors["text"])
+        style.configure("WellMuted.TLabel", font=(self.font_family, 9), background=self.colors.get("well_inset", self.colors["surface"]), foreground=self.colors["muted"])
+        style.configure("MetricKPI.TLabel", font=(self.latin_font, 14, "bold"), background=self.colors["card"], foreground=self.colors["text"])
+        style.configure("MetricKPIOk.TLabel", font=(self.latin_font, 14, "bold"), background=self.colors["card"], foreground=self.colors["success"])
+        style.configure("MetricKPIWarning.TLabel", font=(self.latin_font, 14, "bold"), background=self.colors["card"], foreground=self.colors["warning"])
+        style.configure("MetricKPIError.TLabel", font=(self.latin_font, 14, "bold"), background=self.colors["card"], foreground=self.colors["error"])
         style.configure("CardWarning.TLabel", background=self.colors["card"], foreground=self.colors["warning"])
         style.configure("CardSuccess.TLabel", background=self.colors["card"], foreground=self.colors["success"])
         style.configure("CardSubagent.TLabel", background=self.colors["card"], foreground=self.colors["subagent"])
@@ -152,13 +168,15 @@ class ThemeMixin:
         )
 
     def _configure_input_styles(self, style: ttk.Style) -> None:
+        field_bg = self.colors.get("field", self.colors["card"])
+        field_outline = self.colors.get("field_outline", self.colors["muted"])
         style.configure(
             "TEntry",
-            fieldbackground=self.colors["card"],
+            fieldbackground=field_bg,
             padding=self.px(9),
-            bordercolor=self.colors["muted"],
-            lightcolor=self.colors["muted"],
-            darkcolor=self.colors["muted"],
+            bordercolor=field_outline,
+            lightcolor=field_outline,
+            darkcolor=field_outline,
             foreground=self.colors["text"],
             insertcolor=self.colors["text"],
         )
@@ -236,45 +254,46 @@ class ThemeMixin:
             return
         self.theme = selected
         self.colors = dict(selected.colors)
-        self._configure_style()
+        with motion_tk.suppress_transitions():
+            self._configure_style()
 
-        # Update themed custom widgets explicitly by role instead of remapping
-        # hex strings (different semantic keys can share a hex color).
-        palette = combobox_palette(self.theme)
+            # Update themed custom widgets explicitly by role instead of remapping
+            # hex strings (different semantic keys can share a hex color).
+            palette = combobox_palette(self.theme)
 
-        def visit(widget: tk.Misc) -> None:
-            for child in widget.winfo_children():
-                visit(child)
-            if isinstance(widget, ttk.Combobox):
-                recolor_combobox_popdown(widget, palette)
-            elif hasattr(widget, "set_theme"):
-                widget.set_theme(self.colors)
+            def visit(widget: tk.Misc) -> None:
+                for child in widget.winfo_children():
+                    visit(child)
+                if isinstance(widget, ttk.Combobox):
+                    recolor_combobox_popdown(widget, palette)
+                elif hasattr(widget, "set_theme"):
+                    widget.set_theme(self.colors)
 
-        visit(self.root)
-        for tip in self._tooltips:
-            tip.hide()
-        history_window = self.history.window if self.history is not None else None
-        if self.history is not None and history_window is not None and history_window.winfo_exists():
-            for chart in self.history.charts.values():
-                chart.set_theme(self.colors)
-            self.history._configure_treeview_style()
-        seen_windows: set[int] = set()
-        for window in (self.popup, self.settings_window, history_window):
-            if window is not None and window.winfo_exists() and id(window) not in seen_windows:
-                seen_windows.add(id(window))
-                window.configure(background=self.colors["surface"])
-                window._shadow_opacity = self.theme.shadow_opacity
-                apply_window_effects(
-                    window,
-                    self.colors["surface"],
-                    glass=getattr(window, "_material_glass", True),
-                )
-                window._chrome.set_theme(self.colors)
-        if self.desktop_widget is not None:
-            self.desktop_widget.set_theme(self.colors, self.theme.shadow_opacity)
-        if getattr(self, "agent_island", None) is not None:
-            self.agent_island.set_theme(self.colors)
-        self._render_state(self._state)
+            visit(self.root)
+            for tip in self._tooltips:
+                tip.hide()
+            history_window = self.history.window if self.history is not None else None
+            if self.history is not None and history_window is not None and history_window.winfo_exists():
+                for chart in self.history.charts.values():
+                    chart.set_theme(self.colors)
+                self.history._configure_treeview_style()
+            seen_windows: set[int] = set()
+            for window in (self.popup, self.settings_window, history_window):
+                if window is not None and window.winfo_exists() and id(window) not in seen_windows:
+                    seen_windows.add(id(window))
+                    window.configure(background=self.colors["surface"])
+                    window._shadow_opacity = self.theme.shadow_opacity
+                    apply_window_effects(
+                        window,
+                        self.colors["surface"],
+                        glass=getattr(window, "_material_glass", True),
+                    )
+                    window._chrome.set_theme(self.colors)
+            if self.desktop_widget is not None:
+                self.desktop_widget.set_theme(self.colors, self.theme.shadow_opacity)
+            if getattr(self, "agent_island", None) is not None:
+                self.agent_island.set_theme(self.colors)
+            self._render_state(self._state)
 
     def _set_quota_style(self, style: str) -> None:
         if style == self.quota_style:
