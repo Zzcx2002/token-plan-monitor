@@ -1,17 +1,17 @@
 {
-  "latestTag": "v0.3.0",
-  "verifiedAt": "2026-11-17",
+  "latestTag": "v0.4.0",
+  "verifiedAt": "2026-12-02",
   "platforms": {
     "macos": {
       "status": "available",
-      "tag": "v0.2.1",
-      "version": "0.2.1",
-      "publishedAt": "2026-11-17",
-      "releasePage": "https://github.com/Zzcx2002/token-plan-monitor/releases/tag/v0.2.1",
-      "assetName": "TokenPlanMonitor-0.2.1-arm64.dmg",
-      "download": "https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.2.1/TokenPlanMonitor-0.2.1-arm64.dmg",
-      "checksum": "https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.2.1/TokenPlanMonitor-0.2.1-arm64.dmg.sha256",
-      "sha256": "ae2c1ff8be365a51fc3e48e6860267c57f60e9d1d2f02e6f43c2f679e15571f3"
+      "tag": "v0.4.0",
+      "version": "0.4.0",
+      "publishedAt": "2026-12-02",
+      "releasePage": "https://github.com/Zzcx2002/token-plan-monitor/releases/tag/v0.4.0",
+      "assetName": "TokenPlanMonitor-0.4.0-arm64.dmg",
+      "download": "https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.4.0/TokenPlanMonitor-0.4.0-arm64.dmg",
+      "checksum": "https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.4.0/TokenPlanMonitor-0.4.0-arm64.dmg.sha256",
+      "sha256": "b836b48d34e6f58506db0922d565fe9b624772018f13f47dde532d0d03c5278c"
     },
     "windows": {
       "status": "available",

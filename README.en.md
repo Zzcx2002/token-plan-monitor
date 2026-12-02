@@ -37,7 +37,7 @@ Two providers today: **Volcengine Ark (火山方舟)** — Agent Plan / Coding P
 
 | Platform | Version | Download | Requirements |
 | --- | --- | --- | --- |
-| macOS | v0.2.1 | [TokenPlanMonitor-0.2.1-arm64.dmg](https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.2.1/TokenPlanMonitor-0.2.1-arm64.dmg) | macOS 14+ · Apple Silicon (arm64) |
+| macOS | v0.4.0 | [TokenPlanMonitor-0.4.0-arm64.dmg](https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.4.0/TokenPlanMonitor-0.4.0-arm64.dmg) | macOS 14+ · Apple Silicon (arm64) |
 | Windows | v0.3.0 | [TokenPlanMonitor-0.3.0-win64.zip](https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.3.0/TokenPlanMonitor-0.3.0-win64.zip) | Windows 10 / 11 · 64-bit |
 
 Full install steps, SHA-256 checksums and Gatekeeper / SmartScreen first-launch guidance are under [Install](#install); the [product site download section](https://zzcx2002.github.io/token-plan-monitor/en/#download) links to the same files. Windows can also [run from source](#run-from-source).
@@ -78,7 +78,7 @@ Full install steps, SHA-256 checksums and Gatekeeper / SmartScreen first-launch 
 
 | | macOS | Windows |
 | --- | --- | --- |
-| Distribution | DMG on GitHub Releases (latest is v0.2.1, see note below) | portable zip on GitHub Releases (from v0.3.0), or run from source |
+| Distribution | DMG on GitHub Releases (latest is v0.4.0, see note below) | portable zip on GitHub Releases (from v0.3.0), or run from source |
 | Requirements | macOS 14 or later, Apple Silicon (arm64) only | Windows 10 / 11 64-bit (exe); Python 3.11+ for source runs |
 | Providers | Volcengine Ark + Model Studio, switchable in Settings | same two, switchable in Settings |
 | Desktop card | three columns (5-hour / weekly / monthly), floating card or desktop component | three columns (5-hour / weekly / monthly), draggable, resizable, pinnable or hideable |
@@ -122,17 +122,17 @@ Notes: Ark's Coding Plan overview page no longer publishes exact request counts 
 
 ### macOS
 
-Download [TokenPlanMonitor-0.2.1-arm64.dmg](https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.2.1/TokenPlanMonitor-0.2.1-arm64.dmg) from the [GitHub Release v0.2.1](https://github.com/Zzcx2002/token-plan-monitor/releases/tag/v0.2.1) page, open it, drag `TokenPlanMonitor.app` into Applications, and launch it. The app bundles its own Python runtime — you do not need to install anything else.
+Download [TokenPlanMonitor-0.4.0-arm64.dmg](https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.4.0/TokenPlanMonitor-0.4.0-arm64.dmg) from the [GitHub Release v0.4.0](https://github.com/Zzcx2002/token-plan-monitor/releases/tag/v0.4.0) page, open it, drag `TokenPlanMonitor.app` into Applications, and launch it. The app bundles its own Python runtime — you do not need to install anything else.
 
-To confirm the download is intact, put the DMG and the [SHA-256 checksum file](https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.2.1/TokenPlanMonitor-0.2.1-arm64.dmg.sha256) in the same folder and run:
+To confirm the download is intact, put the DMG and the [SHA-256 checksum file](https://github.com/Zzcx2002/token-plan-monitor/releases/download/v0.4.0/TokenPlanMonitor-0.4.0-arm64.dmg.sha256) in the same folder and run:
 
 ```sh
-shasum -a 256 -c TokenPlanMonitor-0.2.1-arm64.dmg.sha256
+shasum -a 256 -c TokenPlanMonitor-0.4.0-arm64.dmg.sha256
 ```
 
-This first release is only ad-hoc signed locally: no Developer ID signature, no Apple notarization. A copy downloaded from the network may be blocked by Gatekeeper on first launch. Once you are satisfied with the source, use **Open Anyway** under System Settings → Privacy & Security, then confirm **Open**. Do **not** turn off your system security protections or strip the app's quarantine attribute.
+The bundle is only ad-hoc signed locally: no Developer ID signature, no Apple notarization. A copy downloaded from the network may be blocked by Gatekeeper on first launch. Once you are satisfied with the source, use **Open Anyway** under System Settings → Privacy & Security, then confirm **Open**. Do **not** turn off your system security protections or strip the app's quarantine attribute.
 
-> v0.3.0 focuses on the Windows side and shared cross-platform code; **no new macOS DMG is built for it**. macOS users stay on v0.2.1 above — no feature is missing.
+> `v0.4.0` ships the macOS Apple Silicon DMG first; the Windows portable zip stays at `v0.3.0`. Windows users wanting `v0.4.0` features can [run from source](#run-from-source).
 
 ### Windows
 

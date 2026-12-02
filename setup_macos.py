@@ -49,9 +49,9 @@ setup(
             "CFBundleShortVersionString": __version__,
             # The one hand-maintained build number: increment on every
             # published build, even when the marketing version stays put.
-            # Build 6: v0.3.0 reaches Windows/macOS feature parity and ships
-            # the PyInstaller portable build; no new DMG is published.
-            "CFBundleVersion": "6",
+            # Build 7: v0.4.0 adds dual-track pay-as-you-go API monitoring,
+            # QuotaRing & HUD redesign, and local Agent/Subagent hierarchy monitoring.
+            "CFBundleVersion": "7",
             "NSHumanReadableCopyright": "Copyright © 2026 Zzcx2002",
             "LSUIElement": True,
             "LSMinimumSystemVersion": "14.0",
