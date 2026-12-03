@@ -283,3 +283,201 @@ def test_sample_processes_windows_is_thread_safe():
     with ThreadPoolExecutor(max_workers=4) as pool:
         results = list(pool.map(lambda _: worker(), range(4)))
     assert len(results) == 4
+
+
+def test_discover_daemon_file_servers_filters_stale_and_orders_newest(tmp_path):
+    import json
+    import os
+    from token_plan_monitor.antigravity import _discover_daemon_file_servers
+
+    daemon_dir = tmp_path / "daemon"
+    daemon_dir.mkdir()
+
+    # Stale PID (not in live_processes)
+    stale = daemon_dir / "hub_11111.json"
+    stale.write_text(json.dumps({"pid": 99999, "httpsPort": 11110, "httpPort": 11111, "csrfToken": "dead"}), encoding="utf-8")
+
+    # Non-Antigravity process reusing a PID
+    other = daemon_dir / "hub_22222.json"
+    other.write_text(json.dumps({"pid": 200, "httpsPort": 22221, "httpPort": 22222, "csrfToken": "other"}), encoding="utf-8")
+
+    # Non-string csrfToken must be ignored
+    bad_tok = daemon_dir / "hub_22223.json"
+    bad_tok.write_text(json.dumps({"pid": 400, "httpsPort": 22223, "csrfToken": 12345}), encoding="utf-8")
+
+    # Older live Antigravity PID
+    older = daemon_dir / "hub_33333.json"
+    older.write_text(json.dumps({"pid": 300, "httpsPort": 33332, "httpPort": 33333, "csrfToken": "tok_old"}), encoding="utf-8")
+    os.utime(older, (1000.0, 1000.0))
+
+    # Newer live Antigravity PID (with null httpsPort falling back to snake_case https_port)
+    newer = daemon_dir / "hub_44444.json"
+    newer.write_text(
+        json.dumps({"pid": 400, "httpsPort": None, "https_port": 44443, "httpPort": 44444, "csrfToken": "tok_new"}),
+        encoding="utf-8",
+    )
+    os.utime(newer, (2000.0, 2000.0))
+
+    live = {
+        200: ("python.exe", "python.exe -m http.server"),
+        300: ("language_server.exe", "language_server.exe"),
+        400: ("language_server.exe", "C:\\Antigravity\\language_server.exe --standalone --app_data_dir=antigravity"),
+    }
+    eps = _discover_daemon_file_servers(live, daemon_dirs=[daemon_dir])
+    assert [(e.pid, e.port, e.scheme, e.csrf_token) for e in eps] == [
+        (400, 44443, "https", "tok_new"),
+        (400, 44444, "http", "tok_new"),
+        (300, 33332, "https", "tok_old"),
+        (300, 33333, "http", "tok_old"),
+    ]
+
+
+def test_parse_quota_summary_antigravity_2_response_groups():
+    now = datetime(2026, 12, 3, 7, 0, tzinfo=UTC)
+    payload = {
+        "response": {
+            "groups": [
+                {
+                    "displayName": "Gemini Models",
+                    "description": "Models within this group: Gemini 4 Neon, Gemini 4 Carbon",
+                    "buckets": [
+                        {
+                            "bucketId": "gemini-weekly",
+                            "window": "weekly",
+                            "remainingFraction": 0.65,
+                            "resetTime": "2026-12-08T06:17:11Z",
+                        },
+                        {
+                            "bucketId": "gemini-5h",
+                            "window": "5h",
+                            "remainingFraction": 0.96,
+                            "resetTime": "2026-12-03T13:17:11Z",
+                        },
+                    ],
+                },
+                {
+                    "displayName": "Claude and GPT models",
+                    "description": "Models within this group: Claude Opus 5.5, Claude Sonnet 5.5",
+                    "buckets": [
+                        {
+                            "bucketId": "3p-weekly",
+                            "window": "weekly",
+                            "remainingFraction": 0.90,
+                        },
+                        {
+                            "bucketId": "3p-5h",
+                            "window": "5h",
+                            "remainingFraction": 1.0,
+                        },
+                    ],
+                },
+            ]
+        }
+    }
+    snap = parse_antigravity_quota_summary(payload, now)
+    assert snap is not None
+    assert [(w.kind, w.label, w.used_percent) for w in snap.windows] == [
+        ("five_hour", "Gemini 5 小时", 4.0),
+        ("weekly", "Gemini 每周", 35.0),
+        ("monthly", "Claude · GPT", 10.0),
+    ]
+
+    single_group_snap = parse_antigravity_quota_summary(
+        {"response": {"groups": [payload["response"]["groups"][0]]}}, now
+    )
+    assert single_group_snap is not None
+    assert [(w.kind, w.label, w.used_percent) for w in single_group_snap.windows] == [
+        ("five_hour", "5 小时", 4.0),
+        ("weekly", "每周", 35.0),
+    ]
+
+    tp_only_snap = parse_antigravity_quota_summary(
+        {"response": {"groups": [payload["response"]["groups"][1]]}}, now
+    )
+    assert tp_only_snap is not None
+    assert [(w.kind, w.label, w.used_percent) for w in tp_only_snap.windows] == [
+        ("five_hour", "Claude · GPT 5 小时", 0.0),
+        ("weekly", "Claude · GPT 每周", 10.0),
+    ]
+
+
+def test_parse_user_status_prefers_user_tier_and_skips_legacy_windsurf_credits():
+    now = datetime(2026, 12, 3, 7, 0, tzinfo=UTC)
+    payload = {
+        "userStatus": {
+            "planStatus": {
+                "availablePromptCredits": 500,
+                "planInfo": {"planName": "Pro", "teamsTier": "TEAMS_TIER_PRO", "monthlyPromptCredits": 50000},
+            },
+            "userTier": {
+                "name": "Google AI Ultra",
+                "description": "Google AI Ultra",
+                "availableCredits": [{"creditType": "GOOGLE_ONE_AI", "minimumCreditAmountForUsage": "50"}],
+            },
+            "cascadeModelConfigData": {
+                "clientModelConfigs": [
+                    {"label": "Gemini 4 Neon (High)", "quotaInfo": {"remainingFraction": 0.96}},
+                    {"label": "Claude Sonnet 5.5", "quotaInfo": {"remainingFraction": 1.0}},
+                ]
+            },
+        }
+    }
+    snap = parse_antigravity_user_status(payload, now)
+    assert snap is not None
+    assert snap.plan_name == "Google AI Ultra"
+    assert [w.label for w in snap.windows] == ["Gemini 主模型", "Claude · GPT"]
+
+
+def test_call_connect_rpc_sends_both_csrf_headers():
+    from token_plan_monitor.antigravity import call_connect_rpc
+
+    captured_headers: dict[str, str] = {}
+
+    class FakeResponse:
+        status = 200
+
+        def read(self) -> bytes:
+            return b'{"ok": true}'
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    def fake_urlopen(req, timeout=3.0, context=None):
+        captured_headers.update({k.lower(): v for k, v in req.header_items()})
+        return FakeResponse()
+
+    ep = LocalServerEndpoint(pid=1, host="127.0.0.1", port=57593, csrf_token="tok_dual", scheme="http")
+    with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+        status, data = call_connect_rpc(ep, "/exa.language_server_pb.LanguageServerService/GetUserStatus", {})
+    assert status == 200
+    assert data == {"ok": True}
+    assert captured_headers["x-codeium-csrf-token"] == "tok_dual"
+    assert captured_headers["x-antigravity-csrf-token"] == "tok_dual"
+
+
+def test_discover_macos_servers_handles_space_app_path(tmp_path):
+    import json
+    from types import SimpleNamespace
+    from token_plan_monitor import antigravity as agy_mod
+
+    daemon_dir = tmp_path / "daemon"
+    daemon_dir.mkdir()
+    (daemon_dir / "hub_55555.json").write_text(
+        json.dumps({"pid": 777, "httpsPort": 55554, "httpPort": 55555, "csrfToken": "tok_mac"}),
+        encoding="utf-8",
+    )
+    ps_stdout = (
+        "  777 /Users/demo/My Apps/Antigravity.app/Contents/Resources/bin/language_server --standalone\n"
+    )
+    with patch.object(agy_mod, "_default_daemon_dirs", return_value=(daemon_dir,)), patch(
+        "subprocess.run",
+        return_value=SimpleNamespace(returncode=0, stdout=ps_stdout),
+    ):
+        eps = agy_mod._discover_macos_servers()
+    assert [(e.pid, e.port, e.scheme, e.csrf_token) for e in eps] == [
+        (777, 55554, "https", "tok_mac"),
+        (777, 55555, "http", "tok_mac"),
+    ]

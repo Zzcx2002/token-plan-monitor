@@ -26,7 +26,7 @@ import urllib.request
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 from .models import (
     AuthenticationError,
@@ -73,6 +73,7 @@ _RPC_METHODS: tuple[tuple[str, dict[str, Any]], ...] = (
 )
 
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+_MAX_DAEMON_JSON_BYTES = 65536
 
 
 def _is_loopback_host(host: str) -> bool:
@@ -144,15 +145,119 @@ def parse_csrf_and_ports_from_args(args: str) -> tuple[str | None, list[int]]:
 
 
 def _is_antigravity_process(comm: str, args: str = "") -> bool:
-    stem = Path((comm or "").strip().strip('"')).stem.lower()
+    cleaned_comm = (comm or "").strip().strip('"')
+    stem = Path(cleaned_comm).stem.lower()
     if stem not in _ANTIGRAVITY_PROCESS_STEMS:
         return False
     if stem == "agy":
         return True
-    lowered = (args or "").lower()
-    if not lowered:
+    lowered = (args or "").strip().strip('"').lower()
+    if not lowered or lowered == cleaned_comm.lower():
         return True
     return "antigravity" in lowered or "agy" in lowered or "--csrf_token" in lowered
+
+
+def _default_daemon_dirs() -> tuple[Path, ...]:
+    home = Path.home()
+    return (
+        home / ".gemini" / "antigravity" / "daemon",
+        home / ".gemini" / "antigravity-ide" / "daemon",
+        home / ".gemini" / "antigravity-cli" / "daemon",
+    )
+
+
+def _parse_valid_port(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value if 1 <= value <= 65535 else None
+
+
+def _dedupe_endpoints(endpoints: list[LocalServerEndpoint]) -> list[LocalServerEndpoint]:
+    seen: set[tuple[int, str, int, str]] = set()
+    unique: list[LocalServerEndpoint] = []
+    for ep in endpoints:
+        key = (ep.pid, ep.host, ep.port, ep.scheme)
+        if key not in seen:
+            seen.add(key)
+            unique.append(ep)
+    return unique
+
+
+def _discover_daemon_file_servers(
+    live_processes: dict[int, tuple[str, str]],
+    *,
+    daemon_dirs: Iterable[Path] | None = None,
+    port_lookup: Callable[[set[int]], dict[int, list[int]]] | None = None,
+) -> list[LocalServerEndpoint]:
+    """Discover local Antigravity servers from ``~/.gemini/antigravity*/daemon/*.json``."""
+    if not live_processes:
+        return []
+    candidates: list[tuple[int, Path]] = []
+    for directory in (daemon_dirs if daemon_dirs is not None else _default_daemon_dirs()):
+        try:
+            if directory.is_symlink() or not directory.is_dir():
+                continue
+            for path in directory.iterdir():
+                try:
+                    if path.suffix.lower() != ".json" or path.is_symlink() or not path.is_file():
+                        continue
+                    st = path.stat()
+                    if 0 < st.st_size <= _MAX_DAEMON_JSON_BYTES:
+                        candidates.append((st.st_mtime_ns, path))
+                except OSError:
+                    continue
+        except OSError:
+            continue
+
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    endpoints: list[LocalServerEndpoint] = []
+    for _, path in candidates:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        pid = data.get("pid")
+        if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+            continue
+        proc_info = live_processes.get(pid)
+        if proc_info is None:
+            continue
+        comm, args = proc_info
+        if not _is_antigravity_process(comm, args):
+            continue
+        raw_token = data.get("csrfToken")
+        if not isinstance(raw_token, str) or not raw_token.strip():
+            raw_token = data.get("csrf_token")
+        if not isinstance(raw_token, str):
+            continue
+        csrf_token = raw_token.strip()
+        if not csrf_token:
+            continue
+        https_port = _parse_valid_port(data.get("httpsPort")) or _parse_valid_port(data.get("https_port"))
+        http_port = _parse_valid_port(data.get("httpPort")) or _parse_valid_port(data.get("http_port"))
+        if https_port is not None:
+            endpoints.append(
+                LocalServerEndpoint(
+                    pid=pid, host="127.0.0.1", port=https_port, csrf_token=csrf_token, scheme="https"
+                )
+            )
+        if http_port is not None:
+            endpoints.append(
+                LocalServerEndpoint(
+                    pid=pid, host="127.0.0.1", port=http_port, csrf_token=csrf_token, scheme="http"
+                )
+            )
+        if https_port is None and http_port is None and port_lookup is not None:
+            for port in port_lookup({pid}).get(pid, []):
+                for scheme in ("https", "http"):
+                    endpoints.append(
+                        LocalServerEndpoint(
+                            pid=pid, host="127.0.0.1", port=port, csrf_token=csrf_token, scheme=scheme
+                        )
+                    )
+    return _dedupe_endpoints(endpoints)
 
 
 def _windows_listening_ports_by_pid(target_pids: set[int]) -> dict[int, list[int]]:
@@ -224,7 +329,14 @@ def _windows_process_command_lines(pids: list[int]) -> dict[int, str]:
     """Fetch CommandLine for matched PIDs without flashing a console window."""
     if sys.platform != "win32" or not pids:
         return {}
-    filt = " OR ".join(f"ProcessId={int(p)}" for p in pids)
+    from .agent_detector import read_windows_process_command_lines
+
+    result = read_windows_process_command_lines(pids)
+    missing = [int(p) for p in pids if int(p) not in result]
+    if not missing:
+        return result
+
+    filt = " OR ".join(f"ProcessId={p}" for p in missing)
     script = (
         f"Get-CimInstance Win32_Process -Filter \"{filt}\" "
         "| ForEach-Object { \"$($_.ProcessId)`t$($_.CommandLine)\" }"
@@ -239,10 +351,9 @@ def _windows_process_command_lines(pids: list[int]) -> dict[int, str]:
             creationflags=_CREATE_NO_WINDOW,
         )
     except (OSError, subprocess.SubprocessError):
-        return {}
+        return result
     if proc.returncode != 0:
-        return {}
-    result: dict[int, str] = {}
+        return result
     for line in proc.stdout.splitlines():
         if "\t" not in line:
             continue
@@ -260,14 +371,38 @@ def _discover_windows_servers() -> list[LocalServerEndpoint]:
     from .agent_detector import sample_processes_windows
 
     samples = sample_processes_windows() or []
-    candidates = [(s.pid, s.comm) for s in samples if _is_antigravity_process(s.comm)]
-    if not candidates:
+    if not samples:
         return []
-    candidate_pids = [pid for pid, _ in candidates]
-    cmdlines = _windows_process_command_lines(candidate_pids)
-    tcp_ports = _windows_listening_ports_by_pid(set(candidate_pids))
+    live_processes = {s.pid: (s.comm, s.args) for s in samples}
+    daemon_endpoints = _discover_daemon_file_servers(
+        live_processes,
+        port_lookup=_windows_listening_ports_by_pid,
+    )
+    daemon_pids = {ep.pid for ep in daemon_endpoints}
+
+    candidates = [
+        (s.pid, s.comm, s.args)
+        for s in samples
+        if s.pid not in daemon_pids and _is_antigravity_process(s.comm)
+    ]
+    if not candidates:
+        return daemon_endpoints
+
+    inline_args: dict[int, str] = {}
+    need_cmdline_pids: list[int] = []
+    for pid, comm, args in candidates:
+        if args and args.strip().lower() != comm.strip().lower():
+            inline_args[pid] = args
+        else:
+            need_cmdline_pids.append(pid)
+
+    cmdlines = dict(inline_args)
+    if need_cmdline_pids:
+        cmdlines.update(_windows_process_command_lines(need_cmdline_pids))
+
+    tcp_ports = _windows_listening_ports_by_pid({pid for pid, _, _ in candidates})
     prioritized: list[tuple[int, list[LocalServerEndpoint]]] = []
-    for pid, comm in candidates:
+    for pid, comm, _ in candidates:
         args = cmdlines.get(pid, "")
         if not _is_antigravity_process(comm, args):
             continue
@@ -288,13 +423,41 @@ def _discover_windows_servers() -> list[LocalServerEndpoint]:
         if ep_list:
             prioritized.append((priority, ep_list))
     prioritized.sort(key=lambda item: item[0])
-    endpoints: list[LocalServerEndpoint] = []
+    cli_endpoints: list[LocalServerEndpoint] = []
     for _, ep_list in prioritized:
-        endpoints.extend(ep_list)
-    return endpoints
+        cli_endpoints.extend(ep_list)
+    return _dedupe_endpoints(daemon_endpoints + cli_endpoints)
+
+
+def _macos_listening_ports_by_pid(target_pids: set[int]) -> dict[int, list[int]]:
+    if sys.platform != "darwin" or not target_pids:
+        return {}
+    by_pid: dict[int, list[int]] = {}
+    for pid in sorted(target_pids):
+        try:
+            lsof_proc = subprocess.run(
+                ["lsof", "-nP", "-a", "-p", str(pid), "-iTCP", "-sTCP:LISTEN"],
+                capture_output=True,
+                text=True,
+                timeout=1.5,
+                check=False,
+            )
+            if lsof_proc.returncode == 0:
+                ports: list[int] = []
+                for m in re.finditer(r"(?:127\.0\.0\.1|\[::1\]|\*):(\d+)\s+\(LISTEN\)", lsof_proc.stdout):
+                    p = int(m.group(1))
+                    if 1 <= p <= 65535 and p not in ports:
+                        ports.append(p)
+                if ports:
+                    by_pid[pid] = ports
+        except (OSError, subprocess.SubprocessError):
+            continue
+    return by_pid
 
 
 def _discover_macos_servers() -> list[LocalServerEndpoint]:
+    from .agent_detector import _extract_comm_from_args
+
     try:
         proc = subprocess.run(
             ["ps", "-ww", "-eo", "pid=,args="],
@@ -307,6 +470,7 @@ def _discover_macos_servers() -> list[LocalServerEndpoint]:
         return []
     if proc.returncode != 0:
         return []
+    live_processes: dict[int, tuple[str, str]] = {}
     candidates: list[tuple[int, str, list[int]]] = []
     for line in proc.stdout.splitlines():
         parts = line.strip().split(None, 1)
@@ -317,34 +481,37 @@ def _discover_macos_servers() -> list[LocalServerEndpoint]:
         except ValueError:
             continue
         args = parts[1]
-        comm = args.split(None, 1)[0]
+        comm = _extract_comm_from_args(args)
+        live_processes[pid] = (comm, args)
         if not _is_antigravity_process(comm, args):
             continue
         token, arg_ports = parse_csrf_and_ports_from_args(args)
         if token:
             candidates.append((pid, token, arg_ports))
-    endpoints: list[LocalServerEndpoint] = []
+
+    daemon_endpoints = _discover_daemon_file_servers(
+        live_processes,
+        port_lookup=_macos_listening_ports_by_pid,
+    )
+    daemon_pids = {ep.pid for ep in daemon_endpoints}
+
+    remaining_pids = {pid for pid, _, _ in candidates if pid not in daemon_pids}
+    lsof_ports = _macos_listening_ports_by_pid(remaining_pids) if remaining_pids else {}
+
+    cli_endpoints: list[LocalServerEndpoint] = []
     for pid, token, arg_ports in candidates:
+        if pid in daemon_pids:
+            continue
         ports = list(arg_ports)
-        try:
-            lsof_proc = subprocess.run(
-                ["lsof", "-nP", "-a", "-p", str(pid), "-iTCP", "-sTCP:LISTEN"],
-                capture_output=True,
-                text=True,
-                timeout=1.5,
-                check=False,
-            )
-            if lsof_proc.returncode == 0:
-                for m in re.finditer(r"(?:127\.0\.0\.1|\[::1\]|\*):(\d+)\s+\(LISTEN\)", lsof_proc.stdout):
-                    p = int(m.group(1))
-                    if 1 <= p <= 65535 and p not in ports:
-                        ports.append(p)
-        except (OSError, subprocess.SubprocessError):
-            pass
+        for p in lsof_ports.get(pid, []):
+            if p not in ports:
+                ports.append(p)
         for port in ports:
             for scheme in ("https", "http"):
-                endpoints.append(LocalServerEndpoint(pid=pid, host="127.0.0.1", port=port, csrf_token=token, scheme=scheme))
-    return endpoints
+                cli_endpoints.append(
+                    LocalServerEndpoint(pid=pid, host="127.0.0.1", port=port, csrf_token=token, scheme=scheme)
+                )
+    return _dedupe_endpoints(daemon_endpoints + cli_endpoints)
 
 
 def discover_local_servers() -> list[LocalServerEndpoint]:
@@ -383,6 +550,7 @@ def call_connect_rpc(
             "Content-Type": "application/json",
             "Connect-Protocol-Version": "1",
             "X-Codeium-Csrf-Token": endpoint.csrf_token,
+            "x-antigravity-csrf-token": endpoint.csrf_token,
         },
     )
     context = _loopback_ssl_context() if endpoint.scheme == "https" else None
@@ -457,6 +625,33 @@ def _extract_model_buckets(configs: list[Any]) -> dict[str, tuple[float, datetim
     return buckets
 
 
+def _extract_plan_name(
+    plan_info: dict[str, Any] | None,
+    user_tier: dict[str, Any] | None = None,
+) -> str:
+    if isinstance(user_tier, dict):
+        tier_name = str(user_tier.get("name") or user_tier.get("description") or "").strip()
+        if tier_name:
+            return tier_name[:40]
+    if isinstance(plan_info, dict):
+        raw_name = str(plan_info.get("planName") or plan_info.get("teamsTier") or "").strip()
+        if raw_name:
+            return raw_name[:40]
+    return "Antigravity"
+
+
+def _has_google_one_credits(user_tier: dict[str, Any] | None) -> bool:
+    if not isinstance(user_tier, dict):
+        return False
+    credits = user_tier.get("availableCredits")
+    if not isinstance(credits, list):
+        return False
+    return any(
+        isinstance(item, dict) and str(item.get("creditType") or "").strip().upper() == "GOOGLE_ONE_AI"
+        for item in credits
+    )
+
+
 def _build_windows_from_payload(
     *,
     configs: list[Any],
@@ -465,6 +660,7 @@ def _build_windows_from_payload(
     queried_at: datetime,
     explicit_five_hour: dict[str, Any] | None = None,
     explicit_weekly: dict[str, Any] | None = None,
+    user_tier: dict[str, Any] | None = None,
 ) -> UsageSnapshot | None:
     windows: list[QuotaWindow] = []
     buckets = _extract_model_buckets(configs)
@@ -499,9 +695,14 @@ def _build_windows_from_payload(
         used_p, reset_at = buckets["claude_gpt"]
         windows.append(QuotaWindow(kind="weekly", used_percent=used_p, reset_at=reset_at, label="Claude · GPT"))
 
-    # Third slot: prefer AI Credits if reported, otherwise Gemini Flash bucket
+    # Third slot: prefer AI Credits if reported (unless Google One AI tier supersedes legacy Windsurf fields),
+    # otherwise fall back to Gemini Flash bucket.
     credits_added = False
-    if isinstance(plan_status, dict) and isinstance(plan_info, dict):
+    if (
+        not _has_google_one_credits(user_tier)
+        and isinstance(plan_status, dict)
+        and isinstance(plan_info, dict)
+    ):
         avail = plan_status.get("availablePromptCredits")
         monthly = plan_info.get("monthlyPromptCredits")
         if (
@@ -533,30 +734,179 @@ def _build_windows_from_payload(
     if not windows:
         return None
 
-    plan_name = "Antigravity"
-    if isinstance(plan_info, dict):
-        raw_name = str(plan_info.get("planName") or plan_info.get("teamsTier") or "").strip()
-        if raw_name:
-            plan_name = raw_name[:40]
     return UsageSnapshot(
         plan_type="antigravity_plan",
         queried_at=queried_at,
         windows=tuple(windows),
-        plan_name=plan_name,
+        plan_name=_extract_plan_name(plan_info, user_tier),
+    )
+
+
+def _is_third_party_group(group: dict[str, Any], buckets: list[Any]) -> bool:
+    text = f"{group.get('displayName') or ''} {group.get('description') or ''}".lower()
+    if any(k in text for k in ("claude", "gpt", "sonnet", "opus", "haiku", "o3", "o4")):
+        return True
+    return any(
+        isinstance(b, dict) and str(b.get("bucketId") or "").strip().lower().startswith("3p")
+        for b in buckets
+    )
+
+
+def _bucket_window_kind(bucket: dict[str, Any]) -> str | None:
+    win = str(bucket.get("window") or "").strip().lower()
+    bid = str(bucket.get("bucketId") or "").strip().lower()
+    if win in ("5h", "five_hour", "5_hour") or "5h" in bid:
+        return "five_hour"
+    if win in ("weekly", "week", "7d") or "weekly" in bid:
+        return "weekly"
+    return None
+
+
+def _parse_quota_summary_groups(
+    groups: list[Any],
+    queried_at: datetime,
+    *,
+    plan_info: dict[str, Any] | None = None,
+    user_tier: dict[str, Any] | None = None,
+) -> UsageSnapshot | None:
+    primary_5h: tuple[float, datetime | None] | None = None
+    primary_weekly: tuple[float, datetime | None] | None = None
+    tp_5h: tuple[float, datetime | None] | None = None
+    tp_weekly: tuple[float, datetime | None] | None = None
+    third_party_buckets: list[tuple[float, datetime | None]] = []
+    has_third_party = False
+
+    for group in groups:
+        if not isinstance(group, dict):
+            continue
+        buckets = group.get("buckets")
+        if not isinstance(buckets, list):
+            continue
+        is_3p = _is_third_party_group(group, buckets)
+        if is_3p:
+            has_third_party = True
+        for bucket in buckets:
+            if not isinstance(bucket, dict):
+                continue
+            frac = _parse_fraction(bucket.get("remainingFraction"))
+            if frac is None:
+                continue
+            used_p = round(max(0.0, min(100.0, (1.0 - frac) * 100.0)), 2)
+            reset_at = _parse_reset(bucket.get("resetTime"))
+            kind = _bucket_window_kind(bucket)
+            if is_3p:
+                third_party_buckets.append((used_p, reset_at))
+                if kind == "five_hour" and (tp_5h is None or used_p > tp_5h[0]):
+                    tp_5h = (used_p, reset_at)
+                elif kind == "weekly" and (tp_weekly is None or used_p > tp_weekly[0]):
+                    tp_weekly = (used_p, reset_at)
+            else:
+                if kind == "five_hour" and (primary_5h is None or used_p > primary_5h[0]):
+                    primary_5h = (used_p, reset_at)
+                elif kind == "weekly" and (primary_weekly is None or used_p > primary_weekly[0]):
+                    primary_weekly = (used_p, reset_at)
+
+    windows: list[QuotaWindow] = []
+    if primary_5h is not None or primary_weekly is not None:
+        if primary_5h is not None:
+            windows.append(
+                QuotaWindow(
+                    kind="five_hour",
+                    used_percent=primary_5h[0],
+                    reset_at=primary_5h[1],
+                    label="Gemini 5 小时" if has_third_party else "5 小时",
+                )
+            )
+        if primary_weekly is not None:
+            windows.append(
+                QuotaWindow(
+                    kind="weekly",
+                    used_percent=primary_weekly[0],
+                    reset_at=primary_weekly[1],
+                    label="Gemini 每周" if has_third_party else "每周",
+                )
+            )
+        if third_party_buckets:
+            tightest_3p = max(
+                third_party_buckets, key=lambda item: (item[0], 1 if item[1] is not None else 0)
+            )
+            windows.append(
+                QuotaWindow(
+                    kind="monthly",
+                    used_percent=tightest_3p[0],
+                    reset_at=tightest_3p[1],
+                    label="Claude · GPT",
+                )
+            )
+    elif third_party_buckets:
+        if tp_5h is not None:
+            windows.append(
+                QuotaWindow(
+                    kind="five_hour",
+                    used_percent=tp_5h[0],
+                    reset_at=tp_5h[1],
+                    label="Claude · GPT 5 小时",
+                )
+            )
+        if tp_weekly is not None:
+            windows.append(
+                QuotaWindow(
+                    kind="weekly",
+                    used_percent=tp_weekly[0],
+                    reset_at=tp_weekly[1],
+                    label="Claude · GPT 每周",
+                )
+            )
+        if not windows:
+            tightest_3p = max(
+                third_party_buckets, key=lambda item: (item[0], 1 if item[1] is not None else 0)
+            )
+            windows.append(
+                QuotaWindow(
+                    kind="monthly",
+                    used_percent=tightest_3p[0],
+                    reset_at=tightest_3p[1],
+                    label="Claude · GPT",
+                )
+            )
+
+    if not windows:
+        return None
+    return UsageSnapshot(
+        plan_type="antigravity_plan",
+        queried_at=queried_at,
+        windows=tuple(windows),
+        plan_name=_extract_plan_name(plan_info, user_tier),
     )
 
 
 def parse_antigravity_quota_summary(payload: dict[str, Any], queried_at: datetime) -> UsageSnapshot | None:
     if not isinstance(payload, dict):
         return None
-    summary = payload.get("quotaSummary") if isinstance(payload.get("quotaSummary"), dict) else payload
+    if isinstance(payload.get("response"), dict):
+        summary = payload["response"]
+    elif isinstance(payload.get("quotaSummary"), dict):
+        summary = payload["quotaSummary"]
+    else:
+        summary = payload
+    plan_status = summary.get("planStatus") if isinstance(summary.get("planStatus"), dict) else None
+    plan_info = summary.get("planInfo") if isinstance(summary.get("planInfo"), dict) else None
+    user_tier = summary.get("userTier") if isinstance(summary.get("userTier"), dict) else None
+    groups = summary.get("groups")
+    if isinstance(groups, list):
+        grouped_snap = _parse_quota_summary_groups(
+            groups,
+            queried_at,
+            plan_info=plan_info,
+            user_tier=user_tier,
+        )
+        if grouped_snap is not None:
+            return grouped_snap
     configs = summary.get("clientModelConfigs")
     if not isinstance(configs, list):
         configs = summary.get("modelQuotas") if isinstance(summary.get("modelQuotas"), list) else []
     five_h = summary.get("fiveHourQuota") if isinstance(summary.get("fiveHourQuota"), dict) else None
     weekly = summary.get("weeklyQuota") if isinstance(summary.get("weeklyQuota"), dict) else None
-    plan_status = summary.get("planStatus") if isinstance(summary.get("planStatus"), dict) else None
-    plan_info = summary.get("planInfo") if isinstance(summary.get("planInfo"), dict) else None
     return _build_windows_from_payload(
         configs=configs,
         plan_status=plan_status,
@@ -564,6 +914,7 @@ def parse_antigravity_quota_summary(payload: dict[str, Any], queried_at: datetim
         queried_at=queried_at,
         explicit_five_hour=five_h,
         explicit_weekly=weekly,
+        user_tier=user_tier,
     )
 
 
@@ -579,11 +930,13 @@ def parse_antigravity_user_status(payload: dict[str, Any], queried_at: datetime)
     plan_info = plan_status.get("planInfo") if isinstance(plan_status, dict) and isinstance(plan_status.get("planInfo"), dict) else None
     if plan_info is None and isinstance(user_status.get("planInfo"), dict):
         plan_info = user_status.get("planInfo")
+    user_tier = user_status.get("userTier") if isinstance(user_status.get("userTier"), dict) else None
     return _build_windows_from_payload(
         configs=configs,
         plan_status=plan_status,
         plan_info=plan_info,
         queried_at=queried_at,
+        user_tier=user_tier,
     )
 
 

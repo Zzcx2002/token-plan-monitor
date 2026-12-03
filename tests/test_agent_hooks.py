@@ -426,6 +426,15 @@ def test_antigravity_native_hooks_install_and_cli_emits_empty_json(tmp_path, cap
     saved = json.loads(hooks_path.read_text(encoding="utf-8"))
     assert "my-custom-hook" in saved
     assert ANTIGRAVITY_HOOK_GROUP in saved
+    agy_group = saved[ANTIGRAVITY_HOOK_GROUP]
+    assert agy_group["PreInvocation"][0]["type"] == "command"
+    assert "hooks" not in agy_group["PreInvocation"][0]
+    assert agy_group["Stop"][0]["type"] == "command"
+    assert "hooks" not in agy_group["Stop"][0]
+    assert agy_group["PreToolUse"][0]["matcher"] == ".*"
+    assert agy_group["PreToolUse"][0]["hooks"][0]["type"] == "command"
+    assert agy_group["PostToolUse"][0]["matcher"] == ".*"
+    assert agy_group["PostToolUse"][0]["hooks"][0]["type"] == "command"
 
     parsed = parse_antigravity_hook_event(
         json.dumps({

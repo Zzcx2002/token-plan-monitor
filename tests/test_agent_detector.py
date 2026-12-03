@@ -217,3 +217,38 @@ def test_tracker_promotes_explicit_headless_child_cli_as_subagent():
     assert by_sub_agent["claude_code"].parent_session_id == "pid:600"
     assert by_sub_agent["claude_code"].subagent_type == "CLI"
     assert by_sub_agent["codex"].parent_session_id == "pid:700"
+
+
+def test_antigravity_windows_language_server_match_and_renderer_exclusion():
+    ls_sample = ProcessSample(
+        109232,
+        109776,
+        6.0,
+        "language_server.exe",
+        r"C:\Users\demo\AppData\Local\Programs\antigravity\resources\bin\language_server.exe --standalone --override_ide_name antigravity",
+    )
+    renderer_sample = ProcessSample(
+        102296,
+        109776,
+        25.0,
+        "Antigravity.exe",
+        r"C:\Users\demo\AppData\Local\Programs\antigravity\Antigravity.exe --type=renderer",
+    )
+    matched_ls = match_process(ls_sample, AGENT_CATALOG, ())
+    assert matched_ls is not None
+    assert matched_ls[0] == "antigravity"
+    assert matched_ls[2] == 4.0
+    assert match_process(renderer_sample, AGENT_CATALOG, ()) is None
+
+
+def test_read_windows_process_command_lines_does_not_mutate_cpu_estimator():
+    import sys
+    from token_plan_monitor.agent_detector import read_windows_process_command_lines, _WINDOWS_CPU_ESTIMATOR
+
+    if sys.platform != "win32":
+        return
+    import os
+    before = dict(_WINDOWS_CPU_ESTIMATOR._prev)
+    res = read_windows_process_command_lines([os.getpid()])
+    assert os.getpid() in res
+    assert dict(_WINDOWS_CPU_ESTIMATOR._prev) == before

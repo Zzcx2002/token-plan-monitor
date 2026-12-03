@@ -79,18 +79,15 @@ def apply_antigravity_hook_install(
     merged = dict(document or {})
     group: dict[str, Any] = {}
     for event_name, use_matcher in ANTIGRAVITY_HOOK_EVENTS:
-        entry: dict[str, Any] = {
-            "hooks": [
-                {
-                    "type": "command",
-                    "command": f"{command} --event {event_name}",
-                    "timeout": 5,
-                }
-            ]
+        handler = {
+            "type": "command",
+            "command": f"{command} --event {event_name}",
+            "timeout": 5,
         }
         if use_matcher:
-            entry["matcher"] = ".*"
-        group[event_name] = [entry]
+            group[event_name] = [{"matcher": ".*", "hooks": [handler]}]
+        else:
+            group[event_name] = [handler]
     merged[ANTIGRAVITY_HOOK_GROUP] = group
     backup = backup_file(hooks_path, clock())
     hooks_path.parent.mkdir(parents=True, exist_ok=True)

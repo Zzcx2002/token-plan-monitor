@@ -229,6 +229,7 @@ def _read_windows_process_details(
     *,
     fetch_cmdline: bool,
     now_mono: float,
+    sample_cpu: bool = True,
 ) -> tuple[float, str | None]:
     """Query Windows CPU% and optional command line for one process handle."""
     PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
@@ -241,16 +242,17 @@ def _read_windows_process_details(
     cpu_pct = 0.0
     cmdline: str | None = None
     try:
-        ct = wintypes.FILETIME()
-        et = wintypes.FILETIME()
-        kt = wintypes.FILETIME()
-        ut = wintypes.FILETIME()
-        if kernel32.GetProcessTimes(
-            handle, ctypes.byref(ct), ctypes.byref(et), ctypes.byref(kt), ctypes.byref(ut)
-        ):
-            k_100ns = (kt.dwHighDateTime << 32) | kt.dwLowDateTime
-            u_100ns = (ut.dwHighDateTime << 32) | ut.dwLowDateTime
-            cpu_pct = _WINDOWS_CPU_ESTIMATOR.update(pid, k_100ns + u_100ns, now_mono)
+        if sample_cpu:
+            ct = wintypes.FILETIME()
+            et = wintypes.FILETIME()
+            kt = wintypes.FILETIME()
+            ut = wintypes.FILETIME()
+            if kernel32.GetProcessTimes(
+                handle, ctypes.byref(ct), ctypes.byref(et), ctypes.byref(kt), ctypes.byref(ut)
+            ):
+                k_100ns = (kt.dwHighDateTime << 32) | kt.dwLowDateTime
+                u_100ns = (ut.dwHighDateTime << 32) | ut.dwLowDateTime
+                cpu_pct = _WINDOWS_CPU_ESTIMATOR.update(pid, k_100ns + u_100ns, now_mono)
 
         if fetch_cmdline and ntdll is not None:
             needed = wintypes.ULONG(0)
@@ -308,7 +310,7 @@ def sample_processes_windows() -> list[ProcessSample] | None:
                         kernel32,
                         ntdll,
                         pid,
-                        fetch_cmdline=(norm in _INTERPRETER_NAMES),
+                        fetch_cmdline=True,
                         now_mono=now_mono,
                     )
                     if cmdline:
@@ -327,6 +329,31 @@ def sample_processes_windows() -> list[ProcessSample] | None:
         kernel32.CloseHandle(handle)
         _WINDOWS_CPU_ESTIMATOR.prune(alive_pids)
     return samples
+
+
+def read_windows_process_command_lines(pids: Iterable[int]) -> dict[int, str]:
+    """Read command lines for specific Windows PIDs without mutating CPU baselines."""
+    if sys.platform != "win32":
+        return {}
+    clean_pids = list(dict.fromkeys(
+        int(p) for p in pids if not isinstance(p, bool) and isinstance(p, int) and p > 0
+    ))
+    if not clean_pids:
+        return {}
+    kernel32, ntdll = _get_win32_process_apis()
+    result: dict[int, str] = {}
+    for pid in clean_pids:
+        _, cmdline = _read_windows_process_details(
+            kernel32,
+            ntdll,
+            pid,
+            fetch_cmdline=True,
+            now_mono=0.0,
+            sample_cpu=False,
+        )
+        if cmdline and cmdline.strip():
+            result[pid] = cmdline.strip()
+    return result
 
 
 def sample_processes(platform: str | None = None) -> list[ProcessSample] | None:
