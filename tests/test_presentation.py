@@ -369,3 +369,30 @@ def test_reset_countdown_and_detail_caption_omit_filler():
     assert not card_shows_updated(with_reset, display)
     stale = replace(with_reset, status="stale")
     assert card_shows_updated(stale, quota_display(stale, now))
+
+
+def test_quota_window_custom_label_roundtrip_and_display():
+    from token_plan_monitor.presentation import menu_window_line, window_label
+
+    win_custom = QuotaWindow("five_hour", 30.0, label="Gemini 主模型")
+    assert window_label(win_custom) == "Gemini 主模型"
+    restored = QuotaWindow.from_dict(win_custom.to_dict())
+    assert restored.label == "Gemini 主模型"
+
+    win_default = QuotaWindow("five_hour", 30.0)
+    assert "label" not in win_default.to_dict()
+    assert window_label(win_default) == "5 小时"
+
+    reading = quota_display(
+        MonitorViewState(
+            status="ok",
+            snapshot=UsageSnapshot(
+                "antigravity_plan",
+                datetime(2026, 12, 3, 7, 0, tzinfo=UTC),
+                (win_custom,),
+            ),
+            provider="antigravity",
+        ),
+        datetime(2026, 12, 3, 7, 0, tzinfo=UTC),
+    ).readings[0]
+    assert menu_window_line(reading).startswith("Gemini 主模型：剩余 70.0%")

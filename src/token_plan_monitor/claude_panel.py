@@ -5,7 +5,7 @@ from tkinter import ttk
 from typing import TYPE_CHECKING
 
 from . import claude_code
-from .metered_log_reader import CLAUDE_LOG_ACCOUNT_ID, CODEX_LOG_ACCOUNT_ID
+from .metered_log_reader import LOCAL_LOG_ACCOUNT_IDS
 from .models import ClaudeProviderPrefs
 from .providers import get_provider
 from .ui_graphics import dpi_scale
@@ -193,7 +193,7 @@ class ClaudePanel:
         routed_accounts = (
             [
                 a for a in metered_state.accounts
-                if a.config.account_id not in (CLAUDE_LOG_ACCOUNT_ID, CODEX_LOG_ACCOUNT_ID)
+                if a.config.account_id not in LOCAL_LOG_ACCOUNT_IDS
             ]
             if metered_state is not None
             else []
@@ -241,7 +241,7 @@ class ClaudePanel:
             return
         candidates = [
             a for a in state.accounts
-            if a.config.account_id not in (CLAUDE_LOG_ACCOUNT_ID, CODEX_LOG_ACCOUNT_ID)
+            if a.config.account_id not in LOCAL_LOG_ACCOUNT_IDS
         ]
         if not candidates:
             self.dialog._claude_feedback("当前没有可用于代理路由的按量账号", "error")

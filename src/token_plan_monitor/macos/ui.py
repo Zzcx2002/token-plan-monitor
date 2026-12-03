@@ -465,6 +465,8 @@ class MonitorUI(
                     "open-agents-settings": lambda: self.open_settings("agents"),
                     "install-claude-hook": self.install_claude_hook_action,
                     "remove-claude-hook": self.remove_claude_hook_action,
+                    "install-antigravity-hook": self.install_antigravity_hook_action,
+                    "remove-antigravity-hook": self.remove_antigravity_hook_action,
                     "copy-agent-hook": self.copy_agent_hook_action,
                     "floating-mode": lambda: self.set_desktop_mode(False),
                     "desktop-mode": lambda: self.set_desktop_mode(True),

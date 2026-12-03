@@ -33,6 +33,86 @@ CLAUDE_HOOK_EVENTS: tuple[tuple[str, bool], ...] = (
     ("SessionEnd", False),
 )
 
+ANTIGRAVITY_HOOK_EVENTS: tuple[tuple[str, bool], ...] = (
+    ("PreInvocation", False),
+    ("PreToolUse", True),
+    ("PostToolUse", True),
+    ("Stop", False),
+)
+ANTIGRAVITY_HOOK_GROUP = CLAUDE_HOOK_MARKER
+
+
+def antigravity_hooks_path() -> Path:
+    return Path.home() / ".gemini" / "config" / "hooks.json"
+
+
+def inspect_antigravity_hooks(hooks_path: Path) -> bool:
+    """Return True if our hook group exists in ``hooks_path``."""
+    try:
+        document, _, _ = read_document_version(hooks_path)
+    except ClaudeConfigError:
+        return False
+    if not document:
+        return False
+    group = document.get(ANTIGRAVITY_HOOK_GROUP)
+    return isinstance(group, dict) and bool(group)
+
+
+def plan_antigravity_hook_install(hooks_path: Path, command: str) -> list[str]:
+    events = "、".join(name for name, _ in ANTIGRAVITY_HOOK_EVENTS)
+    return [
+        f"写入目标：{hooks_path}",
+        f"将注册以下 Antigravity Hook 事件：{events}",
+        f"执行命令：{command}",
+        "仅记录会话阶段与工具名，始终返回 {} 放行工具调用；写入前自动备份",
+    ]
+
+
+def apply_antigravity_hook_install(
+    hooks_path: Path,
+    command: str,
+    *,
+    clock: Callable[[], float] = time.time,
+) -> Path | None:
+    """Safely merge ``ANTIGRAVITY_HOOK_GROUP`` into ``~/.gemini/config/hooks.json``."""
+    document, _, _ = read_document_version(hooks_path)
+    merged = dict(document or {})
+    group: dict[str, Any] = {}
+    for event_name, use_matcher in ANTIGRAVITY_HOOK_EVENTS:
+        entry: dict[str, Any] = {
+            "hooks": [
+                {
+                    "type": "command",
+                    "command": f"{command} --event {event_name}",
+                    "timeout": 5,
+                }
+            ]
+        }
+        if use_matcher:
+            entry["matcher"] = ".*"
+        group[event_name] = [entry]
+    merged[ANTIGRAVITY_HOOK_GROUP] = group
+    backup = backup_file(hooks_path, clock())
+    hooks_path.parent.mkdir(parents=True, exist_ok=True)
+    write_document_atomic(hooks_path, merged)
+    return backup
+
+
+def remove_antigravity_hook_install(
+    hooks_path: Path,
+    *,
+    clock: Callable[[], float] = time.time,
+) -> Path | None:
+    """Remove only ``ANTIGRAVITY_HOOK_GROUP`` from ``hooks_path``, keeping user hooks."""
+    document, _, _ = read_document_version(hooks_path)
+    if not document or ANTIGRAVITY_HOOK_GROUP not in document:
+        return None
+    merged = dict(document)
+    merged.pop(ANTIGRAVITY_HOOK_GROUP, None)
+    backup = backup_file(hooks_path, clock())
+    write_document_atomic(hooks_path, merged)
+    return backup
+
 
 def _is_our_hook_item(item: Any) -> bool:
     if not isinstance(item, dict):

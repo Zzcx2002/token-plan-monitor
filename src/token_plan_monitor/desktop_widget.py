@@ -33,10 +33,11 @@ from .presentation import (
     hover_summary,
     menu_lines,
     quota_display,
+    window_label,
 )
 from .storage import Storage
 from .ui_graphics import (
-    RoundedPanel, apply_window_effects, dpi_scale, install_window_effects,
+    RoundedPanel, apply_window_effects, dpi_scale, hide_from_taskbar, install_window_effects,
     pill_photo, progress_bar_image, quota_ring_image, rounded_photo, set_rounded_region,
 )
 from .window_geometry import WindowGeometry
@@ -413,7 +414,7 @@ class QuotaCard(tk.Canvas):
             self._draw_bento_slot(x, slot_top, x + column_width, slot_bottom, active=(row.kind == lowest_kind))
             inner_x = x + 8 * s
             inner_w = max(1.0, column_width - 16 * s)
-            label=WINDOW_LABELS[row.kind]
+            label = window_label(row)
             value_color = c["text"] if row.tone == "neutral" else c[row.tone]
             remaining = self._animated_values.get(row.kind, display_remaining(row.window))
             headroom = headroom_for_reading(row, state.alert_threshold_percent)
@@ -508,7 +509,7 @@ class QuotaCard(tk.Canvas):
             image = ImageTk.PhotoImage(arc, master=self)
             self._progress_images.append(image)
             self.create_image(x, ring_top, image=image, anchor="n", tags=("quota-ring", row.kind))
-            self.create_text(x, ring_top - RING_GAP*s, text=WINDOW_LABELS[row.kind],
+            self.create_text(x, ring_top - RING_GAP*s, text=window_label(row),
                              font=self.ring_period_font, fill=colors["muted"])
             number, unit = (row.value[:-1], "%") if row.value.endswith("%") else (row.value, "")
             number_width = number_font.measure(number)
@@ -580,6 +581,7 @@ class DesktopWidget:
         self.window.title("火山方舟桌面容量")
         self.window._shadow_opacity = shadow_opacity
         self.window.overrideredirect(True)
+        hide_from_taskbar(self.window)
         self.window.resizable(False, False)
         self.window.configure(background=colors["surface"])
         self.window.attributes("-topmost", self._preferences.topmost)
@@ -836,6 +838,7 @@ class DesktopWidget:
             hover.withdraw()
             hover.title("火山方舟容量摘要")
             hover.overrideredirect(True)
+            hide_from_taskbar(hover)
             hover.attributes("-topmost", True)
             hover.configure(background=self.colors["surface"])
             install_window_effects(hover, self.colors["surface"], round(16*dpi_scale(hover)))

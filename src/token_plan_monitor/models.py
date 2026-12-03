@@ -19,11 +19,16 @@ WINDOW_ORDER = ("five_hour", "weekly", "monthly")
 
 PROVIDER_VOLCENGINE = "volcengine"
 PROVIDER_BAILIAN = "bailian"
-PROVIDER_IDS = (PROVIDER_VOLCENGINE, PROVIDER_BAILIAN)
-PROVIDER_LABELS = {PROVIDER_VOLCENGINE: "火山方舟", PROVIDER_BAILIAN: "阿里云百炼"}
+PROVIDER_ANTIGRAVITY = "antigravity"
+PROVIDER_IDS = (PROVIDER_VOLCENGINE, PROVIDER_BAILIAN, PROVIDER_ANTIGRAVITY)
+PROVIDER_LABELS = {
+    PROVIDER_VOLCENGINE: "火山方舟",
+    PROVIDER_BAILIAN: "阿里云百炼",
+    PROVIDER_ANTIGRAVITY: "Antigravity（本地）",
+}
 DEFAULT_PROVIDER = PROVIDER_VOLCENGINE
 DEFAULT_REGION = "cn-beijing"
-PLAN_TYPES = ("agent_plan", "coding_plan", "token_plan")
+PLAN_TYPES = ("agent_plan", "coding_plan", "token_plan", "antigravity_plan")
 
 # Regions each provider's control plane actually serves. None accepts any
 # well-formed region. Kept here so Settings can validate without importing the
@@ -31,6 +36,7 @@ PLAN_TYPES = ("agent_plan", "coding_plan", "token_plan")
 PROVIDER_REGIONS: dict[str, tuple[str, ...] | None] = {
     PROVIDER_VOLCENGINE: None,
     PROVIDER_BAILIAN: ("cn-beijing",),
+    PROVIDER_ANTIGRAVITY: ("local",),
 }
 
 #: A model id safe to write into Claude Code config: the character set the
@@ -311,6 +317,8 @@ def validate_region(provider: str, region: Any) -> str:
     if not isinstance(region, str):
         raise ConfigurationError("Region 必须是字符串")
     normalized = region.strip()
+    if provider == PROVIDER_ANTIGRAVITY and normalized == "local":
+        return normalized
     if REGION_PATTERN.fullmatch(normalized) is None:
         raise ConfigurationError("Region 格式无效，例如 cn-beijing")
     # .get, not [...]: this is public now, and an unknown provider id must raise
@@ -451,6 +459,7 @@ class QuotaWindow:
     reset_at: datetime | None = None
     quota: float | None = None
     used: float | None = None
+    label: str | None = None
 
     def __post_init__(self) -> None:
         if self.kind not in WINDOW_ORDER:
@@ -460,6 +469,9 @@ class QuotaWindow:
             raise ValueError("Quota values must be finite")
         if self.reset_at is not None and self.reset_at.tzinfo is None:
             raise ValueError("Reset time must be timezone-aware")
+        if self.label is not None:
+            cleaned = _CONTROL_CHARS.sub(" ", str(self.label)).strip()[:32]
+            object.__setattr__(self, "label", cleaned or None)
 
     @property
     def remaining_percent(self) -> float:
@@ -472,24 +484,30 @@ class QuotaWindow:
         return self.quota - self.used
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        data: dict[str, Any] = {
             "kind": self.kind,
             "used_percent": self.used_percent,
             "reset_at": datetime_to_iso(self.reset_at),
             "quota": self.quota,
             "used": self.used,
         }
+        if self.label is not None:
+            data["label"] = self.label
+        return data
 
     @classmethod
     def from_dict(cls, value: Any) -> QuotaWindow:
         if not isinstance(value, dict):
             raise ValueError("Quota window must be an object")
+        raw_label = value.get("label")
+        label = raw_label.strip() if isinstance(raw_label, str) and raw_label.strip() else None
         return cls(
             kind=value["kind"],
             used_percent=_cache_number(value["used_percent"]),
             reset_at=datetime_from_iso(value.get("reset_at")),
             quota=_optional_cache_number(value.get("quota")),
             used=_optional_cache_number(value.get("used")),
+            label=label,
         )
 
 

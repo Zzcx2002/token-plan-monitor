@@ -403,3 +403,50 @@ def test_agent_hooks_hot_path_does_not_import_claude_code() -> None:
         check=False,
     )
     assert proc.returncode == 0, proc.stderr or proc.stdout
+
+
+def test_antigravity_native_hooks_install_and_cli_emits_empty_json(tmp_path, capsys):
+    from token_plan_monitor.agent_hook_install import (
+        ANTIGRAVITY_HOOK_GROUP,
+        apply_antigravity_hook_install,
+        inspect_antigravity_hooks,
+        remove_antigravity_hook_install,
+    )
+    from token_plan_monitor.agent_hooks import parse_antigravity_hook_event
+
+    hooks_path = tmp_path / "hooks.json"
+    hooks_path.write_text(
+        json.dumps({"my-custom-hook": {"PreToolUse": [{"matcher": "run_command", "hooks": []}]}}),
+        encoding="utf-8",
+    )
+    assert inspect_antigravity_hooks(hooks_path) is False
+
+    apply_antigravity_hook_install(hooks_path, "token-plan-monitor agent-hook --agent antigravity", clock=lambda: 100.0)
+    assert inspect_antigravity_hooks(hooks_path) is True
+    saved = json.loads(hooks_path.read_text(encoding="utf-8"))
+    assert "my-custom-hook" in saved
+    assert ANTIGRAVITY_HOOK_GROUP in saved
+
+    parsed = parse_antigravity_hook_event(
+        json.dumps({
+            "hookEventName": "PreToolUse",
+            "conversationId": "conv-abc",
+            "toolCall": {"name": "read_file", "args": {"Path": "/secret"}},
+        })
+    )
+    assert parsed.phase == "running"
+    assert parsed.detail == "执行 read_file"
+    assert parsed.session_id == "conv-abc"
+
+    rc = handle_hook_cli(
+        ["--agent", "antigravity", "--data-dir", str(tmp_path)],
+        stdin_text=json.dumps({"hookEventName": "Stop", "conversationId": "conv-abc"}),
+    )
+    assert rc == 0
+    captured = capsys.readouterr()
+    assert captured.out.strip() == "{}"
+
+    remove_antigravity_hook_install(hooks_path, clock=lambda: 200.0)
+    assert inspect_antigravity_hooks(hooks_path) is False
+    after = json.loads(hooks_path.read_text(encoding="utf-8"))
+    assert "my-custom-hook" in after

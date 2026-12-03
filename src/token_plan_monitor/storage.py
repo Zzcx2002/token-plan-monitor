@@ -367,6 +367,8 @@ class Storage(MeteredStorageMixin):
             raise CacheError(f"无法写入用量历史：{path.name}") from exc
 
     def load_credentials(self, provider: str = DEFAULT_PROVIDER) -> Credentials | None:
+        if get_provider(provider).auth_mode == "local_ls":
+            return None
         ak_name, sk_name = self._credential_entries(provider)
         try:
             if sys.platform == "darwin":
@@ -383,9 +385,11 @@ class Storage(MeteredStorageMixin):
         return Credentials(access_key_id=ak, secret_access_key=sk)
 
     def save_credentials(
-        self, credentials: Credentials, provider: str = DEFAULT_PROVIDER
+        self, credentials: Credentials | None, provider: str = DEFAULT_PROVIDER
     ) -> None:
         """Commit a macOS pair as one vault item, with read-only legacy fallback."""
+        if get_provider(provider).auth_mode == "local_ls" or credentials is None:
+            return
         ak_name, sk_name = self._credential_entries(provider)
         try:
             if sys.platform == "darwin":

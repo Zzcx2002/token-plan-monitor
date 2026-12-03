@@ -4,6 +4,7 @@ import json
 from decimal import Decimal
 
 from token_plan_monitor.metered_log_reader import (
+    ANTIGRAVITY_LOG_ACCOUNT_ID,
     CLAUDE_LOG_ACCOUNT_ID,
     CODEX_LOG_ACCOUNT_ID,
     MeteredLogReader,
@@ -63,7 +64,11 @@ def test_incremental_claude_and_codex_log_parsing(tmp_path):
     ]
     x_file.write_text("\n".join(x_rows) + "\n", encoding="utf-8")
 
-    reader = MeteredLogReader(claude_root=tmp_path / "claude", codex_root=tmp_path / "codex")
+    reader = MeteredLogReader(
+        claude_root=tmp_path / "claude",
+        codex_root=tmp_path / "codex",
+        antigravity_root=tmp_path / "agy",
+    )
     cfg = MeteredLogReaderConfig(enabled=True, claude_enabled=True, codex_enabled=True)
 
     events1 = reader.poll(cfg)
@@ -120,13 +125,23 @@ def test_log_reader_cursor_persistence_and_oversized_line_recovery(tmp_path, mon
     log_file.write_text(line1 + "\n", encoding="utf-8")
 
     cfg = MeteredLogReaderConfig(enabled=True, claude_enabled=True, codex_enabled=False)
-    reader1 = MeteredLogReader(claude_root=tmp_path / "claude", codex_root=tmp_path / "codex", cursor_path=cursor_file)
+    reader1 = MeteredLogReader(
+        claude_root=tmp_path / "claude",
+        codex_root=tmp_path / "codex",
+        antigravity_root=tmp_path / "agy",
+        cursor_path=cursor_file,
+    )
     evs1 = reader1.poll(cfg)
     assert len(evs1) == 1
     assert cursor_file.is_file()
 
     # Restarted reader loading persisted cursors must NOT re-read line1
-    reader2 = MeteredLogReader(claude_root=tmp_path / "claude", codex_root=tmp_path / "codex", cursor_path=cursor_file)
+    reader2 = MeteredLogReader(
+        claude_root=tmp_path / "claude",
+        codex_root=tmp_path / "codex",
+        antigravity_root=tmp_path / "agy",
+        cursor_path=cursor_file,
+    )
     assert reader2.poll(cfg) == []
 
     # Now test oversized line recovery (> MAX_READ_BYTES_PER_FILE) followed by a normal line
@@ -185,7 +200,11 @@ def test_codex_turn_context_model_and_duplicate_total_suppression(tmp_path):
         ),
     ]
     x_file.write_text("\n".join(rows) + "\n", encoding="utf-8")
-    reader = MeteredLogReader(claude_root=tmp_path / "claude", codex_root=tmp_path / "codex")
+    reader = MeteredLogReader(
+        claude_root=tmp_path / "claude",
+        codex_root=tmp_path / "codex",
+        antigravity_root=tmp_path / "agy",
+    )
     cfg = MeteredLogReaderConfig(enabled=True, claude_enabled=False, codex_enabled=True)
     evs = reader.poll(cfg)
     assert len(evs) == 1
@@ -234,3 +253,59 @@ def test_metered_storage_prunes_expired_months_and_avoids_4mb_rescan(tmp_path, m
 
     storage._prune_expired_event_files(events_dir, datetime(2026, 12, 1, tzinfo=UTC))
     assert not old_file.exists()
+
+
+def test_antigravity_transcript_parsing_and_reference_cost(tmp_path):
+    conv_dir = tmp_path / "brain" / "conv-123" / ".system_generated" / "logs"
+    conv_dir.mkdir(parents=True)
+    transcript = conv_dir / "transcript.jsonl"
+    full_transcript = conv_dir / "transcript_full.jsonl"
+
+    rows = [
+        json.dumps({"step_index": 0, "type": "USER_INPUT", "status": "DONE", "content": "SECRET_PROMPT"}),
+        json.dumps({
+            "step_index": 1,
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "created_at": "2026-12-03T07:11:18Z",
+            "model": "gemini-4-neon-high",
+            "input_tokens": 1000000,
+            "cache_read_tokens": 1000000,
+            "output_tokens": 100000,
+            "thinking": "PRIVATE_THOUGHT",
+        }),
+    ]
+    transcript.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    # transcript_full.jsonl must be ignored to prevent double counting
+    full_transcript.write_text("\n".join(rows) + "\n", encoding="utf-8")
+
+    reader = MeteredLogReader(
+        claude_root=tmp_path / "claude",
+        codex_root=tmp_path / "codex",
+        antigravity_root=tmp_path / "brain",
+    )
+    cfg = MeteredLogReaderConfig(enabled=True, claude_enabled=False, codex_enabled=False, antigravity_enabled=True)
+    evs = reader.poll(cfg)
+    assert len(evs) == 1
+    ev = evs[0]
+    assert ev.account_id == ANTIGRAVITY_LOG_ACCOUNT_ID
+    assert ev.model == "gemini-4-neon-high"
+    assert ev.usage.input_tokens == 1000000
+    assert ev.usage.cache_read_tokens == 1000000
+    assert ev.usage.output_tokens == 100000
+    assert ev.currency == "USD"
+    # $3.00 input + $0.15 cache_read + $1.50 output = $4.65
+    assert ev.estimated_cost == Decimal("4.650000")
+    assert "SECRET_PROMPT" not in ev.to_line()
+    assert "PRIVATE_THOUGHT" not in ev.to_line()
+
+    # Incremental poll with no new lines returns []
+    assert reader.poll(cfg) == []
+
+    # Disabled toggle skips scanning
+    cfg_off = MeteredLogReaderConfig(enabled=True, claude_enabled=False, codex_enabled=False, antigravity_enabled=False)
+    (conv_dir.parent.parent.parent / "conv-456" / ".system_generated" / "logs").mkdir(parents=True)
+    (conv_dir.parent.parent.parent / "conv-456" / ".system_generated" / "logs" / "transcript.jsonl").write_text(
+        rows[1] + "\n", encoding="utf-8"
+    )
+    assert reader.poll(cfg_off) == []

@@ -13,10 +13,10 @@ import Foundation as F
 
 from .. import claude_code
 from ..claude_code import ClaudeConfigError
-from ..metered_log_reader import CLAUDE_LOG_ACCOUNT_ID, CODEX_LOG_ACCOUNT_ID
+from ..metered_log_reader import LOCAL_LOG_ACCOUNT_IDS
 from ..model_catalog import catalog_origin, merge_model_options, official_catalog
 from ..models import ClaudeProviderPrefs, QueryError
-from ..providers import get_provider
+from ..providers import CLAUDE_PROVIDERS, get_provider
 from . import motion as M
 from . import theme as T
 from .layout import (
@@ -138,7 +138,8 @@ class ClaudeSettingsMixin:
         row_top = card_start + T.CARD_PAD
         region_width = 132
         y, self.claude_provider_popup = self.settings_provider_popup(
-            body, field_width - region_width - T.GUTTER, provider, "服务商", "claude-provider", row_top)
+            body, field_width - region_width - T.GUTTER, provider, "服务商", "claude-provider", row_top,
+            providers=CLAUDE_PROVIDERS)
         region_bottom, self.fields["claude_region"], self.field_wells["claude_region"] = form_row(
             body, "地域（Region）", region, False, row_top, region_width,
             x=width - T.PAGE_INSET - region_width, autoresize=A.NSViewMinXMargin)
@@ -193,7 +194,7 @@ class ClaudeSettingsMixin:
             return
         real_accounts = [
             a for a in state.accounts
-            if a.config.account_id not in (CLAUDE_LOG_ACCOUNT_ID, CODEX_LOG_ACCOUNT_ID)
+            if a.config.account_id not in LOCAL_LOG_ACCOUNT_IDS
         ]
         if not real_accounts:
             self.show_form_message("请先在「按量」设置页添加按量账号", "error")

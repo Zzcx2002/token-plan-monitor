@@ -1102,3 +1102,66 @@ def test_compute_trend_handles_extreme_remaining_overflow():
     trend = compute_trend(entries, "five_hour", t1, t1 + timedelta(hours=4))
     assert trend.exhausted_at is None
     assert trend.resets_before_exhaustion is None
+
+
+def test_local_ls_antigravity_monitor_keyless_lifecycle(tmp_path):
+    from token_plan_monitor.models import PROVIDER_ANTIGRAVITY
+
+    class SpyKeyring:
+        def __init__(self):
+            self.calls = []
+
+        def get_password(self, service, username):
+            self.calls.append(("get", service, username))
+            return None
+
+        def set_password(self, service, username, password):
+            self.calls.append(("set", service, username))
+
+    keyring = SpyKeyring()
+    storage = Storage(tmp_path, keyring_backend=keyring)
+    storage.save_settings(Settings(provider=PROVIDER_ANTIGRAVITY, region="local", refresh_minutes=15))
+    assert storage.load_credentials(PROVIDER_ANTIGRAVITY) is None
+    storage.save_credentials(None, PROVIDER_ANTIGRAVITY)
+    assert keyring.calls == []
+
+    now = datetime(2026, 12, 3, 8, 0, tzinfo=UTC)
+    agy_snap = UsageSnapshot(
+        "antigravity_plan",
+        now,
+        (QuotaWindow("five_hour", 25.0, label="Gemini 主模型"),),
+        plan_name="Google AI Pro",
+    )
+    should_fail = [False]
+
+    class FakeAgyClient:
+        def __init__(self, settings, credentials):
+            assert settings.provider == PROVIDER_ANTIGRAVITY
+            assert credentials is None
+
+        def query(self):
+            if should_fail[0]:
+                raise NetworkError("未检测到运行中的 Antigravity 进程")
+            return agy_snap
+
+    monitor = UsageMonitor(
+        storage,
+        client_factory=lambda s, c: FakeAgyClient(s, c),
+        clock=lambda: now,
+    )
+    try:
+        monitor.start()
+        wait_for(lambda: monitor.get_state().status == "ok" and not monitor.get_state().is_refreshing)
+        st = monitor.get_state()
+        assert st.snapshot is not None
+        assert st.snapshot.windows[0].label == "Gemini 主模型"
+        assert len(st.history) == 1
+
+        should_fail[0] = True
+        monitor.request_refresh()
+        wait_for(lambda: monitor.get_state().status == "stale" and not monitor.get_state().is_refreshing)
+        st2 = monitor.get_state()
+        assert st2.snapshot is not None
+        assert st2.snapshot.windows[0].label == "Gemini 主模型"
+    finally:
+        monitor.stop()

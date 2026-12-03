@@ -445,9 +445,13 @@ class MeteredLogReaderConfig:
     enabled: bool = False
     claude_enabled: bool = True
     codex_enabled: bool = True
+    antigravity_enabled: bool = True
 
     def __post_init__(self) -> None:
-        if any(type(v) is not bool for v in (self.enabled, self.claude_enabled, self.codex_enabled)):
+        if any(
+            type(v) is not bool
+            for v in (self.enabled, self.claude_enabled, self.codex_enabled, self.antigravity_enabled)
+        ):
             raise ConfigurationError("日志读取配置必须是布尔值")
 
     def to_dict(self) -> dict[str, bool]:
@@ -455,6 +459,7 @@ class MeteredLogReaderConfig:
             "enabled": self.enabled,
             "claude_enabled": self.claude_enabled,
             "codex_enabled": self.codex_enabled,
+            "antigravity_enabled": self.antigravity_enabled,
         }
 
     @classmethod
@@ -465,6 +470,11 @@ class MeteredLogReaderConfig:
             enabled=value.get("enabled") if type(value.get("enabled")) is bool else False,
             claude_enabled=value.get("claude_enabled") if type(value.get("claude_enabled")) is bool else True,
             codex_enabled=value.get("codex_enabled") if type(value.get("codex_enabled")) is bool else True,
+            antigravity_enabled=(
+                value.get("antigravity_enabled")
+                if type(value.get("antigravity_enabled")) is bool
+                else True
+            ),
         )
 
 

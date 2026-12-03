@@ -11,12 +11,17 @@ from ..agent_activity import (
     parse_custom_patterns,
 )
 from ..agent_hook_install import (
+    antigravity_hooks_path,
+    apply_antigravity_hook_install,
     apply_claude_hook_install,
     claude_hooks_support_subagents,
     codex_hook_snippet,
     generic_hook_guide,
+    inspect_antigravity_hooks,
     inspect_claude_hooks,
+    plan_antigravity_hook_install,
     plan_claude_hook_install,
+    remove_antigravity_hook_install,
     remove_claude_hook_install,
 )
 from ..agent_hooks import default_hook_command
@@ -124,6 +129,25 @@ class AgentSettingsMixin:
             generic_hook_guide(getattr(agent_mon, "state_dir", None)),
             y, field_width, role="caption", color=SECONDARY,
         )
+        y += T.ROW_GAP
+        agy_installed = inspect_antigravity_hooks(antigravity_hooks_path())
+        self.agy_hook_status_label = _stretch(text_label(
+            body,
+            "Antigravity Hook：已接入（~/.gemini/config/hooks.json）" if agy_installed else "Antigravity Hook：未接入",
+            T.PAGE_INSET, y, field_width, role="detail",
+            color=T.tone("ok") if agy_installed else SECONDARY,
+        ))
+        y += self.agy_hook_status_label.frame().size.height + T.ROW_GAP
+        self.agy_install_hook_btn = button(
+            body, "重新写入 Antigravity Hook…" if agy_installed else "配置 Antigravity Hook…",
+            T.PAGE_INSET, y, 188, self.actions, "install-antigravity-hook",
+        )
+        self.agy_remove_hook_btn = button(
+            body, "移除 Antigravity Hook", T.PAGE_INSET + 196, y, 148,
+            self.actions, "remove-antigravity-hook",
+        )
+        self.agy_remove_hook_btn.setEnabled_(agy_installed)
+        y += T.BUTTON_HEIGHT + T.ROW_GAP
         y = end_group(body, start, y + T.ROW_GAP, width)
 
         body.setFrameSize_(F.NSMakeSize(width, y))
@@ -134,6 +158,7 @@ class AgentSettingsMixin:
             self.agent_notify_approval_btn,
             *order, self.fields["agent_custom"],
             self.agent_install_hook_btn, self.agent_remove_hook_btn, self.agent_copy_hook_btn,
+            self.agy_install_hook_btn, self.agy_remove_hook_btn,
         ]
 
     def save_agent_preferences(self):
@@ -203,6 +228,34 @@ class AgentSettingsMixin:
         else:
             self.show_form_message(f"已移除 Claude Code Hook（备份：{backup.name}）", "ok")
 
+    def install_antigravity_hook_action(self):
+        hooks_path = antigravity_hooks_path()
+        command = default_hook_command("antigravity")
+        preview = plan_antigravity_hook_install(hooks_path, command)
+        if not self.confirm_claude_write(preview):
+            return
+        try:
+            backup = apply_antigravity_hook_install(hooks_path, command)
+        except Exception as exc:
+            self.show_form_message(getattr(exc, "message", str(exc)))
+            return
+        self._refresh_agent_hook_status()
+        msg = "Antigravity Hook 已写入" + (f"（原文件已备份至 {backup.name}）" if backup else "")
+        self.show_form_message(msg, "ok")
+
+    def remove_antigravity_hook_action(self):
+        hooks_path = antigravity_hooks_path()
+        try:
+            backup = remove_antigravity_hook_install(hooks_path)
+        except Exception as exc:
+            self.show_form_message(getattr(exc, "message", str(exc)))
+            return
+        self._refresh_agent_hook_status()
+        if backup is None:
+            self.show_form_message("未发现本工具写入的 Antigravity Hook", "neutral")
+        else:
+            self.show_form_message(f"已移除 Antigravity Hook（备份：{backup.name}）", "ok")
+
     def copy_agent_hook_action(self):
         agent_mon = getattr(self, "agent_monitor", None)
         text = codex_hook_snippet() + "\n\n" + generic_hook_guide(getattr(agent_mon, "state_dir", None))
@@ -234,3 +287,13 @@ class AgentSettingsMixin:
             self.agent_hook_status_label.setTextColor_(SECONDARY)
         self.agent_install_hook_btn.setTitle_("重新写入 Hook…" if installed else "配置 Claude Code Hook…")
         self.agent_remove_hook_btn.setEnabled_(installed)
+        if hasattr(self, "agy_hook_status_label"):
+            agy_installed = inspect_antigravity_hooks(antigravity_hooks_path())
+            self.agy_hook_status_label.setStringValue_(
+                "Antigravity Hook：已接入（~/.gemini/config/hooks.json）" if agy_installed else "Antigravity Hook：未接入"
+            )
+            self.agy_hook_status_label.setTextColor_(T.tone("ok") if agy_installed else SECONDARY)
+            self.agy_install_hook_btn.setTitle_(
+                "重新写入 Antigravity Hook…" if agy_installed else "配置 Antigravity Hook…"
+            )
+            self.agy_remove_hook_btn.setEnabled_(agy_installed)

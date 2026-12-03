@@ -349,6 +349,15 @@ class MeteredSettingsPanel:
         ttk.Checkbutton(
             frame, text="解析 Codex 会话日志", variable=self.log_codex_var, style="Card.TCheckbutton",
         ).grid(row=9, column=0, columnspan=2, sticky="w", padx=(16, 0))
+        self.log_antigravity_var = tk.BooleanVar(
+            self.dialog.window, prefs.log_reader.antigravity_enabled
+        )
+        ttk.Checkbutton(
+            frame,
+            text="解析 Antigravity 会话日志",
+            variable=self.log_antigravity_var,
+            style="Card.TCheckbutton",
+        ).grid(row=10, column=0, columnspan=2, sticky="w", padx=(16, 0))
 
     def _build_fx_and_pricing_card(
         self, prefs: MeteredPreferences, current: MeteredAccountConfig | None, spec
@@ -640,6 +649,7 @@ class MeteredSettingsPanel:
                 enabled=bool(self.log_enabled_var.get()),
                 claude_enabled=bool(self.log_claude_var.get()),
                 codex_enabled=bool(self.log_codex_var.get()),
+                antigravity_enabled=bool(self.log_antigravity_var.get()),
             )
             prefs = self.app.storage.load_metered_preferences()
             usd_raw = self.entries["m_fx_usd"].get().strip() or "7.25"

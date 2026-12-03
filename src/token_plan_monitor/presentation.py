@@ -25,7 +25,19 @@ PLAN_LABELS = {
     "agent_plan": "Agent Plan",
     "coding_plan": "Coding Plan",
     "token_plan": "Token Plan",
+    "antigravity_plan": "Antigravity",
 }
+
+
+def window_label(window_or_kind: QuotaWindow | QuotaReading | str) -> str:
+    """Return custom bucket label when present, else standard period label."""
+    if isinstance(window_or_kind, QuotaReading):
+        window_or_kind = window_or_kind.window
+    if isinstance(window_or_kind, QuotaWindow):
+        if window_or_kind.label:
+            return window_or_kind.label
+        return WINDOW_LABELS.get(window_or_kind.kind, window_or_kind.kind)
+    return WINDOW_LABELS.get(window_or_kind, window_or_kind)
 
 
 def status_text(state: MonitorViewState) -> str:
@@ -244,7 +256,7 @@ def hover_summary(
     heading = f"{state.provider_label} · {display.status}"
     if display.readings:
         detail = " · ".join(
-            f"{WINDOW_LABELS[row.kind]} 剩余 {row.value}{' ' + row.risk if row.risk else ''}"
+            f"{window_label(row)} 剩余 {row.value}{' ' + row.risk if row.risk else ''}"
             for row in display.readings
         )
         text = f"{heading}\n{detail}\n{display.updated}"
@@ -284,7 +296,7 @@ def menu_context_line(state: MonitorViewState, display: QuotaDisplay | None = No
 
 
 def menu_window_line(row: QuotaReading) -> str:
-    parts = [f"{WINDOW_LABELS[row.kind]}：剩余 {row.value}"]
+    parts = [f"{window_label(row)}：剩余 {row.value}"]
     if row.risk:
         parts.append(row.risk)
     parts.append(f"已用 {row.window.used_percent:.1f}%")
@@ -397,8 +409,21 @@ HISTORY_TABLE_COLLAPSE = "收起数据列表"
 HISTORY_TABLE_HEADERS = {"time": "时间", "remaining": "剩余 %", "percent": "已用 %", "absolute": "绝对值"}
 
 
-def history_chart_title(kind: str) -> str:
-    return f"{WINDOW_LABELS[kind]} · 剩余 %"
+def window_labels_for_state(state: MonitorViewState) -> dict[str, str]:
+    labels = dict(WINDOW_LABELS)
+    for row in state.history:
+        for w in row.windows:
+            if w.label:
+                labels[w.kind] = w.label
+    if state.snapshot:
+        for w in state.snapshot.windows:
+            if w.label:
+                labels[w.kind] = w.label
+    return labels
+
+
+def history_chart_title(kind: str, label: str | None = None) -> str:
+    return f"{label or WINDOW_LABELS[kind]} · 剩余 %"
 
 
 def history_plans(state: MonitorViewState) -> tuple[str, ...]:

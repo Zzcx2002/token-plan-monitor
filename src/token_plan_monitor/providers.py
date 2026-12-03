@@ -10,9 +10,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from .antigravity import AntigravityClient
 from .bailian import BailianClient
 from .claude_code import ARK_PLAN_URLS
 from .models import (
+    PROVIDER_ANTIGRAVITY,
     PROVIDER_BAILIAN,
     PROVIDER_LABELS,
     PROVIDER_VOLCENGINE,
@@ -61,6 +63,10 @@ class ProviderSpec:
     claude_default_model: str
     #: Shape hint shown next to the inference key field; "" when unverified.
     inference_key_hint: str
+    #: "ak_sk" (cloud control-plane keys) or "local_ls" (keyless loopback RPC).
+    auth_mode: str = "ak_sk"
+    #: True when this provider can be written into Claude Code settings.
+    supports_claude_hookup: bool = True
 
     def default_claude_base_url(self, region: str, plan_type: str = "") -> str:
         if self.id == PROVIDER_VOLCENGINE:
@@ -153,6 +159,38 @@ PROVIDERS: tuple[ProviderSpec, ...] = (
         claude_default_model="auto",
         inference_key_hint="，百炼形如 sk-sp-…",
     ),
+    ProviderSpec(
+        id=PROVIDER_ANTIGRAVITY,
+        label=PROVIDER_LABELS[PROVIDER_ANTIGRAVITY],
+        client=AntigravityClient,
+        access_key_username="",
+        secret_key_username="",
+        default_region="local",
+        access_key_label="",
+        secret_key_label="",
+        unit_label="Credits",
+        credential_note=(
+            "实验性本机探测：无需填写任何密钥，仅通过 127.0.0.1 回环端口向运行中的 "
+            "Antigravity 本地服务查询配额。绝不读取 OAuth 凭据，也不访问云端私有接口。"
+        ),
+        help_text=(
+            "工作原理：自动发现本机运行中的 Antigravity / agy 进程及其回环端口，"
+            "按 RetrieveUserQuotaSummary → GetUserStatus → GetCommandModelConfigs 顺序查询。\n"
+            "注意：Antigravity 未运行时无法刷新，界面将保留上次成功快照并标为过期。"
+        ),
+        inference_key_username="",
+        claude_base_url_template="",
+        claude_base_url_verified=False,
+        claude_models=(),
+        claude_default_model="",
+        inference_key_hint="",
+        auth_mode="local_ls",
+        supports_claude_hookup=False,
+    ),
+)
+
+CLAUDE_PROVIDERS: tuple[ProviderSpec, ...] = tuple(
+    spec for spec in PROVIDERS if spec.supports_claude_hookup
 )
 
 _BY_ID = {spec.id: spec for spec in PROVIDERS}
@@ -165,7 +203,7 @@ def get_provider(provider: str) -> ProviderSpec:
     return spec
 
 
-def create_client(settings: Settings, credentials: Credentials) -> Any:
+def create_client(settings: Settings, credentials: Credentials | None) -> Any:
     """Build the quota client for `settings.provider`.
 
     Keeps the historical `(settings, credentials)` call signature so the monitor

@@ -17,8 +17,8 @@ from .models import (
     Settings,
 )
 from .alerts import AlertEvent, evaluate
-from .history import HISTORY_MAX_ROWS, QuotaSource, account_fingerprint, entry_from_snapshot
-from .providers import create_client
+from .history import HISTORY_MAX_ROWS, QuotaSource, entry_from_snapshot
+from .providers import create_client, get_provider
 from .storage import Storage
 from .trends import trends_for_snapshot
 
@@ -60,6 +60,15 @@ class UsageMonitor:
         self._client: Any = None
         self._client_key: tuple | None = None
 
+    @staticmethod
+    def _is_configured(settings: Settings, credentials: Credentials | None) -> bool:
+        if credentials is not None:
+            return True
+        try:
+            return get_provider(settings.provider).auth_mode == "local_ls"
+        except ConfigurationError:
+            return False
+
     def start(self) -> None:
         with self._lock:
             if self._thread is not None and self._thread.is_alive():
@@ -76,11 +85,14 @@ class UsageMonitor:
             except ConfigurationError as exc:
                 self._credentials = None
                 error = exc.message
-            snapshot = (self.storage.load_snapshot(QuotaSource.for_credentials(self._settings, self._credentials))
-                        if self._credentials is not None else None)
+            configured = self._is_configured(self._settings, self._credentials)
+            snapshot = (
+                self.storage.load_snapshot(QuotaSource.for_credentials(self._settings, self._credentials))
+                if configured else None
+            )
             status = (
                 "unconfigured"
-                if self._credentials is None
+                if not configured
                 else "ok" if snapshot is not None else "empty"
             )
             # Seed history from disk so a launch with a cached snapshot shows
@@ -88,7 +100,7 @@ class UsageMonitor:
             # refresh. One bounded read, consistent with the settings/snapshot/
             # keychain reads start() already does on this thread.
             history, unassigned = (), 0
-            if self._credentials is not None:
+            if configured:
                 source = QuotaSource.for_credentials(self._settings, self._credentials)
                 history, unassigned = self._source_history(source)
             self._state = MonitorViewState(
@@ -103,7 +115,7 @@ class UsageMonitor:
                 history=history, region=self._settings.region, unassigned_history=unassigned,
                 trends=trends_for_snapshot(history, snapshot) if snapshot else (),
             )
-            self._pending = self._credentials is not None
+            self._pending = configured
             if self._pending:
                 self._wake.set()
             self._thread = threading.Thread(
@@ -125,7 +137,7 @@ class UsageMonitor:
 
     def assign_legacy_history(self, region: str, revision: int) -> None:
         with self._lock:
-            if self._credentials is None or revision != self._state.revision:
+            if not self._is_configured(self._settings, self._credentials) or revision != self._state.revision:
                 raise ConfigurationError("当前账号已切换，请重新选择")
             source = QuotaSource.for_credentials(self._settings, self._credentials)
             self.storage.assign_legacy_history(source, region)
@@ -141,7 +153,7 @@ class UsageMonitor:
 
     def request_refresh(self) -> None:
         with self._lock:
-            if self._stop.is_set() or self._credentials is None:
+            if self._stop.is_set() or not self._is_configured(self._settings, self._credentials):
                 return
             self._pending = True
             self._wake.set()
@@ -157,7 +169,7 @@ class UsageMonitor:
                 self.request_refresh()
 
     def update_configuration(
-        self, settings: Settings, credentials: Credentials, *, query: bool = False
+        self, settings: Settings, credentials: Credentials | None, *, query: bool = False
     ) -> tuple[int, int]:
         """Apply the source and return its revision and last completed attempt."""
         with self._lock:
@@ -167,7 +179,7 @@ class UsageMonitor:
                 or settings.region != self._settings.region
             )
             if source_changed:
-                if self._credentials is not None:
+                if self._is_configured(self._settings, self._credentials):
                     previous_source = QuotaSource.for_credentials(self._settings, self._credentials)
                     self._source_alerts[previous_source] = self._alert_armed
                 source = QuotaSource.for_credentials(settings, credentials)
@@ -299,7 +311,7 @@ class UsageMonitor:
                 due = self._pending or (
                     self._next_run is not None and now >= self._next_run
                 )
-                if not due or self._credentials is None:
+                if not due or not self._is_configured(self._settings, self._credentials):
                     continue
                 self._pending = False
                 self._in_flight = True
@@ -325,7 +337,7 @@ class UsageMonitor:
                     with self._lock:
                         current_key = (
                             (self._settings.provider, self._settings.region, self._credentials)
-                            if self._credentials is not None else None
+                            if self._is_configured(self._settings, self._credentials) else None
                         )
                         if self._client is None and key == current_key:
                             self._client = client
@@ -365,7 +377,7 @@ class UsageMonitor:
                             cache_warning = exc.message
                         # History is best-effort: a failed append is logged, never
                         # surfaced as a cache warning and never fails the refresh.
-                        account = account_fingerprint(credentials.access_key_id)
+                        account = source.account
                         entries = None
                         try:
                             # One read per refresh: append_history returns the
@@ -469,7 +481,7 @@ class UsageMonitor:
                         trends=self._state.trends,
                         history=self._state.history,
                     )
-                if self._credentials is None:
+                if not self._is_configured(self._settings, self._credentials):
                     self._next_run = None
                 else:
                     self._next_run = (

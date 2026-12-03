@@ -312,6 +312,9 @@ class MeteredSettingsMixin:
         y += 4
         self.metered_log_claude_btn, y = checkbox(body, "解析 Claude Code 日志", prefs.log_reader.claude_enabled, y, field_width)
         self.metered_log_codex_btn, y = checkbox(body, "解析 Codex 日志", prefs.log_reader.codex_enabled, y, field_width)
+        self.metered_log_antigravity_btn, y = checkbox(
+            body, "解析 Antigravity 日志", prefs.log_reader.antigravity_enabled, y, field_width
+        )
         return end_group(body, p_start, y + 4, width)
 
     def _build_metered_fx_and_pricing_card(
@@ -620,6 +623,7 @@ class MeteredSettingsMixin:
                 enabled=self.metered_log_enabled_btn.state() == A.NSControlStateValueOn,
                 claude_enabled=self.metered_log_claude_btn.state() == A.NSControlStateValueOn,
                 codex_enabled=self.metered_log_codex_btn.state() == A.NSControlStateValueOn,
+                antigravity_enabled=self.metered_log_antigravity_btn.state() == A.NSControlStateValueOn,
             )
             prefs = self.storage.load_metered_preferences()
             usd_raw = str(self.fields["m_fx_usd"].stringValue()).strip() or "7.25"

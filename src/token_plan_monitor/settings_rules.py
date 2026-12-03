@@ -39,8 +39,17 @@ def _field_prompt(verb: str, field_label: str) -> str:
 def validate_configuration(provider: str, ak: str, sk: str, region: str, interval: str,
                            existing: Credentials | None,
                            alert_enabled: bool = True, alert_threshold: str = "10",
-                           alert_reset: bool = False) -> tuple[Settings, Credentials]:
+                           alert_reset: bool = False) -> tuple[Settings, Credentials | None]:
     spec = get_provider(provider)
+    minutes, alerts = validate_preferences(interval, alert_enabled, alert_threshold, alert_reset)
+    if spec.auth_mode == "local_ls":
+        settings = Settings(
+            provider=provider,
+            region=spec.default_region,
+            refresh_minutes=minutes,
+            alert=alerts,
+        )
+        return settings, None
     if not ak.strip():
         raise FieldValidationError("ak", _field_prompt("请填写", spec.access_key_label))
     if not sk.strip() and existing is None:
@@ -49,7 +58,6 @@ def validate_configuration(provider: str, ak: str, sk: str, region: str, interva
         )
     if not sk.strip() and existing is not None and ak.strip() != existing.access_key_id:
         raise FieldValidationError("sk", _field_prompt("更换 AccessKey ID 后请填写", spec.secret_key_label))
-    minutes, alerts = validate_preferences(interval, alert_enabled, alert_threshold, alert_reset)
     try:
         # An empty region falls back to the provider default rather than failing.
         settings = Settings(provider=provider, region=region.strip() or spec.default_region,

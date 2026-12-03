@@ -16,7 +16,7 @@ from ..appearance import (
 )
 from ..models import QueryError, QuotaWindow
 from ..presentation import QuotaReading
-from ..providers import PROVIDERS, get_provider
+from ..providers import CLAUDE_PROVIDERS, PROVIDERS, get_provider
 from ..settings_rules import account_query_result, validate_preferences
 from . import motion as M
 from . import theme as T
@@ -71,7 +71,8 @@ class SettingsWindowMixin:
         # AppKit installs its default key loop when a rebuilt window is shown.
         self.update_settings_key_order()
         if self.settings_page == "account":
-            self.focus_settings_field("sk" if self.existing else "ak")
+            if "sk" in self.fields:
+                self.focus_settings_field("sk" if self.existing else "ak")
 
     def close_settings(self):
         self._account_query = None
@@ -104,14 +105,18 @@ class SettingsWindowMixin:
         if page in ("metered-select", "metered-provider"):
             self._handle_metered_popup_rebuild(page)
             return
+        providers = PROVIDERS if page == "account" else CLAUDE_PROVIDERS
         popup = self.provider_popup if page == "account" else self.claude_provider_popup
         index = popup.indexOfSelectedItem()
-        if not 0 <= index < len(PROVIDERS):
+        if not 0 <= index < len(providers):
             return
-        provider = PROVIDERS[index].id
+        provider = providers[index].id
         if page == "account" and provider != self.settings_provider and self._account_query is None:
-            self.account_drafts[self.settings_provider] = tuple(
-                str(self.fields[key].stringValue()) for key in ("ak", "sk", "region"))
+            if get_provider(self.settings_provider).auth_mode != "local_ls" and all(
+                k in self.fields for k in ("ak", "sk", "region")
+            ):
+                self.account_drafts[self.settings_provider] = tuple(
+                    str(self.fields[key].stringValue()) for key in ("ak", "sk", "region"))
             self.settings_messages.pop(page, None)
             self._build_account_page(provider, self.storage.load_settings())
         elif page == "claude" and provider != self.claude_provider:
@@ -236,7 +241,10 @@ class SettingsWindowMixin:
         self._build_metered_page()
         self._build_preferences_page(current)
         self._build_agents_page()
-        self._build_claude_page(current.provider, current)
+        claude_provider = current.provider
+        if not get_provider(claude_provider).supports_claude_hookup:
+            claude_provider = CLAUDE_PROVIDERS[0].id
+        self._build_claude_page(claude_provider, current)
         self.settings.setContentMinSize_(F.NSMakeSize(SETTINGS_WIDTH, SETTINGS_MIN_HEIGHT))
         self.show_settings_page(page)
         desired = self.settings_body.frame().size.height + self.settings_header_height + SETTINGS_FOOTER_HEIGHT
@@ -251,10 +259,10 @@ class SettingsWindowMixin:
         self.settings_pages[page] = body
         return body, width, width - 2 * T.PAGE_INSET
 
-    def settings_provider_popup(self, body, width, provider, title, command, y, *, inline=False):
-        index = [spec.id for spec in PROVIDERS].index(provider)
+    def settings_provider_popup(self, body, width, provider, title, command, y, *, inline=False, providers=PROVIDERS):
+        index = [spec.id for spec in providers].index(provider)
         builder = popup_kv_row if inline else popup_row
-        y, popup = builder(body, title, y, width, [spec.label for spec in PROVIDERS], index)
+        y, popup = builder(body, title, y, width, [spec.label for spec in providers], index)
         popup.setTarget_(self.actions)
         popup.setAction_("menuAction:")
         popup.setIdentifier_(command)
@@ -275,6 +283,28 @@ class SettingsWindowMixin:
         y += T.ROW_GAP
         _stretch(T.surface(body, T.PAGE_INSET, y, field_width, T.SEAM_HEIGHT, fill="seam"))
         y += T.SEAM_HEIGHT + T.ROW_GAP
+        if spec.auth_mode == "local_ls":
+            for key in ("ak", "sk", "region"):
+                self.fields.pop(key, None)
+                self.field_wells.pop(key, None)
+            y += stretch_label(body, spec.credential_note, y, field_width, role="detail", color=SECONDARY) + 2
+            self.help_expanded = False
+            self.help_button = button(body, "查看工作原理与边界", T.PAGE_INSET, y, 168,
+                                      self.actions, "credential-help", bezel="recessed")
+            self.help_button.setImage_(disclosure_image(False))
+            self.help_button.setImagePosition_(A.NSImageLeft)
+            self.help_button.setButtonType_(A.NSButtonTypeOnOff)
+            self.help_button.setAccessibilityLabel_("展开说明")
+            self.help_button.setAccessibilityExpanded_(False)
+            y += T.BUTTON_HEIGHT
+            self.help_text = _stretch(text_label(body, spec.help_text, T.PAGE_INSET, y + T.LABEL_GAP,
+                                                 field_width, role="detail", color=SECONDARY))
+            self.help_text.setHidden_(True)
+            self.credential_card = _stretch(card_surface(
+                body, card_start, width - 2 * T.CARD_INSET, y - card_start + T.CARD_PAD))
+            body.setFrameSize_(F.NSMakeSize(width, y + T.CARD_PAD + T.GROUP_GAP))
+            self.settings_key_order["account"] = [self.provider_popup, self.help_button]
+            return
         ak = self.existing.access_key_id if self.existing else ""
         region = current.region if provider == current.provider else spec.default_region
         ak, secret, region = self.account_drafts.get(provider, (ak, "", region))
@@ -595,13 +625,19 @@ class SettingsWindowMixin:
             return
         current = self.storage.load_settings()
         alerts = current.alert
+        spec = get_provider(self.settings_provider)
         try:
+            raw_vals = (
+                tuple(str(self.fields[key].stringValue()) for key in ("ak", "sk", "region"))
+                if spec.auth_mode != "local_ls"
+                else ("", "", spec.default_region)
+            )
             settings, credentials = validate_configuration(
                 self.settings_provider,
-                *(str(self.fields[key].stringValue()) for key in ("ak", "sk", "region")),
+                *raw_vals,
                 str(current.refresh_minutes), self.existing, alerts.enabled,
                 str(alerts.threshold_percent), alerts.notify_on_reset)
-            if credentials != self.existing:
+            if credentials is not None and credentials != self.existing:
                 self.storage.save_credentials(credentials, settings.provider)
                 self.existing = credentials
             if settings != current:
@@ -658,8 +694,9 @@ class SettingsWindowMixin:
     def set_account_editable(self, editable):
         self.provider_popup.setEnabled_(editable)
         for key in ("ak", "sk", "region"):
-            self.fields[key].setEnabled_(editable)
-            self.settings.invalidateCursorRectsForView_(self.field_wells[key])
+            if key in self.fields:
+                self.fields[key].setEnabled_(editable)
+                self.settings.invalidateCursorRectsForView_(self.field_wells[key])
         self.update_settings_save_button()
 
     def update_account_query(self, state):
@@ -673,7 +710,8 @@ class SettingsWindowMixin:
             return
         self.set_account_editable(True)
         if result == "success":
-            self.fields["sk"].setStringValue_("")
+            if "sk" in self.fields:
+                self.fields["sk"].setStringValue_("")
             self.settings_messages["account"] = ("连接成功", "ok")
             if self.storage.load_settings().alert.enabled:
                 self.notifier.request_authorization()
@@ -686,9 +724,9 @@ class SettingsWindowMixin:
         self.settings_messages["account"] = (message, "error")
         if self.settings_page == "account":
             self.render_settings_message()
-            if state.error_category in ("authentication", "configuration"):
+            if state.error_category in ("authentication", "configuration") and "ak" in self.fields:
                 self.focus_settings_field("ak")
-            elif state.error_category == "no_active_plan":
+            elif state.error_category == "no_active_plan" and "region" in self.fields:
                 self.focus_settings_field("region")
             else:
                 self.settings.makeFirstResponder_(self.save_button)

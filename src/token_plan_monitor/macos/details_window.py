@@ -25,6 +25,7 @@ from ..presentation import (
     detail_caption,
     display_remaining,
     format_datetime,
+    window_label,
 )
 from . import motion as M
 from . import theme as T
@@ -298,7 +299,7 @@ class DetailsWindowMixin:
     def quota_row(self, content, y, width, row, *, is_lowest=False,
                   animate_ring=False, prev_ring_percent=None):
         x = T.PAGE_INSET + T.GUTTER
-        kind = WINDOW_LABELS[row.kind]
+        kind = window_label(row)
         tone = TEXT if row.tone == "neutral" else T.tone(row.tone)
         unit = self.provider_spec.unit_label
         summary = detail_caption(row, unit)

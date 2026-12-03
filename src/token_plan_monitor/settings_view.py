@@ -23,12 +23,17 @@ from .agent_activity import (
     parse_custom_patterns,
 )
 from .agent_hook_install import (
+    antigravity_hooks_path,
+    apply_antigravity_hook_install,
     apply_claude_hook_install,
     claude_hooks_support_subagents,
     codex_hook_snippet,
     generic_hook_guide,
+    inspect_antigravity_hooks,
     inspect_claude_hooks,
+    plan_antigravity_hook_install,
     plan_claude_hook_install,
+    remove_antigravity_hook_install,
     remove_claude_hook_install,
 )
 from .metered_settings_tk import MeteredSettingsPanel
@@ -49,7 +54,7 @@ from .models import (
     QueryError,
     Settings,
 )
-from .providers import PROVIDERS, get_provider
+from .providers import CLAUDE_PROVIDERS, PROVIDERS, get_provider
 from .settings_rules import (
     FieldValidationError,
     account_query_result,
@@ -251,7 +256,10 @@ class SettingsDialog:
         elif page == "agents":
             self._build_agents()
         elif page == "claude":
-            self._build_claude(self.settings.provider)
+            claude_provider = self.settings.provider
+            if not get_provider(claude_provider).supports_claude_hookup:
+                claude_provider = CLAUDE_PROVIDERS[0].id
+            self._build_claude(claude_provider)
         self._built_pages.add(page)
 
     def show_page(self, page: str) -> None:
@@ -302,9 +310,9 @@ class SettingsDialog:
         self.errors[key] = ttk.Label(frame, style="FieldError.TLabel", wraplength=self.app.px(420))
         return field
 
-    def _provider_selector(self, frame, var, page):
+    def _provider_selector(self, frame, var, page, *, providers=PROVIDERS):
         combo = ttk.Combobox(frame, textvariable=var, state="readonly",
-                             values=[option.label for option in PROVIDERS])
+                             values=[option.label for option in providers])
         combo.grid(row=1, column=0, sticky="ew")
         combo.bind("<<ComboboxSelected>>", lambda event: self._schedule_rebuild(page))
         return combo
@@ -323,6 +331,42 @@ class SettingsDialog:
             self.messages["account"] = (exc.message, "error")
         panel = self._panel("account", "监控服务商")
         self.provider_combo = self._provider_selector(panel, self.provider_var, "account")
+        if spec.auth_mode == "local_ls":
+            for k in ("access_key", "secret_key", "region"):
+                self.entries.pop(k, None)
+                self.errors.pop(k, None)
+            local_card = self._panel("account", "本地探测（实验性）")
+            ttk.Label(
+                local_card,
+                text=spec.credential_note,
+                style="CardMuted.TLabel",
+                wraplength=app.px(430),
+                justify="left",
+            ).grid(row=1, column=0, sticky="w")
+            guidance = ttk.Label(
+                local_card,
+                text=spec.help_text,
+                style="CardMuted.TLabel",
+                wraplength=app.px(430),
+                justify="left",
+            )
+
+            def toggle_local_help():
+                if guidance.winfo_manager():
+                    guidance.grid_remove()
+                    help_button.configure(text="查看工作原理与边界")
+                else:
+                    guidance.grid(row=3, column=0, sticky="w", pady=(4, 0))
+                    help_button.configure(text="收起说明")
+
+            help_button = ttk.Button(
+                local_card,
+                text="查看工作原理与边界",
+                style="Secondary.TButton",
+                command=toggle_local_help,
+            )
+            help_button.grid(row=2, column=0, sticky="w", pady=(6, 0))
+            return
         credentials = self._panel("account", "账号凭据")
         ttk.Label(credentials, text=spec.credential_note.format(store=app.storage.credential_store_name),
                   style="CardMuted.TLabel", wraplength=app.px(430)).grid(row=1, column=0, sticky="w")
@@ -459,6 +503,24 @@ class SettingsDialog:
         self.agent_remove_hook_btn.pack(side="left", padx=(app.px(6), 0))
         ttk.Button(btn_row, text="复制 Codex / 通用命令",
                    command=self._copy_agent_hook).pack(side="left", padx=(app.px(6), 0))
+
+        self.agy_hook_status = ttk.Label(
+            hooks,
+            text="",
+            style="CardMuted.TLabel",
+            wraplength=app.px(440), justify="left",
+        )
+        self.agy_hook_status.grid(row=3, column=0, sticky="w", pady=(app.px(10), 6))
+        agy_row = ttk.Frame(hooks, style="Card.TFrame")
+        agy_row.grid(row=4, column=0, sticky="ew")
+        self.agy_install_hook_btn = ttk.Button(
+            agy_row, text="", command=self._install_antigravity_hook,
+        )
+        self.agy_install_hook_btn.pack(side="left")
+        self.agy_remove_hook_btn = ttk.Button(
+            agy_row, text="移除 Antigravity Hook", command=self._remove_antigravity_hook,
+        )
+        self.agy_remove_hook_btn.pack(side="left", padx=(app.px(6), 0))
         self._refresh_agent_hook_status()
 
     def _build_claude(self, provider):
@@ -474,7 +536,7 @@ class SettingsDialog:
             app.inference_key = None
             self.messages["claude"] = (exc.message, "error")
         panel = self._panel("claude", "Claude Code 服务商")
-        self._provider_selector(panel, self.claude_provider_var, "claude")
+        self._provider_selector(panel, self.claude_provider_var, "claude", providers=CLAUDE_PROVIDERS)
         region = self.settings.region if provider == self.settings.provider else spec.default_region
         self._entry(panel, "claude_region", "地域（Region）", self.claude_regions.get(provider, region), 2)
         seed = app.claude_seed(provider)
@@ -501,8 +563,11 @@ class SettingsDialog:
             provider = self._label_to_id[self.provider_var.get()]
             if provider == self.provider or self.account_query is not None:
                 return
-            self.account_drafts[self.provider] = tuple(
-                self.entries[key].get() for key in ("access_key", "secret_key", "region"))
+            if get_provider(self.provider).auth_mode != "local_ls" and all(
+                k in self.entries for k in ("access_key", "secret_key", "region")
+            ):
+                self.account_drafts[self.provider] = tuple(
+                    self.entries[key].get() for key in ("access_key", "secret_key", "region"))
             self.messages.pop(page, None)
             self._build_account(provider)
             if self.page == page:
@@ -619,17 +684,20 @@ class SettingsDialog:
 
     def _save_account(self) -> None:
         app = self.app
-        keys = ("access_key", "secret_key", "region")
-        self._clear_errors(keys)
+        spec = get_provider(self.provider)
+        keys = ("access_key", "secret_key", "region") if spec.auth_mode != "local_ls" else ()
+        if keys:
+            self._clear_errors(keys)
         current = app.storage.load_settings()
         alerts = current.alert
         try:
+            raw_vals = tuple(self.entries[key].get() for key in ("access_key", "secret_key", "region")) if keys else ("", "", spec.default_region)
             settings, credentials = validate_configuration(
-                self.provider, *(self.entries[key].get() for key in keys),
+                self.provider, *raw_vals,
                 str(current.refresh_minutes), self.existing,
                 alerts.enabled, str(alerts.threshold_percent), alerts.notify_on_reset,
             )
-            if credentials != self.existing:
+            if credentials is not None and credentials != self.existing:
                 app.storage.save_credentials(credentials, self.provider)
                 self.existing = credentials
             if settings != current:
@@ -648,7 +716,9 @@ class SettingsDialog:
     def _set_account_editable(self, editable: bool) -> None:
         self.provider_combo.configure(state="readonly" if editable else "disabled")
         for key in ("access_key", "secret_key", "region"):
-            self.entries[key].configure(state="normal" if editable else "disabled")
+            entry = self.entries.get(key)
+            if entry is not None and entry.winfo_exists():
+                entry.configure(state="normal" if editable else "disabled")
         self._update_save_button()
 
     def update_account_query(self, state: MonitorViewState) -> None:
@@ -660,7 +730,8 @@ class SettingsDialog:
         self.account_query = None
         self._set_account_editable(True)
         if result == "success":
-            self.entries["secret_key"].delete(0, "end")
+            if "secret_key" in self.entries and self.entries["secret_key"].winfo_exists():
+                self.entries["secret_key"].delete(0, "end")
             self.messages["account"] = ("连接成功", "ok")
             if self.page == "account":
                 self.close()
@@ -671,9 +742,9 @@ class SettingsDialog:
         self.messages["account"] = (text, "error")
         if self.page == "account":
             self._render_message()
-            if state.error_category in ("authentication", "configuration"):
+            if state.error_category in ("authentication", "configuration") and "access_key" in self.entries:
                 self.entries["access_key"].focus_set()
-            elif state.error_category == "no_active_plan":
+            elif state.error_category == "no_active_plan" and "region" in self.entries:
                 self.entries["region"].focus_set()
             else:
                 self.save_button.focus_set()
@@ -795,6 +866,49 @@ class SettingsDialog:
         self.agent_hook_status.configure(text=status_text, style=status_style)
         self.agent_install_hook_btn.configure(text=btn_text)
         self.agent_remove_hook_btn.configure(state="normal" if installed else "disabled")
+
+        agy_path = antigravity_hooks_path()
+        agy_installed = inspect_antigravity_hooks(agy_path)
+        if agy_installed:
+            self.agy_hook_status.configure(
+                text="Antigravity Hook：已接入（~/.gemini/config/hooks.json）",
+                style="Card.TLabel",
+            )
+            self.agy_install_hook_btn.configure(text="重新写入 Antigravity Hook…")
+        else:
+            self.agy_hook_status.configure(
+                text="Antigravity Hook：未接入（当前使用本地日志与进程轮询）",
+                style="CardMuted.TLabel",
+            )
+            self.agy_install_hook_btn.configure(text="配置 Antigravity Hook…")
+        self.agy_remove_hook_btn.configure(state="normal" if agy_installed else "disabled")
+
+    def _install_antigravity_hook(self) -> None:
+        hooks_path = antigravity_hooks_path()
+        command = default_hook_command("antigravity")
+        if not self.app.confirm_claude_write(plan_antigravity_hook_install(hooks_path, command)):
+            return
+        try:
+            backup = apply_antigravity_hook_install(hooks_path, command)
+        except Exception as exc:
+            self.show_form_message(getattr(exc, "message", str(exc)))
+            return
+        self._refresh_agent_hook_status()
+        msg = "Antigravity Hook 已写入" + (f"（备份：{backup.name}）" if backup else "")
+        self.show_form_message(msg, "ok")
+
+    def _remove_antigravity_hook(self) -> None:
+        hooks_path = antigravity_hooks_path()
+        try:
+            backup = remove_antigravity_hook_install(hooks_path)
+        except Exception as exc:
+            self.show_form_message(getattr(exc, "message", str(exc)))
+            return
+        self._refresh_agent_hook_status()
+        self.show_form_message(
+            f"已移除 Antigravity Hook（备份：{backup.name}）" if backup else "未发现本工具写入的 Antigravity Hook",
+            "ok" if backup else "neutral",
+        )
 
     # ------------------------------------------------------------ Claude panel
     def claude_form_values(self):

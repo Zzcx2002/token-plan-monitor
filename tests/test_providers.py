@@ -1,14 +1,16 @@
 import pytest
 
+from token_plan_monitor.antigravity import AntigravityClient
 from token_plan_monitor.bailian import BailianClient
 from token_plan_monitor.claude_code import normalize_base_url
 from token_plan_monitor.models import (
+    PROVIDER_ANTIGRAVITY,
     PROVIDER_IDS,
     ConfigurationError,
     Credentials,
     Settings,
 )
-from token_plan_monitor.providers import PROVIDERS, create_client, get_provider
+from token_plan_monitor.providers import CLAUDE_PROVIDERS, PROVIDERS, create_client, get_provider
 from token_plan_monitor.volcengine import VolcengineClient
 
 
@@ -17,10 +19,12 @@ def test_registry_covers_every_provider_with_disjoint_vault_entries():
     usernames = [
         name
         for spec in PROVIDERS
+        if spec.auth_mode != "local_ls"
         for name in (spec.access_key_username, spec.secret_key_username,
                      spec.inference_key_username)
     ]
     assert len(usernames) == len(set(usernames)), "providers must not share vault entries"
+    assert PROVIDER_ANTIGRAVITY not in [spec.id for spec in CLAUDE_PROVIDERS]
 
 
 def test_volcengine_keeps_its_original_vault_entry_names():
@@ -38,6 +42,10 @@ def test_create_client_dispatches_on_the_settings_provider():
     credentials = Credentials("ak", "sk")
     assert isinstance(create_client(Settings(), credentials), VolcengineClient)
     assert isinstance(create_client(Settings(provider="bailian"), credentials), BailianClient)
+    assert isinstance(
+        create_client(Settings(provider=PROVIDER_ANTIGRAVITY, region="local"), None),
+        AntigravityClient,
+    )
 
 
 def test_settings_enforce_each_provider_region_policy():

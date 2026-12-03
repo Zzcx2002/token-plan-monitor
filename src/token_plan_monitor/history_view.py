@@ -48,6 +48,7 @@ from .presentation import (
     history_empty_text,
     history_plans,
     history_table_time,
+    window_labels_for_state,
     history_windows,
     quota_display,
     remaining_percent,
@@ -475,9 +476,10 @@ class HistoryWindow:
         self.kind_choices = history_windows(state, plan)
         if self.kind not in self.kind_choices:
             self.kind = self.kind_choices[0] if self.kind_choices else None
+        kind_labels = window_labels_for_state(state)
         for selector, choices, selected, labels in (
                 (self.plan_selector, self.plan_choices, plan, PLAN_LABELS),
-                (self.kind_selector, self.kind_choices, self.kind, WINDOW_LABELS)):
+                (self.kind_selector, self.kind_choices, self.kind, kind_labels)):
             selector.configure(values=[labels.get(item, item) for item in choices])
             if selected:
                 selector.current(choices.index(selected))

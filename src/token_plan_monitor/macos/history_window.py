@@ -26,6 +26,7 @@ from ..presentation import (
     history_plans,
     history_windows,
     remaining_percent,
+    window_labels_for_state,
 )
 from . import motion as M
 from . import theme as T
@@ -258,8 +259,9 @@ class HistoryWindowMixin:
         if self.history_kind not in kinds:
             self.history_kind = kinds[0] if kinds else None
         self.history_kind_control.setSegmentCount_(len(kinds))
+        kind_labels = window_labels_for_state(self.state)
         for index, kind in enumerate(kinds):
-            self.history_kind_control.setLabel_forSegment_(WINDOW_LABELS[kind], index)
+            self.history_kind_control.setLabel_forSegment_(kind_labels.get(kind, WINDOW_LABELS[kind]), index)
             self.history_kind_control.setWidth_forSegment_(70, index)
         if self.history_kind:
             self.history_kind_control.setSelectedSegment_(kinds.index(self.history_kind))

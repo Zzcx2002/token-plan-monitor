@@ -902,7 +902,10 @@ class PopupMixin:
         self.empty_text_label.config(text=text)
 
     def _render_window(self, widgets: dict[str, Any], row: QuotaReading, unit: str) -> None:
+        from .presentation import window_label
+
         window = row.window
+        widgets["period"].config(text=window_label(window))
         use_rings = self.quota_style == "ring"
         prefix = "RingDetail." if use_rings else ""
         if widgets["style"] != self.quota_style:

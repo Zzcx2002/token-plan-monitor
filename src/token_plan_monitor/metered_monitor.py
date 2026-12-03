@@ -13,6 +13,7 @@ from typing import Any, Callable, Iterable
 from .metered_alerts import MeteredAlertEvent, evaluate_metered_alerts
 from .metered_clients import create_metered_client
 from .metered_log_reader import (
+    ANTIGRAVITY_LOG_ACCOUNT_ID,
     CLAUDE_LOG_ACCOUNT_ID,
     CODEX_LOG_ACCOUNT_ID,
     MeteredLogReader,
@@ -602,6 +603,7 @@ class MeteredMonitor:
             for log_id, label in (
                 (CLAUDE_LOG_ACCOUNT_ID, "Claude Code 本地日志"),
                 (CODEX_LOG_ACCOUNT_ID, "Codex 本地日志"),
+                (ANTIGRAVITY_LOG_ACCOUNT_ID, "Antigravity 本地日志"),
             ):
                 if log_id in configured_ids:
                     continue

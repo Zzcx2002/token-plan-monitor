@@ -488,6 +488,53 @@ def parse_claude_hook_payload(
     return parsed.phase, parsed.detail, parsed.session_id
 
 
+def parse_antigravity_hook_event(
+    raw_stdin: str, *, event_override: str | None = None
+) -> ParsedHookEvent:
+    """Extract sanitized phase, detail, and conversationId from Antigravity hook JSON."""
+    payload: dict[str, Any] = {}
+    if raw_stdin and raw_stdin.strip():
+        try:
+            parsed = json.loads(raw_stdin)
+            if isinstance(parsed, dict):
+                payload = parsed
+        except ValueError:
+            payload = _extract_partial_json_fields(raw_stdin)
+
+    event = (
+        event_override
+        or payload.get("hookEventName")
+        or payload.get("hook_event_name")
+        or ""
+    ).strip()
+    session_id = (
+        sanitize_detail(
+            payload.get("conversationId")
+            or payload.get("session_id")
+            or payload.get("sessionId")
+            or "default",
+            max_length=48,
+        )
+        or "default"
+    )
+    tool_call = payload.get("toolCall")
+    raw_tool = tool_call.get("name", "") if isinstance(tool_call, dict) else (
+        payload.get("tool_name") or payload.get("toolName") or ""
+    )
+    tool_name = sanitize_detail(raw_tool, max_length=28)
+
+    if event in ("PreInvocation", "PostInvocation", "PostToolUse"):
+        phase, detail = "running", "思考中"
+    elif event == "PreToolUse":
+        phase, detail = "running", (f"执行 {tool_name}" if tool_name else "执行工具")
+    elif event == "Stop":
+        phase, detail = "completed", "回合已完成"
+    else:
+        phase, detail = "running", (f"执行 {tool_name}" if tool_name else "运行中")
+
+    return ParsedHookEvent(phase=phase, detail=detail, session_id=session_id)
+
+
 def parse_codex_hook_payload(
     raw_arg: str, *, event_override: str | None = None
 ) -> tuple[str, str, str]:
@@ -545,58 +592,75 @@ def handle_hook_cli(
 
     target_dir = Path(ns.data_dir) if ns.data_dir else (data_dir or data_directory())
     agent_id = _safe_filename_part(ns.agent, "claude_code")
-    session_id = ns.session or "default"
-    phase = ns.phase.strip()
-    detail = ns.detail.strip()
-    is_subagent = bool(ns.subagent)
-    parent_session_id = ns.parent_session.strip() or None
-    subagent_id: str | None = (ns.session.strip() or "subagent") if is_subagent else None
-    subagent_type = ns.subagent_type.strip()
-
-    if not phase:
-        if agent_id == "codex":
-            extra_json = ns.extra[-1] if ns.extra else raw_stdin
-            phase, parsed_detail, parsed_sid = parse_codex_hook_payload(
-                extra_json, event_override=ns.event or None
-            )
-        else:
-            parsed_ev = parse_claude_hook_event(
-                raw_stdin, event_override=ns.event or None
-            )
-            phase = parsed_ev.phase
-            parsed_detail = parsed_ev.detail
-            parsed_sid = parsed_ev.session_id
-            if parsed_ev.is_subagent:
-                is_subagent = True
-                if parent_session_id is None:
-                    parent_session_id = parsed_ev.parent_session_id
-                if subagent_id is None or subagent_id == "subagent":
-                    subagent_id = parsed_ev.subagent_id
-                if not subagent_type:
-                    subagent_type = parsed_ev.subagent_type
-        if not detail:
-            detail = parsed_detail
-        if not ns.session:
-            session_id = parsed_sid
-    elif phase not in (*AGENT_PHASES, "remove"):
-        return 0
-
+    is_antigravity = agent_id == "antigravity"
     try:
-        write_hook_event(
-            target_dir,
-            agent_id=agent_id,
-            phase=phase,
-            session_id=session_id,
-            detail=detail,
-            pid=ns.pid if ns.pid > 0 else None,
-            source=ns.source,
-            is_subagent=is_subagent,
-            parent_session_id=parent_session_id,
-            subagent_id=subagent_id,
-            subagent_type=subagent_type,
-        )
-    except Exception:
-        logger.exception("Failed to write agent hook state")
+        session_id = ns.session or "default"
+        phase = ns.phase.strip()
+        detail = ns.detail.strip()
+        is_subagent = bool(ns.subagent)
+        parent_session_id = ns.parent_session.strip() or None
+        subagent_id: str | None = (ns.session.strip() or "subagent") if is_subagent else None
+        subagent_type = ns.subagent_type.strip()
+
+        if not phase:
+            if agent_id == "codex":
+                extra_json = ns.extra[-1] if ns.extra else raw_stdin
+                phase, parsed_detail, parsed_sid = parse_codex_hook_payload(
+                    extra_json, event_override=ns.event or None
+                )
+            elif is_antigravity:
+                parsed_ev = parse_antigravity_hook_event(
+                    raw_stdin, event_override=ns.event or None
+                )
+                phase = parsed_ev.phase
+                parsed_detail = parsed_ev.detail
+                parsed_sid = parsed_ev.session_id
+            else:
+                parsed_ev = parse_claude_hook_event(
+                    raw_stdin, event_override=ns.event or None
+                )
+                phase = parsed_ev.phase
+                parsed_detail = parsed_ev.detail
+                parsed_sid = parsed_ev.session_id
+                if parsed_ev.is_subagent:
+                    is_subagent = True
+                    if parent_session_id is None:
+                        parent_session_id = parsed_ev.parent_session_id
+                    if subagent_id is None or subagent_id == "subagent":
+                        subagent_id = parsed_ev.subagent_id
+                    if not subagent_type:
+                        subagent_type = parsed_ev.subagent_type
+            if not detail:
+                detail = parsed_detail
+            if not ns.session:
+                session_id = parsed_sid
+        elif phase not in (*AGENT_PHASES, "remove"):
+            return 0
+
+        try:
+            write_hook_event(
+                target_dir,
+                agent_id=agent_id,
+                phase=phase,
+                session_id=session_id,
+                detail=detail,
+                pid=ns.pid if ns.pid > 0 else None,
+                source=ns.source,
+                is_subagent=is_subagent,
+                parent_session_id=parent_session_id,
+                subagent_id=subagent_id,
+                subagent_type=subagent_type,
+            )
+        except Exception:
+            logger.exception("Failed to write agent hook state")
+    finally:
+        # Antigravity hooks fail closed unless stdout emits valid JSON with exit 0.
+        if is_antigravity:
+            try:
+                sys.stdout.write("{}\n")
+                sys.stdout.flush()
+            except OSError:
+                pass
     return 0
 
 
@@ -637,6 +701,12 @@ _LAZY_INSTALL_EXPORTS = frozenset({
     "plan_claude_hook_install",
     "apply_claude_hook_install",
     "remove_claude_hook_install",
+    "ANTIGRAVITY_HOOK_EVENTS",
+    "antigravity_hooks_path",
+    "inspect_antigravity_hooks",
+    "plan_antigravity_hook_install",
+    "apply_antigravity_hook_install",
+    "remove_antigravity_hook_install",
     "codex_hook_snippet",
     "generic_hook_guide",
 })

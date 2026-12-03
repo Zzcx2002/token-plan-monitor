@@ -32,6 +32,12 @@ logger = logging.getLogger(__name__)
 
 CLAUDE_LOG_ACCOUNT_ID = "local_claude_log"
 CODEX_LOG_ACCOUNT_ID = "local_codex_log"
+ANTIGRAVITY_LOG_ACCOUNT_ID = "local_antigravity_log"
+LOCAL_LOG_ACCOUNT_IDS = frozenset((
+    CLAUDE_LOG_ACCOUNT_ID,
+    CODEX_LOG_ACCOUNT_ID,
+    ANTIGRAVITY_LOG_ACCOUNT_ID,
+))
 MAX_FILES_PER_ROOT = 200
 MAX_READ_BYTES_PER_FILE = 1024 * 1024
 MAX_PERSISTED_CURSORS = 500
@@ -53,6 +59,7 @@ class MeteredLogReader:
         *,
         claude_root: Path | None = None,
         codex_root: Path | None = None,
+        antigravity_root: Path | None = None,
         pricing_overrides: Callable[[], tuple[ModelPriceRule, ...]] | None = None,
         cursor_path: Path | None = None,
     ) -> None:
@@ -61,8 +68,10 @@ class MeteredLogReader:
         codex_env = (os.environ.get("CODEX_HOME") or "").strip()
         default_claude = (Path(claude_env).expanduser() if claude_env else home / ".claude") / "projects"
         default_codex = (Path(codex_env).expanduser() if codex_env else home / ".codex") / "sessions"
+        default_antigravity = home / ".gemini" / "antigravity" / "brain"
         self.claude_root = claude_root or default_claude
         self.codex_root = codex_root or default_codex
+        self.antigravity_root = antigravity_root or default_antigravity
         self._pricing_overrides = pricing_overrides or (lambda: ())
         self._cursor_path = cursor_path
         self._cursors: dict[Path, _FileCursor] = {}
@@ -155,9 +164,40 @@ class MeteredLogReader:
             evs, d2 = self._scan_root(self.codex_root, kind="codex", overrides=overrides)
             events.extend(evs)
             dirty = dirty or d2
+        if config.antigravity_enabled:
+            evs, d3 = self._scan_antigravity_root(self.antigravity_root, overrides=overrides)
+            events.extend(evs)
+            dirty = dirty or d3
         if dirty:
             self._save_cursors()
         return events
+
+    def _scan_antigravity_root(
+        self,
+        root: Path,
+        *,
+        overrides: tuple[ModelPriceRule, ...],
+    ) -> tuple[list[MeteredLedgerEvent], bool]:
+        """Scan only ``<conv_id>/.system_generated/logs/transcript.jsonl`` (never transcript_full.jsonl)."""
+        if not root.is_dir():
+            return [], False
+        try:
+            stat_pairs: list[tuple[Path, os.stat_result]] = []
+            for entry in root.iterdir():
+                try:
+                    if entry.is_symlink() or not entry.is_dir():
+                        continue
+                    transcript = entry / ".system_generated" / "logs" / "transcript.jsonl"
+                    if transcript.is_symlink() or not transcript.is_file():
+                        continue
+                    stat_pairs.append((transcript, transcript.stat()))
+                except OSError:
+                    continue
+            stat_pairs.sort(key=lambda pair: pair[1].st_mtime_ns, reverse=True)
+            candidates = stat_pairs[:MAX_FILES_PER_ROOT]
+        except OSError:
+            return [], False
+        return self._scan_candidates(candidates, kind="antigravity", overrides=overrides)
 
     def _scan_root(
         self,
@@ -179,6 +219,15 @@ class MeteredLogReader:
             candidates = stat_pairs[:MAX_FILES_PER_ROOT]
         except OSError:
             return [], False
+        return self._scan_candidates(candidates, kind=kind, overrides=overrides)
+
+    def _scan_candidates(
+        self,
+        candidates: list[tuple[Path, os.stat_result]],
+        *,
+        kind: str,
+        overrides: tuple[ModelPriceRule, ...],
+    ) -> tuple[list[MeteredLedgerEvent], bool]:
 
         events: list[MeteredLedgerEvent] = []
         dirty = False
@@ -239,6 +288,15 @@ class MeteredLogReader:
                     if kind == "claude":
                         ev = _parse_claude_line(
                             raw_line, path=path, offset_hint=line_offset, overrides=overrides
+                        )
+                    elif kind == "antigravity":
+                        conv_id = path.parent.parent.parent.name
+                        ev = _parse_antigravity_line(
+                            raw_line,
+                            path=path,
+                            conv_id=conv_id,
+                            offset_hint=line_offset,
+                            overrides=overrides,
                         )
                     else:
                         ev, last_model, last_total = _parse_codex_line_with_state(
@@ -437,6 +495,70 @@ def _parse_codex_line(
         line, path=path, offset_hint=offset_hint, overrides=overrides
     )
     return ev
+
+
+def _parse_antigravity_line(
+    line: str,
+    *,
+    path: Path,
+    conv_id: str,
+    offset_hint: int,
+    overrides: tuple[ModelPriceRule, ...],
+) -> MeteredLedgerEvent | None:
+    try:
+        obj = json.loads(line)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(obj, dict):
+        return None
+    if obj.get("type") != "PLANNER_RESPONSE":
+        return None
+    if str(obj.get("status") or "").strip().upper() != "DONE":
+        return None
+
+    in_tok = _non_neg(obj.get("input_tokens", 0))
+    out_tok = _non_neg(obj.get("output_tokens", 0))
+    cache_read = _non_neg(obj.get("cache_read_tokens", 0))
+    if in_tok + out_tok + cache_read == 0:
+        return None
+
+    model = str(obj.get("model") or "").strip() or "antigravity"
+    ts = _parse_log_timestamp(obj.get("created_at"))
+    step_idx = obj.get("step_index")
+    if isinstance(step_idx, int) and not isinstance(step_idx, bool):
+        raw_id = f"antigravity:{conv_id}:{step_idx}"
+    else:
+        raw_id = f"antigravity:{path}:{offset_hint}"
+    event_id = "agy_" + hashlib.sha256(raw_id.encode("utf-8")).hexdigest()[:24]
+    usage = TokenUsageBreakdown(
+        input_tokens=in_tok,
+        output_tokens=out_tok,
+        cache_read_tokens=cache_read,
+        requests=1,
+    )
+    est = estimate_cost(
+        METERED_PROVIDER_OPENAI_COMPAT,
+        model,
+        usage,
+        ts,
+        overrides=overrides,
+        fallback_currency="USD",
+    )
+    return MeteredLedgerEvent(
+        event_id=event_id,
+        timestamp=ts,
+        account_id=ANTIGRAVITY_LOG_ACCOUNT_ID,
+        provider=METERED_PROVIDER_OPENAI_COMPAT,
+        model=model,
+        usage=usage,
+        estimated_cost=est.cost,
+        cache_saved_cost=est.cache_saved,
+        currency=est.currency,
+        pricing_rule_id=est.rule_id,
+        status_code=200,
+        latency_ms=0,
+        source="local_log",
+    )
 
 
 def _parse_log_timestamp(raw: Any) -> datetime:

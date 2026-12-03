@@ -21,7 +21,7 @@ from ..appearance import (
 )
 from ..models import CARD_MIN_HEIGHT, CARD_MIN_WIDTH, QueryError, WINDOW_ORDER
 from ..metered_presentation import metered_card_view_model
-from ..presentation import WINDOW_LABELS, card_shows_updated, card_title, hover_summary
+from ..presentation import WINDOW_LABELS, card_shows_updated, card_title, hover_summary, window_label
 from ..agent_presentation import visible_hud_sessions
 from . import motion as M
 from . import theme as T
@@ -477,7 +477,7 @@ class CardWindowMixin:
             else:
                 bar.set_reading(row, threshold_percent=threshold, animate=animate_data)
             tone = TEXT if row.tone == "neutral" else T.tone(row.tone)
-            self.card_titles[kind].setStringValue_(WINDOW_LABELS[kind])
+            self.card_titles[kind].setStringValue_(window_label(row))
             self.card_titles[kind].setFont_(period_font)
             value = self.card_values[kind]
             if use_rings:

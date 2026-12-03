@@ -19,6 +19,7 @@ from datetime import datetime, timedelta
 
 from .models import (
     PLAN_TYPES,
+    PROVIDER_ANTIGRAVITY,
     PROVIDER_IDS,
     QuotaWindow,
     Settings,
@@ -39,6 +40,7 @@ HISTORY_MAX_ROWS = 10_000
 HISTORY_MIN_GAP_SECONDS = 15 * 60
 
 _ACCOUNT_PATTERN = re.compile(r"[0-9a-f]{12}")
+LOCAL_ANTIGRAVITY_ACCOUNT_SEED = "antigravity:local"
 
 
 def account_fingerprint(access_key_id: str) -> str:
@@ -60,7 +62,15 @@ class QuotaSource:
             raise ValueError("Invalid account fingerprint")
 
     @classmethod
-    def for_credentials(cls, settings: Settings, credentials: Credentials) -> QuotaSource:
+    def for_credentials(cls, settings: Settings, credentials: Credentials | None) -> QuotaSource:
+        if credentials is None:
+            if settings.provider == PROVIDER_ANTIGRAVITY:
+                return cls(
+                    settings.provider,
+                    settings.region,
+                    account_fingerprint(LOCAL_ANTIGRAVITY_ACCOUNT_SEED),
+                )
+            raise ValueError("Credentials required for cloud quota provider")
         return cls(settings.provider, settings.region, account_fingerprint(credentials.access_key_id))
 
 

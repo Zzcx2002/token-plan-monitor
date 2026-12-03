@@ -341,6 +341,7 @@ AK/SK 与推理 Key 只存 Windows 凭据管理器，service 为 `TokenPlanMonit
 ## 隐私与安全边界
 
 - 只访问固定的官方 HTTPS 地址（火山引擎 OpenAPI、阿里云 Model Studio 与百炼控制台网关），不允许自定义脚本或任意请求地址，无遥测。
+- **Antigravity 本地监测（实验性）**：仅通过本机 `127.0.0.1` 回环端口向运行中的 Antigravity Language Server 查询配额，或只读增量解析 `~/.gemini/antigravity/brain` 中的 `PLANNER_RESPONSE` Token 计数；**绝不**读取 Google OAuth 凭据，**绝不**请求 `cloudcode-pa.googleapis.com`，也不读取或落盘对话正文与代码。
 - Secret 只进系统凭据库，不进配置文件、缓存或日志；百炼的控制台访问令牌只在内存中持有。
 - 用量数据只在本机显示和缓存，不上传任何第三方。历史文件只含接口已报告的百分比/额度数字与 AccessKey ID 的单向指纹（sha256 前 12 位），不含 Secret、推理 Key 或任何可还原凭据的内容。
 - 界面是本地读取，不需要任何写权限——除了你主动点「写入 Claude 配置」。
