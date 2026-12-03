@@ -14,12 +14,12 @@ from pathlib import Path
 from tkinter import ttk
 
 from gui_preview import ARTIFACTS, FakeMonitor
-from token_plan_monitor import claude_code
-from token_plan_monitor.model_catalog import ModelCatalogError
+from token_plan_monitor.core import claude_code
+from token_plan_monitor.core.model_catalog import ModelCatalogError
+from token_plan_monitor.core.storage import Storage
 from token_plan_monitor.providers import get_provider
-from token_plan_monitor.storage import Storage
-from token_plan_monitor.ui import MonitorUI
-from token_plan_monitor.settings_view import CUSTOM_MARKER
+from token_plan_monitor.ui_tk.settings_view import CUSTOM_MARKER
+from token_plan_monitor.ui_tk.ui import MonitorUI
 
 
 class MemoryKeyring:

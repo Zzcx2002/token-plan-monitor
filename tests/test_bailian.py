@@ -5,8 +5,19 @@ from urllib.parse import parse_qs, parse_qsl, urlsplit
 import pytest
 import requests
 
-from token_plan_monitor.aliyun_signer import EMPTY_BODY_SHA256
-from token_plan_monitor.bailian import (
+from token_plan_monitor.core.models import (
+    AuthenticationError,
+    Credentials,
+    NetworkError,
+    NoActivePlanError,
+    ParseError,
+    ProviderError,
+    QuotaWindow,
+    Settings,
+    TransientProviderError,
+)
+from token_plan_monitor.providers.aliyun_signer import EMPTY_BODY_SHA256
+from token_plan_monitor.providers.bailian import (
     CODING_PLAN_USAGE_API,
     TOKEN_PLAN_SUBSCRIPTION_API,
     TOKEN_PLAN_USAGE_API,
@@ -17,17 +28,6 @@ from token_plan_monitor.bailian import (
     token_plan_spec_suffix,
     unwrap_console_payload,
     valid_coding_plan_instance,
-)
-from token_plan_monitor.models import (
-    AuthenticationError,
-    Credentials,
-    NetworkError,
-    NoActivePlanError,
-    ParseError,
-    ProviderError,
-    QuotaWindow,
-    Settings,
-    TransientProviderError,
 )
 
 NOW = datetime(2026, 11, 2, tzinfo=UTC)

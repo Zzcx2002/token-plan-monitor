@@ -2,10 +2,10 @@ import os
 
 import pytest
 
-from token_plan_monitor.bailian import BailianClient
-from token_plan_monitor.models import ConfigurationError, Settings
-from token_plan_monitor.storage import Storage
-from token_plan_monitor.volcengine import VolcengineClient
+from token_plan_monitor.core.models import ConfigurationError, Settings
+from token_plan_monitor.core.storage import Storage
+from token_plan_monitor.providers.bailian import BailianClient
+from token_plan_monitor.providers.volcengine import VolcengineClient
 
 pytestmark = pytest.mark.live
 

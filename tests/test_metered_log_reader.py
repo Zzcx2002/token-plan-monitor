@@ -3,13 +3,13 @@ from __future__ import annotations
 import json
 from decimal import Decimal
 
-from token_plan_monitor.metered_log_reader import (
+from token_plan_monitor.metered.log_reader import (
     ANTIGRAVITY_LOG_ACCOUNT_ID,
     CLAUDE_LOG_ACCOUNT_ID,
     CODEX_LOG_ACCOUNT_ID,
     MeteredLogReader,
 )
-from token_plan_monitor.metered_models import MeteredLogReaderConfig
+from token_plan_monitor.metered.models import MeteredLogReaderConfig
 
 
 def test_incremental_claude_and_codex_log_parsing(tmp_path):
@@ -108,7 +108,7 @@ def test_incremental_claude_and_codex_log_parsing(tmp_path):
 
 
 def test_log_reader_cursor_persistence_and_oversized_line_recovery(tmp_path, monkeypatch):
-    import token_plan_monitor.metered_log_reader as lr_mod
+    import token_plan_monitor.metered.log_reader as lr_mod
 
     claude_dir = tmp_path / "claude" / "proj"
     claude_dir.mkdir(parents=True)
@@ -213,8 +213,9 @@ def test_codex_turn_context_model_and_duplicate_total_suppression(tmp_path):
 
 def test_metered_storage_prunes_expired_months_and_avoids_4mb_rescan(tmp_path, monkeypatch):
     from datetime import UTC, datetime
-    from token_plan_monitor.metered_models import MeteredLedgerEvent, TokenUsageBreakdown
-    from token_plan_monitor.storage import Storage
+
+    from token_plan_monitor.core.storage import Storage
+    from token_plan_monitor.metered.models import MeteredLedgerEvent, TokenUsageBreakdown
 
     storage = Storage(tmp_path)
     events_dir = storage.metered_dir / "events"

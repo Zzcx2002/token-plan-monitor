@@ -1,0 +1,218 @@
+"""Local Antigravity Language Server quota client (loopback Connect RPC only).
+
+Privacy & security invariants:
+- Communicates ONLY with ``127.0.0.1`` / ``::1`` loopback ports owned by a
+  running local Antigravity / ``agy`` process.
+- NEVER reads or reuses Google OAuth tokens and NEVER contacts
+  ``cloudcode-pa.googleapis.com`` or any remote Google endpoint.
+- NEVER calls ``fetchAvailableModels`` (known to return dummy ``1.0`` quotas).
+- NEVER logs ``csrf_token`` or raw conversation/prompt content.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import ssl
+import urllib.error
+import urllib.request
+from collections.abc import Callable
+from datetime import UTC, datetime
+from typing import Any
+
+from ..core.models import (
+    AuthenticationError,
+    Credentials,
+    NetworkError,
+    ParseError,
+    Settings,
+    TransientProviderError,
+    UsageSnapshot,
+)
+from .antigravity_discovery import (
+    LocalServerEndpoint,
+    _discover_daemon_file_servers,  # noqa: F401
+    _is_loopback_host,
+    discover_local_servers,
+    parse_csrf_and_ports_from_args,  # noqa: F401
+)
+from .antigravity_parser import (
+    parse_antigravity_model_configs,
+    parse_antigravity_quota_summary,
+    parse_antigravity_user_status,
+)
+
+logger = logging.getLogger(__name__)
+
+_RPC_METHODS: tuple[tuple[str, dict[str, Any]], ...] = (
+    ("/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary", {}),
+    (
+        "/exa.language_server_pb.LanguageServerService/GetUserStatus",
+        {"metadata": {"ideName": "antigravity", "extensionName": "antigravity", "locale": "en"}},
+    ),
+    (
+        "/exa.language_server_pb.LanguageServerService/GetCommandModelConfigs",
+        {"metadata": {"ideName": "antigravity", "extensionName": "antigravity", "locale": "en"}},
+    ),
+)
+
+MAX_RPC_RESPONSE_BYTES = 4 * 1024 * 1024
+
+
+def _loopback_ssl_context() -> ssl.SSLContext:
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    return ctx
+
+
+def _open_loopback_request(
+    req: urllib.request.Request,
+    *,
+    timeout: float,
+    context: ssl.SSLContext | None,
+):
+    handlers: list[Any] = [urllib.request.ProxyHandler({})]
+    if context is not None:
+        handlers.append(urllib.request.HTTPSHandler(context=context))
+    return urllib.request.build_opener(*handlers).open(req, timeout=timeout)
+
+
+def call_connect_rpc(
+    endpoint: LocalServerEndpoint,
+    method_path: str,
+    payload: dict[str, Any],
+    *,
+    timeout: float = 3.0,
+) -> tuple[int, dict[str, Any]]:
+    """Invoke a local Connect HTTP+JSON RPC method on a validated loopback endpoint."""
+    if not _is_loopback_host(endpoint.host):
+        raise NetworkError("拒绝访问非本机回环地址")
+    url = f"{endpoint.base_url}{method_path}"
+    body = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=body,
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "Connect-Protocol-Version": "1",
+            "X-Codeium-Csrf-Token": endpoint.csrf_token,
+            "x-antigravity-csrf-token": endpoint.csrf_token,
+        },
+    )
+    context = _loopback_ssl_context() if endpoint.scheme == "https" else None
+    try:
+        with _open_loopback_request(req, timeout=timeout, context=context) as resp:
+            status = int(getattr(resp, "status", 200))
+            raw = resp.read(MAX_RPC_RESPONSE_BYTES + 1)
+    except urllib.error.HTTPError as exc:
+        status = int(exc.code)
+        raw = exc.read(MAX_RPC_RESPONSE_BYTES) if exc.fp is not None else b""
+    except (urllib.error.URLError, TimeoutError, OSError, ssl.SSLError) as exc:
+        raise TransientProviderError("本机 Antigravity 端口连接失败") from exc
+
+    if len(raw) > MAX_RPC_RESPONSE_BYTES:
+        raise ParseError("本机 Antigravity 响应体过大")
+
+    try:
+        decoded = json.loads(raw.decode("utf-8", errors="replace")) if raw else {}
+    except json.JSONDecodeError:
+        decoded = {}
+    return status, decoded if isinstance(decoded, dict) else {}
+
+
+_PARSERS = {
+    "/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary": parse_antigravity_quota_summary,
+    "/exa.language_server_pb.LanguageServerService/GetUserStatus": parse_antigravity_user_status,
+    "/exa.language_server_pb.LanguageServerService/GetCommandModelConfigs": parse_antigravity_model_configs,
+}
+
+
+class AntigravityClient:
+    """Queries local running Antigravity Language Server for subscription quota."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        credentials: Credentials | None = None,
+        *,
+        discover_fn: Callable[[], list[LocalServerEndpoint]] | None = None,
+        rpc_fn: Callable[[LocalServerEndpoint, str, dict[str, Any]], tuple[int, dict[str, Any]]] | None = None,
+        clock: Callable[[], datetime] | None = None,
+    ) -> None:
+        self.settings = settings
+        self.credentials = credentials
+        self._discover = discover_fn or discover_local_servers
+        self._rpc = rpc_fn or call_connect_rpc
+        self._clock = clock or (lambda: datetime.now(UTC))
+        self._cached_endpoint: LocalServerEndpoint | None = None
+
+    def close(self) -> None:
+        self._cached_endpoint = None
+
+    def _query_endpoint(self, endpoint: LocalServerEndpoint) -> tuple[UsageSnapshot | None, int, bool]:
+        """Try 3-tier RPC methods against ``endpoint``. Returns (snapshot, last_status, saw_valid_json)."""
+        last_status = 200
+        saw_valid_json = False
+        for method_path, body in _RPC_METHODS:
+            status, payload = self._rpc(endpoint, method_path, body)
+            last_status = status
+            if status in (401, 403):
+                return None, status, saw_valid_json
+            if status in (404, 405, 501):
+                continue
+            if status >= 400:
+                continue
+            saw_valid_json = True
+            parser = _PARSERS[method_path]
+            snapshot = parser(payload, self._clock())
+            if snapshot is not None:
+                return snapshot, status, saw_valid_json
+        return None, last_status, saw_valid_json
+
+    def query(self) -> UsageSnapshot:
+        auth_failed = False
+        had_transient = False
+        saw_valid_json = False
+
+        for attempt in range(2):
+            endpoints = (
+                [self._cached_endpoint]
+                if attempt == 0 and self._cached_endpoint is not None
+                else self._discover()
+            )
+            if not endpoints:
+                if attempt == 0 and self._cached_endpoint is not None:
+                    self._cached_endpoint = None
+                    continue
+                raise NetworkError("未检测到运行中的 Antigravity 进程，请启动 Antigravity 后重试")
+
+            for ep in endpoints:
+                if ep is None:
+                    continue
+                try:
+                    snap, status, ep_valid_json = self._query_endpoint(ep)
+                except TransientProviderError:
+                    had_transient = True
+                    continue
+                saw_valid_json = saw_valid_json or ep_valid_json
+                if status in (401, 403):
+                    auth_failed = True
+                    continue
+                if snap is not None:
+                    self._cached_endpoint = ep
+                    return snap
+            if self._cached_endpoint is not None and attempt == 0:
+                self._cached_endpoint = None
+                continue
+            if not auth_failed:
+                break
+            self._cached_endpoint = None
+
+        if saw_valid_json:
+            raise ParseError("本地 Antigravity 接口未返回可识别的配额数据")
+        if auth_failed:
+            raise AuthenticationError("本地 Antigravity 会话校验失败，请重试")
+        if had_transient:
+            raise TransientProviderError("无法连接本机 Antigravity 服务，请稍后重试")
+        raise ParseError("本地 Antigravity 接口未返回可识别的配额数据")

@@ -9,17 +9,25 @@ from unittest.mock import Mock, patch
 import gui_smoke
 from gui_preview import ARTIFACTS, EmptyKeyring, FakeMonitor, scenarios
 from gui_theme_preview import assert_layout, capture_screen, pump
-from token_plan_monitor.appearance import (
-    DETAIL_RING_SIZE, DETAIL_RING_STROKE, RING_ACTION_HEIGHT, RING_CARD_MIN_HEIGHT,
-    RING_CARD_VALUE_WIDTH, RING_DETAIL_MAX_HEIGHT, AppearancePreferences, headroom_palette,
-    headroom_threshold_color, ring_card_layout,
+from token_plan_monitor.core.appearance import (
+    DETAIL_RING_SIZE,
+    DETAIL_RING_STROKE,
+    RING_ACTION_HEIGHT,
+    RING_CARD_MIN_HEIGHT,
+    RING_CARD_VALUE_WIDTH,
+    RING_DETAIL_MAX_HEIGHT,
+    AppearancePreferences,
+    headroom_palette,
+    headroom_threshold_color,
+    ring_card_layout,
 )
-from token_plan_monitor.desktop_widget import BAR_CARD_MIN_HEIGHT
-from token_plan_monitor.models import CARD_MIN_WIDTH, CacheError
-from token_plan_monitor.presentation import display_remaining, headroom_for_reading
-from token_plan_monitor.storage import Storage
-from token_plan_monitor.ui import MonitorUI
-from token_plan_monitor.ui_graphics import dpi_scale, quota_ring_image
+from token_plan_monitor.core.models import CARD_MIN_WIDTH, CacheError
+from token_plan_monitor.core.presentation import display_remaining, headroom_for_reading
+from token_plan_monitor.core.storage import Storage
+from token_plan_monitor.ui_tk.desktop_widget import BAR_CARD_MIN_HEIGHT
+from token_plan_monitor.ui_tk.tk_surfaces import quota_ring_image
+from token_plan_monitor.ui_tk.ui import MonitorUI
+from token_plan_monitor.ui_tk.win32_display import dpi_scale
 
 
 def check_quota_rings(app, storage, mode):

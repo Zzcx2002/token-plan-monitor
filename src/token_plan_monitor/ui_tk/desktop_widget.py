@@ -1,0 +1,670 @@
+from __future__ import annotations
+
+import ctypes
+import ctypes.wintypes as wintypes
+import logging
+import tkinter as tk
+from collections.abc import Callable, Mapping
+from dataclasses import replace
+from tkinter import ttk
+
+from ..agent.activity import AgentActivitySnapshot
+from ..core.appearance import (
+    RING_ACTION_HEIGHT,
+    RING_CARD_FOOTER_INSET,
+    RING_CARD_MARGIN,
+    RING_CARD_MIN_HEIGHT,
+)
+from ..core.models import CARD_MIN_WIDTH, CacheError, MonitorViewState, WidgetPreferences
+from ..core.presentation import (
+    QuotaDisplay,
+    hover_summary,
+    menu_lines,
+    quota_display,
+)
+from ..core.storage import Storage
+from ..metered.models import MeteredViewState
+from ..metered.presentation import metered_hover_line, metered_menu_lines
+from . import motion as motion_tk
+from .quota_card import QuotaCard
+from .tk_widgets import RoundedPanel
+from .win32_display import MONITORINFO, RECT, dpi_scale
+from .win32_effects import (
+    apply_window_effects,
+    hide_from_taskbar,
+    install_window_effects,
+    set_rounded_region,
+)
+from .window_geometry import WindowGeometry
+
+logger = logging.getLogger(__name__)
+BAR_CARD_MIN_HEIGHT = 124
+
+
+_user32 = ctypes.windll.user32
+_user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
+_user32.MonitorFromPoint.restype = wintypes.HANDLE
+_user32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.POINTER(MONITORINFO)]
+_user32.GetMonitorInfoW.restype = wintypes.BOOL
+_user32.SystemParametersInfoW.argtypes = [
+    wintypes.UINT,
+    wintypes.UINT,
+    ctypes.c_void_p,
+    wintypes.DWORD,
+]
+_user32.SystemParametersInfoW.restype = wintypes.BOOL
+
+
+class DesktopWidget:
+    MIN_WIDTH = CARD_MIN_WIDTH
+    DRAG_THRESHOLD = 5
+
+    def __init__(
+        self,
+        root: tk.Tk,
+        storage: Storage,
+        *,
+        on_open: Callable[[], None],
+        on_refresh: Callable[[], None],
+        on_settings: Callable[[], None],
+        on_exit: Callable[[], None],
+        on_preferences_changed: Callable[[], None],
+        on_mode_change: Callable[[str], None] | None = None,
+        colors: Mapping[str, str],
+        font_family: str,
+        shadow_opacity: float = 0.14,
+        quota_style: str = "default",
+    ):
+        self.root = root
+        self.storage = storage
+        self.on_open = on_open
+        self.on_refresh = on_refresh
+        self.on_settings = on_settings
+        self.on_exit = on_exit
+        self.on_preferences_changed = on_preferences_changed
+        self.on_mode_change = on_mode_change
+        self.colors = colors
+        self.font_family = font_family
+        self._padding = 0
+        self.MIN_WIDTH = round(CARD_MIN_WIDTH*dpi_scale(root))
+        self._spinner_after = None
+        self._state = MonitorViewState(status="unconfigured")
+        self._display = quota_display(self._state)
+        self._metered_state = MeteredViewState()
+        self._view_mode = "plan"
+        self._mode_press: str | None = None
+        self._agent_snapshot = AgentActivitySnapshot()
+        self._show_agents = True
+        self._dirty_render = False
+        self._preferences = storage.load_widget_preferences()
+        self._hover: tk.Toplevel | None = None
+        self._hover_label: tk.Label | None = None
+        self._hover_after: str | None = None
+        self._press: tuple[int, int, int, int] | None = None
+        self._dragged = False
+        self._closed = False
+        self._menu_open = False
+        self._context_menu: tk.Menu | None = None
+        self._menu_topmost: tk.BooleanVar | None = None
+        self._size = (self.MIN_WIDTH, 1)
+
+        self.window = tk.Toplevel(root)
+        self.window.withdraw()
+        self.window.title("火山方舟桌面容量")
+        self.window._shadow_opacity = shadow_opacity
+        self.window.overrideredirect(True)
+        hide_from_taskbar(self.window)
+        self.window.resizable(False, False)
+        self.window.configure(background=colors["surface"])
+        self.window.attributes("-topmost", self._preferences.topmost)
+        install_window_effects(self.window, self.colors["surface"], round(16*dpi_scale(self.window)))
+        self.geometry = WindowGeometry(self.window, storage, "widget", (
+            CARD_MIN_WIDTH, RING_CARD_MIN_HEIGHT if quota_style == "ring" else BAR_CARD_MIN_HEIGHT))
+        self._resize_press=None
+        self._create_card(quota_style)
+        self.window.bind("<Configure>",self._on_size,add=True)
+        self._bind_recursive(self.card)
+        self.render(self._state)
+        if self._preferences.visible:
+            self.show()
+        else:
+            self.window.withdraw()
+
+    @property
+    def visible(self) -> bool:
+        return self._preferences.visible
+
+    @property
+    def topmost(self) -> bool:
+        return self._preferences.topmost
+
+    def _create_card(self, quota_style: str) -> None:
+        self.card=QuotaCard(self.window,self.colors,self.font_family,quota_style)
+        self.card.pack(fill="both",expand=True,padx=self._padding,pady=self._padding)
+        self.action_button=ttk.Button(self.card,text="连接账号",style="Primary.TButton",command=self._quota_action)
+
+    def set_quota_style(self, style: str) -> None:
+        self.card.quota_style = style
+        minimum_height = RING_CARD_MIN_HEIGHT if style == "ring" else BAR_CARD_MIN_HEIGHT
+        self.geometry.set_minimum((CARD_MIN_WIDTH, minimum_height))
+        width, height = self._size
+        target_height = round(minimum_height * dpi_scale(self.window))
+        if height < target_height:
+            if self.window.winfo_viewable():
+                x, y = self.window.winfo_x(), self.window.winfo_y()
+            elif self._preferences.x is not None and self._preferences.y is not None:
+                x, y = self._preferences.x, self._preferences.y
+            else:
+                x, y = self._default_position()
+            _, top, _, bottom = self._work_area(x, y, width, height)
+            height = min(target_height, bottom - top)
+            x, y = self._clamp_position(x, y, width, height)
+            self._size = (width, height)
+            self.window.geometry(f"{width}x{height}+{x}+{y}")
+        self.render(self._state, self._display)
+
+    def set_theme(self, colors: Mapping[str,str], shadow_opacity: float) -> None:
+        self.colors=colors
+        self.window.configure(background=colors["surface"])
+        self.window._shadow_opacity=shadow_opacity
+        self.card.colors=colors
+        self.card._surface_key=None
+        if self.visible:
+            self.card.draw()
+            apply_window_effects(self.window,colors["surface"])
+        else:
+            self._dirty_render = True
+        if self._hover is not None:
+            self._hover.destroy()
+            self._hover=None
+            self._hover_label=None
+
+    def _bind_recursive(self, widget: tk.Misc) -> None:
+        if widget is self.action_button:
+            return
+        widget.bind("<Motion>",self._resize_cursor,add=True)
+        widget.bind("<Enter>", self._on_enter, add=True)
+        widget.bind("<Leave>", self._on_leave, add=True)
+        widget.bind("<ButtonPress-1>", self._on_press, add=True)
+        widget.bind("<B1-Motion>", self._on_drag, add=True)
+        widget.bind("<ButtonRelease-1>", self._on_release, add=True)
+        widget.bind("<Button-3>", self._show_menu, add=True)
+        for child in widget.winfo_children():
+            self._bind_recursive(child)
+
+    def _cancel_spinner(self) -> None:
+        if self._spinner_after is not None:
+            try:
+                self.root.after_cancel(self._spinner_after)
+            except tk.TclError:
+                pass
+            self._spinner_after = None
+
+    def set_agent_activity(
+        self,
+        snapshot: AgentActivitySnapshot,
+        *,
+        show_on_card: bool,
+    ) -> None:
+        if self._closed:
+            return
+        self._agent_snapshot = snapshot
+        self._show_agents = show_on_card
+        if hasattr(self.card, "agent_snapshot"):
+            self.card.agent_snapshot = snapshot
+        if hasattr(self.card, "show_agents"):
+            self.card.show_agents = show_on_card
+        self.render(self._state, self._display)
+
+    def set_metered_state(self, state: MeteredViewState, view_mode: str) -> None:
+        if self._closed:
+            return
+        self._metered_state = state
+        self._view_mode = view_mode
+        if hasattr(self.card, "metered_state"):
+            self.card.metered_state = state
+        if hasattr(self.card, "view_mode"):
+            self.card.view_mode = view_mode
+        self.render(self._state, self._display)
+
+    def render(self, state: MonitorViewState, display: QuotaDisplay | None = None) -> None:
+        if self._closed:
+            return
+        self._state = state
+        display = display or quota_display(state)
+        self._display = display
+        if not self.visible:
+            self._dirty_render = True
+            self._cancel_spinner()
+            return
+        self._dirty_render = False
+        self.card.render(state, display)
+        if getattr(self, "_view_mode", "plan") == "plan" and display.command == "check-credentials" and not display.readings:
+            use_rings = self.card.quota_style == "ring"
+            style = "RingCard.Primary.TButton" if use_rings else "Primary.TButton"
+            self.action_button.configure(text=display.action, style=style)
+            margin = RING_CARD_MARGIN if use_rings else 12
+            bottom = RING_CARD_FOOTER_INSET if use_rings else 10
+            self.action_button.place(relx=1, rely=1, x=-round(margin*self.card.scale),
+                                     y=-round(bottom*self.card.scale), anchor="se",
+                                     height=round(RING_ACTION_HEIGHT*self.card.scale))
+        else:
+            self.action_button.place_forget()
+        self._fit_to_content()
+        if state.is_refreshing and self._spinner_after is None:
+            self._spin()
+        if self._hover is not None and self._hover.winfo_viewable():
+            self._show_hover()
+
+    def _spin(self) -> None:
+        self._spinner_after = None
+        if self._closed or not self._state.is_refreshing or not self.visible:
+            return
+        if motion_tk.prefers_reduced_motion():
+            return
+        try:
+            if self.window.winfo_viewable():
+                self.card.phase = (self.card.phase - 30) % 360
+                self.card.draw()
+        except Exception:
+            logger.exception("Desktop widget spinner tick failed")
+        finally:
+            if not self._closed and self._state.is_refreshing and self.visible and not motion_tk.prefers_reduced_motion():
+                self._spinner_after = self.root.after(90, self._spin)
+
+    def _fit_to_content(self) -> None:
+        if self._closed or self.geometry.initialized:
+            return
+        self.window.update_idletasks()
+        width=max(self.MIN_WIDTH,self.card.winfo_reqwidth())
+        height=max(1,self.card.winfo_reqheight())
+        self.geometry.fit((width,height))
+        self._size=self.geometry.pixel_size
+
+    def show(self) -> None:
+        if self._closed:
+            return
+        if self._dirty_render:
+            self.render(self._state, self._display)
+        self._fit_to_content()
+        width, height = self._size
+        if self._preferences.x is None or self._preferences.y is None:
+            x, y = self._default_position()
+        else:
+            x, y = self._preferences.x, self._preferences.y
+        x, y = self._clamp_position(x, y, width, height)
+        self.window.geometry(f"{width}x{height}+{x}+{y}")
+        self.window.update_idletasks()
+        self.window.attributes("-topmost", self._preferences.topmost)
+        self.window.deiconify()
+        apply_window_effects(self.window, self.colors["surface"])
+        set_rounded_region(self.window, round(20*dpi_scale(self.window)))
+        if self._state.is_refreshing and self._spinner_after is None:
+            self._spin()
+
+    def set_visible(self, visible: bool) -> None:
+        self._save_preferences(replace(self._preferences, visible=visible))
+        if visible:
+            self.show()
+        else:
+            self._cancel_spinner()
+            self._cancel_hover()
+            self.window.withdraw()
+
+    def toggle_topmost(self) -> None:
+        topmost = not self._preferences.topmost
+        self._save_preferences(replace(self._preferences, topmost=topmost))
+        self.window.attributes("-topmost", topmost)
+
+    def _save_preferences(self, preferences: WidgetPreferences) -> None:
+        self._preferences = preferences
+        try:
+            self.storage.save_widget_preferences(preferences)
+        except CacheError as exc:
+            logger.warning("Could not save desktop widget preferences: %s", exc.message)
+        self.on_preferences_changed()
+
+    def _on_enter(self, event: tk.Event) -> None:
+        self._cancel_hover()
+        if not self.card._card_hovered:
+            self.card._card_hovered = True
+            self.card.draw()
+        if self.visible:
+            self._hover_after = self.root.after(350, self._show_hover)
+
+    def _on_leave(self, event: tk.Event) -> None:
+        self.root.after(60, self._hide_hover_if_outside)
+
+    def _hide_hover_if_outside(self) -> None:
+        if self._closed:
+            return
+        containing = self.root.winfo_containing(
+            self.root.winfo_pointerx(), self.root.winfo_pointery()
+        )
+        while containing is not None:
+            if containing == self.window:
+                return
+            containing = getattr(containing, "master", None)
+        if self.card._card_hovered or self.card._refresh_hovered:
+            self.card._card_hovered = False
+            self.card._refresh_hovered = False
+            self.card.draw()
+        self._cancel_hover()
+
+    def _cancel_hover(self) -> None:
+        if self._hover_after is not None:
+            try:
+                self.root.after_cancel(self._hover_after)
+            except tk.TclError:
+                pass
+            self._hover_after = None
+        if self._hover is not None and self._hover.winfo_exists():
+            self._hover.withdraw()
+
+    def _show_hover(self) -> None:
+        self._hover_after = None
+        if self._closed or not self.visible or not self.window.winfo_viewable():
+            return
+        if self._hover is None:
+            hover = tk.Toplevel(self.root)
+            hover.withdraw()
+            hover.title("火山方舟容量摘要")
+            hover.overrideredirect(True)
+            hide_from_taskbar(hover)
+            hover.attributes("-topmost", True)
+            hover.configure(background=self.colors["surface"])
+            install_window_effects(hover, self.colors["surface"], round(16*dpi_scale(hover)))
+            panel = RoundedPanel(
+                hover,
+                radius=13,
+                fill=self.colors["card"],
+                outline=self.colors["border"],
+                background=self.colors["card"],
+                padding=(10, 7),
+            )
+            panel.pack(padx=6, pady=6)
+            self._hover_label = tk.Label(
+                panel.content,
+                justify="left",
+                background=self.colors["card"],
+                foreground=self.colors["text"],
+                font=(self.font_family, 9),
+            )
+            self._hover_label.pack()
+            self._hover = hover
+        summary = hover_summary(self._state, self._display)
+        m_line = metered_hover_line(getattr(self, "_metered_state", None))
+        if m_line:
+            summary = f"{summary}\n{m_line}"
+        self._hover_label.config(text=summary)
+        self._hover.update_idletasks()
+        width = self._hover.winfo_reqwidth()
+        height = self._hover.winfo_reqheight()
+        x = self.window.winfo_x()
+        y = self.window.winfo_y() - height - 8
+        left, top, right, bottom = self._work_area(x, y, width, height)
+        if y < top:
+            y = self.window.winfo_y() + self.window.winfo_height() + 8
+        x, y = self._clamp_position(x, y, width, height)
+        self._hover.geometry(f"{width}x{height}+{x}+{y}")
+        self._hover.deiconify()
+        apply_window_effects(self._hover, self.colors["surface"])
+        set_rounded_region(self._hover, round(16*dpi_scale(self._hover)))
+
+    def _on_size(self,event:tk.Event) -> None:
+        # Mapping can deliver a 1×1 placeholder event before the restored size.
+        if event.widget != self.window or min(event.width, event.height) <= 1:
+            return
+        if self._size != (event.width, event.height):
+            self._size = (event.width, event.height)
+            set_rounded_region(self.window, round(16*dpi_scale(self.window)))
+
+    def _edge(self,event:tk.Event) -> str:
+        x,y=event.x_root-self.window.winfo_rootx(),event.y_root-self.window.winfo_rooty()
+        edge=round(7*dpi_scale(self.window))
+        return ("n" if y<edge else "s" if y>=self.window.winfo_height()-edge else "") + (
+            "w" if x<edge else "e" if x>=self.window.winfo_width()-edge else "")
+
+    def _resize_cursor(self,event:tk.Event) -> None:
+        edge=self._edge(event)
+        cursors={"n":"size_ns","s":"size_ns","e":"size_we","w":"size_we",
+                 "ne":"size_ne_sw","sw":"size_ne_sw","nw":"size_nw_se","se":"size_nw_se"}
+        if edge:
+            event.widget.configure(cursor=cursors[edge])
+            return
+        if getattr(event, "widget", None) is self.card:
+            ref_hit = self.card.refresh_hit(event.x, event.y)
+            mode_hit = self.card.mode_hit(event.x, event.y) is not None
+            if ref_hit != self.card._refresh_hovered:
+                self.card._refresh_hovered = ref_hit
+                self.card.draw()
+            event.widget.configure(cursor="hand2" if (ref_hit or mode_hit) else "")
+            return
+        event.widget.configure(cursor="")
+
+    def _on_press(self, event: tk.Event) -> None:
+        self._cancel_hover()
+        if getattr(event, "widget", None) is self.card:
+            if self.card.refresh_hit(event.x, event.y):
+                self._refresh_press = True
+                return
+            hit_mode = self.card.mode_hit(event.x, event.y)
+            if hit_mode is not None:
+                self._mode_press = hit_mode
+                return
+        self._refresh_press = False
+        self._mode_press = None
+        edge=self._edge(event)
+        if edge:
+            self._resize_press=(edge,event.x_root,event.y_root,self.window.winfo_x(),
+                                self.window.winfo_y(),self.window.winfo_width(),self.window.winfo_height())
+            return
+        self._press = (
+            event.x_root,
+            event.y_root,
+            self.window.winfo_x(),
+            self.window.winfo_y(),
+        )
+        self._dragged = False
+
+    def _on_drag(self, event: tk.Event) -> None:
+        if self._resize_press is not None:
+            edge,sx,sy,x,y,w,h=self._resize_press
+            dx,dy=event.x_root-sx,event.y_root-sy
+            left,top,right,bottom=self._work_area(x,y,w,h)
+            scale = dpi_scale(self.window)
+            minw, minh = (round(n * scale) for n in self.geometry.minimum)
+            nw=min(max(minw,w+dx if "e" in edge else w-dx if "w" in edge else w),right-left)
+            nh=min(max(minh,h+dy if "s" in edge else h-dy if "n" in edge else h),bottom-top)
+            nx=x+w-nw if "w" in edge else x
+            ny=y+h-nh if "n" in edge else y
+            nx,ny=self._clamp_position(nx,ny,nw,nh)
+            self.window.geometry(f"{nw}x{nh}+{nx}+{ny}")
+            return
+        if self._press is None:
+            return
+        start_x, start_y, window_x, window_y = self._press
+        dx = event.x_root - start_x
+        dy = event.y_root - start_y
+        if not self._dragged and max(abs(dx), abs(dy)) < self.DRAG_THRESHOLD:
+            return
+        self._dragged = True
+        self.window.geometry(f"+{window_x + dx}+{window_y + dy}")
+
+    def _on_release(self, event: tk.Event) -> None:
+        if getattr(self, "_refresh_press", False):
+            self._refresh_press = False
+            if getattr(event, "widget", None) is self.card and self.card.refresh_hit(event.x, event.y):
+                self.on_refresh()
+            return
+        if self._mode_press is not None:
+            mode = self._mode_press
+            self._mode_press = None
+            if getattr(event, "widget", None) is self.card and self.card.mode_hit(event.x, event.y) == mode:
+                if self.on_mode_change is not None:
+                    self.on_mode_change(mode)
+            return
+        if self._resize_press is not None:
+            self._resize_press=None
+            self.geometry.flush()
+            self._save_preferences(replace(self._preferences,x=self.window.winfo_x(),y=self.window.winfo_y()))
+            return
+        if self._press is None:
+            return
+        dragged = self._dragged
+        self._press = None
+        self._dragged = False
+        if dragged:
+            x, y = self._clamp_position(
+                self.window.winfo_x(),
+                self.window.winfo_y(),
+                self.window.winfo_width(),
+                self.window.winfo_height(),
+            )
+            self.window.geometry(f"+{x}+{y}")
+            self._save_preferences(replace(self._preferences, x=x, y=y))
+        elif getattr(self, "_view_mode", "plan") == "plan" and self._state.status == "unconfigured":
+            self.on_settings()
+        else:
+            self.on_open()
+
+    def _defer_menu_action(self, callback: Callable[[], None]) -> Callable[[], None]:
+        def dispatch() -> None:
+            def run() -> None:
+                if not self._closed:
+                    callback()
+
+            try:
+                self.root.after(0, run)
+            except tk.TclError:
+                pass
+
+        return dispatch
+
+    def _destroy_context_menu(self) -> None:
+        if self._context_menu is not None:
+            try:
+                self._context_menu.destroy()
+            except tk.TclError:
+                pass
+            self._context_menu = None
+
+    def _show_menu(self, event: tk.Event) -> str:
+        if self._closed or self._menu_open:
+            return "break"
+        self._cancel_hover()
+        self._destroy_context_menu()
+        menu = tk.Menu(self.window, tearoff=False, font=(self.font_family, 9))
+        self._context_menu = menu
+        for line in menu_lines(self._state):
+            menu.add_command(label=line, state="disabled")
+        metered_state = getattr(self, "_metered_state", None)
+        for line in metered_menu_lines(metered_state):
+            menu.add_command(label=line, state="disabled")
+        menu.add_separator()
+        menu.add_command(label="打开详细用量", command=self._defer_menu_action(self.on_open))
+        if metered_state and metered_state.accounts and getattr(self, "on_mode_change", None) is not None:
+            target = "plan" if getattr(self, "_view_mode", "plan") == "metered" else "metered"
+            label = "切换到套餐卡片" if target == "plan" else "切换到按量卡片"
+            menu.add_command(
+                label=label,
+                command=self._defer_menu_action(lambda m=target: self.on_mode_change(m)),
+            )
+        display = self._display
+        menu.add_command(
+            label=display.action,
+            command=self._defer_menu_action(self._quota_action),
+            state="normal" if display.action_enabled else "disabled",
+        )
+        self._menu_topmost = tk.BooleanVar(self.window, self.topmost)
+        menu.add_checkbutton(
+            label="置顶显示",
+            variable=self._menu_topmost,
+            command=self._defer_menu_action(self.toggle_topmost),
+        )
+        menu.add_command(
+            label="隐藏桌面卡片",
+            command=self._defer_menu_action(lambda: self.set_visible(False)),
+        )
+        menu.add_command(label="设置", command=self._defer_menu_action(self.on_settings))
+        menu.add_separator()
+        menu.add_command(label="退出", command=self._defer_menu_action(self.on_exit))
+        self._menu_open = True
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            self._menu_open = False
+            menu.grab_release()
+        return "break"
+
+    def _quota_action(self) -> None:
+        if self._display.command == "check-credentials":
+            self.on_settings()
+        else:
+            self.on_refresh()
+
+    def reclamp(self) -> None:
+        if self._closed or not self.visible or not self.window.winfo_exists():
+            return
+        width, height = self._size
+        if self.window.winfo_viewable():
+            x, y = self.window.winfo_x(), self.window.winfo_y()
+        elif self._preferences.x is not None and self._preferences.y is not None:
+            x, y = self._preferences.x, self._preferences.y
+        else:
+            x, y = self._default_position()
+        new_x, new_y = self._clamp_position(x, y, width, height)
+        if (new_x, new_y) != (x, y):
+            self.window.geometry(f"{width}x{height}+{new_x}+{new_y}")
+            set_rounded_region(self.window, round(20 * dpi_scale(self.window)))
+            self._save_preferences(replace(self._preferences, x=new_x, y=new_y))
+
+    def _default_position(self) -> tuple[int, int]:
+        width, height = self._size
+        rect = RECT()
+        if _user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(rect), 0):
+            return rect.right - width - 24, rect.bottom - height - 24
+        return (
+            self.root.winfo_screenwidth() - width - 24,
+            self.root.winfo_screenheight() - height - 80,
+        )
+
+    def _clamp_position(
+        self, x: int, y: int, width: int, height: int
+    ) -> tuple[int, int]:
+        left, top, right, bottom = self._work_area(x, y, width, height)
+        max_x = max(left, right - width)
+        max_y = max(top, bottom - height)
+        return min(max(x, left), max_x), min(max(y, top), max_y)
+
+    def _work_area(self, x: int, y: int, width: int, height: int) -> tuple[int, int, int, int]:
+        user32 = _user32
+        point = wintypes.POINT(x + width // 2, y + height // 2)
+        monitor = user32.MonitorFromPoint(point, 2)
+        info = MONITORINFO()
+        info.cbSize = ctypes.sizeof(MONITORINFO)
+        if monitor and user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
+            rect = info.rcWork
+            return rect.left, rect.top, rect.right, rect.bottom
+        rect = RECT()
+        if user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(rect), 0):
+            return rect.left, rect.top, rect.right, rect.bottom
+        return 0, 0, self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self.geometry.flush()
+        self._closed = True
+        if self._spinner_after is not None:
+            self.root.after_cancel(self._spinner_after)
+            self._spinner_after = None
+        self._cancel_hover()
+        self._destroy_context_menu()
+        for window in (self._hover, self.window):
+            if window is not None:
+                try:
+                    window.destroy()
+                except tk.TclError:
+                    pass
+        self._hover = None

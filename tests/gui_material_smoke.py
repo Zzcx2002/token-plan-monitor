@@ -1,21 +1,20 @@
 """Exercise isolated Windows UI behaviour without touching the running monitor."""
 import ctypes
 import tempfile
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from dataclasses import replace
-import tkinter as tk
 from tkinter import ttk
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from gui_preview import ARTIFACTS, FakeMonitor, snapshot
-from token_plan_monitor.models import MonitorViewState, WindowTrend
-from token_plan_monitor.presentation import WINDOW_LABELS, card_title
+from token_plan_monitor.core.models import MonitorViewState, WindowTrend
+from token_plan_monitor.core.presentation import WINDOW_LABELS, card_title
+from token_plan_monitor.core.storage import Storage
 from token_plan_monitor.providers import get_provider
-from token_plan_monitor.storage import Storage
-from token_plan_monitor.ui import MonitorUI
-from token_plan_monitor.ui_graphics import native_handle
+from token_plan_monitor.ui_tk.ui import MonitorUI
+from token_plan_monitor.ui_tk.win32_display import native_handle
 
 
 class MemoryKeyring:
@@ -96,7 +95,7 @@ def main():
                              if canvas.type(item) == "text"]
             assert "每月" not in partial_texts and "—" not in partial_texts
             app._render_state(state)
-            from token_plan_monitor.history import QuotaSource
+            from token_plan_monitor.core.history import QuotaSource
             source = QuotaSource(state.provider, "cn-beijing", "0" * 12)
             app.storage.save_snapshot(state.snapshot, source)
             cache_before=app.storage.snapshot_path(source).read_bytes()
@@ -145,10 +144,10 @@ def main():
                         if isinstance(w,ttk.Button) and w.cget("text")=="取消")
             cancel.invoke()
             assert app.theme_mode=="dark" and app.theme.name=="dark"
-            with patch("token_plan_monitor.appearance.system_theme",return_value="light"):
+            with patch("token_plan_monitor.core.appearance.system_theme",return_value="light"):
                 app._set_theme("system",persist=True)
                 assert app.theme.name=="light"
-                with patch("token_plan_monitor.appearance.system_theme",return_value="dark"):
+                with patch("token_plan_monitor.core.appearance.system_theme",return_value="dark"):
                     app.root.after_cancel(app._theme_poll_after)
                     app._poll_theme()
                     assert app.theme.name=="dark" and app.theme_mode=="system"
@@ -272,7 +271,7 @@ def main():
             assert app.storage.load_credentials("volcengine").access_key_id == "offline-test-access-key"
             assert app.storage.load_credentials("bailian").secret_access_key == "bailian-test-sk"
             # Tray toast channel: copy comes from the shared presentation layer.
-            from token_plan_monitor.alerts import AlertEvent
+            from token_plan_monitor.core.alerts import AlertEvent
             recorded = []
             app.icon = SimpleNamespace(notify=lambda body, title: recorded.append((title, body)))
             app._notify_alert(AlertEvent("low_quota", "five_hour", "volcengine", 8.0, 10))

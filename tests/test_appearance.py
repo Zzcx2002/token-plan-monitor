@@ -2,8 +2,14 @@ from unittest.mock import patch
 
 import pytest
 
-from token_plan_monitor.appearance import AppearancePreferences, LIGHT, DARK, resolve_theme, system_theme
-from token_plan_monitor.storage import Storage
+from token_plan_monitor.core.appearance import (
+    DARK,
+    LIGHT,
+    AppearancePreferences,
+    resolve_theme,
+    system_theme,
+)
+from token_plan_monitor.core.storage import Storage
 
 
 @pytest.mark.parametrize("value",[None,{},[],{"theme":"invalid"},{"theme":False},{"theme":[]},"dark"])
@@ -47,10 +53,10 @@ def test_corrupt_appearance_recovers_without_rewriting_file(tmp_path):
 
 
 def test_system_selection_and_failed_registry_access():
-    with patch("token_plan_monitor.appearance.system_theme",return_value="dark"):
+    with patch("token_plan_monitor.core.appearance.system_theme",return_value="dark"):
         assert resolve_theme("system") is DARK
         assert resolve_theme("light") is LIGHT
-    with patch("token_plan_monitor.appearance.winreg") as registry:
+    with patch("token_plan_monitor.core.appearance.winreg") as registry:
         registry.OpenKey.side_effect=OSError
         assert system_theme()=="light"
 
@@ -84,7 +90,7 @@ def test_primary_button_text_contrast(theme):
 
 
 def test_font_selection_prefers_local_apple_fonts_and_handles_missing_families():
-    from token_plan_monitor.appearance import installed_fonts
+    from token_plan_monitor.core.appearance import installed_fonts
     assert installed_fonts(("Segoe UI", "Microsoft YaHei UI", "SF Pro Text", "PingFang SC")) == ("PingFang SC", "SF Pro Text")
     assert installed_fonts(()) == ("Microsoft YaHei UI", "Segoe UI")
     assert installed_fonts(("sf pro display", "苹方-简")) == ("苹方-简", "sf pro display")

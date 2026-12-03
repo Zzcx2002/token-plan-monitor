@@ -6,12 +6,12 @@ from pathlib import Path
 
 import pytest
 
-from token_plan_monitor import claude_code as cc
-from token_plan_monitor.claude_code import ClaudeConfigError
-from token_plan_monitor.models import (
+from token_plan_monitor.core import claude_code as cc
+from token_plan_monitor.core.claude_code import ClaudeConfigError
+from token_plan_monitor.core.models import (
     CacheError,
-    ConfigurationError,
     ClaudeProviderPrefs,
+    ConfigurationError,
 )
 
 OFFICIAL = "https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic"

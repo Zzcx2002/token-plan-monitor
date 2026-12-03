@@ -1,0 +1,361 @@
+"""Automated architecture and layer-isolation guard tests."""
+from __future__ import annotations
+
+import ast
+import builtins
+import pathlib
+import symtable
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+SRC_ROOT = pathlib.Path(__file__).resolve().parents[1] / "src" / "token_plan_monitor"
+
+
+def _module_name(path: pathlib.Path) -> str:
+    rel = path.relative_to(SRC_ROOT).as_posix()
+    mod = "token_plan_monitor." + rel[:-3].replace("/", ".")
+    if mod.endswith(".__init__"):
+        mod = mod[:-9]
+    return mod
+
+
+def _resolve_import_from(current_mod: str, path: pathlib.Path, node: ast.ImportFrom) -> str | None:
+    if node.level == 0:
+        return node.module
+    pkg = current_mod.split(".") if path.name == "__init__.py" else current_mod.split(".")[:-1]
+    up = node.level - 1
+    if up > len(pkg):
+        return None
+    base = pkg[: len(pkg) - up]
+    if node.module:
+        base += node.module.split(".")
+    return ".".join(base)
+
+
+def _subpackage(mod: str) -> str:
+    parts = mod.split(".")
+    return parts[1] if len(parts) >= 2 and parts[1] in {"core", "providers", "agent", "metered", "ui_tk", "macos"} else ""
+
+
+def _all_source_files() -> list[pathlib.Path]:
+    return sorted(SRC_ROOT.rglob("*.py"))
+
+
+def test_zero_import_cycles() -> None:
+    files = _all_source_files()
+    mods = {_module_name(p): p for p in files}
+    graph: dict[str, set[str]] = {m: set() for m in mods}
+
+    for mod, path in mods.items():
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                target = _resolve_import_from(mod, path, node)
+                if target in mods:
+                    graph[mod].add(target)
+                elif target:
+                    for alias in node.names:
+                        cand = f"{target}.{alias.name}"
+                        if cand in mods:
+                            graph[mod].add(cand)
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name in mods:
+                        graph[mod].add(alias.name)
+
+    visited: set[str] = set()
+    active: set[str] = set()
+    cycles: list[list[str]] = []
+
+    def dfs(node: str, trail: list[str]) -> None:
+        visited.add(node)
+        active.add(node)
+        for nxt in sorted(graph[node]):
+            if nxt in active:
+                cycles.append(trail[trail.index(nxt) :] + [nxt])
+            elif nxt not in visited:
+                dfs(nxt, trail + [nxt])
+        active.remove(node)
+
+    for mod in sorted(graph):
+        if mod not in visited:
+            dfs(mod, [mod])
+
+    assert cycles == [], f"Import cycles detected: {cycles}"
+
+
+def test_strict_layer_boundaries() -> None:
+    violations: list[str] = []
+    non_ui_pkgs = {"core", "providers", "agent", "metered"}
+
+    for path in _all_source_files():
+        mod = _module_name(path)
+        pkg = _subpackage(mod)
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            targets: list[str] = []
+            if isinstance(node, ast.ImportFrom):
+                resolved = _resolve_import_from(mod, path, node)
+                if resolved:
+                    targets.append(resolved)
+            elif isinstance(node, ast.Import):
+                targets.extend(alias.name for alias in node.names)
+
+            for target in targets:
+                top = target.split(".")[0]
+                target_pkg = _subpackage(target) if target.startswith("token_plan_monitor.") else ""
+                if pkg in non_ui_pkgs or mod == "token_plan_monitor.runtime":
+                    if target_pkg in {"ui_tk", "macos"} or top in {"tkinter", "AppKit", "Quartz", "pystray"}:
+                        violations.append(f"{mod} -> {target}")
+                    if top in {"Foundation", "objc"} and mod != "token_plan_monitor.core.macos_keychain":
+                        violations.append(f"{mod} -> {target}")
+                if pkg == "ui_tk":
+                    if target_pkg == "macos" or top in {"AppKit", "Foundation", "Quartz", "objc"}:
+                        violations.append(f"{mod} -> {target}")
+                if pkg == "macos":
+                    if target_pkg == "ui_tk" or top in {"tkinter", "pystray", "winreg"}:
+                        violations.append(f"{mod} -> {target}")
+                if pkg == "agent" and target_pkg == "metered":
+                    violations.append(f"{mod} -> {target}")
+                if pkg == "metered" and target_pkg == "agent":
+                    violations.append(f"{mod} -> {target}")
+
+    assert violations == [], f"Layer violations: {violations}"
+
+
+def test_stdlib_only_low_level_core_modules() -> None:
+    stdlib = sys.stdlib_module_names
+    for rel in ("core/process_utils.py", "core/agent_log_common.py"):
+        path = SRC_ROOT / rel
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        bad: list[str] = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                if node.level > 0 or (node.module and node.module.split(".")[0] not in stdlib):
+                    bad.append(f"from {'.' * node.level}{node.module or ''}")
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name.split(".")[0] not in stdlib:
+                        bad.append(alias.name)
+        assert bad == [], f"{rel} must stay stdlib-only, found: {bad}"
+
+
+def test_file_line_count_cap() -> None:
+    oversized = []
+    for path in _all_source_files():
+        lines = len(path.read_text(encoding="utf-8").splitlines())
+        if lines > 700:
+            oversized.append((path.relative_to(SRC_ROOT).as_posix(), lines))
+    assert oversized == [], f"Files exceeding 700 LOC: {oversized}"
+
+
+def test_clean_package_layout_and_no_cross_subpackage_private_imports() -> None:
+    top_files = sorted(p.name for p in SRC_ROOT.iterdir() if p.is_file())
+    assert top_files == ["__init__.py", "__main__.py", "runtime.py"]
+
+    top_dirs = sorted(p.name for p in SRC_ROOT.iterdir() if p.is_dir() and p.name != "__pycache__")
+    assert top_dirs == ["agent", "core", "macos", "metered", "providers", "ui_tk"]
+    assert not (SRC_ROOT / "macos" / "preview").exists()
+
+    priv_cross: list[tuple[str, str, str]] = []
+    for path in _all_source_files():
+        mod = _module_name(path)
+        pkg = _subpackage(mod)
+        if not pkg:
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                target = _resolve_import_from(mod, path, node)
+                if not target or not target.startswith("token_plan_monitor."):
+                    continue
+                target_pkg = _subpackage(target)
+                if target_pkg and target_pkg != pkg:
+                    for alias in node.names:
+                        if alias.name.startswith("_") and not alias.name.startswith("__"):
+                            priv_cross.append((mod, target, alias.name))
+    assert priv_cross == [], f"Cross-subpackage private imports: {priv_cross}"
+
+
+def test_no_undefined_globals_via_symtable() -> None:
+    allowed_builtins = set(dir(builtins)) | {
+        "__name__",
+        "__file__",
+        "__annotations__",
+        "__package__",
+        "__doc__",
+        "__class__",
+    }
+    issues: list[tuple[str, str, str]] = []
+
+    def walk_table(tbl: symtable.SymbolTable, module_defs: set[str], rel: str) -> None:
+        for sym in tbl.get_symbols():
+            if (
+                sym.is_global()
+                and sym.is_referenced()
+                and not sym.is_assigned()
+                and not sym.is_imported()
+                and not sym.is_parameter()
+            ):
+                name = sym.get_name()
+                if name not in module_defs and name not in allowed_builtins:
+                    issues.append((rel, tbl.get_name(), name))
+        for child in tbl.get_children():
+            walk_table(child, module_defs, rel)
+
+    for path in _all_source_files():
+        rel = path.relative_to(SRC_ROOT).as_posix()
+        table = symtable.symtable(path.read_text(encoding="utf-8"), str(path), "exec")
+        module_defs = {
+            sym.get_name()
+            for sym in table.get_symbols()
+            if sym.is_assigned() or sym.is_imported() or sym.is_declared_global()
+        }
+        walk_table(table, module_defs, rel)
+
+    assert issues == [], f"Undefined global symbols: {issues}"
+
+
+def test_monitor_ui_uses_composition_not_mixins() -> None:
+    for rel in ("ui_tk/ui.py", "macos/ui.py"):
+        path = SRC_ROOT / rel
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        cls = next(
+            node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "MonitorUI"
+        )
+        assert cls.bases == [], f"{rel} MonitorUI must not inherit Mixins: {cls.bases}"
+
+
+def test_ui_controller_delegation_semantics() -> None:
+    from token_plan_monitor.ui_tk.controller_base import UiController
+
+    class AlphaController(UiController):
+        def greet(self) -> str:
+            return f"hi:{self.name}"
+
+        def call_helper(self) -> str:
+            return self._helper()
+
+        def _helper(self) -> str:
+            return "default"
+
+    class Host:
+        def __init__(self) -> None:
+            self.name = "world"
+            self.alpha = AlphaController(self)
+            self._controllers = (self.alpha,)
+
+        def __getattr__(self, name: str):
+            for ctrl in object.__getattribute__(self, "_controllers"):
+                if hasattr(type(ctrl), name):
+                    return getattr(ctrl, name)
+            raise AttributeError(name)
+
+    host = Host()
+    assert host.greet() == "hi:world"
+    assert host.call_helper() == "default"
+    host._helper = lambda: "patched"
+    assert host.call_helper() == "patched"
+    with pytest.raises(AttributeError):
+        _ = host.nonexistent_member
+
+    stub = SimpleNamespace(name="stub")
+    assert AlphaController.greet(stub) == "hi:stub"
+
+
+def test_all_internal_imports_resolve() -> None:
+    repo_root = pathlib.Path(__file__).resolve().parents[1]
+    tests_root = repo_root / "tests"
+    mods: dict[str, pathlib.Path] = {}
+    for base, prefix in ((SRC_ROOT, "token_plan_monitor"), (tests_root, "tests")):
+        for path in base.rglob("*.py"):
+            rel = path.relative_to(base).as_posix()
+            mod = f"{prefix}.{rel[:-3].replace('/', '.')}"
+            if mod.endswith(".__init__"):
+                mod = mod[:-9]
+            mods[mod] = path
+
+    exports: dict[str, set[str]] = {}
+    for mod, path in mods.items():
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        names: set[str] = set()
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                names.add(node.name)
+            elif isinstance(node, ast.Assign):
+                for tgt in node.targets:
+                    for n in ast.walk(tgt):
+                        if isinstance(n, ast.Name):
+                            names.add(n.id)
+            elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                names.add(node.target.id)
+            elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                for alias in node.names:
+                    names.add(alias.asname or alias.name.split(".")[0])
+            elif isinstance(node, (ast.If, ast.Try)):
+                for sub in ast.walk(node):
+                    if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                        names.add(sub.name)
+                    elif isinstance(sub, ast.Assign):
+                        for tgt in sub.targets:
+                            if isinstance(tgt, ast.Name):
+                                names.add(tgt.id)
+                    elif isinstance(sub, (ast.Import, ast.ImportFrom)):
+                        for alias in sub.names:
+                            names.add(alias.asname or alias.name.split(".")[0])
+        exports[mod] = names
+
+    all_files = sorted(
+        list((repo_root / "src").rglob("*.py"))
+        + list(tests_root.rglob("*.py"))
+        + list((repo_root / "scripts").rglob("*.py"))
+        + [repo_root / "setup_macos.py"]
+    )
+    errors: list[str] = []
+    for path in all_files:
+        rel = path.relative_to(repo_root).as_posix()
+        if path.is_relative_to(SRC_ROOT):
+            cur_mod = _module_name(path)
+            is_init = path.name == "__init__.py"
+        elif path.is_relative_to(tests_root):
+            r = path.relative_to(tests_root).as_posix()
+            cur_mod = "tests." + r[:-3].replace("/", ".")
+            if cur_mod.endswith(".__init__"):
+                cur_mod = cur_mod[:-9]
+            is_init = path.name == "__init__.py"
+        else:
+            cur_mod = path.stem
+            is_init = False
+
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                if node.level > 0:
+                    pkg = cur_mod.split(".") if is_init else cur_mod.split(".")[:-1]
+                    up = node.level - 1
+                    if up >= len(pkg):
+                        errors.append(f"{rel}:{node.lineno} relative escape level={node.level} mod={node.module}")
+                        continue
+                    base = pkg[: len(pkg) - up]
+                    if node.module:
+                        base += node.module.split(".")
+                    target = ".".join(base)
+                else:
+                    target = node.module or ""
+                if target.startswith(("token_plan_monitor", "tests")):
+                    if target not in mods:
+                        errors.append(f"{rel}:{node.lineno} missing module {target}")
+                    else:
+                        for alias in node.names:
+                            if alias.name == "*":
+                                continue
+                            if alias.name not in exports[target] and f"{target}.{alias.name}" not in mods:
+                                errors.append(f"{rel}:{node.lineno} missing symbol {target}.{alias.name}")
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name.startswith(("token_plan_monitor", "tests")) and alias.name not in mods:
+                        errors.append(f"{rel}:{node.lineno} missing import {alias.name}")
+
+    assert errors == [], f"Broken internal imports: {errors}"

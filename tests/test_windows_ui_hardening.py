@@ -2,21 +2,42 @@
 from __future__ import annotations
 
 import ctypes
-from ctypes import wintypes as wt
 import importlib.util
 import logging
 import queue
 import sys
 import threading
+from ctypes import wintypes as wt
 from types import ModuleType, SimpleNamespace
 
 from PIL import Image
 
-from token_plan_monitor.alerts import AlertEvent
-from token_plan_monitor.models import MonitorViewState, QuotaWindow, UsageSnapshot, WidgetPreferences
-from token_plan_monitor.presentation import quota_display
-import token_plan_monitor.ui_graphics as ug_mod
-import token_plan_monitor.window_chrome as wc_mod
+import token_plan_monitor.ui_tk.window_chrome as wc_mod
+from token_plan_monitor.core.alerts import AlertEvent
+from token_plan_monitor.core.models import (
+    MonitorViewState,
+    QuotaWindow,
+    UsageSnapshot,
+    WidgetPreferences,
+)
+from token_plan_monitor.core.presentation import quota_display
+from token_plan_monitor.ui_tk import (
+    tk_containers,
+    tk_surfaces,
+    tk_widgets,
+    win32_display,
+)
+
+ug_mod = SimpleNamespace(
+    RoundedPanel=tk_widgets.RoundedPanel,
+    RoundedProgress=tk_widgets.RoundedProgress,
+    QuotaRing=tk_widgets.QuotaRing,
+    ScrollableBody=tk_containers.ScrollableBody,
+    progress_bar_image=tk_surfaces.progress_bar_image,
+    rounded_photo=tk_surfaces.rounded_photo,
+    _MONITORINFO=win32_display._MONITORINFO,
+    native_handle=win32_display.native_handle,
+)
 
 
 def _import_windows_modules():
@@ -34,8 +55,8 @@ def _import_windows_modules():
     if added_pystray:
         sys.modules["pystray"] = ModuleType("pystray")
     try:
-        import token_plan_monitor.desktop_widget as desktop_widget
-        import token_plan_monitor.ui as ui
+        import token_plan_monitor.ui_tk.desktop_widget as desktop_widget
+        import token_plan_monitor.ui_tk.ui as ui
         return desktop_widget, ui
     finally:
         if added_windll and hasattr(ctypes, "windll"):
@@ -168,7 +189,8 @@ def test_render_state_caches_tray_icon_by_tone(monkeypatch):
         created.append(tone)
         return f"icon-{tone}"
 
-    monkeypatch.setattr(ui_mod, "make_tray_icon", fake_make_tray_icon)
+    import token_plan_monitor.ui_tk.ui_tray as ui_tray_mod
+    monkeypatch.setattr(ui_tray_mod, "make_tray_icon", fake_make_tray_icon)
 
     class _Icon:
         def __init__(self):
@@ -369,7 +391,8 @@ def test_rounded_panel_debounces_configure_and_progress_bar_image(monkeypatch):
 
     panel.after = fake_after
     panel.after_cancel = lambda token: state["cancelled"].append(token)
-    monkeypatch.setattr(ug_mod, "rounded_photo", lambda *a, **kw: state.__setitem__("photos", state["photos"] + 1) or object())
+    import token_plan_monitor.ui_tk.tk_widgets as tk_widgets_mod
+    monkeypatch.setattr(tk_widgets_mod, "rounded_photo", lambda *a, **kw: state.__setitem__("photos", state["photos"] + 1) or object())
 
     # First paint is synchronous so initial render never flickers.
     panel._schedule_redraw()
@@ -534,7 +557,7 @@ def test_hidden_desktop_widget_set_quota_style_preserves_latest_display():
 
 
 def test_history_window_resize_debounce_and_legacy_assign_button():
-    import token_plan_monitor.history_view as hv_mod
+    import token_plan_monitor.ui_tk.history_view as hv_mod
 
     history = hv_mod.HistoryWindow.__new__(hv_mod.HistoryWindow)
     history._laid_out = True
@@ -584,7 +607,7 @@ def test_history_window_resize_debounce_and_legacy_assign_button():
 
 
 def test_set_theme_updates_custom_widgets_via_set_theme_without_hex_remap(monkeypatch):
-    from token_plan_monitor.appearance import LIGHT
+    from token_plan_monitor.core.appearance import LIGHT
 
     app = _new_ui_stub()
     app.theme = LIGHT
@@ -637,8 +660,9 @@ def test_set_theme_updates_custom_widgets_via_set_theme_without_hex_remap(monkey
 
 def test_desktop_widget_right_click_opens_menu_once_and_defers_settings(tmp_path, monkeypatch):
     import tkinter as tk
-    from token_plan_monitor.appearance import LIGHT
-    from token_plan_monitor.storage import Storage
+
+    from token_plan_monitor.core.appearance import LIGHT
+    from token_plan_monitor.core.storage import Storage
 
     root = tk.Tk()
     root.withdraw()
@@ -688,8 +712,9 @@ def test_desktop_widget_right_click_opens_menu_once_and_defers_settings(tmp_path
 
 def test_desktop_widget_action_button_click_does_not_leak_to_card_release(tmp_path):
     import tkinter as tk
-    from token_plan_monitor.appearance import LIGHT
-    from token_plan_monitor.storage import Storage
+
+    from token_plan_monitor.core.appearance import LIGHT
+    from token_plan_monitor.core.storage import Storage
 
     root = tk.Tk()
     root.withdraw()
@@ -722,8 +747,9 @@ def test_desktop_widget_action_button_click_does_not_leak_to_card_release(tmp_pa
 
 def test_agent_island_menu_guards_reentry_and_defers_settings(monkeypatch):
     import tkinter as tk
-    from token_plan_monitor.agent_island_tk import AgentIslandWindow
-    from token_plan_monitor.appearance import LIGHT
+
+    from token_plan_monitor.core.appearance import LIGHT
+    from token_plan_monitor.ui_tk.agent_island import AgentIslandWindow
 
     root = tk.Tk()
     root.withdraw()
@@ -817,7 +843,7 @@ def test_open_settings_skips_sync_focus_recreates_destroyed_and_guards_focus_acc
         assert events == [("open", "account"), ("open", "account")]
 
         # SettingsDialog.focus_account() must be a safe no-op after destruction.
-        from token_plan_monitor.settings_view import SettingsDialog
+        from token_plan_monitor.ui_tk.settings_view import SettingsDialog
 
         real_dialog = SettingsDialog(app)
         real_dialog.page = "account"
@@ -843,8 +869,9 @@ def test_report_callback_exception_logs_when_stderr_is_none(monkeypatch, caplog)
 
 def test_single_window_navigation_reuses_popup_and_rolls_back_theme(tmp_path):
     import tkinter as tk
-    from token_plan_monitor.storage import Storage
-    from token_plan_monitor.ui_graphics import dpi_scale
+
+    from token_plan_monitor.core.storage import Storage
+    from token_plan_monitor.ui_tk.win32_display import dpi_scale
 
     refreshes = []
     fake_monitor = SimpleNamespace(
@@ -907,8 +934,8 @@ def test_single_window_navigation_reuses_popup_and_rolls_back_theme(tmp_path):
 
 
 def test_unified_width_in_window_nav_hide_order_and_history_cache(tmp_path, monkeypatch):
-    from token_plan_monitor.storage import Storage
-    from token_plan_monitor.ui_graphics import dpi_scale
+    from token_plan_monitor.core.storage import Storage
+    from token_plan_monitor.ui_tk.win32_display import dpi_scale
 
     fake_monitor = SimpleNamespace(
         on_state=None,
@@ -991,7 +1018,7 @@ def test_unified_width_in_window_nav_hide_order_and_history_cache(tmp_path, monk
 
 
 def test_settings_pages_build_lazily_and_history_renders_once(tmp_path, monkeypatch):
-    from token_plan_monitor.storage import Storage
+    from token_plan_monitor.core.storage import Storage
 
     fake_monitor = SimpleNamespace(
         on_state=None,
@@ -1026,7 +1053,7 @@ def test_settings_pages_build_lazily_and_history_renders_once(tmp_path, monkeypa
         assert "agents" in dlg._built_pages
 
         # First-time embedded history open renders once (no 80ms resize double rebuild)
-        from token_plan_monitor.history_view import HistoryWindow
+        from token_plan_monitor.ui_tk.history_view import HistoryWindow
 
         rebuild_calls = 0
         orig_inner = HistoryWindow._rebuild_document_inner
@@ -1053,11 +1080,12 @@ def test_desktop_widget_and_agent_island_stay_out_of_taskbar(tmp_path):
         pytest.skip("Windows native taskbar styles")
 
     import tkinter as tk
-    from token_plan_monitor.agent_activity import AgentActivitySnapshot, AgentSession
-    from token_plan_monitor.agent_island_tk import AgentIslandWindow
-    from token_plan_monitor.appearance import DARK, LIGHT
-    from token_plan_monitor.desktop_widget import DesktopWidget
-    from token_plan_monitor.storage import Storage
+
+    from token_plan_monitor.agent.activity import AgentActivitySnapshot, AgentSession
+    from token_plan_monitor.core.appearance import DARK, LIGHT
+    from token_plan_monitor.core.storage import Storage
+    from token_plan_monitor.ui_tk.agent_island import AgentIslandWindow
+    from token_plan_monitor.ui_tk.desktop_widget import DesktopWidget
 
     user32 = ctypes.windll.user32
 
@@ -1157,3 +1185,25 @@ def test_desktop_widget_and_agent_island_stay_out_of_taskbar(tmp_path):
         if dw is not None:
             dw.close()
         root.destroy()
+
+
+def test_windows_shutdown_detaches_monitor_callbacks(tmp_path):
+    from token_plan_monitor.core.monitor import UsageMonitor
+    from token_plan_monitor.core.storage import Storage
+    from token_plan_monitor.ui_tk.ui import MonitorUI
+
+    storage = Storage(tmp_path)
+    monitor = UsageMonitor(storage)
+    app = MonitorUI(monitor, storage)
+    try:
+        assert app.monitor.on_state is not None
+        assert app.monitor.notifier is not None
+        assert app.agent_monitor.on_snapshot is not None
+        assert app.agent_monitor.on_notify is not None
+    finally:
+        app.shutdown()
+
+    assert monitor.on_state is None
+    assert monitor.notifier is None
+    assert app.agent_monitor.on_snapshot is None
+    assert app.agent_monitor.on_notify is None

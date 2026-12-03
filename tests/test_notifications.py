@@ -12,7 +12,7 @@ import pytest
 
 pytest.importorskip("AppKit")
 
-from token_plan_monitor.alerts import AlertEvent  # noqa: E402
+from token_plan_monitor.core.alerts import AlertEvent
 from token_plan_monitor.macos import notifications as nt  # noqa: E402
 
 
@@ -285,7 +285,8 @@ def test_bundle_init_assumes_not_determined_before_async_settings_reply(cocoa, m
 
 def test_metered_alert_notification_copy_and_dedupe_key():
     from decimal import Decimal
-    from token_plan_monitor.metered_alerts import MeteredAlertEvent
+
+    from token_plan_monitor.metered.alerts import MeteredAlertEvent
 
     ev = MeteredAlertEvent(
         category="low_balance",

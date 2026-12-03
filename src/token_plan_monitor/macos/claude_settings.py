@@ -2,36 +2,33 @@
 from __future__ import annotations
 
 import logging
-import os
-import queue
-import threading
 from dataclasses import replace
-from pathlib import Path
 
 import AppKit as A
 import Foundation as F
 
-from .. import claude_code
-from ..claude_code import ClaudeConfigError
-from ..metered_log_reader import LOCAL_LOG_ACCOUNT_IDS
-from ..model_catalog import catalog_origin, merge_model_options, official_catalog
-from ..models import ClaudeProviderPrefs, QueryError
+from ..core import claude_code
+from ..core.claude_code import ClaudeConfigError
+from ..core.claude_controller import ClaudeHookupState
+from ..core.model_catalog import catalog_origin, merge_model_options, official_catalog
+from ..core.models import ClaudeProviderPrefs, QueryError
+from ..metered.log_reader import LOCAL_LOG_ACCOUNT_IDS
 from ..providers import CLAUDE_PROVIDERS, get_provider
 from . import motion as M
 from . import theme as T
+from .controller_base import UiController
 from .layout import (
     FieldValidationError,
     model_popup_index,
-    resolve_claude_seed,
     validate_claude_configuration,
 )
 from .widgets import (
     AUTO_MODEL_PLACEHOLDER,
-    FlippedView,
-    ModelPopup,
     SECONDARY,
     SETTINGS_FEEDBACK_MAX_HEIGHT,
     SUBAGENT_MODEL_PLACEHOLDER,
+    FlippedView,
+    ModelPopup,
     _stretch,
     button,
     disclosure_image,
@@ -47,52 +44,33 @@ from .widgets import (
 logger = logging.getLogger(__name__)
 
 
-class ClaudeSettingsMixin:
-    def claude_seed(self, provider):
-        """Initial Claude section values for one provider: draft → live → prefs.
+class ClaudeSettingsController(UiController):
+    def _claude_ctrl(self) -> ClaudeHookupState:
+        runtime = getattr(self, "runtime", None)
+        if runtime is not None and getattr(runtime, "claude_state", None) is not None:
+            ctrl = runtime.claude_state
+        else:
+            ctrl = getattr(self, "_claude_controller", None)
+            if ctrl is None:
+                ctrl = ClaudeHookupState(self.storage, fetch_model_ids_fn=self._fetch_model_ids)
+                ctrl.drafts = self._claude_drafts
+                ctrl.key_drafts = self._claude_key_drafts
+                ctrl.pending_writes = self._pending_claude_writes
+                ctrl.catalog_events = self._catalog_events
+                ctrl.catalog_inflight = self._catalog_inflight
+                ctrl.catalog_status = self._catalog_status
+                self._claude_controller = ctrl
+        ctrl.fetch_model_ids_fn = self._fetch_model_ids
+        ctrl.paths_override = self.claude_paths_override
+        return ctrl
 
-        The layering itself is the pure `resolve_claude_seed` (unit-tested);
-        this only gathers the three sources. Falling back to the live file
-        rather than to blank is what keeps a provider switch from wiping the
-        base URL and model the user can see they had.
-        """
-        try:
-            prefs = self.storage.load_claude_prefs(provider)
-        except QueryError:
-            prefs = ClaudeProviderPrefs()
-        live_base_url = live_model = live_auto_model = live_subagent_model = ""
-        try:
-            document, _ = claude_code.read_document_at(self.resolve_claude_paths()[0])
-        except (ClaudeConfigError, QueryError):
-            document = None
-        env = document.get("env") if isinstance(document, dict) else None
-        if isinstance(env, dict):
-            # Only the non-secret fields are echoed back; the token in the
-            # live file is deliberately never surfaced into a text field.
-            live_base_url = str(env.get("ANTHROPIC_BASE_URL") or "").strip()
-            live_model = str(env.get("ANTHROPIC_MODEL") or "").strip()
-            live_auto_model = str(env.get(claude_code.ENV_AUTO_MODE) or "").strip()
-            live_subagent_model = str(env.get(claude_code.ENV_SUBAGENT) or "").strip()
-        return resolve_claude_seed(get_provider(provider), self._claude_drafts.get(provider),
-                                   prefs, live_base_url, live_model, live_auto_model,
-                                   model_options=self._effective_claude_options(provider),
-                                   live_subagent_model=live_subagent_model,
-                                   restore_optional_draft=True)
+    def claude_seed(self, provider):
+        """Initial Claude section values for one provider: draft → live → prefs."""
+        return self._claude_ctrl().claude_seed(provider)
 
     def _effective_claude_options(self, provider):
-        """Static catalogue merged with any cached live models for this provider.
-
-        The cache is the source of truth for what was fetched; an empty cache
-        (offline / first run / fetch failed) keeps the static catalogue intact.
-        """
-        spec = get_provider(provider)
-        try:
-            fetched = self.storage.load_model_catalog(provider)
-        except QueryError:
-            fetched = ()
-        if fetched:
-            return merge_model_options(spec.claude_models, fetched)
-        return spec.claude_models
+        """Static catalogue merged with any cached live models for this provider."""
+        return self._claude_ctrl().effective_claude_options(provider)
 
     def stored_inference_key(self, provider):
         """Best-known inference key for "leave blank to keep" semantics."""
@@ -117,16 +95,8 @@ class ClaudeSettingsMixin:
             pass
 
     def resolve_claude_paths(self):
-        """Resolve both target paths from the real environment at call time.
-
-        `claude_paths_override` exists so the offline smoke can point the whole
-        write at a temp directory instead of a real `~/.claude`.
-        """
-        if self.claude_paths_override is not None:
-            return self.claude_paths_override
-        environ, home = dict(os.environ), Path.home()
-        return (claude_code.resolve_settings_path(environ, home),
-                claude_code.resolve_onboarding_path(environ, home))
+        """Resolve both target paths from the real environment at call time."""
+        return self._claude_ctrl().resolve_claude_paths()
 
     def select_ark_plan(self):
         index = self.ark_plan_popup.indexOfSelectedItem()
@@ -452,40 +422,16 @@ class ClaudeSettingsMixin:
         return box.runModal() == A.NSAlertSecondButtonReturn
 
     def _start_model_fetch(self, provider, base_url, key):
-        self._catalog_inflight.add(provider)
         self._set_catalog_status(provider, "正在在线获取模型列表…", "neutral")
-        threading.Thread(
-            target=self._fetch_models_worker,
-            args=(provider, base_url, key),
-            name=f"model-catalog-{provider}",
-            daemon=True,
-        ).start()
-
-    def _fetch_models_worker(self, provider, base_url, key):
-        try:
-            ids = self._fetch_model_ids(base_url, key)
-            self._catalog_events.put((provider, ids, None))
-        except QueryError as exc:
-            self._catalog_events.put((provider, None, exc.message))
-        except Exception:
-            logger.exception("Unexpected model catalogue fetch failure")
-            self._catalog_events.put((provider, None, "模型列表获取失败"))
+        self._claude_ctrl().start_model_fetch(provider, base_url, key)
 
     def drain_model_catalog(self):
-        while True:
-            try:
-                provider, ids, error = self._catalog_events.get_nowait()
-            except queue.Empty:
-                return
-            self._catalog_inflight.discard(provider)
+        for provider, ids, error in self._claude_ctrl().drain_catalog_events():
             if error is not None:
                 self._set_catalog_status(
                     provider, f"在线获取失败：{error}，已用内置清单", "warning")
                 continue
-            try:
-                self.storage.save_model_catalog(provider, ids)
-            except QueryError:
-                pass
+            assert ids is not None
             self._set_catalog_status(
                 provider, f"已在线更新模型列表（{len(ids)} 个）", "ok")
             if (self.settings is not None and self.settings.isVisible()

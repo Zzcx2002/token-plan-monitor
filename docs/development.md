@@ -15,10 +15,17 @@
 
 ## 环境与目录
 
-- 共享核心在 `src/token_plan_monitor/`：`models.py`（数据契约与输入校验）、`providers.py`（服务商注册表、凭据 account、Claude Code 元数据）、`storage.py`（数据目录与钥匙串/凭据管理器、历史 JSONL 读写与轮转）、`monitor.py`（后台刷新调度、历史追加、趋势计算、告警评估与 notifier 注入）、`presentation.py`（屏上文案与通知文案）、`history.py`（历史行契约、采样去重、保留裁剪，纯规则）、`trends.py`（周期切分、最小二乘速率、耗尽预测，纯规则）、`history_chart.py`（历史图表纯规则：范围过滤、周期切分、按像素分桶保 min/max、坐标/刻度/重置标记密度门控）、`alerts.py`（下穿触发/重新武装/重置提醒，纯规则）、`claude_code.py`（写入 Claude 配置）、`model_catalog.py`（在线模型清单：推导 compatible-mode 地址、过滤对话模型、与内置清单合并）、`volcengine.py` / `bailian.py` / 两个 signer。
-- macOS 壳在 `src/token_plan_monitor/macos/`：`ui.py`（菜单栏、详情窗口、用量历史窗口、桌面卡片、设置窗口）、`chart.py`（CAShapeLayer + CGPath 折线/面积图视图与数据列表数据源；声明式图层几何，无 drawRect_/NSBezierPath）、`layout.py`（纯规则：校验、恢复动作、最低项标记、几何）、`theme.py`（动态色、字阶、材质、图表 token）、`notifications.py`（UNUserNotificationCenter + bundle 守卫 + NSUserNotification 降级）、`preview.py`（离线预览与 `--smoke-test`）。
-- Windows 壳在 `src/token_plan_monitor/ui.py`、`desktop_widget.py`、`ui_graphics.py`、`window_chrome.py`、`window_geometry.py`、`appearance.py`、`settings_view.py`（设置对话框与 Claude Code 面板）、`history_view.py`（用量历史窗口）；两端共享的设置校验纯规则在 `settings_rules.py`，可写目录与打包资源解析在 `paths.py`。
-- 数据目录：macOS 用 `~/Library/Application Support/TokenPlanMonitor/` 与 `~/Library/Logs/TokenPlanMonitor/`；Windows 源码运行用项目内 `data/` 和 `logs/`，PyInstaller 便携版改用 **exe 旁边的 `data/` 和 `logs/`**（`paths.is_frozen()` 分支，两者都在 `.gitignore` 里）。
+版本号以 `src/token_plan_monitor/__init__.py` 中的 `__version__` 为唯一真源（`pyproject.toml`、`setup_macos.py` 与 `scripts/build_windows.py` 均从此派生）。
+
+- 顶层入口（`src/token_plan_monitor/`）：`__init__.py`、`__main__.py`（CLI 与双端入口）、`runtime.py`（`AppRuntime` 统一持有 `UsageMonitor`、`AgentActivityMonitor`、`MeteredMonitor`、`ClaudeHookupState` 与共享视图模式状态）。
+- `src/token_plan_monitor/core/`：数据契约与共享基础设施，包含 `models.py`、`paths.py`、`atomic_io.py`、`process_utils.py`、`agent_log_common.py`、`instance.py`、`assets.py`、`appearance.py`、`alerts.py`、`history.py`、`history_chart.py`、`trends.py`、`presentation.py`、`claude_code.py`、`claude_controller.py`、`model_catalog.py`、`settings_rules.py`、`macos_keychain.py`、`storage.py`、`monitor.py`。
+- `src/token_plan_monitor/providers/`：套餐服务商注册表与客户端，包含 `registry.py`（`__init__.py` 重导出）、`signing_common.py`、`volcengine_signer.py`、`aliyun_signer.py`、`volcengine.py`、`bailian.py`、`antigravity.py`、`antigravity_discovery.py`、`antigravity_parser.py`。
+- `src/token_plan_monitor/agent/`：本机 AI Agent 监控与 Hook 子系统（`models.py`、`activity.py`、`detector.py`、`hooks.py`、`hook_cli.py`、`hook_install.py`、`log_parsers.py`、`log_watcher.py`、`monitor.py`、`presentation.py`）。
+- `src/token_plan_monitor/metered/`：按量 API 监控、本地代理、对账与计费规则（`types.py`、`models.py`、`providers.py`、`pricing.py`、`alerts.py`、`chart.py`、`presentation.py`、`reconciler.py`、`storage.py`、`log_reader.py`、`proxy_parser.py`、`proxy.py`、`state_builder.py`、`monitor.py`、`settings_rules.py` 及 `clients/`）。
+- `src/token_plan_monitor/ui_tk/`：Windows Tk 壳（`ui.py` 与组合控制器 `ui_theme.py` / `ui_popup.py` / `ui_claude.py` / `ui_tray.py`，以及 `desktop_widget.py`、`agent_island.py`、`history_view.py`、`settings_view.py`、`win32_display.py`、`win32_effects.py`、`tk_*.py`）。
+- `src/token_plan_monitor/macos/`：macOS AppKit 壳（`ui.py`、`actions.py` 与组合控制器 `card_window.py`、`details_window.py`、`history_window.py`、`settings_window.py`、`agent_island.py` 等）。离线预览套件位于 `tests/macos_preview/`。
+- CI 与架构守卫：`.github/workflows/ci.yml` 运行 `ruff check src tests scripts`、`compileall`、`tests/test_architecture.py` 以及 Windows/macOS 全量 `pytest`（`ruff` 配置见 `pyproject.toml`）。
+- 数据目录：macOS 用 `~/Library/Application Support/TokenPlanMonitor/` 与 `~/Library/Logs/TokenPlanMonitor/`；Windows 源码运行用项目内 `data/` 和 `logs/`，PyInstaller 便携版改用 **exe 旁边的 `data/` 和 `logs/`**（`core/paths.py` 的 `is_frozen()` 分支，两者都在 `.gitignore` 里）。
 - `artifacts/`、`build/`、`dist/` 同样被忽略，都是可随时重生的输出目录。
 
 ## macOS：源码运行
@@ -49,15 +56,15 @@ python3.13 -m venv .venv
 ```sh
 .venv/bin/python -m pytest
 .venv/bin/python -m compileall -q src scripts
-.venv/bin/python -m token_plan_monitor.macos.preview --smoke-test
-.venv/bin/python -m token_plan_monitor.macos.preview --state stale
+.venv/bin/python -m tests.macos_preview --smoke-test
+.venv/bin/python -m tests.macos_preview --state stale
 ```
 
 界面改版需要逐外观复核时，用 `--appearance` 固定浅色或深色，并把两次运行写入不同目录：
 
 ```sh
-.venv/bin/python -m token_plan_monitor.macos.preview --smoke-test --appearance light --artifacts artifacts/macos-light
-.venv/bin/python -m token_plan_monitor.macos.preview --smoke-test --appearance dark --artifacts artifacts/macos-dark
+.venv/bin/python -m tests.macos_preview --smoke-test --appearance light --artifacts artifacts/macos-light
+.venv/bin/python -m tests.macos_preview --smoke-test --appearance dark --artifacts artifacts/macos-dark
 ```
 
 预览与界面检查使用临时数据目录、内存凭据和假监控，不读真实钥匙串、不访问云端。状态包括 `agent`、`coding`、`refreshing`、`stale`、`unconfigured`、`error`、长文本 `long`，以及边界值 `limits`、周期缺失 `missing`、最低值并列 `tied`，两个服务商各跑一遍。
@@ -99,8 +106,8 @@ dist/TokenPlanMonitor.app/Contents/MacOS/python scripts/verify_macos_notificatio
 | `settings-claude-code.png` | `artifacts/macos-light/settings-claude.png` |
 
 ```sh
-.venv/bin/python -m token_plan_monitor.macos.preview --smoke-test --appearance light --artifacts artifacts/macos-light
-.venv/bin/python -m token_plan_monitor.macos.preview --smoke-test --appearance dark --artifacts artifacts/macos-dark
+.venv/bin/python -m tests.macos_preview --smoke-test --appearance light --artifacts artifacts/macos-light
+.venv/bin/python -m tests.macos_preview --smoke-test --appearance dark --artifacts artifacts/macos-dark
 cp artifacts/macos-light/card-agent.png       docs/images/card-ark.png
 cp artifacts/macos-dark/card-agent.png        docs/images/card-ark-dark.png
 cp artifacts/macos-light/details-agent.png    docs/images/details-ark.png

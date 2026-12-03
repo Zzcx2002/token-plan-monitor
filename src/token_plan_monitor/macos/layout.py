@@ -6,13 +6,13 @@ are re-exported here to keep every existing ``macos.layout`` import working.
 """
 from __future__ import annotations
 
-from ..models import (
+from ..core.models import (
     CARD_MAX_DIMENSION,
     CARD_MIN_HEIGHT,
     CARD_MIN_WIDTH,
 )
-from ..presentation import lowest_windows, primary_action
-from ..settings_rules import (
+from ..core.presentation import lowest_windows, primary_action
+from ..core.settings_rules import (
     FieldValidationError,
     resolve_claude_seed,
     validate_claude_configuration,

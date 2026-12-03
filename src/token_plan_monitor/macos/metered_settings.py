@@ -8,20 +8,24 @@ import threading
 import AppKit as A
 import Foundation as F
 
-from ..metered_models import (
-    FxConversionConfig,
+from ..core.models import Credentials, QueryError
+from ..metered.models import (
     MeteredAccountConfig,
-    MeteredLogReaderConfig,
     MeteredPreferences,
-    MeteredProxyConfig,
     decimal_to_str,
-    optional_decimal,
     parse_decimal,
 )
-from ..metered_pricing import ModelPriceRule
-from ..metered_providers import METERED_PROVIDERS, get_metered_provider, validate_upstream_url
-from ..models import Credentials, QueryError
+from ..metered.providers import METERED_PROVIDERS, get_metered_provider
+from ..metered.settings_rules import (
+    MeteredAccountFormInput,
+    MeteredSettingsFormInput,
+    build_custom_price_rule,
+    save_custom_price_rule,
+    save_metered_settings_form,
+    validate_metered_account_form,
+)
 from . import theme as T
+from .controller_base import UiController
 from .layout import FieldValidationError
 from .metered_views import CopyPillButton
 from .widgets import (
@@ -39,7 +43,7 @@ from .widgets import (
 )
 
 
-class MeteredSettingsMixin:
+class MeteredSettingsController(UiController):
     def _build_metered_page(
         self,
         selected_id: str | None = None,
@@ -426,92 +430,46 @@ class MeteredSettingsMixin:
         self.show_settings_page("metered")
         self.show_form_message("已删除按量账号", "ok")
 
-    def _collect_metered_account_from_form(self) -> tuple[MeteredAccountConfig, str | None, Credentials | None]:
+    def _metered_account_form_input(self) -> MeteredAccountFormInput:
         provider = getattr(self, "_metered_form_provider", METERED_PROVIDERS[0].id)
         spec = get_metered_provider(provider)
-        acct_id = str(self.fields["m_id"].stringValue()).strip()
-        label_txt = str(self.fields["m_label"].stringValue()).strip()
-        base_url = str(self.fields["m_base_url"].stringValue()).strip()
-        if base_url:
-            try:
-                base_url = validate_upstream_url(base_url)
-            except QueryError as exc:
-                raise FieldValidationError("m_base_url", exc.message) from exc
-        elif provider == "openai_compatible":
-            raise FieldValidationError("m_base_url", "通用兼容模式必须填写 https:// 上游 Base URL")
-
-        currency = str(self.fields["m_currency"].stringValue()).strip().upper() or spec.default_currency
-
-        def _opt_money(key: str):
-            raw = str(self.fields[key].stringValue()).strip()
-            if not raw:
-                return None
-            try:
-                return optional_decimal(raw, field_name=key)
-            except ValueError as exc:
-                raise FieldValidationError(key, "请输入合法的非负金额数字") from exc
-
-        daily_b = _opt_money("m_daily_budget")
-        monthly_b = _opt_money("m_monthly_budget")
-        bal_t = _opt_money("m_balance_thresh")
-        spike_t = _opt_money("m_spike_thresh")
-
         reuse = (
             self.metered_reuse_btn.state() == A.NSControlStateValueOn
             if getattr(self, "metered_reuse_btn", None) is not None
             else False
         )
-        existing_acct = next(
-            (a for a in self.storage.load_metered_preferences().accounts if a.account_id == acct_id),
-            None,
-        )
-        preserve_region = existing_acct.region if existing_acct is not None else "cn-beijing"
-        preserve_refresh = existing_acct.refresh_minutes if existing_acct is not None else 15
         inject_key = (
             False
             if spec.auth_kind == "ak_sk"
             else self.metered_inject_key_btn.state() == A.NSControlStateValueOn
         )
-        try:
-            acct = MeteredAccountConfig(
-                account_id=acct_id,
-                provider=provider,
-                label=label_txt,
-                enabled=self.metered_enabled_btn.state() == A.NSControlStateValueOn,
-                base_url=base_url,
-                region=preserve_region,
-                reuse_plan_credentials=reuse,
-                currency=currency,
-                refresh_minutes=preserve_refresh,
-                daily_budget=daily_b,
-                monthly_budget=monthly_b,
-                balance_alert_threshold=bal_t,
-                spike_10m_threshold=spike_t,
-                proxy_inject_key=inject_key,
-            )
-        except QueryError as exc:
-            target = "m_id" if "ID" in exc.message else "m_label"
-            raise FieldValidationError(target, exc.message) from exc
+        return MeteredAccountFormInput(
+            provider=provider,
+            account_id=str(self.fields["m_id"].stringValue()),
+            label=str(self.fields["m_label"].stringValue()),
+            base_url=str(self.fields["m_base_url"].stringValue()),
+            currency=str(self.fields["m_currency"].stringValue()),
+            daily_budget=str(self.fields["m_daily_budget"].stringValue()),
+            monthly_budget=str(self.fields["m_monthly_budget"].stringValue()),
+            balance_threshold=str(self.fields["m_balance_thresh"].stringValue()),
+            spike_threshold=str(self.fields["m_spike_thresh"].stringValue()),
+            enabled=self.metered_enabled_btn.state() == A.NSControlStateValueOn,
+            reuse_plan_credentials=reuse,
+            proxy_inject_key=inject_key,
+            api_key=str(self.fields["m_api_key"].stringValue()) if "m_api_key" in self.fields else "",
+            ak=str(self.fields["m_ak"].stringValue()) if "m_ak" in self.fields else "",
+            sk=str(self.fields["m_sk"].stringValue()) if "m_sk" in self.fields else "",
+        )
 
-        api_key: str | None = None
-        creds: Credentials | None = None
-        if spec.auth_kind == "ak_sk" and not reuse:
-            ak = str(self.fields["m_ak"].stringValue()).strip()
-            sk = str(self.fields["m_sk"].stringValue()).strip()
-            if not sk and not getattr(self, "_metered_creating_new", False):
-                sk = self.storage.load_metered_secret(acct.account_id, "secret_access_key") or ""
-            if ak or sk:
-                try:
-                    creds = Credentials(ak, sk)
-                except QueryError as exc:
-                    raise FieldValidationError("m_ak" if not ak else "m_sk", exc.message) from exc
-        elif spec.auth_kind != "ak_sk":
-            raw_key = str(self.fields["m_api_key"].stringValue()).strip()
-            if raw_key:
-                api_key = raw_key
-            elif not getattr(self, "_metered_creating_new", False):
-                api_key = self.storage.load_metered_secret(acct.account_id, "api_key")
-        return acct, api_key, creds
+    def _collect_metered_account_from_form(self) -> tuple[MeteredAccountConfig, str | None, Credentials | None]:
+        existing = self.storage.load_metered_preferences().accounts
+        return validate_metered_account_form(
+            self._metered_account_form_input(),
+            existing_accounts=existing,
+            creating_new=bool(getattr(self, "_metered_creating_new", False)),
+            selected_id=getattr(self, "_metered_selected_id", None),
+            load_secret=self.storage.load_metered_secret,
+        )
 
     def metered_test_account_action(self):
         try:
@@ -569,78 +527,29 @@ class MeteredSettingsMixin:
             self.show_form_message(message, "ok" if ok else "error")
 
     def metered_add_price_action(self):
-        prefix = str(self.fields["m_price_prefix"].stringValue()).strip().lower()
-        in_raw = str(self.fields["m_price_in"].stringValue()).strip()
-        out_raw = str(self.fields["m_price_out"].stringValue()).strip()
-        if not prefix:
-            self.show_form_message("请填写模型前缀", "error")
-            self.focus_settings_field("m_price_prefix", shake=True)
-            return
         try:
-            in_p = parse_decimal(in_raw, field_name="input")
-            out_p = parse_decimal(out_raw, field_name="output")
-            if in_p < 0 or out_p < 0:
-                raise ValueError("negative price")
-        except ValueError:
-            self.show_form_message("请输入非负的输入/输出单价", "error")
-            self.focus_settings_field("m_price_in", shake=True)
+            rule = build_custom_price_rule(
+                getattr(self, "_metered_form_provider", "*"),
+                str(self.fields["m_price_prefix"].stringValue()),
+                str(self.fields["m_price_in"].stringValue()),
+                str(self.fields["m_price_out"].stringValue()),
+                str(self.fields["m_currency"].stringValue()),
+            )
+        except FieldValidationError as exc:
+            self.show_form_message(exc.message, "error")
+            self.focus_settings_field(exc.field, shake=True)
             return
-        provider = getattr(self, "_metered_form_provider", "*")
-        curr = str(self.fields["m_currency"].stringValue()).strip().upper() or "CNY"
-        rule = ModelPriceRule(
-            rule_id=f"custom.{provider}.{prefix}",
-            provider=provider,
-            model_prefix=prefix,
-            currency=curr,
-            input_per_m=in_p,
-            output_per_m=out_p,
-        )
-        existing = [r for r in self.storage.load_pricing_overrides() if r.rule_id != rule.rule_id]
-        existing.append(rule)
-        self.storage.save_pricing_overrides(tuple(existing))
+        updated = save_custom_price_rule(self.storage, rule)
         self.metered_monitor.update_preferences(
             self.storage.load_metered_preferences(),
-            pricing_overrides=tuple(existing),
+            pricing_overrides=updated,
         )
         self._build_metered_page(selected_id=getattr(self, "_metered_selected_id", None))
         self.show_settings_page("metered")
-        self.show_form_message(f"已保存 {prefix} 单价覆盖", "ok")
+        self.show_form_message(f"已保存 {rule.model_prefix} 单价覆盖", "ok")
 
     def save_metered_settings(self):
         try:
-            port_raw = str(self.fields["m_proxy_port"].stringValue()).strip()
-            if not port_raw.isdigit():
-                raise FieldValidationError("m_proxy_port", "代理端口必须是 1024–65535 整数")
-            try:
-                proxy_cfg = MeteredProxyConfig(
-                    enabled=self.metered_proxy_enabled_btn.state() == A.NSControlStateValueOn,
-                    port=int(port_raw),
-                    inject_stream_usage=self.metered_stream_usage_btn.state() == A.NSControlStateValueOn,
-                )
-            except QueryError as exc:
-                raise FieldValidationError("m_proxy_port", exc.message) from exc
-            log_cfg = MeteredLogReaderConfig(
-                enabled=self.metered_log_enabled_btn.state() == A.NSControlStateValueOn,
-                claude_enabled=self.metered_log_claude_btn.state() == A.NSControlStateValueOn,
-                codex_enabled=self.metered_log_codex_btn.state() == A.NSControlStateValueOn,
-                antigravity_enabled=self.metered_log_antigravity_btn.state() == A.NSControlStateValueOn,
-            )
-            prefs = self.storage.load_metered_preferences()
-            usd_raw = str(self.fields["m_fx_usd"].stringValue()).strip() or "7.25"
-            try:
-                usd_rate = parse_decimal(usd_raw, field_name="fx_usd")
-                preserved_rates = [(c, r) for c, r in prefs.fx.rates if c != "USD"]
-                fx_cfg = FxConversionConfig(
-                    enabled=self.metered_fx_enabled_btn.state() == A.NSControlStateValueOn,
-                    target_currency=prefs.fx.target_currency,
-                    rates=tuple([("USD", usd_rate), *preserved_rates]),
-                )
-            except (ValueError, QueryError) as exc:
-                raise FieldValidationError("m_fx_usd", "参考汇率必须是大于 0 的数字") from exc
-
-            accounts = list(prefs.accounts)
-
-            # Save account edits when an account exists, user is creating one, or entered credentials
             has_entered_secret = any(
                 k in self.fields and bool(str(self.fields[k].stringValue()).strip())
                 for k in ("m_api_key", "m_ak", "m_sk")
@@ -649,38 +558,24 @@ class MeteredSettingsMixin:
                 self.metered_reuse_btn is not None
                 and self.metered_reuse_btn.state() == A.NSControlStateValueOn
             )
-            should_save_acct = (
-                bool(accounts)
-                or bool(getattr(self, "_metered_creating_new", False))
-                or has_entered_secret
-                or reuse_checked
-            )
-            saved_id = getattr(self, "_metered_selected_id", None)
-            if should_save_acct:
-                acct, api_key, creds = self._collect_metered_account_from_form()
-                if getattr(self, "_metered_creating_new", False):
-                    if any(a.account_id == acct.account_id for a in accounts):
-                        raise FieldValidationError("m_id", f"账号标识 {acct.account_id} 已存在")
-                    accounts.append(acct)
-                else:
-                    accounts = [acct if a.account_id == acct.account_id else a for a in accounts]
-                    if not any(a.account_id == acct.account_id for a in accounts):
-                        accounts.append(acct)
-                if api_key:
-                    self.storage.save_metered_secret(acct.account_id, "api_key", api_key)
-                if creds is not None:
-                    self.storage.save_metered_secret(acct.account_id, "access_key_id", creds.access_key_id)
-                    self.storage.save_metered_secret(acct.account_id, "secret_access_key", creds.secret_access_key)
-                saved_id = acct.account_id
-
-            next_prefs = MeteredPreferences(
-                accounts=tuple(accounts),
-                proxy=proxy_cfg,
-                log_reader=log_cfg,
-                fx=fx_cfg,
+            form = MeteredSettingsFormInput(
+                proxy_enabled=self.metered_proxy_enabled_btn.state() == A.NSControlStateValueOn,
+                proxy_port=str(self.fields["m_proxy_port"].stringValue()),
+                inject_stream_usage=self.metered_stream_usage_btn.state() == A.NSControlStateValueOn,
+                log_enabled=self.metered_log_enabled_btn.state() == A.NSControlStateValueOn,
+                log_claude=self.metered_log_claude_btn.state() == A.NSControlStateValueOn,
+                log_codex=self.metered_log_codex_btn.state() == A.NSControlStateValueOn,
+                log_antigravity=self.metered_log_antigravity_btn.state() == A.NSControlStateValueOn,
+                fx_enabled=self.metered_fx_enabled_btn.state() == A.NSControlStateValueOn,
+                fx_usd=str(self.fields["m_fx_usd"].stringValue()),
                 alert_enabled=self.metered_alert_enabled_btn.state() == A.NSControlStateValueOn,
+                account_form=self._metered_account_form_input(),
+                creating_new=bool(getattr(self, "_metered_creating_new", False)),
+                selected_id=getattr(self, "_metered_selected_id", None),
+                has_entered_secret=has_entered_secret,
+                reuse_checked=reuse_checked,
             )
-            self.storage.save_metered_preferences(next_prefs)
+            next_prefs, saved_id = save_metered_settings_form(form, storage=self.storage)
             self.metered_monitor.update_preferences(next_prefs, force_refresh=True)
             if next_prefs.alert_enabled:
                 self.notifier.request_authorization()

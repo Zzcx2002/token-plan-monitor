@@ -1,5 +1,6 @@
 """Native effects fail closed: no transparent holes or faded foreground."""
 import sys
+
 import pytest
 
 if sys.platform != "win32":
@@ -9,7 +10,31 @@ import ctypes
 import tkinter as tk
 from types import SimpleNamespace
 
-from token_plan_monitor import ui_graphics as graphics
+from token_plan_monitor.ui_tk import (
+    tk_containers,
+    tk_surfaces,
+    tk_ttk_styles,
+    tk_widgets,
+    win32_display,
+    win32_effects,
+)
+
+graphics = SimpleNamespace(
+    WindowEffects=win32_effects.WindowEffects,
+    apply_window_effects=win32_effects.apply_window_effects,
+    hide_from_taskbar=win32_effects.hide_from_taskbar,
+    native_handle=win32_display.native_handle,
+    pill_photo=tk_surfaces.pill_photo,
+    rounded_image=tk_surfaces.rounded_image,
+    _render_rounded_direct=tk_surfaces._render_rounded_direct,
+    checkbox_indicator_image=tk_surfaces.checkbox_indicator_image,
+    configure_checkbuttons=tk_ttk_styles.configure_checkbuttons,
+    SegmentedBar=tk_containers.SegmentedBar,
+    Tooltip=tk_containers.Tooltip,
+    HairlineSeam=tk_widgets.HairlineSeam,
+    StatusPill=tk_widgets.StatusPill,
+    RoundedPanel=tk_widgets.RoundedPanel,
+)
 
 
 class NativeCall:
@@ -51,7 +76,7 @@ def native(monkeypatch, *, composition=1):
 
 def test_uses_outer_hwnd_and_never_fades_foreground(monkeypatch):
     user, dwm = native(monkeypatch)
-    monkeypatch.setattr(graphics, "transparency_enabled", lambda: True)
+    monkeypatch.setattr(win32_effects, "transparency_enabled", lambda: True)
     window = Window()
     result = graphics.apply_window_effects(window, "#F2F3F6")
     assert result.glass and result.rounded
@@ -61,7 +86,7 @@ def test_uses_outer_hwnd_and_never_fades_foreground(monkeypatch):
 
 def test_disabled_transparency_restores_solid_background(monkeypatch):
     user, _ = native(monkeypatch)
-    monkeypatch.setattr(graphics, "transparency_enabled", lambda: False)
+    monkeypatch.setattr(win32_effects, "transparency_enabled", lambda: False)
     window = Window()
     assert not graphics.apply_window_effects(window, "#F2F3F6").glass
     assert window.options["-transparentcolor"] == ""
@@ -71,7 +96,7 @@ def test_disabled_transparency_restores_solid_background(monkeypatch):
 def test_native_effects_disable_outer_shadow(monkeypatch):
     user, dwm = native(monkeypatch)
     user.GetClassLongPtrW.result = 0x00020000
-    monkeypatch.setattr(graphics, "transparency_enabled", lambda: False)
+    monkeypatch.setattr(win32_effects, "transparency_enabled", lambda: False)
     result = graphics.apply_window_effects(Window(), "#18191D")
     assert not result.shadow
     assert user.SetClassLongPtrW.calls[-1][2] & 0x00020000 == 0
@@ -83,7 +108,7 @@ def test_native_effects_disable_outer_shadow(monkeypatch):
 
 def test_rejected_composition_keeps_solid_background(monkeypatch):
     native(monkeypatch, composition=0)
-    monkeypatch.setattr(graphics, "transparency_enabled", lambda: True)
+    monkeypatch.setattr(win32_effects, "transparency_enabled", lambda: True)
     window = Window()
     assert not graphics.apply_window_effects(window, "#F2F3F6").glass
     assert window.options["-transparentcolor"] == ""
@@ -91,7 +116,7 @@ def test_rejected_composition_keeps_solid_background(monkeypatch):
 
 def test_colour_key_failure_disables_composition(monkeypatch):
     user, _ = native(monkeypatch)
-    monkeypatch.setattr(graphics, "transparency_enabled", lambda: True)
+    monkeypatch.setattr(win32_effects, "transparency_enabled", lambda: True)
     window = Window(reject_colour=True)
     assert not graphics.apply_window_effects(window, "#F2F3F6").glass
     assert len(user.SetWindowCompositionAttribute.calls) == 2
@@ -107,7 +132,7 @@ def test_unavailable_native_api_keeps_solid_background(monkeypatch):
 
 def test_glass_false_keeps_rounded_corners_without_colorkey_composition(monkeypatch):
     user, _ = native(monkeypatch)
-    monkeypatch.setattr(graphics, "transparency_enabled", lambda: True)
+    monkeypatch.setattr(win32_effects, "transparency_enabled", lambda: True)
     window = Window()
     result = graphics.apply_window_effects(window, "#F2F3F6", glass=False)
     assert result == graphics.WindowEffects(rounded=True, glass=False, shadow=False)
@@ -117,9 +142,9 @@ def test_glass_false_keeps_rounded_corners_without_colorkey_composition(monkeypa
 
 
 def test_shared_widgets_pill_segmented_seam_and_stacked_bar():
-    from token_plan_monitor.appearance import DARK, LIGHT
-    from token_plan_monitor.metered_models import ModelCostSummary, TokenUsageBreakdown
-    from token_plan_monitor.metered_views_tk import StackedBreakdownBar
+    from token_plan_monitor.core.appearance import DARK, LIGHT
+    from token_plan_monitor.metered.models import ModelCostSummary, TokenUsageBreakdown
+    from token_plan_monitor.ui_tk.metered_views import StackedBreakdownBar
 
     root = tk.Tk()
     root.withdraw()
@@ -169,7 +194,7 @@ def test_shared_widgets_pill_segmented_seam_and_stacked_bar():
         assert bar._thumb_photo is thumb_photo
         bar.set_theme(DARK.colors)
 
-        from token_plan_monitor.metered_views_tk import SegmentedPill
+        from token_plan_monitor.ui_tk.metered_views import SegmentedPill
         spill = SegmentedPill(root, LIGHT.colors, "Segoe UI", labels=("套餐", "按量"))
         p_trough, p_thumb = spill._trough_item, spill._thumb_item
         p_labels = list(spill._label_items)
@@ -214,8 +239,8 @@ def test_shared_widgets_pill_segmented_seam_and_stacked_bar():
 
 def test_rounded_image_9slice_matches_direct_rendering():
     from PIL import ImageChops
-    from token_plan_monitor import ui_graphics as graphics
-    from token_plan_monitor.appearance import DARK, LIGHT
+
+    from token_plan_monitor.core.appearance import DARK, LIGHT
 
     for theme in (LIGHT, DARK):
         for shadow in (True, False):
@@ -234,9 +259,10 @@ def test_rounded_image_9slice_matches_direct_rendering():
 def test_checkbox_indicator_sprites_and_ttk_layout():
     import tkinter as tk
     from tkinter import ttk
+
     from PIL import ImageChops
-    from token_plan_monitor import ui_graphics as graphics
-    from token_plan_monitor.appearance import DARK, LIGHT
+
+    from token_plan_monitor.core.appearance import DARK, LIGHT
 
     for theme in (LIGHT, DARK):
         unchecked = graphics.checkbox_indicator_image(
@@ -285,8 +311,8 @@ def test_checkbox_indicator_sprites_and_ttk_layout():
 
 
 def test_overlay_windows_preserve_toolwindow_across_effects_and_popup_keeps_taskbar():
-    from token_plan_monitor.appearance import DARK, LIGHT
-    from token_plan_monitor.window_chrome import WindowChrome
+    from token_plan_monitor.core.appearance import DARK, LIGHT
+    from token_plan_monitor.ui_tk.window_chrome import WindowChrome
 
     user32 = ctypes.windll.user32
 

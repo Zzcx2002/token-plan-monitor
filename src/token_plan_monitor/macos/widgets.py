@@ -5,7 +5,7 @@ import AppKit as A
 import Foundation as F
 import Quartz  # registers CGColor / CALayer bridge metadata
 
-from ..presentation import quota_display
+from ..core.presentation import quota_display
 from . import theme as T
 from .controls import (
     AccentButton,

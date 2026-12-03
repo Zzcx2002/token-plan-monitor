@@ -13,10 +13,9 @@ import Foundation as F
 import Quartz
 from objc import python_method, super
 
-from ..history_chart import PLOT_HEIGHT, X_AXIS_HEIGHT, Y_AXIS_WIDTH
-from ..metered_chart import MeteredChartGeometry
-from ..metered_models import ModelCostSummary
-from ..metered_presentation import format_money, format_tokens
+from ..core.history_chart import Y_AXIS_WIDTH
+from ..metered.chart import MeteredChartGeometry
+from ..metered.models import ModelCostSummary
 from . import motion as M
 from . import theme as T
 

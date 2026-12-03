@@ -11,8 +11,8 @@ import Foundation as F
 import Quartz
 from objc import python_method, super
 
-from ..agent_activity import AgentActivitySnapshot
-from ..agent_presentation import (
+from ..agent.activity import AgentActivitySnapshot
+from ..agent.presentation import (
     PHASE_TONE_ROLES,
     agent_accessibility_summary,
     agent_chips,

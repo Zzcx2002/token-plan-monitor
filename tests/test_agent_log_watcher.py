@@ -5,8 +5,8 @@ import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from token_plan_monitor.agent_activity import AgentPreferences
-from token_plan_monitor.agent_log_watcher import AgentLogWatcher
+from token_plan_monitor.agent.activity import AgentPreferences
+from token_plan_monitor.agent.log_watcher import AgentLogWatcher
 
 
 def _write_jsonl(path: Path, lines: list[dict], *, mtime: datetime) -> Path:
@@ -96,7 +96,7 @@ def test_codex_log_states_and_cache_reuse(tmp_path: Path, monkeypatch):
     assert sessions[0].detail == "执行 shell_command"
 
     # Unchanged mtime+size must hit cache without calling _read_tail_dicts again.
-    import token_plan_monitor.agent_log_watcher as mod
+    import token_plan_monitor.agent.log_watcher as mod
 
     def fail_read(*_a, **_kw):
         raise AssertionError("Should not re-read unchanged file")
@@ -140,7 +140,7 @@ def test_antigravity_transcript_states_and_corrupt_lines(tmp_path: Path):
 
 
 def test_codex_ignores_user_messages_and_trailing_token_count_and_retries_large_tail(tmp_path: Path, monkeypatch):
-    from token_plan_monitor.agent_log_watcher import AgentLogWatcher
+    from token_plan_monitor.agent.log_watcher import AgentLogWatcher
 
     now = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
     prefs = AgentPreferences()
@@ -286,7 +286,7 @@ def test_subagent_detection_across_claude_codex_and_antigravity_logs(tmp_path: P
 
 
 def test_antigravity_invoke_subagent_strips_json_quoted_role() -> None:
-    from token_plan_monitor.agent_log_parsers import parse_antigravity_invocations
+    from token_plan_monitor.agent.log_parsers import parse_antigravity_invocations
 
     line = json.dumps({
         "type": "PLANNER_RESPONSE",
@@ -298,7 +298,7 @@ def test_antigravity_invoke_subagent_strips_json_quoted_role() -> None:
 
 
 def test_antigravity_parallel_subagents_distinct_roles_and_cache(tmp_path: Path, monkeypatch):
-    import token_plan_monitor.agent_log_watcher as mod
+    import token_plan_monitor.agent.log_watcher as mod
 
     now = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
     prefs = AgentPreferences()

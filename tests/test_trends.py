@@ -2,9 +2,9 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from token_plan_monitor.history import HistoryEntry
-from token_plan_monitor.models import QuotaWindow, UsageSnapshot
-from token_plan_monitor.trends import compute_trend, trends_for_snapshot
+from token_plan_monitor.core.history import HistoryEntry
+from token_plan_monitor.core.models import QuotaWindow, UsageSnapshot
+from token_plan_monitor.core.trends import compute_trend, trends_for_snapshot
 
 BASE_TIME = datetime(2026, 11, 16, 8, tzinfo=UTC)
 ACCOUNT = "a1b2c3d4e5f6"

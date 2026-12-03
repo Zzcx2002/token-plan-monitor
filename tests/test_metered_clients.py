@@ -2,14 +2,13 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime
 from decimal import Decimal
-import json
 
 import pytest
 
-from token_plan_monitor.metered_clients import create_metered_client
-from token_plan_monitor.metered_models import MeteredAccountConfig
-from token_plan_monitor.metered_providers import validate_upstream_url
-from token_plan_monitor.models import AuthenticationError, ConfigurationError, Credentials
+from token_plan_monitor.core.models import AuthenticationError, ConfigurationError, Credentials
+from token_plan_monitor.metered.clients import create_metered_client
+from token_plan_monitor.metered.models import MeteredAccountConfig
+from token_plan_monitor.metered.providers import validate_upstream_url
 
 
 class _FakeResponse:
@@ -231,8 +230,8 @@ def test_bailian_and_volcengine_metered_clients():
 
 
 def test_bailian_and_volcengine_pagination_truncation_flag(monkeypatch):
-    import token_plan_monitor.metered_clients.bailian_metered as bl_mod
-    import token_plan_monitor.metered_clients.volcengine_metered as vc_mod
+    import token_plan_monitor.metered.clients.bailian_metered as bl_mod
+    import token_plan_monitor.metered.clients.volcengine_metered as vc_mod
 
     creds = Credentials("AK123", "SK456")
     monkeypatch.setattr(bl_mod, "MAX_BILL_PAGES", 2)
@@ -265,9 +264,10 @@ def test_bailian_and_volcengine_pagination_truncation_flag(monkeypatch):
 
 def test_generic_openai_test_connection_ssrf_dns_and_no_proxy(monkeypatch):
     import socket
-    from token_plan_monitor.metered_clients.generic_openai import GenericOpenAIMeteredClient
-    from token_plan_monitor.metered_providers import validate_resolved_host
-    from token_plan_monitor.models import ConfigurationError
+
+    from token_plan_monitor.core.models import ConfigurationError
+    from token_plan_monitor.metered.clients.generic_openai import GenericOpenAIMeteredClient
+    from token_plan_monitor.metered.providers import validate_resolved_host
 
     cfg = MeteredAccountConfig(
         account_id="compat",
@@ -292,3 +292,8 @@ def test_generic_openai_test_connection_ssrf_dns_and_no_proxy(monkeypatch):
     monkeypatch.setenv("NO_PROXY", "internal-rebind.example.com")
     with pytest.raises(ConfigurationError):
         validate_resolved_host("internal-rebind.example.com")
+
+    from token_plan_monitor.metered.providers import validate_upstream_url
+
+    with pytest.raises(ConfigurationError):
+        validate_upstream_url("https://100.64.0.1/v1")

@@ -1,13 +1,13 @@
 import ctypes
-from ctypes import wintypes as wt
 import sys
 import tkinter as tk
+from ctypes import wintypes as wt
 
 import pytest
 
-from token_plan_monitor.appearance import LIGHT
-from token_plan_monitor.ui_graphics import apply_window_effects
-from token_plan_monitor.window_chrome import WindowChrome, resize_hit
+from token_plan_monitor.core.appearance import LIGHT
+from token_plan_monitor.ui_tk.win32_effects import apply_window_effects
+from token_plan_monitor.ui_tk.window_chrome import WindowChrome, resize_hit
 
 
 @pytest.mark.parametrize("x,y,result", [(1, 1, 13), (150, 1, 12), (299, 1, 14),
@@ -56,7 +56,7 @@ def test_window_chrome_drag_bindings_and_button_hit_testing():
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows native WM_ERASEBKGND and HRGN")
 def test_window_chrome_surface_brush_erasebkgnd_and_sync_region():
-    from token_plan_monitor.appearance import DARK
+    from token_plan_monitor.core.appearance import DARK
 
     root = tk.Tk()
     root.withdraw()

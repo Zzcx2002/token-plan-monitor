@@ -3,8 +3,8 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
-from token_plan_monitor.metered_alerts import evaluate_metered_alerts
-from token_plan_monitor.metered_models import (
+from token_plan_monitor.metered.alerts import evaluate_metered_alerts
+from token_plan_monitor.metered.models import (
     MeteredAccountConfig,
     MeteredAccountState,
     MeteredBalance,
@@ -112,7 +112,7 @@ def test_alerts_skip_cross_currency_budget_and_balance_comparison():
         daily_budget=Decimal("10"),
         monthly_budget=Decimal("20"),
     )
-    from token_plan_monitor.metered_models import MeteredBalance
+    from token_plan_monitor.metered.models import MeteredBalance
 
     acct = MeteredAccountState(
         config=cfg,

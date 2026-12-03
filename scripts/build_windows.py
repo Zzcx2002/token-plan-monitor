@@ -97,6 +97,7 @@ def build_application() -> Path:
         "--add-data", f"{ROOT / 'assets'}{os.pathsep}assets",
         # Keep the generated spec inside the gitignored build directory.
         "--specpath", str(ROOT / "build"),
+        "--exclude-module", "token_plan_monitor.macos",
     ]
     for module in HIDDEN_IMPORTS:
         command += ["--hidden-import", module]

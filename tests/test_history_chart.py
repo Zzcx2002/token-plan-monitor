@@ -3,15 +3,15 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from token_plan_monitor.history import HistoryEntry
-from token_plan_monitor.history_chart import (
+from token_plan_monitor.core.history import HistoryEntry
+from token_plan_monitor.core.history_chart import (
     BUCKET_PIXELS,
     MAX_RESET_MARKS,
     PLOT_HEIGHT,
     RANGE_DELTAS,
     RANGE_KEYS,
-    build_chart,
     bucket_cycle,
+    build_chart,
     nearest_sample,
     split_cycles,
     time_ticks,
@@ -19,8 +19,8 @@ from token_plan_monitor.history_chart import (
     x_scale,
     y_scale,
 )
-from token_plan_monitor.models import QuotaWindow
-from token_plan_monitor.trends import _cycle_samples
+from token_plan_monitor.core.models import QuotaWindow
+from token_plan_monitor.core.trends import _cycle_samples
 
 BASE_TIME = datetime(2026, 11, 16, 8, tzinfo=UTC)
 ACCOUNT = "a1b2c3d4e5f6"

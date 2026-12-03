@@ -2,8 +2,7 @@
 
 from pathlib import Path
 
-from token_plan_monitor.assets import make_brand_icon
-
+from token_plan_monitor.core.assets import make_brand_icon
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 

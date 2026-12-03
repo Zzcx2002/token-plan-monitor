@@ -3,8 +3,7 @@ import json
 import pytest
 import requests
 
-from token_plan_monitor.macos.layout import resolve_claude_seed
-from token_plan_monitor.model_catalog import (
+from token_plan_monitor.core.model_catalog import (
     ModelCatalogError,
     fetch_model_ids,
     is_chat_model,
@@ -12,9 +11,10 @@ from token_plan_monitor.model_catalog import (
     models_url_for,
     parse_model_ids,
 )
-from token_plan_monitor.models import ConfigurationError
+from token_plan_monitor.core.models import ConfigurationError
+from token_plan_monitor.core.storage import Storage
+from token_plan_monitor.macos.layout import resolve_claude_seed
 from token_plan_monitor.providers import ClaudeModelOption, get_provider
-from token_plan_monitor.storage import Storage
 
 
 class FakeKeyring:
@@ -269,6 +269,7 @@ def test_fetched_model_lands_in_popup_not_custom_field():
 @pytest.mark.skipif(__import__("sys").platform != "darwin", reason="macOS settings actions")
 def test_open_switch_and_cancel_send_no_custom_catalog_requests():
     from unittest.mock import Mock
+
     from token_plan_monitor.macos.ui import MonitorUI
 
     ui = Mock()

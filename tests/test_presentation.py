@@ -1,29 +1,42 @@
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
-from token_plan_monitor.alerts import AlertEvent
-from token_plan_monitor.models import (
+from token_plan_monitor.core.alerts import AlertEvent
+from token_plan_monitor.core.history_chart import ChartSample
+from token_plan_monitor.core.models import (
     MonitorViewState,
     QuotaWindow,
     UsageSnapshot,
     WindowTrend,
 )
-from token_plan_monitor.presentation import (
+from token_plan_monitor.core.presentation import (
+    HISTORY_EMPTY_NO_DATA,
+    HISTORY_EMPTY_UNCONFIGURED,
+    HISTORY_RANGE_LABELS,
+    HISTORY_THIN,
     PLAN_LABELS,
+    alert_notification,
     card_shows_updated,
     card_title,
     compact_remaining,
     detail_caption,
     format_datetime,
-    history_context_line,
-    hover_summary,
     headroom_level,
+    history_absolute_header,
+    history_axis_time,
+    history_chart_accessibility,
+    history_chart_title,
+    history_context_line,
+    history_empty_text,
+    history_table_time,
+    history_threshold_label,
+    history_tooltip_lines,
+    hover_summary,
     menu_lines,
     quota_display,
     reset_countdown,
     state_tone,
     tray_tooltip,
-    alert_notification,
     trend_line,
     truncate_utf16,
 )
@@ -242,23 +255,6 @@ def test_heading_and_labels_follow_the_active_provider():
 
 # --- History window copy -----------------------------------------------------
 
-from token_plan_monitor.history_chart import ChartSample
-from token_plan_monitor.presentation import (
-    HISTORY_EMPTY_NO_DATA,
-    HISTORY_EMPTY_UNCONFIGURED,
-    HISTORY_RANGE_LABELS,
-    HISTORY_THIN,
-    history_absolute_header,
-    history_axis_time,
-    history_chart_accessibility,
-    history_chart_title,
-    history_context_line,
-    history_empty_text,
-    history_table_time,
-    history_threshold_label,
-    history_tooltip_lines,
-)
-
 HISTORY_MOMENT = datetime(2026, 11, 16, 8, 30, tzinfo=UTC)
 
 
@@ -372,7 +368,7 @@ def test_reset_countdown_and_detail_caption_omit_filler():
 
 
 def test_quota_window_custom_label_roundtrip_and_display():
-    from token_plan_monitor.presentation import menu_window_line, window_label
+    from token_plan_monitor.core.presentation import menu_window_line, window_label
 
     win_custom = QuotaWindow("five_hour", 30.0, label="Gemini 主模型")
     assert window_label(win_custom) == "Gemini 主模型"

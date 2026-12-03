@@ -18,8 +18,8 @@ import time
 import AppKit as A
 import Foundation as F
 
-from ..alerts import AlertEvent
-from ..paths import log_directory
+from ..core.alerts import AlertEvent
+from ..core.paths import log_directory
 from .notifications import MacNotifier
 
 

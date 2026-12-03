@@ -1,7 +1,7 @@
 """Portable path resolution for source runs and the frozen Windows bundle."""
 import sys
 
-from token_plan_monitor import paths
+from token_plan_monitor.core import paths
 
 
 def test_source_layout_uses_project_root():

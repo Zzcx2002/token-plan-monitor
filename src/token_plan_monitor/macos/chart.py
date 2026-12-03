@@ -19,24 +19,22 @@ import Foundation as F
 import Quartz
 from objc import super
 
-from ..history_chart import (
-    PLOT_HEIGHT,
-    X_AXIS_HEIGHT,
+from ..core.history_chart import (
     Y_AXIS_WIDTH,
     ChartGeometry,
     nearest_sample,
     x_scale,
     y_scale,
 )
-from ..presentation import (
+from ..core.presentation import (
     HISTORY_RESET_LABEL,
     format_number,
     history_axis_time,
     history_chart_accessibility,
     history_table_time,
     history_threshold_label,
-    remaining_percent,
     history_tooltip_lines,
+    remaining_percent,
 )
 from . import motion as M
 from . import theme as T

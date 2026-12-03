@@ -1,17 +1,18 @@
 """Exercise the real outer HWND, including frame, sizing and taskbar states."""
 import ctypes
-from ctypes import wintypes as wt
 import tempfile
+from ctypes import wintypes as wt
 from pathlib import Path
 
 from PIL import ImageGrab
+
 import gui_smoke
 from gui_preview import ARTIFACTS, EmptyKeyring, FakeMonitor, scenarios
 from gui_theme_preview import assert_layout, pump
-from token_plan_monitor.appearance import AppearancePreferences
-from token_plan_monitor.storage import Storage
-from token_plan_monitor.ui import MonitorUI
-from token_plan_monitor.ui_graphics import dpi_scale, window_work_area
+from token_plan_monitor.core.appearance import AppearancePreferences
+from token_plan_monitor.core.storage import Storage
+from token_plan_monitor.ui_tk.ui import MonitorUI
+from token_plan_monitor.ui_tk.win32_display import dpi_scale, window_work_area
 
 
 def outer_bounds(chrome):

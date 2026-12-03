@@ -4,7 +4,7 @@ from __future__ import annotations
 import AppKit as A
 import Foundation as F
 
-from ..agent_presentation import (
+from ..agent.presentation import (
     PHASE_TONE_ROLES,
     agent_accessibility_summary,
     agent_summary_pill,
@@ -20,9 +20,10 @@ from .agent_widgets import (
     SubagentBranchRailView,
     measure_label_size,
 )
+from .controller_base import UiController
 from .widgets import (
-    FlippedView,
     SECONDARY,
+    FlippedView,
     StatusPill,
     button,
     card_surface,
@@ -48,7 +49,7 @@ def _add_meta_label(parent, text: str, x: float, y: float, width: float, fg):
     return lbl
 
 
-class AgentDetailsMixin:
+class AgentDetailsController(UiController):
     def stop_details_agent_animations(self):
         for ind in getattr(self, "_details_agent_indicators", ()):
             ind.set_phase("none", visible=False)

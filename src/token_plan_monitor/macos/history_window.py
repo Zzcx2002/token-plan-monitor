@@ -6,11 +6,9 @@ from datetime import UTC, datetime
 import AppKit as A
 import Foundation as F
 
-from ..history_chart import PLOT_HEIGHT, RANGE_KEYS, X_AXIS_HEIGHT, Y_AXIS_WIDTH, build_chart
-from ..metered_chart import METERED_METRIC_KEYS, METERED_METRIC_LABELS, build_metered_chart
-from ..metered_presentation import format_currency_pairs, format_money, format_tokens
-from ..models import PROVIDER_REGIONS, QueryError
-from ..presentation import (
+from ..core.history_chart import PLOT_HEIGHT, RANGE_KEYS, X_AXIS_HEIGHT, Y_AXIS_WIDTH, build_chart
+from ..core.models import PROVIDER_REGIONS, QueryError
+from ..core.presentation import (
     HISTORY_RANGE_LABELS,
     HISTORY_TABLE_COLLAPSE,
     HISTORY_TABLE_HEADERS,
@@ -28,12 +26,14 @@ from ..presentation import (
     remaining_percent,
     window_labels_for_state,
 )
+from ..metered.chart import METERED_METRIC_KEYS, METERED_METRIC_LABELS, build_metered_chart
+from ..metered.presentation import format_currency_pairs, format_tokens
 from . import motion as M
 from . import theme as T
 from .chart import ChartView, HistoryTableDataSource
+from .controller_base import UiController
 from .metered_views import MeteredChartView, MeteredTableDataSource, SegmentedPillView
 from .widgets import (
-    FocusButton,
     HISTORY_FOOTER_HEIGHT,
     HISTORY_HEADER_HEIGHT,
     HISTORY_HEIGHT,
@@ -41,8 +41,9 @@ from .widgets import (
     HISTORY_TABLE_MAX_HEIGHT,
     HISTORY_TABLE_ROW_HEIGHT,
     HISTORY_WIDTH,
-    KeyboardSegments,
     SECONDARY,
+    FocusButton,
+    KeyboardSegments,
     _stretch,
     alert,
     button,
@@ -57,7 +58,7 @@ from .widgets import (
 )
 
 
-class HistoryWindowMixin:
+class HistoryWindowController(UiController):
     def show_history(self):
         was_visible = self.history is not None and self.history.isVisible()
         if self.history is None:

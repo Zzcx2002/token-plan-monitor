@@ -8,8 +8,8 @@ import Foundation as F
 import Quartz
 from objc import python_method, super
 
-from ..appearance import CARD_RING_STROKE, DETAIL_RING_SIZE, DETAIL_RING_STROKE
-from ..presentation import QuotaReading, display_remaining, headroom_for_reading
+from ..core.appearance import CARD_RING_STROKE, DETAIL_RING_SIZE, DETAIL_RING_STROKE
+from ..core.presentation import QuotaReading, display_remaining, headroom_for_reading
 from . import motion as M
 from . import theme as T
 

@@ -3,7 +3,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from token_plan_monitor.history import (
+from token_plan_monitor.core.history import (
     HISTORY_VERSION,
     HistoryEntry,
     account_fingerprint,
@@ -12,7 +12,7 @@ from token_plan_monitor.history import (
     prune,
     should_append,
 )
-from token_plan_monitor.models import QuotaWindow, UsageSnapshot
+from token_plan_monitor.core.models import QuotaWindow, UsageSnapshot
 
 BASE_TIME = datetime(2026, 11, 16, 8, tzinfo=UTC)
 ACCOUNT = "a1b2c3d4e5f6"

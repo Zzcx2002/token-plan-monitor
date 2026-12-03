@@ -3,7 +3,7 @@ from datetime import UTC, datetime
 import pytest
 import requests
 
-from token_plan_monitor.models import (
+from token_plan_monitor.core.models import (
     AuthenticationError,
     Credentials,
     NetworkError,
@@ -12,7 +12,7 @@ from token_plan_monitor.models import (
     ProviderError,
     Settings,
 )
-from token_plan_monitor.volcengine import (
+from token_plan_monitor.providers.volcengine import (
     VolcengineClient,
     parse_agent_windows,
     parse_coding_windows,

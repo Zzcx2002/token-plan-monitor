@@ -4,13 +4,14 @@ from __future__ import annotations
 import AppKit as A
 import Foundation as F
 
-from ..agent_activity import (
+from ..agent.activity import (
     AGENT_CATALOG,
     AgentPreferences,
     format_custom_patterns,
     parse_custom_patterns,
 )
-from ..agent_hook_install import (
+from ..agent.hook_cli import default_hook_command
+from ..agent.hook_install import (
     antigravity_hooks_path,
     apply_antigravity_hook_install,
     apply_claude_hook_install,
@@ -24,9 +25,9 @@ from ..agent_hook_install import (
     remove_antigravity_hook_install,
     remove_claude_hook_install,
 )
-from ..agent_hooks import default_hook_command
-from ..models import QueryError
+from ..core.models import QueryError
 from . import theme as T
+from .controller_base import UiController
 from .widgets import (
     SECONDARY,
     _stretch,
@@ -40,7 +41,7 @@ from .widgets import (
 )
 
 
-class AgentSettingsMixin:
+class AgentSettingsController(UiController):
     def _build_agents_page(self):
         body, width, field_width = self.settings_document("agents")
         prefs = getattr(self, "agent_preferences", None) or self.storage.load_agent_preferences()

@@ -1,26 +1,31 @@
 import json
 import threading
 import time
-import pytest
 from datetime import UTC, datetime, timedelta
 
-from token_plan_monitor.history import HistoryEntry, QuotaSource, account_fingerprint, entry_from_snapshot
-from token_plan_monitor.models import (
+import pytest
+
+from token_plan_monitor.core.history import (
+    HistoryEntry,
+    QuotaSource,
+    account_fingerprint,
+    entry_from_snapshot,
+)
+from token_plan_monitor.core.models import (
     AlertSettings,
-    CacheError,
-    Credentials,
     AuthenticationError,
+    CacheError,
     ConfigurationError,
+    Credentials,
     NetworkError,
-    TransientProviderError,
     QuotaWindow,
     Settings,
+    TransientProviderError,
     UsageSnapshot,
 )
-from token_plan_monitor.monitor import UsageMonitor
-from token_plan_monitor.settings_rules import account_query_result
-from token_plan_monitor.storage import Storage
-
+from token_plan_monitor.core.monitor import UsageMonitor
+from token_plan_monitor.core.settings_rules import account_query_result
+from token_plan_monitor.core.storage import Storage
 
 SOURCE = QuotaSource("volcengine", "cn-beijing", account_fingerprint("AKLT-a"))
 
@@ -1073,7 +1078,7 @@ def test_trends_overflow_or_failure_does_not_kill_monitor_loop(tmp_path, monkeyp
     def exploding_trends(*args, **kwargs):
         raise OverflowError("date value out of range")
 
-    monkeypatch.setattr("token_plan_monitor.monitor.trends_for_snapshot", exploding_trends)
+    monkeypatch.setattr("token_plan_monitor.core.monitor.trends_for_snapshot", exploding_trends)
     monitor = UsageMonitor(
         storage,
         client_factory=lambda *_: type("C", (), {"query": lambda self: snapshot()})(),
@@ -1089,9 +1094,9 @@ def test_trends_overflow_or_failure_does_not_kill_monitor_loop(tmp_path, monkeyp
 
 
 def test_compute_trend_handles_extreme_remaining_overflow():
-    from token_plan_monitor.trends import compute_trend
-    from token_plan_monitor.history import HistoryEntry
-    from token_plan_monitor.models import QuotaWindow
+    from token_plan_monitor.core.history import HistoryEntry
+    from token_plan_monitor.core.models import QuotaWindow
+    from token_plan_monitor.core.trends import compute_trend
 
     t0 = datetime(2026, 11, 17, 9, 0, tzinfo=UTC)
     t1 = datetime(2026, 11, 17, 10, 0, tzinfo=UTC)
@@ -1105,7 +1110,7 @@ def test_compute_trend_handles_extreme_remaining_overflow():
 
 
 def test_local_ls_antigravity_monitor_keyless_lifecycle(tmp_path):
-    from token_plan_monitor.models import PROVIDER_ANTIGRAVITY
+    from token_plan_monitor.core.models import PROVIDER_ANTIGRAVITY
 
     class SpyKeyring:
         def __init__(self):

@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
-from token_plan_monitor.agent_activity import AGENT_CATALOG, AgentPreferences, parse_custom_patterns
-from token_plan_monitor.agent_detector import (
+from token_plan_monitor.agent.activity import AGENT_CATALOG, AgentPreferences, parse_custom_patterns
+from token_plan_monitor.agent.detector import (
     ProcessActivityTracker,
     ProcessSample,
     _WindowsCpuEstimator,
@@ -159,10 +159,10 @@ def test_extract_comm_ignores_app_paths_in_arguments():
 
 
 def test_agent_monitor_sampler_none_preserves_hooks_and_suppresses_startup_notify(tmp_path, monkeypatch):
-    import token_plan_monitor.agent_hooks as hooks_mod
-    from token_plan_monitor.agent_hooks import write_hook_event
-    from token_plan_monitor.agent_monitor import AgentActivityMonitor
-    from token_plan_monitor.storage import Storage
+    import token_plan_monitor.agent.hooks as hooks_mod
+    from token_plan_monitor.agent.hooks import write_hook_event
+    from token_plan_monitor.agent.monitor import AgentActivityMonitor
+    from token_plan_monitor.core.storage import Storage
 
     monkeypatch.setattr(hooks_mod, "_resolve_ancestor_pid", lambda: None)
     t0 = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
@@ -243,7 +243,11 @@ def test_antigravity_windows_language_server_match_and_renderer_exclusion():
 
 def test_read_windows_process_command_lines_does_not_mutate_cpu_estimator():
     import sys
-    from token_plan_monitor.agent_detector import read_windows_process_command_lines, _WINDOWS_CPU_ESTIMATOR
+
+    from token_plan_monitor.agent.detector import (
+        _WINDOWS_CPU_ESTIMATOR,
+        read_windows_process_command_lines,
+    )
 
     if sys.platform != "win32":
         return

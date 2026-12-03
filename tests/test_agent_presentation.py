@@ -2,8 +2,12 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
-from token_plan_monitor.agent_activity import AgentActivitySnapshot, AgentNotificationEvent, AgentSession
-from token_plan_monitor.agent_presentation import (
+from token_plan_monitor.agent.activity import (
+    AgentActivitySnapshot,
+    AgentNotificationEvent,
+    AgentSession,
+)
+from token_plan_monitor.agent.presentation import (
     SOURCE_LABELS,
     agent_accessibility_summary,
     agent_chips,
@@ -17,9 +21,9 @@ from token_plan_monitor.agent_presentation import (
     island_headline,
     island_headline_info,
 )
-from token_plan_monitor.assets import make_tray_icon
-from token_plan_monitor.models import MonitorViewState
-from token_plan_monitor.presentation import hover_summary, menu_lines
+from token_plan_monitor.core.assets import make_tray_icon
+from token_plan_monitor.core.models import MonitorViewState
+from token_plan_monitor.core.presentation import hover_summary, menu_lines
 
 
 def _snap():

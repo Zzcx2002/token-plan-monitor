@@ -5,18 +5,22 @@ import os
 import sys
 from datetime import UTC, datetime, timedelta
 
-from token_plan_monitor.agent_hooks import (
-    CLAUDE_HOOK_MARKER,
-    agent_state_dir,
-    apply_claude_hook_install,
-    codex_hook_snippet,
+from token_plan_monitor.agent.hook_cli import (
     default_hook_command,
     handle_hook_cli,
-    inspect_claude_hooks,
     parse_claude_hook_payload,
+)
+from token_plan_monitor.agent.hook_install import (
+    apply_claude_hook_install,
+    codex_hook_snippet,
+    inspect_claude_hooks,
     plan_claude_hook_install,
-    read_hook_sessions,
     remove_claude_hook_install,
+)
+from token_plan_monitor.agent.hooks import (
+    CLAUDE_HOOK_MARKER,
+    agent_state_dir,
+    read_hook_sessions,
     write_hook_event,
 )
 
@@ -150,7 +154,8 @@ def test_claude_hook_install_preserves_existing_hooks_and_uninstalls_cleanly(tmp
 
 def test_default_hook_command_prefers_macos_bundle_launcher(tmp_path, monkeypatch):
     import sys
-    import token_plan_monitor.agent_hooks as hooks_mod
+
+    import token_plan_monitor.agent.hook_cli as hook_cli_mod
 
     macos_dir = tmp_path / "TokenPlanMonitor.app/Contents/MacOS"
     macos_dir.mkdir(parents=True)
@@ -159,7 +164,7 @@ def test_default_hook_command_prefers_macos_bundle_launcher(tmp_path, monkeypatc
     py_bin.write_text("", encoding="utf-8")
     launcher.write_text("", encoding="utf-8")
 
-    monkeypatch.setattr(hooks_mod, "is_frozen", lambda: True)
+    monkeypatch.setattr(hook_cli_mod, "is_frozen", lambda: True)
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setattr(sys, "executable", str(py_bin))
     cmd = default_hook_command("claude_code")
@@ -168,7 +173,7 @@ def test_default_hook_command_prefers_macos_bundle_launcher(tmp_path, monkeypatc
 
 
 def test_write_hook_event_omitting_pid_does_not_get_killed_as_dead_subshell(tmp_path, monkeypatch):
-    import token_plan_monitor.agent_hooks as hooks_mod
+    import token_plan_monitor.agent.hooks as hooks_mod
 
     monkeypatch.setattr(hooks_mod, "_resolve_ancestor_pid", lambda: None)
     now = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
@@ -189,9 +194,10 @@ def test_write_hook_event_omitting_pid_does_not_get_killed_as_dead_subshell(tmp_
 
 def test_windows_hook_command_uses_double_quotes_and_preserves_backslashes(monkeypatch):
     import sys
-    import token_plan_monitor.agent_hooks as hooks_mod
 
-    monkeypatch.setattr(hooks_mod, "is_frozen", lambda: True)
+    import token_plan_monitor.agent.hook_cli as hook_cli_mod
+
+    monkeypatch.setattr(hook_cli_mod, "is_frozen", lambda: True)
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(sys, "executable", r"C:\Program Files\TokenPlanMonitor\TokenPlanMonitor.exe")
     cmd = default_hook_command("claude_code")
@@ -211,13 +217,15 @@ def test_windows_hook_command_uses_double_quotes_and_preserves_backslashes(monke
 def test_hook_cli_none_stdin_oversized_payload_venv_symlink_and_posttooluse(tmp_path, monkeypatch):
     import os
     import sys
-    import token_plan_monitor.agent_hooks as hooks_mod
-    from token_plan_monitor.agent_hooks import (
-        CLAUDE_HOOK_EVENTS,
+
+    import token_plan_monitor.agent.hook_cli as hook_cli_mod
+    import token_plan_monitor.agent.hooks as hooks_mod
+    from token_plan_monitor.agent.hook_cli import (
         default_hook_argv,
         handle_hook_cli,
         parse_claude_hook_payload,
     )
+    from token_plan_monitor.agent.hook_install import CLAUDE_HOOK_EVENTS
 
     assert any(name == "PostToolUse" for name, _ in CLAUDE_HOOK_EVENTS)
 
@@ -252,18 +260,16 @@ def test_hook_cli_none_stdin_oversized_payload_venv_symlink_and_posttooluse(tmp_
     except OSError:
         venv_py = None
     if venv_py is not None:
-        monkeypatch.setattr(hooks_mod, "is_frozen", lambda: False)
+        monkeypatch.setattr(hook_cli_mod, "is_frozen", lambda: False)
         monkeypatch.setattr(sys, "executable", str(venv_py))
         argv = default_hook_argv("claude_code")
         assert argv[0] == os.path.abspath(str(venv_py))
 
 
 def test_claude_subagent_hooks_isolation_and_cli_flags(tmp_path, monkeypatch):
-    import token_plan_monitor.agent_hooks as hooks_mod
-    from token_plan_monitor.agent_hooks import (
-        claude_hooks_support_subagents,
-        parse_claude_hook_event,
-    )
+    import token_plan_monitor.agent.hooks as hooks_mod
+    from token_plan_monitor.agent.hook_cli import parse_claude_hook_event
+    from token_plan_monitor.agent.hook_install import claude_hooks_support_subagents
 
     monkeypatch.setattr(hooks_mod, "_resolve_ancestor_pid", lambda: None)
 
@@ -393,9 +399,8 @@ def test_agent_hooks_hot_path_does_not_import_claude_code() -> None:
             sys.executable,
             "-c",
             (
-                "import sys, token_plan_monitor.agent_hooks as h; "
-                "assert 'token_plan_monitor.claude_code' not in sys.modules; "
-                "assert hasattr(h, 'inspect_claude_hooks')"
+                "import sys, token_plan_monitor.agent.hooks, token_plan_monitor.agent.hook_cli; "
+                "assert 'token_plan_monitor.core.claude_code' not in sys.modules"
             ),
         ],
         capture_output=True,
@@ -406,13 +411,13 @@ def test_agent_hooks_hot_path_does_not_import_claude_code() -> None:
 
 
 def test_antigravity_native_hooks_install_and_cli_emits_empty_json(tmp_path, capsys):
-    from token_plan_monitor.agent_hook_install import (
+    from token_plan_monitor.agent.hook_cli import parse_antigravity_hook_event
+    from token_plan_monitor.agent.hook_install import (
         ANTIGRAVITY_HOOK_GROUP,
         apply_antigravity_hook_install,
         inspect_antigravity_hooks,
         remove_antigravity_hook_install,
     )
-    from token_plan_monitor.agent_hooks import parse_antigravity_hook_event
 
     hooks_path = tmp_path / "hooks.json"
     hooks_path.write_text(

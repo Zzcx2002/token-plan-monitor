@@ -6,7 +6,7 @@ import Foundation as F
 import Quartz
 from objc import python_method, super
 
-from ..presentation import QuotaReading, display_remaining, headroom_for_reading
+from ..core.presentation import QuotaReading, display_remaining, headroom_for_reading
 from . import motion as M
 from . import theme as T
 

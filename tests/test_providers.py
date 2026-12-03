@@ -1,9 +1,7 @@
 import pytest
 
-from token_plan_monitor.antigravity import AntigravityClient
-from token_plan_monitor.bailian import BailianClient
-from token_plan_monitor.claude_code import normalize_base_url
-from token_plan_monitor.models import (
+from token_plan_monitor.core.claude_code import normalize_base_url
+from token_plan_monitor.core.models import (
     PROVIDER_ANTIGRAVITY,
     PROVIDER_IDS,
     ConfigurationError,
@@ -11,7 +9,9 @@ from token_plan_monitor.models import (
     Settings,
 )
 from token_plan_monitor.providers import CLAUDE_PROVIDERS, PROVIDERS, create_client, get_provider
-from token_plan_monitor.volcengine import VolcengineClient
+from token_plan_monitor.providers.antigravity import AntigravityClient
+from token_plan_monitor.providers.bailian import BailianClient
+from token_plan_monitor.providers.volcengine import VolcengineClient
 
 
 def test_registry_covers_every_provider_with_disjoint_vault_entries():

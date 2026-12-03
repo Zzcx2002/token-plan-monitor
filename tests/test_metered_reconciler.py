@@ -3,14 +3,14 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
-from token_plan_monitor.metered_models import (
+from token_plan_monitor.metered.models import (
     FxConversionConfig,
     MeteredAccountConfig,
     MeteredLedgerEvent,
     OfficialDailyBill,
     TokenUsageBreakdown,
 )
-from token_plan_monitor.metered_reconciler import (
+from token_plan_monitor.metered.reconciler import (
     approx_converted,
     build_model_breakdown,
     build_view_state,
@@ -63,7 +63,6 @@ def test_proxy_and_log_dedup_prefers_proxy():
 
 def test_reconciler_official_overrides_estimate_and_fx_approx():
     now = datetime(2026, 12, 15, 12, 0, tzinfo=UTC)
-    today_str = now.astimezone().strftime("%Y-%m-%d")
     yesterday_str = (now.astimezone() - timedelta(days=1)).strftime("%Y-%m-%d")
 
     cfg = MeteredAccountConfig(account_id="mimo", provider="xiaomi_mimo", label="MiMo", currency="CNY")
@@ -260,8 +259,8 @@ def test_reconcile_prevents_mixed_currency_sum_and_supersedes_cross_currency_bil
 
     # Display currency tracks balance currency when config.currency differs
     cfg_ds = MeteredAccountConfig(account_id="ds", provider="deepseek", label="DS", currency="CNY")
-    from token_plan_monitor.metered_models import MeteredBalance
-    from token_plan_monitor.metered_presentation import metered_details_view_model
+    from token_plan_monitor.metered.models import MeteredBalance
+    from token_plan_monitor.metered.presentation import metered_details_view_model
 
     bal_usd = MeteredBalance(currency="USD", total_available=Decimal("10.00"), queried_at=now)
     ev_usd = [

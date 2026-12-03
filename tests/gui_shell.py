@@ -10,11 +10,10 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from token_plan_monitor.models import MonitorViewState, QuotaWindow, UsageSnapshot
-from token_plan_monitor.storage import DEFAULT_DATA_DIR, Storage
-from token_plan_monitor.ui import MonitorUI
-
 import gui_smoke
+from token_plan_monitor.core.models import MonitorViewState, QuotaWindow, UsageSnapshot
+from token_plan_monitor.core.storage import DEFAULT_DATA_DIR, Storage
+from token_plan_monitor.ui_tk.ui import MonitorUI
 
 
 class EmptyKeyring:

@@ -7,29 +7,29 @@ disclosure table (absolute column only when absolutes exist), thin/empty
 captions, theme redraw and window lifecycle.
 """
 import tempfile
+import tkinter as tk
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-import tkinter as tk
 from tkinter import ttk
 
 from gui_preview import ARTIFACTS, EmptyKeyring, FakeMonitor
-from token_plan_monitor.history import HistoryEntry
-from token_plan_monitor.models import (
+from token_plan_monitor.core.history import HistoryEntry
+from token_plan_monitor.core.models import (
+    WINDOW_ORDER,
     MonitorViewState,
     QuotaWindow,
     UsageSnapshot,
-    WINDOW_ORDER,
 )
-from token_plan_monitor.presentation import (
+from token_plan_monitor.core.presentation import (
     HISTORY_EMPTY_UNCONFIGURED,
     HISTORY_TABLE_COLLAPSE,
     HISTORY_TABLE_TITLE,
     HISTORY_THIN,
     HISTORY_WINDOW_TITLE,
 )
-from token_plan_monitor.storage import Storage
-from token_plan_monitor.ui import MonitorUI
+from token_plan_monitor.core.storage import Storage
+from token_plan_monitor.ui_tk.ui import MonitorUI
 
 NOW = datetime.now(UTC)
 BASE_TIME = NOW - timedelta(hours=24)

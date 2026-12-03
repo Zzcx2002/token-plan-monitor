@@ -6,21 +6,21 @@ from unittest.mock import patch
 
 import pytest
 
-from token_plan_monitor.antigravity import (
-    AntigravityClient,
-    LocalServerEndpoint,
-    parse_antigravity_model_configs,
-    parse_antigravity_quota_summary,
-    parse_antigravity_user_status,
-    parse_csrf_and_ports_from_args,
-)
-from token_plan_monitor.models import (
+from token_plan_monitor.core.models import (
     PROVIDER_ANTIGRAVITY,
     AuthenticationError,
     NetworkError,
     ParseError,
     Settings,
     TransientProviderError,
+)
+from token_plan_monitor.providers.antigravity import (
+    AntigravityClient,
+    LocalServerEndpoint,
+    parse_antigravity_model_configs,
+    parse_antigravity_quota_summary,
+    parse_antigravity_user_status,
+    parse_csrf_and_ports_from_args,
 )
 
 
@@ -206,7 +206,7 @@ def test_client_offline_and_errors():
 
 
 def test_call_connect_rpc_blocks_non_loopback():
-    from token_plan_monitor.antigravity import call_connect_rpc
+    from token_plan_monitor.providers.antigravity import call_connect_rpc
 
     ep = LocalServerEndpoint(pid=1, host="127.0.0.1", port=45000, csrf_token="tok")
     object.__setattr__(ep, "host", "example.com")
@@ -270,7 +270,7 @@ def test_sample_processes_windows_is_thread_safe():
     if sys.platform != "win32":
         pytest.skip("Windows Toolhelp32 process sampling")
 
-    from token_plan_monitor.agent_detector import sample_processes_windows
+    from token_plan_monitor.agent.detector import sample_processes_windows
 
     def worker() -> list:
         out = []
@@ -288,7 +288,8 @@ def test_sample_processes_windows_is_thread_safe():
 def test_discover_daemon_file_servers_filters_stale_and_orders_newest(tmp_path):
     import json
     import os
-    from token_plan_monitor.antigravity import _discover_daemon_file_servers
+
+    from token_plan_monitor.providers.antigravity import _discover_daemon_file_servers
 
     daemon_dir = tmp_path / "daemon"
     daemon_dir.mkdir()
@@ -429,14 +430,14 @@ def test_parse_user_status_prefers_user_tier_and_skips_legacy_windsurf_credits()
 
 
 def test_call_connect_rpc_sends_both_csrf_headers():
-    from token_plan_monitor.antigravity import call_connect_rpc
+    from token_plan_monitor.providers.antigravity import call_connect_rpc
 
     captured_headers: dict[str, str] = {}
 
     class FakeResponse:
         status = 200
 
-        def read(self) -> bytes:
+        def read(self, _limit: int = -1) -> bytes:
             return b'{"ok": true}'
 
         def __enter__(self):
@@ -445,12 +446,12 @@ def test_call_connect_rpc_sends_both_csrf_headers():
         def __exit__(self, *_args):
             return False
 
-    def fake_urlopen(req, timeout=3.0, context=None):
+    def fake_open(req, timeout=3.0, context=None):
         captured_headers.update({k.lower(): v for k, v in req.header_items()})
         return FakeResponse()
 
     ep = LocalServerEndpoint(pid=1, host="127.0.0.1", port=57593, csrf_token="tok_dual", scheme="http")
-    with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+    with patch("token_plan_monitor.providers.antigravity._open_loopback_request", side_effect=fake_open):
         status, data = call_connect_rpc(ep, "/exa.language_server_pb.LanguageServerService/GetUserStatus", {})
     assert status == 200
     assert data == {"ok": True}
@@ -461,7 +462,8 @@ def test_call_connect_rpc_sends_both_csrf_headers():
 def test_discover_macos_servers_handles_space_app_path(tmp_path):
     import json
     from types import SimpleNamespace
-    from token_plan_monitor import antigravity as agy_mod
+
+    from token_plan_monitor.providers import antigravity_discovery as agy_disc
 
     daemon_dir = tmp_path / "daemon"
     daemon_dir.mkdir()
@@ -472,12 +474,72 @@ def test_discover_macos_servers_handles_space_app_path(tmp_path):
     ps_stdout = (
         "  777 /Users/demo/My Apps/Antigravity.app/Contents/Resources/bin/language_server --standalone\n"
     )
-    with patch.object(agy_mod, "_default_daemon_dirs", return_value=(daemon_dir,)), patch(
+    with patch.object(agy_disc, "_default_daemon_dirs", return_value=(daemon_dir,)), patch(
         "subprocess.run",
         return_value=SimpleNamespace(returncode=0, stdout=ps_stdout),
     ):
-        eps = agy_mod._discover_macos_servers()
+        eps = agy_disc._discover_macos_servers()
     assert [(e.pid, e.port, e.scheme, e.csrf_token) for e in eps] == [
         (777, 55554, "https", "tok_mac"),
         (777, 55555, "http", "tok_mac"),
     ]
+
+
+def test_call_connect_rpc_ignores_system_proxy(monkeypatch):
+    import urllib.request
+
+    from token_plan_monitor.providers import antigravity as agy_mod
+
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9999")
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:9999")
+    built_handlers = []
+
+    class FakeResp:
+        status = 200
+
+        def read(self, _limit: int = -1) -> bytes:
+            return b'{"ok": true}'
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+    class FakeOpener:
+        def open(self, req, timeout=3.0):
+            return FakeResp()
+
+    def fake_build_opener(*handlers):
+        built_handlers.extend(handlers)
+        return FakeOpener()
+
+    monkeypatch.setattr(urllib.request, "build_opener", fake_build_opener)
+    ep = LocalServerEndpoint(pid=1, host="127.0.0.1", port=57593, csrf_token="tok_proxy", scheme="http")
+    status, data = agy_mod.call_connect_rpc(ep, "/exa.language_server_pb.LanguageServerService/GetUserStatus", {})
+    assert status == 200
+    assert data == {"ok": True}
+    proxy_handlers = [h for h in built_handlers if isinstance(h, urllib.request.ProxyHandler)]
+    assert len(proxy_handlers) == 1
+    assert proxy_handlers[0].proxies == {}
+
+
+def test_call_connect_rpc_rejects_oversized_response(monkeypatch):
+    from token_plan_monitor.providers import antigravity as agy_mod
+
+    class OversizedResp:
+        status = 200
+
+        def read(self, limit: int = -1) -> bytes:
+            return b"x" * (agy_mod.MAX_RPC_RESPONSE_BYTES + 1)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+    ep = LocalServerEndpoint(pid=1, host="127.0.0.1", port=57593, csrf_token="tok_big", scheme="http")
+    with patch("token_plan_monitor.providers.antigravity._open_loopback_request", return_value=OversizedResp()):
+        with pytest.raises(ParseError, match="过大"):
+            agy_mod.call_connect_rpc(ep, "/exa.language_server_pb.LanguageServerService/GetUserStatus", {})

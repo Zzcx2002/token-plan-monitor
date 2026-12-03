@@ -1,6 +1,6 @@
 import uuid
 
-from token_plan_monitor.instance import SingleInstance
+from token_plan_monitor.core.instance import SingleInstance
 
 
 def test_named_mutex_rejects_duplicates_and_releases_cleanly(tmp_path):

@@ -34,7 +34,7 @@ def main() -> int:
         print("build the bundle first: .venv-build/bin/python scripts/build_macos.py")
         return 1
     sys.path.insert(0, str(ROOT / "src"))
-    from token_plan_monitor.paths import log_directory
+    from token_plan_monitor.core.paths import log_directory
 
     transcript = log_directory() / "notify-probe.txt"
     transcript.unlink(missing_ok=True)

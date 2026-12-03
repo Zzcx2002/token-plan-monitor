@@ -8,20 +8,19 @@ from decimal import Decimal
 import pytest
 import requests
 
-from token_plan_monitor.metered_models import (
+from token_plan_monitor.core.models import ConfigurationError
+from token_plan_monitor.metered.models import (
     PROXY_BIND_HOST,
     MeteredAccountConfig,
     MeteredLedgerEvent,
-    MeteredProxyConfig,
 )
-from token_plan_monitor.metered_proxy import (
+from token_plan_monitor.metered.proxy import (
     MeteredLocalProxy,
     ProxyAccountRoute,
     extract_usage_from_payload,
     parse_proxy_route_path,
     resolve_target_url,
 )
-from token_plan_monitor.models import ConfigurationError
 
 
 def test_route_parsing_and_path_traversal_guard():
@@ -89,8 +88,7 @@ class _FakeUpstreamResponse:
         self._chunks = chunks
 
     def iter_content(self, chunk_size: int = 8192):
-        for c in self._chunks:
-            yield c
+        yield from self._chunks
 
     def close(self) -> None:
         pass
@@ -187,7 +185,7 @@ def test_loopback_proxy_sse_usage_and_zero_prompt_logging():
         f"X-TPM-Proxy-Token: test-local-token\r\n"
         f"Content-Type: application/json\r\n"
         f"Content-Length: {len(body)}\r\n\r\n"
-    ).encode("utf-8") + body
+    ).encode() + body
 
     raw_resp = _dispatch_via_socketpair(proxy, raw_req)
     assert "HTTP/1.1 200" in raw_resp
@@ -228,7 +226,7 @@ def test_loopback_proxy_sse_usage_and_zero_prompt_logging():
         f"X-TPM-Proxy-Token: test-local-token\r\n"
         f"Content-Type: application/json\r\n"
         f"Content-Length: {len(ant_body)}\r\n\r\n"
-    ).encode("utf-8") + ant_body
+    ).encode() + ant_body
     raw_ant_resp = _dispatch_via_socketpair(proxy_ant, ant_req)
     assert "HTTP/1.1 200" in raw_ant_resp
     assert len(events_ant) == 1
@@ -369,7 +367,7 @@ def test_proxy_token_auth_and_dns_ssrf_guard():
 
 
 def test_proxy_chunked_request_body_and_anthropic_reasoning_sse(monkeypatch):
-    import token_plan_monitor.metered_proxy as proxy_mod
+    import token_plan_monitor.metered.proxy as proxy_mod
 
     events: list[MeteredLedgerEvent] = []
     recorded: list[dict] = []
@@ -419,8 +417,7 @@ def test_proxy_chunked_request_body_and_anthropic_reasoning_sse(monkeypatch):
 
 
 def test_proxy_fail_closed_auth_volc_route_responses_api_and_stream_errors(monkeypatch):
-    import requests
-    import token_plan_monitor.metered_proxy as proxy_mod
+    import token_plan_monitor.metered.proxy as proxy_mod
 
     # 1. Fail-closed 503 when proxy_inject_key=True and proxy_token is missing
     proxy_no_tok = MeteredLocalProxy(
@@ -455,7 +452,7 @@ def test_proxy_fail_closed_auth_volc_route_responses_api_and_stream_errors(monke
         f"Content-Encoding: gzip\r\n"
         f"Content-Type: application/json\r\n"
         f"Content-Length: {len(req_body)}\r\n\r\n"
-    ).encode("utf-8") + req_body
+    ).encode() + req_body
     resp_ok = _dispatch_via_socketpair(proxy, raw_req)
     assert "HTTP/1.1 200" in resp_ok
     assert recorded[0]["url"] == "https://ark.cn-beijing.volces.com/api/v3/responses"
@@ -520,3 +517,30 @@ def test_proxy_fail_closed_auth_volc_route_responses_api_and_stream_errors(monke
     assert "HTTP/1.1 200" in err_stream_resp
     assert len(stream_err_events) == 1
     assert stream_err_events[0].usage.output_tokens == 10
+
+
+def test_proxy_reuses_shared_session_and_enforces_concurrency_cap():
+
+    proxy = MeteredLocalProxy(on_event=lambda _ev: None)
+    try:
+        s1, close1 = proxy._acquire_session()
+        s2, close2 = proxy._acquire_session()
+        assert s1 is s2
+        assert close1 is False and close2 is False
+
+        # Exhaust semaphore to trigger 503 fast-fail
+        acquired = 0
+        while proxy._request_sem.acquire(blocking=False):
+            acquired += 1
+        try:
+            resp_503 = _dispatch_via_socketpair(
+                proxy,
+                b"GET /p/any/v1/models HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+            )
+            assert "HTTP/1.1 503" in resp_503
+        finally:
+            for _ in range(acquired):
+                proxy._request_sem.release()
+    finally:
+        proxy.stop()
+    assert proxy._shared_session is None

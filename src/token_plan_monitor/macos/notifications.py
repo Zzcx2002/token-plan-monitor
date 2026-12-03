@@ -24,13 +24,13 @@ import AppKit as A
 import Foundation as F
 import objc
 
-from ..agent_activity import AgentNotificationEvent
-from ..agent_presentation import agent_notification_copy
-from ..alerts import AlertEvent
-from ..metered_alerts import MeteredAlertEvent
-from ..metered_presentation import metered_alert_notification
-from ..models import provider_label
-from ..presentation import alert_notification
+from ..agent.activity import AgentNotificationEvent
+from ..agent.presentation import agent_notification_copy
+from ..core.alerts import AlertEvent
+from ..core.models import provider_label
+from ..core.presentation import alert_notification
+from ..metered.alerts import MeteredAlertEvent
+from ..metered.presentation import metered_alert_notification
 
 logger = logging.getLogger(__name__)
 

@@ -1,0 +1,354 @@
+"""Cross-platform OS process sampling and command-line inspection helpers."""
+from __future__ import annotations
+
+import ctypes
+import ctypes.wintypes as wintypes
+import os
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Iterable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+_INTERPRETER_NAMES = frozenset(("node", "nodejs", "bun", "deno", "python", "python3", "uv", "npx", "pnpm"))
+
+
+@dataclass(frozen=True)
+class ProcessSample:
+    """One OS process observation."""
+
+    pid: int
+    ppid: int
+    cpu_percent: float
+    comm: str
+    args: str = ""
+
+
+def normalize_exe_name(comm: str) -> str:
+    raw = (comm or "").strip().replace("\\", "/")
+    base = Path(raw).name.lower() if raw else ""
+    if base.endswith(".exe"):
+        base = base[:-4]
+    return base
+
+
+def extract_comm_from_args(args: str) -> str:
+    """Extract executable path/name from ``ps`` ``args=`` even when paths contain spaces."""
+    if not args:
+        return ""
+    lower = args.lower()
+    marker = ".app/contents/macos/"
+    if args.startswith("/"):
+        idx = lower.find(marker)
+        if idx != -1 and " -" not in lower[:idx] and " /" not in lower[:idx]:
+            after = idx + len(marker)
+            tail = args[after:]
+            cuts = [pos for pos in (tail.find(" -"), tail.find(" /")) if pos != -1]
+            exe_part = tail[: min(cuts)] if cuts else tail
+            return exe_part.strip() or args[:after].strip()
+        cuts = [pos for pos in (args.find(" -"), args.find(" /", 1)) if pos != -1]
+        candidate = (args[: min(cuts)] if cuts else args).strip()
+        cand_lower = candidate.lower()
+        if any(
+            seg in cand_lower
+            for seg in (".app/", ".framework/", ".xpc/", ".bundle/", "/application support/")
+        ):
+            base = candidate.rsplit("/", 1)[-1].strip()
+            if " " in base:
+                base = base.split(None, 1)[0]
+            if base:
+                return base
+    return args.split(None, 1)[0]
+
+
+def parse_ps_output(output: str, *, exclude_pid: int | None = None) -> list[ProcessSample]:
+    """Parse ``ps -eo pid=,ppid=,pcpu=,args=`` output safely."""
+    samples: list[ProcessSample] = []
+    for line in output.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        parts = stripped.split(None, 3)
+        if len(parts) < 4:
+            continue
+        try:
+            pid = int(parts[0])
+            ppid = int(parts[1])
+            cpu = float(parts[2].replace(",", "."))
+        except ValueError:
+            continue
+        if pid <= 0 or (exclude_pid is not None and pid == exclude_pid):
+            continue
+        args = parts[3]
+        comm = extract_comm_from_args(args)
+        samples.append(ProcessSample(pid=pid, ppid=ppid, cpu_percent=max(0.0, cpu), comm=comm, args=args))
+    return samples
+
+
+def sample_processes_macos() -> list[ProcessSample] | None:
+    """Sample local processes on macOS via ``ps``, returning ``None`` on transient failure."""
+    try:
+        proc = subprocess.run(
+            ["ps", "-ww", "-eo", "pid=,ppid=,pcpu=,args="],
+            capture_output=True,
+            text=True,
+            timeout=1.5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    return parse_ps_output(proc.stdout, exclude_pid=os.getpid())
+
+
+class WindowsCpuEstimator:
+    """Computes per-PID CPU% from successive 100ns kernel+user time snapshots."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._prev: dict[int, tuple[int, float]] = {}
+
+    def update(self, pid: int, total_100ns: int, now_mono: float) -> float:
+        with self._lock:
+            prev = self._prev.get(pid)
+            self._prev[pid] = (total_100ns, now_mono)
+            if prev is None:
+                return 0.0
+            prev_100ns, prev_mono = prev
+            delta_wall = now_mono - prev_mono
+            delta_cpu = (total_100ns - prev_100ns) / 10_000_000.0
+            if delta_wall <= 0.0 or delta_cpu < 0.0:
+                return 0.0
+            return (delta_cpu / delta_wall) * 100.0
+
+    def prune(self, alive_pids: set[int]) -> None:
+        with self._lock:
+            for pid in list(self._prev):
+                if pid not in alive_pids:
+                    self._prev.pop(pid, None)
+
+
+WINDOWS_CPU_ESTIMATOR = WindowsCpuEstimator()
+_WindowsCpuEstimator = WindowsCpuEstimator
+_WINDOWS_CPU_ESTIMATOR = WINDOWS_CPU_ESTIMATOR
+_WIN32_API_LOCK = threading.Lock()
+_WIN32_APIS: tuple[Any, Any] | None = None
+
+
+class _UNICODE_STRING(ctypes.Structure):
+    _fields_ = [
+        ("Length", wintypes.USHORT),
+        ("MaximumLength", wintypes.USHORT),
+        ("Buffer", wintypes.LPWSTR),
+    ]
+
+
+class _PROCESSENTRY32W(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", wintypes.DWORD),
+        ("cntUsage", wintypes.DWORD),
+        ("th32ProcessID", wintypes.DWORD),
+        ("th32DefaultHeapID", ctypes.c_void_p),
+        ("th32ModuleID", wintypes.DWORD),
+        ("cntThreads", wintypes.DWORD),
+        ("th32ParentProcessID", wintypes.DWORD),
+        ("pcPriClassBase", wintypes.LONG),
+        ("dwFlags", wintypes.DWORD),
+        ("szExeFile", wintypes.WCHAR * 260),
+    ]
+
+
+def _get_win32_process_apis() -> tuple[Any, Any]:
+    """Initialize Win32 kernel32/ntdll process APIs once across all threads."""
+    global _WIN32_APIS
+    with _WIN32_API_LOCK:
+        if _WIN32_APIS is not None:
+            return _WIN32_APIS
+        kernel32 = ctypes.windll.kernel32
+        kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+        kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
+        kernel32.Process32FirstW.restype = wintypes.BOOL
+        kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
+        kernel32.Process32NextW.restype = wintypes.BOOL
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.GetProcessTimes.argtypes = [
+            wintypes.HANDLE,
+            ctypes.POINTER(wintypes.FILETIME),
+            ctypes.POINTER(wintypes.FILETIME),
+            ctypes.POINTER(wintypes.FILETIME),
+            ctypes.POINTER(wintypes.FILETIME),
+        ]
+        kernel32.GetProcessTimes.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+
+        ntdll = getattr(ctypes.windll, "ntdll", None)
+        if ntdll is not None:
+            try:
+                ntdll.NtQueryInformationProcess.argtypes = [
+                    wintypes.HANDLE,
+                    wintypes.ULONG,
+                    ctypes.c_void_p,
+                    wintypes.ULONG,
+                    ctypes.POINTER(wintypes.ULONG),
+                ]
+                ntdll.NtQueryInformationProcess.restype = wintypes.LONG
+            except Exception:
+                ntdll = None
+        _WIN32_APIS = (kernel32, ntdll)
+        return _WIN32_APIS
+
+
+def _read_windows_process_details(
+    kernel32: Any,
+    ntdll: Any,
+    pid: int,
+    *,
+    fetch_cmdline: bool,
+    now_mono: float,
+    sample_cpu: bool = True,
+) -> tuple[float, str | None]:
+    """Query Windows CPU% and optional command line for one process handle."""
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    PROCESS_CMDLINE_INFO_CLASS = 60
+    MAX_CMDLINE_BYTES = 32768
+
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        return 0.0, None
+    cpu_pct = 0.0
+    cmdline: str | None = None
+    try:
+        if sample_cpu:
+            ct = wintypes.FILETIME()
+            et = wintypes.FILETIME()
+            kt = wintypes.FILETIME()
+            ut = wintypes.FILETIME()
+            if kernel32.GetProcessTimes(
+                handle, ctypes.byref(ct), ctypes.byref(et), ctypes.byref(kt), ctypes.byref(ut)
+            ):
+                k_100ns = (kt.dwHighDateTime << 32) | kt.dwLowDateTime
+                u_100ns = (ut.dwHighDateTime << 32) | ut.dwLowDateTime
+                cpu_pct = _WINDOWS_CPU_ESTIMATOR.update(pid, k_100ns + u_100ns, now_mono)
+
+        if fetch_cmdline and ntdll is not None:
+            needed = wintypes.ULONG(0)
+            ntdll.NtQueryInformationProcess(
+                handle, PROCESS_CMDLINE_INFO_CLASS, None, 0, ctypes.byref(needed)
+            )
+            buf_len = int(needed.value)
+            if 0 < buf_len <= MAX_CMDLINE_BYTES:
+                buf = ctypes.create_string_buffer(buf_len)
+                status = ntdll.NtQueryInformationProcess(
+                    handle, PROCESS_CMDLINE_INFO_CLASS, buf, buf_len, ctypes.byref(needed)
+                )
+                if status == 0:
+                    ustr = _UNICODE_STRING.from_buffer(buf)
+                    if ustr.Buffer and ustr.Length > 0:
+                        cmdline = ctypes.wstring_at(ustr.Buffer, ustr.Length // 2)
+    except Exception:
+        pass
+    finally:
+        kernel32.CloseHandle(handle)
+    return cpu_pct, cmdline
+
+
+def sample_processes_windows(
+    candidate_exes: frozenset[str] | None = None,
+) -> list[ProcessSample] | None:
+    """Sample local processes on Windows via Win32 Toolhelp32 snapshot."""
+    if sys.platform != "win32":
+        return []
+
+    TH32CS_SNAPPROCESS = 0x00000002
+    INVALID_HANDLE = wintypes.HANDLE(-1).value
+    kernel32, ntdll = _get_win32_process_apis()
+
+    handle = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+    if handle == INVALID_HANDLE:
+        return None
+
+    own_pid = os.getpid()
+    now_mono = time.monotonic()
+    alive_pids: set[int] = set()
+    samples: list[ProcessSample] = []
+    try:
+        entry = _PROCESSENTRY32W()
+        entry.dwSize = ctypes.sizeof(_PROCESSENTRY32W)
+        ok = kernel32.Process32FirstW(handle, ctypes.byref(entry))
+        while ok:
+            pid = int(entry.th32ProcessID)
+            if pid > 0 and pid != own_pid:
+                alive_pids.add(pid)
+                exe = str(entry.szExeFile)
+                norm = normalize_exe_name(exe)
+                cpu_pct = 0.0
+                args = exe
+                if candidate_exes is None or norm in candidate_exes:
+                    cpu_pct, cmdline = _read_windows_process_details(
+                        kernel32,
+                        ntdll,
+                        pid,
+                        fetch_cmdline=True,
+                        now_mono=now_mono,
+                    )
+                    if cmdline:
+                        args = cmdline
+                samples.append(
+                    ProcessSample(
+                        pid=pid,
+                        ppid=int(entry.th32ParentProcessID),
+                        cpu_percent=cpu_pct,
+                        comm=exe,
+                        args=args,
+                    )
+                )
+            ok = kernel32.Process32NextW(handle, ctypes.byref(entry))
+    finally:
+        kernel32.CloseHandle(handle)
+        _WINDOWS_CPU_ESTIMATOR.prune(alive_pids)
+    return samples
+
+
+def read_windows_process_command_lines(pids: Iterable[int]) -> dict[int, str]:
+    """Read command lines for specific Windows PIDs without mutating CPU baselines."""
+    if sys.platform != "win32":
+        return {}
+    clean_pids = list(dict.fromkeys(
+        int(p) for p in pids if not isinstance(p, bool) and isinstance(p, int) and p > 0
+    ))
+    if not clean_pids:
+        return {}
+    kernel32, ntdll = _get_win32_process_apis()
+    result: dict[int, str] = {}
+    for pid in clean_pids:
+        _, cmdline = _read_windows_process_details(
+            kernel32,
+            ntdll,
+            pid,
+            fetch_cmdline=True,
+            now_mono=0.0,
+            sample_cpu=False,
+        )
+        if cmdline and cmdline.strip():
+            result[pid] = cmdline.strip()
+    return result
+
+
+def sample_processes(
+    platform: str | None = None,
+    *,
+    candidate_exes: frozenset[str] | None = None,
+) -> list[ProcessSample] | None:
+    target = platform or sys.platform
+    if target == "darwin":
+        return sample_processes_macos()
+    if target == "win32":
+        return sample_processes_windows(candidate_exes=candidate_exes)
+    return []

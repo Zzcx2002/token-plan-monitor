@@ -5,19 +5,17 @@ from decimal import Decimal
 
 import pytest
 
-from token_plan_monitor.metered_models import (
-    FxConversionConfig,
+from token_plan_monitor.core.models import ConfigurationError
+from token_plan_monitor.core.storage import Storage
+from token_plan_monitor.metered.models import (
     MeteredAccountConfig,
     MeteredBalance,
     MeteredLedgerEvent,
-    MeteredPreferences,
     MeteredProxyConfig,
     OfficialDailyBill,
     PointsBalance,
     TokenUsageBreakdown,
 )
-from token_plan_monitor.models import ConfigurationError
-from token_plan_monitor.storage import Storage
 
 
 class _MemoryKeyring:

@@ -5,13 +5,14 @@ import tkinter as tk
 from pathlib import Path
 
 from PIL import ImageGrab
+
 import gui_smoke
-from gui_preview import ARTIFACTS, FakeMonitor, EmptyKeyring, snapshot
-from gui_theme_preview import pump, assert_layout
-from token_plan_monitor.appearance import AppearancePreferences
-from token_plan_monitor.models import MonitorViewState
-from token_plan_monitor.storage import Storage
-from token_plan_monitor.ui import MonitorUI
+from gui_preview import ARTIFACTS, EmptyKeyring, FakeMonitor, snapshot
+from gui_theme_preview import assert_layout, pump
+from token_plan_monitor.core.appearance import AppearancePreferences
+from token_plan_monitor.core.models import MonitorViewState
+from token_plan_monitor.core.storage import Storage
+from token_plan_monitor.ui_tk.ui import MonitorUI
 
 
 def render(mode):

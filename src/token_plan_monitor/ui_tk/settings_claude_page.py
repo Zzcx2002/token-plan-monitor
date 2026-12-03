@@ -1,0 +1,170 @@
+"""Claude Code settings tab builder and apply orchestration for SettingsDialog."""
+from __future__ import annotations
+
+from dataclasses import replace
+from typing import Any
+
+from ..core import claude_code
+from ..core.claude_code import ClaudeConfigError
+from ..core.models import QueryError
+from ..core.settings_rules import FieldValidationError, validate_claude_configuration
+from ..providers import CLAUDE_PROVIDERS, get_provider
+from .claude_panel import ClaudePanel
+
+_CLAUDE_FIELD_TO_ENTRY = {
+    "region": "claude_region",
+    "base_url": "base_url",
+    "api_key": "api_key",
+    "model": "custom_model",
+    "auto_model": "auto_model",
+    "subagent_model": "subagent_model",
+}
+
+
+def build_claude_page(dialog: Any, provider: str) -> None:
+    app = dialog.app
+    for child in dialog.pages["claude"].winfo_children():
+        child.destroy()
+    spec = get_provider(provider)
+    dialog.claude_provider = provider
+    dialog.claude_provider_var.set(spec.label)
+    try:
+        app.inference_key = app.storage.load_inference_key(provider)
+    except QueryError as exc:
+        app.inference_key = None
+        dialog.messages["claude"] = (exc.message, "error")
+    panel = dialog._panel("claude", "Claude Code 服务商")
+    dialog._provider_selector(panel, dialog.claude_provider_var, "claude", providers=CLAUDE_PROVIDERS)
+    region = dialog.settings.region if provider == dialog.settings.provider else spec.default_region
+    dialog._entry(panel, "claude_region", "地域（Region）", dialog.claude_regions.get(provider, region), 2)
+    seed = app.claude_seed(provider)
+    state = app._state
+    if provider == "volcengine" and not seed["claude_base_url"] and state.provider == provider and state.snapshot:
+        seed["claude_base_url"] = spec.default_claude_base_url(region, state.snapshot.plan_type)
+    dialog.claude_panel = ClaudePanel(dialog, dialog._panel("claude", "Claude Code 接入"), seed)
+
+
+def claude_form_values(dialog: Any) -> tuple[str, str, str, str, Any]:
+    return dialog.claude_panel.values()
+
+
+def show_claude_feedback(
+    dialog: Any,
+    text: str,
+    tone: str = "error",
+) -> None:
+    if dialog.window is None or not dialog.window.winfo_exists():
+        return
+    panel = dialog.claude_panel
+    if panel is None:
+        return
+    label = panel.feedback
+    styles = {"error": "CardError.TLabel", "ok": "CardSuccess.TLabel",
+              "warning": "CardWarning.TLabel", "neutral": "CardMuted.TLabel"}
+    label.configure(text=text, style=styles[tone])
+    if text:
+        label.grid()
+        dialog.window.update_idletasks()
+        offset = label.winfo_rooty() - dialog.body.content.winfo_rooty()
+        dialog.body.canvas.yview_moveto(max(0, offset / max(1, dialog.body.content.winfo_height())))
+    else:
+        label.grid_remove()
+
+
+def apply_claude_config(dialog: Any) -> None:
+    """Validate, confirm, then write provider + model into Claude Code."""
+    app = dialog.app
+    panel = dialog.claude_panel
+    if app._applying_claude or panel is None:
+        return
+    app._applying_claude = True
+    try:
+        show_claude_feedback(dialog, "")
+        dialog._clear_errors((*panel.entries, "claude_region"))
+        provider = dialog.claude_provider
+        popup, custom, base_url, key_text, prefs = panel.form_values()
+        existing_key = app.stored_inference_key(provider)
+        settings_path, onboarding_path = app.resolve_claude_paths()
+        try:
+            request = validate_claude_configuration(
+                provider, dialog.entries["claude_region"].get(),
+                popup, custom, base_url, key_text, existing_key,
+                prefs.auto_mode_model, prefs.auto_mode_custom_model,
+                prefs.subagent_model, prefs.subagent_custom_model,
+            )
+        except FieldValidationError as exc:
+            dialog._show_validation_error(
+                exc.message, "claude_region" if exc.field == "region" else _CLAUDE_FIELD_TO_ENTRY[exc.field]
+            )
+            return
+        except QueryError as exc:
+            # ConfigurationError (vault failures) is a subclass.
+            show_claude_feedback(dialog, exc.message, "error")
+            return
+        try:
+            document, had_comments, digest = claude_code.read_document_version(settings_path)
+        except ClaudeConfigError as exc:
+            show_claude_feedback(dialog, 
+                f"{exc.message}；原始文件未被修改，请先修复后重试。", "error"
+            )
+            return
+        pending = app._pending_claude_writes.get(provider)
+        if (
+            pending
+            and pending[0] == request
+            and pending[1].settings_path == settings_path
+            and pending[1].written_digest == digest
+        ):
+            result = pending[1]
+        else:
+            patch = claude_code.compute_env_patch(request, document)
+            changes = claude_code.describe_changes(
+                request, patch, document, settings_path, had_comments
+            )
+            confirmed = app.confirm_claude_write(changes)
+            if dialog.window is None or not dialog.window.winfo_exists():
+                return
+            if not confirmed:
+                show_claude_feedback(dialog, "已取消，未改动 Claude 配置。", "neutral")
+                return
+            try:
+                result = claude_code.apply_request(
+                    request, settings_path, expected_version=digest
+                )
+            except QueryError as exc:
+                show_claude_feedback(dialog, f"配置文件写入失败。{exc.message}", "error")
+                return
+            app._pending_claude_writes[provider] = (request, result)
+
+        notes = ["已新建配置" if result.created else "已更新配置"]
+        if result.backup_path is not None:
+            notes.append(f"原文件已备份为 {result.backup_path.name}")
+        failures = []
+        try:
+            if app.storage.load_inference_key(provider) != request.api_key:
+                app.storage.save_inference_key(request.api_key, provider)
+            app.inference_key = request.api_key
+            app._claude_key_drafts.pop(provider, None)
+            panel.entries["api_key"].delete(0, "end")
+        except QueryError as exc:
+            failures.append(f"{app.storage.credential_store_name}保存失败：{exc.message}")
+        try:
+            applied = replace(prefs, base_url=request.base_url)
+            if app.storage.load_claude_prefs(provider) != applied:
+                app.storage.save_claude_prefs(applied, provider)
+        except QueryError as exc:
+            failures.append(f"本地偏好保存失败：{exc.message}")
+        if not claude_code.mark_onboarding_completed(onboarding_path):
+            failures.append("未能合并 .claude.json 的引导标记（已跳过）")
+        if failures:
+            show_claude_feedback(dialog, 
+                "；".join(notes + failures + ["再次点击写入可重试未完成的步骤。"]),
+                "warning",
+            )
+        else:
+            app._pending_claude_writes.pop(provider, None)
+            app._claude_drafts.pop(provider, None)
+            notes.append("请重开 Claude Code 会话以确认生效")
+            show_claude_feedback(dialog, "；".join(notes), "ok")
+    finally:
+        app._applying_claude = False

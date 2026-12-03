@@ -10,26 +10,27 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from token_plan_monitor.agent_activity import AgentActivitySnapshot, AgentSession
-from token_plan_monitor.agent_island_tk import AgentIslandWindow, _plan_island_rows
-from token_plan_monitor.appearance import DARK, LIGHT
-from token_plan_monitor.desktop_widget import DesktopWidget
-from token_plan_monitor.history_view import HistoryWindow
-from token_plan_monitor.metered_alerts import MeteredAlertEvent
-from token_plan_monitor.metered_models import (
+from token_plan_monitor.agent.activity import AgentActivitySnapshot, AgentSession
+from token_plan_monitor.core.appearance import DARK, LIGHT
+from token_plan_monitor.core.models import MonitorViewState
+from token_plan_monitor.core.storage import Storage
+from token_plan_monitor.metered.alerts import MeteredAlertEvent
+from token_plan_monitor.metered.models import (
     DailyCostBucket,
     MeteredAccountConfig,
     MeteredAccountState,
     MeteredBalance,
     MeteredLedgerEvent,
-    MeteredPreferences,
     MeteredViewState,
     TokenUsageBreakdown,
 )
-from token_plan_monitor.metered_views_tk import MeteredChartCanvas, SegmentedPill, StackedBreakdownBar
-from token_plan_monitor.models import MonitorViewState
-from token_plan_monitor.storage import Storage
-from token_plan_monitor.ui import MonitorUI
+from token_plan_monitor.ui_tk.agent_island import AgentIslandWindow, _plan_island_rows
+from token_plan_monitor.ui_tk.desktop_widget import DesktopWidget
+from token_plan_monitor.ui_tk.history_view import HistoryWindow
+from token_plan_monitor.ui_tk.metered_views import (
+    MeteredChartCanvas,
+)
+from token_plan_monitor.ui_tk.ui import MonitorUI
 
 
 def _linear(channel: int) -> float:
@@ -124,8 +125,8 @@ def tk_root():
 
 
 def _make_ui(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tk_root: tk.Tk) -> MonitorUI:
-    monkeypatch.setattr("token_plan_monitor.ui.UsageMonitor", MagicMock())
-    monkeypatch.setattr("token_plan_monitor.ui.tk.Tk", lambda: tk_root)
+    monkeypatch.setattr("token_plan_monitor.ui_tk.ui.UsageMonitor", MagicMock())
+    monkeypatch.setattr("token_plan_monitor.ui_tk.ui.tk.Tk", lambda: tk_root)
     monkeypatch.setattr(tk_root, "destroy", lambda: None)
     storage = Storage(tmp_path, keyring_backend=_MemKeyring())
     monitor = MagicMock()
@@ -188,7 +189,7 @@ def test_settings_five_tabs_metered_save_and_claude_proxy_button(
     try:
         ui._metered_state = _sample_metered_state(proxy_running=True)
         # Old hook without SubagentStart/SubagentStop triggers upgrade prompt
-        from token_plan_monitor.agent_hooks import CLAUDE_HOOK_MARKER
+        from token_plan_monitor.agent.hooks import CLAUDE_HOOK_MARKER
         claude_settings = tmp_path / "claude_settings.json"
         claude_settings.write_text(
             json.dumps({
@@ -297,7 +298,7 @@ def test_agent_island_expand_and_plan_rows(tk_root: tk.Tk) -> None:
         is_subagent=True, parent_session_id="p1", subagent_id="s1", subagent_type="Explore",
     )
     snap = AgentActivitySnapshot(sessions=(parent, sub))
-    from token_plan_monitor.agent_presentation import group_agent_sessions
+    from token_plan_monitor.agent.presentation import group_agent_sessions
     groups = group_agent_sessions(snap)
     rows, overflow = _plan_island_rows(groups, 6)
     assert len(rows) == 2 and overflow == 0
@@ -322,8 +323,8 @@ def test_agent_island_expand_and_plan_rows(tk_root: tk.Tk) -> None:
 
 
 def test_agent_island_symmetric_morph_and_subagent_hierarchy(tk_root: tk.Tk, monkeypatch) -> None:
-    import token_plan_monitor.agent_island_tk as mod
-    from token_plan_monitor import motion_tk
+    import token_plan_monitor.ui_tk.agent_island as mod
+    from token_plan_monitor.ui_tk import motion as motion_tk
 
     now = datetime.now(UTC)
     parent = AgentSession(
@@ -395,7 +396,7 @@ def test_agent_island_symmetric_morph_and_subagent_hierarchy(tk_root: tk.Tk, mon
         widths = [g[0] for g in geoms]
         assert widths == sorted(widths)
         assert widths[-1] > compact_w
-        for gw, gh, gx, gy in geoms:
+        for gw, _gh, gx, gy in geoms:
             assert gy == 40
             assert abs((gx + gw / 2.0) - anchor_cx) <= 1.0
         # Explicit dimensions passed to set_rounded_region on last frame

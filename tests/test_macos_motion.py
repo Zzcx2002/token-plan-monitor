@@ -11,17 +11,17 @@ import AppKit as A  # noqa: E402
 import Foundation as F  # noqa: E402
 import Quartz  # noqa: E402
 
-from token_plan_monitor.appearance import CARD_RING_SIZE
-from token_plan_monitor.history import HistoryEntry
-from token_plan_monitor.history_chart import PLOT_HEIGHT, X_AXIS_HEIGHT, build_chart
+from token_plan_monitor.core.appearance import CARD_RING_SIZE
+from token_plan_monitor.core.history import HistoryEntry
+from token_plan_monitor.core.history_chart import PLOT_HEIGHT, X_AXIS_HEIGHT, build_chart
+from token_plan_monitor.core.models import QuotaWindow
+from token_plan_monitor.core.presentation import QuotaReading
 from token_plan_monitor.macos import motion as M
 from token_plan_monitor.macos.agent_widgets import ActivityWaveView, PhaseIndicatorView
 from token_plan_monitor.macos.chart import ChartView
 from token_plan_monitor.macos.quota_bar import QuotaBar
 from token_plan_monitor.macos.quota_ring import QuotaRing
 from token_plan_monitor.macos.widgets import CardRefreshButton, FieldWell, StatusPill
-from token_plan_monitor.models import QuotaWindow
-from token_plan_monitor.presentation import QuotaReading
 
 
 def _reading(used_percent: float, tone: str = "neutral") -> QuotaReading:
@@ -89,7 +89,7 @@ def test_reduced_motion_suppresses_layer_animations(monkeypatch):
 
     chart = ChartView.alloc().initWithFrame_(F.NSMakeRect(0, 0, 380, PLOT_HEIGHT + X_AXIS_HEIGHT))
     chart.set_chart(_sample_chart_geometry(), "Credits", animate=True)
-    series = next(l for l in chart.chart_layers() if l.name() == "series-0")
+    series = next(layer for layer in chart.chart_layers() if layer.name() == "series-0")
     assert series.animationForKey_("motion.chart-draw") is None
 
 
@@ -145,7 +145,7 @@ def test_chart_tooltip_animates_only_on_first_open_and_glides_crosshair(monkeypa
     monkeypatch.setattr(M, "prefers_reduced_motion", lambda: False)
     chart = ChartView.alloc().initWithFrame_(F.NSMakeRect(0, 0, 380, PLOT_HEIGHT + X_AXIS_HEIGHT))
     chart.set_chart(_sample_chart_geometry(), "Credits", animate=True)
-    series = next(l for l in chart.chart_layers() if l.name() == "series-0")
+    series = next(layer for layer in chart.chart_layers() if layer.name() == "series-0")
     assert series.animationForKey_("motion.chart-draw") is not None
 
     # First open animates tooltip emergence.
@@ -247,9 +247,10 @@ def test_exit_curve_and_spring_scale_respect_reduced_motion(monkeypatch):
 
 def test_metered_motion_helpers_and_views_respect_reduced_motion(monkeypatch):
     from decimal import Decimal
-    from token_plan_monitor.metered_chart import build_metered_chart
-    from token_plan_monitor.metered_models import DailyCostBucket, TokenUsageBreakdown
+
     from token_plan_monitor.macos.metered_views import MeteredChartView, SegmentedPillView
+    from token_plan_monitor.metered.chart import build_metered_chart
+    from token_plan_monitor.metered.models import DailyCostBucket, TokenUsageBreakdown
 
     layer = Quartz.CALayer.layer()
     layer.setFrame_(F.NSMakeRect(0, 0, 80, 20))
@@ -330,10 +331,11 @@ def test_subagent_motion_primitives_and_widgets(monkeypatch, tmp_path):
     assert not badge._chevron.isHidden()
 
     # Live island subagent count transitions (1 -> 2) trigger badge bump animation
-    from token_plan_monitor.agent_activity import AgentActivitySnapshot, AgentSession
-    from token_plan_monitor.macos.preview.fixtures import FakeAgentMonitor, FakeMonitor, states
+    from tests.macos_preview.fixtures import FakeAgentMonitor, FakeMonitor, states
+
+    from token_plan_monitor.agent.activity import AgentActivitySnapshot, AgentSession
+    from token_plan_monitor.core.storage import Storage
     from token_plan_monitor.macos.ui import MonitorUI
-    from token_plan_monitor.storage import Storage
 
     ui = MonitorUI(FakeMonitor(next(iter(states().values()))), Storage(tmp_path), agent_monitor=FakeAgentMonitor())
     ui.create_agent_island()

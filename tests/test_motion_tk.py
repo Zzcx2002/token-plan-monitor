@@ -1,12 +1,11 @@
 """Tests for lightweight Windows Tk motion primitives (motion_tk.py)."""
 from __future__ import annotations
 
-import tkinter as tk
 from types import SimpleNamespace
 
 import pytest
 
-from token_plan_monitor import motion_tk
+from token_plan_monitor.ui_tk import motion as motion_tk
 
 
 class _FakeWidget:
@@ -161,8 +160,8 @@ def test_shake_widget_rapid_retrigger_preserves_original_padx():
 
 
 def test_agent_island_pulse_updates_dot_without_full_redraw():
-    from token_plan_monitor.agent_island_tk import AgentIslandWindow
-    from token_plan_monitor.appearance import LIGHT
+    from token_plan_monitor.core.appearance import LIGHT
+    from token_plan_monitor.ui_tk.agent_island import AgentIslandWindow
 
     island = AgentIslandWindow.__new__(AgentIslandWindow)
     island._visible = True

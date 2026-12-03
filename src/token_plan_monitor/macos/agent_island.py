@@ -13,9 +13,8 @@ from dataclasses import replace
 
 import AppKit as A
 import Foundation as F
-from objc import super
 
-from ..agent_presentation import (
+from ..agent.presentation import (
     PHASE_LABELS,
     PHASE_TONE_ROLES,
     SOURCE_LABELS,
@@ -26,14 +25,19 @@ from ..agent_presentation import (
     subagent_display_role,
     visible_hud_sessions,
 )
+from ..agent.presentation import (
+    plan_island_rows as _plan_island_rows,
+)
 from . import motion as M
 from . import theme as T
+from .agent_island_view import AgentIslandPanel, AgentIslandView
 from .agent_widgets import (
     PhaseIndicatorView,
     SubagentBadgeView,
     SubagentBranchRailView,
     measure_label_size,
 )
+from .controller_base import UiController
 from .layout import clamp_card
 from .widgets import SECONDARY, FlippedView, button, rect, text_label
 
@@ -45,123 +49,7 @@ ISLAND_TOP_OFFSET = 8.0
 ISLAND_MAX_ROWS = 6
 
 
-class AgentIslandPanel(A.NSPanel):
-    def canBecomeKeyWindow(self):
-        return False
-
-    def acceptsFirstResponder(self):
-        return False
-
-
-class AgentIslandView(A.NSView):
-    """Flipped root view inside AgentIslandPanel handling hover, click, and drag."""
-
-    def isFlipped(self):
-        return True
-
-    def acceptsFirstMouse_(self, event):
-        return True
-
-    def updateTrackingAreas(self):
-        if getattr(self, "_island_tracking_area", None) is not None:
-            self.removeTrackingArea_(self._island_tracking_area)
-        self._island_tracking_area = A.NSTrackingArea.alloc().initWithRect_options_owner_userInfo_(
-            self.bounds(),
-            A.NSTrackingMouseEnteredAndExited | A.NSTrackingActiveAlways | A.NSTrackingInVisibleRect,
-            self,
-            None,
-        )
-        self.addTrackingArea_(self._island_tracking_area)
-        super().updateTrackingAreas()
-
-    def hitTest_(self, point):
-        if not F.NSPointInRect(point, self.frame()):
-            return None
-        local_point = self.convertPoint_fromView_(point, self.superview())
-        for child in reversed(list(self.subviews())):
-            if isinstance(child, A.NSButton) and not child.isHidden():
-                if F.NSPointInRect(local_point, child.frame()):
-                    return child
-        return self
-
-    def mouseEntered_(self, event):
-        owner = getattr(self, "owner", None)
-        if owner is not None:
-            owner._on_island_mouse_entered()
-
-    def mouseExited_(self, event):
-        owner = getattr(self, "owner", None)
-        if owner is not None:
-            owner._on_island_mouse_exited()
-
-    def mouseDown_(self, event):
-        self._press_point = A.NSEvent.mouseLocation()
-        self._origin = self.window().frame().origin
-        self._dragged = False
-
-    def mouseDragged_(self, event):
-        if getattr(self, "_press_point", None) is None or getattr(self, "_origin", None) is None:
-            return
-        point = A.NSEvent.mouseLocation()
-        dx = point.x - self._press_point.x
-        dy = point.y - self._press_point.y
-        if not self._dragged and dx * dx + dy * dy < 16:
-            return
-        self._dragged = True
-        self.window().setFrameOrigin_(F.NSMakePoint(self._origin.x + dx, self._origin.y + dy))
-
-    def mouseUp_(self, event):
-        owner = getattr(self, "owner", None)
-        if owner is None:
-            return
-        if getattr(self, "_dragged", False):
-            owner.save_island_position()
-        else:
-            owner.toggle_agent_island_expanded()
-
-    def rightMouseDown_(self, event):
-        owner = getattr(self, "owner", None)
-        if owner is not None:
-            A.NSMenu.popUpContextMenu_withEvent_forView_(
-                owner.make_menu(include_details=True), event, self,
-            )
-
-
-def _plan_island_rows(groups, max_rows: int = ISLAND_MAX_ROWS):
-    """Allocate expanded island row budget across parent groups and their subagents."""
-    if not groups:
-        return [], 0
-    selected_groups = list(groups[:max_rows])
-    remaining = max_rows - len(selected_groups)
-    sub_alloc = [0] * len(selected_groups)
-    while remaining > 0:
-        progressed = False
-        for idx, grp in enumerate(selected_groups):
-            if grp.parent is not None and sub_alloc[idx] < len(grp.subagents):
-                sub_alloc[idx] += 1
-                remaining -= 1
-                progressed = True
-                if remaining == 0:
-                    break
-        if not progressed:
-            break
-
-    rows = []
-    for idx, grp in enumerate(selected_groups):
-        if grp.parent is not None:
-            rows.append(("parent", grp, grp.parent, False))
-            subs = grp.subagents[: sub_alloc[idx]]
-            for s_idx, sub in enumerate(subs):
-                rows.append(("sub", grp, sub, s_idx < len(subs) - 1))
-        else:
-            rows.append(("orphan", grp, grp.subagents[0], False))
-
-    total_sessions = sum((1 if g.parent is not None else 0) + len(g.subagents) for g in groups)
-    shown_sessions = sum(1 for r in rows)
-    return rows, max(0, total_sessions - shown_sessions)
-
-
-class AgentIslandMixin:
+class AgentIslandController(UiController):
     def create_agent_island(self):
         self._island_expanded = False
         self._island_hovered = False
@@ -192,7 +80,7 @@ class AgentIslandMixin:
         self.island_view = AgentIslandView.alloc().initWithFrame_(
             rect(0, 0, ISLAND_COMPACT_MIN_WIDTH, ISLAND_COMPACT_HEIGHT)
         )
-        self.island_view.owner = self
+        self.island_view.owner = getattr(self, "_ui", self)
         self.agent_island.setContentView_(self.island_view)
 
         self.island_effect = A.NSVisualEffectView.alloc().initWithFrame_(self.island_view.bounds())

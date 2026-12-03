@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import ctypes
-import ctypes.wintypes as wintypes
-import tempfile
 import tkinter as tk
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -13,11 +10,7 @@ from tkinter import ttk
 
 from PIL import ImageGrab
 
-from token_plan_monitor.models import MonitorViewState, QuotaWindow, UsageSnapshot
-from token_plan_monitor.storage import Storage
-from token_plan_monitor.ui import POPUP_WIDTH, MonitorUI
-
-import gui_smoke
+from token_plan_monitor.core.models import MonitorViewState, QuotaWindow, UsageSnapshot
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 ARTIFACTS = PROJECT_ROOT / "artifacts"

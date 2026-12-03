@@ -11,10 +11,10 @@ from datetime import UTC, datetime
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from .instance import SingleInstance
-from .monitor import UsageMonitor
-from .storage import Storage
-from .paths import data_directory, log_directory, resource_path
+from .core.instance import SingleInstance
+from .core.models import APP_DISPLAY_TITLE
+from .core.paths import data_directory, log_directory, resource_path
+from .core.storage import Storage
 
 SELF_CHECK_REPORT = "self-check-result.txt"
 SELF_CHECK_SERVICE = "TokenPlanMonitor.SelfCheck"
@@ -75,7 +75,7 @@ def _show_already_running() -> None:
     user32.MessageBoxW(
         None,
         "程序已在运行，请从系统托盘打开用量窗口。",
-        "火山方舟用量监控",
+        APP_DISPLAY_TITLE,
         0x00040040,
     )
 
@@ -101,17 +101,19 @@ def _run_windows_self_check() -> int:
         if sys.platform != "win32":
             raise RuntimeError("self-check is Windows-only")
 
+        import tkinter  # noqa: F401
+
         import certifi
         import keyring
         import keyring.backends.Windows as windows_keyring
         import PIL.Image  # noqa: F401
         import pystray._win32  # noqa: F401
         import requests  # noqa: F401
-        import tkinter  # noqa: F401
-        import token_plan_monitor.agent_monitor  # noqa: F401
-        import token_plan_monitor.metered_monitor  # noqa: F401
-        import token_plan_monitor.metered_proxy  # noqa: F401
-        import token_plan_monitor.metered_views_tk  # noqa: F401
+
+        import token_plan_monitor.agent.monitor  # noqa: F401
+        import token_plan_monitor.metered.monitor  # noqa: F401
+        import token_plan_monitor.metered.proxy  # noqa: F401
+        import token_plan_monitor.ui_tk.metered_views  # noqa: F401
         check("imports: pystray._win32, keyring Windows backend, tkinter, "
               "Pillow, requests, certifi, metered/agent modules")
         active_backend = keyring.get_keyring()
@@ -149,8 +151,8 @@ def _run_windows_self_check() -> int:
             raise AssertionError("settings round trip mismatch")
         check("settings JSON round trip in the portable data directory")
 
-        from .history import HistoryEntry
-        from .models import QuotaWindow
+        from .core.history import HistoryEntry
+        from .core.models import QuotaWindow
         entry = HistoryEntry(
             queried_at=datetime.now(UTC),
             account="0" * 12,
@@ -198,12 +200,17 @@ def _run_windows_self_check() -> int:
 
 def main() -> None:
     if len(sys.argv) >= 2 and sys.argv[1] == "agent-hook":
-        from .agent_hooks import handle_hook_cli
+        from .agent.hook_cli import handle_hook_cli
         raise SystemExit(handle_hook_cli(sys.argv[2:]))
     if sys.platform == "win32" and "--self-check" in sys.argv:
         raise SystemExit(_run_windows_self_check())
     if sys.platform == "darwin" and ("--preview" in sys.argv or "--smoke-test" in sys.argv):
-        from .macos.preview import main as preview
+        try:
+            from tests.macos_preview import main as preview
+        except ModuleNotFoundError as exc:
+            raise SystemExit(
+                "Offline preview is part of tests.macos_preview and is only available in a source checkout."
+            ) from exc
         preview([arg for arg in sys.argv[1:] if arg != "--preview"])
         return
     if sys.platform == "darwin" and "--notify-probe" in sys.argv:
@@ -214,7 +221,7 @@ def main() -> None:
     if sys.platform == "darwin":
         from .macos.ui import MonitorUI, show_already_running
     elif sys.platform == "win32":
-        from .ui import MonitorUI
+        from .ui_tk.ui import MonitorUI
         show_already_running = _show_already_running
         _enable_dpi_awareness()
     else:
@@ -226,9 +233,10 @@ def main() -> None:
         return
     try:
         configure_logging()
+        from .runtime import AppRuntime
         storage = Storage()
-        monitor = UsageMonitor(storage)
-        app = MonitorUI(monitor, storage)
+        runtime = AppRuntime(storage)
+        app = MonitorUI(runtime.monitor, storage, runtime=runtime)
         app.run()
     finally:
         instance.release()

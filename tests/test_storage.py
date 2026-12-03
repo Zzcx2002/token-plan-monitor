@@ -4,8 +4,13 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from token_plan_monitor.history import HISTORY_MAX_ROWS, HistoryEntry, QuotaSource, account_fingerprint
-from token_plan_monitor.models import (
+from token_plan_monitor.core.history import (
+    HISTORY_MAX_ROWS,
+    HistoryEntry,
+    QuotaSource,
+    account_fingerprint,
+)
+from token_plan_monitor.core.models import (
     DEFAULT_PROVIDER,
     AlertSettings,
     CacheError,
@@ -17,8 +22,8 @@ from token_plan_monitor.models import (
     UsageSnapshot,
     WidgetPreferences,
 )
+from token_plan_monitor.core.storage import KEYRING_SERVICE, Storage
 from token_plan_monitor.providers import get_provider
-from token_plan_monitor.storage import KEYRING_SERVICE, Storage
 
 # Vault entry names of the default provider, derived here rather than exported
 # from storage: production code addresses them via the provider spec only.
@@ -455,7 +460,7 @@ def test_history_repairs_a_torn_tail_and_skips_bad_rows(tmp_path):
 
 
 def test_history_rotation_enforces_the_row_cap(tmp_path, monkeypatch):
-    monkeypatch.setattr("token_plan_monitor.storage.HISTORY_MAX_ROWS", 3)
+    monkeypatch.setattr("token_plan_monitor.core.storage.HISTORY_MAX_ROWS", 3)
     storage = Storage(tmp_path, FakeKeyring())
     for index in range(6):
         storage.append_history(history_entry(minutes=index, percent=20.0 + index), "volcengine")
@@ -465,7 +470,7 @@ def test_history_rotation_enforces_the_row_cap(tmp_path, monkeypatch):
 
 
 def test_history_rotation_drops_rows_past_the_age_cap(tmp_path, monkeypatch):
-    monkeypatch.setattr("token_plan_monitor.storage.HISTORY_MAX_ROWS", 3)
+    monkeypatch.setattr("token_plan_monitor.core.storage.HISTORY_MAX_ROWS", 3)
     storage = Storage(tmp_path, FakeKeyring())
     ancient = history_entry(minutes=-100 * 24 * 60)
     storage.append_history(ancient, "volcengine")
@@ -650,7 +655,8 @@ def test_non_darwin_refuses_plaintext_keyring(tmp_path, monkeypatch):
 def test_metered_preferences_degrades_gracefully_and_account_cleanup(tmp_path):
     from datetime import UTC, datetime
     from decimal import Decimal
-    from token_plan_monitor.metered_models import (
+
+    from token_plan_monitor.metered.models import (
         MeteredLedgerEvent,
         OfficialDailyBill,
         TokenUsageBreakdown,
@@ -696,3 +702,11 @@ def test_metered_preferences_degrades_gracefully_and_account_cleanup(tmp_path):
     storage.delete_metered_account_data("acct-1")
     assert not (storage._metered_bills_dir() / "acct-1.json").exists()
     assert not list(storage._metered_events_dir().glob("acct-1.*.jsonl"))
+    assert not any("acct-1" in str(k) for k in storage._metered_last_prune_size)
+
+    # Startup/explicit pruning removes expired month files even for low-volume accounts
+    old_file = storage._metered_events_dir() / "acct-2.2026-01.jsonl"
+    old_file.parent.mkdir(parents=True, exist_ok=True)
+    old_file.write_text("{}\n", encoding="utf-8")
+    storage.prune_expired_metered_events(datetime(2026, 12, 1, 12, 0, tzinfo=UTC))
+    assert not old_file.exists()

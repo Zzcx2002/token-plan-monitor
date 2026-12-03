@@ -1,6 +1,6 @@
 """Standalone macOS bundle. Run through scripts/build_macos.py."""
-from setuptools import setup
 from py2app.build_app import py2app
+from setuptools import setup
 
 from token_plan_monitor import __version__
 
@@ -27,18 +27,34 @@ setup(
         "arch": "arm64",
         "iconfile": "build/assets/app.icns",
         "resources": ["LICENSE", "THIRD_PARTY_NOTICES.md", "licenses"],
-        "packages": ["token_plan_monitor", "requests", "certifi", "keyring"],
-        "includes": ["keyring.backends.macOS", "AppKit", "Foundation", "Quartz", "objc",
-                     "UserNotifications"],
+        "packages": [
+            "token_plan_monitor.core",
+            "token_plan_monitor.providers",
+            "token_plan_monitor.agent",
+            "token_plan_monitor.metered",
+            "token_plan_monitor.macos",
+            "requests",
+            "certifi",
+            "keyring",
+        ],
+        "includes": [
+            "token_plan_monitor",
+            "token_plan_monitor.__main__",
+            "token_plan_monitor.runtime",
+            "keyring.backends.macOS",
+            "AppKit",
+            "Foundation",
+            "Quartz",
+            "objc",
+            "UserNotifications",
+        ],
         # setuptools/pkg_resources/_distutils_hack are build-time only: nothing
         # in __boot__.py or the app imports them, and keyring 25.x discovers
         # backends via importlib.metadata (its dist-info ships independently).
         # "test" is the stdlib test package -- 374 dead entries in the zip.
-        # NOTE: the Tk shell modules (token_plan_monitor.ui / ui_graphics /
-        # desktop_widget) are NOT listed here: `packages` copies the whole
-        # package directory, so excludes cannot stop them (~96KB, never
-        # imported on macOS). Listing them only faked an exclusion.
-        "excludes": ["tkinter", "_tkinter", "pystray", "winreg", "pytest",
+        # The Windows Tk shell lives in token_plan_monitor.ui_tk and is
+        # excluded cleanly since only the 5 non-Tk subpackages are listed above.
+        "excludes": ["token_plan_monitor.ui_tk", "tkinter", "_tkinter", "pystray", "winreg", "pytest",
                      "setuptools", "pkg_resources", "_distutils_hack", "test"],
         "plist": {
             "CFBundleName": "TokenPlanMonitor",

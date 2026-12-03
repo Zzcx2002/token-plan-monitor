@@ -7,27 +7,27 @@ from datetime import UTC, datetime
 import AppKit as A
 import Foundation as F
 
-from ..agent_activity import AgentActivitySnapshot
-from ..agent_monitor import AgentActivityMonitor
-from ..assets import make_tray_icon
-from ..history_chart import RANGE_KEYS
-from ..metered_models import MeteredViewState
-from ..metered_monitor import MeteredMonitor
-from ..metered_presentation import metered_hover_line, metered_menu_lines
-from ..model_catalog import fetch_model_ids
-from ..models import DEFAULT_PROVIDER
-from ..presentation import hover_summary, menu_lines, quota_display
+from ..agent.activity import AgentActivitySnapshot
+from ..core.assets import make_tray_icon
+from ..core.history_chart import RANGE_KEYS
+from ..core.model_catalog import fetch_model_ids
+from ..core.models import DEFAULT_PROVIDER
+from ..core.presentation import hover_summary, menu_lines, quota_display
+from ..metered.models import MeteredViewState
+from ..metered.presentation import metered_hover_line, metered_menu_lines
 from ..providers import get_provider
-from .agent_details import AgentDetailsMixin
-from .agent_island import AgentIslandMixin
-from .agent_settings import AgentSettingsMixin
-from .card_window import CardWindowMixin
-from .claude_settings import ClaudeSettingsMixin
-from .details_window import DetailsWindowMixin
-from .history_window import HistoryWindowMixin
-from .metered_settings import MeteredSettingsMixin
+from ..runtime import AppRuntime
+from .actions import Actions
+from .agent_details import AgentDetailsController
+from .agent_island import AgentIslandController
+from .agent_settings import AgentSettingsController
+from .card_window import CardWindowController
+from .claude_settings import ClaudeSettingsController
+from .details_window import DetailsWindowController
+from .history_window import HistoryWindowController
+from .metered_settings import MeteredSettingsController
 from .notifications import MacNotifier
-from .settings_window import SettingsWindowMixin
+from .settings_window import SettingsWindowController
 from .widgets import (
     DESKTOP_CARD_BEHAVIOR,
     DESKTOP_CARD_LEVEL,
@@ -44,7 +44,6 @@ from .widgets import (
     rect,
     show_already_running,
     status_presentation,
-    status_tone_role,
 )
 
 __all__ = [
@@ -66,161 +65,82 @@ __all__ = [
 ]
 
 
-class Actions(F.NSObject):
-    def statusClick_(self, sender):
-        event = A.NSApplication.sharedApplication().currentEvent()
-        if event.type() == A.NSEventTypeRightMouseUp or event.modifierFlags() & A.NSEventModifierFlagControl:
-            # popUpStatusItemMenu_ is deprecated since 10.10; the context-menu
-            # popup (same pattern as the card's right-click) keeps the exact
-            # UX: left click opens details, right/ctrl click opens the menu.
-            # Assigning statusItem.menu instead would open the menu on LEFT
-            # click too, which is not this app's interaction.
-            A.NSMenu.popUpContextMenu_withEvent_forView_(
-                self.owner.make_menu(), event, self.owner.status_item.button())
-        else:
-            self.owner.show_details()
-
-    def menuAction_(self, sender):
-        command = sender.representedObject() if isinstance(sender, A.NSMenuItem) else sender.identifier()
-        self.owner.command(str(command))
-
-    def windowWillStartLiveResize_(self, notification):
-        # A drag posts windowDidResize_ on every tick; rebuilding the document
-        # each time (all labels re-measured, up to 3 fresh ChartViews) is a
-        # redraw storm. During the drag only geometry is laid out.
-        self.owner._live_resizing = True
-
-    def windowDidEndLiveResize_(self, notification):
-        self.owner._live_resizing = False
-        # One rebuild at the final width.
-        self.windowDidResize_(notification)
-
-    def windowDidResize_(self, notification):
-        live = getattr(self.owner, "_live_resizing", False)
-        if notification.object() == self.owner.details:
-            self.owner.layout_details()
-            if not live:
-                self.owner.render_details_document()
-        elif notification.object() == getattr(self.owner, "settings", None):
-            # Never rebuild the settings form here: that would discard typing.
-            self.owner.layout_settings()
-        elif notification.object() == getattr(self.owner, "history", None):
-            # Safe to rebuild wholesale: the history window holds no typed input.
-            self.owner.layout_history()
-            if not live:
-                self.owner.render_history_document()
-
-    def tick_(self, timer):
-        self.owner.drain_events()
-        self.owner.refresh_display_clock()
-        self.owner.flush_settings_rebuild()
-        self.owner.drain_model_catalog()
-        self.owner.drain_metered_test()
-
-    def wake_(self, notification):
-        self.owner.monitor.refresh_if_due()
-        if hasattr(self.owner, "metered_monitor") and self.owner.metered_monitor is not None:
-            self.owner.metered_monitor.refresh_if_due()
-        self.owner.position_card()
-        self.owner.render_agent_island(animate=False)
-
-    def screenChanged_(self, notification):
-        self.owner.position_card()
-        self.owner.render_agent_island(animate=False)
-
-    def accessibilityChanged_(self, notification):
-        self.owner.apply_materials()
-        self.owner.apply_island_materials()
-        _, tone_role = status_tone_role(self.owner.state, self.owner.display)
-        if self.owner.card is not None and self.owner.card.isVisible():
-            if hasattr(self.owner, "card_refresh_button"):
-                self.owner.card_refresh_button.set_refreshing(
-                    self.owner.state.is_refreshing, visible=True)
-            if hasattr(self.owner, "card_status_pill"):
-                self.owner.card_status_pill.set_pulsing(tone_role == "info")
-            if hasattr(self.owner, "card_agent_strip"):
-                self.owner.card_agent_strip.update(
-                    self.owner.agent_snapshot, visible=True, include_idle=False,
-                    animate=False, on_click=self.owner.show_details,
-                )
-        if self.owner.details is not None and self.owner.details.isVisible():
-            if hasattr(self.owner, "header_status_pill"):
-                self.owner.header_status_pill.set_pulsing(tone_role == "info")
-        self.owner.render_agent_island(animate=False)
-
-    def focusChanged_(self, notification):
-        # This observer sees every window's updates (details, card, alerts); the
-        # ring only exists in the settings form, so nothing else pays for it.
-        if self.owner.settings is not None and self.owner.settings.isVisible():
-            self.owner.refresh_field_focus()
-
-    def themeChanged_(self, notification):
-        # Surfaces and text re-resolve themselves; only the reduce-transparency
-        # fallback holds a frozen CGColor, and this re-takes it.
-        self.owner.apply_materials()
-        self.owner.apply_island_materials()
-
-    def applicationShouldTerminateAfterLastWindowClosed_(self, application):
-        return False
-
-    def applicationShouldHandleReopen_hasVisibleWindows_(self, application, visible):
-        self.owner.show_details()
-        return True
-
-    def applicationWillTerminate_(self, notification):
-        self.owner.shutdown()
-
-    def windowShouldClose_(self, window):
-        if window == self.owner.settings:
-            self.owner.close_settings()
-        else:
-            if window == self.owner.details:
-                if hasattr(self.owner, "header_status_pill"):
-                    self.owner.header_status_pill.set_pulsing(False)
-                if hasattr(self.owner, "stop_details_agent_animations"):
-                    self.owner.stop_details_agent_animations()
-            window.orderOut_(None)
-        return False
-
-
-class MonitorUI(
-    AgentIslandMixin,
-    AgentDetailsMixin,
-    DetailsWindowMixin,
-    HistoryWindowMixin,
-    CardWindowMixin,
-    SettingsWindowMixin,
-    AgentSettingsMixin,
-    MeteredSettingsMixin,
-    ClaudeSettingsMixin,
-):
-    def __init__(self, monitor, storage, *, agent_monitor=None, metered_monitor=None):
-        self.monitor = monitor
-        self.storage = storage
+class MonitorUI:
+    def __init__(self, monitor, storage, *, agent_monitor=None, metered_monitor=None, runtime=None):
         self.app = A.NSApplication.sharedApplication()
         self.app.setActivationPolicy_(A.NSApplicationActivationPolicyAccessory)
         self.actions = Actions.alloc().init()
         self.actions.owner = self
         self.app.setDelegate_(self.actions)
         self.events = queue.SimpleQueue()
-        self.monitor.on_state = self.events.put
+        self.agent_events = queue.SimpleQueue()
+        self.metered_events = queue.SimpleQueue()
+
+        self.island_ctrl = AgentIslandController(self)
+        self.agent_details_ctrl = AgentDetailsController(self)
+        self.details_ctrl = DetailsWindowController(self)
+        self.history_ctrl = HistoryWindowController(self)
+        self.card_ctrl = CardWindowController(self)
+        self.settings_ctrl = SettingsWindowController(self)
+        self.agent_settings_ctrl = AgentSettingsController(self)
+        self.metered_settings_ctrl = MeteredSettingsController(self)
+        self.claude_ctrl = ClaudeSettingsController(self)
+        self._controllers = (
+            self.island_ctrl,
+            self.agent_details_ctrl,
+            self.details_ctrl,
+            self.history_ctrl,
+            self.card_ctrl,
+            self.settings_ctrl,
+            self.agent_settings_ctrl,
+            self.metered_settings_ctrl,
+            self.claude_ctrl,
+        )
+
+        self.notifier = MacNotifier(
+            on_click=self.show_details,
+            on_status_change=self.refresh_alert_status,
+        )
+        self.runtime = runtime if runtime is not None else AppRuntime(
+            storage,
+            monitor=monitor,
+            agent_monitor=agent_monitor,
+            metered_monitor=metered_monitor,
+            on_state=self.events.put,
+            on_quota_alert=self.notifier.notify,
+            on_agent=self.agent_events.put,
+            on_agent_notify=self.notifier.notify_agent,
+            on_metered=self.metered_events.put,
+            on_metered_alert=self.notifier.notify_metered,
+            fetch_model_ids_fn=fetch_model_ids,
+        )
+        self.monitor = self.runtime.monitor
+        self.storage = self.runtime.storage
+        if runtime is not None:
+            self.monitor.on_state = self.events.put
+            if getattr(self.monitor, "notifier", None) is None:
+                self.monitor.notifier = self.notifier.notify
+            if self.runtime.agent_monitor is not None:
+                self.runtime.agent_monitor.on_snapshot = self.agent_events.put
+                self.runtime.agent_monitor.on_notify = self.notifier.notify_agent
+            if self.runtime.metered_monitor is not None:
+                self.runtime.metered_monitor.on_state = self.metered_events.put
+                self.runtime.metered_monitor.on_alert = self.notifier.notify_metered
+        self.agent_monitor = self.runtime.agent_monitor
+        self.metered_monitor = self.runtime.metered_monitor
+
         self.state = self.monitor.get_state()
         self.display = quota_display(self.state)
         self._display_second = None
         self.preferences = storage.load_widget_preferences()
         self.agent_preferences = storage.load_agent_preferences()
         self.agent_snapshot = AgentActivitySnapshot()
-        self.agent_events = queue.SimpleQueue()
         self.agent_island = None
-        self.metered_events = queue.SimpleQueue()
         self.metered_state = MeteredViewState()
         self._metered_test_events = queue.SimpleQueue()
         self._metered_test_seq = 0
         self._metered_test_inflight = False
         self.metered_test_btn = None
-        self.view_mode = "plan"
-        self.metered_expanded_accounts = set()
-        self.collapsed_agent_groups = set()
         self._just_toggled_agent_group = None
         self.metered_history_account = None
         self.metered_history_metric = "cost"
@@ -240,78 +160,94 @@ class MonitorUI(
         self.history_range = "24h"
         self.history_plan = None
         self.history_kind = None
-        # Which charts have their 数据列表 twin expanded; survives document
-        # rebuilds because it lives on the shell, not the discarded views.
         self.history_table_expanded = set()
         self._history_charts = {}
         self._history_geometries = {}
         self._history_table_sources = []
         self.timer = None
         self.closed = False
-        # Set between windowWillStartLiveResize_ and windowDidEndLiveResize_;
-        # resize ticks during a drag lay out geometry only.
         self._live_resizing = False
         self.materials = []
         self.status_image = None
-        # tone -> NSImage. state_tone has only four discrete values, so the
-        # Pillow draw + PNG encode + NSImage decode runs at most four times
-        # instead of on every render.
         self._icon_cache = {}
         self.provider_popup = None
         self.settings_provider = DEFAULT_PROVIDER
         self.claude_provider = DEFAULT_PROVIDER
         self._settings_dirty = None
         self._account_query = None
-        # Claude Code hookup: the model popup is read on apply, never observed.
         self.model_popup = None
         self.auto_popup = None
         self.subagent_popup = None
-        # field key -> ModelPopup wrapper; populated by build_settings.
         self._model_popups = {}
         self.inference_key = None
         self._applying_claude = False
-        self._pending_claude_writes = {}
-        # Live model catalogue: the effective options the popups were built from,
-        # a background-fetch result queue drained on the main tick, and per-provider
-        # status copy. The fetch never blocks the dialog; failure keeps the static
-        # catalogue. _claude_options is the single source for index<->id mapping so
-        # build and read can never disagree after an in-place refresh.
         self._claude_options = ()
-        self._catalog_events = queue.SimpleQueue()
-        self._catalog_inflight = set()
-        self._catalog_status = {}
+        self._pending_claude_writes = self.runtime.claude_state.pending_writes
+        self._catalog_events = self.runtime.claude_state.catalog_events
+        self._catalog_inflight = self.runtime.claude_state.catalog_inflight
+        self._catalog_status = self.runtime.claude_state.catalog_status
         self.model_refresh_button = None
         self.model_status_label = None
-        # Injectable transport so the offline smoke can stub the network call.
         self._fetch_model_ids = fetch_model_ids
-        # Offline smoke hook; production leaves this None and shows a real alert.
         self._confirm_override = None
-        # Offline smoke hook for the write target: (settings.json, .claude.json).
         self.claude_paths_override = None
-        # Per-provider Claude form memory so switching providers never discards
-        # what was typed. Non-secret fields also persist to claude.json; the
-        # key drafts stay in memory only and are cleared on shutdown.
-        self._claude_drafts = {}
-        self._claude_key_drafts = {}
-        # Quota alert delivery. The bundle guard inside MacNotifier makes this
-        # safe in source runs and preview (it reports "unavailable" there);
-        # clicks route back to the details window on the main thread.
-        self.notifier = MacNotifier(
-            on_click=self.show_details,
-            on_status_change=self.refresh_alert_status,
-        )
-        if getattr(self.monitor, "notifier", None) is None:
-            self.monitor.notifier = self.notifier.notify
-        self.agent_monitor = agent_monitor if agent_monitor is not None else AgentActivityMonitor(
-            storage,
-            on_snapshot=self.agent_events.put,
-            on_notify=self.notifier.notify_agent,
-        )
-        self.metered_monitor = metered_monitor if metered_monitor is not None else MeteredMonitor(
-            storage,
-            on_state=self.metered_events.put,
-            on_alert=self.notifier.notify_metered,
-        )
+        self._claude_drafts = self.runtime.claude_state.drafts
+        self._claude_key_drafts = self.runtime.claude_state.key_drafts
+
+    def __getattr__(self, name):
+        try:
+            controllers = object.__getattribute__(self, "_controllers")
+        except AttributeError:
+            controllers = (
+                AgentIslandController(self),
+                AgentDetailsController(self),
+                DetailsWindowController(self),
+                HistoryWindowController(self),
+                CardWindowController(self),
+                SettingsWindowController(self),
+                AgentSettingsController(self),
+                MeteredSettingsController(self),
+                ClaudeSettingsController(self),
+            )
+            object.__setattr__(self, "_controllers", controllers)
+        for ctrl in controllers:
+            if hasattr(type(ctrl), name):
+                return getattr(ctrl, name)
+        raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
+
+    @property
+    def view_mode(self) -> str:
+        return self.runtime.view_mode
+
+    @view_mode.setter
+    def view_mode(self, value: str) -> None:
+        self.runtime.set_view_mode(value)
+
+    @property
+    def metered_expanded_accounts(self) -> set[str]:
+        return self.runtime.metered_expanded_accounts
+
+    @property
+    def collapsed_agent_groups(self) -> set[str]:
+        return self.runtime.collapsed_agent_groups
+
+    def apply_claude_config(self):
+        ctrl = getattr(self, "claude_ctrl", None)
+        if isinstance(ctrl, ClaudeSettingsController):
+            return ctrl.apply_claude_config()
+        return ClaudeSettingsController.apply_claude_config(self)
+
+    def _maybe_auto_fetch(self, provider):
+        ctrl = getattr(self, "claude_ctrl", None)
+        if isinstance(ctrl, ClaudeSettingsController):
+            return ctrl._maybe_auto_fetch(provider)
+        return ClaudeSettingsController._maybe_auto_fetch(self, provider)
+
+    def refresh_models(self):
+        ctrl = getattr(self, "claude_ctrl", None)
+        if isinstance(ctrl, ClaudeSettingsController):
+            return ctrl.refresh_models()
+        return ClaudeSettingsController.refresh_models(self)
 
     def run(self):
         self.setup()
@@ -545,16 +481,13 @@ class MonitorUI(
             self.render_metered(latest_metered)
 
     def refresh_active_mode(self):
-        if self.view_mode == "metered":
-            self.metered_monitor.request_refresh()
-        else:
-            self.monitor.request_refresh()
+        self.runtime.request_refresh()
 
     def set_view_mode(self, mode: str, *, animate: bool = True):
-        mode = "metered" if mode == "metered" else "plan"
-        if self.view_mode == mode:
+        prev = self.view_mode
+        mode = self.runtime.set_view_mode(mode)
+        if prev == mode:
             return
-        self.view_mode = mode
         if self.card is not None and self.card.isVisible():
             self.render_card()
         if self.details is not None and self.details.isVisible():
@@ -567,20 +500,13 @@ class MonitorUI(
         self.show_details()
 
     def toggle_metered_account_expand(self, account_id: str):
-        if account_id in self.metered_expanded_accounts:
-            self.metered_expanded_accounts.discard(account_id)
-        else:
-            self.metered_expanded_accounts.add(account_id)
+        self.runtime.toggle_metered_account_expand(account_id)
         if self.details is not None and self.details.isVisible():
             self.render_details_document(animate_rings=False)
 
     def toggle_agent_group_collapse(self, group_key: str):
-        if group_key in self.collapsed_agent_groups:
-            self.collapsed_agent_groups.discard(group_key)
-            self._just_toggled_agent_group = (group_key, True)
-        else:
-            self.collapsed_agent_groups.add(group_key)
-            self._just_toggled_agent_group = (group_key, False)
+        expanded = not self.runtime.toggle_agent_group_collapse(group_key)
+        self._just_toggled_agent_group = (group_key, expanded)
         if self.details is not None and self.details.isVisible():
             self.render_details_document(animate_rings=False)
 
@@ -689,17 +615,20 @@ class MonitorUI(
             self._clear_island_rows()
         if hasattr(self, "stop_details_agent_animations"):
             self.stop_details_agent_animations()
-        self.monitor.on_state = None
-        self.monitor.notifier = None
-        self.monitor.stop()
-        if hasattr(self, "agent_monitor") and self.agent_monitor is not None:
-            self.agent_monitor.on_snapshot = None
-            self.agent_monitor.on_notify = None
-            self.agent_monitor.stop()
-        if hasattr(self, "metered_monitor") and self.metered_monitor is not None:
-            self.metered_monitor.on_state = None
-            self.metered_monitor.on_alert = None
-            self.metered_monitor.stop()
+        if hasattr(self, "runtime") and self.runtime is not None:
+            self.runtime.stop_all()
+        else:
+            self.monitor.on_state = None
+            self.monitor.notifier = None
+            self.monitor.stop()
+            if hasattr(self, "agent_monitor") and self.agent_monitor is not None:
+                self.agent_monitor.on_snapshot = None
+                self.agent_monitor.on_notify = None
+                self.agent_monitor.stop()
+            if hasattr(self, "metered_monitor") and self.metered_monitor is not None:
+                self.metered_monitor.on_state = None
+                self.metered_monitor.on_alert = None
+                self.metered_monitor.stop()
         F.NSNotificationCenter.defaultCenter().removeObserver_(self.actions)
         A.NSWorkspace.sharedWorkspace().notificationCenter().removeObserver_(self.actions)
         A.NSDistributedNotificationCenter.defaultCenter().removeObserver_(self.actions)

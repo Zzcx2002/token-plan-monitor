@@ -3,9 +3,9 @@ from unittest.mock import Mock
 
 import pytest
 
-from token_plan_monitor.models import CacheError
-from token_plan_monitor.storage import Storage
-from token_plan_monitor.window_geometry import WindowGeometry
+from token_plan_monitor.core.models import CacheError
+from token_plan_monitor.core.storage import Storage
+from token_plan_monitor.ui_tk.window_geometry import WindowGeometry
 
 
 @pytest.mark.parametrize("value", [None, [], [1], [True, 200], [0, 20],
@@ -27,7 +27,7 @@ def test_geometry_roundtrip_preserves_other_windows(tmp_path):
 
 
 def test_restore_scales_and_clamps_to_work_area(tmp_path, monkeypatch):
-    from token_plan_monitor import window_geometry as module
+    from token_plan_monitor.ui_tk import window_geometry as module
     storage = Storage(tmp_path)
     storage.save_window_size("popup", (1.7e308, 1600))
     window = Mock()
@@ -41,7 +41,7 @@ def test_restore_scales_and_clamps_to_work_area(tmp_path, monkeypatch):
 
 
 def test_legacy_widget_width_grows_to_new_minimum(tmp_path, monkeypatch):
-    from token_plan_monitor import window_geometry as module
+    from token_plan_monitor.ui_tk import window_geometry as module
     storage = Storage(tmp_path)
     # v0.2.0 stored the old 280px desktop-card minimum; the three-column card
     # needs 320, so restoring a legacy geometry must grow it automatically.
@@ -55,7 +55,7 @@ def test_legacy_widget_width_grows_to_new_minimum(tmp_path, monkeypatch):
 
 
 def test_save_failure_retains_session_size(tmp_path, monkeypatch, caplog):
-    from token_plan_monitor import window_geometry as module
+    from token_plan_monitor.ui_tk import window_geometry as module
     window = Mock()
     window.winfo_width.return_value = 600
     window.winfo_height.return_value = 400
@@ -84,7 +84,7 @@ def test_non_normal_window_does_not_overwrite_restored_size(tmp_path, state):
 
 @pytest.mark.parametrize("state", ["zoomed", "iconic"])
 def test_normal_resize_before_minimize_or_maximize_still_persists(tmp_path, monkeypatch, state):
-    from token_plan_monitor import window_geometry as module
+    from token_plan_monitor.ui_tk import window_geometry as module
     storage = Storage(tmp_path)
     storage.save_window_size("popup", (440, 500))
     window = Mock()

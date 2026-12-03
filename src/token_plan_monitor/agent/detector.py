@@ -1,0 +1,359 @@
+"""Cross-platform local process scanner and smoothed activity tracker for AI agents.
+
+Uses stdlib only:
+- macOS: ``ps -eo pid=,ppid=,pcpu=,comm=,args=`` with a 1.5s timeout.
+- Windows: Win32 ``CreateToolhelp32Snapshot`` / ``Process32FirstW`` via ctypes
+  (zero console flash, millisecond latency).
+"""
+from __future__ import annotations
+
+import logging
+from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import datetime
+
+from ..core.process_utils import (
+    WINDOWS_CPU_ESTIMATOR as _WINDOWS_CPU_ESTIMATOR,  # noqa: F401
+)
+from ..core.process_utils import (
+    ProcessSample,
+    parse_ps_output,  # noqa: F401
+    read_windows_process_command_lines,  # noqa: F401
+)
+from ..core.process_utils import (
+    WindowsCpuEstimator as _WindowsCpuEstimator,  # noqa: F401
+)
+from ..core.process_utils import (
+    normalize_exe_name as _normalize_exe_name,
+)
+from ..core.process_utils import (
+    sample_processes as _raw_sample_processes,
+)
+from ..core.process_utils import (
+    sample_processes_windows as _raw_sample_processes_windows,
+)
+from .activity import (
+    AGENT_CATALOG_BY_ID,
+    AgentCatalogEntry,
+    AgentPreferences,
+    AgentSession,
+    CustomAgentSpec,
+)
+
+logger = logging.getLogger(__name__)
+
+_INTERPRETER_NAMES = frozenset(("node", "nodejs", "bun", "deno", "python", "python3", "uv", "npx", "pnpm"))
+_CANDIDATE_WIN_EXES: frozenset[str] = frozenset(
+    {name for entry in AGENT_CATALOG_BY_ID.values() for name in entry.process_names}
+    | set(_INTERPRETER_NAMES)
+)
+
+
+def sample_processes_windows() -> list[ProcessSample] | None:
+    return _raw_sample_processes_windows(candidate_exes=_CANDIDATE_WIN_EXES)
+
+
+def sample_processes(platform: str | None = None) -> list[ProcessSample] | None:
+    return _raw_sample_processes(platform, candidate_exes=_CANDIDATE_WIN_EXES)
+_IGNORED_BINARIES = frozenset((
+    "rg", "grep", "egrep", "fgrep", "ps", "top", "htop", "pgrep", "pkill",
+    "git", "vim", "nvim", "vi", "nano", "less", "more", "cat", "tail", "head",
+    "sed", "awk", "find", "ls", "zsh", "bash", "sh", "fish", "tmux", "screen",
+    "tokenplanmonitor", "token-plan-monitor", "token_plan_monitor",
+))
+
+
+def _is_self_process(args_lower: str) -> bool:
+    return (
+        "token_plan_monitor" in args_lower
+        or "token-plan-monitor" in args_lower
+        or "tokenplanmonitor" in args_lower
+    )
+
+
+_CODEX_DAEMON_SUBCOMMANDS = frozenset(("app-server", "exec-server", "mcp-server", "mcp"))
+_CODEX_VALUE_FLAGS = frozenset((
+    "-c", "--config", "-m", "--model", "-p", "--profile",
+    "--cd", "-i", "--image", "-s", "--sandbox", "-a", "--ask-for-approval",
+))
+_SCRIPT_EXTS = (".js", ".mjs", ".cjs", ".ts")
+
+
+def _strip_script_ext(name: str) -> str:
+    for ext in _SCRIPT_EXTS:
+        if name.endswith(ext):
+            return name[: -len(ext)]
+    return name
+
+
+def _is_codex_daemon(args_lower: str) -> bool:
+    tokens = args_lower.split()
+    if not tokens:
+        return False
+    i = 1
+    if _normalize_exe_name(tokens[0]) in _INTERPRETER_NAMES:
+        while i < len(tokens) and tokens[i].startswith("-"):
+            i += 1
+        i += 1  # Skip the script/entrypoint token itself
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok in _CODEX_VALUE_FLAGS:
+            i += 2
+            continue
+        if tok.startswith("-"):
+            i += 1
+            continue
+        return tok in _CODEX_DAEMON_SUBCOMMANDS
+    return False
+
+
+def _is_language_server(exe: str) -> bool:
+    return exe == "language_server" or exe.startswith("language_server_")
+
+
+def _is_explicit_subagent_cli(agent_id: str, args_lower: str) -> bool:
+    tokens = args_lower.split()
+    if not tokens:
+        return False
+    if agent_id == "claude_code":
+        return "-p" in tokens[1:] or "--print" in tokens[1:]
+    if agent_id == "codex":
+        i = 1
+        if _normalize_exe_name(tokens[0]) in _INTERPRETER_NAMES:
+            while i < len(tokens) and tokens[i].startswith("-"):
+                i += 1
+            i += 1
+        while i < len(tokens):
+            tok = tokens[i]
+            if tok in _CODEX_VALUE_FLAGS:
+                i += 2
+                continue
+            if tok.startswith("-"):
+                i += 1
+                continue
+            return tok == "exec"
+    return False
+
+
+def _match_entry(
+    sample: ProcessSample,
+    exe: str,
+    args_lower: str,
+    entry: AgentCatalogEntry,
+) -> bool:
+    if "helper" in exe or "crashpad" in exe or "shipit" in exe:
+        return False
+    if exe in entry.process_names:
+        if _is_language_server(exe):
+            return "antigravity" in args_lower or "agy" in args_lower
+        if entry.agent_id == "codex" and _is_codex_daemon(args_lower):
+            return False
+        if entry.is_ide_host and "--type=" in args_lower:
+            return False
+        return True
+    if exe in _INTERPRETER_NAMES:
+        tokens = [t for t in args_lower.split()[1:] if not t.startswith("-")][:5]
+        for token in tokens:
+            token_base = _normalize_exe_name(token)
+            if token_base in entry.process_names or _strip_script_ext(token_base) in entry.process_names:
+                if entry.agent_id == "codex" and _is_codex_daemon(args_lower):
+                    return False
+                return True
+            for marker in entry.arg_markers:
+                if token == marker or token.endswith(marker) or f"{marker}/" in token:
+                    if entry.agent_id == "codex" and _is_codex_daemon(args_lower):
+                        return False
+                    return True
+    if entry.is_ide_host and "--type=" not in args_lower and any(
+        marker in args_lower for marker in entry.arg_markers if ".app" in marker
+    ):
+        if exe == entry.agent_id or exe in entry.process_names:
+            return True
+    return False
+
+
+def match_process(
+    sample: ProcessSample,
+    enabled_entries: Iterable[AgentCatalogEntry],
+    custom_specs: Iterable[CustomAgentSpec],
+) -> tuple[str, str, float, bool] | None:
+    """Return ``(agent_id, label, cpu_threshold, is_ide_host)`` or None."""
+    exe = _normalize_exe_name(sample.comm)
+    if not exe or exe in _IGNORED_BINARIES:
+        return None
+    args_lower = (sample.args or sample.comm).lower()
+    if _is_self_process(args_lower):
+        return None
+
+    for entry in enabled_entries:
+        if _match_entry(sample, exe, args_lower, entry):
+            threshold = (
+                4.0
+                if entry.agent_id == "antigravity" and _is_language_server(exe)
+                else entry.cpu_active_threshold
+            )
+            return entry.agent_id, entry.label, threshold, entry.is_ide_host
+
+    for spec in custom_specs:
+        pat = spec.pattern.lower()
+        if exe == pat or exe.startswith(pat + "-") or (exe in _INTERPRETER_NAMES and pat in args_lower):
+            return spec.agent_id, spec.label, 3.5, False
+    return None
+
+
+@dataclass
+class _PidActivityState:
+    ema_cpu: float = 0.0
+    active_streak: int = 0
+    quiet_streak: int = 0
+    is_active: bool = False
+
+
+class ProcessActivityTracker:
+    """Two-sample smoothed EMA tracker converting raw active processes into ``AgentSession``s."""
+
+    def __init__(self) -> None:
+        self._pids: dict[int, _PidActivityState] = {}
+
+    def evaluate(
+        self,
+        samples: Iterable[ProcessSample],
+        prefs: AgentPreferences,
+        now: datetime,
+    ) -> tuple[list[AgentSession], set[int]]:
+        sample_list = list(samples)
+        alive_pids = {s.pid for s in sample_list}
+
+        if not prefs.enabled:
+            self._pids.clear()
+            return [], alive_pids
+
+        enabled_entries = [
+            AGENT_CATALOG_BY_ID[agent_id]
+            for agent_id in prefs.enabled_agents
+            if agent_id in AGENT_CATALOG_BY_ID
+        ]
+
+        sample_by_pid = {s.pid: s for s in sample_list}
+        children_by_ppid: dict[int, list[ProcessSample]] = {}
+        matched_by_pid: dict[int, tuple[ProcessSample, str, str, float, bool]] = {}
+        for sample in sample_list:
+            children_by_ppid.setdefault(sample.ppid, []).append(sample)
+            matched = match_process(sample, enabled_entries, prefs.custom_agents)
+            if matched is not None:
+                matched_by_pid[sample.pid] = (sample, *matched)
+
+        # Deduplicate parent-child same-agent wrapper chains (e.g. npx -> node -> claude),
+        # while promoting explicit headless child CLI invocations (e.g. claude -p / codex exec).
+        suppressed_pids: set[int] = set()
+        subagent_parent_by_pid: dict[int, int] = {}
+        for pid, (sample, agent_id, _, _, is_ide_host) in matched_by_pid.items():
+            if is_ide_host:
+                continue
+            args_lower = (sample.args or sample.comm).lower()
+            is_explicit_sub = _is_explicit_subagent_cli(agent_id, args_lower)
+            cur_ppid = sample.ppid
+            for _ in range(4):
+                if cur_ppid <= 1:
+                    break
+                ancestor = matched_by_pid.get(cur_ppid)
+                if ancestor is not None and ancestor[1] == agent_id:
+                    anc_sample = ancestor[0]
+                    anc_exe = _normalize_exe_name(anc_sample.comm)
+                    anc_args = (anc_sample.args or anc_sample.comm).lower()
+                    # Wrapper parent (npx/node/bun) launching the exact same subagent CLI should still deduplicate.
+                    if is_explicit_sub and anc_exe not in _INTERPRETER_NAMES and not _is_explicit_subagent_cli(agent_id, anc_args):
+                        subagent_parent_by_pid[pid] = cur_ppid
+                    else:
+                        suppressed_pids.add(pid)
+                    break
+                parent_sample = sample_by_pid.get(cur_ppid)
+                if parent_sample is None:
+                    break
+                cur_ppid = parent_sample.ppid
+
+        active_matched = {pid: item for pid, item in matched_by_pid.items() if pid not in suppressed_pids}
+
+        def _subtree_cpu(root_pid: int) -> float:
+            total = active_matched[root_pid][0].cpu_percent
+            queue: list[tuple[int, int]] = [(root_pid, 0)]
+            visited = {root_pid}
+            while queue:
+                cur_pid, depth = queue.pop()
+                if depth >= 6:
+                    continue
+                for child in children_by_ppid.get(cur_pid, ()):
+                    if child.pid in visited or child.pid in active_matched:
+                        continue
+                    visited.add(child.pid)
+                    total += child.cpu_percent
+                    queue.append((child.pid, depth + 1))
+            return total
+
+        best_per_agent_key: dict[str, tuple[AgentSession, float]] = {}
+        seen_matched_pids: set[int] = set()
+
+        for pid, (sample, agent_id, label, threshold, is_ide_host) in active_matched.items():
+            seen_matched_pids.add(pid)
+            effective_cpu = sample.cpu_percent if is_ide_host else _subtree_cpu(pid)
+
+            state = self._pids.get(pid)
+            if state is None:
+                state = _PidActivityState(ema_cpu=effective_cpu)
+                self._pids[pid] = state
+            else:
+                state.ema_cpu = 0.6 * effective_cpu + 0.4 * state.ema_cpu
+
+            if state.ema_cpu >= threshold:
+                state.active_streak += 1
+                state.quiet_streak = 0
+                if state.active_streak >= 2:
+                    state.is_active = True
+            else:
+                state.quiet_streak += 1
+                state.active_streak = 0
+                if state.quiet_streak >= 2:
+                    state.is_active = False
+
+            if not state.is_active:
+                continue
+
+            parent_pid = subagent_parent_by_pid.get(pid)
+            is_sub = parent_pid is not None
+            if is_sub:
+                session_key = f"proc:{agent_id}:pid:{parent_pid}:sub:{pid}"
+                candidate = AgentSession(
+                    agent_id=agent_id,
+                    label=label,
+                    phase="running",
+                    source="process_active",
+                    session_key=session_key,
+                    detail="子进程活跃",
+                    updated_at=now,
+                    pid=pid,
+                    is_subagent=True,
+                    parent_session_id=f"pid:{parent_pid}",
+                    subagent_id=f"pid:{pid}",
+                    subagent_type="CLI",
+                )
+            else:
+                session_key = f"proc:{agent_id}" if is_ide_host else f"proc:{agent_id}:{pid}"
+                candidate = AgentSession(
+                    agent_id=agent_id,
+                    label=label,
+                    phase="running",
+                    source="process_active",
+                    session_key=session_key,
+                    detail="进程活跃",
+                    updated_at=now,
+                    pid=pid,
+                )
+            existing = best_per_agent_key.get(session_key)
+            if existing is None or state.ema_cpu > existing[1]:
+                best_per_agent_key[session_key] = (candidate, state.ema_cpu)
+
+        for stale_pid in list(self._pids):
+            if stale_pid not in seen_matched_pids:
+                del self._pids[stale_pid]
+
+        return [pair[0] for pair in best_per_agent_key.values()], alive_pids

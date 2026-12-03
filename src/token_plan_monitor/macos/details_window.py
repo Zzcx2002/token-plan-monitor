@@ -6,7 +6,7 @@ from math import ceil
 import AppKit as A
 import Foundation as F
 
-from ..appearance import (
+from ..core.appearance import (
     DETAIL_BAR_HEIGHT,
     DETAIL_RING_SIZE,
     RING_DETAIL_FONTS,
@@ -18,27 +18,27 @@ from ..appearance import (
     RING_DETAIL_VALUE_WIDTH,
     RING_GAP,
 )
-from ..metered_presentation import format_money, format_tokens, metered_details_view_model
-from ..presentation import (
-    WINDOW_LABELS,
+from ..core.presentation import (
     card_title,
     detail_caption,
     display_remaining,
     format_datetime,
     window_label,
 )
+from ..metered.presentation import format_money, format_tokens, metered_details_view_model
 from . import motion as M
 from . import theme as T
+from .controller_base import UiController
 from .layout import lowest_windows
 from .metered_views import SegmentedPillView, StackedBreakdownBar
 from .quota_bar import QuotaBar
 from .quota_ring import QuotaRing
 from .widgets import (
-    DetailsWindow,
     SECONDARY,
-    StatusPill,
     TEXT,
     TITLE,
+    DetailsWindow,
+    StatusPill,
     button,
     card_surface,
     center_view_at_y,
@@ -52,14 +52,14 @@ from .widgets import (
 )
 
 
-class DetailsWindowMixin:
+class DetailsWindowController(UiController):
     def show_details(self):
         first_open = self.details is None
         use_ring = self.quota_style == "ring"
         if first_open:
             height = RING_DETAIL_MAX_HEIGHT if use_ring else 520
             self.details = self.window(TITLE, 480, height, window_type=DetailsWindow)
-            self.details.owner = self
+            self.details.owner = getattr(self, "_ui", self)
         self.render_details()
         if first_open:
             root_size = self.details_root.bounds().size
@@ -404,7 +404,7 @@ class DetailsWindowMixin:
         # 2. Proxy / Passive Log Reader Status Banner
         banner_fill = f"{vm.proxy_tone}-tint" if vm.proxy_tone in ("info", "ok", "error") else "well-inset"
         banner_h = 26
-        banner = T.surface(content, T.PAGE_INSET, y, card_w, banner_h, fill=banner_fill, corner=7, behind=True)
+        T.surface(content, T.PAGE_INSET, y, card_w, banner_h, fill=banner_fill, corner=7, behind=True)
         banner_color = SECONDARY if vm.proxy_tone == "neutral" else T.tone(vm.proxy_tone)
         b_lbl = text_label(content, vm.proxy_banner, T.PAGE_INSET + 10, y + 5, max(1, card_w - 20),
                            role="caption", color=banner_color)

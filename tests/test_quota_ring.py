@@ -1,7 +1,7 @@
 from PIL import ImageColor
 
-from token_plan_monitor.appearance import CARD_RING_SIZE, RING_ACTION_HEIGHT, ring_card_layout
-from token_plan_monitor.ui_graphics import quota_ring_image
+from token_plan_monitor.core.appearance import CARD_RING_SIZE, RING_ACTION_HEIGHT, ring_card_layout
+from token_plan_monitor.ui_tk.tk_surfaces import quota_ring_image
 
 
 def test_ring_image_fills_clockwise_from_the_top_and_has_a_clear_center():

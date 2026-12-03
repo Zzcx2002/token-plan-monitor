@@ -14,9 +14,8 @@ from pathlib import Path
 
 from PIL import ImageGrab
 
-from token_plan_monitor.desktop_widget import MONITORINFO, _user32
-
 import gui_smoke
+from token_plan_monitor.ui_tk.desktop_widget import MONITORINFO, _user32
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 ARTIFACTS = PROJECT_ROOT / "artifacts"

@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from token_plan_monitor.agent_activity import (
+from token_plan_monitor.agent.activity import (
     DEFAULT_ENABLED_AGENTS,
     AgentActivitySnapshot,
     AgentPreferences,
@@ -13,7 +13,7 @@ from token_plan_monitor.agent_activity import (
     merge_agent_signals,
     parse_custom_patterns,
 )
-from token_plan_monitor.storage import Storage
+from token_plan_monitor.core.storage import Storage
 
 
 def _dt(seconds: int = 0) -> datetime:
@@ -143,8 +143,8 @@ def test_evaluate_agent_notifications_respects_transitions_and_cooldown():
 
 
 def test_agent_monitor_does_not_re_evaluate_cached_samples_between_process_polls(tmp_path):
-    from token_plan_monitor.agent_detector import ProcessSample
-    from token_plan_monitor.agent_monitor import AgentActivityMonitor
+    from token_plan_monitor.agent.detector import ProcessSample
+    from token_plan_monitor.agent.monitor import AgentActivityMonitor
 
     storage = Storage(tmp_path)
     now = _dt(0)
@@ -181,8 +181,8 @@ def test_agent_monitor_does_not_re_evaluate_cached_samples_between_process_polls
 
 
 def test_merge_agent_signals_prioritizes_hook_over_session_log_over_process(tmp_path):
-    from token_plan_monitor.agent_log_watcher import AgentLogWatcher
-    from token_plan_monitor.agent_monitor import AgentActivityMonitor
+    from token_plan_monitor.agent.log_watcher import AgentLogWatcher
+    from token_plan_monitor.agent.monitor import AgentActivityMonitor
 
     prefs = AgentPreferences()
     t0 = _dt(0)

@@ -4,22 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from token_plan_monitor.macos.layout import (
-    CUSTOM_MODEL_MARKER,
-    FieldValidationError,
-    model_popup_index,
-    model_popup_restore,
-    model_popup_value,
-    resolve_claude_seed,
-    clamp_card,
-    fit_card_size,
-    lowest_windows,
-    primary_action,
-    resize_card_frame,
-    validate_claude_configuration,
-    validate_configuration,
-)
-from token_plan_monitor.models import (
+from token_plan_monitor.core.models import (
     AlertSettings,
     ClaudeProviderPrefs,
     ConfigurationError,
@@ -28,10 +13,25 @@ from token_plan_monitor.models import (
     QuotaWindow,
     UsageSnapshot,
 )
+from token_plan_monitor.core.monitor import UsageMonitor
+from token_plan_monitor.core.paths import PROJECT_ROOT, data_directory, log_directory
+from token_plan_monitor.core.storage import Storage
+from token_plan_monitor.macos.layout import (
+    CUSTOM_MODEL_MARKER,
+    FieldValidationError,
+    clamp_card,
+    fit_card_size,
+    lowest_windows,
+    model_popup_index,
+    model_popup_restore,
+    model_popup_value,
+    primary_action,
+    resize_card_frame,
+    resolve_claude_seed,
+    validate_claude_configuration,
+    validate_configuration,
+)
 from token_plan_monitor.providers import get_provider
-from token_plan_monitor.monitor import UsageMonitor
-from token_plan_monitor.paths import PROJECT_ROOT, data_directory, log_directory
-from token_plan_monitor.storage import Storage
 
 
 def test_platform_paths(tmp_path):
@@ -42,7 +42,7 @@ def test_platform_paths(tmp_path):
 
 
 def test_entrypoint_does_not_import_windows_ui():
-    result = subprocess.run([sys.executable, "-c", "import sys; import token_plan_monitor.__main__; assert 'token_plan_monitor.ui' not in sys.modules; assert 'token_plan_monitor.desktop_widget' not in sys.modules"], capture_output=True, text=True)
+    result = subprocess.run([sys.executable, "-c", "import sys; import token_plan_monitor.__main__; assert 'token_plan_monitor.ui_tk' not in sys.modules; assert 'token_plan_monitor.ui_tk.ui' not in sys.modules; assert 'token_plan_monitor.ui_tk.desktop_widget' not in sys.modules"], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
 
 
@@ -210,7 +210,7 @@ def test_wake_refresh_only_when_due_and_coalesces(tmp_path):
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS flock")
 def test_lock_survives_duplicate_release_and_recovers_after_crash(tmp_path):
-    from token_plan_monitor.instance import SingleInstance
+    from token_plan_monitor.core.instance import SingleInstance
     code = "from pathlib import Path; from token_plan_monitor.instance import SingleInstance; import sys, time; lock=SingleInstance('crash',lock_dir=Path(sys.argv[1])); assert lock.acquire(); print('ready',flush=True); time.sleep(30)"
     child = subprocess.Popen([sys.executable, "-c", code, str(tmp_path)], stdout=subprocess.PIPE, text=True)
     try:
@@ -287,7 +287,8 @@ def test_claude_validation_falls_back_to_the_provider_default_region():
 
 def test_claude_validation_accepts_every_supported_bailian_region():
     from urllib.parse import urlsplit
-    from token_plan_monitor.models import PROVIDER_REGIONS
+
+    from token_plan_monitor.core.models import PROVIDER_REGIONS
     for region in PROVIDER_REGIONS["bailian"]:
         request = validate_claude_configuration("bailian", region, "auto", "", "", "", "key")
         host = urlsplit(request.base_url).hostname
@@ -525,7 +526,7 @@ def test_model_popup_index_offset_popups_shift_by_the_placeholder():
 
 def test_model_popup_value_round_trips_and_reads_markers_as_empty():
     for offset in (0, 1):
-        for position, model_id in enumerate(KNOWN):
+        for _position, model_id in enumerate(KNOWN):
             index = model_popup_index(KNOWN, model_id, "", offset=offset)
             assert model_popup_value(KNOWN, index, offset) == model_id
         assert model_popup_value(KNOWN, len(KNOWN) + offset, offset) == ""
@@ -555,7 +556,7 @@ def test_custom_marker_copy_is_shared():
 
 @pytest.mark.parametrize("suffix", ["plan", "coding"])
 def test_ark_claude_endpoint_round_trip(suffix, tmp_path):
-    from token_plan_monitor.claude_code import apply_request, read_document_at, ENV_BASE_URL
+    from token_plan_monitor.core.claude_code import ENV_BASE_URL, apply_request, read_document_at
 
     url = f"https://ark.cn-beijing.volces.com/api/{suffix}"
     request = validate_claude_configuration("volcengine", "cn-beijing", "model", "", url, "example", None)
@@ -568,8 +569,9 @@ def test_ark_claude_endpoint_round_trip(suffix, tmp_path):
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS apply flow")
 def test_partial_apply_retries_only_pending_steps_and_reconfirms_external_changes(tmp_path):
     from unittest.mock import Mock
+
+    from token_plan_monitor.core import claude_code
     from token_plan_monitor.macos.ui import MonitorUI
-    from token_plan_monitor import claude_code
 
     ui = Mock()
     ui._applying_claude = False
@@ -607,12 +609,13 @@ def test_partial_apply_retries_only_pending_steps_and_reconfirms_external_change
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS checksum command")
 def test_dmg_and_checksum_rebuild_together(tmp_path, monkeypatch):
     import hashlib
+
     from scripts import build_macos
 
     image = tmp_path / "test.dmg"
     checksum = tmp_path / "test.dmg.sha256"
     for payload in (b"first build", b"rebuilt image"):
-        monkeypatch.setattr(build_macos, "run", lambda *args: args[-1].write_bytes(payload))
+        monkeypatch.setattr(build_macos, "run", lambda *args, data=payload: args[-1].write_bytes(data))
         build_macos.build_disk_image(tmp_path, image)
         assert checksum.read_text() == f"{hashlib.sha256(payload).hexdigest()}  test.dmg\n"
         subprocess.run(["shasum", "-a", "256", "-c", checksum.name], cwd=tmp_path, check=True)
@@ -640,6 +643,7 @@ def test_dmg_and_checksum_rebuild_together(tmp_path, monkeypatch):
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS AppKit only")
 def test_chart_view_tracking_area_includes_mouse_entered_and_exited():
     import AppKit
+
     from token_plan_monitor.macos.chart import ChartView
 
     view = ChartView.alloc().initWithFrame_(AppKit.NSMakeRect(0, 0, 320, 180))

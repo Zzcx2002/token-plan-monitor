@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import hashlib
 import os
-from pathlib import Path
 import platform
 import re
 import shutil
@@ -11,6 +10,7 @@ import subprocess
 import sys
 import sysconfig
 import tempfile
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "dist/TokenPlanMonitor.app"
@@ -174,7 +174,7 @@ def main():
     icon = ROOT / "build/assets/app.icns"
     icon.parent.mkdir(parents=True, exist_ok=True)
     from token_plan_monitor import __version__
-    from token_plan_monitor.assets import make_brand_icon
+    from token_plan_monitor.core.assets import make_brand_icon
     make_brand_icon(1024).save(icon, format="ICNS")
     env = dict(os.environ, MACOSX_DEPLOYMENT_TARGET="14.0", PYTHONNOUSERSITE="1")
     run(sys.executable, "setup_macos.py", "py2app", env=env)

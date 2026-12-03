@@ -1,0 +1,114 @@
+"""Objective-C delegate and action target for the macOS AppKit shell."""
+from __future__ import annotations
+
+import AppKit as A
+import Foundation as F
+
+from .widgets import status_tone_role
+
+
+class Actions(F.NSObject):
+    def statusClick_(self, sender):
+        event = A.NSApplication.sharedApplication().currentEvent()
+        if event.type() == A.NSEventTypeRightMouseUp or event.modifierFlags() & A.NSEventModifierFlagControl:
+            A.NSMenu.popUpContextMenu_withEvent_forView_(
+                self.owner.make_menu(), event, self.owner.status_item.button()
+            )
+        else:
+            self.owner.show_details()
+
+    def menuAction_(self, sender):
+        command = sender.representedObject() if isinstance(sender, A.NSMenuItem) else sender.identifier()
+        self.owner.command(str(command))
+
+    def windowWillStartLiveResize_(self, notification):
+        self.owner._live_resizing = True
+
+    def windowDidEndLiveResize_(self, notification):
+        self.owner._live_resizing = False
+        self.windowDidResize_(notification)
+
+    def windowDidResize_(self, notification):
+        live = getattr(self.owner, "_live_resizing", False)
+        if notification.object() == self.owner.details:
+            self.owner.layout_details()
+            if not live:
+                self.owner.render_details_document()
+        elif notification.object() == getattr(self.owner, "settings", None):
+            self.owner.layout_settings()
+        elif notification.object() == getattr(self.owner, "history", None):
+            self.owner.layout_history()
+            if not live:
+                self.owner.render_history_document()
+
+    def tick_(self, timer):
+        self.owner.drain_events()
+        self.owner.refresh_display_clock()
+        self.owner.flush_settings_rebuild()
+        self.owner.drain_model_catalog()
+        self.owner.drain_metered_test()
+
+    def wake_(self, notification):
+        self.owner.monitor.refresh_if_due()
+        if hasattr(self.owner, "metered_monitor") and self.owner.metered_monitor is not None:
+            self.owner.metered_monitor.refresh_if_due()
+        self.owner.position_card()
+        self.owner.render_agent_island(animate=False)
+
+    def screenChanged_(self, notification):
+        self.owner.position_card()
+        self.owner.render_agent_island(animate=False)
+
+    def accessibilityChanged_(self, notification):
+        self.owner.apply_materials()
+        self.owner.apply_island_materials()
+        _, tone_role = status_tone_role(self.owner.state, self.owner.display)
+        if self.owner.card is not None and self.owner.card.isVisible():
+            if hasattr(self.owner, "card_refresh_button"):
+                self.owner.card_refresh_button.set_refreshing(
+                    self.owner.state.is_refreshing, visible=True
+                )
+            if hasattr(self.owner, "card_status_pill"):
+                self.owner.card_status_pill.set_pulsing(tone_role == "info")
+            if hasattr(self.owner, "card_agent_strip"):
+                self.owner.card_agent_strip.update(
+                    self.owner.agent_snapshot,
+                    visible=True,
+                    include_idle=False,
+                    animate=False,
+                    on_click=self.owner.show_details,
+                )
+        if self.owner.details is not None and self.owner.details.isVisible():
+            if hasattr(self.owner, "header_status_pill"):
+                self.owner.header_status_pill.set_pulsing(tone_role == "info")
+        self.owner.render_agent_island(animate=False)
+
+    def focusChanged_(self, notification):
+        if self.owner.settings is not None and self.owner.settings.isVisible():
+            self.owner.refresh_field_focus()
+
+    def themeChanged_(self, notification):
+        self.owner.apply_materials()
+        self.owner.apply_island_materials()
+
+    def applicationShouldTerminateAfterLastWindowClosed_(self, application):
+        return False
+
+    def applicationShouldHandleReopen_hasVisibleWindows_(self, application, visible):
+        self.owner.show_details()
+        return True
+
+    def applicationWillTerminate_(self, notification):
+        self.owner.shutdown()
+
+    def windowShouldClose_(self, window):
+        if window == self.owner.settings:
+            self.owner.close_settings()
+        else:
+            if window == self.owner.details:
+                if hasattr(self.owner, "header_status_pill"):
+                    self.owner.header_status_pill.set_pulsing(False)
+                if hasattr(self.owner, "stop_details_agent_animations"):
+                    self.owner.stop_details_agent_animations()
+            window.orderOut_(None)
+        return False

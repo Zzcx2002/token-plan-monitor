@@ -141,8 +141,10 @@ def test_metric_figures_are_tabular_and_rounded_when_available():
     if not theme.ROUNDED_NUMERALS:
         pytest.skip("rounded numerals disabled")
     assert "Rounded" in font.fontName(), font.fontName()
-    size = lambda text: A.NSString.stringWithString_(text).sizeWithAttributes_(
-        {A.NSFontAttributeName: font}).width
+    def size(text):
+        return A.NSString.stringWithString_(text).sizeWithAttributes_(
+            {A.NSFontAttributeName: font}
+        ).width
     # Tabular digits: identical widths, so percentages do not reflow on refresh.
     assert size("111111.1%") == size("888888.8%")
 

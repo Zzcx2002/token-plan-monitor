@@ -1,7 +1,7 @@
 from datetime import UTC, datetime, timedelta
 
-from token_plan_monitor.alerts import evaluate
-from token_plan_monitor.models import AlertSettings, QuotaWindow, UsageSnapshot
+from token_plan_monitor.core.alerts import evaluate
+from token_plan_monitor.core.models import AlertSettings, QuotaWindow, UsageSnapshot
 
 BASE_TIME = datetime(2026, 11, 16, 8, tzinfo=UTC)
 

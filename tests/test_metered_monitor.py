@@ -4,7 +4,9 @@ import threading
 from datetime import UTC, datetime
 from decimal import Decimal
 
-from token_plan_monitor.metered_models import (
+from token_plan_monitor.core.models import AuthenticationError
+from token_plan_monitor.core.storage import Storage
+from token_plan_monitor.metered.models import (
     MeteredAccountConfig,
     MeteredBalance,
     MeteredPreferences,
@@ -12,9 +14,7 @@ from token_plan_monitor.metered_models import (
     PointsBalance,
     TokenUsageBreakdown,
 )
-from token_plan_monitor.metered_monitor import MeteredMonitor
-from token_plan_monitor.models import AuthenticationError
-from token_plan_monitor.storage import Storage
+from token_plan_monitor.metered.monitor import MeteredMonitor
 
 
 class _MemoryKeyring:
