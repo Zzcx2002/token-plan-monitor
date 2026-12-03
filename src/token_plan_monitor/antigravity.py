@@ -171,18 +171,36 @@ def _windows_listening_ports_by_pid(target_pids: set[int]) -> dict[int, list[int
         ]
 
     iphlpapi = ctypes.WinDLL("iphlpapi", use_last_error=True)
+    get_tcp_table = iphlpapi.GetExtendedTcpTable
+    get_tcp_table.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(wintypes.DWORD),
+        wintypes.BOOL,
+        wintypes.ULONG,
+        ctypes.c_int,
+        wintypes.ULONG,
+    ]
+    get_tcp_table.restype = wintypes.DWORD
     af_inet = 2
     tcp_table_owner_pid_listener = 3
-    buf_size = wintypes.DWORD(0)
-    rc = iphlpapi.GetExtendedTcpTable(None, ctypes.byref(buf_size), False, af_inet, tcp_table_owner_pid_listener, 0)
-    if rc not in (0, 122) or buf_size.value <= 0:
-        return {}
-    buf = (ctypes.c_byte * buf_size.value)()
-    rc = iphlpapi.GetExtendedTcpTable(buf, ctypes.byref(buf_size), False, af_inet, tcp_table_owner_pid_listener, 0)
-    if rc != 0:
+    buf = None
+    for _ in range(2):
+        buf_size = wintypes.DWORD(0)
+        rc = get_tcp_table(None, ctypes.byref(buf_size), False, af_inet, tcp_table_owner_pid_listener, 0)
+        if rc not in (0, 122) or buf_size.value <= 0:
+            return {}
+        buf = (ctypes.c_byte * buf_size.value)()
+        rc = get_tcp_table(buf, ctypes.byref(buf_size), False, af_inet, tcp_table_owner_pid_listener, 0)
+        if rc == 0:
+            break
+        if rc != 122:
+            return {}
+    else:
         return {}
     num_entries = ctypes.cast(buf, ctypes.POINTER(wintypes.DWORD)).contents.value
     row_size = ctypes.sizeof(MIB_TCPROW_OWNER_PID)
+    max_rows = max(0, (len(buf) - ctypes.sizeof(wintypes.DWORD)) // row_size)
+    num_entries = min(num_entries, max_rows)
     base_addr = ctypes.addressof(buf) + ctypes.sizeof(wintypes.DWORD)
     by_pid: dict[int, list[int]] = {}
     for idx in range(num_entries):
@@ -624,9 +642,6 @@ class AntigravityClient:
             if status in (404, 405, 501):
                 continue
             if status >= 400:
-                code = str(payload.get("code") or "").lower()
-                if code in ("unimplemented", "not_found"):
-                    continue
                 continue
             saw_valid_json = True
             parser = _PARSERS[method_path]

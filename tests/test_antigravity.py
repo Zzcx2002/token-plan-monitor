@@ -261,3 +261,25 @@ def test_parse_user_status_handles_null_model_or_alias():
     assert snap.windows[0].kind == "weekly"
     assert snap.windows[0].label == "Claude · GPT"
     assert snap.windows[0].used_percent == pytest.approx(50.0)
+
+
+def test_sample_processes_windows_is_thread_safe():
+    import sys
+    from concurrent.futures import ThreadPoolExecutor
+
+    if sys.platform != "win32":
+        pytest.skip("Windows Toolhelp32 process sampling")
+
+    from token_plan_monitor.agent_detector import sample_processes_windows
+
+    def worker() -> list:
+        out = []
+        for _ in range(3):
+            res = sample_processes_windows()
+            assert isinstance(res, list)
+            out.append(len(res))
+        return out
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(lambda _: worker(), range(4)))
+    assert len(results) == 4

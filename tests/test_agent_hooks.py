@@ -450,3 +450,12 @@ def test_antigravity_native_hooks_install_and_cli_emits_empty_json(tmp_path, cap
     assert inspect_antigravity_hooks(hooks_path) is False
     after = json.loads(hooks_path.read_text(encoding="utf-8"))
     assert "my-custom-hook" in after
+
+
+def test_antigravity_hook_cli_handles_none_stdout(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "stdout", None)
+    rc = handle_hook_cli(
+        ["--agent", "antigravity", "--event", "Stop", "--data-dir", str(tmp_path)],
+        stdin_text="{}",
+    )
+    assert rc == 0

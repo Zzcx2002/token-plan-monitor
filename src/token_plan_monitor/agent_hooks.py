@@ -655,11 +655,11 @@ def handle_hook_cli(
             logger.exception("Failed to write agent hook state")
     finally:
         # Antigravity hooks fail closed unless stdout emits valid JSON with exit 0.
-        if is_antigravity:
+        if is_antigravity and sys.stdout is not None:
             try:
                 sys.stdout.write("{}\n")
                 sys.stdout.flush()
-            except OSError:
+            except (OSError, AttributeError):
                 pass
     return 0
 

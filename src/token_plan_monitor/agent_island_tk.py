@@ -18,6 +18,7 @@ from .agent_presentation import (
     visible_hud_sessions,
 )
 from .ui_graphics import (
+    apply_window_effects,
     dpi_scale,
     hide_from_taskbar,
     install_window_effects,
@@ -150,10 +151,12 @@ class AgentIslandWindow:
     def set_theme(self, colors: Mapping[str, str]) -> None:
         self.colors = colors
         self.window.configure(background=colors["surface"])
+        self.window._material_surface = colors["surface"]
         if self._visible:
             self._redraw()
             radius = round((14 if self._expanded else 16) * self.scale)
-            install_window_effects(self.window, colors["surface"], radius)
+            apply_window_effects(self.window, colors["surface"])
+            set_rounded_region(self.window, radius)
 
     def update_state(
         self,

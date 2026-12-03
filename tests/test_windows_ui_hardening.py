@@ -1055,7 +1055,7 @@ def test_desktop_widget_and_agent_island_stay_out_of_taskbar(tmp_path):
     import tkinter as tk
     from token_plan_monitor.agent_activity import AgentActivitySnapshot, AgentSession
     from token_plan_monitor.agent_island_tk import AgentIslandWindow
-    from token_plan_monitor.appearance import LIGHT
+    from token_plan_monitor.appearance import DARK, LIGHT
     from token_plan_monitor.desktop_widget import DesktopWidget
     from token_plan_monitor.storage import Storage
 
@@ -1141,6 +1141,15 @@ def test_desktop_widget_and_agent_island_stay_out_of_taskbar(tmp_path):
         root.update()
         ai.window.focus_force()
         root.update()
+        assert_toolwindow(ai.window)
+
+        map_bind_before = ai.window.bind("<Map>")
+        ai.set_theme(DARK.colors)
+        root.update()
+        ai.set_theme(LIGHT.colors)
+        root.update()
+        assert ai.window._material_surface == LIGHT.colors["surface"]
+        assert ai.window.bind("<Map>") == map_bind_before
         assert_toolwindow(ai.window)
     finally:
         if ai is not None:

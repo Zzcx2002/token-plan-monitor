@@ -1454,6 +1454,21 @@ def _preserve_toolwindow_style(window: tk.Toplevel, hwnd_val: int) -> None:
         desired = (exstyle | _WS_EX_TOOLWINDOW) & ~_WS_EX_APPWINDOW
         if desired != exstyle:
             set_long(ctypes.c_void_p(hwnd), _GWL_EXSTYLE, desired)
+            try:
+                set_pos = user32.SetWindowPos
+                set_pos.argtypes = [
+                    ctypes.c_void_p,
+                    ctypes.c_void_p,
+                    ctypes.c_int,
+                    ctypes.c_int,
+                    ctypes.c_int,
+                    ctypes.c_int,
+                    ctypes.c_uint,
+                ]
+                set_pos.restype = ctypes.c_int
+                set_pos(ctypes.c_void_p(hwnd), None, 0, 0, 0, 0, 0x0037)
+            except (AttributeError, OSError):
+                pass
     except (AttributeError, OSError, tk.TclError):
         return
 
@@ -1506,6 +1521,7 @@ def apply_window_effects(window: tk.Toplevel, surface: str, *, glass: bool = Tru
             return result
         try:
             hwnd_val = hwnd_val or native_handle(window)
+            key = (hwnd_val, surface, glass, trans)
             hwnd = ctypes.c_void_p(hwnd_val)
             dwm = ctypes.windll.dwmapi
             dark = ctypes.c_uint32(int(sum(bytes.fromhex(surface[1:])) < 384))

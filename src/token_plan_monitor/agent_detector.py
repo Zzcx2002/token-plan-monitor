@@ -13,6 +13,7 @@ import logging
 import os
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime
@@ -123,24 +124,27 @@ class _WindowsCpuEstimator:
     """Computes per-PID CPU% from successive 100ns kernel+user time snapshots."""
 
     def __init__(self) -> None:
+        self._lock = threading.Lock()
         self._prev: dict[int, tuple[int, float]] = {}
 
     def update(self, pid: int, total_100ns: int, now_mono: float) -> float:
-        prev = self._prev.get(pid)
-        self._prev[pid] = (total_100ns, now_mono)
-        if prev is None:
-            return 0.0
-        prev_100ns, prev_mono = prev
-        delta_wall = now_mono - prev_mono
-        delta_cpu = (total_100ns - prev_100ns) / 10_000_000.0
-        if delta_wall <= 0.0 or delta_cpu < 0.0:
-            return 0.0
-        return (delta_cpu / delta_wall) * 100.0
+        with self._lock:
+            prev = self._prev.get(pid)
+            self._prev[pid] = (total_100ns, now_mono)
+            if prev is None:
+                return 0.0
+            prev_100ns, prev_mono = prev
+            delta_wall = now_mono - prev_mono
+            delta_cpu = (total_100ns - prev_100ns) / 10_000_000.0
+            if delta_wall <= 0.0 or delta_cpu < 0.0:
+                return 0.0
+            return (delta_cpu / delta_wall) * 100.0
 
     def prune(self, alive_pids: set[int]) -> None:
-        for pid in list(self._prev):
-            if pid not in alive_pids:
-                del self._prev[pid]
+        with self._lock:
+            for pid in list(self._prev):
+                if pid not in alive_pids:
+                    self._prev.pop(pid, None)
 
 
 _WINDOWS_CPU_ESTIMATOR = _WindowsCpuEstimator()
@@ -148,6 +152,74 @@ _CANDIDATE_WIN_EXES: frozenset[str] = frozenset(
     {name for entry in AGENT_CATALOG_BY_ID.values() for name in entry.process_names}
     | set(_INTERPRETER_NAMES)
 )
+_WIN32_API_LOCK = threading.Lock()
+_WIN32_APIS: tuple[Any, Any] | None = None
+
+
+class _UNICODE_STRING(ctypes.Structure):
+    _fields_ = [
+        ("Length", wintypes.USHORT),
+        ("MaximumLength", wintypes.USHORT),
+        ("Buffer", wintypes.LPWSTR),
+    ]
+
+
+class _PROCESSENTRY32W(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", wintypes.DWORD),
+        ("cntUsage", wintypes.DWORD),
+        ("th32ProcessID", wintypes.DWORD),
+        ("th32DefaultHeapID", ctypes.c_void_p),
+        ("th32ModuleID", wintypes.DWORD),
+        ("cntThreads", wintypes.DWORD),
+        ("th32ParentProcessID", wintypes.DWORD),
+        ("pcPriClassBase", wintypes.LONG),
+        ("dwFlags", wintypes.DWORD),
+        ("szExeFile", wintypes.WCHAR * 260),
+    ]
+
+
+def _get_win32_process_apis() -> tuple[Any, Any]:
+    """Initialize Win32 kernel32/ntdll process APIs once across all threads."""
+    global _WIN32_APIS
+    with _WIN32_API_LOCK:
+        if _WIN32_APIS is not None:
+            return _WIN32_APIS
+        kernel32 = ctypes.windll.kernel32
+        kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+        kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
+        kernel32.Process32FirstW.restype = wintypes.BOOL
+        kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
+        kernel32.Process32NextW.restype = wintypes.BOOL
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.GetProcessTimes.argtypes = [
+            wintypes.HANDLE,
+            ctypes.POINTER(wintypes.FILETIME),
+            ctypes.POINTER(wintypes.FILETIME),
+            ctypes.POINTER(wintypes.FILETIME),
+            ctypes.POINTER(wintypes.FILETIME),
+        ]
+        kernel32.GetProcessTimes.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+
+        ntdll = getattr(ctypes.windll, "ntdll", None)
+        if ntdll is not None:
+            try:
+                ntdll.NtQueryInformationProcess.argtypes = [
+                    wintypes.HANDLE,
+                    wintypes.ULONG,
+                    ctypes.c_void_p,
+                    wintypes.ULONG,
+                    ctypes.POINTER(wintypes.ULONG),
+                ]
+                ntdll.NtQueryInformationProcess.restype = wintypes.LONG
+            except Exception:
+                ntdll = None
+        _WIN32_APIS = (kernel32, ntdll)
+        return _WIN32_APIS
 
 
 def _read_windows_process_details(
@@ -162,13 +234,6 @@ def _read_windows_process_details(
     PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
     PROCESS_CMDLINE_INFO_CLASS = 60
     MAX_CMDLINE_BYTES = 32768
-
-    class _UNICODE_STRING(ctypes.Structure):
-        _fields_ = [
-            ("Length", wintypes.USHORT),
-            ("MaximumLength", wintypes.USHORT),
-            ("Buffer", wintypes.LPWSTR),
-        ]
 
     handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
     if not handle:
@@ -216,54 +281,7 @@ def sample_processes_windows() -> list[ProcessSample] | None:
 
     TH32CS_SNAPPROCESS = 0x00000002
     INVALID_HANDLE = wintypes.HANDLE(-1).value
-
-    class PROCESSENTRY32W(ctypes.Structure):
-        _fields_ = [
-            ("dwSize", wintypes.DWORD),
-            ("cntUsage", wintypes.DWORD),
-            ("th32ProcessID", wintypes.DWORD),
-            ("th32DefaultHeapID", ctypes.c_void_p),
-            ("th32ModuleID", wintypes.DWORD),
-            ("cntThreads", wintypes.DWORD),
-            ("th32ParentProcessID", wintypes.DWORD),
-            ("pcPriClassBase", wintypes.LONG),
-            ("dwFlags", wintypes.DWORD),
-            ("szExeFile", wintypes.WCHAR * 260),
-        ]
-
-    kernel32 = ctypes.windll.kernel32
-    kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
-    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
-    kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
-    kernel32.Process32FirstW.restype = wintypes.BOOL
-    kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
-    kernel32.Process32NextW.restype = wintypes.BOOL
-    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-    kernel32.OpenProcess.restype = wintypes.HANDLE
-    kernel32.GetProcessTimes.argtypes = [
-        wintypes.HANDLE,
-        ctypes.POINTER(wintypes.FILETIME),
-        ctypes.POINTER(wintypes.FILETIME),
-        ctypes.POINTER(wintypes.FILETIME),
-        ctypes.POINTER(wintypes.FILETIME),
-    ]
-    kernel32.GetProcessTimes.restype = wintypes.BOOL
-    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-    kernel32.CloseHandle.restype = wintypes.BOOL
-
-    ntdll = getattr(ctypes.windll, "ntdll", None)
-    if ntdll is not None:
-        try:
-            ntdll.NtQueryInformationProcess.argtypes = [
-                wintypes.HANDLE,
-                wintypes.ULONG,
-                ctypes.c_void_p,
-                wintypes.ULONG,
-                ctypes.POINTER(wintypes.ULONG),
-            ]
-            ntdll.NtQueryInformationProcess.restype = wintypes.LONG
-        except Exception:
-            ntdll = None
+    kernel32, ntdll = _get_win32_process_apis()
 
     handle = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
     if handle == INVALID_HANDLE:
@@ -274,8 +292,8 @@ def sample_processes_windows() -> list[ProcessSample] | None:
     alive_pids: set[int] = set()
     samples: list[ProcessSample] = []
     try:
-        entry = PROCESSENTRY32W()
-        entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+        entry = _PROCESSENTRY32W()
+        entry.dwSize = ctypes.sizeof(_PROCESSENTRY32W)
         ok = kernel32.Process32FirstW(handle, ctypes.byref(entry))
         while ok:
             pid = int(entry.th32ProcessID)
