@@ -180,6 +180,28 @@ def test_agent_island_pulse_updates_dot_without_full_redraw():
     assert configured[0][1] != LIGHT.colors["accent"]
 
 
+def test_agent_island_wave_bars_update_coords_without_full_redraw():
+    from token_plan_monitor.ui_tk.agent_island import AgentIslandWindow
+    from token_plan_monitor.core.appearance import LIGHT
+
+    island = AgentIslandWindow.__new__(AgentIslandWindow)
+    island._visible = True
+    island._closed = False
+    island.colors = LIGHT.colors
+    island._pulse_dots = []
+    island._wave_bars = [(10, 14.0, 16.0, 5.0, 0), (11, 18.0, 16.0, 5.0, 1), (12, 22.0, 16.0, 5.0, 2)]
+    coord_calls: list[tuple[int, float, float, float, float]] = []
+    island.canvas = SimpleNamespace(
+        coords=lambda item_id, x1, y1, x2, y2: coord_calls.append((item_id, x1, y1, x2, y2))
+    )
+    island._redraw = lambda: (_ for _ in ()).throw(AssertionError("_redraw must not run on wave pulse"))
+
+    island._on_pulse_frame(0.25)
+    assert len(coord_calls) == 3
+    assert [c[0] for c in coord_calls] == [10, 11, 12]
+    assert all(c[2] < 16.0 < c[4] for c in coord_calls)
+
+
 def test_fade_in_window_interpolates_cancels_and_respects_reduced_motion():
     class _FakeWin(_FakeWidget):
         def __init__(self):

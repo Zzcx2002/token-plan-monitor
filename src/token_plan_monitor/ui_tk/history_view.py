@@ -51,7 +51,7 @@ from .history_chart_view import HistoryChart
 from .history_metered import build_metered_table, rebuild_metered_document, render_metered_filters
 from .metered_views import MeteredChartCanvas, SegmentedPill
 from .tk_containers import ScrollableBody, SegmentedBar
-from .tk_widgets import HairlineSeam, RoundedPanel
+from .tk_widgets import RoundedPanel
 from .win32_display import dpi_scale, window_work_area
 from .win32_effects import (
     flush_view_layout,
@@ -214,14 +214,12 @@ class HistoryWindow:
         self.metered_metric_selector.current(METERED_METRIC_KEYS.index(self.metered_metric))
         self.metered_metric_selector.bind("<<ComboboxSelected>>", self._select_metered_metric)
 
-        HairlineSeam(parent, app.colors).pack(fill="x", pady=(app.px(8), 0))
         self.body = ScrollableBody(parent, app.colors)
         self.body.pack(fill="both", expand=True)
         self.doc = ttk.Frame(self.body.content)
         self.doc.pack(fill="x")
         self.body.canvas.bind("<Configure>", self._on_canvas_resize, add=True)
 
-        HairlineSeam(parent, app.colors).pack(fill="x")
         self.footer = ttk.Frame(
             parent,
             padding=(app.px(OUTER_PADDING), app.px(8), app.px(OUTER_PADDING), app.px(10)),

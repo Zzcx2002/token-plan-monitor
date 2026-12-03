@@ -6,28 +6,14 @@ from tkinter import ttk
 from typing import Any
 
 from ..core.appearance import (
-    DETAIL_RING_SIZE,
-    DETAIL_RING_STROKE,
     OUTER_PADDING,
-    POPUP_BAR_HEIGHT,
-    RING_DETAIL_INFO_GAP,
-    RING_DETAIL_INFO_MIN_WIDTH,
     RING_DETAIL_MAX_HEIGHT,
-    RING_DETAIL_PERIOD_WIDTH,
-    RING_DETAIL_ROW_HEIGHT,
-    RING_DETAIL_VALUE_WIDTH,
-    RING_GAP,
-    headroom_palette,
-    headroom_threshold_color,
 )
 from ..core.models import MonitorViewState
 from ..core.presentation import (
-    WINDOW_LABELS,
     QuotaReading,
     card_title,
-    detail_caption,
     display_remaining,
-    headroom_for_reading,
 )
 from ..providers import get_provider
 from . import motion as motion_tk
@@ -35,8 +21,9 @@ from .controller_base import UiController
 from .metered_views import SegmentedPill
 from .popup_agents import create_agent_panel, render_popup_agents
 from .popup_metered import render_popup_metered_inner
+from .popup_quota import create_quota_cards, layout_ring_grid, render_quota_window
 from .tk_containers import ScrollableBody, SegmentedBar, Tooltip
-from .tk_widgets import HairlineSeam, QuotaRing, RoundedPanel, RoundedProgress, StatusPill
+from .tk_widgets import RoundedPanel, StatusPill
 from .win32_display import dpi_scale, window_work_area
 from .win32_effects import (
     apply_window_effects,
@@ -44,7 +31,7 @@ from .win32_effects import (
     freeze_widget_redraw,
     install_window_effects,
 )
-from .window_chrome import WindowChrome
+from .window_chrome import ThemeIconButton, WindowChrome
 from .window_geometry import WindowGeometry
 
 POPUP_WIDTH = 440
@@ -98,7 +85,6 @@ class PopupController(UiController):
             variable=self._nav_var,
         )
         self.nav_segment.pack(anchor="w")
-        HairlineSeam(popup, self.colors).pack(fill="x")
 
         self._view_stack = ttk.Frame(popup)
         self._view_stack.pack(fill="both", expand=True)
@@ -113,8 +99,8 @@ class PopupController(UiController):
         self.popup_body.pack(fill="both", expand=True)
         container = self.popup_body.content
         header = popup._chrome.actions
-        self.theme_button = ttk.Button(
-            header, text="◐", style="Toolbar.TButton", width=2, command=self._show_theme_menu
+        self.theme_button = ThemeIconButton(
+            header, self._show_theme_menu, self.colors, mode=getattr(self, "theme_mode", "system")
         )
         self.theme_button.pack(side="left")
         self.popup_secondary_buttons = ()
@@ -152,7 +138,6 @@ class PopupController(UiController):
         self.metered_frame = ttk.Frame(self.content_frame)
         self._create_empty_panel(self.content_frame)
         self._create_agent_panel(self.content_frame)
-        HairlineSeam(self._overview_frame, self.colors).pack(fill="x")
         self.popup_footer = ttk.Frame(
             self._overview_frame, padding=(self.px(OUTER_PADDING), self.px(8), self.px(OUTER_PADDING), self.px(10))
         )
@@ -174,55 +159,14 @@ class PopupController(UiController):
             button.configure(style=f"{prefix}Secondary.TButton")
 
     def _create_quota_cards(self, parent: ttk.Frame) -> None:
-        self.quota_panel = RoundedPanel(
-            parent,
-            radius=14,
-            fill=self.colors["card"],
-            outline=self.colors["border"],
-            background=self.colors["surface"],
-            padding=(9, 4),
-        )
-        self.quota_panel.pack(fill="x")
-        self.row_seams: dict[str, HairlineSeam] = {}
-        for kind in WINDOW_LABELS:
-            self.row_seams[kind] = HairlineSeam(self.quota_panel.content, self.colors)
-            frame = ttk.Frame(self.quota_panel.content, style="Card.TFrame", padding=(self.px(8), self.px(5)))
-            frame.columnconfigure(2, weight=1)
-            period = ttk.Label(frame, text=WINDOW_LABELS[kind], style="Section.TLabel")
-            period.grid(row=0, column=0, sticky="w", padx=(0, self.px(12)))
-            ring = QuotaRing(frame, self.px(DETAIL_RING_SIZE), self.px(DETAIL_RING_STROKE), self.colors["card"])
-            ring.grid(row=0, column=1, padx=(0, self.px(RING_GAP)))
-            ring.grid_remove()
-            remaining = ttk.Label(frame, text="", style="Remaining.TLabel")
-            remaining.grid(row=0, column=2, sticky="w")
-            summary = ttk.Label(frame, text="", style="CardMuted.TLabel", wraplength=self.px(268), justify="left")
-            summary.grid(row=1, column=0, columnspan=4, sticky="w")
-            progress = RoundedProgress(
-                frame,
-                background=self.colors["card"],
-                trough=self.colors["trough"],
-                height=self.px(POPUP_BAR_HEIGHT),
-            )
-            progress.grid(row=2, column=0, columnspan=4, sticky="ew", pady=(self.px(4), 0))
-            widgets = {
-                "frame": frame,
-                "period": period,
-                "remaining": remaining,
-                "summary": summary,
-                "progress": progress,
-                "ring": ring,
-                "style": "default",
-            }
-            self.rows[kind] = widgets
-            frame.bind("<Configure>", lambda event, row=widgets: self._layout_ring_summary(row, event.width), add=True)
-        self._visible_quota_kinds = None
+        create_quota_cards(self, parent)
 
     def _create_empty_panel(self, parent: ttk.Frame) -> None:
         panel = RoundedPanel(
             parent,
             radius=14,
             fill=self.colors["card"],
-            outline=self.colors["border"],
+            outline=None,
             background=self.colors["surface"],
             padding=(12, 8),
         )
@@ -544,8 +488,13 @@ class PopupController(UiController):
         self.updated_label.config(text=display.updated)
         self.refresh_button.config(text=display.action, state="normal" if display.action_enabled else "disabled")
         unit = get_provider(state.provider).unit_label
+        use_rings = self.quota_style == "ring"
+        lowest_kind = (
+            min(display.readings, key=lambda r: display_remaining(r.window)).kind
+            if len(display.readings) > 1 else None
+        )
         for reading in display.readings:
-            self._render_window(self.rows[reading.kind], reading, unit)
+            self._render_window(self.rows[reading.kind], reading, unit, is_lowest=(reading.kind == lowest_kind))
         kinds = tuple(reading.kind for reading in display.readings)
         if not kinds:
             self._render_empty_state(state)
@@ -558,10 +507,23 @@ class PopupController(UiController):
                     seam.pack_forget()
                 for _kind, row in self.rows.items():
                     row["frame"].pack_forget()
-                for idx, kind in enumerate(kinds):
-                    if idx > 0 and kind in getattr(self, "row_seams", {}):
-                        self.row_seams[kind].pack(fill="x", padx=self.px(8), pady=self.px(2))
-                    self.rows[kind]["frame"].pack(fill="x")
+                    row["ring_tile"].grid_forget()
+                if use_rings:
+                    self.ring_grid_frame.pack(fill="x")
+                    for idx, kind in enumerate(kinds):
+                        self.ring_grid_frame.columnconfigure(idx, weight=1, uniform="ring")
+                        self.rows[kind]["ring_tile"].grid(
+                            row=0, column=idx, sticky="nsew",
+                            padx=(0 if idx == 0 else self.px(8), 0),
+                        )
+                    for col in range(len(kinds), len(self.rows)):
+                        self.ring_grid_frame.columnconfigure(col, weight=0, uniform="")
+                else:
+                    self.ring_grid_frame.pack_forget()
+                    for idx, kind in enumerate(kinds):
+                        if idx > 0 and kind in getattr(self, "row_seams", {}):
+                            self.row_seams[kind].pack(fill="x", padx=self.px(12), pady=self.px(2))
+                        self.rows[kind]["frame"].pack(fill="x")
             else:
                 self.quota_frame.pack_forget()
                 self.empty_frame.pack(fill="x")
@@ -583,101 +545,15 @@ class PopupController(UiController):
         self.empty_title_label.config(text=title)
         self.empty_text_label.config(text=text)
 
-    def _render_window(self, widgets: dict[str, Any], row: QuotaReading, unit: str) -> None:
-        from ..core.presentation import window_label
+    def _render_window(
+        self,
+        widgets: dict[str, Any],
+        row: QuotaReading,
+        unit: str,
+        *,
+        is_lowest: bool = False,
+    ) -> None:
+        render_quota_window(self, widgets, row, unit, is_lowest=is_lowest)
 
-        window = row.window
-        widgets["period"].config(text=window_label(window))
-        use_rings = self.quota_style == "ring"
-        prefix = "RingDetail." if use_rings else ""
-        if widgets["style"] != self.quota_style:
-            self._style_quota_row(widgets, prefix, use_rings)
-        style = {"warning": "WarningRemaining.TLabel", "error": "ErrorRemaining.TLabel"}
-        widgets["remaining"].configure(text=row.value, style=prefix + style.get(row.tone, "Remaining.TLabel"))
-        summary_style = {"warning": "CardWarning.TLabel", "error": "CardError.TLabel"}
-        tone_style = summary_style.get(row.tone, "CardWarning.TLabel" if row.forecast else "CardMuted.TLabel")
-        caption = detail_caption(row, unit)
-        if use_rings:
-            overview = "\n".join(filter(None, (caption, row.forecast)))
-        else:
-            overview = " · ".join(filter(None, (caption, row.forecast)))
-        widgets["summary"].configure(text=overview, style=prefix + tone_style)
-        if not use_rings:
-            if overview:
-                widgets["summary"].grid()
-            else:
-                widgets["summary"].grid_remove()
-        percent = display_remaining(window)
-        threshold = float(self._state.alert_threshold_percent)
-        headroom = headroom_for_reading(row, threshold)
-        start, end = headroom_palette(self.colors, headroom)
-        thresh_color = headroom_threshold_color(self.colors, percent, threshold)
-        if use_rings:
-            widgets["progress"].grid_remove()
-            widgets["ring"].set(
-                percent, self.colors["trough"], start,
-                end_color=end, threshold=threshold, show_ticks=False, show_tip=False,
-                depleted_track=self.colors.get("depleted_trough"),
-                tick_color=self.colors.get("headroom_tick"),
-                threshold_color=thresh_color,
-            )
-            widgets["ring"].grid()
-            self._layout_ring_summary(widgets, widgets["frame"].winfo_width())
-        else:
-            widgets["ring"].grid_remove()
-            widgets["progress"].set(
-                percent, end, start,
-                threshold=threshold, show_ticks=True, show_tip=True,
-                depleted_trough=self.colors.get("depleted_trough"),
-                tick_color=self.colors.get("headroom_tick"),
-                threshold_color=thresh_color,
-            )
-            widgets["progress"].grid()
-
-    def _style_quota_row(self, widgets: dict[str, Any], prefix: str, use_rings: bool) -> None:
-        widgets["style"] = self.quota_style
-        frame = widgets["frame"]
-        frame.configure(padding=(self.px(8), 0 if use_rings else self.px(4)))
-        frame.rowconfigure(0, minsize=self.px(RING_DETAIL_ROW_HEIGHT) if use_rings else 0)
-        frame.columnconfigure(0, minsize=self.px(RING_DETAIL_PERIOD_WIDTH + RING_GAP) if use_rings else 0)
-        frame.columnconfigure(
-            2,
-            weight=0 if use_rings else 1,
-            minsize=self.px(RING_DETAIL_VALUE_WIDTH) if use_rings else 0,
-        )
-        frame.columnconfigure(3, weight=int(use_rings))
-        widgets["period"].configure(style=f"{prefix}Section.TLabel")
-        widgets["period"].grid_configure(padx=(0, 0 if use_rings else self.px(12)))
-        summary = widgets["summary"]
-        summary._wrap_to_parent = not use_rings
-        if not use_rings:
-            summary.configure(wraplength=self.px(268))
-            summary.grid(row=1, column=0, columnspan=4, padx=0, sticky="w")
-
-    def _layout_ring_summary(self, widgets: dict[str, Any], width: int) -> None:
-        if widgets["style"] != "ring":
-            return
-        summary = widgets["summary"]
-        if not summary.cget("text"):
-            summary.grid_remove()
-            return
-        inner_width = width - 2 * self.px(8) if width > 1 else self.px(340)
-        leading = self.px(RING_DETAIL_PERIOD_WIDTH + RING_GAP)
-        fixed_width = (
-            leading + self.px(DETAIL_RING_SIZE) + self.px(RING_GAP) + self.px(RING_DETAIL_VALUE_WIDTH)
-        )
-        inline_width = inner_width - fixed_width - 2 * self.px(RING_DETAIL_INFO_GAP)
-        inline = inline_width >= self.px(RING_DETAIL_INFO_MIN_WIDTH)
-        wrap = inline_width if inline else max(self.px(40), inner_width - leading)
-        if int(summary.cget("wraplength")) != wrap:
-            summary.configure(wraplength=wrap)
-        row, column = (0, 3) if inline else (1, 1)
-        current = summary.grid_info()
-        if (current.get("row"), current.get("column")) != (row, column):
-            summary.grid(
-                row=row,
-                column=column,
-                columnspan=1 if inline else 3,
-                padx=self.px(RING_DETAIL_INFO_GAP) if inline else 0,
-                sticky="w",
-            )
+    def _layout_ring_grid(self, width: int) -> None:
+        layout_ring_grid(self, width)

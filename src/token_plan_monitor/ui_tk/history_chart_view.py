@@ -230,9 +230,10 @@ class HistoryChart(tk.Canvas):
             hide_from_taskbar(tip)
             tip.attributes("-topmost", True)
             tip.configure(background=c["card"])
+            border = c.get("border_subtle", c["border"])
             holder = tk.Frame(
                 tip, bg=c["card"], highlightthickness=1,
-                highlightbackground=c["border"], highlightcolor=c["border"],
+                highlightbackground=border, highlightcolor=border,
                 padx=8, pady=5,
             )
             holder.pack(fill="both", expand=True)

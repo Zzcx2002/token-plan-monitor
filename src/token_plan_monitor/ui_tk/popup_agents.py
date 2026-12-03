@@ -5,12 +5,15 @@ import tkinter as tk
 from tkinter import ttk
 from typing import Any
 
+from PIL import ImageTk
+
 from ..agent.presentation import (
     agent_summary_pill,
     format_session_meta,
     group_agent_sessions,
     subagent_display_role,
 )
+from .tk_icons import chevron_image, phase_icon_image, subagent_branch_image
 from .tk_widgets import RoundedPanel, StatusPill
 
 POPUP_WIDTH = 440
@@ -21,7 +24,7 @@ def create_agent_panel(app: Any, container: tk.Misc) -> None:
         container,
         radius=16,
         fill=app.colors["card"],
-        outline=app.colors["border"],
+        outline=None,
         background=app.colors["surface"],
         padding=(12, 10),
     )
@@ -70,6 +73,11 @@ def render_popup_agents(app: Any) -> None:
             ).pack(anchor="w")
         else:
             collapsed = getattr(app, "collapsed_agent_groups", set())
+            icon_refs: list[ImageTk.PhotoImage] = []
+            app._agent_panel_icons = icon_refs
+            chev_sz = max(10, app.px(11))
+            branch_sz = max(10, app.px(11))
+            dot_sz = max(8, app.px(9))
             for g in groups[:6]:
                 lead = g.parent if g.parent is not None else g.subagents[0]
                 is_orphan = g.parent is None
@@ -77,24 +85,56 @@ def render_popup_agents(app: Any) -> None:
                 is_collapsed = g.group_key in collapsed
 
                 row = ttk.Frame(rows_frame, style="Card.TFrame")
-                row.pack(fill="x", pady=(0, app.px(2)))
+                row.pack(fill="x", pady=(0, app.px(3)))
                 if has_subs:
-                    arrow = "▸" if is_collapsed else "▾"
-                    btn = tk.Label(
-                        row, text=f"{arrow} ", bg=app.colors["card"], fg=app.colors["muted"],
-                        font=(app.font_family, 9, "bold"), cursor="hand2",
+                    c_photo = ImageTk.PhotoImage(
+                        chevron_image("right" if is_collapsed else "down", chev_sz, app.colors["muted"], background=app.colors["card"]),
+                        master=row,
                     )
-                    btn.pack(side="left")
+                    icon_refs.append(c_photo)
+                    btn = tk.Label(row, image=c_photo, bg=app.colors["card"], cursor="hand2", borderwidth=0)
+                    btn.pack(side="left", padx=(0, app.px(4)))
                     btn.bind("<Button-1>", lambda _e, gk=g.group_key: app.toggle_agent_group_collapse(gk))
 
-                title = f"{lead.label} · ↳ {subagent_display_role(lead)}" if is_orphan else lead.label
-                ttk.Label(row, text=title, style="Card.TLabel").pack(side="left")
+                p_color = {
+                    "waiting_approval": app.colors["warning"],
+                    "running": app.colors["subagent"] if is_orphan else app.colors["accent"],
+                    "completed": app.colors["success"],
+                }.get(lead.phase, app.colors["muted"])
+                p_photo = ImageTk.PhotoImage(
+                    phase_icon_image(lead.phase, dot_sz, p_color, background=app.colors["card"]),
+                    master=row,
+                )
+                icon_refs.append(p_photo)
+                tk.Label(row, image=p_photo, bg=app.colors["card"], borderwidth=0).pack(side="left", padx=(0, app.px(5)))
+
+                if is_orphan:
+                    ttk.Label(row, text=lead.label, style="Card.TLabel").pack(side="left")
+                    b_photo = ImageTk.PhotoImage(
+                        subagent_branch_image(branch_sz, app.colors["subagent"], background=app.colors["card"]),
+                        master=row,
+                    )
+                    icon_refs.append(b_photo)
+                    tk.Label(row, image=b_photo, bg=app.colors["card"], borderwidth=0).pack(side="left", padx=(app.px(4), app.px(2)))
+                    ttk.Label(row, text=subagent_display_role(lead), style="CardSubagent.TLabel").pack(side="left")
+                else:
+                    ttk.Label(row, text=lead.label, style="Card.TLabel").pack(side="left")
                 if has_subs:
+                    sub_badge = tk.Frame(row, bg=app.colors["subagent_surface"], borderwidth=0, highlightthickness=0)
+                    sub_badge.pack(side="left", padx=(app.px(6), 0))
+                    b_photo = ImageTk.PhotoImage(
+                        subagent_branch_image(branch_sz, app.colors["subagent"], background=app.colors["subagent_surface"]),
+                        master=sub_badge,
+                    )
+                    icon_refs.append(b_photo)
+                    tk.Label(sub_badge, image=b_photo, bg=app.colors["subagent_surface"], borderwidth=0).pack(
+                        side="left", padx=(app.px(4), app.px(1)), pady=1
+                    )
                     tk.Label(
-                        row, text=f"↳{len(g.subagents)}",
+                        sub_badge, text=f"{len(g.subagents)}",
                         bg=app.colors["subagent_surface"], fg=app.colors["subagent"],
-                        font=(app.font_family, 8, "bold"), padx=app.px(5), pady=1,
-                    ).pack(side="left", padx=(app.px(5), 0))
+                        font=(app.font_family, 8, "bold"), padx=app.px(3), pady=1,
+                    ).pack(side="left")
                 meta_txt = format_session_meta(lead, include_source=False)
                 ttk.Label(
                     row, text=f"  {meta_txt}", style="CardMuted.TLabel",

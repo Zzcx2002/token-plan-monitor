@@ -46,8 +46,8 @@ def _render_rounded_direct(width: int, height: int, radius: int, fill: str,
                                                outline=outline, width=scale)
     if shadow:
         under = Image.new("RGBA", size)
-        ImageDraw.Draw(under).rounded_rectangle((box[0], box[1] + 2 * scale, box[2], box[3] + 2 * scale),
-                                               radius=radius * scale, fill=(0, 0, 0, 16))
+        ImageDraw.Draw(under).rounded_rectangle((box[0], box[1] + round(1.5 * scale), box[2], box[3] + round(1.5 * scale)),
+                                               radius=radius * scale, fill=(0, 0, 0, 12))
         under = under.filter(ImageFilter.GaussianBlur(3 * scale))
         under.alpha_composite(image)
         image = under
@@ -164,8 +164,10 @@ def quota_ring_image(diameter: int, stroke: int, remaining: float, track: str,
     inset = scale
     box = (inset, inset, size - inset - 1, size - inset - 1)
     cx = (size - 1) / 2.0
-    radius = (size - 2 * inset - 1) / 2.0
+    outer_r = (size - 2 * inset - 1) / 2.0
     stroke_px = stroke * scale
+    mid_r = outer_r - stroke_px / 2.0
+    cap_r = stroke_px / 2.0
     image = Image.new("RGBA", (size, size))
     draw = ImageDraw.Draw(image)
     clamped = min(100.0, max(0.0, remaining))
@@ -174,25 +176,21 @@ def quota_ring_image(diameter: int, stroke: int, remaining: float, track: str,
 
     if show_ticks and diameter >= 40:
         tick_rgb = tick_color or mix_color(active_track, "#808590", 0.35)
-        inner_r = radius - stroke_px / 2.0
-        outer_r = radius + stroke_px / 2.0
+        dot_r = max(1.0, stroke_px * 0.14)
         for frac in (0.0, 0.25, 0.50, 0.75):
             rad = radians(-90.0 + frac * 360.0)
-            draw.line(
-                (cx + inner_r * cos(rad), cx + inner_r * sin(rad),
-                 cx + outer_r * cos(rad), cx + outer_r * sin(rad)),
-                fill=tick_rgb,
-                width=max(1, scale),
-            )
+            tx = cx + mid_r * cos(rad)
+            ty = cx + mid_r * sin(rad)
+            draw.ellipse((tx - dot_r, ty - dot_r, tx + dot_r, ty + dot_r), fill=tick_rgb)
 
     if clamped >= 100.0 and (end_color is None or end_color == color):
         draw.ellipse(box, outline=color, width=stroke_px)
     elif clamped > 0.0:
+        total_deg = clamped * 3.6
         if end_color is None or end_color == color:
-            draw.arc(box, -90.0, -90.0 + clamped * 3.6, fill=color, width=stroke_px)
+            draw.arc(box, -90.0, -90.0 + total_deg, fill=color, width=stroke_px)
         else:
-            steps = max(8, min(36, round(clamped * 0.36)))
-            total_deg = clamped * 3.6
+            steps = max(12, min(48, round(clamped * 0.48)))
             for idx in range(steps):
                 t0 = idx / steps
                 t1 = (idx + 1) / steps
@@ -200,25 +198,33 @@ def quota_ring_image(diameter: int, stroke: int, remaining: float, track: str,
                 a1 = -90.0 + min(total_deg, t1 * total_deg + 1.0)
                 seg_color = mix_color(color, end_color, (t0 + t1) * 0.5)
                 draw.arc(box, a0, a1, fill=seg_color, width=stroke_px)
+        if clamped < 100.0:
+            s_rad = radians(-90.0)
+            sx, sy = cx + mid_r * cos(s_rad), cx + mid_r * sin(s_rad)
+            draw.ellipse((sx - cap_r, sy - cap_r, sx + cap_r, sy + cap_r), fill=color)
+            e_rad = radians(-90.0 + total_deg)
+            ex, ey = cx + mid_r * cos(e_rad), cx + mid_r * sin(e_rad)
+            draw.ellipse((ex - cap_r, ey - cap_r, ex + cap_r, ey + cap_r), fill=end_color or color)
         if show_tip and diameter >= 40 and clamped < 100.0:
-            tip_rad = radians(-90.0 + clamped * 3.6)
-            tx = cx + radius * cos(tip_rad)
-            ty = cx + radius * sin(tip_rad)
-            bead_r = max(2.0, stroke_px * 0.42)
-            tip_fill = mix_color(end_color or color, "#FFFFFF", 0.68)
+            tip_rad = radians(-90.0 + total_deg)
+            tx = cx + mid_r * cos(tip_rad)
+            ty = cx + mid_r * sin(tip_rad)
+            bead_r = max(1.5, stroke_px * 0.24)
+            tip_fill = mix_color(end_color or color, "#FFFFFF", 0.55)
             draw.ellipse((tx - bead_r, ty - bead_r, tx + bead_r, ty + bead_r), fill=tip_fill)
 
     if threshold is not None and 0.0 < threshold < 100.0 and diameter >= 40:
         rad = radians(-90.0 + threshold * 3.6)
-        inner_r = radius - stroke_px * 0.65
-        outer_r = radius + stroke_px * 0.65
+        inner_r = mid_r - stroke_px * 0.52
+        outer_t_r = mid_r + stroke_px * 0.52
         t_color = threshold_color or "#F59E0B"
-        draw.line(
-            (cx + inner_r * cos(rad), cx + inner_r * sin(rad),
-             cx + outer_r * cos(rad), cx + outer_r * sin(rad)),
-            fill=t_color,
-            width=max(2, round(1.5 * scale)),
-        )
+        p1 = (cx + inner_r * cos(rad), cx + inner_r * sin(rad))
+        p2 = (cx + outer_t_r * cos(rad), cx + outer_t_r * sin(rad))
+        tw = max(2, round(1.3 * scale))
+        draw.line([p1, p2], fill=t_color, width=tw)
+        tr = tw / 2.0
+        for px, py in (p1, p2):
+            draw.ellipse((px - tr, py - tr, px + tr, py + tr), fill=t_color)
     return image.resize((diameter, diameter), Image.Resampling.LANCZOS)
 
 

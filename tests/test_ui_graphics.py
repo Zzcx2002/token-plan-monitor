@@ -402,3 +402,85 @@ def test_overlay_windows_preserve_toolwindow_across_effects_and_popup_keeps_task
                 except tk.TclError:
                     pass
         root.destroy()
+
+
+def test_tk_icons_render_exact_sizes_and_transparency():
+    from token_plan_monitor.ui_tk import tk_icons
+
+    checks = (
+        tk_icons.refresh_icon_image(14, "#007AFF"),
+        tk_icons.spinner_frame_image(14, "#007AFF", "#E5E8EE", 48),
+        tk_icons.theme_icon_image("light", 16, "#191B20"),
+        tk_icons.theme_icon_image("dark", 16, "#191B20"),
+        tk_icons.theme_icon_image("system", 16, "#191B20"),
+        tk_icons.phase_icon_image("waiting_approval", 12, "#B85A00"),
+        tk_icons.phase_icon_image("completed", 12, "#248A3D"),
+        tk_icons.phase_icon_image("idle", 12, "#646975"),
+        tk_icons.subagent_branch_image(11, "#6129A8"),
+        tk_icons.chevron_image("right", 11, "#646975"),
+        tk_icons.chevron_image("down", 11, "#646975"),
+        tk_icons.chrome_glyph_image("close", 28, "#FFFFFF", hover_fill="#C92A39"),
+        tk_icons.chrome_glyph_image("minimize", 28, "#191B20"),
+        tk_icons.chrome_glyph_image("maximize", 28, "#191B20"),
+        tk_icons.chrome_glyph_image("restore", 28, "#191B20"),
+        tk_icons.dot_image(6, "#248A3D"),
+    )
+    expected_sizes = (14, 14, 16, 16, 16, 12, 12, 12, 11, 11, 11, 28, 28, 28, 28, 6)
+    for img, dim in zip(checks, expected_sizes):
+        assert img.size == (dim, dim)
+        assert img.mode == "RGBA"
+        assert img.getbbox() is not None
+        assert img.getpixel((0, 0))[3] == 0
+
+
+def test_quota_card_ring_layout_avoids_agent_strip_and_updates_spinner_in_place():
+    from datetime import UTC, datetime
+    from token_plan_monitor.agent.activity import AgentActivitySnapshot, AgentSession
+    from token_plan_monitor.core.appearance import LIGHT
+    from token_plan_monitor.core.models import MonitorViewState, QuotaWindow, UsageSnapshot
+    from token_plan_monitor.core.presentation import quota_display
+    from token_plan_monitor.ui_tk.quota_card import QuotaCard
+
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        card = QuotaCard(root, LIGHT.colors, "Segoe UI", quota_style="ring")
+        card.configure(width=380, height=196)
+        card.winfo_width = lambda: 380
+        card.winfo_height = lambda: 196
+        state = MonitorViewState(
+            status="ok",
+            is_refreshing=True,
+            snapshot=UsageSnapshot(
+                "agent_plan",
+                datetime.now(UTC),
+                (
+                    QuotaWindow("five_hour", 20.0),
+                    QuotaWindow("weekly", 45.0),
+                    QuotaWindow("monthly", 60.0),
+                ),
+            ),
+        )
+        snap = AgentActivitySnapshot(
+            sessions=(AgentSession(session_key="s1", agent_id="codex", source="hook", label="Codex", phase="running", detail="editing"),),
+        )
+        card.render(state, quota_display(state), agent_snapshot=snap, show_agents=True)
+        root.update_idletasks()
+        ring_bbox = card.bbox("quota-ring")
+        assert ring_bbox is not None
+        assert ring_bbox[3] < 196 - 30
+
+        draw_calls = 0
+        orig_draw = card.draw
+
+        def _count_draw():
+            nonlocal draw_calls
+            draw_calls += 1
+            orig_draw()
+
+        card.draw = _count_draw
+        card.phase = 72
+        card.update_spinner_frame()
+        assert draw_calls == 0
+    finally:
+        root.destroy()

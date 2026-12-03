@@ -264,13 +264,13 @@ class DesktopWidget:
             return
         try:
             if self.window.winfo_viewable():
-                self.card.phase = (self.card.phase - 30) % 360
-                self.card.draw()
+                self.card.phase = (self.card.phase + 24) % 360
+                self.card.update_spinner_frame()
         except Exception:
             logger.exception("Desktop widget spinner tick failed")
         finally:
             if not self._closed and self._state.is_refreshing and self.visible and not motion_tk.prefers_reduced_motion():
-                self._spinner_after = self.root.after(90, self._spin)
+                self._spinner_after = self.root.after(50, self._spin)
 
     def _fit_to_content(self) -> None:
         if self._closed or self.geometry.initialized:
@@ -378,7 +378,7 @@ class DesktopWidget:
                 hover,
                 radius=13,
                 fill=self.colors["card"],
-                outline=self.colors["border"],
+                outline=None,
                 background=self.colors["card"],
                 padding=(10, 7),
             )

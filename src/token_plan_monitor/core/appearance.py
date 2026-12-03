@@ -50,10 +50,10 @@ class Theme:
 
 
 LIGHT = Theme("light", MappingProxyType({
-    "surface": "#F4F5F7", "card": "#FFFFFF", "border": "#E2E5EB",
-    "seam": "#E3E5EB", "field": "#F7F8FA", "field_outline": "#C5CAD3",
-    "well_inset": "#EEF1F5", "hud_slot": "#F6F8FB", "hud_slot_active": "#FFFFFF",
-    "island_surface": "#FAFAFC", "island_border": "#D6DAE2",
+    "surface": "#F2F4F7", "card": "#FFFFFF", "border": "#E2E5EB", "border_subtle": "#EAEDF2",
+    "seam": "#EBEEF3", "field": "#F6F8FB", "field_outline": "#D5DAE3",
+    "well_inset": "#ECEFF4", "hud_slot": "#F5F7FA", "hud_slot_active": "#EEF4FC",
+    "island_surface": "#FBFBFE", "island_border": "#E6E9F0",
     "text": "#191B20", "muted": "#646975", "accent": "#007AFF",
     "accent_active": "#0062CC", "accent_start": "#55B2FF",
     "button_top": "#0073E6", "button_hover": "#006BDA", "button_bottom": "#0067D6",
@@ -84,10 +84,10 @@ LIGHT = Theme("light", MappingProxyType({
 }), 0.14)
 
 DARK = Theme("dark", MappingProxyType({
-    "surface": "#18191D", "card": "#24262B", "border": "#383C44",
-    "seam": "#333741", "field": "#1B1D22", "field_outline": "#474C57",
-    "well_inset": "#1D1F24", "hud_slot": "#2C2F37", "hud_slot_active": "#333742",
-    "island_surface": "#202228", "island_border": "#3E434E",
+    "surface": "#16171B", "card": "#212329", "border": "#343842", "border_subtle": "#2D3039",
+    "seam": "#292C35", "field": "#1A1C22", "field_outline": "#3A3F4B",
+    "well_inset": "#1B1D23", "hud_slot": "#282B33", "hud_slot_active": "#2E3340",
+    "island_surface": "#1E2027", "island_border": "#2E323D",
     "text": "#F2F3F5", "muted": "#ADB2BD", "accent": "#409CFF",
     "accent_active": "#2584E6", "accent_start": "#70BEFF",
     "button_top": "#006CE0", "button_hover": "#0062CC", "button_bottom": "#005EC4",
@@ -146,6 +146,10 @@ CARD_RING_SIZE = 66
 CARD_RING_STROKE = 4
 DETAIL_RING_SIZE = 24
 DETAIL_RING_STROKE = 3
+POPUP_RING_SIZE = 82
+POPUP_RING_STROKE = 6
+POPUP_RING_COMPACT_SIZE = 64
+POPUP_RING_COMPACT_STROKE = 5
 RING_CARD_MARGIN = 16
 RING_CARD_HEADER_CENTER = 20
 RING_CARD_FOOTER_INSET = 8

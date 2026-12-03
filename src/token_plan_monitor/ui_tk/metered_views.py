@@ -149,7 +149,7 @@ class SegmentedPill(tk.Canvas):
             focused = str(self.focus_get()) == str(self)
         except tk.TclError:
             pass
-        focus_outline = c["focus"] if focused else c["border"]
+        focus_outline = c["focus"] if focused else None
         bg = c.get(self._bg_key, c["surface"])
         trough_fill = c.get("well_inset", c["trough"]) if self._bg_key == "card" else c["trough"]
         trough_key = (w, h, trough_fill, focus_outline, bg)
@@ -161,9 +161,9 @@ class SegmentedPill(tk.Canvas):
         sx1 = pad + self._thumb_pos * seg_w
         thumb_w = max(6, round(seg_w))
         thumb_h = max(6, h - 2 * pad)
-        thumb_key = (thumb_w, thumb_h, c["card"], c["border"])
+        thumb_key = (thumb_w, thumb_h, c["card"], None)
         if thumb_key != self._thumb_cache_key or self._thumb_photo is None:
-            self._thumb_photo = pill_photo(thumb_w, thumb_h, fill=c["card"], outline=c["border"], background=None)
+            self._thumb_photo = pill_photo(thumb_w, thumb_h, fill=c["card"], outline=None, background=None)
             self._thumb_cache_key = thumb_key
 
         if self._trough_item is None or self._thumb_item is None or len(self._label_items) != len(self.labels):
@@ -285,7 +285,7 @@ class StackedBreakdownBar(tk.Canvas):
             win.attributes("-topmost", True)
             holder = tk.Frame(
                 win, bg=c["card"],
-                highlightbackground=c["border"], highlightthickness=1, borderwidth=0,
+                highlightbackground=c.get("border_subtle", c["border"]), highlightthickness=1, borderwidth=0,
             )
             holder.pack(fill="both", expand=True)
             lbl = tk.Label(
@@ -509,13 +509,13 @@ class MeteredChartCanvas(tk.Canvas):
             hide_from_taskbar(win)
             win.attributes("-topmost", True)
             holder = tk.Frame(win, bg=c["card"], padx=round(8 * self.scale), pady=round(6 * self.scale),
-                              highlightthickness=1, highlightbackground=c["border"])
+                              highlightthickness=1, highlightbackground=c.get("border_subtle", c["border"]))
             holder.pack()
             self._tooltip = win
             self._tooltip_holder = holder
             self._tooltip_labels = []
         assert self._tooltip_holder is not None
-        self._tooltip_holder.configure(bg=c["card"], highlightbackground=c["border"])
+        self._tooltip_holder.configure(bg=c["card"], highlightbackground=c.get("border_subtle", c["border"]))
         while len(self._tooltip_labels) < len(lines):
             lbl = tk.Label(self._tooltip_holder, font=self.caption_font, bg=c["card"], fg=c["text"], anchor="w")
             lbl.pack(anchor="w")

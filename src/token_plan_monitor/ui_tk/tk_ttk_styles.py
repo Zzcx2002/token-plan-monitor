@@ -31,10 +31,10 @@ def configure_rounded_buttons(style: ttk.Style, theme: Theme = LIGHT) -> None:
                                 "pressed":"button_pressed","disabled":"button_disabled"}[state]]
                     bottom=colors["button_bottom"] if state in ("normal","focus","active") else top
                 else:
-                    top=bottom=colors[{"normal":"card","focus":"card","active":"hover",
+                    top=bottom=colors[{"normal":"well_inset","focus":"well_inset","active":"hover",
                                        "pressed":"pressed","disabled":"surface"}[state]]
                 images.append(rounded_photo(px(88),px(height),radius=px(8),fill=top,end_fill=bottom,
-                    outline=colors["focus"] if state=="focus" else (colors["border"] if not name.endswith("Primary") and state in ("normal", "active") else None),
+                    outline=colors["focus"] if state=="focus" else None,
                     background=colors["surface"],shadow=False))
             style.element_create(element,"image",images[0],("disabled",images[1]),
                                  ("pressed",images[2]),("active",images[3]),("focus",images[4]),
@@ -50,7 +50,7 @@ def configure_rounded_buttons(style: ttk.Style, theme: Theme = LIGHT) -> None:
     entry=f"Mac{tag}.entry"
     if entry not in style.element_names():
         field_bg = colors.get("field", colors["hover"])
-        field_outline = colors.get("field_outline", colors["border"])
+        field_outline = colors.get("border_subtle", colors.get("field_outline", colors["border"]))
         images=[rounded_photo(px(80),px(32),radius=px(7),fill=field_bg,
                               outline=field_outline if key=="border" else colors[key],
                               background=colors["card"]) for key in ("border","focus","error")]

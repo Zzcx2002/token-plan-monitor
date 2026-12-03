@@ -10,6 +10,10 @@ from ctypes import wintypes as wt
 from .win32_display import (
     MONITORINFO as _MONITORINFO,
 )
+from PIL import ImageTk
+
+from .tk_icons import chrome_glyph_image, theme_icon_image
+from .tk_surfaces import pill_photo
 from .win32_display import (
     dpi_scale,
     native_handle,
@@ -99,24 +103,82 @@ class ChromeButton(tk.Canvas):
         self.delete("all")
         active = self.hover or self.focused or self.pressed
         color = "#FFFFFF" if self.icon == "close" and active else c["text"]
-        if active:
-            fill = c["error"] if self.icon == "close" else c["pressed" if self.pressed else "hover"]
-            self.create_oval(2*s, 2*s, 26*s, 26*s, fill=fill, outline="")
-        def line(*points: float) -> None:
-            self.create_line(*(p*s for p in points), fill=color, width=max(1, round(s)), capstyle="round")
-        if self.icon == "close":
-            line(10, 10, 18, 18)
-            line(18, 10, 10, 18)
-        elif self.icon == "minimize":
-            line(9, 14, 19, 14)
-        else:
-            if self.icon == "restore":
-                line(12, 9, 19, 9, 19, 16)
-            self.create_rectangle(9*s, 11*s if self.icon == "restore" else 9*s,
-                                  17*s if self.icon == "restore" else 19*s, 19*s,
-                                  outline=color, width=max(1, round(s)))
+        fill = (c["error"] if self.icon == "close" else c["pressed" if self.pressed else "hover"]) if active else None
+        sz = max(16, round(28 * s))
+        img = chrome_glyph_image(self.icon, sz, color, hover_fill=fill, background=c["surface"])
+        self._photo = ImageTk.PhotoImage(img, master=self)
+        self.create_image(0, 0, image=self._photo, anchor="nw")
         if self.focused:
-            self.create_line(10*s, 25*s, 18*s, 25*s, fill=c["focus"], width=max(1, round(2*s)))
+            self.create_line(10 * s, 25 * s, 18 * s, 25 * s, fill=c["focus"], width=max(1, round(2 * s)))
+
+
+class ThemeIconButton(tk.Canvas):
+    """Anti-aliased 28x28 vector theme switcher button matching WindowChrome."""
+
+    def __init__(
+        self,
+        master: tk.Misc,
+        command: Callable[[], None],
+        colors: Mapping[str, str],
+        mode: str = "system",
+    ) -> None:
+        self.command, self.colors, self.mode = command, colors, mode
+        self.hover = self.focused = self.pressed = False
+        self.scale = dpi_scale(master)
+        self._bg_photo: ImageTk.PhotoImage | None = None
+        self._icon_photo: ImageTk.PhotoImage | None = None
+        sz = round(28 * self.scale)
+        super().__init__(
+            master, width=sz, height=sz,
+            highlightthickness=0, borderwidth=0, takefocus=True,
+            background=colors["surface"], cursor="hand2",
+        )
+        self.bind("<Enter>", lambda e: self._state("hover", True))
+        self.bind("<Leave>", lambda e: self._state("hover", False))
+        self.bind("<FocusIn>", lambda e: self._state("focused", True))
+        self.bind("<FocusOut>", lambda e: self._state("focused", False))
+        self.bind("<ButtonPress-1>", lambda e: self._state("pressed", True))
+        self.bind("<ButtonRelease-1>", self._release)
+        self.bind("<Return>", lambda e: self.command())
+        self.bind("<space>", lambda e: self.command())
+        self.draw()
+
+    def _state(self, name: str, value: bool) -> None:
+        setattr(self, name, value)
+        self.draw()
+
+    def _release(self, event: tk.Event) -> None:
+        self.pressed = False
+        self.draw()
+        if 0 <= event.x < self.winfo_width() and 0 <= event.y < self.winfo_height():
+            self.command()
+
+    def set_mode(self, mode: str) -> None:
+        if mode != self.mode:
+            self.mode = mode
+            self.draw()
+
+    def set_theme(self, colors: Mapping[str, str]) -> None:
+        self.colors = colors
+        self.draw()
+
+    def draw(self) -> None:
+        c, s = self.colors, self.scale
+        self.configure(background=c["surface"])
+        self.delete("all")
+        sz = max(16, round(28 * s))
+        active = self.hover or self.focused or self.pressed
+        if active:
+            fill = c["pressed"] if self.pressed else c["hover"]
+            disc = max(14, round(24 * s))
+            self._bg_photo = pill_photo(disc, disc, fill=fill, background=c["surface"])
+            self.create_image(sz / 2, sz / 2, image=self._bg_photo, anchor="center")
+        icon_sz = max(12, round(15 * s))
+        img = theme_icon_image(self.mode, icon_sz, c["text"])
+        self._icon_photo = ImageTk.PhotoImage(img, master=self)
+        self.create_image(sz / 2, sz / 2, image=self._icon_photo, anchor="center")
+        if self.focused:
+            self.create_line(10 * s, 25 * s, 18 * s, 25 * s, fill=c["focus"], width=max(1, round(2 * s)))
 
 
 class WindowChrome:

@@ -306,6 +306,9 @@ class ThemeController(UiController):
                 self.desktop_widget.set_theme(self.colors, self.theme.shadow_opacity)
             if getattr(self, "agent_island", None) is not None:
                 self.agent_island.set_theme(self.colors)
+            if getattr(self, "theme_button", None) is not None and hasattr(self.theme_button, "set_mode"):
+                self.theme_button.set_mode(self.theme_mode)
+                self.theme_button.set_theme(self.colors)
             self._render_state(self._state)
             if freeze_target is not None:
                 flush_view_layout(freeze_target)
@@ -317,6 +320,7 @@ class ThemeController(UiController):
         if self.desktop_widget is not None:
             self.desktop_widget.set_quota_style(style)
         if self.popup is not None:
+            self._visible_quota_kinds = None
             self._style_popup()
             self._render_popup()
 

@@ -196,7 +196,7 @@ class SegmentedBar(tk.Canvas):
             focused = str(self.focus_get()) == str(self)
         except tk.TclError:
             pass
-        outline = c["focus"] if focused else c["border"]
+        outline = c["focus"] if focused else None
         radius = round((10 if self._variant == "nav" else 8) * s)
         trough_fill = c.get("well_inset", c["trough"]) if self._bg_key == "card" else c["trough"]
         trough_key = (w, h, trough_fill, outline, bg, radius)
@@ -210,10 +210,10 @@ class SegmentedBar(tk.Canvas):
         thumb_w = max(8, round(seg_w))
         thumb_h = max(8, h - 2 * pad)
         thumb_r = max(4, radius - pad)
-        thumb_key = (thumb_w, thumb_h, c["card"], c["border"], thumb_r)
+        thumb_key = (thumb_w, thumb_h, c["card"], None, thumb_r)
         if thumb_key != self._thumb_cache_key or self._thumb_photo is None:
             self._thumb_photo = pill_photo(
-                thumb_w, thumb_h, fill=c["card"], outline=c["border"], background=None, radius=thumb_r,
+                thumb_w, thumb_h, fill=c["card"], outline=None, background=None, radius=thumb_r,
             )
             self._thumb_cache_key = thumb_key
 
@@ -267,7 +267,7 @@ class Tooltip:
         self.window.configure(background=c["card"])
         holder = tk.Frame(
             self.window, bg=c["card"],
-            highlightbackground=c["border"], highlightthickness=1, borderwidth=0,
+            highlightbackground=c.get("border_subtle", c["border"]), highlightthickness=1, borderwidth=0,
         )
         holder.pack(fill="both", expand=True)
         tk.Label(holder,text=self.text,bg=c["card"],fg=c["text"],padx=10,pady=6).pack()

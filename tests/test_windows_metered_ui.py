@@ -402,8 +402,9 @@ def test_agent_island_symmetric_morph_and_subagent_hierarchy(tk_root: tk.Tk, mon
         # Explicit dimensions passed to set_rounded_region on last frame
         assert region_calls[-1][0] == geoms[-1][0]
         assert region_calls[-1][1] == geoms[-1][1]
-        # Active header + parent + nested sub + orphan subagent dots are all tracked
-        assert len(island._pulse_dots) == 4
+        # 2 running indicators (3 wave bars each = 6) + 2 waiting_approval phase icons
+        assert len(island._wave_bars) == 6
+        assert len(island._icon_images) >= 2
         assert "details" in island._action_rects
         assert "settings" in island._action_rects
     finally:

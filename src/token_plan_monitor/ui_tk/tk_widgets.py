@@ -8,7 +8,9 @@ from typing import Any
 
 from PIL import ImageTk
 
+from ..core.appearance import installed_fonts
 from . import motion as motion_tk
+from .tk_icons import dot_image
 from .tk_surfaces import (
     mix_color,
     pill_photo,
@@ -19,18 +21,113 @@ from .tk_surfaces import (
 from .win32_display import dpi_scale
 
 
-class QuotaRing(tk.Label):
-    def __init__(self, master: tk.Misc, diameter: int, stroke: int, background: str):
-        super().__init__(master, background=background, borderwidth=0, highlightthickness=0,
-                         padx=0, pady=0)
+class QuotaRing(tk.Canvas):
+    def __init__(
+        self,
+        master: tk.Misc,
+        diameter: int,
+        stroke: int,
+        background: str,
+        *,
+        bg_key: str = "card",
+        value_font: tkfont.Font | None = None,
+        unit_font: tkfont.Font | None = None,
+    ):
+        super().__init__(
+            master,
+            width=diameter,
+            height=diameter,
+            background=background,
+            borderwidth=0,
+            highlightthickness=0,
+        )
         self.diameter, self.stroke = diameter, stroke
+        self._bg_key = bg_key
         self._ring_image = None
         self._photo = None
+        self._ring_item: int | None = None
+        self._value_text: str | None = None
+        self._value_color: str | None = None
+        self._unit_color: str | None = None
+        self._value_font = value_font
+        self._unit_font = unit_font
+        self._value_item: int | None = None
+        self._unit_item: int | None = None
         self._has_value = False
         self._render_args: tuple[Any, ...] | None = None
         self._animator = motion_tk.ValueAnimator(
             self, self._on_anim_frame, duration_ms=motion_tk.DUR_DATA, easing=motion_tk.ease_enter
         )
+
+    def _ensure_value_fonts(self) -> tuple[tkfont.Font, tkfont.Font]:
+        if self._value_font is None or self._unit_font is None:
+            latin = installed_fonts(tkfont.families(self))[1]
+            v_px = max(10, round(self.diameter * 0.22))
+            u_px = max(8, round(self.diameter * 0.145))
+            self._value_font = tkfont.Font(root=self, family=latin, size=-v_px, weight="bold")
+            self._unit_font = tkfont.Font(root=self, family=latin, size=-u_px, weight="bold")
+        return self._value_font, self._unit_font
+
+    def resize(self, diameter: int, stroke: int) -> None:
+        if diameter == self.diameter and stroke == self.stroke:
+            return
+        self.diameter, self.stroke = diameter, stroke
+        self.configure(width=diameter, height=diameter)
+        self._ring_image = None
+        if self._value_font is not None and self._unit_font is not None:
+            v_px = max(10, round(diameter * 0.22))
+            u_px = max(8, round(diameter * 0.145))
+            self._value_font.configure(size=-v_px)
+            self._unit_font.configure(size=-u_px)
+        if self._render_args is not None:
+            self._on_anim_frame(self._animator.current)
+        self._paint_value_text()
+
+    def set_value_text(self, value: str, value_color: str, unit_color: str | None = None) -> None:
+        self._value_text = value
+        self._value_color = value_color
+        self._unit_color = unit_color or value_color
+        self._paint_value_text()
+
+    def _paint_value_text(self) -> None:
+        for item in (self._value_item, self._unit_item):
+            if item is not None:
+                self.delete(item)
+        self._value_item = None
+        self._unit_item = None
+        if not self._value_text or not self._value_color:
+            return
+        num_font, unit_font = self._ensure_value_fonts()
+        text = self._value_text
+        number, unit = (text[:-1], "%") if text.endswith("%") else (text, "")
+        budget = max(16.0, self.diameter - 2 * (self.stroke + max(4.0, self.diameter * 0.08)))
+        while num_font.measure(number) + unit_font.measure(unit) > budget and num_font.cget("size") < -7:
+            num_font.configure(size=num_font.cget("size") + 1)
+            if unit_font.cget("size") < -6:
+                unit_font.configure(size=unit_font.cget("size") + 1)
+        cx = self.diameter / 2.0
+        cy = self.diameter / 2.0
+        baseline = cy + num_font.metrics("ascent") - num_font.metrics("linespace") / 2.0
+        num_w = num_font.measure(number)
+        unit_w = unit_font.measure(unit)
+        left = cx - (num_w + unit_w) / 2.0
+        self._value_item = self.create_text(
+            left,
+            baseline - num_font.metrics("ascent"),
+            text=number,
+            font=num_font,
+            fill=self._value_color,
+            anchor="nw",
+        )
+        if unit:
+            self._unit_item = self.create_text(
+                left + num_w,
+                baseline - unit_font.metrics("ascent"),
+                text=unit,
+                font=unit_font,
+                fill=self._unit_color or self._value_color,
+                anchor="nw",
+            )
 
     def _on_anim_frame(self, val: float) -> None:
         if self._render_args is None:
@@ -54,7 +151,14 @@ class QuotaRing(tk.Label):
         if image is not self._ring_image:
             self._ring_image = image
             self._photo = ImageTk.PhotoImage(image, master=self)
-            self.configure(image=self._photo)
+            if self._ring_item is None:
+                self._ring_item = self.create_image(0, 0, image=self._photo, anchor="nw")
+                if self._value_item is not None:
+                    self.tag_raise(self._value_item)
+                if self._unit_item is not None:
+                    self.tag_raise(self._unit_item)
+            else:
+                self.itemconfigure(self._ring_item, image=self._photo)
 
     def set(self, remaining: float, track: str, color: str, *,
             end_color: str | None = None, threshold: float | None = None,
@@ -71,7 +175,7 @@ class QuotaRing(tk.Label):
             self._animator.animate_to(target)
 
     def set_theme(self, colors: Mapping[str, str]) -> None:
-        self.configure(background=colors["card"])
+        self.configure(background=colors.get(self._bg_key, colors["card"]))
 
 
 class RoundedPanel(tk.Frame):
@@ -129,7 +233,7 @@ class RoundedPanel(tk.Frame):
         self._image_size = size
         is_dark = sum(bytes.fromhex(self.fill[1:])) < 384 if self.fill.startswith("#") and len(self.fill) == 7 else False
         fill_key = getattr(self, "_fill_key", "card")
-        edge = self.outline or (mix_color(self.fill, "#FFFFFF", 0.08) if is_dark and fill_key == "card" else None)
+        edge = self.outline or (mix_color(self.fill, "#FFFFFF", 0.04) if is_dark and fill_key == "card" else None)
         self._image = rounded_photo(*size,radius=self.radius,fill=self.fill,outline=edge,
                                     shadow=getattr(self, "_shadow", True),
                                     background=str(self.cget("background")))
@@ -309,8 +413,8 @@ class StatusPill(tk.Canvas):
         self.delete("dot")
         d = max(5, round(6 * s))
         x1 = round(8 * s)
-        y1 = (h - d) / 2
-        self.create_oval(x1, y1, x1 + d, y1 + d, fill=dot_color, outline="", tags="dot")
+        self._dot_photo = ImageTk.PhotoImage(dot_image(d, dot_color), master=self)
+        self.create_image(x1 + d / 2, h / 2, image=self._dot_photo, anchor="center", tags="dot")
 
     def _draw(self) -> None:
         s = self.scale

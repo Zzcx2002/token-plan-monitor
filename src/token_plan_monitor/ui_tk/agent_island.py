@@ -4,8 +4,9 @@ from __future__ import annotations
 import tkinter as tk
 import tkinter.font as tkfont
 from collections.abc import Callable, Mapping
+from math import pi, sin
 
-from PIL import ImageTk
+from PIL import Image, ImageTk
 
 from ..agent.activity import AgentActivitySnapshot
 from ..agent.presentation import (
@@ -18,6 +19,7 @@ from ..agent.presentation import (
 )
 from . import motion as motion_tk
 from .agent_island_renderer import draw_expanded_island
+from .tk_icons import phase_icon_image, subagent_branch_image
 from .tk_surfaces import (
     mix_color,
     pill_photo,
@@ -84,6 +86,7 @@ class AgentIslandWindow:
         self._action_rects: dict[str, tuple[float, float, float, float]] = {}
         self._hover_action: str | None = None
         self._pill_images: list[ImageTk.PhotoImage] = []
+        self._icon_images: list[ImageTk.PhotoImage] = []
         self._last_snapshot = AgentActivitySnapshot()
         self._show_enabled = True
         self._show_idle = False
@@ -102,6 +105,7 @@ class AgentIslandWindow:
         self._anchor_top: int | None = None
         self._pulse_phase = 0.0
         self._pulse_dots: list[tuple[int, str]] = []
+        self._wave_bars: list[tuple[int, float, float, float, int]] = []
 
         self.window = tk.Toplevel(root)
         self.window.withdraw()
@@ -174,13 +178,22 @@ class AgentIslandWindow:
 
     def _on_pulse_frame(self, phase: float) -> None:
         self._pulse_phase = phase
-        if not self._visible or self._closed or not self._pulse_dots:
+        pulse_dots = getattr(self, "_pulse_dots", ())
+        wave_bars = getattr(self, "_wave_bars", ())
+        if not self._visible or self._closed or (not pulse_dots and not wave_bars):
             return
         surface = self.colors.get("island_surface", self.colors["card_top"])
-        for item_id, base_color in self._pulse_dots:
+        for item_id, base_color in pulse_dots:
             color = mix_color(base_color, surface, 0.45 * phase) if phase > 0 else base_color
             try:
                 self.canvas.itemconfigure(item_id, fill=color)
+            except tk.TclError:
+                pass
+        for item_id, bx, cy, max_half_h, idx in wave_bars:
+            amp = 0.36 + 0.64 * (0.5 + 0.5 * sin(2.0 * pi * phase + idx * 2.094))
+            hh = max(1.5, max_half_h * amp)
+            try:
+                self.canvas.coords(item_id, bx, cy - hh, bx, cy + hh)
             except tk.TclError:
                 pass
 
@@ -332,6 +345,40 @@ class AgentIslandWindow:
             return f"{phase_text} · {detail}"
         return phase_text
 
+    def _draw_phase_indicator(
+        self,
+        cx: float,
+        cy: float,
+        phase: str,
+        *,
+        is_subagent: bool = False,
+        size: float = 12.0,
+        surface: str = "",
+    ) -> None:
+        s = self.scale
+        dot_color = self._phase_color(phase, is_subagent=is_subagent)
+        if phase == "running":
+            bar_w = max(2, round(2.2 * s))
+            gap = max(2, round(1.8 * s))
+            max_h = max(8.0, 10.5 * s)
+            total_w = 3 * bar_w + 2 * gap
+            start_x = cx - total_w / 2.0 + bar_w / 2.0
+            base_ratios = (0.48, 0.92, 0.62)
+            for idx, ratio in enumerate(base_ratios):
+                bx = start_x + idx * (bar_w + gap)
+                hh = (max_h / 2.0) * ratio
+                bar_id = self.canvas.create_line(
+                    bx, cy - hh, bx, cy + hh,
+                    fill=dot_color, width=bar_w, capstyle="round",
+                )
+                self._wave_bars.append((bar_id, bx, cy, max_h / 2.0, idx))
+            return
+        icon_sz = max(9, round(size * s))
+        img = phase_icon_image(phase, icon_sz, dot_color)
+        photo = ImageTk.PhotoImage(img, master=self.canvas)
+        self._icon_images.append(photo)
+        self.canvas.create_image(cx, cy, image=photo, anchor="center")
+
     def _draw_phase_dot(
         self,
         cx: float,
@@ -342,23 +389,9 @@ class AgentIslandWindow:
         radius: float = 3.5,
         surface: str,
     ) -> None:
-        r = radius * self.scale
-        dot_color = self._phase_color(phase, is_subagent=is_subagent)
-        if phase == "idle":
-            self.canvas.create_oval(
-                cx - r, cy - r, cx + r, cy + r,
-                outline=dot_color, width=max(1, round(1.5 * self.scale)),
-            )
-            return
-        active = phase in ("running", "waiting_approval")
-        fill_c = (
-            mix_color(dot_color, surface, 0.45 * self._pulse_phase)
-            if (active and self._pulse_phase > 0)
-            else dot_color
+        self._draw_phase_indicator(
+            cx, cy, phase, is_subagent=is_subagent, size=max(10.0, radius * 3.0), surface=surface,
         )
-        dot_id = self.canvas.create_oval(cx - r, cy - r, cx + r, cy + r, fill=fill_c, outline="")
-        if active:
-            self._pulse_dots.append((dot_id, dot_color))
 
     def _draw_pill_badge(
         self,
@@ -367,29 +400,41 @@ class AgentIslandWindow:
         text: str,
         *,
         fill: str,
-        outline: str,
+        outline: str | None = None,
         text_color: str,
         background: str,
         height: int,
         min_w: float = 20.0,
         pad_x: float = 10.0,
         max_w: float | None = None,
+        icon: Image.Image | None = None,
     ) -> float:
         s = self.scale
+        icon_extra = (icon.width + round(3 * s)) if icon is not None else 0
         label = (
-            self._fit_text(text, self._badge_font, max(12.0, max_w - pad_x * s))
+            self._fit_text(text, self._badge_font, max(12.0, max_w - pad_x * s - icon_extra))
             if max_w is not None
             else text
         )
-        w = max(round(min_w * s), round(self._badge_font.measure(label) + pad_x * s))
+        w = max(round(min_w * s), round(self._badge_font.measure(label) + pad_x * s + icon_extra))
         if max_w is not None:
             w = min(round(max_w), w)
         img = pill_photo(max(18, w), height, fill=fill, outline=outline, background=background)
         self._pill_images.append(img)
         self.canvas.create_image(x1, cy - height / 2, image=img, anchor="nw")
-        self.canvas.create_text(
-            x1 + w / 2, cy, text=label, font=self._badge_font, fill=text_color, anchor="center",
-        )
+        if icon is not None:
+            icon_photo = ImageTk.PhotoImage(icon, master=self.canvas)
+            self._icon_images.append(icon_photo)
+            ix = x1 + (pad_x * s) / 2.0 + icon.width / 2.0
+            self.canvas.create_image(ix, cy, image=icon_photo, anchor="center")
+            tx = x1 + (pad_x * s) / 2.0 + icon_extra
+            self.canvas.create_text(
+                tx, cy, text=label, font=self._badge_font, fill=text_color, anchor="w",
+            )
+        else:
+            self.canvas.create_text(
+                x1 + w / 2, cy, text=label, font=self._badge_font, fill=text_color, anchor="center",
+            )
         return float(w)
 
     def _fit_text(self, text: str, font: tkfont.Font, max_w: float) -> str:
@@ -416,15 +461,16 @@ class AgentIslandWindow:
         if not info.headline:
             return
         text = info.headline + (f" +{info.overflow}" if info.overflow > 0 else "")
-        sub_tag = f"↳{info.subagent_count}" if info.subagent_count > 0 else ""
+        sub_tag = f"{info.subagent_count}" if info.subagent_count > 0 else ""
+        branch_sz = max(9, round(10 * s))
 
         elapsed_w = (self._meta_font.measure(info.elapsed) + 10 * s) if info.elapsed else 0
-        pill_w = max(round(26 * s), self._badge_font.measure(sub_tag) + round(10 * s)) if sub_tag else 0
+        pill_w = max(round(28 * s), self._badge_font.measure(sub_tag) + branch_sz + round(14 * s)) if sub_tag else 0
         sub_extra = (pill_w + 6 * s) if sub_tag else 0
         text_w = self._bold_font.measure(text)
         target_w = max(
             round(ISLAND_COMPACT_MIN_W * s),
-            min(round(ISLAND_COMPACT_MAX_W * s), round(24 * s + text_w + 8 * s + sub_extra + elapsed_w + 10 * s)),
+            min(round(ISLAND_COMPACT_MAX_W * s), round(26 * s + text_w + 8 * s + sub_extra + elapsed_w + 10 * s)),
         )
         target_h = round(ISLAND_COMPACT_H * s)
         self._last_compact_size = (target_w, target_h)
@@ -432,19 +478,21 @@ class AgentIslandWindow:
         ox = (w - target_w) / 2.0
 
         surface = c.get("island_surface", c["card_top"])
-        border = c.get("island_border", c["border"])
-        if info.lead_is_subagent:
-            border = c["warning"] if info.phase == "waiting_approval" else c.get("subagent_rail", c["subagent"])
+        border = c.get("island_border", c.get("border_subtle", c["border"]))
+        if info.lead_is_subagent and info.phase == "waiting_approval":
+            border = c["warning"]
         self.canvas.configure(width=w, height=h, background=c["surface"])
         self._photo = rounded_photo(w, h, radius=radius, fill=surface, outline=border, background=c["surface"])
         self._pill_images = []
+        self._icon_images = []
         self._pulse_dots = []
+        self._wave_bars = []
         self.canvas.delete("all")
         self.canvas.create_image(0, 0, image=self._photo, anchor="nw")
 
         cy = target_h / 2.0
-        self._draw_phase_dot(
-            ox + 14 * s, cy, info.phase, is_subagent=info.lead_is_subagent, radius=4.0, surface=surface,
+        self._draw_phase_indicator(
+            ox + 15 * s, cy, info.phase, is_subagent=info.lead_is_subagent, size=12.0, surface=surface,
         )
 
         right_edge = ox + target_w - 10 * s
@@ -459,18 +507,19 @@ class AgentIslandWindow:
             px1 = right_edge - pill_w
             self._draw_pill_badge(
                 px1, cy, sub_tag,
-                fill=c["subagent_surface"], outline=c["subagent"], text_color=c["subagent"],
-                background=surface, height=ph, min_w=26, pad_x=10.0,
+                fill=c["subagent_surface"], outline=None, text_color=c["subagent"],
+                background=surface, height=ph, min_w=28, pad_x=10.0,
+                icon=subagent_branch_image(branch_sz, c["subagent"]),
             )
             right_edge = px1 - 6 * s
 
-        shown = self._fit_text(text, self._bold_font, max(40 * s, right_edge - (ox + 24 * s) - 4 * s))
+        shown = self._fit_text(text, self._bold_font, max(40 * s, right_edge - (ox + 26 * s) - 4 * s))
         text_fill = (
             c["warning"]
             if (info.lead_is_subagent and info.phase == "waiting_approval")
             else (c["subagent"] if info.lead_is_subagent else c["text"])
         )
-        self.canvas.create_text(ox + 24 * s, cy, text=shown, font=self._bold_font, fill=text_fill, anchor="w")
+        self.canvas.create_text(ox + 26 * s, cy, text=shown, font=self._bold_font, fill=text_fill, anchor="w")
         self._ensure_positioned(w, h, radius)
 
     def _redraw_expanded(self) -> None:

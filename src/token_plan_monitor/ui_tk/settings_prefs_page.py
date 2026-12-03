@@ -7,7 +7,6 @@ from typing import Any
 
 from ..core.appearance import QUOTA_STYLE_LABEL, QUOTA_STYLE_LABELS, THEME_LABELS
 from .tk_containers import SegmentedBar
-from .tk_widgets import HairlineSeam
 
 
 def build_preferences_page(dialog: Any) -> None:
@@ -28,11 +27,8 @@ def build_preferences_page(dialog: Any) -> None:
         bg_key="card",
         variable=dialog.theme_var,
     ).grid(row=2, column=0, sticky="w")
-    HairlineSeam(appearance, app.colors).grid(
-        row=3, column=0, sticky="ew", pady=(app.px(10), app.px(8))
-    )
     ttk.Label(appearance, text=QUOTA_STYLE_LABEL, style="Card.TLabel").grid(
-        row=4, column=0, sticky="w", pady=(0, app.px(4))
+        row=4, column=0, sticky="w", pady=(app.px(12), app.px(4))
     )
     SegmentedBar(
         appearance,
@@ -59,10 +55,7 @@ def build_preferences_page(dialog: Any) -> None:
         text="启用系统通知（托盘提示）",
         variable=dialog.alert_enabled,
         style="Card.TCheckbutton",
-    ).grid(row=1, column=0, sticky="w")
-    HairlineSeam(alerts, app.colors).grid(
-        row=2, column=0, sticky="ew", pady=(app.px(6), app.px(6))
-    )
+    ).grid(row=1, column=0, sticky="w", pady=(0, app.px(8)))
     dialog._entry(
         alerts,
         "alert_threshold",
@@ -70,12 +63,9 @@ def build_preferences_page(dialog: Any) -> None:
         str(current.alert.threshold_percent),
         3,
     )
-    HairlineSeam(alerts, app.colors).grid(
-        row=6, column=0, sticky="ew", pady=(app.px(8), app.px(6))
-    )
     ttk.Checkbutton(
         alerts,
         text="窗口重置时提醒",
         variable=dialog.alert_reset,
         style="Card.TCheckbutton",
-    ).grid(row=7, column=0, sticky="w")
+    ).grid(row=7, column=0, sticky="w", pady=(app.px(8), 0))

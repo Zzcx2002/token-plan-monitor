@@ -49,7 +49,7 @@ from .settings_agents_page import (
 )
 from .settings_prefs_page import build_preferences_page
 from .tk_containers import ScrollableBody, SegmentedBar
-from .tk_widgets import HairlineSeam, RoundedPanel
+from .tk_widgets import RoundedPanel
 from .win32_display import dpi_scale, window_work_area
 from .win32_effects import (
     flush_view_layout,
@@ -239,14 +239,12 @@ class SettingsDialog:
             variable=self.page_var,
         )
         self.page_segment.pack(anchor="w")
-        HairlineSeam(parent, app.colors).pack(fill="x")
 
         self._general_error = ttk.Label(parent, style="Error.TLabel", wraplength=app.px(486), justify="left")
         self.body = ScrollableBody(parent, app.colors)
         self.body.pack(fill="both", expand=True)
         self.body.content.grid_columnconfigure(0, weight=1)
         self.pages = {key: ttk.Frame(self.body.content) for key, _ in pages}
-        HairlineSeam(parent, app.colors).pack(fill="x")
         self._footer = ttk.Frame(parent, padding=(app.px(OUTER_PADDING), app.px(8), app.px(OUTER_PADDING), app.px(10)))
         self._footer.pack(fill="x")
         self.save_button = ttk.Button(self._footer, style="Primary.TButton", command=self._save)

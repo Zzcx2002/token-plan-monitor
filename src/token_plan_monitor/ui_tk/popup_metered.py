@@ -20,7 +20,7 @@ def _render_kpi_row(app: Any, frame: ttk.Frame, kpis: tuple[Any, ...]) -> None:
         kpi_row.columnconfigure(idx, weight=1)
         card = RoundedPanel(
             kpi_row, radius=12, fill=app.colors["card"],
-            outline=app.colors["border"], background=app.colors["surface"],
+            outline=None, background=app.colors["surface"],
             padding=(8, 6),
         )
         card.grid(row=0, column=idx, sticky="nsew", padx=(0 if idx == 0 else app.px(6), 0))
@@ -93,7 +93,7 @@ def _render_account_breakdown(app: Any, acard: RoundedPanel, acct: Any, expanded
 def _render_account_card(app: Any, frame: ttk.Frame, acct: Any, expanded: set[str]) -> None:
     acard = RoundedPanel(
         frame, radius=14, fill=app.colors["card"],
-        outline=app.colors["border"], background=app.colors["surface"],
+        outline=None, background=app.colors["surface"],
         padding=(10, 8),
     )
     acard.pack(fill="x", pady=(0, app.px(6)))

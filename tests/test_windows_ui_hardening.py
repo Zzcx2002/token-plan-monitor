@@ -285,6 +285,7 @@ def _new_widget_stub(*, visible: bool) -> dw_mod.DesktopWidget:
 
     widget.card.render = _card_render
     widget.card.draw = _card_draw
+    widget.card.update_spinner_frame = _card_draw
 
     widget.action_button = SimpleNamespace(
         configure=lambda **kw: None,
@@ -332,7 +333,7 @@ def test_desktop_widget_skips_hidden_render_and_flushes_on_show(monkeypatch):
     assert widget._dirty_render is False
     assert len(widget.card.render_calls) == 1
     assert len(widget.root.after_calls) == 1
-    assert widget.root.after_calls[0][0] == 90
+    assert widget.root.after_calls[0][0] == 50
 
     # Hiding cancels the pending spinner.
     token = widget._spinner_after
@@ -358,7 +359,7 @@ def test_desktop_widget_spin_recovers_from_draw_exception_and_skips_unviewable(c
     def broken_draw():
         raise RuntimeError("canvas failure")
 
-    widget.card.draw = broken_draw
+    widget.card.draw = widget.card.update_spinner_frame = broken_draw
     with caplog.at_level(logging.ERROR):
         widget._spin()
     assert "Desktop widget spinner tick failed" in caplog.text
