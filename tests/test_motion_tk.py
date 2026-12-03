@@ -224,3 +224,20 @@ def test_fade_in_window_interpolates_cancels_and_respects_reduced_motion():
         motion_tk.fade_in_window(win3, duration_ms=120, start_alpha=0.0)
     assert win3.alphas == [1.0]
     assert win3.pending == {}
+
+
+def test_value_animator_is_running_false_only_after_completion():
+    widget = _FakeWidget()
+    states: list[tuple[float, bool]] = []
+    anim = motion_tk.ValueAnimator(widget, lambda v: states.append((v, anim.is_running)), duration_ms=100, initial=0.0)
+    motion_tk.set_reduced_motion_override(False)
+    try:
+        anim.animate_to(1.0)
+        # Frame 0 must still have is_running == True so callers don't clear morph state prematurely
+        assert states[0][1] is True
+        assert anim.is_running is True
+        anim.snap(1.0)
+        assert states[-1] == (1.0, False)
+        assert anim.is_running is False
+    finally:
+        motion_tk.set_reduced_motion_override(None)

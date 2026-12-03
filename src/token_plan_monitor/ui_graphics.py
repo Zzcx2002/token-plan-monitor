@@ -1366,12 +1366,24 @@ class ScrollableBody(tk.Frame):
         return height
 
 
-def set_rounded_region(window: tk.Toplevel, radius: int) -> None:
+def set_rounded_region(
+    window: tk.Toplevel,
+    radius: int,
+    *,
+    width: int | None = None,
+    height: int | None = None,
+    redraw: bool = True,
+) -> None:
     """Clip a borderless window to a native rounded region without color-key halos."""
     try:
-        width = window.winfo_width()
-        height = window.winfo_height()
-        if width <= 1 or height <= 1:
+        w = int(window.winfo_width() if width is None else width)
+        h = int(window.winfo_height() if height is None else height)
+        if w <= 1 or h <= 1:
+            return
+        hwnd_val = native_handle(window)
+        rad = int(radius)
+        region_key = (hwnd_val, w, h, rad)
+        if getattr(window, "_rounded_region_key", None) == region_key:
             return
         gdi32 = ctypes.windll.gdi32
         user32 = ctypes.windll.user32
@@ -1380,13 +1392,15 @@ def set_rounded_region(window: tk.Toplevel, radius: int) -> None:
         user32.SetWindowRgn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int]
         user32.SetWindowRgn.restype = ctypes.c_int
         region = gdi32.CreateRoundRectRgn(
-            0, 0, width + 1, height + 1, radius * 2, radius * 2
+            0, 0, w + 1, h + 1, rad * 2, rad * 2
         )
         if region:
             result = user32.SetWindowRgn(
-                ctypes.c_void_p(native_handle(window)), region, True
+                ctypes.c_void_p(hwnd_val), region, 1 if redraw else 0
             )
-            if not result:
+            if result:
+                window._rounded_region_key = region_key
+            else:
                 gdi32.DeleteObject.argtypes = [ctypes.c_void_p]
                 gdi32.DeleteObject(region)
     except (AttributeError, OSError, tk.TclError):
@@ -1592,8 +1606,10 @@ def install_window_effects(window: tk.Toplevel, surface: str, radius: int | None
                 getattr(window, "_material_surface", surface),
                 glass=getattr(window, "_material_glass", glass),
             )
-            if radius is not None:
-                set_rounded_region(window, radius)
+            target_radius = getattr(window, "_rounded_radius", radius)
+            if target_radius is not None:
+                window._rounded_region_key = None
+                set_rounded_region(window, target_radius)
 
     def mapped(event: tk.Event) -> None:
         nonlocal pending

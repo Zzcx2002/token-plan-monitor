@@ -242,6 +242,20 @@ def parse_antigravity_head_meta(records: list[dict[str, Any]], conv_id: str) -> 
     )
 
 
+def _unquote_json_str(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    text = value.strip()
+    if len(text) >= 2 and text[0] == '"' and text[-1] == '"':
+        try:
+            decoded = json.loads(text)
+            if isinstance(decoded, str):
+                text = decoded
+        except ValueError:
+            text = text[1:-1]
+    return sanitize_detail(text, max_length=28)
+
+
 def parse_antigravity_invocations(
     raw_tail: bytes,
     *,
@@ -272,9 +286,6 @@ def parse_antigravity_invocations(
                 args = tc.get("args")
                 role_hint = ""
                 if isinstance(args, dict):
-                    role_hint = sanitize_detail(
-                        args.get("Role") or args.get("TypeName") or "",
-                        max_length=28,
-                    )
+                    role_hint = _unquote_json_str(args.get("Role")) or _unquote_json_str(args.get("TypeName"))
                 invocations.append((line_end, role_hint))
     return tuple(invocations)

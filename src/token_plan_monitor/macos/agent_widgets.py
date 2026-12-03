@@ -153,7 +153,14 @@ class PhaseIndicatorView(A.NSView):
         super().viewDidChangeEffectiveAppearance()
 
     @python_method
-    def set_phase(self, phase: str, *, visible: bool = True, animate: bool = False) -> None:
+    def set_phase(
+        self,
+        phase: str,
+        *,
+        visible: bool = True,
+        animate: bool = False,
+        is_subagent: bool = False,
+    ) -> None:
         prev_phase = self._phase
         self._phase = phase
         self._visible_host = bool(visible)
@@ -165,7 +172,10 @@ class PhaseIndicatorView(A.NSView):
         sym_pt = 9.5 if min(self.bounds().size.width, self.bounds().size.height) <= 12.5 else 11.0
 
         self._wave.setHidden_(not is_running)
-        self._wave.set_active(is_running and self._visible_host)
+        self._wave.set_active(
+            is_running and self._visible_host,
+            tone_role="subagent" if is_subagent else "info",
+        )
 
         self._icon.setHidden_(not (is_waiting or is_completed))
         if is_waiting:

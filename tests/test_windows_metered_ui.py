@@ -319,3 +319,92 @@ def test_agent_island_expand_and_plan_rows(tk_root: tk.Tk) -> None:
         island.set_theme(DARK.colors)
     finally:
         island.close()
+
+
+def test_agent_island_symmetric_morph_and_subagent_hierarchy(tk_root: tk.Tk, monkeypatch) -> None:
+    import token_plan_monitor.agent_island_tk as mod
+    from token_plan_monitor import motion_tk
+
+    now = datetime.now(UTC)
+    parent = AgentSession(
+        agent_id="claude_code", label="Claude Code",
+        phase="running", source="hook", session_key="p1",
+        detail="Editing", started_at=now, updated_at=now,
+    )
+    sub = AgentSession(
+        agent_id="claude_code", label="Claude Code",
+        phase="running", source="hook", session_key="s1",
+        detail="Searching", started_at=now, updated_at=now,
+        is_subagent=True, parent_session_id="p1", subagent_id="s1", subagent_type="Explore",
+    )
+    orphan = AgentSession(
+        agent_id="antigravity", label="Antigravity",
+        phase="waiting_approval", source="session_log", session_key="o1",
+        detail="Run command", started_at=now, updated_at=now,
+        is_subagent=True, parent_session_id="missing", subagent_id="o1", subagent_type="Researcher",
+    )
+    snap = AgentActivitySnapshot(sessions=(parent, sub, orphan))
+
+    region_calls: list[tuple[int | None, int | None, int]] = []
+
+    def _capture_region(win, radius, *, width=None, height=None, redraw=True):
+        region_calls.append((width, height, radius))
+
+    monkeypatch.setattr(mod, "set_rounded_region", _capture_region)
+    monkeypatch.setattr(mod, "window_work_area", lambda _w: (0, 0, 1920, 1080))
+    motion_tk.set_reduced_motion_override(False)
+    island = AgentIslandWindow(
+        tk_root, colors=LIGHT.colors, font_family="Segoe UI",
+        on_open=lambda: None,
+        on_save_position=lambda _x, _y: None,
+        initial_pos=(700, 40),
+        on_open_settings=lambda: None,
+    )
+    try:
+        island.update_state(snap, enabled=True, show_idle=False)
+        compact_w, compact_h = island._current_size
+        anchor_cx = 700 + compact_w / 2.0
+
+        island._set_expanded(True)
+        # Frame 0 must NOT wipe _morph_from_size
+        assert island._morph_from_size == (compact_w, compact_h)
+        assert island._anchor_cx == pytest.approx(anchor_cx, abs=1.0)
+        assert island._anchor_top == 40
+
+        geoms: list[tuple[int, int, int, int]] = []
+        orig_geom = island.window.geometry
+
+        def _rec_geom(spec=None):
+            if spec and "x" in spec and "+" in spec:
+                wh, xy = spec.split("+", 1)
+                gw, gh = (int(v) for v in wh.split("x"))
+                gx, gy = (int(v) for v in xy.split("+"))
+                geoms.append((gw, gh, gx, gy))
+            return orig_geom(spec) if spec is not None else orig_geom()
+
+        monkeypatch.setattr(island.window, "geometry", _rec_geom)
+        for p in (0.25, 0.5, 0.75, 1.0):
+            if p == 1.0:
+                island._morph_anim.stop()
+            island._on_morph_frame(p)
+            if p == 0.25:
+                assert "details" not in island._action_rects
+                assert "settings" not in island._action_rects
+
+        assert len(geoms) == 4
+        widths = [g[0] for g in geoms]
+        assert widths == sorted(widths)
+        assert widths[-1] > compact_w
+        for gw, gh, gx, gy in geoms:
+            assert gy == 40
+            assert abs((gx + gw / 2.0) - anchor_cx) <= 1.0
+        # Explicit dimensions passed to set_rounded_region on last frame
+        assert region_calls[-1][0] == geoms[-1][0]
+        assert region_calls[-1][1] == geoms[-1][1]
+        # Active header + parent + nested sub + orphan subagent dots are all tracked
+        assert len(island._pulse_dots) == 4
+        assert "details" in island._action_rects
+        assert "settings" in island._action_rects
+    finally:
+        motion_tk.set_reduced_motion_override(None)
+        island.close()

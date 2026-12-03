@@ -39,8 +39,8 @@ from .widgets import SECONDARY, FlippedView, button, rect, text_label
 
 ISLAND_COMPACT_HEIGHT = 32.0
 ISLAND_COMPACT_MIN_WIDTH = 168.0
-ISLAND_COMPACT_MAX_WIDTH = 360.0
-ISLAND_EXPANDED_WIDTH = 320.0
+ISLAND_COMPACT_MAX_WIDTH = 332.0
+ISLAND_EXPANDED_WIDTH = 344.0
 ISLAND_TOP_OFFSET = 8.0
 ISLAND_MAX_ROWS = 6
 
@@ -309,7 +309,8 @@ class AgentIslandMixin:
             rows_h = 32.0
         extra_h = 18.0 if omitted > 0 else 0.0
         height = 38.0 + rows_h + extra_h + 32.0
-        return ISLAND_EXPANDED_WIDTH, height
+        expanded_w = max(ISLAND_EXPANDED_WIDTH, getattr(self, "_last_compact_width", 0.0) + 24.0)
+        return expanded_w, height
 
     def _clear_island_rows(self):
         for ind in getattr(self, "_island_row_indicators", ()):
@@ -322,7 +323,9 @@ class AgentIslandMixin:
             self._island_rows_views.clear()
 
     def _layout_island_header(self, width: float, info, *, visible: bool):
-        self.island_indicator.set_phase(info.phase, visible=visible, animate=True)
+        self.island_indicator.set_phase(
+            info.phase, visible=visible, animate=True, is_subagent=info.lead_is_subagent,
+        )
         self.island_headline.setStringValue_(info.headline)
 
         right_edge = width - 12.0
@@ -430,7 +433,7 @@ class AgentIslandMixin:
             corner=6, behind=False,
         )
         ind = PhaseIndicatorView.alloc().initWithFrame_(rect(6, 5, 12, 12))
-        ind.set_phase(session.phase, visible=visible, animate=False)
+        ind.set_phase(session.phase, visible=visible, animate=False, is_subagent=True)
         sub_card.addSubview_(ind)
         self._island_row_indicators.append(ind)
 
@@ -466,7 +469,7 @@ class AgentIslandMixin:
             corner=8, behind=False,
         )
         ind = PhaseIndicatorView.alloc().initWithFrame_(rect(8, 7, 14, 14))
-        ind.set_phase(session.phase, visible=visible, animate=False)
+        ind.set_phase(session.phase, visible=visible, animate=False, is_subagent=True)
         row_card.addSubview_(ind)
         self._island_row_indicators.append(ind)
 

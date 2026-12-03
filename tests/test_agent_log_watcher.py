@@ -285,6 +285,18 @@ def test_subagent_detection_across_claude_codex_and_antigravity_logs(tmp_path: P
     assert "secret" not in agy_subs[0].detail
 
 
+def test_antigravity_invoke_subagent_strips_json_quoted_role() -> None:
+    from token_plan_monitor.agent_log_parsers import parse_antigravity_invocations
+
+    line = json.dumps({
+        "type": "PLANNER_RESPONSE",
+        "tool_calls": [{"name": "invoke_subagent", "args": {"Role": '"Codebase Researcher"'}}],
+    }).encode("utf-8") + b"\n"
+    inv = parse_antigravity_invocations(line, skip_first_partial=False)
+    assert len(inv) == 1
+    assert inv[0][1] == "Codebase Researcher"
+
+
 def test_antigravity_parallel_subagents_distinct_roles_and_cache(tmp_path: Path, monkeypatch):
     import token_plan_monitor.agent_log_watcher as mod
 

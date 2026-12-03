@@ -162,6 +162,10 @@ class ValueAnimator:
             self._destroyed = True
             self.stop()
 
+    @property
+    def is_running(self) -> bool:
+        return self._after_id is not None
+
     def stop(self) -> None:
         if self._after_id is not None:
             try:
@@ -195,7 +199,7 @@ class ValueAnimator:
         self.stop()
         self._start = self.current
         self.target = val
-        self._started_at = time.monotonic()
+        self._started_at = time.perf_counter()
         self._tick(dur)
 
     def _tick(self, dur_ms: int) -> None:
@@ -209,19 +213,20 @@ class ValueAnimator:
         except tk.TclError:
             self._after_id = None
             return
-        elapsed_ms = (time.monotonic() - self._started_at) * 1000.0
+        elapsed_ms = (time.perf_counter() - self._started_at) * 1000.0
         progress = min(1.0, max(0.0, elapsed_ms / max(1, dur_ms)))
         eased = self.easing(progress)
-        self.current = self._start + (self.target - self._start) * eased
-        self.on_frame(self.current)
         if progress >= 1.0:
             self.current = self.target
             self._after_id = None
+            self.on_frame(self.current)
             return
+        self.current = self._start + (self.target - self._start) * eased
         try:
             self._after_id = self.widget.after(_FRAME_MS, lambda: self._tick(dur_ms))
         except tk.TclError:
             self._after_id = None
+        self.on_frame(self.current)
 
 
 class PulseDriver:
@@ -266,7 +271,7 @@ class PulseDriver:
             if not self._destroyed:
                 self.on_phase(0.0)
             return
-        self._started_at = time.monotonic()
+        self._started_at = time.perf_counter()
         self._tick()
 
     def _tick(self) -> None:
@@ -284,7 +289,7 @@ class PulseDriver:
             self._after_id = None
             return
         if viewable and not prefers_reduced_motion():
-            elapsed_ms = (time.monotonic() - self._started_at) * 1000.0
+            elapsed_ms = (time.perf_counter() - self._started_at) * 1000.0
             cycle = (elapsed_ms % self.period_ms) / self.period_ms
             # Smooth 0 -> 1 -> 0 breathing curve
             phase = 0.5 * (1.0 - cos(2.0 * pi * cycle))
