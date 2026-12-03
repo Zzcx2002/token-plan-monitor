@@ -58,6 +58,11 @@ class SegmentedPill(tk.Canvas):
         self._thumb_pos = float(self.selected)
         self._trough_photo: ImageTk.PhotoImage | None = None
         self._thumb_photo: ImageTk.PhotoImage | None = None
+        self._trough_cache_key: tuple[Any, ...] | None = None
+        self._thumb_cache_key: tuple[Any, ...] | None = None
+        self._trough_item: int | None = None
+        self._thumb_item: int | None = None
+        self._label_items: list[int] = []
         super().__init__(
             master,
             width=round(width * self.scale),
@@ -99,9 +104,10 @@ class SegmentedPill(tk.Canvas):
     def _choose(self, idx: int) -> str:
         if idx != self.selected:
             self.selected = idx
-            self._animator.animate_to(float(idx))
             if self.on_select is not None:
                 self.on_select(idx)
+            if self.winfo_exists():
+                self._animator.animate_to(float(idx))
         return "break"
 
     def _on_click(self, event: tk.Event) -> str:
@@ -110,9 +116,10 @@ class SegmentedPill(tk.Canvas):
         self.focus_set()
         if idx != self.selected:
             self.selected = idx
-            self._animator.animate_to(float(idx))
             if self.on_select is not None:
                 self.on_select(idx)
+            if self.winfo_exists():
+                self._animator.animate_to(float(idx))
         return "break"
 
     def _on_motion(self, event: tk.Event) -> None:
@@ -133,7 +140,6 @@ class SegmentedPill(tk.Canvas):
         c, s = self.colors, self.scale
         w = round(self._logical_size[0] * s)
         h = round(self._logical_size[1] * s)
-        self.delete("all")
         pad = round(2 * s)
         focused = False
         try:
@@ -143,23 +149,39 @@ class SegmentedPill(tk.Canvas):
         focus_outline = c["focus"] if focused else c["border"]
         bg = c.get(self._bg_key, c["surface"])
         trough_fill = c.get("well_inset", c["trough"]) if self._bg_key == "card" else c["trough"]
-        self._trough_photo = pill_photo(w, h, fill=trough_fill, outline=focus_outline, background=bg)
-        self.create_image(0, 0, image=self._trough_photo, anchor="nw")
+        trough_key = (w, h, trough_fill, focus_outline, bg)
+        if trough_key != self._trough_cache_key or self._trough_photo is None:
+            self._trough_photo = pill_photo(w, h, fill=trough_fill, outline=focus_outline, background=bg)
+            self._trough_cache_key = trough_key
 
         seg_w = (w - 2 * pad) / 2
         sx1 = pad + self._thumb_pos * seg_w
         thumb_w = max(6, round(seg_w))
         thumb_h = max(6, h - 2 * pad)
-        self._thumb_photo = pill_photo(thumb_w, thumb_h, fill=c["card"], outline=c["border"], background=None)
-        self.create_image(sx1, pad, image=self._thumb_photo, anchor="nw")
+        thumb_key = (thumb_w, thumb_h, c["card"], c["border"])
+        if thumb_key != self._thumb_cache_key or self._thumb_photo is None:
+            self._thumb_photo = pill_photo(thumb_w, thumb_h, fill=c["card"], outline=c["border"], background=None)
+            self._thumb_cache_key = thumb_key
 
-        for idx, text in enumerate(self.labels):
-            cx = pad + (idx + 0.5) * seg_w
-            if idx == self.selected or idx == self._hover_idx:
-                fg = c["text"]
-            else:
-                fg = c["muted"]
-            self.create_text(cx, h / 2, text=text, font=self._font, fill=fg, anchor="center")
+        if self._trough_item is None or self._thumb_item is None or len(self._label_items) != len(self.labels):
+            self.delete("all")
+            self._trough_item = self.create_image(0, 0, image=self._trough_photo, anchor="nw")
+            self._thumb_item = self.create_image(sx1, pad, image=self._thumb_photo, anchor="nw")
+            self._label_items = []
+            for idx, text in enumerate(self.labels):
+                cx = pad + (idx + 0.5) * seg_w
+                fg = c["text"] if (idx == self.selected or idx == self._hover_idx) else c["muted"]
+                self._label_items.append(
+                    self.create_text(cx, h / 2, text=text, font=self._font, fill=fg, anchor="center")
+                )
+            return
+
+        self.itemconfigure(self._trough_item, image=self._trough_photo)
+        self.itemconfigure(self._thumb_item, image=self._thumb_photo)
+        self.coords(self._thumb_item, sx1, pad)
+        for idx, item_id in enumerate(self._label_items):
+            fg = c["text"] if (idx == self.selected or idx == self._hover_idx) else c["muted"]
+            self.itemconfigure(item_id, fill=fg)
 
 
 class StackedBreakdownBar(tk.Canvas):

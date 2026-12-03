@@ -660,7 +660,7 @@ class MonitorUI(ThemeMixin, PopupMixin, ClaudeHookupMixin):
     ) -> None:
         logger.error("Tkinter callback failed", exc_info=(exc, val, tb))
 
-    def open_settings(self, page: str | None = None) -> None:
+    def open_settings(self, page: str | None = None, *, activate: bool = True) -> None:
         popup = getattr(self, "popup", None)
         embedded_host = (
             popup is not None
@@ -672,7 +672,8 @@ class MonitorUI(ThemeMixin, PopupMixin, ClaudeHookupMixin):
             if page:
                 dialog.show_page(page)
             if embedded_host:
-                self._show_main_view("settings", show_window=True)
+                show_window = activate or not popup.winfo_viewable()
+                self._show_main_view("settings", show_window=show_window, activate=activate)
             else:
                 dialog.focus()
             if page == "account":
@@ -703,9 +704,10 @@ class MonitorUI(ThemeMixin, PopupMixin, ClaudeHookupMixin):
         self.settings_window = window
         self.settings_body = dialog.body
         if embedded_host:
-            self._show_main_view("settings", show_window=True)
+            show_window = activate or not popup.winfo_viewable()
+            self._show_main_view("settings", show_window=show_window, activate=activate)
 
-    def open_history(self) -> None:
+    def open_history(self, *, activate: bool = True) -> None:
         popup = getattr(self, "popup", None)
         embedded_host = (
             popup is not None
@@ -714,11 +716,12 @@ class MonitorUI(ThemeMixin, PopupMixin, ClaudeHookupMixin):
         )
         if self.history is not None and self.history.window is not None and self.history.window.winfo_exists():
             if embedded_host:
-                self._show_main_view("history", show_window=True)
                 if getattr(self, "view_mode", "plan") == "metered":
                     self.history.render_metered(self._metered_state)
                 else:
                     self.history.render(self._state)
+                show_window = activate or not popup.winfo_viewable()
+                self._show_main_view("history", show_window=show_window, activate=activate)
             else:
                 self.history.focus()
             return
@@ -731,7 +734,8 @@ class MonitorUI(ThemeMixin, PopupMixin, ClaudeHookupMixin):
                 container=self._history_frame,
                 host_window=self.popup,
             )
-            self._show_main_view("history", show_window=True)
+            show_window = activate or not popup.winfo_viewable()
+            self._show_main_view("history", show_window=show_window, activate=activate)
         else:
             window.open(self._state)
 

@@ -224,6 +224,7 @@ class HistoryChart(tk.Canvas):
         c = self.colors
         if self._tooltip is None:
             tip = tk.Toplevel(self)
+            tip.withdraw()
             tip.overrideredirect(True)
             tip.attributes("-topmost", True)
             tip.configure(background=c["card"])

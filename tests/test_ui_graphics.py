@@ -150,7 +150,42 @@ def test_shared_widgets_pill_segmented_seam_and_stacked_bar():
         bar.invoke_key("c")
         assert var.get() == "c"
         assert selected == ["b", "c"]
+        trough_id = bar._trough_item
+        thumb_id = bar._thumb_item
+        label_ids = list(bar._label_items)
+        trough_photo = bar._trough_photo
+        thumb_photo = bar._thumb_photo
+        delete_calls = []
+        orig_delete = bar.delete
+        bar.delete = lambda *args: (delete_calls.append(args), orig_delete(*args))
+        bar._on_anim_frame(1.5)
+        bar._hover_idx = 1
+        bar._draw()
+        assert delete_calls == []
+        assert bar._trough_item == trough_id
+        assert bar._thumb_item == thumb_id
+        assert bar._label_items == label_ids
+        assert bar._trough_photo is trough_photo
+        assert bar._thumb_photo is thumb_photo
         bar.set_theme(DARK.colors)
+
+        from token_plan_monitor.metered_views_tk import SegmentedPill
+        spill = SegmentedPill(root, LIGHT.colors, "Segoe UI", labels=("套餐", "按量"))
+        p_trough, p_thumb = spill._trough_item, spill._thumb_item
+        p_labels = list(spill._label_items)
+        p_trough_photo, p_thumb_photo = spill._trough_photo, spill._thumb_photo
+        pill_deletes = []
+        orig_pdel = spill.delete
+        spill.delete = lambda *args: (pill_deletes.append(args), orig_pdel(*args))
+        spill._on_anim_frame(0.6)
+        spill._hover_idx = 1
+        spill._draw()
+        assert pill_deletes == []
+        assert spill._trough_item == p_trough
+        assert spill._thumb_item == p_thumb
+        assert spill._label_items == p_labels
+        assert spill._trough_photo is p_trough_photo
+        assert spill._thumb_photo is p_thumb_photo
 
         sbar = StackedBreakdownBar(root, LIGHT.colors, "Segoe UI")
         sbar.set_rows([

@@ -904,3 +904,87 @@ def test_single_window_navigation_reuses_popup_and_rolls_back_theme(tmp_path):
         assert app.popup.winfo_viewable()
     finally:
         app.shutdown()
+
+
+def test_unified_width_in_window_nav_hide_order_and_history_cache(tmp_path, monkeypatch):
+    from token_plan_monitor.storage import Storage
+    from token_plan_monitor.ui_graphics import dpi_scale
+
+    fake_monitor = SimpleNamespace(
+        on_state=None,
+        notifier=None,
+        get_state=lambda: MonitorViewState(status="ok"),
+        request_refresh=lambda: None,
+        start=lambda: None,
+        stop=lambda: None,
+    )
+    app = ui_mod.MonitorUI(fake_monitor, Storage(tmp_path))
+    try:
+        app._create_popup()
+        app._render_state(MonitorViewState(status="ok"))
+        app.show_popup()
+        app.root.update()
+
+        expected_min_w = round(600 * dpi_scale(app.popup))
+        initial_w = app.popup.winfo_width()
+        assert initial_w >= expected_min_w
+
+        # In-window navigation must keep width constant and avoid redundant deiconify/focus_force.
+        redundant_calls: list[str] = []
+        orig_deiconify = app.popup.deiconify
+        orig_focus_force = app.popup.focus_force
+        monkeypatch.setattr(app.popup, "deiconify", lambda: (redundant_calls.append("deiconify"), orig_deiconify()))
+        monkeypatch.setattr(app.popup, "focus_force", lambda: (redundant_calls.append("focus_force"), orig_focus_force()))
+
+        app._navigate_main_view("history")
+        app.root.update()
+        assert app.popup.winfo_width() == initial_w
+        assert app.history is not None
+
+        rebuild_calls = 0
+        orig_inner = app.history._rebuild_document_inner
+
+        def counted_inner(*args, **kwargs):
+            nonlocal rebuild_calls
+            rebuild_calls += 1
+            return orig_inner(*args, **kwargs)
+
+        monkeypatch.setattr(app.history, "_rebuild_document_inner", counted_inner)
+
+        app._navigate_main_view("settings")
+        app.root.update()
+        assert app.popup.winfo_width() == initial_w
+
+        app._navigate_main_view("overview")
+        app.root.update()
+        assert app.popup.winfo_width() == initial_w
+
+        # Re-entering history with unchanged state & width skips redundant rebuild.
+        app._navigate_main_view("history")
+        app.root.update()
+        assert rebuild_calls == 0
+        assert redundant_calls == []
+
+        # Closing while on settings/history withdraws BEFORE resetting view to overview.
+        app._navigate_main_view("settings")
+        app.root.update()
+        order: list[str] = []
+        orig_withdraw = app.popup.withdraw
+        orig_show = app._show_main_view
+
+        def traced_withdraw():
+            order.append("withdraw")
+            return orig_withdraw()
+
+        def traced_show(view, **kwargs):
+            order.append(f"show:{view}")
+            return orig_show(view, **kwargs)
+
+        monkeypatch.setattr(app.popup, "withdraw", traced_withdraw)
+        monkeypatch.setattr(app, "_show_main_view", traced_show)
+        app._hide_main_window()
+        assert order[:2] == ["withdraw", "show:overview"]
+        assert not app.popup.winfo_viewable()
+        assert app._settings_dialog is None
+    finally:
+        app.shutdown()

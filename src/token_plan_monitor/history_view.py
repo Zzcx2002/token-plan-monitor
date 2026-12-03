@@ -59,6 +59,8 @@ from .ui_graphics import (
     ScrollableBody,
     SegmentedBar,
     dpi_scale,
+    flush_view_layout,
+    freeze_widget_redraw,
     install_window_effects,
     window_work_area,
 )
@@ -113,6 +115,7 @@ class HistoryWindow:
         self.geometries: dict[str, ChartGeometry | MeteredChartGeometry] = {}
         self._laid_out = False
         self._last_plot_width = 0.0
+        self._last_render_signature: tuple | None = None
         self._resize_after: str | None = None
         self._scroll_after: str | None = None
         self._scroll_fraction = 0.0
@@ -138,6 +141,7 @@ class HistoryWindow:
             self.window = window
         else:
             window = tk.Toplevel(app.root)
+            window.withdraw()
             window.configure(background=app.colors["surface"])
             window.resizable(True, True)
             window.title(HISTORY_WINDOW_TITLE)
@@ -241,7 +245,11 @@ class HistoryWindow:
             self.footer, text="关闭", style="Secondary.TButton",
             command=self.close,
         ).pack(side="right", padx=(0, 8))
-        window.after_idle(self._first_layout)
+        if embedded:
+            self._laid_out = True
+            self.render(self.state)
+        else:
+            window.after_idle(self._first_layout)
         return window
 
     def _first_layout(self) -> None:
@@ -424,7 +432,16 @@ class HistoryWindow:
         s = dpi_scale(self.window)
         available = self.doc.winfo_width()
         if available <= 1:
-            available = round((_FALLBACK_PLOT_WIDTH + _PANEL_CHROME_X) * s)
+            win_w = self.window.winfo_width()
+            if win_w <= 1:
+                geom = getattr(self.window, "_geometry", None)
+                pixel_size = getattr(geom, "pixel_size", None)
+                if pixel_size is not None:
+                    win_w = pixel_size[0]
+            if win_w > 1:
+                available = max(1, win_w - round(2 * OUTER_PADDING * s))
+            else:
+                available = round((_FALLBACK_PLOT_WIDTH + _PANEL_CHROME_X) * s)
         gutter = round(Y_AXIS_WIDTH * s)
         return max(1.0, available - _PANEL_CHROME_X * s - gutter)
 
@@ -542,10 +559,59 @@ class HistoryWindow:
         dialog.protocol("WM_DELETE_WINDOW", close_dialog)
         field.focus_set()
 
+    def _render_signature(self, plot_width: float) -> tuple:
+        state = self.state
+        metered_state = self.metered_state
+        theme = getattr(self.app, "theme", None)
+        theme_name = getattr(theme, "name", "")
+        metered_rev = getattr(metered_state, "revision", None)
+        if metered_rev is None:
+            metered_rev = (
+                len(getattr(metered_state, "accounts", ())),
+                getattr(metered_state, "error", None),
+            )
+        return (
+            getattr(self, "view_mode", "plan"),
+            id(state),
+            state.provider,
+            state.region,
+            state.revision,
+            state.status,
+            state.error,
+            id(state.history),
+            len(state.history),
+            state.alert_threshold_percent,
+            self.range_key,
+            self.plan,
+            self.kind,
+            self.metered_account,
+            self.metered_metric,
+            id(metered_state),
+            metered_rev,
+            round(plot_width),
+            theme_name,
+            tuple(sorted(self.table_expanded)),
+        )
+
     def _rebuild_document(self, *, focus_disclosure: bool = False) -> None:
         if self.doc is None or self.window is None or not self._laid_out:
             return
         self._resize_after = None
+        plot_width = self._plot_width()
+        sig = self._render_signature(plot_width)
+        if (
+            not focus_disclosure
+            and sig == self._last_render_signature
+            and self.doc.winfo_children()
+        ):
+            return
+        self._last_render_signature = sig
+        freeze_target = self.body if self.window.winfo_viewable() else None
+        with freeze_widget_redraw(freeze_target):
+            self._rebuild_document_inner(focus_disclosure=focus_disclosure)
+            flush_view_layout(self.doc)
+
+    def _rebuild_document_inner(self, *, focus_disclosure: bool = False) -> None:
         self._scroll_fraction = self.body.canvas.yview()[0]
         focus = self.window.focus_get()
         focus_disclosure = focus_disclosure or (self.disclosure is not None and focus == self.disclosure)

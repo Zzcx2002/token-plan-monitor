@@ -5,6 +5,7 @@ import tkinter as tk
 from tkinter import ttk
 from typing import Any
 
+from . import motion_tk
 from .agent_presentation import (
     agent_summary_pill,
     format_session_meta,
@@ -47,7 +48,10 @@ from .ui_graphics import (
     SegmentedBar,
     StatusPill,
     Tooltip,
+    apply_window_effects,
     dpi_scale,
+    flush_view_layout,
+    freeze_widget_redraw,
     install_window_effects,
     window_work_area,
 )
@@ -55,6 +59,8 @@ from .window_chrome import WindowChrome
 from .window_geometry import WindowGeometry
 
 POPUP_WIDTH = 440
+UNIFIED_WINDOW_WIDTH = 600
+UNIFIED_WINDOW_HEIGHT = 500
 
 
 class PopupMixin:
@@ -107,10 +113,12 @@ class PopupMixin:
 
         self._view_stack = ttk.Frame(popup)
         self._view_stack.pack(fill="both", expand=True)
+        self._view_stack.grid_rowconfigure(0, weight=1)
+        self._view_stack.grid_columnconfigure(0, weight=1)
         self._overview_frame = ttk.Frame(self._view_stack)
         self._history_frame = ttk.Frame(self._view_stack)
         self._settings_frame = ttk.Frame(self._view_stack)
-        self._overview_frame.pack(fill="both", expand=True)
+        self._overview_frame.grid(row=0, column=0, sticky="nsew")
 
         self.popup_body = ScrollableBody(self._overview_frame, self.colors)
         self.popup_body.pack(fill="both", expand=True)
@@ -291,48 +299,30 @@ class PopupMixin:
 
     def _navigate_main_view(self, view: str) -> None:
         if view == "history":
-            self.open_history()
+            self.open_history(activate=False)
         elif view == "settings":
-            self.open_settings()
+            self.open_settings(activate=False)
         else:
-            self._show_main_view("overview")
+            self._show_main_view("overview", show_window=False, activate=False)
 
     def _apply_view_size(self, view: str) -> None:
         if self.popup is None or not self.popup_geometry.initialized:
             return
         minimums = {"overview": (360, 340), "history": (480, 420), "settings": (600, 340)}
-        targets = {"overview": (360, 340), "history": (480, 500), "settings": (600, 480)}
-        self.popup_geometry.set_minimum(minimums.get(view, (360, 340)))
-        self.popup_geometry.suspend_save = view != "overview"
+        min_size = minimums.get(view, (360, 340))
+        self.popup_geometry.set_minimum(min_size)
+        self.popup_geometry.suspend_save = False
         chrome = getattr(self.popup, "_chrome", None)
         if chrome is not None and not chrome.normal:
+            return
+        if view == "overview":
             return
         self.popup.update_idletasks()
         cur_w, cur_h = self.popup.winfo_width(), self.popup.winfo_height()
         if min(cur_w, cur_h) <= 1 and getattr(self.popup_geometry, "pixel_size", None) is not None:
             cur_w, cur_h = self.popup_geometry.pixel_size
-        if view == "overview":
-            if (
-                self._overview_saved_size is not None
-                and self._auto_expanded_size is not None
-                and abs(cur_w - self._auto_expanded_size[0]) <= 2
-                and abs(cur_h - self._auto_expanded_size[1]) <= 2
-            ):
-                new_w, new_h = self._overview_saved_size
-                if self._popup_positioned:
-                    left, top, right, bottom = window_work_area(self.popup)
-                    x = min(max(self.popup.winfo_x(), left), max(left, right - new_w))
-                    y = min(max(self.popup.winfo_y(), top), max(top, bottom - new_h))
-                    self.popup.geometry(f"{new_w}x{new_h}+{x}+{y}")
-                else:
-                    self.popup.geometry(f"{new_w}x{new_h}")
-            self._overview_saved_size = None
-            self._auto_expanded_size = None
-            return
-        if self._overview_saved_size is None and min(cur_w, cur_h) > 1:
-            self._overview_saved_size = (cur_w, cur_h)
         scale = dpi_scale(self.popup)
-        target_w, target_h = (round(n * scale) for n in targets.get(view, (480, 420)))
+        target_w, target_h = (round(n * scale) for n in min_size)
         left, top, right, bottom = window_work_area(self.popup)
         new_w = min(max(cur_w, target_w), right - left - 20)
         new_h = min(max(cur_h, target_h), bottom - top - 60)
@@ -343,47 +333,91 @@ class PopupMixin:
                 self.popup.geometry(f"{new_w}x{new_h}+{x}+{y}")
             else:
                 self.popup.geometry(f"{new_w}x{new_h}")
-            self._auto_expanded_size = (new_w, new_h)
+            self.popup_geometry.pixel_size = (new_w, new_h)
+            if chrome is not None:
+                chrome.sync_region(redraw=False)
 
-    def _show_main_view(self, view: str, *, show_window: bool = False) -> None:
+    def _show_main_view(self, view: str, *, show_window: bool = False, activate: bool = True) -> None:
         if self.popup is None or not self.popup.winfo_exists():
             return
         if not self.popup_geometry.initialized:
             self._fit_popup()
+        was_visible = bool(self.popup.winfo_viewable())
+        hid_alpha = False
+        if show_window and not was_visible:
+            motion_tk.cancel_window_fade(self.popup)
+            if not motion_tk.prefers_reduced_motion():
+                try:
+                    self.popup.attributes("-alpha", 0.0)
+                    hid_alpha = True
+                except tk.TclError:
+                    pass
         previous = getattr(self, "_active_view", "overview")
-        if previous == "settings" and view != "settings" and self._settings_dialog is not None:
-            self._settings_dialog.close(commit=False, return_to_overview=False)
-        self._active_view = view
-        self._nav_var.set(view)
         frames = {
             "overview": self._overview_frame,
             "history": self._history_frame,
             "settings": self._settings_frame,
         }
-        for key, frame in frames.items():
-            if key == view:
-                if not frame.winfo_manager():
-                    frame.pack(fill="both", expand=True)
-            elif frame.winfo_manager():
-                frame.pack_forget()
-        titles = {"overview": "订阅用量", "history": "用量历史", "settings": "设置"}
-        self.popup._chrome.set_title(titles.get(view, "订阅用量"))
-        self._apply_view_size(view)
-        if show_window:
-            self._ensure_popup_positioned()
-            self.popup.deiconify()
-            self.popup.lift()
-            self.popup.focus_force()
+        history_title = (
+            "按量用量历史"
+            if getattr(self, "view_mode", "plan") == "metered"
+            else f"{self._state.provider_label} · 用量历史"
+        )
+        titles = {"overview": "订阅用量", "history": history_title, "settings": "设置"}
+        try:
+            with freeze_widget_redraw(self._view_stack if was_visible else None):
+                self._active_view = view
+                self._nav_var.set(view)
+                self.popup._chrome.set_title(titles.get(view, "订阅用量"))
+                self._apply_view_size(view)
+                target_frame = frames[view]
+                if target_frame.winfo_manager() != "grid":
+                    target_frame.grid(row=0, column=0, sticky="nsew")
+                target_frame.tkraise()
+                for key, frame in frames.items():
+                    if key != view and frame.winfo_manager():
+                        frame.grid_remove()
+                if previous == "settings" and view != "settings" and self._settings_dialog is not None:
+                    self._settings_dialog.close(commit=False, return_to_overview=False)
+                flush_view_layout(target_frame)
+            if show_window:
+                if not was_visible:
+                    self._ensure_popup_positioned()
+                    self.popup.deiconify()
+                    self.popup.update_idletasks()
+                    apply_window_effects(self.popup, self.colors["surface"], glass=False)
+                    self.popup._chrome.sync_region(redraw=False)
+                    self.popup.lift()
+                    self.popup.focus_force()
+                    motion_tk.fade_in_window(self.popup)
+                    hid_alpha = False
+                elif activate:
+                    if self.popup.state() == "iconic":
+                        self.popup.deiconify()
+                    self.popup.lift()
+                    self.popup.focus_force()
+        except Exception:
+            if hid_alpha and self.popup.winfo_exists():
+                try:
+                    self.popup.attributes("-alpha", 1.0)
+                except tk.TclError:
+                    pass
+            raise
 
     def _hide_main_window(self) -> None:
         if self.popup is None or not self.popup.winfo_exists():
             return
+        motion_tk.cancel_window_fade(self.popup)
+        self.popup_geometry.flush()
+        self.popup.withdraw()
+        try:
+            self.popup.attributes("-alpha", 1.0)
+        except tk.TclError:
+            pass
         if self._settings_dialog is not None:
             self._settings_dialog.close(commit=False, return_to_overview=False)
         if getattr(self, "_active_view", "overview") != "overview":
-            self._show_main_view("overview")
-        self.popup_geometry.flush()
-        self.popup.withdraw()
+            self._show_main_view("overview", show_window=False, activate=False)
 
     def _on_popup_escape(self, event: tk.Event | None = None) -> None:
         active = getattr(self, "_active_view", "overview")
@@ -426,7 +460,7 @@ class PopupMixin:
         use_rings = self.quota_style == "ring"
         self.popup.update_idletasks()
         scale = dpi_scale(self.popup)
-        width = max(round(POPUP_WIDTH * scale), self.popup_body.content.winfo_reqwidth())
+        width = max(round(UNIFIED_WINDOW_WIDTH * scale), self.popup_body.content.winfo_reqwidth())
         left, top, right, bottom = window_work_area(self.popup)
         width = min(width, right - left - 40)
         nav_height = self.nav_bar.winfo_reqheight() if hasattr(self, "nav_bar") else 0
@@ -439,7 +473,12 @@ class PopupMixin:
         available = max(180, bottom - top - 70 - footer)
         if use_rings:
             available = min(available, self.px(RING_DETAIL_MAX_HEIGHT) - footer)
-        height = self.popup_body.fit(available) + footer
+            height = self.popup_body.fit(available) + footer
+        else:
+            height = min(
+                bottom - top - 70,
+                max(self.popup_body.fit(available) + footer, round(UNIFIED_WINDOW_HEIGHT * scale)),
+            )
         self.popup_geometry.fit((width, height))
 
     def _render_popup_agents(self) -> None:
@@ -547,6 +586,16 @@ class PopupMixin:
         frame = getattr(self, "metered_frame", None)
         if frame is None:
             return
+        freeze_target = (
+            self._overview_frame
+            if (self.popup is not None and self.popup.winfo_viewable() and getattr(self, "_active_view", "overview") == "overview")
+            else None
+        )
+        with freeze_widget_redraw(freeze_target):
+            self._render_popup_metered_inner(frame)
+            flush_view_layout(self._overview_frame)
+
+    def _render_popup_metered_inner(self, frame: ttk.Frame) -> None:
         for child in frame.winfo_children():
             child.destroy()
         metered_state = getattr(self, "_metered_state", None)
@@ -745,9 +794,23 @@ class PopupMixin:
         if view_mode == "metered":
             self._render_popup_metered()
             return
-        if getattr(self, "metered_frame", None) is not None and self.metered_frame.winfo_manager():
-            self.metered_frame.pack_forget()
-            self._visible_quota_kinds = None
+        metered_swapping = bool(
+            getattr(self, "metered_frame", None) is not None and self.metered_frame.winfo_manager()
+        )
+        freeze_target = (
+            self._overview_frame
+            if (metered_swapping and self.popup is not None and self.popup.winfo_viewable() and getattr(self, "_active_view", "overview") == "overview")
+            else None
+        )
+        with freeze_widget_redraw(freeze_target):
+            if metered_swapping:
+                self.metered_frame.pack_forget()
+                self._visible_quota_kinds = None
+            self._render_popup_plan()
+            if metered_swapping:
+                flush_view_layout(self._overview_frame)
+
+    def _render_popup_plan(self) -> None:
         state, display = self._state, self._display
         self.plan_label.config(text=card_title(state))
         status_style = {"error": "Error.TLabel", "warning": "Warning.TLabel"}.get(display.tone, "Muted.TLabel")

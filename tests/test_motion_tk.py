@@ -179,3 +179,48 @@ def test_agent_island_pulse_updates_dot_without_full_redraw():
     assert len(configured) == 1
     assert configured[0][0] == 42
     assert configured[0][1] != LIGHT.colors["accent"]
+
+
+def test_fade_in_window_interpolates_cancels_and_respects_reduced_motion():
+    class _FakeWin(_FakeWidget):
+        def __init__(self):
+            super().__init__()
+            self.alphas: list[float] = []
+
+        def attributes(self, name, value=None):
+            if name == "-alpha" and value is not None:
+                self.alphas.append(float(value))
+
+    win = _FakeWin()
+    motion_tk.set_reduced_motion_override(False)
+    try:
+        motion_tk.fade_in_window(win, duration_ms=120, start_alpha=0.0)
+        assert win.alphas[0] == pytest.approx(0.0)
+        assert len(win.pending) == 1
+
+        # Re-entry cancels prior timer and starts cleanly without leaking timers.
+        motion_tk.fade_in_window(win, duration_ms=120, start_alpha=0.2)
+        assert len(win.pending) == 1
+        motion_tk.cancel_window_fade(win)
+        assert win.pending == {}
+
+        win.destroy()
+        assert win.pending == {}
+    finally:
+        motion_tk.set_reduced_motion_override(None)
+
+    # Reduced motion and suppress_transitions snap synchronously to 1.0.
+    win2 = _FakeWin()
+    motion_tk.set_reduced_motion_override(True)
+    try:
+        motion_tk.fade_in_window(win2, duration_ms=120, start_alpha=0.0)
+        assert win2.alphas == [1.0]
+        assert win2.pending == {}
+    finally:
+        motion_tk.set_reduced_motion_override(None)
+
+    win3 = _FakeWin()
+    with motion_tk.suppress_transitions():
+        motion_tk.fade_in_window(win3, duration_ms=120, start_alpha=0.0)
+    assert win3.alphas == [1.0]
+    assert win3.pending == {}

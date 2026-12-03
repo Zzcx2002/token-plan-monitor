@@ -45,6 +45,17 @@ class _MONITORINFO(ctypes.Structure):
     ]
 
 
+def _colorref_from_hex(color: str) -> int | None:
+    """Convert ``#RRGGBB`` to Win32 ``COLORREF`` (``0x00BBGGRR``)."""
+    if not isinstance(color, str) or not color.startswith("#") or len(color) != 7:
+        return None
+    try:
+        red, green, blue = bytes.fromhex(color[1:])
+    except ValueError:
+        return None
+    return (blue << 16) | (green << 8) | red
+
+
 def resize_hit(x: int, y: int, width: int, height: int, edge: int) -> int:
     """Return native HT* codes; the interior is ordinary client content."""
     left, right, top, bottom = x < edge, x >= width-edge, y < edge, y >= height-edge
@@ -120,8 +131,10 @@ class WindowChrome:
         self.old_proc = 0
         self.pending: str | None = None
         self.last_region: tuple[int, int, bool] | None = None
+        self._bg_brush: int = 0
         self._callback = WNDPROC(self._wndproc)  # Retain until the HWND is destroyed.
         scale = dpi_scale(window)
+        self._corner_radius = round(20 * scale)
         pad_x = round(12 * scale)
         pad_top = round(8 * scale)
         self.header = tk.Frame(window, bg=colors["surface"], borderwidth=0)
@@ -161,14 +174,40 @@ class WindowChrome:
         self.user.SetWindowPos.argtypes = [wt.HWND, wt.HWND, ctypes.c_int, ctypes.c_int,
                                            ctypes.c_int, ctypes.c_int, wt.UINT]
         self.user.GetWindowRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
+        self.user.GetClientRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
+        self.user.FillRect.argtypes = [wt.HDC, ctypes.POINTER(wt.RECT), wt.HBRUSH]
+        self.user.FillRect.restype = ctypes.c_int
         self.user.IsZoomed.argtypes = [wt.HWND]
         self.user.IsIconic.argtypes = [wt.HWND]
         self.user.ShowWindow.argtypes = [wt.HWND, ctypes.c_int]
         self.user.MonitorFromWindow.argtypes = [wt.HWND, wt.DWORD]
         self.user.MonitorFromWindow.restype = wt.HANDLE
         self.user.GetMonitorInfoW.argtypes = [wt.HANDLE, ctypes.c_void_p]
-        self._resize_edge = max(4, round(6 * dpi_scale(self.window)))
+        self.user.SetWindowRgn.argtypes = [wt.HWND, wt.HANDLE, wt.BOOL]
+        self.gdi = ctypes.windll.gdi32
+        self.gdi.CreateSolidBrush.argtypes = [wt.DWORD]
+        self.gdi.CreateSolidBrush.restype = wt.HBRUSH
+        self.gdi.CreateRoundRectRgn.argtypes = [ctypes.c_int] * 6
+        self.gdi.CreateRoundRectRgn.restype = wt.HANDLE
+        self.gdi.DeleteObject.argtypes = [wt.HANDLE]
+        self._resize_edge = max(4, round(6 * scale))
+        self._update_bg_brush(colors["surface"])
         self._install()
+
+    def _update_bg_brush(self, color: str) -> None:
+        old_brush = self._bg_brush
+        self._bg_brush = 0
+        colorref = _colorref_from_hex(color)
+        if colorref is not None:
+            try:
+                self._bg_brush = self.gdi.CreateSolidBrush(colorref) or 0
+            except (AttributeError, OSError):
+                self._bg_brush = 0
+        if old_brush:
+            try:
+                self.gdi.DeleteObject(old_brush)
+            except (AttributeError, OSError):
+                pass
 
     @property
     def normal(self) -> bool:
@@ -192,6 +231,11 @@ class WindowChrome:
 
     def _wndproc(self, hwnd: int, message: int, wparam: int, lparam: int) -> int:
         try:
+            if message == 0x0014 and self._bg_brush:  # WM_ERASEBKGND: paint surface directly to avoid white flash
+                rect = wt.RECT()
+                if self.user.GetClientRect(hwnd, ctypes.byref(rect)):
+                    self.user.FillRect(wparam, ctypes.byref(rect), self._bg_brush)
+                    return 1
             if message in (0x83, 0x85):  # WM_NCCALCSIZE, WM_NCPAINT
                 return 0
             if message == 0x86:  # WM_NCACTIVATE: no classic frame painting
@@ -208,6 +252,12 @@ class WindowChrome:
                 dpi = (wparam >> 16) & 0xFFFF
                 if dpi > 0:
                     self._resize_edge = max(4, round(6 * dpi / 96))
+                    self._corner_radius = round(20 * dpi / 96)
+            if message == 0x0005:  # WM_SIZE: keep rounded region in sync without waiting for idle
+                result = self._previous(hwnd, message, wparam, lparam)
+                if wparam != 1 and self.hwnd:  # Ignore SIZE_MINIMIZED (1)
+                    self.sync_region(redraw=False)
+                return result
             if message == 0x24:  # WM_GETMINMAXINFO; native maximization uses the work area
                 result = self._previous(hwnd, message, wparam, lparam)
                 self._max_bounds(hwnd, lparam)
@@ -280,6 +330,7 @@ class WindowChrome:
     def _mapped(self, event: tk.Event) -> None:
         if event.widget == self.window:
             self._install()
+            self.sync_region(redraw=False)
             self._schedule()
 
     def _configure(self, event: tk.Event) -> None:
@@ -290,35 +341,41 @@ class WindowChrome:
         if self.pending is None:
             self.pending = self.window.after_idle(self._region)
 
+    def sync_region(self, *, redraw: bool = False) -> None:
+        if not self.hwnd or self.user.IsIconic(self.hwnd):
+            return
+        rect = wt.RECT()
+        if not self.user.GetWindowRect(self.hwnd, ctypes.byref(rect)):
+            return
+        width, height = rect.right - rect.left, rect.bottom - rect.top
+        zoomed = bool(self.user.IsZoomed(self.hwnd))
+        radius = self._corner_radius
+        key = (width, height, zoomed, radius)
+        if key == self.last_region or min(width, height) <= 1:
+            return
+        self.last_region = key
+        region = None if zoomed else self.gdi.CreateRoundRectRgn(0, 0, width + 1, height + 1, radius * 2, radius * 2)
+        if not self.user.SetWindowRgn(self.hwnd, region, bool(redraw)) and region:
+            self.gdi.DeleteObject(region)
+
     def _region(self) -> None:
         self.pending = None
         if not self.window.winfo_exists():
             return
+        if not self.hwnd:
+            self._install()
+        self._corner_radius = round(20 * dpi_scale(self.window))
         rect = wt.RECT()
         self.user.GetWindowRect(self.hwnd, ctypes.byref(rect))
-        width, height = rect.right-rect.left, rect.bottom-rect.top
         zoomed = bool(self.user.IsZoomed(self.hwnd))
         if zoomed:
             from .ui_graphics import window_work_area
             left, top, right, bottom = window_work_area(self.window)
             if (rect.left, rect.top, rect.right, rect.bottom) != (left, top, right, bottom):
-                self.user.SetWindowPos(self.hwnd, None, left, top, right-left, bottom-top, 0x14)
-                width, height = right-left, bottom-top
+                self.user.SetWindowPos(self.hwnd, None, left, top, right - left, bottom - top, 0x14)
         self.buttons["maximize"].icon = "restore" if zoomed else "maximize"
         self.buttons["maximize"].draw()
-        key = width, height, zoomed
-        if key == self.last_region or min(width, height) <= 1:
-            return
-        self.last_region = key
-        gdi = ctypes.windll.gdi32
-        gdi.CreateRoundRectRgn.argtypes = [ctypes.c_int]*6
-        gdi.CreateRoundRectRgn.restype = wt.HANDLE
-        self.user.SetWindowRgn.argtypes = [wt.HWND, wt.HANDLE, wt.BOOL]
-        radius = round(20*dpi_scale(self.window))
-        region = None if zoomed else gdi.CreateRoundRectRgn(0, 0, width+1, height+1, radius*2, radius*2)
-        if not self.user.SetWindowRgn(self.hwnd, region, True) and region:
-            gdi.DeleteObject.argtypes = [wt.HANDLE]
-            gdi.DeleteObject(region)
+        self.sync_region(redraw=False)
 
     def set_title(self, title: str) -> None:
         self.title.configure(text=title)
@@ -326,6 +383,7 @@ class WindowChrome:
 
     def set_theme(self, colors: Mapping[str, str]) -> None:
         self.colors = colors
+        self._update_bg_brush(colors["surface"])
         for widget in (self.header, self.title, self.actions, self.controls):
             widget.configure(background=colors["surface"])
         self.title.configure(foreground=colors["text"])
@@ -342,3 +400,9 @@ class WindowChrome:
         if self.old_proc:
             self.user.SetWindowLongPtrW(self.hwnd, -4, self.old_proc)
             self.old_proc = 0
+        if self._bg_brush:
+            try:
+                self.gdi.DeleteObject(self._bg_brush)
+            except (AttributeError, OSError):
+                pass
+            self._bg_brush = 0

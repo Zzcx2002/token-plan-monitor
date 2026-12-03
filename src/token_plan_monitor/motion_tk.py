@@ -341,3 +341,57 @@ def shake_widget(widget: tk.Misc, *, distance: int = 4, duration_ms: int = 220) 
             return
 
     run_step(0)
+
+
+def cancel_window_fade(window: tk.Misc | None) -> None:
+    """Cancel any in-flight window alpha fade without altering current alpha."""
+    if window is None:
+        return
+    anim = getattr(window, "_motion_fade_anim", None)
+    if anim is not None:
+        anim.stop()
+
+
+def fade_in_window(
+    window: tk.Misc | None,
+    *,
+    duration_ms: int = DUR_FAST,
+    start_alpha: float = 0.0,
+) -> None:
+    """Smoothly fade an opaque top-level window from ``start_alpha`` to 1.0."""
+    if window is None:
+        return
+    try:
+        if not window.winfo_exists():
+            return
+    except tk.TclError:
+        return
+
+    def _set_alpha(val: float) -> None:
+        try:
+            if window.winfo_exists():
+                window.attributes("-alpha", max(0.0, min(1.0, float(val))))
+        except tk.TclError:
+            pass
+
+    anim = getattr(window, "_motion_fade_anim", None)
+    if anim is None:
+        anim = ValueAnimator(
+            window,
+            _set_alpha,
+            duration_ms=duration_ms,
+            easing=ease_enter,
+            initial=start_alpha,
+        )
+        window._motion_fade_anim = anim
+    else:
+        anim.stop()
+        anim.duration_ms = max(0, int(duration_ms))
+
+    if prefers_reduced_motion() or duration_ms <= 0:
+        anim.snap(1.0)
+        return
+
+    start = max(0.0, min(1.0, float(start_alpha)))
+    anim.snap(start)
+    anim.animate_to(1.0, duration_ms=duration_ms)

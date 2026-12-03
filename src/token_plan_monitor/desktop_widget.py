@@ -760,8 +760,9 @@ class DesktopWidget:
             x, y = self._preferences.x, self._preferences.y
         x, y = self._clamp_position(x, y, width, height)
         self.window.geometry(f"{width}x{height}+{x}+{y}")
-        self.window.deiconify()
+        self.window.update_idletasks()
         self.window.attributes("-topmost", self._preferences.topmost)
+        self.window.deiconify()
         apply_window_effects(self.window, self.colors["surface"])
         set_rounded_region(self.window, round(20*dpi_scale(self.window)))
         if self._state.is_refreshing and self._spinner_after is None:
@@ -832,6 +833,7 @@ class DesktopWidget:
             return
         if self._hover is None:
             hover = tk.Toplevel(self.root)
+            hover.withdraw()
             hover.title("火山方舟容量摘要")
             hover.overrideredirect(True)
             hover.attributes("-topmost", True)

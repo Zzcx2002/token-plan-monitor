@@ -52,3 +52,40 @@ def test_window_chrome_drag_bindings_and_button_hit_testing():
                 assert hit_self(px, py)
     finally:
         root.destroy()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows native WM_ERASEBKGND and HRGN")
+def test_window_chrome_surface_brush_erasebkgnd_and_sync_region():
+    from token_plan_monitor.appearance import DARK
+
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        window = tk.Toplevel(root)
+        window.geometry("440x360+80+80")
+        chrome = WindowChrome(window, "订阅用量", LIGHT.colors, "Segoe UI", window.withdraw)
+        window.update()
+
+        first_brush = chrome._bg_brush
+        assert first_brush != 0
+        hdc = chrome.user.GetDC(chrome.hwnd)
+        try:
+            assert chrome._wndproc(chrome.hwnd, 0x0014, hdc, 0) == 1
+        finally:
+            chrome.user.ReleaseDC(chrome.hwnd, hdc)
+
+        chrome.set_theme(DARK.colors)
+        assert chrome._bg_brush != 0
+        assert chrome._bg_brush != first_brush
+
+        chrome.last_region = None
+        chrome.sync_region(redraw=False)
+        first_region = chrome.last_region
+        assert first_region is not None
+        chrome.sync_region(redraw=False)
+        assert chrome.last_region == first_region
+
+        window.destroy()
+        assert chrome._bg_brush == 0
+    finally:
+        root.destroy()

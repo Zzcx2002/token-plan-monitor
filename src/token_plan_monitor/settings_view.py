@@ -63,6 +63,8 @@ from .ui_graphics import (
     ScrollableBody,
     SegmentedBar,
     dpi_scale,
+    flush_view_layout,
+    freeze_widget_redraw,
     install_window_effects,
     window_work_area,
 )
@@ -184,6 +186,7 @@ class SettingsDialog:
         self._general_error = ttk.Label(parent, style="Error.TLabel", wraplength=app.px(486), justify="left")
         self.body = ScrollableBody(parent, app.colors)
         self.body.pack(fill="both", expand=True)
+        self.body.content.grid_columnconfigure(0, weight=1)
         self.pages = {key: ttk.Frame(self.body.content) for key, _ in pages}
         HairlineSeam(parent, app.colors).pack(fill="x")
         self._footer = ttk.Frame(parent, padding=(app.px(OUTER_PADDING), app.px(8), app.px(OUTER_PADDING), app.px(10)))
@@ -213,18 +216,25 @@ class SettingsDialog:
     def show_page(self, page: str) -> None:
         self.page = page
         self.page_var.set(page)
-        for key, frame in self.pages.items():
-            if key == page:
-                frame.pack(fill="x")
-            else:
-                frame.pack_forget()
-        self.save_button.pack_forget()
-        if page != "claude":
-            self.save_button.pack(side="right", before=self.cancel_button)
-        self.cancel_button.configure(text="关闭" if page == "claude" else "取消")
-        self._update_save_button()
-        self._render_message()
-        self.body.canvas.yview_moveto(0)
+        with freeze_widget_redraw(self.body):
+            target = self.pages[page]
+            if target.winfo_manager() != "grid":
+                target.grid(row=0, column=0, sticky="nsew")
+            target.tkraise()
+            for key, frame in self.pages.items():
+                if key != page and frame.winfo_manager():
+                    frame.grid_remove()
+            want_save = page != "claude"
+            has_save = bool(self.save_button.winfo_manager())
+            if want_save and not has_save:
+                self.save_button.pack(side="right", before=self.cancel_button)
+            elif not want_save and has_save:
+                self.save_button.pack_forget()
+            self.cancel_button.configure(text="关闭" if page == "claude" else "取消")
+            self._update_save_button()
+            self._render_message()
+            self.body.canvas.yview_moveto(0)
+            flush_view_layout(target)
         if page == "claude":
             self.app.maybe_auto_fetch(self.claude_provider)
 

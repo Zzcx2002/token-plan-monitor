@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 import ctypes
 from ctypes import wintypes as wt
 from math import cos, radians, sin
+import sys
 import tkinter as tk
 try:
     import winreg
@@ -12,7 +14,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from tkinter import ttk
 import tkinter.font as tkfont
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Iterator, Mapping, Sequence
 
 from PIL import Image, ImageDraw, ImageFilter, ImageTk
 from . import motion_tk
@@ -369,6 +371,10 @@ class RoundedPanel(tk.Frame):
                                     background=str(self.cget("background")))
         self._background.configure(image=self._image)
 
+    def flush_redraw(self) -> None:
+        self._cancel_redraw()
+        self._redraw()
+
     def set_theme(self, colors: Mapping[str,str]) -> None:
         self._cancel_redraw()
         fill_key = getattr(self, "_fill_key", "card")
@@ -588,6 +594,11 @@ class SegmentedBar(tk.Canvas):
         self._hover_idx: int | None = None
         self._trough_photo: ImageTk.PhotoImage | None = None
         self._thumb_photo: ImageTk.PhotoImage | None = None
+        self._trough_cache_key: tuple[Any, ...] | None = None
+        self._thumb_cache_key: tuple[Any, ...] | None = None
+        self._trough_item: int | None = None
+        self._thumb_item: int | None = None
+        self._label_items: list[int] = []
         self._segments: list[tuple[str, float, float]] = []
 
         keys = [k for k, _ in self.items]
@@ -683,9 +694,10 @@ class SegmentedBar(tk.Canvas):
             self._selected_idx = idx
             if self._variable is not None and self._variable.get() != key:
                 self._variable.set(key)
-            self._animator.animate_to(float(idx))
             if self.on_select is not None:
                 self.on_select(key)
+            if self.winfo_exists():
+                self._animator.animate_to(float(idx))
 
     def _on_click(self, event: tk.Event) -> str:
         self.focus_set()
@@ -735,31 +747,47 @@ class SegmentedBar(tk.Canvas):
         outline = c["focus"] if focused else c["border"]
         radius = round((10 if self._variant == "nav" else 8) * s)
         trough_fill = c.get("well_inset", c["trough"]) if self._bg_key == "card" else c["trough"]
-        self._trough_photo = pill_photo(w, h, fill=trough_fill, outline=outline, background=bg, radius=radius)
+        trough_key = (w, h, trough_fill, outline, bg, radius)
+        if trough_key != self._trough_cache_key or self._trough_photo is None:
+            self._trough_photo = pill_photo(
+                w, h, fill=trough_fill, outline=outline, background=bg, radius=radius,
+            )
+            self._trough_cache_key = trough_key
 
         seg_w = (w - 2 * pad) / n
         thumb_w = max(8, round(seg_w))
         thumb_h = max(8, h - 2 * pad)
         thumb_r = max(4, radius - pad)
-        self._thumb_photo = pill_photo(
-            thumb_w, thumb_h, fill=c["card"], outline=c["border"], background=None, radius=thumb_r,
-        )
+        thumb_key = (thumb_w, thumb_h, c["card"], c["border"], thumb_r)
+        if thumb_key != self._thumb_cache_key or self._thumb_photo is None:
+            self._thumb_photo = pill_photo(
+                thumb_w, thumb_h, fill=c["card"], outline=c["border"], background=None, radius=thumb_r,
+            )
+            self._thumb_cache_key = thumb_key
 
-        self.delete("all")
-        self.create_image(0, 0, image=self._trough_photo, anchor="nw")
         tx = pad + self._thumb_pos * seg_w
-        self.create_image(tx, pad, image=self._thumb_photo, anchor="nw")
+        if self._trough_item is None or self._thumb_item is None or len(self._label_items) != len(self.items):
+            self.delete("all")
+            self._trough_item = self.create_image(0, 0, image=self._trough_photo, anchor="nw")
+            self._thumb_item = self.create_image(tx, pad, image=self._thumb_photo, anchor="nw")
+            self._segments = []
+            self._label_items = []
+            for idx, (key, label) in enumerate(self.items):
+                x1 = pad + idx * seg_w
+                x2 = x1 + seg_w
+                self._segments.append((key, x1, x2))
+                fg = c["text"] if (idx == self._selected_idx or idx == self._hover_idx) else c["muted"]
+                self._label_items.append(
+                    self.create_text((x1 + x2) / 2, h / 2, text=label, font=self._font, fill=fg, anchor="center")
+                )
+            return
 
-        self._segments = []
-        for idx, (key, label) in enumerate(self.items):
-            x1 = pad + idx * seg_w
-            x2 = x1 + seg_w
-            self._segments.append((key, x1, x2))
-            if idx == self._selected_idx or idx == self._hover_idx:
-                fg = c["text"]
-            else:
-                fg = c["muted"]
-            self.create_text((x1 + x2) / 2, h / 2, text=label, font=self._font, fill=fg, anchor="center")
+        self.itemconfigure(self._trough_item, image=self._trough_photo)
+        self.itemconfigure(self._thumb_item, image=self._thumb_photo)
+        self.coords(self._thumb_item, tx, pad)
+        for idx, item_id in enumerate(self._label_items):
+            fg = c["text"] if (idx == self._selected_idx or idx == self._hover_idx) else c["muted"]
+            self.itemconfigure(item_id, fill=fg)
 
 
 def configure_rounded_buttons(style: ttk.Style, theme: Theme = LIGHT) -> None:
@@ -918,6 +946,7 @@ class Tooltip:
         self.pending=None
         c=self.colors()
         self.window=tk.Toplevel(self.widget)
+        self.window.withdraw()
         self.window.overrideredirect(True)
         self.window.attributes("-topmost",True)
         self.window.configure(background=c["card"])
@@ -927,8 +956,11 @@ class Tooltip:
         )
         holder.pack(fill="both", expand=True)
         tk.Label(holder,text=self.text,bg=c["card"],fg=c["text"],padx=10,pady=6).pack()
+        self.window.update_idletasks()
         self.window.geometry(f"+{self.widget.winfo_rootx()}+{self.widget.winfo_rooty()+self.widget.winfo_height()+6}")
-        install_window_effects(self.window,c["surface"],8,glass=False)
+        self.window.deiconify()
+        apply_window_effects(self.window, c["surface"], glass=False)
+        set_rounded_region(self.window, 8)
 
     def hide(self, event: tk.Event | None = None) -> None:
         if self.pending:
@@ -965,12 +997,23 @@ class ScrollableBody(tk.Frame):
         self.configure(bg=colors["surface"])
         self.canvas.configure(bg=colors["surface"])
 
+    def flush_wrap(self) -> None:
+        if self._wrap_pending is not None:
+            try:
+                self.after_cancel(self._wrap_pending)
+            except tk.TclError:
+                pass
+            self._wrap_pending = None
+        self._apply_wrap()
+
     def _wrap_labels(self,event:tk.Event) -> None:
         if self._wrap_pending is None:
             self._wrap_pending=self.after_idle(self._apply_wrap)
 
     def _apply_wrap(self) -> None:
         self._wrap_pending=None
+        if not self.winfo_exists():
+            return
         def visit(parent:tk.Misc) -> None:
             for child in parent.winfo_children():
                 if (isinstance(child, (tk.Label, ttk.Label)) and getattr(child, "_wrap_to_parent", True)
@@ -995,10 +1038,16 @@ class ScrollableBody(tk.Frame):
         self._update_scrollbar()
 
     def _update_scrollbar(self) -> None:
-        if self.content.winfo_reqheight()>self.canvas.winfo_height():
-            self.bar.pack(side="right",fill="y")
+        ch = self.canvas.winfo_height()
+        if ch <= 2 or not self.winfo_viewable():
+            return
+        need = self.content.winfo_reqheight() > ch
+        if need:
+            if not self.bar.winfo_manager():
+                self.bar.pack(side="right", fill="y")
         else:
-            self.bar.pack_forget()
+            if self.bar.winfo_manager():
+                self.bar.pack_forget()
             self.canvas.yview_moveto(0)
 
     def _content_changed(self,event:tk.Event) -> None:
@@ -1126,14 +1175,26 @@ def apply_window_effects(window: tk.Toplevel, surface: str, *, glass: bool = Tru
     """
     window._material_surface = surface
     window._material_glass = glass
+    try:
+        hwnd_val = native_handle(window)
+    except (AttributeError, OSError, tk.TclError):
+        hwnd_val = 0
+    trans = transparency_enabled() if glass else False
+    key = (hwnd_val, surface, glass, trans)
+    if hwnd_val and getattr(window, "_applied_effects_key", None) == key and hasattr(window, "_window_effects"):
+        return window._window_effects
     rounded = enable_rounded_corners(window)
     glass_applied = shadow = False
     try:
         window.attributes("-transparentcolor", "")
     except tk.TclError:
-        return WindowEffects(rounded)
+        result = WindowEffects(rounded)
+        if hwnd_val:
+            window._applied_effects_key = key
+            window._window_effects = result
+        return result
     try:
-        hwnd = ctypes.c_void_p(native_handle(window))
+        hwnd = ctypes.c_void_p(hwnd_val or native_handle(window))
         dwm = ctypes.windll.dwmapi
         dark = ctypes.c_uint32(int(sum(bytes.fromhex(surface[1:])) < 384))
         dwm.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark), ctypes.sizeof(dark))
@@ -1153,7 +1214,11 @@ def apply_window_effects(window: tk.Toplevel, surface: str, *, glass: bool = Tru
         set_style.restype = ctypes.c_size_t
         set_style(hwnd, -26, get_style(hwnd, -26) & ~0x00020000)
         if not glass or not transparency_enabled():
-            return WindowEffects(rounded, False, shadow)
+            result = WindowEffects(rounded, False, shadow)
+            if hwnd_val:
+                window._applied_effects_key = key
+                window._window_effects = result
+            return result
 
         class Accent(ctypes.Structure):
             _fields_ = [(name, ctypes.c_uint32) for name in ("state", "flags", "colour", "animation")]
@@ -1176,7 +1241,11 @@ def apply_window_effects(window: tk.Toplevel, surface: str, *, glass: bool = Tru
                 compose(hwnd, ctypes.byref(data))
     except (AttributeError, OSError, tk.TclError):
         pass
-    return WindowEffects(rounded, glass_applied, shadow)
+    result = WindowEffects(rounded, glass_applied, shadow)
+    if hwnd_val:
+        window._applied_effects_key = key
+        window._window_effects = result
+    return result
 
 
 def install_window_effects(window: tk.Toplevel, surface: str, radius: int | None = None, *, glass: bool = True) -> None:
@@ -1198,8 +1267,22 @@ def install_window_effects(window: tk.Toplevel, surface: str, radius: int | None
 
     def mapped(event: tk.Event) -> None:
         nonlocal pending
-        if event.widget == window and pending is None:
-            pending = window.after(30, apply)
+        if event.widget != window or pending is not None:
+            return
+        try:
+            hwnd_val = native_handle(window)
+        except (AttributeError, OSError, tk.TclError):
+            hwnd_val = 0
+        expected_glass = getattr(window, "_material_glass", glass)
+        expected_key = (
+            hwnd_val,
+            getattr(window, "_material_surface", surface),
+            expected_glass,
+            transparency_enabled() if expected_glass else False,
+        )
+        if hwnd_val and getattr(window, "_applied_effects_key", None) == expected_key and radius is None:
+            return
+        pending = window.after_idle(apply)
 
     def destroyed(event: tk.Event) -> None:
         nonlocal pending
@@ -1209,3 +1292,86 @@ def install_window_effects(window: tk.Toplevel, surface: str, radius: int | None
 
     window.bind("<Map>", mapped, add=True)
     window.bind("<Destroy>", destroyed, add=True)
+
+
+@contextmanager
+def freeze_widget_redraw(widget: tk.Misc | None) -> Iterator[None]:
+    """Suppress Win32 repaints on a mapped child container during atomic layout swaps."""
+    if sys.platform != "win32" or widget is None:
+        yield
+        return
+    try:
+        if widget.winfo_toplevel() is widget:
+            yield
+            return
+        if not widget.winfo_exists() or not widget.winfo_viewable():
+            yield
+            return
+        hwnd = int(widget.winfo_id())
+    except (AttributeError, OSError, ValueError, tk.TclError):
+        yield
+        return
+    if not hwnd:
+        yield
+        return
+    depth = getattr(widget, "_redraw_freeze_depth", 0)
+    widget._redraw_freeze_depth = depth + 1
+    user = ctypes.windll.user32
+    if depth == 0:
+        try:
+            user.SendMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+            user.SendMessageW.restype = ctypes.c_ssize_t
+            user.SendMessageW(hwnd, 0x000B, 0, 0)  # WM_SETREDRAW(FALSE)
+        except (AttributeError, OSError):
+            pass
+    try:
+        yield
+    finally:
+        remaining = max(0, getattr(widget, "_redraw_freeze_depth", 1) - 1)
+        widget._redraw_freeze_depth = remaining
+        if remaining == 0:
+            try:
+                exists = widget.winfo_exists()
+            except tk.TclError:
+                exists = False
+            if exists:
+                try:
+                    user.SendMessageW(hwnd, 0x000B, 1, 0)  # WM_SETREDRAW(TRUE)
+                    user.RedrawWindow.argtypes = [wt.HWND, ctypes.c_void_p, wt.HANDLE, wt.UINT]
+                    user.RedrawWindow.restype = wt.BOOL
+                    # RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW
+                    user.RedrawWindow(hwnd, None, None, 0x0001 | 0x0004 | 0x0080 | 0x0100)
+                except (AttributeError, OSError):
+                    pass
+
+
+def flush_view_layout(root_widget: tk.Misc | None) -> None:
+    """Synchronously flush pending label wraps and RoundedPanel images before thaw."""
+    if root_widget is None:
+        return
+    try:
+        if not root_widget.winfo_exists():
+            return
+    except tk.TclError:
+        return
+
+    def visit_wrap(node: tk.Misc) -> None:
+        if isinstance(node, ScrollableBody):
+            node.flush_wrap()
+        for child in node.winfo_children():
+            if child.winfo_manager():
+                visit_wrap(child)
+
+    def visit_panels(node: tk.Misc) -> None:
+        if isinstance(node, RoundedPanel):
+            node.flush_redraw()
+        for child in node.winfo_children():
+            if child.winfo_manager():
+                visit_panels(child)
+
+    visit_wrap(root_widget)
+    try:
+        root_widget.update_idletasks()
+    except tk.TclError:
+        return
+    visit_panels(root_widget)

@@ -23,6 +23,8 @@ from .ui_graphics import (
     combobox_palette,
     configure_combobox,
     configure_rounded_buttons,
+    flush_view_layout,
+    freeze_widget_redraw,
     recolor_combobox_popdown,
 )
 
@@ -254,7 +256,10 @@ class ThemeMixin:
             return
         self.theme = selected
         self.colors = dict(selected.colors)
-        with motion_tk.suppress_transitions():
+        view_stack = getattr(self, "_view_stack", None)
+        popup = getattr(self, "popup", None)
+        freeze_target = view_stack if (popup is not None and popup.winfo_exists() and popup.winfo_viewable()) else None
+        with motion_tk.suppress_transitions(), freeze_widget_redraw(freeze_target):
             self._configure_style()
 
             # Update themed custom widgets explicitly by role instead of remapping
@@ -294,6 +299,8 @@ class ThemeMixin:
             if getattr(self, "agent_island", None) is not None:
                 self.agent_island.set_theme(self.colors)
             self._render_state(self._state)
+            if freeze_target is not None:
+                flush_view_layout(freeze_target)
 
     def _set_quota_style(self, style: str) -> None:
         if style == self.quota_style:
