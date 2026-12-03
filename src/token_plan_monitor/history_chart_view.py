@@ -22,7 +22,7 @@ from .presentation import (
     history_tooltip_lines,
     remaining_percent,
 )
-from .ui_graphics import dpi_scale
+from .ui_graphics import dpi_scale, hide_from_taskbar
 
 #: Chart color role -> Tk theme color key. The Tk palette has no dedicated
 #: chart tokens, so the roles map onto the existing semantic colors.
@@ -226,6 +226,7 @@ class HistoryChart(tk.Canvas):
             tip = tk.Toplevel(self)
             tip.withdraw()
             tip.overrideredirect(True)
+            hide_from_taskbar(tip)
             tip.attributes("-topmost", True)
             tip.configure(background=c["card"])
             holder = tk.Frame(

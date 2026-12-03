@@ -282,3 +282,97 @@ def test_checkbox_indicator_sprites_and_ttk_layout():
         assert "Macdark" in str(style.layout("Card.TCheckbutton"))
     finally:
         root.destroy()
+
+
+def test_overlay_windows_preserve_toolwindow_across_effects_and_popup_keeps_taskbar():
+    from token_plan_monitor.appearance import DARK, LIGHT
+    from token_plan_monitor.window_chrome import WindowChrome
+
+    user32 = ctypes.windll.user32
+
+    def exstyle_of(win) -> int:
+        hwnd = graphics.native_handle(win)
+        return user32.GetWindowLongW(hwnd, -20) & 0xFFFFFFFF
+
+    root = tk.Tk()
+    root.withdraw()
+    overlay = None
+    fallback = None
+    popup = None
+    tooltip = None
+    try:
+        # 1. Borderless overlay with hide_from_taskbar retains WS_EX_TOOLWINDOW across effects & focus
+        overlay = tk.Toplevel(root)
+        overlay.withdraw()
+        overlay.overrideredirect(True)
+        graphics.hide_from_taskbar(overlay)
+        overlay.attributes("-topmost", True)
+        overlay.configure(bg=DARK.colors["surface"])
+        overlay.geometry("200x100+40+40")
+        overlay.deiconify()
+        overlay.update()
+
+        graphics.apply_window_effects(overlay, DARK.colors["surface"], glass=True)
+        overlay.update()
+        assert exstyle_of(overlay) & 0x00000080
+        assert not (exstyle_of(overlay) & 0x00040000)
+
+        graphics.apply_window_effects(overlay, LIGHT.colors["surface"], glass=False)
+        overlay.update()
+        assert exstyle_of(overlay) & 0x00000080
+
+        overlay.attributes("-topmost", False)
+        overlay.update()
+        overlay.attributes("-topmost", True)
+        overlay.update()
+        overlay.withdraw()
+        overlay.update()
+        overlay.deiconify()
+        overlay.update()
+        overlay.focus_force()
+        overlay.update()
+        assert exstyle_of(overlay) & 0x00000080
+        assert not (exstyle_of(overlay) & 0x00040000)
+
+        # 2. Fallback guard: overrideredirect(True) without hide_from_taskbar still keeps WS_EX_TOOLWINDOW
+        fallback = tk.Toplevel(root)
+        fallback.withdraw()
+        fallback.overrideredirect(True)
+        fallback.configure(bg=DARK.colors["surface"])
+        fallback.geometry("160x80+60+60")
+        fallback.deiconify()
+        fallback.update()
+        graphics.apply_window_effects(fallback, DARK.colors["surface"], glass=True)
+        fallback.update()
+        assert exstyle_of(fallback) & 0x00000080
+        graphics.apply_window_effects(fallback, LIGHT.colors["surface"], glass=False)
+        fallback.update()
+        assert exstyle_of(fallback) & 0x00000080
+
+        # 3. Tooltip keeps WS_EX_TOOLWINDOW after _show()
+        anchor = tk.Label(overlay, text="x")
+        tooltip = graphics.Tooltip(anchor, "hint", lambda: LIGHT.colors)
+        tooltip._show()
+        root.update()
+        assert exstyle_of(tooltip.window) & 0x00000080
+
+        # 4. Control: normal popup with WindowChrome must NOT gain WS_EX_TOOLWINDOW
+        popup = tk.Toplevel(root)
+        popup.withdraw()
+        WindowChrome(popup, "Test", LIGHT.colors, "Segoe UI", lambda: None)
+        popup.geometry("300x200+80+80")
+        popup.deiconify()
+        popup.update()
+        graphics.apply_window_effects(popup, LIGHT.colors["surface"], glass=False)
+        popup.update()
+        assert not (exstyle_of(popup) & 0x00000080)
+    finally:
+        if tooltip is not None:
+            tooltip.hide()
+        for win in (popup, fallback, overlay):
+            if win is not None:
+                try:
+                    win.destroy()
+                except tk.TclError:
+                    pass
+        root.destroy()

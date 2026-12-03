@@ -1044,3 +1044,107 @@ def test_settings_pages_build_lazily_and_history_renders_once(tmp_path, monkeypa
         assert rebuild_calls == 1
     finally:
         app.shutdown()
+
+
+def test_desktop_widget_and_agent_island_stay_out_of_taskbar(tmp_path):
+    import pytest
+
+    if sys.platform != "win32":
+        pytest.skip("Windows native taskbar styles")
+
+    import tkinter as tk
+    from token_plan_monitor.agent_activity import AgentActivitySnapshot, AgentSession
+    from token_plan_monitor.agent_island_tk import AgentIslandWindow
+    from token_plan_monitor.appearance import LIGHT
+    from token_plan_monitor.desktop_widget import DesktopWidget
+    from token_plan_monitor.storage import Storage
+
+    user32 = ctypes.windll.user32
+
+    def assert_toolwindow(win) -> None:
+        hwnd = ug_mod.native_handle(win)
+        exstyle = user32.GetWindowLongW(hwnd, -20) & 0xFFFFFFFF
+        assert exstyle & 0x00000080, f"missing WS_EX_TOOLWINDOW: {hex(exstyle)}"
+        assert not (exstyle & 0x00040000), f"unexpected WS_EX_APPWINDOW: {hex(exstyle)}"
+
+    root = tk.Tk()
+    root.withdraw()
+    dw = None
+    ai = None
+    try:
+        dw = DesktopWidget(
+            root,
+            Storage(tmp_path),
+            on_open=lambda: None,
+            on_refresh=lambda: None,
+            on_settings=lambda: None,
+            on_exit=lambda: None,
+            on_preferences_changed=lambda: None,
+            colors=LIGHT.colors,
+            font_family="Segoe UI",
+        )
+        root.update()
+        assert_toolwindow(dw.window)
+
+        dw.toggle_topmost()
+        root.update()
+        assert_toolwindow(dw.window)
+        dw.toggle_topmost()
+        root.update()
+        assert_toolwindow(dw.window)
+
+        dw.set_visible(False)
+        root.update()
+        dw.set_visible(True)
+        root.update()
+        dw.window.focus_force()
+        root.update()
+        assert_toolwindow(dw.window)
+
+        dw._show_hover()
+        root.update()
+        assert dw._hover is not None
+        assert_toolwindow(dw._hover)
+
+        ai = AgentIslandWindow(
+            root,
+            colors=LIGHT.colors,
+            font_family="Segoe UI",
+            on_open=lambda: None,
+            on_save_position=lambda _x, _y: None,
+        )
+        snap = AgentActivitySnapshot(
+            sessions=(
+                AgentSession(
+                    session_key="s1",
+                    agent_id="claude_code",
+                    label="Claude",
+                    phase="running",
+                    source="hook",
+                ),
+            )
+        )
+        ai.update_state(snap, enabled=True, show_idle=True)
+        root.update()
+        assert_toolwindow(ai.window)
+
+        ai._set_expanded(True)
+        root.update()
+        assert_toolwindow(ai.window)
+        ai._set_expanded(False)
+        root.update()
+        assert_toolwindow(ai.window)
+
+        ai.hide()
+        root.update()
+        ai.update_state(snap, enabled=True, show_idle=True)
+        root.update()
+        ai.window.focus_force()
+        root.update()
+        assert_toolwindow(ai.window)
+    finally:
+        if ai is not None:
+            ai.close()
+        if dw is not None:
+            dw.close()
+        root.destroy()

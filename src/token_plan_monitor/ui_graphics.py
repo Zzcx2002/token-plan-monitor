@@ -1212,6 +1212,7 @@ class Tooltip:
         self.window=tk.Toplevel(self.widget)
         self.window.withdraw()
         self.window.overrideredirect(True)
+        hide_from_taskbar(self.window)
         self.window.attributes("-topmost",True)
         self.window.configure(background=c["card"])
         holder = tk.Frame(
@@ -1419,6 +1420,44 @@ class WindowEffects:
     shadow: bool = False
 
 
+_GWL_EXSTYLE = -20
+_WS_EX_TOOLWINDOW = 0x00000080
+_WS_EX_APPWINDOW = 0x00040000
+
+
+def hide_from_taskbar(window: tk.Toplevel) -> None:
+    """Keep a withdrawn borderless overlay out of the Windows taskbar and Alt+Tab."""
+    try:
+        window.attributes("-toolwindow", True)
+    except tk.TclError:
+        pass
+
+
+def _preserve_toolwindow_style(window: tk.Toplevel, hwnd_val: int) -> None:
+    """Restore WS_EX_TOOLWINDOW if Tk attribute changes stripped it from an overlay."""
+    override = getattr(window, "overrideredirect", None)
+    if not callable(override):
+        return
+    try:
+        if not override():
+            return
+        hwnd = hwnd_val or native_handle(window)
+        if not hwnd:
+            return
+        user32 = ctypes.windll.user32
+        get_long, set_long = user32.GetWindowLongPtrW, user32.SetWindowLongPtrW
+        get_long.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        get_long.restype = ctypes.c_ssize_t
+        set_long.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t]
+        set_long.restype = ctypes.c_ssize_t
+        exstyle = get_long(ctypes.c_void_p(hwnd), _GWL_EXSTYLE)
+        desired = (exstyle | _WS_EX_TOOLWINDOW) & ~_WS_EX_APPWINDOW
+        if desired != exstyle:
+            set_long(ctypes.c_void_p(hwnd), _GWL_EXSTYLE, desired)
+    except (AttributeError, OSError, tk.TclError):
+        return
+
+
 def native_handle(window: tk.Misc) -> int:
     """Tk exposes the client HWND; DWM needs its outer top-level wrapper."""
     user32 = ctypes.windll.user32
@@ -1454,69 +1493,73 @@ def apply_window_effects(window: tk.Toplevel, surface: str, *, glass: bool = Tru
     key = (hwnd_val, surface, glass, trans)
     if hwnd_val and getattr(window, "_applied_effects_key", None) == key and hasattr(window, "_window_effects"):
         return window._window_effects
-    rounded = enable_rounded_corners(window)
-    glass_applied = shadow = False
     try:
-        window.attributes("-transparentcolor", "")
-    except tk.TclError:
-        result = WindowEffects(rounded)
-        if hwnd_val:
-            window._applied_effects_key = key
-            window._window_effects = result
-        return result
-    try:
-        hwnd = ctypes.c_void_p(hwnd_val or native_handle(window))
-        dwm = ctypes.windll.dwmapi
-        dark = ctypes.c_uint32(int(sum(bytes.fromhex(surface[1:])) < 384))
-        dwm.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark), ctypes.sizeof(dark))
-        border = ctypes.c_uint32(0xFFFFFFFE)  # DWMWA_COLOR_NONE (Windows 11)
-        dwm.DwmSetWindowAttribute(hwnd, 34, ctypes.byref(border), ctypes.sizeof(border))
-        # Suppress compositor and class drop shadows; never create a shadow HWND.
-        policy = ctypes.c_int(1)  # DWMNCRP_DISABLED
-        dwm.DwmSetWindowAttribute(hwnd, 2, ctypes.byref(policy), ctypes.sizeof(policy))
-        class Margins(ctypes.Structure):
-            _fields_ = [(name, ctypes.c_int) for name in ("left", "right", "top", "bottom")]
-        dwm.DwmExtendFrameIntoClientArea(hwnd, ctypes.byref(Margins(0, 0, 0, 0)))
-        user32 = ctypes.windll.user32
-        get_style, set_style = user32.GetClassLongPtrW, user32.SetClassLongPtrW
-        get_style.argtypes = [ctypes.c_void_p, ctypes.c_int]
-        get_style.restype = ctypes.c_size_t
-        set_style.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_size_t]
-        set_style.restype = ctypes.c_size_t
-        set_style(hwnd, -26, get_style(hwnd, -26) & ~0x00020000)
-        if not glass or not transparency_enabled():
-            result = WindowEffects(rounded, False, shadow)
+        rounded = enable_rounded_corners(window)
+        glass_applied = shadow = False
+        try:
+            window.attributes("-transparentcolor", "")
+        except tk.TclError:
+            result = WindowEffects(rounded)
             if hwnd_val:
                 window._applied_effects_key = key
                 window._window_effects = result
             return result
+        try:
+            hwnd_val = hwnd_val or native_handle(window)
+            hwnd = ctypes.c_void_p(hwnd_val)
+            dwm = ctypes.windll.dwmapi
+            dark = ctypes.c_uint32(int(sum(bytes.fromhex(surface[1:])) < 384))
+            dwm.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark), ctypes.sizeof(dark))
+            border = ctypes.c_uint32(0xFFFFFFFE)  # DWMWA_COLOR_NONE (Windows 11)
+            dwm.DwmSetWindowAttribute(hwnd, 34, ctypes.byref(border), ctypes.sizeof(border))
+            # Suppress compositor and class drop shadows; never create a shadow HWND.
+            policy = ctypes.c_int(1)  # DWMNCRP_DISABLED
+            dwm.DwmSetWindowAttribute(hwnd, 2, ctypes.byref(policy), ctypes.sizeof(policy))
+            class Margins(ctypes.Structure):
+                _fields_ = [(name, ctypes.c_int) for name in ("left", "right", "top", "bottom")]
+            dwm.DwmExtendFrameIntoClientArea(hwnd, ctypes.byref(Margins(0, 0, 0, 0)))
+            user32 = ctypes.windll.user32
+            get_style, set_style = user32.GetClassLongPtrW, user32.SetClassLongPtrW
+            get_style.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            get_style.restype = ctypes.c_size_t
+            set_style.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_size_t]
+            set_style.restype = ctypes.c_size_t
+            set_style(hwnd, -26, get_style(hwnd, -26) & ~0x00020000)
+            if not glass or not transparency_enabled():
+                result = WindowEffects(rounded, False, shadow)
+                if hwnd_val:
+                    window._applied_effects_key = key
+                    window._window_effects = result
+                return result
 
-        class Accent(ctypes.Structure):
-            _fields_ = [(name, ctypes.c_uint32) for name in ("state", "flags", "colour", "animation")]
-        class CompositionData(ctypes.Structure):
-            _fields_ = [("attribute", ctypes.c_int), ("data", ctypes.c_void_p), ("size", ctypes.c_size_t)]
-        # Acrylic tint in AABBGGRR; keep enough translucency to reveal the desktop.
-        red, green, blue = bytes.fromhex(surface[1:])
-        tint = (0xC8 << 24) | (blue << 16) | (green << 8) | red
-        accent = Accent(4, 0, tint, 0)
-        data = CompositionData(19, ctypes.cast(ctypes.pointer(accent), ctypes.c_void_p), ctypes.sizeof(accent))
-        compose = ctypes.windll.user32.SetWindowCompositionAttribute
-        compose.argtypes = [ctypes.c_void_p, ctypes.POINTER(CompositionData)]
-        compose.restype = ctypes.c_int
-        if compose(hwnd, ctypes.byref(data)):
-            try:
-                window.attributes("-transparentcolor", surface)
-                glass_applied = True
-            except tk.TclError:
-                accent.state = 0
-                compose(hwnd, ctypes.byref(data))
-    except (AttributeError, OSError, tk.TclError):
-        pass
-    result = WindowEffects(rounded, glass_applied, shadow)
-    if hwnd_val:
-        window._applied_effects_key = key
-        window._window_effects = result
-    return result
+            class Accent(ctypes.Structure):
+                _fields_ = [(name, ctypes.c_uint32) for name in ("state", "flags", "colour", "animation")]
+            class CompositionData(ctypes.Structure):
+                _fields_ = [("attribute", ctypes.c_int), ("data", ctypes.c_void_p), ("size", ctypes.c_size_t)]
+            # Acrylic tint in AABBGGRR; keep enough translucency to reveal the desktop.
+            red, green, blue = bytes.fromhex(surface[1:])
+            tint = (0xC8 << 24) | (blue << 16) | (green << 8) | red
+            accent = Accent(4, 0, tint, 0)
+            data = CompositionData(19, ctypes.cast(ctypes.pointer(accent), ctypes.c_void_p), ctypes.sizeof(accent))
+            compose = ctypes.windll.user32.SetWindowCompositionAttribute
+            compose.argtypes = [ctypes.c_void_p, ctypes.POINTER(CompositionData)]
+            compose.restype = ctypes.c_int
+            if compose(hwnd, ctypes.byref(data)):
+                try:
+                    window.attributes("-transparentcolor", surface)
+                    glass_applied = True
+                except tk.TclError:
+                    accent.state = 0
+                    compose(hwnd, ctypes.byref(data))
+        except (AttributeError, OSError, tk.TclError):
+            pass
+        result = WindowEffects(rounded, glass_applied, shadow)
+        if hwnd_val:
+            window._applied_effects_key = key
+            window._window_effects = result
+        return result
+    finally:
+        _preserve_toolwindow_style(window, hwnd_val)
 
 
 def install_window_effects(window: tk.Toplevel, surface: str, radius: int | None = None, *, glass: bool = True) -> None:

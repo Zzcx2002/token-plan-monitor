@@ -18,7 +18,7 @@ from .metered_chart import (
 )
 from .metered_models import ModelCostSummary
 from .metered_presentation import format_money
-from .ui_graphics import dpi_scale, pill_photo
+from .ui_graphics import dpi_scale, hide_from_taskbar, pill_photo
 
 _MODEL_COLOR_KEYS = (
     "metered_official",
@@ -278,6 +278,7 @@ class StackedBreakdownBar(tk.Canvas):
             win = tk.Toplevel(self)
             win.withdraw()
             win.overrideredirect(True)
+            hide_from_taskbar(win)
             win.attributes("-topmost", True)
             holder = tk.Frame(
                 win, bg=c["card"],
@@ -502,6 +503,7 @@ class MeteredChartCanvas(tk.Canvas):
             win = tk.Toplevel(self)
             win.withdraw()
             win.overrideredirect(True)
+            hide_from_taskbar(win)
             win.attributes("-topmost", True)
             holder = tk.Frame(win, bg=c["card"], padx=round(8 * self.scale), pady=round(6 * self.scale),
                               highlightthickness=1, highlightbackground=c["border"])

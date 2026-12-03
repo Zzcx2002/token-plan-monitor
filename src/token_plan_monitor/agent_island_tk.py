@@ -19,6 +19,7 @@ from .agent_presentation import (
 )
 from .ui_graphics import (
     dpi_scale,
+    hide_from_taskbar,
     install_window_effects,
     mix_color,
     pill_photo,
@@ -118,6 +119,7 @@ class AgentIslandWindow:
         self.window = tk.Toplevel(root)
         self.window.withdraw()
         self.window.overrideredirect(True)
+        hide_from_taskbar(self.window)
         self.window.resizable(False, False)
         self.window.attributes("-topmost", True)
         self.window.configure(background=colors["surface"])
