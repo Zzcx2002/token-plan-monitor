@@ -88,35 +88,114 @@ def gradient_image(width: int, height: int, start: str, end: str, horizontal: bo
 
 
 @lru_cache(maxsize=128)
-def rounded_image(width: int, height: int, radius: int, fill: str,
-                  end_fill: str | None = None, outline: str | None = None,
-                  shadow: bool = False) -> Image.Image:
+def _render_rounded_direct(width: int, height: int, radius: int, fill: str,
+                           end_fill: str | None = None, outline: str | None = None,
+                           shadow: bool = False) -> Image.Image:
     scale = 3
-    size = (max(1, width)*scale, max(1, height)*scale)
-    inset = 7*scale if shadow else 0
-    bottom = size[1]-1-(9*scale if shadow else 0)
-    box = (inset, inset, size[0]-1-inset, bottom)
+    size = (max(1, width) * scale, max(1, height) * scale)
+    inset = 7 * scale if shadow else 0
+    bottom = size[1] - 1 - (9 * scale if shadow else 0)
+    box = (inset, inset, size[0] - 1 - inset, bottom)
     mask = Image.new("L", size)
-    ImageDraw.Draw(mask).rounded_rectangle(box, radius=radius*scale, fill=255)
-    image = gradient_image(*size, fill, end_fill or fill).copy()
+    ImageDraw.Draw(mask).rounded_rectangle(box, radius=radius * scale, fill=255)
+    if end_fill is None or end_fill == fill:
+        image = Image.new("RGBA", size, fill)
+    else:
+        image = gradient_image(*size, fill, end_fill).copy()
     image.putalpha(mask)
     if outline:
-        ImageDraw.Draw(image).rounded_rectangle(box, radius=radius*scale,
+        ImageDraw.Draw(image).rounded_rectangle(box, radius=radius * scale,
                                                outline=outline, width=scale)
     if shadow:
         under = Image.new("RGBA", size)
-        ImageDraw.Draw(under).rounded_rectangle((box[0],box[1]+2*scale,box[2],box[3]+2*scale),
-                                               radius=radius*scale, fill=(0,0,0,16))
-        under = under.filter(ImageFilter.GaussianBlur(3*scale))
+        ImageDraw.Draw(under).rounded_rectangle((box[0], box[1] + 2 * scale, box[2], box[3] + 2 * scale),
+                                               radius=radius * scale, fill=(0, 0, 0, 16))
+        under = under.filter(ImageFilter.GaussianBlur(3 * scale))
         under.alpha_composite(image)
         image = under
-    return image.resize((max(1,width), max(1,height)), Image.Resampling.LANCZOS)
+    return image.resize((max(1, width), max(1, height)), Image.Resampling.LANCZOS)
+
+
+def _rounded_tile_spec(
+    width: int, height: int, radius: int, shadow: bool
+) -> tuple[int, int, int, int, int, int] | None:
+    cap_x = radius + (17 if shadow else 2)
+    cap_top = radius + (17 if shadow else 2)
+    cap_bot = radius + (20 if shadow else 2)
+    if width <= 2 * cap_x + 2 and height <= cap_top + cap_bot + 2:
+        return None
+    if shadow and (width < 2 * cap_x + 4 or height < cap_top + cap_bot + 4):
+        return None
+    tile_w = min(width, 2 * cap_x + 4)
+    tile_h = min(height, cap_top + cap_bot + 4)
+    lx = min(cap_x, tile_w // 2)
+    rx = min(cap_x, tile_w - lx)
+    ty = min(cap_top, tile_h // 2)
+    by = min(cap_bot, tile_h - ty)
+    return tile_w, tile_h, lx, rx, ty, by
+
+
+def _assemble_9slice(
+    tile: Image.Image, width: int, height: int, lx: int, rx: int, ty: int, by: int, fill: str
+) -> Image.Image:
+    tile_w, tile_h = tile.size
+    out = Image.new(tile.mode, (width, height), fill)
+    out.paste(tile.crop((0, 0, lx, ty)), (0, 0))
+    out.paste(tile.crop((tile_w - rx, 0, tile_w, ty)), (width - rx, 0))
+    out.paste(tile.crop((0, tile_h - by, lx, tile_h)), (0, height - by))
+    out.paste(tile.crop((tile_w - rx, tile_h - by, tile_w, tile_h)), (width - rx, height - by))
+    inner_w = width - lx - rx
+    inner_h = height - ty - by
+    if inner_w > 0:
+        out.paste(tile.crop((lx, 0, lx + 1, ty)).resize((inner_w, ty), Image.Resampling.NEAREST), (lx, 0))
+        out.paste(
+            tile.crop((lx, tile_h - by, lx + 1, tile_h)).resize((inner_w, by), Image.Resampling.NEAREST),
+            (lx, height - by),
+        )
+    if inner_h > 0:
+        out.paste(tile.crop((0, ty, lx, ty + 1)).resize((lx, inner_h), Image.Resampling.NEAREST), (0, ty))
+        out.paste(
+            tile.crop((tile_w - rx, ty, tile_w, ty + 1)).resize((rx, inner_h), Image.Resampling.NEAREST),
+            (width - rx, ty),
+        )
+    return out
+
+
+@lru_cache(maxsize=64)
+def _rounded_tile_rgb(
+    tile_w: int, tile_h: int, radius: int, fill: str, outline: str | None, shadow: bool, background: str
+) -> Image.Image:
+    tile = _render_rounded_direct(tile_w, tile_h, radius, fill, None, outline, shadow)
+    backing = Image.new("RGBA", tile.size, background)
+    backing.alpha_composite(tile)
+    return backing.convert("RGB")
+
+
+@lru_cache(maxsize=128)
+def rounded_image(width: int, height: int, radius: int, fill: str,
+                  end_fill: str | None = None, outline: str | None = None,
+                  shadow: bool = False) -> Image.Image:
+    w, h = max(1, width), max(1, height)
+    if end_fill is None or end_fill == fill:
+        spec = _rounded_tile_spec(w, h, radius, shadow)
+        if spec is not None:
+            tile_w, tile_h, lx, rx, ty, by = spec
+            tile = _render_rounded_direct(tile_w, tile_h, radius, fill, None, outline, shadow)
+            return _assemble_9slice(tile, w, h, lx, rx, ty, by, fill)
+    return _render_rounded_direct(w, h, radius, fill, end_fill, outline, shadow)
 
 
 def rounded_photo(width: int, height: int, *, radius: int, fill: str,
                   outline: str | None = None, background: str | None = None,
                   end_fill: str | None = None, shadow: bool = False) -> ImageTk.PhotoImage:
-    image = rounded_image(width,height,radius,fill,end_fill,outline,shadow)
+    w, h = max(1, width), max(1, height)
+    if background is not None and (end_fill is None or end_fill == fill):
+        spec = _rounded_tile_spec(w, h, radius, shadow)
+        if spec is not None:
+            tile_w, tile_h, lx, rx, ty, by = spec
+            tile = _rounded_tile_rgb(tile_w, tile_h, radius, fill, outline, shadow, background)
+            return ImageTk.PhotoImage(_assemble_9slice(tile, w, h, lx, rx, ty, by, fill))
+    image = rounded_image(w, h, radius, fill, end_fill, outline, shadow)
     if background is not None:
         backing = Image.new("RGBA", image.size, background)
         backing.alpha_composite(image)
@@ -386,7 +465,11 @@ class RoundedPanel(tk.Frame):
         self._background.configure(background=bg)
         self.content.configure(background=self.fill)
         self._image_size = (0,0)
-        self._redraw()
+        if self.winfo_viewable() and min(self.winfo_width(), self.winfo_height()) > 1:
+            self._redraw()
+        else:
+            self._background.configure(image="")
+            self._image = None
 
 
 class RoundedProgress(tk.Canvas):
@@ -848,6 +931,187 @@ def configure_rounded_buttons(style: ttk.Style, theme: Theme = LIGHT) -> None:
     style.master._mac_button_images=cache
 
 
+@lru_cache(maxsize=128)
+def _render_checkbox_indicator(
+    box_px: int,
+    pad_px: int,
+    gap_px: int,
+    radius_px: int,
+    stroke_px: int,
+    check_px: int,
+    focus_px: int,
+    *,
+    fill: str,
+    outline: str | None,
+    check_color: str | None,
+    focus_color: str | None,
+    background: str,
+) -> Image.Image:
+    total_w = box_px + 2 * pad_px + gap_px
+    total_h = box_px + 2 * pad_px
+    ss = 3
+    img = Image.new("RGBA", (total_w * ss, total_h * ss), background)
+    draw = ImageDraw.Draw(img)
+    if focus_color:
+        outer_r = (radius_px + pad_px) * ss
+        draw.rounded_rectangle(
+            (0, 0, (box_px + 2 * pad_px) * ss - 1, total_h * ss - 1),
+            radius=outer_r,
+            outline=focus_color,
+            width=max(1, focus_px * ss),
+        )
+    x0 = pad_px * ss
+    y0 = pad_px * ss
+    bw = box_px * ss
+    bh = box_px * ss
+    draw.rounded_rectangle(
+        (x0, y0, x0 + bw - 1, y0 + bh - 1),
+        radius=radius_px * ss,
+        fill=fill,
+        outline=outline,
+        width=max(1, stroke_px * ss) if outline else 0,
+    )
+    if check_color:
+        p1 = (x0 + bw * 0.25, y0 + bh * 0.52)
+        p2 = (x0 + bw * 0.43, y0 + bh * 0.70)
+        p3 = (x0 + bw * 0.76, y0 + bh * 0.33)
+        w = max(2, check_px * ss)
+        draw.line([p1, p2, p3], fill=check_color, width=w, joint="curve")
+        r = w / 2.0
+        for px, py in (p1, p2, p3):
+            draw.ellipse((px - r, py - r, px + r, py + r), fill=check_color)
+    return img.resize((total_w, total_h), Image.Resampling.LANCZOS).convert("RGB")
+
+
+def checkbox_indicator_image(
+    scale: float,
+    *,
+    checked: bool,
+    hovered: bool = False,
+    pressed: bool = False,
+    focused: bool = False,
+    disabled: bool = False,
+    colors: Mapping[str, str],
+    background: str,
+) -> Image.Image:
+    """Render a 3x supersampled rounded checkbox indicator for Windows Tk."""
+    box_px = max(12, round(16 * scale))
+    pad_px = max(2, round(2 * scale))
+    gap_px = max(5, round(7 * scale))
+    radius_px = max(3, round(4.5 * scale))
+    stroke_px = max(1, round(1.5 * scale))
+    check_px = max(2, round(2.1 * scale))
+    focus_px = max(1, round(1.5 * scale))
+
+    outline: str | None = None
+    check_color: str | None = None
+    if disabled and checked:
+        fill = colors["button_disabled"]
+        check_color = mix_color(colors["button_text"], colors["button_disabled"], 0.35)
+    elif disabled:
+        fill = colors["trough"]
+        outline = colors["border"]
+    elif checked:
+        if pressed:
+            fill = colors["button_pressed"]
+        elif hovered:
+            fill = colors["accent_active"]
+        else:
+            fill = colors["accent"]
+        check_color = colors["button_text"]
+    else:
+        field_outline = colors.get("field_outline", colors["muted"])
+        if pressed:
+            fill = colors["pressed"]
+            outline = colors["accent"]
+        elif hovered:
+            fill = colors["hover"]
+            outline = mix_color(colors["accent"], field_outline, 0.35)
+        else:
+            fill = colors.get("field", colors["card"])
+            outline = field_outline
+
+    focus_color = colors["focus"] if (focused and not disabled) else None
+    return _render_checkbox_indicator(
+        box_px,
+        pad_px,
+        gap_px,
+        radius_px,
+        stroke_px,
+        check_px,
+        focus_px,
+        fill=fill,
+        outline=outline,
+        check_color=check_color,
+        focus_color=focus_color,
+        background=background,
+    )
+
+
+def configure_checkbuttons(style: ttk.Style, theme: Theme = LIGHT) -> None:
+    """Replace clam's 'x' Checkbutton indicator with 3x supersampled theme sprites."""
+    colors = theme.colors
+    scale = dpi_scale(style.master)
+    tag = f"{theme.name}{round(scale * 100)}"
+    cache = getattr(style.master, "_mac_button_images", {})
+    state_specs: tuple[tuple[str, ...], ...] = (
+        ("disabled", "selected"),
+        ("disabled",),
+        ("selected", "pressed"),
+        ("selected", "active"),
+        ("selected", "focus"),
+        ("selected",),
+        ("pressed",),
+        ("active",),
+        ("focus",),
+    )
+    for style_name, bg_key in (("TCheckbutton", "surface"), ("Card.TCheckbutton", "card")):
+        element = f"Mac{tag}{bg_key}.checkindicator"
+        if element not in style.element_names():
+            bg = colors[bg_key]
+            base = ImageTk.PhotoImage(
+                checkbox_indicator_image(scale, checked=False, colors=colors, background=bg),
+                master=style.master,
+            )
+            photos = [base]
+            for spec in state_specs:
+                img = checkbox_indicator_image(
+                    scale,
+                    checked="selected" in spec,
+                    hovered="active" in spec,
+                    pressed="pressed" in spec,
+                    focused="focus" in spec,
+                    disabled="disabled" in spec,
+                    colors=colors,
+                    background=bg,
+                )
+                photos.append(ImageTk.PhotoImage(img, master=style.master))
+            style.element_create(
+                element,
+                "image",
+                photos[0],
+                *((spec, photo) for spec, photo in zip(state_specs, photos[1:])),
+                sticky="w",
+            )
+            cache[element] = photos
+        style.layout(
+            style_name,
+            [
+                (
+                    "Checkbutton.padding",
+                    {
+                        "sticky": "nswe",
+                        "children": [
+                            (element, {"side": "left", "sticky": ""}),
+                            ("Checkbutton.label", {"sticky": "nswe"}),
+                        ],
+                    },
+                )
+            ],
+        )
+    style.master._mac_button_images = cache
+
+
 def combobox_palette(theme: Theme) -> dict[str, str]:
     """Pure colour derivation for themed ttk comboboxes and their popdown."""
     colors = theme.colors
@@ -1005,6 +1269,7 @@ class ScrollableBody(tk.Frame):
                 pass
             self._wrap_pending = None
         self._apply_wrap()
+        self._bind_children()
 
     def _wrap_labels(self,event:tk.Event) -> None:
         if self._wrap_pending is None:
@@ -1016,6 +1281,8 @@ class ScrollableBody(tk.Frame):
             return
         def visit(parent:tk.Misc) -> None:
             for child in parent.winfo_children():
+                if not child.winfo_manager():
+                    continue
                 if (isinstance(child, (tk.Label, ttk.Label)) and getattr(child, "_wrap_to_parent", True)
                         and float(child.cget("wraplength") or 0) > 0):
                     if child.master.winfo_width()<100:
@@ -1050,18 +1317,22 @@ class ScrollableBody(tk.Frame):
                 self.bar.pack_forget()
             self.canvas.yview_moveto(0)
 
-    def _content_changed(self,event:tk.Event) -> None:
-        self.canvas.configure(scrollregion=self.canvas.bbox("all"))
-        self._update_scrollbar()
+    def _bind_children(self) -> None:
         def visit(widget:tk.Misc) -> None:
+            if widget is not self and widget is not self.canvas and widget is not self.content and not widget.winfo_manager():
+                return
             if str(widget) not in self._bound:
                 widget.bind("<MouseWheel>",self._wheel,add=True)
                 widget.bind("<FocusIn>",self._reveal_focus,add=True)
-                widget.bind("<Configure>",self._wrap_labels,add=True)
                 self._bound.add(str(widget))
             for child in widget.winfo_children():
                 visit(child)
         visit(self)
+
+    def _content_changed(self,event:tk.Event) -> None:
+        self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+        self._update_scrollbar()
+        self._bind_children()
 
     def _reveal_focus(self,event:tk.Event) -> None:
         if self.content.winfo_height()<=self.canvas.winfo_height():

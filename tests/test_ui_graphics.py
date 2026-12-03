@@ -210,3 +210,75 @@ def test_shared_widgets_pill_segmented_seam_and_stacked_bar():
         var.set("a")
     finally:
         root.destroy()
+
+
+def test_rounded_image_9slice_matches_direct_rendering():
+    from PIL import ImageChops
+    from token_plan_monitor import ui_graphics as graphics
+    from token_plan_monitor.appearance import DARK, LIGHT
+
+    for theme in (LIGHT, DARK):
+        for shadow in (True, False):
+            cases = ((560, 220, 14), (420, 96, 12)) if shadow else ((560, 220, 14), (420, 96, 12), (240, 6, 3))
+            for w, h, r in cases:
+                for outline in (None, theme.colors["border"]):
+                    sliced = graphics.rounded_image(w, h, r, theme.colors["card"], outline=outline, shadow=shadow)
+                    direct = graphics._render_rounded_direct(w, h, r, theme.colors["card"], outline=outline, shadow=shadow)
+                    assert sliced.size == (w, h)
+                    assert sliced.mode == "RGBA"
+                    diff = ImageChops.difference(sliced, direct)
+                    max_diff = max(hi for _, hi in diff.getextrema())
+                    assert max_diff <= 1, f"diff={max_diff} for {theme.name} shadow={shadow} outline={outline} size={(w, h)}"
+
+
+def test_checkbox_indicator_sprites_and_ttk_layout():
+    import tkinter as tk
+    from tkinter import ttk
+    from PIL import ImageChops
+    from token_plan_monitor import ui_graphics as graphics
+    from token_plan_monitor.appearance import DARK, LIGHT
+
+    for theme in (LIGHT, DARK):
+        unchecked = graphics.checkbox_indicator_image(
+            1.0, checked=False, colors=theme.colors, background=theme.colors["card"],
+        )
+        checked = graphics.checkbox_indicator_image(
+            1.0, checked=True, colors=theme.colors, background=theme.colors["card"],
+        )
+        hovered = graphics.checkbox_indicator_image(
+            1.0, checked=True, hovered=True, colors=theme.colors, background=theme.colors["card"],
+        )
+        disabled = graphics.checkbox_indicator_image(
+            1.0, checked=True, disabled=True, colors=theme.colors, background=theme.colors["card"],
+        )
+        assert unchecked.size == checked.size == hovered.size == disabled.size
+        assert unchecked.mode == "RGB"
+        assert ImageChops.difference(unchecked, checked).getbbox() is not None
+        assert ImageChops.difference(checked, hovered).getbbox() is not None
+        assert ImageChops.difference(checked, disabled).getbbox() is not None
+        # Center region of checked box must contain bright checkmark pixels
+        cx, cy = checked.height // 2, checked.height // 2
+        patch = checked.crop((cx - 4, cy - 4, cx + 5, cy + 5))
+        bright = [
+            patch.getpixel((x, y))
+            for y in range(patch.height)
+            for x in range(patch.width)
+            if all(ch > 200 for ch in patch.getpixel((x, y))[:3])
+        ]
+        assert len(bright) >= 3
+
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        style = ttk.Style(root)
+        if "clam" in style.theme_names():
+            style.theme_use("clam")
+        graphics.configure_checkbuttons(style, LIGHT)
+        for style_name in ("TCheckbutton", "Card.TCheckbutton"):
+            layout = str(style.layout(style_name))
+            assert "checkindicator" in layout
+            assert "Checkbutton.indicator" not in layout
+        graphics.configure_checkbuttons(style, DARK)
+        assert "Macdark" in str(style.layout("Card.TCheckbutton"))
+    finally:
+        root.destroy()

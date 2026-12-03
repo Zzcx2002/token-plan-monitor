@@ -988,3 +988,59 @@ def test_unified_width_in_window_nav_hide_order_and_history_cache(tmp_path, monk
         assert app._settings_dialog is None
     finally:
         app.shutdown()
+
+
+def test_settings_pages_build_lazily_and_history_renders_once(tmp_path, monkeypatch):
+    from token_plan_monitor.storage import Storage
+
+    fake_monitor = SimpleNamespace(
+        on_state=None,
+        notifier=None,
+        get_state=lambda: MonitorViewState(status="ok"),
+        request_refresh=lambda: None,
+        start=lambda: None,
+        stop=lambda: None,
+    )
+    app = ui_mod.MonitorUI(fake_monitor, Storage(tmp_path))
+    try:
+        app._create_popup()
+        app._render_state(MonitorViewState(status="ok"))
+        app.show_popup()
+        app.root.update()
+
+        # Opening settings builds only the initial page
+        app.open_settings("account")
+        app.root.update()
+        dlg = app._settings_dialog
+        assert dlg is not None
+        assert dlg._built_pages == {"account"}
+
+        # Switching to preferences builds preferences on demand
+        dlg.show_page("preferences")
+        app.root.update()
+        assert dlg._built_pages == {"account", "preferences"}
+
+        # Accessing an attribute on an unbuilt page triggers lazy build via __getattr__
+        btn = dlg.agent_install_hook_btn
+        assert btn is not None
+        assert "agents" in dlg._built_pages
+
+        # First-time embedded history open renders once (no 80ms resize double rebuild)
+        from token_plan_monitor.history_view import HistoryWindow
+
+        rebuild_calls = 0
+        orig_inner = HistoryWindow._rebuild_document_inner
+
+        def counted_inner(self, *args, **kwargs):
+            nonlocal rebuild_calls
+            rebuild_calls += 1
+            return orig_inner(self, *args, **kwargs)
+
+        monkeypatch.setattr(HistoryWindow, "_rebuild_document_inner", counted_inner)
+        app._navigate_main_view("history")
+        app.root.update()
+        app.root.after(120, app.root.quit)
+        app.root.mainloop()
+        assert rebuild_calls == 1
+    finally:
+        app.shutdown()

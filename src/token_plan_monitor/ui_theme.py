@@ -21,6 +21,7 @@ from .ui_graphics import (
     ScrollableBody,
     apply_window_effects,
     combobox_palette,
+    configure_checkbuttons,
     configure_combobox,
     configure_rounded_buttons,
     flush_view_layout,
@@ -39,6 +40,7 @@ class ThemeMixin:
         self._configure_base_styles(style)
         self._configure_button_styles(style)
         configure_rounded_buttons(style, self.theme)
+        configure_checkbuttons(style, self.theme)
         self._configure_ring_styles(style)
         self._configure_input_styles(style)
 
@@ -208,19 +210,26 @@ class ThemeMixin:
             foreground=[("selected", self.colors["accent"])],
         )
         style.configure(
+            "TCheckbutton",
+            background=self.colors["surface"],
+            foreground=self.colors["text"],
+            padding=(self.px(2), self.px(4)),
+        )
+        style.map(
+            "TCheckbutton",
+            background=[("active", self.colors["surface"]), ("pressed", self.colors["surface"])],
+            foreground=[("disabled", self.colors["muted"])],
+        )
+        style.configure(
             "Card.TCheckbutton",
             background=self.colors["card"],
             foreground=self.colors["text"],
-            padding=(self.px(4), self.px(4)),
-            indicatorcolor=self.colors["card"],
-            indicatorbackground=self.colors["card"],
-            indicatorforeground=self.colors["accent"],
-            focuscolor=self.colors["focus"],
+            padding=(self.px(2), self.px(4)),
         )
         style.map(
             "Card.TCheckbutton",
-            background=[("active", self.colors["hover"])],
-            foreground=[("selected", self.colors["accent"])],
+            background=[("active", self.colors["card"]), ("pressed", self.colors["card"])],
+            foreground=[("disabled", self.colors["muted"])],
         )
 
     def _configure_ring_styles(self, style: ttk.Style) -> None:

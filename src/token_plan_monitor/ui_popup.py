@@ -317,10 +317,12 @@ class PopupMixin:
             return
         if view == "overview":
             return
-        self.popup.update_idletasks()
         cur_w, cur_h = self.popup.winfo_width(), self.popup.winfo_height()
-        if min(cur_w, cur_h) <= 1 and getattr(self.popup_geometry, "pixel_size", None) is not None:
-            cur_w, cur_h = self.popup_geometry.pixel_size
+        if min(cur_w, cur_h) <= 1:
+            self.popup.update_idletasks()
+            cur_w, cur_h = self.popup.winfo_width(), self.popup.winfo_height()
+            if min(cur_w, cur_h) <= 1 and getattr(self.popup_geometry, "pixel_size", None) is not None:
+                cur_w, cur_h = self.popup_geometry.pixel_size
         scale = dpi_scale(self.popup)
         target_w, target_h = (round(n * scale) for n in min_size)
         left, top, right, bottom = window_work_area(self.popup)
@@ -337,7 +339,14 @@ class PopupMixin:
             if chrome is not None:
                 chrome.sync_region(redraw=False)
 
-    def _show_main_view(self, view: str, *, show_window: bool = False, activate: bool = True) -> None:
+    def _show_main_view(
+        self,
+        view: str,
+        *,
+        show_window: bool = False,
+        activate: bool = True,
+        before_flush: Any = None,
+    ) -> None:
         if self.popup is None or not self.popup.winfo_exists():
             return
         if not self.popup_geometry.initialized:
@@ -379,6 +388,9 @@ class PopupMixin:
                         frame.grid_remove()
                 if previous == "settings" and view != "settings" and self._settings_dialog is not None:
                     self._settings_dialog.close(commit=False, return_to_overview=False)
+                if before_flush is not None:
+                    target_frame.update_idletasks()
+                    before_flush()
                 flush_view_layout(target_frame)
             if show_window:
                 if not was_visible:

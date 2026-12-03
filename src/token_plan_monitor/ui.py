@@ -733,9 +733,19 @@ class MonitorUI(ThemeMixin, PopupMixin, ClaudeHookupMixin):
                 self._state,
                 container=self._history_frame,
                 host_window=self.popup,
+                defer_render=True,
             )
             show_window = activate or not popup.winfo_viewable()
-            self._show_main_view("history", show_window=show_window, activate=activate)
+            self._show_main_view(
+                "history",
+                show_window=show_window,
+                activate=activate,
+                before_flush=lambda: (
+                    window.render_metered(self._metered_state)
+                    if getattr(self, "view_mode", "plan") == "metered"
+                    else window.render(self._state)
+                ),
+            )
         else:
             window.open(self._state)
 

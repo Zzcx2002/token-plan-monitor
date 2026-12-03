@@ -94,6 +94,21 @@ SETTINGS_MINIMUM_SIZE = (600, 260)
 class SettingsDialog:
     """Modal ``Toplevel`` carrying the provider, credentials and preferences form."""
 
+    _PAGE_ATTR_OWNERS = {
+        "provider_combo": "account",
+        "agent_install_hook_btn": "agents",
+        "agent_remove_hook_btn": "agents",
+        "agent_hook_status": "agents",
+        "agent_enabled_var": "agents",
+        "agent_card_var": "agents",
+        "agent_island_var": "agents",
+        "agent_island_idle_var": "agents",
+        "agent_notify_complete_var": "agents",
+        "agent_notify_subagent_complete_var": "agents",
+        "agent_notify_approval_var": "agents",
+        "agent_catalog_vars": "agents",
+    }
+
     def __init__(self, app):
         self.app = app
         self.window: tk.Toplevel | None = None
@@ -120,10 +135,25 @@ class SettingsDialog:
         self.metered_panel: MeteredSettingsPanel | None = None
         self.claude_provider = ""
         self.page = "account"
+        self.pages: dict[str, ttk.Frame] = {}
+        self._built_pages: set[str] = set()
         self.account_query: tuple[int, int] | None = None
         self.messages: dict[str, tuple[str, str]] = {}
         self.account_drafts: dict[str, tuple[str, str, str]] = {}
         self.claude_regions: dict[str, str] = {}
+
+    def __getattr__(self, name: str):
+        owner = self._PAGE_ATTR_OWNERS.get(name)
+        if (
+            owner is not None
+            and self.window is not None
+            and owner in self.pages
+            and owner not in self._built_pages
+        ):
+            self._ensure_page_built(owner)
+            if name in self.__dict__:
+                return self.__dict__[name]
+        raise AttributeError(name)
 
     def open(
         self,
@@ -199,11 +229,7 @@ class SettingsDialog:
         self.quota_style_var = tk.StringVar(window, app.quota_style)
         self.provider_var = tk.StringVar(window)
         self.claude_provider_var = tk.StringVar(window)
-        self._build_account(self.settings.provider)
-        self.metered_panel = MeteredSettingsPanel(self, self.pages["metered"])
-        self._build_preferences()
-        self._build_agents()
-        self._build_claude(self.settings.provider)
+        self._built_pages = set()
         self.show_page(page)
         if not embedded:
             self._fit()
@@ -213,10 +239,26 @@ class SettingsDialog:
             window.after_idle(self.focus_account)
         return window
 
+    def _ensure_page_built(self, page: str) -> None:
+        if page in self._built_pages or page not in self.pages:
+            return
+        if page == "account":
+            self._build_account(self.settings.provider)
+        elif page == "metered":
+            self.metered_panel = MeteredSettingsPanel(self, self.pages["metered"])
+        elif page == "preferences":
+            self._build_preferences()
+        elif page == "agents":
+            self._build_agents()
+        elif page == "claude":
+            self._build_claude(self.settings.provider)
+        self._built_pages.add(page)
+
     def show_page(self, page: str) -> None:
         self.page = page
         self.page_var.set(page)
         with freeze_widget_redraw(self.body):
+            self._ensure_page_built(page)
             target = self.pages[page]
             if target.winfo_manager() != "grid":
                 target.grid(row=0, column=0, sticky="nsew")
@@ -234,7 +276,8 @@ class SettingsDialog:
             self._update_save_button()
             self._render_message()
             self.body.canvas.yview_moveto(0)
-            flush_view_layout(target)
+            if not self._embedded or (self.container is not None and bool(self.container.winfo_manager())):
+                flush_view_layout(target)
         if page == "claude":
             self.app.maybe_auto_fetch(self.claude_provider)
 
@@ -914,6 +957,10 @@ class SettingsDialog:
         self.container = None
         self._embedded = False
         self.body = None
+        self.pages = {}
+        self._built_pages.clear()
+        self.metered_panel = None
+        self.claude_panel = None
         self._rebuild_after = None
         self._rebuild_pending = None
         if not commit and original is not None:

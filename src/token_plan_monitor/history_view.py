@@ -127,6 +127,7 @@ class HistoryWindow:
         *,
         container: tk.Misc | None = None,
         host_window: tk.Toplevel | None = None,
+        defer_render: bool = False,
     ) -> tk.Toplevel:
         app = self.app
         self.state = state
@@ -247,7 +248,8 @@ class HistoryWindow:
         ).pack(side="right", padx=(0, 8))
         if embedded:
             self._laid_out = True
-            self.render(self.state)
+            if not defer_render:
+                self.render(self.state)
         else:
             window.after_idle(self._first_layout)
         return window
