@@ -9,25 +9,24 @@ import AppKit as A
 import Foundation as F
 
 from token_plan_monitor.core.appearance import (
-    CARD_RING_SIZE,
-    DETAIL_RING_SIZE,
+    POPUP_RING_COMPACT_SIZE,
+    POPUP_RING_SIZE,
     QUOTA_STYLE_LABEL,
     RING_CARD_FOOTER_INSET,
     RING_CARD_MARGIN,
     RING_CARD_MIN_HEIGHT,
-    RING_CARD_VALUE_WIDTH,
     RING_DETAIL_MAX_HEIGHT,
-    ring_card_layout,
 )
 from token_plan_monitor.core.models import CARD_MIN_HEIGHT, CARD_MIN_WIDTH, CacheError
 from token_plan_monitor.core.presentation import (
-    WINDOW_LABELS,
     card_shows_updated,
     card_title,
     display_remaining,
     headroom_for_reading,
+    window_label,
 )
 from token_plan_monitor.core.storage import Storage
+from token_plan_monitor.macos.layout import adaptive_ring_card_layout
 from token_plan_monitor.macos.quota_bar import QuotaBar
 from token_plan_monitor.macos.quota_ring import QuotaRing
 from token_plan_monitor.macos.ui import DESKTOP_CARD_BEHAVIOR, DESKTOP_CARD_LEVEL, FLOATING_CARD_BEHAVIOR, MonitorUI
@@ -238,11 +237,13 @@ def check_quota_rings(ui, storage, artifacts):
     capture(ui.details, artifacts / "details-quota-rings.png")
 
     two_windows = replace(edges, snapshot=replace(edges.snapshot, windows=edges.snapshot.windows[:2]))
-    for state in (edges, limits, two_windows, scenarios["bailian_token"], scenarios["alert_low"],
-                  scenarios["trend"], scenarios["expired"], scenarios["stale"], scenarios["unconfigured"]):
+    for state in (edges, limits, two_windows, scenarios["bailian_token"], scenarios["antigravity"],
+                  scenarios["alert_low"], scenarios["trend"], scenarios["expired"],
+                  scenarios["stale"], scenarios["unconfigured"]):
         ui.render(state)
         ui.details.displayIfNeeded()
         ui.card.displayIfNeeded()
+        assert_details_width(ui)
         children = ui.details_scroll.documentView().subviews()
         detail_rings = [child for child in children if isinstance(child, QuotaRing)]
         assert not any(isinstance(child, QuotaBar) for child in children)
@@ -251,16 +252,23 @@ def check_quota_rings(ui, storage, artifacts):
         assert sum(not item.isHidden() for item in ui.card_rings.values()) == len(readings)
         assert_card_refresh_layout(ui)
         size = ui.card_view.bounds().size
-        layout = ring_card_layout(size.width, size.height, len(readings))
+        show_agents = bool(getattr(ui, "_card_show_agents", False))
+        has_footer = (not ui.card_updated.isHidden()) or bool(getattr(ui, "_card_show_text", False))
+        layout = adaptive_ring_card_layout(
+            size.width, size.height, len(readings),
+            has_footer=has_footer, show_agents=show_agents,
+            has_any_risk=any(r.risk for r in readings),
+        )
         assert ui.card_updated.isHidden() == (not card_shows_updated(state, ui.display))
         if not ui.card_updated.isHidden():
             assert abs(F.NSMidY(ui.card_updated.frame()) - layout.footer_center) <= 2
         for reading, detail, center in zip(readings, detail_rings, layout.centers):
             ring = ui.card_rings[reading.kind]
-            assert ring.frame().size.width == CARD_RING_SIZE
-            assert detail.frame().size.width == DETAIL_RING_SIZE
+            assert 52.0 <= ring.frame().size.width <= 74.0
+            assert detail.frame().size.width in (POPUP_RING_SIZE, POPUP_RING_COMPACT_SIZE)
             assert isclose(F.NSMidX(ring.frame()), center)
-            assert ui.card_titles[reading.kind].stringValue() == WINDOW_LABELS[reading.kind]
+            expected_label = window_label(reading)
+            assert ui.card_titles[reading.kind].stringValue() == expected_label
             assert ui.card_slots[reading.kind].border_width == 0.0
             for indicator in (detail, ring):
                 percent = display_remaining(reading.window)
@@ -270,19 +278,26 @@ def check_quota_rings(ui, storage, artifacts):
                 assert indicator._headroom == headroom_for_reading(reading, state.alert_threshold_percent)
             value = ui.card_values[reading.kind]
             assert value.stringValue() == reading.value
-            assert value.accessibilityLabel().endswith("剩余容量")
+            assert value.accessibilityLabel() == f"{expected_label}剩余容量"
             assert isclose(F.NSMidX(value.frame()), F.NSMidX(ring.frame()))
             assert abs(F.NSMidY(value.frame()) - F.NSMidY(ring.frame())) <= 3
             measured = value.attributedStringValue().size()
-            assert measured.width <= RING_CARD_VALUE_WIDTH, (reading.value, measured.width)
+            assert measured.width <= ring.frame().size.width - 2 * ring._stroke, (
+                reading.value, measured.width, ring.frame().size.width)
             assert F.NSMaxY(ui.card_risks[reading.kind].frame()) <= size.height
+        if state.provider == "antigravity":
+            capture(ui.card, artifacts / "card-antigravity-rings.png")
+            capture(ui.details, artifacts / "details-antigravity-rings.png")
     compact_frame = ui.card.frame()
     ui.card.setFrame_display_(F.NSMakeRect(compact_frame.origin.x, compact_frame.origin.y, 520, 208), True)
     ui.render(scenarios["stale"])
-    assert ui.card_titles["weekly"].frame().size.width == 104
-    assert F.NSMidX(ui.card_rings["weekly"].frame()) == 260
+    assert isclose(ui.card_slots["weekly"].frame().size.width, (520 - 32 - 16) / 3, abs_tol=0.5)
+    assert isclose(F.NSMidX(ui.card_rings["weekly"].frame()), 260.0, abs_tol=0.5)
     assert_card_refresh_layout(ui)
     capture(ui.card, artifacts / "card-quota-rings-wide.png")
+    ui.render(scenarios["missing"])
+    assert ui.card_slots["weekly"].frame().size.width == 220
+    assert F.NSMidX(ui.card_rings["weekly"].frame()) == 260
     ui.card.setFrame_display_(compact_frame, True)
     ui.render(edges)
 

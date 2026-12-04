@@ -44,14 +44,10 @@ def build_alert_group(shell, body, y, field_width, width, enabled, threshold, re
         shell.alert_enabled_button, y = checkbox(
             body, "启用系统通知", enabled, y, field_width,
             subtitle="任一周期低于阈值时提醒一次，额度恢复或重置后可再次提醒")
-        y += T.ROW_GAP
-        _stretch(T.surface(body, T.PAGE_INSET, y, field_width, T.SEAM_HEIGHT, fill="seam"))
-        y += T.SEAM_HEIGHT + T.ROW_GAP
+        y += T.ROW_GAP + 2
         y, shell.fields["alert_threshold"], shell.field_wells["alert_threshold"] = kv_numeric_row(
             body, "低额度提醒阈值（1–99）", threshold, y, field_width, unit="%")
-        y += T.ROW_GAP
-        _stretch(T.surface(body, T.PAGE_INSET, y, field_width, T.SEAM_HEIGHT, fill="seam"))
-        y += T.SEAM_HEIGHT + T.ROW_GAP
+        y += T.ROW_GAP + 2
         shell.alert_reset_button, y = checkbox(body, "窗口重置时提醒", reset, y, field_width)
         y += T.ROW_GAP
         text, color = shell._alert_status_copy()

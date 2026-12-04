@@ -65,9 +65,9 @@ setup(
             "CFBundleShortVersionString": __version__,
             # The one hand-maintained build number: increment on every
             # published build, even when the marketing version stays put.
-            # Build 7: v0.4.0 adds dual-track pay-as-you-go API monitoring,
-            # QuotaRing & HUD redesign, and local Agent/Subagent hierarchy monitoring.
-            "CFBundleVersion": "7",
+            # Build 8: v0.4.0 aligns macOS Bento ring grids, adaptive HUD rings,
+            # and Antigravity 2.0 long-label & hook monitoring parity.
+            "CFBundleVersion": "8",
             "NSHumanReadableCopyright": "Copyright © 2026 Zzcx2002",
             "LSUIElement": True,
             "LSMinimumSystemVersion": "14.0",

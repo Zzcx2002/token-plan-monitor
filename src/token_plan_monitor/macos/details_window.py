@@ -6,33 +6,19 @@ from math import ceil
 import AppKit as A
 import Foundation as F
 
-from ..core.appearance import (
-    DETAIL_BAR_HEIGHT,
-    DETAIL_RING_SIZE,
-    RING_DETAIL_FONTS,
-    RING_DETAIL_INFO_GAP,
-    RING_DETAIL_INFO_MIN_WIDTH,
-    RING_DETAIL_MAX_HEIGHT,
-    RING_DETAIL_PERIOD_WIDTH,
-    RING_DETAIL_ROW_HEIGHT,
-    RING_DETAIL_VALUE_WIDTH,
-    RING_GAP,
-)
+from ..core.appearance import RING_DETAIL_FONTS, RING_DETAIL_MAX_HEIGHT
 from ..core.presentation import (
     card_title,
-    detail_caption,
     display_remaining,
     format_datetime,
-    window_label,
 )
 from ..metered.presentation import format_money, format_tokens, metered_details_view_model
 from . import motion as M
 from . import theme as T
 from .controller_base import UiController
+from .details_quota import render_bar_row, render_ring_grid
 from .layout import lowest_windows
 from .metered_views import SegmentedPillView, StackedBreakdownBar
-from .quota_bar import QuotaBar
-from .quota_ring import QuotaRing
 from .widgets import (
     SECONDARY,
     TEXT,
@@ -41,7 +27,6 @@ from .widgets import (
     StatusPill,
     button,
     card_surface,
-    center_view_at_y,
     document_begin,
     document_end,
     label,
@@ -251,19 +236,36 @@ class DetailsWindowController(UiController):
         lowest = lowest_windows(self.state)
         if self.display.readings:
             start_y = y
-            y += 6
-            for index, row in enumerate(self.display.readings):
-                if index:
-                    T.surface(content, T.PAGE_INSET + T.GUTTER, y, width, T.SEAM_HEIGHT, fill="seam")
-                    y += T.SEAM_HEIGHT + 4
-                y = self.quota_row(
-                    content, y, width, row,
-                    is_lowest=(row.kind in lowest and len(self.display.readings) > 1),
-                    animate_ring=animate_rings and row.kind in prev_rings,
-                    prev_ring_percent=prev_rings.get(row.kind),
+            if self.quota_style == "ring":
+                y += 10
+                y = render_ring_grid(
+                    content,
+                    T.PAGE_INSET + T.GUTTER,
+                    y,
+                    width,
+                    self.display.readings,
+                    lowest=lowest,
+                    unit=self.provider_spec.unit_label,
+                    threshold=float(self.state.alert_threshold_percent),
+                    animate_rings=animate_rings,
+                    prev_rings=prev_rings,
+                    new_rings=new_rings,
                 )
-                new_rings[row.kind] = display_remaining(row.window)
-            y += 6
+                y += 10
+            else:
+                y += 6
+                for index, row in enumerate(self.display.readings):
+                    if index:
+                        T.surface(content, T.PAGE_INSET + T.GUTTER, y, width, T.SEAM_HEIGHT, fill="seam")
+                        y += T.SEAM_HEIGHT + 4
+                    y = self.quota_row(
+                        content, y, width, row,
+                        is_lowest=(row.kind in lowest and len(self.display.readings) > 1),
+                        animate_ring=animate_rings and row.kind in prev_rings,
+                        prev_ring_percent=prev_rings.get(row.kind),
+                    )
+                    new_rings[row.kind] = display_remaining(row.window)
+                y += 6
             card_surface(content, start_y, content_width - T.PAGE_INSET, y - start_y, x=T.PAGE_INSET)
             y += T.GUTTER
         else:
@@ -298,84 +300,18 @@ class DetailsWindowController(UiController):
 
     def quota_row(self, content, y, width, row, *, is_lowest=False,
                   animate_ring=False, prev_ring_percent=None):
-        x = T.PAGE_INSET + T.GUTTER
-        kind = window_label(row)
-        tone = TEXT if row.tone == "neutral" else T.tone(row.tone)
-        unit = self.provider_spec.unit_label
-        summary = detail_caption(row, unit)
-        use_ring = self.quota_style == "ring"
-        if use_ring:
-            return self.ring_quota_row(
-                content, x, y, width, row, kind, tone, summary,
-                is_lowest=is_lowest, animate_ring=animate_ring,
-                prev_ring_percent=prev_ring_percent,
-            )
-        kind_lbl = text_label(content, kind, x, y + 12, 57, role="kind")
-        if is_lowest and row.tone == "neutral" and width >= 360:
-            kind_lbl.setToolTip_("当前剩余最低窗口")
-        value = text_label(content, row.value, x + 60, y + 7, 92, role="metric",
-                           color=tone, numeric=True)
-        value.setAccessibilityLabel_(f"{kind}剩余 {row.value}")
-        info_w = max(1, width - 158)
-        if summary:
-            label(content, summary, x + 158, y + (6 if row.forecast else 12), info_w,
-                  role="caption", color=SECONDARY if row.tone == "neutral" else tone)
-        if row.forecast:
-            label(content, row.forecast, x + 158, y + (22 if summary else 12), info_w,
-                  role="caption", color=T.tone("warning"))
-        progress = QuotaBar.alloc().initWithFrame_(rect(x, y + 41, width, DETAIL_BAR_HEIGHT))
-        progress.set_reading(
+        return render_bar_row(
+            content,
+            T.PAGE_INSET + T.GUTTER,
+            y,
+            width,
             row,
-            threshold_percent=float(self.state.alert_threshold_percent),
-            animate=animate_ring,
-            from_percent=prev_ring_percent,
+            is_lowest=is_lowest,
+            unit=self.provider_spec.unit_label,
+            threshold=float(self.state.alert_threshold_percent),
+            animate_ring=animate_ring,
+            prev_ring_percent=prev_ring_percent,
         )
-        progress.setAccessibilityLabel_(f"{kind}剩余容量")
-        content.addSubview_(progress)
-        return y + 58
-
-    def ring_quota_row(self, content, x, y, width, row, kind, tone, summary, *,
-                       is_lowest=False, animate_ring=False, prev_ring_percent=None):
-        fonts = RING_DETAIL_FONTS
-        center_y = y + RING_DETAIL_ROW_HEIGHT / 2
-        ring_x = x + RING_DETAIL_PERIOD_WIDTH + RING_GAP
-        value_x = ring_x + DETAIL_RING_SIZE + RING_GAP
-        period = text_label(content, kind, x, y, RING_DETAIL_PERIOD_WIDTH, size=fonts.period)
-        period.setFont_(T.sized_font(fonts.period, "semibold"))
-        if is_lowest and row.tone == "neutral":
-            period.setToolTip_("当前剩余最低窗口")
-        center_view_at_y(period, x, center_y + 2, RING_DETAIL_PERIOD_WIDTH, period.frame().size.height)
-        ring = QuotaRing.alloc().initWithFrame_(rect(ring_x, center_y - DETAIL_RING_SIZE / 2,
-                                                     DETAIL_RING_SIZE, DETAIL_RING_SIZE))
-        ring.set_reading(
-            row,
-            threshold_percent=float(self.state.alert_threshold_percent),
-            animate=animate_ring,
-            from_percent=prev_ring_percent,
-        )
-        content.addSubview_(ring)
-        value = text_label(content, row.value, value_x, y, RING_DETAIL_VALUE_WIDTH,
-                           size=fonts.value, bold=True, color=tone, numeric=True)
-        center_view_at_y(value, value_x, center_y + 2.5, RING_DETAIL_VALUE_WIDTH, value.frame().size.height)
-        value.setAccessibilityLabel_(f"{kind}剩余 {row.value}")
-
-        info_x = value_x + RING_DETAIL_VALUE_WIDTH + RING_DETAIL_INFO_GAP
-        info_width = x + width - info_x
-        below = info_width < RING_DETAIL_INFO_MIN_WIDTH
-        bottom = y + RING_DETAIL_ROW_HEIGHT
-        color = SECONDARY if row.tone == "neutral" else tone
-        lines = [(text, fill) for text, fill in ((summary, color), (row.forecast, T.tone("warning"))) if text]
-        if below:
-            info_x, info_width = ring_x, width - (ring_x - x)
-            for text, fill in lines:
-                bottom += label(content, text, info_x, bottom, info_width, size=fonts.caption, color=fill)
-        else:
-            line_y = center_y - (len(lines) - 1) * 7
-            for text, fill in lines:
-                info = text_label(content, text, info_x, y, info_width, size=fonts.caption, color=fill)
-                center_view_at_y(info, info_x, line_y + 2, info_width, info.frame().size.height)
-                line_y += 14
-        return bottom
 
     def _render_metered_details_document(self, content, y, content_width, width):
         vm = metered_details_view_model(self.metered_state)

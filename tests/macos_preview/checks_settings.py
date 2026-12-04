@@ -8,7 +8,13 @@ from datetime import UTC, datetime, timedelta
 import AppKit as A
 import Foundation as F
 
-from token_plan_monitor.core.models import CARD_MIN_HEIGHT, AlertSettings, Credentials, QuotaWindow
+from token_plan_monitor.core.models import (
+    CARD_MIN_HEIGHT,
+    PROVIDER_LABELS,
+    AlertSettings,
+    Credentials,
+    QuotaWindow,
+)
 from token_plan_monitor.macos import theme as T
 from token_plan_monitor.macos.ui import SETTINGS_MAX_HEIGHT, SETTINGS_MIN_HEIGHT, SETTINGS_WIDTH
 
@@ -151,7 +157,7 @@ def check_settings_and_providers(ui, storage, artifacts, focus_modes):
 
     ui.settings.orderOut_(None)
     ui.open_settings()
-    assert [i.title() for i in ui.provider_popup.itemArray()] == ["火山方舟", "阿里云百炼"]
+    assert [i.title() for i in ui.provider_popup.itemArray()] == list(PROVIDER_LABELS.values())
     assert ui.settings_provider == "volcengine"
     assert ui.fields["region"].stringValue() == "cn-beijing"
     ui.fields["region"].setStringValue_("cn-shanghai")

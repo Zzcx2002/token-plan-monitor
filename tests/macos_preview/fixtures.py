@@ -122,6 +122,21 @@ def states():
                                 trends=trends_for_snapshot((thin_entry,), ok.snapshot)),
         "bailian_token": bailian_token,
         "bailian_coding": bailian_coding,
+        "antigravity": MonitorViewState(
+            status="ok",
+            provider="antigravity",
+            snapshot=UsageSnapshot(
+                "antigravity_plan",
+                now,
+                (
+                    QuotaWindow("five_hour", 24, now + timedelta(hours=3, minutes=40), label="Gemini 主模型"),
+                    QuotaWindow("weekly", 61, now + timedelta(days=4), label="Claude · GPT 5 小时"),
+                    QuotaWindow("monthly", 12, now + timedelta(days=12), label="Gemini Flash"),
+                ),
+                "Antigravity 2.0",
+            ),
+            last_attempt_at=now,
+        ),
         "bailian_unconfigured": MonitorViewState(status="unconfigured", provider="bailian"),
         "bailian_error": MonitorViewState(
             status="error", provider="bailian",

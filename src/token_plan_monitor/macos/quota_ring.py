@@ -8,10 +8,26 @@ import Foundation as F
 import Quartz
 from objc import python_method, super
 
-from ..core.appearance import CARD_RING_STROKE, DETAIL_RING_SIZE, DETAIL_RING_STROKE
+from ..core.appearance import (
+    CARD_RING_STROKE,
+    DETAIL_RING_SIZE,
+    DETAIL_RING_STROKE,
+    POPUP_RING_SIZE,
+    POPUP_RING_STROKE,
+)
 from ..core.presentation import QuotaReading, display_remaining, headroom_for_reading
 from . import motion as M
 from . import theme as T
+
+
+def _default_stroke(diameter: float) -> float:
+    if diameter >= POPUP_RING_SIZE - 4:
+        return float(POPUP_RING_STROKE)
+    if diameter >= 52:
+        return float(max(4, round(diameter * 0.088)))
+    if diameter > DETAIL_RING_SIZE:
+        return float(CARD_RING_STROKE)
+    return float(DETAIL_RING_STROKE)
 
 
 class QuotaRing(A.NSView):
@@ -24,13 +40,85 @@ class QuotaRing(A.NSView):
         self._threshold_percent = 10.0
         self._last_percent: float | None = None
         self._last_headroom: str | None = None
+        self._custom_stroke: float | None = None
+        self._show_ticks: bool = False
+        self._geom_size: tuple[float, float] = (0.0, 0.0)
+        self._cx = 0.0
+        self._cy = 0.0
+        self._radius = 0.0
+        self._stroke = float(DETAIL_RING_STROKE)
+        self._is_large = False
 
+        self.setWantsLayer_(True)
+        root = self.layer()
+
+        self._track = Quartz.CAShapeLayer.layer()
+        self._track.setFillColor_(None)
+        root.addSublayer_(self._track)
+
+        # Optional quartile ticks (12/3/6/9 o'clock) on large rings when enabled.
+        self._ticks_layer = Quartz.CAShapeLayer.layer()
+        self._ticks_layer.setFillColor_(None)
+        self._ticks_layer.setLineWidth_(1.0)
+        root.addSublayer_(self._ticks_layer)
+
+        # Keep _fill as the CAShapeLayer driving strokeEnd & motion.ring-fill,
+        # masking a smooth gradient layer so headroom transitions read vividly.
+        self._fill = Quartz.CAShapeLayer.layer()
+        self._fill.setFillColor_(None)
+        self._fill.setStrokeColor_(A.NSColor.whiteColor().CGColor())
+        self._fill.setLineCap_(Quartz.kCALineCapRound)
+        self._fill.setHidden_(True)
+
+        self._fill_gradient = Quartz.CAGradientLayer.layer()
+        self._fill_gradient.setType_(Quartz.kCAGradientLayerConic)
+        self._fill_gradient.setStartPoint_(F.NSMakePoint(0.5, 0.5))
+        self._fill_gradient.setEndPoint_(F.NSMakePoint(0.5, 1.0))
+        self._fill_gradient.setMask_(self._fill)
+        root.addSublayer_(self._fill_gradient)
+
+        # Threshold marker tick on large card/popup rings.
+        self._threshold_layer = Quartz.CAShapeLayer.layer()
+        self._threshold_layer.setFillColor_(None)
+        self._threshold_layer.setLineWidth_(1.5)
+        self._threshold_layer.setLineCap_(Quartz.kCALineCapRound)
+        root.addSublayer_(self._threshold_layer)
+
+        # Tip bead rotating in lockstep with strokeEnd on large rings.
+        self._tip_rotor = Quartz.CALayer.layer()
+        self._tip_rotor.setAnchorPoint_(F.NSMakePoint(0.5, 0.5))
+        self._tip_bead = Quartz.CAShapeLayer.layer()
+        self._tip_bead.setHidden_(True)
+        self._tip_rotor.addSublayer_(self._tip_bead)
+        root.addSublayer_(self._tip_rotor)
+
+        self.setAccessibilityElement_(False)
+        self._rebuild_geometry()
+        return self
+
+    @python_method
+    def configure_style(self, *, stroke: float | None = None, show_ticks: bool = False) -> None:
+        new_stroke = float(stroke) if stroke is not None else None
+        new_ticks = bool(show_ticks)
+        if self._custom_stroke == new_stroke and self._show_ticks == new_ticks:
+            return
+        self._custom_stroke = new_stroke
+        self._show_ticks = new_ticks
+        self._rebuild_geometry(force=True)
+        self.setNeedsDisplay_(True)
+
+    @python_method
+    def _rebuild_geometry(self, *, force: bool = False) -> None:
         bounds = self.bounds()
-        x, y = bounds.size.width / 2, bounds.size.height / 2
-        diameter = 2 * min(x, y)
+        w, h = float(bounds.size.width), float(bounds.size.height)
+        if not force and abs(w - self._geom_size[0]) <= 0.25 and abs(h - self._geom_size[1]) <= 0.25:
+            return
+        self._geom_size = (w, h)
+        x, y = w / 2.0, h / 2.0
+        diameter = max(2.0, 2.0 * min(x, y))
         self._is_large = diameter > DETAIL_RING_SIZE
-        stroke = CARD_RING_STROKE if self._is_large else DETAIL_RING_STROKE
-        radius = (diameter - stroke) / 2 - 1
+        stroke = self._custom_stroke if self._custom_stroke is not None else _default_stroke(diameter)
+        radius = max(1.0, (diameter - stroke) / 2.0 - 1.0)
         self._cx, self._cy, self._radius, self._stroke = x, y, radius, stroke
 
         path = Quartz.CGPathCreateMutable()
@@ -38,77 +126,48 @@ class QuotaRing(A.NSView):
         Quartz.CGPathAddArc(path, None, x, y, radius, -pi / 2, -3 * pi / 2, True)
         Quartz.CGPathCloseSubpath(path)
 
-        self.setWantsLayer_(True)
-        root = self.layer()
+        Quartz.CATransaction.begin()
+        Quartz.CATransaction.setDisableActions_(True)
+        try:
+            self._track.setFrame_(bounds)
+            self._track.setPath_(path)
+            self._track.setLineWidth_(stroke)
 
-        self._track = Quartz.CAShapeLayer.layer()
-        self._track.setFrame_(bounds)
-        self._track.setPath_(path)
-        self._track.setLineWidth_(stroke)
-        self._track.setFillColor_(None)
-        root.addSublayer_(self._track)
+            self._ticks_layer.setFrame_(bounds)
+            if self._is_large and self._show_ticks:
+                tick_path = Quartz.CGPathCreateMutable()
+                inner_r = radius - stroke / 2.0 + 0.25
+                outer_r = radius + stroke / 2.0 - 0.25
+                for frac in (0.0, 0.25, 0.50, 0.75):
+                    theta = pi / 2 - 2 * pi * frac
+                    Quartz.CGPathMoveToPoint(tick_path, None, x + inner_r * cos(theta), y + inner_r * sin(theta))
+                    Quartz.CGPathAddLineToPoint(tick_path, None, x + outer_r * cos(theta), y + outer_r * sin(theta))
+                self._ticks_layer.setPath_(tick_path)
+                self._ticks_layer.setHidden_(False)
+            else:
+                self._ticks_layer.setHidden_(True)
 
-        # Subtle quartile ticks (12/3/6/9 o'clock) on large card rings only.
-        self._ticks_layer = Quartz.CAShapeLayer.layer()
-        self._ticks_layer.setFrame_(bounds)
-        self._ticks_layer.setFillColor_(None)
-        self._ticks_layer.setLineWidth_(1.0)
-        if self._is_large:
-            tick_path = Quartz.CGPathCreateMutable()
-            inner_r = radius - stroke / 2.0 + 0.25
-            outer_r = radius + stroke / 2.0 - 0.25
-            for frac in (0.0, 0.25, 0.50, 0.75):
-                theta = pi / 2 - 2 * pi * frac
-                Quartz.CGPathMoveToPoint(tick_path, None, x + inner_r * cos(theta), y + inner_r * sin(theta))
-                Quartz.CGPathAddLineToPoint(tick_path, None, x + outer_r * cos(theta), y + outer_r * sin(theta))
-            self._ticks_layer.setPath_(tick_path)
-        else:
-            self._ticks_layer.setHidden_(True)
-        root.addSublayer_(self._ticks_layer)
+            self._fill.setFrame_(bounds)
+            self._fill.setPath_(path)
+            self._fill.setLineWidth_(stroke)
+            self._fill_gradient.setFrame_(bounds)
 
-        # Keep _fill as the CAShapeLayer driving strokeEnd & motion.ring-fill,
-        # masking a smooth gradient layer so headroom transitions read vividly.
-        self._fill = Quartz.CAShapeLayer.layer()
-        self._fill.setFrame_(bounds)
-        self._fill.setPath_(path)
-        self._fill.setLineWidth_(stroke)
-        self._fill.setFillColor_(None)
-        self._fill.setStrokeColor_(A.NSColor.whiteColor().CGColor())
-        self._fill.setLineCap_(Quartz.kCALineCapRound)
-        self._fill.setHidden_(True)
+            self._threshold_layer.setFrame_(bounds)
+            self._threshold_layer.setHidden_(not self._is_large)
 
-        self._fill_gradient = Quartz.CAGradientLayer.layer()
-        self._fill_gradient.setFrame_(bounds)
-        self._fill_gradient.setType_(Quartz.kCAGradientLayerConic)
-        self._fill_gradient.setStartPoint_(F.NSMakePoint(0.5, 0.5))
-        self._fill_gradient.setEndPoint_(F.NSMakePoint(0.5, 1.0))
-        self._fill_gradient.setMask_(self._fill)
-        root.addSublayer_(self._fill_gradient)
-
-        # Threshold marker tick on large card rings.
-        self._threshold_layer = Quartz.CAShapeLayer.layer()
-        self._threshold_layer.setFrame_(bounds)
-        self._threshold_layer.setFillColor_(None)
-        self._threshold_layer.setLineWidth_(1.5)
-        self._threshold_layer.setLineCap_(Quartz.kCALineCapRound)
-        self._threshold_layer.setHidden_(not self._is_large)
-        root.addSublayer_(self._threshold_layer)
-
-        # Tip bead rotating in lockstep with strokeEnd on large card rings.
-        self._tip_rotor = Quartz.CALayer.layer()
-        self._tip_rotor.setFrame_(bounds)
-        self._tip_rotor.setAnchorPoint_(F.NSMakePoint(0.5, 0.5))
-        self._tip_bead = Quartz.CAShapeLayer.layer()
-        bead_r = max(1.6, stroke * 0.42)
-        bead_rect = F.NSMakeRect(x - bead_r, y + radius - bead_r, bead_r * 2, bead_r * 2)
-        self._tip_bead.setPath_(Quartz.CGPathCreateWithEllipseInRect(bead_rect, None))
-        self._tip_bead.setHidden_(True)
-        self._tip_rotor.addSublayer_(self._tip_bead)
-        root.addSublayer_(self._tip_rotor)
-
-        self.setAccessibilityElement_(False)
+            self._tip_rotor.setTransform_(Quartz.CATransform3DIdentity)
+            self._tip_rotor.setBounds_(bounds)
+            self._tip_rotor.setPosition_(F.NSMakePoint(x, y))
+            bead_r = max(1.6, stroke * 0.42)
+            bead_rect = F.NSMakeRect(x - bead_r, y + radius - bead_r, bead_r * 2.0, bead_r * 2.0)
+            self._tip_bead.setPath_(Quartz.CGPathCreateWithEllipseInRect(bead_rect, None))
+        finally:
+            Quartz.CATransaction.commit()
         self._sync_markers()
-        return self
+
+    def setFrameSize_(self, new_size):
+        super().setFrameSize_(new_size)
+        self._rebuild_geometry()
 
     @python_method
     def _sync_markers(self) -> None:

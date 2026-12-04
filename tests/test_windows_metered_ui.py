@@ -1,21 +1,26 @@
 """Unit & Tk integration tests for Windows v0.4.0 metered & agent UI parity."""
 from __future__ import annotations
 
-import json
-import tkinter as tk
-from datetime import UTC, datetime
-from decimal import Decimal
-from pathlib import Path
-from unittest.mock import MagicMock
+import sys
 
 import pytest
 
-from token_plan_monitor.agent.activity import AgentActivitySnapshot, AgentSession
-from token_plan_monitor.core.appearance import DARK, LIGHT
-from token_plan_monitor.core.models import MonitorViewState
-from token_plan_monitor.core.storage import Storage
-from token_plan_monitor.metered.alerts import MeteredAlertEvent
-from token_plan_monitor.metered.models import (
+if sys.platform != "win32":
+    pytest.skip("Windows Tk UI tests", allow_module_level=True)
+
+import json  # noqa: E402
+import tkinter as tk  # noqa: E402
+from datetime import UTC, datetime  # noqa: E402
+from decimal import Decimal  # noqa: E402
+from pathlib import Path  # noqa: E402
+from unittest.mock import MagicMock  # noqa: E402
+
+from token_plan_monitor.agent.activity import AgentActivitySnapshot, AgentSession  # noqa: E402
+from token_plan_monitor.core.appearance import DARK, LIGHT  # noqa: E402
+from token_plan_monitor.core.models import MonitorViewState  # noqa: E402
+from token_plan_monitor.core.storage import Storage  # noqa: E402
+from token_plan_monitor.metered.alerts import MeteredAlertEvent  # noqa: E402
+from token_plan_monitor.metered.models import (  # noqa: E402
     DailyCostBucket,
     MeteredAccountConfig,
     MeteredAccountState,
@@ -24,13 +29,13 @@ from token_plan_monitor.metered.models import (
     MeteredViewState,
     TokenUsageBreakdown,
 )
-from token_plan_monitor.ui_tk.agent_island import AgentIslandWindow, _plan_island_rows
-from token_plan_monitor.ui_tk.desktop_widget import DesktopWidget
-from token_plan_monitor.ui_tk.history_view import HistoryWindow
-from token_plan_monitor.ui_tk.metered_views import (
+from token_plan_monitor.ui_tk.agent_island import AgentIslandWindow, _plan_island_rows  # noqa: E402
+from token_plan_monitor.ui_tk.desktop_widget import DesktopWidget  # noqa: E402
+from token_plan_monitor.ui_tk.history_view import HistoryWindow  # noqa: E402
+from token_plan_monitor.ui_tk.metered_views import (  # noqa: E402
     MeteredChartCanvas,
 )
-from token_plan_monitor.ui_tk.ui import MonitorUI
+from token_plan_monitor.ui_tk.ui import MonitorUI  # noqa: E402
 
 
 def _linear(channel: int) -> float:

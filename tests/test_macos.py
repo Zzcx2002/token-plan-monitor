@@ -211,7 +211,7 @@ def test_wake_refresh_only_when_due_and_coalesces(tmp_path):
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS flock")
 def test_lock_survives_duplicate_release_and_recovers_after_crash(tmp_path):
     from token_plan_monitor.core.instance import SingleInstance
-    code = "from pathlib import Path; from token_plan_monitor.instance import SingleInstance; import sys, time; lock=SingleInstance('crash',lock_dir=Path(sys.argv[1])); assert lock.acquire(); print('ready',flush=True); time.sleep(30)"
+    code = "from pathlib import Path; from token_plan_monitor.core.instance import SingleInstance; import sys, time; lock=SingleInstance('crash',lock_dir=Path(sys.argv[1])); assert lock.acquire(); print('ready',flush=True); time.sleep(30)"
     child = subprocess.Popen([sys.executable, "-c", code, str(tmp_path)], stdout=subprocess.PIPE, text=True)
     try:
         assert child.stdout.readline().strip() == "ready"

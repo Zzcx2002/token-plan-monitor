@@ -10,6 +10,7 @@ import threading
 from ctypes import wintypes as wt
 from types import ModuleType, SimpleNamespace
 
+import pytest
 from PIL import Image
 
 import token_plan_monitor.ui_tk.window_chrome as wc_mod
@@ -659,6 +660,7 @@ def test_set_theme_updates_custom_widgets_via_set_theme_without_hex_remap(monkey
         assert widget._themed[0]["surface"] == app.colors["surface"]
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Tk GUI")
 def test_desktop_widget_right_click_opens_menu_once_and_defers_settings(tmp_path, monkeypatch):
     import tkinter as tk
 
@@ -711,6 +713,7 @@ def test_desktop_widget_right_click_opens_menu_once_and_defers_settings(tmp_path
         root.destroy()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Tk GUI")
 def test_desktop_widget_action_button_click_does_not_leak_to_card_release(tmp_path):
     import tkinter as tk
 
@@ -746,6 +749,7 @@ def test_desktop_widget_action_button_click_does_not_leak_to_card_release(tmp_pa
         root.destroy()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Tk GUI")
 def test_agent_island_menu_guards_reentry_and_defers_settings(monkeypatch):
     import tkinter as tk
 
@@ -793,6 +797,7 @@ def test_agent_island_menu_guards_reentry_and_defers_settings(monkeypatch):
         root.destroy()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Tk GUI")
 def test_open_settings_skips_sync_focus_recreates_destroyed_and_guards_focus_account(monkeypatch):
     import tkinter as tk
 
@@ -868,6 +873,7 @@ def test_report_callback_exception_logs_when_stderr_is_none(monkeypatch, caplog)
     assert "RuntimeError: boom in callback" in caplog.text
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Tk GUI")
 def test_single_window_navigation_reuses_popup_and_rolls_back_theme(tmp_path):
     import tkinter as tk
 
@@ -934,6 +940,7 @@ def test_single_window_navigation_reuses_popup_and_rolls_back_theme(tmp_path):
         app.shutdown()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Tk GUI")
 def test_unified_width_in_window_nav_hide_order_and_history_cache(tmp_path, monkeypatch):
     from token_plan_monitor.core.storage import Storage
     from token_plan_monitor.ui_tk.win32_display import dpi_scale
@@ -1018,6 +1025,7 @@ def test_unified_width_in_window_nav_hide_order_and_history_cache(tmp_path, monk
         app.shutdown()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Tk GUI")
 def test_settings_pages_build_lazily_and_history_renders_once(tmp_path, monkeypatch):
     from token_plan_monitor.core.storage import Storage
 
@@ -1075,8 +1083,6 @@ def test_settings_pages_build_lazily_and_history_renders_once(tmp_path, monkeypa
 
 
 def test_desktop_widget_and_agent_island_stay_out_of_taskbar(tmp_path):
-    import pytest
-
     if sys.platform != "win32":
         pytest.skip("Windows native taskbar styles")
 
@@ -1188,6 +1194,7 @@ def test_desktop_widget_and_agent_island_stay_out_of_taskbar(tmp_path):
         root.destroy()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Tk GUI")
 def test_windows_shutdown_detaches_monitor_callbacks(tmp_path):
     from token_plan_monitor.core.monitor import UsageMonitor
     from token_plan_monitor.core.storage import Storage

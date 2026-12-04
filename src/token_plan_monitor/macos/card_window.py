@@ -9,16 +9,12 @@ import Foundation as F
 from ..agent.presentation import visible_hud_sessions
 from ..core.appearance import (
     CARD_BAR_HEIGHT,
-    CARD_RING_SIZE,
     RING_ACTION_HEIGHT,
     RING_CARD_FONTS,
     RING_CARD_HEADER_CENTER,
     RING_CARD_MARGIN,
     RING_CARD_MIN_HEIGHT,
-    RING_CARD_PERCENT_SIZE,
-    RING_CARD_VALUE_WIDTH,
     RING_GAP,
-    ring_card_layout,
 )
 from ..core.models import CARD_MIN_HEIGHT, CARD_MIN_WIDTH, WINDOW_ORDER, QueryError
 from ..core.presentation import (
@@ -33,7 +29,7 @@ from . import theme as T
 from .agent_widgets import AgentStripView
 from .card_metered import ensure_metered_card_subviews, layout_metered_card, render_metered_card, sync_card_mode
 from .controller_base import UiController
-from .layout import clamp_card, fit_card_size, lowest_windows
+from .layout import adaptive_ring_card_layout, clamp_card, fit_card_size, lowest_windows
 from .metered_views import SegmentedPillView
 from .quota_bar import QuotaBar
 from .quota_ring import QuotaRing
@@ -54,6 +50,16 @@ from .widgets import (
     status_tone_role,
     text_label,
 )
+
+
+def _capture_cgcolor(effect, color):
+    captured_bg = []
+
+    def _capture():
+        captured_bg.append(color.CGColor())
+
+    effect.effectiveAppearance().performAsCurrentDrawingAppearance_(_capture)
+    return captured_bg[0]
 
 
 class CardWindowController(UiController):
@@ -196,7 +202,6 @@ class CardWindowController(UiController):
 
     def layout_ring_card(self, size):
         readings = self.display.readings
-        layout = ring_card_layout(size.width, size.height, len(readings))
         margin = RING_CARD_MARGIN
         # Wrapping AppKit labels put the visible text above their frame center.
         show_text, show_updated = self._layout_card_header(
@@ -205,23 +210,27 @@ class CardWindowController(UiController):
         )
         show_agents = bool(getattr(self, "_card_show_agents", False))
         has_footer = show_text or show_updated
-
-        ring_top = layout.ring_top + (6 if not has_footer else 0) - (13 if show_agents else 0)
-        ring_top = max(36, ring_top)
-        slot_top = max(32, ring_top - 16)
-        slot_bottom = ring_top + CARD_RING_SIZE + RING_GAP + 10
-        slot_height = max(76, slot_bottom - slot_top)
+        has_any_risk = any(r.risk for r in readings)
+        layout = adaptive_ring_card_layout(
+            size.width, size.height, len(readings),
+            has_footer=has_footer, show_agents=show_agents, has_any_risk=has_any_risk,
+        )
+        num_font, pct_font = self._ring_fonts_for_diameter(layout.diameter, layout.stroke)
+        block_h = layout.label_height + layout.gap_top_label + layout.diameter + (layout.risk_height if has_any_risk else 0.0)
+        block_top = layout.slot_top + max(4.0, (layout.slot_height - block_h) / 2.0)
+        ring_top = block_top + layout.label_height + layout.gap_top_label
         for reading, center in zip(readings, layout.centers):
             kind = reading.kind
             x = center - layout.column_width / 2
-            self.card_slots[kind].setFrame_(rect(x, slot_top, layout.column_width, slot_height))
-            self.card_rings[kind].setFrame_(rect(center - CARD_RING_SIZE / 2, ring_top,
-                                                 CARD_RING_SIZE, CARD_RING_SIZE))
-            center_view_at_y(self.card_titles[kind], x, ring_top - RING_GAP + 2, layout.column_width, 16)
-            center_view_at_y(self.card_values[kind], x, ring_top + CARD_RING_SIZE / 2 + 2.5,
-                             layout.column_width, 22)
-            center_view_at_y(self.card_risks[kind], x, ring_top + CARD_RING_SIZE + RING_GAP,
-                             layout.column_width, 14)
+            self.card_slots[kind].setFrame_(rect(x, layout.slot_top, layout.column_width, layout.slot_height))
+            ring = self.card_rings[kind]
+            ring.setFrame_(rect(center - layout.diameter / 2, ring_top, layout.diameter, layout.diameter))
+            ring.configure_style(stroke=layout.stroke, show_ticks=False)
+            center_view_at_y(self.card_titles[kind], x + 4, block_top + layout.label_height / 2 + 1.5, max(1.0, layout.column_width - 8), 16)
+            tone = TEXT if reading.tone == "neutral" else T.tone(reading.tone)
+            self.card_values[kind].setAttributedStringValue_(self.ring_card_value(reading.value, tone, font=num_font, percent_font=pct_font))
+            center_view_at_y(self.card_values[kind], x, ring_top + layout.diameter / 2 + 2.0, layout.column_width, 22)
+            center_view_at_y(self.card_risks[kind], x + 2, ring_top + layout.diameter + 4.0 + layout.risk_height / 2.0, max(1.0, layout.column_width - 4), 14)
         empty_bottom = (48 if has_footer else 16) + (28 if show_agents else 0)
         self.card_empty_slot.setFrame_(rect(margin, 38, size.width - 2 * margin, max(64, size.height - 38 - empty_bottom)))
         center_view_at_y(self.card_empty, margin + 8, 38 + max(64, size.height - 38 - empty_bottom) / 2,
@@ -246,15 +255,41 @@ class CardWindowController(UiController):
             footer_width = max(1, size.width - 2 * margin)
         center_view_at_y(self.card_updated, margin, layout.footer_center + 2, footer_width, 16)
 
-    def ring_card_value(self, value, color):
+    def _ring_fonts_for_diameter(self, diameter: float, stroke: float):
+        key = (round(diameter), round(stroke))
+        if getattr(self, "_card_ring_font_key", None) == key:
+            return self.card_ring_font, self.card_percent_font
+        num_pt = max(10.0, float(round(diameter * 0.215)))
+        pct_pt = max(8.0, float(round(diameter * 0.145)))
+        budget = max(16.0, diameter - 2.0 * (stroke + 5.0))
+        num_font = T.metric_sized(num_pt)
+        pct_font = T.metric_sized(pct_pt)
+        while (
+            self.ring_card_value("100.0%", TEXT, font=num_font, percent_font=pct_font).size().width > budget
+            and num_pt > 7.5
+        ):
+            num_pt -= 0.5
+            pct_pt = max(6.5, pct_pt - 0.5)
+            num_font = T.metric_sized(num_pt)
+            pct_font = T.metric_sized(pct_pt)
+        self._card_ring_font_key = key
+        self.card_ring_font = num_font
+        self.card_percent_font = pct_font
+        return num_font, pct_font
+
+    def ring_card_value(self, value, color, *, font=None, percent_font=None):
+        num_font = font or self.card_ring_font
+        pct_font = percent_font or self.card_percent_font
         text = F.NSMutableAttributedString.alloc().initWithString_attributes_(value, {
-            A.NSFontAttributeName: self.card_ring_font,
+            A.NSFontAttributeName: num_font,
             A.NSForegroundColorAttributeName: color,
             A.NSParagraphStyleAttributeName: self.card_ring_alignment,
         })
         if value.endswith("%"):
-            text.addAttribute_value_range_(A.NSFontAttributeName, self.card_percent_font,
-                                           F.NSMakeRange(len(value) - 1, 1))
+            pct_color = SECONDARY if color == TEXT else color.colorWithAlphaComponent_(0.75)
+            idx = len(value) - 1
+            text.addAttribute_value_range_(A.NSFontAttributeName, pct_font, F.NSMakeRange(idx, 1))
+            text.addAttribute_value_range_(A.NSForegroundColorAttributeName, pct_color, F.NSMakeRange(idx, 1))
         return text
 
     def render_card(self):
@@ -303,10 +338,13 @@ class CardWindowController(UiController):
             )
             slot.setAccessibilityElement_(False)
             self.card_slots[kind] = slot
-            self.card_titles[kind] = text_label(
+            title_lbl = text_label(
                 self.card_view, "", x + 8, 38, 80, role="caption", color=SECONDARY
             )
-            ring = QuotaRing.alloc().initWithFrame_(rect(x, 51, CARD_RING_SIZE, CARD_RING_SIZE))
+            title_lbl.setMaximumNumberOfLines_(1)
+            title_lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
+            self.card_titles[kind] = title_lbl
+            ring = QuotaRing.alloc().initWithFrame_(rect(x, 51, 66, 66))
             ring.setHidden_(True)
             self.card_rings[kind] = ring
             self.card_view.addSubview_(ring)
@@ -322,15 +360,10 @@ class CardWindowController(UiController):
         metric = self.card_values[WINDOW_ORDER[0]]
         self.card_metric_font = metric.font()
         self.card_metric_height = metric.frame().size.height
-        self.card_ring_font = T.metric_sized(RING_CARD_FONTS.value)
-        self.card_percent_font = T.metric_sized(RING_CARD_PERCENT_SIZE)
         self.card_ring_alignment = A.NSMutableParagraphStyle.alloc().init()
         self.card_ring_alignment.setAlignment_(A.NSTextAlignmentCenter)
-        while (
-            self.ring_card_value("100.0%", TEXT).size().width > RING_CARD_VALUE_WIDTH
-            and self.card_ring_font.pointSize() > 1
-        ):
-            self.card_ring_font = T.metric_sized(self.card_ring_font.pointSize() - 0.5)
+        self._card_ring_font_key = None
+        self._ring_fonts_for_diameter(66.0, 4.0)
         self.card_empty = text_label(self.card_view, "", 24, 57, 272, role="body", color=SECONDARY)
         self.card_empty.setAlignment_(A.NSTextAlignmentCenter)
         self.card_updated = text_label(
@@ -440,9 +473,12 @@ class CardWindowController(UiController):
             else:
                 bar.set_reading(row, threshold_percent=threshold, animate=animate_data)
             tone = TEXT if row.tone == "neutral" else T.tone(row.tone)
-            self.card_titles[kind].setStringValue_(window_label(row))
+            label_text = window_label(row)
+            self.card_titles[kind].setStringValue_(label_text)
+            self.card_titles[kind].setToolTip_(label_text)
             self.card_titles[kind].setFont_(period_font)
             value = self.card_values[kind]
+            value.setAccessibilityLabel_(f"{label_text}剩余容量")
             if use_rings:
                 value.setAttributedStringValue_(self.ring_card_value(row.value, tone))
             else:
@@ -536,16 +572,6 @@ class CardWindowController(UiController):
             # appearance or a light-mode white box survives the switch to dark.
             effect.layer().setBackgroundColor_(_capture_cgcolor(effect, color))
             effect.layer().setBorderWidth_(0.0)
-
-
-def _capture_cgcolor(effect, color):
-    captured_bg = []
-
-    def _capture():
-        captured_bg.append(color.CGColor())
-
-    effect.effectiveAppearance().performAsCurrentDrawingAppearance_(_capture)
-    return captured_bg[0]
 
     def position_card(self, *, animate=False):
         if not self.card:

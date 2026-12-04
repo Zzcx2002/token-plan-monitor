@@ -161,11 +161,10 @@ def check_claude_and_catalog(ui, storage, claude_home, artifacts):
     capture(ui.settings, artifacts / "settings-ark.png")
 
     # --- Live model catalogue, driven offline through the real path ---
-    auto_fetch = ui._maybe_auto_fetch
     ui._maybe_auto_fetch = lambda provider: None
     ui._build_claude_page("bailian", storage.load_settings())
     ui.show_settings_page("claude")
-    ui._maybe_auto_fetch = auto_fetch
+    del ui._maybe_auto_fetch
     assert ui.claude_provider == "bailian"
     assert ui.model_refresh_button is not None
     static_titles = [item.title() for item in ui.model_popup.itemArray()]
@@ -174,7 +173,7 @@ def check_claude_and_catalog(ui, storage, claude_home, artifacts):
     ui.model_popup.selectItemAtIndex_(known_static.index("qwen3.8-max"))
     ui._fetch_model_ids = lambda base_url, api_key: (
         "auto", "qwen3.8-max", "qwen3.8-flash", "qwen4-max", "qwen4-flash")
-    ui._fetch_models_worker(
+    ui._claude_ctrl()._fetch_worker(
         "bailian",
         "https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic",
         "sk-sp-preview")
@@ -190,7 +189,7 @@ def check_claude_and_catalog(ui, storage, claude_home, artifacts):
     capture(ui.settings, artifacts / "settings-models-live.png")
     ui.model_popup.selectItemAtIndex_(known_now.index("qwen3.8-flash"))
     ui._fetch_model_ids = lambda base_url, api_key: ("auto", "qwen3.8-max", "qwen4-max")
-    ui._fetch_models_worker(
+    ui._claude_ctrl()._fetch_worker(
         "bailian",
         "https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic",
         "sk-sp-preview")

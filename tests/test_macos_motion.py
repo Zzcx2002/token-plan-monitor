@@ -116,6 +116,20 @@ def test_quota_ring_keeps_model_state_final_and_animates_only_on_change(monkeypa
     assert ring._fill.animationForKey_("motion.ring-fill") is None
 
 
+def test_quota_ring_defaults_minimalist_and_rebuilds_on_resize():
+    ring = QuotaRing.alloc().initWithFrame_(F.NSMakeRect(0, 0, CARD_RING_SIZE, CARD_RING_SIZE))
+    assert ring._ticks_layer.isHidden() is True
+    initial_radius = ring._radius
+
+    ring.setFrameSize_(F.NSMakeSize(82, 82))
+    assert ring._radius > initial_radius
+    assert isclose(ring._stroke, 6.0, abs_tol=0.1)
+
+    ring.configure_style(stroke=5.0, show_ticks=True)
+    assert ring._ticks_layer.isHidden() is False
+    assert isclose(ring._stroke, 5.0, abs_tol=0.1)
+
+
 def test_refresh_button_spin_and_status_pill_pulse(monkeypatch):
     monkeypatch.setattr(M, "prefers_reduced_motion", lambda: False)
     btn = CardRefreshButton.buttonWithTitle_target_action_("", None, None)
