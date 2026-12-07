@@ -236,7 +236,8 @@ class RoundedPanel(tk.Frame):
         edge = self.outline or (mix_color(self.fill, "#FFFFFF", 0.04) if is_dark and fill_key == "card" else None)
         self._image = rounded_photo(*size,radius=self.radius,fill=self.fill,outline=edge,
                                     shadow=getattr(self, "_shadow", True),
-                                    background=str(self.cget("background")))
+                                    background=str(self.cget("background")),
+                                    master=self)
         self._background.configure(image=self._image)
 
     def flush_redraw(self) -> None:
@@ -311,6 +312,8 @@ class RoundedProgress(tk.Canvas):
         self._redraw()
 
     def _redraw(self) -> None:
+        if not self.winfo_exists():
+            return
         width,height = self.winfo_width(),self.winfo_height()
         key = (width, height, self.value, self.color, self.start_color, self.trough,
                self.threshold, self.show_ticks, self.show_tip, self.depleted_trough,
@@ -324,7 +327,7 @@ class RoundedProgress(tk.Canvas):
             depleted_trough=self.depleted_trough, tick_color=self.tick_color,
             threshold_color=self.threshold_color,
         )
-        self._image=ImageTk.PhotoImage(image)
+        self._image=ImageTk.PhotoImage(image, master=self)
         self.delete("all")
         self.create_image(0,0,image=self._image,anchor="nw")
 
@@ -366,6 +369,8 @@ class StatusPill(tk.Canvas):
         self._text = ""
         self._tone = "muted"
         self._pulse_phase = 0.0
+        self._dot_key: tuple[int, str] | None = None
+        self._dot_photo: ImageTk.PhotoImage | None = None
         self._bg_photo: ImageTk.PhotoImage | None = None
         super().__init__(
             master,
@@ -396,7 +401,10 @@ class StatusPill(tk.Canvas):
         self._pulse.set_active(active)
 
     def _on_pulse(self, phase: float) -> None:
-        self._pulse_phase = phase
+        q = round(max(0.0, min(1.0, phase)) * 16) / 16.0
+        if q == self._pulse_phase:
+            return
+        self._pulse_phase = q
         if self._text:
             self._draw_dot()
 
@@ -410,8 +418,12 @@ class StatusPill(tk.Canvas):
         h = round(self._logical_height * s)
         tint, dot, _ = self._tone_palette(self._tone)
         dot_color = mix_color(dot, tint, 0.52 * self._pulse_phase) if self._pulse_phase > 0 else dot
-        self.delete("dot")
         d = max(5, round(6 * s))
+        key = (d, dot_color)
+        if key == self._dot_key:
+            return
+        self._dot_key = key
+        self.delete("dot")
         x1 = round(8 * s)
         self._dot_photo = ImageTk.PhotoImage(dot_image(d, dot_color), master=self)
         self.create_image(x1 + d / 2, h / 2, image=self._dot_photo, anchor="center", tags="dot")
@@ -425,7 +437,8 @@ class StatusPill(tk.Canvas):
         tint, _dot, fg = self._tone_palette(self._tone)
         bg = c.get(self._bg_key, c["surface"])
         self.configure(width=w, height=h, bg=bg)
-        self._bg_photo = pill_photo(w, h, fill=tint, background=bg)
+        self._bg_photo = pill_photo(w, h, fill=tint, background=bg, master=self)
+        self._dot_key = None
         self.delete("all")
         self.create_image(0, 0, image=self._bg_photo, anchor="nw")
         self._draw_dot()

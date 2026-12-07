@@ -11,6 +11,7 @@ from typing import Any
 
 from ..providers import create_client, get_provider
 from .alerts import AlertEvent, evaluate
+from .atomic_io import atomic_replace
 from .history import HISTORY_MAX_ROWS, QuotaSource, entry_from_snapshot
 from .models import (
     CacheError,
@@ -45,6 +46,7 @@ class UsageMonitor:
         self._alert_armed: dict[str, bool] = {}
         self._source_alerts: dict[QuotaSource, dict[str, bool]] = {}
 
+        self._config_lock = threading.Lock()
         self._lock = threading.RLock()
         self._publish_lock = threading.RLock()
         self._wake = threading.Event()
@@ -72,26 +74,22 @@ class UsageMonitor:
             return False
 
     def start(self) -> None:
-        with self._lock:
-            if self._thread is not None and self._thread.is_alive():
-                return
-            # A stop() before any start() leaves the stop flag set; a fresh
-            # start always begins with a clean signal state.
-            self._stop.clear()
-            self._wake.clear()
-            self._settings = self.storage.load_settings()
-            provider = self._settings.provider
+        with self._config_lock:
+            with self._lock:
+                if self._thread is not None and self._thread.is_alive():
+                    return
+
+            settings = self.storage.load_settings()
+            provider = settings.provider
             try:
-                self._credentials = self.storage.load_credentials(provider)
+                credentials = self.storage.load_credentials(provider)
                 error = None
             except ConfigurationError as exc:
-                self._credentials = None
+                credentials = None
                 error = exc.message
-            configured = self._is_configured(self._settings, self._credentials)
-            snapshot = (
-                self.storage.load_snapshot(QuotaSource.for_credentials(self._settings, self._credentials))
-                if configured else None
-            )
+            configured = self._is_configured(settings, credentials)
+            source = QuotaSource.for_credentials(settings, credentials) if configured else None
+            snapshot = self.storage.load_snapshot(source) if source is not None else None
             status = (
                 "unconfigured"
                 if not configured
@@ -101,31 +99,38 @@ class UsageMonitor:
             # the history window immediately instead of waiting for the first
             # refresh. One bounded read, consistent with the settings/snapshot/
             # keychain reads start() already does on this thread.
-            history, unassigned = (), 0
-            if configured:
-                source = QuotaSource.for_credentials(self._settings, self._credentials)
-                history, unassigned = self._source_history(source)
-            self._state = MonitorViewState(
-                status=status,
-                snapshot=snapshot,
-                snapshot_from_cache=snapshot is not None,
-                error=error,
-                error_category="configuration" if error else None,
-                revision=0,
-                provider=provider,
-                alert_threshold_percent=self._settings.alert.threshold_percent,
-                history=history, region=self._settings.region, unassigned_history=unassigned,
-                trends=trends_for_snapshot(history, snapshot) if snapshot else (),
-            )
-            self._pending = configured
-            if self._pending:
-                self._wake.set()
-            self._thread = threading.Thread(
-                target=self._run,
-                name="quota-monitor",
-                daemon=True,
-            )
-            self._thread.start()
+            history, unassigned = self._source_history(source) if source is not None else ((), 0)
+
+            with self._lock:
+                if self._thread is not None and self._thread.is_alive():
+                    return
+                # A stop() before any start() leaves the stop flag set; a fresh
+                # start always begins with a clean signal state.
+                self._stop.clear()
+                self._wake.clear()
+                self._settings = settings
+                self._credentials = credentials
+                self._state = MonitorViewState(
+                    status=status,
+                    snapshot=snapshot,
+                    snapshot_from_cache=snapshot is not None,
+                    error=error,
+                    error_category="configuration" if error else None,
+                    revision=0,
+                    provider=provider,
+                    alert_threshold_percent=settings.alert.threshold_percent,
+                    history=history, region=settings.region, unassigned_history=unassigned,
+                    trends=trends_for_snapshot(history, snapshot) if snapshot else (),
+                )
+                self._pending = configured
+                if self._pending:
+                    self._wake.set()
+                self._thread = threading.Thread(
+                    target=self._run,
+                    name="quota-monitor",
+                    daemon=True,
+                )
+                self._thread.start()
         self._publish()
 
     def _source_history(self, source):
@@ -138,19 +143,25 @@ class UsageMonitor:
             return (), 0
 
     def assign_legacy_history(self, region: str, revision: int) -> None:
-        with self._lock:
-            if not self._is_configured(self._settings, self._credentials) or revision != self._state.revision:
-                raise ConfigurationError("当前账号已切换，请重新选择")
-            source = QuotaSource.for_credentials(self._settings, self._credentials)
+        with self._config_lock:
+            with self._lock:
+                if not self._is_configured(self._settings, self._credentials) or revision != self._state.revision:
+                    raise ConfigurationError("当前账号已切换，请重新选择")
+                source = QuotaSource.for_credentials(self._settings, self._credentials)
+
             self.storage.assign_legacy_history(source, region)
             history, count = self._source_history(source)
-            snapshot = self._state.snapshot
-            self._state = replace(self._state, history=history, unassigned_history=count,
-                                  trends=trends_for_snapshot(history, snapshot) if snapshot else (),
-                                  revision=revision + 1)
-            if self._in_flight:
-                self._pending = True
-                self._wake.set()
+
+            with self._lock:
+                if not self._is_configured(self._settings, self._credentials) or revision != self._state.revision:
+                    raise ConfigurationError("当前账号已切换，请重新选择")
+                snapshot = self._state.snapshot
+                self._state = replace(self._state, history=history, unassigned_history=count,
+                                      trends=trends_for_snapshot(history, snapshot) if snapshot else (),
+                                      revision=revision + 1)
+                if self._in_flight:
+                    self._pending = True
+                    self._wake.set()
         self._publish()
 
     def request_refresh(self) -> None:
@@ -174,47 +185,53 @@ class UsageMonitor:
         self, settings: Settings, credentials: Credentials | None, *, query: bool = False
     ) -> tuple[int, int]:
         """Apply the source and return its revision and last completed attempt."""
-        with self._lock:
-            source_changed = (
-                credentials != self._credentials
-                or settings.provider != self._settings.provider
-                or settings.region != self._settings.region
-            )
+        with self._config_lock:
+            with self._lock:
+                source_changed = (
+                    credentials != self._credentials
+                    or settings.provider != self._settings.provider
+                    or settings.region != self._settings.region
+                )
+                if not source_changed:
+                    self._apply_preferences(settings)
+                    # A query already in flight for this source satisfies an
+                    # explicit connection check. The receipt predates its result.
+                    if query and not self._state.is_refreshing:
+                        self.request_refresh()
+                    receipt = self._state.revision, self._state.attempt_id
+                else:
+                    source = QuotaSource.for_credentials(settings, credentials)
+
             if source_changed:
-                if self._is_configured(self._settings, self._credentials):
-                    previous_source = QuotaSource.for_credentials(self._settings, self._credentials)
-                    self._source_alerts[previous_source] = self._alert_armed
-                source = QuotaSource.for_credentials(settings, credentials)
                 snapshot = self.storage.load_snapshot(source)
                 history, count = self._source_history(source)
-                self._settings = settings
-                self._credentials = credentials
-                self._state = replace(
-                    self._state,
-                    status="ok" if snapshot is not None else "empty",
-                    snapshot=snapshot,
-                    snapshot_from_cache=snapshot is not None,
-                    is_refreshing=False,
-                    last_attempt_at=None,
-                    error=None,
-                    error_category=None,
-                    revision=self._state.revision + 1,
-                    provider=settings.provider,
-                    alert_threshold_percent=settings.alert.threshold_percent,
-                    region=settings.region, unassigned_history=count,
-                    trends=trends_for_snapshot(history, snapshot) if snapshot else (),
-                    history=history,
-                )
-                self._next_run = None
-                self._alert_armed = self._source_alerts.pop(source, {})
-                self.request_refresh()
-            else:
-                self._apply_preferences(settings)
-                # A query already in flight for this source satisfies an
-                # explicit connection check. The receipt predates its result.
-                if query and not self._state.is_refreshing:
+                with self._lock:
+                    if self._is_configured(self._settings, self._credentials):
+                        previous_source = QuotaSource.for_credentials(self._settings, self._credentials)
+                        self._source_alerts[previous_source] = self._alert_armed
+                    self._settings = settings
+                    self._credentials = credentials
+                    self._state = replace(
+                        self._state,
+                        status="ok" if snapshot is not None else "empty",
+                        snapshot=snapshot,
+                        snapshot_from_cache=snapshot is not None,
+                        is_refreshing=False,
+                        last_attempt_at=None,
+                        error=None,
+                        error_category=None,
+                        revision=self._state.revision + 1,
+                        provider=settings.provider,
+                        alert_threshold_percent=settings.alert.threshold_percent,
+                        region=settings.region, unassigned_history=count,
+                        trends=trends_for_snapshot(history, snapshot) if snapshot else (),
+                        history=history,
+                    )
+                    self._next_run = None
+                    self._alert_armed = self._source_alerts.pop(source, {})
                     self.request_refresh()
-            receipt = self._state.revision, self._state.attempt_id
+                    receipt = self._state.revision, self._state.attempt_id
+
         self._publish()
         return receipt
 
@@ -242,22 +259,26 @@ class UsageMonitor:
     def stop(self, timeout: float = 2.0) -> None:
         self._stop.set()
         self._wake.set()
-        thread = self._thread
-        if thread is not None and thread is not threading.current_thread():
-            thread.join(timeout=timeout)
-        with self._lock:
-            # Only a fully stopped loop may be restarted: if the join timed
-            # out, the old thread is still running (a 15s network call easily
-            # outlives the 2s join), and clearing state here would let start()
-            # spawn a second concurrent loop. The cached client needs no
-            # cleanup -- the loop's finally already retired it.
-            if self._thread is not None and not self._thread.is_alive():
-                self._thread = None
-                self._stop.clear()
-                self._wake.clear()
-                self._in_flight = False
-                self._pending = False
-                self._next_run = None
+        with self._config_lock:
+            self._stop.set()
+            self._wake.set()
+            with self._lock:
+                thread = self._thread
+            if thread is not None and thread is not threading.current_thread():
+                thread.join(timeout=timeout)
+            with self._lock:
+                # Only a fully stopped loop may be restarted: if the join timed
+                # out, the old thread is still running (a 15s network call easily
+                # outlives the 2s join), and clearing state here would let start()
+                # spawn a second concurrent loop. The cached client needs no
+                # cleanup -- the loop's finally already retired it.
+                if self._thread is not None and not self._thread.is_alive():
+                    self._thread = None
+                    self._stop.clear()
+                    self._wake.clear()
+                    self._in_flight = False
+                    self._pending = False
+                    self._next_run = None
 
     def _retire_client(self) -> None:
         """Close and drop the cached client. Call under the lock."""
@@ -294,7 +315,7 @@ class UsageMonitor:
         with self._lock:
             if self._state.revision != revision:
                 return False
-            temporary.replace(path)
+            atomic_replace(temporary, path, retries=3)
             return True
 
     def _execute_client_query(

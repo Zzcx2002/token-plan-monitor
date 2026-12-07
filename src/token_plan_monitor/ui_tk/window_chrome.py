@@ -7,15 +7,14 @@ import tkinter as tk
 from collections.abc import Callable, Mapping
 from ctypes import wintypes as wt
 
-from .win32_display import (
-    MONITORINFO as _MONITORINFO,
-)
 from PIL import ImageTk
 
 from .tk_icons import chrome_glyph_image, theme_icon_image
 from .tk_surfaces import pill_photo
 from .win32_display import (
+    MONITORINFO as _MONITORINFO,
     dpi_scale,
+    load_win32_dll,
     native_handle,
     work_area_for_hwnd,
 )
@@ -26,6 +25,11 @@ LRESULT = ctypes.c_ssize_t
 WNDPROC = getattr(ctypes, "WINFUNCTYPE", ctypes.CFUNCTYPE)(
     LRESULT, wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM
 )
+SUBCLASSPROC = getattr(ctypes, "WINFUNCTYPE", ctypes.CFUNCTYPE)(
+    LRESULT, wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM, ctypes.c_size_t, ctypes.c_size_t
+)
+_SUBCLASS_ID = 1
+_ACTIVE_SUBCLASSES: dict[tuple[int, int], object] = {}
 
 
 class _WINDOWPOS(ctypes.Structure):
@@ -171,7 +175,7 @@ class ThemeIconButton(tk.Canvas):
         if active:
             fill = c["pressed"] if self.pressed else c["hover"]
             disc = max(14, round(24 * s))
-            self._bg_photo = pill_photo(disc, disc, fill=fill, background=c["surface"])
+            self._bg_photo = pill_photo(disc, disc, fill=fill, background=c["surface"], master=self)
             self.create_image(sz / 2, sz / 2, image=self._bg_photo, anchor="center")
         icon_sz = max(12, round(15 * s))
         img = theme_icon_image(self.mode, icon_sz, c["text"])
@@ -189,10 +193,11 @@ class WindowChrome:
         self._on_display_change = on_display_change
         self.hwnd = 0
         self.old_proc = 0
+        self._subclassed_hwnd = 0
         self.pending: str | None = None
-        self.last_region: tuple[int, int, bool] | None = None
+        self.last_region: tuple[int, int, bool, int] | None = None
         self._bg_brush: int = 0
-        self._callback = WNDPROC(self._wndproc)  # Retain until the HWND is destroyed.
+        self._subclass_cb = SUBCLASSPROC(self._subclass_proc)  # Retain until HWND is destroyed.
         scale = dpi_scale(window)
         self._corner_radius = round(20 * scale)
         pad_x = round(12 * scale)
@@ -215,44 +220,86 @@ class WindowChrome:
         for widget in (self.header, self.title, self.actions, self.controls):
             widget.bind("<ButtonPress-1>", self._drag)
             widget.bind("<Double-Button-1>", lambda e: self.toggle_maximize())
+        prev_chrome = getattr(window, "_chrome", None)
+        if isinstance(prev_chrome, WindowChrome) and prev_chrome is not self:
+            prev_hwnd = prev_chrome._subclassed_hwnd or prev_chrome.hwnd
+            if prev_hwnd:
+                prev_chrome._uninstall_subclass(prev_hwnd, force=True)
+            prev_chrome.hwnd = 0
         window._chrome = self
         window.bind("<Map>", self._mapped, add=True)
         window.bind("<Configure>", self._configure, add=True)
         window.bind("<Destroy>", self._destroy, add=True)
         window.bind("<Alt-F4>", lambda e: self.close())
-        self.user = ctypes.windll.user32
-        self.user.SetWindowLongPtrW.argtypes = [wt.HWND, ctypes.c_int, ctypes.c_ssize_t]
-        self.user.SetWindowLongPtrW.restype = ctypes.c_ssize_t
-        self.user.GetWindowLongPtrW.argtypes = [wt.HWND, ctypes.c_int]
-        self.user.GetWindowLongPtrW.restype = ctypes.c_ssize_t
-        self.user.CallWindowProcW.argtypes = [ctypes.c_void_p, wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
-        self.user.CallWindowProcW.restype = LRESULT
-        self.user.DefWindowProcW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
-        self.user.DefWindowProcW.restype = LRESULT
-        self.user.SendMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
-        self.user.SendMessageW.restype = LRESULT
-        self.user.SetWindowPos.argtypes = [wt.HWND, wt.HWND, ctypes.c_int, ctypes.c_int,
-                                           ctypes.c_int, ctypes.c_int, wt.UINT]
-        self.user.GetWindowRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
-        self.user.GetClientRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
-        self.user.FillRect.argtypes = [wt.HDC, ctypes.POINTER(wt.RECT), wt.HBRUSH]
-        self.user.FillRect.restype = ctypes.c_int
-        self.user.IsZoomed.argtypes = [wt.HWND]
-        self.user.IsIconic.argtypes = [wt.HWND]
-        self.user.ShowWindow.argtypes = [wt.HWND, ctypes.c_int]
-        self.user.MonitorFromWindow.argtypes = [wt.HWND, wt.DWORD]
-        self.user.MonitorFromWindow.restype = wt.HANDLE
-        self.user.GetMonitorInfoW.argtypes = [wt.HANDLE, ctypes.c_void_p]
-        self.user.SetWindowRgn.argtypes = [wt.HWND, wt.HANDLE, wt.BOOL]
-        self.gdi = ctypes.windll.gdi32
-        self.gdi.CreateSolidBrush.argtypes = [wt.DWORD]
-        self.gdi.CreateSolidBrush.restype = wt.HBRUSH
-        self.gdi.CreateRoundRectRgn.argtypes = [ctypes.c_int] * 6
-        self.gdi.CreateRoundRectRgn.restype = wt.HANDLE
-        self.gdi.DeleteObject.argtypes = [wt.HANDLE]
+        self.user = load_win32_dll("user32")
+        if self.user is not None:
+            self.user.SetWindowLongPtrW.argtypes = [wt.HWND, ctypes.c_int, ctypes.c_ssize_t]
+            self.user.SetWindowLongPtrW.restype = ctypes.c_ssize_t
+            self.user.GetWindowLongPtrW.argtypes = [wt.HWND, ctypes.c_int]
+            self.user.GetWindowLongPtrW.restype = ctypes.c_ssize_t
+            self.user.CallWindowProcW.argtypes = [ctypes.c_void_p, wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+            self.user.CallWindowProcW.restype = LRESULT
+            self.user.DefWindowProcW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+            self.user.DefWindowProcW.restype = LRESULT
+            self.user.SendMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+            self.user.SendMessageW.restype = LRESULT
+            self.user.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+            self.user.PostMessageW.restype = wt.BOOL
+            self.user.ReleaseCapture.argtypes = []
+            self.user.ReleaseCapture.restype = wt.BOOL
+            self.user.GetDC.argtypes = [wt.HWND]
+            self.user.GetDC.restype = wt.HDC
+            self.user.ReleaseDC.argtypes = [wt.HWND, wt.HDC]
+            self.user.ReleaseDC.restype = ctypes.c_int
+            self.user.SetWindowPos.argtypes = [wt.HWND, wt.HWND, ctypes.c_int, ctypes.c_int,
+                                               ctypes.c_int, ctypes.c_int, wt.UINT]
+            self.user.SetWindowPos.restype = wt.BOOL
+            self.user.GetWindowRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
+            self.user.GetWindowRect.restype = wt.BOOL
+            self.user.GetClientRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
+            self.user.GetClientRect.restype = wt.BOOL
+            self.user.FillRect.argtypes = [wt.HDC, ctypes.POINTER(wt.RECT), wt.HBRUSH]
+            self.user.FillRect.restype = ctypes.c_int
+            self.user.IsZoomed.argtypes = [wt.HWND]
+            self.user.IsZoomed.restype = wt.BOOL
+            self.user.IsIconic.argtypes = [wt.HWND]
+            self.user.IsIconic.restype = wt.BOOL
+            self.user.ShowWindow.argtypes = [wt.HWND, ctypes.c_int]
+            self.user.ShowWindow.restype = wt.BOOL
+            self.user.MonitorFromWindow.argtypes = [wt.HWND, wt.DWORD]
+            self.user.MonitorFromWindow.restype = wt.HANDLE
+            self.user.GetMonitorInfoW.argtypes = [wt.HANDLE, ctypes.c_void_p]
+            self.user.GetMonitorInfoW.restype = wt.BOOL
+            self.user.SetWindowRgn.argtypes = [wt.HWND, wt.HANDLE, wt.BOOL]
+            self.user.SetWindowRgn.restype = ctypes.c_int
+        self.gdi = load_win32_dll("gdi32")
+        if self.gdi is not None:
+            self.gdi.CreateSolidBrush.argtypes = [wt.DWORD]
+            self.gdi.CreateSolidBrush.restype = wt.HBRUSH
+            self.gdi.CreateRoundRectRgn.argtypes = [ctypes.c_int] * 6
+            self.gdi.CreateRoundRectRgn.restype = wt.HANDLE
+            self.gdi.DeleteObject.argtypes = [wt.HANDLE]
+            self.gdi.DeleteObject.restype = wt.BOOL
+        self._comctl32 = load_win32_dll("comctl32")
+        if self._comctl32 is not None:
+            try:
+                self._comctl32.SetWindowSubclass.argtypes = [wt.HWND, SUBCLASSPROC, ctypes.c_size_t, ctypes.c_size_t]
+                self._comctl32.SetWindowSubclass.restype = wt.BOOL
+                self._comctl32.DefSubclassProc.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+                self._comctl32.DefSubclassProc.restype = LRESULT
+                self._comctl32.RemoveWindowSubclass.argtypes = [wt.HWND, SUBCLASSPROC, ctypes.c_size_t]
+                self._comctl32.RemoveWindowSubclass.restype = wt.BOOL
+            except (AttributeError, OSError):
+                self._comctl32 = None
         self._resize_edge = max(4, round(6 * scale))
         self._update_bg_brush(colors["surface"])
-        self._install()
+        try:
+            root_hwnd = int(native_handle(self.window))
+            child_hwnd = int(self.window.winfo_id())
+        except (AttributeError, OSError, ValueError, tk.TclError):
+            root_hwnd = child_hwnd = 0
+        if root_hwnd and root_hwnd != child_hwnd:
+            self._install()
 
     def _update_bg_brush(self, color: str) -> None:
         old_brush = self._bg_brush
@@ -271,25 +318,84 @@ class WindowChrome:
 
     @property
     def normal(self) -> bool:
+        if not self.hwnd or self.user is None:
+            return True
         return not (self.user.IsZoomed(self.hwnd) or self.user.IsIconic(self.hwnd))
 
+    def _uninstall_subclass(self, hwnd: int, *, force: bool = False) -> None:
+        if not hwnd:
+            return
+        removed = False
+        if getattr(self, "_subclassed_hwnd", 0) == hwnd and getattr(self, "_comctl32", None) is not None:
+            try:
+                removed = bool(
+                    self._comctl32.RemoveWindowSubclass(hwnd, self._subclass_cb, _SUBCLASS_ID)
+                )
+            except (AttributeError, OSError):
+                removed = False
+            if removed or force:
+                self._subclassed_hwnd = 0
+        elif force and getattr(self, "_subclassed_hwnd", 0) == hwnd:
+            self._subclassed_hwnd = 0
+        if (removed or force) and _ACTIVE_SUBCLASSES.get((hwnd, _SUBCLASS_ID)) is self._subclass_cb:
+            _ACTIVE_SUBCLASSES.pop((hwnd, _SUBCLASS_ID), None)
+        if getattr(self, "old_proc", 0) and self.user is not None:
+            try:
+                self.user.SetWindowLongPtrW(hwnd, -4, self.old_proc)
+            except (AttributeError, OSError):
+                pass
+            self.old_proc = 0
+
     def _install(self) -> None:
-        if not self.window.winfo_exists():
+        if not self.window.winfo_exists() or self.user is None:
             return
-        hwnd = native_handle(self.window)
-        if hwnd == self.hwnd and self.old_proc:
+        child_hwnd = int(self.window.winfo_id())
+        hwnd = int(native_handle(self.window))
+        if not hwnd or hwnd == child_hwnd:
             return
+        if hwnd == self._subclassed_hwnd or (self.old_proc and hwnd == self.hwnd):
+            self.hwnd = hwnd
+            return
+        if self._subclassed_hwnd or self.old_proc:
+            self._uninstall_subclass(self._subclassed_hwnd or self.hwnd)
+        if self._comctl32 is not None:
+            if not self._comctl32.SetWindowSubclass(hwnd, self._subclass_cb, _SUBCLASS_ID, 0):
+                if hasattr(ctypes, "WinError"):
+                    raise ctypes.WinError(ctypes.get_last_error())
+                raise OSError("SetWindowSubclass failed")
+            self._subclassed_hwnd = hwnd
+            _ACTIVE_SUBCLASSES[(hwnd, _SUBCLASS_ID)] = self._subclass_cb
+        else:
+            if not getattr(self, "_wndproc_cb", None):
+                self._wndproc_cb = WNDPROC(self._wndproc)
+            cb_ptr = ctypes.cast(self._wndproc_cb, ctypes.c_void_p).value or 0
+            old = self.user.SetWindowLongPtrW(hwnd, -4, cb_ptr)
+            if not old:
+                if hasattr(ctypes, "WinError"):
+                    raise ctypes.WinError(ctypes.get_last_error())
+                raise OSError("SetWindowLongPtrW failed")
+            self.old_proc = old
         self.hwnd = hwnd
+        self.last_region = None
         style = self.user.GetWindowLongPtrW(hwnd, -16)
         self.user.SetWindowLongPtrW(hwnd, -16, style & ~0x00C00000)  # WS_CAPTION
-        self.old_proc = self.user.SetWindowLongPtrW(hwnd, -4,
-                            ctypes.cast(self._callback, ctypes.c_void_p).value)
-        if not self.old_proc:
-            raise ctypes.WinError()
         # FRAMECHANGED causes NCCALCSIZE to replace the non-client area now.
         self.user.SetWindowPos(hwnd, None, 0, 0, 0, 0, 0x37)
 
+    def _subclass_proc(
+        self,
+        hwnd: int,
+        message: int,
+        wparam: int,
+        lparam: int,
+        _subclass_id: int,
+        _ref_data: int,
+    ) -> int:
+        return self._wndproc(hwnd, message, wparam, lparam)
+
     def _wndproc(self, hwnd: int, message: int, wparam: int, lparam: int) -> int:
+        forwarded = False
+        result = 0
         try:
             if message == 0x0014 and self._bg_brush:  # WM_ERASEBKGND: paint surface directly to avoid white flash
                 rect = wt.RECT()
@@ -315,15 +421,18 @@ class WindowChrome:
                     self._corner_radius = round(20 * dpi / 96)
             if message == 0x0005:  # WM_SIZE: keep rounded region in sync without waiting for idle
                 result = self._previous(hwnd, message, wparam, lparam)
+                forwarded = True
                 if wparam != 1 and self.hwnd:  # Ignore SIZE_MINIMIZED (1)
                     self.sync_region(redraw=False)
                 return result
             if message == 0x24:  # WM_GETMINMAXINFO; native maximization uses the work area
                 result = self._previous(hwnd, message, wparam, lparam)
+                forwarded = True
                 self._max_bounds(hwnd, lparam)
                 return result
             if message == 0x46 and self.user.IsZoomed(hwnd):  # WM_WINDOWPOSCHANGING
                 result = self._previous(hwnd, message, wparam, lparam)
+                forwarded = True
                 # Tk adds its cached native frame margins after GETMINMAXINFO.
                 # The frameless client must stop at the work area, not beyond it.
                 area = work_area_for_hwnd(hwnd)
@@ -338,19 +447,35 @@ class WindowChrome:
                 if callback is not None:
                     callback()
             if message == 0x82:  # WM_NCDESTROY
-                old = self.old_proc
-                self.user.SetWindowLongPtrW(hwnd, -4, old)
-                self.old_proc = 0
-                return self.user.CallWindowProcW(old, hwnd, message, wparam, lparam)
+                was_subclassed = getattr(self, "_subclassed_hwnd", 0) == hwnd
+                old = getattr(self, "old_proc", 0)
+                self._uninstall_subclass(hwnd, force=True)
+                self.hwnd = 0
+                forwarded = True
+                if was_subclassed and getattr(self, "_comctl32", None) is not None:
+                    return self._comctl32.DefSubclassProc(hwnd, message, wparam, lparam)
+                if old:
+                    return self.user.CallWindowProcW(old, hwnd, message, wparam, lparam)
+                return self.user.DefWindowProcW(hwnd, message, wparam, lparam)
+            forwarded = True
+            return self._previous(hwnd, message, wparam, lparam)
         except Exception:
             # Never let a Python exception cross a native WNDPROC boundary.
             logger.exception("Window chrome message failed: %#x", message)
-        return self._previous(hwnd, message, wparam, lparam)
+            if not forwarded:
+                try:
+                    return self._previous(hwnd, message, wparam, lparam)
+                except Exception:
+                    return 0
+            return result
 
     def _previous(self, hwnd: int, message: int, wparam: int, lparam: int) -> int:
-        if not self.old_proc:
-            return self.user.DefWindowProcW(hwnd, message, wparam, lparam)
-        return self.user.CallWindowProcW(self.old_proc, hwnd, message, wparam, lparam)
+        if getattr(self, "_subclassed_hwnd", 0) == hwnd and getattr(self, "_comctl32", None) is not None:
+            return self._comctl32.DefSubclassProc(hwnd, message, wparam, lparam)
+        old = getattr(self, "old_proc", 0)
+        if old:
+            return self.user.CallWindowProcW(old, hwnd, message, wparam, lparam)
+        return self.user.DefWindowProcW(hwnd, message, wparam, lparam)
 
     def _max_bounds(self, hwnd: int, address: int) -> None:
         info = _MONITORINFO()
@@ -375,17 +500,26 @@ class WindowChrome:
 
     def toggle_maximize(self) -> None:
         self._flush_size()
-        self.window.state("normal" if self.user.IsZoomed(self.hwnd) else "zoomed")
+        if self.user is None or not self.hwnd:
+            zoomed = self.window.state() == "zoomed"
+        else:
+            zoomed = bool(self.user.IsZoomed(self.hwnd))
+        self.window.state("normal" if zoomed else "zoomed")
         self._schedule()
 
     def _drag(self, event: tk.Event) -> None:
         if not self.window.winfo_exists():
             return
-        if not self.hwnd:
-            self._install()
-        self.user.ReleaseCapture()
-        position = ((event.y_root & 0xffff) << 16) | (event.x_root & 0xffff)
-        self.user.SendMessageW(self.hwnd, 0xA1, 2, position)  # Native caption move loop
+        try:
+            if not self.hwnd:
+                self._install()
+                if not self.hwnd:
+                    return
+            self.user.ReleaseCapture()
+            position = ((event.y_root & 0xffff) << 16) | (event.x_root & 0xffff)
+            self.user.PostMessageW(self.hwnd, 0x00A1, 2, position)  # Native caption move loop
+        except (AttributeError, OSError):
+            return
 
     def _mapped(self, event: tk.Event) -> None:
         if event.widget == self.window:
@@ -402,7 +536,7 @@ class WindowChrome:
             self.pending = self.window.after_idle(self._region)
 
     def sync_region(self, *, redraw: bool = False) -> None:
-        if not self.hwnd or self.user.IsIconic(self.hwnd):
+        if not self.hwnd or self.user is None or self.gdi is None or self.user.IsIconic(self.hwnd):
             return
         rect = wt.RECT()
         if not self.user.GetWindowRect(self.hwnd, ctypes.byref(rect)):
@@ -424,6 +558,8 @@ class WindowChrome:
             return
         if not self.hwnd:
             self._install()
+            if not self.hwnd:
+                return
         self._corner_radius = round(20 * dpi_scale(self.window))
         rect = wt.RECT()
         self.user.GetWindowRect(self.hwnd, ctypes.byref(rect))
@@ -455,11 +591,13 @@ class WindowChrome:
         if event.widget != self.window:
             return
         if self.pending:
-            self.window.after_cancel(self.pending)
+            try:
+                self.window.after_cancel(self.pending)
+            except tk.TclError:
+                pass
             self.pending = None
-        if self.old_proc:
-            self.user.SetWindowLongPtrW(self.hwnd, -4, self.old_proc)
-            self.old_proc = 0
+        self._uninstall_subclass(self.hwnd)
+        self.hwnd = 0
         if self._bg_brush:
             try:
                 self.gdi.DeleteObject(self._bg_brush)

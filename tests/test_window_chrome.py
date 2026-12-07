@@ -2,10 +2,13 @@ import ctypes
 import sys
 import tkinter as tk
 from ctypes import wintypes as wt
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
 from token_plan_monitor.core.appearance import LIGHT
+from token_plan_monitor.ui_tk import window_chrome as wc_mod
 from token_plan_monitor.ui_tk.win32_effects import apply_window_effects
 from token_plan_monitor.ui_tk.window_chrome import WindowChrome, resize_hit
 
@@ -89,3 +92,144 @@ def test_window_chrome_surface_brush_erasebkgnd_and_sync_region():
         assert chrome._bg_brush == 0
     finally:
         root.destroy()
+
+
+def test_window_chrome_drag_uses_post_message_not_send_message():
+    chrome = WindowChrome.__new__(WindowChrome)
+    chrome.hwnd = 0x1234
+    chrome.window = Mock()
+    chrome.window.winfo_exists.return_value = True
+    chrome.user = SimpleNamespace(
+        ReleaseCapture=Mock(return_value=1),
+        PostMessageW=Mock(return_value=1),
+        SendMessageW=Mock(side_effect=AssertionError("SendMessageW must not be called in _drag")),
+    )
+
+    chrome._drag(SimpleNamespace(x_root=120, y_root=240))
+
+    chrome.user.ReleaseCapture.assert_called_once_with()
+    expected_pos = ((240 & 0xFFFF) << 16) | (120 & 0xFFFF)
+    chrome.user.PostMessageW.assert_called_once_with(0x1234, 0x00A1, 2, expected_pos)
+    chrome.user.SendMessageW.assert_not_called()
+
+
+def test_window_chrome_skips_tkchild_subclasses_outer_and_cleans_up_without_callwindowproc0(monkeypatch):
+    monkeypatch.setattr(wc_mod, "_ACTIVE_SUBCLASSES", {})
+    child_hwnd = 1001
+    outer_hwnd = 2002
+    mapped = {"ready": False}
+    call_window_proc_args: list[tuple[int, int, int, int, int]] = []
+    removed_calls: list[tuple[int, int]] = []
+    subclassed_calls: list[tuple[int, int]] = []
+
+    fake_user = SimpleNamespace(
+        GetWindowLongPtrW=lambda hwnd, idx: 0x00C00000,
+        SetWindowLongPtrW=lambda hwnd, idx, val: 1,
+        SetWindowPos=lambda *args: 1,
+        CallWindowProcW=lambda old, hwnd, msg, wp, lp: call_window_proc_args.append((old, hwnd, msg, wp, lp)) or 0,
+        DefWindowProcW=lambda hwnd, msg, wp, lp: 0,
+    )
+    fake_comctl32 = SimpleNamespace(
+        SetWindowSubclass=lambda hwnd, cb, sid, ref: subclassed_calls.append((hwnd, sid)) or 1,
+        DefSubclassProc=lambda hwnd, msg, wp, lp: 0,
+        RemoveWindowSubclass=lambda hwnd, cb, sid: removed_calls.append((hwnd, sid)) or 1,
+    )
+
+    monkeypatch.setattr(wc_mod, "native_handle", lambda _win: outer_hwnd if mapped["ready"] else child_hwnd)
+
+    chrome = WindowChrome.__new__(WindowChrome)
+    chrome.window = Mock()
+    chrome.window.winfo_exists.return_value = True
+    chrome.window.winfo_id.return_value = child_hwnd
+    chrome.hwnd = 0
+    chrome.old_proc = 0
+    chrome._subclassed_hwnd = 0
+    chrome.pending = None
+    chrome._bg_brush = 0
+    chrome._subclass_cb = wc_mod.SUBCLASSPROC(chrome._subclass_proc)
+    chrome.user = fake_user
+    chrome.gdi = SimpleNamespace(DeleteObject=lambda obj: 1)
+    chrome._comctl32 = fake_comctl32
+
+    # Before mapping, native_handle == winfo_id() (TkChild): must not subclass.
+    chrome._install()
+    assert chrome.hwnd == 0
+    assert chrome._subclassed_hwnd == 0
+    assert subclassed_calls == []
+    assert wc_mod._ACTIVE_SUBCLASSES == {}
+
+    # After mapping, native_handle returns outer TkTopLevel != winfo_id().
+    mapped["ready"] = True
+    chrome._install()
+    assert chrome.hwnd == outer_hwnd
+    assert chrome._subclassed_hwnd == outer_hwnd
+    assert chrome.hwnd != chrome.window.winfo_id()
+    assert subclassed_calls == [(outer_hwnd, wc_mod._SUBCLASS_ID)]
+    assert (outer_hwnd, wc_mod._SUBCLASS_ID) in wc_mod._ACTIVE_SUBCLASSES
+
+    # WM_NCDESTROY uninstalls subclass and never calls CallWindowProcW(0, ...).
+    chrome._wndproc(outer_hwnd, 0x82, 0, 0)
+    assert chrome._subclassed_hwnd == 0
+    assert wc_mod._ACTIVE_SUBCLASSES == {}
+    assert removed_calls == [(outer_hwnd, wc_mod._SUBCLASS_ID)]
+    assert all(args[0] != 0 for args in call_window_proc_args)
+
+    # _destroy() is idempotent after WM_NCDESTROY.
+    chrome._destroy(SimpleNamespace(widget=chrome.window))
+    assert wc_mod._ACTIVE_SUBCLASSES == {}
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows native TkTopLevel subclassing")
+def test_window_chrome_native_unmapped_then_mapped_subclass_cleanup():
+    wc_mod._ACTIVE_SUBCLASSES.clear()
+    try:
+        root = tk.Tk()
+    except tk.TclError as exc:
+        pytest.skip(f"Tk unavailable in test environment: {exc}")
+    root.withdraw()
+    try:
+        window = tk.Toplevel(root)
+        window.withdraw()
+        window.geometry("440x360+80+80")
+        chrome = WindowChrome(window, "订阅用量", LIGHT.colors, "Segoe UI", window.withdraw)
+        assert chrome._subclassed_hwnd == 0
+        assert (window.winfo_id(), wc_mod._SUBCLASS_ID) not in wc_mod._ACTIVE_SUBCLASSES
+
+        window.deiconify()
+        window.update()
+        assert chrome.hwnd != window.winfo_id()
+        assert chrome._subclassed_hwnd == chrome.hwnd
+        assert (chrome.hwnd, wc_mod._SUBCLASS_ID) in wc_mod._ACTIVE_SUBCLASSES
+
+        hwnd = chrome.hwnd
+        window.destroy()
+        assert (hwnd, wc_mod._SUBCLASS_ID) not in wc_mod._ACTIVE_SUBCLASSES
+    finally:
+        root.destroy()
+
+
+def test_uninstall_subclass_stale_hwnd_does_not_evict_other_chrome(monkeypatch):
+    monkeypatch.setattr(wc_mod, "_ACTIVE_SUBCLASSES", {})
+    reused_hwnd = 0x5555
+
+    chrome_old = WindowChrome.__new__(WindowChrome)
+    chrome_old.hwnd = reused_hwnd
+    chrome_old._subclassed_hwnd = 0
+    chrome_old.old_proc = 0
+    chrome_old.user = None
+    chrome_old._comctl32 = None
+    chrome_old._subclass_cb = object()
+
+    chrome_new = WindowChrome.__new__(WindowChrome)
+    chrome_new.hwnd = reused_hwnd
+    chrome_new._subclassed_hwnd = reused_hwnd
+    chrome_new.old_proc = 0
+    chrome_new.user = None
+    chrome_new._comctl32 = None
+    chrome_new._subclass_cb = object()
+
+    wc_mod._ACTIVE_SUBCLASSES[(reused_hwnd, wc_mod._SUBCLASS_ID)] = chrome_new._subclass_cb
+
+    chrome_old._uninstall_subclass(reused_hwnd, force=True)
+
+    assert wc_mod._ACTIVE_SUBCLASSES[(reused_hwnd, wc_mod._SUBCLASS_ID)] is chrome_new._subclass_cb

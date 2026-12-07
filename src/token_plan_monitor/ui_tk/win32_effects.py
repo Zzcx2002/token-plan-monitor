@@ -16,7 +16,23 @@ from collections.abc import Iterator
 from typing import Any
 
 from .win32_display import hide_from_taskbar as hide_from_taskbar
-from .win32_display import native_handle
+from .win32_display import load_win32_dll, native_handle
+
+
+class _MARGINS(ctypes.Structure):
+    _fields_ = [(name, ctypes.c_int) for name in ("left", "right", "top", "bottom")]
+
+
+class _ACCENT_POLICY(ctypes.Structure):
+    _fields_ = [(name, ctypes.c_uint32) for name in ("state", "flags", "colour", "animation")]
+
+
+class _WINCOMPATTRDATA(ctypes.Structure):
+    _fields_ = [
+        ("attribute", ctypes.c_int),
+        ("data", ctypes.c_void_p),
+        ("size", ctypes.c_size_t),
+    ]
 
 
 def set_rounded_region(
@@ -38,10 +54,14 @@ def set_rounded_region(
         region_key = (hwnd_val, w, h, rad)
         if getattr(window, "_rounded_region_key", None) == region_key:
             return
-        gdi32 = ctypes.windll.gdi32
-        user32 = ctypes.windll.user32
+        gdi32 = load_win32_dll("gdi32")
+        user32 = load_win32_dll("user32")
+        if gdi32 is None or user32 is None:
+            return
         gdi32.CreateRoundRectRgn.argtypes = [ctypes.c_int] * 6
         gdi32.CreateRoundRectRgn.restype = ctypes.c_void_p
+        gdi32.DeleteObject.argtypes = [ctypes.c_void_p]
+        gdi32.DeleteObject.restype = wt.BOOL
         user32.SetWindowRgn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int]
         user32.SetWindowRgn.restype = ctypes.c_int
         region = gdi32.CreateRoundRectRgn(
@@ -54,7 +74,6 @@ def set_rounded_region(
             if result:
                 window._rounded_region_key = region_key
             else:
-                gdi32.DeleteObject.argtypes = [ctypes.c_void_p]
                 gdi32.DeleteObject(region)
     except (AttributeError, OSError, tk.TclError):
         return
@@ -64,7 +83,9 @@ def enable_rounded_corners(window: tk.Toplevel | tk.Tk) -> bool:
     """Request native Windows 11 rounded corners; older versions simply ignore it."""
     try:
         window.update_idletasks()
-        dwmapi = ctypes.windll.dwmapi
+        dwmapi = load_win32_dll("dwmapi")
+        if dwmapi is None:
+            return False
         function: Any = dwmapi.DwmSetWindowAttribute
         function.argtypes = [
             ctypes.c_void_p,
@@ -103,7 +124,9 @@ def _preserve_toolwindow_style(window: tk.Toplevel, hwnd_val: int) -> None:
         hwnd = hwnd_val or native_handle(window)
         if not hwnd:
             return
-        user32 = ctypes.windll.user32
+        user32 = load_win32_dll("user32")
+        if user32 is None:
+            return
         get_long, set_long = user32.GetWindowLongPtrW, user32.SetWindowLongPtrW
         get_long.argtypes = [ctypes.c_void_p, ctypes.c_int]
         get_long.restype = ctypes.c_ssize_t
@@ -131,8 +154,6 @@ def _preserve_toolwindow_style(window: tk.Toplevel, hwnd_val: int) -> None:
     except (AttributeError, OSError, tk.TclError):
         return
 
-
-
 def transparency_enabled() -> bool:
     if winreg is None:
         return False
@@ -152,16 +173,22 @@ def apply_window_effects(window: tk.Toplevel, surface: str, *, glass: bool = Tru
     """
     window._material_surface = surface
     window._material_glass = glass
+    trans = transparency_enabled() if glass else False
     try:
         hwnd_val = native_handle(window)
     except (AttributeError, OSError, tk.TclError):
         hwnd_val = 0
-    trans = transparency_enabled() if glass else False
     key = (hwnd_val, surface, glass, trans)
     if hwnd_val and getattr(window, "_applied_effects_key", None) == key and hasattr(window, "_window_effects"):
+        _preserve_toolwindow_style(window, hwnd_val)
         return window._window_effects
+    rounded = enable_rounded_corners(window)
     try:
-        rounded = enable_rounded_corners(window)
+        hwnd_val = native_handle(window)
+    except (AttributeError, OSError, tk.TclError):
+        hwnd_val = 0
+    key = (hwnd_val, surface, glass, trans)
+    try:
         glass_applied = shadow = False
         try:
             window.attributes("-transparentcolor", "")
@@ -172,10 +199,27 @@ def apply_window_effects(window: tk.Toplevel, surface: str, *, glass: bool = Tru
                 window._window_effects = result
             return result
         try:
-            hwnd_val = hwnd_val or native_handle(window)
-            key = (hwnd_val, surface, glass, trans)
             hwnd = ctypes.c_void_p(hwnd_val)
-            dwm = ctypes.windll.dwmapi
+            dwm = load_win32_dll("dwmapi")
+            user32 = load_win32_dll("user32")
+            if dwm is None or user32 is None:
+                result = WindowEffects(rounded, False, shadow)
+                if hwnd_val:
+                    window._applied_effects_key = key
+                    window._window_effects = result
+                return result
+            dwm.DwmSetWindowAttribute.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_uint32,
+                ctypes.c_void_p,
+                ctypes.c_uint32,
+            ]
+            dwm.DwmSetWindowAttribute.restype = ctypes.c_long
+            dwm.DwmExtendFrameIntoClientArea.argtypes = [
+                ctypes.c_void_p,
+                ctypes.POINTER(_MARGINS),
+            ]
+            dwm.DwmExtendFrameIntoClientArea.restype = ctypes.c_long
             dark = ctypes.c_uint32(int(sum(bytes.fromhex(surface[1:])) < 384))
             dwm.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark), ctypes.sizeof(dark))
             border = ctypes.c_uint32(0xFFFFFFFE)  # DWMWA_COLOR_NONE (Windows 11)
@@ -183,34 +227,27 @@ def apply_window_effects(window: tk.Toplevel, surface: str, *, glass: bool = Tru
             # Suppress compositor and class drop shadows; never create a shadow HWND.
             policy = ctypes.c_int(1)  # DWMNCRP_DISABLED
             dwm.DwmSetWindowAttribute(hwnd, 2, ctypes.byref(policy), ctypes.sizeof(policy))
-            class Margins(ctypes.Structure):
-                _fields_ = [(name, ctypes.c_int) for name in ("left", "right", "top", "bottom")]
-            dwm.DwmExtendFrameIntoClientArea(hwnd, ctypes.byref(Margins(0, 0, 0, 0)))
-            user32 = ctypes.windll.user32
+            dwm.DwmExtendFrameIntoClientArea(hwnd, ctypes.byref(_MARGINS(0, 0, 0, 0)))
             get_style, set_style = user32.GetClassLongPtrW, user32.SetClassLongPtrW
             get_style.argtypes = [ctypes.c_void_p, ctypes.c_int]
             get_style.restype = ctypes.c_size_t
             set_style.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_size_t]
             set_style.restype = ctypes.c_size_t
             set_style(hwnd, -26, get_style(hwnd, -26) & ~0x00020000)
-            if not glass or not transparency_enabled():
+            if not trans:
                 result = WindowEffects(rounded, False, shadow)
                 if hwnd_val:
                     window._applied_effects_key = key
                     window._window_effects = result
                 return result
 
-            class Accent(ctypes.Structure):
-                _fields_ = [(name, ctypes.c_uint32) for name in ("state", "flags", "colour", "animation")]
-            class CompositionData(ctypes.Structure):
-                _fields_ = [("attribute", ctypes.c_int), ("data", ctypes.c_void_p), ("size", ctypes.c_size_t)]
             # Acrylic tint in AABBGGRR; keep enough translucency to reveal the desktop.
             red, green, blue = bytes.fromhex(surface[1:])
             tint = (0xC8 << 24) | (blue << 16) | (green << 8) | red
-            accent = Accent(4, 0, tint, 0)
-            data = CompositionData(19, ctypes.cast(ctypes.pointer(accent), ctypes.c_void_p), ctypes.sizeof(accent))
-            compose = ctypes.windll.user32.SetWindowCompositionAttribute
-            compose.argtypes = [ctypes.c_void_p, ctypes.POINTER(CompositionData)]
+            accent = _ACCENT_POLICY(4, 0, tint, 0)
+            data = _WINCOMPATTRDATA(19, ctypes.cast(ctypes.pointer(accent), ctypes.c_void_p), ctypes.sizeof(accent))
+            compose = user32.SetWindowCompositionAttribute
+            compose.argtypes = [ctypes.c_void_p, ctypes.POINTER(_WINCOMPATTRDATA)]
             compose.restype = ctypes.c_int
             if compose(hwnd, ctypes.byref(data)):
                 try:
@@ -238,16 +275,20 @@ def install_window_effects(window: tk.Toplevel, surface: str, radius: int | None
     def apply() -> None:
         nonlocal pending
         pending = None
-        if window.winfo_viewable():
-            window._window_effects = apply_window_effects(
-                window,
-                getattr(window, "_material_surface", surface),
-                glass=getattr(window, "_material_glass", glass),
-            )
-            target_radius = getattr(window, "_rounded_radius", radius)
-            if target_radius is not None:
-                window._rounded_region_key = None
-                set_rounded_region(window, target_radius)
+        try:
+            if not window.winfo_exists() or not window.winfo_viewable():
+                return
+        except tk.TclError:
+            return
+        window._window_effects = apply_window_effects(
+            window,
+            getattr(window, "_material_surface", surface),
+            glass=getattr(window, "_material_glass", glass),
+        )
+        target_radius = getattr(window, "_rounded_radius", radius)
+        if target_radius is not None:
+            window._rounded_region_key = None
+            set_rounded_region(window, target_radius)
 
     def mapped(event: tk.Event) -> None:
         nonlocal pending
@@ -264,14 +305,17 @@ def install_window_effects(window: tk.Toplevel, surface: str, radius: int | None
             expected_glass,
             transparency_enabled() if expected_glass else False,
         )
-        if hwnd_val and getattr(window, "_applied_effects_key", None) == expected_key and radius is None:
+        if hwnd_val and getattr(window, "_applied_effects_key", None) == expected_key and getattr(window, "_rounded_radius", radius) is None:
             return
         pending = window.after_idle(apply)
 
     def destroyed(event: tk.Event) -> None:
         nonlocal pending
         if event.widget == window and pending is not None:
-            window.after_cancel(pending)
+            try:
+                window.after_cancel(pending)
+            except tk.TclError:
+                pass
             pending = None
 
     window.bind("<Map>", mapped, add=True)
@@ -298,9 +342,12 @@ def freeze_widget_redraw(widget: tk.Misc | None) -> Iterator[None]:
     if not hwnd:
         yield
         return
+    user = load_win32_dll("user32")
+    if user is None:
+        yield
+        return
     depth = getattr(widget, "_redraw_freeze_depth", 0)
     widget._redraw_freeze_depth = depth + 1
-    user = ctypes.windll.user32
     if depth == 0:
         try:
             user.SendMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
@@ -323,8 +370,8 @@ def freeze_widget_redraw(widget: tk.Misc | None) -> Iterator[None]:
                     user.SendMessageW(hwnd, 0x000B, 1, 0)  # WM_SETREDRAW(TRUE)
                     user.RedrawWindow.argtypes = [wt.HWND, ctypes.c_void_p, wt.HANDLE, wt.UINT]
                     user.RedrawWindow.restype = wt.BOOL
-                    # RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW
-                    user.RedrawWindow(hwnd, None, None, 0x0001 | 0x0004 | 0x0080 | 0x0100)
+                    # RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN (avoid synchronous RDW_UPDATENOW)
+                    user.RedrawWindow(hwnd, None, None, 0x0001 | 0x0004 | 0x0080)
                 except (AttributeError, OSError):
                     pass
 

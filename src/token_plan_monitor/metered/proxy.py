@@ -11,7 +11,9 @@ import hmac
 import http.server
 import json
 import logging
+import queue
 import socketserver
+import sys
 import threading
 import time
 import uuid
@@ -53,6 +55,7 @@ logger = logging.getLogger(__name__)
 MAX_REQUEST_BODY_BYTES = 32 * 1024 * 1024
 MAX_NON_STREAM_CAPTURE_BYTES = 2 * 1024 * 1024
 MAX_CONCURRENT_REQUESTS = 64
+MAX_SESSION_POOL_SIZE = 16
 CLIENT_SOCKET_TIMEOUT = 60.0
 _BASE_HOP_BY_HOP_HEADERS = frozenset(
     {
@@ -96,8 +99,8 @@ __all__ = [
 def _build_pooled_session() -> requests.Session:
     session = requests.Session()
     adapter = requests.adapters.HTTPAdapter(
-        pool_connections=16,
-        pool_maxsize=MAX_CONCURRENT_REQUESTS,
+        pool_connections=8,
+        pool_maxsize=4,
     )
     session.mount("https://", adapter)
     session.mount("http://", adapter)
@@ -106,7 +109,7 @@ def _build_pooled_session() -> requests.Session:
 
 class _ThreadedHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
-    allow_reuse_address = True
+    allow_reuse_address = sys.platform != "win32"
 
 
 class _ProxyRequestHandler(http.server.BaseHTTPRequestHandler):
@@ -229,6 +232,9 @@ class _ProxyRequestHandler(http.server.BaseHTTPRequestHandler):
             except _ProxyHttpError as exc:
                 self._send_json_error(exc.status_code, exc.message)
                 return None
+            except OSError:
+                self.close_connection = True
+                return None
         if raw_len is not None:
             try:
                 content_len = int(raw_len)
@@ -239,7 +245,11 @@ class _ProxyRequestHandler(http.server.BaseHTTPRequestHandler):
                 self._send_json_error(413, "Request body too large")
                 return None
             if content_len > 0:
-                return self.rfile.read(content_len)
+                try:
+                    return self.rfile.read(content_len)
+                except OSError:
+                    self.close_connection = True
+                    return None
         return b""
 
     def _build_upstream_headers(self, route: ProxyAccountRoute, rest_path: str) -> dict[str, str]:
@@ -283,25 +293,26 @@ class _ProxyRequestHandler(http.server.BaseHTTPRequestHandler):
         is_stream: bool,
     ) -> None:
         started = time.monotonic()
-        session, should_close = self.proxy_owner._acquire_session()
+        session, gen = self.proxy_owner._acquire_session()
+        resp: requests.Response | None = None
+        reusable = True
         try:
-            resp = session.request(
-                method=method,
-                url=target_url,
-                headers=fwd_headers,
-                data=body if body else None,
-                stream=True,
-                verify=True,
-                allow_redirects=False,
-                timeout=(10.0, 300.0),
-            )
-        except requests.RequestException as exc:
-            if should_close:
-                session.close()
-            self._send_json_error(502, f"Upstream connection error: {type(exc).__name__}")
-            return
+            try:
+                resp = session.request(
+                    method=method,
+                    url=target_url,
+                    headers=fwd_headers,
+                    data=body if body else None,
+                    stream=True,
+                    verify=True,
+                    allow_redirects=False,
+                    timeout=(10.0, 300.0),
+                )
+            except requests.RequestException as exc:
+                reusable = False
+                self._send_json_error(502, f"Upstream connection error: {type(exc).__name__}")
+                return
 
-        try:
             content_type = (resp.headers.get("Content-Type") or "").lower()
             sse_mode = is_stream or "text/event-stream" in content_type
 
@@ -333,7 +344,7 @@ class _ProxyRequestHandler(http.server.BaseHTTPRequestHandler):
                     try:
                         self.wfile.write(chunk)
                         self.wfile.flush()
-                    except (BrokenPipeError, ConnectionResetError):
+                    except OSError:
                         client_aborted = True
                         break
                     if sse_acc is not None:
@@ -345,6 +356,7 @@ class _ProxyRequestHandler(http.server.BaseHTTPRequestHandler):
                             non_stream_overflow = True
                             non_stream_buf.clear()
             except (requests.RequestException, OSError) as exc:
+                reusable = False
                 logger.warning("Metered proxy upstream stream interrupted: %s", type(exc).__name__)
 
             if client_aborted:
@@ -372,21 +384,30 @@ class _ProxyRequestHandler(http.server.BaseHTTPRequestHandler):
                     status_code=resp.status_code,
                     latency_ms=latency_ms,
                 )
-        except (BrokenPipeError, ConnectionResetError):
+        except OSError:
             pass
+        except Exception:
+            reusable = False
+            raise
         finally:
-            resp.close()
-            if should_close:
-                session.close()
+            if resp is not None:
+                try:
+                    resp.close()
+                except Exception:
+                    pass
+            self.proxy_owner._release_session(session, gen, reusable=reusable)
 
     def _send_json_error(self, code: int, message: str) -> None:
         payload = json.dumps({"error": {"message": message, "code": code}}).encode("utf-8")
-        self.send_response(code)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(payload)))
-        self.send_header("Connection", "close")
-        self.end_headers()
-        self.wfile.write(payload)
+        try:
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(payload)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(payload)
+        except OSError:
+            pass
         self.close_connection = True
 
 
@@ -413,9 +434,9 @@ class MeteredLocalProxy:
         self._lock = threading.RLock()
         self._lifecycle_lock = threading.RLock()
         self._request_sem = threading.BoundedSemaphore(MAX_CONCURRENT_REQUESTS)
-        self._shared_session: requests.Session | None = (
-            None if session_factory is not None else _build_pooled_session()
-        )
+        self._session_pool: queue.LifoQueue[requests.Session] = queue.LifoQueue(maxsize=MAX_SESSION_POOL_SIZE)
+        self._pool_generation = 0
+        self._stopped = False
         self._proxy_token: str | None = (proxy_token or "").strip() or None
         self._routes: dict[str, ProxyAccountRoute] = {}
         self._config = MeteredProxyConfig()
@@ -423,13 +444,46 @@ class MeteredLocalProxy:
         self._thread: threading.Thread | None = None
         self._bound_port: int | None = None
 
-    def _acquire_session(self) -> tuple[Any, bool]:
+    def _acquire_session(self) -> tuple[Any, int | None]:
         if self._uses_custom_session:
-            return self._session_factory(), True
+            return self._session_factory(), None
         with self._lock:
-            if self._shared_session is None:
-                self._shared_session = _build_pooled_session()
-            return self._shared_session, False
+            if self._stopped:
+                stopped = True
+                gen: int | None = None
+                session = None
+            else:
+                stopped = False
+                gen = self._pool_generation
+                try:
+                    session = self._session_pool.get_nowait()
+                except queue.Empty:
+                    session = None
+        if stopped:
+            return _build_pooled_session(), None
+        if session is None:
+            session = _build_pooled_session()
+        return session, gen
+
+    def _release_session(
+        self,
+        session: Any,
+        generation: int | None,
+        *,
+        reusable: bool = True,
+    ) -> None:
+        if generation is not None and reusable:
+            with self._lock:
+                if not self._stopped and generation == self._pool_generation:
+                    try:
+                        self._session_pool.put_nowait(session)
+                        return
+                    except queue.Full:
+                        pass
+        try:
+            session.close()
+        except Exception:
+            pass
 
     @property
     def proxy_token(self) -> str | None:
@@ -489,7 +543,12 @@ class MeteredLocalProxy:
     def start(self, config: MeteredProxyConfig) -> int:
         with self._lifecycle_lock:
             with self._lock:
-                if self._server is not None and self._config.port == config.port:
+                if (
+                    self._server is not None
+                    and self._thread is not None
+                    and self._thread.is_alive()
+                    and self._config.port == config.port
+                ):
                     self._config = config
                     return self.port
             self.stop()
@@ -502,39 +561,59 @@ class MeteredLocalProxy:
                 daemon=True,
             )
             with self._lock:
+                self._stopped = False
                 self._config = config
                 self._server = server
                 self._bound_port = actual_port
                 self._thread = thread
-            thread.start()
+            try:
+                thread.start()
+            except Exception:
+                with self._lock:
+                    if self._server is server:
+                        self._server = None
+                        self._thread = None
+                        self._bound_port = None
+                try:
+                    server.server_close()
+                except Exception:
+                    pass
+                raise
             return actual_port
 
     def stop(self) -> None:
         with self._lifecycle_lock:
             with self._lock:
+                self._stopped = True
+                self._pool_generation += 1
                 server = self._server
                 thread = self._thread
-                shared_session = self._shared_session
                 self._server = None
                 self._thread = None
                 self._bound_port = None
-                self._shared_session = None
-            if shared_session is not None:
-                try:
-                    shared_session.close()
-                except Exception:
-                    pass
             if server is not None:
                 try:
                     server.shutdown()
                 except Exception:
                     pass
+            if thread is not None and thread is not threading.current_thread():
+                thread.join(timeout=2.0)
+            if server is not None:
                 try:
                     server.server_close()
                 except Exception:
                     pass
-            if thread is not None and thread is not threading.current_thread():
-                thread.join(timeout=2.0)
+            drained: list[requests.Session] = []
+            while True:
+                try:
+                    drained.append(self._session_pool.get_nowait())
+                except queue.Empty:
+                    break
+            for session in drained:
+                try:
+                    session.close()
+                except Exception:
+                    pass
 
     def _emit_event(
         self,

@@ -4,13 +4,16 @@ import ctypes
 import ctypes.wintypes as wintypes
 import faulthandler
 import logging
+import os
 import sys
+import threading
 import traceback
 import uuid
 from datetime import UTC, datetime
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
+from . import __version__
 from .core.instance import SingleInstance
 from .core.models import APP_DISPLAY_TITLE
 from .core.paths import data_directory, log_directory, resource_path
@@ -20,6 +23,7 @@ SELF_CHECK_REPORT = "self-check-result.txt"
 SELF_CHECK_SERVICE = "TokenPlanMonitor.SelfCheck"
 _FATAL_LOG_HANDLE = None
 _ORIG_EXCEPTHOOK = sys.excepthook
+_ORIG_THREAD_EXCEPTHOOK = threading.excepthook
 
 
 def _log_uncaught_exception(exc_type, exc_value, exc_tb) -> None:
@@ -30,18 +34,55 @@ def _log_uncaught_exception(exc_type, exc_value, exc_tb) -> None:
         _ORIG_EXCEPTHOOK(exc_type, exc_value, exc_tb)
 
 
+def _log_uncaught_thread_exception(args: threading.ExceptHookArgs) -> None:
+    if args.exc_type is None or issubclass(args.exc_type, SystemExit):
+        return
+    thread_name = args.thread.name if args.thread is not None else "unknown"
+    logging.getLogger(__name__).critical(
+        "Uncaught thread exception in %s",
+        thread_name,
+        exc_info=(args.exc_type, args.exc_value, args.exc_traceback),
+    )
+    if sys.stderr is not None and _ORIG_THREAD_EXCEPTHOOK is not None:
+        _ORIG_THREAD_EXCEPTHOOK(args)
+
+
+def _redirect_native_stderr(handle) -> None:
+    import msvcrt
+
+    fd = handle.fileno()
+    os.dup2(fd, 2)
+    osf = msvcrt.get_osfhandle(2)
+    if osf not in (0, -1):
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.SetStdHandle.argtypes = [wintypes.DWORD, wintypes.HANDLE]
+        kernel32.SetStdHandle.restype = wintypes.BOOL
+        kernel32.SetStdHandle(wintypes.DWORD(-12 & 0xFFFFFFFF), osf)
+    if sys.stderr is None:
+        sys.stderr = handle
+
+
 def configure_logging() -> None:
     global _FATAL_LOG_HANDLE
     log_dir = log_directory()
     log_dir.mkdir(parents=True, exist_ok=True)
     if sys.platform == "win32":
         try:
-            if _FATAL_LOG_HANDLE is not None:
-                _FATAL_LOG_HANDLE.close()
-            _FATAL_LOG_HANDLE = (log_dir / "fatal.log").open("a", encoding="utf-8")
-            faulthandler.enable(file=_FATAL_LOG_HANDLE, all_threads=True)
+            prev_handle = _FATAL_LOG_HANDLE
+            new_handle = (log_dir / "fatal.log").open("a", encoding="utf-8", buffering=1)
+            faulthandler.enable(file=new_handle, all_threads=True)
+            _FATAL_LOG_HANDLE = new_handle
+            if prev_handle is not None and prev_handle is not new_handle:
+                if sys.stderr is prev_handle:
+                    sys.stderr = new_handle
+                prev_handle.close()
+            if getattr(sys, "frozen", False) or sys.stderr is None:
+                try:
+                    _redirect_native_stderr(new_handle)
+                except OSError:
+                    pass
         except OSError:
-            _FATAL_LOG_HANDLE = None
+            pass
     handler = RotatingFileHandler(
         log_dir / "app.log",
         maxBytes=512_000,
@@ -52,26 +93,32 @@ def configure_logging() -> None:
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
         handlers=[handler],
+        force=True,
     )
     sys.excepthook = _log_uncaught_exception
+    threading.excepthook = _log_uncaught_thread_exception
 
 
 def _enable_dpi_awareness() -> None:
-    user32 = ctypes.windll.user32
-    user32.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_void_p]
-    user32.SetProcessDpiAwarenessContext.restype = wintypes.BOOL
-    if not user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
-        user32.SetProcessDPIAware()
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+        user32.SetProcessDpiAwarenessContext.restype = wintypes.BOOL
+        if not user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
+            user32.SetProcessDPIAware()
+    except (AttributeError, OSError):
+        pass
 
 
 def _show_already_running() -> None:
-    user32 = ctypes.windll.user32
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
     user32.MessageBoxW.argtypes = [
         wintypes.HWND,
         wintypes.LPCWSTR,
         wintypes.LPCWSTR,
         wintypes.UINT,
     ]
+    user32.MessageBoxW.restype = ctypes.c_int
     user32.MessageBoxW(
         None,
         "程序已在运行，请从系统托盘打开用量窗口。",
@@ -233,11 +280,21 @@ def main() -> None:
         return
     try:
         configure_logging()
+        logger = logging.getLogger(__name__)
+        mode = "frozen" if getattr(sys, "frozen", False) else "source"
+        logger.info(
+            "Starting %s v%s (pid=%d, mode=%s)",
+            APP_DISPLAY_TITLE,
+            __version__,
+            os.getpid(),
+            mode,
+        )
         from .runtime import AppRuntime
         storage = Storage()
         runtime = AppRuntime(storage)
         app = MonitorUI(runtime.monitor, storage, runtime=runtime)
         app.run()
+        logger.info("Clean shutdown completed (pid=%d)", os.getpid())
     finally:
         instance.release()
 

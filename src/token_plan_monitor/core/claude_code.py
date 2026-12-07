@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import SplitResult, urlsplit
 
-from .atomic_io import atomic_write_bytes
+from .atomic_io import atomic_replace, atomic_write_bytes
 from .models import PROVIDER_BAILIAN, PROVIDER_VOLCENGINE, CacheError, ConfigurationError
 
 ENV_BASE_URL = "ANTHROPIC_BASE_URL"
@@ -548,7 +548,7 @@ def backup_file(path: Path, now: float) -> Path | None:
             handle.flush()
             os.fsync(handle.fileno())
         os.chmod(temporary, 0o600)
-        os.replace(temporary, target)
+        atomic_replace(temporary, target)
         os.chmod(target, 0o600)        # belt and braces, mirroring the writer above
     except BaseException as exc:
         if temporary is not None:

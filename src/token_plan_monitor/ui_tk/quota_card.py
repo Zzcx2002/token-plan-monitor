@@ -52,10 +52,10 @@ class QuotaCard(tk.Canvas):
         self.scale=dpi_scale(master)
         self.colors,self.font_family=colors,font_family
         self.quota_style = quota_style
-        self.title_font=tkfont.Font(family=font_family,size=9,weight="bold")
-        self.label_font=tkfont.Font(family=font_family,size=9)
+        self.title_font=tkfont.Font(root=master,family=font_family,size=9,weight="bold")
+        self.label_font=tkfont.Font(root=master,family=font_family,size=9)
         latin_font = installed_fonts(tkfont.families(master))[1]
-        self.value_font = tkfont.Font(family=latin_font, size=18, weight="bold")
+        self.value_font = tkfont.Font(root=master, family=latin_font, size=18, weight="bold")
         sizes = RING_CARD_FONTS
         self.ring_title_font = tkfont.Font(root=master, family=font_family, size=-round(sizes.title * self.scale))
         self.ring_period_font = tkfont.Font(root=master, family=font_family, size=-round(sizes.period * self.scale))
@@ -162,7 +162,7 @@ class QuotaCard(tk.Canvas):
         fill = c.get("hud_slot_active" if active else "hud_slot", c["card"])
         img = pill_photo(
             w, h, fill=fill, outline=None,
-            background=None, radius=round(12 * s),
+            background=None, radius=round(12 * s), master=self,
         )
         self._slot_images.append(img)
         self.create_image(x1, y1, image=img, anchor="nw")
@@ -178,7 +178,7 @@ class QuotaCard(tk.Canvas):
         pill_h = round(20 * s)
         x1 = right_x - pill_w
         y1 = header_y - pill_h / 2
-        img = pill_photo(pill_w, pill_h, fill=tint, background=None)
+        img = pill_photo(pill_w, pill_h, fill=tint, background=None, master=self)
         self._pill_images.append(img)
         self.create_image(x1, y1, image=img, anchor="nw")
         d = max(5, round(6 * s))
@@ -199,7 +199,7 @@ class QuotaCard(tk.Canvas):
         y1 = header_y - size / 2
         if self._refresh_hovered or self.state.is_refreshing:
             bg = c["pressed"] if self._refresh_hovered else c["hover"]
-            img = pill_photo(size, size, fill=bg, outline=None, background=None)
+            img = pill_photo(size, size, fill=bg, outline=None, background=None, master=self)
             self._pill_images.append(img)
             self.create_image(x1, y1, image=img, anchor="nw")
         cx, cy = (x1 + right_x) / 2, header_y
@@ -236,7 +236,7 @@ class QuotaCard(tk.Canvas):
         pill_h = round(20 * s)
         x1 = right_x - pill_w
         y1 = header_y - pill_h / 2
-        trough_img = pill_photo(pill_w, pill_h, fill=c["trough"], outline=None, background=None)
+        trough_img = pill_photo(pill_w, pill_h, fill=c["trough"], outline=None, background=None, master=self)
         self._pill_images.append(trough_img)
         self.create_image(x1, y1, image=trough_img, anchor="nw")
         pad = round(2 * s)
@@ -244,7 +244,7 @@ class QuotaCard(tk.Canvas):
         sel_idx = 0 if self.view_mode == "plan" else 1
         thumb_img = pill_photo(
             max(6, round(half)), max(6, pill_h - 2 * pad),
-            fill=c["card"], outline=None, background=None,
+            fill=c["card"], outline=None, background=None, master=self,
         )
         self._pill_images.append(thumb_img)
         self.create_image(x1 + pad + sel_idx * half, y1 + pad, image=thumb_img, anchor="nw")
@@ -316,7 +316,7 @@ class QuotaCard(tk.Canvas):
                 bar = progress_bar_image(
                     bar_w, bar_h, pct, c["trough"], c["metered_official"], c["accent"],
                 )
-                image = ImageTk.PhotoImage(bar)
+                image = ImageTk.PhotoImage(bar, master=self)
                 self._progress_images.append(image)
                 bar_y = slot_bottom - bar_h - (18 * s if col.subtitle else 7 * s)
                 self.create_image(inner_x, bar_y, image=image, anchor="nw")
@@ -338,7 +338,7 @@ class QuotaCard(tk.Canvas):
         if key != self._surface_key:
             self._surface = rounded_photo(
                 width, height, radius=round(16 * s), fill=c["card_top"],
-                end_fill=c["card_bottom"], outline=edge_color,
+                end_fill=c["card_bottom"], outline=edge_color, master=self,
             )
             self._surface_key = key
         self._slot_images = []
@@ -425,7 +425,7 @@ class QuotaCard(tk.Canvas):
                 depleted_trough=c.get("depleted_trough"), tick_color=c.get("headroom_tick"),
                 threshold_color=thresh_color,
             )
-            image = ImageTk.PhotoImage(bar)
+            image = ImageTk.PhotoImage(bar, master=self)
             self._progress_images.append(image)
             self.create_image(inner_x, bar_y, image=image, anchor="nw")
 
@@ -460,7 +460,7 @@ class QuotaCard(tk.Canvas):
                 bg_c = c["warning_surface"] if chip.tone_role == "warning" else c["info_surface"]
             pill_h = max(14, round(18 * s))
             pill_img = pill_photo(
-                max(20, round(pill_w)), pill_h, fill=bg_c, outline=None, background=None,
+                max(20, round(pill_w)), pill_h, fill=bg_c, outline=None, background=None, master=self,
             )
             self._pill_images.append(pill_img)
             self.create_image(x, cy - pill_h / 2, image=pill_img, anchor="nw")
@@ -588,4 +588,3 @@ class QuotaCard(tk.Canvas):
                     cx, risk_y, text=row.risk,
                     font=self.ring_caption_font, fill=value_color, anchor="center",
                 )
-

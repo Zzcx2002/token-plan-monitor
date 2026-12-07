@@ -602,7 +602,7 @@ class SettingsDialog:
         remove_antigravity_hook(self)
 
     def claude_form_values(self):
-        return self.claude_panel.values()
+        return self.claude_panel.form_values()
 
     def show_form_message(self, text: str, tone: str = "error") -> None:
         self.messages[self.page] = (text, tone)
@@ -656,7 +656,7 @@ class SettingsDialog:
         self.claude_panel = None
         self._rebuild_after = None
         self._rebuild_pending = None
-        if not commit and original is not None:
+        if not commit and original is not None and not getattr(app, "_closing", False):
             app._set_theme(original)
         if embedded:
             if return_to_overview and getattr(app, "_active_view", None) == "settings":

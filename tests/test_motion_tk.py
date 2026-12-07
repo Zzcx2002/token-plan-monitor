@@ -1,6 +1,8 @@
 """Tests for lightweight Windows Tk motion primitives (motion_tk.py)."""
 from __future__ import annotations
 
+import gc
+import weakref
 from types import SimpleNamespace
 
 import pytest
@@ -260,5 +262,115 @@ def test_value_animator_is_running_false_only_after_completion():
         anim.snap(1.0)
         assert states[-1] == (1.0, False)
         assert anim.is_running is False
+    finally:
+        motion_tk.set_reduced_motion_override(None)
+
+
+def test_animators_release_widget_reference_on_destroy():
+    widget_anim = _FakeWidget()
+    widget_pulse = _FakeWidget()
+    w_anim_ref = weakref.ref(widget_anim)
+    w_pulse_ref = weakref.ref(widget_pulse)
+
+    anim = motion_tk.ValueAnimator(widget_anim, lambda _v: None, duration_ms=100)
+    pulse = motion_tk.PulseDriver(widget_pulse, lambda _p: None)
+    widget_anim.destroy()
+    widget_pulse.destroy()
+    del widget_anim, widget_pulse
+    gc.collect()
+
+    assert anim.widget is None
+    assert anim.on_frame is None
+    assert pulse.widget is None
+    assert pulse.on_phase is None
+    assert w_anim_ref() is None
+    assert w_pulse_ref() is None
+
+
+def test_pulse_driver_hidden_emits_zero_once_and_polls_at_500ms():
+    scheduled: list[int] = []
+
+    class _RecordingWidget(_FakeWidget):
+        def after(self, delay_ms, callback):
+            scheduled.append(delay_ms)
+            return super().after(delay_ms, callback)
+
+    widget = _RecordingWidget(viewable=False)
+    phases: list[float] = []
+    pulse = motion_tk.PulseDriver(widget, phases.append)
+
+    motion_tk.set_reduced_motion_override(False)
+    try:
+        pulse.set_active(True)
+        assert phases == [0.0]
+        assert scheduled == [motion_tk._PULSE_HIDDEN_POLL_MS]
+        assert motion_tk._PULSE_HIDDEN_POLL_MS == 500
+
+        for _ in range(3):
+            cb = list(widget.pending.values())[0]
+            widget.pending.clear()
+            cb()
+
+        assert phases == [0.0]
+        assert scheduled == [500, 500, 500, 500]
+    finally:
+        motion_tk.set_reduced_motion_override(None)
+
+
+def test_status_pill_skips_photo_recreation_when_quantized_phase_unchanged():
+    from unittest.mock import patch
+
+    from token_plan_monitor.core.appearance import LIGHT
+    from token_plan_monitor.ui_tk.tk_widgets import StatusPill
+
+    pill = StatusPill.__new__(StatusPill)
+    pill.scale = 1.0
+    pill.colors = LIGHT.colors
+    pill._bg_key = "surface"
+    pill._logical_height = 22
+    pill._text = "运行中"
+    pill._tone = "ok"
+    pill._pulse_phase = 0.0
+    pill._dot_key = None
+    pill._dot_photo = None
+    pill.delete = lambda *_a, **_kw: None
+    pill.create_image = lambda *_a, **_kw: 1
+
+    created = 0
+
+    def fake_photo(image, master=None):
+        nonlocal created
+        created += 1
+        return SimpleNamespace(image=image, master=master)
+
+    with patch("token_plan_monitor.ui_tk.tk_widgets.ImageTk.PhotoImage", side_effect=fake_photo):
+        pill._on_pulse(0.01)  # quantizes to 0.0 -> unchanged, skipped
+        assert created == 0
+        pill._on_pulse(0.5)   # quantizes to 0.5 -> draws once
+        assert created == 1
+        pill._on_pulse(0.51)  # quantizes to 0.5 -> unchanged, skipped
+        assert created == 1
+
+
+def test_pulse_driver_stops_rescheduling_when_callback_destroys_widget():
+    widget = _FakeWidget(viewable=True)
+    phases: list[float] = []
+    pulse: motion_tk.PulseDriver | None = None
+
+    def on_phase(phase: float) -> None:
+        phases.append(phase)
+        assert pulse is not None
+        if pulse.active:
+            pulse.set_active(False)
+            widget.destroy()
+
+    pulse = motion_tk.PulseDriver(widget, on_phase)
+    motion_tk.set_reduced_motion_override(False)
+    try:
+        pulse.set_active(True)
+        assert len(phases) >= 1
+        assert not pulse.active
+        assert pulse._after_id is None
+        assert widget.pending == {}
     finally:
         motion_tk.set_reduced_motion_override(None)

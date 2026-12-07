@@ -154,7 +154,7 @@ class SegmentedPill(tk.Canvas):
         trough_fill = c.get("well_inset", c["trough"]) if self._bg_key == "card" else c["trough"]
         trough_key = (w, h, trough_fill, focus_outline, bg)
         if trough_key != self._trough_cache_key or self._trough_photo is None:
-            self._trough_photo = pill_photo(w, h, fill=trough_fill, outline=focus_outline, background=bg)
+            self._trough_photo = pill_photo(w, h, fill=trough_fill, outline=focus_outline, background=bg, master=self)
             self._trough_cache_key = trough_key
 
         seg_w = (w - 2 * pad) / 2
@@ -163,7 +163,7 @@ class SegmentedPill(tk.Canvas):
         thumb_h = max(6, h - 2 * pad)
         thumb_key = (thumb_w, thumb_h, c["card"], None)
         if thumb_key != self._thumb_cache_key or self._thumb_photo is None:
-            self._thumb_photo = pill_photo(thumb_w, thumb_h, fill=c["card"], outline=None, background=None)
+            self._thumb_photo = pill_photo(thumb_w, thumb_h, fill=c["card"], outline=None, background=None, master=self)
             self._thumb_cache_key = thumb_key
 
         if self._trough_item is None or self._thumb_item is None or len(self._label_items) != len(self.labels):

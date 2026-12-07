@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gc
 import logging
 import queue
 import threading
@@ -110,6 +111,7 @@ class MonitorUI:
         self._settings_dialog: SettingsDialog | None = None
         self._theme_poll_after: str | None = None
         self._event_poll_after: str | None = None
+        self._startup_settings_after: str | None = None
         self._tray_icons: dict[tuple[str, str], Any] = {}
         self._icon_key: tuple[str, str] | None = None
         self._alert_lock = threading.Lock()
@@ -208,33 +210,31 @@ class MonitorUI:
         return round(value*dpi_scale(self.root))
 
     def run(self) -> None:
-        self.runtime.start_all()
-        self._state = self.monitor.get_state()
-        self._agent_snapshot = self.agent_monitor.get_snapshot()
-        self._metered_state = self.metered_monitor.get_state()
-        self._create_popup()
-        self._create_desktop_widget()
-        self._create_agent_island()
-        self._render_state(self._state)
-        self._render_agents(self._agent_snapshot)
-        self._render_metered(self._metered_state)
-        icon = pystray.Icon(
-            "token-plan-monitor",
-            self._tray_icon_for("unconfigured", "none"),
-            APP_DISPLAY_TITLE,
-            menu=self._create_tray_menu(),
-        )
-        icon.run_detached()
-        with self._alert_lock:
-            self.icon = icon
-        self._icon_key = ("unconfigured", "none")
-        self._flush_pending_alerts()
-        self._render_state(self._state)
-        self._render_agents(self._agent_snapshot)
-        self._event_poll_after = self.root.after(100, self._process_events)
-        if self._state.status == "unconfigured":
-            self.root.after(200, self.open_settings)
         try:
+            self.runtime.start_all()
+            self._state = self.monitor.get_state()
+            self._agent_snapshot = self.agent_monitor.get_snapshot()
+            self._metered_state = self.metered_monitor.get_state()
+            self._create_popup()
+            self._create_desktop_widget()
+            self._create_agent_island()
+            self._render_state(self._state)
+            self._render_agents(self._agent_snapshot)
+            self._render_metered(self._metered_state)
+            self._tray_ready = False
+            icon = pystray.Icon(
+                "token-plan-monitor",
+                self._tray_icon_for("unconfigured", "none"),
+                APP_DISPLAY_TITLE,
+                menu=self._create_tray_menu(),
+            )
+            with self._alert_lock:
+                self.icon = icon
+            self._icon_key = ("unconfigured", "none")
+            self._start_tray_icon(icon)
+            self._event_poll_after = self.root.after(100, self._process_events)
+            if self._state.status == "unconfigured":
+                self._startup_settings_after = self.root.after(200, self.open_settings)
             self.root.mainloop()
         finally:
             self.shutdown()
@@ -312,8 +312,8 @@ class MonitorUI:
                     latest_agent = payload
                 elif command == "metered":
                     latest_metered = payload
-                elif command == "display_change":
-                    if "display_change" not in commands:
+                elif command in {"display_change", "notify", "tray_ready"}:
+                    if command not in commands:
                         commands.append(command)
                 else:
                     commands.append(command)
@@ -358,6 +358,14 @@ class MonitorUI:
                         self._toggle_agent_island()
                     elif command == "display_change":
                         self._reclamp_visible_windows()
+                    elif command == "notify":
+                        if self.icon is not None and getattr(self, "_tray_ready", True):
+                            self._flush_pending_alerts()
+                    elif command == "tray_ready":
+                        if self.icon is not None and not self._closing:
+                            self._tray_ready = True
+                            self._update_tray_icon()
+                            self._flush_pending_alerts()
                 except Exception:
                     logger.exception("Failed to process tray command: %s", command)
             try:
@@ -602,7 +610,7 @@ class MonitorUI:
         self._claude_key_drafts.clear()
         self._claude_drafts.clear()
         self._pending_claude_writes.clear()
-        for handle_attr in ("_theme_poll_after", "_event_poll_after"):
+        for handle_attr in ("_theme_poll_after", "_event_poll_after", "_startup_settings_after"):
             handle = getattr(self, handle_attr, None)
             if handle is not None:
                 try:
@@ -632,12 +640,23 @@ class MonitorUI:
                 self.metered_monitor.on_state = None
                 self.metered_monitor.on_alert = None
                 self.metered_monitor.stop()
-        if self.agent_island is not None:
-            self.agent_island.close()
+        self._stop_tray_icon()
+        if self._settings_dialog is not None:
+            self._settings_dialog.close(commit=False, return_to_overview=False)
+        if self.history is not None:
+            self.history.close(return_to_overview=False)
         if self.desktop_widget is not None:
             self.desktop_widget.close()
-        if self.icon is not None:
-            self.icon.stop()
+        if self.agent_island is not None:
+            self.agent_island.close()
+        if self.popup is not None:
+            try:
+                if self.popup.winfo_exists():
+                    self.popup.destroy()
+            except tk.TclError:
+                pass
+            self.popup = None
+        gc.collect()
         try:
             self.root.destroy()
         except tk.TclError:

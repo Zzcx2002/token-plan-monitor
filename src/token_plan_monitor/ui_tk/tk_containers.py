@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import tkinter as tk
 import tkinter.font as tkfont
+import weakref
 from collections.abc import Callable, Mapping, Sequence
 from tkinter import ttk
 from typing import Any
@@ -202,7 +203,7 @@ class SegmentedBar(tk.Canvas):
         trough_key = (w, h, trough_fill, outline, bg, radius)
         if trough_key != self._trough_cache_key or self._trough_photo is None:
             self._trough_photo = pill_photo(
-                w, h, fill=trough_fill, outline=outline, background=bg, radius=radius,
+                w, h, fill=trough_fill, outline=outline, background=bg, radius=radius, master=self,
             )
             self._trough_cache_key = trough_key
 
@@ -213,7 +214,7 @@ class SegmentedBar(tk.Canvas):
         thumb_key = (thumb_w, thumb_h, c["card"], None, thumb_r)
         if thumb_key != self._thumb_cache_key or self._thumb_photo is None:
             self._thumb_photo = pill_photo(
-                thumb_w, thumb_h, fill=c["card"], outline=None, background=None, radius=thumb_r,
+                thumb_w, thumb_h, fill=c["card"], outline=None, background=None, radius=thumb_r, master=self,
             )
             self._thumb_cache_key = thumb_key
 
@@ -258,6 +259,11 @@ class Tooltip:
 
     def _show(self) -> None:
         self.pending=None
+        try:
+            if not self.widget.winfo_exists():
+                return
+        except tk.TclError:
+            return
         c=self.colors()
         self.window=tk.Toplevel(self.widget)
         self.window.withdraw()
@@ -279,10 +285,16 @@ class Tooltip:
 
     def hide(self, event: tk.Event | None = None) -> None:
         if self.pending:
-            self.widget.after_cancel(self.pending)
+            try:
+                self.widget.after_cancel(self.pending)
+            except tk.TclError:
+                pass
             self.pending=None
         if self.window:
-            self.window.destroy()
+            try:
+                self.window.destroy()
+            except tk.TclError:
+                pass
             self.window=None
 
 
@@ -299,13 +311,16 @@ class ScrollableBody(tk.Frame):
         self.canvas.bind("<Configure>",self._resize)
         self.content.bind("<Configure>",self._content_changed)
         self._wrap_pending=None
-        self._bound=set()
+        self._bound: weakref.WeakSet[tk.Misc] = weakref.WeakSet()
         self.content.bind("<Configure>",self._wrap_labels,add=True)
         self.bind("<Destroy>",self._cancel_wrap,add=True)
 
     def _cancel_wrap(self,event:tk.Event) -> None:
         if event.widget==self and self._wrap_pending is not None:
-            self.after_cancel(self._wrap_pending)
+            try:
+                self.after_cancel(self._wrap_pending)
+            except tk.TclError:
+                pass
             self._wrap_pending=None
 
     def set_theme(self, colors: Mapping[str, str]) -> None:
@@ -372,10 +387,10 @@ class ScrollableBody(tk.Frame):
         def visit(widget:tk.Misc) -> None:
             if widget is not self and widget is not self.canvas and widget is not self.content and not widget.winfo_manager():
                 return
-            if str(widget) not in self._bound:
+            if widget not in self._bound:
                 widget.bind("<MouseWheel>",self._wheel,add=True)
                 widget.bind("<FocusIn>",self._reveal_focus,add=True)
-                self._bound.add(str(widget))
+                self._bound.add(widget)
             for child in widget.winfo_children():
                 visit(child)
         visit(self)

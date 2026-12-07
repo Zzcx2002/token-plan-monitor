@@ -5,9 +5,28 @@ import json
 import os
 import sys
 import tempfile
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+
+
+def atomic_replace(src: Path, dst: Path, *, retries: int = 6) -> None:
+    """Replace ``dst`` with ``src``, retrying transient Windows sharing locks."""
+    if sys.platform != "win32":
+        os.replace(src, dst)
+        return
+    attempts = max(1, retries)
+    for attempt in range(attempts):
+        try:
+            os.replace(src, dst)
+            return
+        except OSError as exc:
+            if not (isinstance(exc, PermissionError) or getattr(exc, "winerror", None) in (5, 32, 33, 1224)):
+                raise
+            if attempt >= attempts - 1:
+                raise
+            time.sleep(0.02 * (attempt + 1))
 
 
 def atomic_write_bytes(
@@ -16,7 +35,7 @@ def atomic_write_bytes(
     *,
     mode: int | None = None,
     fsync: bool = True,
-    commit: Callable[[Path, Path], bool | None] = os.replace,
+    commit: Callable[[Path, Path], bool | None] = atomic_replace,
 ) -> bool:
     """Write ``data`` to a unique temp file next to ``path`` and atomically replace it."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -55,7 +74,7 @@ def atomic_write_text(
     *,
     mode: int | None = None,
     fsync: bool = True,
-    commit: Callable[[Path, Path], bool | None] = os.replace,
+    commit: Callable[[Path, Path], bool | None] = atomic_replace,
 ) -> bool:
     """Atomically write UTF-8 text with LF newlines."""
     return atomic_write_bytes(
@@ -75,7 +94,7 @@ def atomic_write_json(
     separators: tuple[str, str] | None = None,
     mode: int | None = None,
     fsync: bool = True,
-    commit: Callable[[Path, Path], bool | None] = os.replace,
+    commit: Callable[[Path, Path], bool | None] = atomic_replace,
 ) -> bool:
     """Serialize ``value`` as UTF-8 JSON with trailing newline and write atomically."""
     kwargs: dict[str, Any] = {"ensure_ascii": False}

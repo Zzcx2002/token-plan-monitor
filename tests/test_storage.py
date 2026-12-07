@@ -710,3 +710,41 @@ def test_metered_preferences_degrades_gracefully_and_account_cleanup(tmp_path):
     old_file.write_text("{}\n", encoding="utf-8")
     storage.prune_expired_metered_events(datetime(2026, 12, 1, 12, 0, tzinfo=UTC))
     assert not old_file.exists()
+
+
+def test_atomic_replace_retries_windows_permission_error(tmp_path, monkeypatch):
+    import os
+    import sys
+    import time
+
+    from token_plan_monitor.core import atomic_io
+
+    src = tmp_path / "src.tmp"
+    dst = tmp_path / "dst.json"
+    src.write_text("new", encoding="utf-8")
+    dst.write_text("old", encoding="utf-8")
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+
+    real_replace = os.replace
+    attempts = {"count": 0}
+
+    def flaky_replace(s, d):
+        attempts["count"] += 1
+        if attempts["count"] < 3:
+            raise PermissionError("sharing violation")
+        return real_replace(s, d)
+
+    monkeypatch.setattr(os, "replace", flaky_replace)
+    atomic_io.atomic_replace(src, dst, retries=6)
+    assert attempts["count"] == 3
+    assert dst.read_text(encoding="utf-8") == "new"
+    assert not src.exists()
+
+    # Exhausting retries raises PermissionError
+    src2 = tmp_path / "src2.tmp"
+    src2.write_text("newer", encoding="utf-8")
+    monkeypatch.setattr(os, "replace", lambda _s, _d: (_ for _ in ()).throw(PermissionError("locked")))
+    with pytest.raises(PermissionError):
+        atomic_io.atomic_replace(src2, dst, retries=3)

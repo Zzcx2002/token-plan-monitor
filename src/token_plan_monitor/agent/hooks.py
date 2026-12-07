@@ -245,7 +245,10 @@ def read_hook_sessions(
     now: datetime,
 ) -> list[AgentSession]:
     """Read valid non-stale hook/state-file sessions and prune expired files."""
-    if not state_dir.is_dir() or _is_unsafe_path(state_dir):
+    try:
+        if not state_dir.is_dir() or _is_unsafe_path(state_dir):
+            return []
+    except OSError:
         return []
     now_utc = now.astimezone(UTC) if now.tzinfo else now.replace(tzinfo=UTC)
     sessions: list[AgentSession] = []

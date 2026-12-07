@@ -103,3 +103,16 @@ def test_normal_resize_before_minimize_or_maximize_still_persists(tmp_path, monk
     controller.flush()
 
     assert storage.load_window_size("popup") == (620.0, 540.0)
+
+
+def test_fit_handles_degenerate_zero_work_area(tmp_path, monkeypatch):
+    from token_plan_monitor.ui_tk import window_geometry as module
+    storage = Storage(tmp_path)
+    storage.save_window_size("popup", (500, 400))
+    window = Mock()
+    monkeypatch.setattr(module, "dpi_scale", lambda _: 1.0)
+    monkeypatch.setattr(module, "window_work_area", lambda _: (0, 0, 0, 0))
+    controller = WindowGeometry(window, storage, "popup", (360, 220))
+    controller.fit((440, 500))
+    assert controller.pixel_size == (1, 1)
+    window.geometry.assert_called_once_with("1x1")

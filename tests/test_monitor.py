@@ -1170,3 +1170,102 @@ def test_local_ls_antigravity_monitor_keyless_lifecycle(tmp_path):
         assert st2.snapshot.windows[0].label == "Gemini 主模型"
     finally:
         monitor.stop()
+
+
+def test_update_configuration_and_save_snapshot_no_deadlock(tmp_path):
+    now = datetime(2026, 12, 3, 8, 0, tzinfo=UTC)
+    storage = Storage(tmp_path, keyring_backend=FakeKeyring())
+    cred_a = Credentials("key-a", "acct-a")
+    cred_b = Credentials("key-b", "acct-b")
+    set_a = Settings(provider="volcengine", region="cn-beijing", refresh_minutes=15)
+    set_b = Settings(provider="bailian", region="cn-beijing", refresh_minutes=15)
+    storage.save_settings(set_a)
+    storage.save_credentials(cred_a, "volcengine")
+
+    snap = UsageSnapshot("coding_plan", now, (QuotaWindow("five_hour", 10.0),))
+    src_a = QuotaSource.for_credentials(set_a, cred_a)
+
+    monitor = UsageMonitor(
+        storage,
+        client_factory=lambda _s, _c: FakeClient([snap]),
+        clock=lambda: now,
+    )
+    errors: list[BaseException] = []
+    stop_flag = threading.Event()
+
+    def config_worker():
+        try:
+            for idx in range(30):
+                if stop_flag.is_set():
+                    break
+                if idx % 2 == 0:
+                    monitor.update_configuration(set_b, cred_b)
+                else:
+                    monitor.update_configuration(set_a, cred_a)
+        except BaseException as exc:
+            errors.append(exc)
+
+    def snapshot_worker():
+        try:
+            for _ in range(30):
+                if stop_flag.is_set():
+                    break
+                storage.save_snapshot(
+                    snap,
+                    src_a,
+                    commit=lambda tmp, dst: monitor._commit_snapshot(
+                        monitor.get_state().revision, tmp, dst
+                    ),
+                )
+        except BaseException as exc:
+            errors.append(exc)
+
+    try:
+        monitor.start()
+        t1 = threading.Thread(target=config_worker, daemon=True)
+        t2 = threading.Thread(target=snapshot_worker, daemon=True)
+        t1.start()
+        t2.start()
+        t1.join(timeout=5.0)
+        t2.join(timeout=5.0)
+        stop_flag.set()
+        assert not t1.is_alive() and not t2.is_alive(), "Deadlock detected"
+        assert errors == []
+    finally:
+        monitor.stop()
+
+
+def test_metered_monitor_run_survives_poll_exception_and_publish_race(tmp_path):
+    from token_plan_monitor.metered.monitor import MeteredMonitor
+
+    storage = Storage(tmp_path, keyring_backend=FakeKeyring())
+    seen: list[object] = []
+
+    def flaky_listener(state):
+        seen.append(state)
+        raise RuntimeError("listener boom")
+
+    mm = MeteredMonitor(storage, on_state=flaky_listener)
+    mm._publish()
+    assert len(seen) == 1
+
+    # Clearing on_state concurrently must not raise
+    mm.on_state = None
+    mm._publish()
+
+    # _run() loop must survive exceptions in _poll_local_logs without exiting
+    calls = {"count": 0}
+
+    def failing_poll():
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raise OSError("transient log read failure")
+        mm._stop.set()
+
+    mm._poll_due_accounts = lambda: None
+    mm._poll_local_logs = failing_poll
+    mm._flush_dirty_reconcile = lambda: None
+    mm._proxy.stop = lambda: None
+    mm._wake.set()
+    mm._run()
+    assert calls["count"] == 2

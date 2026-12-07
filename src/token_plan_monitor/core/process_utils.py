@@ -143,8 +143,26 @@ class _UNICODE_STRING(ctypes.Structure):
     _fields_ = [
         ("Length", wintypes.USHORT),
         ("MaximumLength", wintypes.USHORT),
-        ("Buffer", wintypes.LPWSTR),
+        ("Buffer", ctypes.c_void_p),
     ]
+
+
+def _decode_unicode_string_buffer(buf: ctypes.Array[Any], buf_len: int) -> str | None:
+    """Safely decode a _UNICODE_STRING + trailing UTF-16LE payload inside ``buf``."""
+    effective_len = min(buf_len, ctypes.sizeof(buf))
+    header_size = ctypes.sizeof(_UNICODE_STRING)
+    if effective_len < header_size:
+        return None
+    ustr = _UNICODE_STRING.from_buffer(buf)
+    ptr = ustr.Buffer
+    length = int(ustr.Length)
+    if not ptr or length <= 0 or length % 2 != 0 or int(ustr.MaximumLength) < length:
+        return None
+    buf_addr = ctypes.addressof(buf)
+    if not (buf_addr + header_size <= ptr <= buf_addr + effective_len - length):
+        return None
+    offset = ptr - buf_addr
+    return memoryview(buf).tobytes()[offset : offset + length].decode("utf-16-le", errors="replace")
 
 
 class _PROCESSENTRY32W(ctypes.Structure):
@@ -168,7 +186,7 @@ def _get_win32_process_apis() -> tuple[Any, Any]:
     with _WIN32_API_LOCK:
         if _WIN32_APIS is not None:
             return _WIN32_APIS
-        kernel32 = ctypes.windll.kernel32
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
         kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
         kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
@@ -188,7 +206,10 @@ def _get_win32_process_apis() -> tuple[Any, Any]:
         kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
         kernel32.CloseHandle.restype = wintypes.BOOL
 
-        ntdll = getattr(ctypes.windll, "ntdll", None)
+        try:
+            ntdll = ctypes.WinDLL("ntdll", use_last_error=True)
+        except OSError:
+            ntdll = None
         if ntdll is not None:
             try:
                 ntdll.NtQueryInformationProcess.argtypes = [
@@ -249,9 +270,7 @@ def _read_windows_process_details(
                     handle, PROCESS_CMDLINE_INFO_CLASS, buf, buf_len, ctypes.byref(needed)
                 )
                 if status == 0:
-                    ustr = _UNICODE_STRING.from_buffer(buf)
-                    if ustr.Buffer and ustr.Length > 0:
-                        cmdline = ctypes.wstring_at(ustr.Buffer, ustr.Length // 2)
+                    cmdline = _decode_unicode_string_buffer(buf, buf_len)
     except Exception:
         pass
     finally:
@@ -261,6 +280,8 @@ def _read_windows_process_details(
 
 def sample_processes_windows(
     candidate_exes: frozenset[str] | None = None,
+    *,
+    sample_cpu: bool = True,
 ) -> list[ProcessSample] | None:
     """Sample local processes on Windows via Win32 Toolhelp32 snapshot."""
     if sys.platform != "win32":
@@ -271,7 +292,7 @@ def sample_processes_windows(
     kernel32, ntdll = _get_win32_process_apis()
 
     handle = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
-    if handle == INVALID_HANDLE:
+    if not handle or handle == INVALID_HANDLE:
         return None
 
     own_pid = os.getpid()
@@ -297,6 +318,7 @@ def sample_processes_windows(
                         pid,
                         fetch_cmdline=True,
                         now_mono=now_mono,
+                        sample_cpu=sample_cpu,
                     )
                     if cmdline:
                         args = cmdline
@@ -312,7 +334,8 @@ def sample_processes_windows(
             ok = kernel32.Process32NextW(handle, ctypes.byref(entry))
     finally:
         kernel32.CloseHandle(handle)
-        _WINDOWS_CPU_ESTIMATOR.prune(alive_pids)
+        if sample_cpu:
+            _WINDOWS_CPU_ESTIMATOR.prune(alive_pids)
     return samples
 
 

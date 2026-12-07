@@ -46,11 +46,33 @@ class MONITORINFO(ctypes.Structure):
 
 _MONITORINFO = MONITORINFO
 _WORK_AREA_USER: Any = None
+_DLL_CACHE: dict[str, Any] = {}
+
+
+def load_win32_dll(name: str) -> Any:
+    """Return a cached WinDLL instance, or the test mock on ctypes.windll."""
+    windll = getattr(ctypes, "windll", None)
+    loader = getattr(ctypes, "LibraryLoader", None)
+    if windll is not None and (loader is None or not isinstance(windll, loader)):
+        return getattr(windll, name, None)
+    if name in _DLL_CACHE:
+        return _DLL_CACHE[name]
+    windll_cls = getattr(ctypes, "WinDLL", None)
+    if windll_cls is None:
+        return None
+    try:
+        dll = windll_cls(name, use_last_error=True)
+    except OSError:
+        return None
+    _DLL_CACHE[name] = dll
+    return dll
 
 
 def native_handle(window: tk.Misc) -> int:
     """Tk exposes the client HWND; DWM needs its outer top-level wrapper."""
-    user32 = ctypes.windll.user32
+    user32 = load_win32_dll("user32")
+    if user32 is None:
+        return int(window.winfo_id())
     user32.GetAncestor.argtypes = [ctypes.c_void_p, ctypes.c_uint]
     user32.GetAncestor.restype = ctypes.c_void_p
     return user32.GetAncestor(window.winfo_id(), 2) or window.winfo_id()
@@ -74,18 +96,22 @@ def work_area_for_hwnd(hwnd: int) -> tuple[int, int, int, int] | None:
     if not hwnd:
         return None
     try:
-        user = ctypes.windll.user32
+        user = load_win32_dll("user32")
+        if user is None:
+            return None
         if user is not _WORK_AREA_USER:
             user.MonitorFromWindow.argtypes = [ctypes.c_void_p, wt.DWORD]
             user.MonitorFromWindow.restype = ctypes.c_void_p
             user.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+            user.GetMonitorInfoW.restype = wt.BOOL
             _WORK_AREA_USER = user
         monitor = user.MonitorFromWindow(hwnd, 2)
         info = MONITORINFO()
         info.cbSize = ctypes.sizeof(info)
         if monitor and user.GetMonitorInfoW(monitor, ctypes.byref(info)):
             rect = info.rcWork
-            return rect.left, rect.top, rect.right, rect.bottom
+            if rect.right > rect.left and rect.bottom > rect.top:
+                return rect.left, rect.top, rect.right, rect.bottom
     except (AttributeError, OSError):
         return None
     return None

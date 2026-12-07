@@ -262,9 +262,12 @@ def _windows_listening_ports_by_pid(target_pids: set[int]) -> dict[int, list[int
             return {}
     else:
         return {}
+    if buf is None or len(buf) < ctypes.sizeof(wintypes.DWORD) or buf_size.value < ctypes.sizeof(wintypes.DWORD):
+        return {}
     num_entries = ctypes.cast(buf, ctypes.POINTER(wintypes.DWORD)).contents.value
     row_size = ctypes.sizeof(MIB_TCPROW_OWNER_PID)
-    max_rows = max(0, (len(buf) - ctypes.sizeof(wintypes.DWORD)) // row_size)
+    effective_size = min(len(buf), buf_size.value)
+    max_rows = max(0, (effective_size - ctypes.sizeof(wintypes.DWORD)) // row_size)
     num_entries = min(num_entries, max_rows)
     base_addr = ctypes.addressof(buf) + ctypes.sizeof(wintypes.DWORD)
     by_pid: dict[int, list[int]] = {}
@@ -304,6 +307,7 @@ def _windows_process_command_lines(pids: list[int]) -> dict[int, str]:
     try:
         proc = subprocess.run(
             ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=2.0,
@@ -330,7 +334,7 @@ def _windows_process_command_lines(pids: list[int]) -> dict[int, str]:
 def _discover_windows_servers() -> list[LocalServerEndpoint]:
     from ..core.process_utils import sample_processes_windows
 
-    samples = sample_processes_windows(candidate_exes=_ANTIGRAVITY_PROCESS_STEMS) or []
+    samples = sample_processes_windows(candidate_exes=_ANTIGRAVITY_PROCESS_STEMS, sample_cpu=False) or []
     if not samples:
         return []
     live_processes = {s.pid: (s.comm, s.args) for s in samples}

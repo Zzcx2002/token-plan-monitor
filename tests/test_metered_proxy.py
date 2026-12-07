@@ -520,13 +520,15 @@ def test_proxy_fail_closed_auth_volc_route_responses_api_and_stream_errors(monke
 
 
 def test_proxy_reuses_shared_session_and_enforces_concurrency_cap():
-
     proxy = MeteredLocalProxy(on_event=lambda _ev: None)
     try:
-        s1, close1 = proxy._acquire_session()
-        s2, close2 = proxy._acquire_session()
+        s1, gen1 = proxy._acquire_session()
+        assert gen1 == 0
+        proxy._release_session(s1, gen1, reusable=True)
+        s2, gen2 = proxy._acquire_session()
         assert s1 is s2
-        assert close1 is False and close2 is False
+        assert gen2 == 0
+        proxy._release_session(s2, gen2, reusable=True)
 
         # Exhaust semaphore to trigger 503 fast-fail
         acquired = 0
@@ -543,4 +545,99 @@ def test_proxy_reuses_shared_session_and_enforces_concurrency_cap():
                 proxy._request_sem.release()
     finally:
         proxy.stop()
-    assert proxy._shared_session is None
+    assert proxy._session_pool.empty()
+    assert proxy._stopped is True
+
+
+def test_proxy_concurrent_requests_and_clean_stop_session_teardown(monkeypatch):
+    import http.client
+    import socket
+    from concurrent.futures import ThreadPoolExecutor
+
+    from token_plan_monitor.metered.models import MeteredProxyConfig
+    from token_plan_monitor.metered.proxy import MAX_SESSION_POOL_SIZE
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        free_port = sock.getsockname()[1]
+
+    class _FakeResponse:
+        status_code = 200
+        headers = {"Content-Type": "application/json"}
+
+        def iter_content(self, chunk_size: int = 8192):
+            yield b'{"model":"gpt-4o","usage":{"prompt_tokens":2,"completion_tokens":3}}'
+
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(requests.Session, "request", lambda self, *args, **kwargs: _FakeResponse())
+
+    events: list[MeteredLedgerEvent] = []
+    proxy = MeteredLocalProxy(
+        on_event=events.append,
+        dns_resolver=lambda *_args, **_kwargs: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))
+        ],
+    )
+    proxy.update_routes(
+        (
+            MeteredAccountConfig(
+                account_id="acct-pool",
+                provider="deepseek",
+                label="DeepSeek",
+                base_url="https://api.deepseek.com",
+                proxy_inject_key=False,
+            ),
+        ),
+        {},
+    )
+    port = proxy.start(MeteredProxyConfig(port=free_port))
+    closed_count = 0
+    tracked_len = 0
+    try:
+        assert proxy.is_running
+        assert port > 0
+
+        def send_one(_idx: int) -> int:
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3.0)
+            try:
+                conn.request(
+                    "POST",
+                    "/p/acct-pool/v1/chat/completions",
+                    body=b'{"model":"gpt-4o"}',
+                    headers={
+                        "Host": f"127.0.0.1:{port}",
+                        "Content-Type": "application/json",
+                    },
+                )
+                resp = conn.getresponse()
+                resp.read()
+                return resp.status
+            finally:
+                conn.close()
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            statuses = list(pool.map(send_one, range(12)))
+        assert all(s == 200 for s in statuses)
+        assert len(events) == 12
+        assert 1 <= proxy._session_pool.qsize() <= MAX_SESSION_POOL_SIZE
+
+        pooled = list(proxy._session_pool.queue)
+        tracked_len = len(pooled)
+        for sess in pooled:
+            orig_close = sess.close
+
+            def tracked_close(fn=orig_close):
+                nonlocal closed_count
+                closed_count += 1
+                return fn()
+
+            sess.close = tracked_close
+    finally:
+        proxy.stop()
+
+    assert not proxy.is_running
+    assert proxy._stopped is True
+    assert proxy._session_pool.empty()
+    assert closed_count == tracked_len

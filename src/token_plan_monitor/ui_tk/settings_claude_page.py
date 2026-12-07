@@ -45,7 +45,7 @@ def build_claude_page(dialog: Any, provider: str) -> None:
 
 
 def claude_form_values(dialog: Any) -> tuple[str, str, str, str, Any]:
-    return dialog.claude_panel.values()
+    return dialog.claude_panel.form_values()
 
 
 def show_claude_feedback(

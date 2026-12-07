@@ -37,8 +37,10 @@ class WindowGeometry:
             return
         scale = dpi_scale(self.window)
         left, top, right, bottom = window_work_area(self.window)
+        max_w = max(1, right - left - 20)
+        max_h = max(1, bottom - top - 60)
         # Clamp before multiplying: a finite JSON number may overflow at high DPI.
-        limits = (right-left-20, bottom-top-60)
+        limits = (max_w, max_h)
         if self.size:
             requested = tuple(round(min(n, limit/scale)*scale)
                               for n, limit in zip(self.size, limits))
@@ -46,8 +48,8 @@ class WindowGeometry:
                 requested = (requested[0], min(requested[1], default[1]))
         else:
             requested = default
-        width = min(max(round(self.minimum[0]*scale), requested[0]), right-left-20)
-        height = min(max(round(self.minimum[1]*scale), requested[1]), bottom-top-60)
+        width = max(1, min(max(round(self.minimum[0]*scale), requested[0]), max_w))
+        height = max(1, min(max(round(self.minimum[1]*scale), requested[1]), max_h))
         self.pixel_size=(width,height)
         self.window.geometry(f"{width}x{height}")
         self.initialized = True
@@ -65,12 +67,18 @@ class WindowGeometry:
             scale = dpi_scale(self.window)
             self._last_normal_size = (event.width / scale, event.height / scale)
         if self.pending:
-            self.window.after_cancel(self.pending)
+            try:
+                self.window.after_cancel(self.pending)
+            except tk.TclError:
+                pass
         self.pending = self.window.after(350, self.flush)
 
     def flush(self) -> None:
         if self.pending:
-            self.window.after_cancel(self.pending)
+            try:
+                self.window.after_cancel(self.pending)
+            except tk.TclError:
+                pass
             self.pending = None
         if self.suspend_save or not self.initialized or not self.window.winfo_exists():
             return
@@ -98,5 +106,8 @@ class WindowGeometry:
 
     def _destroy(self, event: tk.Event) -> None:
         if event.widget == self.window and self.pending:
-            self.window.after_cancel(self.pending)
+            try:
+                self.window.after_cancel(self.pending)
+            except tk.TclError:
+                pass
             self.pending = None

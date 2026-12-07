@@ -56,8 +56,8 @@ class HistoryChart(tk.Canvas):
         self.scale = dpi_scale(master)
         self.colors = colors
         self.font_family = font_family
-        self.caption_font = tkfont.Font(family=font_family, size=8)
-        self.endpoint_font = tkfont.Font(family=font_family, size=8, weight="bold")
+        self.caption_font = tkfont.Font(root=master, family=font_family, size=8)
+        self.endpoint_font = tkfont.Font(root=master, family=font_family, size=8, weight="bold")
         self.geometry: ChartGeometry | None = None
         self.unit_label = ""
         self._gutter = round(Y_AXIS_WIDTH * self.scale)
@@ -74,6 +74,7 @@ class HistoryChart(tk.Canvas):
         )
         self.bind("<Motion>", self._on_motion)
         self.bind("<Leave>", lambda event: self.hide_tooltip())
+        self.bind("<Destroy>", lambda event: self.hide_tooltip() if event.widget is self else None, add=True)
 
     # ------------------------------------------------------------- rendering
     def set_chart(self, geometry: ChartGeometry, unit_label: str) -> None:
@@ -271,9 +272,15 @@ class HistoryChart(tk.Canvas):
 
     def hide_tooltip(self) -> None:
         if self._tooltip is not None:
-            self._tooltip.destroy()
+            try:
+                self._tooltip.destroy()
+            except tk.TclError:
+                pass
             self._tooltip = None
             self._tooltip_holder = None
             self._tooltip_labels = []
         if self.geometry is not None:
-            self.itemconfigure("crosshair", state="hidden")
+            try:
+                self.itemconfigure("crosshair", state="hidden")
+            except tk.TclError:
+                pass

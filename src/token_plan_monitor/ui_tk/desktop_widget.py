@@ -3,6 +3,7 @@ from __future__ import annotations
 import ctypes
 import ctypes.wintypes as wintypes
 import logging
+import sys
 import tkinter as tk
 from collections.abc import Callable, Mapping
 from dataclasses import replace
@@ -40,19 +41,32 @@ from .window_geometry import WindowGeometry
 logger = logging.getLogger(__name__)
 BAR_CARD_MIN_HEIGHT = 124
 
+_user32: ctypes.WinDLL | None = None
 
-_user32 = ctypes.windll.user32
-_user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
-_user32.MonitorFromPoint.restype = wintypes.HANDLE
-_user32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.POINTER(MONITORINFO)]
-_user32.GetMonitorInfoW.restype = wintypes.BOOL
-_user32.SystemParametersInfoW.argtypes = [
-    wintypes.UINT,
-    wintypes.UINT,
-    ctypes.c_void_p,
-    wintypes.DWORD,
-]
-_user32.SystemParametersInfoW.restype = wintypes.BOOL
+
+def _user32_dll():
+    global _user32
+    windll = getattr(ctypes, "windll", None)
+    loader = getattr(ctypes, "LibraryLoader", None)
+    if windll is not None and (loader is None or not isinstance(windll, loader)):
+        return windll.user32
+    if _user32 is None:
+        win_dll = getattr(ctypes, "WinDLL", None)
+        if win_dll is None:
+            return windll.user32 if windll is not None else None
+        dll = win_dll("user32", use_last_error=True)
+        dll.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
+        dll.MonitorFromPoint.restype = wintypes.HANDLE
+        dll.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.POINTER(MONITORINFO)]
+        dll.GetMonitorInfoW.restype = wintypes.BOOL
+        dll.SystemParametersInfoW.argtypes = [wintypes.UINT, wintypes.UINT, ctypes.c_void_p, wintypes.DWORD]
+        dll.SystemParametersInfoW.restype = wintypes.BOOL
+        _user32 = dll
+    return _user32
+
+
+if sys.platform == "win32":
+    _user32_dll()
 
 
 class DesktopWidget:
@@ -100,6 +114,7 @@ class DesktopWidget:
         self._hover: tk.Toplevel | None = None
         self._hover_label: tk.Label | None = None
         self._hover_after: str | None = None
+        self._hover_leave_after: str | None = None
         self._press: tuple[int, int, int, int] | None = None
         self._dragged = False
         self._closed = False
@@ -164,6 +179,8 @@ class DesktopWidget:
         self.render(self._state, self._display)
 
     def set_theme(self, colors: Mapping[str,str], shadow_opacity: float) -> None:
+        if self._closed or not self.window.winfo_exists():
+            return
         self.colors=colors
         self.window.configure(background=colors["surface"])
         self.window._shadow_opacity=shadow_opacity
@@ -174,8 +191,12 @@ class DesktopWidget:
             apply_window_effects(self.window,colors["surface"])
         else:
             self._dirty_render = True
+        self._cancel_hover_timers()
         if self._hover is not None:
-            self._hover.destroy()
+            try:
+                self._hover.destroy()
+            except tk.TclError:
+                pass
             self._hover=None
             self._hover_label=None
 
@@ -192,13 +213,17 @@ class DesktopWidget:
         for child in widget.winfo_children():
             self._bind_recursive(child)
 
-    def _cancel_spinner(self) -> None:
-        if self._spinner_after is not None:
+    def _cancel_after(self, attr: str) -> None:
+        token = getattr(self, attr, None)
+        if token is not None:
             try:
-                self.root.after_cancel(self._spinner_after)
+                self.root.after_cancel(token)
             except tk.TclError:
                 pass
-            self._spinner_after = None
+            setattr(self, attr, None)
+
+    def _cancel_spinner(self) -> None:
+        self._cancel_after("_spinner_after")
 
     def set_agent_activity(
         self,
@@ -253,7 +278,7 @@ class DesktopWidget:
         self._fit_to_content()
         if state.is_refreshing and self._spinner_after is None:
             self._spin()
-        if self._hover is not None and self._hover.winfo_viewable():
+        if self._hover is not None and self._hover.winfo_exists() and self._hover.winfo_viewable():
             self._show_hover()
 
     def _spin(self) -> None:
@@ -333,14 +358,19 @@ class DesktopWidget:
             self._hover_after = self.root.after(350, self._show_hover)
 
     def _on_leave(self, event: tk.Event) -> None:
-        self.root.after(60, self._hide_hover_if_outside)
+        self._cancel_after("_hover_leave_after")
+        self._hover_leave_after = self.root.after(60, self._hide_hover_if_outside)
 
     def _hide_hover_if_outside(self) -> None:
+        self._hover_leave_after = None
         if self._closed:
             return
-        containing = self.root.winfo_containing(
-            self.root.winfo_pointerx(), self.root.winfo_pointery()
-        )
+        try:
+            containing = self.root.winfo_containing(
+                self.root.winfo_pointerx(), self.root.winfo_pointery()
+            )
+        except (KeyError, tk.TclError):
+            containing = None
         while containing is not None:
             if containing == self.window:
                 return
@@ -351,13 +381,12 @@ class DesktopWidget:
             self.card.draw()
         self._cancel_hover()
 
+    def _cancel_hover_timers(self) -> None:
+        self._cancel_after("_hover_after")
+        self._cancel_after("_hover_leave_after")
+
     def _cancel_hover(self) -> None:
-        if self._hover_after is not None:
-            try:
-                self.root.after_cancel(self._hover_after)
-            except tk.TclError:
-                pass
-            self._hover_after = None
+        self._cancel_hover_timers()
         if self._hover is not None and self._hover.winfo_exists():
             self._hover.withdraw()
 
@@ -594,7 +623,10 @@ class DesktopWidget:
             menu.tk_popup(event.x_root, event.y_root)
         finally:
             self._menu_open = False
-            menu.grab_release()
+            try:
+                menu.grab_release()
+            except tk.TclError:
+                pass
         return "break"
 
     def _quota_action(self) -> None:
@@ -622,7 +654,7 @@ class DesktopWidget:
     def _default_position(self) -> tuple[int, int]:
         width, height = self._size
         rect = RECT()
-        if _user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(rect), 0):
+        if _user32_dll().SystemParametersInfoW(0x0030, 0, ctypes.byref(rect), 0):
             return rect.right - width - 24, rect.bottom - height - 24
         return (
             self.root.winfo_screenwidth() - width - 24,
@@ -638,7 +670,7 @@ class DesktopWidget:
         return min(max(x, left), max_x), min(max(y, top), max_y)
 
     def _work_area(self, x: int, y: int, width: int, height: int) -> tuple[int, int, int, int]:
-        user32 = _user32
+        user32 = _user32_dll()
         point = wintypes.POINT(x + width // 2, y + height // 2)
         monitor = user32.MonitorFromPoint(point, 2)
         info = MONITORINFO()
@@ -656,9 +688,7 @@ class DesktopWidget:
             return
         self.geometry.flush()
         self._closed = True
-        if self._spinner_after is not None:
-            self.root.after_cancel(self._spinner_after)
-            self._spinner_after = None
+        self._cancel_spinner()
         self._cancel_hover()
         self._destroy_context_menu()
         for window in (self._hover, self.window):

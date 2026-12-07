@@ -376,9 +376,13 @@ class MeteredMonitor:
                 if self._stop.is_set():
                     return
 
-                self._poll_due_accounts()
-                self._poll_local_logs()
-                self._flush_dirty_reconcile()
+                try:
+                    self._poll_due_accounts()
+                    self._poll_local_logs()
+                    self._flush_dirty_reconcile()
+                except Exception:
+                    logger.exception("Metered monitor loop iteration failed")
+                    self._stop.wait(0.5)
         finally:
             self._proxy.stop()
 
@@ -637,18 +641,19 @@ class MeteredMonitor:
     def _publish(self) -> None:
         with self._publish_lock:
             state = self.get_state()
-            if self.on_state is not None:
-                self.on_state(state)
+            listener = self.on_state
+            if listener is not None:
+                try:
+                    listener(state)
+                except Exception:
+                    logger.exception("Metered state listener failed")
 
     def _emit_alerts(self, alerts: list[MeteredAlertEvent]) -> None:
-        if not alerts or self.on_alert is None:
+        listener = self.on_alert
+        if not alerts or listener is None:
             return
         for event in alerts:
             try:
-                self.on_alert(event)
+                listener(event)
             except Exception:
                 logger.exception("Failed delivering metered alert")
-
-
-
-

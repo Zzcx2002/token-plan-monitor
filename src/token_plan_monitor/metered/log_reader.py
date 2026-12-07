@@ -168,9 +168,9 @@ class MeteredLogReader:
         overrides: tuple[ModelPriceRule, ...],
     ) -> tuple[list[MeteredLedgerEvent], bool]:
         """Scan only ``<conv_id>/.system_generated/logs/transcript.jsonl`` (never transcript_full.jsonl)."""
-        if not root.is_dir():
-            return [], False
         try:
+            if not root.is_dir():
+                return [], False
             stat_pairs: list[tuple[Path, os.stat_result]] = []
             for entry in root.iterdir():
                 try:
@@ -195,9 +195,9 @@ class MeteredLogReader:
         kind: str,
         overrides: tuple[ModelPriceRule, ...],
     ) -> tuple[list[MeteredLedgerEvent], bool]:
-        if not root.is_dir():
-            return [], False
         try:
+            if not root.is_dir():
+                return [], False
             stat_pairs: list[tuple[Path, os.stat_result]] = []
             for p in root.rglob("*.jsonl"):
                 try:

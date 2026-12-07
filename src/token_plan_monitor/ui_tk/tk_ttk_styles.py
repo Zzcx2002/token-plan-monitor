@@ -35,7 +35,7 @@ def configure_rounded_buttons(style: ttk.Style, theme: Theme = LIGHT) -> None:
                                        "pressed":"pressed","disabled":"surface"}[state]]
                 images.append(rounded_photo(px(88),px(height),radius=px(8),fill=top,end_fill=bottom,
                     outline=colors["focus"] if state=="focus" else None,
-                    background=colors["surface"],shadow=False))
+                    background=colors["surface"],shadow=False,master=style.master))
             style.element_create(element,"image",images[0],("disabled",images[1]),
                                  ("pressed",images[2]),("active",images[3]),("focus",images[4]),
                                  border=px(12),padding=0,sticky="nsew")
@@ -53,7 +53,7 @@ def configure_rounded_buttons(style: ttk.Style, theme: Theme = LIGHT) -> None:
         field_outline = colors.get("border_subtle", colors.get("field_outline", colors["border"]))
         images=[rounded_photo(px(80),px(32),radius=px(7),fill=field_bg,
                               outline=field_outline if key=="border" else colors[key],
-                              background=colors["card"]) for key in ("border","focus","error")]
+                              background=colors["card"],master=style.master) for key in ("border","focus","error")]
         style.element_create(entry,"image",images[0],("invalid",images[2]),("focus",images[1]),border=px(10),padding=0,sticky="nsew")
         cache[entry]=images
     style.layout("TEntry",[(entry,{"sticky":"nsew","children":[
@@ -61,7 +61,7 @@ def configure_rounded_buttons(style: ttk.Style, theme: Theme = LIGHT) -> None:
     segment=f"Mac{tag}.segment"
     if segment not in style.element_names():
         images=[rounded_photo(px(90),px(34),radius=px(8),fill=colors[fill],outline=colors[border] if border=="focus" else None,
-                              background=colors["card"])
+                              background=colors["card"],master=style.master)
                 for fill,border in (("card","border"),("info_surface","accent"),("hover","border"),("card","focus"))]
         style.element_create(segment,"image",images[0],("focus",images[3]),
                              ("selected",images[1]),("active",images[2]),border=px(10),padding=0,sticky="nsew")

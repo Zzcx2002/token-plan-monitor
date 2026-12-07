@@ -19,7 +19,7 @@ from ..agent.activity import AgentPreferences
 from ..metered.storage import KEYRING_SERVICE, MeteredStorageMixin
 from ..providers import get_provider
 from .appearance import AppearancePreferences
-from .atomic_io import atomic_write_json
+from .atomic_io import atomic_replace, atomic_write_json
 from .history import (
     HISTORY_MAX_ROWS,
     HistoryEntry,
@@ -208,7 +208,7 @@ class Storage(MeteredStorageMixin):
         except (KeyError, TypeError, ValueError):
             return None
 
-    def save_snapshot(self, snapshot: UsageSnapshot, source: QuotaSource, *, commit=os.replace) -> None:
+    def save_snapshot(self, snapshot: UsageSnapshot, source: QuotaSource, *, commit=atomic_replace) -> None:
         with self._io_lock:
             self._write_json(self.snapshot_path(source), {
                 "schema_version": SCHEMA_VERSION, "source": asdict(source), "snapshot": snapshot.to_dict(),
@@ -357,7 +357,7 @@ class Storage(MeteredStorageMixin):
                         handle.write(entry.to_line() + "\n")
                     handle.flush()
                     os.fsync(handle.fileno())
-                os.replace(temporary, path)
+                atomic_replace(temporary, path)
             except BaseException:
                 try:
                     temporary.unlink(missing_ok=True)
@@ -525,7 +525,7 @@ class Storage(MeteredStorageMixin):
         return value
 
     def _write_json(self, path: Path, value: dict[str, Any], *,
-                    commit: Callable[[Path, Path], bool | None] = os.replace) -> None:
+                    commit: Callable[[Path, Path], bool | None] = atomic_replace) -> None:
         try:
             atomic_write_json(path, value, indent=2, fsync=True, commit=commit)
         except OSError as exc:

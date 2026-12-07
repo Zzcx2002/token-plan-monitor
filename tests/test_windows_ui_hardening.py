@@ -243,8 +243,10 @@ def test_startup_alerts_buffered_deduped_bounded_and_flushed():
     assert "1.5%" in delivered[-1][1]
     assert app._pending_alerts == []
 
-    # When icon is already present, alerts deliver immediately.
+    # Even when icon is already present, alerts buffer and deliver on the Tk main thread.
     app._notify_alert(AlertEvent("reset", "five_hour", "volcengine", 100.0, 10))
+    assert len(delivered) == 8
+    app._process_events()
     assert len(delivered) == 9
 
 
@@ -1215,3 +1217,136 @@ def test_windows_shutdown_detaches_monitor_callbacks(tmp_path):
     assert monitor.notifier is None
     assert app.agent_monitor.on_snapshot is None
     assert app.agent_monitor.on_notify is None
+
+
+def test_background_notify_alert_defers_to_main_thread_and_clamps_utf16(monkeypatch):
+    import token_plan_monitor.ui_tk.ui_tray as ui_tray_mod
+
+    app = _new_ui_stub()
+    delivered: list[tuple[str, str]] = []
+    app.icon = SimpleNamespace(notify=lambda body, title: delivered.append((title, body)))
+    app._tray_ready = True
+
+    long_title = "🔔" * 40  # 80 UTF-16 code units -> clamped to 63 (31 emoji = 62 units)
+    long_body = "x" * 300
+    monkeypatch.setattr(ui_tray_mod, "alert_notification", lambda event, label: (long_title, long_body))
+
+    thread = threading.Thread(
+        target=lambda: app._notify_alert(AlertEvent("low_quota", "five_hour", "volcengine", 5.0, 10)),
+    )
+    thread.start()
+    thread.join(timeout=2.0)
+
+    # Background thread must never invoke icon.notify directly.
+    assert delivered == []
+    app._process_events()
+    assert len(delivered) == 1
+    title, body = delivered[0]
+    assert len(title.encode("utf-16-le")) // 2 <= 63
+    assert len(body.encode("utf-16-le")) // 2 <= 255
+
+
+def test_shutdown_clears_menu_stops_and_joins_tray_thread_before_destroy():
+    app = _new_ui_stub()
+    calls: list[str] = []
+
+    class _FakeThread:
+        def is_alive(self):
+            return False
+
+        def join(self, timeout=None):
+            calls.append(f"join:{timeout}")
+
+    class _FakeIcon:
+        def __init__(self):
+            self._menu = "menu"
+            self._running = True
+
+        @property
+        def menu(self):
+            return self._menu
+
+        @menu.setter
+        def menu(self, value):
+            self._menu = value
+            calls.append(f"menu_setter:{value}")
+
+        def stop(self):
+            calls.append("stop")
+
+    class _FakeMonitor:
+        on_state = object()
+        notifier = object()
+
+        def stop(self):
+            calls.append("monitor_stop")
+
+    fake_icon = _FakeIcon()
+    app.icon = fake_icon
+    app._tray_thread = _FakeThread()
+    app.monitor = _FakeMonitor()
+    app.popup = None
+    app.settings_window = None
+    app._claude_key_drafts = {}
+    app._claude_drafts = {}
+    app._pending_claude_writes = {}
+    app.agent_island = None
+    app.root.destroy = lambda: calls.append("destroy")
+
+    app.shutdown()
+
+    assert app.icon is None
+    assert app._tray_thread is None
+    assert fake_icon._menu is None
+    assert not any(c.startswith("menu_setter:") for c in calls)
+    assert calls.index("stop") < calls.index("join:2.0") < calls.index("destroy")
+
+
+def test_shutdown_skips_theme_rollback_with_uncommitted_preview(tmp_path):
+    from token_plan_monitor.core.storage import Storage
+
+    fake_monitor = SimpleNamespace(
+        on_state=None,
+        notifier=None,
+        get_state=lambda: MonitorViewState(status="unconfigured"),
+        request_refresh=lambda: None,
+        start=lambda: None,
+        stop=lambda: None,
+    )
+    app = ui_mod.MonitorUI(fake_monitor, Storage(tmp_path))
+    app._create_popup()
+    app._create_desktop_widget()
+    app._set_theme("light", persist=True)
+    app.open_settings("preferences")
+    app.root.update()
+    app._set_theme("dark")
+    assert app.theme.name == "dark"
+    # Even if desktop_widget is closed first, shutdown() must not raise TclError.
+    app.desktop_widget.close()
+    app.shutdown()
+    assert app._settings_dialog is None
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows native stderr")
+def test_redirect_native_stderr_captures_py_fatal_error_in_fatal_log(tmp_path):
+    import subprocess
+
+    fatal_log = tmp_path / "fatal.log"
+    script = (
+        "import ctypes\n"
+        "from pathlib import Path\n"
+        "from token_plan_monitor.__main__ import _redirect_native_stderr\n"
+        "ctypes.CDLL('ucrtbase')._set_abort_behavior(0, 3)\n"
+        f"handle = Path({str(fatal_log)!r}).open('a', encoding='utf-8', buffering=1)\n"
+        "_redirect_native_stderr(handle)\n"
+        "ctypes.pythonapi.Py_FatalError(b'probe')\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        timeout=15,
+    )
+    assert proc.returncode != 0
+    assert fatal_log.is_file()
+    content = fatal_log.read_text(encoding="utf-8", errors="replace")
+    assert "Fatal Python error: probe" in content

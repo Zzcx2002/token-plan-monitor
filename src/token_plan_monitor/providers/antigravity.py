@@ -107,7 +107,16 @@ def call_connect_rpc(
             raw = resp.read(MAX_RPC_RESPONSE_BYTES + 1)
     except urllib.error.HTTPError as exc:
         status = int(exc.code)
-        raw = exc.read(MAX_RPC_RESPONSE_BYTES) if exc.fp is not None else b""
+        try:
+            raw = exc.read(MAX_RPC_RESPONSE_BYTES) if exc.fp is not None else b""
+        except OSError:
+            raw = b""
+        finally:
+            if exc.fp is not None:
+                try:
+                    exc.close()
+                except OSError:
+                    pass
     except (urllib.error.URLError, TimeoutError, OSError, ssl.SSLError) as exc:
         raise TransientProviderError("本机 Antigravity 端口连接失败") from exc
 

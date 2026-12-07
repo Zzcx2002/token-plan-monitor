@@ -338,6 +338,12 @@ class ThemeController(UiController):
                 self._theme_poll_after = self.root.after(2000, self._poll_theme)
 
     def _show_theme_menu(self) -> None:
+        prev = getattr(self, "_theme_menu", None)
+        if prev is not None:
+            try:
+                prev.destroy()
+            except tk.TclError:
+                pass
         menu = tk.Menu(self.popup, tearoff=False)
         self._theme_menu = menu
         self._theme_var = tk.StringVar(self.root, self.theme_mode)
@@ -361,4 +367,7 @@ class ThemeController(UiController):
                 self.theme_button.winfo_rooty() + self.theme_button.winfo_height(),
             )
         finally:
-            menu.grab_release()
+            try:
+                menu.grab_release()
+            except tk.TclError:
+                pass

@@ -256,3 +256,55 @@ def test_read_windows_process_command_lines_does_not_mutate_cpu_estimator():
     res = read_windows_process_command_lines([os.getpid()])
     assert os.getpid() in res
     assert dict(_WINDOWS_CPU_ESTIMATOR._prev) == before
+
+
+def test_decode_unicode_string_buffer_bounds_and_embedded_nul():
+    import ctypes
+
+    from token_plan_monitor.core.process_utils import (
+        _UNICODE_STRING,
+        _decode_unicode_string_buffer,
+    )
+
+    header_size = ctypes.sizeof(_UNICODE_STRING)
+    text = "app.exe\x00--flag"
+    encoded = text.encode("utf-16-le")
+    buf_len = header_size + len(encoded)
+    buf = ctypes.create_string_buffer(buf_len)
+    buf_addr = ctypes.addressof(buf)
+
+    # Valid UTF-16LE with embedded NUL
+    ctypes.memmove(buf_addr + header_size, encoded, len(encoded))
+    ustr = _UNICODE_STRING.from_buffer(buf)
+    ustr.Length = len(encoded)
+    ustr.MaximumLength = len(encoded)
+    ustr.Buffer = buf_addr + header_size
+    assert _decode_unicode_string_buffer(buf, buf_len) == text
+
+    # Out-of-bounds Buffer pointer (past end of buffer)
+    ustr.Buffer = buf_addr + buf_len - len(encoded) + 2
+    assert _decode_unicode_string_buffer(buf, buf_len) is None
+
+    # Out-of-bounds Buffer pointer (before start of buffer)
+    ustr.Buffer = buf_addr - 2
+    assert _decode_unicode_string_buffer(buf, buf_len) is None
+
+    # Header-overlapping Buffer pointer rejected
+    ustr.Buffer = buf_addr + max(0, header_size - 2)
+    assert _decode_unicode_string_buffer(buf, buf_len) is None
+
+    # Length > MaximumLength rejected
+    ustr.Buffer = buf_addr + header_size
+    ustr.Length = len(encoded)
+    ustr.MaximumLength = len(encoded) - 2
+    assert _decode_unicode_string_buffer(buf, buf_len) is None
+
+    # Odd byte length rejected
+    ustr.Buffer = buf_addr + header_size
+    ustr.MaximumLength = len(encoded)
+    ustr.Length = len(encoded) - 1
+    assert _decode_unicode_string_buffer(buf, buf_len) is None
+
+    # Buffer smaller than _UNICODE_STRING rejected
+    small = ctypes.create_string_buffer(max(1, header_size - 1))
+    assert _decode_unicode_string_buffer(small, len(small)) is None

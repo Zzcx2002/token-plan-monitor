@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import logging
+import threading
+import time
 from typing import Any
 
 import pystray
@@ -16,6 +18,7 @@ from ..core.presentation import (
     menu_context_line,
     menu_window_line,
     tray_tooltip,
+    truncate_utf16,
 )
 from ..metered.alerts import MeteredAlertEvent
 from ..metered.presentation import metered_alert_notification, metered_menu_lines
@@ -128,7 +131,7 @@ class TrayController(UiController):
         self._update_tray_menu()
 
     def _update_tray_menu(self) -> None:
-        if self.icon is None:
+        if self.icon is None or not getattr(self, "_tray_ready", True):
             return
         agent_snap = getattr(self, "_agent_snapshot", None)
         agent_prefs = getattr(self, "agent_preferences", None)
@@ -146,7 +149,10 @@ class TrayController(UiController):
         )
         if key != self._menu_key:
             self._menu_key = key
-            self.icon.update_menu()
+            try:
+                self.icon.update_menu()
+            except (OSError, RuntimeError, ValueError) as exc:
+                logger.warning("Failed to update tray menu: %s", exc)
 
     def _tray_command(self, command: str) -> Any:
         def callback(icon: Any = None, item: Any = None) -> None:
@@ -154,8 +160,66 @@ class TrayController(UiController):
 
         return callback
 
+    def _start_tray_icon(self, icon: Any) -> None:
+        thread = threading.Thread(
+            target=icon.run,
+            kwargs={"setup": self._on_tray_setup},
+            name="tray-icon",
+            daemon=True,
+        )
+        self._tray_thread = thread
+        thread.start()
+
+    def _on_tray_setup(self, icon: Any) -> None:
+        with self._alert_lock:
+            active = not self._closing and self.icon is icon
+        if not active:
+            try:
+                icon.stop()
+            except Exception:
+                pass
+            return
+        icon.visible = True
+        self._events.put(("tray_ready", None))
+
+    def _stop_tray_icon(self) -> None:
+        with self._alert_lock:
+            icon = self.icon
+            tray_thread = getattr(self, "_tray_thread", None) or getattr(icon, "_thread", None)
+            self.icon = None
+            self._tray_thread = None
+            self._tray_ready = False
+        if icon is None:
+            return
+        if (
+            not getattr(icon, "_running", True)
+            and tray_thread is not None
+            and tray_thread is not threading.current_thread()
+            and tray_thread.is_alive()
+        ):
+            deadline = time.monotonic() + 0.3
+            while not getattr(icon, "_running", True) and tray_thread.is_alive() and time.monotonic() < deadline:
+                time.sleep(0.02)
+        try:
+            icon.stop()
+        except Exception as exc:
+            logger.warning("Failed to stop tray icon: %s", exc)
+        if tray_thread is not None and tray_thread is not threading.current_thread():
+            try:
+                tray_thread.join(timeout=2.0)
+            except Exception:
+                pass
+        setup_thread = getattr(icon, "_setup_thread", None)
+        if setup_thread is not None and setup_thread is not threading.current_thread():
+            try:
+                setup_thread.join(timeout=1.0)
+            except Exception:
+                pass
+        if hasattr(icon, "_menu"):
+            icon._menu = None
+
     def _update_tray_icon(self) -> None:
-        if self.icon is None:
+        if self.icon is None or not getattr(self, "_tray_ready", True):
             return
         agent_prefs = getattr(self, "agent_preferences", None)
         agent_snap = getattr(self, "_agent_snapshot", None)
@@ -166,11 +230,17 @@ class TrayController(UiController):
         )
         key = (self._display.tone, activity)
         if key != getattr(self, "_icon_key", None):
-            self.icon.icon = self._tray_icon_for(self._display.tone, activity)
-            self._icon_key = key
-        self.icon.title = tray_tooltip(
-            self._state, self._display, agent_snapshot=agent_snap,
-        )
+            try:
+                self.icon.icon = self._tray_icon_for(self._display.tone, activity)
+                self._icon_key = key
+            except (OSError, RuntimeError, ValueError) as exc:
+                logger.warning("Failed to update tray icon: %s", exc)
+        try:
+            self.icon.title = tray_tooltip(
+                self._state, self._display, agent_snapshot=agent_snap,
+            )
+        except (OSError, RuntimeError, ValueError) as exc:
+            logger.warning("Failed to update tray title: %s", exc)
         self._update_tray_menu()
 
     def _notify_agent(self, event: AgentNotificationEvent) -> None:
@@ -180,33 +250,30 @@ class TrayController(UiController):
         self._notify_alert(event)
 
     def _notify_alert(self, event: Any) -> None:
-        """Quota alert channel: a pystray tray balloon."""
+        """Quota alert channel: buffer and deliver on the Tk main thread."""
+        if isinstance(event, AgentNotificationEvent):
+            key = ("agent", event.category, event.agent_id)
+        elif isinstance(event, MeteredAlertEvent):
+            key = ("metered", event.category, event.account_id)
+        else:
+            key = ("quota", event.category, event.kind)
+
+        def _event_key(queued: Any) -> tuple[str, ...]:
+            if isinstance(queued, AgentNotificationEvent):
+                return ("agent", queued.category, queued.agent_id)
+            if isinstance(queued, MeteredAlertEvent):
+                return ("metered", queued.category, queued.account_id)
+            return ("quota", queued.category, queued.kind)
+
         with self._alert_lock:
-            icon = self.icon
-            if icon is None:
-                if isinstance(event, AgentNotificationEvent):
-                    key = ("agent", event.category, event.agent_id)
-                elif isinstance(event, MeteredAlertEvent):
-                    key = ("metered", event.category, event.account_id)
-                else:
-                    key = ("quota", event.category, event.kind)
-
-                def _event_key(queued: Any) -> tuple[str, ...]:
-                    if isinstance(queued, AgentNotificationEvent):
-                        return ("agent", queued.category, queued.agent_id)
-                    if isinstance(queued, MeteredAlertEvent):
-                        return ("metered", queued.category, queued.account_id)
-                    return ("quota", queued.category, queued.kind)
-
-                self._pending_alerts = [
-                    queued for queued in self._pending_alerts
-                    if _event_key(queued) != key
-                ]
-                self._pending_alerts.append(event)
-                if len(self._pending_alerts) > 8:
-                    self._pending_alerts = self._pending_alerts[-8:]
-                return
-        self._deliver_alert(icon, event)
+            self._pending_alerts = [
+                queued for queued in self._pending_alerts
+                if _event_key(queued) != key
+            ]
+            self._pending_alerts.append(event)
+            if len(self._pending_alerts) > 8:
+                self._pending_alerts = self._pending_alerts[-8:]
+        self._events.put(("notify", None))
 
     def _deliver_alert(self, icon: Any, event: Any) -> None:
         if isinstance(event, AgentNotificationEvent):
@@ -215,6 +282,8 @@ class TrayController(UiController):
             title, body = metered_alert_notification(event)
         else:
             title, body = alert_notification(event, provider_label(event.provider))
+        title = truncate_utf16(title, 63)
+        body = truncate_utf16(body, 255)
         try:
             icon.notify(body, title)
         except Exception:
@@ -223,7 +292,7 @@ class TrayController(UiController):
     def _flush_pending_alerts(self) -> None:
         with self._alert_lock:
             icon = self.icon
-            if icon is None or not self._pending_alerts:
+            if icon is None or not getattr(self, "_tray_ready", True) or not self._pending_alerts:
                 return
             pending = self._pending_alerts
             self._pending_alerts = []

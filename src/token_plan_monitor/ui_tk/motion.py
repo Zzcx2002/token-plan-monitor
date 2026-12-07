@@ -7,6 +7,7 @@ suppressed (e.g., during theme switching), animations complete in one frame.
 from __future__ import annotations
 
 import ctypes
+import ctypes.wintypes as wt
 import sys
 import time
 import tkinter as tk
@@ -25,10 +26,22 @@ DUR_PULSE = 1100
 
 _FRAME_MS = 16
 _PULSE_FRAME_MS = 33
+_PULSE_HIDDEN_POLL_MS = 500
 _SPI_GETCLIENTAREAANIMATION = 0x1042
 
 _REDUCED_MOTION_OVERRIDE: bool | None = None
 _SUPPRESS_DEPTH = 0
+_USER32: ctypes.WinDLL | None = None
+
+
+def _user32_dll() -> ctypes.WinDLL:
+    global _USER32
+    if _USER32 is None:
+        dll = ctypes.WinDLL("user32", use_last_error=True)
+        dll.SystemParametersInfoW.argtypes = [wt.UINT, wt.UINT, ctypes.c_void_p, wt.DWORD]
+        dll.SystemParametersInfoW.restype = wt.BOOL
+        _USER32 = dll
+    return _USER32
 
 
 def set_reduced_motion_override(value: bool | None) -> None:
@@ -58,12 +71,12 @@ def prefers_reduced_motion() -> bool:
         return False
     try:
         enabled = ctypes.c_int(1)
-        ok = ctypes.windll.user32.SystemParametersInfoW(
+        ok = _user32_dll().SystemParametersInfoW(
             _SPI_GETCLIENTAREAANIMATION, 0, ctypes.byref(enabled), 0
         )
         if ok:
             return not bool(enabled.value)
-    except (AttributeError, OSError):
+    except (AttributeError, OSError, ctypes.ArgumentError):
         pass
     return False
 
@@ -140,8 +153,8 @@ class ValueAnimator:
         easing: Callable[[float], float] = ease_enter,
         initial: float = 0.0,
     ) -> None:
-        self.widget = widget
-        self.on_frame = on_frame
+        self.widget: tk.Misc | None = widget
+        self.on_frame: Callable[[float], None] | None = on_frame
         self.duration_ms = max(0, int(duration_ms))
         self.easing = easing
         self.current = float(initial)
@@ -161,6 +174,8 @@ class ValueAnimator:
         if event.widget is self.widget:
             self._destroyed = True
             self.stop()
+            self.widget = None
+            self.on_frame = None
 
     @property
     def is_running(self) -> bool:
@@ -168,10 +183,11 @@ class ValueAnimator:
 
     def stop(self) -> None:
         if self._after_id is not None:
-            try:
-                self.widget.after_cancel(self._after_id)
-            except tk.TclError:
-                pass
+            if self.widget is not None:
+                try:
+                    self.widget.after_cancel(self._after_id)
+                except tk.TclError:
+                    pass
             self._after_id = None
 
     def snap(self, value: float) -> None:
@@ -181,14 +197,21 @@ class ValueAnimator:
         self.current = val
         self.target = val
         self._start = val
-        if not self._destroyed:
+        if not self._destroyed and self.on_frame is not None:
             self.on_frame(val)
 
     def animate_to(self, target: float, *, duration_ms: int | None = None) -> None:
         """Animate from the current rendered value to ``target``."""
         val = float(target)
         dur = self.duration_ms if duration_ms is None else max(0, int(duration_ms))
-        if self._destroyed or dur <= 0 or prefers_reduced_motion() or abs(val - self.current) < 1e-6:
+        if (
+            self._destroyed
+            or self.widget is None
+            or self.on_frame is None
+            or dur <= 0
+            or prefers_reduced_motion()
+            or abs(val - self.current) < 1e-6
+        ):
             self.snap(val)
             return
         try:
@@ -203,7 +226,7 @@ class ValueAnimator:
         self._tick(dur)
 
     def _tick(self, dur_ms: int) -> None:
-        if self._destroyed:
+        if self._destroyed or self.widget is None or self.on_frame is None:
             self._after_id = None
             return
         try:
@@ -239,13 +262,14 @@ class PulseDriver:
         *,
         period_ms: int = DUR_PULSE,
     ) -> None:
-        self.widget = widget
-        self.on_phase = on_phase
+        self.widget: tk.Misc | None = widget
+        self.on_phase: Callable[[float], None] | None = on_phase
         self.period_ms = max(200, int(period_ms))
         self.active = False
         self._after_id: str | None = None
         self._started_at = 0.0
         self._destroyed = False
+        self._last_emitted_phase: float | None = None
         try:
             widget.bind("<Destroy>", self._on_destroy, add=True)
         except tk.TclError:
@@ -255,27 +279,32 @@ class PulseDriver:
         if event.widget is self.widget:
             self._destroyed = True
             self.set_active(False)
+            self.widget = None
+            self.on_phase = None
 
     def set_active(self, active: bool) -> None:
-        want = bool(active) and not self._destroyed and not prefers_reduced_motion()
+        want = bool(active) and not self._destroyed and self.widget is not None and not prefers_reduced_motion()
         if want == self.active:
             return
         self.active = want
         if self._after_id is not None:
-            try:
-                self.widget.after_cancel(self._after_id)
-            except tk.TclError:
-                pass
+            if self.widget is not None:
+                try:
+                    self.widget.after_cancel(self._after_id)
+                except tk.TclError:
+                    pass
             self._after_id = None
         if not want:
-            if not self._destroyed:
+            if not self._destroyed and self.on_phase is not None and self._last_emitted_phase != 0.0:
+                self._last_emitted_phase = 0.0
                 self.on_phase(0.0)
             return
+        self._last_emitted_phase = None
         self._started_at = time.perf_counter()
         self._tick()
 
     def _tick(self) -> None:
-        if not self.active or self._destroyed:
+        if not self.active or self._destroyed or self.widget is None or self.on_phase is None:
             self._after_id = None
             return
         try:
@@ -293,11 +322,19 @@ class PulseDriver:
             cycle = (elapsed_ms % self.period_ms) / self.period_ms
             # Smooth 0 -> 1 -> 0 breathing curve
             phase = 0.5 * (1.0 - cos(2.0 * pi * cycle))
+            self._last_emitted_phase = phase
             self.on_phase(phase)
+            delay_ms = _PULSE_FRAME_MS
         else:
-            self.on_phase(0.0)
+            if self._last_emitted_phase != 0.0:
+                self._last_emitted_phase = 0.0
+                self.on_phase(0.0)
+            delay_ms = _PULSE_HIDDEN_POLL_MS
+        if not self.active or self._destroyed or self.widget is None:
+            self._after_id = None
+            return
         try:
-            self._after_id = self.widget.after(_PULSE_FRAME_MS, self._tick)
+            self._after_id = self.widget.after(delay_ms, self._tick)
         except tk.TclError:
             self._after_id = None
 

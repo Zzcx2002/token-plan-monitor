@@ -246,7 +246,10 @@ class AgentLogWatcher:
         root: Path,
         now_utc: datetime,
     ) -> list[tuple[Path, os.stat_result, float]]:
-        if not root.is_dir() or _is_unsafe_path(root):
+        try:
+            if not root.is_dir() or _is_unsafe_path(root):
+                return []
+        except OSError:
             return []
         found: list[tuple[Path, os.stat_result, float]] = []
         now_ts = now_utc.timestamp()
@@ -280,16 +283,19 @@ class AgentLogWatcher:
         now_utc: datetime,
     ) -> list[tuple[str, Path, os.stat_result, float]]:
         root = self.antigravity_root
-        if not root.is_dir() or _is_unsafe_path(root):
-            return []
-        found: list[tuple[str, Path, os.stat_result, float]] = []
-        now_ts = now_utc.timestamp()
         try:
+            if not root.is_dir() or _is_unsafe_path(root):
+                return []
             entries = list(root.iterdir())
         except OSError:
             return []
+        found: list[tuple[str, Path, os.stat_result, float]] = []
+        now_ts = now_utc.timestamp()
         for conv_dir in entries:
-            if conv_dir.name.startswith(".") or _is_unsafe_path(conv_dir) or not conv_dir.is_dir():
+            try:
+                if conv_dir.name.startswith(".") or _is_unsafe_path(conv_dir) or not conv_dir.is_dir():
+                    continue
+            except OSError:
                 continue
             transcript = conv_dir / ".system_generated" / "logs" / "transcript.jsonl"
             if _is_unsafe_path(transcript):

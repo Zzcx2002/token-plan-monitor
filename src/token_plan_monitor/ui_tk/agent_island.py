@@ -83,6 +83,7 @@ class AgentIslandWindow:
         self._pinned = False
         self._hover_enter_after: str | None = None
         self._hover_leave_after: str | None = None
+        self._region_after: str | None = None
         self._action_rects: dict[str, tuple[float, float, float, float]] = {}
         self._hover_action: str | None = None
         self._pill_images: list[ImageTk.PhotoImage] = []
@@ -139,6 +140,8 @@ class AgentIslandWindow:
         self._pulse = motion_tk.PulseDriver(self.canvas, self._on_pulse_frame)
 
     def set_theme(self, colors: Mapping[str, str]) -> None:
+        if self._closed or not self.window.winfo_exists():
+            return
         self.colors = colors
         self.window.configure(background=colors["surface"])
         self.window._material_surface = colors["surface"]
@@ -263,8 +266,17 @@ class AgentIslandWindow:
                     pass
                 setattr(self, attr, None)
 
+    def _cancel_region_timer(self) -> None:
+        if self._region_after is not None:
+            try:
+                self.window.after_cancel(self._region_after)
+            except tk.TclError:
+                pass
+            self._region_after = None
+
     def hide(self) -> None:
         self._cancel_hover_timers()
+        self._cancel_region_timer()
         self._pulse.set_active(False)
         self._morph_anim.snap(0.0)
         self._morph_from_size = None
@@ -282,6 +294,7 @@ class AgentIslandWindow:
     def close(self) -> None:
         self._closed = True
         self._cancel_hover_timers()
+        self._cancel_region_timer()
         self._pulse.set_active(False)
         self._morph_anim.stop()
         self._destroy_context_menu()
@@ -321,9 +334,14 @@ class AgentIslandWindow:
         if w > prev_w or h > prev_h:
             set_rounded_region(self.window, radius, width=w, height=h, redraw=False)
         self.window.geometry(f"{w}x{h}+{px}+{py}")
-        if self._visible:
-            self.window.update_idletasks()
-        set_rounded_region(self.window, radius, width=w, height=h, redraw=True)
+        self._cancel_region_timer()
+
+        def _apply_region() -> None:
+            self._region_after = None
+            if not self._closed and self.window.winfo_exists():
+                set_rounded_region(self.window, radius, width=w, height=h, redraw=True)
+
+        self._region_after = self.window.after_idle(_apply_region)
 
     def _phase_color(self, phase: str, *, is_subagent: bool = False) -> str:
         c = self.colors
@@ -419,7 +437,7 @@ class AgentIslandWindow:
         w = max(round(min_w * s), round(self._badge_font.measure(label) + pad_x * s + icon_extra))
         if max_w is not None:
             w = min(round(max_w), w)
-        img = pill_photo(max(18, w), height, fill=fill, outline=outline, background=background)
+        img = pill_photo(max(18, w), height, fill=fill, outline=outline, background=background, master=self.canvas)
         self._pill_images.append(img)
         self.canvas.create_image(x1, cy - height / 2, image=img, anchor="nw")
         if icon is not None:
@@ -482,7 +500,9 @@ class AgentIslandWindow:
         if info.lead_is_subagent and info.phase == "waiting_approval":
             border = c["warning"]
         self.canvas.configure(width=w, height=h, background=c["surface"])
-        self._photo = rounded_photo(w, h, radius=radius, fill=surface, outline=border, background=c["surface"])
+        self._photo = rounded_photo(
+            w, h, radius=radius, fill=surface, outline=border, background=c["surface"], master=self.canvas,
+        )
         self._pill_images = []
         self._icon_images = []
         self._pulse_dots = []
@@ -666,5 +686,8 @@ class AgentIslandWindow:
             menu.tk_popup(event.x_root, event.y_root)
         finally:
             self._menu_open = False
-            menu.grab_release()
+            try:
+                menu.grab_release()
+            except tk.TclError:
+                pass
         return "break"

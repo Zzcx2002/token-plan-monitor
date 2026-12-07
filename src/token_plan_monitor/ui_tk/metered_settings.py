@@ -505,15 +505,18 @@ class MeteredSettingsPanel:
             self.test_button.configure(state="disabled", text="测试中…")
         self.dialog.show_form_message("正在测试连接…", "neutral")
 
+        monitor = self.app.metered_monitor
+        events = self.app._metered_test_events
+
         def worker() -> None:
             try:
-                msg = self.app.metered_monitor.test_account(acct, api_key=api_key, credentials=creds)
-                self.app._metered_test_events.put((seq, True, msg))
+                msg = monitor.test_account(acct, api_key=api_key, credentials=creds)
+                events.put((seq, True, msg))
             except QueryError as exc:
-                self.app._metered_test_events.put((seq, False, exc.message))
+                events.put((seq, False, exc.message))
             except Exception as exc:
                 logger.exception("Unexpected error testing metered account")
-                self.app._metered_test_events.put((seq, False, str(exc) or "连接测试失败"))
+                events.put((seq, False, str(exc) or "连接测试失败"))
 
         threading.Thread(target=worker, name="metered-test-account", daemon=True).start()
 

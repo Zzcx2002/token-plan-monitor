@@ -182,6 +182,7 @@ def test_monitor_ui_metered_lifecycle_and_mode_switch(
                 Decimal("18"), Decimal("20"),
             )
         )
+        ui._process_events()
         fake_icon.notify.assert_called_once()
     finally:
         ui.shutdown()
