@@ -1,9 +1,13 @@
 """System tray icon, menu, and toast alert controller for the Windows Tk UI."""
 from __future__ import annotations
 
+import ctypes
+import ctypes.wintypes as wintypes
 import logging
+import sys
 import threading
 import time
+from collections.abc import Callable
 from typing import Any
 
 import pystray
@@ -11,7 +15,7 @@ import pystray
 from ..agent.activity import AgentNotificationEvent
 from ..agent.presentation import agent_menu_lines, agent_notification_copy
 from ..core.assets import make_tray_icon
-from ..core.models import provider_label
+from ..core.models import APP_DISPLAY_TITLE, provider_label
 from ..core.presentation import (
     WINDOW_LABELS,
     alert_notification,
@@ -22,9 +26,64 @@ from ..core.presentation import (
 )
 from ..metered.alerts import MeteredAlertEvent
 from ..metered.presentation import metered_alert_notification, metered_menu_lines
+from .card_hover import build_menu_summary_header
 from .controller_base import UiController
+from .popup_menu import FloatingMenu, MenuAction, MenuEntry, MenuSeparator
 
 logger = logging.getLogger(__name__)
+_WM_RBUTTONUP = 0x0205
+_TRAY_USER32: Any = None
+
+
+def _tray_user32() -> Any:
+    """Private WinDLL instance for the pystray thread (avoids cross-thread ctypes race)."""
+    global _TRAY_USER32
+    if _TRAY_USER32 is not None:
+        return _TRAY_USER32
+    win_dll = getattr(ctypes, "WinDLL", None)
+    if win_dll is None:
+        return None
+    try:
+        dll = win_dll("user32", use_last_error=True)
+        dll.SetForegroundWindow.argtypes = [ctypes.c_void_p]
+        dll.SetForegroundWindow.restype = wintypes.BOOL
+        dll.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
+        dll.GetCursorPos.restype = wintypes.BOOL
+        _TRAY_USER32 = dll
+    except (AttributeError, OSError):
+        return None
+    return _TRAY_USER32
+
+
+class _CustomMenuTrayIcon(pystray.Icon):
+    """Windows tray icon subclass routing WM_RBUTTONUP to the Tk Fluent menu."""
+
+    def __init__(
+        self,
+        *args: Any,
+        on_right_click: Callable[[tuple[int, int] | None], None] | None = None,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(*args, **kwargs)
+        self._on_right_click = on_right_click
+
+    def _on_notify(self, wparam: Any, lparam: Any) -> None:
+        if self._on_right_click is not None and sys.platform == "win32" and lparam == _WM_RBUTTONUP:
+            try:
+                anchor: tuple[int, int] | None = None
+                user32 = _tray_user32()
+                if user32 is not None:
+                    hwnd = getattr(self, "_hwnd", None)
+                    if hwnd:
+                        user32.SetForegroundWindow(ctypes.c_void_p(hwnd))
+                    pt = wintypes.POINT()
+                    if user32.GetCursorPos(ctypes.byref(pt)):
+                        anchor = (int(pt.x), int(pt.y))
+                self._on_right_click(anchor)
+                return
+            except Exception:
+                logger.exception("Custom tray right-click failed; falling back to native menu")
+        super()._on_notify(wparam, lparam)
 
 
 class TrayController(UiController):
@@ -127,6 +186,85 @@ class TrayController(UiController):
             pystray.MenuItem("退出", self._tray_command("exit")),
         )
 
+    def _build_tray_icon(self) -> pystray.Icon:
+        return _CustomMenuTrayIcon(
+            "token-plan-monitor",
+            self._tray_icon_for("unconfigured", "none"),
+            APP_DISPLAY_TITLE,
+            menu=self._create_tray_menu(),
+            on_right_click=self._on_tray_right_click,
+        )
+
+    def _on_tray_right_click(self, anchor: tuple[int, int] | None) -> None:
+        self._events.put(("tray_menu", anchor))
+
+    def _show_tray_menu(self, anchor: tuple[int, int] | None = None) -> None:
+        if getattr(self, "_closing", False):
+            return
+        if anchor is None:
+            ax = self.root.winfo_pointerx()
+            ay = self.root.winfo_pointery()
+        else:
+            ax, ay = anchor
+        agent_snap = getattr(self, "_agent_snapshot", None)
+        agent_prefs = getattr(self, "agent_preferences", None)
+        show_agent = agent_prefs.enabled if agent_prefs is not None else True
+        header = build_menu_summary_header(
+            self._state,
+            self._display,
+            metered_state=getattr(self, "_metered_state", None),
+            agent_snapshot=agent_snap if show_agent else None,
+            on_click=self.show_popup,
+        )
+        widget_visible = self.desktop_widget.visible if self.desktop_widget else True
+        widget_topmost = self.desktop_widget.topmost if self.desktop_widget else True
+        island_visible = agent_prefs.show_floating_island if agent_prefs is not None else True
+        items: list[MenuEntry] = [
+            MenuAction("打开详细用量", self.show_popup, icon="details", primary=True),
+            MenuAction("按量监控", self.open_metered_details, icon="metered"),
+            MenuAction("用量历史", self.open_history, icon="history"),
+            MenuAction(
+                self._display.action,
+                self._quota_action,
+                icon="refresh" if self._display.command == "refresh" else "settings",
+                enabled=self._display.action_enabled,
+            ),
+            MenuSeparator(),
+            MenuAction(
+                "桌面卡片",
+                lambda: self._events.put(("toggle_widget", None)),
+                icon="card",
+                checked=widget_visible,
+            ),
+            MenuAction(
+                "Agent 悬浮胶囊",
+                lambda: self._events.put(("toggle_agent_island", None)),
+                icon="island",
+                checked=island_visible,
+            ),
+            MenuAction(
+                "卡片置顶",
+                lambda: self._events.put(("toggle_topmost", None)),
+                icon="pin",
+                checked=widget_topmost,
+            ),
+            MenuSeparator(),
+            MenuAction("按量设置", lambda: self.open_settings("metered"), icon="tune"),
+            MenuAction("设置", self.open_settings, icon="settings"),
+            MenuSeparator(),
+            MenuAction("退出", self.shutdown, icon="exit", danger=True),
+        ]
+        menu = FloatingMenu(
+            self.root,
+            colors=self.colors,
+            font_family=self.font_family,
+            items=items,
+            header=header,
+            min_width=252,
+        )
+        self._tray_popup_menu = menu
+        menu.popup(ax, ay, align_x="right", align_y="above")
+
     def _on_widget_preferences_changed(self) -> None:
         self._update_tray_menu()
 
@@ -183,6 +321,8 @@ class TrayController(UiController):
         self._events.put(("tray_ready", None))
 
     def _stop_tray_icon(self) -> None:
+        FloatingMenu.close_active()
+        self._tray_popup_menu = None
         with self._alert_lock:
             icon = self.icon
             tray_thread = getattr(self, "_tray_thread", None) or getattr(icon, "_thread", None)

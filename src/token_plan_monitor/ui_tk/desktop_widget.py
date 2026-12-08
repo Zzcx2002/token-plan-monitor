@@ -19,16 +19,14 @@ from ..core.appearance import (
 from ..core.models import CARD_MIN_WIDTH, CacheError, MonitorViewState, WidgetPreferences
 from ..core.presentation import (
     QuotaDisplay,
-    hover_summary,
-    menu_lines,
     quota_display,
 )
 from ..core.storage import Storage
 from ..metered.models import MeteredViewState
-from ..metered.presentation import metered_hover_line, metered_menu_lines
 from . import motion as motion_tk
+from .card_hover import CardHoverPreview, build_menu_summary_header
+from .popup_menu import FloatingMenu, MenuAction, MenuEntry, MenuSeparator
 from .quota_card import QuotaCard
-from .tk_widgets import RoundedPanel
 from .win32_display import MONITORINFO, RECT, dpi_scale
 from .win32_effects import (
     apply_window_effects,
@@ -111,6 +109,7 @@ class DesktopWidget:
         self._show_agents = True
         self._dirty_render = False
         self._preferences = storage.load_widget_preferences()
+        self._hover_preview = CardHoverPreview(root, colors, font_family)
         self._hover: tk.Toplevel | None = None
         self._hover_label: tk.Label | None = None
         self._hover_after: str | None = None
@@ -119,8 +118,7 @@ class DesktopWidget:
         self._dragged = False
         self._closed = False
         self._menu_open = False
-        self._context_menu: tk.Menu | None = None
-        self._menu_topmost: tk.BooleanVar | None = None
+        self._context_menu: FloatingMenu | None = None
         self._size = (self.MIN_WIDTH, 1)
 
         self.window = tk.Toplevel(root)
@@ -192,7 +190,11 @@ class DesktopWidget:
         else:
             self._dirty_render = True
         self._cancel_hover_timers()
-        if self._hover is not None:
+        preview = getattr(self, "_hover_preview", None)
+        if preview is not None:
+            preview.set_theme(colors)
+            self._hover = preview.window
+        elif self._hover is not None:
             try:
                 self._hover.destroy()
             except tk.TclError:
@@ -278,7 +280,10 @@ class DesktopWidget:
         self._fit_to_content()
         if state.is_refreshing and self._spinner_after is None:
             self._spin()
-        if self._hover is not None and self._hover.winfo_exists() and self._hover.winfo_viewable():
+        preview = getattr(self, "_hover_preview", None)
+        if preview is not None and preview.visible:
+            self._show_hover()
+        elif self._hover is not None and self._hover.winfo_exists() and self._hover.winfo_viewable():
             self._show_hover()
 
     def _spin(self) -> None:
@@ -350,11 +355,13 @@ class DesktopWidget:
         self.on_preferences_changed()
 
     def _on_enter(self, event: tk.Event) -> None:
+        if self._closed:
+            return
         self._cancel_hover()
         if not self.card._card_hovered:
             self.card._card_hovered = True
             self.card.draw()
-        if self.visible:
+        if self.visible and FloatingMenu.active() is None:
             self._hover_after = self.root.after(350, self._show_hover)
 
     def _on_leave(self, event: tk.Event) -> None:
@@ -387,58 +394,39 @@ class DesktopWidget:
 
     def _cancel_hover(self) -> None:
         self._cancel_hover_timers()
-        if self._hover is not None and self._hover.winfo_exists():
+        preview = getattr(self, "_hover_preview", None)
+        if preview is not None:
+            preview.hide()
+            self._hover = preview.window
+        elif self._hover is not None and self._hover.winfo_exists():
             self._hover.withdraw()
 
     def _show_hover(self) -> None:
         self._hover_after = None
-        if self._closed or not self.visible or not self.window.winfo_viewable():
+        if self._closed or not self.visible or FloatingMenu.active() is not None:
             return
-        if self._hover is None:
-            hover = tk.Toplevel(self.root)
-            hover.withdraw()
-            hover.title("火山方舟容量摘要")
-            hover.overrideredirect(True)
-            hide_from_taskbar(hover)
-            hover.attributes("-topmost", True)
-            hover.configure(background=self.colors["surface"])
-            install_window_effects(hover, self.colors["surface"], round(16*dpi_scale(hover)))
-            panel = RoundedPanel(
-                hover,
-                radius=13,
-                fill=self.colors["card"],
-                outline=None,
-                background=self.colors["card"],
-                padding=(10, 7),
-            )
-            panel.pack(padx=6, pady=6)
-            self._hover_label = tk.Label(
-                panel.content,
-                justify="left",
-                background=self.colors["card"],
-                foreground=self.colors["text"],
-                font=(self.font_family, 9),
-            )
-            self._hover_label.pack()
-            self._hover = hover
-        summary = hover_summary(self._state, self._display)
-        m_line = metered_hover_line(getattr(self, "_metered_state", None))
-        if m_line:
-            summary = f"{summary}\n{m_line}"
-        self._hover_label.config(text=summary)
-        self._hover.update_idletasks()
-        width = self._hover.winfo_reqwidth()
-        height = self._hover.winfo_reqheight()
-        x = self.window.winfo_x()
-        y = self.window.winfo_y() - height - 8
-        left, top, right, bottom = self._work_area(x, y, width, height)
-        if y < top:
-            y = self.window.winfo_y() + self.window.winfo_height() + 8
-        x, y = self._clamp_position(x, y, width, height)
-        self._hover.geometry(f"{width}x{height}+{x}+{y}")
-        self._hover.deiconify()
-        apply_window_effects(self._hover, self.colors["surface"])
-        set_rounded_region(self._hover, round(16*dpi_scale(self._hover)))
+        try:
+            if not self.window.winfo_viewable():
+                return
+        except tk.TclError:
+            return
+        preview = getattr(self, "_hover_preview", None)
+        if preview is None:
+            preview = CardHoverPreview(self.root, self.colors, self.font_family)
+            self._hover_preview = preview
+        ax, ay = self.window.winfo_x(), self.window.winfo_y()
+        aw, ah = max(1, self.window.winfo_width()), max(1, self.window.winfo_height())
+        work_area = self._work_area(ax, ay, aw, ah)
+        preview.show(
+            anchor_rect=(ax, ay, aw, ah),
+            work_area=work_area,
+            state=self._state,
+            display=self._display,
+            metered_state=getattr(self, "_metered_state", None),
+            agent_snapshot=getattr(self, "_agent_snapshot", None) if getattr(self, "_show_agents", True) else None,
+            view_mode=getattr(self, "_view_mode", "plan"),
+        )
+        self._hover = preview.window
 
     def _on_size(self,event:tk.Event) -> None:
         # Mapping can deliver a 1×1 placeholder event before the restored size.
@@ -557,23 +545,10 @@ class DesktopWidget:
         else:
             self.on_open()
 
-    def _defer_menu_action(self, callback: Callable[[], None]) -> Callable[[], None]:
-        def dispatch() -> None:
-            def run() -> None:
-                if not self._closed:
-                    callback()
-
-            try:
-                self.root.after(0, run)
-            except tk.TclError:
-                pass
-
-        return dispatch
-
     def _destroy_context_menu(self) -> None:
         if self._context_menu is not None:
             try:
-                self._context_menu.destroy()
+                self._context_menu.close()
             except tk.TclError:
                 pass
             self._context_menu = None
@@ -583,50 +558,53 @@ class DesktopWidget:
             return "break"
         self._cancel_hover()
         self._destroy_context_menu()
-        menu = tk.Menu(self.window, tearoff=False, font=(self.font_family, 9))
-        self._context_menu = menu
-        for line in menu_lines(self._state):
-            menu.add_command(label=line, state="disabled")
         metered_state = getattr(self, "_metered_state", None)
-        for line in metered_menu_lines(metered_state):
-            menu.add_command(label=line, state="disabled")
-        menu.add_separator()
-        menu.add_command(label="打开详细用量", command=self._defer_menu_action(self.on_open))
+        agent_snap = getattr(self, "_agent_snapshot", None) if getattr(self, "_show_agents", True) else None
+        header = build_menu_summary_header(
+            self._state,
+            self._display,
+            metered_state=metered_state,
+            agent_snapshot=agent_snap,
+            on_click=self.on_open,
+        )
+        items: list[MenuEntry] = [
+            MenuAction("打开详细用量", self.on_open, icon="details", primary=True),
+        ]
         if metered_state and metered_state.accounts and getattr(self, "on_mode_change", None) is not None:
             target = "plan" if getattr(self, "_view_mode", "plan") == "metered" else "metered"
             label = "切换到套餐卡片" if target == "plan" else "切换到按量卡片"
-            menu.add_command(
-                label=label,
-                command=self._defer_menu_action(lambda m=target: self.on_mode_change(m)),
-            )
+            items.append(MenuAction(label, lambda m=target: self.on_mode_change(m), icon="switch"))
         display = self._display
-        menu.add_command(
-            label=display.action,
-            command=self._defer_menu_action(self._quota_action),
-            state="normal" if display.action_enabled else "disabled",
+        items.append(
+            MenuAction(
+                display.action,
+                self._quota_action,
+                icon="refresh" if display.command == "refresh" else "settings",
+                enabled=display.action_enabled,
+            )
         )
-        self._menu_topmost = tk.BooleanVar(self.window, self.topmost)
-        menu.add_checkbutton(
-            label="置顶显示",
-            variable=self._menu_topmost,
-            command=self._defer_menu_action(self.toggle_topmost),
+        items.extend([
+            MenuSeparator(),
+            MenuAction("置顶显示", self.toggle_topmost, icon="pin", checked=self.topmost),
+            MenuAction("隐藏桌面卡片", lambda: self.set_visible(False), icon="hide"),
+            MenuAction("设置", self.on_settings, icon="settings"),
+            MenuSeparator(),
+            MenuAction("退出", self.on_exit, icon="exit", danger=True),
+        ])
+        menu = FloatingMenu(
+            self.root,
+            colors=self.colors,
+            font_family=self.font_family,
+            items=items,
+            header=header,
+            min_width=244,
         )
-        menu.add_command(
-            label="隐藏桌面卡片",
-            command=self._defer_menu_action(lambda: self.set_visible(False)),
-        )
-        menu.add_command(label="设置", command=self._defer_menu_action(self.on_settings))
-        menu.add_separator()
-        menu.add_command(label="退出", command=self._defer_menu_action(self.on_exit))
+        self._context_menu = menu
         self._menu_open = True
         try:
-            menu.tk_popup(event.x_root, event.y_root)
+            menu.popup(event.x_root, event.y_root, align_x="left", align_y="below")
         finally:
             self._menu_open = False
-            try:
-                menu.grab_release()
-            except tk.TclError:
-                pass
         return "break"
 
     def _quota_action(self) -> None:
@@ -647,6 +625,7 @@ class DesktopWidget:
             x, y = self._default_position()
         new_x, new_y = self._clamp_position(x, y, width, height)
         if (new_x, new_y) != (x, y):
+            self._cancel_hover()
             self.window.geometry(f"{width}x{height}+{new_x}+{new_y}")
             set_rounded_region(self.window, round(20 * dpi_scale(self.window)))
             self._save_preferences(replace(self._preferences, x=new_x, y=new_y))
@@ -691,10 +670,12 @@ class DesktopWidget:
         self._cancel_spinner()
         self._cancel_hover()
         self._destroy_context_menu()
-        for window in (self._hover, self.window):
-            if window is not None:
-                try:
-                    window.destroy()
-                except tk.TclError:
-                    pass
+        preview = getattr(self, "_hover_preview", None)
+        if preview is not None:
+            preview.close()
+        if self.window is not None:
+            try:
+                self.window.destroy()
+            except tk.TclError:
+                pass
         self._hover = None

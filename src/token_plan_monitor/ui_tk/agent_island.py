@@ -27,6 +27,7 @@ from .agent_island_snap import (
     resolve_dropped_position,
     resolve_island_position,
 )
+from .popup_menu import FloatingMenu, MenuAction, MenuEntry, MenuSeparator
 from .win32_display import dpi_scale, window_work_area, work_area_for_point
 from .win32_effects import apply_window_effects, hide_from_taskbar, install_window_effects, set_rounded_region
 
@@ -69,7 +70,7 @@ class AgentIslandWindow:
         self._dragged = self._visible = self._closed = self._menu_open = False
         self._expanded = self._pinned = self._show_idle = self._snap_engaged = False
         self._show_enabled = True
-        self._context_menu: tk.Menu | None = None
+        self._context_menu: FloatingMenu | None = None
         self._hover_enter_after = self._hover_leave_after = self._region_after = None
         self._action_rects: dict[str, tuple[float, float, float, float]] = {}
         self._footer_action_meta: dict[str, tuple[Any, ...]] = {}
@@ -476,7 +477,7 @@ class AgentIslandWindow:
         _r.draw_expanded_island(self)
 
     def _on_enter(self, _event: tk.Event) -> None:
-        if self._dragged:
+        if self._dragged or FloatingMenu.active() is not None:
             return
         self._cancel_after(self.root, "_hover_leave_after")
         if not self._expanded and self._hover_enter_after is None:
@@ -509,7 +510,7 @@ class AgentIslandWindow:
 
     def _hover_expand(self) -> None:
         self._hover_enter_after = None
-        if not self._closed and self._visible and not self._expanded and not self._dragged:
+        if not self._closed and self._visible and not self._expanded and not self._dragged and FloatingMenu.active() is None:
             self._set_expanded(True)
 
     def _hover_collapse(self) -> None:
@@ -615,7 +616,7 @@ class AgentIslandWindow:
     def _destroy_context_menu(self) -> None:
         if self._context_menu is not None:
             try:
-                self._context_menu.destroy()
+                self._context_menu.close()
             except tk.TclError:
                 pass
             self._context_menu = None
@@ -625,22 +626,26 @@ class AgentIslandWindow:
             return "break"
         self._cancel_hover_timers()
         self._destroy_context_menu()
-        menu = tk.Menu(self.window, tearoff=False, font=(self.font_family, 9))
-        self._context_menu = menu
-        menu.add_command(label="打开详细用量", command=self._defer_action(self.on_open))
-        menu.add_command(label="吸附到顶部中央", command=self._defer_action(self.snap_to_top_center))
+        items: list[MenuEntry] = [
+            MenuAction("打开详细用量", self.on_open, icon="details", primary=True),
+            MenuAction("吸附到顶部中央", self.snap_to_top_center, icon="snap"),
+        ]
         if self.on_open_settings is not None:
-            menu.add_command(label="Agent 监控设置…", command=self._defer_action(self.on_open_settings))
+            items.append(MenuAction("Agent 监控设置…", self.on_open_settings, icon="settings"))
         if self.on_hide is not None:
-            menu.add_separator()
-            menu.add_command(label="隐藏悬浮胶囊", command=self._defer_action(self.on_hide))
+            items.append(MenuSeparator())
+            items.append(MenuAction("隐藏悬浮胶囊", self.on_hide, icon="hide", danger=True))
+        menu = FloatingMenu(
+            self.root,
+            colors=self.colors,
+            font_family=self.font_family,
+            items=items,
+            min_width=212,
+        )
+        self._context_menu = menu
         self._menu_open = True
         try:
-            menu.tk_popup(event.x_root, event.y_root)
+            menu.popup(event.x_root, event.y_root, align_x="left", align_y="below")
         finally:
             self._menu_open = False
-            try:
-                menu.grab_release()
-            except tk.TclError:
-                pass
         return "break"

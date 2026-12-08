@@ -668,6 +668,7 @@ def test_desktop_widget_right_click_opens_menu_once_and_defers_settings(tmp_path
 
     from token_plan_monitor.core.appearance import LIGHT
     from token_plan_monitor.core.storage import Storage
+    from token_plan_monitor.ui_tk.popup_menu import FloatingMenu
 
     root = tk.Tk()
     root.withdraw()
@@ -688,28 +689,37 @@ def test_desktop_widget_right_click_opens_menu_once_and_defers_settings(tmp_path
         )
         root.update()
         popup_calls = []
+        orig_popup = FloatingMenu.popup
 
-        def fake_tk_popup(menu_self, _x, _y, _entry=""):
+        def spy_popup(menu_self, x, y, **kwargs):
             popup_calls.append(menu_self)
-            menu_self.invoke("设置")
-            # Deferred: must not run synchronously inside TrackPopupMenu.
-            assert settings_calls == []
+            orig_popup(menu_self, x, y, **kwargs)
+            assert menu_self.winfo_exists()
 
-        monkeypatch.setattr(tk.Menu, "tk_popup", fake_tk_popup)
+        monkeypatch.setattr(FloatingMenu, "popup", spy_popup)
         widget.card.event_generate("<Button-3>", x=20, y=20, rootx=100, rooty=100)
         assert len(popup_calls) == 1
+        first_menu = popup_calls[0]
+        assert first_menu.winfo_exists()
+        assert first_menu.invoke("设置")
+        # Deferred: must not run synchronously inside invoke.
         assert settings_calls == []
         root.update()
         assert len(settings_calls) == 1
+        assert not first_menu.winfo_exists()
 
-        first_menu = popup_calls[0]
-        assert first_menu.winfo_exists()
         widget.card.event_generate("<Button-3>", x=20, y=20, rootx=100, rooty=100)
         assert len(popup_calls) == 2
-        assert not first_menu.winfo_exists()
+        second_menu = popup_calls[1]
+        assert second_menu.winfo_exists()
+        widget.card.event_generate("<Button-3>", x=20, y=20, rootx=120, rooty=120)
+        assert len(popup_calls) == 3
+        assert not second_menu.winfo_exists()
+        assert popup_calls[2].invoke("设置")
         root.update()
         assert len(settings_calls) == 2
     finally:
+        FloatingMenu.close_active()
         if widget is not None:
             widget.close()
         root.destroy()
@@ -757,6 +767,7 @@ def test_agent_island_menu_guards_reentry_and_defers_settings(monkeypatch):
 
     from token_plan_monitor.core.appearance import LIGHT
     from token_plan_monitor.ui_tk.agent_island import AgentIslandWindow
+    from token_plan_monitor.ui_tk.popup_menu import FloatingMenu
 
     root = tk.Tk()
     root.withdraw()
@@ -772,28 +783,32 @@ def test_agent_island_menu_guards_reentry_and_defers_settings(monkeypatch):
             on_open_settings=lambda: settings_calls.append(True),
         )
         popup_calls = []
+        orig_popup = FloatingMenu.popup
 
-        def fake_tk_popup(menu_self, _x, _y, _entry=""):
+        def spy_popup(menu_self, x, y, **kwargs):
             popup_calls.append(menu_self)
+            # Re-entry during popup open must be rejected cleanly.
             assert island._show_menu(SimpleNamespace(x_root=100, y_root=100)) == "break"
-            before = len(settings_calls)
-            menu_self.invoke("Agent 监控设置…")
-            assert len(settings_calls) == before
+            orig_popup(menu_self, x, y, **kwargs)
 
-        monkeypatch.setattr(tk.Menu, "tk_popup", fake_tk_popup)
+        monkeypatch.setattr(FloatingMenu, "popup", spy_popup)
         result = island._show_menu(SimpleNamespace(x_root=100, y_root=100))
         assert result == "break"
         assert len(popup_calls) == 1
-        assert settings_calls == []
-        root.update()
-        assert len(settings_calls) == 1
-
         first_menu = popup_calls[0]
         assert first_menu.winfo_exists()
-        island._show_menu(SimpleNamespace(x_root=100, y_root=100))
+        # Second right-click destroys the previous menu before opening a new one.
+        island._show_menu(SimpleNamespace(x_root=110, y_root=110))
+        assert len(popup_calls) == 2
         assert not first_menu.winfo_exists()
+
+        before = len(settings_calls)
+        assert popup_calls[1].invoke("Agent 监控设置…")
+        assert len(settings_calls) == before
         root.update()
+        assert len(settings_calls) == before + 1
     finally:
+        FloatingMenu.close_active()
         if island is not None:
             island.close()
         root.destroy()

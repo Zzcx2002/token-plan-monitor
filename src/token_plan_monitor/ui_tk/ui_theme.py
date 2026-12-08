@@ -15,6 +15,7 @@ from ..core.appearance import (
 from ..core.models import QueryError
 from . import motion as motion_tk
 from .controller_base import UiController
+from .popup_menu import FloatingMenu, MenuAction
 from .tk_ttk_styles import (
     combobox_palette,
     configure_checkbuttons,
@@ -285,6 +286,7 @@ class ThemeController(UiController):
             visit(self.root)
             for tip in self._tooltips:
                 tip.hide()
+            FloatingMenu.close_active()
             history_window = self.history.window if self.history is not None else None
             if self.history is not None and history_window is not None and history_window.winfo_exists():
                 for chart in self.history.charts.values():
@@ -341,12 +343,9 @@ class ThemeController(UiController):
         prev = getattr(self, "_theme_menu", None)
         if prev is not None:
             try:
-                prev.destroy()
+                prev.close()
             except tk.TclError:
                 pass
-        menu = tk.Menu(self.popup, tearoff=False)
-        self._theme_menu = menu
-        self._theme_var = tk.StringVar(self.root, self.theme_mode)
 
         def choose(mode: str) -> None:
             try:
@@ -354,20 +353,27 @@ class ThemeController(UiController):
             except QueryError as exc:
                 messagebox.showerror("无法保存外观", exc.message, parent=self.popup)
 
-        for mode, label in THEME_LABELS.items():
-            menu.add_radiobutton(
-                label=label,
-                value=mode,
-                variable=self._theme_var,
-                command=lambda value=mode: choose(value),
+        items = [
+            MenuAction(
+                label,
+                lambda value=mode: choose(value),
+                icon=mode,
+                radio_selected=(mode == self.theme_mode),
             )
-        try:
-            menu.tk_popup(
-                self.theme_button.winfo_rootx(),
-                self.theme_button.winfo_rooty() + self.theme_button.winfo_height(),
-            )
-        finally:
-            try:
-                menu.grab_release()
-            except tk.TclError:
-                pass
+            for mode, label in THEME_LABELS.items()
+        ]
+        menu = FloatingMenu(
+            self.root,
+            colors=self.colors,
+            font_family=self.font_family,
+            items=items,
+            min_width=156,
+            max_width=192,
+        )
+        self._theme_menu = menu
+        menu.popup(
+            self.theme_button.winfo_rootx() + self.theme_button.winfo_width(),
+            self.theme_button.winfo_rooty() + self.theme_button.winfo_height(),
+            align_x="right",
+            align_y="below",
+        )

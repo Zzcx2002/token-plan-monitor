@@ -150,9 +150,10 @@ def theme_icon_image(mode: str, size: int, color: str, *, background: str | None
         mask = Image.new("L", (dim, dim), 0)
         md = ImageDraw.Draw(mask)
         r = dim * 0.34
-        md.ellipse((cx - r, cy - r, cx + r, cy + r), fill=255)
+        mcx = cx + dim * 0.04
+        md.ellipse((mcx - r, cy - r, mcx + r, cy + r), fill=255)
         cut_r = dim * 0.29
-        ocx = cx + dim * 0.15
+        ocx = mcx + dim * 0.15
         ocy = cy - dim * 0.13
         md.ellipse((ocx - cut_r, ocy - cut_r, ocx + cut_r, ocy + cut_r), fill=0)
         crescent = Image.new("RGBA", (dim, dim), color)
@@ -317,11 +318,201 @@ def chrome_glyph_image(
 
 @lru_cache(maxsize=256)
 def dot_image(diameter: int, color: str, *, background: str | None = None) -> Image.Image:
-    """Render a 3x supersampled anti-aliased status dot."""
+    """Render a 4x supersampled anti-aliased status dot without LANCZOS ringing."""
     d = max(4, diameter)
-    ss = 3
+    ss = 4
     dim = d * ss
     img = Image.new("RGBA", (dim, dim), (0, 0, 0, 0))
-    ImageDraw.Draw(img).ellipse((1, 1, dim - 2, dim - 2), fill=color)
+    ImageDraw.Draw(img).ellipse((0, 0, dim - 1, dim - 1), fill=color)
     img = _composite_bg(img, background)
-    return img.resize((d, d), Image.Resampling.LANCZOS)
+    return img.resize((d, d), Image.Resampling.BOX)
+
+
+@lru_cache(maxsize=256)
+def menu_icon_image(
+    kind: str,
+    size: int,
+    color: str,
+    *,
+    background: str | None = None,
+) -> Image.Image:
+    """Render a 3x supersampled minimal geometric vector icon for menus."""
+    if kind in ("light", "dark", "system"):
+        return theme_icon_image(kind, size, color, background=background)
+
+    s = max(10, size)
+    ss = 3
+    dim = s * ss
+    img = Image.new("RGBA", (dim, dim), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    u = dim / 16.0
+    stroke = max(2.6, 1.45 * u)
+    w_int = max(2, round(stroke))
+
+    if kind == "refresh":
+        cx = cy = 8.0 * u
+        radius = 4.9 * u
+        tip_deg = -38.0
+        _round_arc(draw, cx, cy, radius, 28.0, 322.0, color, stroke)
+        tip_rad = radians(tip_deg)
+        tx, ty = cx + radius * cos(tip_rad), cy + radius * sin(tip_rad)
+        arm = 2.35 * u
+        back = radians(tip_deg - 90.0)
+        w1 = (tx + arm * cos(back - 0.62), ty + arm * sin(back - 0.62))
+        w2 = (tx + arm * cos(back + 0.62), ty + arm * sin(back + 0.62))
+        _round_line(draw, (w1, (tx, ty), w2), color, stroke)
+    elif kind == "details":
+        # Three telemetry bars over a baseline
+        _round_line(draw, ((2.5 * u, 13.0 * u), (13.5 * u, 13.0 * u)), color, stroke * 0.9)
+        _round_line(draw, ((4.5 * u, 10.5 * u), (4.5 * u, 8.2 * u)), color, stroke * 1.15)
+        _round_line(draw, ((8.0 * u, 10.5 * u), (8.0 * u, 4.2 * u)), color, stroke * 1.15)
+        _round_line(draw, ((11.5 * u, 10.5 * u), (11.5 * u, 6.4 * u)), color, stroke * 1.15)
+    elif kind == "metered":
+        # Activity pulse line
+        pts = (
+            (2.0 * u, 8.5 * u),
+            (4.8 * u, 8.5 * u),
+            (6.5 * u, 3.6 * u),
+            (9.4 * u, 12.4 * u),
+            (11.1 * u, 8.5 * u),
+            (14.0 * u, 8.5 * u),
+        )
+        _round_line(draw, pts, color, stroke)
+    elif kind == "history":
+        cx = cy = 8.0 * u
+        r = 5.6 * u
+        draw.ellipse((cx - r, cy - r, cx + r, cy + r), outline=color, width=w_int)
+        _round_line(draw, ((cx, 4.8 * u), (cx, cy), (10.8 * u, 9.6 * u)), color, stroke * 0.95)
+    elif kind == "card":
+        draw.rounded_rectangle(
+            (2.2 * u, 3.4 * u, 13.8 * u, 12.6 * u),
+            radius=round(2.2 * u),
+            outline=color,
+            width=w_int,
+        )
+        _round_line(draw, ((3.0 * u, 6.4 * u), (13.0 * u, 6.4 * u)), color, stroke * 0.85)
+    elif kind == "island":
+        draw.rounded_rectangle(
+            (1.8 * u, 4.2 * u, 14.2 * u, 11.8 * u),
+            radius=round(3.8 * u),
+            outline=color,
+            width=w_int,
+        )
+        dr = 1.3 * u
+        draw.ellipse((5.2 * u - dr, 8.0 * u - dr, 5.2 * u + dr, 8.0 * u + dr), fill=color)
+        _round_line(draw, ((8.0 * u, 8.0 * u), (11.4 * u, 8.0 * u)), color, stroke * 0.95)
+    elif kind == "pin":
+        _round_line(draw, ((5.2 * u, 3.0 * u), (10.8 * u, 3.0 * u)), color, stroke)
+        _round_line(draw, ((6.2 * u, 3.4 * u), (5.2 * u, 8.4 * u), (10.8 * u, 8.4 * u), (9.8 * u, 3.4 * u)), color, stroke * 0.9)
+        _round_line(draw, ((8.0 * u, 8.8 * u), (8.0 * u, 13.4 * u)), color, stroke)
+    elif kind == "hide":
+        # Eye outline with diagonal slash
+        draw.arc((2.2 * u, 4.6 * u, 13.8 * u, 11.4 * u), 195, 345, fill=color, width=w_int)
+        draw.arc((2.2 * u, 4.6 * u, 13.8 * u, 11.4 * u), 15, 165, fill=color, width=w_int)
+        _round_line(draw, ((3.0 * u, 12.6 * u), (13.0 * u, 3.4 * u)), color, stroke)
+    elif kind == "settings":
+        # Dual horizontal sliders — razor-sharp at 14px
+        _round_line(draw, ((2.4 * u, 5.2 * u), (13.6 * u, 5.2 * u)), color, stroke * 0.9)
+        _round_line(draw, ((2.4 * u, 10.8 * u), (13.6 * u, 10.8 * u)), color, stroke * 0.9)
+        kr = 1.75 * u
+        draw.ellipse((6.2 * u - kr, 5.2 * u - kr, 6.2 * u + kr, 5.2 * u + kr), fill=color)
+        draw.ellipse((10.2 * u - kr, 10.8 * u - kr, 10.2 * u + kr, 10.8 * u + kr), fill=color)
+    elif kind == "tune":
+        # Metered billing / coins card outline distinct from pulse & settings
+        draw.rounded_rectangle(
+            (2.2 * u, 3.6 * u, 13.8 * u, 12.4 * u),
+            radius=round(2.0 * u),
+            outline=color,
+            width=w_int,
+        )
+        _round_line(draw, ((4.6 * u, 6.8 * u), (11.4 * u, 6.8 * u)), color, stroke * 0.9)
+        _round_line(draw, ((4.6 * u, 9.6 * u), (8.6 * u, 9.6 * u)), color, stroke * 0.9)
+    elif kind == "switch":
+        _round_line(draw, ((3.0 * u, 5.6 * u), (13.0 * u, 5.6 * u)), color, stroke * 0.95)
+        _round_line(draw, ((10.4 * u, 3.4 * u), (13.0 * u, 5.6 * u), (10.4 * u, 7.8 * u)), color, stroke * 0.95)
+        _round_line(draw, ((13.0 * u, 10.4 * u), (3.0 * u, 10.4 * u)), color, stroke * 0.95)
+        _round_line(draw, ((5.6 * u, 8.2 * u), (3.0 * u, 10.4 * u), (5.6 * u, 12.6 * u)), color, stroke * 0.95)
+    elif kind == "snap":
+        _round_line(draw, ((2.6 * u, 3.4 * u), (13.4 * u, 3.4 * u)), color, stroke)
+        _round_line(draw, ((8.0 * u, 13.0 * u), (8.0 * u, 6.0 * u)), color, stroke)
+        _round_line(draw, ((5.2 * u, 8.6 * u), (8.0 * u, 5.8 * u), (10.8 * u, 8.6 * u)), color, stroke)
+    elif kind == "exit":
+        # Power symbol
+        _round_arc(draw, 8.0 * u, 8.6 * u, 4.7 * u, -48.0, 228.0, color, stroke)
+        _round_line(draw, ((8.0 * u, 2.6 * u), (8.0 * u, 7.6 * u)), color, stroke)
+    else:
+        r = 2.4 * u
+        draw.ellipse((8.0 * u - r, 8.0 * u - r, 8.0 * u + r, 8.0 * u + r), fill=color)
+
+    img = _composite_bg(img, background)
+    return img.resize((s, s), Image.Resampling.LANCZOS)
+
+
+@lru_cache(maxsize=128)
+def toggle_switch_image(
+    width: int,
+    height: int,
+    checked: bool,
+    *,
+    on_fill: str,
+    off_fill: str,
+    knob_fill: str,
+    off_outline: str | None = None,
+    background: str | None = None,
+) -> Image.Image:
+    """Render a 3x supersampled pill toggle switch."""
+    w = max(18, width)
+    h = max(10, height)
+    ss = 3
+    dw, dh = w * ss, h * ss
+    img = Image.new("RGBA", (dw, dh), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    track_fill = on_fill if checked else off_fill
+    outline = None if checked else off_outline
+    draw.rounded_rectangle(
+        (0, 0, dw - 1, dh - 1),
+        radius=dh // 2,
+        fill=track_fill,
+        outline=outline,
+        width=ss if outline else 0,
+    )
+    pad = max(ss * 2, round(dh * 0.15))
+    knob_d = max(ss * 4, dh - 2 * pad)
+    kx = (dw - pad - knob_d) if checked else pad
+    knob_outline = mix_color(off_fill, "#000000", 0.12) if (not checked and off_outline) else None
+    draw.ellipse(
+        (kx, pad, kx + knob_d - 1, pad + knob_d - 1),
+        fill=knob_fill,
+        outline=knob_outline,
+        width=max(1, ss // 2) if knob_outline else 0,
+    )
+    img = _composite_bg(img, background)
+    return img.resize((w, h), Image.Resampling.LANCZOS)
+
+
+@lru_cache(maxsize=128)
+def radio_indicator_image(
+    size: int,
+    selected: bool,
+    *,
+    accent: str,
+    border: str,
+    background: str | None = None,
+) -> Image.Image:
+    """Render a 3x supersampled radio indicator dot/ring."""
+    s = max(10, size)
+    ss = 3
+    dim = s * ss
+    img = Image.new("RGBA", (dim, dim), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    cx = cy = (dim - 1) / 2.0
+    r = dim * 0.36
+    stroke = max(2, round(dim * 0.11))
+    if selected:
+        draw.ellipse((cx - r, cy - r, cx + r, cy + r), outline=accent, width=stroke)
+        ir = dim * 0.19
+        draw.ellipse((cx - ir, cy - ir, cx + ir, cy + ir), fill=accent)
+    else:
+        draw.ellipse((cx - r, cy - r, cx + r, cy + r), outline=border, width=stroke)
+    img = _composite_bg(img, background)
+    return img.resize((s, s), Image.Resampling.LANCZOS)

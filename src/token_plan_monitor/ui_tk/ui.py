@@ -223,12 +223,7 @@ class MonitorUI:
             self._render_agents(self._agent_snapshot)
             self._render_metered(self._metered_state)
             self._tray_ready = False
-            icon = pystray.Icon(
-                "token-plan-monitor",
-                self._tray_icon_for("unconfigured", "none"),
-                APP_DISPLAY_TITLE,
-                menu=self._create_tray_menu(),
-            )
+            icon = self.tray_ctrl._build_tray_icon()
             with self._alert_lock:
                 self.icon = icon
             self._icon_key = ("unconfigured", "none")
@@ -298,7 +293,7 @@ class MonitorUI:
             latest_state = None
             latest_agent = None
             latest_metered = None
-            commands: list[str] = []
+            commands: list[tuple[str, Any]] = []
             while True:
                 try:
                     command, payload = self._events.get_nowait()
@@ -314,10 +309,13 @@ class MonitorUI:
                 elif command == "metered":
                     latest_metered = payload
                 elif command in {"display_change", "notify", "tray_ready"}:
-                    if command not in commands:
-                        commands.append(command)
+                    if not any(item[0] == command for item in commands):
+                        commands.append((command, payload))
+                elif command == "tray_menu":
+                    commands = [item for item in commands if item[0] != "tray_menu"]
+                    commands.append((command, payload))
                 else:
-                    commands.append(command)
+                    commands.append((command, payload))
             if latest_state is not None:
                 try:
                     self._render_state(latest_state)
@@ -335,10 +333,12 @@ class MonitorUI:
                     self._render_metered(latest_metered)
                 except Exception:
                     logger.exception("Failed to render latest metered state")
-            for command in commands:
+            for command, payload in commands:
                 try:
                     if command == "show":
                         self.show_popup()
+                    elif command == "tray_menu":
+                        self.tray_ctrl._show_tray_menu(payload)
                     elif command == "metered_details":
                         self.open_metered_details()
                     elif command == "history":
