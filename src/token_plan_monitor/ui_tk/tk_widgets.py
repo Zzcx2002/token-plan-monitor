@@ -8,7 +8,7 @@ from typing import Any
 
 from PIL import ImageTk
 
-from ..core.appearance import installed_fonts
+from ..core.appearance import installed_numeric_font
 from . import motion as motion_tk
 from .tk_icons import dot_image
 from .tk_surfaces import (
@@ -61,11 +61,11 @@ class QuotaRing(tk.Canvas):
 
     def _ensure_value_fonts(self) -> tuple[tkfont.Font, tkfont.Font]:
         if self._value_font is None or self._unit_font is None:
-            latin = installed_fonts(tkfont.families(self))[1]
+            numeric = installed_numeric_font(tkfont.families(self))
             v_px = max(10, round(self.diameter * 0.22))
             u_px = max(8, round(self.diameter * 0.145))
-            self._value_font = tkfont.Font(root=self, family=latin, size=-v_px, weight="bold")
-            self._unit_font = tkfont.Font(root=self, family=latin, size=-u_px, weight="bold")
+            self._value_font = tkfont.Font(root=self, family=numeric, size=-v_px, weight="bold")
+            self._unit_font = tkfont.Font(root=self, family=numeric, size=-u_px, weight="bold")
         return self._value_font, self._unit_font
 
     def resize(self, diameter: int, stroke: int) -> None:
@@ -132,8 +132,9 @@ class QuotaRing(tk.Canvas):
     def _on_anim_frame(self, val: float) -> None:
         if self._render_args is None:
             return
+        draw_val = round(val * 2.0) / 2.0 if self._animator.is_running else val
         track, color, end_color, threshold, show_ticks, show_tip, depleted_track, tick_color, threshold_color = self._render_args
-        self._paint(val, track, color, end_color=end_color, threshold=threshold,
+        self._paint(draw_val, track, color, end_color=end_color, threshold=threshold,
                     show_ticks=show_ticks, show_tip=show_tip, depleted_track=depleted_track,
                     tick_color=tick_color, threshold_color=threshold_color)
 
@@ -183,21 +184,35 @@ class RoundedPanel(tk.Frame):
                  outline: str | None = None, background: str, padding: int | tuple[int,int] = (16,14),
                  fill_key: str = "card", bg_key: str = "surface", shadow: bool | None = None):
         super().__init__(master, background=background, borderwidth=0, highlightthickness=0)
-        self.radius, self.fill, self.outline = round(radius*dpi_scale(master)), fill, None
+        scale = dpi_scale(master)
+        self.radius = round(radius * scale)
+        self.fill = fill
         self._fill_key = fill_key
         self._bg_key = bg_key
         self._shadow = (fill_key != "well_inset") if shadow is None else shadow
+        # Keep shadowed cards soft/borderless; honor explicit outline on flat surfaces.
+        self._explicit_outline = outline if not self._shadow else None
+        self.outline = self._explicit_outline
         self._image = None
         self._image_size = (0,0)
         self._redraw_after: str | None = None
         self._background = tk.Label(self, background=background, borderwidth=0, highlightthickness=0)
         self._background.place(x=0,y=0,relwidth=1,relheight=1)
         self.content = tk.Frame(self,background=fill,borderwidth=0,highlightthickness=0)
-        base_inset = 14 if self._shadow else 4
-        inset = max(round(base_inset*dpi_scale(master)),self.radius//2)
-        self.content.pack(fill="both",expand=True,padx=inset,pady=inset,
-                          ipadx=round((padding[0] if isinstance(padding,tuple) else padding)*dpi_scale(master)),
-                          ipady=round((padding[1] if isinstance(padding,tuple) else padding)*dpi_scale(master)))
+        pad_x_raw, pad_y_raw = padding if isinstance(padding, tuple) else (padding, padding)
+        pad_x = max(0, round(pad_x_raw * scale))
+        pad_y = max(0, round(pad_y_raw * scale))
+        # Physical shadow margins in tk_surfaces._render_rounded_direct: 7px sides/top, 9px bottom.
+        sh_x = 7 if self._shadow else 0
+        sh_top = 7 if self._shadow else 0
+        sh_bot = 9 if self._shadow else 0
+        min_edge = max(round(4 * scale), self.radius // 3)
+        outer_x = sh_x + max(pad_x, min_edge if pad_x == 0 else pad_x)
+        outer_top = sh_top + max(pad_y, min_edge if pad_y == 0 else pad_y)
+        outer_bot = sh_bot + max(pad_y, min_edge if pad_y == 0 else pad_y)
+        self._content_pad_x = outer_x
+        self._content_pad_y = (outer_top, outer_bot)
+        self.content.pack(fill="both", expand=True, padx=outer_x, pady=(outer_top, outer_bot))
         self.bind("<Configure>", self._schedule_redraw)
         self.bind("<Destroy>", self._on_destroy)
 
@@ -250,7 +265,7 @@ class RoundedPanel(tk.Frame):
         bg_key = getattr(self, "_bg_key", "surface")
         self.fill = colors.get(fill_key, colors["card"])
         bg = colors.get(bg_key, colors["surface"])
-        self.outline = None
+        self.outline = colors.get("border_subtle", colors["border"]) if getattr(self, "_explicit_outline", None) else None
         self.configure(background=bg)
         self._background.configure(background=bg)
         self.content.configure(background=self.fill)
@@ -266,6 +281,7 @@ class RoundedProgress(tk.Canvas):
     def __init__(self, master: tk.Misc, *, background: str, trough: str, height: int = 6):
         super().__init__(master,height=height,width=1,background=background,borderwidth=0,highlightthickness=0)
         self.trough,self.value,self.color,self.start_color = trough,0.0,"#007AFF","#55B2FF"
+        self._display_value = 0.0
         self.threshold: float | None = None
         self.show_ticks = True
         self.show_tip = True
@@ -273,6 +289,7 @@ class RoundedProgress(tk.Canvas):
         self.tick_color: str | None = None
         self.threshold_color: str | None = None
         self._image = None
+        self._image_item: int | None = None
         self._key = None
         self._has_value = False
         self._animator = motion_tk.ValueAnimator(
@@ -281,7 +298,8 @@ class RoundedProgress(tk.Canvas):
         self.bind("<Configure>",lambda event:self._redraw())
 
     def _on_anim_frame(self, val: float) -> None:
-        self.value = min(100.0, max(0.0, val))
+        clamped = min(100.0, max(0.0, val))
+        self._display_value = round(clamped * 2.0) / 2.0 if self._animator.is_running else clamped
         self._redraw()
 
     def set(self, value: float, color: str, start: str | None = None, *,
@@ -289,6 +307,7 @@ class RoundedProgress(tk.Canvas):
             show_tip: bool = True, depleted_trough: str | None = None,
             tick_color: str | None = None, threshold_color: str | None = None) -> None:
         target = min(100.0, max(0.0, float(value)))
+        self.value = target
         self.color,self.start_color = color,start or mix_color(color,"#FFFFFF",0.3)
         self.threshold = threshold
         self.show_ticks = show_ticks
@@ -315,21 +334,23 @@ class RoundedProgress(tk.Canvas):
         if not self.winfo_exists():
             return
         width,height = self.winfo_width(),self.winfo_height()
-        key = (width, height, self.value, self.color, self.start_color, self.trough,
+        key = (width, height, self._display_value, self.color, self.start_color, self.trough,
                self.threshold, self.show_ticks, self.show_tip, self.depleted_trough,
                self.tick_color, self.threshold_color)
         if min(width,height)<=1 or key==self._key:
             return
         self._key = key
         image = progress_bar_image(
-            width, height, self.value, self.trough, self.start_color, self.color,
+            width, height, self._display_value, self.trough, self.start_color, self.color,
             threshold=self.threshold, show_ticks=self.show_ticks, show_tip=self.show_tip,
             depleted_trough=self.depleted_trough, tick_color=self.tick_color,
             threshold_color=self.threshold_color,
         )
         self._image=ImageTk.PhotoImage(image, master=self)
-        self.delete("all")
-        self.create_image(0,0,image=self._image,anchor="nw")
+        if self._image_item is None:
+            self._image_item = self.create_image(0, 0, image=self._image, anchor="nw")
+        else:
+            self.itemconfigure(self._image_item, image=self._image)
 
 
 class HairlineSeam(tk.Frame):

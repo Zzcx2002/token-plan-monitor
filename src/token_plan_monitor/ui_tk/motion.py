@@ -16,7 +16,10 @@ from contextlib import contextmanager
 from math import cos, pi
 
 # Routine UI durations in milliseconds (aligned with macos/motion.py).
+DUR_TOOLTIP = 95
+DUR_HOVER = 100
 DUR_FAST = 120
+DUR_HOVER_EXIT = 140
 DUR_EXIT = 140
 DUR_PRESS = 140
 DUR_STANDARD = 180
@@ -61,10 +64,8 @@ def suppress_transitions() -> Iterator[None]:
         _SUPPRESS_DEPTH = max(0, _SUPPRESS_DEPTH - 1)
 
 
-def prefers_reduced_motion() -> bool:
-    """Return True when animations should degrade to immediate state changes."""
-    if _SUPPRESS_DEPTH > 0:
-        return True
+def _os_or_override_reduced_motion() -> bool:
+    """Check OS reduced-motion setting or test override (excluding transient suppress_transitions)."""
     if _REDUCED_MOTION_OVERRIDE is not None:
         return _REDUCED_MOTION_OVERRIDE
     if sys.platform != "win32":
@@ -79,6 +80,13 @@ def prefers_reduced_motion() -> bool:
     except (AttributeError, OSError, ctypes.ArgumentError):
         pass
     return False
+
+
+def prefers_reduced_motion() -> bool:
+    """Return True when animations should degrade to immediate state changes."""
+    if _SUPPRESS_DEPTH > 0:
+        return True
+    return _os_or_override_reduced_motion()
 
 
 def cubic_bezier(x1: float, y1: float, x2: float, y2: float) -> Callable[[float], float]:
@@ -131,6 +139,7 @@ def cubic_bezier(x1: float, y1: float, x2: float, y2: float) -> Callable[[float]
 
 
 ease_enter = cubic_bezier(0.22, 1.0, 0.36, 1.0)
+ease_exit = cubic_bezier(0.32, 0.72, 0.0, 1.0)
 ease_move = cubic_bezier(0.25, 1.0, 0.5, 1.0)
 ease_press = cubic_bezier(0.25, 0.46, 0.45, 0.94)
 ease_snap = cubic_bezier(0.18, 1.04, 0.32, 1.0)
@@ -284,7 +293,7 @@ class PulseDriver:
             self.on_phase = None
 
     def set_active(self, active: bool) -> None:
-        want = bool(active) and not self._destroyed and self.widget is not None and not prefers_reduced_motion()
+        want = bool(active) and not self._destroyed and self.widget is not None and not _os_or_override_reduced_motion()
         if want == self.active:
             return
         self.active = want
@@ -330,7 +339,7 @@ class PulseDriver:
             if self._last_emitted_phase != 0.0:
                 self._last_emitted_phase = 0.0
                 self.on_phase(0.0)
-            delay_ms = _PULSE_HIDDEN_POLL_MS
+            delay_ms = _PULSE_FRAME_MS if (_SUPPRESS_DEPTH > 0 and viewable) else _PULSE_HIDDEN_POLL_MS
         if not self.active or self._destroyed or self.widget is None:
             self._after_id = None
             return
@@ -437,4 +446,178 @@ def fade_in_window(
 
     start = max(0.0, min(1.0, float(start_alpha)))
     anim.snap(start)
+    anim.animate_to(1.0, duration_ms=duration_ms)
+
+
+class HoverPressDriver:
+    """Interruptible quantized hover/press driver for custom Canvas controls.
+
+    Press feedback applies immediately at 0ms on pointer down and eases back on
+    release; hover enters crisp (100ms) and exits softly (140ms). Intermediate
+    frames are quantized to keep PIL sprite caches hot.
+    """
+
+    def __init__(
+        self,
+        widget: tk.Misc,
+        on_change: Callable[[float, float], None],
+        *,
+        enter_ms: int = DUR_HOVER,
+        exit_ms: int = DUR_HOVER_EXIT,
+        release_ms: int = DUR_FAST,
+        steps: int = 8,
+    ) -> None:
+        self._widget: tk.Misc | None = widget
+        self._on_change: Callable[[float, float], None] | None = on_change
+        self._enter_ms = max(0, int(enter_ms))
+        self._exit_ms = max(0, int(exit_ms))
+        self._release_ms = max(0, int(release_ms))
+        self._steps = max(2, int(steps))
+        self.hover = 0.0
+        self.press = 0.0
+        self._last_emitted: tuple[float, float] = (0.0, 0.0)
+        self._hover_anim = ValueAnimator(
+            widget, self._on_hover_frame, duration_ms=self._enter_ms, easing=ease_enter, initial=0.0,
+        )
+        self._press_anim = ValueAnimator(
+            widget, self._on_press_frame, duration_ms=self._release_ms, easing=ease_press, initial=0.0,
+        )
+        try:
+            widget.bind("<Destroy>", self._on_destroy, add=True)
+        except tk.TclError:
+            pass
+
+    def _on_destroy(self, event: tk.Event) -> None:
+        if event.widget is self._widget:
+            self.stop()
+            self._widget = None
+            self._on_change = None
+
+    def _quantize(self, value: float) -> float:
+        clamped = max(0.0, min(1.0, float(value)))
+        return round(clamped * self._steps) / float(self._steps)
+
+    def _emit(self, *, force: bool = False) -> None:
+        if self._on_change is None:
+            return
+        pair = (self._quantize(self.hover), self._quantize(self.press))
+        if force or pair != self._last_emitted:
+            self._last_emitted = pair
+            self._on_change(pair[0], pair[1])
+
+    def _on_hover_frame(self, val: float) -> None:
+        self.hover = max(0.0, min(1.0, float(val)))
+        self._emit()
+
+    def _on_press_frame(self, val: float) -> None:
+        self.press = max(0.0, min(1.0, float(val)))
+        self._emit()
+
+    def set_hover(self, active: bool) -> None:
+        target = 1.0 if active else 0.0
+        self._hover_anim.easing = ease_enter if active else ease_exit
+        self._hover_anim.animate_to(target, duration_ms=self._enter_ms if active else self._exit_ms)
+
+    def set_pressed(self, active: bool) -> None:
+        if active:
+            # Tappable controls press at 0ms for immediate tactile confirmation.
+            self._press_anim.snap(1.0)
+        else:
+            self._press_anim.animate_to(0.0, duration_ms=self._release_ms)
+
+    def reset(self, hover: float = 0.0, press: float = 0.0) -> None:
+        """Stop timers and silently sync internal state without firing on_change."""
+        self._hover_anim.stop()
+        self._press_anim.stop()
+        self.hover = max(0.0, min(1.0, float(hover)))
+        self.press = max(0.0, min(1.0, float(press)))
+        self._hover_anim.current = self._hover_anim.target = self.hover
+        self._press_anim.current = self._press_anim.target = self.press
+        self._last_emitted = (self._quantize(self.hover), self._quantize(self.press))
+
+    def snap(self, hover: float = 0.0, press: float = 0.0) -> None:
+        self.reset(hover, press)
+        self._emit(force=True)
+
+    def stop(self) -> None:
+        self._hover_anim.stop()
+        self._press_anim.stop()
+
+
+def fade_in_overlay(
+    window: tk.Misc | None,
+    *,
+    duration_ms: int = DUR_HOVER,
+    start_alpha: float = 0.0,
+    offset_y: int = 0,
+    target_x: int | None = None,
+    target_y: int | None = None,
+) -> None:
+    """Fade (and optionally settle vertically) a non-glass overlay window.
+
+    Never call on ``glass=True`` acrylic windows because ``-alpha`` conflicts
+    with Win32 ``-transparentcolor`` layering. Preserves ``WS_EX_TOOLWINDOW``
+    when animating ``overrideredirect`` overlays.
+    """
+    if window is None:
+        return
+    try:
+        if not window.winfo_exists():
+            return
+    except tk.TclError:
+        return
+
+    use_slide = (
+        offset_y != 0
+        and target_x is not None
+        and target_y is not None
+    )
+    start = max(0.0, min(1.0, float(start_alpha)))
+    last_y: list[int | None] = [None]
+
+    def _apply_frame(progress: float) -> None:
+        try:
+            if not window.winfo_exists():
+                return
+            t = max(0.0, min(1.0, float(progress)))
+            alpha = start + (1.0 - start) * t
+            window.attributes("-alpha", max(0.0, min(1.0, alpha)))
+            if use_slide and target_x is not None and target_y is not None:
+                cur_y = target_y + round(offset_y * (1.0 - t))
+                if cur_y != last_y[0]:
+                    last_y[0] = cur_y
+                    window.geometry(f"+{target_x}+{cur_y}")
+            if t <= 0.0 or t >= 1.0:
+                try:
+                    override = getattr(window, "overrideredirect", None)
+                    if callable(override) and override():
+                        from .win32_effects import _preserve_toolwindow_style
+                        _preserve_toolwindow_style(window, 0)  # type: ignore[arg-type]
+                except Exception:
+                    pass
+        except tk.TclError:
+            pass
+
+    anim = getattr(window, "_motion_fade_anim", None)
+    if anim is None or anim._destroyed:
+        anim = ValueAnimator(
+            window,
+            _apply_frame,
+            duration_ms=duration_ms,
+            easing=ease_enter,
+            initial=0.0,
+        )
+        window._motion_fade_anim = anim
+    else:
+        anim.stop()
+        anim.on_frame = _apply_frame
+        anim.duration_ms = max(0, int(duration_ms))
+        anim.easing = ease_enter
+        anim.current = anim.target = 0.0
+
+    if prefers_reduced_motion() or duration_ms <= 0:
+        anim.snap(1.0)
+        return
+
+    anim.snap(0.0)
     anim.animate_to(1.0, duration_ms=duration_ms)

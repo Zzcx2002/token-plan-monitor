@@ -21,6 +21,7 @@ from .tk_ttk_styles import (
     configure_checkbuttons,
     configure_combobox,
     configure_rounded_buttons,
+    configure_scrollbars,
     recolor_combobox_popdown,
 )
 from .win32_effects import (
@@ -41,10 +42,13 @@ class ThemeController(UiController):
         self._configure_button_styles(style)
         configure_rounded_buttons(style, self.theme)
         configure_checkbuttons(style, self.theme)
+        configure_scrollbars(style, self.theme)
         self._configure_ring_styles(style)
         self._configure_input_styles(style)
 
     def _configure_base_styles(self, style: ttk.Style) -> None:
+        numeric_font = getattr(self, "numeric_font", self.latin_font)
+        mono_font = getattr(self, "mono_font", "Consolas")
         style.configure(
             ".",
             font=(self.font_family, 10),
@@ -61,7 +65,9 @@ class ThemeController(UiController):
         )
         style.configure("TLabel", background=self.colors["surface"], foreground=self.colors["text"])
         style.configure("Card.TLabel", background=self.colors["card"], foreground=self.colors["text"])
-        style.configure("Title.TLabel", font=(self.font_family, 15, "bold"), foreground=self.colors["text"])
+        style.configure("Mono.TLabel", font=(mono_font, 9), background=self.colors["surface"], foreground=self.colors["text"])
+        style.configure("CardMono.TLabel", font=(mono_font, 9), background=self.colors["card"], foreground=self.colors["text"])
+        style.configure("Title.TLabel", font=(self.font_family, 14, "bold"), foreground=self.colors["text"])
         style.configure(
             "Group.TLabel",
             font=(self.font_family, 11, "bold"),
@@ -82,10 +88,11 @@ class ThemeController(UiController):
         style.configure("Well.TFrame", background=self.colors.get("well_inset", self.colors["surface"]), borderwidth=0, relief="flat")
         style.configure("Well.TLabel", background=self.colors.get("well_inset", self.colors["surface"]), foreground=self.colors["text"])
         style.configure("WellMuted.TLabel", font=(self.font_family, 9), background=self.colors.get("well_inset", self.colors["surface"]), foreground=self.colors["muted"])
-        style.configure("MetricKPI.TLabel", font=(self.latin_font, 14, "bold"), background=self.colors["card"], foreground=self.colors["text"])
-        style.configure("MetricKPIOk.TLabel", font=(self.latin_font, 14, "bold"), background=self.colors["card"], foreground=self.colors["success"])
-        style.configure("MetricKPIWarning.TLabel", font=(self.latin_font, 14, "bold"), background=self.colors["card"], foreground=self.colors["warning"])
-        style.configure("MetricKPIError.TLabel", font=(self.latin_font, 14, "bold"), background=self.colors["card"], foreground=self.colors["error"])
+        style.configure("MetricKPI.TLabel", font=(numeric_font, 15, "bold"), background=self.colors["card"], foreground=self.colors["text"])
+        style.configure("MetricKPIOk.TLabel", font=(numeric_font, 15, "bold"), background=self.colors["card"], foreground=self.colors["success"])
+        style.configure("MetricKPIWarning.TLabel", font=(numeric_font, 15, "bold"), background=self.colors["card"], foreground=self.colors["warning"])
+        style.configure("MetricKPIError.TLabel", font=(numeric_font, 15, "bold"), background=self.colors["card"], foreground=self.colors["error"])
+        style.configure("CardNumeric.TLabel", font=(numeric_font, 11, "bold"), background=self.colors["card"], foreground=self.colors["text"])
         style.configure("CardWarning.TLabel", background=self.colors["card"], foreground=self.colors["warning"])
         style.configure("CardSuccess.TLabel", background=self.colors["card"], foreground=self.colors["success"])
         style.configure("CardSubagent.TLabel", background=self.colors["card"], foreground=self.colors["subagent"])
@@ -98,19 +105,19 @@ class ThemeController(UiController):
         style.configure("Warning.TLabel", foreground=self.colors["warning"])
         style.configure(
             "Remaining.TLabel",
-            font=(self.latin_font, 18, "bold"),
+            font=(numeric_font, 18, "bold"),
             background=self.colors["card"],
             foreground=self.colors["text"],
         )
         style.configure(
             "WarningRemaining.TLabel",
-            font=(self.latin_font, 18, "bold"),
+            font=(numeric_font, 18, "bold"),
             background=self.colors["card"],
             foreground=self.colors["warning"],
         )
         style.configure(
             "ErrorRemaining.TLabel",
-            font=(self.latin_font, 18, "bold"),
+            font=(numeric_font, 18, "bold"),
             background=self.colors["card"],
             foreground=self.colors["error"],
         )
@@ -143,53 +150,59 @@ class ThemeController(UiController):
             background=self.colors["surface"],
             foreground=self.colors["text"],
         )
-        style.configure(
-            "Primary.TButton",
-            font=(self.font_family, 9, "bold"),
-            foreground=self.colors["button_text"],
-            background=self.colors["accent"],
-            focuscolor=self.colors["accent"],
-        )
-        style.map(
-            "Primary.TButton",
-            background=[
-                ("disabled", self.colors["button_disabled"]),
-                ("pressed", self.colors["accent_active"]),
-                ("active", self.colors["accent_active"]),
-            ],
-            foreground=[("disabled", self.colors["muted"])],
-        )
-        style.configure(
-            "Secondary.TButton",
-            background=self.colors["card"],
-            foreground=self.colors["text"],
-            bordercolor=self.colors["border"],
-            borderwidth=0,
-        )
-        style.map(
-            "Secondary.TButton",
-            background=[("pressed", self.colors["pressed"]), ("active", self.colors["hover"])],
-        )
+        for primary_name in ("Primary.TButton", "CardPrimary.TButton"):
+            style.configure(
+                primary_name,
+                font=(self.font_family, 10, "bold"),
+                foreground=self.colors["button_text"],
+                background=self.colors["accent"],
+                focuscolor=self.colors["accent"],
+            )
+            style.map(
+                primary_name,
+                background=[
+                    ("disabled", self.colors["button_disabled"]),
+                    ("pressed", self.colors["accent_active"]),
+                    ("active", self.colors["accent_active"]),
+                ],
+                foreground=[("disabled", self.colors["muted"])],
+            )
+        for secondary_name in ("Secondary.TButton", "CardSecondary.TButton"):
+            style.configure(
+                secondary_name,
+                font=(self.font_family, 10),
+                background=self.colors["card"],
+                foreground=self.colors["text"],
+                bordercolor=self.colors["border"],
+                borderwidth=0,
+            )
+            style.map(
+                secondary_name,
+                background=[("pressed", self.colors["pressed"]), ("active", self.colors["hover"])],
+            )
 
     def _configure_input_styles(self, style: ttk.Style) -> None:
         field_bg = self.colors.get("field", self.colors["card"])
         field_outline = self.colors.get("field_outline", self.colors["muted"])
-        style.configure(
-            "TEntry",
-            fieldbackground=field_bg,
-            padding=self.px(9),
-            bordercolor=field_outline,
-            lightcolor=field_outline,
-            darkcolor=field_outline,
-            foreground=self.colors["text"],
-            insertcolor=self.colors["text"],
-        )
-        style.map(
-            "TEntry",
-            bordercolor=[("focus", self.colors["accent"])],
-            lightcolor=[("focus", self.colors["accent"])],
-            darkcolor=[("focus", self.colors["accent"])],
-        )
+        mono_font = getattr(self, "mono_font", "Consolas")
+        for entry_style, entry_font in (("TEntry", (self.font_family, 10)), ("Mono.TEntry", (mono_font, 10))):
+            style.configure(
+                entry_style,
+                font=entry_font,
+                fieldbackground=field_bg,
+                padding=self.px(9),
+                bordercolor=field_outline,
+                lightcolor=field_outline,
+                darkcolor=field_outline,
+                foreground=self.colors["text"],
+                insertcolor=self.colors["text"],
+            )
+            style.map(
+                entry_style,
+                bordercolor=[("focus", self.colors["accent"])],
+                lightcolor=[("focus", self.colors["accent"])],
+                darkcolor=[("focus", self.colors["accent"])],
+            )
         style.configure("TCombobox", padding=(self.px(6), self.px(7)))
         configure_combobox(style, self.theme)
 
@@ -234,22 +247,28 @@ class ThemeController(UiController):
 
     def _configure_ring_styles(self, style: ttk.Style) -> None:
         sizes = RING_DETAIL_FONTS
-        style.configure("RingDetail.Title.TLabel", font=(self.font_family, -self.px(sizes.title), "bold"))
-        style.configure("RingDetail.Section.TLabel", font=(self.font_family, -self.px(sizes.period)))
+        numeric_font = getattr(self, "numeric_font", self.latin_font)
+        style.configure("RingDetail.Title.TLabel", font=(self.font_family, 14, "bold"))
+        style.configure("RingDetail.Section.TLabel", font=(self.font_family, 10, "bold"))
         for label in ("Muted", "Error", "Warning", "CardMuted", "CardWarning", "CardError"):
-            style.configure(f"RingDetail.{label}.TLabel", font=(self.font_family, -self.px(sizes.caption)))
+            style.configure(f"RingDetail.{label}.TLabel", font=(self.font_family, 9))
         for label in ("Remaining", "WarningRemaining", "ErrorRemaining"):
-            style.configure(f"RingDetail.{label}.TLabel", font=(self.latin_font, -self.px(sizes.value), "bold"))
-        for button, size in (
-            ("RingDetail.Primary", sizes.action),
-            ("RingDetail.Secondary", sizes.action),
-            ("RingCard.Primary", RING_CARD_FONTS.action),
-        ):
-            style.configure(
-                f"{button}.TButton",
-                font=(self.font_family, -self.px(size)),
-                padding=(self.px(10), self.px(4)),
-            )
+            style.configure(f"RingDetail.{label}.TLabel", font=(numeric_font, 18, "bold"))
+        style.configure(
+            "RingDetail.Primary.TButton",
+            font=(self.font_family, 10, "bold"),
+            padding=(self.px(12), self.px(6)),
+        )
+        style.configure(
+            "RingDetail.Secondary.TButton",
+            font=(self.font_family, 10),
+            padding=(self.px(12), self.px(6)),
+        )
+        style.configure(
+            "RingCard.Primary.TButton",
+            font=(self.font_family, -self.px(RING_CARD_FONTS.action)),
+            padding=(self.px(10), self.px(4)),
+        )
 
     def _set_theme(self, mode: str, *, persist: bool = False) -> None:
         preferences = AppearancePreferences(mode, self.quota_style)

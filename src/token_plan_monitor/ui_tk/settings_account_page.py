@@ -31,14 +31,14 @@ def build_account_page(dialog: Any, provider: str) -> None:
             local_card,
             text=spec.credential_note,
             style="CardMuted.TLabel",
-            wraplength=app.px(430),
+            wraplength=app.px(440),
             justify="left",
         ).grid(row=1, column=0, sticky="w")
         guidance = ttk.Label(
             local_card,
             text=spec.help_text,
             style="CardMuted.TLabel",
-            wraplength=app.px(430),
+            wraplength=app.px(440),
             justify="left",
         )
 
@@ -47,16 +47,16 @@ def build_account_page(dialog: Any, provider: str) -> None:
                 guidance.grid_remove()
                 help_button.configure(text="查看工作原理与边界")
             else:
-                guidance.grid(row=3, column=0, sticky="w", pady=(4, 0))
+                guidance.grid(row=3, column=0, sticky="w", pady=(app.px(4), 0))
                 help_button.configure(text="收起说明")
 
         help_button = ttk.Button(
             local_card,
             text="查看工作原理与边界",
-            style="Secondary.TButton",
+            style="CardSecondary.TButton",
             command=toggle_local_help,
         )
-        help_button.grid(row=2, column=0, sticky="w", pady=(6, 0))
+        help_button.grid(row=2, column=0, sticky="w", pady=(app.px(6), 0))
         return
 
     credentials = dialog._panel("account", "账号凭据")
@@ -64,13 +64,13 @@ def build_account_page(dialog: Any, provider: str) -> None:
         credentials,
         text=spec.credential_note.format(store=app.storage.credential_store_name),
         style="CardMuted.TLabel",
-        wraplength=app.px(430),
+        wraplength=app.px(440),
     ).grid(row=1, column=0, sticky="w")
     guidance = ttk.Label(
         credentials,
         text=spec.help_text,
         style="CardMuted.TLabel",
-        wraplength=app.px(430),
+        wraplength=app.px(440),
         justify="left",
     )
 
@@ -79,17 +79,17 @@ def build_account_page(dialog: Any, provider: str) -> None:
             guidance.grid_remove()
             help_button.configure(text="如何获取 AK/SK")
         else:
-            guidance.grid(row=3, column=0, sticky="w", pady=(4, 0))
+            guidance.grid(row=3, column=0, sticky="w", pady=(app.px(4), 0))
             help_button.configure(text="收起获取说明")
 
     help_button = ttk.Button(
-        credentials, text="如何获取 AK/SK", style="Secondary.TButton", command=toggle_help
+        credentials, text="如何获取 AK/SK", style="CardSecondary.TButton", command=toggle_help
     )
-    help_button.grid(row=2, column=0, sticky="w", pady=(6, 0))
+    help_button.grid(row=2, column=0, sticky="w", pady=(app.px(6), 0))
     ak = dialog.existing.access_key_id if dialog.existing else ""
     region = dialog.settings.region if dialog.settings.provider == provider else spec.default_region
     ak, secret, region = dialog.account_drafts.get(provider, (ak, "", region))
-    dialog._entry(credentials, "access_key", spec.access_key_label, ak, 4)
+    dialog._entry(credentials, "access_key", spec.access_key_label, ak, 4, style="Mono.TEntry")
     hint = "沿用原 AK 时可留空" if dialog.existing else "必填"
-    dialog._entry(credentials, "secret_key", f"{spec.secret_key_label}（{hint}）", secret, 7, secret=True)
-    dialog._entry(credentials, "region", "地域（Region）", region, 10)
+    dialog._entry(credentials, "secret_key", f"{spec.secret_key_label}（{hint}）", secret, 7, secret=True, style="Mono.TEntry")
+    dialog._entry(credentials, "region", "地域（Region）", region, 10, style="Mono.TEntry")

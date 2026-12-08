@@ -75,6 +75,10 @@ class AgentIslandWindow:
         self._action_rects: dict[str, tuple[float, float, float, float]] = {}
         self._footer_action_meta: dict[str, tuple[Any, ...]] = {}
         self._hover_action: str | None = None
+        self._press_action: str | None = None
+        self._footer_last_action: str | None = None
+        self._footer_hover_t = 0.0
+        self._footer_press_t = 0.0
         self._photo: ImageTk.PhotoImage | None = None
         self._hover_pill_photo: ImageTk.PhotoImage | None = None
         self._pill_images: list[ImageTk.PhotoImage] = []
@@ -92,6 +96,9 @@ class AgentIslandWindow:
         self._morph_progress = self._morph_from_val = self._morph_to_val = 0.0
         self._morph_from_radius = float(init_rad)
         self._pulse_phase = self._snap_strength = self._badge_flash = 0.0
+        self._snap_indicator_t = 0.0
+        self._snap_indicator_strength = 0.0
+        self._snap_indicator_dirty = False
         self._pulse_dots: list[tuple[int, str] | tuple[int, str, str]] = []
         self._wave_bars: list[tuple[int, float, float, float, int]] = []
         self._elapsed_items: list[tuple[int, datetime | None, str]] = []
@@ -121,7 +128,9 @@ class AgentIslandWindow:
 
         self._morph_anim = motion_tk.ValueAnimator(self.canvas, self._on_morph_frame, duration_ms=motion_tk.DUR_STANDARD, easing=motion_tk.ease_move, initial=0.0)
         self._snap_anim = motion_tk.ValueAnimator(self.canvas, self._on_snap_frame, duration_ms=160, easing=motion_tk.ease_snap, initial=1.0)
+        self._snap_indicator_anim = motion_tk.ValueAnimator(self.canvas, self._on_snap_indicator_frame, duration_ms=120, easing=motion_tk.ease_enter, initial=0.0)
         self._badge_flash_anim = motion_tk.ValueAnimator(self.canvas, self._on_badge_flash_frame, duration_ms=220, easing=motion_tk.ease_enter, initial=0.0)
+        self._footer_driver = motion_tk.HoverPressDriver(self.canvas, self._on_footer_motion_frame)
         self._pulse = motion_tk.PulseDriver(self.canvas, self._on_pulse_frame)
 
     def _work_area_at(self, x: int, y: int) -> tuple[tuple[int, int, int, int], bool]:
@@ -149,6 +158,10 @@ class AgentIslandWindow:
         self.window.configure(background=colors["surface"])
         self.window._material_surface = colors["surface"]
         self.window._rounded_region_key = None
+        self._reset_footer_driver(
+            1.0 if self._hover_action else 0.0,
+            1.0 if getattr(self, "_press_action", None) else 0.0,
+        )
         if self._visible:
             self._redraw()
             radius = round((ISLAND_EXPANDED_RADIUS if self._expanded else ISLAND_COMPACT_RADIUS) * self.scale)
@@ -224,6 +237,48 @@ class AgentIslandWindow:
         self._badge_flash = 0.0 if not self._badge_flash_anim.is_running else q
         if self._visible and not self._closed and not self._morph_anim.is_running:
             self._redraw()
+
+    def _on_snap_indicator_frame(self, value: float) -> None:
+        q = round(max(0.0, min(1.0, float(value))) * 8.0) / 8.0
+        dirty = getattr(self, "_snap_indicator_dirty", False)
+        self._snap_indicator_dirty = False
+        anim = getattr(self, "_snap_indicator_anim", None)
+        running = anim is not None and anim.is_running
+        if not dirty and running and abs(q - getattr(self, "_snap_indicator_t", 0.0)) < 0.06:
+            return
+        self._snap_indicator_t = max(0.0, min(1.0, float(value))) if not running else q
+        if not running and self._snap_indicator_t <= 0.01:
+            self._snap_indicator_strength = 0.0
+        if self._visible and not self._closed and not self._morph_anim.is_running:
+            self._redraw()
+
+    def _set_snap_indicator(self, engaged: bool) -> None:
+        target = 1.0 if engaged else 0.0
+        anim = getattr(self, "_snap_indicator_anim", None)
+        if anim is None:
+            self._snap_indicator_t = target
+            if self._visible and not self._closed:
+                self._redraw()
+            return
+        anim.easing = motion_tk.ease_enter if engaged else motion_tk.ease_exit
+        self._snap_indicator_dirty = True
+        if motion_tk.prefers_reduced_motion():
+            anim.snap(target)
+        else:
+            anim.animate_to(target, duration_ms=120)
+
+    def _reset_footer_driver(self, hover: float = 0.0, press: float = 0.0) -> None:
+        driver = getattr(self, "_footer_driver", None)
+        if driver is not None:
+            driver.reset(hover, press)
+        self._footer_hover_t = hover
+        self._footer_press_t = press
+
+    def _on_footer_motion_frame(self, hover_t: float, press_t: float) -> None:
+        self._footer_hover_t = hover_t
+        self._footer_press_t = press_t
+        if self._expanded and self._visible and not self._closed:
+            _r.update_footer_hover(self)
 
     def _on_pulse_frame(self, phase: float) -> None:
         self._pulse_phase = phase
@@ -311,6 +366,14 @@ class AgentIslandWindow:
         self.window._rounded_radius = getattr(self.window, "_rounded_radius", prev_r)
         self._expanded = expanded
         self._hover_action = None
+        self._press_action = None
+        self._footer_last_action = None
+        self._reset_footer_driver()
+        try:
+            if hasattr(self.canvas, "configure"):
+                self.canvas.configure(cursor="")
+        except tk.TclError:
+            pass
         target = _r.compute_target_geometry(self)
         self._begin_morph((target[0], target[1]) if target is not None else None, animate=self._visible)
 
@@ -394,8 +457,15 @@ class AgentIslandWindow:
 
     def _reset_snap_state(self) -> None:
         self._snap_anim.stop()
+        ind_anim = getattr(self, "_snap_indicator_anim", None)
+        if ind_anim is not None:
+            ind_anim.stop()
+            ind_anim.current = ind_anim.target = 0.0
         self._snap_from_pos = self._snap_to_pos = self._snap_eval = self._press_snap_target = None
         self._snap_engaged, self._snap_strength = False, 0.0
+        self._snap_indicator_t = 0.0
+        self._snap_indicator_strength = 0.0
+        self._snap_indicator_dirty = False
 
     def _stop_runtime(self) -> None:
         self._cancel_hover_timers()
@@ -403,6 +473,15 @@ class AgentIslandWindow:
         self._pulse.set_active(False)
         self._reset_snap_state()
         self._badge_flash_anim.stop()
+        self._hover_action = None
+        self._press_action = None
+        self._footer_last_action = None
+        self._reset_footer_driver()
+        try:
+            if hasattr(self.canvas, "configure"):
+                self.canvas.configure(cursor="")
+        except tk.TclError:
+            pass
 
     def hide(self) -> None:
         was_visible = self._visible
@@ -484,11 +563,24 @@ class AgentIslandWindow:
             self._hover_enter_after = self.root.after(180, self._hover_expand)
 
     def _on_leave(self, _event: tk.Event) -> None:
-        if self._hover_action is not None:
+        had_footer = self._hover_action is not None or getattr(self, "_press_action", None) is not None
+        if had_footer:
             self._hover_action = None
-            self.canvas.configure(cursor="")
+            self._press_action = None
+            try:
+                if hasattr(self.canvas, "configure"):
+                    self.canvas.configure(cursor="")
+            except tk.TclError:
+                pass
             if self._expanded:
-                _r.update_footer_hover(self)
+                driver = getattr(self, "_footer_driver", None)
+                if driver is not None:
+                    driver.set_pressed(False)
+                    driver.set_hover(False)
+                else:
+                    _r.update_footer_hover(self)
+            else:
+                self._reset_footer_driver()
         self._cancel_after(self.root, "_hover_enter_after")
         if not self._dragged and self._expanded and not self._pinned and self._hover_leave_after is None:
             self._hover_leave_after = self.root.after(260, self._hover_collapse)
@@ -498,15 +590,32 @@ class AgentIslandWindow:
 
     def _on_motion(self, event: tk.Event) -> None:
         if not self._expanded:
-            if self._hover_action is not None:
+            if self._hover_action is not None or getattr(self, "_press_action", None) is not None:
                 self._hover_action = None
-                self.canvas.configure(cursor="")
+                self._press_action = None
+                self._footer_last_action = None
+                self._reset_footer_driver()
+                try:
+                    if hasattr(self.canvas, "configure"):
+                        self.canvas.configure(cursor="")
+                except tk.TclError:
+                    pass
             return
         hovered = self._hit_action(event.x, event.y)
         if hovered != self._hover_action:
             self._hover_action = hovered
             self.canvas.configure(cursor="hand2" if hovered else "")
-            _r.update_footer_hover(self)
+            driver = getattr(self, "_footer_driver", None)
+            if driver is not None:
+                if hovered is not None:
+                    self._footer_last_action = hovered
+                    if not motion_tk.prefers_reduced_motion():
+                        driver.snap(0.25, 1.0 if getattr(self, "_press_action", None) == hovered else 0.0)
+                    driver.set_hover(True)
+                else:
+                    driver.set_hover(False)
+            else:
+                _r.update_footer_hover(self)
 
     def _hover_expand(self) -> None:
         self._hover_enter_after = None
@@ -523,6 +632,18 @@ class AgentIslandWindow:
         self._press_snap_target = self._snap_to_pos
         self._snap_anim.stop()
         self._snap_from_pos = self._snap_to_pos = None
+        ex, ey = getattr(event, "x", None), getattr(event, "y", None)
+        if self._expanded and ex is not None and ey is not None:
+            hit = self._hit_action(ex, ey)
+            if hit is not None:
+                self._press_action = hit
+                self._hover_action = hit
+                self._footer_last_action = hit
+                driver = getattr(self, "_footer_driver", None)
+                if driver is not None:
+                    driver.set_pressed(True)
+                else:
+                    _r.update_footer_hover(self)
         self._drag_press = (event.x_root, event.y_root, self.window.winfo_x(), self.window.winfo_y())
         self._dragged = False
 
@@ -536,6 +657,24 @@ class AgentIslandWindow:
         if not self._dragged:
             self._dragged = True
             self._press_snap_target = None
+            had_footer = (
+                self._hover_action is not None
+                or getattr(self, "_press_action", None) is not None
+            )
+            if had_footer:
+                self._hover_action = None
+                self._press_action = None
+                try:
+                    if hasattr(self.canvas, "configure"):
+                        self.canvas.configure(cursor="")
+                except tk.TclError:
+                    pass
+                driver = getattr(self, "_footer_driver", None)
+                if driver is not None:
+                    driver.set_pressed(False)
+                    driver.set_hover(False)
+                elif self._expanded:
+                    _r.update_footer_hover(self)
             self._cancel_hover_timers()
             self._snap_anim.stop()
             self._snap_from_pos = self._snap_to_pos = None
@@ -548,11 +687,13 @@ class AgentIslandWindow:
         )
         prev_engaged = self._snap_engaged
         self._snap_engaged, self._snap_strength, self._snap_eval = ev.engaged, ev.strength, ev
+        if ev.engaged:
+            self._snap_indicator_strength = max(0.35, ev.strength)
         self._anchor_cx = self._anchor_top = None
         self._current_pos = (ev.display_x, ev.display_y)
         self._set_window_geometry(f"+{ev.display_x}+{ev.display_y}")
         if ev.engaged != prev_engaged:
-            self._redraw()
+            self._set_snap_indicator(ev.engaged)
 
     def _on_release(self, event: tk.Event) -> None:
         was_dragged, snap_ev = self._dragged, self._snap_eval
@@ -560,15 +701,19 @@ class AgentIslandWindow:
         was_snapped = self._snap_engaged and snap_ev is not None and snap_ev.engaged
         self._drag_press = self._snap_eval = self._press_snap_target = None
         self._dragged = False
+        if getattr(self, "_press_action", None) is not None:
+            self._press_action = None
+            self._reset_footer_driver()
         if was_dragged:
             w, h = self._current_size
             compact_w, compact_h = self._last_compact_size
             if was_snapped and snap_ev is not None:
                 start_pos = self._current_pos or (self.window.winfo_x(), self.window.winfo_y())
+                self._snap_indicator_strength = max(0.35, snap_ev.strength)
                 self._snap_engaged, self._snap_strength = False, 0.0
                 save_pos = self._commit_snap_position(snap_ev)
                 self._snap_from_pos, self._snap_to_pos = start_pos, (snap_ev.dock_x, snap_ev.dock_y)
-                self._redraw()
+                self._set_snap_indicator(False)
                 self._glide_to(snap_ev.dock_x, snap_ev.dock_y)
                 self.on_save_position(*save_pos)
                 return

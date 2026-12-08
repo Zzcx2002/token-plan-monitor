@@ -16,7 +16,12 @@ import pystray
 
 from ..agent.activity import AgentActivitySnapshot
 from ..agent.monitor import AgentActivityMonitor
-from ..core.appearance import installed_fonts, resolve_theme
+from ..core.appearance import (
+    installed_fonts,
+    installed_mono_font,
+    installed_numeric_font,
+    resolve_theme,
+)
 from ..core.model_catalog import fetch_model_ids
 from ..core.models import APP_DISPLAY_TITLE, MonitorViewState
 from ..core.monitor import UsageMonitor
@@ -133,7 +138,10 @@ class MonitorUI:
 
         self.root = tk.Tk()
         self.root.report_callback_exception = self._report_callback_exception
-        self.font_family, self.latin_font = installed_fonts(tkfont.families(self.root))
+        families = tkfont.families(self.root)
+        self.font_family, self.latin_font = installed_fonts(families)
+        self.numeric_font = installed_numeric_font(families)
+        self.mono_font = installed_mono_font(families)
         self.root.option_add("*Font", (self.font_family, 10))
         self.root.withdraw()
         self.root.title(APP_DISPLAY_TITLE)

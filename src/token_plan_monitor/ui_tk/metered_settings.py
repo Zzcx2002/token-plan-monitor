@@ -100,25 +100,60 @@ class MeteredSettingsPanel:
             outline=app.colors["border"], background=app.colors["surface"],
             padding=(12, 10),
         )
-        outer.pack(fill="x", pady=(0, 10))
+        outer.pack(fill="x", pady=(0, app.px(10)))
         frame = outer.content
         frame.columnconfigure(0, weight=1)
         ttk.Label(frame, text=title, style="Section.TLabel").grid(
-            row=0, column=0, columnspan=2, sticky="w", pady=(0, 10),
+            row=0, column=0, columnspan=2, sticky="w", pady=(0, app.px(10)),
         )
         return frame
 
     def _entry(
-        self, frame: tk.Misc, key: str, title: str, value: str, row: int, *, secret: bool = False
+        self,
+        frame: tk.Misc,
+        key: str,
+        title: str,
+        value: str,
+        row: int,
+        *,
+        secret: bool = False,
+        style: str = "TEntry",
     ) -> ttk.Entry:
         ttk.Label(frame, text=title, style="Card.TLabel").grid(
-            row=row, column=0, columnspan=2, sticky="w", pady=(6, 4),
+            row=row, column=0, columnspan=2, sticky="w", pady=(self.app.px(6), self.app.px(4)),
         )
-        field = ttk.Entry(frame, width=28, show="•" if secret else "")
+        field = ttk.Entry(frame, width=28, show="•" if secret else "", style=style)
         field.insert(0, value)
         field.grid(row=row + 1, column=0, columnspan=2, sticky="ew")
         self.entries[key] = field
-        self.errors[key] = ttk.Label(frame, style="FieldError.TLabel", wraplength=self.app.px(420))
+        self.errors[key] = ttk.Label(frame, style="FieldError.TLabel", wraplength=self.app.px(440))
+        self.dialog.entries[key] = field
+        self.dialog.errors[key] = self.errors[key]
+        return field
+
+    def _grid_entry(
+        self,
+        grid_frame: tk.Misc,
+        key: str,
+        title: str,
+        value: str,
+        row: int,
+        col: int,
+        *,
+        style: str = "Mono.TEntry",
+    ) -> ttk.Entry:
+        pad_x = (0, self.app.px(8)) if col == 0 else (0, 0)
+        ttk.Label(grid_frame, text=title, style="Card.TLabel").grid(
+            row=row, column=col, sticky="w", padx=pad_x, pady=(self.app.px(6), self.app.px(4)),
+        )
+        field = ttk.Entry(grid_frame, width=14, style=style)
+        field.insert(0, value)
+        field.grid(row=row + 1, column=col, sticky="ew", padx=pad_x)
+        self.entries[key] = field
+        self.errors[key] = ttk.Label(
+            grid_frame, style="FieldError.TLabel", wraplength=self.app.px(200),
+        )
+        self.errors[key]._wrap_to_parent = False
         self.dialog.entries[key] = field
         self.dialog.errors[key] = self.errors[key]
         return field
@@ -131,11 +166,12 @@ class MeteredSettingsPanel:
         provider: str,
         spec,
     ) -> None:
+        px = self.app.px
         frame = self._panel("按量 API 账号")
         row = 1
         if accounts:
             ttk.Label(frame, text="已配置账号", style="Card.TLabel").grid(
-                row=row, column=0, columnspan=2, sticky="w", pady=(2, 4),
+                row=row, column=0, columnspan=2, sticky="w", pady=(px(2), px(4)),
             )
             titles = [f"{a.label}（{get_metered_provider(a.provider).short_label}）" for a in accounts]
             self._acct_ids = [a.account_id for a in accounts]
@@ -143,7 +179,7 @@ class MeteredSettingsPanel:
             combo = ttk.Combobox(frame, state="readonly", values=titles, textvariable=self.account_var)
             idx = self._acct_ids.index(current.account_id) if current is not None else 0
             combo.current(idx)
-            combo.grid(row=row + 1, column=0, columnspan=2, sticky="ew", pady=(0, 6))
+            combo.grid(row=row + 1, column=0, columnspan=2, sticky="ew", pady=(0, px(6)))
             combo.bind("<<ComboboxSelected>>", self._on_account_selected)
             self.account_combo = combo
             row += 2
@@ -152,24 +188,24 @@ class MeteredSettingsPanel:
             self.account_combo = None
 
         actions = ttk.Frame(frame, style="Card.TFrame")
-        actions.grid(row=row, column=0, columnspan=2, sticky="w", pady=(2, 8))
-        ttk.Button(actions, text="新增账号", style="Secondary.TButton", command=self._new_account).pack(
-            side="left", padx=(0, 6),
+        actions.grid(row=row, column=0, columnspan=2, sticky="w", pady=(px(2), px(8)))
+        ttk.Button(actions, text="新增账号", style="CardSecondary.TButton", command=self._new_account).pack(
+            side="left", padx=(0, px(6)),
         )
         self.test_button = ttk.Button(
-            actions, text="测试连接", style="Secondary.TButton", command=self._test_account,
+            actions, text="测试连接", style="CardSecondary.TButton", command=self._test_account,
             state="disabled" if getattr(self.app, "_metered_test_inflight", False) else "normal",
         )
-        self.test_button.pack(side="left", padx=(0, 6))
+        self.test_button.pack(side="left", padx=(0, px(6)))
         self.delete_button = ttk.Button(
-            actions, text="删除账号", style="Secondary.TButton", command=self._delete_account,
+            actions, text="删除账号", style="CardSecondary.TButton", command=self._delete_account,
             state="normal" if current is not None else "disabled",
         )
         self.delete_button.pack(side="left")
         row += 1
 
         ttk.Label(frame, text="服务商", style="Card.TLabel").grid(
-            row=row, column=0, columnspan=2, sticky="w", pady=(4, 4),
+            row=row, column=0, columnspan=2, sticky="w", pady=(px(4), px(4)),
         )
         self.provider_var = tk.StringVar(self.dialog.window)
         prov_combo = ttk.Combobox(
@@ -179,7 +215,7 @@ class MeteredSettingsPanel:
         )
         prov_ids = [s.id for s in METERED_PROVIDERS]
         prov_combo.current(prov_ids.index(provider))
-        prov_combo.grid(row=row + 1, column=0, columnspan=2, sticky="ew", pady=(0, 6))
+        prov_combo.grid(row=row + 1, column=0, columnspan=2, sticky="ew", pady=(0, px(6)))
         prov_combo.bind("<<ComboboxSelected>>", self._on_provider_selected)
         self.provider_combo = prov_combo
         row += 2
@@ -213,10 +249,12 @@ class MeteredSettingsPanel:
         self.enabled_var = tk.BooleanVar(self.dialog.window, acct_enabled_val)
         ttk.Checkbutton(
             frame, text="启用此按量账号监控", variable=self.enabled_var, style="Card.TCheckbutton",
-        ).grid(row=row, column=0, columnspan=2, sticky="w", pady=(2, 4))
+        ).grid(row=row, column=0, columnspan=2, sticky="w", pady=(px(2), px(4)))
         row += 1
 
-        id_field = self._entry(frame, "m_id", "账号标识（仅小写字母/数字/-/_）", acct_id_val, row)
+        id_field = self._entry(
+            frame, "m_id", "账号标识（仅小写字母/数字/-/_）", acct_id_val, row, style="Mono.TEntry",
+        )
         if current is not None:
             id_field.configure(state="disabled")
         row += 3
@@ -233,7 +271,7 @@ class MeteredSettingsPanel:
                 variable=self.reuse_var,
                 style="Card.TCheckbutton",
                 command=self._on_reuse_toggled,
-            ).grid(row=row, column=0, columnspan=2, sticky="w", pady=(4, 4))
+            ).grid(row=row, column=0, columnspan=2, sticky="w", pady=(px(4), px(4)))
             row += 1
 
         if spec.auth_kind == "ak_sk":
@@ -243,9 +281,12 @@ class MeteredSettingsPanel:
                     existing_ak = self.app.storage.load_metered_secret(current.account_id, "access_key_id") or ""
                 except QueryError:
                     existing_ak = ""
-            self._entry(frame, "m_ak", "AccessKey ID", existing_ak, row)
+            self._entry(frame, "m_ak", "AccessKey ID", existing_ak, row, style="Mono.TEntry")
             row += 3
-            self._entry(frame, "m_sk", "Secret AccessKey（留空保持已有值）", "", row, secret=True)
+            self._entry(
+                frame, "m_sk", "Secret AccessKey（留空保持已有值）", "", row,
+                secret=True, style="Mono.TEntry",
+            )
             row += 3
             self._on_reuse_toggled()
         else:
@@ -256,23 +297,28 @@ class MeteredSettingsPanel:
                 except QueryError:
                     has_key = False
             key_title = "API Key（已保存，留空保持不变）" if has_key else f"API Key（{spec.key_hint}）"
-            self._entry(frame, "m_api_key", key_title, "", row, secret=True)
+            self._entry(frame, "m_api_key", key_title, "", row, secret=True, style="Mono.TEntry")
             row += 3
 
-        self._entry(frame, "m_base_url", "上游 HTTPS Base URL", acct_base_val, row)
+        self._entry(frame, "m_base_url", "上游 HTTPS Base URL", acct_base_val, row, style="Mono.TEntry")
         row += 3
-        self._entry(frame, "m_currency", "结算币种（如 CNY / USD）", acct_curr_val, row)
+        self._entry(frame, "m_currency", "结算币种（如 CNY / USD）", acct_curr_val, row, style="Mono.TEntry")
         row += 3
 
-        for key, title, attr in (
-            ("m_daily_budget", f"日预算上限（{acct_curr_val}，留空不限制）", "daily_budget"),
-            ("m_monthly_budget", f"月预算上限（{acct_curr_val}，留空不限制）", "monthly_budget"),
-            ("m_balance_thresh", f"低余额预警阈值（{acct_curr_val}）", "balance_alert_threshold"),
-            ("m_spike_thresh", f"10 分钟消费突增阈值（{acct_curr_val}）", "spike_10m_threshold"),
-        ):
+        budget_grid = ttk.Frame(frame, style="Card.TFrame")
+        budget_grid.grid(row=row, column=0, columnspan=2, sticky="ew")
+        budget_grid.columnconfigure(0, weight=1, uniform="budget")
+        budget_grid.columnconfigure(1, weight=1, uniform="budget")
+        budget_specs = (
+            ("m_daily_budget", f"日预算上限（{acct_curr_val}，留空不限制）", "daily_budget", 0, 0),
+            ("m_monthly_budget", f"月预算上限（{acct_curr_val}，留空不限制）", "monthly_budget", 0, 1),
+            ("m_balance_thresh", f"低余额预警阈值（{acct_curr_val}）", "balance_alert_threshold", 3, 0),
+            ("m_spike_thresh", f"10 分钟消费突增阈值（{acct_curr_val}）", "spike_10m_threshold", 3, 1),
+        )
+        for key, title, attr, g_row, g_col in budget_specs:
             val = decimal_to_str(getattr(current, attr)) or "" if current else ""
-            self._entry(frame, key, title, val, row)
-            row += 3
+            self._grid_entry(budget_grid, key, title, val, g_row, g_col, style="Mono.TEntry")
+        row += 1
 
         self.inject_key_var = tk.BooleanVar(self.dialog.window, acct_inject_val)
         inject_chk = ttk.Checkbutton(
@@ -284,17 +330,18 @@ class MeteredSettingsPanel:
         if spec.auth_kind == "ak_sk":
             self.inject_key_var.set(False)
             inject_chk.configure(state="disabled")
-        inject_chk.grid(row=row, column=0, columnspan=2, sticky="w", pady=(4, 6))
+        inject_chk.grid(row=row, column=0, columnspan=2, sticky="w", pady=(px(4), px(6)))
         row += 1
 
         base_norm = acct_base_val.rstrip("/")
         proxy_suffix = "/v1" if base_norm.endswith("/v1") else ""
         proxy_url = f"http://127.0.0.1:{prefs.proxy.port}/p/{acct_id_val}{proxy_suffix}"
-        CopyPillButton(frame, "复制本地代理地址", proxy_url).grid(
-            row=row, column=0, sticky="w", pady=(2, 2),
+        CopyPillButton(frame, "复制本地代理地址", proxy_url, style="CardSecondary.TButton").grid(
+            row=row, column=0, sticky="w", pady=(px(2), px(2)),
         )
 
     def _build_pipeline_card(self, prefs: MeteredPreferences) -> None:
+        px = self.app.px
         frame = self._panel("实时计量通道（默认全关，仅本机）")
         self.proxy_enabled_var = tk.BooleanVar(self.dialog.window, prefs.proxy.enabled)
         ttk.Checkbutton(
@@ -302,9 +349,12 @@ class MeteredSettingsPanel:
             text="开启本地回环计量代理（127.0.0.1，零正文落盘）",
             variable=self.proxy_enabled_var,
             style="Card.TCheckbutton",
-        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(2, 4))
+        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(px(2), px(4)))
 
-        self._entry(frame, "m_proxy_port", "代理监听端口（1024–65535）", str(prefs.proxy.port), 2)
+        self._entry(
+            frame, "m_proxy_port", "代理监听端口（1024–65535）", str(prefs.proxy.port), 2,
+            style="Mono.TEntry",
+        )
 
         self.stream_usage_var = tk.BooleanVar(self.dialog.window, prefs.proxy.inject_stream_usage)
         ttk.Checkbutton(
@@ -312,7 +362,7 @@ class MeteredSettingsPanel:
             text="流式请求自动附带 include_usage",
             variable=self.stream_usage_var,
             style="Card.TCheckbutton",
-        ).grid(row=5, column=0, columnspan=2, sticky="w", pady=(4, 6))
+        ).grid(row=5, column=0, columnspan=2, sticky="w", pady=(px(4), px(6)))
 
         proxy_token = None
         if hasattr(self.app, "metered_monitor") and self.app.metered_monitor is not None:
@@ -321,8 +371,10 @@ class MeteredSettingsPanel:
             except Exception:
                 proxy_token = None
         tok_row = ttk.Frame(frame, style="Card.TFrame")
-        tok_row.grid(row=6, column=0, columnspan=2, sticky="ew", pady=(0, 8))
-        tok_btn = CopyPillButton(tok_row, "复制本地代理令牌", proxy_token or "")
+        tok_row.grid(row=6, column=0, columnspan=2, sticky="ew", pady=(0, px(8)))
+        tok_btn = CopyPillButton(
+            tok_row, "复制本地代理令牌", proxy_token or "", style="CardSecondary.TButton",
+        )
         if not proxy_token:
             tok_btn.configure(state="disabled")
         tok_btn.pack(side="left")
@@ -330,8 +382,8 @@ class MeteredSettingsPanel:
             tok_row,
             text="启用 Key 注入时，客户端需携带此本地令牌" if proxy_token else "本地代理令牌暂不可用",
             style="CardMuted.TLabel",
-            wraplength=self.app.px(260),
-        ).pack(side="left", padx=(8, 0))
+            wraplength=px(260),
+        ).pack(side="left", padx=(px(8), 0))
 
         self.log_enabled_var = tk.BooleanVar(self.dialog.window, prefs.log_reader.enabled)
         ttk.Checkbutton(
@@ -339,15 +391,15 @@ class MeteredSettingsPanel:
             text="开启免代理本机 Agent 日志被动计量",
             variable=self.log_enabled_var,
             style="Card.TCheckbutton",
-        ).grid(row=7, column=0, columnspan=2, sticky="w", pady=(2, 2))
+        ).grid(row=7, column=0, columnspan=2, sticky="w", pady=(px(2), px(2)))
         self.log_claude_var = tk.BooleanVar(self.dialog.window, prefs.log_reader.claude_enabled)
         ttk.Checkbutton(
             frame, text="解析 Claude Code 会话日志", variable=self.log_claude_var, style="Card.TCheckbutton",
-        ).grid(row=8, column=0, columnspan=2, sticky="w", padx=(16, 0))
+        ).grid(row=8, column=0, columnspan=2, sticky="w", padx=(px(16), 0))
         self.log_codex_var = tk.BooleanVar(self.dialog.window, prefs.log_reader.codex_enabled)
         ttk.Checkbutton(
             frame, text="解析 Codex 会话日志", variable=self.log_codex_var, style="Card.TCheckbutton",
-        ).grid(row=9, column=0, columnspan=2, sticky="w", padx=(16, 0))
+        ).grid(row=9, column=0, columnspan=2, sticky="w", padx=(px(16), 0))
         self.log_antigravity_var = tk.BooleanVar(
             self.dialog.window, prefs.log_reader.antigravity_enabled
         )
@@ -356,41 +408,54 @@ class MeteredSettingsPanel:
             text="解析 Antigravity 会话日志",
             variable=self.log_antigravity_var,
             style="Card.TCheckbutton",
-        ).grid(row=10, column=0, columnspan=2, sticky="w", padx=(16, 0))
+        ).grid(row=10, column=0, columnspan=2, sticky="w", padx=(px(16), 0))
 
     def _build_fx_and_pricing_card(
         self, prefs: MeteredPreferences, current: MeteredAccountConfig | None, spec
     ) -> None:
+        px = self.app.px
         frame = self._panel("多币种参考汇率与自定义单价")
         self.alert_enabled_var = tk.BooleanVar(self.dialog.window, prefs.alert_enabled)
         ttk.Checkbutton(
             frame, text="启用按量余额 / 预算 / 突增系统通知",
             variable=self.alert_enabled_var, style="Card.TCheckbutton",
-        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(2, 4))
+        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(px(2), px(4)))
 
         self.fx_enabled_var = tk.BooleanVar(self.dialog.window, prefs.fx.enabled)
         ttk.Checkbutton(
             frame, text="开启参考汇率汇总折算（结果带 ≈ 前缀）",
             variable=self.fx_enabled_var, style="Card.TCheckbutton",
-        ).grid(row=2, column=0, columnspan=2, sticky="w", pady=(0, 4))
+        ).grid(row=2, column=0, columnspan=2, sticky="w", pady=(0, px(4)))
 
         usd_rate = prefs.fx.rate_map().get("USD", parse_decimal("7.25"))
-        self._entry(frame, "m_fx_usd", "1 USD 折算 CNY 参考汇率", decimal_to_str(usd_rate) or "7.25", 3)
+        self._entry(
+            frame, "m_fx_usd", "1 USD 折算 CNY 参考汇率", decimal_to_str(usd_rate) or "7.25", 3,
+            style="Mono.TEntry",
+        )
 
         curr_unit = current.currency if current is not None else spec.default_currency
-        self._entry(frame, "m_price_prefix", "补充/覆盖模型单价 · 模型前缀（如 deepseek-chat）", "", 6)
-        self._entry(frame, "m_price_in", f"输入单价（{curr_unit} / 百万 Token）", "", 9)
-        self._entry(frame, "m_price_out", f"输出单价（{curr_unit} / 百万 Token）", "", 12)
+        self._entry(
+            frame, "m_price_prefix", "补充/覆盖模型单价 · 模型前缀（如 deepseek-chat）", "", 6,
+            style="Mono.TEntry",
+        )
+        self._entry(
+            frame, "m_price_in", f"输入单价（{curr_unit} / 百万 Token）", "", 9,
+            style="Mono.TEntry",
+        )
+        self._entry(
+            frame, "m_price_out", f"输出单价（{curr_unit} / 百万 Token）", "", 12,
+            style="Mono.TEntry",
+        )
 
         price_row = ttk.Frame(frame, style="Card.TFrame")
-        price_row.grid(row=15, column=0, columnspan=2, sticky="ew", pady=(6, 2))
-        ttk.Button(price_row, text="保存单价覆盖", style="Secondary.TButton", command=self._add_price).pack(
+        price_row.grid(row=15, column=0, columnspan=2, sticky="ew", pady=(px(6), px(2)))
+        ttk.Button(price_row, text="保存单价覆盖", style="CardSecondary.TButton", command=self._add_price).pack(
             side="left",
         )
         overrides = self.app.storage.load_pricing_overrides()
         ttk.Label(
             price_row, text=f"已保存自定义单价：{len(overrides)} 条", style="CardMuted.TLabel",
-        ).pack(side="left", padx=(10, 0))
+        ).pack(side="left", padx=(px(10), 0))
 
     def _on_account_selected(self, _event=None) -> None:
         if self.account_combo is None:

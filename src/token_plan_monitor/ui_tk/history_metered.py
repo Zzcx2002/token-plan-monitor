@@ -14,6 +14,7 @@ from ..metered.chart import (
     build_metered_chart,
 )
 from .metered_views import MeteredChartCanvas
+from .tk_scrollbar import FluentScrollbar
 from .tk_widgets import RoundedPanel
 
 
@@ -29,10 +30,11 @@ def render_metered_filters(win: Any) -> None:
     if win.metered_account not in win.metered_account_choices:
         win.metered_account = None
     win.metered_acct_selector.current(win.metered_account_choices.index(win.metered_account))
-    win.metered_acct_selector.pack(side="left", padx=(0, 8))
+    px = getattr(win, "px", win.app.px)
+    win.metered_acct_selector.pack(side="left", padx=(0, px(8)))
     win.metered_metric_selector.current(METERED_METRIC_KEYS.index(win.metered_metric))
     win.metered_metric_selector.pack(side="left")
-    win.filters.pack(anchor="w", pady=(6, 0))
+    win.filters.pack(anchor="w", pady=(px(6), 0))
     if win.context_label is not None:
         win.context_label.configure(text=f"按量计费 · {len(accts)} 个账户")
     if win.assign_button is not None and win.assign_button.winfo_manager():
@@ -40,6 +42,7 @@ def render_metered_filters(win: Any) -> None:
 
 
 def build_metered_table(win: Any, parent: tk.Misc, geom: MeteredChartGeometry) -> None:
+    px = getattr(win, "px", win.app.px)
     columns = ("bucket", "source", "cost", "tokens", "cache")
     headings = (
         ("bucket", "时间", 74),
@@ -48,23 +51,37 @@ def build_metered_table(win: Any, parent: tk.Misc, geom: MeteredChartGeometry) -
         ("tokens", "Tokens", 84),
         ("cache", "缓存命中", 80),
     )
+    holder = ttk.Frame(parent, style="Card.TFrame")
+    holder.pack(fill="x", pady=(px(8), 0))
     tree = ttk.Treeview(
-        parent,
+        holder,
         columns=columns,
         show="headings",
         style="History.Treeview",
         height=min(8, max(2, len(geom.rows))),
     )
     for key, label, width in headings:
-        tree.heading(key, text=label)
-        tree.column(key, width=win.app.px(width), anchor="w" if key in ("bucket", "source") else "e")
+        anchor = "w" if key in ("bucket", "source") else "e"
+        tree.heading(key, text=label, anchor=anchor)
+        tree.column(key, width=px(width), anchor=anchor)
     for row in geom.rows:
         tree.insert(
             "",
             "end",
             values=(row.bucket_label, row.source_label, row.cost_text, row.tokens_text, row.cache_text),
         )
-    tree.pack(fill="x", pady=(win.app.px(8), 0))
+    scrollbar = FluentScrollbar(
+        holder,
+        win.app.colors,
+        command=tree.yview,
+        bg_key="card",
+        overlay=False,
+        auto_hide=True,
+    )
+    scrollbar._scroll_target = tree
+    tree._fluent_scrollbar = scrollbar
+    tree.configure(yscrollcommand=scrollbar.set)
+    tree.pack(side="left", fill="x", expand=True)
     win.table = tree
 
 
@@ -99,6 +116,7 @@ def rebuild_metered_document(win: Any, *, focus_disclosure: bool = False) -> Non
         win._empty_panel(geom.empty_reason)
         return
 
+    px = getattr(win, "px", app.px)
     panel = RoundedPanel(
         win.doc,
         radius=14,
@@ -107,7 +125,7 @@ def rebuild_metered_document(win: Any, *, focus_disclosure: bool = False) -> Non
         background=app.colors["surface"],
         padding=(12, 10),
     )
-    panel.pack(fill="x", pady=(0, SECTION_GAP))
+    panel.pack(fill="x", pady=(0, px(SECTION_GAP)))
     frame = panel.content
     top = ttk.Frame(frame, style="Card.TFrame")
     top.pack(fill="x")
@@ -121,7 +139,7 @@ def rebuild_metered_document(win: Any, *, focus_disclosure: bool = False) -> Non
         win.disclosure = ttk.Button(
             top,
             text=HISTORY_TABLE_COLLAPSE if expanded else HISTORY_TABLE_TITLE,
-            style="Secondary.TButton",
+            style="CardSecondary.TButton",
             command=lambda k=table_key: win._toggle_table(k),
         )
         win.disclosure.pack(side="right")
@@ -132,7 +150,7 @@ def rebuild_metered_document(win: Any, *, focus_disclosure: bool = False) -> Non
         if metric == "tokens"
         else "提示词缓存命中占比"
     )
-    ttk.Label(frame, text=subtitle, style="CardMuted.TLabel").pack(anchor="w", pady=(2, 8))
+    ttk.Label(frame, text=subtitle, style="CardMuted.TLabel").pack(anchor="w", pady=(px(2), px(8)))
     chart = MeteredChartCanvas(frame, app.colors, app.font_family)
     chart.set_chart(geom)
     chart.pack(fill="x")

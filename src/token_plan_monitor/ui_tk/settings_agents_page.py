@@ -28,6 +28,7 @@ from ..agent.hook_install import (
 )
 from ..core.claude_code import ClaudeConfigError
 from ..core.models import QueryError
+from .metered_views import CopyPillButton
 
 
 def build_agents_page(dialog: Any) -> None:
@@ -46,7 +47,7 @@ def build_agents_page(dialog: Any) -> None:
         ("待机时也保持显示悬浮胶囊", dialog._agent_island_idle_var),
     ), start=1):
         ttk.Checkbutton(carriers, text=text, variable=var, style="Card.TCheckbutton").grid(
-            row=row_idx, column=0, sticky="w", pady=(2, 2)
+            row=row_idx, column=0, sticky="w", pady=(app.px(2), app.px(2))
         )
 
     notif = dialog._panel("agents", "任务状态通知")
@@ -58,26 +59,28 @@ def build_agents_page(dialog: Any) -> None:
     ttk.Checkbutton(
         notif, text="Agent 完成任务或结束长运行后发送通知",
         variable=dialog._agent_notify_complete_var, style="Card.TCheckbutton",
-    ).grid(row=1, column=0, sticky="w", pady=(2, 2))
+    ).grid(row=1, column=0, sticky="w", pady=(app.px(2), app.px(2)))
     ttk.Checkbutton(
         notif, text="子代理完成任务时也发送通知",
         variable=dialog._agent_notify_subagent_complete_var, style="Card.TCheckbutton",
-    ).grid(row=2, column=0, sticky="w", pady=(2, 2))
+    ).grid(row=2, column=0, sticky="w", pady=(app.px(2), app.px(2)))
     ttk.Checkbutton(
         notif, text="Agent 等待权限确认/审批时提醒",
         variable=dialog._agent_notify_approval_var, style="Card.TCheckbutton",
-    ).grid(row=3, column=0, sticky="w", pady=(2, 2))
+    ).grid(row=3, column=0, sticky="w", pady=(app.px(2), app.px(2)))
 
     monitored = dialog._panel("agents", "监控的 Agent")
     grid_frame = ttk.Frame(monitored, style="Card.TFrame")
     grid_frame.grid(row=1, column=0, sticky="ew")
+    grid_frame.columnconfigure(0, weight=1)
+    grid_frame.columnconfigure(1, weight=1)
     dialog._agent_catalog_vars = {}
     for idx, entry in enumerate(AGENT_CATALOG):
         var = tk.BooleanVar(dialog.window, entry.agent_id in prefs.enabled_agents)
         dialog._agent_catalog_vars[entry.agent_id] = var
         ttk.Checkbutton(
             grid_frame, text=entry.label, variable=var, style="Card.TCheckbutton"
-        ).grid(row=idx // 2, column=idx % 2, sticky="w", padx=(0, app.px(16)), pady=2)
+        ).grid(row=idx // 2, column=idx % 2, sticky="w", padx=(0, app.px(16)), pady=app.px(2))
     dialog._entry(
         monitored, "agent_custom", "自定义进程关键字（逗号分隔，例如 aider, goose）",
         format_custom_patterns(prefs.custom_agents), 2,
@@ -87,41 +90,51 @@ def build_agents_page(dialog: Any) -> None:
     dialog._agent_hook_status = ttk.Label(
         hooks, text="", style="CardMuted.TLabel", wraplength=app.px(440), justify="left"
     )
-    dialog._agent_hook_status.grid(row=1, column=0, sticky="w", pady=(2, 6))
+    dialog._agent_hook_status.grid(row=1, column=0, sticky="w", pady=(app.px(2), app.px(6)))
     btn_row = ttk.Frame(hooks, style="Card.TFrame")
     btn_row.grid(row=2, column=0, sticky="ew")
     dialog._agent_install_hook_btn = ttk.Button(
-        btn_row, text="", command=lambda: install_claude_hook(dialog)
+        btn_row, text="", style="CardSecondary.TButton", command=lambda: install_claude_hook(dialog)
     )
     dialog._agent_install_hook_btn.pack(side="left")
     dialog._agent_remove_hook_btn = ttk.Button(
-        btn_row, text="移除 Hook", command=lambda: remove_claude_hook(dialog)
+        btn_row, text="移除 Hook", style="CardSecondary.TButton", command=lambda: remove_claude_hook(dialog)
     )
     dialog._agent_remove_hook_btn.pack(side="left", padx=(app.px(6), 0))
-    ttk.Button(
-        btn_row, text="复制 Codex / 通用命令", command=lambda: copy_agent_hook(dialog)
+    CopyPillButton(
+        btn_row,
+        "复制 Codex / 通用命令",
+        _agent_hook_snippet(app),
+        style="CardSecondary.TButton",
+        on_copied=lambda: dialog.show_form_message("已复制 Codex / 通用 Hook 命令到剪贴板", "ok"),
     ).pack(side="left", padx=(app.px(6), 0))
 
     dialog.agy_hook_status = ttk.Label(
         hooks, text="", style="CardMuted.TLabel", wraplength=app.px(440), justify="left"
     )
-    dialog.agy_hook_status.grid(row=3, column=0, sticky="w", pady=(app.px(10), 6))
+    dialog.agy_hook_status.grid(row=3, column=0, sticky="w", pady=(app.px(10), app.px(6)))
     agy_row = ttk.Frame(hooks, style="Card.TFrame")
     agy_row.grid(row=4, column=0, sticky="ew")
     dialog.agy_install_hook_btn = ttk.Button(
-        agy_row, text="", command=lambda: install_antigravity_hook(dialog)
+        agy_row, text="", style="CardSecondary.TButton", command=lambda: install_antigravity_hook(dialog)
     )
     dialog.agy_install_hook_btn.pack(side="left")
     dialog.agy_remove_hook_btn = ttk.Button(
-        agy_row, text="移除 Antigravity Hook", command=lambda: remove_antigravity_hook(dialog)
+        agy_row, text="移除 Antigravity Hook", style="CardSecondary.TButton", command=lambda: remove_antigravity_hook(dialog)
     )
     dialog.agy_remove_hook_btn.pack(side="left", padx=(app.px(6), 0))
     refresh_agent_hook_status(dialog)
 
 
+def _agent_hook_snippet(app: Any) -> str:
+    agent_mon = getattr(app, "agent_monitor", None)
+    state_dir = getattr(agent_mon, "state_dir", None)
+    return f"{codex_hook_snippet()}\n\n# 通用 CLI 接入指南:\n{generic_hook_guide(state_dir)}"
+
+
 def install_claude_hook(dialog: Any) -> None:
     settings_path, _ = dialog.app.resolve_claude_paths()
-    command = default_hook_command(data_dir=dialog.app.storage.data_dir)
+    command = default_hook_command("claude_code")
     if not dialog.app.confirm_claude_write(plan_claude_hook_install(settings_path, command)):
         return
     try:
@@ -145,8 +158,7 @@ def remove_claude_hook(dialog: Any) -> None:
 
 
 def copy_agent_hook(dialog: Any) -> None:
-    command = default_hook_command(data_dir=dialog.app.storage.data_dir)
-    snippet = f"{codex_hook_snippet(command)}\n\n# 通用 CLI 接入指南:\n{generic_hook_guide(command)}"
+    snippet = _agent_hook_snippet(dialog.app)
     dialog.window.clipboard_clear()
     dialog.window.clipboard_append(snippet)
     dialog.show_form_message("已复制 Codex / 通用 Hook 命令到剪贴板", "ok")
@@ -189,7 +201,7 @@ def refresh_agent_hook_status(dialog: Any) -> None:
 
 def install_antigravity_hook(dialog: Any) -> None:
     agy_path = antigravity_hooks_path()
-    command = default_hook_command(data_dir=dialog.app.storage.data_dir)
+    command = default_hook_command("antigravity")
     if not dialog.app.confirm_claude_write(plan_antigravity_hook_install(agy_path, command)):
         return
     try:

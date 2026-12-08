@@ -33,7 +33,7 @@ def create_quota_cards(app: Any, parent: ttk.Frame) -> None:
         fill=app.colors["card"],
         outline=None,
         background=app.colors["surface"],
-        padding=(10, 6),
+        padding=(10, 2),
     )
     app.quota_panel.pack(fill="x")
     app.ring_grid_frame = ttk.Frame(app.quota_panel.content, style="Card.TFrame")
@@ -43,22 +43,22 @@ def create_quota_cards(app: Any, parent: ttk.Frame) -> None:
     app.row_seams = {}
     for kind in WINDOW_LABELS:
         app.row_seams[kind] = HairlineSeam(app.quota_panel.content, app.colors)
-        frame = ttk.Frame(app.quota_panel.content, style="Card.TFrame", padding=(app.px(8), app.px(5)))
-        frame.columnconfigure(1, weight=1)
+        frame = ttk.Frame(app.quota_panel.content, style="Card.TFrame", padding=(app.px(8), app.px(3)))
+        frame.columnconfigure(0, weight=1)
         period = ttk.Label(frame, text=WINDOW_LABELS[kind], style="Section.TLabel")
         period.grid(row=0, column=0, sticky="w", padx=(0, app.px(12)))
         remaining = ttk.Label(frame, text="", style="Remaining.TLabel")
-        remaining.grid(row=0, column=1, sticky="w")
-        summary = ttk.Label(frame, text="", style="CardMuted.TLabel", wraplength=app.px(268), justify="left")
+        remaining.grid(row=0, column=1, sticky="e")
+        summary = ttk.Label(frame, text="", style="CardCaption.TLabel", wraplength=app.px(268), justify="left")
         summary._wrap_to_parent = True
-        summary.grid(row=1, column=0, columnspan=3, sticky="w")
+        summary.grid(row=1, column=0, columnspan=2, sticky="w")
         progress = RoundedProgress(
             frame,
             background=app.colors["card"],
             trough=app.colors["trough"],
             height=app.px(POPUP_BAR_HEIGHT),
         )
-        progress.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(app.px(4), 0))
+        progress.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(app.px(3), 0))
 
         ring_tile = RoundedPanel(
             app.ring_grid_frame,
@@ -97,6 +97,7 @@ def create_quota_cards(app: Any, parent: ttk.Frame) -> None:
             wraplength=app.px(140),
             borderwidth=0,
         )
+        ring_summary._wrap_to_parent = False
         ring_summary.pack(anchor="center", fill="x")
 
         app.rows[kind] = {
@@ -132,7 +133,8 @@ def render_quota_window(
     style = {"warning": "WarningRemaining.TLabel", "error": "ErrorRemaining.TLabel"}
     widgets["remaining"].configure(text=row.value, style=prefix + style.get(row.tone, "Remaining.TLabel"))
     summary_style = {"warning": "CardWarning.TLabel", "error": "CardError.TLabel"}
-    tone_style = summary_style.get(row.tone, "CardWarning.TLabel" if row.forecast else "CardMuted.TLabel")
+    default_summary = "CardMuted.TLabel" if use_rings else "CardCaption.TLabel"
+    tone_style = summary_style.get(row.tone, "CardWarning.TLabel" if row.forecast else default_summary)
     caption = detail_caption(row, unit)
     overview = "\n".join(filter(None, (caption, row.forecast))) if use_rings else " · ".join(filter(None, (caption, row.forecast)))
     widgets["summary"].configure(text=overview, style=prefix + tone_style)
@@ -196,7 +198,7 @@ def layout_ring_grid(app: Any, width: int) -> None:
     d = app.px(POPUP_RING_COMPACT_SIZE if compact else POPUP_RING_SIZE)
     stroke = app.px(POPUP_RING_COMPACT_STROKE if compact else POPUP_RING_STROKE)
     cols = max(1, len(app._visible_quota_kinds or ()))
-    col_w = max(app.px(90), (width - (cols - 1) * app.px(8)) // cols - app.px(24))
+    col_w = max(app.px(80), (width - (cols - 1) * app.px(8)) // cols - app.px(20))
     for row in app.rows.values():
         row["ring"].resize(d, stroke)
         row["ring_summary"].configure(wraplength=col_w)

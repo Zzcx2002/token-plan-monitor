@@ -49,7 +49,7 @@ from .settings_agents_page import (
 )
 from .settings_prefs_page import build_preferences_page
 from .tk_containers import ScrollableBody, SegmentedBar
-from .tk_widgets import RoundedPanel
+from .tk_widgets import HairlineSeam, RoundedPanel
 from .win32_display import dpi_scale, window_work_area
 from .win32_effects import (
     flush_view_layout,
@@ -237,14 +237,16 @@ class SettingsDialog:
             variant="compact",
             bg_key="surface",
             variable=self.page_var,
+            proportional=True,
         )
         self.page_segment.pack(anchor="w")
 
-        self._general_error = ttk.Label(parent, style="Error.TLabel", wraplength=app.px(486), justify="left")
+        self._general_error = ttk.Label(parent, style="Error.TLabel", wraplength=app.px(480), justify="left")
         self.body = ScrollableBody(parent, app.colors)
         self.body.pack(fill="both", expand=True)
         self.body.content.grid_columnconfigure(0, weight=1)
         self.pages = {key: ttk.Frame(self.body.content) for key, _ in pages}
+        HairlineSeam(parent, app.colors).pack(fill="x")
         self._footer = ttk.Frame(parent, padding=(app.px(OUTER_PADDING), app.px(8), app.px(OUTER_PADDING), app.px(10)))
         self._footer.pack(fill="x")
         self.save_button = ttk.Button(self._footer, style="Primary.TButton", command=self._save)
@@ -259,8 +261,25 @@ class SettingsDialog:
         self.show_page(page)
         if not embedded:
             self._fit()
-            window.deiconify()
-            window.lift()
+            hid_alpha = False
+            if not motion_tk.prefers_reduced_motion():
+                try:
+                    window.attributes("-alpha", 0.0)
+                    hid_alpha = True
+                except tk.TclError:
+                    pass
+            try:
+                window.deiconify()
+                window.lift()
+                motion_tk.fade_in_window(window, duration_ms=motion_tk.DUR_FAST)
+                hid_alpha = False
+            except Exception:
+                if hid_alpha and window.winfo_exists():
+                    try:
+                        window.attributes("-alpha", 1.0)
+                    except tk.TclError:
+                        pass
+                raise
         if page == "account":
             window.after_idle(self.focus_account)
         return window
@@ -315,20 +334,22 @@ class SettingsDialog:
         outer = RoundedPanel(self.pages[page], radius=14, fill=app.colors["card"],
                              outline=app.colors["border"], background=app.colors["surface"],
                              padding=(12, 10))
-        outer.pack(fill="x", pady=(0, SECTION_GAP))
+        outer.pack(fill="x", pady=(0, app.px(SECTION_GAP)))
         frame = outer.content
         frame.columnconfigure(0, weight=1)
         ttk.Label(frame, text=title, style="Section.TLabel").grid(
-            row=0, column=0, columnspan=2, sticky="w", pady=(0, 10))
+            row=0, column=0, columnspan=2, sticky="w", pady=(0, app.px(10)))
         return frame
 
-    def _entry(self, frame, key, title, value, row, *, secret=False):
-        ttk.Label(frame, text=title, style="Card.TLabel").grid(row=row, column=0, sticky="w", pady=(6, 5))
-        field = ttk.Entry(frame, width=28, show="•" if secret else "")
+    def _entry(self, frame, key, title, value, row, *, secret=False, style="TEntry"):
+        ttk.Label(frame, text=title, style="Card.TLabel").grid(
+            row=row, column=0, sticky="w", pady=(self.app.px(6), self.app.px(5))
+        )
+        field = ttk.Entry(frame, width=28, show="•" if secret else "", style=style)
         field.insert(0, value)
         field.grid(row=row + 1, column=0, sticky="ew")
         self.entries[key] = field
-        self.errors[key] = ttk.Label(frame, style="FieldError.TLabel", wraplength=self.app.px(420))
+        self.errors[key] = ttk.Label(frame, style="FieldError.TLabel", wraplength=self.app.px(440))
         return field
 
     def _provider_selector(self, frame, var, page, *, providers=PROVIDERS):
@@ -429,10 +450,17 @@ class SettingsDialog:
             label = self.errors[field]
             label.configure(text=message)
             info = widget.grid_info()
-            label.grid(
-                row=int(info["row"]) + 1, column=int(info["column"]),
-                sticky="w", pady=(4, 0),
-            )
+            padx = info.get("padx")
+            if padx not in (None, "", 0, "0"):
+                label.grid(
+                    row=int(info["row"]) + 1, column=int(info["column"]),
+                    sticky="w", padx=padx, pady=(self.app.px(4), 0),
+                )
+            else:
+                label.grid(
+                    row=int(info["row"]) + 1, column=int(info["column"]),
+                    sticky="w", pady=(self.app.px(4), 0),
+                )
             widget.focus_set()
             widget.selection_range(0, "end")
             motion_tk.shake_widget(widget)
@@ -641,6 +669,7 @@ class SettingsDialog:
             if self._rebuild_after is not None:
                 window.after_cancel(self._rebuild_after)
             if not embedded:
+                motion_tk.cancel_window_fade(window)
                 window._geometry.flush()
                 window.destroy()
         if embedded and container is not None and container.winfo_exists():

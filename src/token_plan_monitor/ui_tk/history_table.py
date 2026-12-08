@@ -15,6 +15,7 @@ from ..core.presentation import (
     history_table_time,
     remaining_percent,
 )
+from .tk_scrollbar import FluentScrollbar
 from .win32_display import dpi_scale
 
 
@@ -43,6 +44,7 @@ def assign_legacy_region(win: Any, plan_type: str) -> bool:
         region_var = tk.StringVar(dialog, state.region if state.region in choices else choices[0])
         field: ttk.Combobox | ttk.Entry = ttk.Combobox(
             body, textvariable=region_var, state="readonly", values=list(choices), width=28,
+            style="Surface.TCombobox",
         )
         field.pack(fill="x", pady=(0, app.px(12)))
     else:
@@ -75,18 +77,28 @@ def assign_legacy_region(win: Any, plan_type: str) -> bool:
 
 
 def configure_treeview_style(win: Any) -> None:
-    colors = win.app.colors
+    app = win.app
+    colors = app.colors
+    scale = dpi_scale(win.window)
+    numeric_font = getattr(app, "numeric_font", getattr(app, "latin_font", app.font_family))
     style = ttk.Style(win.window)
     style.configure(
         "History.Treeview",
-        background=colors["card"], fieldbackground=colors["card"],
-        foreground=colors["text"], bordercolor=colors["border"],
-        rowheight=max(20, round(20 * dpi_scale(win.window))),
+        background=colors["card"],
+        fieldbackground=colors["card"],
+        foreground=colors["text"],
+        bordercolor=colors["border"],
+        font=(numeric_font, 9),
+        rowheight=max(28, round(28 * scale)),
     )
     style.configure(
         "History.Treeview.Heading",
-        background=colors["hover"], foreground=colors["text"],
+        background=colors["hover"],
+        foreground=colors["text"],
         fieldbackground=colors["hover"],
+        font=(app.font_family, 9, "bold"),
+        padding=(round(8 * scale), round(6 * scale)),
+        relief="flat",
     )
     style.map(
         "History.Treeview",
@@ -101,22 +113,41 @@ def build_plan_table(
     geometry: ChartGeometry,
     unit_label: str,
 ) -> None:
+    scale = dpi_scale(parent)
     columns = ["time", "remaining", "percent"]
     titles = dict(HISTORY_TABLE_HEADERS)
     if geometry.has_absolute:
         columns.append("absolute")
         titles["absolute"] = history_absolute_header(unit_label)
     holder = ttk.Frame(parent, style="Card.TFrame")
-    holder.pack(anchor="w", fill="x", pady=(8, 0))
+    holder.pack(anchor="w", fill="x", pady=(win.app.px(8), 0))
     table = ttk.Treeview(
-        holder, columns=columns, show="headings",
+        holder,
+        columns=columns,
+        show="headings",
         height=min(8, len(geometry.samples)),
-        style="History.Treeview", takefocus=True,
+        style="History.Treeview",
+        takefocus=True,
     )
     win.table = table
     for key in columns:
-        table.heading(key, text=titles[key])
-        table.column(key, width=win.app.px(98 if key == "time" else 72), anchor="w")
+        anchor = "w" if key == "time" else "e"
+        table.heading(key, text=titles[key], anchor=anchor)
+        if key == "absolute":
+            table.column(
+                key,
+                width=win.app.px(128),
+                minwidth=round(116 * scale),
+                anchor=anchor,
+                stretch=True,
+            )
+        else:
+            table.column(
+                key,
+                width=win.app.px(98 if key == "time" else 72),
+                anchor=anchor,
+                stretch=key == "time" and not geometry.has_absolute,
+            )
     seen = {}
     for row in reversed(geometry.samples):
         stamp = row.queried_at.isoformat()
@@ -135,8 +166,15 @@ def build_plan_table(
                     f"{format_number(row.used)} / {format_number(row.quota)}"
                 )
         table.insert("", "end", iid=f"{geometry.kind}:{stamp}:{count}", values=values)
-    scrollbar = ttk.Scrollbar(holder, orient="vertical", command=table.yview)
+    scrollbar = FluentScrollbar(
+        holder,
+        win.app.colors,
+        command=table.yview,
+        bg_key="card",
+        overlay=False,
+        auto_hide=True,
+    )
+    scrollbar._scroll_target = table
+    table._fluent_scrollbar = scrollbar
     table.configure(yscrollcommand=scrollbar.set)
     table.pack(side="left", fill="x", expand=True)
-    if len(geometry.samples) > 8:
-        scrollbar.pack(side="right", fill="y")

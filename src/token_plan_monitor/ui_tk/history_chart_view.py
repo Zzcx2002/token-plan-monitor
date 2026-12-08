@@ -5,6 +5,7 @@ import tkinter as tk
 import tkinter.font as tkfont
 from collections.abc import Mapping
 
+from ..core.appearance import installed_numeric_font
 from ..core.history_chart import (
     PLOT_HEIGHT,
     SAMPLE_HIT_DISTANCE,
@@ -22,8 +23,9 @@ from ..core.presentation import (
     history_tooltip_lines,
     remaining_percent,
 )
+from . import motion as motion_tk
 from .win32_display import dpi_scale
-from .win32_effects import hide_from_taskbar
+from .win32_effects import apply_window_effects, hide_from_taskbar, set_rounded_region
 
 #: Chart color role -> Tk theme color key. The Tk palette has no dedicated
 #: chart tokens, so the roles map onto the existing semantic colors.
@@ -56,14 +58,14 @@ class HistoryChart(tk.Canvas):
         self.scale = dpi_scale(master)
         self.colors = colors
         self.font_family = font_family
-        self.caption_font = tkfont.Font(root=master, family=font_family, size=8)
-        self.endpoint_font = tkfont.Font(root=master, family=font_family, size=8, weight="bold")
         self.geometry: ChartGeometry | None = None
         self.unit_label = ""
         self._gutter = round(Y_AXIS_WIDTH * self.scale)
         self._tooltip: tk.Toplevel | None = None
         self._tooltip_holder: tk.Frame | None = None
         self._tooltip_labels: list[tk.Label] = []
+        self._crosshair_visible = False
+        self._crosshair_x: float | None = None
         plot_height = round(PLOT_HEIGHT * self.scale)
         super().__init__(
             master,
@@ -71,6 +73,20 @@ class HistoryChart(tk.Canvas):
             bg=colors["card"],
             highlightthickness=0,
             borderwidth=0,
+        )
+        try:
+            self.numeric_font_family = installed_numeric_font(tkfont.families(self))
+        except tk.TclError:
+            self.numeric_font_family = font_family
+        self.axis_font = tkfont.Font(root=master, family=self.numeric_font_family, size=8)
+        self.caption_font = tkfont.Font(root=master, family=font_family, size=8)
+        self.endpoint_font = tkfont.Font(root=master, family=self.numeric_font_family, size=8, weight="bold")
+        self._crosshair_anim = motion_tk.ValueAnimator(
+            self,
+            self._on_crosshair_frame,
+            duration_ms=85,
+            easing=motion_tk.ease_move,
+            initial=0.0,
         )
         self.bind("<Motion>", self._on_motion)
         self.bind("<Leave>", lambda event: self.hide_tooltip())
@@ -85,13 +101,25 @@ class HistoryChart(tk.Canvas):
 
     def set_theme(self, colors: Mapping[str, str]) -> None:
         self.colors = colors
+        self.hide_tooltip()
         self.configure(bg=colors["card"])
         self._draw()
+
+    def _on_crosshair_frame(self, x: float) -> None:
+        self._crosshair_x = x
+        if self.geometry is None or not self.winfo_exists():
+            return
+        try:
+            self.coords("crosshair", x, 0, x, self.geometry.plot_height)
+        except tk.TclError:
+            pass
 
     def _draw(self) -> None:
         geometry = self.geometry
         if geometry is None:
             return
+        self._crosshair_anim.stop()
+        self._crosshair_visible = False
         c, s = self.colors, self.scale
         gutter = self._gutter
         plot_width, plot_height = geometry.plot_width, geometry.plot_height
@@ -107,7 +135,7 @@ class HistoryChart(tk.Canvas):
             )
             self.create_text(
                 gutter - 6 * s, y, text=f"{percent:.0f}", anchor="e",
-                font=self.caption_font, fill=c["muted"], tags="ytick",
+                font=self.axis_font, fill=c["muted"], tags="ytick",
             )
         # One line + area pair per cycle; a reset is always a broken path.
         for cycle in geometry.cycles:
@@ -149,14 +177,10 @@ class HistoryChart(tk.Canvas):
             self.create_text(
                 gutter + x, plot_height + 3 * s,
                 text=history_axis_time(moment, geometry.range_key),
-                anchor="n", font=self.caption_font, fill=c["muted"], tags="xtick",
+                anchor="n", font=self.axis_font, fill=c["muted"], tags="xtick",
             )
-        self.create_text(
-            gutter + plot_width, max(0, geometry.threshold_y - 14 * s),
-            text=history_threshold_label(geometry.threshold_percent),
-            anchor="ne", font=self.caption_font, fill=role("threshold"),
-            tags="threshold-label",
-        )
+
+        endpoint_geom: tuple[float, float, float, float, str, str, float] | None = None
         if geometry.latest is not None:
             cx = gutter + x_scale(
                 geometry.latest.queried_at, geometry.range_start,
@@ -164,6 +188,46 @@ class HistoryChart(tk.Canvas):
             )
             remaining = remaining_percent(geometry.latest.used_percent)
             cy = y_scale(remaining, plot_height)
+            ep_text = f"{remaining:.1f}%"
+            ep_w = self.endpoint_font.measure(ep_text)
+            left = cx + 8 * s
+            anchor = "w"
+            if left + ep_w > gutter + plot_width:
+                left, anchor = cx - 8 * s, "e"
+            top = cy - 16 * s
+            if top < 0:
+                top = min(cy + 8 * s, plot_height - 12 * s)
+            ep_right = (left + ep_w) if anchor == "w" else left
+            endpoint_geom = (cx, cy, left, top, anchor, ep_text, max(cx + 6 * s, ep_right))
+
+        thresh_text = history_threshold_label(geometry.threshold_percent)
+        thresh_w = self.caption_font.measure(thresh_text)
+        above_y = max(0.0, geometry.threshold_y - 14 * s)
+        below_y = min(max(0.0, plot_height - 13 * s), geometry.threshold_y + 3 * s)
+        thresh_y = above_y
+        if endpoint_geom is not None:
+            _cx, cy, _left, ep_top, _anchor, _ep_text, ep_right_edge = endpoint_geom
+            near_right = ep_right_edge >= gutter + plot_width - thresh_w - 6 * s
+            if near_right:
+                min_gap = 14 * s
+                above_center = above_y + 6 * s
+                if abs(above_center - ep_top) < min_gap or abs(above_center - cy) < min_gap:
+                    cand_below = min(max(0.0, plot_height - 13 * s), max(below_y, cy + 8 * s))
+                    cand_high = max(0.0, min(ep_top, cy) - 18 * s)
+                    candidates = (above_y, below_y, cand_below, cand_high)
+                    thresh_y = max(
+                        candidates,
+                        key=lambda y_pos: min(abs((y_pos + 6 * s) - ep_top), abs((y_pos + 6 * s) - cy)),
+                    )
+
+        self.create_text(
+            gutter + plot_width, thresh_y,
+            text=thresh_text,
+            anchor="ne", font=self.caption_font, fill=role("threshold"),
+            tags="threshold-label",
+        )
+        if endpoint_geom is not None:
+            cx, cy, left, top, anchor, ep_text, _ep_right = endpoint_geom
             self.create_oval(
                 cx - 6 * s, cy - 6 * s, cx + 6 * s, cy + 6 * s,
                 fill=role("ring"), outline="", tags="endpoint-ring",
@@ -172,16 +236,8 @@ class HistoryChart(tk.Canvas):
                 cx - 4 * s, cy - 4 * s, cx + 4 * s, cy + 4 * s,
                 fill=role("series"), outline="", tags="endpoint",
             )
-            text = f"{remaining:.1f}%"
-            left = cx + 8 * s
-            anchor = "w"
-            if left + self.endpoint_font.measure(text) > gutter + plot_width:
-                left, anchor = cx - 8 * s, "e"
-            top = cy - 16 * s
-            if top < 0:
-                top = min(cy + 8 * s, plot_height - 12 * s)
             self.create_text(
-                left, top, text=text, anchor=anchor, font=self.endpoint_font,
+                left, top, text=ep_text, anchor=anchor, font=self.endpoint_font,
                 fill=c["text"], tags="endpoint-label",
             )
         # The crosshair stays hidden until the hover lands on a real sample.
@@ -213,18 +269,24 @@ class HistoryChart(tk.Canvas):
             sample.queried_at, geometry.range_start, geometry.range_end,
             geometry.plot_width,
         )
-        self.coords(
-            "crosshair", crosshair_x, 0, crosshair_x, geometry.plot_height,
-        )
-        self.itemconfigure("crosshair", state="normal")
+        if not self._crosshair_visible:
+            self._crosshair_visible = True
+            self._crosshair_anim.snap(crosshair_x)
+            self.itemconfigure("crosshair", state="normal")
+        else:
+            self._crosshair_anim.animate_to(crosshair_x)
         lines = history_tooltip_lines(sample, self.unit_label)
         self._show_tooltip(lines, int(self.winfo_rootx() + crosshair_x), event.y_root)
 
     def _show_tooltip(
         self, lines: tuple[str, ...], anchor_x: int, pointer_y: int
     ) -> None:
-        c = self.colors
-        if self._tooltip is None:
+        c, s = self.colors, self.scale
+        try:
+            created = self._tooltip is None or not self._tooltip.winfo_exists()
+        except tk.TclError:
+            created = True
+        if created:
             tip = tk.Toplevel(self)
             tip.withdraw()
             tip.overrideredirect(True)
@@ -233,9 +295,13 @@ class HistoryChart(tk.Canvas):
             tip.configure(background=c["card"])
             border = c.get("border_subtle", c["border"])
             holder = tk.Frame(
-                tip, bg=c["card"], highlightthickness=1,
-                highlightbackground=border, highlightcolor=border,
-                padx=8, pady=5,
+                tip,
+                bg=c["card"],
+                highlightthickness=1,
+                highlightbackground=border,
+                highlightcolor=border,
+                padx=max(6, round(10 * s)),
+                pady=max(4, round(6 * s)),
             )
             holder.pack(fill="both", expand=True)
             self._tooltip = tip
@@ -243,35 +309,65 @@ class HistoryChart(tk.Canvas):
             self._tooltip_labels = []
         # The line count only changes between percent-only and absolute plans;
         # rebuild the labels then, otherwise just re-point the text in place.
-        if len(self._tooltip_labels) != len(lines):
+        rebuilt = len(self._tooltip_labels) != len(lines)
+        if rebuilt:
             for label in self._tooltip_labels:
                 label.destroy()
             self._tooltip_labels = []
             for index, line in enumerate(lines):
                 label = tk.Label(
-                    self._tooltip_holder, text=line, justify="left",
-                    padx=2, pady=1, bg=c["card"],
+                    self._tooltip_holder,
+                    text=line,
+                    justify="left",
+                    padx=max(1, round(2 * s)),
+                    pady=max(1, round(1 * s)),
+                    bg=c["card"],
                     fg=c["text"] if index == 0 else c["muted"],
-                    font=(self.font_family, 9,
-                          "bold" if index == 0 else "normal"),
+                    font=(
+                        (self.font_family, 9, "bold")
+                        if index == 0
+                        else (self.numeric_font_family, 9)
+                    ),
                 )
                 label.pack(anchor="w")
                 self._tooltip_labels.append(label)
         else:
             for label, line in zip(self._tooltip_labels, lines):
                 label.configure(text=line)
-        self._tooltip.update_idletasks()
-        width = self._tooltip.winfo_reqwidth()
-        x = anchor_x + 12
+        tip = self._tooltip
+        if tip is None:
+            return
+        tip.update_idletasks()
+        width = tip.winfo_reqwidth()
+        height = tip.winfo_reqheight()
+        offset_x = round(12 * s)
+        margin = round(8 * s)
+        offset_y = round(10 * s)
+        x = anchor_x + offset_x
         screen_width = self.winfo_screenwidth()
-        if x + width > screen_width - 8:
-            x = max(8, anchor_x - width - 12)
-        y = max(8, pointer_y - self._tooltip.winfo_reqheight() - 10)
-        self._tooltip.geometry(f"+{int(x)}+{int(y)}")
-        self._tooltip.deiconify()
+        if x + width > screen_width - margin:
+            x = max(margin, anchor_x - width - offset_x)
+        y = max(margin, pointer_y - height - offset_y)
+        if created:
+            if not motion_tk.prefers_reduced_motion():
+                try:
+                    tip.attributes("-alpha", 0.0)
+                except tk.TclError:
+                    pass
+            tip.geometry(f"+{int(x)}+{int(y)}")
+            tip.deiconify()
+            apply_window_effects(tip, c["surface"], glass=False)
+            set_rounded_region(tip, round(8 * s), width=width, height=height)
+            motion_tk.fade_in_overlay(tip, duration_ms=90)
+        else:
+            tip.geometry(f"+{int(x)}+{int(y)}")
+            set_rounded_region(tip, round(8 * s), width=width, height=height)
 
     def hide_tooltip(self) -> None:
+        self._crosshair_anim.stop()
+        self._crosshair_visible = False
         if self._tooltip is not None:
+            motion_tk.cancel_window_fade(self._tooltip)
             try:
                 self._tooltip.destroy()
             except tk.TclError:

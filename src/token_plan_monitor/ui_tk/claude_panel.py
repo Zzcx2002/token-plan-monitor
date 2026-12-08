@@ -8,7 +8,6 @@ from ..core.models import ClaudeProviderPrefs
 from ..core.settings_rules import SettingsDialogHost
 from ..metered.log_reader import LOCAL_LOG_ACCOUNT_IDS
 from ..providers import get_provider
-from .win32_display import dpi_scale
 
 #: Combobox sentinel rows; the free-form Entry next to each combobox wins when
 #: its row is selected.
@@ -43,44 +42,48 @@ class ClaudePanel:
         self.entries: dict[str, ttk.Entry] = {}
         self.options = self.app.effective_claude_options(dialog.claude_provider)
         spec = get_provider(dialog.claude_provider)
-        scale = dpi_scale(dialog.window)
 
-        self._build_catalog_row(frame, scale)
-        self._build_model_selectors(frame, scale, seed)
-        self._build_endpoint_and_actions(frame, scale, seed, spec)
+        self._build_catalog_row(frame)
+        self._build_model_selectors(frame, seed)
+        self._build_endpoint_and_actions(frame, seed, spec)
 
-    def _build_catalog_row(self, frame: ttk.Frame, scale: float) -> None:
+    def _build_catalog_row(self, frame: ttk.Frame) -> None:
+        px = self.app.px
         ttk.Label(
             frame,
             text="选择模型后点击下方按钮，把服务商接入信息写入 Claude Code 本地配置。",
             style="CardMuted.TLabel",
-            wraplength=round(340 * scale),
-        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, 8))
+            wraplength=px(440),
+        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, px(8)))
 
+        catalog_row = ttk.Frame(frame, style="Card.TFrame")
+        catalog_row.grid(row=2, column=0, columnspan=2, sticky="ew")
+        catalog_row.columnconfigure(0, weight=0)
+        catalog_row.columnconfigure(1, weight=1)
         refresh = ttk.Button(
-            frame,
+            catalog_row,
             text="刷新模型列表",
-            style="Secondary.TButton",
+            style="CardSecondary.TButton",
             command=lambda: self.app.refresh_models(self.dialog.claude_provider),
         )
-        refresh.grid(row=2, column=0, sticky="w")
+        refresh.grid(row=0, column=0, sticky="w")
         status_text, status_tone = self.app.catalog_status_for(self.dialog.claude_provider)
         self.status_label = ttk.Label(
-            frame,
+            catalog_row,
             text=status_text,
             style=_STATUS_STYLE.get(status_tone, "CardMuted.TLabel"),
-            wraplength=round(250 * scale),
+            wraplength=px(300),
         )
-        self.status_label.grid(row=2, column=1, sticky="w", padx=(10, 0))
-        frame.columnconfigure(1, weight=1)
+        self.status_label.grid(row=0, column=1, sticky="ew", padx=(px(10), 0))
 
-    def _build_model_selectors(self, frame: ttk.Frame, scale: float, seed: dict[str, str]) -> None:
+    def _build_model_selectors(self, frame: ttk.Frame, seed: dict[str, str]) -> None:
+        px = self.app.px
         known = [option.id for option in self.options]
         labels = [option.label for option in self.options]
 
         # --- Main model -----------------------------------------------------
         ttk.Label(frame, text="模型", style="Card.TLabel").grid(
-            row=3, column=0, columnspan=2, sticky="w", pady=(6, 5)
+            row=3, column=0, columnspan=2, sticky="w", pady=(px(6), px(5))
         )
         model_values = labels + [CUSTOM_MARKER]
         self.model_combo = ttk.Combobox(frame, state="readonly", values=model_values)
@@ -100,7 +103,7 @@ class ClaudePanel:
         # --- Auto mode classifier (optional) --------------------------------
         ttk.Label(
             frame, text="Auto mode 分类模型（可选）", style="Card.TLabel",
-        ).grid(row=8, column=0, columnspan=2, sticky="w", pady=(6, 5))
+        ).grid(row=8, column=0, columnspan=2, sticky="w", pady=(px(6), px(5)))
         auto_values = [AUTO_UNSET] + labels + [CUSTOM_MARKER]
         self.auto_combo = ttk.Combobox(frame, state="readonly", values=auto_values)
         if seed["claude_auto_custom"]:
@@ -118,8 +121,8 @@ class ClaudePanel:
                 "分类模型偏重时判断可能超时，工具调用会被拦下重试。"
             ),
             style="CardMuted.TLabel",
-            wraplength=round(340 * scale),
-        ).grid(row=10, column=0, columnspan=2, sticky="w", pady=(6, 0))
+            wraplength=px(440),
+        ).grid(row=10, column=0, columnspan=2, sticky="w", pady=(px(6), 0))
         self._entry(
             11,
             "claude_auto_model",
@@ -130,7 +133,7 @@ class ClaudePanel:
         # --- Explicit subagent model (optional) -----------------------------
         ttk.Label(
             frame, text="Subagent 模型（可选）", style="Card.TLabel",
-        ).grid(row=14, column=0, columnspan=2, sticky="w", pady=(6, 5))
+        ).grid(row=14, column=0, columnspan=2, sticky="w", pady=(px(6), px(5)))
         subagent_values = [SUBAGENT_DEFAULT] + labels + [CUSTOM_MARKER]
         self.subagent_combo = ttk.Combobox(frame, state="readonly", values=subagent_values)
         if seed["claude_subagent_custom"]:
@@ -149,13 +152,14 @@ class ClaudePanel:
         )
 
     def _build_endpoint_and_actions(
-        self, frame: ttk.Frame, scale: float, seed: dict[str, str], spec
+        self, frame: ttk.Frame, seed: dict[str, str], spec
     ) -> None:
+        px = self.app.px
         base_row = 19
         if self.dialog.claude_provider == "volcengine":
             urls = ("", *claude_code.ARK_PLAN_URLS.values())
             ttk.Label(frame, text="方舟套餐地址", style="Card.TLabel").grid(
-                row=base_row, column=0, columnspan=2, sticky="w", pady=(6, 5)
+                row=base_row, column=0, columnspan=2, sticky="w", pady=(px(6), px(5))
             )
             plan = ttk.Combobox(
                 frame, state="readonly", values=("自定义或选择套餐…", "Agent Plan", "Coding Plan")
@@ -199,9 +203,9 @@ class ClaudePanel:
             ttk.Button(
                 frame,
                 text="通过本地计量代理路由",
-                style="Secondary.TButton",
+                style="CardSecondary.TButton",
                 command=self._fill_metered_proxy,
-            ).grid(row=next_row, column=0, columnspan=2, sticky="w", pady=(6, 0))
+            ).grid(row=next_row, column=0, columnspan=2, sticky="w", pady=(px(6), 0))
             next_row += 1
 
         if not spec.claude_base_url_verified:
@@ -209,8 +213,8 @@ class ClaudePanel:
                 frame,
                 text="⚠ 该服务商的 Anthropic 兼容端点未经验证，请填写服务商提供的地址并自行确认。",
                 style="CardWarning.TLabel",
-                wraplength=round(340 * scale),
-            ).grid(row=next_row, column=0, columnspan=2, sticky="w", pady=(6, 0))
+                wraplength=px(440),
+            ).grid(row=next_row, column=0, columnspan=2, sticky="w", pady=(px(6), 0))
             apply_row = next_row + 1
         else:
             apply_row = next_row
@@ -219,16 +223,16 @@ class ClaudePanel:
         ttk.Button(
             frame,
             text="写入 Claude 配置",
-            style="Primary.TButton",
+            style="CardPrimary.TButton",
             command=self.dialog.apply_claude,
-        ).grid(row=apply_row, column=0, columnspan=2, sticky="w", pady=(10, 0))
+        ).grid(row=apply_row, column=0, columnspan=2, sticky="w", pady=(px(10), 0))
         self.feedback = ttk.Label(
             frame,
             style="CardMuted.TLabel",
-            wraplength=round(390 * scale),
+            wraplength=px(440),
             justify="left",
         )
-        self.feedback.grid(row=apply_row + 1, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        self.feedback.grid(row=apply_row + 1, column=0, columnspan=2, sticky="w", pady=(px(6), 0))
         self.feedback.grid_remove()
 
     def _fill_metered_proxy(self) -> None:
@@ -265,10 +269,13 @@ class ClaudePanel:
     def _entry(
         self, row: int, key: str, label: str, value: str, *, secret: bool = False
     ) -> ttk.Entry:
+        px = self.app.px
         ttk.Label(self.frame, text=label, style="Card.TLabel").grid(
-            row=row, column=0, columnspan=2, sticky="w", pady=(6, 5)
+            row=row, column=0, columnspan=2, sticky="w", pady=(px(6), px(5))
         )
-        field = ttk.Entry(self.frame, width=28, show="•" if secret else "")
+        field = ttk.Entry(
+            self.frame, width=28, show="•" if secret else "", style="Mono.TEntry"
+        )
         field.insert(0, value)
         field.grid(row=row + 1, column=0, columnspan=2, sticky="ew")
         # The error label stays ungridded until the shared validator tags
@@ -277,7 +284,7 @@ class ClaudePanel:
             self.frame,
             text="",
             style="FieldError.TLabel",
-            wraplength=round(315 * dpi_scale(self.dialog.window)),
+            wraplength=px(440),
         )
         self.entries[key] = field
         self.dialog.entries[key] = field

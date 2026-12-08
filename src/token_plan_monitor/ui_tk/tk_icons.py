@@ -59,14 +59,22 @@ def to_photo(img: Image.Image, master: tk.Misc | None = None) -> ImageTk.PhotoIm
 
 
 @lru_cache(maxsize=256)
-def refresh_icon_image(size: int, color: str, *, background: str | None = None) -> Image.Image:
+def refresh_icon_image(
+    size: int,
+    color: str,
+    *,
+    background: str | None = None,
+    y_offset: float = 0.0,
+) -> Image.Image:
     """Render a 3x supersampled clockwise refresh icon with crisp arrowhead."""
     s = max(8, size)
     ss = 3
     dim = s * ss
+    dy = round(y_offset * 2.0) / 2.0 * ss
     img = Image.new("RGBA", (dim, dim), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
-    cx = cy = (dim - 1) / 2.0
+    cx = (dim - 1) / 2.0
+    cy = (dim - 1) / 2.0 + dy
     stroke = max(3.0, dim * 0.125)
     radius = dim * 0.34
     tip_deg = -40.0
@@ -253,9 +261,16 @@ def subagent_branch_image(size: int, color: str, *, background: str | None = Non
     return img.resize((s, s), Image.Resampling.LANCZOS)
 
 
-@lru_cache(maxsize=128)
-def chevron_image(direction: str, size: int, color: str, *, background: str | None = None) -> Image.Image:
-    """Render a 3x supersampled rounded chevron ('right' or 'down')."""
+@lru_cache(maxsize=256)
+def chevron_image(
+    direction: str,
+    size: int,
+    color: str,
+    *,
+    background: str | None = None,
+    angle_deg: float | None = None,
+) -> Image.Image:
+    """Render a 3x supersampled rounded chevron ('right', 'down', or quantized angle)."""
     s = max(8, size)
     ss = 3
     dim = s * ss
@@ -263,7 +278,13 @@ def chevron_image(direction: str, size: int, color: str, *, background: str | No
     draw = ImageDraw.Draw(img)
     cx = cy = (dim - 1) / 2.0
     stroke = max(2.5, dim * 0.14)
-    if direction == "down":
+    if angle_deg is not None:
+        q = round(angle_deg / 22.5) * 22.5
+        rad = radians(q)
+        ca, sa = cos(rad), sin(rad)
+        base = ((-dim * 0.10, -dim * 0.24), (dim * 0.14, 0.0), (-dim * 0.10, dim * 0.24))
+        pts = tuple((cx + x * ca - y * sa, cy + x * sa + y * ca) for x, y in base)
+    elif direction == "down":
         pts = ((cx - dim * 0.24, cy - dim * 0.10), (cx, cy + dim * 0.14), (cx + dim * 0.24, cy - dim * 0.10))
     else:
         pts = ((cx - dim * 0.10, cy - dim * 0.24), (cx + dim * 0.14, cy), (cx - dim * 0.10, cy + dim * 0.24))
@@ -272,7 +293,7 @@ def chevron_image(direction: str, size: int, color: str, *, background: str | No
     return img.resize((s, s), Image.Resampling.LANCZOS)
 
 
-@lru_cache(maxsize=256)
+@lru_cache(maxsize=384)
 def chrome_glyph_image(
     kind: str,
     size: int,
@@ -280,6 +301,7 @@ def chrome_glyph_image(
     *,
     hover_fill: str | None = None,
     background: str | None = None,
+    y_offset: float = 0.0,
 ) -> Image.Image:
     """Render a 3x supersampled window chrome button (minimize/maximize/restore/close)."""
     s = max(16, size)
@@ -292,22 +314,23 @@ def chrome_glyph_image(
         draw.ellipse((pad, pad, dim - 1 - pad, dim - 1 - pad), fill=hover_fill)
     stroke = max(2.8, dim * 0.055)
     u = dim / 28.0
+    dy = round(y_offset * 2.0) / 2.0 * ss
     if kind == "close":
-        _round_line(draw, ((10.2 * u, 10.2 * u), (17.8 * u, 17.8 * u)), color, stroke)
-        _round_line(draw, ((17.8 * u, 10.2 * u), (10.2 * u, 17.8 * u)), color, stroke)
+        _round_line(draw, ((10.2 * u, 10.2 * u + dy), (17.8 * u, 17.8 * u + dy)), color, stroke)
+        _round_line(draw, ((17.8 * u, 10.2 * u + dy), (10.2 * u, 17.8 * u + dy)), color, stroke)
     elif kind == "minimize":
-        _round_line(draw, ((9.2 * u, 14.0 * u), (18.8 * u, 14.0 * u)), color, stroke)
+        _round_line(draw, ((9.2 * u, 14.0 * u + dy), (18.8 * u, 14.0 * u + dy)), color, stroke)
     elif kind == "restore":
-        _round_line(draw, ((11.8 * u, 9.2 * u), (18.6 * u, 9.2 * u), (18.6 * u, 16.0 * u)), color, stroke)
+        _round_line(draw, ((11.8 * u, 9.2 * u + dy), (18.6 * u, 9.2 * u + dy), (18.6 * u, 16.0 * u + dy)), color, stroke)
         draw.rounded_rectangle(
-            (9.2 * u, 11.4 * u, 16.4 * u, 18.6 * u),
+            (9.2 * u, 11.4 * u + dy, 16.4 * u, 18.6 * u + dy),
             radius=round(1.6 * u),
             outline=color,
             width=max(2, round(stroke)),
         )
     else:
         draw.rounded_rectangle(
-            (9.4 * u, 9.4 * u, 18.6 * u, 18.6 * u),
+            (9.4 * u, 9.4 * u + dy, 18.6 * u, 18.6 * u + dy),
             radius=round(1.8 * u),
             outline=color,
             width=max(2, round(stroke)),

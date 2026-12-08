@@ -217,6 +217,26 @@ def installed_fonts(families: tuple[str, ...]) -> tuple[str, str]:
     return chinese, latin
 
 
+def installed_numeric_font(families: tuple[str, ...]) -> str:
+    """Select a Latin numeric face with tabular digits (avoids Win11 Segoe UI Variable width jitter)."""
+    available = {name.casefold(): name for name in families}
+    for candidate in ("SF Pro Text", "SF Pro Display", "Segoe UI", "Microsoft YaHei UI"):
+        match = available.get(candidate.casefold())
+        if match is not None:
+            return match
+    return "Segoe UI"
+
+
+def installed_mono_font(families: tuple[str, ...]) -> str:
+    """Select a crisp local monospace family for API keys, URLs, and model IDs."""
+    available = {name.casefold(): name for name in families}
+    for candidate in ("Cascadia Mono", "JetBrains Mono", "Consolas", "SF Mono", "Menlo", "Courier New"):
+        match = available.get(candidate.casefold())
+        if match is not None:
+            return match
+    return "Consolas"
+
+
 def headroom_palette(colors: Mapping[str, str], level: str) -> tuple[str, str]:
     """Return ``(start_hex, end_hex)`` for a headroom tier."""
     key = f"headroom_{level}" if f"headroom_{level}" in colors else "headroom_steady"

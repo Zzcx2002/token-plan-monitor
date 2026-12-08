@@ -47,6 +47,7 @@ from ..core.presentation import (
 from ..metered.chart import METERED_METRIC_KEYS, METERED_METRIC_LABELS, MeteredChartGeometry
 from ..metered.models import MeteredViewState
 from ..providers import get_provider
+from . import motion as motion_tk
 from .history_chart_view import HistoryChart
 from .history_metered import build_metered_table, rebuild_metered_document, render_metered_filters
 from .metered_views import MeteredChartCanvas, SegmentedPill
@@ -61,9 +62,9 @@ from .win32_effects import (
 from .window_chrome import WindowChrome
 from .window_geometry import WindowGeometry
 
-#: RoundedPanel(radius=14, padding=(12, 10)) reserves inset 14 + ipadx 12 on
-#: each side, so a panel eats 52 scaled px of the document's width.
-_PANEL_CHROME_X = 2 * (14 + 12)
+#: RoundedPanel(radius=14, padding=(12, 10)) reserves shadow margin 7px +
+#: padding 12dp on each side, so a panel eats 38 logical px of width.
+_PANEL_CHROME_X = 2 * (7 + 12)
 #: Fallback plot width before the first geometry pass has measured the doc.
 _FALLBACK_PLOT_WIDTH = 360
 #: Default window height, matching the macOS history panel; taller documents
@@ -114,6 +115,15 @@ class HistoryWindow:
         self._scroll_after: str | None = None
         self._scroll_fraction = 0.0
 
+    def px(self, value: int) -> int:
+        app = getattr(self, "app", None)
+        if app is not None and hasattr(app, "px"):
+            return app.px(value)
+        win = getattr(self, "window", None)
+        if win is not None and hasattr(win, "tk"):
+            return max(1, round(value * dpi_scale(win)))
+        return value
+
     # ------------------------------------------------------------ lifecycle
     def open(
         self,
@@ -154,13 +164,14 @@ class HistoryWindow:
 
         self.header = ttk.Frame(parent)
         self.header.pack(
-            fill="x", padx=app.px(OUTER_PADDING), pady=(app.px(12), 0),
+            fill="x", padx=self.px(OUTER_PADDING), pady=(self.px(6 if embedded else 12), 0),
         )
         title_row = ttk.Frame(self.header)
-        title_row.pack(fill="x")
-        ttk.Label(
-            title_row, text=HISTORY_WINDOW_TITLE, style="Title.TLabel",
-        ).pack(side="left", anchor="w")
+        title_row.pack(fill="x", pady=(0, self.px(6)) if embedded else (0, 0))
+        if not embedded:
+            ttk.Label(
+                title_row, text=HISTORY_WINDOW_TITLE, style="Title.TLabel",
+            ).pack(side="left", anchor="w")
         self.mode_pill = SegmentedPill(
             title_row, app.colors, app.font_family,
             labels=("套餐", "按量"),
@@ -171,8 +182,12 @@ class HistoryWindow:
         )
         if self.metered_state.accounts or self.view_mode == "metered":
             self.mode_pill.pack(side="right")
-        self.context_label = ttk.Label(self.header, style="Caption.TLabel")
-        self.context_label.pack(anchor="w", pady=(4, 8))
+        if embedded:
+            self.context_label = ttk.Label(title_row, style="Caption.TLabel")
+            self.context_label.pack(side="left", anchor="w")
+        else:
+            self.context_label = ttk.Label(self.header, style="Caption.TLabel")
+            self.context_label.pack(anchor="w", pady=(self.px(4), self.px(8)))
         range_row = ttk.Frame(self.header)
         range_row.pack(anchor="w")
         self.range_var = tk.StringVar(window, self.range_key)
@@ -201,14 +216,20 @@ class HistoryWindow:
         self.range_buttons = {key: _RangeButtonProxy(self.range_segment, key) for key in RANGE_KEYS}
 
         self.filters = ttk.Frame(self.header)
-        self.plan_selector = ttk.Combobox(self.filters, state="readonly", width=14)
+        self.plan_selector = ttk.Combobox(
+            self.filters, state="readonly", width=14, style="Surface.TCombobox",
+        )
         self.plan_selector.bind("<<ComboboxSelected>>", self._select_plan)
-        self.kind_selector = ttk.Combobox(self.filters, state="readonly", width=9)
+        self.kind_selector = ttk.Combobox(
+            self.filters, state="readonly", width=9, style="Surface.TCombobox",
+        )
         self.kind_selector.bind("<<ComboboxSelected>>", self._select_kind)
-        self.metered_acct_selector = ttk.Combobox(self.filters, state="readonly", width=16)
+        self.metered_acct_selector = ttk.Combobox(
+            self.filters, state="readonly", width=16, style="Surface.TCombobox",
+        )
         self.metered_acct_selector.bind("<<ComboboxSelected>>", self._select_metered_account)
         self.metered_metric_selector = ttk.Combobox(
-            self.filters, state="readonly", width=12,
+            self.filters, state="readonly", width=12, style="Surface.TCombobox",
             values=[METERED_METRIC_LABELS[k] for k in METERED_METRIC_KEYS],
         )
         self.metered_metric_selector.current(METERED_METRIC_KEYS.index(self.metered_metric))
@@ -222,7 +243,7 @@ class HistoryWindow:
 
         self.footer = ttk.Frame(
             parent,
-            padding=(app.px(OUTER_PADDING), app.px(8), app.px(OUTER_PADDING), app.px(10)),
+            padding=(self.px(OUTER_PADDING), self.px(8), self.px(OUTER_PADDING), self.px(10)),
         )
         self.footer.pack(fill="x")
         self.assign_button = ttk.Button(
@@ -237,7 +258,7 @@ class HistoryWindow:
         ttk.Button(
             self.footer, text="关闭", style="Secondary.TButton",
             command=self.close,
-        ).pack(side="right", padx=(0, 8))
+        ).pack(side="right", padx=(0, self.px(8)))
         if embedded:
             self._laid_out = True
             if not defer_render:
@@ -256,9 +277,26 @@ class HistoryWindow:
         if not getattr(self, "_embedded", False):
             # A tray dispatch opens from behind other windows; raise explicitly
             # like the popup does instead of relying on implicit Toplevel focus.
-            self.window.deiconify()
-            self.window.lift()
-            self.window.focus_force()
+            hid_alpha = False
+            if not motion_tk.prefers_reduced_motion():
+                try:
+                    self.window.attributes("-alpha", 0.0)
+                    hid_alpha = True
+                except tk.TclError:
+                    pass
+            try:
+                self.window.deiconify()
+                self.window.lift()
+                self.window.focus_force()
+                motion_tk.fade_in_window(self.window, duration_ms=motion_tk.DUR_FAST)
+                hid_alpha = False
+            except Exception:
+                if hid_alpha and self.window.winfo_exists():
+                    try:
+                        self.window.attributes("-alpha", 1.0)
+                    except tk.TclError:
+                        pass
+                raise
 
     def focus(self) -> None:
         if getattr(self, "_embedded", False) and hasattr(self.app, "_show_main_view"):
@@ -282,6 +320,7 @@ class HistoryWindow:
                 window.after_cancel(self._scroll_after)
                 self._scroll_after = None
             if not embedded:
+                motion_tk.cancel_window_fade(window)
                 window._geometry.flush()
                 window.destroy()
         if embedded and container is not None and container.winfo_exists():
@@ -457,11 +496,11 @@ class HistoryWindow:
             if selected:
                 selector.current(choices.index(selected))
             if len(choices) > 1:
-                selector.pack(side="left", padx=(0, 8))
+                selector.pack(side="left", padx=(0, self.px(8)))
             else:
                 selector.pack_forget()
         if len(self.plan_choices) > 1 or len(self.kind_choices) > 1:
-            self.filters.pack(anchor="w", pady=(6, 0))
+            self.filters.pack(anchor="w", pady=(self.px(6), 0))
         else:
             self.filters.pack_forget()
         if self.context_label is not None:
@@ -557,7 +596,7 @@ class HistoryWindow:
         state = self.state
         if state.error and state.status in ("stale", "error"):
             ttk.Label(self.doc, text=state.error, style="Warning.TLabel",
-                      wraplength=self.app.px(375)).pack(anchor="w", pady=(0, self.app.px(6)))
+                      wraplength=self.px(375)).pack(anchor="w", pady=(0, self.px(6)))
         kind = self.kind
         if kind is None:
             self._empty_panel(history_empty_text(state, "no_history"))
@@ -592,7 +631,7 @@ class HistoryWindow:
             outline=app.colors["border"], background=app.colors["surface"],
             padding=(12, 10),
         )
-        panel.pack(fill="x", pady=(0, SECTION_GAP))
+        panel.pack(fill="x", pady=(0, self.px(SECTION_GAP)))
         ttk.Label(
             panel.content, text=text, style="CardMuted.TLabel",
             wraplength=round(380 * dpi_scale(self.window)), justify="left",
@@ -613,13 +652,13 @@ class HistoryWindow:
             outline=app.colors["border"], background=app.colors["surface"],
             padding=(12, 10),
         )
-        panel.pack(fill="x", pady=(0, SECTION_GAP))
+        panel.pack(fill="x", pady=(0, self.px(SECTION_GAP)))
         content = panel.content
         ttk.Label(
             content, text=history_chart_title(kind), style="Section.TLabel",
-        ).pack(anchor="w", pady=(0, 4))
+        ).pack(anchor="w", pady=(0, self.px(4)))
         note = history_coverage(geometry) if self.state.history else history_empty_text(self.state, "no_history")
-        ttk.Label(content, text=note, style="CardMuted.TLabel").pack(anchor="w", pady=(0, 8))
+        ttk.Label(content, text=note, style="CardMuted.TLabel").pack(anchor="w", pady=(0, self.px(8)))
         if geometry.empty_reason == "no_history":
             return
         chart = HistoryChart(content, app.colors, app.font_family)
@@ -630,15 +669,15 @@ class HistoryWindow:
             ttk.Label(
                 content, text=history_empty_text(self.state, "thin"),
                 style="CardMuted.TLabel",
-            ).pack(anchor="w", pady=(6, 0))
+            ).pack(anchor="w", pady=(self.px(6), 0))
         expanded = kind in self.table_expanded
         self.disclosure = ttk.Button(
             content,
             text=HISTORY_TABLE_COLLAPSE if expanded else HISTORY_TABLE_TITLE,
-            style="Secondary.TButton",
+            style="CardSecondary.TButton",
             command=lambda chosen=kind: self._toggle_table(chosen),
         )
-        self.disclosure.pack(anchor="w", pady=(8, 0))
+        self.disclosure.pack(anchor="w", pady=(self.px(8), 0))
         if expanded:
             self._build_table(content, geometry, unit_label)
 

@@ -4,13 +4,14 @@ from __future__ import annotations
 import tkinter as tk
 import tkinter.font as tkfont
 from collections.abc import Callable, Mapping
+from contextlib import suppress
 from dataclasses import dataclass
 
 from PIL import Image, ImageTk
 
 from ..agent.activity import AgentActivitySnapshot
 from ..agent.presentation import AgentChip, agent_chips
-from ..core.appearance import headroom_palette, headroom_threshold_color, installed_fonts
+from ..core.appearance import headroom_palette, headroom_threshold_color, installed_numeric_font
 from ..core.models import MonitorViewState
 from ..core.presentation import (
     QuotaDisplay,
@@ -22,6 +23,7 @@ from ..core.presentation import (
 )
 from ..metered.models import MeteredAccountState, MeteredViewState
 from ..metered.presentation import format_currency_pairs, format_money, metered_card_view_model
+from . import motion as motion_tk
 from .popup_menu import MenuSummaryHeader, MenuSummaryQuota
 from .tk_icons import dot_image, phase_icon_image, subagent_branch_image
 from .tk_surfaces import mix_color, pill_photo, progress_bar_image, rounded_photo
@@ -139,14 +141,14 @@ class CardHoverPreview:
 
     def __init__(self, root: tk.Tk, colors: Mapping[str, str], font_family: str) -> None:
         self.root, self.colors, self.font_family = root, colors, font_family
-        self.scale = s = dpi_scale(root)
-        latin = installed_fonts(tkfont.families(root))[1]
-        self._title_font = tkfont.Font(root=root, family=font_family, size=-max(10, round(12 * s)), weight="bold")
-        self._label_font = tkfont.Font(root=root, family=font_family, size=-max(9, round(11 * s)))
-        self._value_font = tkfont.Font(root=root, family=latin, size=-max(11, round(13 * s)), weight="bold")
-        self._meta_font = tkfont.Font(root=root, family=font_family, size=-max(8, round(10 * s)))
-        self._badge_font = tkfont.Font(root=root, family=font_family, size=-max(8, round(9.5 * s)))
-        self._footer_font = tkfont.Font(root=root, family=font_family, size=-max(8, round(9.5 * s)))
+        self.scale = dpi_scale(root)
+        numeric_font = installed_numeric_font(tkfont.families(root))
+        self._title_font = tkfont.Font(root=root, family=font_family, size=10, weight="bold")
+        self._value_font = tkfont.Font(root=root, family=numeric_font, size=12, weight="bold")
+        self._label_font = tkfont.Font(root=root, family=font_family, size=9)
+        self._meta_font = tkfont.Font(root=root, family=font_family, size=8)
+        self._badge_font = tkfont.Font(root=root, family=font_family, size=8, weight="bold")
+        self._footer_font = tkfont.Font(root=root, family=font_family, size=8)
         self._win: tk.Toplevel | None = None
         self._canvas: tk.Canvas | None = None
         self._visible = self._closed = False
@@ -197,15 +199,35 @@ class CardHoverPreview:
             return
         self._last_payload = payload
         try:
+            was_visible = self.visible
             win, canvas = self._ensure_window()
             w, h = self._render(canvas, payload)
             x, y = compute_hover_geometry(payload.anchor_rect, (w, h), payload.work_area)
+            if not was_visible:
+                motion_tk.cancel_window_fade(win)
+                with suppress(tk.TclError):
+                    win.attributes("-alpha", 0.0)
+            else:
+                fade_anim = getattr(win, "_motion_fade_anim", None)
+                if fade_anim is not None and fade_anim.is_running:
+                    motion_tk.cancel_window_fade(win)
+                    with suppress(tk.TclError):
+                        win.attributes("-alpha", 1.0)
             win.geometry(f"{w}x{h}+{x}+{y}")
             win.update_idletasks()
             apply_window_effects(win, self.colors["surface"], glass=False)
             set_rounded_region(win, round(HOVER_CARD_RADIUS * self.scale), width=w, height=h)
             win.deiconify()
             win.lift()
+            if not was_visible:
+                motion_tk.fade_in_overlay(
+                    win,
+                    duration_ms=110,
+                    start_alpha=0.0,
+                    offset_y=round(4 * self.scale),
+                    target_x=x,
+                    target_y=y,
+                )
             self._visible = True
         except tk.TclError:
             self._visible = False
@@ -220,6 +242,7 @@ class CardHoverPreview:
     def hide(self) -> None:
         self._visible = False
         if (win := self.window) is not None:
+            motion_tk.cancel_window_fade(win)
             try:
                 win._rounded_region_key = None
                 win.withdraw()
@@ -247,6 +270,7 @@ class CardHoverPreview:
         self._surface = self._surface_key = None
         win, self._win, self._canvas = self._win, None, None
         if win is not None:
+            motion_tk.cancel_window_fade(win)
             try:
                 if win.winfo_exists():
                     win.destroy()
@@ -285,7 +309,7 @@ class CardHoverPreview:
 
         header_h = self._lh(self._title_font, 20, 4)
         body_h = self._metered_layout(metered, payload.display)[1] if is_metered and metered is not None else self._measure_plan_body(payload.display)
-        m_strip_h, a_strip_h, footer_h = self._lh(self._meta_font, 16), max(16, round(19 * s)), self._lh(self._footer_font, 14)
+        m_strip_h, a_strip_h, footer_h = self._lh(self._meta_font, 16), self._lh(self._badge_font, 19, 4), self._lh(self._footer_font, 14)
         has_between_sep = bool(has_m_strip and chips)
         h = round(
             pad_top + header_h + gap + body_h

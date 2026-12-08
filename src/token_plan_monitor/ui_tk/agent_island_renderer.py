@@ -152,25 +152,38 @@ def _headline_text_fill(colors: Mapping[str, str], info: Any) -> str:
     return colors["subagent"] if info.lead_is_subagent else colors["text"]
 
 
+def _snap_indicator_factor(win: Any) -> float:
+    if hasattr(win, "_snap_indicator_t"):
+        return max(0.0, min(1.0, float(win._snap_indicator_t)))
+    return 1.0 if getattr(win, "_snap_engaged", False) else 0.0
+
+
+def _snap_indicator_strength(win: Any) -> float:
+    raw = float(getattr(win, "_snap_indicator_strength", 0.0) or getattr(win, "_snap_strength", 1.0))
+    return max(0.35, min(1.0, raw))
+
+
 def _island_border_color(win: Any, default_border: str) -> str:
-    if not getattr(win, "_snap_engaged", False):
+    t = _snap_indicator_factor(win)
+    if t <= 0.01:
         return default_border
-    strength = max(0.35, min(1.0, float(getattr(win, "_snap_strength", 1.0))))
-    return mix_color(default_border, win.colors["accent"], 0.45 + 0.35 * strength)
+    strength = _snap_indicator_strength(win)
+    return mix_color(default_border, win.colors["accent"], (0.45 + 0.35 * strength) * t)
 
 
 def _draw_snap_indicator(win: Any, w: int) -> None:
-    if not getattr(win, "_snap_engaged", False):
+    t = _snap_indicator_factor(win)
+    if t <= 0.01:
         return
     s, c = win.scale, win.colors
-    bar_w = min(w - 16.0 * s, 32.0 * s)
+    bar_w = min(w - 16.0 * s, 32.0 * s) * (0.65 + 0.35 * t)
     if bar_w <= 6.0:
         return
     x1 = (w - bar_w) / 2.0
     y = max(2.0, 2.5 * s)
-    strength = max(0.35, min(1.0, float(getattr(win, "_snap_strength", 1.0))))
+    strength = _snap_indicator_strength(win)
     surface = c.get("island_surface", c["card_top"])
-    bar_color = mix_color(surface, c["accent"], 0.55 + 0.35 * strength)
+    bar_color = mix_color(surface, c["accent"], (0.55 + 0.35 * strength) * t)
     win.canvas.create_line(x1, y, x1 + bar_w, y, fill=bar_color, width=max(2, round(2.5 * s)), capstyle="round")
 
 
@@ -371,7 +384,7 @@ def _draw_subagent_row(
         win, bx1, cy, subagent_display_role(session),
         fill=c["card"] if is_wait else surface, outline=None,
         text_color=c["warning"] if is_wait else c["subagent"],
-        background=sub_fill, height=max(14, round(16 * s)), min_w=24, pad_x=8.0, max_w=88 * s,
+        background=sub_fill, height=max(16, round(18 * s)), min_w=24, pad_x=8.0, max_w=88 * s,
     )
     sub_right = sub_x + sub_w - 8 * s
     if elapsed:
@@ -406,8 +419,18 @@ def _draw_orphan_row(
         _add_elapsed_text(win, right_limit, cy, elapsed, session.started_at, c["warning"] if is_wait else c["muted"])
         right_limit -= elapsed_w
     tx = bx1 + bw + 6 * s
-    shown = fit_text(f"{session.label} · {row_status_text(session)}", win._bold_font, right_limit - tx)
-    win.canvas.create_text(tx, cy, text=shown, font=win._bold_font, fill=c["warning"] if is_wait else c["text"], anchor="w")
+    avail = right_limit - tx
+    status_raw = row_status_text(session)
+    label_budget = min(110 * s, max(44 * s, avail)) if status_raw else avail
+    label_txt = fit_text(session.label, win._bold_font, min(avail, label_budget))
+    label_col = c["warning"] if is_wait else c["text"]
+    if label_txt:
+        win.canvas.create_text(tx, cy, text=label_txt, font=win._bold_font, fill=label_col, anchor="w")
+    sx = tx + (win._bold_font.measure(label_txt) + 6 * s if label_txt else 0.0)
+    shown_status = fit_text(status_raw, win._meta_font, right_limit - sx)
+    if shown_status:
+        status_col = c["warning"] if is_wait else c["muted"]
+        win.canvas.create_text(sx, cy, text=shown_status, font=win._meta_font, fill=status_col, anchor="w")
 
 
 def _draw_parent_row(
@@ -447,20 +470,25 @@ def _draw_expanded_footer(
 ) -> None:
     s, c = win.scale, win.colors
     fy, pill_h = footer_y + footer_h / 2 + 1 * s, round(20 * s)
+    det_x = ox + pad_x + 4 * s
     det_w = win._meta_font.measure("查看详情") + 14 * s
-    det_id = win.canvas.create_text(ox + pad_x + 4 * s, fy, text="查看详情", font=win._meta_font, fill=c["accent"], anchor="w")
+    det_id = win.canvas.create_text(det_x, fy, text="查看详情", font=win._meta_font, fill=c["accent"], anchor="w")
     win._action_rects["details"] = (ox + pad_x, footer_y + 2 * s, ox + pad_x + det_w, h)
-    win._footer_action_meta["details"] = (det_id, ox + pad_x - 2 * s, fy - 10 * s, round(det_w), pill_h, c["accent"], c["accent"], surface)
+    win._footer_action_meta["details"] = (
+        det_id, det_x, fy, ox + pad_x - 2 * s, fy - 10 * s, round(det_w), pill_h, c["accent"], c["accent"], surface,
+    )
 
     if win.on_open_settings is not None:
+        cfg_x = ox + target_w - pad_x - 4 * s
         cfg_w = win._meta_font.measure("配置…") + 14 * s
         cfg_id = win.canvas.create_text(
-            ox + target_w - pad_x - 4 * s, fy, text="配置…", font=win._meta_font,
+            cfg_x, fy, text="配置…", font=win._meta_font,
             fill=c["text"] if win._hover_action == "settings" else c["muted"], anchor="e",
         )
         win._action_rects["settings"] = (ox + target_w - pad_x - cfg_w, footer_y + 2 * s, ox + target_w - pad_x, h)
         win._footer_action_meta["settings"] = (
-            cfg_id, ox + target_w - pad_x - cfg_w + 2 * s, fy - 10 * s, round(cfg_w), pill_h, c["muted"], c["text"], surface,
+            cfg_id, cfg_x, fy, ox + target_w - pad_x - cfg_w + 2 * s, fy - 10 * s,
+            round(cfg_w), pill_h, c["muted"], c["text"], surface,
         )
     update_footer_hover(win)
 
@@ -516,7 +544,7 @@ def tick_elapsed_items(win: Any, now: datetime | None = None) -> None:
 
 
 def update_footer_hover(win: Any) -> None:
-    """Update expanded footer hover pill & label colors in-place without full canvas rebuild."""
+    """Update expanded footer hover/press pill & label colors in-place without full canvas rebuild."""
     meta = getattr(win, "_footer_action_meta", None)
     if not meta:
         return
@@ -525,14 +553,38 @@ def update_footer_hover(win: Any) -> None:
     except tk.TclError:
         return
     win._hover_pill_photo = None
-    hovered, s, c = win._hover_action, win.scale, win.colors
-    for action, (text_id, bg_x, bg_y, bg_w, bg_h, normal_fill, hover_fill, surface) in meta.items():
-        is_hot = action == hovered
+    hovered = getattr(win, "_hover_action", None)
+    pressed = getattr(win, "_press_action", None)
+    hover_t = float(getattr(win, "_footer_hover_t", 1.0 if hovered else 0.0))
+    press_t = float(getattr(win, "_footer_press_t", 1.0 if pressed else 0.0))
+    if hovered and hover_t <= 0.01 and not getattr(getattr(win, "_footer_driver", None), "_hover_anim", None):
+        hover_t = 1.0
+    if pressed and press_t <= 0.01:
+        press_t = 1.0
+    active_action = hovered or pressed or (
+        getattr(win, "_footer_last_action", None) if max(hover_t, press_t) > 0.01 else None
+    )
+    s, c = win.scale, win.colors
+    for action, entry in meta.items():
+        if len(entry) == 10:
+            text_id, text_x, text_y, bg_x, bg_y, bg_w, bg_h, normal_fill, hover_fill, surface = entry
+        else:
+            text_id, bg_x, bg_y, bg_w, bg_h, normal_fill, hover_fill, surface = entry
+            text_x = text_y = None
+        is_hot = action == active_action
+        t = max(hover_t, press_t) if is_hot else 0.0
+        p = press_t if (is_hot and (pressed == action or press_t > 0.01)) else 0.0
         try:
-            win.canvas.itemconfigure(text_id, fill=hover_fill if is_hot else normal_fill)
-            if is_hot:
+            text_color = mix_color(normal_fill, hover_fill, t) if t > 0.01 else normal_fill
+            win.canvas.itemconfigure(text_id, fill=text_color)
+            if text_x is not None and text_y is not None:
+                dy = round(p * 1.0 * s * 2.0) / 2.0
+                win.canvas.coords(text_id, text_x, text_y + dy)
+            if is_hot and t > 0.01:
+                base_fill = mix_color(surface, c["hover"], t)
+                pill_fill = mix_color(base_fill, c["pressed"], p) if p > 0.01 else base_fill
                 photo = pill_photo(
-                    max(12, bg_w), max(12, bg_h), fill=c["hover"], background=surface, radius=round(6 * s), master=win.canvas,
+                    max(12, bg_w), max(12, bg_h), fill=pill_fill, background=surface, radius=round(6 * s), master=win.canvas,
                 )
                 win._hover_pill_photo = photo
                 bg_id = win.canvas.create_image(bg_x, bg_y, image=photo, anchor="nw", tags=("footer_hover",))

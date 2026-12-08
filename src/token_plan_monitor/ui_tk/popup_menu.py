@@ -14,7 +14,8 @@ from typing import Any
 
 from PIL import ImageTk
 
-from ..core.appearance import headroom_palette, headroom_threshold_color, installed_fonts
+from ..core.appearance import headroom_palette, headroom_threshold_color, installed_numeric_font
+from . import motion as motion_tk
 from .tk_icons import dot_image, menu_icon_image, radio_indicator_image, to_photo, toggle_switch_image
 from .tk_surfaces import mix_color, pill_photo, progress_bar_image, rounded_photo
 from .win32_display import dpi_scale, load_win32_dll, native_handle, work_area_for_point
@@ -138,7 +139,7 @@ def _resolve_latin_font(root: tk.Misc, fallback: str) -> str:
     global _LATIN_FONT_CACHE
     if not _LATIN_FONT_CACHE:
         with suppress(tk.TclError, RuntimeError):
-            _LATIN_FONT_CACHE = installed_fonts(tkfont.families(root))[1]
+            _LATIN_FONT_CACHE = installed_numeric_font(tkfont.families(root))
     return _LATIN_FONT_CACHE or fallback
 
 
@@ -201,12 +202,13 @@ class FloatingMenu:
         self._items: tuple[MenuEntry, ...] = tuple(items)
         self._header, self._min_width, self._max_width = header, min_width, max_width
         self._title, self._on_close, self._scale = title, on_close, dpi_scale(root)
-        latin = _resolve_latin_font(root, font_family)
+        numeric = _resolve_latin_font(root, font_family)
+        self._title_font = tkfont.Font(root=root, family=font_family, size=10, weight="bold")
         self._item_font = tkfont.Font(root=root, family=font_family, size=9)
         self._bold_font = tkfont.Font(root=root, family=font_family, size=9, weight="bold")
         self._meta_font = tkfont.Font(root=root, family=font_family, size=8)
         self._badge_font = tkfont.Font(root=root, family=font_family, size=8, weight="bold")
-        self._value_font = tkfont.Font(root=root, family=latin, size=9, weight="bold")
+        self._value_font = tkfont.Font(root=root, family=numeric, size=9, weight="bold")
         self._window: tk.Toplevel | None = None
         self._canvas: tk.Canvas | None = None
         self._hwnd, self._bounds, self._opened_at = 0, (0, 0, 0, 0), 0.0
@@ -219,11 +221,22 @@ class FloatingMenu:
         self._reset_canvas_state()
 
     def _reset_canvas_state(self) -> None:
+        if getattr(self, "_hover_anim", None) is not None:
+            self._hover_anim.stop()
+        self._hover_anim: motion_tk.ValueAnimator | None = None
         self._images: list[ImageTk.PhotoImage] = []
-        self._hover_images: list[ImageTk.PhotoImage] = []
+        self._hover_item: int | None = None
+        self._hover_row_photo: ImageTk.PhotoImage | None = None
+        self._header_tint_photo: ImageTk.PhotoImage | None = None
+        self._hover_t: float = 0.0
+        self._hover_last_key: tuple[object, ...] | None = None
+        self._pressed_id: str | int | None = None
         self._header_bg_item: int | None = None
         self._header_bg_normal: ImageTk.PhotoImage | None = None
         self._header_bg_hover: ImageTk.PhotoImage | None = None
+        self._header_slot_fill: str = ""
+        self._header_hover_fill: str = ""
+        self._header_box_spec: tuple[int, int, int] = (0, 0, 0)
         self._header_rect: tuple[int, int, int, int] | None = None
         self._rows: dict[int, _RowVisual] = {}
         self._nav_order: list[str | int] = []
@@ -275,11 +288,21 @@ class FloatingMenu:
 
             win.geometry(f"{width}x{height}+{x}+{y}")
             win.update_idletasks()
+            with suppress(tk.TclError):
+                win.attributes("-alpha", 0.0)
             install_window_effects(win, c["surface"], radius, glass=False)
             apply_window_effects(win, c["surface"], glass=False)
             set_rounded_region(win, radius, width=width, height=height)
             win.deiconify()
             win.lift()
+            motion_tk.fade_in_overlay(
+                win,
+                duration_ms=100,
+                start_alpha=0.1,
+                offset_y=round(4 * s),
+                target_x=x,
+                target_y=y,
+            )
             self._hwnd = 0
             with suppress(AttributeError, OSError, tk.TclError):
                 self._hwnd = int(native_handle(win) or 0)
@@ -299,7 +322,7 @@ class FloatingMenu:
         if hdr is None:
             return 0
         return (
-            round(36 * s) + (round(5 * s) + len(hdr.quotas) * round(18 * s) if hdr.quotas else 0)
+            round(36 * s) + (round(5 * s) + len(hdr.quotas) * round(21 * s) if hdr.quotas else 0)
             + (round(20 * s) if hdr.metered_line else 0) + (round(20 * s) if hdr.agent_line else 0)
             + (round(18 * s) if (hdr.updated and include_updated) else 0)
         )
@@ -313,7 +336,7 @@ class FloatingMenu:
         needed_w = float(min_w)
         if self._header is not None:
             bw = self._badge_size(self._header.status)[0] if self._header.status else 0
-            needed_w = max(needed_w, 2 * pad_x + round(20 * s) + self._bold_font.measure(self._header.title) + (bw + round(10 * s) if bw else 0))
+            needed_w = max(needed_w, 2 * pad_x + round(20 * s) + self._title_font.measure(self._header.title) + (bw + round(10 * s) if bw else 0))
             if self._header.quotas:
                 needed_w = max(needed_w, round(248 * s))
         for e in self._items:
@@ -369,6 +392,9 @@ class FloatingMenu:
             return
         s, c = self._scale, self.colors
         self._reset_canvas_state()
+        self._hover_anim = motion_tk.ValueAnimator(
+            canvas, self._on_hover_frame, duration_ms=motion_tk.DUR_HOVER, easing=motion_tk.ease_enter, initial=0.0,
+        )
         self._put_img(
             canvas, 0, 0,
             rounded_photo(width, height, radius=radius, fill=c["card_top"], end_fill=c["card_bottom"],
@@ -395,9 +421,12 @@ class FloatingMenu:
         box_w, box_h, rad = max(1, x2 - x1), self._header_height(include_updated=self._show_header_updated), round(8 * s)
         y2, outline = y1 + box_h, c["border"]
         slot_fill = mix_color(c.get("hud_slot", c["card"]), c.get("well_inset", c["surface"]), 0.45)
+        hover_fill = c.get("hud_slot_active", c["hover"])
+        self._header_slot_fill, self._header_hover_fill = slot_fill, hover_fill
+        self._header_box_spec = (box_w, box_h, rad)
         self._header_bg_normal = rounded_photo(box_w, box_h, radius=rad, fill=slot_fill, outline=outline, master=canvas)
         if hdr.on_click is not None:
-            self._header_bg_hover = rounded_photo(box_w, box_h, radius=rad, fill=c.get("hud_slot_active", c["hover"]), outline=outline, master=canvas)
+            self._header_bg_hover = rounded_photo(box_w, box_h, radius=rad, fill=hover_fill, outline=outline, master=canvas)
             self._images.append(self._header_bg_hover)
             self._header_rect = (x1, y1, x2, y2)
             self._nav_order.append("__header__")
@@ -415,7 +444,7 @@ class FloatingMenu:
             self._put_img(canvas, round(bx1 + 7 * s), round(top_cy - dot_d / 2.0), to_photo(dot_image(dot_d, dot_c), master=canvas))
             self._put_txt(canvas, bx1 + round(7 * s) + dot_d + round(4 * s), top_cy - round(0.5 * s), st_text, self._badge_font, fg_c)
             title_right = bx1 - round(8 * s)
-        self._put_txt(canvas, ix1, top_cy, _fit_text(hdr.title, self._bold_font, max(12.0, title_right - ix1)), self._bold_font, c["text"])
+        self._put_txt(canvas, ix1, top_cy, _fit_text(hdr.title, self._title_font, max(12.0, title_right - ix1)), self._title_font, c["text"])
         hy += round(20 * s)
         if hdr.quotas:
             hy = self._draw_quota_rows(canvas, hdr.quotas, ix1, ix2, hy + round(5 * s))
@@ -435,7 +464,7 @@ class FloatingMenu:
 
     def _draw_quota_rows(self, canvas: tk.Canvas, quotas: tuple[MenuSummaryQuota, ...], ix1: int, ix2: int, start_y: int) -> int:
         s, c = self._scale, self.colors
-        row_h, bar_h = round(18 * s), max(4, round(4 * s))
+        row_h, bar_h = round(21 * s), max(4, round(4 * s))
         label_w = min(round(54 * s), max(round(36 * s), max(self._meta_font.measure(q.label) for q in quotas) + round(4 * s)))
         val_w = max(round(38 * s), max(self._value_font.measure(q.value) for q in quotas) + round(2 * s))
         bar_x1, bar_w = ix1 + label_w + round(6 * s), (ix2 - val_w - round(8 * s)) - (ix1 + label_w + round(6 * s))
@@ -497,8 +526,10 @@ class FloatingMenu:
 
     def _bind_events(self, win: tk.Toplevel, canvas: tk.Canvas) -> None:
         canvas.bind("<Motion>", lambda e: self._set_hover(self._hit_test(e.x, e.y)))
-        canvas.bind("<Leave>", lambda _e: self._set_hover(None))
-        canvas.bind("<ButtonPress-1>", lambda e: "break" if ((h := self._hit_test(e.x, e.y)) is not None and self._activate_target(h)) else None)
+        canvas.bind("<Leave>", lambda _e: self._on_leave())
+        canvas.bind("<ButtonPress-1>", self._on_press)
+        canvas.bind("<B1-Motion>", self._on_press_motion)
+        canvas.bind("<ButtonRelease-1>", self._on_release)
         for target in (win, canvas):
             target.bind("<Escape>", lambda _e: (self.close(), "break")[1])
             target.bind("<Up>", lambda _e: self._on_key_move(-1))
@@ -508,10 +539,112 @@ class FloatingMenu:
         win.bind("<FocusOut>", self._on_focus_out)
         win.bind("<Destroy>", lambda e: (setattr(self, "_window", None), self.close()) if e.widget is self._window else None)
 
+    def _on_leave(self) -> None:
+        self._pressed_id = None
+        self._set_hover(None)
+
+    def _on_press(self, event: tk.Event) -> str | None:
+        hit = self._hit_test(event.x, event.y)
+        if hit is None:
+            self._pressed_id = None
+            return None
+        self._pressed_id = hit
+        self._set_hover(hit)
+        if self._hover_anim is not None:
+            self._hover_anim.stop()
+            self._hover_anim.current = self._hover_anim.target = 1.0
+        self._hover_t = 1.0
+        self._apply_hover_tint(1.0, pressed=True)
+        return "break"
+
+    def _on_press_motion(self, event: tk.Event) -> None:
+        if self._pressed_id is None:
+            return
+        hit = self._hit_test(event.x, event.y)
+        if hit == self._pressed_id:
+            if self._hover_id != hit:
+                self._set_hover(hit)
+            if self._hover_anim is not None:
+                self._hover_anim.stop()
+                self._hover_anim.current = self._hover_anim.target = 1.0
+            self._hover_t = 1.0
+            self._apply_hover_tint(1.0, pressed=True)
+        else:
+            self._set_hover(hit)
+
+    def _on_release(self, event: tk.Event) -> str | None:
+        pressed = self._pressed_id
+        self._pressed_id = None
+        if pressed is None:
+            return None
+        hit = self._hit_test(event.x, event.y)
+        if hit == pressed:
+            self._activate_target(pressed)
+            return "break"
+        self._set_hover(hit)
+        if self._hover_id is not None:
+            self._apply_hover_tint(self._hover_t, pressed=False)
+        return "break"
+
     def _hit_test(self, x: float, y: float) -> str | int | None:
         if self._header_rect is not None and self._header_rect[0] <= x < self._header_rect[2] and self._header_rect[1] <= y < self._header_rect[3]:
             return "__header__"
         return next((i for i, r in self._rows.items() if r.item.enabled and r.rect[0] <= x < r.rect[2] and r.rect[1] <= y < r.rect[3]), None)
+
+    def _on_hover_frame(self, value: float) -> None:
+        q = round(max(0.0, min(1.0, float(value))) * 6.0) / 6.0
+        self._hover_t = q
+        self._apply_hover_tint(q, pressed=(self._pressed_id is not None and self._pressed_id == self._hover_id))
+
+    def _apply_hover_tint(self, t: float, *, pressed: bool = False) -> None:
+        canvas = self._canvas
+        if canvas is None or self._closed or self._hover_id is None:
+            return
+        q = round(max(0.0, min(1.0, float(t))) * 6.0) / 6.0
+        key = (self._hover_id, q, bool(pressed))
+        if key == self._hover_last_key:
+            return
+        self._hover_last_key = key
+        with suppress(tk.TclError):
+            if self._hover_id == "__header__" and self._header_bg_item is not None:
+                if self._hover_item is not None:
+                    canvas.itemconfigure(self._hover_item, state="hidden")
+                if q <= 0.01 and not pressed and self._header_bg_normal is not None:
+                    photo = self._header_bg_normal
+                elif q >= 0.99 and not pressed and self._header_bg_hover is not None:
+                    photo = self._header_bg_hover
+                else:
+                    box_w, box_h, rad = self._header_box_spec
+                    fill = mix_color(self._header_slot_fill, self._header_hover_fill, q)
+                    if pressed:
+                        fill = mix_color(fill, self.colors["pressed"], 0.45)
+                    photo = rounded_photo(box_w, box_h, radius=rad, fill=fill, outline=self.colors["border"], master=canvas)
+                    self._header_tint_photo = photo
+                canvas.itemconfigure(self._header_bg_item, image=photo)
+            elif isinstance(self._hover_id, int) and self._hover_id in self._rows:
+                row = self._rows[self._hover_id]
+                _, _, _, _, hover_fill = self._row_colors(row.item)
+                if hover_fill is None:
+                    if self._hover_item is not None:
+                        canvas.itemconfigure(self._hover_item, state="hidden")
+                    return
+                base_bg = mix_color(self.colors["card_top"], self.colors["card_bottom"], 0.5)
+                fill = mix_color(base_bg, hover_fill, q)
+                if pressed:
+                    if row.item.danger:
+                        fill = mix_color(fill, self.colors["error"], 0.16)
+                    else:
+                        fill = mix_color(fill, self.colors["pressed"], 0.55)
+                rx1, ry1, rx2, ry2 = row.rect
+                pill = pill_photo(max(1, rx2 - rx1), max(1, ry2 - ry1), radius=round(8 * self._scale), fill=fill, master=canvas)
+                self._hover_row_photo = pill
+                if self._hover_item is None:
+                    self._hover_item = canvas.create_image(rx1, ry1, image=pill, anchor="nw", tags=("hover_layer",))
+                    canvas.tag_raise("hover_layer", "bg_layer")
+                else:
+                    canvas.coords(self._hover_item, rx1, ry1)
+                    canvas.itemconfigure(self._hover_item, image=pill, state="normal")
+                    canvas.tag_raise(self._hover_item, "bg_layer")
 
     def _set_hover(self, target_id: str | int | None) -> None:
         if target_id == self._hover_id:
@@ -520,10 +653,11 @@ class FloatingMenu:
         if canvas is None or self._closed:
             self._hover_id = None
             return
+        if self._hover_anim is not None:
+            self._hover_anim.stop()
         old_id, self._hover_id = self._hover_id, target_id
+        self._hover_last_key = None
         with suppress(tk.TclError):
-            canvas.delete("hover_layer")
-            self._hover_images = []
             if old_id == "__header__" and self._header_bg_item is not None and self._header_bg_normal is not None:
                 canvas.itemconfigure(self._header_bg_item, image=self._header_bg_normal)
             elif isinstance(old_id, int) and old_id in self._rows:
@@ -531,24 +665,28 @@ class FloatingMenu:
                 canvas.itemconfigure(old_row.label_id, fill=self._row_colors(old_row.item)[0])
                 if old_row.icon_id is not None and old_row.normal_icon is not None:
                     canvas.itemconfigure(old_row.icon_id, image=old_row.normal_icon)
-            if target_id == "__header__" and self._header_bg_item is not None and self._header_bg_hover is not None:
-                canvas.itemconfigure(self._header_bg_item, image=self._header_bg_hover)
-            elif isinstance(target_id, int) and target_id in self._rows:
+            if target_id is None:
+                if self._hover_item is not None:
+                    canvas.itemconfigure(self._hover_item, state="hidden")
+                self._hover_t = 0.0
+                canvas.configure(cursor="")
+                return
+            if isinstance(target_id, int) and target_id in self._rows:
                 row = self._rows[target_id]
-                _, hover_fg, _, icon_hov, hover_fill = self._row_colors(row.item)
-                if hover_fill is not None:
-                    rx1, ry1, rx2, ry2 = row.rect
-                    pill = pill_photo(max(1, rx2 - rx1), max(1, ry2 - ry1), radius=round(8 * self._scale), fill=hover_fill, master=canvas)
-                    self._hover_images.append(pill)
-                    canvas.create_image(rx1, ry1, image=pill, anchor="nw", tags=("hover_layer",))
-                    canvas.tag_raise("hover_layer", "bg_layer")
+                _, hover_fg, _, icon_hov, _ = self._row_colors(row.item)
                 canvas.itemconfigure(row.label_id, fill=hover_fg)
                 if row.icon_id is not None and row.item.icon is not None:
                     if row.hover_icon is None:
                         row.hover_icon = to_photo(menu_icon_image(row.item.icon, row.icon_size, icon_hov), master=canvas)
                         self._images.append(row.hover_icon)
                     canvas.itemconfigure(row.icon_id, image=row.hover_icon)
-            canvas.configure(cursor="hand2" if target_id is not None else "")
+            canvas.configure(cursor="hand2")
+            if self._hover_anim is not None and not motion_tk.prefers_reduced_motion():
+                self._hover_anim.current = self._hover_anim.target = 0.25
+                self._hover_anim.animate_to(1.0, duration_ms=motion_tk.DUR_HOVER)
+            else:
+                self._hover_t = 1.0
+                self._apply_hover_tint(1.0, pressed=(self._pressed_id is not None and self._pressed_id == target_id))
 
     def _on_key_move(self, delta: int) -> str:
         if self._nav_order:
@@ -599,6 +737,9 @@ class FloatingMenu:
                 pt = wt.POINT()
                 if u32.GetCursorPos(ctypes.byref(pt)):
                     x1, y1, x2, y2 = self._bounds
+                    fade_anim = getattr(self._window, "_motion_fade_anim", None)
+                    if fade_anim is not None and getattr(fade_anim, "is_running", False):
+                        y2 += round(4 * self._scale)
                     if not (x1 <= pt.x < x2 and y1 <= pt.y < y2):
                         self.close()
                         return
@@ -650,6 +791,7 @@ class FloatingMenu:
         self._window, self._canvas, self._hwnd, self._closed = None, None, 0, True
         self._reset_canvas_state()
         if win is not None:
+            motion_tk.cancel_window_fade(win)
             with suppress(tk.TclError):
                 if win.winfo_exists():
                     win.destroy()

@@ -123,12 +123,17 @@ class PopupController(UiController):
             radius=8,
             fill=self.colors.get("status_warning_tint", self.colors["warning_surface"]),
             background=self.colors["surface"],
-            padding=(8, 4),
+            padding=(10, 6),
             fill_key="status_warning_tint",
             bg_key="surface",
             shadow=False,
         )
-        self.status_label = ttk.Label(self.status_banner.content, text="", justify="left")
+        self.status_label = ttk.Label(
+            self.status_banner.content,
+            text="",
+            wraplength=self.px(320),
+            justify="left",
+        )
         self.status_label.pack(anchor="w", fill="x")
         self.content_frame = ttk.Frame(container)
         self.content_frame.pack(fill="both", expand=True, pady=(self.px(8), 0))
@@ -185,7 +190,7 @@ class PopupController(UiController):
             wraplength=self.px(POPUP_WIDTH - 112),
             justify="left",
         )
-        self.empty_text_label.pack(anchor="w", fill="x", pady=(7, 14))
+        self.empty_text_label.pack(anchor="w", fill="x", pady=(self.px(7), self.px(14)))
 
     def _create_agent_panel(self, container: tk.Misc) -> None:
         create_agent_panel(self, container)
@@ -426,7 +431,7 @@ class PopupController(UiController):
             if has_metered or view_mode == "metered":
                 mode_pill.set_selected(1 if view_mode == "metered" else 0)
                 if not mode_pill.winfo_manager():
-                    mode_pill.pack(side="right")
+                    mode_pill.pack(side="right", anchor="e", padx=(0, self.px(8)))
             elif mode_pill.winfo_manager():
                 mode_pill.pack_forget()
         if view_mode == "metered":
@@ -468,19 +473,27 @@ class PopupController(UiController):
         self.header_status_label.pack_forget()
         if state.error:
             reason = " ".join(state.error.split())
-            brief = reason if len(reason) <= 32 else reason[:32] + "…"
             banner_key = "status_error_tint" if state.status == "error" else "status_warning_tint"
-            banner_fg = self.colors.get("status_error_text" if state.status == "error" else "status_warning_text", self.colors["error"])
+            banner_fg = self.colors.get(
+                "status_error_text" if state.status == "error" else "status_warning_text",
+                self.colors["error"],
+            )
             if getattr(self, "status_banner", None) is not None:
                 self.status_banner._fill_key = banner_key
                 self.status_banner.set_theme(self.colors)
-                self.status_label.configure(text=brief, foreground=banner_fg, background=self.colors.get(banner_key, self.colors["surface"]))
-                self.status_banner.pack(before=self.content_frame, fill="x", pady=(self.px(6), 0))
-            if brief != state.error:
-                self.error_details.configure(text=state.error, style=status_style)
-                self.error_details.pack(fill="x", pady=(self.px(8), 0))
-            else:
+                self.status_label.configure(
+                    text=reason,
+                    foreground=banner_fg,
+                    background=self.colors.get(banner_key, self.colors["surface"]),
+                )
+                self.status_banner.pack(
+                    before=self.content_frame, fill="x", padx=7, pady=(self.px(6), 0)
+                )
+                self.error_details.configure(text=reason, style=status_style)
                 self.error_details.pack_forget()
+            else:
+                self.error_details.configure(text=reason, style=status_style)
+                self.error_details.pack(fill="x", pady=(self.px(8), 0))
         else:
             if getattr(self, "status_banner", None) is not None:
                 self.status_banner.pack_forget()
@@ -518,6 +531,9 @@ class PopupController(UiController):
                         )
                     for col in range(len(kinds), len(self.rows)):
                         self.ring_grid_frame.columnconfigure(col, weight=0, uniform="")
+                    grid_w = self.ring_grid_frame.winfo_width()
+                    if grid_w > 1:
+                        layout_ring_grid(self._ui, grid_w)
                 else:
                     self.ring_grid_frame.pack_forget()
                     for idx, kind in enumerate(kinds):
