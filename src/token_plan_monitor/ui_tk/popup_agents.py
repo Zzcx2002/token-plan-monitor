@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import tkinter as tk
+from datetime import datetime
 from tkinter import ttk
 from typing import Any
 
@@ -43,6 +44,8 @@ def create_agent_panel(app: Any, container: tk.Misc) -> None:
 
 
 def render_popup_agents(app: Any) -> None:
+    elapsed_bindings: list[tuple[ttk.Label, Any, str, str]] = []
+    app._agent_elapsed_bindings = elapsed_bindings
     agent_panel = getattr(app, "agent_panel", None)
     if agent_panel is None:
         return
@@ -136,10 +139,14 @@ def render_popup_agents(app: Any) -> None:
                         font=(app.font_family, 8, "bold"), padx=app.px(3), pady=1,
                     ).pack(side="left")
                 meta_txt = format_session_meta(lead, include_source=False)
-                ttk.Label(
-                    row, text=f"  {meta_txt}", style="CardMuted.TLabel",
+                full_meta = f"  {meta_txt}"
+                meta_lbl = ttk.Label(
+                    row, text=full_meta, style="CardMuted.TLabel",
                     wraplength=app.px(POPUP_WIDTH - 165),
-                ).pack(side="left", anchor="w")
+                )
+                meta_lbl.pack(side="left", anchor="w")
+                if lead.phase in ("running", "waiting_approval") and lead.started_at is not None:
+                    elapsed_bindings.append((meta_lbl, lead, "  ", full_meta))
 
                 if has_subs and not is_collapsed:
                     sub_box = ttk.Frame(rows_frame, style="Card.TFrame")
@@ -157,10 +164,13 @@ def render_popup_agents(app: Any) -> None:
                             bg=app.colors["subagent_surface"], fg=app.colors["subagent"],
                             font=(app.font_family, 8, "bold"), padx=app.px(5), pady=1,
                         ).pack(side="left", padx=(0, app.px(6)))
-                        ttk.Label(
+                        sub_lbl = ttk.Label(
                             sub_row, text=sub_meta,
                             style="CardMuted.TLabel", wraplength=app.px(POPUP_WIDTH - 150),
-                        ).pack(side="left", anchor="w")
+                        )
+                        sub_lbl.pack(side="left", anchor="w")
+                        if sub.phase in ("running", "waiting_approval") and sub.started_at is not None:
+                            elapsed_bindings.append((sub_lbl, sub, "", sub_meta))
                     if len(g.subagents) > 4:
                         ttk.Label(
                             container,
@@ -174,3 +184,29 @@ def render_popup_agents(app: Any) -> None:
                     style="CardCaption.TLabel",
                 ).pack(anchor="w", pady=(3, 0))
     agent_panel.pack(fill="x", pady=(app.px(8), 0))
+
+
+def tick_popup_agent_clocks(app: Any, now: datetime | None = None) -> None:
+    """Update active agent elapsed labels in-place inside a visible popup."""
+    bindings = getattr(app, "_agent_elapsed_bindings", None)
+    if not bindings:
+        return
+    popup = getattr(app, "popup", None)
+    if popup is None:
+        return
+    try:
+        if not popup.winfo_exists() or not popup.winfo_viewable():
+            return
+    except tk.TclError:
+        return
+    for idx, (label, session, prefix, last_text) in enumerate(bindings):
+        new_text = f"{prefix}{format_session_meta(session, include_source=False, now=now)}"
+        if new_text == last_text:
+            continue
+        try:
+            if not label.winfo_exists():
+                continue
+            label.configure(text=new_text)
+        except tk.TclError:
+            continue
+        bindings[idx] = (label, session, prefix, new_text)

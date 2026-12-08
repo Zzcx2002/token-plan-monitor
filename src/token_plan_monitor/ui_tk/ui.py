@@ -29,6 +29,7 @@ from ..runtime import AppRuntime
 from .agent_island import AgentIslandWindow
 from .desktop_widget import DesktopWidget
 from .history_view import HistoryWindow
+from .popup_agents import tick_popup_agent_clocks
 from .settings_view import SettingsDialog
 from .tk_containers import ScrollableBody
 from .tk_widgets import RoundedPanel
@@ -251,7 +252,7 @@ class MonitorUI:
             on_hide=self._toggle_agent_island,
         )
 
-    def _save_agent_island_position(self, x: int, y: int) -> None:
+    def _save_agent_island_position(self, x: int | None, y: int | None) -> None:
         self.agent_preferences = replace(self.agent_preferences, island_x=x, island_y=y)
         try:
             self.storage.save_agent_preferences(self.agent_preferences)
@@ -377,7 +378,8 @@ class MonitorUI:
                     if display != self._display:
                         self._render_state(self._state)
                     if getattr(self, "agent_island", None) is not None:
-                        self.agent_island.tick_clock()
+                        self.agent_island.tick_clock(now)
+                    tick_popup_agent_clocks(self, now)
             except Exception:
                 logger.exception("Failed to refresh display clock")
             try:
@@ -435,6 +437,8 @@ class MonitorUI:
     def _reclamp_visible_windows(self) -> None:
         if self.desktop_widget is not None:
             self.desktop_widget.reclamp()
+        if getattr(self, "agent_island", None) is not None:
+            self.agent_island.reclamp()
         if (self.popup is not None and self.popup.winfo_exists()
                 and self.popup.winfo_viewable()):
             self._clamp_toplevel_to_work_area(self.popup)

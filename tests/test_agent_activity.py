@@ -6,6 +6,8 @@ import pytest
 
 from token_plan_monitor.agent.activity import (
     DEFAULT_ENABLED_AGENTS,
+    PIDLESS_COMPLETED_PROC_COOLDOWN_SECONDS,
+    POST_HOOK_FLUSH_SKEW_SECONDS,
     AgentActivitySnapshot,
     AgentPreferences,
     AgentSession,
@@ -346,3 +348,278 @@ def test_subagent_fusion_carry_forward_and_notification_policy(tmp_path):
     assert len(events_opt_in) == 1
     assert events_opt_in[0].category == "agent_completed"
     assert events_opt_in[0].is_subagent is True
+
+
+def test_merge_agent_signals_stable_ordering_for_running_and_completed():
+    prefs = AgentPreferences()
+
+    def _run(agent_id: str, label: str, key: str, started: int, updated: int) -> AgentSession:
+        return AgentSession(agent_id, label, "running", "hook", key, "思考中", _dt(started), _dt(updated))
+
+    # Concurrent running sessions retain started_at-ascending order as updated_at leapfrogs.
+    snap1 = merge_agent_signals(
+        [_run("claude_code", "Claude Code", "hook:claude_code:1", 0, 10),
+         _run("codex", "Codex", "hook:codex:2", 5, 20)],
+        [], prefs, None, _dt(20),
+    )
+    snap2 = merge_agent_signals(
+        [_run("claude_code", "Claude Code", "hook:claude_code:1", 0, 30),
+         _run("codex", "Codex", "hook:codex:2", 5, 20)],
+        [], prefs, snap1, _dt(30),
+    )
+    snap3 = merge_agent_signals(
+        [_run("claude_code", "Claude Code", "hook:claude_code:1", 0, 30),
+         _run("codex", "Codex", "hook:codex:2", 5, 40)],
+        [], prefs, snap2, _dt(40),
+    )
+    assert [s.agent_id for s in snap1.sessions] == ["claude_code", "codex"]
+    assert [s.agent_id for s in snap2.sessions] == ["claude_code", "codex"]
+    assert [s.agent_id for s in snap3.sessions] == ["claude_code", "codex"]
+
+    # Completed sessions stay sorted by newest updated_at first.
+    done_old = AgentSession("claude_code", "Claude Code", "completed", "hook", "hook:claude_code:1", "已完成", _dt(0), _dt(10))
+    done_new = AgentSession("codex", "Codex", "completed", "hook", "hook:codex:2", "已完成", _dt(5), _dt(25))
+    snap_done = merge_agent_signals([done_old, done_new], [], prefs, None, _dt(26))
+    assert [s.agent_id for s in snap_done.sessions] == ["codex", "claude_code"]
+
+
+def test_post_hook_flush_skew_suppresses_stale_log_and_promotes_fresh_turn():
+    assert POST_HOOK_FLUSH_SKEW_SECONDS == 1.0
+    prefs = AgentPreferences()
+    t0 = _dt(0)
+    t_skew = t0 + timedelta(seconds=0.5)
+    t_fresh = _dt(4)
+
+    done_hook = AgentSession(
+        "codex", "Codex", "completed", "hook", "hook:codex:s1", "回合已完成", t0, t0, pid=100,
+    )
+    stale_log = AgentSession(
+        "codex", "Codex", "running", "session_log", "log:codex:s1", "思考中", t0, t_skew,
+    )
+    snap_suppressed = merge_agent_signals([done_hook], [], prefs, None, t_skew, log_sessions=[stale_log])
+    assert len(snap_suppressed.sessions) == 1
+    assert snap_suppressed.sessions[0].source == "hook"
+    assert snap_suppressed.sessions[0].phase == "completed"
+
+    fresh_log = AgentSession(
+        "codex", "Codex", "running", "session_log", "log:codex:s1", "思考中", t_fresh, t_fresh,
+    )
+    snap_promoted = merge_agent_signals([done_hook], [], prefs, None, t_fresh, log_sessions=[fresh_log])
+    assert any(s.source == "session_log" and s.phase == "running" for s in snap_promoted.sessions)
+
+    # Subagent flush skew within 1.0s is also suppressed; >1.0s promotes.
+    sub_done_hook = AgentSession(
+        "claude_code", "Claude Code", "completed", "hook", "hook:claude_code:s1:sub:a1", "已完成",
+        t0, t0, pid=100, is_subagent=True, parent_session_id="s1", subagent_id="a1", subagent_type="Explore",
+    )
+    sub_stale_log = AgentSession(
+        "claude_code", "Claude Code", "running", "session_log", "log:claude_code:s1:sub:a1", "执行 Grep",
+        t0, t_skew, is_subagent=True, parent_session_id="s1", subagent_id="a1", subagent_type="Explore",
+    )
+    snap_sub_sup = merge_agent_signals([sub_done_hook], [], prefs, None, t_skew, log_sessions=[sub_stale_log])
+    assert len(snap_sub_sup.subagent_sessions) == 1
+    assert snap_sub_sup.subagent_sessions[0].phase == "completed"
+
+    sub_fresh_log = AgentSession(
+        "claude_code", "Claude Code", "running", "session_log", "log:claude_code:s1:sub:a1", "执行 Grep",
+        t_fresh, t_fresh, is_subagent=True, parent_session_id="s1", subagent_id="a1", subagent_type="Explore",
+    )
+    snap_sub_pro = merge_agent_signals([sub_done_hook], [], prefs, None, t_fresh, log_sessions=[sub_fresh_log])
+    assert any(s.source == "session_log" and s.phase == "running" for s in snap_sub_pro.subagent_sessions)
+
+
+def test_pidless_completed_cooldown_suppresses_lingering_process_active():
+    assert PIDLESS_COMPLETED_PROC_COOLDOWN_SECONDS == 3.0
+    prefs = AgentPreferences()
+    t0 = _dt(0)
+    t_within = t0 + timedelta(seconds=2.0)
+    t_after = t0 + timedelta(seconds=3.5)
+
+    log_done = AgentSession(
+        "codex", "Codex", "completed", "session_log", "log:codex:r1", "回合已完成", t0, t0, pid=None,
+    )
+    proc_lingering = AgentSession(
+        "codex", "Codex", "running", "process_active", "proc:codex:501", "进程活跃", t0, t_within, pid=501,
+    )
+    snap_within = merge_agent_signals([], [proc_lingering], prefs, None, t_within, log_sessions=[log_done])
+    assert len(snap_within.sessions) == 1
+    assert snap_within.sessions[0].source == "session_log"
+    assert snap_within.sessions[0].phase == "completed"
+
+    proc_later = AgentSession(
+        "codex", "Codex", "running", "process_active", "proc:codex:501", "进程活跃", t0, t_after, pid=501,
+    )
+    snap_after = merge_agent_signals([], [proc_later], prefs, snap_within, t_after, log_sessions=[log_done])
+    assert any(s.source == "process_active" and s.phase == "running" for s in snap_after.sessions)
+
+
+def test_antigravity_promoted_subagent_retires_old_main_key_without_grace():
+    prefs = AgentPreferences()
+    t0 = _dt(0)
+    t1 = _dt(1)  # well inside exit_grace_seconds=2.5
+
+    prev_main = AgentSession(
+        "antigravity", "Antigravity", "running", "session_log", "log:antigravity:conv-sub-1234",
+        "执行工具", t0, t0,
+    )
+    prev_snap = AgentActivitySnapshot(sessions=(prev_main,), observed_at=t0)
+
+    promoted_sub = AgentSession(
+        "antigravity", "Antigravity", "running", "session_log",
+        "log:antigravity:conv-parent-1:sub:conv-sub-1234",
+        "执行工具", t0, t1,
+        is_subagent=True, parent_session_id="conv-parent-1",
+        subagent_id="conv-sub-1234", subagent_type="Researcher",
+    )
+    snap = merge_agent_signals([], [], prefs, prev_snap, t1, log_sessions=[promoted_sub])
+    assert len(snap.sessions) == 1
+    assert snap.sessions[0].session_key == promoted_sub.session_key
+    assert snap.sessions[0].is_subagent is True
+
+
+def test_snapshot_structural_key_tracks_started_at_seconds_and_ignores_ticks():
+    s_base = AgentSession("claude_code", "Claude Code", "running", "session_log", "log:claude_code:s1", "思考中", _dt(10), _dt(20))
+    snap_base = AgentActivitySnapshot(sessions=(s_base,), observed_at=_dt(20))
+
+    s_tick = AgentSession("claude_code", "Claude Code", "running", "session_log", "log:claude_code:s1", "思考中", _dt(10), _dt(25))
+    snap_tick = AgentActivitySnapshot(sessions=(s_tick,), observed_at=_dt(25))
+    assert snap_tick.structural_key() == snap_base.structural_key()
+
+    s_repaired = AgentSession("claude_code", "Claude Code", "running", "session_log", "log:claude_code:s1", "思考中", _dt(5), _dt(20))
+    snap_repaired = AgentActivitySnapshot(sessions=(s_repaired,), observed_at=_dt(20))
+    assert snap_repaired.structural_key() != snap_base.structural_key()
+
+
+def test_agent_monitor_in_memory_hook_ttl_expiry_and_backward_clock_jump(tmp_path, monkeypatch):
+    import token_plan_monitor.agent.hooks as hooks_mod
+    import token_plan_monitor.agent.monitor as monitor_mod
+    from token_plan_monitor.agent.hooks import (
+        HOOK_COMPLETED_TTL_SECONDS,
+        agent_state_dir,
+        write_hook_event,
+    )
+    from token_plan_monitor.agent.monitor import AgentActivityMonitor
+
+    assert AgentActivityMonitor.HOOK_TICK_SECONDS == 0.25
+    monkeypatch.setattr(hooks_mod, "_resolve_ancestor_pid", lambda: None)
+
+    t0 = _dt(20)
+    hook_ts = t0 - timedelta(seconds=HOOK_COMPLETED_TTL_SECONDS - 0.5)
+    write_hook_event(
+        tmp_path,
+        agent_id="claude_code",
+        phase="completed",
+        session_id="s-ttl",
+        detail="回合已完成",
+        pid=None,
+        now=hook_ts,
+    )
+
+    now = t0
+    mon = AgentActivityMonitor(
+        Storage(tmp_path),
+        clock=lambda: now,
+        process_sampler=lambda: [],
+        state_dir=agent_state_dir(tmp_path),
+    )
+    snap1 = mon.poll_once()
+    assert len(snap1.sessions) == 1
+    assert snap1.sessions[0].phase == "completed"
+
+    # Without changing dir signature or hitting the 2s hook re-read window,
+    # in-memory TTL filtering removes the expired completed hook.
+    def fail_disk_read(*_a, **_kw):
+        raise AssertionError("Should expire cached completed hook in-memory without re-reading disk")
+
+    monkeypatch.setattr(monitor_mod, "read_hook_sessions", fail_disk_read)
+    now = t0 + timedelta(seconds=1.0)
+    snap2 = mon.poll_once()
+    assert snap2.sessions == ()
+
+    # Backward clock jump must not stall subsequent process polling.
+    monkeypatch.undo()
+    sample_calls = 0
+
+    def counting_sampler():
+        nonlocal sample_calls
+        sample_calls += 1
+        return []
+
+    now_jump = _dt(100)
+    mon_jump = AgentActivityMonitor(
+        Storage(tmp_path / "jump"),
+        clock=lambda: now_jump,
+        process_sampler=counting_sampler,
+        state_dir=tmp_path / "jump" / "agent-state",
+    )
+    mon_jump.poll_once()
+    assert sample_calls == 1
+
+    now_jump = _dt(50)
+    mon_jump.poll_once()
+    assert sample_calls == 2
+
+
+def test_antigravity_promoted_subagent_retires_long_conv_id_without_grace():
+    prefs = AgentPreferences()
+    t0 = _dt(0)
+    t1 = _dt(1)  # well inside exit_grace_seconds=2.5
+
+    long_conv = "conv-sub-1234567890-abcdefghijklmnopqrstuv"
+    assert len(long_conv) > 36
+    prev_main = AgentSession(
+        "antigravity", "Antigravity", "running", "session_log",
+        f"log:antigravity:{long_conv[:36]}",
+        "执行工具", t0, t0,
+    )
+    prev_colon = AgentSession(
+        "antigravity", "Antigravity", "running", "session_log",
+        "log:antigravity:ns:sub-99",
+        "执行工具", t0, t0,
+    )
+    prev_snap = AgentActivitySnapshot(sessions=(prev_main, prev_colon), observed_at=t0)
+
+    promoted_long = AgentSession(
+        "antigravity", "Antigravity", "running", "session_log",
+        f"log:antigravity:conv-parent-1:sub:{long_conv[:24]}",
+        "执行工具", t0, t1,
+        is_subagent=True, parent_session_id="conv-parent-1",
+        subagent_id=long_conv, subagent_type="Researcher",
+    )
+    promoted_colon = AgentSession(
+        "antigravity", "Antigravity", "running", "session_log",
+        "log:antigravity:conv-parent-1:sub:ns:sub-99",
+        "执行工具", t0, t1,
+        is_subagent=True, parent_session_id="conv-parent-1",
+        subagent_id="ns:sub-99", subagent_type="Researcher",
+    )
+    snap = merge_agent_signals([], [], prefs, prev_snap, t1, log_sessions=[promoted_long, promoted_colon])
+    assert {s.session_key for s in snap.sessions} == {promoted_long.session_key, promoted_colon.session_key}
+    assert all(s.is_subagent for s in snap.sessions)
+
+
+def test_negative_clock_skew_bounds_pidless_cooldown_and_in_memory_hook_ttl():
+    from token_plan_monitor.agent.monitor import _filter_live_hook_sessions
+
+    prefs = AgentPreferences()
+    t0 = _dt(0)
+
+    # Future-skewed (>5s ahead) completed log must not suppress process_active via cooldown.
+    future_log_done = AgentSession(
+        "codex", "Codex", "completed", "session_log", "log:codex:r-skew",
+        "回合已完成", t0, t0 + timedelta(seconds=30), pid=None,
+    )
+    proc_running = AgentSession(
+        "codex", "Codex", "running", "process_active", "proc:codex:501",
+        "进程活跃", t0, t0, pid=501,
+    )
+    snap = merge_agent_signals([], [proc_running], prefs, None, t0, log_sessions=[future_log_done])
+    assert any(s.source == "process_active" and s.phase == "running" for s in snap.sessions)
+
+    # _filter_live_hook_sessions enforces -5.0 <= age <= ttl.
+    s_future = AgentSession("claude_code", "Claude Code", "completed", "hook", "hook:c:future", "已完成", t0, t0 + timedelta(seconds=20))
+    s_jitter = AgentSession("claude_code", "Claude Code", "completed", "hook", "hook:c:jitter", "已完成", t0, t0 + timedelta(seconds=3))
+    s_valid = AgentSession("claude_code", "Claude Code", "completed", "hook", "hook:c:valid", "已完成", t0, t0 - timedelta(seconds=5))
+    s_expired = AgentSession("claude_code", "Claude Code", "completed", "hook", "hook:c:old", "已完成", t0, t0 - timedelta(seconds=20))
+    live = _filter_live_hook_sessions([s_future, s_jitter, s_valid, s_expired], t0)
+    assert [s.session_key for s in live] == ["hook:c:jitter", "hook:c:valid"]

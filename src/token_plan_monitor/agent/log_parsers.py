@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 from .activity import sanitize_detail
@@ -47,6 +49,48 @@ class _LogTailState:
     parent_session_id: str | None = None
     subagent_id: str | None = None
     subagent_type: str = ""
+    started_at: datetime | None = None
+
+
+def _extract_record_timestamp(obj: dict[str, Any]) -> datetime | None:
+    """Parse an ISO-8601 timestamp from common JSONL record fields, returning UTC or None."""
+    for key in ("timestamp", "created_at", "createdAt", "time"):
+        raw = obj.get(key)
+        if not isinstance(raw, str):
+            continue
+        text = raw.strip()
+        if not text:
+            continue
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        try:
+            dt = datetime.fromisoformat(text)
+        except ValueError:
+            continue
+        return dt.astimezone(UTC) if dt.tzinfo else dt.replace(tzinfo=UTC)
+    return None
+
+
+def _find_turn_started_at(
+    records: list[dict[str, Any]],
+    *,
+    is_boundary: Callable[[dict[str, Any]], bool],
+    is_turn_start: Callable[[dict[str, Any]], bool] | None = None,
+    is_ignored: Callable[[dict[str, Any]], bool] | None = None,
+) -> datetime | None:
+    """Walk backwards through recent records to locate the earliest timestamp of the current turn."""
+    earliest: datetime | None = None
+    for obj in reversed(records):
+        if is_ignored is not None and is_ignored(obj):
+            continue
+        if is_boundary(obj):
+            break
+        ts = _extract_record_timestamp(obj)
+        if ts is not None and (earliest is None or ts < earliest):
+            earliest = ts
+        if is_turn_start is not None and is_turn_start(obj):
+            break
+    return earliest
 
 
 @dataclass(frozen=True)
@@ -75,8 +119,54 @@ def extract_claude_tail_lineage(records: list[dict[str, Any]]) -> tuple[bool, st
     return is_sidechain, parent_sid, agent_id
 
 
+def _is_claude_completed_record(obj: dict[str, Any]) -> bool:
+    rec_type = str(obj.get("type") or "").strip()
+    if rec_type == "system":
+        return str(obj.get("subtype") or "").strip() in _CLAUDE_COMPLETED_SYSTEM_SUBTYPES
+    if rec_type == "assistant":
+        message = obj.get("message")
+        if isinstance(message, dict):
+            stop_reason = message.get("stop_reason")
+            content = message.get("content")
+            has_tool_use = stop_reason == "tool_use" or (
+                isinstance(content, list)
+                and any(isinstance(item, dict) and item.get("type") == "tool_use" for item in content)
+            )
+            if not has_tool_use and stop_reason in ("end_turn", "stop_sequence"):
+                return True
+    return False
+
+
+def _is_claude_ignored_record(obj: dict[str, Any]) -> bool:
+    return str(obj.get("type") or "").strip() in _CLAUDE_IGNORED_TYPES
+
+
+def _is_claude_turn_start(obj: dict[str, Any]) -> bool:
+    if str(obj.get("type") or "").strip() != "user":
+        return False
+    if obj.get("isMeta") is True or obj.get("toolUseResult") is not None:
+        return False
+    message = obj.get("message")
+    if isinstance(message, dict):
+        content = message.get("content")
+        if isinstance(content, list) and any(
+            isinstance(item, dict) and item.get("type") == "tool_result" for item in content
+        ):
+            return False
+    return True
+
+
 def classify_claude_tail(records: list[dict[str, Any]]) -> _LogTailState | None:
     is_sidechain, parent_sid, sub_id = extract_claude_tail_lineage(records)
+
+    def _turn_started_at() -> datetime | None:
+        return _find_turn_started_at(
+            records,
+            is_boundary=_is_claude_completed_record,
+            is_turn_start=_is_claude_turn_start,
+            is_ignored=_is_claude_ignored_record,
+        )
+
     for obj in reversed(records):
         rec_type = str(obj.get("type") or "").strip()
         if not rec_type or rec_type in _CLAUDE_IGNORED_TYPES:
@@ -95,6 +185,7 @@ def classify_claude_tail(records: list[dict[str, Any]]) -> _LogTailState | None:
                 return _LogTailState(
                     kind="thinking", detail="思考中",
                     is_subagent=is_sidechain, parent_session_id=parent_sid, subagent_id=sub_id,
+                    started_at=_turn_started_at(),
                 )
             stop_reason = message.get("stop_reason")
             content = message.get("content")
@@ -111,6 +202,7 @@ def classify_claude_tail(records: list[dict[str, Any]]) -> _LogTailState | None:
                 return _LogTailState(
                     kind="tool", detail=detail,
                     is_subagent=is_sidechain, parent_session_id=parent_sid, subagent_id=sub_id,
+                    started_at=_turn_started_at(),
                 )
             if stop_reason in ("end_turn", "stop_sequence"):
                 return _LogTailState(
@@ -120,16 +212,44 @@ def classify_claude_tail(records: list[dict[str, Any]]) -> _LogTailState | None:
             return _LogTailState(
                 kind="thinking", detail="思考中",
                 is_subagent=is_sidechain, parent_session_id=parent_sid, subagent_id=sub_id,
+                started_at=_turn_started_at(),
             )
         if rec_type in _CLAUDE_ACTIVE_TYPES:
             return _LogTailState(
                 kind="thinking", detail="思考中",
                 is_subagent=is_sidechain, parent_session_id=parent_sid, subagent_id=sub_id,
+                started_at=_turn_started_at(),
             )
     return None
 
 
+def _is_codex_completed_record(obj: dict[str, Any]) -> bool:
+    if str(obj.get("type") or "").strip() != "event_msg":
+        return False
+    payload = obj.get("payload")
+    return isinstance(payload, dict) and str(payload.get("type") or "").strip() in _CODEX_COMPLETED_PAYLOADS
+
+
+def _is_codex_turn_start(obj: dict[str, Any]) -> bool:
+    if str(obj.get("type") or "").strip() != "event_msg":
+        return False
+    payload = obj.get("payload")
+    return isinstance(payload, dict) and str(payload.get("type") or "").strip() in ("task_started", "user_message")
+
+
+def _is_codex_ignored_record(obj: dict[str, Any]) -> bool:
+    return str(obj.get("type") or "").strip() == "token_usage_record"
+
+
 def classify_codex_tail(records: list[dict[str, Any]]) -> _LogTailState | None:
+    def _turn_started_at() -> datetime | None:
+        return _find_turn_started_at(
+            records,
+            is_boundary=_is_codex_completed_record,
+            is_turn_start=_is_codex_turn_start,
+            is_ignored=_is_codex_ignored_record,
+        )
+
     for obj in reversed(records):
         rec_type = str(obj.get("type") or "").strip()
         if not rec_type or rec_type == "token_usage_record":
@@ -140,20 +260,31 @@ def classify_codex_tail(records: list[dict[str, Any]]) -> _LogTailState | None:
             if ptype in _CODEX_COMPLETED_PAYLOADS:
                 return _LogTailState(kind="completed", detail="回合已完成")
             if ptype in _CODEX_THINKING_EVENT_PAYLOADS:
-                return _LogTailState(kind="thinking", detail="思考中")
+                return _LogTailState(kind="thinking", detail="思考中", started_at=_turn_started_at())
         elif rec_type == "response_item":
             if ptype in _CODEX_TOOL_PAYLOADS:
                 raw_name = payload.get("name", "") if isinstance(payload, dict) else ""
                 tool_name = sanitize_detail(raw_name, max_length=28)
                 detail = f"执行 {tool_name}" if tool_name else "执行工具"
-                return _LogTailState(kind="tool", detail=detail)
+                return _LogTailState(kind="tool", detail=detail, started_at=_turn_started_at())
             if ptype in _CODEX_THINKING_RESPONSE_PAYLOADS:
-                return _LogTailState(kind="thinking", detail="思考中")
+                return _LogTailState(kind="thinking", detail="思考中", started_at=_turn_started_at())
             if ptype == "message":
                 if isinstance(payload, dict) and payload.get("role") == "assistant":
-                    return _LogTailState(kind="message", detail="回复中")
+                    return _LogTailState(kind="message", detail="回复中", started_at=_turn_started_at())
                 continue
     return None
+
+
+def _is_antigravity_completed_record(obj: dict[str, Any]) -> bool:
+    if str(obj.get("type") or "").strip() != "PLANNER_RESPONSE":
+        return False
+    has_tools = bool(obj.get("tool_calls") or obj.get("toolCalls"))
+    return not has_tools and str(obj.get("status") or "").strip().upper() == "DONE"
+
+
+def _is_antigravity_turn_start(obj: dict[str, Any]) -> bool:
+    return str(obj.get("type") or "").strip() == "USER_INPUT"
 
 
 def classify_antigravity_tail(records: list[dict[str, Any]]) -> _LogTailState | None:
@@ -166,11 +297,21 @@ def classify_antigravity_tail(records: list[dict[str, Any]]) -> _LogTailState | 
             status = str(obj.get("status") or "").strip().upper()
             if not has_tools and status == "DONE":
                 return _LogTailState(kind="completed", detail="回合已完成")
+            started_at = _find_turn_started_at(
+                records,
+                is_boundary=_is_antigravity_completed_record,
+                is_turn_start=_is_antigravity_turn_start,
+            )
             if has_tools:
-                return _LogTailState(kind="tool", detail="执行工具")
-            return _LogTailState(kind="thinking", detail="思考中")
+                return _LogTailState(kind="tool", detail="执行工具", started_at=started_at)
+            return _LogTailState(kind="thinking", detail="思考中", started_at=started_at)
         if rec_type in ("GENERIC", "USER_INPUT"):
-            return _LogTailState(kind="thinking", detail="思考中")
+            started_at = _find_turn_started_at(
+                records,
+                is_boundary=_is_antigravity_completed_record,
+                is_turn_start=_is_antigravity_turn_start,
+            )
+            return _LogTailState(kind="thinking", detail="思考中", started_at=started_at)
     return None
 
 

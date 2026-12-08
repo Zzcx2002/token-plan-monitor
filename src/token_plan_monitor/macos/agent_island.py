@@ -10,6 +10,7 @@ Non-activating borderless NSPanel anchored top-center below the menu bar:
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import UTC, datetime
 
 import AppKit as A
 import Foundation as F
@@ -57,6 +58,7 @@ class AgentIslandController(UiController):
         self._island_fade_token = 0
         self._island_rows_views = []
         self._island_row_indicators = []
+        self._island_row_elapsed_labels = []
         self._island_known_sub_keys = set()
         self._last_island_subagent_count = 0
 
@@ -205,6 +207,8 @@ class AgentIslandController(UiController):
             ind.set_phase("none", visible=False)
         if hasattr(self, "_island_row_indicators"):
             self._island_row_indicators.clear()
+        if hasattr(self, "_island_row_elapsed_labels"):
+            self._island_row_elapsed_labels.clear()
         for view in getattr(self, "_island_rows_views", ()):
             view.removeFromSuperview()
         if hasattr(self, "_island_rows_views"):
@@ -265,6 +269,12 @@ class AgentIslandController(UiController):
             right_lbl_text = SOURCE_LABELS.get(session.source, "")
         return phase_text, right_lbl_text, fg
 
+    def _track_row_elapsed(self, lbl, prefix: str, session) -> None:
+        if session.phase in ("running", "waiting_approval") and session.started_at is not None:
+            if not hasattr(self, "_island_row_elapsed_labels"):
+                self._island_row_elapsed_labels = []
+            self._island_row_elapsed_labels.append((lbl, prefix, session.started_at))
+
     def _render_island_parent_row(self, ry: float, row_w: float, grp, session, *, visible: bool) -> float:
         phase_text, right_lbl_text, fg = self._island_row_meta(session)
         row_card = T.surface(
@@ -299,6 +309,7 @@ class AgentIslandController(UiController):
         )
         meta_lbl.setAlignment_(A.NSTextAlignmentRight)
         meta_lbl.setMaximumNumberOfLines_(1)
+        self._track_row_elapsed(meta_lbl, phase_text, session)
         self._island_rows_views.append(row_card)
         return ry + 32.0
 
@@ -342,6 +353,7 @@ class AgentIslandController(UiController):
         meta_lbl.setAlignment_(A.NSTextAlignmentRight)
         meta_lbl.setMaximumNumberOfLines_(1)
         meta_lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
+        self._track_row_elapsed(meta_lbl, detail_part, session)
 
         if animate_delay is not None:
             M.animate_branch_row_enter(row_wrap.layer(), rail._rail_layer, delay=animate_delay)
@@ -377,6 +389,7 @@ class AgentIslandController(UiController):
         )
         meta_lbl.setAlignment_(A.NSTextAlignmentRight)
         meta_lbl.setMaximumNumberOfLines_(1)
+        self._track_row_elapsed(meta_lbl, phase_text, session)
         self._island_rows_views.append(row_card)
         return ry + 32.0
 
@@ -511,11 +524,19 @@ class AgentIslandController(UiController):
         sessions = self._island_sessions()
         if not sessions:
             return
+        now = datetime.now(UTC)
         info = island_headline_info(
-            self.agent_snapshot, include_idle=self.agent_preferences.island_show_idle,
+            self.agent_snapshot, include_idle=self.agent_preferences.island_show_idle, now=now,
         )
         if info.elapsed and not self.island_elapsed.isHidden():
             self.island_elapsed.setStringValue_(info.elapsed)
+        if getattr(self, "_island_expanded", False):
+            for lbl, prefix, started_at in getattr(self, "_island_row_elapsed_labels", ()):
+                if lbl.superview() is None:
+                    continue
+                text = format_elapsed(started_at, now)
+                if text:
+                    lbl.setStringValue_(f"{prefix} · {text}" if prefix else text)
 
     def sync_agent_island_visibility(self, *, animate: bool = True):
         if not hasattr(self, "agent_island") or self.agent_island is None:

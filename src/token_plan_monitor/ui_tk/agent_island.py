@@ -4,43 +4,40 @@ from __future__ import annotations
 import tkinter as tk
 import tkinter.font as tkfont
 from collections.abc import Callable, Mapping
-from math import pi, sin
+from datetime import datetime
+from typing import Any
 
-from PIL import Image, ImageTk
+from PIL import ImageTk
 
 from ..agent.activity import AgentActivitySnapshot
-from ..agent.presentation import (
-    PHASE_LABELS,
-    island_headline_info,
-    visible_hud_sessions,
-)
-from ..agent.presentation import (
-    plan_island_rows as _plan_island_rows,  # noqa: F401
-)
+from ..agent.presentation import island_headline_info, visible_hud_sessions
+from ..agent.presentation import plan_island_rows as _plan_island_rows  # noqa: F401
+from . import agent_island_renderer as _r
 from . import motion as motion_tk
-from .agent_island_renderer import draw_expanded_island
-from .tk_icons import phase_icon_image, subagent_branch_image
-from .tk_surfaces import (
-    mix_color,
-    pill_photo,
-    rounded_photo,
+from .agent_island_renderer import (
+    ISLAND_COMPACT_H,
+    ISLAND_COMPACT_RADIUS,
+    ISLAND_EXPANDED_RADIUS,
 )
-from .win32_display import dpi_scale, window_work_area
-from .win32_effects import (
-    apply_window_effects,
-    hide_from_taskbar,
-    install_window_effects,
-    set_rounded_region,
+from .agent_island_snap import (
+    TOP_MARGIN_DP,
+    SnapEvaluation,
+    clamp_island_position,
+    evaluate_top_center_snap,
+    resolve_dropped_position,
+    resolve_island_position,
 )
+from .win32_display import dpi_scale, window_work_area, work_area_for_point
+from .win32_effects import apply_window_effects, hide_from_taskbar, install_window_effects, set_rounded_region
 
-ISLAND_MAX_ROWS = 6
-ISLAND_COMPACT_MIN_W = 168
-ISLAND_COMPACT_MAX_W = 300
-ISLAND_COMPACT_H = 32
-ISLAND_EXPANDED_MIN_W = 344
-ISLAND_EXPANDED_EXTRA_W = 36
-ISLAND_COMPACT_RADIUS = 16
-ISLAND_EXPANDED_RADIUS = 14
+ISLAND_MAX_ROWS = _r.ISLAND_MAX_ROWS
+ISLAND_COMPACT_MIN_W = _r.ISLAND_COMPACT_MIN_W
+ISLAND_COMPACT_MAX_W = _r.ISLAND_COMPACT_MAX_W
+ISLAND_EXPANDED_MIN_W = _r.ISLAND_EXPANDED_MIN_W
+ISLAND_EXPANDED_EXTRA_W = _r.ISLAND_EXPANDED_EXTRA_W
+
+_DEFAULT_WINDOW_WORK_AREA = window_work_area
+_DEFAULT_WORK_AREA_FOR_POINT = work_area_for_point
 
 
 class AgentIslandWindow:
@@ -55,58 +52,49 @@ class AgentIslandWindow:
         colors: Mapping[str, str],
         font_family: str,
         on_open: Callable[[], None],
-        on_save_position: Callable[[int, int], None],
+        on_save_position: Callable[[int | None, int | None], None],
         initial_pos: tuple[int | None, int | None] = (None, None),
         on_open_settings: Callable[[], None] | None = None,
         on_hide: Callable[[], None] | None = None,
     ) -> None:
-        self.root = root
-        self.colors = colors
-        self.font_family = font_family
-        self.on_open = on_open
-        self.on_save_position = on_save_position
-        self.on_open_settings = on_open_settings
-        self.on_hide = on_hide
+        self.root, self.colors, self.font_family = root, colors, font_family
+        self.on_open, self.on_save_position = on_open, on_save_position
+        self.on_open_settings, self.on_hide = on_open_settings, on_hide
         self.scale = dpi_scale(root)
         self._bold_font = tkfont.Font(root=root, family=font_family, size=9, weight="bold")
         self._meta_font = tkfont.Font(root=root, family=font_family, size=9)
         self._badge_font = tkfont.Font(root=root, family=font_family, size=8, weight="bold")
         self._pos = initial_pos
         self._drag_press: tuple[int, int, int, int] | None = None
-        self._dragged = False
-        self._photo: ImageTk.PhotoImage | None = None
-        self._visible = False
-        self._closed = False
-        self._menu_open = False
+        self._dragged = self._visible = self._closed = self._menu_open = False
+        self._expanded = self._pinned = self._show_idle = self._snap_engaged = False
+        self._show_enabled = True
         self._context_menu: tk.Menu | None = None
-        self._expanded = False
-        self._pinned = False
-        self._hover_enter_after: str | None = None
-        self._hover_leave_after: str | None = None
-        self._region_after: str | None = None
+        self._hover_enter_after = self._hover_leave_after = self._region_after = None
         self._action_rects: dict[str, tuple[float, float, float, float]] = {}
+        self._footer_action_meta: dict[str, tuple[Any, ...]] = {}
         self._hover_action: str | None = None
+        self._photo: ImageTk.PhotoImage | None = None
+        self._hover_pill_photo: ImageTk.PhotoImage | None = None
         self._pill_images: list[ImageTk.PhotoImage] = []
         self._icon_images: list[ImageTk.PhotoImage] = []
         self._last_snapshot = AgentActivitySnapshot()
-        self._show_enabled = True
-        self._show_idle = False
-        init_w = round(210 * self.scale)
-        init_h = round(ISLAND_COMPACT_H * self.scale)
+        init_w, init_h = round(210 * self.scale), round(ISLAND_COMPACT_H * self.scale)
         init_rad = round(ISLAND_COMPACT_RADIUS * self.scale)
-        self._current_size: tuple[int, int] = (init_w, init_h)
-        self._current_pos: tuple[int, int] | None = None
-        self._last_compact_size: tuple[int, int] = (init_w, init_h)
-        self._morph_progress = 0.0
-        self._morph_from_size: tuple[int, int] | None = None
-        self._morph_from_val: float = 0.0
-        self._morph_to_val: float = 0.0
-        self._morph_from_radius: float = float(init_rad)
+        self._current_size = self._last_compact_size = (init_w, init_h)
+        self._current_pos = self._morph_from_size = self._morph_target_size = None
+        self._snap_from_pos = self._snap_to_pos = None
+        self._press_snap_target: tuple[int, int] | None = None
+        self._snap_eval: SnapEvaluation | None = None
         self._anchor_cx: float | None = None
         self._anchor_top: int | None = None
-        self._pulse_phase = 0.0
-        self._pulse_dots: list[tuple[int, str]] = []
+        self._morph_progress = self._morph_from_val = self._morph_to_val = 0.0
+        self._morph_from_radius = float(init_rad)
+        self._pulse_phase = self._snap_strength = self._badge_flash = 0.0
+        self._pulse_dots: list[tuple[int, str] | tuple[int, str, str]] = []
         self._wave_bars: list[tuple[int, float, float, float, int]] = []
+        self._elapsed_items: list[tuple[int, datetime | None, str]] = []
+        self._last_subagent_count = 0
 
         self.window = tk.Toplevel(root)
         self.window.withdraw()
@@ -119,25 +107,39 @@ class AgentIslandWindow:
         self.window._rounded_radius = init_rad
 
         self.canvas = tk.Canvas(
-            self.window, width=init_w, height=init_h, bg=colors["surface"],
-            highlightthickness=0, borderwidth=0,
+            self.window, width=init_w, height=init_h, bg=colors["surface"], highlightthickness=0, borderwidth=0,
         )
         self.canvas.pack(fill="both", expand=True)
         install_window_effects(self.window, colors["surface"], init_rad)
+        for seq, cb in (
+            ("<Enter>", self._on_enter), ("<Leave>", self._on_leave), ("<Motion>", self._on_motion),
+            ("<ButtonPress-1>", self._on_press), ("<B1-Motion>", self._on_drag),
+            ("<ButtonRelease-1>", self._on_release), ("<Button-3>", self._show_menu),
+        ):
+            self.canvas.bind(seq, cb)
 
-        self.canvas.bind("<Enter>", self._on_enter)
-        self.canvas.bind("<Leave>", self._on_leave)
-        self.canvas.bind("<Motion>", self._on_motion)
-        self.canvas.bind("<ButtonPress-1>", self._on_press)
-        self.canvas.bind("<B1-Motion>", self._on_drag)
-        self.canvas.bind("<ButtonRelease-1>", self._on_release)
-        self.canvas.bind("<Button-3>", self._show_menu)
-
-        self._morph_anim = motion_tk.ValueAnimator(
-            self.canvas, self._on_morph_frame,
-            duration_ms=motion_tk.DUR_STANDARD, easing=motion_tk.ease_move, initial=0.0,
-        )
+        self._morph_anim = motion_tk.ValueAnimator(self.canvas, self._on_morph_frame, duration_ms=motion_tk.DUR_STANDARD, easing=motion_tk.ease_move, initial=0.0)
+        self._snap_anim = motion_tk.ValueAnimator(self.canvas, self._on_snap_frame, duration_ms=160, easing=motion_tk.ease_snap, initial=1.0)
+        self._badge_flash_anim = motion_tk.ValueAnimator(self.canvas, self._on_badge_flash_frame, duration_ms=220, easing=motion_tk.ease_enter, initial=0.0)
         self._pulse = motion_tk.PulseDriver(self.canvas, self._on_pulse_frame)
+
+    def _work_area_at(self, x: int, y: int) -> tuple[tuple[int, int, int, int], bool]:
+        if work_area_for_point is not _DEFAULT_WORK_AREA_FOR_POINT:
+            return work_area_for_point(self.window, x, y)
+        if window_work_area is not _DEFAULT_WINDOW_WORK_AREA:
+            return window_work_area(self.window), True
+        return work_area_for_point(self.window, x, y)
+
+    def _work_area_for_layout(self, w: int, h: int) -> tuple[tuple[int, int, int, int], bool]:
+        if self._anchor_cx is not None and self._anchor_top is not None:
+            return self._work_area_at(round(self._anchor_cx), round(self._anchor_top + h / 2.0))
+        if self._pos[0] is not None and self._pos[1] is not None:
+            return self._work_area_at(round(self._pos[0] + w / 2.0), round(self._pos[1] + h / 2.0))
+        if self._anchor_cx is None and self._pos == (None, None):
+            return self._work_area_at(0, 0)
+        if self._current_pos is not None:
+            return self._work_area_at(round(self._current_pos[0] + w / 2.0), round(self._current_pos[1] + h / 2.0))
+        return window_work_area(self.window), True
 
     def set_theme(self, colors: Mapping[str, str]) -> None:
         if self._closed or not self.window.winfo_exists():
@@ -150,94 +152,166 @@ class AgentIslandWindow:
             self._redraw()
             radius = round((ISLAND_EXPANDED_RADIUS if self._expanded else ISLAND_COMPACT_RADIUS) * self.scale)
             apply_window_effects(self.window, colors["surface"])
-            set_rounded_region(
-                self.window, radius,
-                width=self._current_size[0], height=self._current_size[1],
-            )
+            set_rounded_region(self.window, radius, width=self._current_size[0], height=self._current_size[1])
 
-    def update_state(
-        self,
-        snapshot: AgentActivitySnapshot,
-        *,
-        enabled: bool,
-        show_idle: bool,
-    ) -> None:
+    def update_state(self, snapshot: AgentActivitySnapshot, *, enabled: bool, show_idle: bool) -> None:
         if self._closed:
             return
-        self._last_snapshot = snapshot
-        self._show_enabled = bool(enabled)
-        self._show_idle = bool(show_idle)
+        prev_visible, prev_sub = self._visible, self._last_subagent_count
+        self._last_snapshot, self._show_enabled, self._show_idle = snapshot, bool(enabled), bool(show_idle)
         sessions = visible_hud_sessions(snapshot, include_idle=show_idle) if enabled else ()
         if not sessions:
+            self._last_subagent_count = 0
             self.hide()
             return
-        self._redraw()
-        if not self._visible:
-            self._visible = True
-            self.window.deiconify()
-            self.window.attributes("-topmost", True)
+
+        info = island_headline_info(snapshot, include_idle=self._show_idle)
+        self._last_subagent_count = info.subagent_count
+        if prev_visible and info.subagent_count != prev_sub and info.subagent_count > 0:
+            self._trigger_badge_flash()
+
         has_active = any(s.phase in ("running", "waiting_approval") for s in sessions)
+        if prev_visible and not self._dragged:
+            target = _r.compute_target_geometry(self)
+            if target is not None:
+                target_size = (target[0], target[1])
+                if target_size != self._current_size and (
+                    not self._morph_anim.is_running or self._morph_target_size != target_size
+                ):
+                    self._begin_morph(target_size, animate=True)
+                    self._pulse.set_active(has_active)
+                    return
+                if (
+                    target_size == self._current_size
+                    and self._morph_anim.is_running
+                    and self._morph_target_size != target_size
+                ):
+                    self._morph_anim.stop()
+                    self._morph_from_size = self._morph_target_size = None
+                    if not self._expanded and self._pos == (None, None):
+                        self._anchor_cx = self._anchor_top = None
+
+        self._redraw()
+        if not prev_visible:
+            self._visible = True
+            target_pos = self._current_pos
+            if target_pos is not None and not motion_tk.prefers_reduced_motion():
+                tx, ty = target_pos
+                start_y = ty - round(8 * self.scale)
+                self._current_pos = (tx, start_y)
+                self._set_window_geometry(f"+{tx}+{start_y}")
+                self.window.deiconify()
+                self.window.attributes("-topmost", True)
+                self._glide_to(tx, ty)
+            else:
+                self.window.deiconify()
+                self.window.attributes("-topmost", True)
         self._pulse.set_active(has_active)
+
+    def _trigger_badge_flash(self) -> None:
+        if motion_tk.prefers_reduced_motion():
+            self._badge_flash = 0.0
+            return
+        self._badge_flash_anim.stop()
+        self._badge_flash_anim.current = self._badge_flash_anim.target = self._badge_flash = 1.0
+        self._badge_flash_anim.animate_to(0.0, duration_ms=220)
+
+    def _on_badge_flash_frame(self, value: float) -> None:
+        q = round(max(0.0, min(1.0, float(value))), 2)
+        if abs(q - self._badge_flash) < 0.04 and self._badge_flash_anim.is_running:
+            return
+        self._badge_flash = 0.0 if not self._badge_flash_anim.is_running else q
+        if self._visible and not self._closed and not self._morph_anim.is_running:
+            self._redraw()
 
     def _on_pulse_frame(self, phase: float) -> None:
         self._pulse_phase = phase
-        pulse_dots = getattr(self, "_pulse_dots", ())
-        wave_bars = getattr(self, "_wave_bars", ())
-        if not self._visible or self._closed or (not pulse_dots and not wave_bars):
-            return
-        surface = self.colors.get("island_surface", self.colors["card_top"])
-        for item_id, base_color in pulse_dots:
-            color = mix_color(base_color, surface, 0.45 * phase) if phase > 0 else base_color
-            try:
-                self.canvas.itemconfigure(item_id, fill=color)
-            except tk.TclError:
-                pass
-        for item_id, bx, cy, max_half_h, idx in wave_bars:
-            amp = 0.36 + 0.64 * (0.5 + 0.5 * sin(2.0 * pi * phase + idx * 2.094))
-            hh = max(1.5, max_half_h * amp)
-            try:
-                self.canvas.coords(item_id, bx, cy - hh, bx, cy + hh)
-            except tk.TclError:
-                pass
+        _r.apply_pulse_frame(self, phase)
 
     def _on_morph_frame(self, progress: float) -> None:
         self._morph_progress = progress
         if not self._morph_anim.is_running:
-            self._morph_from_size = None
-            if not self._expanded:
-                self._anchor_cx = None
-                self._anchor_top = None
+            self._morph_from_size = self._morph_target_size = None
+            if not self._expanded and self._pos == (None, None):
+                self._anchor_cx = self._anchor_top = None
         if self._visible and not self._closed:
             self._redraw()
+
+    def _set_window_geometry(self, spec: str) -> None:
+        try:
+            self.window.geometry(spec)
+        except tk.TclError:
+            pass
+
+    def _on_snap_frame(self, progress: float) -> None:
+        if self._closed or self._snap_from_pos is None or self._snap_to_pos is None:
+            return
+        fx, fy = self._snap_from_pos
+        tx, ty = self._snap_to_pos
+        if not self._snap_anim.is_running:
+            x, y = tx, ty
+            self._snap_from_pos = self._snap_to_pos = None
+        else:
+            x, y = round(fx + (tx - fx) * progress), round(fy + (ty - fy) * progress)
+        self._current_pos = (x, y)
+        self._set_window_geometry(f"+{x}+{y}")
+
+    def _glide_to(self, target_x: int, target_y: int) -> None:
+        start = self._current_pos
+        if start is None:
+            try:
+                start = (self.window.winfo_x(), self.window.winfo_y())
+            except tk.TclError:
+                start = (target_x, target_y)
+        if start == (target_x, target_y):
+            self._snap_from_pos = self._snap_to_pos = None
+            self._current_pos = (target_x, target_y)
+            self._set_window_geometry(f"+{target_x}+{target_y}")
+            return
+        self._snap_from_pos, self._snap_to_pos = start, (target_x, target_y)
+        self._snap_anim.stop()
+        self._snap_anim.current = self._snap_anim.target = 0.0
+        self._snap_anim.animate_to(1.0)
+
+    def _ensure_anchor(self, w: int, h: int) -> None:
+        if self._anchor_cx is not None and self._anchor_top is not None:
+            return
+        if self._current_pos is not None:
+            self._anchor_cx, self._anchor_top = self._current_pos[0] + w / 2.0, self._current_pos[1]
+            return
+        work_area, _ = self._work_area_for_layout(w, h)
+        px, py = resolve_island_position(
+            self._pos, None, None, use_anchor=False, w=w, h=h, work_area=work_area, scale=self.scale,
+        )
+        self._anchor_cx, self._anchor_top = px + w / 2.0, py
+
+    def _settle_snap_glide(self) -> None:
+        if self._snap_to_pos is not None:
+            self._current_pos = self._snap_to_pos
+            self._snap_anim.stop()
+            self._snap_from_pos = self._snap_to_pos = None
+
+    def _begin_morph(self, target_size: tuple[int, int] | None, *, animate: bool) -> None:
+        self._settle_snap_glide()
+        cur_w, cur_h = self._current_size
+        self._ensure_anchor(cur_w, cur_h)
+        self._morph_from_size, self._morph_target_size = (cur_w, cur_h), target_size
+        self._morph_from_val, self._morph_to_val = 0.0, 1.0
+        default_r = round((ISLAND_EXPANDED_RADIUS if self._expanded else ISLAND_COMPACT_RADIUS) * self.scale)
+        self._morph_from_radius = float(getattr(self.window, "_rounded_radius", default_r))
+        self._morph_anim.stop()
+        self._morph_anim.current = self._morph_anim.target = 0.0
+        (self._morph_anim.animate_to if animate else self._morph_anim.snap)(1.0)
 
     def _set_expanded(self, expanded: bool) -> None:
         if self._expanded == expanded:
             return
-        cur_w, cur_h = self._current_size
-        if expanded and self._anchor_cx is None:
-            left, top, right, _bottom = window_work_area(self.window)
-            if self._current_pos is not None:
-                cx_x, cy_y = self._current_pos
-                self._anchor_cx = cx_x + cur_w / 2.0
-                self._anchor_top = cy_y
-            elif self._pos[0] is not None and self._pos[1] is not None:
-                self._anchor_cx = self._pos[0] + cur_w / 2.0
-                self._anchor_top = self._pos[1]
-            else:
-                self._anchor_cx = (left + right) / 2.0
-                self._anchor_top = top + round(10 * self.scale)
-        self._morph_from_size = (cur_w, cur_h)
-        self._morph_from_val = self._morph_anim.current
-        self._morph_to_val = 1.0 if expanded else 0.0
-        self._morph_from_radius = float(round(
-            (ISLAND_EXPANDED_RADIUS if self._expanded else ISLAND_COMPACT_RADIUS) * self.scale
-        ))
+        prev_r = round((ISLAND_EXPANDED_RADIUS if self._expanded else ISLAND_COMPACT_RADIUS) * self.scale)
+        self.window._rounded_radius = getattr(self.window, "_rounded_radius", prev_r)
         self._expanded = expanded
         self._hover_action = None
-        if self._visible:
-            self._morph_anim.animate_to(self._morph_to_val)
-        else:
-            self._morph_anim.snap(self._morph_to_val)
+        target = _r.compute_target_geometry(self)
+        self._begin_morph((target[0], target[1]) if target is not None else None, animate=self._visible)
 
     def _interpolate_morph(self, target_w: int, target_h: int, target_radius: int) -> tuple[int, int, int]:
         if self._morph_from_size is None:
@@ -247,55 +321,111 @@ class AgentIslandWindow:
             return target_w, target_h, target_radius
         u = max(0.0, min(1.0, (self._morph_progress - self._morph_from_val) / span))
         fw, fh = self._morph_from_size
-        w = max(40, round(fw + (target_w - fw) * u))
-        h = max(24, round(fh + (target_h - fh) * u))
-        rad = max(4, round(self._morph_from_radius + (target_radius - self._morph_from_radius) * u))
-        return w, h, rad
+        return (
+            max(40, round(fw + (target_w - fw) * u)),
+            max(24, round(fh + (target_h - fh) * u)),
+            max(4, round(self._morph_from_radius + (target_radius - self._morph_from_radius) * u)),
+        )
 
-    def tick_clock(self) -> None:
+    def tick_clock(self, now: datetime | None = None) -> None:
         if self._visible and not self._closed:
-            self._redraw()
+            _r.tick_elapsed_items(self, now)
 
-    def _cancel_hover_timers(self) -> None:
-        for attr in ("_hover_enter_after", "_hover_leave_after"):
-            handle = getattr(self, attr, None)
-            if handle is not None:
-                try:
-                    self.root.after_cancel(handle)
-                except tk.TclError:
-                    pass
-                setattr(self, attr, None)
+    def _commit_snap_position(self, ev: SnapEvaluation) -> tuple[int | None, int | None]:
+        self._anchor_cx, self._anchor_top = ev.dock_cx, ev.dock_y
+        save_pos: tuple[int | None, int | None] = (None, None) if ev.is_primary else (ev.compact_dock_x, ev.dock_y)
+        self._pos = save_pos
+        return save_pos
 
-    def _cancel_region_timer(self) -> None:
-        if self._region_after is not None:
+    def snap_to_top_center(self) -> None:
+        if self._closed:
+            return
+        self._cancel_hover_timers()
+        self._reset_snap_state()
+        if self._morph_anim.is_running:
+            self._morph_anim.snap(1.0)
+        w, h = self._current_size
+        if self._current_pos is not None:
+            work_area, is_primary = self._work_area_at(
+                round(self._current_pos[0] + w / 2.0), round(self._current_pos[1] + h / 2.0),
+            )
+        else:
+            work_area, is_primary = self._work_area_for_layout(w, h)
+        ev = evaluate_top_center_snap(
+            0, 0, w, h, self._last_compact_size[0], work_area, self.scale, was_engaged=False, is_primary=is_primary,
+        )
+        save_pos = self._commit_snap_position(ev)
+        if self._visible:
+            self._glide_to(ev.dock_x, ev.dock_y)
+        else:
+            self._current_pos = (ev.dock_x, ev.dock_y)
+        self.on_save_position(*save_pos)
+
+    def reclamp(self) -> None:
+        if self._closed or not self._visible or self._dragged:
+            return
+        self._snap_anim.stop()
+        self._snap_from_pos = self._snap_to_pos = None
+        w, h = self._current_size
+        if self._pos == (None, None):
+            self._anchor_cx = self._anchor_top = None
+            if self._expanded:
+                left, top, right, _bottom = self._work_area_at(0, 0)[0]
+                self._anchor_cx, self._anchor_top = (left + right) / 2.0, top + round(TOP_MARGIN_DP * self.scale)
+        elif self._anchor_cx is not None and self._anchor_top is not None:
+            work_area, _ = self._work_area_for_layout(w, h)
+            px, py = clamp_island_position(round(self._anchor_cx - w / 2.0), self._anchor_top, w, h, work_area)
+            self._anchor_cx, self._anchor_top = px + w / 2.0, py
+        self._ensure_positioned(w, h)
+
+    def _cancel_after(self, widget: tk.Misc, attr: str) -> None:
+        handle = getattr(self, attr, None)
+        if handle is not None:
             try:
-                self.window.after_cancel(self._region_after)
+                widget.after_cancel(handle)
             except tk.TclError:
                 pass
-            self._region_after = None
+            setattr(self, attr, None)
+
+    def _cancel_hover_timers(self) -> None:
+        self._cancel_after(self.root, "_hover_enter_after")
+        self._cancel_after(self.root, "_hover_leave_after")
+
+    def _reset_snap_state(self) -> None:
+        self._snap_anim.stop()
+        self._snap_from_pos = self._snap_to_pos = self._snap_eval = self._press_snap_target = None
+        self._snap_engaged, self._snap_strength = False, 0.0
+
+    def _stop_runtime(self) -> None:
+        self._cancel_hover_timers()
+        self._cancel_after(self.window, "_region_after")
+        self._pulse.set_active(False)
+        self._reset_snap_state()
+        self._badge_flash_anim.stop()
 
     def hide(self) -> None:
-        self._cancel_hover_timers()
-        self._cancel_region_timer()
-        self._pulse.set_active(False)
-        self._morph_anim.snap(0.0)
-        self._morph_from_size = None
-        self._morph_from_val = 0.0
-        self._morph_to_val = 0.0
-        self._anchor_cx = None
-        self._anchor_top = None
-        self._expanded = False
-        self._pinned = False
+        was_visible = self._visible
+        self._visible = False
+        self._drag_press = None
+        self._dragged = False
+        self._press_snap_target = None
+        self._stop_runtime()
+        self._badge_flash = 0.0
+        self._morph_anim.stop()
+        self._morph_anim.current = self._morph_anim.target = 0.0
+        self._morph_progress = 0.0
+        self._morph_from_size = self._morph_target_size = None
+        self._morph_from_val = self._morph_to_val = 0.0
+        self._anchor_cx = self._anchor_top = None
+        self._expanded = self._pinned = False
+        self._elapsed_items = []
         self.window._rounded_region_key = None
-        if self._visible:
-            self._visible = False
+        if was_visible:
             self.window.withdraw()
 
     def close(self) -> None:
         self._closed = True
-        self._cancel_hover_timers()
-        self._cancel_region_timer()
-        self._pulse.set_active(False)
+        self._stop_runtime()
         self._morph_anim.stop()
         self._destroy_context_menu()
         try:
@@ -303,38 +433,28 @@ class AgentIslandWindow:
         except tk.TclError:
             pass
 
-    def _ensure_positioned(
-        self,
-        w: int | None = None,
-        h: int | None = None,
-        radius: int | None = None,
-    ) -> None:
+    def _ensure_positioned(self, w: int | None = None, h: int | None = None, radius: int | None = None) -> None:
         prev_w, prev_h = self._current_size
         if w is None or h is None:
-            w = self.canvas.winfo_reqwidth()
-            h = self.canvas.winfo_reqheight()
+            w, h = self.canvas.winfo_reqwidth(), self.canvas.winfo_reqheight()
         if radius is None:
             radius = round((ISLAND_EXPANDED_RADIUS if self._expanded else ISLAND_COMPACT_RADIUS) * self.scale)
-        left, top, right, bottom = window_work_area(self.window)
-        px, py = self._pos
-        if self._anchor_cx is not None and self._anchor_top is not None and (
-            self._expanded or self._morph_from_size is not None
-        ):
-            px = round(self._anchor_cx - w / 2.0)
-            py = self._anchor_top
-        elif px is None or py is None:
-            px = max(left + 8, round((left + right - w) / 2))
-            py = top + round(10 * self.scale)
-        px = max(left, min(max(left, right - w), px))
-        py = max(top, min(max(top, bottom - h), py))
+        if (self._dragged or self._snap_from_pos is not None) and self._current_pos is not None:
+            px, py = self._current_pos
+        else:
+            work_area, _ = self._work_area_for_layout(w, h)
+            px, py = resolve_island_position(
+                self._pos, self._anchor_cx, self._anchor_top,
+                use_anchor=self._anchor_cx is not None and self._anchor_top is not None,
+                w=w, h=h, work_area=work_area, scale=self.scale,
+            )
 
-        self._current_size = (w, h)
-        self._current_pos = (px, py)
+        self._current_size, self._current_pos = (w, h), (px, py)
         self.window._rounded_radius = radius
         if w > prev_w or h > prev_h:
             set_rounded_region(self.window, radius, width=w, height=h, redraw=False)
-        self.window.geometry(f"{w}x{h}+{px}+{py}")
-        self._cancel_region_timer()
+        self._set_window_geometry(f"{w}x{h}+{px}+{py}")
+        self._cancel_after(self.window, "_region_after")
 
         def _apply_region() -> None:
             self._region_after = None
@@ -343,215 +463,22 @@ class AgentIslandWindow:
 
         self._region_after = self.window.after_idle(_apply_region)
 
-    def _phase_color(self, phase: str, *, is_subagent: bool = False) -> str:
-        c = self.colors
-        if is_subagent and phase == "running":
-            return c["subagent"]
-        return {
-            "waiting_approval": c["warning"],
-            "running": c["accent"],
-            "completed": c["success"],
-        }.get(phase, c["muted"])
-
-    @staticmethod
-    def _row_status_text(session) -> str:
-        phase_text = PHASE_LABELS.get(session.phase, session.phase)
-        detail = (session.detail or "").strip()
-        if detail.startswith(f"{phase_text} · "):
-            detail = detail[len(phase_text) + 3 :].strip()
-        if detail and detail != phase_text:
-            return f"{phase_text} · {detail}"
-        return phase_text
-
-    def _draw_phase_indicator(
-        self,
-        cx: float,
-        cy: float,
-        phase: str,
-        *,
-        is_subagent: bool = False,
-        size: float = 12.0,
-        surface: str = "",
-    ) -> None:
-        s = self.scale
-        dot_color = self._phase_color(phase, is_subagent=is_subagent)
-        if phase == "running":
-            bar_w = max(2, round(2.2 * s))
-            gap = max(2, round(1.8 * s))
-            max_h = max(8.0, 10.5 * s)
-            total_w = 3 * bar_w + 2 * gap
-            start_x = cx - total_w / 2.0 + bar_w / 2.0
-            base_ratios = (0.48, 0.92, 0.62)
-            for idx, ratio in enumerate(base_ratios):
-                bx = start_x + idx * (bar_w + gap)
-                hh = (max_h / 2.0) * ratio
-                bar_id = self.canvas.create_line(
-                    bx, cy - hh, bx, cy + hh,
-                    fill=dot_color, width=bar_w, capstyle="round",
-                )
-                self._wave_bars.append((bar_id, bx, cy, max_h / 2.0, idx))
-            return
-        icon_sz = max(9, round(size * s))
-        img = phase_icon_image(phase, icon_sz, dot_color)
-        photo = ImageTk.PhotoImage(img, master=self.canvas)
-        self._icon_images.append(photo)
-        self.canvas.create_image(cx, cy, image=photo, anchor="center")
-
-    def _draw_phase_dot(
-        self,
-        cx: float,
-        cy: float,
-        phase: str,
-        *,
-        is_subagent: bool = False,
-        radius: float = 3.5,
-        surface: str,
-    ) -> None:
-        self._draw_phase_indicator(
-            cx, cy, phase, is_subagent=is_subagent, size=max(10.0, radius * 3.0), surface=surface,
-        )
-
-    def _draw_pill_badge(
-        self,
-        x1: float,
-        cy: float,
-        text: str,
-        *,
-        fill: str,
-        outline: str | None = None,
-        text_color: str,
-        background: str,
-        height: int,
-        min_w: float = 20.0,
-        pad_x: float = 10.0,
-        max_w: float | None = None,
-        icon: Image.Image | None = None,
-    ) -> float:
-        s = self.scale
-        icon_extra = (icon.width + round(3 * s)) if icon is not None else 0
-        label = (
-            self._fit_text(text, self._badge_font, max(12.0, max_w - pad_x * s - icon_extra))
-            if max_w is not None
-            else text
-        )
-        w = max(round(min_w * s), round(self._badge_font.measure(label) + pad_x * s + icon_extra))
-        if max_w is not None:
-            w = min(round(max_w), w)
-        img = pill_photo(max(18, w), height, fill=fill, outline=outline, background=background, master=self.canvas)
-        self._pill_images.append(img)
-        self.canvas.create_image(x1, cy - height / 2, image=img, anchor="nw")
-        if icon is not None:
-            icon_photo = ImageTk.PhotoImage(icon, master=self.canvas)
-            self._icon_images.append(icon_photo)
-            ix = x1 + (pad_x * s) / 2.0 + icon.width / 2.0
-            self.canvas.create_image(ix, cy, image=icon_photo, anchor="center")
-            tx = x1 + (pad_x * s) / 2.0 + icon_extra
-            self.canvas.create_text(
-                tx, cy, text=label, font=self._badge_font, fill=text_color, anchor="w",
-            )
-        else:
-            self.canvas.create_text(
-                x1 + w / 2, cy, text=label, font=self._badge_font, fill=text_color, anchor="center",
-            )
-        return float(w)
-
-    def _fit_text(self, text: str, font: tkfont.Font, max_w: float) -> str:
-        if max_w <= 0:
-            return ""
-        if font.measure(text) <= max_w:
-            return text
-        if font.measure("…") > max_w:
-            return ""
-        while len(text) > 1 and font.measure(text + "…") > max_w:
-            text = text[:-1]
-        return text.rstrip() + "…"
+    def _draw_phase_indicator(self, *args: Any, **kwargs: Any) -> None:
+        _r.draw_phase_indicator(self, *args, **kwargs)
 
     def _redraw(self) -> None:
-        if self._expanded:
-            self._redraw_expanded()
-        else:
-            self._redraw_collapsed()
+        (_r.draw_expanded_island if self._expanded else _r.draw_collapsed_island)(self)
 
     def _redraw_collapsed(self) -> None:
-        s, c = self.scale, self.colors
-        self._action_rects.clear()
-        info = island_headline_info(self._last_snapshot, include_idle=self._show_idle)
-        if not info.headline:
-            return
-        text = info.headline + (f" +{info.overflow}" if info.overflow > 0 else "")
-        sub_tag = f"{info.subagent_count}" if info.subagent_count > 0 else ""
-        branch_sz = max(9, round(10 * s))
-
-        elapsed_w = (self._meta_font.measure(info.elapsed) + 10 * s) if info.elapsed else 0
-        pill_w = max(round(28 * s), self._badge_font.measure(sub_tag) + branch_sz + round(14 * s)) if sub_tag else 0
-        sub_extra = (pill_w + 6 * s) if sub_tag else 0
-        text_w = self._bold_font.measure(text)
-        target_w = max(
-            round(ISLAND_COMPACT_MIN_W * s),
-            min(round(ISLAND_COMPACT_MAX_W * s), round(26 * s + text_w + 8 * s + sub_extra + elapsed_w + 10 * s)),
-        )
-        target_h = round(ISLAND_COMPACT_H * s)
-        self._last_compact_size = (target_w, target_h)
-        w, h, radius = self._interpolate_morph(target_w, target_h, round(ISLAND_COMPACT_RADIUS * s))
-        ox = (w - target_w) / 2.0
-
-        surface = c.get("island_surface", c["card_top"])
-        border = c.get("island_border", c.get("border_subtle", c["border"]))
-        if info.lead_is_subagent and info.phase == "waiting_approval":
-            border = c["warning"]
-        self.canvas.configure(width=w, height=h, background=c["surface"])
-        self._photo = rounded_photo(
-            w, h, radius=radius, fill=surface, outline=border, background=c["surface"], master=self.canvas,
-        )
-        self._pill_images = []
-        self._icon_images = []
-        self._pulse_dots = []
-        self._wave_bars = []
-        self.canvas.delete("all")
-        self.canvas.create_image(0, 0, image=self._photo, anchor="nw")
-
-        cy = target_h / 2.0
-        self._draw_phase_indicator(
-            ox + 15 * s, cy, info.phase, is_subagent=info.lead_is_subagent, size=12.0, surface=surface,
-        )
-
-        right_edge = ox + target_w - 10 * s
-        if info.elapsed:
-            self.canvas.create_text(
-                right_edge, cy, text=info.elapsed,
-                font=self._meta_font, fill=c["muted"], anchor="e",
-            )
-            right_edge -= elapsed_w
-        if sub_tag:
-            ph = max(14, round(target_h - 12 * s))
-            px1 = right_edge - pill_w
-            self._draw_pill_badge(
-                px1, cy, sub_tag,
-                fill=c["subagent_surface"], outline=None, text_color=c["subagent"],
-                background=surface, height=ph, min_w=28, pad_x=10.0,
-                icon=subagent_branch_image(branch_sz, c["subagent"]),
-            )
-            right_edge = px1 - 6 * s
-
-        shown = self._fit_text(text, self._bold_font, max(40 * s, right_edge - (ox + 26 * s) - 4 * s))
-        text_fill = (
-            c["warning"]
-            if (info.lead_is_subagent and info.phase == "waiting_approval")
-            else (c["subagent"] if info.lead_is_subagent else c["text"])
-        )
-        self.canvas.create_text(ox + 26 * s, cy, text=shown, font=self._bold_font, fill=text_fill, anchor="w")
-        self._ensure_positioned(w, h, radius)
+        _r.draw_collapsed_island(self)
 
     def _redraw_expanded(self) -> None:
-        draw_expanded_island(self)
+        _r.draw_expanded_island(self)
 
     def _on_enter(self, _event: tk.Event) -> None:
-        if self._hover_leave_after is not None:
-            try:
-                self.root.after_cancel(self._hover_leave_after)
-            except tk.TclError:
-                pass
-            self._hover_leave_after = None
+        if self._dragged:
+            return
+        self._cancel_after(self.root, "_hover_leave_after")
         if not self._expanded and self._hover_enter_after is None:
             self._hover_enter_after = self.root.after(180, self._hover_expand)
 
@@ -560,15 +487,13 @@ class AgentIslandWindow:
             self._hover_action = None
             self.canvas.configure(cursor="")
             if self._expanded:
-                self._redraw()
-        if self._hover_enter_after is not None:
-            try:
-                self.root.after_cancel(self._hover_enter_after)
-            except tk.TclError:
-                pass
-            self._hover_enter_after = None
-        if self._expanded and not self._pinned and self._hover_leave_after is None:
+                _r.update_footer_hover(self)
+        self._cancel_after(self.root, "_hover_enter_after")
+        if not self._dragged and self._expanded and not self._pinned and self._hover_leave_after is None:
             self._hover_leave_after = self.root.after(260, self._hover_collapse)
+
+    def _hit_action(self, x: float, y: float) -> str | None:
+        return next((a for a, (x1, y1, x2, y2) in self._action_rects.items() if x1 <= x <= x2 and y1 <= y <= y2), None)
 
     def _on_motion(self, event: tk.Event) -> None:
         if not self._expanded:
@@ -576,27 +501,27 @@ class AgentIslandWindow:
                 self._hover_action = None
                 self.canvas.configure(cursor="")
             return
-        hovered = None
-        for action, (x1, y1, x2, y2) in self._action_rects.items():
-            if x1 <= event.x <= x2 and y1 <= event.y <= y2:
-                hovered = action
-                break
+        hovered = self._hit_action(event.x, event.y)
         if hovered != self._hover_action:
             self._hover_action = hovered
             self.canvas.configure(cursor="hand2" if hovered else "")
-            self._redraw()
+            _r.update_footer_hover(self)
 
     def _hover_expand(self) -> None:
         self._hover_enter_after = None
-        if not self._closed and self._visible and not self._expanded:
+        if not self._closed and self._visible and not self._expanded and not self._dragged:
             self._set_expanded(True)
 
     def _hover_collapse(self) -> None:
         self._hover_leave_after = None
-        if not self._closed and self._visible and self._expanded and not self._pinned:
+        if not self._closed and self._visible and self._expanded and not self._pinned and not self._dragged:
             self._set_expanded(False)
 
     def _on_press(self, event: tk.Event) -> None:
+        self._cancel_hover_timers()
+        self._press_snap_target = self._snap_to_pos
+        self._snap_anim.stop()
+        self._snap_from_pos = self._snap_to_pos = None
         self._drag_press = (event.x_root, event.y_root, self.window.winfo_x(), self.window.winfo_y())
         self._dragged = False
 
@@ -607,42 +532,71 @@ class AgentIslandWindow:
         dx, dy = event.x_root - sx, event.y_root - sy
         if not self._dragged and abs(dx) + abs(dy) < self.DRAG_THRESHOLD:
             return
-        self._dragged = True
-        self._anchor_cx = None
-        self._anchor_top = None
-        self._current_pos = (wx + dx, wy + dy)
-        self.window.geometry(f"+{wx + dx}+{wy + dy}")
+        if not self._dragged:
+            self._dragged = True
+            self._press_snap_target = None
+            self._cancel_hover_timers()
+            self._snap_anim.stop()
+            self._snap_from_pos = self._snap_to_pos = None
+        raw_x, raw_y = wx + dx, wy + dy
+        w, h = self._current_size
+        work_area, is_primary = self._work_area_at(round(raw_x + w / 2.0), round(raw_y + h / 2.0))
+        ev = evaluate_top_center_snap(
+            raw_x, raw_y, w, h, self._last_compact_size[0], work_area, self.scale,
+            was_engaged=self._snap_engaged, is_primary=is_primary,
+        )
+        prev_engaged = self._snap_engaged
+        self._snap_engaged, self._snap_strength, self._snap_eval = ev.engaged, ev.strength, ev
+        self._anchor_cx = self._anchor_top = None
+        self._current_pos = (ev.display_x, ev.display_y)
+        self._set_window_geometry(f"+{ev.display_x}+{ev.display_y}")
+        if ev.engaged != prev_engaged:
+            self._redraw()
 
     def _on_release(self, event: tk.Event) -> None:
-        was_dragged = self._dragged
-        self._drag_press = None
+        was_dragged, snap_ev = self._dragged, self._snap_eval
+        press_snap_target = self._press_snap_target
+        was_snapped = self._snap_engaged and snap_ev is not None and snap_ev.engaged
+        self._drag_press = self._snap_eval = self._press_snap_target = None
         self._dragged = False
         if was_dragged:
-            x, y = self.window.winfo_x(), self.window.winfo_y()
-            cur_w = self._current_size[0]
-            compact_w = self._last_compact_size[0]
-            if self._expanded or self._morph_from_size is not None:
-                compact_x = round(x + (cur_w - compact_w) / 2.0)
-                self._anchor_cx = x + cur_w / 2.0
-                self._anchor_top = y
-            else:
-                compact_x = x
-            self._pos = (compact_x, y)
-            self.on_save_position(compact_x, y)
+            w, h = self._current_size
+            compact_w, compact_h = self._last_compact_size
+            if was_snapped and snap_ev is not None:
+                start_pos = self._current_pos or (self.window.winfo_x(), self.window.winfo_y())
+                self._snap_engaged, self._snap_strength = False, 0.0
+                save_pos = self._commit_snap_position(snap_ev)
+                self._snap_from_pos, self._snap_to_pos = start_pos, (snap_ev.dock_x, snap_ev.dock_y)
+                self._redraw()
+                self._glide_to(snap_ev.dock_x, snap_ev.dock_y)
+                self.on_save_position(*save_pos)
+                return
+            self._snap_engaged, self._snap_strength = False, 0.0
+            x, y = self._current_pos if self._current_pos is not None else (self.window.winfo_x(), self.window.winfo_y())
+            work_area, _ = self._work_area_at(round(x + w / 2.0), round(y + h / 2.0))
+            clamped_x, clamped_y, compact_x, anchor_cx, anchor_top = resolve_dropped_position(
+                x, y, w, h, compact_w, compact_h, work_area,
+                centered_anchor=self._expanded or self._morph_from_size is not None,
+            )
+            if anchor_cx is not None:
+                self._anchor_cx, self._anchor_top = anchor_cx, anchor_top
+            self._pos = (compact_x, clamped_y)
+            if (clamped_x, clamped_y) != (x, y):
+                self._glide_to(clamped_x, clamped_y)
+            self.on_save_position(compact_x, clamped_y)
             return
+
+        if press_snap_target is not None:
+            self._current_pos = press_snap_target
         if self._expanded:
-            for action, (x1, y1, x2, y2) in self._action_rects.items():
-                if x1 <= event.x <= x2 and y1 <= event.y <= y2:
-                    self._cancel_hover_timers()
-                    self._pinned = False
-                    self._set_expanded(False)
-                    if action == "details":
-                        self._defer_action(self.on_open)()
-                    elif action == "settings" and self.on_open_settings is not None:
-                        self._defer_action(self.on_open_settings)()
-                    return
+            action = self._hit_action(event.x, event.y)
+            self._cancel_hover_timers()
             self._pinned = False
             self._set_expanded(False)
+            if action == "details":
+                self._defer_action(self.on_open)()
+            elif action == "settings" and self.on_open_settings is not None:
+                self._defer_action(self.on_open_settings)()
         else:
             self._pinned = True
             self._set_expanded(True)
@@ -652,12 +606,10 @@ class AgentIslandWindow:
             def run() -> None:
                 if not self._closed:
                     callback()
-
             try:
                 self.root.after(0, run)
             except tk.TclError:
                 pass
-
         return dispatch
 
     def _destroy_context_menu(self) -> None:
@@ -676,6 +628,7 @@ class AgentIslandWindow:
         menu = tk.Menu(self.window, tearoff=False, font=(self.font_family, 9))
         self._context_menu = menu
         menu.add_command(label="打开详细用量", command=self._defer_action(self.on_open))
+        menu.add_command(label="吸附到顶部中央", command=self._defer_action(self.snap_to_top_center))
         if self.on_open_settings is not None:
             menu.add_command(label="Agent 监控设置…", command=self._defer_action(self.on_open_settings))
         if self.on_hide is not None:

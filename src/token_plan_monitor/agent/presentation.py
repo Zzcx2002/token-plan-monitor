@@ -92,9 +92,13 @@ def _main_session_root_id(session: AgentSession) -> str:
 
 
 def _subagent_sort_key(session: AgentSession) -> tuple[int, float, str]:
+    if session.phase in ("running", "waiting_approval"):
+        time_key = session.started_at.timestamp() if session.started_at is not None else float("inf")
+    else:
+        time_key = -session.updated_at.timestamp()
     return (
         PHASE_PRIORITY.get(session.phase, 99),
-        -session.updated_at.timestamp(),
+        time_key,
         session.session_key,
     )
 
@@ -157,7 +161,15 @@ def group_agent_sessions(
         child_list = sorted(children_by_main_key[m.session_key], key=_subagent_sort_key)
         all_in_group = [m, *child_list]
         eff_phase = _best_phase(all_in_group)
-        latest_ts = max(s.updated_at.timestamp() for s in all_in_group)
+        if eff_phase in ("running", "waiting_approval"):
+            active_starts = [
+                s.started_at.timestamp()
+                for s in all_in_group
+                if s.phase in ("running", "waiting_approval") and s.started_at is not None
+            ]
+            time_key = min(active_starts) if active_starts else float("inf")
+        else:
+            time_key = -max(s.updated_at.timestamp() for s in all_in_group)
         grp = AgentTreeGroup(
             group_key=m.session_key,
             agent_id=m.agent_id,
@@ -165,9 +177,13 @@ def group_agent_sessions(
             subagents=tuple(child_list),
             effective_phase=eff_phase,
         )
-        groups.append(((PHASE_PRIORITY.get(eff_phase, 99), 0, -latest_ts, m.session_key), grp))
+        groups.append(((PHASE_PRIORITY.get(eff_phase, 99), 0, time_key, m.session_key), grp))
 
     for sub in orphans:
+        if sub.phase in ("running", "waiting_approval"):
+            sub_time_key = sub.started_at.timestamp() if sub.started_at is not None else float("inf")
+        else:
+            sub_time_key = -sub.updated_at.timestamp()
         grp = AgentTreeGroup(
             group_key=sub.session_key,
             agent_id=sub.agent_id,
@@ -176,7 +192,7 @@ def group_agent_sessions(
             effective_phase=sub.phase,
         )
         groups.append((
-            (PHASE_PRIORITY.get(sub.phase, 99), 1, -sub.updated_at.timestamp(), sub.session_key),
+            (PHASE_PRIORITY.get(sub.phase, 99), 1, sub_time_key, sub.session_key),
             grp,
         ))
 
@@ -188,6 +204,8 @@ def format_elapsed(started_at: datetime | None, now: datetime | None = None) -> 
     """Return compact tabular elapsed text (e.g. ``01:24`` or ``12分``)."""
     if started_at is None:
         return ""
+    if started_at.tzinfo is None:
+        started_at = started_at.replace(tzinfo=UTC)
     now_utc = (now or datetime.now(UTC))
     if now_utc.tzinfo is None:
         now_utc = now_utc.replace(tzinfo=UTC)
@@ -267,7 +285,13 @@ def _chip_for_group(
         return chip_for_session(parent, now=now)
 
     waiting_subs = [s for s in group.subagents if s.phase == "waiting_approval"]
-    lead = waiting_subs[0] if (waiting_subs and parent.phase != "waiting_approval") else parent
+    if waiting_subs and parent.phase != "waiting_approval":
+        lead = waiting_subs[0]
+    elif not waiting_subs and parent.phase not in ("running", "waiting_approval"):
+        running_subs = [s for s in group.subagents if s.phase == "running"]
+        lead = running_subs[0] if running_subs else parent
+    else:
+        lead = parent
     eff_phase = group.effective_phase
     phase_label = PHASE_LABELS.get(eff_phase, eff_phase)
     sub_lines = [
@@ -292,7 +316,9 @@ def _chip_for_group(
         is_subagent=False,
         subagent_count=len(group.subagents),
         subagent_waiting_count=len(waiting_subs),
-        subagent_type=subagent_display_role(waiting_subs[0]) if waiting_subs else "",
+        subagent_type=subagent_display_role(lead) if lead is not parent else (
+            subagent_display_role(waiting_subs[0]) if waiting_subs else ""
+        ),
         subagent_summary="\n".join(sub_lines),
     )
 
@@ -353,6 +379,20 @@ def island_headline_info(
         return IslandHeadlineInfo(
             headline=f"{short} ↳ {role} · {PHASE_LABELS['waiting_approval']}",
             phase="waiting_approval",
+            elapsed=elapsed,
+            overflow=overflow,
+            subagent_count=total_subagents,
+            lead_is_subagent=True,
+            lead_subagent_type=role,
+        )
+
+    running_sub = next((s for s in lead_group.subagents if s.phase == "running"), None)
+    if running_sub is not None and parent.phase not in ("running", "waiting_approval"):
+        role = subagent_display_role(running_sub)
+        elapsed = format_elapsed(running_sub.started_at, now)
+        return IslandHeadlineInfo(
+            headline=f"{short} ↳ {role} · {PHASE_LABELS['running']}",
+            phase="running",
             elapsed=elapsed,
             overflow=overflow,
             subagent_count=total_subagents,

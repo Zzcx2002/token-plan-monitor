@@ -21,10 +21,36 @@ from .activity import (
     merge_agent_signals,
 )
 from .detector import ProcessActivityTracker, ProcessSample, sample_processes
-from .hooks import agent_state_dir, read_hook_sessions
+from .hooks import (
+    agent_state_dir,
+    hook_ttl_for_phase,
+    read_hook_sessions,
+)
 from .log_watcher import AgentLogWatcher
 
 logger = logging.getLogger(__name__)
+
+
+def _elapsed_seconds_safe(last: datetime | None, now: datetime) -> float:
+    """Return elapsed seconds since ``last``, treating backward clock jumps as expired."""
+    if last is None:
+        return float("inf")
+    delta = (now - last).total_seconds()
+    return float("inf") if delta < 0 else delta
+
+
+def _filter_live_hook_sessions(sessions: list[Any], now: datetime) -> list[Any]:
+    """Expire cached hook sessions promptly in-memory between full directory reads."""
+    if not sessions:
+        return []
+    now_utc = now.astimezone(UTC) if now.tzinfo else now.replace(tzinfo=UTC)
+    live: list[Any] = []
+    for sess in sessions:
+        ttl = hook_ttl_for_phase(sess.phase)
+        age = (now_utc - sess.updated_at).total_seconds()
+        if -5.0 <= age <= ttl:
+            live.append(sess)
+    return live
 
 
 def _dir_signature(state_dir: Path) -> tuple[int, tuple[tuple[str, int, int], ...]]:
@@ -48,11 +74,11 @@ def _dir_signature(state_dir: Path) -> tuple[int, tuple[tuple[str, int, int], ..
 class AgentActivityMonitor:
     """Watches local hooks + processes and publishes ``AgentActivitySnapshot`` updates."""
 
-    HOOK_TICK_SECONDS = 0.5
+    HOOK_TICK_SECONDS = 0.25
     PROCESS_IDLE_SECONDS = 2.5
     PROCESS_ACTIVE_SECONDS = 1.5
-    LOG_IDLE_SECONDS = 1.5
-    LOG_ACTIVE_SECONDS = 1.0
+    LOG_IDLE_SECONDS = 1.25
+    LOG_ACTIVE_SECONDS = 0.75
 
     def __init__(
         self,
@@ -195,10 +221,7 @@ class AgentActivityMonitor:
         process_interval = (
             self.PROCESS_ACTIVE_SECONDS if previous.has_live_activity else self.PROCESS_IDLE_SECONDS
         )
-        need_process = (
-            last_proc_at is None
-            or (now - last_proc_at).total_seconds() >= process_interval
-        )
+        need_process = _elapsed_seconds_safe(last_proc_at, now) >= process_interval
 
         if need_process:
             raw_samples = self.process_sampler()
@@ -226,8 +249,7 @@ class AgentActivityMonitor:
         need_hook_read = (
             hook_changed
             or need_process
-            or last_hook_read_at is None
-            or (now - last_hook_read_at).total_seconds() >= 2.0
+            or _elapsed_seconds_safe(last_hook_read_at, now) >= 2.0
         )
         if need_hook_read:
             hook_sessions = read_hook_sessions(self.state_dir, alive_pids, now)
@@ -237,15 +259,14 @@ class AgentActivityMonitor:
                 self._last_hook_read_at = now
         else:
             with self._lock:
-                hook_sessions = list(self._last_hook_sessions)
+                hook_sessions = _filter_live_hook_sessions(list(self._last_hook_sessions), now)
 
         log_interval = (
             self.LOG_ACTIVE_SECONDS if previous.has_live_activity else self.LOG_IDLE_SECONDS
         )
-        need_log = self.log_watcher is not None and (
-            need_process
-            or last_log_at is None
-            or (now - last_log_at).total_seconds() >= log_interval
+        need_log = (
+            self.log_watcher is not None
+            and _elapsed_seconds_safe(last_log_at, now) >= log_interval
         )
         if need_log and self.log_watcher is not None:
             log_sessions = self.log_watcher.poll(prefs, now)
@@ -314,11 +335,13 @@ class AgentActivityMonitor:
 
     def _run(self) -> None:
         while not self._stop.is_set():
+            self._wake.clear()
             try:
                 self.poll_once()
             except Exception:
                 logger.exception("Unexpected agent monitor error")
+            if self._stop.is_set():
+                break
             with self._lock:
                 enabled = self._prefs.enabled
             self._wake.wait(self.HOOK_TICK_SECONDS if enabled else None)
-            self._wake.clear()

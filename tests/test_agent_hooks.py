@@ -19,7 +19,11 @@ from token_plan_monitor.agent.hook_install import (
 )
 from token_plan_monitor.agent.hooks import (
     CLAUDE_HOOK_MARKER,
+    HOOK_COMPLETED_TTL_SECONDS,
+    HOOK_RUNNING_TTL_SECONDS,
+    HOOK_WAITING_TTL_SECONDS,
     agent_state_dir,
+    hook_ttl_for_phase,
     read_hook_sessions,
     write_hook_event,
 )
@@ -473,3 +477,97 @@ def test_antigravity_hook_cli_handles_none_stdout(tmp_path, monkeypatch):
         stdin_text="{}",
     )
     assert rc == 0
+
+
+def test_windows_resolve_ancestor_pid_skips_shell_wrappers_and_guards_loops(monkeypatch):
+    import token_plan_monitor.agent.hooks as hooks_mod
+
+    monkeypatch.setattr(hooks_mod.sys, "platform", "win32")
+    monkeypatch.setattr(hooks_mod.os, "getppid", lambda: 300)
+    monkeypatch.setattr(
+        hooks_mod,
+        "windows_process_parent_map",
+        lambda: {
+            300: (200, "cmd.exe"),
+            200: (100, "powershell.exe"),
+            100: (50, "claude.exe"),
+            50: (4, "explorer.exe"),
+        },
+    )
+    assert hooks_mod._resolve_ancestor_pid() == 100
+
+    # Self-parent loop terminates safely without infinite recursion/iteration.
+    monkeypatch.setattr(
+        hooks_mod,
+        "windows_process_parent_map",
+        lambda: {300: (300, "cmd.exe")},
+    )
+    assert hooks_mod._resolve_ancestor_pid() is None
+
+    # Mutual shell cycle and empty process map return None cleanly.
+    monkeypatch.setattr(
+        hooks_mod,
+        "windows_process_parent_map",
+        lambda: {300: (200, "cmd.exe"), 200: (300, "powershell.exe")},
+    )
+    assert hooks_mod._resolve_ancestor_pid() is None
+
+    monkeypatch.setattr(hooks_mod, "windows_process_parent_map", lambda: {})
+    assert hooks_mod._resolve_ancestor_pid() is None
+
+
+def test_windows_git_bash_wrappers_hook_ttl_helper_and_backward_clock_skew(tmp_path, monkeypatch):
+    import token_plan_monitor.agent.hooks as hooks_mod
+
+    monkeypatch.setattr(hooks_mod.sys, "platform", "win32")
+    monkeypatch.setattr(hooks_mod.os, "getppid", lambda: 600)
+    monkeypatch.setattr(
+        hooks_mod,
+        "windows_process_parent_map",
+        lambda: {
+            600: (500, "bash.exe"),
+            500: (400, "sh.exe"),
+            400: (300, "zsh.exe"),
+            300: (200, "dash.exe"),
+            200: (100, "fish.exe"),
+            100: (50, "claude.exe"),
+        },
+    )
+    assert hooks_mod._resolve_ancestor_pid() == 100
+
+    assert hook_ttl_for_phase("waiting_approval") == HOOK_WAITING_TTL_SECONDS
+    assert hook_ttl_for_phase("completed") == HOOK_COMPLETED_TTL_SECONDS
+    assert hook_ttl_for_phase("running") == HOOK_RUNNING_TTL_SECONDS
+    assert hook_ttl_for_phase("idle") == HOOK_RUNNING_TTL_SECONDS
+
+    monkeypatch.setattr(hooks_mod, "_resolve_ancestor_pid", lambda: None)
+    t0 = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
+    t_future = t0 + timedelta(seconds=60)
+    state_file = write_hook_event(
+        tmp_path,
+        agent_id="claude_code",
+        phase="completed",
+        session_id="skew-1",
+        detail="回合已完成",
+        pid=None,
+        now=t_future,
+    )
+    state_dir = agent_state_dir(tmp_path)
+
+    # Heavily future-skewed file (age < -5s) is skipped without deleting the state file.
+    assert read_hook_sessions(state_dir, alive_pids=set(), now=t0) == []
+    assert state_file.exists()
+
+    # Slight clock jitter within [-5s, 0s] is still accepted.
+    within_jitter = read_hook_sessions(state_dir, alive_pids=set(), now=t_future - timedelta(seconds=3))
+    assert len(within_jitter) == 1
+    assert within_jitter[0].phase == "completed"
+
+    # Once past TTL, the file expires and is pruned.
+    expired = read_hook_sessions(
+        state_dir,
+        alive_pids=set(),
+        now=t_future + timedelta(seconds=HOOK_COMPLETED_TTL_SECONDS + 1),
+    )
+    assert expired == []
+    assert not state_file.exists()

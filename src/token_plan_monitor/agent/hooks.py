@@ -25,6 +25,7 @@ from ..core.agent_log_common import is_unsafe_path as _is_unsafe_path
 from ..core.atomic_io import atomic_write_bytes
 from ..core.models import datetime_from_iso, datetime_to_iso
 from ..core.paths import data_directory
+from ..core.process_utils import windows_process_parent_map
 from .activity import (
     AGENT_PHASES,
     AgentSession,
@@ -52,31 +53,34 @@ _SHELL_WRAPPERS = frozenset({
 def _resolve_ancestor_pid() -> int | None:
     """Resolve the nearest non-shell ancestor PID so subshell wrappers don't orphan hook files."""
     if sys.platform == "win32":
-        return None
-    try:
-        proc = subprocess.run(
-            ["ps", "-eo", "pid=,ppid=,comm="],
-            capture_output=True,
-            text=True,
-            timeout=0.5,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if proc.returncode != 0:
-        return None
-    parent_map: dict[int, tuple[int, str]] = {}
-    for line in proc.stdout.splitlines():
-        parts = line.strip().split(None, 2)
-        if len(parts) < 3:
-            continue
+        parent_map = windows_process_parent_map()
+        if not parent_map:
+            return None
+    else:
         try:
-            pid_val = int(parts[0])
-            ppid_val = int(parts[1])
-        except ValueError:
-            continue
-        comm_base = Path(parts[2].strip()).name.lower()
-        parent_map[pid_val] = (ppid_val, comm_base)
+            proc = subprocess.run(
+                ["ps", "-eo", "pid=,ppid=,comm="],
+                capture_output=True,
+                text=True,
+                timeout=0.5,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if proc.returncode != 0:
+            return None
+        parent_map = {}
+        for line in proc.stdout.splitlines():
+            parts = line.strip().split(None, 2)
+            if len(parts) < 3:
+                continue
+            try:
+                pid_val = int(parts[0])
+                ppid_val = int(parts[1])
+            except ValueError:
+                continue
+            comm_base = Path(parts[2].strip()).name.lower()
+            parent_map[pid_val] = (ppid_val, comm_base)
 
     cur = os.getppid()
     for _ in range(8):
@@ -86,8 +90,10 @@ def _resolve_ancestor_pid() -> int | None:
         if info is None:
             return None
         ppid_val, comm_base = info
-        if comm_base not in _SHELL_WRAPPERS:
+        if comm_base not in _SHELL_WRAPPERS and comm_base.removesuffix(".exe") not in _SHELL_WRAPPERS:
             return cur
+        if ppid_val == cur:
+            return None
         cur = ppid_val
     return None
 
@@ -231,7 +237,7 @@ def write_hook_event(
     return target
 
 
-def _ttl_for_phase(phase: str) -> float:
+def hook_ttl_for_phase(phase: str) -> float:
     if phase == "completed":
         return HOOK_COMPLETED_TTL_SECONDS
     if phase == "waiting_approval":
@@ -288,7 +294,9 @@ def read_hook_sessions(
         pid = doc.get("pid")
         valid_pid = pid if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 else None
         age = (now_utc - updated_at).total_seconds()
-        expired = age > _ttl_for_phase(phase)
+        if age < -5.0:
+            continue
+        expired = age > hook_ttl_for_phase(phase)
         dead_pid = (
             alive_pids is not None
             and valid_pid is not None

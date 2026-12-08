@@ -44,8 +44,10 @@ class MONITORINFO(ctypes.Structure):
         self.rcWork = RECT(value.left, value.top, value.right, value.bottom)
 
 
+MONITORINFOF_PRIMARY = 1
 _MONITORINFO = MONITORINFO
 _WORK_AREA_USER: Any = None
+_POINT_WORK_AREA_USER: Any = None
 _DLL_CACHE: dict[str, Any] = {}
 
 
@@ -117,6 +119,32 @@ def work_area_for_hwnd(hwnd: int) -> tuple[int, int, int, int] | None:
     return None
 
 
+def monitor_info_for_point(x: int, y: int) -> tuple[tuple[int, int, int, int], bool] | None:
+    """Return ``((left, top, right, bottom), is_primary)`` via MonitorFromPoint."""
+    global _POINT_WORK_AREA_USER
+    try:
+        user = load_win32_dll("user32")
+        if user is None:
+            return None
+        if user is not _POINT_WORK_AREA_USER:
+            user.MonitorFromPoint.argtypes = [wt.POINT, wt.DWORD]
+            user.MonitorFromPoint.restype = ctypes.c_void_p
+            user.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+            user.GetMonitorInfoW.restype = wt.BOOL
+            _POINT_WORK_AREA_USER = user
+        monitor = user.MonitorFromPoint(wt.POINT(int(x), int(y)), 2)
+        info = MONITORINFO()
+        info.cbSize = ctypes.sizeof(info)
+        if monitor and user.GetMonitorInfoW(monitor, ctypes.byref(info)):
+            rect = info.rcWork
+            if rect.right > rect.left and rect.bottom > rect.top:
+                is_primary = bool(info.dwFlags & MONITORINFOF_PRIMARY)
+                return (rect.left, rect.top, rect.right, rect.bottom), is_primary
+    except (AttributeError, OSError):
+        return None
+    return None
+
+
 def window_work_area(window: tk.Misc) -> tuple[int, int, int, int]:
     try:
         area = work_area_for_hwnd(native_handle(window))
@@ -125,3 +153,13 @@ def window_work_area(window: tk.Misc) -> tuple[int, int, int, int]:
     except (AttributeError, OSError, tk.TclError):
         pass
     return 0, 0, window.winfo_screenwidth(), window.winfo_screenheight()
+
+
+def work_area_for_point(
+    window: tk.Misc, x: int, y: int
+) -> tuple[tuple[int, int, int, int], bool]:
+    """Resolve monitor work area nearest ``(x, y)`` with safe fallback to window_work_area."""
+    result = monitor_info_for_point(x, y)
+    if result is not None:
+        return result
+    return window_work_area(window), True

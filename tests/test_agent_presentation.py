@@ -185,3 +185,113 @@ def test_format_session_meta_trims_phase_prefix_and_formats_source() -> None:
         updated_at=now,
     )
     assert format_session_meta(completed, include_source=True, now=now) == "已完成 · 会话日志"
+
+
+def test_group_agent_sessions_keeps_stable_order_when_updated_at_alternates() -> None:
+    t0 = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
+
+    def _build(claude_upd: int, codex_upd: int, sub1_upd: int, sub2_upd: int) -> AgentActivitySnapshot:
+        return AgentActivitySnapshot(
+            sessions=(
+                AgentSession("claude_code", "Claude Code", "running", "hook", "hook:claude_code:s1",
+                             "执行 Task", t0, t0 + timedelta(seconds=claude_upd), pid=100),
+                AgentSession("claude_code", "Claude Code", "running", "hook", "hook:claude_code:s1:sub:a1",
+                             "执行 Grep", t0 + timedelta(seconds=10), t0 + timedelta(seconds=sub1_upd), pid=100,
+                             is_subagent=True, parent_session_id="s1", subagent_id="a1", subagent_type="Explore"),
+                AgentSession("claude_code", "Claude Code", "running", "hook", "hook:claude_code:s1:sub:a2",
+                             "执行 Read", t0 + timedelta(seconds=20), t0 + timedelta(seconds=sub2_upd), pid=100,
+                             is_subagent=True, parent_session_id="s1", subagent_id="a2", subagent_type="Plan"),
+                AgentSession("codex", "Codex", "running", "session_log", "log:codex:c1",
+                             "思考中", t0 + timedelta(seconds=5), t0 + timedelta(seconds=codex_upd)),
+            ),
+            observed_at=t0 + timedelta(seconds=max(claude_upd, codex_upd, sub1_upd, sub2_upd)),
+        )
+
+    groups_a = group_agent_sessions(_build(claude_upd=30, codex_upd=50, sub1_upd=35, sub2_upd=55))
+    groups_b = group_agent_sessions(_build(claude_upd=70, codex_upd=50, sub1_upd=75, sub2_upd=55))
+    assert [g.agent_id for g in groups_a] == ["claude_code", "codex"]
+    assert [g.agent_id for g in groups_b] == ["claude_code", "codex"]
+    assert [s.subagent_id for s in groups_a[0].subagents] == ["a1", "a2"]
+    assert [s.subagent_id for s in groups_b[0].subagents] == ["a1", "a2"]
+
+
+def test_island_headline_promotes_running_subagent_over_completed_or_idle_parent() -> None:
+    now = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
+
+    snap_completed_parent = AgentActivitySnapshot(
+        sessions=(
+            AgentSession("claude_code", "Claude Code", "completed", "hook", "hook:claude_code:s1",
+                         "回合已完成", now - timedelta(seconds=90), now - timedelta(seconds=2), pid=100),
+            AgentSession("claude_code", "Claude Code", "running", "hook", "hook:claude_code:s1:sub:a1",
+                         "执行 Grep", now - timedelta(seconds=25), now, pid=100,
+                         is_subagent=True, parent_session_id="s1", subagent_id="a1", subagent_type="Explore"),
+        ),
+        observed_at=now,
+    )
+    info_done = island_headline_info(snap_completed_parent, now=now)
+    assert info_done.headline == "Claude ↳ Explore · 执行中"
+    assert info_done.phase == "running"
+    assert info_done.elapsed == "00:25"
+    assert info_done.lead_is_subagent is True
+    assert info_done.lead_subagent_type == "Explore"
+
+    snap_idle_parent = AgentActivitySnapshot(
+        sessions=(
+            AgentSession("claude_code", "Claude Code", "idle", "process", "proc:claude_code:100",
+                         "进程待机", None, now, pid=100),
+            AgentSession("claude_code", "Claude Code", "running", "session_log", "log:claude_code:s1:sub:a1",
+                         "执行 Read", now - timedelta(seconds=40), now,
+                         is_subagent=True, parent_session_id="s1", subagent_id="a1", subagent_type="Explore"),
+        ),
+        observed_at=now,
+    )
+    for include_idle in (True, False):
+        info_idle = island_headline_info(snap_idle_parent, include_idle=include_idle, now=now)
+        assert info_idle.headline == "Claude ↳ Explore · 执行中"
+        assert info_idle.phase == "running"
+        assert info_idle.elapsed == "00:40"
+        assert info_idle.lead_is_subagent is True
+
+
+def test_agent_chips_promotes_running_subagent_over_completed_or_idle_parent() -> None:
+    now = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
+
+    snap_completed_parent = AgentActivitySnapshot(
+        sessions=(
+            AgentSession("claude_code", "Claude Code", "completed", "hook", "hook:claude_code:s1",
+                         "回合已完成", now - timedelta(seconds=90), now - timedelta(seconds=2), pid=100),
+            AgentSession("claude_code", "Claude Code", "running", "hook", "hook:claude_code:s1:sub:a1",
+                         "执行 Grep", now - timedelta(seconds=25), now, pid=100,
+                         is_subagent=True, parent_session_id="s1", subagent_id="a1", subagent_type="Explore"),
+        ),
+        observed_at=now,
+    )
+    chips_done, overflow_done = agent_chips(snap_completed_parent, now=now)
+    assert overflow_done == 0
+    assert len(chips_done) == 1
+    assert chips_done[0].phase == "running"
+    assert chips_done[0].detail == "执行 Grep"
+    assert chips_done[0].elapsed_text == "00:25"
+    assert chips_done[0].subagent_type == "Explore"
+
+    snap_idle_parent = AgentActivitySnapshot(
+        sessions=(
+            AgentSession("claude_code", "Claude Code", "idle", "process", "proc:claude_code:100",
+                         "进程待机", None, now, pid=100),
+            AgentSession("claude_code", "Claude Code", "running", "session_log", "log:claude_code:s1:sub:a1",
+                         "执行 Read", now - timedelta(seconds=40), now,
+                         is_subagent=True, parent_session_id="s1", subagent_id="a1", subagent_type="Explore"),
+        ),
+        observed_at=now,
+    )
+    for include_idle in (True, False):
+        chips_idle, _ = agent_chips(snap_idle_parent, include_idle=include_idle, now=now)
+        assert len(chips_idle) == 1
+        assert chips_idle[0].phase == "running"
+        assert chips_idle[0].detail == "执行 Read"
+        assert chips_idle[0].elapsed_text == "00:40"
+        assert chips_idle[0].subagent_type == "Explore"
+
+    # Defensive naive started_at normalization in format_elapsed.
+    naive_start = datetime(2026, 12, 1, 11, 59, 15)
+    assert format_elapsed(naive_start, now) == "00:45"

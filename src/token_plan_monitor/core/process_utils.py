@@ -339,6 +339,41 @@ def sample_processes_windows(
     return samples
 
 
+def windows_process_parent_map() -> dict[int, tuple[int, str]] | None:
+    """Return ``{pid: (ppid, exe_lower)}`` on Windows via Toolhelp32 (<1ms, zero subprocess)."""
+    if sys.platform != "win32":
+        return None
+
+    TH32CS_SNAPPROCESS = 0x00000002
+    INVALID_HANDLE = wintypes.HANDLE(-1).value
+    try:
+        kernel32, _ntdll = _get_win32_process_apis()
+        handle = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+    except (AttributeError, OSError):
+        return None
+    if not handle or handle == INVALID_HANDLE:
+        return None
+
+    parent_map: dict[int, tuple[int, str]] = {}
+    try:
+        entry = _PROCESSENTRY32W()
+        entry.dwSize = ctypes.sizeof(_PROCESSENTRY32W)
+        ok = kernel32.Process32FirstW(handle, ctypes.byref(entry))
+        while ok:
+            pid = int(entry.th32ProcessID)
+            if pid > 0:
+                parent_map[pid] = (
+                    int(entry.th32ParentProcessID),
+                    Path(str(entry.szExeFile)).name.lower(),
+                )
+            ok = kernel32.Process32NextW(handle, ctypes.byref(entry))
+    except (AttributeError, OSError):
+        return None
+    finally:
+        kernel32.CloseHandle(handle)
+    return parent_map
+
+
 def read_windows_process_command_lines(pids: Iterable[int]) -> dict[int, str]:
     """Read command lines for specific Windows PIDs without mutating CPU baselines."""
     if sys.platform != "win32":

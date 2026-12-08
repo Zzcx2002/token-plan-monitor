@@ -352,6 +352,27 @@ def test_status_pill_skips_photo_recreation_when_quantized_phase_unchanged():
         assert created == 1
 
 
+def test_ease_snap_overshoots_subtly_settles_and_degrades_on_reduced_motion():
+    assert motion_tk.ease_snap(0.0) == pytest.approx(0.0, abs=1e-6)
+    assert motion_tk.ease_snap(1.0) == pytest.approx(1.0, abs=1e-6)
+    samples = [motion_tk.ease_snap(i / 40.0) for i in range(41)]
+    assert min(samples) >= -1e-6
+    assert 1.0 < max(samples) < 1.05
+
+    widget = _FakeWidget()
+    frames: list[float] = []
+    anim = motion_tk.ValueAnimator(
+        widget, frames.append, duration_ms=160, easing=motion_tk.ease_snap, initial=0.0,
+    )
+    motion_tk.set_reduced_motion_override(True)
+    try:
+        anim.animate_to(1.0)
+        assert frames == [1.0]
+        assert widget.pending == {}
+    finally:
+        motion_tk.set_reduced_motion_override(None)
+
+
 def test_pulse_driver_stops_rescheduling_when_callback_destroys_widget():
     widget = _FakeWidget(viewable=True)
     phases: list[float] = []

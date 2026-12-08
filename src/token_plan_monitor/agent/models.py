@@ -471,6 +471,7 @@ class AgentActivitySnapshot:
                 s.parent_session_id,
                 s.subagent_id,
                 s.subagent_type,
+                int(s.started_at.timestamp()) if s.started_at is not None else None,
             )
             for s in self.sessions
         )

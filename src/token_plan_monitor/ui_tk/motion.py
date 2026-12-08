@@ -133,6 +133,7 @@ def cubic_bezier(x1: float, y1: float, x2: float, y2: float) -> Callable[[float]
 ease_enter = cubic_bezier(0.22, 1.0, 0.36, 1.0)
 ease_move = cubic_bezier(0.25, 1.0, 0.5, 1.0)
 ease_press = cubic_bezier(0.25, 0.46, 0.45, 0.94)
+ease_snap = cubic_bezier(0.18, 1.04, 0.32, 1.0)
 
 
 def ease_in_out(t: float) -> float:
