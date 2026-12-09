@@ -129,3 +129,64 @@ def test_metered_chart_cost_tokens_and_cache_rate():
 
     rate_geom = build_metered_chart(buckets, (), "7d", "cache_rate", 400.0, currency="CNY", now=now)
     assert len(rate_geom.rate_points) == 2
+
+
+def test_chart_tokens_and_cache_rate_keep_cost_currency_scoped():
+    from datetime import UTC, datetime, timedelta
+    from decimal import Decimal
+
+    from token_plan_monitor.metered.chart import build_metered_chart
+    from token_plan_monitor.metered.models import DailyCostBucket, MeteredLedgerEvent, TokenUsageBreakdown
+
+    now = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
+    today_str = now.astimezone().date().isoformat()
+    buckets = [
+        DailyCostBucket(
+            date=today_str,
+            account_id="a1",
+            usage=TokenUsageBreakdown(input_tokens=100, output_tokens=50),
+            estimated_cost=Decimal("10.00"),
+            primary_cost=Decimal("10.00"),
+            currency="CNY",
+            status="estimated",
+        ),
+        DailyCostBucket(
+            date=today_str,
+            account_id="a2",
+            usage=TokenUsageBreakdown(input_tokens=200, output_tokens=100),
+            estimated_cost=Decimal("5.00"),
+            primary_cost=Decimal("5.00"),
+            currency="USD",
+            status="estimated",
+        ),
+    ]
+    geom_tok = build_metered_chart(buckets, [], "7d", "tokens", 300.0, currency="CNY", now=now)
+    assert geom_tok.rows[0].cost_text == "¥10.00"
+    assert geom_tok.token_bars[-1].total_tokens == 450
+
+    events = [
+        MeteredLedgerEvent(
+            event_id="e1",
+            timestamp=now - timedelta(minutes=10),
+            account_id="a1",
+            provider="deepseek",
+            model="deepseek-chat",
+            usage=TokenUsageBreakdown(input_tokens=50, cache_read_tokens=50),
+            estimated_cost=Decimal("2.00"),
+            cache_saved_cost=None,
+            currency="CNY",
+        ),
+        MeteredLedgerEvent(
+            event_id="e2",
+            timestamp=now - timedelta(minutes=5),
+            account_id="a2",
+            provider="openai_compatible",
+            model="gpt-4o",
+            usage=TokenUsageBreakdown(input_tokens=50, cache_read_tokens=50),
+            estimated_cost=Decimal("3.00"),
+            cache_saved_cost=None,
+            currency="USD",
+        ),
+    ]
+    geom_24h = build_metered_chart([], events, "24h", "cache_rate", 300.0, currency="CNY", now=now)
+    assert geom_24h.rows[0].cost_text == "¥2.00"

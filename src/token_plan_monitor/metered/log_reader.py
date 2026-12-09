@@ -19,7 +19,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from ..core.agent_log_common import default_agent_log_roots
+from ..core.agent_log_common import default_agent_log_roots, safe_walk_jsonl
 from ..core.atomic_io import atomic_write_json
 from ..core.models import datetime_from_iso
 from .models import (
@@ -42,7 +42,7 @@ LOCAL_LOG_ACCOUNT_IDS = frozenset((
 ))
 MAX_FILES_PER_ROOT = 200
 MAX_READ_BYTES_PER_FILE = 1024 * 1024
-MAX_PERSISTED_CURSORS = 500
+MAX_PERSISTED_CURSORS = 1000
 
 
 @dataclass
@@ -198,12 +198,7 @@ class MeteredLogReader:
         try:
             if not root.is_dir():
                 return [], False
-            stat_pairs: list[tuple[Path, os.stat_result]] = []
-            for p in root.rglob("*.jsonl"):
-                try:
-                    stat_pairs.append((p, p.stat()))
-                except OSError:
-                    continue
+            stat_pairs = list(safe_walk_jsonl(root))
             stat_pairs.sort(key=lambda pair: pair[1].st_mtime_ns, reverse=True)
             candidates = stat_pairs[:MAX_FILES_PER_ROOT]
         except OSError:
@@ -269,6 +264,7 @@ class MeteredLogReader:
             complete = chunk[: last_nl + 1]
             consumed_offset = start_offset + len(complete)
 
+            fallback_ts = datetime.fromtimestamp(st.st_mtime, tz=UTC)
             line_offset = start_offset
             for raw_bytes in complete[:-1].split(b"\n"):
                 line_len = len(raw_bytes) + 1
@@ -276,7 +272,11 @@ class MeteredLogReader:
                 if raw_line.strip():
                     if kind == "claude":
                         ev = _parse_claude_line(
-                            raw_line, path=path, offset_hint=line_offset, overrides=overrides
+                            raw_line,
+                            path=path,
+                            offset_hint=line_offset,
+                            overrides=overrides,
+                            fallback_ts=fallback_ts,
                         )
                     elif kind == "antigravity":
                         conv_id = path.parent.parent.parent.name
@@ -286,6 +286,7 @@ class MeteredLogReader:
                             conv_id=conv_id,
                             offset_hint=line_offset,
                             overrides=overrides,
+                            fallback_ts=fallback_ts,
                         )
                     else:
                         ev, last_model, last_total = _parse_codex_line_with_state(
@@ -295,6 +296,7 @@ class MeteredLogReader:
                             overrides=overrides,
                             fallback_model=last_model,
                             last_total_tokens=last_total,
+                            fallback_ts=fallback_ts,
                         )
                     if ev is not None:
                         events.append(ev)
@@ -315,6 +317,7 @@ def _parse_claude_line(
     path: Path,
     offset_hint: int,
     overrides: tuple[ModelPriceRule, ...],
+    fallback_ts: datetime | None = None,
 ) -> MeteredLedgerEvent | None:
     try:
         obj = json.loads(line)
@@ -337,7 +340,7 @@ def _parse_claude_line(
         return None
 
     model = str(message.get("model") or "claude").strip()
-    ts = _parse_log_timestamp(obj.get("timestamp"))
+    ts = _parse_log_timestamp(obj.get("timestamp"), fallback_ts=fallback_ts)
     raw_id = obj.get("requestId") or obj.get("uuid") or f"{path.name}:{offset_hint}"
     event_id = "cl-" + hashlib.sha256(str(raw_id).encode("utf-8")).hexdigest()[:16]
     usage = TokenUsageBreakdown(
@@ -380,6 +383,7 @@ def _parse_codex_line_with_state(
     overrides: tuple[ModelPriceRule, ...],
     fallback_model: str = "",
     last_total_tokens: int = -1,
+    fallback_ts: datetime | None = None,
 ) -> tuple[MeteredLedgerEvent | None, str, int]:
     try:
         obj = json.loads(line)
@@ -431,8 +435,8 @@ def _parse_codex_line_with_state(
     if in_tok + out_tok + cached + reasoning == 0:
         return None, updated_model, (cur_total if cur_total >= 0 else last_total_tokens)
 
-    model = updated_model or "gpt-5"
-    ts = _parse_log_timestamp(obj.get("timestamp") or payload.get("timestamp"))
+    model = updated_model or "unknown"
+    ts = _parse_log_timestamp(obj.get("timestamp") or payload.get("timestamp"), fallback_ts=fallback_ts)
     next_total = cur_total if cur_total >= 0 else last_total_tokens
     raw_id = (
         obj.get("id")
@@ -493,6 +497,7 @@ def _parse_antigravity_line(
     conv_id: str,
     offset_hint: int,
     overrides: tuple[ModelPriceRule, ...],
+    fallback_ts: datetime | None = None,
 ) -> MeteredLedgerEvent | None:
     try:
         obj = json.loads(line)
@@ -512,7 +517,7 @@ def _parse_antigravity_line(
         return None
 
     model = str(obj.get("model") or "").strip() or "antigravity"
-    ts = _parse_log_timestamp(obj.get("created_at"))
+    ts = _parse_log_timestamp(obj.get("created_at"), fallback_ts=fallback_ts)
     step_idx = obj.get("step_index")
     if isinstance(step_idx, int) and not isinstance(step_idx, bool):
         raw_id = f"antigravity:{conv_id}:{step_idx}"
@@ -550,15 +555,24 @@ def _parse_antigravity_line(
     )
 
 
-def _parse_log_timestamp(raw: Any) -> datetime:
-    if isinstance(raw, str) and raw.strip():
+def _parse_log_timestamp(raw: Any, *, fallback_ts: datetime | None = None) -> datetime:
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        val = float(raw)
+        if val > 1e12:
+            val /= 1000.0
+        if val > 0:
+            try:
+                return datetime.fromtimestamp(val, tz=UTC)
+            except (OverflowError, OSError, ValueError):
+                pass
+    elif isinstance(raw, str) and raw.strip():
         try:
             parsed = datetime_from_iso(raw)
             if parsed is not None:
                 return parsed
         except ValueError:
             pass
-    return datetime.now(UTC)
+    return fallback_ts if fallback_ts is not None else datetime.now(UTC)
 
 
 def _non_neg(value: Any) -> int:

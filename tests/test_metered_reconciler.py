@@ -282,3 +282,147 @@ def test_reconcile_prevents_mixed_currency_sum_and_supersedes_cross_currency_bil
     vm = metered_details_view_model(view)
     assert "$" in vm.accounts[0].today_text
     assert "¥" not in vm.accounts[0].today_text
+
+
+def test_reconciler_scoped_log_suppression_zero_token_bills_and_pricing():
+    from token_plan_monitor.metered.models import MeteredBalance
+    from token_plan_monitor.metered.pricing import ModelPriceRule, estimate_cost, match_price_rule
+    from token_plan_monitor.metered.providers import get_metered_provider
+    from token_plan_monitor.metered.state_builder import poll_account_client
+
+    now = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
+    today_str = now.astimezone().strftime("%Y-%m-%d")
+
+    # 1. Official bill with total_tokens == 0 keeps Track B per-model tokens in model_summaries
+    cfg = MeteredAccountConfig(account_id="bl", provider="bailian_metered", label="Bailian", currency="CNY")
+    bills = [
+        OfficialDailyBill(
+            date=today_str,
+            account_id="bl",
+            model="qwen3.8-max",
+            usage=TokenUsageBreakdown(),
+            actual_cost=Decimal("4.50"),
+            currency="CNY",
+        )
+    ]
+    ev_bl = MeteredLedgerEvent(
+        event_id="px-bl-1",
+        timestamp=now,
+        account_id="bl",
+        provider="bailian_metered",
+        model="qwen3.8-max",
+        usage=TokenUsageBreakdown(1000, 500, 0, 0, 0, 1),
+        estimated_cost=Decimal("4.00"),
+        cache_saved_cost=None,
+        currency="CNY",
+    )
+    # Unrelated synthetic log account (local_antigravity_log) must NOT be suppressed by Bailian bill
+    cfg_agy = MeteredAccountConfig(
+        account_id="local_antigravity_log",
+        provider="openai_compatible",
+        label="Antigravity",
+        currency="USD",
+    )
+    ev_agy = MeteredLedgerEvent(
+        event_id="agy-1",
+        timestamp=now,
+        account_id="local_antigravity_log",
+        provider="openai_compatible",
+        model="gemini-2.5-pro",
+        usage=TokenUsageBreakdown(200, 100, 0, 0, 0, 1),
+        estimated_cost=Decimal("0.30"),
+        cache_saved_cost=None,
+        currency="USD",
+    )
+    # Synthetic claude log matching an official claude-sonnet-4 bill IS suppressed consistently
+    cfg_cl = MeteredAccountConfig(
+        account_id="local_claude_log",
+        provider="openai_compatible",
+        label="Claude",
+        currency="USD",
+    )
+    ev_cl = MeteredLedgerEvent(
+        event_id="cl-1",
+        timestamp=now,
+        account_id="local_claude_log",
+        provider="openai_compatible",
+        model="claude-sonnet-4",
+        usage=TokenUsageBreakdown(300, 100, 0, 0, 0, 1),
+        estimated_cost=Decimal("0.90"),
+        cache_saved_cost=None,
+        currency="USD",
+    )
+    bills_all = bills + [
+        OfficialDailyBill(
+            date=today_str,
+            account_id="bl",
+            model="claude-sonnet-4",
+            usage=TokenUsageBreakdown(300, 100, 0, 0, 0, 1),
+            actual_cost=Decimal("0.90"),
+            currency="USD",
+        )
+    ]
+
+    s_bl = reconcile_account(cfg, balance=None, bills=bills_all, events=[ev_bl], now=now)
+    s_agy = reconcile_account(cfg_agy, balance=None, bills=(), events=[ev_agy], now=now)
+    s_cl = reconcile_account(cfg_cl, balance=None, bills=(), events=[ev_cl], now=now)
+    view = build_view_state([s_bl, s_agy, s_cl], events=[ev_bl, ev_agy, ev_cl], bills=bills_all, now=now)
+
+    assert dict(view.totals_today) == {"CNY": Decimal("4.50"), "USD": Decimal("1.20")}
+    assert all(b.account_id != "local_claude_log" for b in view.daily_buckets)
+    assert any(b.account_id == "local_antigravity_log" for b in view.daily_buckets)
+    qwen_summary = next(m for m in view.model_summaries if m.model == "qwen3.8-max")
+    assert qwen_summary.usage.total_tokens == 1500
+    assert qwen_summary.cost == Decimal("4.50")
+
+    # 2. Pricing: vendor-prefix fallback & disjoint reasoning_tokens billing
+    assert match_price_rule("openai_compatible", "openai/gpt-5") is not None
+    assert match_price_rule("openai_compatible", "anthropic/claude-sonnet-4") is not None
+    rule = ModelPriceRule(
+        rule_id="test.r",
+        provider="*",
+        model_prefix="reasoner",
+        currency="USD",
+        input_per_m=Decimal("1"),
+        output_per_m=Decimal("2"),
+        reasoning_per_m=Decimal("3"),
+    )
+    est = estimate_cost(
+        "openai_compatible",
+        "reasoner",
+        TokenUsageBreakdown(input_tokens=0, output_tokens=100_000, reasoning_tokens=200_000),
+        now,
+        overrides=(rule,),
+    )
+    # 100k * $2/M + 200k * $3/M = $0.20 + $0.60 = $0.80
+    assert est.cost == Decimal("0.800000")
+
+    # 3. poll_account_client isolates balance vs bill failures
+    class _PartialFailClient:
+        last_bills_truncated = False
+
+        def fetch_balance(self):
+            return MeteredBalance(currency="CNY", total_available=Decimal("42.00"), queried_at=now)
+
+        def fetch_daily_bills(self, _s, _e):
+            from token_plan_monitor.core.models import TransientProviderError
+
+            raise TransientProviderError("bills down")
+
+        def close(self):
+            return None
+
+    bal, b_list, _trunc, err_msg, err_cat = poll_account_client(
+        acct=cfg,
+        spec=get_metered_provider("bailian_metered"),
+        api_key=None,
+        creds=None,
+        client_factory=lambda *_a, **_kw: _PartialFailClient(),
+        clock=lambda: now,
+        start_d=now.date(),
+        billing_today=now.date(),
+    )
+    assert bal is not None and bal.total_available == Decimal("42.00")
+    assert b_list is None
+    assert err_msg == "bills down"
+    assert err_cat == "transient_provider"

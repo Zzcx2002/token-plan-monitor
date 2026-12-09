@@ -202,6 +202,90 @@ class RingCardLayout:
     footer_center: float
 
 
+@dataclass(frozen=True)
+class AdaptiveRingCardLayout:
+    """Responsive HUD ring layout geometry shared across Windows and macOS."""
+
+    slot_top: float
+    slot_height: float
+    column_width: float
+    centers: tuple[float, ...]
+    diameter: float
+    stroke: float
+    label_height: float
+    gap_top_label: float
+    risk_height: float
+    footer_center: float
+
+
+def adaptive_ring_card_layout(
+    width: float,
+    height: float,
+    count: int,
+    *,
+    has_footer: bool,
+    show_agents: bool,
+    has_any_risk: bool,
+) -> AdaptiveRingCardLayout:
+    """Compute responsive HUD ring geometry shared between Windows and macOS."""
+    margin = float(RING_CARD_MARGIN)
+    gutter = 8.0
+    slot_top = 34.0
+    agent_reserve = 26.0 if show_agents else 0.0
+    bottom_pad = (44.0 if has_footer else 12.0) + agent_reserve
+    slot_bottom = max(slot_top + 90.0, height - bottom_pad)
+    slot_h = slot_bottom - slot_top
+
+    n = max(1, count)
+    if n == 1:
+        col_w = min(220.0, max(80.0, width - 2.0 * margin))
+        start_x = (width - col_w) / 2.0
+    else:
+        col_w = max(72.0, (width - 2.0 * margin - (n - 1) * gutter) / n)
+        start_x = margin
+    centers = tuple(start_x + col_w / 2.0 + idx * (col_w + gutter) for idx in range(count))
+
+    label_h = 15.0
+    gap_top_label = 5.0
+    risk_h = 16.0 if has_any_risk else 0.0
+    max_d_h = slot_h - 14.0 - label_h - gap_top_label - risk_h
+    max_d_w = col_w - 16.0
+    diameter = float(max(52, min(74, round(min(max_d_h, max_d_w)))))
+    stroke = float(max(4, round(diameter * 0.088)))
+    footer_center = height - RING_CARD_FOOTER_INSET - RING_ACTION_HEIGHT / 2.0
+    return AdaptiveRingCardLayout(
+        slot_top=slot_top,
+        slot_height=slot_h,
+        column_width=col_w,
+        centers=centers,
+        diameter=diameter,
+        stroke=stroke,
+        label_height=label_h,
+        gap_top_label=gap_top_label,
+        risk_height=risk_h,
+        footer_center=footer_center,
+    )
+
+
+def stacked_card_min_height(
+    item_count: int,
+    *,
+    max_visible: int = 4,
+    row_height: int = 34,
+    row_gap: int = 6,
+    header_height: int = 34,
+    footer_height: int = 22,
+    extra_caption_height: int = 16,
+    min_height: int = 124,
+) -> int:
+    """Compute minimum desktop card height for stacked multi-plan rows."""
+    count = max(0, int(item_count))
+    visible = max(1, min(max_visible, count))
+    overflow_h = extra_caption_height if count > max_visible else 0
+    rows_h = visible * row_height + max(0, visible - 1) * row_gap + overflow_h
+    return max(min_height, header_height + rows_h + footer_height + 8)
+
+
 def ring_card_layout(width: float, height: float, count: int) -> RingCardLayout:
     columns = max(1, count)
     gaps = (columns - 1) * RING_GAP

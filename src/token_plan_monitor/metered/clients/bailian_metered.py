@@ -7,7 +7,14 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
-from ...core.models import Credentials, ProviderError
+from ...core.models import (
+    AuthenticationError,
+    Credentials,
+    ProviderError,
+    TransientProviderError,
+    classify_http_error,
+    safe_error,
+)
 from ...providers.aliyun_signer import (
     BSS_API_VERSION,
     BSS_HOST,
@@ -75,7 +82,17 @@ class BailianMeteredClient(BaseHttpMeteredClient):
         if body.get("Success") is False:
             code = str(body.get("Code") or "")
             msg = str(body.get("Message") or "未知错误")
-            raise ProviderError(f"阿里云 BSS 错误：{code} {msg}".strip())
+            detail = safe_error(code, msg)
+            cat = classify_http_error(
+                400,
+                code,
+                auth_parts=("auth", "denied", "signature", "forbidden", "invalidaccesskey", "accesskey"),
+            )
+            if cat is AuthenticationError:
+                raise AuthenticationError(f"阿里云 AK/SK 鉴权失败：{detail}")
+            if cat is TransientProviderError:
+                raise TransientProviderError(f"阿里云 BSS 暂时不可用：{detail}")
+            raise ProviderError(f"阿里云 BSS 错误：{detail}")
         return body
 
     def fetch_balance(self) -> MeteredBalance:
@@ -148,10 +165,17 @@ class BailianMeteredClient(BaseHttpMeteredClient):
                     model = str(item.get("InstanceConfig") or item.get("ProductDetail") or item.get("ProductName") or "百炼按量")[:120]
                     curr = normalize_currency(item.get("Currency"), "CNY")
                     key = (b_date, model, curr)
-                    grouped_cost[key] += _parse_bss_amount(item.get("PretaxAmount")) or Decimal("0")
-                    grouped_orig[key] += _parse_bss_amount(item.get("PretaxGrossAmount")) or Decimal("0")
-                    grouped_disc[key] += _parse_bss_amount(item.get("InvoiceDiscount")) or Decimal("0")
-                    grouped_grant[key] += _parse_bss_amount(item.get("DeductedByCoupons")) or Decimal("0")
+                    try:
+                        cost_val = _parse_bss_amount(item.get("PretaxAmount")) or Decimal("0")
+                        orig_val = _parse_bss_amount(item.get("PretaxGrossAmount")) or Decimal("0")
+                        disc_val = _parse_bss_amount(item.get("InvoiceDiscount")) or Decimal("0")
+                        grant_val = _parse_bss_amount(item.get("DeductedByCoupons")) or Decimal("0")
+                    except ValueError:
+                        continue
+                    grouped_cost[key] += cost_val
+                    grouped_orig[key] += orig_val
+                    grouped_disc[key] += disc_val
+                    grouped_grant[key] += grant_val
                 next_token = str(data.get("NextToken") or "").strip()
                 if not next_token:
                     break

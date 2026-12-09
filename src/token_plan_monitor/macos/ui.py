@@ -1,9 +1,9 @@
 """AppKit shell. All Cocoa objects are owned and mutated on the main thread."""
 from __future__ import annotations
 
+import queue
 from dataclasses import replace
 from datetime import UTC, datetime
-import queue
 
 import AppKit as A
 import Foundation as F
@@ -15,7 +15,7 @@ from ..core.history_chart import RANGE_KEYS
 from ..core.model_catalog import fetch_model_ids
 from ..core.models import CARD_MIN_WIDTH, DEFAULT_PROVIDER, MonitorViewState, QueryError
 from ..core.plan_presentation import aggregate_tray_tone, multi_plan_hover_summary
-from ..core.plan_profiles import OVERVIEW_MODES, MultiPlanViewState
+from ..core.plan_profiles import OVERVIEW_MODES, MultiPlanViewState, wrap_multi_state
 from ..core.presentation import hover_summary, quota_display
 from ..metered.models import MeteredViewState
 from ..metered.presentation import metered_hover_line
@@ -27,17 +27,33 @@ from .agent_island import AgentIslandController
 from .agent_settings import AgentSettingsController
 from .card_window import CardWindowController
 from .claude_settings import ClaudeSettingsController
-from .details_plans import build_status_menu, wrap_multi_state
+from .details_plans import build_status_menu, dispatch_macos_command
 from .details_window import DetailsWindowController
 from .history_window import HistoryWindowController
 from .metered_settings import MeteredSettingsController
 from .notifications import MacNotifier
 from .settings_window import SettingsWindowController
 from .widgets import (
-    DESKTOP_CARD_BEHAVIOR, DESKTOP_CARD_LEVEL, FLOATING_CARD_BEHAVIOR,
-    HISTORY_HEIGHT, HISTORY_MIN_HEIGHT, HISTORY_WIDTH,
-    SETTINGS_MAX_HEIGHT, SETTINGS_MIN_HEIGHT, SETTINGS_PAGES, SETTINGS_WIDTH,
-    TITLE, alert, rect, show_already_running, status_presentation,
+    DESKTOP_CARD_BEHAVIOR,
+    DESKTOP_CARD_LEVEL,
+    FLOATING_CARD_BEHAVIOR,
+    HISTORY_HEIGHT,
+    HISTORY_MIN_HEIGHT,
+    HISTORY_WIDTH,
+    SETTINGS_MAX_HEIGHT,
+    SETTINGS_MIN_HEIGHT,
+    SETTINGS_PAGES,
+    SETTINGS_WIDTH,
+    TITLE,
+    alert,
+    rect,
+    show_already_running,
+    status_presentation,
+)
+from .window_views import (
+    cleanup_macos_windows_and_observers,
+    load_persisted_window_size,
+    persist_window_geometry,
 )
 
 __all__ = [
@@ -151,6 +167,7 @@ class MonitorUI:
         self._card_bar_ratios = {}
         self._live_ui = False
         self.settings = None
+        self._first_run_checked = False
         self.card = None
         self.history = None
         self.history_end = datetime.now(UTC)
@@ -275,10 +292,6 @@ class MonitorUI:
         status_button.sendActionOn_(A.NSEventMaskLeftMouseUp | A.NSEventMaskRightMouseUp)
         center = F.NSNotificationCenter.defaultCenter()
         center.addObserver_selector_name_object_(self.actions, "screenChanged:", A.NSApplicationDidChangeScreenParametersNotification, None)
-        # Focus can arrive by click, Tab or a programmatic makeFirstResponder_;
-        # the window posts an update after all of them, so it is the one signal
-        # that keeps exactly one input ring lit.
-        center.addObserver_selector_name_object_(self.actions, "focusChanged:", A.NSWindowDidUpdateNotification, None)
         A.NSDistributedNotificationCenter.defaultCenter().addObserver_selector_name_object_(
             self.actions, "themeChanged:", "AppleInterfaceThemeChangedNotification", None)
         workspace = A.NSWorkspace.sharedWorkspace()
@@ -293,20 +306,32 @@ class MonitorUI:
         self.monitor.start()
         self.agent_monitor.start()
         self.metered_monitor.start()
+        self.render_metered(self.metered_monitor.get_state())
+        self.render_agents(self.agent_monitor.get_snapshot())
         get_multi = getattr(self.monitor, "get_multi_state", None)
         self.render(get_multi() if callable(get_multi) else self.monitor.get_state())
-        self.render_agents(self.agent_monitor.get_snapshot())
-        self.render_metered(self.metered_monitor.get_state())
         self.timer = F.NSTimer.timerWithTimeInterval_target_selector_userInfo_repeats_(
             0.1, self.actions, "tick:", None, True)
         F.NSRunLoop.mainRunLoop().addTimer_forMode_(self.timer, F.NSRunLoopCommonModes)
-        any_plan_configured = any(item.status != "unconfigured" for item in self.multi_state.items)
-        if not any_plan_configured and not any(
-            a.config.enabled for a in self.metered_state.accounts
-        ):
+
+    def _maybe_open_first_run_settings(self):
+        """Open Settings once after initial hydration if no plans or metered accounts are configured."""
+        if getattr(self, "_first_run_checked", False):
+            return
+        items = getattr(self.multi_state, "items", ())
+        if not items or not any(item.status != "empty" for item in items):
+            return
+        self._first_run_checked = True
+        all_plans_unconfigured = all(item.status == "unconfigured" for item in items)
+        has_metered = bool(getattr(self.metered_state, "accounts", ()))
+        if all_plans_unconfigured and not has_metered:
             self.open_settings()
 
-    def window(self, title, width, height, *, window_type=A.NSWindow):
+    def window(self, title, width, height, *, window_type=A.NSWindow, persist_key=None):
+        min_w = float(width)
+        min_h = min(height, 360)
+        if persist_key:
+            width, height = load_persisted_window_size(self.storage, persist_key, width, height, min_h)
         style = A.NSWindowStyleMaskTitled | A.NSWindowStyleMaskClosable | A.NSWindowStyleMaskResizable
         window = window_type.alloc().initWithContentRect_styleMask_backing_defer_(
             rect(0, 0, width, height), style, A.NSBackingStoreBuffered, False)
@@ -316,10 +341,16 @@ class MonitorUI:
         # No setAppearance_ here on purpose: the shell's colors are dynamic
         # catalog or provider-backed pairs, so following the system is what
         # makes them resolve right. Pinning Aqua was the old forced-light rule.
-        window.setMinSize_(F.NSMakeSize(width, min(height, 360)))
+        window.setMinSize_(F.NSMakeSize(min_w if not persist_key else min(min_w, 480 if persist_key == "details" else min_w), min_h))
         window.center()
         # Escape is a standard Cancel action; closing hides the reusable window.
         return window
+
+    def save_window_geometry(self, window) -> None:
+        persist_window_geometry(
+            self.storage, window,
+            (("details", self.details), ("history", self.history), ("settings", self.settings)),
+        )
 
     def activate(self, window):
         self.app.activateIgnoringOtherApps_(True)
@@ -337,76 +368,12 @@ class MonitorUI:
         return build_status_menu(self, include_details=include_details)
 
     def command(self, command):
-        handlers = {"details": self.show_details, "refresh": self.refresh_active_mode,
-                    "open-metered-details": self.open_metered_details,
-                    "open-metered-settings": lambda: self.open_settings("metered"),
-                    "mode-plan": lambda: self.set_view_mode("plan"),
-                    "mode-metered": lambda: self.set_view_mode("metered"),
-                    "metered-refresh": self.metered_monitor.request_refresh,
-                    "metered-new-account": self.metered_new_account_action,
-                    "metered-delete-account": self.metered_delete_account_action,
-                    "metered-test-account": self.metered_test_account_action,
-                    "metered-add-price": self.metered_add_price_action,
-                    "metered-account-popup": lambda: self.provider_changed("metered-select"),
-                    "metered-provider-popup": lambda: self.provider_changed("metered-provider"),
-                    "metered-reuse-toggle": self.metered_reuse_toggled,
-                    "metered-history-account": self.select_metered_history_account,
-                    "metered-history-metric": self.select_metered_history_metric,
-                    "use-metered-proxy-claude": self.fill_claude_metered_proxy,
-                    "card": self.toggle_card, "topmost": self.toggle_topmost,
-                    "agent-island": self.toggle_agent_island_pref,
-                    "hide-agent-island": self.hide_agent_island_pref,
-                    "open-agents-settings": lambda: self.open_settings("agents"),
-                    "install-claude-hook": self.install_claude_hook_action,
-                    "remove-claude-hook": self.remove_claude_hook_action,
-                    "install-antigravity-hook": self.install_antigravity_hook_action,
-                    "remove-antigravity-hook": self.remove_antigravity_hook_action,
-                    "copy-agent-hook": self.copy_agent_hook_action,
-                    "floating-mode": lambda: self.set_desktop_mode(False),
-                    "desktop-mode": lambda: self.set_desktop_mode(True),
-                    "settings": self.open_settings, "save": self.save_settings,
-                    "quota-style-popup": self.sync_quota_style_cards,
-                    "check-credentials": self.check_credentials,
-                    "credential-help": self.toggle_credential_help,
-                    "claude-advanced": self.toggle_claude_advanced,
-                    "provider": self.provider_changed,
-                    "claude-provider": lambda: self.provider_changed("claude"),
-                    "settings-page": lambda: self.show_settings_page(
-                        SETTINGS_PAGES[self.settings_tabs.selectedSegment()]),
-                    "apply-claude": self.apply_claude_config,
-                    "refresh-models": self.refresh_models,
-                    "ark-plan": self.select_ark_plan,
-                    "cancel": self.close_settings,
-                    "history": self.show_history,
-                    "assign-history": self.assign_history_region,
-                    "history-range": lambda: self.set_history_range(
-                        RANGE_KEYS[self.history_range_control.selectedSegment()]),
-                    "history-plan": self.select_history_plan,
-                    "history-plan-account": self.select_history_plan_account,
-                    "history-kind": self.select_history_kind,
-                    "plan-prev": lambda: self.cycle_plan_target(-1),
-                    "plan-next": lambda: self.cycle_plan_target(1),
-                    "toggle-card-plan-mode": self.toggle_card_plan_mode,
-                    "plan-overview-all": lambda: self.set_overview_plan_mode("all"),
-                    "plan-switcher": self.handle_details_plan_switcher,
-                    "plan-account-popup": lambda: self.provider_changed("account-select"),
-                    "plan-new-account": self.plan_new_account_action,
-                    "plan-delete-account": self.plan_delete_account_action,
-                    "plan-test-account": self.plan_test_account_action,
-                    "close-history": lambda: self.history.orderOut_(None),
-                    "exit": lambda: self.app.terminate_(None)}
-        if command.startswith("history-table:"):
-            self.toggle_history_table(command.split(":", 1)[1])
-        elif command.startswith("metered-expand:"):
-            self.toggle_metered_account_expand(command.split(":", 1)[1])
-        elif command.startswith("quota-style-card:"):
-            self.select_quota_style_card(command.split(":", 1)[1])
-        elif command.startswith("select-plan:"):
-            self.select_plan_target(command.split(":", 1)[1])
-        elif command.startswith("focus-plan:"):
-            self.select_plan_target(command.split(":", 1)[1], switch_overview_to_single=True)
-        elif command in handlers:
-            handlers[command]()
+        if command == "settings-page":
+            self.show_settings_page(SETTINGS_PAGES[self.settings_tabs.selectedSegment()])
+        elif command == "history-range":
+            self.set_history_range(RANGE_KEYS[self.history_range_control.selectedSegment()])
+        else:
+            dispatch_macos_command(self, command)
 
     def apply_appearance_theme(self, mode):
         self.theme_mode = mode
@@ -426,7 +393,14 @@ class MonitorUI:
             self.focus_settings_field("ak")
 
     def _wrap_multi_state(self, state_or_multi) -> MultiPlanViewState:
-        return wrap_multi_state(state_or_multi, getattr(self, "multi_state", None))
+        prev_multi = getattr(self, "multi_state", None)
+        if isinstance(state_or_multi, MultiPlanViewState):
+            return state_or_multi if state_or_multi.items else replace(state_or_multi, items=(MonitorViewState(),))
+        wrapped = wrap_multi_state(
+            None, state_or_multi,
+            default_overview_mode=prev_multi.overview_mode if prev_multi is not None else "all",
+        )
+        return replace(wrapped, accounts=prev_multi.accounts) if prev_multi is not None else wrapped
 
     def select_plan_target(self, target_id: str, *, switch_overview_to_single: bool = False):
         if switch_overview_to_single and self.multi_state.overview_mode != "single":
@@ -538,6 +512,8 @@ class MonitorUI:
 
     def toggle_metered_account_expand(self, account_id: str):
         self.runtime.toggle_metered_account_expand(account_id)
+        if account_id in self.metered_expanded_accounts:
+            self._just_expanded_metered_account = account_id
         if self.details is not None and self.details.isVisible():
             self.render_details_document(animate_rings=False)
 
@@ -574,9 +550,10 @@ class MonitorUI:
         self.multi_state = multi
         self.state = active
         self.render_quota(quota_display(active))
-        if self.history is not None and self.history.isVisible():
+        if self.history is not None and self.history.isVisible() and self.view_mode != "metered":
             self.render_history()
         self.update_account_query(active)
+        self._maybe_open_first_run_settings()
 
     def render_agents(self, snapshot):
         self.agent_snapshot = snapshot
@@ -584,7 +561,16 @@ class MonitorUI:
         if self.card is not None and self.card.isVisible():
             self.render_card()
         if self.details is not None and self.details.isVisible():
-            self.render_details()
+            sig = self.agent_details_ctrl._agent_details_signature(
+                snapshot,
+                self.collapsed_agent_groups,
+                enabled=bool(self.agent_preferences.enabled),
+            )
+            if sig != getattr(self, "_last_agent_details_sig", None):
+                self._last_agent_details_sig = sig
+                self.render_details()
+            else:
+                self.agent_details_ctrl.refresh_agent_details_clock(datetime.now(UTC))
         self.render_agent_island(animate=True)
 
     def refresh_display_clock(self):
@@ -596,6 +582,23 @@ class MonitorUI:
         display = quota_display(self.state, now)
         if display != self.display:
             self.render_quota(display)
+        elif self.multi_state.has_multiple:
+            card_stacked = (
+                self.card is not None and self.card.isVisible()
+                and self.card_plan_mode == "stacked" and self.view_mode != "metered"
+            )
+            details_all = (
+                self.details is not None and self.details.isVisible()
+                and self.multi_state.overview_mode == "all" and self.view_mode != "metered"
+            )
+            if card_stacked or details_all:
+                sig = tuple(quota_display(it, now) for it in self.multi_state.items)
+                if sig != getattr(self, "_last_multi_display_sig", None):
+                    self._last_multi_display_sig = sig
+                    if card_stacked:
+                        self.render_card()
+                    if details_all:
+                        self.render_details()
         self.refresh_agent_island_clock()
         self.agent_details_ctrl.refresh_agent_details_clock(now)
 
@@ -647,11 +650,17 @@ class MonitorUI:
         self._pending_claude_writes.clear()
         if self.timer:
             self.timer.invalidate()
+            self.timer = None
         self._cancel_island_hover_timer()
         if hasattr(self, "_clear_island_rows"):
             self._clear_island_rows()
         if hasattr(self, "stop_details_agent_animations"):
             self.stop_details_agent_animations()
+        if hasattr(self, "stop_details_pills"):
+            self.stop_details_pills()
+        for pill in (getattr(self, "header_status_pill", None), getattr(self, "card_status_pill", None)):
+            if pill is not None:
+                pill.set_pulsing(False)
         if hasattr(self, "runtime") and self.runtime is not None:
             self.runtime.stop_all()
         else:
@@ -668,12 +677,4 @@ class MonitorUI:
                 self.metered_monitor.on_state = None
                 self.metered_monitor.on_alert = None
                 self.metered_monitor.stop()
-        F.NSNotificationCenter.defaultCenter().removeObserver_(self.actions)
-        A.NSWorkspace.sharedWorkspace().notificationCenter().removeObserver_(self.actions)
-        A.NSDistributedNotificationCenter.defaultCenter().removeObserver_(self.actions)
-        for window in (self.details, self.settings, self.card, self.history, self.agent_island):
-            if window:
-                window.orderOut_(None)
-        if self.status_item:
-            A.NSStatusBar.systemStatusBar().removeStatusItem_(self.status_item)
-            self.status_item = None
+        cleanup_macos_windows_and_observers(self)

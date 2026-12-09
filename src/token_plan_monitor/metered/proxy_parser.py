@@ -40,6 +40,8 @@ def _is_allowed_loopback_host(host_header: str | None) -> bool:
         parsed = urlsplit(f"http://{raw}")
     except ValueError:
         return False
+    if parsed.path or parsed.query or parsed.fragment:
+        return False
     return parsed.hostname in ("127.0.0.1", "localhost", "::1")
 
 
@@ -130,9 +132,17 @@ def resolve_target_url(route: ProxyAccountRoute, rest_path: str, query: str) -> 
     else:
         base = route.upstream_url
 
-    # Avoid doubling /v1 when client sends /v1/chat/completions onto a .../v1 or .../v3 base
-    if re.search(r"/v\d+$", base) and (clean_rest == "v1" or clean_rest.startswith("v1/")):
-        clean_rest = clean_rest[3:] if clean_rest.startswith("v1/") else ""
+    # Avoid doubling /v1 or /v3 when client sends /v1/... or /v3/... onto a .../v1 or .../v3 base
+    m = re.search(r"/(v\d+)$", base)
+    if m:
+        ver = m.group(1)
+        for prefix in (ver, "v1"):
+            if clean_rest == prefix:
+                clean_rest = ""
+                break
+            if clean_rest.startswith(f"{prefix}/"):
+                clean_rest = clean_rest[len(prefix) + 1 :]
+                break
     url = f"{base}/{clean_rest}" if clean_rest else base
     if query:
         url = f"{url}?{query}"
@@ -146,6 +156,22 @@ def resolve_target_url(route: ProxyAccountRoute, rest_path: str, query: str) -> 
     ):
         raise ConfigurationError("代理目标地址与上游域名不一致")
     return url
+
+
+def _extract_request_metadata(body: bytes) -> tuple[str | None, bool]:
+    """Read-only extraction of ``(request_model, is_stream)`` without re-serializing JSON."""
+    if not body:
+        return None, False
+    try:
+        payload = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None, False
+    if not isinstance(payload, dict):
+        return None, False
+    model = payload.get("model")
+    req_model = str(model).strip() if isinstance(model, str) and model.strip() else None
+    is_stream = bool(payload.get("stream", False))
+    return req_model, is_stream
 
 
 def _maybe_inject_stream_usage(body: bytes, rest_path: str) -> tuple[bytes, str | None, bool]:
@@ -220,8 +246,9 @@ def extract_usage_from_payload(payload: Any) -> tuple[str | None, TokenUsageBrea
 
         # OpenAI/DeepSeek report cached_tokens inside prompt_tokens; subtract so input_tokens = uncached input
         uncached_input = max(0, prompt_tokens - cached) if cached <= prompt_tokens else prompt_tokens
-        if "prompt_cache_miss_tokens" in usage_obj:
-            uncached_input = _non_neg(usage_obj.get("prompt_cache_miss_tokens", uncached_input))
+        miss_tokens = usage_obj.get("prompt_cache_miss_tokens")
+        if miss_tokens is not None:
+            uncached_input = _non_neg(miss_tokens)
 
         reasoning = 0
         comp_details = usage_obj.get("completion_tokens_details")
@@ -286,8 +313,8 @@ class _SSEUsageAccumulator:
             idx = self._buf.find(b"\n")
             if idx < 0:
                 if len(self._buf) > 512 * 1024:
-                    # Drop oversized non-JSON line buffers safely
-                    self._buf.clear()
+                    # Keep a rolling 64 KB tail buffer so trailing usage chunks survive oversized lines
+                    del self._buf[: len(self._buf) - 64 * 1024]
                 break
             line_bytes = bytes(self._buf[:idx]).rstrip(b"\r")
             del self._buf[: idx + 1]
@@ -351,3 +378,34 @@ class _SSEUsageAccumulator:
             self.cache_read_tokens = usage.cache_read_tokens
             self.cache_write_tokens = usage.cache_write_tokens
             self.reasoning_tokens = usage.reasoning_tokens
+
+
+_TAIL_USAGE_RE = re.compile(r'"usage"\s*:\s*\{')
+_TAIL_MODEL_RE = re.compile(r'"model"\s*:\s*"([^"\\]{1,120})"')
+
+
+def extract_usage_from_tail(tail_bytes: bytes) -> tuple[str | None, TokenUsageBreakdown | None]:
+    """Best-effort extraction of ``(model, usage)`` from a 64 KB tail of an oversized JSON body."""
+    if not tail_bytes:
+        return None, None
+    text = tail_bytes.decode("utf-8", errors="ignore")
+    model_str: str | None = None
+    for m_match in _TAIL_MODEL_RE.finditer(text):
+        candidate = m_match.group(1).strip()
+        if candidate:
+            model_str = candidate
+    decoder = json.JSONDecoder()
+    matches = list(_TAIL_USAGE_RE.finditer(text))
+    for u_match in reversed(matches):
+        brace_idx = text.find("{", u_match.start())
+        if brace_idx < 0:
+            continue
+        try:
+            usage_obj, _ = decoder.raw_decode(text, brace_idx)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(usage_obj, dict):
+            _, usage = extract_usage_from_payload({"usage": usage_obj})
+            if usage is not None:
+                return model_str, usage
+    return model_str, None

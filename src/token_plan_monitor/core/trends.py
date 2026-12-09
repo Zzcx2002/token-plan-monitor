@@ -41,16 +41,24 @@ def _slope_per_hour(points: list[tuple[float, float]]) -> float | None:
 
 def _cycle_samples(
     entries: Sequence[HistoryEntry], kind: str, reset_at: datetime | None,
-    *, latest_used_percent: float | None = None,
+    *,
+    latest_used_percent: float | None = None,
+    latest_quota: float | None = None,
+    plan_type: str | None = None,
+    max_queried_at: datetime | None = None,
 ) -> list[tuple[datetime, float, float | None, float | None]]:
     """Newest-first walk keeping only rows from the current window cycle.
 
-    Two independent signals cut the cycle, so a missing or drifting reset_at
+    Three independent signals cut the cycle, so a missing or drifting reset_at
     still cannot pull last cycle's consumption into this one: a differing
-    known reset_at, or usage rising as we walk back in time (a reset).
+    known reset_at, a quota change, or usage rising as we walk back in time.
     """
     samples: list[tuple[datetime, float, float | None, float | None]] = []
     for entry in reversed(entries):
+        if max_queried_at is not None and entry.queried_at > max_queried_at:
+            continue
+        if plan_type is not None and entry.plan_type != plan_type:
+            continue
         window = next((item for item in entry.windows if item.kind == kind), None)
         if window is None:
             continue
@@ -60,11 +68,19 @@ def _cycle_samples(
             and window.reset_at != reset_at
         ):
             break
+        if (
+            latest_quota is not None
+            and window.quota is not None
+            and window.quota != latest_quota
+        ):
+            break
         if (latest_used_percent is not None
                 and window.used_percent > latest_used_percent + RESET_JUMP_TOLERANCE_PERCENT):
             break
         samples.append((entry.queried_at, window.used_percent, window.quota, window.used))
         latest_used_percent = window.used_percent
+        if window.quota is not None:
+            latest_quota = window.quota
     samples.reverse()
     return samples
 
@@ -76,19 +92,39 @@ def compute_trend(
     reset_at: datetime | None,
     *,
     observed_used_percent: float | None = None,
+    observed_quota: float | None = None,
+    observed_used: float | None = None,
+    plan_type: str | None = None,
+    max_queried_at: datetime | None = None,
 ) -> WindowTrend:
-    samples = _cycle_samples(entries, kind, reset_at, latest_used_percent=observed_used_percent)
-    if len(samples) < MIN_SAMPLES:
-        return WindowTrend(kind=kind, sample_count=len(samples), span_seconds=0.0)
-    span = (samples[-1][0] - samples[0][0]).total_seconds()
-    if span < MIN_SPAN_SECONDS:
-        return WindowTrend(kind=kind, sample_count=len(samples), span_seconds=span)
+    samples = _cycle_samples(
+        entries,
+        kind,
+        reset_at,
+        latest_used_percent=observed_used_percent,
+        latest_quota=observed_quota,
+        plan_type=plan_type,
+        max_queried_at=max_queried_at,
+    )
+    if not samples:
+        return WindowTrend(kind=kind, sample_count=0, span_seconds=0.0)
+
+    if observed_used_percent is not None and observed_at > samples[-1][0]:
+        samples.append((observed_at, observed_used_percent, observed_quota, observed_used))
 
     origin = samples[0][0]
+    tail_end = samples[-1][0]
     percent_points = [
         ((queried_at - origin).total_seconds(), used_percent)
         for queried_at, used_percent, _, _ in samples
     ]
+
+    if len(samples) < MIN_SAMPLES:
+        return WindowTrend(kind=kind, sample_count=len(samples), span_seconds=0.0)
+    span = (tail_end - origin).total_seconds()
+    if span < MIN_SPAN_SECONDS:
+        return WindowTrend(kind=kind, sample_count=len(samples), span_seconds=span)
+
     rate = _slope_per_hour(percent_points)
     if rate is None:
         return WindowTrend(kind=kind, sample_count=len(samples), span_seconds=span)
@@ -98,12 +134,13 @@ def compute_trend(
     if rate > MIN_RATE_PERCENT_PER_HOUR:
         used = samples[-1][1] if observed_used_percent is None else observed_used_percent
         remaining = max(0.0, 100.0 - used)
-        try:
-            exhausted_at = observed_at + timedelta(hours=remaining / rate)
-        except OverflowError:
-            exhausted_at = None
-        if exhausted_at is not None and reset_at is not None:
-            resets_before = reset_at <= exhausted_at
+        if remaining > 0.0:
+            try:
+                exhausted_at = observed_at + timedelta(hours=remaining / rate)
+            except OverflowError:
+                exhausted_at = None
+            if exhausted_at is not None and reset_at is not None:
+                resets_before = reset_at <= exhausted_at
 
     absolute_rate: float | None = None
     if all(quota is not None and used is not None for _, _, quota, used in samples):
@@ -132,16 +169,17 @@ def trends_for_snapshot(
     History deduplication can omit the observation itself. Conversely, a cached
     snapshot can predate some history rows if a later cache write failed.
     """
-    eligible = []
-    for entry in reversed(entries):
-        if entry.queried_at > snapshot.queried_at:
-            continue
-        if entry.plan_type != snapshot.plan_type:
-            continue
-        eligible.append(entry)
-    eligible.reverse()
     return tuple(
-        compute_trend(eligible, window.kind, snapshot.queried_at, window.reset_at,
-                      observed_used_percent=window.used_percent)
+        compute_trend(
+            entries,
+            window.kind,
+            snapshot.queried_at,
+            window.reset_at,
+            observed_used_percent=window.used_percent,
+            observed_quota=window.quota,
+            observed_used=window.used,
+            plan_type=snapshot.plan_type,
+            max_queried_at=snapshot.queried_at,
+        )
         for window in snapshot.windows
     )

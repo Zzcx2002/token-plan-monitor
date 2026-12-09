@@ -20,16 +20,16 @@ def test_all_native_resize_edges_and_client_content(x, y, result):
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows native HWND hit-testing")
-def test_window_chrome_drag_bindings_and_button_hit_testing():
-    root = tk.Tk()
-    root.withdraw()
+def test_window_chrome_drag_bindings_and_button_hit_testing(tk_root):
+    window = tk.Toplevel(tk_root)
     try:
-        window = tk.Toplevel(root)
         window.configure(background=LIGHT.colors["surface"])
         window.geometry("440x360+80+80")
-        chrome = WindowChrome(window, "订阅用量", LIGHT.colors, "Segoe UI", window.withdraw)
+        chrome = WindowChrome(window, "套餐用量", LIGHT.colors, "Segoe UI", window.withdraw)
         window.update()
         apply_window_effects(window, LIGHT.colors["surface"], glass=False)
+        window.attributes("-topmost", True)
+        window.lift()
         window.update()
 
         for widget in (chrome.header, chrome.title, chrome.actions, chrome.controls):
@@ -54,17 +54,16 @@ def test_window_chrome_drag_bindings_and_button_hit_testing():
             for px, py in ((rx + 1, ry + 1), (rx + rw - 2, ry + rh - 2), (rx + rw // 2, ry + rh // 2)):
                 assert hit_self(px, py)
     finally:
-        root.destroy()
+        if window.winfo_exists():
+            window.destroy()
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows native WM_ERASEBKGND and HRGN")
-def test_window_chrome_surface_brush_erasebkgnd_and_sync_region():
+def test_window_chrome_surface_brush_erasebkgnd_and_sync_region(tk_root):
     from token_plan_monitor.core.appearance import DARK
 
-    root = tk.Tk()
-    root.withdraw()
+    window = tk.Toplevel(tk_root)
     try:
-        window = tk.Toplevel(root)
         window.geometry("440x360+80+80")
         chrome = WindowChrome(window, "订阅用量", LIGHT.colors, "Segoe UI", window.withdraw)
         window.update()
@@ -91,7 +90,8 @@ def test_window_chrome_surface_brush_erasebkgnd_and_sync_region():
         window.destroy()
         assert chrome._bg_brush == 0
     finally:
-        root.destroy()
+        if window.winfo_exists():
+            window.destroy()
 
 
 def test_window_chrome_drag_uses_post_message_not_send_message():
@@ -180,15 +180,10 @@ def test_window_chrome_skips_tkchild_subclasses_outer_and_cleans_up_without_call
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows native TkTopLevel subclassing")
-def test_window_chrome_native_unmapped_then_mapped_subclass_cleanup():
+def test_window_chrome_native_unmapped_then_mapped_subclass_cleanup(tk_root):
     wc_mod._ACTIVE_SUBCLASSES.clear()
+    window = tk.Toplevel(tk_root)
     try:
-        root = tk.Tk()
-    except tk.TclError as exc:
-        pytest.skip(f"Tk unavailable in test environment: {exc}")
-    root.withdraw()
-    try:
-        window = tk.Toplevel(root)
         window.withdraw()
         window.geometry("440x360+80+80")
         chrome = WindowChrome(window, "订阅用量", LIGHT.colors, "Segoe UI", window.withdraw)
@@ -205,7 +200,8 @@ def test_window_chrome_native_unmapped_then_mapped_subclass_cleanup():
         window.destroy()
         assert (hwnd, wc_mod._SUBCLASS_ID) not in wc_mod._ACTIVE_SUBCLASSES
     finally:
-        root.destroy()
+        if window.winfo_exists():
+            window.destroy()
 
 
 def test_uninstall_subclass_stale_hwnd_does_not_evict_other_chrome(monkeypatch):

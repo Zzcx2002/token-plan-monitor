@@ -293,3 +293,61 @@ def test_open_switch_and_cancel_send_no_custom_catalog_requests():
     ui._start_model_fetch.assert_not_called()
     MonitorUI._maybe_auto_fetch(ui, "bailian")
     ui._start_model_fetch.assert_called_once_with("bailian", official, "test-key")
+
+
+def test_fetch_model_ids_rejects_oversized_stream():
+    from token_plan_monitor.core.model_catalog import MAX_CATALOG_BYTES, ModelCatalogError, fetch_model_ids
+
+    class StreamSession:
+        def get(self, url, headers=None, timeout=None, allow_redirects=None):
+            class Resp:
+                status_code = 200
+                def iter_content(self, chunk_size=65536):
+                    yield b"x" * (MAX_CATALOG_BYTES + 1)
+                def close(self):
+                    pass
+            return Resp()
+        def close(self):
+            pass
+
+    with pytest.raises(ModelCatalogError, match="过大"):
+        fetch_model_ids("https://example.com/apps/anthropic", "sk-test", session=StreamSession())
+
+
+
+def test_fetch_model_ids_stream_request_exception_and_utf8_bom():
+    import requests as req_mod
+
+    # 1. RequestException raised inside iter_content becomes ModelCatalogError, and stream=True is passed.
+    class FailingStreamSession(req_mod.Session):
+        def __init__(self):
+            super().__init__()
+            self.seen_stream = None
+
+        def get(self, url, **kwargs):
+            self.seen_stream = kwargs.get("stream")
+            class Resp:
+                status_code = 200
+                def iter_content(self, chunk_size=65536):
+                    raise req_mod.exceptions.ChunkedEncodingError("stream broke")
+                def close(self):
+                    pass
+            return Resp()
+
+    sess = FailingStreamSession()
+    with pytest.raises(ModelCatalogError):
+        fetch_model_ids("https://example.com/apps/anthropic", "sk-test", session=sess)
+    assert sess.seen_stream is True
+
+    # 2. UTF-8 BOM in response body is decoded cleanly.
+    class BomSession(req_mod.Session):
+        def get(self, url, **kwargs):
+            class Resp:
+                status_code = 200
+                def iter_content(self, chunk_size=65536):
+                    yield b"\xef\xbb\xbf" + b'{"data": [{"id": "qwen3-max"}]}'
+                def close(self):
+                    pass
+            return Resp()
+
+    assert fetch_model_ids("https://example.com/apps/anthropic", "sk-test", session=BomSession()) == ("qwen3-max",)

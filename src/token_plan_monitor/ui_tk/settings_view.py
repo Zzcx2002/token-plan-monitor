@@ -41,6 +41,8 @@ from .settings_account_page import (
     handle_account_provider_change,
     save_account_page,
     set_account_editable,
+)
+from .settings_account_page import (
     update_account_query as _update_account_query,
 )
 from .settings_agents_page import (
@@ -442,7 +444,7 @@ class SettingsDialog:
         window._geometry.fit((width, height + fixed))
 
     def _show_validation_error(self, message: str, field: str | None = None) -> None:
-        if field is None:
+        if field is None or field not in self.entries:
             self.show_form_message(message)
         else:
             widget = self.entries[field]
@@ -617,8 +619,10 @@ class SettingsDialog:
         self._plan_test_seq = getattr(self, "_plan_test_seq", 0) + 1
         self._plan_test_inflight = False
         window = self.window
+        if self.metered_panel is not None and hasattr(self.metered_panel, "_bump_metered_test_seq"):
+            self.metered_panel._bump_metered_test_seq()
         if window is not None and window.winfo_exists():
-            for attr in ("_rebuild_after", "_account_select_after"):
+            for attr in ("_rebuild_after", "_account_select_after", "_metered_rebuild_after"):
                 token = getattr(self, attr, None)
                 if token is not None:
                     try:

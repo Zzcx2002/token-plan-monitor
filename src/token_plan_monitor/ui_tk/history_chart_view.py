@@ -24,7 +24,8 @@ from ..core.presentation import (
     remaining_percent,
 )
 from . import motion as motion_tk
-from .win32_display import dpi_scale
+from .tk_surfaces import cached_font_families
+from .win32_display import dpi_scale, work_area_for_point
 from .win32_effects import apply_window_effects, hide_from_taskbar, set_rounded_region
 
 #: Chart color role -> Tk theme color key. The Tk palette has no dedicated
@@ -75,7 +76,7 @@ class HistoryChart(tk.Canvas):
             borderwidth=0,
         )
         try:
-            self.numeric_font_family = installed_numeric_font(tkfont.families(self))
+            self.numeric_font_family = installed_numeric_font(cached_font_families(self))
         except tk.TclError:
             self.numeric_font_family = font_family
         self.axis_font = tkfont.Font(root=master, family=self.numeric_font_family, size=8)
@@ -340,14 +341,15 @@ class HistoryChart(tk.Canvas):
         tip.update_idletasks()
         width = tip.winfo_reqwidth()
         height = tip.winfo_reqheight()
+        (left, top, right, bottom), _ = work_area_for_point(self, anchor_x, pointer_y)
         offset_x = round(12 * s)
         margin = round(8 * s)
         offset_y = round(10 * s)
         x = anchor_x + offset_x
-        screen_width = self.winfo_screenwidth()
-        if x + width > screen_width - margin:
-            x = max(margin, anchor_x - width - offset_x)
-        y = max(margin, pointer_y - height - offset_y)
+        if x + width > right - margin:
+            x = max(left + margin, anchor_x - width - offset_x)
+        x = max(left + margin, min(right - width - margin, x))
+        y = max(top + margin, min(bottom - height - margin, pointer_y - height - offset_y))
         if created:
             if not motion_tk.prefers_reduced_motion():
                 try:

@@ -8,7 +8,7 @@ from tkinter import ttk
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from gui_preview import ARTIFACTS, FakeMonitor, snapshot
+from gui_preview import FakeMonitor, snapshot
 from token_plan_monitor.core.models import MonitorViewState, WindowTrend
 from token_plan_monitor.core.presentation import WINDOW_LABELS, card_title
 from token_plan_monitor.core.storage import Storage
@@ -58,7 +58,7 @@ def finish_connection(app, monitor):
 
 
 def main():
-    with tempfile.TemporaryDirectory(dir=ARTIFACTS) as temporary:
+    with tempfile.TemporaryDirectory() as temporary:
         monitor = Monitor()
         app = MonitorUI(monitor, Storage(Path(temporary), MemoryKeyring()))
         try:

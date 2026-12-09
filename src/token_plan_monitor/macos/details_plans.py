@@ -1,20 +1,17 @@
 """Multi-plan overview and plan-switcher renderers for the macOS details window."""
 from __future__ import annotations
 
-from dataclasses import replace
 from datetime import UTC, datetime
 
 import AppKit as A
-import Foundation as F
 
-from ..core.models import MonitorViewState
 from ..core.plan_presentation import (
     aggregate_tray_tone,
     multi_plan_menu_lines,
     plan_display_title,
     plan_short_label,
+    primary_quota_menu_action,
 )
-from ..core.plan_profiles import MultiPlanViewState
 from ..core.presentation import display_remaining, format_datetime, lowest_windows, menu_lines, quota_display
 from ..metered.presentation import metered_menu_lines
 from ..providers import get_provider
@@ -171,6 +168,9 @@ def render_all_plans_document(
         pill.setFrame_(rect(pill_x, y, pill_w, 20))
         content.addSubview_(pill)
         pill.set_pulsing(status_role == "info" and ctrl.details.isVisible())
+        if not hasattr(ctrl, "_details_document_pills"):
+            ctrl._details_document_pills = []
+        ctrl._details_document_pills.append(pill)
 
         title_right = pill_x - 6.0
         if is_active:
@@ -257,22 +257,6 @@ def render_all_plans_document(
     return y + 2.0
 
 
-def wrap_multi_state(state_or_multi, prev_multi=None) -> MultiPlanViewState:
-    """Wrap single ``MonitorViewState`` into a 1-item ``MultiPlanViewState``."""
-    if isinstance(state_or_multi, MultiPlanViewState):
-        if state_or_multi.items:
-            return state_or_multi
-        return replace(state_or_multi, items=(MonitorViewState(),))
-    return MultiPlanViewState(
-        items=(state_or_multi,),
-        accounts=prev_multi.accounts if prev_multi is not None else (),
-        active_target_id=state_or_multi.target_id,
-        revision=state_or_multi.revision,
-        is_refreshing=state_or_multi.is_refreshing,
-        overview_mode=prev_multi.overview_mode if prev_multi is not None else "all",
-    )
-
-
 def build_status_menu(ui, *, include_details: bool = True):
     """Build native macOS status-bar / desktop-card context menu."""
     menu = A.NSMenu.alloc().initWithTitle_(TITLE)
@@ -290,8 +274,12 @@ def build_status_menu(ui, *, include_details: bool = True):
         item.setEnabled_(False)
     menu.addItem_(A.NSMenuItem.separatorItem())
     add_multi_plan_menu_items(menu, ui)
+    primary_label, primary_icon, primary_enabled = primary_quota_menu_action(
+        ui.display, ui.multi_state, card_plan_mode=getattr(ui, "card_plan_mode", "single"),
+    )
+    primary_cmd = "refresh" if primary_icon == "refresh" else ui.display.command
     entries = (
-        (ui.display.action, ui.display.command),
+        (primary_label, primary_cmd),
         ("按量监控", "open-metered-details"),
         ("按量设置…", "open-metered-settings"),
         ("桌面卡片", "card"),
@@ -332,7 +320,7 @@ def build_status_menu(ui, *, include_details: bool = True):
         if command == "topmost":
             item.setEnabled_(not ui.preferences.desktop_mode)
         if command in ("refresh", "check-credentials"):
-            item.setEnabled_(ui.display.action_enabled)
+            item.setEnabled_(primary_enabled if command == primary_cmd else ui.display.action_enabled)
     return menu
 
 
@@ -368,3 +356,82 @@ def add_multi_plan_menu_items(menu, ui) -> None:
         if getattr(ui, "card_plan_mode", "single") == "stacked"
         else A.NSControlStateValueOff
     )
+
+
+def dispatch_macos_command(ui, command: str) -> None:
+    """Dispatch a macOS menu/button action command string to ``ui``."""
+    handlers = {
+        "details": ui.show_details,
+        "refresh": ui.refresh_active_mode,
+        "open-metered-details": ui.open_metered_details,
+        "open-metered-settings": lambda: ui.open_settings("metered"),
+        "mode-plan": lambda: ui.set_view_mode("plan"),
+        "mode-metered": lambda: ui.set_view_mode("metered"),
+        "metered-refresh": ui.metered_monitor.request_refresh,
+        "metered-new-account": ui.metered_new_account_action,
+        "metered-delete-account": ui.metered_delete_account_action,
+        "metered-test-account": ui.metered_test_account_action,
+        "metered-add-price": ui.metered_add_price_action,
+        "metered-account-popup": lambda: ui.provider_changed("metered-select"),
+        "metered-provider-popup": lambda: ui.provider_changed("metered-provider"),
+        "metered-reuse-toggle": ui.metered_reuse_toggled,
+        "metered-history-account": ui.select_metered_history_account,
+        "metered-history-metric": ui.select_metered_history_metric,
+        "metered-history-currency": ui.select_metered_history_currency,
+        "island-snap-top-center": ui.snap_island_to_top_center,
+        "use-metered-proxy-claude": ui.fill_claude_metered_proxy,
+        "card": ui.toggle_card,
+        "topmost": ui.toggle_topmost,
+        "agent-island": ui.toggle_agent_island_pref,
+        "hide-agent-island": ui.hide_agent_island_pref,
+        "open-agents-settings": lambda: ui.open_settings("agents"),
+        "install-claude-hook": ui.install_claude_hook_action,
+        "remove-claude-hook": ui.remove_claude_hook_action,
+        "install-antigravity-hook": ui.install_antigravity_hook_action,
+        "remove-antigravity-hook": ui.remove_antigravity_hook_action,
+        "copy-agent-hook": ui.copy_agent_hook_action,
+        "floating-mode": lambda: ui.set_desktop_mode(False),
+        "desktop-mode": lambda: ui.set_desktop_mode(True),
+        "settings": ui.open_settings,
+        "save": ui.save_settings,
+        "quota-style-popup": ui.sync_quota_style_cards,
+        "check-credentials": ui.check_credentials,
+        "credential-help": ui.toggle_credential_help,
+        "claude-advanced": ui.toggle_claude_advanced,
+        "provider": ui.provider_changed,
+        "claude-provider": lambda: ui.provider_changed("claude"),
+        "apply-claude": ui.apply_claude_config,
+        "refresh-models": ui.refresh_models,
+        "ark-plan": ui.select_ark_plan,
+        "cancel": ui.close_settings,
+        "history": ui.show_history,
+        "assign-history": ui.assign_history_region,
+        "history-plan": ui.select_history_plan,
+        "history-plan-account": ui.select_history_plan_account,
+        "history-kind": ui.select_history_kind,
+        "plan-prev": lambda: ui.cycle_plan_target(-1),
+        "plan-next": lambda: ui.cycle_plan_target(1),
+        "toggle-card-plan-mode": ui.toggle_card_plan_mode,
+        "plan-overview-all": lambda: ui.set_overview_plan_mode("all"),
+        "plan-switcher": ui.handle_details_plan_switcher,
+        "plan-account-popup": lambda: ui.provider_changed("account-select"),
+        "plan-new-account": ui.plan_new_account_action,
+        "plan-delete-account": ui.plan_delete_account_action,
+        "plan-test-account": ui.plan_test_account_action,
+        "close-history": lambda: ui.history.orderOut_(None),
+        "exit": lambda: ui.app.terminate_(None),
+    }
+    if command.startswith("history-table:"):
+        ui.toggle_history_table(command.split(":", 1)[1])
+    elif command.startswith("metered-expand:"):
+        ui.toggle_metered_account_expand(command.split(":", 1)[1])
+    elif command.startswith("quota-style-card:"):
+        ui.select_quota_style_card(command.split(":", 1)[1])
+    elif command.startswith("select-plan:"):
+        ui.select_plan_target(command.split(":", 1)[1])
+    elif command.startswith("focus-plan:"):
+        ui.select_plan_target(command.split(":", 1)[1], switch_overview_to_single=True)
+    else:
+        handler = handlers.get(command)
+        if handler is not None:
+            handler()

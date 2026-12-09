@@ -311,3 +311,19 @@ def test_query_all_primary_403_does_not_mask_secondary_transient_or_network_erro
     client_net, _ = make_client(primary_403, requests.ConnectionError("timeout"))
     with pytest.raises(NetworkError):
         client_net.query_all(plan_scope="all")
+
+
+def test_parse_coding_windows_strips_and_dedupes():
+    from token_plan_monitor.providers.volcengine import parse_coding_windows
+
+    windows = parse_coding_windows({
+        "QuotaUsage": [
+            {"Level": " 5h ", "Percent": 12.0},
+            {"Level": "five_hour", "Percent": 99.0},
+            {"Level": " weekly ", "Percent": 34.0},
+        ]
+    })
+    assert [(w.kind, w.used_percent) for w in windows] == [
+        ("five_hour", 12.0),
+        ("weekly", 34.0),
+    ]

@@ -3,13 +3,11 @@ from __future__ import annotations
 import json
 import logging
 import math
-import os
 import sys
-import tempfile
 import threading
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import asdict
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -21,16 +19,13 @@ from ..providers import get_provider
 from .appearance import AppearancePreferences
 from .atomic_io import atomic_replace, atomic_write_json
 from .history import (
-    HISTORY_MAX_ROWS,
-    HistoryEntry,
+    HISTORY_MAX_ROWS as HISTORY_MAX_ROWS,
+)
+from .history import (
     QuotaSource,
-    parse_line,
-    prune,
-    should_append,
 )
 from .models import (
     DEFAULT_PROVIDER,
-    DEFAULT_REGION,
     MODEL_ID_PATTERN,
     SCHEMA_VERSION,
     CacheError,
@@ -40,10 +35,10 @@ from .models import (
     Settings,
     UsageSnapshot,
     WidgetPreferences,
-    validate_region,
 )
 from .paths import data_directory
 from .plan_profiles import default_account_id, validate_account_id
+from .storage_history import HistoryStorageMixin
 
 logger = logging.getLogger(__name__)
 
@@ -65,8 +60,11 @@ class _UnavailableKeyring:
 
 def _select_keyring_backend() -> tuple[Any, str]:
     if sys.platform == "darwin":
-        from .macos_keychain import AtomicKeyring
-        return AtomicKeyring(), "macOS 钥匙串"
+        try:
+            from .macos_keychain import AtomicKeyring
+            return AtomicKeyring(), "macOS 钥匙串"
+        except Exception as exc:
+            return _UnavailableKeyring(f"macOS 钥匙串不可用：{exc}"), "macOS 钥匙串"
     if sys.platform == "win32":
         try:
             from keyring.backends.Windows import WinVaultKeyring
@@ -86,7 +84,7 @@ def _select_keyring_backend() -> tuple[Any, str]:
     return backend, "系统凭据库"
 
 
-class Storage(MeteredStorageMixin):
+class Storage(HistoryStorageMixin, MeteredStorageMixin):
     def __init__(self, data_dir: Path | None = None, keyring_backend: Any = None):
         self.data_dir = data_dir or DEFAULT_DATA_DIR
         self.config_path = self.data_dir / "config.json"
@@ -101,7 +99,17 @@ class Storage(MeteredStorageMixin):
         self.metered_dir = self.data_dir / "metered"
         self._metered_append_counts: dict[Path, int] = {}
         self._metered_last_prune_size: dict[Path, int] = {}
+        self._init_history_cache()
         self._io_lock = threading.RLock()
+        self._domain_locks: dict[str, threading.RLock] = {
+            "config": self._io_lock,
+            "geometry": threading.RLock(),
+            "snapshots": threading.RLock(),
+            "history": threading.RLock(),
+            "metered": threading.RLock(),
+            "vault": threading.RLock(),
+        }
+        self._domain_locks_guard = threading.Lock()
         # Explicitly select the OS backend: never silently use a plaintext plugin.
         if keyring_backend is None:
             self._keyring, self.credential_store_name = _select_keyring_backend()
@@ -113,8 +121,15 @@ class Storage(MeteredStorageMixin):
                 else "系统凭据库"
             )
 
+    def _lock_for(self, domain: str) -> threading.RLock:
+        lock = self._domain_locks.get(domain)
+        if lock is not None:
+            return lock
+        with self._domain_locks_guard:
+            return self._domain_locks.setdefault(domain, threading.RLock())
+
     def load_window_size(self, name: str) -> tuple[float, float] | None:
-        with self._io_lock:
+        with self._lock_for("geometry"):
             value = (self._read_json(self.geometry_path) or {}).get(name)
         if not isinstance(value, list) or len(value) != 2:
             return None
@@ -123,21 +138,21 @@ class Storage(MeteredStorageMixin):
         return float(value[0]), float(value[1])
 
     def save_window_size(self, name: str, size: tuple[float, float]) -> None:
-        with self._io_lock:
-            values = self._read_json(self.geometry_path) or {}
+        with self._lock_for("geometry"):
+            values = self._read_json(self.geometry_path, strict=True, recover_corrupt=True) or {}
             values[name] = list(size)
             self._write_json(self.geometry_path, values)
 
     def load_appearance(self) -> AppearancePreferences:
-        with self._io_lock:
+        with self._lock_for("config"):
             return AppearancePreferences.from_dict(self._read_json(self.appearance_path))
 
     def save_appearance(self, preferences: AppearancePreferences) -> None:
-        with self._io_lock:
+        with self._lock_for("config"):
             self._write_json(self.appearance_path, preferences.to_dict())
 
     def load_agent_preferences(self) -> AgentPreferences:
-        with self._io_lock:
+        with self._lock_for("config"):
             value = self._read_json(self.agents_path)
         if value is None:
             return AgentPreferences()
@@ -149,14 +164,14 @@ class Storage(MeteredStorageMixin):
             return AgentPreferences()
 
     def save_agent_preferences(self, preferences: AgentPreferences) -> None:
-        with self._io_lock:
+        with self._lock_for("config"):
             self._write_json(
                 self.agents_path,
                 {"schema_version": SCHEMA_VERSION, "agents": preferences.to_dict()},
             )
 
     def load_settings(self) -> Settings:
-        with self._io_lock:
+        with self._lock_for("config"):
             value = self._read_json(self.config_path)
         if value is None:
             return Settings()
@@ -169,14 +184,14 @@ class Storage(MeteredStorageMixin):
             return Settings()
 
     def save_settings(self, settings: Settings) -> None:
-        with self._io_lock:
+        with self._lock_for("config"):
             self._write_json(
                 self.config_path,
                 {"schema_version": SCHEMA_VERSION, "settings": settings.to_dict()},
             )
 
     def load_widget_preferences(self) -> WidgetPreferences:
-        with self._io_lock:
+        with self._lock_for("config"):
             value = self._read_json(self.widget_path)
         if value is None:
             return WidgetPreferences()
@@ -188,7 +203,7 @@ class Storage(MeteredStorageMixin):
             return WidgetPreferences()
 
     def save_widget_preferences(self, preferences: WidgetPreferences) -> None:
-        with self._io_lock:
+        with self._lock_for("config"):
             self._write_json(
                 self.widget_path,
                 {"schema_version": SCHEMA_VERSION, "widget": preferences.to_dict()},
@@ -198,7 +213,7 @@ class Storage(MeteredStorageMixin):
         return self.data_dir / "snapshots" / source.provider / source.region / f"{source.account}.json"
 
     def load_snapshot(self, source: QuotaSource) -> UsageSnapshot | None:
-        with self._io_lock:
+        with self._lock_for("snapshots"):
             value = self._read_json(self.snapshot_path(source))
         if value is None:
             return None
@@ -210,7 +225,7 @@ class Storage(MeteredStorageMixin):
             return None
 
     def save_snapshot(self, snapshot: UsageSnapshot, source: QuotaSource, *, commit=atomic_replace) -> None:
-        with self._io_lock:
+        with self._lock_for("snapshots"):
             self._write_json(self.snapshot_path(source), {
                 "schema_version": SCHEMA_VERSION, "source": asdict(source), "snapshot": snapshot.to_dict(),
             }, commit=commit)
@@ -239,7 +254,7 @@ class Storage(MeteredStorageMixin):
         return {}
 
     def load_plan_snapshots(self, source: QuotaSource) -> dict[str, UsageSnapshot]:
-        with self._io_lock:
+        with self._lock_for("snapshots"):
             return self._decode_plan_snapshots(self._read_json(self.snapshot_path(source)), source)
 
     def save_plan_snapshots(
@@ -254,7 +269,7 @@ class Storage(MeteredStorageMixin):
         if not items:
             return
         path = self.snapshot_path(source)
-        with self._io_lock:
+        with self._lock_for("snapshots"):
             merged = self._decode_plan_snapshots(self._read_json(path), source) if merge else {}
             for snap in items:
                 merged[snap.plan_type] = snap
@@ -271,161 +286,11 @@ class Storage(MeteredStorageMixin):
             )
 
     def clear_snapshot(self, source: QuotaSource) -> None:
-        with self._io_lock:
+        with self._lock_for("snapshots"):
             try:
                 self.snapshot_path(source).unlink(missing_ok=True)
             except OSError as exc:
                 raise CacheError("无法清除旧用量缓存") from exc
-
-    def history_path(self, provider: str, region: str = DEFAULT_REGION) -> Path:
-        get_provider(provider)
-        region = validate_region(provider, region)
-        return self.data_dir / "history" / f"{provider}.{region}.jsonl"
-
-    def _legacy_rows(self, source: QuotaSource) -> list[HistoryEntry]:
-        path = self.data_dir / "history" / f"{source.provider}.jsonl"
-        try:
-            return prune(self._read_history(path, source.account), datetime.now(UTC))
-        except OSError as exc:
-            raise CacheError("无法读取旧版用量历史") from exc
-
-    def _assignment_path(self, source: QuotaSource) -> Path:
-        return self.data_dir / "history" / "assignments" / source.provider / f"{source.account}.json"
-
-    def unassigned_history_count(self, source: QuotaSource) -> int:
-        with self._io_lock:
-            if self._read_json(self._assignment_path(source)):
-                return 0
-            return len(self._legacy_rows(source))
-
-    def assign_legacy_history(self, source: QuotaSource, region: str) -> None:
-        region = validate_region(source.provider, region)
-        with self._io_lock:
-            path = self._assignment_path(source)
-            saved = self._read_json(path)
-            if saved is not None:
-                if saved.get("region") != region:
-                    raise ConfigurationError("这批旧记录已归入其他地域")
-                return
-            if self._legacy_rows(source):
-                self._write_json(path, {"region": region})
-
-    def _include_legacy(self, entries, source):
-        assignment = self._read_json(self._assignment_path(source)) or {}
-        if assignment.get("region") != source.region:
-            return entries
-        combined = dict.fromkeys((*self._legacy_rows(source), *entries))
-        return sorted(combined, key=lambda row: row.queried_at)
-
-    def append_history(self, entry: HistoryEntry, provider: str, *, region: str = DEFAULT_REGION) -> list[HistoryEntry]:
-        """Append one observation and return the retained rows (all accounts).
-
-        Dedupes unchanged values and enforces BOTH retention caps on every
-        call -- the 90-day age cap must not wait for the 10k row cap to
-        trigger, or low-frequency history keeps stale rows forever. The single
-        read serves dedup AND the returned list, so the monitor never parses
-        the file twice per refresh. History is an observation log, not the
-        UI's source of truth: callers treat CacheError here as a warning,
-        never as a refresh failure. Switching provider or account never
-        clears it.
-        """
-        path = self.history_path(provider, region)
-        with self._io_lock:
-            try:
-                entries = self._read_history(path)
-                last = next(
-                    (
-                        item
-                        for item in reversed(entries)
-                        if item.account == entry.account and item.plan_type == entry.plan_type
-                    ),
-                    None,
-                )
-                if should_append(last, entry):
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    with path.open("a+b") as handle:
-                        handle.seek(0, os.SEEK_END)
-                        if handle.tell() > 0:
-                            handle.seek(-1, os.SEEK_END)
-                            if handle.read(1) != b"\n":
-                                # A previous append died mid-row: terminate the torn
-                                # line so the new row never glues onto it.
-                                handle.write(b"\n")
-                        handle.write((entry.to_line() + "\n").encode("utf-8"))
-                        handle.flush()
-                        os.fsync(handle.fileno())
-                    entries.append(entry)
-                # Pass the cap explicitly: prune's default binds at definition
-                # time in history.py and would ignore this module's value.
-                kept = prune(entries, entry.queried_at, max_rows=HISTORY_MAX_ROWS)
-                if len(kept) != len(entries):
-                    self._write_history(path, kept)
-                return self._include_legacy(kept, QuotaSource(provider, region, entry.account))
-            except OSError as exc:
-                raise CacheError(f"无法写入用量历史：{path.name}") from exc
-
-    def load_history(
-        self, provider: str, account: str | None = None, limit: int = 2000, *, region: str = DEFAULT_REGION
-    ) -> list[HistoryEntry]:
-        """Newest observations for a provider, optionally one account only.
-
-        Malformed rows are skipped, never fatal: a torn tail from a crash must
-        not hide the healthy rows before it.
-        """
-        path = self.history_path(provider, region)
-        with self._io_lock:
-            try:
-                entries = self._read_history(path, account)
-            except OSError as exc:
-                raise CacheError(f"无法读取用量历史：{path.name}") from exc
-            if account:
-                entries = self._include_legacy(entries, QuotaSource(provider, region, account))
-            return entries[-limit:] if limit > 0 else []
-
-    def _read_history(self, path: Path, account: str | None = None) -> list[HistoryEntry]:
-        try:
-            # errors="replace": invalid UTF-8 bytes become replacement chars
-            # and parse_line skips that row, instead of poisoning the read.
-            with path.open("r", encoding="utf-8", errors="replace") as handle:
-                lines = handle.readlines()
-        except FileNotFoundError:
-            if path.parent.exists() and not path.parent.is_dir():
-                # A path component is a regular file. POSIX raises
-                # NotADirectoryError here; Windows maps the same fault to
-                # FileNotFoundError, so re-raise to keep the CacheError
-                # contract identical across platforms.
-                raise
-            return []
-        entries = []
-        for line in lines:
-            entry = parse_line(line)
-            if entry is not None and (account is None or entry.account == account):
-                entries.append(entry)
-        return entries
-
-    def _write_history(self, path: Path, entries: list[HistoryEntry]) -> None:
-        # Unique temp name: a fixed ".tmp" would let concurrent writers (or a
-        # crash leftover) clobber or block the rotation rewrite.
-        try:
-            descriptor, temporary_name = tempfile.mkstemp(
-                dir=path.parent, prefix=f"{path.name}.", suffix=".tmp"
-            )
-            temporary = Path(temporary_name)
-            try:
-                with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
-                    for entry in entries:
-                        handle.write(entry.to_line() + "\n")
-                    handle.flush()
-                    os.fsync(handle.fileno())
-                atomic_replace(temporary, path)
-            except BaseException:
-                try:
-                    temporary.unlink(missing_ok=True)
-                except OSError:
-                    pass
-                raise
-        except OSError as exc:
-            raise CacheError(f"无法写入用量历史：{path.name}") from exc
 
     @staticmethod
     def _safe_plan_account_id(account_id: str) -> str:
@@ -435,48 +300,71 @@ class Storage(MeteredStorageMixin):
             raise ConfigurationError(str(exc)) from exc
 
     def _load_scoped_credentials(self, safe_id: str) -> Credentials | None:
-        try:
+        with self._lock_for("vault"):
             if sys.platform == "darwin":
-                pair = self._keyring.get_password(KEYRING_SERVICE, f"plan:{safe_id}:credentials")
+                try:
+                    pair = self._keyring.get_password(KEYRING_SERVICE, f"plan:{safe_id}:credentials")
+                except Exception as exc:
+                    raise ConfigurationError(f"无法读取{self.credential_store_name}") from exc
                 if pair is None:
                     return None
-                record = json.loads(pair)
-                return Credentials(record["ak"], record["sk"])
-            ak = self._keyring.get_password(KEYRING_SERVICE, f"plan:{safe_id}:ak")
-            sk = self._keyring.get_password(KEYRING_SERVICE, f"plan:{safe_id}:sk")
-        except Exception as exc:
-            raise ConfigurationError(f"无法读取{self.credential_store_name}") from exc
+                try:
+                    record = json.loads(pair)
+                    ak = record["ak"]
+                    sk = record["sk"]
+                except (json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+                    raise ConfigurationError(f"{self.credential_store_name}中的凭据格式已损坏") from exc
+                if not ak or not sk:
+                    return None
+                return Credentials(ak, sk)
+            try:
+                ak = self._keyring.get_password(KEYRING_SERVICE, f"plan:{safe_id}:ak")
+                sk = self._keyring.get_password(KEYRING_SERVICE, f"plan:{safe_id}:sk")
+            except Exception as exc:
+                raise ConfigurationError(f"无法读取{self.credential_store_name}") from exc
         if not ak or not sk:
             return None
         return Credentials(access_key_id=ak, secret_access_key=sk)
 
     def _save_scoped_credentials(self, credentials: Credentials, safe_id: str) -> None:
-        try:
-            if sys.platform == "darwin":
-                pair = json.dumps({"ak": credentials.access_key_id, "sk": credentials.secret_access_key})
-                self._keyring.set_password(KEYRING_SERVICE, f"plan:{safe_id}:credentials", pair)
-                return
-            self._keyring.set_password(
-                KEYRING_SERVICE, f"plan:{safe_id}:sk", credentials.secret_access_key
-            )
-            self._keyring.set_password(
-                KEYRING_SERVICE, f"plan:{safe_id}:ak", credentials.access_key_id
-            )
-        except Exception as exc:
-            raise ConfigurationError(f"无法保存到{self.credential_store_name}") from exc
+        with self._lock_for("vault"):
+            try:
+                if sys.platform == "darwin":
+                    pair = json.dumps({"ak": credentials.access_key_id, "sk": credentials.secret_access_key})
+                    self._keyring.set_password(KEYRING_SERVICE, f"plan:{safe_id}:credentials", pair)
+                    return
+                self._keyring.set_password(
+                    KEYRING_SERVICE, f"plan:{safe_id}:sk", credentials.secret_access_key
+                )
+                self._keyring.set_password(
+                    KEYRING_SERVICE, f"plan:{safe_id}:ak", credentials.access_key_id
+                )
+            except Exception as exc:
+                raise ConfigurationError(f"无法保存到{self.credential_store_name}") from exc
 
     def _load_legacy_credentials(self, provider: str) -> Credentials | None:
         ak_name, sk_name = self._credential_entries(provider)
-        try:
+        with self._lock_for("vault"):
             if sys.platform == "darwin":
-                pair = self._keyring.get_password(KEYRING_SERVICE, f"{provider}_credentials")
+                try:
+                    pair = self._keyring.get_password(KEYRING_SERVICE, f"{provider}_credentials")
+                except Exception as exc:
+                    raise ConfigurationError(f"无法读取{self.credential_store_name}") from exc
                 if pair is not None:
-                    record = json.loads(pair)
-                    return Credentials(record["ak"], record["sk"])
-            ak = self._keyring.get_password(KEYRING_SERVICE, ak_name)
-            sk = self._keyring.get_password(KEYRING_SERVICE, sk_name)
-        except Exception as exc:
-            raise ConfigurationError(f"无法读取{self.credential_store_name}") from exc
+                    try:
+                        record = json.loads(pair)
+                        ak = record["ak"]
+                        sk = record["sk"]
+                    except (json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+                        raise ConfigurationError(f"{self.credential_store_name}中的凭据格式已损坏") from exc
+                    if not ak or not sk:
+                        return None
+                    return Credentials(ak, sk)
+            try:
+                ak = self._keyring.get_password(KEYRING_SERVICE, ak_name)
+                sk = self._keyring.get_password(KEYRING_SERVICE, sk_name)
+            except Exception as exc:
+                raise ConfigurationError(f"无法读取{self.credential_store_name}") from exc
         if not ak or not sk:
             return None
         return Credentials(access_key_id=ak, secret_access_key=sk)
@@ -502,14 +390,15 @@ class Storage(MeteredStorageMixin):
     ) -> Credentials | None:
         if get_provider(provider).auth_mode == "local_ls":
             return None
-        if account_id is not None:
-            safe_id = self._safe_plan_account_id(account_id)
-            scoped = self._load_scoped_credentials(safe_id)
-            if scoped is not None:
-                return scoped
-            if safe_id != default_account_id(provider):
-                return None
-        return self._load_legacy_credentials(provider)
+        with self._lock_for("vault"):
+            if account_id is not None:
+                safe_id = self._safe_plan_account_id(account_id)
+                scoped = self._load_scoped_credentials(safe_id)
+                if scoped is not None:
+                    return scoped
+                if safe_id != default_account_id(provider):
+                    return None
+            return self._load_legacy_credentials(provider)
 
     def save_credentials(
         self,
@@ -521,20 +410,21 @@ class Storage(MeteredStorageMixin):
         """Commit a macOS pair as one vault item, with read-only legacy fallback."""
         if get_provider(provider).auth_mode == "local_ls" or credentials is None:
             return
-        if account_id is not None:
-            safe_id = self._safe_plan_account_id(account_id)
-            self._save_scoped_credentials(credentials, safe_id)
-            if safe_id == default_account_id(provider):
-                self._save_legacy_credentials(credentials, provider)
-            return
-        self._save_legacy_credentials(credentials, provider)
-        default_id = default_account_id(provider)
-        try:
-            has_scoped = self._load_scoped_credentials(default_id) is not None
-        except ConfigurationError:
-            has_scoped = False
-        if has_scoped:
-            self._save_scoped_credentials(credentials, default_id)
+        with self._lock_for("vault"):
+            if account_id is not None:
+                safe_id = self._safe_plan_account_id(account_id)
+                self._save_scoped_credentials(credentials, safe_id)
+                if safe_id == default_account_id(provider):
+                    self._save_legacy_credentials(credentials, provider)
+                return
+            self._save_legacy_credentials(credentials, provider)
+            default_id = default_account_id(provider)
+            try:
+                has_scoped = self._load_scoped_credentials(default_id) is not None
+            except ConfigurationError:
+                has_scoped = False
+            if has_scoped:
+                self._save_scoped_credentials(credentials, default_id)
 
     def delete_credentials(
         self,
@@ -546,30 +436,31 @@ class Storage(MeteredStorageMixin):
     ) -> None:
         get_provider(provider)
         safe_id = self._safe_plan_account_id(account_id)
-        deleter = getattr(self._keyring, "delete_password", None)
-        if not callable(deleter):
-            return
-        usernames: list[str] = (
-            [f"plan:{safe_id}:credentials", f"plan:{safe_id}:ak", f"plan:{safe_id}:sk"]
-            if include_scoped
-            else []
-        )
-        if include_legacy and safe_id == default_account_id(provider):
-            ak_name, sk_name = self._credential_entries(provider)
-            if ak_name or sk_name:
-                usernames.append(f"{provider}_credentials")
-            if ak_name:
-                usernames.append(ak_name)
-            if sk_name:
-                usernames.append(sk_name)
-        delete_err = getattr(getattr(keyring, "errors", None), "PasswordDeleteError", None)
-        for username in usernames:
-            try:
-                deleter(KEYRING_SERVICE, username)
-            except Exception as exc:
-                if (delete_err is not None and isinstance(exc, delete_err)) or type(exc).__name__ == "PasswordDeleteError":
-                    continue
-                logger.warning("Failed to delete credential entry %s (%s)", username, type(exc).__name__)
+        with self._lock_for("vault"):
+            deleter = getattr(self._keyring, "delete_password", None)
+            if not callable(deleter):
+                return
+            usernames: list[str] = (
+                [f"plan:{safe_id}:credentials", f"plan:{safe_id}:ak", f"plan:{safe_id}:sk"]
+                if include_scoped
+                else []
+            )
+            if include_legacy and safe_id == default_account_id(provider):
+                ak_name, sk_name = self._credential_entries(provider)
+                if ak_name or sk_name:
+                    usernames.append(f"{provider}_credentials")
+                if ak_name:
+                    usernames.append(ak_name)
+                if sk_name:
+                    usernames.append(sk_name)
+            delete_err = getattr(getattr(keyring, "errors", None), "PasswordDeleteError", None)
+            for username in usernames:
+                try:
+                    deleter(KEYRING_SERVICE, username)
+                except Exception as exc:
+                    if (delete_err is not None and isinstance(exc, delete_err)) or type(exc).__name__ == "PasswordDeleteError":
+                        continue
+                    logger.warning("Failed to delete credential entry %s (%s)", username, type(exc).__name__)
 
     @staticmethod
     def _credential_entries(provider: str) -> tuple[str, str]:
@@ -583,10 +474,11 @@ class Storage(MeteredStorageMixin):
         the model API, and an inference key must never be sent to the OpenAPI.
         """
         username = get_provider(provider).inference_key_username
-        try:
-            value = self._keyring.get_password(KEYRING_SERVICE, username)
-        except Exception as exc:
-            raise ConfigurationError(f"无法读取{self.credential_store_name}") from exc
+        with self._lock_for("vault"):
+            try:
+                value = self._keyring.get_password(KEYRING_SERVICE, username)
+            except Exception as exc:
+                raise ConfigurationError(f"无法读取{self.credential_store_name}") from exc
         return value.strip() if isinstance(value, str) and value.strip() else None
 
     def save_inference_key(self, api_key: str, provider: str = DEFAULT_PROVIDER) -> None:
@@ -594,13 +486,14 @@ class Storage(MeteredStorageMixin):
         secret = api_key.strip()
         if not secret:
             raise ConfigurationError("推理 API Key 不能为空")
-        try:
-            self._keyring.set_password(KEYRING_SERVICE, username, secret)
-        except Exception as exc:
-            raise ConfigurationError(f"无法保存到{self.credential_store_name}") from exc
+        with self._lock_for("vault"):
+            try:
+                self._keyring.set_password(KEYRING_SERVICE, username, secret)
+            except Exception as exc:
+                raise ConfigurationError(f"无法保存到{self.credential_store_name}") from exc
 
     def load_claude_prefs(self, provider: str) -> ClaudeProviderPrefs:
-        with self._io_lock:
+        with self._lock_for("config"):
             value = self._read_json(self.claude_path)
         if value is None:
             return ClaudeProviderPrefs()
@@ -617,8 +510,8 @@ class Storage(MeteredStorageMixin):
 
     def save_claude_prefs(self, prefs: ClaudeProviderPrefs, provider: str) -> None:
         get_provider(provider)  # reject an unknown id before touching the file
-        with self._io_lock:
-            stored = self._read_json(self.claude_path) or {}
+        with self._lock_for("config"):
+            stored = self._read_json(self.claude_path, strict=True, recover_corrupt=True) or {}
             existing = stored.get("providers")
             providers = dict(existing) if isinstance(existing, dict) else {}
             providers[provider] = prefs.to_dict()
@@ -634,7 +527,7 @@ class Storage(MeteredStorageMixin):
         this lives in a plain JSON file. A malformed cache is ignored, never
         repaired by writing: the caller refetches and overwrites it.
         """
-        with self._io_lock:
+        with self._lock_for("config"):
             value = self._read_json(self.models_path)
         if value is None:
             return ()
@@ -662,8 +555,8 @@ class Storage(MeteredStorageMixin):
 
     def save_model_catalog(self, provider: str, ids: tuple[str, ...]) -> None:
         get_provider(provider)  # reject an unknown id before touching the file
-        with self._io_lock:
-            stored = self._read_json(self.models_path) or {}
+        with self._lock_for("config"):
+            stored = self._read_json(self.models_path, strict=True, recover_corrupt=True) or {}
             existing = stored.get("providers")
             providers = dict(existing) if isinstance(existing, dict) else {}
             providers[provider] = {"ids": list(ids)}
@@ -672,19 +565,52 @@ class Storage(MeteredStorageMixin):
                 {"schema_version": SCHEMA_VERSION, "providers": providers},
             )
 
-    def _read_json(self, path: Path) -> dict[str, Any] | None:
+    def _backup_corrupt_json(self, path: Path) -> None:
+        backup = path.with_name(f"{path.name}.bak")
         try:
-            with path.open("r", encoding="utf-8") as handle:
-                value = json.load(handle)
-        except FileNotFoundError:
-            # A missing file is a normal first run, not a fault.
-            return None
-        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
-            # Corrupt is different from missing: say so, instead of silently
-            # resetting whatever this file backs.
-            logger.warning("Could not read %s (%s); treating as absent", path.name, exc)
-            return None
+            path.replace(backup)
+        except OSError:
+            pass
+
+    def _read_json(
+        self, path: Path, *, strict: bool = False, recover_corrupt: bool = False
+    ) -> dict[str, Any] | None:
+        attempts = 5 if sys.platform == "win32" else 1
+        for attempt in range(attempts):
+            try:
+                with path.open("r", encoding="utf-8") as handle:
+                    value = json.load(handle)
+                break
+            except FileNotFoundError:
+                return None
+            except OSError as exc:
+                is_sharing_lock = (
+                    sys.platform == "win32"
+                    and (isinstance(exc, PermissionError) or getattr(exc, "winerror", None) in (5, 32, 33, 1224))
+                )
+                if is_sharing_lock and attempt < attempts - 1:
+                    time.sleep(0.015 * (attempt + 1))
+                    continue
+                if strict:
+                    raise CacheError(f"无法读取本地文件：{path.name}") from exc
+                logger.warning("Could not read %s (%s); treating as absent", path.name, exc)
+                return None
+            except (UnicodeError, json.JSONDecodeError) as exc:
+                if recover_corrupt:
+                    logger.warning("Corrupt JSON in %s (%s); backing up to .bak", path.name, exc)
+                    self._backup_corrupt_json(path)
+                    return {}
+                if strict:
+                    raise CacheError(f"本地文件格式损坏：{path.name}") from exc
+                logger.warning("Could not read %s (%s); treating as absent", path.name, exc)
+                return None
         if not isinstance(value, dict):
+            if recover_corrupt:
+                logger.warning("Unexpected JSON shape in %s; backing up to .bak", path.name)
+                self._backup_corrupt_json(path)
+                return {}
+            if strict:
+                raise CacheError(f"本地文件格式异常：{path.name}")
             logger.warning("Unexpected JSON shape in %s; treating as absent", path.name)
             return None
         return value

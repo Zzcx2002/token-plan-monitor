@@ -183,8 +183,8 @@ def test_agent_island_pulse_updates_dot_without_full_redraw():
 
 
 def test_agent_island_wave_bars_update_coords_without_full_redraw():
-    from token_plan_monitor.ui_tk.agent_island import AgentIslandWindow
     from token_plan_monitor.core.appearance import LIGHT
+    from token_plan_monitor.ui_tk.agent_island import AgentIslandWindow
 
     island = AgentIslandWindow.__new__(AgentIslandWindow)
     island._visible = True

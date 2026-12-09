@@ -52,7 +52,7 @@ METERED_PROVIDERS: tuple[MeteredProviderSpec, ...] = (
         default_currency="CNY",
         default_region="cn-beijing",
         default_upstream_url="https://ark.cn-beijing.volces.com/api/v3",
-        default_anthropic_url="https://ark.cn-beijing.volces.com/api/coding",
+        default_anthropic_url="https://ark.cn-beijing.volces.com/api/compatible",
         official_hosts=("open.volcengineapi.com", "ark.cn-beijing.volces.com"),
         supports_balance=True,
         supports_daily_bill=True,
@@ -205,8 +205,13 @@ def validate_resolved_host(
     host: str,
     *,
     resolver: Callable[..., Any] | None = None,
-) -> None:
-    """Validate that a target upstream hostname does not resolve to local/private IPs."""
+    respect_env_proxy: bool = True,
+) -> list[str]:
+    """Validate that a target upstream hostname does not resolve to local/private IPs.
+
+    Returns the list of validated resolved IP strings (or ``[]`` when an explicit
+    outbound corporate proxy handles DNS). Fails closed on DNS resolution errors.
+    """
     clean = (host or "").strip()
     if _is_forbidden_host(clean):
         raise ConfigurationError("上游 Base URL 不允许指向本机或内网地址")
@@ -214,21 +219,29 @@ def validate_resolved_host(
     # unless NO_PROXY routes this host directly.
     active_resolver = resolver if resolver is not None else socket.getaddrinfo
     if (
-        resolver is None
+        respect_env_proxy
+        and resolver is None
         and any(os.environ.get(var) for var in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"))
         and not urllib.request.proxy_bypass_environment(clean)
     ):
-        return
+        return []
     try:
         infos = active_resolver(clean, 443, type=socket.SOCK_STREAM)
-    except OSError:
-        # Let the HTTP client raise NetworkError on transient/offline DNS failure
-        return
+    except OSError as exc:
+        raise ConfigurationError(f"上游域名 DNS 解析失败：{clean}") from exc
+    resolved_ips: list[str] = []
     for info in infos:
         sockaddr = info[4] if len(info) > 4 else ()
-        addr = sockaddr[0] if sockaddr else ""
-        if addr and _is_forbidden_host(str(addr)):
+        addr = str(sockaddr[0]) if sockaddr else ""
+        if not addr:
+            continue
+        if _is_forbidden_host(addr):
             raise ConfigurationError("上游域名解析指向本机或内网地址")
+        if addr not in resolved_ips:
+            resolved_ips.append(addr)
+    if not resolved_ips:
+        raise ConfigurationError(f"上游域名 DNS 解析无结果：{clean}")
+    return resolved_ips
 
 
 def resolve_account_upstream_url(

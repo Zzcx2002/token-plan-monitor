@@ -7,22 +7,8 @@ if sys.platform != "win32":
     pytest.skip("Windows native effects", allow_module_level=True)
 
 import ctypes
-import gc
 import tkinter as tk
 from types import SimpleNamespace
-
-
-@pytest.fixture(scope="module")
-def tk_root():
-    root = tk.Tk()
-    root.withdraw()
-    yield root
-    gc.collect()
-    try:
-        root.destroy()
-    except tk.TclError:
-        pass
-    gc.collect()
 
 from token_plan_monitor.ui_tk import (
     tk_containers,
@@ -442,6 +428,7 @@ def test_tk_icons_render_exact_sizes_and_transparency():
 
 def test_quota_card_ring_layout_avoids_agent_strip_and_updates_spinner_in_place(tk_root: tk.Tk):
     from datetime import UTC, datetime
+
     from token_plan_monitor.agent.activity import AgentActivitySnapshot, AgentSession
     from token_plan_monitor.core.appearance import LIGHT
     from token_plan_monitor.core.models import MonitorViewState, QuotaWindow, UsageSnapshot

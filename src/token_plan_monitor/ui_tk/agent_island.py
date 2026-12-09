@@ -12,6 +12,7 @@ from PIL import ImageTk
 from ..agent.activity import AgentActivitySnapshot
 from ..agent.presentation import island_headline_info, visible_hud_sessions
 from ..agent.presentation import plan_island_rows as _plan_island_rows  # noqa: F401
+from . import agent_island_controller as _ctrl
 from . import agent_island_renderer as _r
 from . import motion as motion_tk
 from .agent_island_renderer import (
@@ -24,10 +25,9 @@ from .agent_island_snap import (
     SnapEvaluation,
     clamp_island_position,
     evaluate_top_center_snap,
-    resolve_dropped_position,
     resolve_island_position,
 )
-from .popup_menu import FloatingMenu, MenuAction, MenuEntry, MenuSeparator
+from .popup_menu import FloatingMenu
 from .win32_display import dpi_scale, window_work_area, work_area_for_point
 from .win32_effects import apply_window_effects, hide_from_taskbar, install_window_effects, set_rounded_region
 
@@ -531,9 +531,10 @@ class AgentIslandWindow:
 
         self._current_size, self._current_pos = (w, h), (px, py)
         self.window._rounded_radius = radius
-        if w > prev_w or h > prev_h:
-            set_rounded_region(self.window, radius, width=w, height=h, redraw=False)
+        expanded = w > prev_w or h > prev_h
         self._set_window_geometry(f"{w}x{h}+{px}+{py}")
+        if expanded:
+            set_rounded_region(self.window, radius, width=w, height=h, redraw=True)
         self._cancel_after(self.window, "_region_after")
 
         def _apply_region() -> None:
@@ -555,67 +556,17 @@ class AgentIslandWindow:
     def _redraw_expanded(self) -> None:
         _r.draw_expanded_island(self)
 
-    def _on_enter(self, _event: tk.Event) -> None:
-        if self._dragged or FloatingMenu.active() is not None:
-            return
-        self._cancel_after(self.root, "_hover_leave_after")
-        if not self._expanded and self._hover_enter_after is None:
-            self._hover_enter_after = self.root.after(180, self._hover_expand)
+    def _on_enter(self, event: tk.Event) -> None:
+        _ctrl.on_enter(self, event)
 
-    def _on_leave(self, _event: tk.Event) -> None:
-        had_footer = self._hover_action is not None or getattr(self, "_press_action", None) is not None
-        if had_footer:
-            self._hover_action = None
-            self._press_action = None
-            try:
-                if hasattr(self.canvas, "configure"):
-                    self.canvas.configure(cursor="")
-            except tk.TclError:
-                pass
-            if self._expanded:
-                driver = getattr(self, "_footer_driver", None)
-                if driver is not None:
-                    driver.set_pressed(False)
-                    driver.set_hover(False)
-                else:
-                    _r.update_footer_hover(self)
-            else:
-                self._reset_footer_driver()
-        self._cancel_after(self.root, "_hover_enter_after")
-        if not self._dragged and self._expanded and not self._pinned and self._hover_leave_after is None:
-            self._hover_leave_after = self.root.after(260, self._hover_collapse)
+    def _on_leave(self, event: tk.Event) -> None:
+        _ctrl.on_leave(self, event)
 
     def _hit_action(self, x: float, y: float) -> str | None:
         return next((a for a, (x1, y1, x2, y2) in self._action_rects.items() if x1 <= x <= x2 and y1 <= y <= y2), None)
 
     def _on_motion(self, event: tk.Event) -> None:
-        if not self._expanded:
-            if self._hover_action is not None or getattr(self, "_press_action", None) is not None:
-                self._hover_action = None
-                self._press_action = None
-                self._footer_last_action = None
-                self._reset_footer_driver()
-                try:
-                    if hasattr(self.canvas, "configure"):
-                        self.canvas.configure(cursor="")
-                except tk.TclError:
-                    pass
-            return
-        hovered = self._hit_action(event.x, event.y)
-        if hovered != self._hover_action:
-            self._hover_action = hovered
-            self.canvas.configure(cursor="hand2" if hovered else "")
-            driver = getattr(self, "_footer_driver", None)
-            if driver is not None:
-                if hovered is not None:
-                    self._footer_last_action = hovered
-                    if not motion_tk.prefers_reduced_motion():
-                        driver.snap(0.25, 1.0 if getattr(self, "_press_action", None) == hovered else 0.0)
-                    driver.set_hover(True)
-                else:
-                    driver.set_hover(False)
-            else:
-                _r.update_footer_hover(self)
+        _ctrl.on_motion(self, event)
 
     def _hover_expand(self) -> None:
         self._hover_enter_after = None
@@ -628,135 +579,13 @@ class AgentIslandWindow:
             self._set_expanded(False)
 
     def _on_press(self, event: tk.Event) -> None:
-        self._cancel_hover_timers()
-        self._press_snap_target = self._snap_to_pos
-        self._snap_anim.stop()
-        self._snap_from_pos = self._snap_to_pos = None
-        ex, ey = getattr(event, "x", None), getattr(event, "y", None)
-        if self._expanded and ex is not None and ey is not None:
-            hit = self._hit_action(ex, ey)
-            if hit is not None:
-                self._press_action = hit
-                self._hover_action = hit
-                self._footer_last_action = hit
-                driver = getattr(self, "_footer_driver", None)
-                if driver is not None:
-                    driver.set_pressed(True)
-                else:
-                    _r.update_footer_hover(self)
-        self._drag_press = (event.x_root, event.y_root, self.window.winfo_x(), self.window.winfo_y())
-        self._dragged = False
+        _ctrl.on_press(self, event)
 
     def _on_drag(self, event: tk.Event) -> None:
-        if self._drag_press is None:
-            return
-        sx, sy, wx, wy = self._drag_press
-        dx, dy = event.x_root - sx, event.y_root - sy
-        if not self._dragged and abs(dx) + abs(dy) < self.DRAG_THRESHOLD:
-            return
-        if not self._dragged:
-            self._dragged = True
-            self._press_snap_target = None
-            had_footer = (
-                self._hover_action is not None
-                or getattr(self, "_press_action", None) is not None
-            )
-            if had_footer:
-                self._hover_action = None
-                self._press_action = None
-                try:
-                    if hasattr(self.canvas, "configure"):
-                        self.canvas.configure(cursor="")
-                except tk.TclError:
-                    pass
-                driver = getattr(self, "_footer_driver", None)
-                if driver is not None:
-                    driver.set_pressed(False)
-                    driver.set_hover(False)
-                elif self._expanded:
-                    _r.update_footer_hover(self)
-            self._cancel_hover_timers()
-            self._snap_anim.stop()
-            self._snap_from_pos = self._snap_to_pos = None
-        raw_x, raw_y = wx + dx, wy + dy
-        w, h = self._current_size
-        work_area, is_primary = self._work_area_at(round(raw_x + w / 2.0), round(raw_y + h / 2.0))
-        ev = evaluate_top_center_snap(
-            raw_x, raw_y, w, h, self._last_compact_size[0], work_area, self.scale,
-            was_engaged=self._snap_engaged, is_primary=is_primary,
-        )
-        prev_engaged = self._snap_engaged
-        self._snap_engaged, self._snap_strength, self._snap_eval = ev.engaged, ev.strength, ev
-        if ev.engaged:
-            self._snap_indicator_strength = max(0.35, ev.strength)
-        self._anchor_cx = self._anchor_top = None
-        self._current_pos = (ev.display_x, ev.display_y)
-        self._set_window_geometry(f"+{ev.display_x}+{ev.display_y}")
-        if ev.engaged != prev_engaged:
-            self._set_snap_indicator(ev.engaged)
+        _ctrl.on_drag(self, event)
 
     def _on_release(self, event: tk.Event) -> None:
-        was_dragged, snap_ev = self._dragged, self._snap_eval
-        press_snap_target = self._press_snap_target
-        was_snapped = self._snap_engaged and snap_ev is not None and snap_ev.engaged
-        self._drag_press = self._snap_eval = self._press_snap_target = None
-        self._dragged = False
-        if getattr(self, "_press_action", None) is not None:
-            self._press_action = None
-            self._reset_footer_driver()
-        if was_dragged:
-            w, h = self._current_size
-            compact_w, compact_h = self._last_compact_size
-            if was_snapped and snap_ev is not None:
-                start_pos = self._current_pos or (self.window.winfo_x(), self.window.winfo_y())
-                self._snap_indicator_strength = max(0.35, snap_ev.strength)
-                self._snap_engaged, self._snap_strength = False, 0.0
-                save_pos = self._commit_snap_position(snap_ev)
-                self._snap_from_pos, self._snap_to_pos = start_pos, (snap_ev.dock_x, snap_ev.dock_y)
-                self._set_snap_indicator(False)
-                self._glide_to(snap_ev.dock_x, snap_ev.dock_y)
-                self.on_save_position(*save_pos)
-                return
-            self._snap_engaged, self._snap_strength = False, 0.0
-            x, y = self._current_pos if self._current_pos is not None else (self.window.winfo_x(), self.window.winfo_y())
-            work_area, _ = self._work_area_at(round(x + w / 2.0), round(y + h / 2.0))
-            clamped_x, clamped_y, compact_x, anchor_cx, anchor_top = resolve_dropped_position(
-                x, y, w, h, compact_w, compact_h, work_area,
-                centered_anchor=self._expanded or self._morph_from_size is not None,
-            )
-            if anchor_cx is not None:
-                self._anchor_cx, self._anchor_top = anchor_cx, anchor_top
-            self._pos = (compact_x, clamped_y)
-            if (clamped_x, clamped_y) != (x, y):
-                self._glide_to(clamped_x, clamped_y)
-            self.on_save_position(compact_x, clamped_y)
-            return
-
-        if press_snap_target is not None:
-            self._current_pos = press_snap_target
-        if self._expanded:
-            action = self._hit_action(event.x, event.y)
-            self._cancel_hover_timers()
-            self._pinned = False
-            self._set_expanded(False)
-            if action == "details":
-                self._defer_action(self.on_open)()
-            elif action == "settings" and self.on_open_settings is not None:
-                self._defer_action(self.on_open_settings)()
-        else:
-            self._pinned = True
-            self._set_expanded(True)
-
-    def _defer_action(self, callback: Callable[[], None]) -> Callable[[], None]:
-        def dispatch() -> None:
-            def run() -> None:
-                if not self._closed:
-                    callback()
-            try:
-                self.root.after(0, run)
-            except tk.TclError:
-                pass
-        return dispatch
+        _ctrl.on_release(self, event)
 
     def _destroy_context_menu(self) -> None:
         if self._context_menu is not None:
@@ -767,30 +596,4 @@ class AgentIslandWindow:
             self._context_menu = None
 
     def _show_menu(self, event: tk.Event) -> str:
-        if self._closed or self._menu_open:
-            return "break"
-        self._cancel_hover_timers()
-        self._destroy_context_menu()
-        items: list[MenuEntry] = [
-            MenuAction("打开详细用量", self.on_open, icon="details", primary=True),
-            MenuAction("吸附到顶部中央", self.snap_to_top_center, icon="snap"),
-        ]
-        if self.on_open_settings is not None:
-            items.append(MenuAction("Agent 监控设置…", self.on_open_settings, icon="settings"))
-        if self.on_hide is not None:
-            items.append(MenuSeparator())
-            items.append(MenuAction("隐藏悬浮胶囊", self.on_hide, icon="hide", danger=True))
-        menu = FloatingMenu(
-            self.root,
-            colors=self.colors,
-            font_family=self.font_family,
-            items=items,
-            min_width=212,
-        )
-        self._context_menu = menu
-        self._menu_open = True
-        try:
-            menu.popup(event.x_root, event.y_root, align_x="left", align_y="below")
-        finally:
-            self._menu_open = False
-        return "break"
+        return _ctrl.show_menu(self, event)

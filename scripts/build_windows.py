@@ -8,13 +8,18 @@ Artifact names are derived from the package version, so they cannot drift from
 """
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import os
+import platform
+import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import zipfile
+from ctypes import wintypes
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -98,6 +103,10 @@ def build_application() -> Path:
         # Keep the generated spec inside the gitignored build directory.
         "--specpath", str(ROOT / "build"),
         "--exclude-module", "token_plan_monitor.macos",
+        "--exclude-module", "pytest",
+        "--exclude-module", "setuptools",
+        "--exclude-module", "pkg_resources",
+        "--exclude-module", "_distutils_hack",
     ]
     for module in HIDDEN_IMPORTS:
         command += ["--hidden-import", module]
@@ -109,8 +118,28 @@ def build_application() -> Path:
         raise RuntimeError(f"PyInstaller did not produce {exe}")
     if not bundled_icon.is_file():
         raise RuntimeError(f"Missing bundled icon at {bundled_icon}")
+    if (work_app / "_internal" / "setuptools").exists():
+        raise RuntimeError("Excluded package setuptools was bundled into _internal/setuptools")
     print(f"Built {exe}")
     return work_app
+
+
+def _normalize(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", name.lower())
+
+
+# Build/test-time or excluded optional pins that do not ship in the bundle.
+_NON_SHIPPING_PINS = {
+    "altgraph",
+    "colorama",
+    "iniconfig",
+    "pefile",
+    "pluggy",
+    "pygments",
+    "pyinstaller-hooks-contrib",
+    "pytest",
+    "setuptools",
+}
 
 
 def bundle_notices(work_app: Path) -> None:
@@ -124,7 +153,50 @@ def bundle_notices(work_app: Path) -> None:
     missing = [name for name in NOTICE_FILES if not (work_app / name).exists()]
     if missing:
         raise RuntimeError(f"Missing legal resources: {', '.join(missing)}")
-    print("Bundled third-party notices and license texts")
+
+    source_licenses = ROOT / "licenses"
+    bundled = work_app / "licenses"
+    expected = {
+        path.relative_to(source_licenses)
+        for path in source_licenses.rglob("*") if path.is_file()
+    }
+    actual = {
+        path.relative_to(bundled)
+        for path in bundled.rglob("*") if path.is_file()
+    } if bundled.is_dir() else set()
+    missing_licenses = sorted(str(path) for path in expected - actual)
+    if missing_licenses:
+        raise RuntimeError(f"Missing bundled license resources: {', '.join(missing_licenses)}")
+
+    license_names = {_normalize(path.name) for path in expected}
+    uncovered = []
+    for line in (ROOT / "requirements-windows-build.txt").read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "==" not in line:
+            continue
+        package, version = (part.strip() for part in line.split("==", 1))
+        if package.lower() in _NON_SHIPPING_PINS:
+            continue
+        expected_prefix = f"{_normalize(package)}{_normalize(version)}"
+        if not any(
+            name == expected_prefix
+            or (name.startswith(expected_prefix) and not name[len(expected_prefix)].isdigit())
+            for name in license_names
+        ):
+            uncovered.append(f"{package}=={version}")
+    if uncovered:
+        raise RuntimeError(
+            f"Pinned dependencies without an exact-version license file: {', '.join(uncovered)}"
+        )
+
+    interpreter = platform.python_version()
+    if not any(
+        path.name.startswith((f"Python-{interpreter}.", f"Python-{interpreter}-"))
+        or path.stem == f"Python-{interpreter}"
+        for path in expected
+    ):
+        raise RuntimeError(f"No license file for the running Python {interpreter}")
+    print("Bundled and verified third-party notices and license texts")
 
 
 def assert_clean_crt(work_app: Path) -> None:
@@ -156,10 +228,38 @@ def run_self_check(work_app: Path) -> None:
     report.unlink(missing_ok=True)
 
 
+def _check_instance_mutex_free() -> None:
+    """Fail fast if another TokenPlanMonitor process holds the single-instance mutex."""
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenMutexW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
+    kernel32.OpenMutexW.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    synchronize = 0x00100000
+    handle = kernel32.OpenMutexW(synchronize, False, r"Local\TokenPlanMonitor.SingleInstance")
+    if handle:
+        kernel32.CloseHandle(handle)
+        raise RuntimeError(
+            "Another TokenPlanMonitor instance is running and holds Local\\TokenPlanMonitor.SingleInstance"
+        )
+
+
 def probe_tray_launch(work_app: Path) -> None:
     """Launch the real app headless-style: it must stay alive and log cleanly."""
+    _check_instance_mutex_free()
+    for name in ("logs", "data"):
+        if (work_app / name).exists():
+            remove_tree(work_app / name)
     exe = work_app / f"{APP_NAME}.exe"
-    process = subprocess.Popen([str(exe)], cwd=work_app)
+    probe_env = build_environment()
+    probe_env["PYTHONNOUSERSITE"] = "1"
+    probe_home = work_app / ".probe-env"
+    probe_home.mkdir(exist_ok=True)
+    for key in ("APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "USERPROFILE", "HOME"):
+        sub = probe_home / key.lower()
+        sub.mkdir(exist_ok=True)
+        probe_env[key] = str(sub)
+    process = subprocess.Popen([str(exe)], cwd=work_app, env=probe_env)
     try:
         deadline = time.monotonic() + 12
         while time.monotonic() < deadline:
@@ -167,6 +267,10 @@ def probe_tray_launch(work_app: Path) -> None:
             if process.poll() is not None:
                 raise RuntimeError(
                     f"Tray process exited early with code {process.returncode}")
+        fatal_path = work_app / "logs" / "fatal.log"
+        if fatal_path.is_file() and fatal_path.stat().st_size > 0:
+            fatal_text = fatal_path.read_text(encoding="utf-8", errors="replace")
+            raise RuntimeError(f"Non-empty fatal.log in tray probe:\n{fatal_text}")
         log_path = work_app / "logs" / "app.log"
         if not log_path.is_file():
             raise RuntimeError("The tray launch created no log file")
@@ -182,6 +286,7 @@ def probe_tray_launch(work_app: Path) -> None:
         deadline = time.monotonic() + 5
         while process.poll() is None and time.monotonic() < deadline:
             time.sleep(0.2)
+        remove_tree(probe_home)
 
 
 def package(work_app: Path, version: str) -> tuple[Path, Path]:
@@ -190,24 +295,59 @@ def package(work_app: Path, version: str) -> tuple[Path, Path]:
     for name in ("data", "logs"):
         if (work_app / name).exists():
             remove_tree(work_app / name)
-    staged = ROOT / "dist" / f"{APP_NAME}-{version}-win64"
+    dist_dir = ROOT / "dist"
+    staged = dist_dir / f"{APP_NAME}-{version}-win64"
+    zip_path = dist_dir / f"{APP_NAME}-{version}-win64.zip"
+    checksum_path = zip_path.with_suffix(".zip.sha256")
     if staged.exists():
         remove_tree(staged)
     shutil.copytree(work_app, staged)
-    archive_base = ROOT / "dist" / f"{APP_NAME}-{version}-win64"
-    zip_path = Path(shutil.make_archive(str(archive_base), "zip", ROOT / "dist", staged.name))
-    with zipfile.ZipFile(zip_path) as archive:
-        names = archive.namelist()
-        if f"{staged.name}/{APP_NAME}.exe" not in names:
-            raise RuntimeError("The zip is missing the application executable")
-    digest = sha256_file(zip_path)
-    checksum_path = zip_path.with_suffix(".zip.sha256")
-    # Bytes, not text mode: Windows newline translation would make the LF line
-    # ending CRLF and break `sha256sum -c` on the published artifact.
-    checksum_path.write_bytes(f"{digest}  {zip_path.name}\n".encode("ascii"))
-    verified = sha256_file(zip_path)
-    if verified != digest:
-        raise RuntimeError("Checksum verification failed")
+    try:
+        with tempfile.TemporaryDirectory(dir=dist_dir, prefix=".zip-") as directory:
+            work = Path(directory)
+            archive_base = work / staged.name
+            new_zip = Path(shutil.make_archive(str(archive_base), "zip", dist_dir, staged.name))
+            with zipfile.ZipFile(new_zip) as archive:
+                names = archive.namelist()
+                if f"{staged.name}/{APP_NAME}.exe" not in names:
+                    raise RuntimeError("The zip is missing the application executable")
+            digest = sha256_file(new_zip)
+            new_sum = work / checksum_path.name
+            # Bytes, not text mode: Windows newline translation would make the LF line
+            # ending CRLF and break `sha256sum -c` on the published artifact.
+            new_sum.write_bytes(f"{digest}  {zip_path.name}\n".encode("ascii"))
+            if sha256_file(new_zip) != digest:
+                raise RuntimeError("Checksum read-back verification failed")
+            if new_sum.read_bytes().decode("ascii").split()[0] != digest:
+                raise RuntimeError("Checksum file read-back verification failed")
+
+            old_zip, old_sum = work / "previous.zip", work / "previous.sha256"
+            swapped_zip = False
+            swapped_sum = False
+            try:
+                if zip_path.exists():
+                    zip_path.replace(old_zip)
+                if checksum_path.exists():
+                    checksum_path.replace(old_sum)
+                new_zip.replace(zip_path)
+                swapped_zip = True
+                new_sum.replace(checksum_path)
+                swapped_sum = True
+            except OSError:
+                if old_zip.exists():
+                    old_zip.replace(zip_path)
+                elif swapped_zip:
+                    zip_path.unlink(missing_ok=True)
+                if old_sum.exists():
+                    old_sum.replace(checksum_path)
+                elif swapped_sum:
+                    checksum_path.unlink(missing_ok=True)
+                raise
+    finally:
+        if staged.exists():
+            remove_tree(staged)
+    if sha256_file(zip_path) != digest:
+        raise RuntimeError("Post-swap checksum verification failed")
     print(f"Packaged {zip_path}")
     print(f"Wrote {checksum_path} ({digest})")
     return zip_path, checksum_path
@@ -218,6 +358,7 @@ def main() -> None:
         raise SystemExit("Build the Windows package on Windows")
     if sys.version_info[:2] != (3, 13):
         raise SystemExit("Python 3.13 is required for the pinned runtime")
+    _check_instance_mutex_free()
     from token_plan_monitor import __version__
 
     work_app = build_application()

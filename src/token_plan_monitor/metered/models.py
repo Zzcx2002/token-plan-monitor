@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -188,6 +188,10 @@ class OfficialDailyBill:
     def __post_init__(self) -> None:
         if not isinstance(self.date, str) or len(self.date) != 10:
             raise ValueError("OfficialDailyBill date must be YYYY-MM-DD")
+        try:
+            date.fromisoformat(self.date)
+        except ValueError as exc:
+            raise ValueError("OfficialDailyBill date must be YYYY-MM-DD") from exc
         object.__setattr__(self, "actual_cost", parse_decimal(self.actual_cost, field_name="actual_cost"))
         object.__setattr__(self, "original_cost", optional_decimal(self.original_cost))
         object.__setattr__(self, "discount_cost", optional_decimal(self.discount_cost))
@@ -306,3 +310,4 @@ class MeteredViewState:
     live_tokens_per_min: int = 0
     updated_at: datetime | None = None
     fx_config: FxConversionConfig = field(default_factory=FxConversionConfig)
+    is_refreshing: bool = False

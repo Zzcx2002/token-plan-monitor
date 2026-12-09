@@ -14,30 +14,30 @@ from datetime import UTC, datetime
 
 import AppKit as A
 import Foundation as F
+import Quartz
 
 from ..agent.presentation import (
-    PHASE_LABELS,
-    PHASE_TONE_ROLES,
-    SOURCE_LABELS,
     agent_accessibility_summary,
     format_elapsed,
     group_agent_sessions,
     island_headline_info,
-    subagent_display_role,
     visible_hud_sessions,
 )
 from ..agent.presentation import (
     plan_island_rows as _plan_island_rows,
 )
+from ..core.island_snap import clamp_island_position
 from . import motion as M
 from . import theme as T
-from .agent_island_view import AgentIslandPanel, AgentIslandView
-from .agent_widgets import (
-    PhaseIndicatorView,
-    SubagentBadgeView,
-    SubagentBranchRailView,
-    measure_label_size,
+from .agent_island_rows import AgentIslandRowsMixin
+from .agent_island_view import (
+    AgentIslandPanel,
+    AgentIslandView,
+    appkit_to_top_left_work_area,
+    evaluate_appkit_island_drag,
+    resolve_appkit_island_drop,
 )
+from .agent_widgets import PhaseIndicatorView, SubagentBadgeView, measure_label_size
 from .controller_base import UiController
 from .layout import clamp_card
 from .widgets import SECONDARY, FlippedView, button, rect, text_label
@@ -48,9 +48,10 @@ ISLAND_COMPACT_MAX_WIDTH = 332.0
 ISLAND_EXPANDED_WIDTH = 344.0
 ISLAND_TOP_OFFSET = 8.0
 ISLAND_MAX_ROWS = 6
+ISLAND_LEAVE_GRACE_SEC = 0.26
 
 
-class AgentIslandController(UiController):
+class AgentIslandController(UiController, AgentIslandRowsMixin):
     def create_agent_island(self):
         self._island_expanded = False
         self._island_hovered = False
@@ -156,8 +157,13 @@ class AgentIslandController(UiController):
 
         self.island_effect.effectiveAppearance().performAsCurrentDrawingAppearance_(_capture)
         layer = self.island_effect.layer()
-        layer.setBackgroundColor_(captured[0][0])
-        layer.setBorderColor_(captured[0][1])
+        Quartz.CATransaction.begin()
+        Quartz.CATransaction.setDisableActions_(True)
+        try:
+            layer.setBackgroundColor_(captured[0][0])
+            layer.setBorderColor_(captured[0][1])
+        finally:
+            Quartz.CATransaction.commit()
 
     def _island_sessions(self):
         prefs = getattr(self, "agent_preferences", None)
@@ -258,140 +264,6 @@ class AgentIslandController(UiController):
 
         head_x = 30.0
         self.island_headline.setFrame_(rect(head_x, 7.5, max(20.0, right_edge - head_x), 17.0))
-
-    @staticmethod
-    def _island_row_meta(session) -> tuple[str, str, object]:
-        phase_text = PHASE_LABELS.get(session.phase, session.phase)
-        tone_role = PHASE_TONE_ROLES.get(session.phase, "muted")
-        fg = SECONDARY if tone_role == "muted" else T.tone(tone_role)
-        right_lbl_text = format_elapsed(session.started_at) if session.phase in ("running", "waiting_approval") else ""
-        if not right_lbl_text:
-            right_lbl_text = SOURCE_LABELS.get(session.source, "")
-        return phase_text, right_lbl_text, fg
-
-    def _track_row_elapsed(self, lbl, prefix: str, session) -> None:
-        if session.phase in ("running", "waiting_approval") and session.started_at is not None:
-            if not hasattr(self, "_island_row_elapsed_labels"):
-                self._island_row_elapsed_labels = []
-            self._island_row_elapsed_labels.append((lbl, prefix, session.started_at))
-
-    def _render_island_parent_row(self, ry: float, row_w: float, grp, session, *, visible: bool) -> float:
-        phase_text, right_lbl_text, fg = self._island_row_meta(session)
-        row_card = T.surface(
-            self.island_rows_container, 0, ry, row_w, 28.0,
-            fill="well-inset", corner=8, behind=False,
-        )
-        ind = PhaseIndicatorView.alloc().initWithFrame_(rect(8, 7, 14, 14))
-        ind.set_phase(session.phase, visible=visible, animate=False)
-        row_card.addSubview_(ind)
-        self._island_row_indicators.append(ind)
-
-        title_lbl = text_label(row_card, session.label, 27, 5, 118, size=11.5, bold=True)
-        title_lbl.setMaximumNumberOfLines_(1)
-        title_lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
-
-        right_x = 148.0
-        if grp.subagents:
-            sub_badge = SubagentBadgeView.alloc().initWithFrame_(rect(0, 5, 32, 18))
-            bw = sub_badge.set_count(len(grp.subagents), animate=False)
-            title_w = min(118.0, max(40.0, measure_label_size(title_lbl, pad_x=4.0)[0]))
-            title_lbl.setFrame_(rect(27.0, 5.0, title_w, 18.0))
-            badge_x = 27.0 + title_w + 4.0
-            sub_badge.setFrame_(rect(badge_x, 5.0, bw, 18.0))
-            row_card.addSubview_(sub_badge)
-            right_x = badge_x + bw + 6.0
-
-        meta_lbl = text_label(
-            row_card,
-            f"{phase_text}" + (f" · {right_lbl_text}" if right_lbl_text else ""),
-            right_x, 6.0, max(40.0, row_w - right_x - 8.0), size=10.5,
-            color=fg, numeric=True,
-        )
-        meta_lbl.setAlignment_(A.NSTextAlignmentRight)
-        meta_lbl.setMaximumNumberOfLines_(1)
-        self._track_row_elapsed(meta_lbl, phase_text, session)
-        self._island_rows_views.append(row_card)
-        return ry + 32.0
-
-    def _render_island_subagent_row(
-        self, ry: float, row_w: float, session, *,
-        has_more_siblings: bool, visible: bool, animate_delay: float | None,
-    ) -> float:
-        phase_text, right_lbl_text, _ = self._island_row_meta(session)
-        row_wrap = FlippedView.alloc().initWithFrame_(rect(0, ry - 2.0, row_w, 26.0))
-        row_wrap.setWantsLayer_(True)
-        self.island_rows_container.addSubview_(row_wrap)
-
-        rail = SubagentBranchRailView.alloc().initWithFrame_(rect(6.0, 0.0, 16.0, 26.0))
-        rail.configure(has_more_siblings=has_more_siblings, elbow_y=13.0)
-        row_wrap.addSubview_(rail)
-
-        sub_card = T.surface(
-            row_wrap, 22.0, 2.0, row_w - 22.0, 22.0,
-            fill="subagent-tint" if session.phase != "waiting_approval" else "warning-tint",
-            corner=6, behind=False,
-        )
-        ind = PhaseIndicatorView.alloc().initWithFrame_(rect(6, 5, 12, 12))
-        ind.set_phase(session.phase, visible=visible, animate=False, is_subagent=True)
-        sub_card.addSubview_(ind)
-        self._island_row_indicators.append(ind)
-
-        role_badge = SubagentBadgeView.alloc().initWithFrame_(rect(21, 2.5, 80, 17))
-        rw = role_badge.set_role(subagent_display_role(session), max_width=104.0)
-        role_badge.setFrame_(rect(21.0, 2.5, rw, 17.0))
-        sub_card.addSubview_(role_badge)
-
-        detail_part = session.detail if (session.detail and session.detail != phase_text) else phase_text
-        right_txt = f"{detail_part} · {right_lbl_text}" if right_lbl_text else detail_part
-        mx = 21.0 + rw + 6.0
-        meta_lbl = text_label(
-            sub_card, right_txt, mx, 3.5, max(36.0, sub_card.frame().size.width - mx - 6.0),
-            size=10.0,
-            color=T.tone("warning") if session.phase == "waiting_approval" else SECONDARY,
-            numeric=True,
-        )
-        meta_lbl.setAlignment_(A.NSTextAlignmentRight)
-        meta_lbl.setMaximumNumberOfLines_(1)
-        meta_lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
-        self._track_row_elapsed(meta_lbl, detail_part, session)
-
-        if animate_delay is not None:
-            M.animate_branch_row_enter(row_wrap.layer(), rail._rail_layer, delay=animate_delay)
-
-        self._island_rows_views.append(row_wrap)
-        return ry + 26.0
-
-    def _render_island_orphan_row(self, ry: float, row_w: float, session, *, visible: bool) -> float:
-        phase_text, right_lbl_text, fg = self._island_row_meta(session)
-        row_card = T.surface(
-            self.island_rows_container, 0, ry, row_w, 28.0,
-            fill="subagent-tint" if session.phase != "waiting_approval" else "warning-tint",
-            corner=8, behind=False,
-        )
-        ind = PhaseIndicatorView.alloc().initWithFrame_(rect(8, 7, 14, 14))
-        ind.set_phase(session.phase, visible=visible, animate=False, is_subagent=True)
-        row_card.addSubview_(ind)
-        self._island_row_indicators.append(ind)
-
-        title_lbl = text_label(
-            row_card, f"{session.label} ↳ {subagent_display_role(session)}",
-            27, 5, 146, size=11.0, bold=True,
-            color=T.tone("warning") if session.phase == "waiting_approval" else T.tone("subagent"),
-        )
-        title_lbl.setMaximumNumberOfLines_(1)
-        title_lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
-
-        meta_lbl = text_label(
-            row_card,
-            f"{phase_text}" + (f" · {right_lbl_text}" if right_lbl_text else ""),
-            174.0, 6.0, max(40.0, row_w - 182.0), size=10.5,
-            color=fg, numeric=True,
-        )
-        meta_lbl.setAlignment_(A.NSTextAlignmentRight)
-        meta_lbl.setMaximumNumberOfLines_(1)
-        self._track_row_elapsed(meta_lbl, phase_text, session)
-        self._island_rows_views.append(row_card)
-        return ry + 32.0
 
     def _layout_island_contents(self, width: float, height: float, sessions, *, visible: bool | None = None):
         snap = getattr(self, "agent_snapshot", None)
@@ -561,11 +433,11 @@ class AgentIslandController(UiController):
                     )
         else:
             self._island_hovered = False
+            self._island_pinned = False
             self._cancel_island_hover_timer()
             self._last_island_subagent_count = 0
             if hasattr(self, "island_indicator"):
                 self.island_indicator.set_phase("none", visible=False)
-            self._clear_island_rows()
             if was_visible:
                 if animate and getattr(self, "_live_ui", False) and not M.prefers_reduced_motion():
                     token = self._island_fade_token + 1
@@ -574,17 +446,34 @@ class AgentIslandController(UiController):
                     def _done():
                         if self._island_fade_token == token:
                             self.agent_island.orderOut_(None)
+                            self._clear_island_rows()
 
                     M.fade_out_window(self.agent_island, duration=M.DUR_EXIT, on_complete=_done)
                 else:
                     M.cancel_window_fade(self.agent_island)
                     self.agent_island.orderOut_(None)
+                    self._clear_island_rows()
+            else:
+                self._clear_island_rows()
 
-    def toggle_agent_island_expanded(self, expanded: bool | None = None):
+    def toggle_agent_island_expanded(self, expanded: bool | None = None, *, from_click: bool = False):
         sessions = self._island_sessions()
         if not sessions:
             return
-        next_state = (not self._island_expanded) if expanded is None else bool(expanded)
+        if from_click:
+            if not self._island_expanded:
+                self._island_pinned = True
+                next_state = True
+            elif not getattr(self, "_island_pinned", False):
+                self._island_pinned = True
+                return
+            else:
+                self._island_pinned = False
+                next_state = False
+        else:
+            next_state = (not self._island_expanded) if expanded is None else bool(expanded)
+            if not next_state:
+                self._island_pinned = False
         if next_state == self._island_expanded:
             return
         self._island_expanded = next_state
@@ -611,30 +500,103 @@ class AgentIslandController(UiController):
     def _on_island_mouse_exited(self):
         self._island_hovered = False
         self._cancel_island_hover_timer()
-        if self._island_expanded:
+        if self._island_expanded and not getattr(self, "_island_pinned", False):
+            if getattr(self, "_live_ui", False):
+                self._island_leave_timer = F.NSTimer.scheduledTimerWithTimeInterval_repeats_block_(
+                    ISLAND_LEAVE_GRACE_SEC, False, lambda _t: self._collapse_if_unpinned(),
+                )
+            else:
+                self.toggle_agent_island_expanded(False)
+
+    def _collapse_if_unpinned(self):
+        self._island_leave_timer = None
+        if not self._island_hovered and not getattr(self, "_island_pinned", False) and self._island_expanded:
             self.toggle_agent_island_expanded(False)
 
     def _cancel_island_hover_timer(self):
-        timer = getattr(self, "_island_hover_timer", None)
-        if timer is not None:
-            timer.invalidate()
-            self._island_hover_timer = None
+        for attr in ("_island_hover_timer", "_island_leave_timer"):
+            timer = getattr(self, attr, None)
+            if timer is not None:
+                timer.invalidate()
+                setattr(self, attr, None)
+
+    def _island_screen_metrics(self):
+        screens = A.NSScreen.screens()
+        if not screens:
+            return None, 0.0
+        primary = screens[0].frame()
+        primary_top = float(primary.origin.y + primary.size.height)
+        win_screen = self.agent_island.screen() if self.agent_island is not None else None
+        main = win_screen or A.NSScreen.mainScreen() or screens[0]
+        vis = main.visibleFrame()
+        return (float(vis.origin.x), float(vis.origin.y), float(vis.size.width), float(vis.size.height)), primary_top
+
+    def _on_island_drag(self, raw_x: float, raw_appkit_y: float):
+        if self.agent_island is None:
+            return
+        vis_rect, primary_top = self._island_screen_metrics()
+        if vis_rect is None:
+            self.agent_island.setFrameOrigin_(F.NSMakePoint(raw_x, raw_appkit_y))
+            return
+        frame = self.agent_island.frame()
+        compact_w = getattr(self, "_last_compact_width", ISLAND_COMPACT_MIN_WIDTH)
+        ev, dx, dy = evaluate_appkit_island_drag(
+            raw_x, raw_appkit_y, frame.size.width, frame.size.height, compact_w,
+            vis_rect, primary_top, was_engaged=getattr(self, "_island_snap_engaged", False),
+        )
+        self._island_snap_engaged = ev.engaged
+        self.agent_island.setFrameOrigin_(F.NSMakePoint(dx, dy))
+
+    def snap_island_to_top_center(self):
+        self._island_snap_engaged = False
+        self.agent_preferences = replace(self.agent_preferences, island_x=None, island_y=None)
+        try:
+            self.storage.save_agent_preferences(self.agent_preferences)
+        except Exception:
+            pass
+        if self.agent_island is not None:
+            frame = self.agent_island.frame()
+            vis_rect, primary_top = self._island_screen_metrics()
+            if vis_rect is not None:
+                work_area = appkit_to_top_left_work_area(*vis_rect, primary_top)
+                dock_x, dock_top_y = clamp_island_position(
+                    round(vis_rect[0] + (vis_rect[2] - frame.size.width) / 2.0),
+                    work_area[1] + round(ISLAND_TOP_OFFSET),
+                    round(frame.size.width), round(frame.size.height), work_area,
+                )
+                target = rect(dock_x, round(primary_top - dock_top_y - frame.size.height),
+                              frame.size.width, frame.size.height)
+                if getattr(self, "_live_ui", False) and not M.prefers_reduced_motion():
+                    self.agent_island.setFrame_display_animate_(target, True, True)
+                else:
+                    self.agent_island.setFrame_display_(target, True)
 
     def save_island_position(self):
         if self.agent_island is None:
             return
         frame = self.agent_island.frame()
         compact_w = getattr(self, "_last_compact_width", ISLAND_COMPACT_MIN_WIDTH)
-        if getattr(self, "_island_expanded", False) or frame.size.height > ISLAND_COMPACT_HEIGHT + 1.0:
-            compact_x = round(frame.origin.x + (frame.size.width - compact_w) / 2.0)
-            compact_y = round(frame.origin.y + frame.size.height - ISLAND_COMPACT_HEIGHT)
+        centered = bool(getattr(self, "_island_expanded", False) or frame.size.height > ISLAND_COMPACT_HEIGHT + 1.0)
+        engaged = bool(getattr(self, "_island_snap_engaged", False))
+        self._island_snap_engaged = False
+        vis_rect, primary_top = self._island_screen_metrics()
+        if vis_rect is not None:
+            pref_x, pref_y, win_x, win_y = resolve_appkit_island_drop(
+                frame.origin.x, frame.origin.y, frame.size.width, frame.size.height,
+                compact_w, ISLAND_COMPACT_HEIGHT, vis_rect, primary_top,
+                engaged=engaged, centered_anchor=centered,
+            )
+            self.agent_island.setFrameOrigin_(F.NSMakePoint(win_x, win_y))
+        elif centered:
+            pref_x = round(frame.origin.x + (frame.size.width - compact_w) / 2.0)
+            pref_y = round(frame.origin.y + frame.size.height - ISLAND_COMPACT_HEIGHT)
         else:
-            compact_x = round(frame.origin.x)
-            compact_y = round(frame.origin.y)
+            pref_x = round(frame.origin.x)
+            pref_y = round(frame.origin.y)
         self.agent_preferences = replace(
             self.agent_preferences,
-            island_x=compact_x,
-            island_y=compact_y,
+            island_x=pref_x,
+            island_y=pref_y,
         )
         try:
             self.storage.save_agent_preferences(self.agent_preferences)

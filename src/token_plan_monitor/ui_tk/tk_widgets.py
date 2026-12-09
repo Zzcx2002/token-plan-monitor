@@ -12,6 +12,7 @@ from ..core.appearance import installed_numeric_font
 from . import motion as motion_tk
 from .tk_icons import dot_image
 from .tk_surfaces import (
+    cached_font_families,
     mix_color,
     pill_photo,
     progress_bar_image,
@@ -51,6 +52,8 @@ class QuotaRing(tk.Canvas):
         self._unit_color: str | None = None
         self._value_font = value_font
         self._unit_font = unit_font
+        self._fit_value_font: tkfont.Font | None = None
+        self._fit_unit_font: tkfont.Font | None = None
         self._value_item: int | None = None
         self._unit_item: int | None = None
         self._has_value = False
@@ -61,7 +64,7 @@ class QuotaRing(tk.Canvas):
 
     def _ensure_value_fonts(self) -> tuple[tkfont.Font, tkfont.Font]:
         if self._value_font is None or self._unit_font is None:
-            numeric = installed_numeric_font(tkfont.families(self))
+            numeric = installed_numeric_font(cached_font_families(self))
             v_px = max(10, round(self.diameter * 0.22))
             u_px = max(8, round(self.diameter * 0.145))
             self._value_font = tkfont.Font(root=self, family=numeric, size=-v_px, weight="bold")
@@ -97,14 +100,33 @@ class QuotaRing(tk.Canvas):
         self._unit_item = None
         if not self._value_text or not self._value_color:
             return
-        num_font, unit_font = self._ensure_value_fonts()
+        base_num_font, base_unit_font = self._ensure_value_fonts()
         text = self._value_text
         number, unit = (text[:-1], "%") if text.endswith("%") else (text, "")
         budget = max(16.0, self.diameter - 2 * (self.stroke + max(4.0, self.diameter * 0.08)))
-        while num_font.measure(number) + unit_font.measure(unit) > budget and num_font.cget("size") < -7:
-            num_font.configure(size=num_font.cget("size") + 1)
-            if unit_font.cget("size") < -6:
-                unit_font.configure(size=unit_font.cget("size") + 1)
+        num_font, unit_font = base_num_font, base_unit_font
+        if base_num_font.measure(number) + base_unit_font.measure(unit) > budget:
+            if self._fit_value_font is None or self._fit_unit_font is None:
+                self._fit_value_font = tkfont.Font(
+                    root=self,
+                    family=base_num_font.actual("family"),
+                    size=base_num_font.cget("size"),
+                    weight="bold",
+                )
+                self._fit_unit_font = tkfont.Font(
+                    root=self,
+                    family=base_unit_font.actual("family"),
+                    size=base_unit_font.cget("size"),
+                    weight="bold",
+                )
+            else:
+                self._fit_value_font.configure(size=base_num_font.cget("size"))
+                self._fit_unit_font.configure(size=base_unit_font.cget("size"))
+            num_font, unit_font = self._fit_value_font, self._fit_unit_font
+            while num_font.measure(number) + unit_font.measure(unit) > budget and num_font.cget("size") < -7:
+                num_font.configure(size=num_font.cget("size") + 1)
+                if unit_font.cget("size") < -6:
+                    unit_font.configure(size=unit_font.cget("size") + 1)
         cx = self.diameter / 2.0
         cy = self.diameter / 2.0
         baseline = cy + num_font.metrics("ascent") - num_font.metrics("linespace") / 2.0
@@ -292,10 +314,32 @@ class RoundedProgress(tk.Canvas):
         self._image_item: int | None = None
         self._key = None
         self._has_value = False
+        self._configure_after: str | None = None
         self._animator = motion_tk.ValueAnimator(
             self, self._on_anim_frame, duration_ms=motion_tk.DUR_DATA, easing=motion_tk.ease_enter
         )
-        self.bind("<Configure>",lambda event:self._redraw())
+        self.bind("<Configure>", self._schedule_configure_redraw)
+        self.bind("<Destroy>", self._on_progress_destroy, add=True)
+
+    def _on_progress_destroy(self, event: tk.Event) -> None:
+        if event.widget is self and self._configure_after is not None:
+            try:
+                self.after_cancel(self._configure_after)
+            except tk.TclError:
+                pass
+            self._configure_after = None
+
+    def _schedule_configure_redraw(self, _event: tk.Event) -> None:
+        if self._configure_after is not None:
+            try:
+                self.after_cancel(self._configure_after)
+            except tk.TclError:
+                pass
+        self._configure_after = self.after(16, self._flush_configure_redraw)
+
+    def _flush_configure_redraw(self) -> None:
+        self._configure_after = None
+        self._redraw()
 
     def _on_anim_frame(self, val: float) -> None:
         clamped = min(100.0, max(0.0, val))
@@ -414,6 +458,8 @@ class StatusPill(tk.Canvas):
         return tint, dot, fg
 
     def set_status(self, text: str, tone_role: str = "ok") -> None:
+        if text == self._text and tone_role == self._tone and self._bg_photo is not None:
+            return
         self._text = text
         self._tone = tone_role
         self._draw()

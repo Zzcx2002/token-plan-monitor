@@ -31,7 +31,7 @@
 
 > **The app interface is currently Chinese-only.** There is no English localization yet, so the Chinese terms quoted throughout this document are exactly what you will see on screen. They are all collected in the [glossary](#glossary-of-on-screen-chinese) below. The English product site and this README do not change the in-app language.
 
-Two providers today: **Volcengine Ark (火山方舟)** — Agent Plan / Coding Plan, and **Alibaba Cloud Model Studio (阿里云百炼)** — Token Plan (Individual) / Coding Plan.
+Two cloud plan providers today: **Volcengine Ark (火山方舟)** — Agent Plan / Coding Plan, and **Alibaba Cloud Model Studio (阿里云百炼)** — Token Plan (Individual) / Coding Plan, alongside **local Antigravity 2.0** quota tracking, **metered API dual-track monitoring** (local proxy metering + log/billing reconciliation), and **Agent Island** local AI Agent / subagent activity detection. Multi-plan setups are supported.
 
 ## Quick download
 
@@ -63,7 +63,8 @@ Full install steps, SHA-256 checksums and Gatekeeper / SmartScreen first-launch 
 
 **Does**:
 
-- **Capacity at a glance**: queries the official APIs on a schedule (every 15 minutes by default, configurable 5–1440 minutes); hover for a summary and click for the remaining percentage, progress bar and reset time of each window; keeps a draggable, resizable card on your desktop. Absolute amounts are shown when the provider reports them (AFP for Volcengine Ark Agent Plan, quota units for Model Studio Coding Plan).
+- **Multi-plan capacity & metered dual-track**: queries official APIs on a schedule (every 15 minutes by default, configurable 5–1440 minutes); supports multiple Volcengine Ark / Model Studio plans plus local Antigravity 2.0 quota tracking, and metered API tracking via local proxy metering and log/billing reconciliation. Hover for a summary and click for remaining percentages, progress bars, and reset times; keeps a draggable, resizable card on your desktop (with adaptive HUD rings and Bento grids on macOS).
+- **Agent Island & subagent visibility**: detects local AI Agent and subagent activity in real time and surfaces active sessions in a compact floating indicator.
 - **Local history and early alerts**: every successful query is appended to local history, which powers consumption-rate and exhaustion-time estimates; one system notification (macOS Notification Center / Windows tray toast) is sent when any window's remaining drops below a configurable threshold (default 10%), re-arming after a reset or recovery. A failed query keeps the last successful result and labels it as stale. Every trend and exhaustion time is explicitly an estimate based on local records.
 - **Optional Claude Code hookup**: pick a provider and model, review an itemized change list, then merge the settings into your local Claude Code config with a timestamped backup. The write leaves a plaintext inference key in that config — see [Claude Code hookup](#claude-code-hookup) for the full costs and file-permission details.
 
@@ -165,7 +166,7 @@ py -3.13 -m venv .venv
 .venv\Scripts\pythonw.exe -m token_plan_monitor
 ```
 
-After installing dependencies, run the shortcut script once. It creates one "火山方舟用量监控" (Volcengine Ark usage monitor) shortcut on the Desktop and one in the current user's Start Menu, so you can launch by double-clicking without a console window flashing. Re-run it if you move the project or recreate `.venv`:
+After installing dependencies, run the shortcut script once. It creates one "Token Plan Monitor" shortcut on the Desktop and one in the current user's Start Menu, so you can launch by double-clicking without a console window flashing. Re-run it if you move the project or recreate `.venv`:
 
 ```bat
 powershell -NoProfile -File .\scripts\New-AppShortcuts.ps1
@@ -345,7 +346,9 @@ Switching providers never reads or overwrites the other provider's credentials, 
 
 ## Privacy and security boundaries
 
-- Only fixed official HTTPS endpoints are contacted (Volcengine OpenAPI, Alibaba Cloud Model Studio and the Bailian console gateway). No custom scripts, no arbitrary request URLs, no telemetry.
+- Only fixed official HTTPS endpoints (Volcengine OpenAPI, Alibaba Cloud Model Studio and the Bailian console gateway, DeepSeek, Xiaomi MiMo) and user-configured OpenAI-compatible HTTPS endpoints are contacted. No custom scripts, no telemetry.
+- **Local Antigravity monitoring**: queries only the local `127.0.0.1` loopback port of the running Antigravity Language Server or incrementally reads `PLANNER_RESPONSE` token counts from `~/.gemini/antigravity/brain`; it **never** reads Google OAuth credentials, **never** contacts `cloudcode-pa.googleapis.com`, and never reads or stores prompts or code.
+- **Local metered proxy**: the optional metered forwarding proxy binds only to `127.0.0.1` loopback, recording only request and token-count metadata without storing prompts or code.
 - Secrets go only into the OS credential store — never into config files, caches or logs. The Model Studio console access token is memory-only.
 - Usage data is displayed and cached locally only; nothing is uploaded to any third party. History files contain only the percentages/amounts the API reported and a one-way fingerprint of the AccessKey ID (first 12 hex chars of sha256) — no Secret, no inference key, nothing credential-recoverable.
 - The app needs no write access for reading usage — the one exception is the Claude Code write, which happens only when you click it.

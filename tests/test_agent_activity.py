@@ -900,3 +900,117 @@ def test_merge_hook_sessions_collision_prefers_fresher_and_updates_hook_indexes(
     assert by_source["hook"].started_at == t0
     assert "session_log" in by_source
     assert by_source["session_log"].phase == "running"
+
+
+def test_concurrent_sessions_not_suppressed_by_other_pid_hook():
+    prefs = AgentPreferences()
+    t0 = _dt(0)
+    hook_a = AgentSession(
+        "claude_code", "Claude Code", "running", "hook", "hook:claude_code:sess-A",
+        "执行 Bash", t0, t0, pid=1001,
+    )
+    proc_b = AgentSession(
+        "claude_code", "Claude Code", "running", "process_active", "proc:claude_code:2002",
+        "进程活跃", t0, t0, pid=2002,
+    )
+    snap = merge_agent_signals([hook_a], [proc_b], prefs, None, t0)
+    keys = {s.session_key for s in snap.sessions}
+    assert keys == {"hook:claude_code:sess-A", "proc:claude_code:2002"}
+
+
+def test_notification_cooldown_scoped_by_session_key_and_correlates_promotion():
+    prefs = AgentPreferences(notify_on_approval=True, notify_on_complete=True, notify_cooldown_seconds=30)
+    t0 = _dt(0)
+    s1 = AgentSession("claude_code", "Claude Code", "waiting_approval", "hook", "hook:claude_code:s1", "确认", t0, t0)
+    s2 = AgentSession("claude_code", "Claude Code", "waiting_approval", "hook", "hook:claude_code:s2", "确认", t0, t0)
+
+    events, cooldowns = evaluate_agent_notifications(
+        None, AgentActivitySnapshot(sessions=(s1, s2), observed_at=t0), prefs, {}, t0
+    )
+    assert len(events) == 2
+
+    # Promote s1 to subagent while still waiting_approval -> must NOT emit duplicate notification
+    s1_promoted = AgentSession(
+        "antigravity", "Antigravity", "waiting_approval", "hook",
+        "hook:antigravity:parent:sub:conv-1", "确认", t0, t0,
+        is_subagent=True, parent_session_id="parent", subagent_id="conv-1",
+    )
+    s1_prev = AgentSession(
+        "antigravity", "Antigravity", "waiting_approval", "hook",
+        "hook:antigravity:conv-1", "确认", t0, t0,
+    )
+    dup_events, cooldowns = evaluate_agent_notifications(
+        AgentActivitySnapshot(sessions=(s1_prev,), observed_at=t0),
+        AgentActivitySnapshot(sessions=(s1_promoted,), observed_at=_dt(2)),
+        prefs,
+        cooldowns,
+        _dt(2),
+    )
+    assert dup_events == []
+
+    # Expired and negative-delta cooldowns are pruned
+    _, pruned = evaluate_agent_notifications(
+        None,
+        AgentActivitySnapshot(sessions=(), observed_at=_dt(60)),
+        prefs,
+        {("hook:claude_code:s1", "agent_waiting_approval"): t0, ("future", "agent_completed"): _dt(120)},
+        _dt(60),
+    )
+    assert pruned == {}
+
+
+def test_agent_monitor_captures_sampled_at_before_sampling_and_sanitizes_ids(tmp_path):
+    from token_plan_monitor.agent.monitor import AgentActivityMonitor
+    from token_plan_monitor.core import process_utils
+    from token_plan_monitor.core.storage import Storage
+
+    ticks = iter([_dt(10), _dt(15), _dt(20)])
+    sample_times: list[datetime] = []
+
+    def fake_sampler():
+        sample_times.append(_dt(15))
+        return []
+
+    mon = AgentActivityMonitor(
+        Storage(tmp_path),
+        clock=lambda: next(ticks),
+        process_sampler=fake_sampler,
+        state_dir=tmp_path / "agent-state",
+    )
+    mon.poll_once()
+    assert mon._last_alive_pids_sampled_at == _dt(15)
+    assert sample_times == [_dt(15)]
+
+    # AgentSession sanitizes parent_session_id and subagent_id with sanitize_id (no ellipsis on truncation)
+    long_id = "x" * 80
+    sess = AgentSession(
+        "claude_code",
+        "Claude Code",
+        "running",
+        "hook",
+        "hook:claude_code:s1",
+        "run",
+        _dt(0),
+        _dt(0),
+        is_subagent=True,
+        parent_session_id=f"parent\n{long_id}",
+        subagent_id=f"sub\t{long_id}",
+    )
+    assert "\n" not in (sess.parent_session_id or "")
+    assert "…" not in (sess.parent_session_id or "")
+    assert len(sess.parent_session_id or "") == 64
+    assert "\t" not in (sess.subagent_id or "")
+    assert "…" not in (sess.subagent_id or "")
+    assert len(sess.subagent_id or "") == 64
+
+    # _WIN_CMDLINE_CACHE eviction cap
+    with process_utils._WIN_CMDLINE_LOCK:
+        process_utils._WIN_CMDLINE_CACHE.clear()
+        for idx in range(process_utils._MAX_WIN_CMDLINE_CACHE + 25):
+            if len(process_utils._WIN_CMDLINE_CACHE) >= process_utils._MAX_WIN_CMDLINE_CACHE:
+                oldest = next(iter(process_utils._WIN_CMDLINE_CACHE))
+                process_utils._WIN_CMDLINE_CACHE.pop(oldest, None)
+            process_utils._WIN_CMDLINE_CACHE[idx] = (1, f"cmd-{idx}")
+        assert len(process_utils._WIN_CMDLINE_CACHE) == process_utils._MAX_WIN_CMDLINE_CACHE
+        assert 0 not in process_utils._WIN_CMDLINE_CACHE
+        process_utils._WIN_CMDLINE_CACHE.clear()

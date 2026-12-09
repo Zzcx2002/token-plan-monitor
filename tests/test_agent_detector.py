@@ -308,3 +308,63 @@ def test_decode_unicode_string_buffer_bounds_and_embedded_nul():
     # Buffer smaller than _UNICODE_STRING rejected
     small = ctypes.create_string_buffer(max(1, header_size - 1))
     assert _decode_unicode_string_buffer(small, len(small)) is None
+
+
+def test_node_parent_cli_does_not_suppress_explicit_subagent_and_deep_chain():
+    tracker = ProcessActivityTracker()
+    prefs = AgentPreferences()
+    t0 = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
+    t1 = t0 + timedelta(seconds=2)
+
+    samples = [
+        ProcessSample(100, 1, 10.0, "node", "node /usr/local/bin/claude"),
+        ProcessSample(101, 100, 0.2, "bash", "bash -c env"),
+        ProcessSample(102, 101, 0.2, "env", "env FOO=1"),
+        ProcessSample(103, 102, 0.2, "sh", "sh -c claude"),
+        ProcessSample(104, 103, 0.2, "env", "env BAR=1"),
+        ProcessSample(105, 104, 12.0, "claude", "claude -p summarize"),
+    ]
+    tracker.evaluate(samples, prefs, t0)
+    sessions, _ = tracker.evaluate(samples, prefs, t1)
+    by_pid = {s.pid: s for s in sessions}
+    assert 100 in by_pid and by_pid[100].is_subagent is False
+    assert 105 in by_pid and by_pid[105].is_subagent is True
+    assert by_pid[105].parent_session_id == "pid:100"
+
+
+def test_custom_interpreter_pattern_uses_tokenized_basename_and_candidate_exes():
+    from token_plan_monitor.agent.detector import candidate_exes_for
+
+    specs = parse_custom_patterns("ai, my_bot")
+    prefs = AgentPreferences(custom_agents=specs)
+    candidates = candidate_exes_for(prefs)
+    assert "ai" in candidates and "my_bot" in candidates
+
+    false_pos = ProcessSample(10, 1, 15.0, "python", "python train_daily.py")
+    assert match_process(false_pos, (), specs) is None
+
+    true_pos = ProcessSample(11, 1, 15.0, "python", "python /opt/scripts/my_bot.py --run")
+    matched = match_process(true_pos, (), specs)
+    assert matched is not None and matched[0] == "custom:my_bot"
+
+
+def test_antigravity_matches_any_language_server_suffix():
+    sample = ProcessSample(
+        200,
+        1,
+        8.0,
+        "language_server_windows_arm64.exe",
+        r"C:\Antigravity\language_server_windows_arm64.exe --standalone --override_ide_name antigravity",
+    )
+    matched = match_process(sample, AGENT_CATALOG, ())
+    assert matched is not None and matched[0] == "antigravity"
+
+
+def test_windows_cpu_estimator_resets_on_pid_reuse():
+    from token_plan_monitor.core.process_utils import WindowsCpuEstimator
+
+    est = WindowsCpuEstimator()
+    assert est.update(42, 1_000_000, 10.0, creation_time_100ns=100) == 0.0
+    assert est.update(42, 6_000_000, 11.0, creation_time_100ns=100) > 0.0
+    # Same PID but different creation_time_100ns -> PID reused, must reset baseline to 0.0
+    assert est.update(42, 12_000_000, 12.0, creation_time_100ns=200) == 0.0

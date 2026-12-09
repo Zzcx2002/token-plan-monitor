@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 import tkinter as tk
-import tkinter.font as tkfont
 from collections.abc import Callable, Mapping
+from contextlib import ExitStack
 from datetime import datetime
 from tkinter import ttk
 from typing import Any
@@ -19,9 +19,10 @@ from ..agent.presentation import (
 )
 from . import motion as motion_tk
 from .tk_icons import chevron_image, phase_icon_image, subagent_branch_image
-from .tk_surfaces import mix_color, pill_photo
+from .tk_surfaces import mix_color, pill_photo, shared_font
 from .tk_widgets import RoundedPanel, StatusPill
 from .win32_display import dpi_scale
+from .win32_effects import freeze_widget_redraw
 
 
 class _ChevronToggleButton(tk.Canvas):
@@ -59,6 +60,7 @@ class _ChevronToggleButton(tk.Canvas):
             bg=colors["card"],
             highlightthickness=0,
             borderwidth=0,
+            takefocus=1,
             cursor="hand2",
         )
         self._hover_driver = motion_tk.HoverPressDriver(self, self._on_hover_press)
@@ -71,8 +73,12 @@ class _ChevronToggleButton(tk.Canvas):
         )
         self.bind("<Enter>", lambda _e: self._hover_driver.set_hover(True))
         self.bind("<Leave>", self._on_leave)
+        self.bind("<FocusIn>", lambda _e: self._hover_driver.set_hover(True))
+        self.bind("<FocusOut>", lambda _e: self._hover_driver.set_hover(False))
         self.bind("<ButtonPress-1>", self._on_press)
         self.bind("<ButtonRelease-1>", self._on_release)
+        self.bind("<Return>", lambda _e: self._on_click())
+        self.bind("<space>", lambda _e: self._on_click())
         self._draw()
         if abs(target_angle - start_angle) > 1e-3:
             self._angle_anim.animate_to(float(target_angle))
@@ -158,7 +164,7 @@ def _create_pill_chip(
 ) -> tk.Canvas:
     """Create a 3x supersampled rounded pill chip canvas matching StatusPill."""
     scale = dpi_scale(master)
-    font = tkfont.Font(root=master, family=font_family, size=8, weight="bold")
+    font = shared_font(master, font_family, 8, "bold")
     tw = font.measure(text) if text else 0
     h = max(16, round(18 * scale))
     pad_l = round(6 * scale) if icon_img is not None else round(7 * scale)
@@ -212,12 +218,17 @@ class _CardLinkButton(tk.Label):
             font=self._normal_font,
             cursor="hand2",
             borderwidth=0,
+            takefocus=1,
             padx=2,
             pady=0,
         )
         self.bind("<Enter>", lambda _e: self.configure(font=self._hover_font))
         self.bind("<Leave>", lambda _e: self.configure(font=self._normal_font))
+        self.bind("<FocusIn>", lambda _e: self.configure(font=self._hover_font))
+        self.bind("<FocusOut>", lambda _e: self.configure(font=self._normal_font))
         self.bind("<ButtonRelease-1>", lambda _e: self.invoke())
+        self.bind("<Return>", lambda _e: self.invoke())
+        self.bind("<space>", lambda _e: self.invoke())
 
     def invoke(self) -> None:
         self._command()
@@ -442,13 +453,15 @@ def _render_subagent_card(
     return card
 
 
-def render_popup_agents(app: Any) -> None:
-    elapsed_bindings: list[tuple[Any, Any, str, str]] = []
-    app._agent_elapsed_bindings = elapsed_bindings
+def _stop_popup_agent_timers(app: Any) -> None:
+    """Stop active agent pulse drivers and clear elapsed clock bindings."""
     for prev_driver in getattr(app, "_agent_pulse_drivers", ()):
         prev_driver.set_active(False)
-    pulse_drivers: list[motion_tk.PulseDriver] = []
-    app._agent_pulse_drivers = pulse_drivers
+    app._agent_pulse_drivers = []
+    app._agent_elapsed_bindings = []
+
+
+def render_popup_agents(app: Any) -> None:
     pill = getattr(app, "agent_status_pill", None)
     agent_panel = getattr(app, "agent_panel", None)
     if agent_panel is None:
@@ -457,6 +470,8 @@ def render_popup_agents(app: Any) -> None:
         return
     prefs = getattr(app, "agent_preferences", None)
     if prefs is not None and not prefs.enabled:
+        app._agents_render_sig = None
+        _stop_popup_agent_timers(app)
         if pill is not None:
             pill.set_pulsing(False)
         agent_panel.pack_forget()
@@ -464,27 +479,47 @@ def render_popup_agents(app: Any) -> None:
     snap = getattr(app, "_agent_snapshot", None)
     rows_frame = getattr(app, "agent_rows_frame", None)
     if snap is None:
+        app._agents_render_sig = None
+        _stop_popup_agent_timers(app)
         if pill is not None:
             pill.set_pulsing(False)
         agent_panel.pack_forget()
         return
+    collapsed = getattr(app, "collapsed_agent_groups", set())
+    sig = (id(app.colors), snap.sessions, tuple(sorted(collapsed)), bool(prefs.enabled if prefs else True))
+    if (
+        sig == getattr(app, "_agents_render_sig", None)
+        and rows_frame is not None
+        and rows_frame.winfo_children()
+        and agent_panel.winfo_manager()
+    ):
+        return
+    app._agents_render_sig = sig
+    _stop_popup_agent_timers(app)
+    elapsed_bindings: list[tuple[Any, Any, str, str]] = app._agent_elapsed_bindings
+    pulse_drivers: list[motion_tk.PulseDriver] = app._agent_pulse_drivers
     pill_text, pill_tone = agent_summary_pill(snap)
     if pill is not None:
         pill.set_status(pill_text, pill_tone)
         pill.set_pulsing(pill_tone in ("info", "subagent", "warning"))
-    if rows_frame is not None:
-        for child in rows_frame.winfo_children():
-            child.destroy()
-        groups = group_agent_sessions(snap, include_idle=True)
-        if not groups:
-            app._agent_chevron_angles = {}
-            ttk.Label(
-                rows_frame,
-                text="暂无运行中的本地 Agent（可点击右上角「配置…」安装 Hook）",
-                style="CardMuted.TLabel",
-                wraplength=app.px(280),
-            ).pack(anchor="w")
+    with ExitStack() as stack:
+        if rows_frame is not None:
+            stack.enter_context(freeze_widget_redraw(rows_frame))
+            for child in rows_frame.winfo_children():
+                child.destroy()
+            groups = group_agent_sessions(snap, include_idle=True)
+            if not groups:
+                app._agent_chevron_angles = {}
+                ttk.Label(
+                    rows_frame,
+                    text="暂无运行中的本地 Agent（可点击右上角「配置…」安装 Hook）",
+                    style="CardMuted.TLabel",
+                    wraplength=app.px(280),
+                ).pack(anchor="w")
+                groups = ()
         else:
+            groups = ()
+        if groups:
             collapsed = getattr(app, "collapsed_agent_groups", set())
             prev_angles: dict[str, float] = getattr(app, "_agent_chevron_angles", {})
             next_angles: dict[str, float] = {}

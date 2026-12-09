@@ -17,7 +17,7 @@ from __future__ import annotations
 import AppKit as A
 import Foundation as F
 import Quartz
-from objc import super
+from objc import python_method, super
 
 from ..core.history_chart import (
     Y_AXIS_WIDTH,
@@ -124,6 +124,7 @@ class ChartView(A.NSView):
 
     # --- construction --------------------------------------------------------
 
+    @python_method
     def set_chart(self, geometry: ChartGeometry, unit_label: str, *, animate: bool = False) -> None:
         self.geometry = geometry
         self.unit_label = unit_label
@@ -162,15 +163,18 @@ class ChartView(A.NSView):
             history_chart_accessibility(geometry.kind, geometry.latest, geometry.range_key))
         self.setNeedsDisplay_(True)
 
+    @python_method
     def _add_layer(self, layer, role, name):
         layer.setName_(name)
         self.layer().addSublayer_(layer)
         self._color_layers.append((layer, role))
         return layer
 
+    @python_method
     def _plot_width(self):
         return max(0.0, self.frame().size.width - Y_AXIS_WIDTH)
 
+    @python_method
     def _build_layers(self):
         geometry = self.geometry
         plot_width = self._plot_width()
@@ -248,6 +252,7 @@ class ChartView(A.NSView):
         crosshair.setHidden_(True)
         self._crosshair = self._add_layer(crosshair, "crosshair", "crosshair")
 
+    @python_method
     def _build_labels(self):
         geometry = self.geometry
         plot_width = self._plot_width()
@@ -307,15 +312,20 @@ class ChartView(A.NSView):
     # --- appearance ----------------------------------------------------------
 
     def updateLayer(self):
-        for layer, role in self._color_layers:
-            color = _ROLE_COLORS[role].CGColor()
-            for attr in _ROLE_ATTRS[role]:
-                if attr == "backgroundColor":
-                    layer.setBackgroundColor_(color)
-                elif attr == "strokeColor":
-                    layer.setStrokeColor_(color)
-                else:
-                    layer.setFillColor_(color)
+        Quartz.CATransaction.begin()
+        Quartz.CATransaction.setDisableActions_(True)
+        try:
+            for layer, role in self._color_layers:
+                color = _ROLE_COLORS[role].CGColor()
+                for attr in _ROLE_ATTRS[role]:
+                    if attr == "backgroundColor":
+                        layer.setBackgroundColor_(color)
+                    elif attr == "strokeColor":
+                        layer.setStrokeColor_(color)
+                    else:
+                        layer.setFillColor_(color)
+        finally:
+            Quartz.CATransaction.commit()
 
     def viewDidChangeEffectiveAppearance(self):
         self.setNeedsDisplay_(True)
@@ -349,6 +359,7 @@ class ChartView(A.NSView):
     def mouseExited_(self, event):
         self.hide_tooltip()
 
+    @python_method
     def tooltip_lines_at(self, x_plot: float) -> tuple[str, ...] | None:
         """Pure readout for the crosshair position (smoke calls this directly)."""
         if self.geometry is None:
@@ -358,6 +369,7 @@ class ChartView(A.NSView):
             return None
         return history_tooltip_lines(sample, self.unit_label)
 
+    @python_method
     def show_tooltip_at(self, x_plot: float) -> None:
         if self.geometry is None:
             self.hide_tooltip()
@@ -405,7 +417,7 @@ class ChartView(A.NSView):
         left = crosshair_x + 8
         if left + width > self.frame().size.width - 4:
             left = crosshair_x - width - 8
-        left = max(4.0, left)
+        left = max(Y_AXIS_WIDTH + 4, left)
         panel = T.surface(self, left, 4, width, height, fill="card",
                           corner=T.RADIUS_FIELD, behind=False,
                           border="hairline", border_width=1.0)
@@ -427,12 +439,14 @@ class ChartView(A.NSView):
         self._tooltip_sample = sample
         self._tooltip_plot_width = plot_width
 
+    @python_method
     def hide_tooltip(self) -> None:
         if self._crosshair is not None:
             self._crosshair.setHidden_(True)
         self._last_crosshair_x = None
         self._remove_tooltip()
 
+    @python_method
     def _remove_tooltip(self):
         if self._tooltip is not None:
             self._tooltip.removeFromSuperview()
@@ -440,6 +454,7 @@ class ChartView(A.NSView):
         self._tooltip_sample = None
         self._tooltip_plot_width = None
 
+    @python_method
     def chart_layers(self) -> list:
         """Direct sublayers for smoke assertions (by name, never color reads)."""
         return list(self.layer().sublayers() or [])

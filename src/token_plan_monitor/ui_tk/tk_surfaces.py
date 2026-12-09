@@ -4,12 +4,63 @@ from __future__ import annotations
 from collections.abc import Mapping
 from functools import lru_cache
 from math import cos, radians, sin
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from PIL import Image, ImageDraw, ImageFilter, ImageTk
 
 if TYPE_CHECKING:
     import tkinter as tk
+
+
+_FONT_FAMILIES_CACHE: tuple[str, ...] | None = None
+
+
+def cached_font_families(widget: tk.Misc | None = None) -> tuple[str, ...]:
+    """Return and cache ``tkfont.families()`` once per process."""
+    global _FONT_FAMILIES_CACHE
+    if _FONT_FAMILIES_CACHE is None:
+        import tkinter.font as tkfont
+        _FONT_FAMILIES_CACHE = tuple(tkfont.families(widget))
+    return _FONT_FAMILIES_CACHE
+
+
+def fit_text(text: str, font: Any, max_width: float) -> str:
+    """Truncate ``text`` with an ellipsis so ``font.measure`` fits inside ``max_width``."""
+    if not text or max_width <= 0:
+        return ""
+    if font.measure(text) <= max_width:
+        return text
+    ellipsis = "…"
+    ell_w = font.measure(ellipsis)
+    if ell_w > max_width:
+        return ""
+    if ell_w == max_width:
+        return ellipsis
+    lo, hi = 0, len(text)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if font.measure(text[:mid]) + ell_w <= max_width:
+            lo = mid
+        else:
+            hi = mid - 1
+    return (text[:lo].rstrip() + ellipsis) if lo > 0 else ellipsis
+
+
+def shared_font(widget: tk.Misc, family: str, size: int, weight: str = "normal") -> Any:
+    """Return a cached ``tkfont.Font`` on the toplevel window to avoid per-chip font churn."""
+    import tkinter.font as tkfont
+
+    host = widget.winfo_toplevel()
+    cache = getattr(host, "_shared_ui_fonts", None)
+    if cache is None:
+        cache = {}
+        host._shared_ui_fonts = cache
+    key = (family, size, weight)
+    font = cache.get(key)
+    if font is None:
+        font = tkfont.Font(root=host, family=family, size=size, weight=weight)
+        cache[key] = font
+    return font
 
 
 def mix_color(first: str, second: str, amount: float) -> str:
@@ -234,17 +285,29 @@ def quota_ring_image(diameter: int, stroke: int, remaining: float, track: str,
     return image.resize((diameter, diameter), Image.Resampling.LANCZOS)
 
 
-def progress_bar_image(width: int, height: int, value: float, trough: str,
-                       start: str, end: str, *, threshold: float | None = None,
-                       show_ticks: bool = True, show_tip: bool = True,
-                       depleted_trough: str | None = None, tick_color: str | None = None,
-                       threshold_color: str | None = None) -> Image.Image:
-    """Render a rounded horizontal progress bar image with 3x supersampling."""
-    clamped = min(100.0, max(0.0, value))
-    width, height = max(1, width), max(1, height)
+@lru_cache(maxsize=256)
+def _cached_progress_bar_image(
+    width: int,
+    height: int,
+    clamped: float,
+    trough: str,
+    start: str,
+    end: str,
+    threshold: float | None,
+    show_ticks: bool,
+    show_tip: bool,
+    depleted_trough: str | None,
+    tick_color: str | None,
+    threshold_color: str | None,
+) -> Image.Image:
     scale = 3
     active_trough = depleted_trough if (clamped <= 0.0 and depleted_trough) else trough
-    image = rounded_image(width, height, height // 2, active_trough).resize((width * scale, height * scale))
+    image = Image.new("RGBA", (width * scale, height * scale))
+    ImageDraw.Draw(image).rounded_rectangle(
+        (0, 0, width * scale - 1, height * scale - 1),
+        radius=(height * scale) // 2,
+        fill=active_trough,
+    )
     draw = ImageDraw.Draw(image)
     if show_ticks and width >= 48 and height >= 4:
         tick_rgb = tick_color or mix_color(active_trough, "#808590", 0.35)
@@ -282,6 +345,30 @@ def progress_bar_image(width: int, height: int, value: float, trough: str,
         t_color = threshold_color or "#F59E0B"
         draw.line((tx, 0, tx, height * scale - 1), fill=t_color, width=max(2, round(1.5 * scale)))
     return image.resize((width, height), Image.Resampling.LANCZOS)
+
+
+def progress_bar_image(width: int, height: int, value: float, trough: str,
+                       start: str, end: str, *, threshold: float | None = None,
+                       show_ticks: bool = True, show_tip: bool = True,
+                       depleted_trough: str | None = None, tick_color: str | None = None,
+                       threshold_color: str | None = None) -> Image.Image:
+    """Render a rounded horizontal progress bar image with 3x supersampling."""
+    clamped = round(min(100.0, max(0.0, float(value))) * 2.0) / 2.0
+    width, height = max(1, width), max(1, height)
+    return _cached_progress_bar_image(
+        width,
+        height,
+        clamped,
+        trough,
+        start,
+        end,
+        threshold,
+        show_ticks,
+        show_tip,
+        depleted_trough,
+        tick_color,
+        threshold_color,
+    )
 
 
 def _render_checkbox_indicator(

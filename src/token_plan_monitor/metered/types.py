@@ -267,16 +267,20 @@ class TokenUsageBreakdown:
 
     @property
     def total_tokens(self) -> int:
+        extra_reasoning = (
+            self.reasoning_tokens if self.reasoning_tokens > self.output_tokens else 0
+        )
         return (
             self.input_tokens
             + self.output_tokens
             + self.cache_read_tokens
             + self.cache_write_tokens
+            + extra_reasoning
         )
 
     @property
     def cache_hit_ratio(self) -> float | None:
-        denom = self.input_tokens + self.cache_read_tokens
+        denom = self.input_tokens + self.cache_read_tokens + self.cache_write_tokens
         if denom <= 0:
             return None
         return self.cache_read_tokens / denom
@@ -329,6 +333,7 @@ class MeteredAccountConfig:
     spike_10m_threshold: Decimal | None = None
     proxy_inject_key: bool = False
     refresh_minutes: int = 15
+    allow_unauthenticated_passthrough: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.account_id, str) or ACCOUNT_ID_PATTERN.fullmatch(self.account_id) is None:
@@ -341,6 +346,8 @@ class MeteredAccountConfig:
             raise ConfigurationError("启用状态必须是布尔值")
         if type(self.reuse_plan_credentials) is not bool or type(self.proxy_inject_key) is not bool:
             raise ConfigurationError("凭据复用与密钥注入开关必须是布尔值")
+        if type(self.allow_unauthenticated_passthrough) is not bool:
+            raise ConfigurationError("免密透传开关必须是布尔值")
         if isinstance(self.refresh_minutes, bool) or not isinstance(self.refresh_minutes, int):
             raise ConfigurationError("刷新间隔必须是整数分钟")
         if not 1 <= self.refresh_minutes <= 1440:
@@ -371,12 +378,21 @@ class MeteredAccountConfig:
             "spike_10m_threshold": decimal_to_str(self.spike_10m_threshold),
             "proxy_inject_key": self.proxy_inject_key,
             "refresh_minutes": self.refresh_minutes,
+            "allow_unauthenticated_passthrough": self.allow_unauthenticated_passthrough,
         }
 
     @classmethod
     def from_dict(cls, value: Any) -> MeteredAccountConfig:
         if not isinstance(value, dict):
             raise ValueError("MeteredAccountConfig must be an object")
+        proxy_inject_key = bool(value.get("proxy_inject_key", False))
+        # Legacy configs written before allow_unauthenticated_passthrough existed
+        # defaulted proxy_inject_key=False with passthrough enabled; preserve that
+        # only when the field is absent from the serialized dict.
+        if "allow_unauthenticated_passthrough" in value:
+            allow_passthrough = bool(value["allow_unauthenticated_passthrough"])
+        else:
+            allow_passthrough = not proxy_inject_key
         return cls(
             account_id=str(value["account_id"]).strip(),
             provider=str(value["provider"]).strip(),
@@ -390,8 +406,9 @@ class MeteredAccountConfig:
             monthly_budget=optional_decimal(value.get("monthly_budget")),
             balance_alert_threshold=optional_decimal(value.get("balance_alert_threshold")),
             spike_10m_threshold=optional_decimal(value.get("spike_10m_threshold")),
-            proxy_inject_key=bool(value.get("proxy_inject_key", False)),
+            proxy_inject_key=proxy_inject_key,
             refresh_minutes=int(value.get("refresh_minutes", 15)),
+            allow_unauthenticated_passthrough=allow_passthrough,
         )
 
 
@@ -526,8 +543,8 @@ class FxConversionConfig:
                         pairs.append((str(k), rate))
                 except ValueError:
                     continue
-        if not pairs:
-            pairs = [("USD", Decimal("7.25"))]
+        if not pairs and not isinstance(raw_rates, dict):
+            pairs = [("CNY", Decimal("0.14"))] if target == "USD" else [("USD", Decimal("7.25"))]
         try:
             return cls(enabled=enabled, target_currency=target, rates=tuple(pairs))
         except ConfigurationError:

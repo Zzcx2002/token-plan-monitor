@@ -28,6 +28,7 @@ from ..agent.hook_install import (
 from ..core.models import QueryError
 from . import theme as T
 from .controller_base import UiController
+from .metered_views import CopyPillButton
 from .widgets import (
     SECONDARY,
     _stretch,
@@ -36,6 +37,7 @@ from .widgets import (
     end_group,
     form_row,
     group_title,
+    rect,
     stretch_label,
     text_label,
 )
@@ -119,12 +121,17 @@ class AgentSettingsController(UiController):
             self.actions, "remove-claude-hook",
         )
         self.agent_remove_hook_btn.setEnabled_(installed)
-        self.agent_copy_hook_btn = button(
-            body, "复制 Codex / 通用接入命令", T.PAGE_INSET + 278, y,
-            max(130, field_width - 278), self.actions, "copy-agent-hook",
-        )
         y += T.BUTTON_HEIGHT + T.ROW_GAP
         agent_mon = getattr(self, "agent_monitor", None)
+        hook_snippet = codex_hook_snippet() + "\n\n" + generic_hook_guide(getattr(agent_mon, "state_dir", None))
+        copy_btn = CopyPillButton.alloc().initWithFrame_(rect(T.PAGE_INSET, y, 216, 26))
+        copy_btn.setBezelStyle_(A.NSBezelStyleRounded)
+        copy_btn.setFont_(T.sized_font(12, "medium"))
+        copy_btn.configure("复制 Codex / 通用接入命令", hook_snippet)
+        copy_btn.setAccessibilityLabel_("复制 Codex 或通用 Hook 接入命令")
+        body.addSubview_(copy_btn)
+        self.agent_copy_hook_btn = copy_btn
+        y += T.BUTTON_HEIGHT + T.ROW_GAP
         y += stretch_label(
             body,
             generic_hook_guide(getattr(agent_mon, "state_dir", None)),
@@ -189,7 +196,11 @@ class AgentSettingsController(UiController):
             self.agent_preferences = next_prefs
             if hasattr(self, "agent_monitor") and self.agent_monitor is not None:
                 self.agent_monitor.update_preferences(next_prefs)
-            if (next_prefs.notify_on_complete or next_prefs.notify_on_approval) and next_prefs.enabled:
+            if (
+                next_prefs.notify_on_complete
+                or next_prefs.notify_on_subagent_complete
+                or next_prefs.notify_on_approval
+            ) and next_prefs.enabled:
                 self.notifier.request_authorization()
             self.render_agents(self.agent_snapshot)
         except ValueError as exc:

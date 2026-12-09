@@ -11,6 +11,7 @@ from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
+from .log_reader import LOCAL_LOG_ACCOUNT_IDS
 from .models import (
     DailyCostBucket,
     FxConversionConfig,
@@ -26,7 +27,7 @@ from .models import (
 
 ZERO = Decimal("0")
 DEDUP_WINDOW_SECONDS = 120.0
-SYNTHETIC_LOG_ACCOUNT_IDS = frozenset(("local_claude_log", "local_codex_log"))
+SYNTHETIC_LOG_ACCOUNT_IDS = LOCAL_LOG_ACCOUNT_IDS
 
 
 def deduplicate_events(events: Iterable[MeteredLedgerEvent]) -> tuple[MeteredLedgerEvent, ...]:
@@ -123,6 +124,7 @@ def build_model_breakdown(
     # and local events for remaining account/date/currency combinations.
     official_keys: set[tuple[str, str, str]] = set()
     official_dates: set[tuple[str, str]] = set()
+    official_bill_tokens: dict[tuple[str, str, str], int] = defaultdict(int)
     official_model_cost: dict[tuple[str, str], Decimal] = defaultdict(lambda: ZERO)
     official_model_usage: dict[tuple[str, str], TokenUsageBreakdown] = defaultdict(TokenUsageBreakdown)
 
@@ -131,6 +133,7 @@ def build_model_breakdown(
             continue
         official_keys.add((bill.account_id, bill.date, bill.currency))
         official_dates.add((bill.account_id, bill.date))
+        official_bill_tokens[(bill.account_id, bill.date, bill.model)] += bill.usage.total_tokens
         key = (bill.currency, bill.model)
         official_model_cost[key] += bill.actual_cost
         official_model_usage[key] = official_model_usage[key] + bill.usage
@@ -147,6 +150,9 @@ def build_model_breakdown(
             ev.account_id,
             local_date,
         ) in official_dates:
+            if official_bill_tokens[(ev.account_id, local_date, ev.model)] == 0:
+                key = (ev.currency, ev.model)
+                est_model_usage[key] = est_model_usage[key] + ev.usage
             continue
         key = (ev.currency, ev.model)
         if ev.estimated_cost is not None:
@@ -359,6 +365,7 @@ def build_view_state(
     proxy_port: int = 18765,
     proxy_error: str | None = None,
     log_reader_active: bool = False,
+    is_refreshing: bool = False,
     revision: int = 0,
     already_deduped: bool = False,
     now: datetime | None = None,
@@ -374,15 +381,28 @@ def build_view_state(
     deduped = tuple(events) if already_deduped else deduplicate_events(events)
     bill_list = list(bills)
 
-    has_official_real = any(
-        acct.config.account_id not in SYNTHETIC_LOG_ACCOUNT_IDS
-        and (acct.today_status in ("official", "reconciled") or acct.month_status in ("official", "reconciled"))
-        for acct in account_states
-    )
+    official_models_by_date: dict[str, set[str]] = defaultdict(set)
+    for bill in bill_list:
+        official_models_by_date[bill.date].add(bill.model.strip().lower())
+
+    log_models_by_acct_date: dict[tuple[str, str], set[str]] = defaultdict(set)
+    for ev in deduped:
+        if ev.account_id in LOCAL_LOG_ACCOUNT_IDS:
+            ev_date = ev.timestamp.astimezone().strftime("%Y-%m-%d")
+            log_models_by_acct_date[(ev.account_id, ev_date)].add(ev.model.strip().lower())
+
+    suppressed_log_keys: set[tuple[str, str]] = {
+        (acct_id, d_str)
+        for (acct_id, d_str), models in log_models_by_acct_date.items()
+        if models & official_models_by_date.get(d_str, set())
+    }
 
     all_buckets: list[DailyCostBucket] = []
     for acct in account_states:
-        all_buckets.extend(acct.daily_buckets)
+        for b in acct.daily_buckets:
+            if (b.account_id, b.date) in suppressed_log_keys:
+                continue
+            all_buckets.append(b)
     all_buckets.sort(key=lambda b: (b.date, b.account_id, b.currency))
 
     totals_today_map: dict[str, Decimal] = defaultdict(lambda: ZERO)
@@ -391,8 +411,6 @@ def build_view_state(
     total_tokens_month = 0
 
     for b in all_buckets:
-        if has_official_real and b.account_id in SYNTHETIC_LOG_ACCOUNT_IDS:
-            continue
         if b.date == today_str:
             totals_today_map[b.currency] += b.primary_cost
         if b.date.startswith(month_prefix):
@@ -410,7 +428,16 @@ def build_view_state(
         ev.usage.total_tokens for ev in deduped if ev.timestamp >= one_min_ago
     )
 
-    model_summaries = build_model_breakdown(deduped, bill_list, month_prefix=month_prefix, top_n=6)
+    reconciled_events = (
+        tuple(
+            ev
+            for ev in deduped
+            if (ev.account_id, ev.timestamp.astimezone().strftime("%Y-%m-%d")) not in suppressed_log_keys
+        )
+        if suppressed_log_keys
+        else deduped
+    )
+    model_summaries = build_model_breakdown(reconciled_events, bill_list, month_prefix=month_prefix, top_n=6)
 
     return MeteredViewState(
         revision=revision,
@@ -428,6 +455,7 @@ def build_view_state(
         proxy_port=proxy_port,
         proxy_error=proxy_error,
         log_reader_active=log_reader_active,
+        is_refreshing=is_refreshing,
         live_tokens_per_min=live_tokens,
         updated_at=current_now,
         fx_config=fx_config,

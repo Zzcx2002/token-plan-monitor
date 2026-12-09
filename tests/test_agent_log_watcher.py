@@ -955,7 +955,7 @@ def test_antigravity_role_id_correlation_intermediate_planner_and_link_retention
     # Parent tail scrolls past the link before subagent file appears on Poll 2 -> link still applies!
     t2 = now + timedelta(seconds=3)
     with parent_path.open("a", encoding="utf-8") as fh:
-        for i in range(80):
+        for _i in range(80):
             fh.write(json.dumps({"type": "GENERIC", "content": "x" * 1000}) + "\n")
     os.utime(parent_path, (t2.timestamp(), t2.timestamp()))
     sub_path = tmp_path / "antigravity" / sub_id / ".system_generated" / "logs" / "transcript.jsonl"
@@ -969,3 +969,117 @@ def test_antigravity_role_id_correlation_intermediate_planner_and_link_retention
     assert len(subs) == 1
     assert subs[0].parent_session_id == parent_id
     assert subs[0].subagent_type == "Early Linker"
+
+
+def test_codex_date_prefix_pruning_skips_old_years(tmp_path):
+    now = datetime(2026, 12, 10, 12, 0, 0, tzinfo=UTC)
+    old_file = tmp_path / "codex" / "2020" / "01" / "01" / "rollout-old.jsonl"
+    today_file = tmp_path / "codex" / "2026" / "12" / "10" / "rollout-today.jsonl"
+    _write_jsonl(old_file, [{"type": "session_meta", "payload": {"id": "old-1"}}, {"type": "event_msg", "payload": {"type": "user_message"}}], mtime=now - timedelta(seconds=10))
+    _write_jsonl(today_file, [{"type": "session_meta", "payload": {"id": "today-1"}}, {"type": "event_msg", "payload": {"type": "user_message"}}], mtime=now - timedelta(seconds=10))
+
+    watcher = _watcher(tmp_path)
+    sessions = watcher.poll(AgentPreferences(), now)
+    sids = {s.session_key for s in sessions}
+    assert "log:codex:today-1" in sids
+    assert "log:codex:old-1" not in sids
+
+
+def test_head_dicts_extends_past_max_bytes_and_long_session_keys_do_not_collide(tmp_path):
+    from token_plan_monitor.agent.log_scanner import read_head_dicts_checked
+
+    now = datetime(2026, 12, 10, 12, 0, 0, tzinfo=UTC)
+    long_a = "sess-12345678901234567890123456789012-alpha"
+    long_b = "sess-12345678901234567890123456789012-bravo"
+    assert long_a[:36] == long_b[:36]
+
+    path_a = tmp_path / "codex" / "2026" / "12" / "10" / "a.jsonl"
+    path_b = tmp_path / "codex" / "2026" / "12" / "10" / "b.jsonl"
+    _write_jsonl(path_a, [{"type": "session_meta", "payload": {"id": long_a}}, {"type": "event_msg", "payload": {"type": "user_message"}}], mtime=now - timedelta(seconds=5))
+    _write_jsonl(path_b, [{"type": "session_meta", "payload": {"id": long_b}}, {"type": "event_msg", "payload": {"type": "user_message"}}], mtime=now - timedelta(seconds=5))
+
+    watcher = _watcher(tmp_path)
+    sessions = watcher.poll(AgentPreferences(), now)
+    keys = {s.session_key for s in sessions}
+    assert f"log:codex:{long_a}" in keys
+    assert f"log:codex:{long_b}" in keys
+
+    big_line_path = tmp_path / "big_head.jsonl"
+    big_line_path.write_text(json.dumps({"pad": "x" * 10000}) + "\n", encoding="utf-8")
+    recs, _, err = read_head_dicts_checked(big_line_path, max_bytes=1024)
+    assert not err and len(recs) == 1 and recs[0]["pad"] == "x" * 10000
+
+
+def test_antigravity_stale_subagent_link_expires_while_parent_remains_active(tmp_path):
+    t0 = datetime(2026, 12, 10, 12, 0, 0, tzinfo=UTC)
+    parent_id = "conv-parent-longlived"
+    sub_id = "conv-sub-ephemeral"
+    parent_path = tmp_path / "antigravity" / parent_id / ".system_generated" / "logs" / "transcript.jsonl"
+    _write_jsonl(
+        parent_path,
+        [
+            {"type": "USER_INPUT", "source": "USER_EXPLICIT"},
+            {"type": "PLANNER_RESPONSE", "status": "RUNNING", "tool_calls": [{"name": "invoke_subagent", "args": {"Role": "Scout"}}]},
+            {"type": "GENERIC", "content": f'Created the following subagent:\n{{"conversationId": "{sub_id}"}}'},
+        ],
+        mtime=t0,
+    )
+    watcher = _watcher(tmp_path)
+    watcher.poll(AgentPreferences(), t0)
+    assert sub_id in watcher._agy_subagent_links
+
+    t_later = t0 + timedelta(seconds=watcher.MAX_LOOKBACK_SECONDS + 30)
+    # Advance parent past the old 64KB tail with new turns so parent stays active
+    with parent_path.open("a", encoding="utf-8") as fh:
+        for idx in range(900):
+            fh.write(json.dumps({"type": "PLANNER_RESPONSE", "status": "RUNNING", "tool_calls": [{"name": "read_file", "args": {"pad": "x" * 60, "i": idx}}]}) + "\n")
+    os.utime(parent_path, (t_later.timestamp(), t_later.timestamp()))
+    watcher.poll(AgentPreferences(), t_later)
+    assert sub_id not in watcher._agy_subagent_links
+
+
+def test_log_scanner_codex_plus_1d_retains_multiday_and_agy_ttl(tmp_path):
+    from token_plan_monitor.agent import log_scanner
+
+    now = datetime(2026, 12, 10, 23, 55, 0, tzinfo=UTC)
+    prefixes = log_scanner.codex_date_prefixes(now)
+    assert "2026/12/11" in prefixes
+    assert "2026/12/10" in prefixes
+    assert "2026/12/09" in prefixes
+
+    # Previously discovered Codex path remains visible across day rollover
+    log_scanner._KNOWN_RECENT_PATHS.clear()
+    log_scanner._LAST_FULL_SCAN_TS.clear()
+    codex_root = tmp_path / "codex_rollover"
+    day1_file = codex_root / "2026" / "12" / "08" / "rollout-1.jsonl"
+    _write_jsonl(day1_file, [{"type": "session_meta", "payload": {"id": "multi-1"}}], mtime=datetime(2026, 12, 8, 12, 0, tzinfo=UTC))
+    p1 = log_scanner.codex_date_prefixes(datetime(2026, 12, 8, 12, 0, tzinfo=UTC))
+    found1 = log_scanner.iter_recent_jsonl(codex_root, datetime(2026, 12, 8, 12, 0, tzinfo=UTC), 3600.0, allowed_date_prefixes=p1)
+    assert any(p == day1_file for p, _, _ in found1)
+
+    # 3 days later, file is touched again; retained in _KNOWN_RECENT_PATHS even though 2026/12/08 is outside prefixes
+    t_resumed = datetime(2026, 12, 11, 12, 0, tzinfo=UTC)
+    os.utime(day1_file, (t_resumed.timestamp(), t_resumed.timestamp()))
+    p2 = log_scanner.codex_date_prefixes(t_resumed)
+    found2 = log_scanner.iter_recent_jsonl(codex_root, t_resumed, 3600.0, allowed_date_prefixes=p2)
+    assert any(p == day1_file for p, _, _ in found2)
+
+    # AntigravityDirCache rescans after TTL even if root mtime_ns is unchanged
+    agy_root = tmp_path / "agy_ttl"
+    agy_root.mkdir()
+    cache = log_scanner.AntigravityDirCache(rescan_ttl=5.0)
+    t0 = datetime(2026, 12, 10, 12, 0, 0, tzinfo=UTC)
+    assert cache.iter_recent(agy_root, t0, 300.0) == []
+    root_st = agy_root.stat()
+
+    sub_dir = agy_root / "conv-late" / ".system_generated" / "logs"
+    sub_dir.mkdir(parents=True)
+    tr = sub_dir / "transcript.jsonl"
+    tr.write_text("{}\n", encoding="utf-8")
+    t_sub = t0 + timedelta(seconds=6)
+    os.utime(tr, (t_sub.timestamp(), t_sub.timestamp()))
+    # Force root mtime_ns back to original so only TTL can trigger rescan
+    os.utime(agy_root, ns=(root_st.st_atime_ns, root_st.st_mtime_ns))
+
+    found_agy = cache.iter_recent(agy_root, t_sub, 300.0)
+    assert len(found_agy) == 1 and found_agy[0][0] == "conv-late"

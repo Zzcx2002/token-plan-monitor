@@ -84,9 +84,14 @@ class ActivityWaveView(A.NSView):
         return True
 
     def updateLayer(self):
-        color = T.tone(self._tone_role).CGColor()
-        for layer in self._bars:
-            layer.setFillColor_(color)
+        Quartz.CATransaction.begin()
+        Quartz.CATransaction.setDisableActions_(True)
+        try:
+            color = T.tone(self._tone_role).CGColor()
+            for layer in self._bars:
+                layer.setFillColor_(color)
+        finally:
+            Quartz.CATransaction.commit()
 
     def viewDidChangeEffectiveAppearance(self):
         self.setNeedsDisplay_(True)
@@ -146,8 +151,13 @@ class PhaseIndicatorView(A.NSView):
         return True
 
     def updateLayer(self):
-        self._idle_ring.setFillColor_(T.CLEAR.CGColor())
-        self._idle_ring.setStrokeColor_(SECONDARY.CGColor())
+        Quartz.CATransaction.begin()
+        Quartz.CATransaction.setDisableActions_(True)
+        try:
+            self._idle_ring.setFillColor_(T.CLEAR.CGColor())
+            self._idle_ring.setStrokeColor_(SECONDARY.CGColor())
+        finally:
+            Quartz.CATransaction.commit()
 
     def viewDidChangeEffectiveAppearance(self):
         self.setNeedsDisplay_(True)
@@ -234,7 +244,12 @@ class SubagentBranchRailView(A.NSView):
         return True
 
     def updateLayer(self):
-        self._rail_layer.setStrokeColor_(T.SUBAGENT_RAIL.CGColor())
+        Quartz.CATransaction.begin()
+        Quartz.CATransaction.setDisableActions_(True)
+        try:
+            self._rail_layer.setStrokeColor_(T.SUBAGENT_RAIL.CGColor())
+        finally:
+            Quartz.CATransaction.commit()
 
     def viewDidChangeEffectiveAppearance(self):
         self.setNeedsDisplay_(True)
@@ -545,6 +560,15 @@ class AgentStripView(A.NSView):
     def isFlipped(self):
         return True
 
+    def hitTest_(self, point):
+        if self.isHidden() or not F.NSPointInRect(point, self.frame()):
+            return None
+        local = self.convertPoint_fromView_(point, self.superview())
+        for chip_view in reversed(self._chips):
+            if not chip_view.isHidden() and F.NSPointInRect(local, chip_view.frame()):
+                return chip_view
+        return self
+
     def mouseUp_(self, event):
         point = self.convertPoint_fromView_(event.locationInWindow(), None)
         if F.NSPointInRect(point, self.bounds()) and callable(self._on_click):
@@ -609,7 +633,7 @@ class AgentStripView(A.NSView):
                 lead_is_subagent=chip.lead_is_subagent,
                 subagent_waiting_count=chip.subagent_waiting_count,
             )
-            reserve = 32.0 if (idx == 1 and overflow > 0) else 0.0
+            reserve = 36.0 if (overflow > 0 or idx < len(chips) - 1) else 0.0
             if idx > 0 and x + width + reserve > max_w:
                 chip_view._indicator.set_phase("none", visible=False)
                 chip_view.setHidden_(True)

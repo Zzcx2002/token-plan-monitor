@@ -9,8 +9,24 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Collection, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
+
+from .provider_constants import (
+    CONTROL_CHARS as _CONTROL_CHARS,
+)
+from .provider_constants import (
+    PROVIDER_DEFAULT_REGIONS as _PROVIDER_DEFAULT_REGIONS,
+)
+from .provider_constants import (
+    PROVIDER_IDS as _PROVIDER_IDS,
+)
+from .provider_constants import (
+    PROVIDER_PLAN_SCOPES as _PROVIDER_PLAN_SCOPES,
+)
+from .provider_constants import (
+    validate_provider_region as _validate_profile_region,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -25,25 +41,6 @@ PLAN_SCOPE_LABELS: dict[str, str] = {
 OVERVIEW_MODES = ("all", "single")
 
 ACCOUNT_ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
-_REGION_PATTERN = re.compile(r"[a-z]{2}-[a-z0-9-]+")
-_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
-
-_PROVIDER_IDS = ("volcengine", "bailian", "antigravity")
-_PROVIDER_DEFAULT_REGIONS: dict[str, str] = {
-    "volcengine": "cn-beijing",
-    "bailian": "cn-beijing",
-    "antigravity": "local",
-}
-_PROVIDER_REGIONS: dict[str, tuple[str, ...] | None] = {
-    "volcengine": None,
-    "bailian": ("cn-beijing",),
-    "antigravity": ("local",),
-}
-_PROVIDER_PLAN_SCOPES: dict[str, tuple[str, ...]] = {
-    "volcengine": ("all", "agent_plan", "coding_plan"),
-    "bailian": ("all", "token_plan", "coding_plan"),
-    "antigravity": ("all", "antigravity_plan"),
-}
 
 
 def provider_plan_scopes(provider: str) -> tuple[str, ...]:
@@ -118,20 +115,6 @@ def split_target_id(target_id: str) -> tuple[str, str | None]:
         account_id, plan_type = target_id.split(":", 1)
         return account_id, (plan_type or None)
     return target_id, None
-
-
-def _validate_profile_region(provider: str, region: Any) -> str:
-    if not isinstance(region, str):
-        raise ValueError("Region 必须是字符串")
-    normalized = region.strip()
-    if provider == "antigravity" and normalized == "local":
-        return normalized
-    if _REGION_PATTERN.fullmatch(normalized) is None:
-        raise ValueError("Region 格式无效，例如 cn-beijing")
-    allowed = _PROVIDER_REGIONS.get(provider)
-    if allowed is not None and normalized not in allowed:
-        raise ValueError(f"服务商 {provider} 只支持 {' / '.join(allowed)} 地域")
-    return normalized
 
 
 @dataclass(frozen=True)
@@ -302,3 +285,91 @@ class MultiPlanViewState:
             if getattr(item, "target_id", "") == target_id:
                 return item
         return None
+
+
+def active_plan_index(multi_state: MultiPlanViewState | None) -> int:
+    """Return 0-based index of the active target inside ``multi_state.items``."""
+    items = getattr(multi_state, "items", ())
+    if not items:
+        return 0
+    active_state = multi_state.active_state if multi_state is not None else None
+    active_id = (
+        active_state.target_id
+        if active_state is not None
+        else getattr(multi_state, "active_target_id", "")
+    )
+    for idx, item in enumerate(items):
+        if getattr(item, "target_id", "") == active_id:
+            return idx
+    return 0
+
+
+def next_plan_target_id(multi_state: MultiPlanViewState | None, delta: int) -> str | None:
+    """Return the next ``target_id`` wrapping around ``multi_state.items``."""
+    if multi_state is None or len(multi_state.items) <= 1:
+        return None
+    items = multi_state.items
+    idx = active_plan_index(multi_state)
+    return getattr(items[(idx + delta) % len(items)], "target_id", None)
+
+
+def wrap_multi_state(
+    monitor: Any,
+    fallback_state: Any,
+    *,
+    default_overview_mode: str = "single",
+) -> MultiPlanViewState:
+    """Read ``monitor.get_multi_state()`` or wrap a legacy single-state monitor cleanly."""
+    getter = getattr(monitor, "get_multi_state", None)
+    if callable(getter):
+        try:
+            multi = getter()
+            if isinstance(multi, MultiPlanViewState) and multi.items:
+                return multi
+        except Exception:
+            pass
+    tid = getattr(fallback_state, "target_id", "") or getattr(fallback_state, "account_id", "")
+    return MultiPlanViewState(
+        items=(fallback_state,),
+        active_target_id=tid,
+        revision=getattr(fallback_state, "revision", 0),
+        is_refreshing=getattr(fallback_state, "is_refreshing", False),
+        overview_mode=default_overview_mode,
+    )
+
+
+def sync_multi_state_with_single(
+    multi_state: MultiPlanViewState | None,
+    state: Any,
+    *,
+    default_overview_mode: str = "single",
+) -> MultiPlanViewState:
+    """Keep a cached ``MultiPlanViewState`` coherent when single-state updates arrive."""
+    if multi_state is None or len(multi_state.items) <= 1:
+        tid = getattr(state, "target_id", "") or getattr(state, "account_id", "")
+        return MultiPlanViewState(
+            items=(state,),
+            accounts=multi_state.accounts if multi_state is not None else (),
+            active_target_id=tid,
+            revision=getattr(state, "revision", 0),
+            is_refreshing=getattr(state, "is_refreshing", False),
+            overview_mode=multi_state.overview_mode if multi_state is not None else default_overview_mode,
+        )
+    target_id = getattr(state, "target_id", "") or multi_state.active_target_id
+    replaced = False
+    next_items: list[Any] = []
+    for item in multi_state.items:
+        if getattr(item, "target_id", "") == target_id and not replaced:
+            next_items.append(state)
+            replaced = True
+        else:
+            next_items.append(item)
+    if not replaced:
+        next_items[0] = state
+    return replace(
+        multi_state,
+        items=tuple(next_items),
+        active_target_id=target_id,
+        revision=max(multi_state.revision, getattr(state, "revision", 0)),
+        is_refreshing=any(getattr(item, "is_refreshing", False) for item in next_items),
+    )

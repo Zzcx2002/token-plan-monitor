@@ -1,0 +1,448 @@
+"""HTTP request handler for the local loopback metering proxy."""
+from __future__ import annotations
+
+import hmac
+import http.server
+import json
+import logging
+import time
+from typing import Any
+from urllib.parse import urlsplit
+
+import requests
+import urllib3.response
+
+from ..core.models import ConfigurationError
+from .models import TokenUsageBreakdown
+from .providers import validate_resolved_host
+from .proxy_parser import (
+    ProxyAccountRoute,
+    _extract_bearer_token,
+    _extract_request_metadata,
+    _is_allowed_loopback_host,
+    _maybe_inject_stream_usage,
+    _ProxyHttpError,
+    _read_chunked_body,
+    _SSEUsageAccumulator,
+    extract_usage_from_payload,
+    extract_usage_from_tail,
+    parse_proxy_route_path,
+    resolve_target_url,
+)
+from .proxy_transport import pinned_dns_target
+
+logger = logging.getLogger(__name__)
+
+MAX_REQUEST_BODY_BYTES = 32 * 1024 * 1024
+MAX_NON_STREAM_CAPTURE_BYTES = 2 * 1024 * 1024
+ROLLING_TAIL_BYTES = 64 * 1024
+CLIENT_SOCKET_TIMEOUT = 60.0
+_DECODED_BY_URLLIB3 = frozenset({"gzip", "x-gzip", "deflate"})
+_BASE_HOP_BY_HOP_HEADERS = frozenset(
+    {
+        "connection",
+        "keep-alive",
+        "proxy-authenticate",
+        "proxy-authorization",
+        "te",
+        "trailers",
+        "transfer-encoding",
+        "upgrade",
+        "host",
+        "content-length",
+        "accept-encoding",
+        "x-tpm-proxy-token",
+    }
+)
+_REQ_HOP_BY_HOP_HEADERS = _BASE_HOP_BY_HOP_HEADERS
+_RESP_HOP_BY_HOP_HEADERS = _BASE_HOP_BY_HOP_HEADERS
+_HOP_BY_HOP_HEADERS = _RESP_HOP_BY_HOP_HEADERS | frozenset({"content-encoding"})
+
+
+class _ProxyRequestHandler(http.server.BaseHTTPRequestHandler):
+    """HTTP/1.1 loopback proxy request handler with SSRF & auth enforcement."""
+
+    protocol_version = "HTTP/1.1"
+    proxy_owner: Any
+
+    def setup(self) -> None:
+        super().setup()
+        try:
+            self.connection.settimeout(CLIENT_SOCKET_TIMEOUT)
+        except (OSError, AttributeError):
+            pass
+
+    def log_message(self, format: str, *args: Any) -> None:
+        # Never log paths/headers/bodies to stdout or stderr
+        return
+
+    def do_GET(self) -> None:
+        self._handle("GET")
+
+    def do_POST(self) -> None:
+        self._handle("POST")
+
+    def do_PUT(self) -> None:
+        self._handle("PUT")
+
+    def do_PATCH(self) -> None:
+        self._handle("PATCH")
+
+    def do_DELETE(self) -> None:
+        self._handle("DELETE")
+
+    def do_HEAD(self) -> None:
+        self._handle("HEAD")
+
+    def do_OPTIONS(self) -> None:
+        self._handle("OPTIONS")
+
+    def _handle(self, method: str) -> None:
+        sem = self.proxy_owner._request_sem
+        if not sem.acquire(blocking=False):
+            self._send_json_error(503, "Too many concurrent proxy requests")
+            return
+        try:
+            resolved = self._resolve_and_authorize()
+            if resolved is None:
+                return
+            route, rest_path, target_url, resolved_ips = resolved
+
+            body = self._read_request_body()
+            if body is None:
+                return
+
+            req_model = None
+            is_stream = False
+            with self.proxy_owner._lock:
+                inject_stream = self.proxy_owner._config.inject_stream_usage
+            if method == "POST" and inject_stream:
+                body, req_model, is_stream = _maybe_inject_stream_usage(body, rest_path)
+            elif method == "POST" and body:
+                req_model, is_stream = _extract_request_metadata(body)
+
+            fwd_headers = self._build_upstream_headers(route, rest_path)
+            self._forward_and_relay(
+                method, route, target_url, fwd_headers, body, req_model, is_stream, resolved_ips
+            )
+        finally:
+            sem.release()
+
+    def _resolve_and_authorize(self) -> tuple[ProxyAccountRoute, str, str, list[str]] | None:
+        if not _is_allowed_loopback_host(self.headers.get("Host")):
+            self._send_json_error(403, "Forbidden Host header")
+            return None
+        if self.headers.get("Origin") is not None or self.headers.get("Sec-Fetch-Site") is not None:
+            self._send_json_error(403, "Browser cross-origin requests are forbidden")
+            return None
+
+        parsed = parse_proxy_route_path(self.path)
+        if parsed is None:
+            self._send_json_error(404, "Invalid metered proxy route; expected /p/<account_id>/...")
+            return None
+        account_id, rest_path, query = parsed
+        route = self.proxy_owner.get_route(account_id)
+        if route is None:
+            self._send_json_error(404, f"Unknown or disabled metered account: {account_id}")
+            return None
+        try:
+            target_url = resolve_target_url(route, rest_path, query)
+        except ConfigurationError as exc:
+            self._send_json_error(400, exc.message)
+            return None
+
+        if route.config.proxy_inject_key or not route.config.allow_unauthenticated_passthrough:
+            expected_token = self.proxy_owner.proxy_token
+            if not expected_token:
+                self._send_json_error(503, "Local proxy authentication token unavailable")
+                return None
+            if route.config.proxy_inject_key:
+                candidates = [
+                    self.headers.get("X-TPM-Proxy-Token"),
+                    self.headers.get("x-api-key"),
+                    _extract_bearer_token(self.headers.get("Authorization")),
+                ]
+            else:
+                # Never accept Authorization/x-api-key for passthrough routes so
+                # proxy_token cannot leak to third-party upstreams.
+                candidates = [self.headers.get("X-TPM-Proxy-Token")]
+            matched = any(
+                isinstance(cand, str)
+                and cand.strip()
+                and hmac.compare_digest(cand.strip(), expected_token)
+                for cand in candidates
+            )
+            if not matched:
+                self._send_json_error(401, "Missing or invalid local proxy token")
+                return None
+        if route.config.proxy_inject_key and not route.api_key:
+            self._send_json_error(503, "Account API key not configured for proxy key injection")
+            return None
+
+        resolved_ips: list[str] = []
+        if self.proxy_owner._dns_resolver is not None or not self.proxy_owner._uses_custom_session:
+            try:
+                resolved_ips = validate_resolved_host(
+                    urlsplit(target_url).hostname or "",
+                    resolver=self.proxy_owner._dns_resolver,
+                    respect_env_proxy=False,
+                )
+            except ConfigurationError as exc:
+                self._send_json_error(403, exc.message)
+                return None
+
+        return route, rest_path, target_url, resolved_ips
+
+    def _read_request_body(self) -> bytes | None:
+        transfer_encoding = (self.headers.get("Transfer-Encoding") or "").lower()
+        raw_len = self.headers.get("Content-Length")
+        if "chunked" in transfer_encoding:
+            try:
+                return _read_chunked_body(self.rfile, MAX_REQUEST_BODY_BYTES)
+            except _ProxyHttpError as exc:
+                self._send_json_error(exc.status_code, exc.message)
+                return None
+            except OSError:
+                self.close_connection = True
+                return None
+        if raw_len is not None:
+            try:
+                content_len = int(raw_len)
+            except ValueError:
+                self._send_json_error(400, "Invalid Content-Length")
+                return None
+            if content_len < 0 or content_len > MAX_REQUEST_BODY_BYTES:
+                self._send_json_error(413, "Request body too large")
+                return None
+            if content_len > 0:
+                try:
+                    data = self.rfile.read(content_len)
+                except OSError:
+                    self.close_connection = True
+                    return None
+                if len(data) != content_len:
+                    self._send_json_error(400, "Truncated request body")
+                    return None
+                return data
+        return b""
+
+    @staticmethod
+    def _is_anthropic_protocol(rest_path: str, headers: dict[str, str]) -> bool:
+        clean = rest_path.lstrip("/").lower()
+        if (
+            clean == "anthropic"
+            or clean.startswith("anthropic/")
+            or clean in ("v1/messages", "messages", "v1/messages/count_tokens")
+            or clean.startswith(("v1/messages/", "messages/"))
+        ):
+            return True
+        return any(k.lower() == "anthropic-version" for k in headers)
+
+    def _build_upstream_headers(self, route: ProxyAccountRoute, rest_path: str) -> dict[str, str]:
+        conn_nominated = {
+            tok.strip().lower()
+            for hdr in self.headers.get_all("Connection", ())
+            for tok in hdr.split(",")
+            if tok.strip()
+        }
+        skip = _REQ_HOP_BY_HOP_HEADERS | conn_nominated
+        fwd_headers = {
+            k: v
+            for k, v in self.headers.items()
+            if k.lower() not in skip
+        }
+        fwd_headers["Accept-Encoding"] = "identity"
+        if route.config.proxy_inject_key and route.api_key:
+            is_anthropic = self._is_anthropic_protocol(rest_path, fwd_headers)
+            fwd_headers = {
+                k: v
+                for k, v in fwd_headers.items()
+                if k.lower() not in ("x-api-key", "authorization")
+            }
+            if is_anthropic:
+                fwd_headers["x-api-key"] = route.api_key
+            else:
+                fwd_headers["Authorization"] = f"Bearer {route.api_key}"
+        return fwd_headers
+
+    @staticmethod
+    def _should_strip_content_encoding(resp: requests.Response) -> bool:
+        ce = (resp.headers.get("Content-Encoding") or "").strip().lower()
+        if not ce or ce == "identity":
+            return False
+        raw = getattr(resp, "raw", None)
+        if raw is not None:
+            if getattr(raw, "_decoder", None) is None and hasattr(raw, "_init_decoder"):
+                try:
+                    raw._init_decoder()
+                except Exception:
+                    pass
+            if getattr(raw, "_decoder", None) is not None:
+                return True
+        supported = frozenset(
+            tok.lower()
+            for tok in getattr(urllib3.response.HTTPResponse, "CONTENT_DECODERS", ())
+        ) | _DECODED_BY_URLLIB3
+        tokens = [tok.strip() for tok in ce.split(",") if tok.strip() and tok.strip() != "identity"]
+        return bool(tokens) and any(tok in supported for tok in tokens)
+
+    def _forward_and_relay(
+        self,
+        method: str,
+        route: ProxyAccountRoute,
+        target_url: str,
+        fwd_headers: dict[str, str],
+        body: bytes,
+        req_model: str | None,
+        is_stream: bool,
+        resolved_ips: list[str] | None = None,
+    ) -> None:
+        started = time.monotonic()
+        session, gen = self.proxy_owner._acquire_session()
+        resp: requests.Response | None = None
+        reusable = True
+        try:
+            try:
+                target_host = urlsplit(target_url).hostname or ""
+                with pinned_dns_target(target_host, resolved_ips or []):
+                    resp = session.request(
+                        method=method,
+                        url=target_url,
+                        headers=fwd_headers,
+                        data=body if body else None,
+                        stream=True,
+                        verify=True,
+                        allow_redirects=False,
+                        timeout=(10.0, 300.0),
+                    )
+            except requests.RequestException as exc:
+                reusable = False
+                self._send_json_error(502, f"Upstream connection error: {type(exc).__name__}")
+                return
+
+            content_type = (resp.headers.get("Content-Type") or "").lower()
+            sse_mode = is_stream or "text/event-stream" in content_type
+            bodyless = method == "HEAD" or resp.status_code in (204, 304) or (100 <= resp.status_code < 200)
+
+            resp_conn_nominated = {
+                tok.strip().lower()
+                for tok in (resp.headers.get("Connection") or "").split(",")
+                if tok.strip()
+            }
+            resp_skip = _RESP_HOP_BY_HOP_HEADERS | resp_conn_nominated
+            if self._should_strip_content_encoding(resp):
+                resp_skip = resp_skip | {"content-encoding"}
+
+            self.send_response(resp.status_code)
+            for k, v in resp.headers.items():
+                if k.lower() in resp_skip:
+                    continue
+                self.send_header(k, v)
+            if not bodyless:
+                self.send_header("Transfer-Encoding", "chunked")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+
+            sse_acc = _SSEUsageAccumulator(fallback_model=req_model) if (sse_mode and not bodyless) else None
+            non_stream_buf = bytearray()
+            non_stream_tail = bytearray()
+            non_stream_overflow = False
+            client_aborted = False
+            upstream_error = False
+
+            if not bodyless:
+                try:
+                    iter_chunk_size = None if sse_mode else 8192
+                    for chunk in resp.iter_content(chunk_size=iter_chunk_size):
+                        if not chunk:
+                            continue
+                        try:
+                            header = f"{len(chunk):x}\r\n".encode("ascii")
+                            self.wfile.write(header + chunk + b"\r\n")
+                            self.wfile.flush()
+                        except OSError:
+                            client_aborted = True
+                            break
+                        if sse_acc is not None:
+                            sse_acc.feed_bytes(chunk)
+                        elif not non_stream_overflow:
+                            if len(non_stream_buf) + len(chunk) <= MAX_NON_STREAM_CAPTURE_BYTES:
+                                non_stream_buf.extend(chunk)
+                            else:
+                                non_stream_overflow = True
+                                non_stream_tail.extend(non_stream_buf[-ROLLING_TAIL_BYTES:])
+                                non_stream_buf.clear()
+                                non_stream_tail.extend(chunk)
+                                if len(non_stream_tail) > ROLLING_TAIL_BYTES:
+                                    del non_stream_tail[: len(non_stream_tail) - ROLLING_TAIL_BYTES]
+                        else:
+                            non_stream_tail.extend(chunk)
+                            if len(non_stream_tail) > ROLLING_TAIL_BYTES:
+                                del non_stream_tail[: len(non_stream_tail) - ROLLING_TAIL_BYTES]
+                except (requests.RequestException, OSError) as exc:
+                    reusable = False
+                    upstream_error = True
+                    logger.warning("Metered proxy upstream stream interrupted: %s", type(exc).__name__)
+
+                if not client_aborted and not upstream_error:
+                    try:
+                        self.wfile.write(b"0\r\n\r\n")
+                        self.wfile.flush()
+                    except OSError:
+                        client_aborted = True
+
+            if client_aborted and not (sse_acc is not None and sse_acc.has_usage):
+                return
+
+            latency_ms = int((time.monotonic() - started) * 1000)
+            final_model = req_model
+            usage: TokenUsageBreakdown | None = None
+            if sse_acc is not None:
+                final_model, usage = sse_acc.finish()
+            elif non_stream_buf and not non_stream_overflow:
+                try:
+                    parsed_resp = json.loads(non_stream_buf.decode("utf-8"))
+                    parsed_model, usage = extract_usage_from_payload(parsed_resp)
+                    if parsed_model:
+                        final_model = parsed_model
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    usage = None
+            elif non_stream_overflow and non_stream_tail:
+                parsed_model, usage = extract_usage_from_tail(bytes(non_stream_tail))
+                if parsed_model:
+                    final_model = parsed_model
+
+            if usage is not None and 200 <= resp.status_code < 300:
+                self.proxy_owner._emit_event(
+                    route=route,
+                    model=final_model or "unknown",
+                    usage=usage,
+                    status_code=resp.status_code,
+                    latency_ms=latency_ms,
+                )
+        except OSError:
+            pass
+        except Exception:
+            reusable = False
+            raise
+        finally:
+            if resp is not None:
+                try:
+                    resp.close()
+                except Exception:
+                    pass
+            self.proxy_owner._release_session(session, gen, reusable=reusable)
+
+    def _send_json_error(self, code: int, message: str) -> None:
+        payload = json.dumps({"error": {"message": message, "code": code}}).encode("utf-8")
+        try:
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(payload)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(payload)
+        except OSError:
+            pass
+        self.close_connection = True

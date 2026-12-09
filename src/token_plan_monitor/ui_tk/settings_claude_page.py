@@ -15,9 +15,9 @@ _CLAUDE_FIELD_TO_ENTRY = {
     "region": "claude_region",
     "base_url": "base_url",
     "api_key": "api_key",
-    "model": "custom_model",
-    "auto_model": "auto_model",
-    "subagent_model": "subagent_model",
+    "model": "claude_model",
+    "auto_model": "claude_auto_model",
+    "subagent_model": "claude_subagent_model",
 }
 
 

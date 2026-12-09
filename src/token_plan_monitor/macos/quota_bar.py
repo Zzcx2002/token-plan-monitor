@@ -212,20 +212,25 @@ class QuotaBar(A.NSView):
         self._sync_geometry()
 
     def updateLayer(self):
-        root = self.layer()
-        depleted = self._percent <= 0.0
-        root.setBackgroundColor_((T.DEPLETED_TRACK if depleted else T.WELL_INSET).CGColor())
-        root.setBorderWidth_(0.0)
-        self._ticks_layer.setStrokeColor_(T.HEADROOM_TICK.CGColor())
-        start_c, end_c = T.headroom_colors(self._headroom)
-        self._fill_gradient.setColors_([start_c.CGColor(), end_c.CGColor()])
-        self._tip_layer.setBackgroundColor_(T.HEADROOM_TIP.CGColor())
-        thresh_color = (
-            T.HEADROOM_THRESHOLD_ACTIVE
-            if self._percent < self._threshold_percent
-            else T.HEADROOM_THRESHOLD
-        )
-        self._threshold_layer.setStrokeColor_(thresh_color.CGColor())
+        Quartz.CATransaction.begin()
+        Quartz.CATransaction.setDisableActions_(True)
+        try:
+            root = self.layer()
+            depleted = self._percent <= 0.0
+            root.setBackgroundColor_((T.DEPLETED_TRACK if depleted else T.WELL_INSET).CGColor())
+            root.setBorderWidth_(0.0)
+            self._ticks_layer.setStrokeColor_(T.HEADROOM_TICK.CGColor())
+            start_c, end_c = T.headroom_colors(self._headroom)
+            self._fill_gradient.setColors_([start_c.CGColor(), end_c.CGColor()])
+            self._tip_layer.setBackgroundColor_(T.HEADROOM_TIP.CGColor())
+            thresh_color = (
+                T.HEADROOM_THRESHOLD_ACTIVE
+                if self._percent < self._threshold_percent
+                else T.HEADROOM_THRESHOLD
+            )
+            self._threshold_layer.setStrokeColor_(thresh_color.CGColor())
+        finally:
+            Quartz.CATransaction.commit()
 
     def viewDidChangeEffectiveAppearance(self):
         super().viewDidChangeEffectiveAppearance()

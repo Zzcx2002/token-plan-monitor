@@ -31,12 +31,8 @@ from ..core.history_chart import (
 from ..core.models import MonitorViewState
 from ..core.presentation import (
     HISTORY_RANGE_LABELS,
-    HISTORY_TABLE_COLLAPSE,
-    HISTORY_TABLE_TITLE,
     HISTORY_WINDOW_TITLE,
-    history_chart_title,
     history_context_line,
-    history_coverage,
     history_empty_text,
     quota_display,
 )
@@ -95,7 +91,9 @@ class HistoryWindow:
         self.view_mode: str = getattr(app, "view_mode", "plan")
         self.metered_account: str | None = None
         self.metered_metric: str = "cost"
+        self.metered_currency: str | None = None
         self.metered_account_choices: list[str | None] = [None]
+        self.metered_currency_choices: list[str] = []
         self.mode_pill: SegmentedPill | None = None
         self.range_key = RANGE_KEYS[0]
         self.plan: str | None = None
@@ -230,6 +228,10 @@ class HistoryWindow:
         )
         self.metered_metric_selector.current(METERED_METRIC_KEYS.index(self.metered_metric))
         self.metered_metric_selector.bind("<<ComboboxSelected>>", self._select_metered_metric)
+        self.metered_currency_selector = ttk.Combobox(
+            self.filters, state="readonly", width=7, style="Surface.TCombobox",
+        )
+        self.metered_currency_selector.bind("<<ComboboxSelected>>", self._select_metered_currency)
 
         self.body = ScrollableBody(parent, app.colors)
         self.body.pack(fill="both", expand=True)
@@ -253,7 +255,7 @@ class HistoryWindow:
         self.refresh_button.pack(side="right")
         ttk.Button(
             self.footer, text="关闭", style="Secondary.TButton",
-            command=self.close,
+            command=(lambda: app._show_main_view("overview")) if embedded else self.close,
         ).pack(side="right", padx=(0, self.px(8)))
         if embedded:
             self._laid_out = True
@@ -395,12 +397,19 @@ class HistoryWindow:
         idx = self.metered_acct_selector.current()
         if 0 <= idx < len(self.metered_account_choices):
             self.metered_account = self.metered_account_choices[idx]
+            self.render_metered_filters()
             self._rebuild_document()
 
     def _select_metered_metric(self, _event=None) -> None:
         idx = self.metered_metric_selector.current()
         if 0 <= idx < len(METERED_METRIC_KEYS):
             self.metered_metric = METERED_METRIC_KEYS[idx]
+            self._rebuild_document()
+
+    def _select_metered_currency(self, _event=None) -> None:
+        idx = self.metered_currency_selector.current()
+        if 0 <= idx < len(self.metered_currency_choices):
+            self.metered_currency = self.metered_currency_choices[idx]
             self._rebuild_document()
 
     def set_view_mode(self, mode: str) -> None:
@@ -476,7 +485,11 @@ class HistoryWindow:
             self.render_metered_filters()
             self._rebuild_document()
             return
-        for sel in (getattr(self, "metered_acct_selector", None), getattr(self, "metered_metric_selector", None)):
+        for sel in (
+            getattr(self, "metered_acct_selector", None),
+            getattr(self, "metered_metric_selector", None),
+            getattr(self, "metered_currency_selector", None),
+        ):
             if sel is not None:
                 sel.pack_forget()
         title_text = f"{state.provider_label} · {HISTORY_WINDOW_TITLE}"
@@ -513,22 +526,25 @@ class HistoryWindow:
         metered_state = self.metered_state
         theme = getattr(self.app, "theme", None)
         theme_name = getattr(theme, "name", "")
-        metered_rev = getattr(metered_state, "revision", None)
-        if metered_rev is None:
-            metered_rev = (
-                len(getattr(metered_state, "accounts", ())),
-                getattr(metered_state, "error", None),
-            )
+        history_tail = state.history[-1].queried_at if state.history else None
+        metered_sig = (
+            getattr(metered_state, "revision", None),
+            len(getattr(metered_state, "accounts", ())),
+            len(getattr(metered_state, "daily_buckets", ())),
+            len(getattr(metered_state, "events", ())),
+            bool(getattr(metered_state, "is_refreshing", False)),
+            getattr(metered_state, "error", None),
+            self.metered_currency,
+        )
         return (
             getattr(self, "view_mode", "plan"),
-            id(state),
             state.target_id,
             state.provider,
             state.region,
             state.revision,
             state.status,
             state.error,
-            id(state.history),
+            history_tail,
             len(state.history),
             state.alert_threshold_percent,
             self.range_key,
@@ -536,8 +552,7 @@ class HistoryWindow:
             self.kind,
             self.metered_account,
             self.metered_metric,
-            id(metered_state),
-            metered_rev,
+            metered_sig,
             round(plot_width),
             theme_name,
             tuple(sorted(self.table_expanded)),
@@ -576,28 +591,27 @@ class HistoryWindow:
         self._configure_treeview_style()
         if getattr(self, "view_mode", "plan") == "metered":
             self._rebuild_metered_document(focus_disclosure=focus_disclosure)
-            self._restore_scroll()
-            return
-        state = self.state
-        if state.error and state.status in ("stale", "error"):
-            ttk.Label(self.doc, text=state.error, style="Warning.TLabel",
-                      wraplength=self.px(375)).pack(anchor="w", pady=(0, self.px(6)))
-        kind = self.kind
-        if kind is None:
-            self._empty_panel(history_empty_text(state, "no_history"))
-            self._restore_scroll()
-            return
-        unit_label = get_provider(state.provider).unit_label
-        plan = self.plan if self.plan in self.plan_choices else self.plan_choices[0]
-        plot_width = self._plot_width()
-        self._last_plot_width = plot_width
-        plot_height = round(PLOT_HEIGHT * dpi_scale(self.window))
-        geometry = build_chart(
-            state.history, kind, now=self.chart_end, range_key=self.range_key,
-            plot_width=plot_width, plot_height=plot_height,
-            alert_threshold_percent=state.alert_threshold_percent, plan_type=plan)
-        self.geometries[kind] = geometry
-        self._kind_panel(kind, geometry, unit_label)
+        else:
+            state = self.state
+            if state.error and state.status in ("stale", "error"):
+                ttk.Label(self.doc, text=state.error, style="Warning.TLabel",
+                          wraplength=self.px(375)).pack(anchor="w", pady=(0, self.px(6)))
+            kind = self.kind
+            if kind is None:
+                self._empty_panel(history_empty_text(state, "no_history"))
+                self._restore_scroll()
+                return
+            unit_label = get_provider(state.provider).unit_label
+            plan = self.plan if self.plan in self.plan_choices else self.plan_choices[0]
+            plot_width = self._plot_width()
+            self._last_plot_width = plot_width
+            plot_height = round(PLOT_HEIGHT * dpi_scale(self.window))
+            geometry = build_chart(
+                state.history, kind, now=self.chart_end, range_key=self.range_key,
+                plot_width=plot_width, plot_height=plot_height,
+                alert_threshold_percent=state.alert_threshold_percent, plan_type=plan)
+            self.geometries[kind] = geometry
+            self._kind_panel(kind, geometry, unit_label)
         if self.table is not None and old_table is not None:
             if selected and self.table.exists(selected[0]):
                 self.table.selection_set(selected[0])
@@ -628,43 +642,9 @@ class HistoryWindow:
     def _build_metered_table(self, parent: tk.Misc, geom) -> None:
         build_metered_table(self, parent, geom)
 
-    def _kind_panel(
-        self, kind: str, geometry: ChartGeometry, unit_label: str
-    ) -> None:
-        app = self.app
-        panel = RoundedPanel(
-            self.doc, radius=14, fill=app.colors["card"],
-            outline=app.colors["border"], background=app.colors["surface"],
-            padding=(12, 10),
-        )
-        panel.pack(fill="x", pady=(0, self.px(SECTION_GAP)))
-        content = panel.content
-        ttk.Label(
-            content, text=history_chart_title(kind), style="Section.TLabel",
-        ).pack(anchor="w", pady=(0, self.px(4)))
-        note = history_coverage(geometry) if self.state.history else history_empty_text(self.state, "no_history")
-        ttk.Label(content, text=note, style="CardMuted.TLabel").pack(anchor="w", pady=(0, self.px(8)))
-        if geometry.empty_reason == "no_history":
-            return
-        chart = HistoryChart(content, app.colors, app.font_family)
-        chart.pack(anchor="w", fill="x")
-        chart.set_chart(geometry, unit_label)
-        self.charts[kind] = chart
-        if geometry.empty_reason == "thin":
-            ttk.Label(
-                content, text=history_empty_text(self.state, "thin"),
-                style="CardMuted.TLabel",
-            ).pack(anchor="w", pady=(self.px(6), 0))
-        expanded = kind in self.table_expanded
-        self.disclosure = ttk.Button(
-            content,
-            text=HISTORY_TABLE_COLLAPSE if expanded else HISTORY_TABLE_TITLE,
-            style="CardSecondary.TButton",
-            command=lambda chosen=kind: self._toggle_table(chosen),
-        )
-        self.disclosure.pack(anchor="w", pady=(self.px(8), 0))
-        if expanded:
-            self._build_table(content, geometry, unit_label)
+    def _kind_panel(self, kind: str, geometry: ChartGeometry, unit_label: str) -> None:
+        from .history_table import build_kind_panel
+        build_kind_panel(self, kind, geometry, unit_label)
 
     def _toggle_table(self, kind: str) -> None:
         if kind in self.table_expanded:

@@ -154,15 +154,34 @@ def _preserve_toolwindow_style(window: tk.Toplevel, hwnd_val: int) -> None:
     except (AttributeError, OSError, tk.TclError):
         return
 
+_TRANSPARENCY_CACHE: tuple[float, bool] | None = None
+_TRANSPARENCY_TTL_SEC = 3.0
+
+
+def invalidate_transparency_cache() -> None:
+    """Clear the cached Windows transparency registry state."""
+    global _TRANSPARENCY_CACHE
+    _TRANSPARENCY_CACHE = None
+
+
 def transparency_enabled() -> bool:
+    global _TRANSPARENCY_CACHE
     if winreg is None:
         return False
+    import time
+    now = time.monotonic()
+    cached = _TRANSPARENCY_CACHE
+    if cached is not None and (now - cached[0]) < _TRANSPARENCY_TTL_SEC:
+        return cached[1]
+    result = False
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
                 r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as key:
-            return bool(winreg.QueryValueEx(key, "EnableTransparency")[0])
+            result = bool(winreg.QueryValueEx(key, "EnableTransparency")[0])
     except OSError:
-        return False
+        result = False
+    _TRANSPARENCY_CACHE = (now, result)
+    return result
 
 
 def apply_window_effects(window: tk.Toplevel, surface: str, *, glass: bool = True) -> WindowEffects:
@@ -235,6 +254,15 @@ def apply_window_effects(window: tk.Toplevel, surface: str, *, glass: bool = Tru
             set_style.restype = ctypes.c_size_t
             set_style(hwnd, -26, get_style(hwnd, -26) & ~0x00020000)
             if not trans:
+                prev_effects = getattr(window, "_window_effects", None)
+                if getattr(prev_effects, "glass", False):
+                    compose = getattr(user32, "SetWindowCompositionAttribute", None)
+                    if compose is not None:
+                        accent = _ACCENT_POLICY(0, 0, 0, 0)  # ACCENT_DISABLED
+                        data = _WINCOMPATTRDATA(19, ctypes.cast(ctypes.pointer(accent), ctypes.c_void_p), ctypes.sizeof(accent))
+                        compose.argtypes = [ctypes.c_void_p, ctypes.POINTER(_WINCOMPATTRDATA)]
+                        compose.restype = ctypes.c_int
+                        compose(hwnd, ctypes.byref(data))
                 result = WindowEffects(rounded, False, shadow)
                 if hwnd_val:
                     window._applied_effects_key = key

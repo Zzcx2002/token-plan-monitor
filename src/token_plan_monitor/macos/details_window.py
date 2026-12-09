@@ -12,6 +12,7 @@ from ..core.presentation import display_remaining, format_datetime
 from ..metered.presentation import format_money, format_tokens, metered_details_view_model
 from . import motion as M
 from . import theme as T
+from .agent_widgets import measure_label_size
 from .controller_base import UiController
 from .details_plans import (
     plan_overview_header_meta,
@@ -21,7 +22,7 @@ from .details_plans import (
 )
 from .details_quota import render_bar_row, render_ring_grid
 from .layout import lowest_windows
-from .metered_views import SegmentedPillView, StackedBreakdownBar
+from .metered_views import CopyPillButton, SegmentedPillView, StackedBreakdownBar
 from .widgets import (
     SECONDARY,
     TEXT,
@@ -46,10 +47,10 @@ class DetailsWindowController(UiController):
         use_ring = self.quota_style == "ring"
         if first_open:
             height = RING_DETAIL_MAX_HEIGHT if use_ring else 520
-            self.details = self.window(TITLE, 480, height, window_type=DetailsWindow)
+            self.details = self.window(TITLE, 480, height, window_type=DetailsWindow, persist_key="details")
             self.details.owner = getattr(self, "_ui", self)
         self.render_details()
-        if first_open:
+        if first_open and self.storage.load_window_size("details") is None:
             root_size = self.details_root.bounds().size
             desired = (self.details_header.frame().size.height + self.details_footer.frame().size.height
                        + self.details_scroll.documentView().frame().size.height)
@@ -245,10 +246,16 @@ class DetailsWindowController(UiController):
         self.primary_button.setEnabled_(display.action_enabled)
         self.render_details_document(animate_rings=self.details.isVisible())
 
+    def stop_details_pills(self):
+        for pill in getattr(self, "_details_document_pills", ()):
+            pill.set_pulsing(False)
+        self._details_document_pills = []
+
     def render_details_document(self, focus=None, *, animate_rings=False):
         if not hasattr(self, "details_scroll"):
             return
         self.stop_details_agent_animations()
+        self.stop_details_pills()
         self.details_plan_switcher = None
         content, origin, content_width, width = document_begin(self.details_scroll)
         prev_rings = dict(getattr(self, "_details_ring_values", {}))
@@ -413,10 +420,34 @@ class DetailsWindowController(UiController):
 
         # 2. Proxy / Passive Log Reader Status Banner
         banner_fill = f"{vm.proxy_tone}-tint" if vm.proxy_tone in ("info", "ok", "error") else "well-inset"
-        banner_h = 26
+        banner_h = 28 if self.metered_state.proxy_running else 26
         T.surface(content, T.PAGE_INSET, y, card_w, banner_h, fill=banner_fill, corner=7, behind=True)
         banner_color = SECONDARY if vm.proxy_tone == "neutral" else T.tone(vm.proxy_tone)
-        b_lbl = text_label(content, vm.proxy_banner, T.PAGE_INSET + 10, y + 5, max(1, card_w - 20),
+        copy_right = T.PAGE_INSET + card_w - 8
+        if self.metered_state.proxy_running and self.metered_state.proxy_port:
+            acct_id = self.metered_state.accounts[0].config.account_id if self.metered_state.accounts else "default"
+            proxy_url = f"http://127.0.0.1:{self.metered_state.proxy_port}/p/{acct_id}"
+            proxy_token = None
+            if hasattr(self, "metered_monitor") and self.metered_monitor is not None:
+                try:
+                    proxy_token = self.metered_monitor.get_proxy_token()
+                except Exception:
+                    proxy_token = None
+            if proxy_token:
+                tok_btn = CopyPillButton.alloc().initWithFrame_(rect(copy_right - 72, y + 4, 72, 20))
+                tok_btn.setBezelStyle_(A.NSBezelStyleRounded)
+                tok_btn.setFont_(T.sized_font(10.5, "medium"))
+                tok_btn.configure("复制令牌", proxy_token)
+                content.addSubview_(tok_btn)
+                copy_right -= 78
+            url_btn = CopyPillButton.alloc().initWithFrame_(rect(copy_right - 72, y + 4, 72, 20))
+            url_btn.setBezelStyle_(A.NSBezelStyleRounded)
+            url_btn.setFont_(T.sized_font(10.5, "medium"))
+            url_btn.configure("复制地址", proxy_url)
+            content.addSubview_(url_btn)
+            copy_right -= 78
+        banner_text_w = max(1, copy_right - (T.PAGE_INSET + 10))
+        b_lbl = text_label(content, vm.proxy_banner, T.PAGE_INSET + 10, y + 6, banner_text_w,
                            role="caption", color=banner_color)
         b_lbl.setMaximumNumberOfLines_(1)
         b_lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
@@ -434,6 +465,8 @@ class DetailsWindowController(UiController):
             return y + T.GROUP_GAP
 
         expanded = getattr(self, "metered_expanded_accounts", set())
+        just_expanded = getattr(self, "_just_expanded_metered_account", None)
+        self._just_expanded_metered_account = None
         for acct in vm.accounts:
             start_y = y
             y += T.CARD_PAD
@@ -459,12 +492,18 @@ class DetailsWindowController(UiController):
 
             # Sub-header: provider + source micro-badge + status pill
             pill = StatusPill.alloc().initWithFrame_(rect(x + width - 84, y, 84, 18))
-            pill.set_status(acct.status_label, acct.status_tone)
+            pill_w = pill.set_status(acct.status_label, acct.status_tone)
+            pill.setFrame_(rect(x + width - pill_w, y, pill_w, 18))
             content.addSubview_(pill)
+            pill.set_pulsing(acct.status_tone == "info" and self.details.isVisible())
+            if not hasattr(self, "_details_document_pills"):
+                self._details_document_pills = []
+            self._details_document_pills.append(pill)
             meta_txt = f"{acct.provider_label} · {acct.source_badge}"
-            meta_lbl = text_label(content, meta_txt, x + 22, y + 1, max(1, width - 114),
+            meta_lbl = text_label(content, meta_txt, x + 22, y + 1, max(1, width - pill_w - 30),
                                   role="caption", color=SECONDARY)
             meta_lbl.setMaximumNumberOfLines_(1)
+            meta_lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
             y += 20
 
             # Cash / granted / credit breakdown
@@ -477,14 +516,19 @@ class DetailsWindowController(UiController):
                 chip_x = x
                 chip_row_h = 20
                 for chip_text in acct.points_chips:
-                    chip_w = min(width, max(82.0, len(chip_text) * 8.5 + 16.0))
+                    c_lbl = A.NSTextField.labelWithString_(chip_text)
+                    c_lbl.setFont_(T.label_font(role="caption", numeric=True))
+                    c_lbl.setTextColor_(T.metered_tone("points"))
+                    c_lbl.setMaximumNumberOfLines_(1)
+                    c_lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
+                    measured_w, _ = measure_label_size(c_lbl, pad_x=0.0)
+                    chip_w = min(width, max(64.0, measured_w + 18.0))
                     if chip_x + chip_w > x + width:
                         chip_x = x
                         y += chip_row_h + 4
-                    T.surface(content, chip_x, y, chip_w, chip_row_h, fill="metered-points-tint", corner=6, behind=False)
-                    c_lbl = text_label(content, chip_text, chip_x + 8, y + 2, chip_w - 16,
-                                       role="caption", color=T.metered_tone("points"), numeric=True)
-                    c_lbl.setMaximumNumberOfLines_(1)
+                    chip_bg = T.surface(content, chip_x, y, chip_w, chip_row_h, fill="metered-points-tint", corner=6, behind=False)
+                    c_lbl.setFrame_(rect(8, 2, max(1, chip_w - 16), 16))
+                    chip_bg.addSubview_(c_lbl)
                     chip_x += chip_w + 6
                 y += chip_row_h + 6
 
@@ -543,7 +587,8 @@ class DetailsWindowController(UiController):
                         box_y += 18
                     box_y += 4
                     detail_box.setFrameSize_(F.NSMakeSize(width, box_y))
-                    M.animate_disclosure_reveal(M.ensure_layer(detail_box), opening=True)
+                    if just_expanded == acct.account_id and self.details.isVisible():
+                        M.animate_disclosure_reveal(M.ensure_layer(detail_box), opening=True)
                     y += box_y + 4
 
             y += T.CARD_PAD - 2

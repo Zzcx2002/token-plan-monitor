@@ -3,7 +3,7 @@ param()
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
-$name = "火山方舟用量监控"
+$name = "Token Plan Monitor"
 $pythonw = Join-Path $root ".venv\Scripts\pythonw.exe"
 $icon = Join-Path $root "assets\app.ico"
 $destinations = @(
@@ -33,7 +33,7 @@ try {
         $shortcut.WorkingDirectory = $root
         $shortcut.IconLocation = "$icon,0"
         $shortcut.WindowStyle = 1
-        $shortcut.Description = "查看火山方舟 Agent Plan / Coding Plan 订阅容量"
+        $shortcut.Description = "Token Plan Monitor — AI Coding Plan 额度与 Agent 用量监控"
         $shortcut.Save()
         [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($shortcut)
         Write-Output $path

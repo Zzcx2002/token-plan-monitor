@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import queue
 import threading
+from dataclasses import replace
 
 import AppKit as A
 import Foundation as F
@@ -40,11 +41,39 @@ from .widgets import (
     kv_numeric_row,
     popup_kv_row,
     rect,
-    stretch_label,
+    text_label,
 )
 
 
+def metered_account_popup_items(
+    accounts,
+    titles: list[str],
+    creating_new: bool,
+    selected_id: str | None,
+) -> tuple[list[str], list[str | None], int]:
+    """Build popup titles, IDs, and selected index, appending a sentinel when creating new."""
+    account_ids: list[str | None] = [a.account_id for a in accounts]
+    out_titles = list(titles)
+    if creating_new:
+        out_titles.append("（新增账号）")
+        account_ids.append(None)
+        sel_idx = len(out_titles) - 1
+    elif selected_id in account_ids:
+        sel_idx = account_ids.index(selected_id)
+    else:
+        sel_idx = 0
+    return out_titles, account_ids, sel_idx
+
+
 class MeteredSettingsController(UiController):
+    def invalidate_metered_test(self) -> None:
+        """Invalidate any in-flight metered account connection test."""
+        self._metered_test_seq = getattr(self, "_metered_test_seq", 0) + 1
+        self._metered_test_inflight = False
+        btn = getattr(self, "metered_test_btn", None)
+        if btn is not None:
+            btn.setEnabled_(True)
+
     def _build_metered_page(
         self,
         selected_id: str | None = None,
@@ -114,15 +143,17 @@ class MeteredSettingsController(UiController):
         card_start = group_title(body, "按量 API 账号", T.GUTTER, field_width)
         y = card_start + T.CARD_PAD
         if accounts:
-            titles = disambiguate_titles(
+            raw_titles = disambiguate_titles(
                 [f"{a.label}（{get_metered_provider(a.provider).short_label}）" for a in accounts],
                 [a.account_id for a in accounts],
             )
-            sel_idx = (
-                [a.account_id for a in accounts].index(current_acct.account_id)
-                if current_acct is not None
-                else 0
+            titles, account_ids, sel_idx = metered_account_popup_items(
+                accounts,
+                raw_titles,
+                bool(getattr(self, "_metered_creating_new", False)),
+                current_acct.account_id if current_acct is not None else None,
             )
+            self._metered_account_ids = account_ids
             y, self.metered_account_popup = popup_kv_row(
                 body, "已配置账号", y, field_width, titles, sel_idx, popup_width=190,
             )
@@ -133,13 +164,15 @@ class MeteredSettingsController(UiController):
             y += T.ROW_GAP
         else:
             self.metered_account_popup = None
+            self._metered_account_ids = []
 
-        button(body, "新增账号", T.PAGE_INSET, y, 88, self.actions, "metered-new-account", bezel="recessed", height=26)
+        new_btn = button(body, "新增账号", T.PAGE_INSET, y, 88, self.actions, "metered-new-account", bezel="recessed", height=26)
         btn_test = button(body, "测试连接", T.PAGE_INSET + 96, y, 88, self.actions, "metered-test-account", bezel="recessed", height=26)
         btn_test.setEnabled_(not getattr(self, "_metered_test_inflight", False))
         self.metered_test_btn = btn_test
         btn_del = button(body, "删除账号", T.PAGE_INSET + 192, y, 88, self.actions, "metered-delete-account", bezel="recessed", height=26)
         btn_del.setEnabled_(current_acct is not None)
+        key_views.extend((new_btn, btn_test, btn_del))
         y += 32
 
         prov_ids = [s.id for s in METERED_PROVIDERS]
@@ -237,6 +270,12 @@ class MeteredSettingsController(UiController):
             self.metered_inject_key_btn.setEnabled_(False)
         y += 4
 
+        acct_passthrough_val = current_acct.allow_unauthenticated_passthrough if current_acct else False
+        self.metered_passthrough_btn, y = checkbox(
+            body, "允许本机免令牌透传（兼容无法附带 X-TPM-Proxy-Token 的客户端）",
+            acct_passthrough_val, y, field_width)
+        y += 4
+
         base_norm = acct_base_val.rstrip("/")
         proxy_suffix = "/v1" if base_norm.endswith("/v1") else ""
         proxy_url = f"http://127.0.0.1:{prefs.proxy.port}/p/{acct_id_val}{proxy_suffix}"
@@ -310,8 +349,10 @@ class MeteredSettingsController(UiController):
         body.addSubview_(tok_btn)
         self.metered_copy_token_btn = tok_btn
         tok_hint = "启用 Key 注入时，客户端需携带此本地令牌" if proxy_token else "本地代理令牌暂不可用"
-        stretch_label(body, tok_hint, y + 4, field_width - 180, role="caption", color=SECONDARY)
-        body.subviews()[-1].setFrameOrigin_(F.NSMakePoint(T.PAGE_INSET + 178, y + 4))
+        _stretch(text_label(
+            body, tok_hint, T.PAGE_INSET + 178, y + 4, field_width - 180,
+            role="caption", color=SECONDARY,
+        ))
         y += 30
         y += T.ROW_GAP
         self.metered_log_enabled_btn, y = checkbox(
@@ -359,19 +400,27 @@ class MeteredSettingsController(UiController):
         y += T.ROW_GAP
         button(body, "保存单价覆盖", T.PAGE_INSET, y, 118, self.actions, "metered-add-price", bezel="recessed", height=26)
         overrides = self.storage.load_pricing_overrides()
-        stretch_label(body, f"已保存自定义单价：{len(overrides)} 条", y + 4, field_width - 130,
-                      role="caption", color=SECONDARY)
-        # align status label to the right of add_price_btn
-        body.subviews()[-1].setFrameOrigin_(F.NSMakePoint(T.PAGE_INSET + 128, y + 4))
+        _stretch(text_label(
+            body, f"已保存自定义单价：{len(overrides)} 条", T.PAGE_INSET + 128, y + 4,
+            field_width - 130, role="caption", color=SECONDARY,
+        ))
         y += 32
         return end_group(body, f_start, y, width)
 
     def _handle_metered_popup_rebuild(self, reason: str):
+        self.invalidate_metered_test()
         if reason == "metered-select" and getattr(self, "metered_account_popup", None) is not None:
             prefs = self.storage.load_metered_preferences()
+            acct_ids = getattr(self, "_metered_account_ids", None)
+            if acct_ids is None:
+                acct_ids = [a.account_id for a in prefs.accounts]
             idx = self.metered_account_popup.indexOfSelectedItem()
-            if 0 <= idx < len(prefs.accounts):
-                self._build_metered_page(selected_id=prefs.accounts[idx].account_id)
+            if 0 <= idx < len(acct_ids):
+                sel_id = acct_ids[idx]
+                if sel_id is None:
+                    self._build_metered_page(creating_new=True)
+                else:
+                    self._build_metered_page(selected_id=sel_id)
                 self.show_settings_page("metered")
         elif reason == "metered-provider" and getattr(self, "metered_provider_popup", None) is not None:
             idx = self.metered_provider_popup.indexOfSelectedItem()
@@ -393,6 +442,7 @@ class MeteredSettingsController(UiController):
                 self.fields[key].setEnabled_(not reuse)
 
     def metered_new_account_action(self):
+        self.invalidate_metered_test()
         self._build_metered_page(creating_new=True)
         self.show_settings_page("metered")
         self.focus_settings_field("m_id")
@@ -414,6 +464,7 @@ class MeteredSettingsController(UiController):
             return
         if not self._confirm_delete_metered_account(sel_id):
             return
+        self.invalidate_metered_test()
         prefs = self.storage.load_metered_preferences()
         remaining = tuple(a for a in prefs.accounts if a.account_id != sel_id)
         if len(remaining) == len(prefs.accounts):
@@ -580,6 +631,22 @@ class MeteredSettingsController(UiController):
                 reuse_checked=reuse_checked,
             )
             next_prefs, saved_id = save_metered_settings_form(form, storage=self.storage)
+            allow_passthrough = (
+                self.metered_passthrough_btn.state() == A.NSControlStateValueOn
+                if getattr(self, "metered_passthrough_btn", None) is not None
+                else False
+            )
+            if saved_id is not None and any(a.account_id == saved_id for a in next_prefs.accounts):
+                next_prefs = replace(
+                    next_prefs,
+                    accounts=tuple(
+                        replace(a, allow_unauthenticated_passthrough=allow_passthrough)
+                        if a.account_id == saved_id else a
+                        for a in next_prefs.accounts
+                    ),
+                )
+                self.storage.save_metered_preferences(next_prefs)
+            self.invalidate_metered_test()
             self.metered_monitor.update_preferences(next_prefs, force_refresh=True)
             if next_prefs.alert_enabled:
                 self.notifier.request_authorization()

@@ -248,3 +248,139 @@ def test_metered_reuse_plan_credentials_prefers_active_configured_account_over_l
     storage.save_settings(Settings(accounts=()))
     key, creds = mm._resolve_secrets(cfg)
     assert key is None and creds == stale_legacy
+
+
+def test_metered_storage_rollup_dedup_rewrite_and_vault_lock(tmp_path, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+    from decimal import Decimal
+
+    from token_plan_monitor.core.storage import Storage
+    from token_plan_monitor.metered import storage as m_storage
+    from token_plan_monitor.metered.models import MeteredLedgerEvent, TokenUsageBreakdown
+
+    monkeypatch.setattr(m_storage, "METERED_MAX_EVENTS_PER_MONTH_FILE", 3)
+    storage = Storage(tmp_path)
+    now = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
+
+    # 1. Expired + corrupt lines trigger rewrite even when valid <= cap (3)
+    acct_file = tmp_path / "metered" / "events" / "a1.2026-12.jsonl"
+    acct_file.parent.mkdir(parents=True, exist_ok=True)
+    ev_old = MeteredLedgerEvent(
+        event_id="old-1",
+        timestamp=now - timedelta(days=400),
+        account_id="a1",
+        provider="deepseek",
+        model="m1",
+        usage=TokenUsageBreakdown(input_tokens=10),
+        estimated_cost=Decimal("1"),
+        cache_saved_cost=None,
+        currency="CNY",
+    )
+    ev_ok = MeteredLedgerEvent(
+        event_id="ok-1",
+        timestamp=now - timedelta(minutes=5),
+        account_id="a1",
+        provider="deepseek",
+        model="m1",
+        usage=TokenUsageBreakdown(input_tokens=10, output_tokens=5),
+        estimated_cost=Decimal("1"),
+        cache_saved_cost=None,
+        currency="CNY",
+    )
+    acct_file.write_text(
+        ev_old.to_line() + "\n{bad json\n" + ev_ok.to_line() + "\n" + ev_ok.to_line() + "\n",
+        encoding="utf-8",
+    )
+    # 4 lines > cap 3 -> triggers prune, valid deduped == 1 <= cap 3 -> still rewrites!
+    storage._prune_metered_events_if_needed(acct_file, now)
+    rewritten = acct_file.read_text(encoding="utf-8").splitlines()
+    assert len(rewritten) == 1
+
+    # 2. Existing rollups are merged with newly evicted events without losing prior spend
+    lines = [
+        MeteredLedgerEvent(
+            event_id=f"ev-{i}",
+            timestamp=now - timedelta(minutes=10 - i),
+            account_id="a1",
+            provider="deepseek",
+            model="m1",
+            usage=TokenUsageBreakdown(input_tokens=10, output_tokens=5),
+            estimated_cost=Decimal("1.0"),
+            cache_saved_cost=None,
+            currency="CNY",
+        ).to_line()
+        for i in range(5)
+    ]
+    acct_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    storage._prune_metered_events_if_needed(acct_file, now)
+    after_1 = storage.load_metered_events("a1")
+    total_cost_1 = sum(e.estimated_cost for e in after_1 if e.estimated_cost is not None)
+    assert total_cost_1 == Decimal("5.0")
+
+    # Append 2 more events -> triggers another rollup that must include existing rollup
+    for j in range(5, 7):
+        ev = MeteredLedgerEvent(
+            event_id=f"ev-{j}",
+            timestamp=now - timedelta(minutes=10 - j),
+            account_id="a1",
+            provider="deepseek",
+            model="m1",
+            usage=TokenUsageBreakdown(input_tokens=10, output_tokens=5),
+            estimated_cost=Decimal("1.0"),
+            cache_saved_cost=None,
+            currency="CNY",
+        )
+        with acct_file.open("a", encoding="utf-8") as fh:
+            fh.write(ev.to_line() + "\n")
+    storage._prune_metered_events_if_needed(acct_file, now)
+    after_2 = storage.load_metered_events("a1")
+    total_cost_2 = sum(e.estimated_cost for e in after_2 if e.estimated_cost is not None)
+    assert total_cost_2 == Decimal("7.0")
+
+    # 3. Vault lock is acquired for all 5 metered keyring methods
+    locks_seen: list[str] = []
+    orig_lock_for = storage._lock_for
+
+    def spy_lock_for(name: str):
+        locks_seen.append(name)
+        return orig_lock_for(name)
+
+    monkeypatch.setattr(storage, "_lock_for", spy_lock_for)
+    storage.save_metered_secret("a1", "api_key", "sk-1")
+    storage.load_metered_secret("a1", "api_key")
+    storage.delete_metered_secrets("a1")
+    storage.save_metered_proxy_token("tok-1")
+    storage.load_metered_proxy_token()
+    assert locks_seen == ["vault"] * 5
+
+
+def test_metered_monitor_default_passthrough_generates_proxy_token(tmp_path, monkeypatch):
+    from token_plan_monitor.core.storage import Storage
+    from token_plan_monitor.metered.models import (
+        METERED_PROVIDER_OPENAI_COMPAT,
+        MeteredAccountConfig,
+        MeteredPreferences,
+        MeteredProxyConfig,
+    )
+    from token_plan_monitor.metered.monitor import MeteredMonitor
+
+    storage = Storage(tmp_path)
+    mon = MeteredMonitor(storage)
+    prefs = MeteredPreferences(
+        proxy=MeteredProxyConfig(enabled=True, port=18080),
+        accounts=(
+            MeteredAccountConfig(
+                account_id="pass-default",
+                provider=METERED_PROVIDER_OPENAI_COMPAT,
+                label="OpenAI",
+                base_url="https://api.example.com/v1",
+                enabled=True,
+                proxy_inject_key=False,
+                allow_unauthenticated_passthrough=False,
+            ),
+        ),
+    )
+    mon._prefs = prefs
+    monkeypatch.setattr(mon._proxy, "start", lambda *_a, **_kw: 0)
+    mon._sync_proxy()
+    assert mon._proxy.proxy_token is not None

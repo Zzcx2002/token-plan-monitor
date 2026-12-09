@@ -111,6 +111,77 @@ def test_storage_events_bills_and_secrets_isolation(tmp_path):
     storage.save_metered_secret("mimo-main", "api_key", "sk-secret-123")
     assert storage.load_metered_secret("mimo-main", "api_key") == "sk-secret-123"
     # Secrets never hit disk JSON
-    assert "sk-secret-123" not in str(list(tmp_path.rglob("*")))
+    for file_path in tmp_path.rglob("*"):
+        if file_path.is_file():
+            assert "sk-secret-123" not in file_path.read_text(encoding="utf-8", errors="ignore")
     storage.delete_metered_secrets("mimo-main")
     assert storage.load_metered_secret("mimo-main", "api_key") is None
+
+
+def test_token_usage_cache_hit_ratio_disjoint_reasoning_and_fx_usd():
+    from token_plan_monitor.metered.models import FxConversionConfig, OfficialDailyBill, TokenUsageBreakdown
+
+    usage = TokenUsageBreakdown(
+        input_tokens=100,
+        output_tokens=50,
+        cache_read_tokens=200,
+        cache_write_tokens=100,
+        reasoning_tokens=120,
+    )
+    assert usage.cache_hit_ratio == pytest.approx(200 / 400)
+    # Disjoint reasoning_tokens > output_tokens are added to total_tokens
+    assert usage.total_tokens == 100 + 50 + 200 + 100 + 120
+
+    with pytest.raises(ValueError):
+        OfficialDailyBill(
+            date="2026-99-99",
+            account_id="acct",
+            model="m",
+            usage=TokenUsageBreakdown(),
+            actual_cost=Decimal("1"),
+        )
+
+    fx = FxConversionConfig.from_dict({"enabled": True, "target_currency": "USD"})
+    assert fx.target_currency == "USD"
+    assert fx.rate_map().get("CNY") == Decimal("0.14")
+
+
+def test_storage_rollup_pruning_since_prefilter_and_corrupt_backup(tmp_path, monkeypatch):
+    import token_plan_monitor.metered.storage as m_storage
+    from token_plan_monitor.core.storage import Storage
+    from token_plan_monitor.metered.models import MeteredLedgerEvent, TokenUsageBreakdown
+
+    storage = Storage(data_dir=tmp_path, keyring_backend=_MemoryKeyring())
+    storage.metered_path.parent.mkdir(parents=True, exist_ok=True)
+    storage.metered_path.write_text("{corrupt json", encoding="utf-8")
+    prefs = storage.load_metered_preferences()
+    assert prefs.accounts == ()
+    assert storage.metered_path.with_suffix(".json.bak").is_file()
+
+    monkeypatch.setattr(m_storage, "METERED_MAX_EVENTS_PER_MONTH_FILE", 3)
+    base_ts = datetime.now(UTC) - timedelta(hours=2)
+    for idx in range(5):
+        storage.append_metered_event(
+            MeteredLedgerEvent(
+                event_id=f"ev-{idx}",
+                timestamp=base_ts + timedelta(minutes=idx),
+                account_id="acct1",
+                provider="deepseek",
+                model="deepseek-chat",
+                usage=TokenUsageBreakdown(input_tokens=100, output_tokens=50, requests=1),
+                estimated_cost=Decimal("0.10"),
+                cache_saved_cost=None,
+                currency="CNY",
+            )
+        )
+    path = storage._metered_events_dir() / f"acct1.{base_ts.astimezone(UTC).strftime('%Y-%m')}.jsonl"
+    storage._prune_metered_events_if_needed(path, datetime.now(UTC))
+    loaded = storage.load_metered_events("acct1")
+    assert sum((e.estimated_cost or Decimal("0")) for e in loaded) == Decimal("0.50")
+    assert sum(e.usage.total_tokens for e in loaded) == 750
+
+    # since month pre-filter skips older month files without reading them
+    old_file = storage._metered_events_dir() / "acct1.2020-01.jsonl"
+    old_file.write_text("{bad-json-that-would-fail-if-parsed\n", encoding="utf-8")
+    recent = storage.load_metered_events("acct1", since=base_ts - timedelta(days=1))
+    assert len(recent) == len(loaded)

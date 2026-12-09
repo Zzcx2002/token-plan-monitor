@@ -142,6 +142,17 @@ def sanitize_detail(text: Any, *, max_length: int = 60) -> str:
     return cleaned
 
 
+def sanitize_id(text: Any, *, max_length: int = 64) -> str:
+    """Strip control characters and bound an identifier without appending an ellipsis."""
+    if not isinstance(text, str):
+        return ""
+    cleaned = _CONTROL_CHARS.sub(" ", text)
+    cleaned = _WHITESPACE.sub(" ", cleaned).strip()
+    if len(cleaned) > max_length:
+        return cleaned[:max_length].rstrip()
+    return cleaned
+
+
 def catalog_entry_for(agent_id: str) -> AgentCatalogEntry | None:
     return AGENT_CATALOG_BY_ID.get(agent_id)
 
@@ -379,12 +390,12 @@ class AgentSession:
         object.__setattr__(self, "detail", sanitize_detail(self.detail, max_length=60))
         object.__setattr__(self, "is_subagent", bool(self.is_subagent))
         parent_sid = (
-            sanitize_detail(self.parent_session_id, max_length=64) or None
+            sanitize_id(self.parent_session_id, max_length=64) or None
             if self.parent_session_id is not None
             else None
         )
         sub_id = (
-            sanitize_detail(self.subagent_id, max_length=64) or None
+            sanitize_id(self.subagent_id, max_length=64) or None
             if self.subagent_id is not None
             else None
         )

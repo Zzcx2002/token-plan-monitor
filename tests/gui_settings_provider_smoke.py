@@ -3,7 +3,7 @@ import tempfile
 from pathlib import Path
 from tkinter import ttk
 
-from gui_preview import ARTIFACTS, FakeMonitor
+from gui_preview import FakeMonitor
 from token_plan_monitor.core.models import Credentials, Settings
 from token_plan_monitor.core.storage import Storage
 from token_plan_monitor.providers import get_provider
@@ -50,7 +50,7 @@ def button(window, text):
 
 
 def main():
-    with tempfile.TemporaryDirectory(dir=ARTIFACTS) as temporary:
+    with tempfile.TemporaryDirectory() as temporary:
         monitor = Monitor()
         storage = Storage(Path(temporary), MemoryKeyring())
         storage.save_credentials(Credentials("volc-ak", "volc-sk"), "volcengine")

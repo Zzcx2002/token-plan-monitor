@@ -5,7 +5,6 @@ import argparse
 import json
 import logging
 import os
-import re
 import shlex
 import subprocess
 import sys
@@ -14,44 +13,51 @@ from pathlib import Path
 from typing import Any
 
 from ..core.paths import data_directory, is_frozen
-from .activity import AGENT_PHASES, sanitize_detail
 from .hooks import (
     CLAUDE_HOOK_MARKER,
     MAX_HOOK_STDIN_BYTES,
     _safe_filename_part,
     write_hook_event,
 )
+from .models import AGENT_PHASES, sanitize_detail, sanitize_id
 
 logger = logging.getLogger(__name__)
 
-
-_JSON_STRING_FIELD_RE = {
-    key: re.compile(rf'"{key}"\s*:\s*"((?:[^"\\]|\\.)*)"')
-    for key in (
-        "hook_event_name",
-        "hookEventName",
-        "tool_name",
-        "toolName",
-        "tool_use_id",
-        "session_id",
-        "sessionId",
-        "conversationId",
-        "notification_type",
-        "agent_id",
-        "transcript_path",
-        "cwd",
-        "subagent_id",
-        "subagentId",
-        "agent_type",
-        "subagent_type",
-        "subagentType",
-        "role",
-        "parentConversationId",
-        "parent_conversation_id",
-        "parentSessionId",
-        "parent_session_id",
-    )
-}
+_ALLOWED_TOP_KEYS = frozenset({
+    "hook_event_name",
+    "hookEventName",
+    "tool_name",
+    "toolName",
+    "tool_use_id",
+    "session_id",
+    "sessionId",
+    "conversationId",
+    "notification_type",
+    "agent_id",
+    "subagent_id",
+    "subagentId",
+    "agent_type",
+    "subagent_type",
+    "subagentType",
+    "role",
+    "parentConversationId",
+    "parent_conversation_id",
+    "parentSessionId",
+    "parent_session_id",
+    "isSubagent",
+    "is_subagent",
+})
+_SENSITIVE_SKIP_KEYS = frozenset({
+    "tool_input",
+    "input",
+    "content",
+    "prompt",
+    "messages",
+    "arguments",
+    "args",
+    "output",
+    "result",
+})
 
 
 @dataclass(frozen=True)
@@ -76,15 +82,131 @@ def _first_str(*values: Any) -> str:
     return ""
 
 
-def _extract_partial_json_fields(raw_text: str) -> dict[str, str]:
-    extracted: dict[str, str] = {}
-    for key, pattern in _JSON_STRING_FIELD_RE.items():
-        match = pattern.search(raw_text)
-        if match:
-            try:
-                extracted[key] = json.loads(f'"{match.group(1)}"')
-            except ValueError:
-                extracted[key] = match.group(1)
+def _skip_ws(text: str, idx: int) -> int:
+    n = len(text)
+    while idx < n and text[idx] in " \t\r\n":
+        idx += 1
+    return idx
+
+
+def _skip_json_string(text: str, idx: int) -> int:
+    n = len(text)
+    idx += 1  # opening quote
+    while idx < n:
+        ch = text[idx]
+        if ch == "\\":
+            idx += 2
+            continue
+        if ch == '"':
+            return idx + 1
+        idx += 1
+    return n
+
+
+def _skip_json_value(text: str, idx: int) -> int:
+    n = len(text)
+    idx = _skip_ws(text, idx)
+    if idx >= n:
+        return n
+    ch = text[idx]
+    if ch == '"':
+        return _skip_json_string(text, idx)
+    if ch in "{[":
+        depth = 1
+        idx += 1
+        while idx < n and depth > 0:
+            c = text[idx]
+            if c == '"':
+                idx = _skip_json_string(text, idx)
+                continue
+            if c in "{[":
+                depth += 1
+            elif c in "}]":
+                depth -= 1
+            idx += 1
+        return idx
+    while idx < n and text[idx] not in ",}] \t\r\n":
+        idx += 1
+    return idx
+
+
+def _scan_object_fields(
+    text: str,
+    start_idx: int,
+    allowed_keys: frozenset[str],
+    *,
+    allow_tool_call: bool = False,
+) -> tuple[dict[str, Any], int]:
+    """Scan a (possibly truncated) JSON object at top-level without retaining nested payloads."""
+    extracted: dict[str, Any] = {}
+    n = len(text)
+    decoder = json.JSONDecoder()
+    idx = _skip_ws(text, start_idx)
+    if idx >= n or text[idx] != "{":
+        return extracted, idx
+    idx += 1
+    while idx < n:
+        idx = _skip_ws(text, idx)
+        if idx >= n:
+            break
+        if text[idx] == ",":
+            idx += 1
+            continue
+        if text[idx] == "}":
+            return extracted, idx + 1
+        if text[idx] != '"':
+            break
+        try:
+            key, idx = decoder.raw_decode(text, idx)
+        except ValueError:
+            break
+        if not isinstance(key, str):
+            break
+        idx = _skip_ws(text, idx)
+        if idx >= n or text[idx] != ":":
+            break
+        idx = _skip_ws(text, idx + 1)
+        if idx >= n:
+            break
+
+        if key in _SENSITIVE_SKIP_KEYS:
+            idx = _skip_json_value(text, idx)
+            continue
+
+        if allow_tool_call and key == "toolCall" and text[idx] == "{":
+            sub_fields, idx = _scan_object_fields(text, idx, frozenset({"name"}), allow_tool_call=False)
+            if "name" in sub_fields:
+                extracted["toolCall"] = {"name": sub_fields["name"]}
+            continue
+
+        if key in allowed_keys:
+            ch = text[idx]
+            if ch == '"':
+                try:
+                    val, idx = decoder.raw_decode(text, idx)
+                except ValueError:
+                    break
+                if isinstance(val, str):
+                    extracted[key] = val
+                continue
+            if text.startswith("true", idx) and (idx + 4 == n or text[idx + 4] in ",}] \t\r\n"):
+                extracted[key] = True
+                idx += 4
+                continue
+            if text.startswith("false", idx) and (idx + 5 == n or text[idx + 5] in ",}] \t\r\n"):
+                extracted[key] = False
+                idx += 5
+                continue
+
+        idx = _skip_json_value(text, idx)
+    return extracted, idx
+
+
+def _extract_partial_json_fields(raw_text: str) -> dict[str, Any]:
+    brace = raw_text.find("{")
+    if brace == -1:
+        return {}
+    extracted, _ = _scan_object_fields(raw_text, brace, _ALLOWED_TOP_KEYS, allow_tool_call=True)
     return extracted
 
 
@@ -103,16 +225,16 @@ def parse_claude_hook_event(
 
     event = _first_str(event_override, payload.get("hook_event_name"))
     tool_name = sanitize_detail(payload.get("tool_name", ""), max_length=28)
-    session_id = sanitize_detail(payload.get("session_id", "default"), max_length=48) or "default"
-    sub_id = sanitize_detail(payload.get("agent_id", ""), max_length=48)
+    session_id = sanitize_id(payload.get("session_id", "default"), max_length=64) or "default"
+    sub_id = sanitize_id(payload.get("agent_id", ""), max_length=64)
     sub_type = sanitize_detail(payload.get("agent_type", ""), max_length=28)
 
     if event in ("SubagentStart", "SubagentStop"):
         fallback_sub_id = (
             sub_id
-            or sanitize_detail(
+            or sanitize_id(
                 payload.get("subagent_id") or payload.get("tool_use_id") or payload.get("agent_type") or "",
-                max_length=48,
+                max_length=64,
             )
             or "subagent"
         )
@@ -197,12 +319,12 @@ def parse_antigravity_hook_event(
         payload.get("hook_event_name"),
     )
     session_id = (
-        sanitize_detail(
+        sanitize_id(
             payload.get("conversationId")
             or payload.get("session_id")
             or payload.get("sessionId")
             or "default",
-            max_length=48,
+            max_length=64,
         )
         or "default"
     )
@@ -228,7 +350,7 @@ def parse_antigravity_hook_event(
         or payload.get("parent_session_id")
         or ""
     )
-    parent_sid = sanitize_detail(raw_parent, max_length=64) or None
+    parent_sid = sanitize_id(raw_parent, max_length=64) or None
     raw_sub_type = (
         payload.get("subagentType")
         or payload.get("subagent_type")
@@ -239,7 +361,7 @@ def parse_antigravity_hook_event(
     explicit_sub = payload.get("isSubagent") is True or payload.get("is_subagent") is True
     is_sub = bool(parent_sid) or explicit_sub
     sub_id = (
-        sanitize_detail(payload.get("subagentId") or payload.get("subagent_id") or "", max_length=48)
+        sanitize_id(payload.get("subagentId") or payload.get("subagent_id") or "", max_length=64)
         or session_id
         if is_sub
         else None
@@ -269,10 +391,28 @@ def parse_codex_hook_payload(
         except ValueError:
             payload = {}
     event = _first_str(event_override, payload.get("type"))
-    session_id = sanitize_detail(payload.get("thread-id") or payload.get("session_id") or "codex", max_length=48) or "codex"
+    session_id = sanitize_id(payload.get("thread-id") or payload.get("session_id") or "codex", max_length=64) or "codex"
     if event == "agent-turn-complete":
         return "completed", "回合已完成", session_id
     return "running", "运行中", session_id
+
+
+def _argv_is_antigravity(argv: list[str]) -> bool:
+    for idx, arg in enumerate(argv):
+        if arg == "--agent" and idx + 1 < len(argv):
+            return argv[idx + 1].strip().lower() == "antigravity"
+        if arg.startswith("--agent="):
+            return arg.split("=", 1)[1].strip().lower() == "antigravity"
+    return False
+
+
+def _emit_antigravity_ok() -> None:
+    if sys.stdout is not None:
+        try:
+            sys.stdout.write("{}\n")
+            sys.stdout.flush()
+        except (OSError, AttributeError):
+            pass
 
 
 def handle_hook_cli(
@@ -296,25 +436,33 @@ def handle_hook_cli(
     parser.add_argument("--parent-session", default="")
     parser.add_argument("--subagent-type", default="")
     parser.add_argument("extra", nargs="*")
+    is_antigravity = _argv_is_antigravity(argv)
     try:
-        ns, _ = parser.parse_known_args(argv)
-    except SystemExit:
-        return 0
-
-    raw_stdin = stdin_text
-    if raw_stdin is None:
         try:
-            if sys.stdin is not None and not sys.stdin.isatty():
-                raw_stdin = sys.stdin.read(MAX_HOOK_STDIN_BYTES)
-            else:
-                raw_stdin = ""
-        except (OSError, AttributeError, ValueError):
-            raw_stdin = ""
+            ns, _ = parser.parse_known_args(argv)
+        except SystemExit:
+            return 0
 
-    target_dir = Path(ns.data_dir) if ns.data_dir else (data_dir or data_directory())
-    agent_id = _safe_filename_part(ns.agent, "claude_code")
-    is_antigravity = agent_id == "antigravity"
-    try:
+        raw_stdin = stdin_text
+        if raw_stdin is None:
+            try:
+                if sys.stdin is not None and not sys.stdin.isatty():
+                    buf = getattr(sys.stdin, "buffer", None)
+                    if buf is not None:
+                        raw_stdin = buf.read(MAX_HOOK_STDIN_BYTES).decode("utf-8", errors="replace")
+                    else:
+                        raw_stdin = sys.stdin.read(MAX_HOOK_STDIN_BYTES)
+                else:
+                    raw_stdin = ""
+            except (OSError, AttributeError, ValueError):
+                raw_stdin = ""
+
+        target_dir = Path(ns.data_dir) if ns.data_dir else (data_dir or data_directory())
+        agent_id = sanitize_id(ns.agent, max_length=64) or "claude_code"
+        if not _safe_filename_part(agent_id, ""):
+            agent_id = "claude_code"
+        is_antigravity = is_antigravity or agent_id.lower() == "antigravity"
+
         session_id = ns.session or "default"
         phase = ns.phase.strip()
         detail = ns.detail.strip()
@@ -369,14 +517,12 @@ def handle_hook_cli(
             )
         except Exception:
             logger.exception("Failed to write agent hook state")
+    except Exception:
+        logger.exception("Unexpected error in agent-hook CLI")
     finally:
         # Antigravity hooks fail closed unless stdout emits valid JSON with exit 0.
-        if is_antigravity and sys.stdout is not None:
-            try:
-                sys.stdout.write("{}\n")
-                sys.stdout.flush()
-            except (OSError, AttributeError):
-                pass
+        if is_antigravity:
+            _emit_antigravity_ok()
     return 0
 
 

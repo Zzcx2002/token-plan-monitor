@@ -1,7 +1,6 @@
 """Unit tests for Windows Fluent scrollbar, hover/overlay motion, typography, and layout polish."""
 from __future__ import annotations
 
-import gc
 import sys
 import tkinter as tk
 import tkinter.font as tkfont
@@ -17,20 +16,6 @@ from token_plan_monitor.core.appearance import (
     installed_mono_font,
     installed_numeric_font,
 )
-
-
-@pytest.fixture(scope="module")
-def tk_root():
-    if sys.platform != "win32":
-        pytest.skip("Windows Tk GUI")
-    root = tk.Tk()
-    root.withdraw()
-    try:
-        yield root
-    finally:
-        gc.collect()
-        root.destroy()
-        gc.collect()
 
 
 def test_installed_numeric_and_mono_font_selection():
@@ -342,5 +327,172 @@ def test_history_tables_use_fluent_scrollbar_and_comfortable_rowheight(tk_root):
         m_geom = SimpleNamespace(rows=m_rows)
         build_metered_table(win, m_parent, m_geom)
         assert isinstance(getattr(win.table, "_fluent_scrollbar", None), FluentScrollbar)
+    finally:
+        host.destroy()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Tk GUI")
+def test_quota_ring_does_not_permanently_shrink_shared_font_and_status_pill_early_exits(tk_root):
+    from token_plan_monitor.ui_tk.tk_surfaces import fit_text
+    from token_plan_monitor.ui_tk.tk_widgets import QuotaRing, StatusPill
+
+    host = tk.Toplevel(tk_root)
+    host.withdraw()
+    try:
+        v_font = tkfont.Font(root=host, family="Segoe UI", size=-20, weight="bold")
+        u_font = tkfont.Font(root=host, family="Segoe UI", size=-12, weight="bold")
+        ring = QuotaRing(host, 40, 4, LIGHT.colors["card"], value_font=v_font, unit_font=u_font)
+        ring.set_value_text("100.0%", LIGHT.colors["text"])
+        assert v_font.cget("size") == -20
+        assert u_font.cget("size") == -12
+
+        pill = StatusPill(host, LIGHT.colors, "Segoe UI")
+        pill.set_status("数据正常", "ok")
+        bg_photo = pill._bg_photo
+        pill.set_status("数据正常", "ok")
+        assert pill._bg_photo is bg_photo
+
+        font = tkfont.Font(root=host, family="Segoe UI", size=9)
+        fitted = fit_text("A" * 40, font, 48)
+        assert fitted.endswith("…")
+        assert font.measure(fitted) <= 48
+        assert fit_text("", font, 48) == ""
+        assert fit_text("hello", font, 0) == ""
+        assert fit_text("hello", font, -5) == ""
+        assert fit_text("hello", font, max(1, font.measure("…") - 1)) == ""
+    finally:
+        host.destroy()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Tk GUI")
+def test_windows_ui_review_regressions(tk_root, tmp_path):
+    from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
+
+    from token_plan_monitor.agent.activity import AgentActivitySnapshot
+    from token_plan_monitor.core.models import MonitorViewState, QuotaWindow, UsageSnapshot
+    from token_plan_monitor.core.plan_profiles import MultiPlanViewState
+    from token_plan_monitor.metered.models import MeteredViewState
+    from token_plan_monitor.ui_tk.history_view import HistoryWindow
+    from token_plan_monitor.ui_tk.popup_agents import render_popup_agents
+    from token_plan_monitor.ui_tk.popup_plans import render_all_plans_overview
+    from token_plan_monitor.ui_tk.ui import MonitorUI
+
+    # 1. set_view_mode Plan -> Metered calls _render_popup
+    rendered_popups = []
+    app = SimpleNamespace(
+        view_mode="plan",
+        desktop_widget=None,
+        history=None,
+        _metered_state=MeteredViewState(),
+        runtime=SimpleNamespace(set_view_mode=lambda m: (setattr(app, "view_mode", m) or m)),
+        _render_popup=lambda: rendered_popups.append(app.view_mode),
+    )
+    MonitorUI.set_view_mode(app, "metered")
+    assert rendered_popups == ["metered"]
+
+    # 2. _maybe_open_first_run_settings waits for hydration and opens once
+    opened = []
+    empty_state = MonitorViewState(status="empty", target_id="t1")
+    unconf_state = MonitorViewState(status="unconfigured", target_id="t1")
+    app_fr = SimpleNamespace(
+        _first_run_checked=False,
+        _multi_state=MultiPlanViewState(items=(empty_state,)),
+        _state=empty_state,
+        _metered_state=MeteredViewState(),
+        root=None,
+        open_settings=lambda: opened.append(True),
+        _should_auto_open_settings_on_startup=lambda: MonitorUI._should_auto_open_settings_on_startup(app_fr),
+    )
+    MonitorUI._maybe_open_first_run_settings(app_fr)
+    assert opened == []
+    assert app_fr._first_run_checked is False
+    app_fr._multi_state = MultiPlanViewState(items=(unconf_state,))
+    app_fr._state = unconf_state
+    MonitorUI._maybe_open_first_run_settings(app_fr)
+    assert opened == [True]
+    assert app_fr._first_run_checked is True
+    MonitorUI._maybe_open_first_run_settings(app_fr)
+    assert opened == [True]
+
+    # 3. _select_metered_account calls render_metered_filters before _rebuild_document
+    calls = []
+    hw = SimpleNamespace(
+        metered_acct_selector=SimpleNamespace(current=lambda: 1),
+        metered_account_choices=[None, "acct-1"],
+        metered_account=None,
+        render_metered_filters=lambda: calls.append("filters"),
+        _rebuild_document=lambda: calls.append("rebuild"),
+    )
+    HistoryWindow._select_metered_account(hw)
+    assert hw.metered_account == "acct-1"
+    assert calls == ["filters", "rebuild"]
+
+    # 4. render_popup_agents stops timers on disabled and snap is None
+    stopped = []
+    fake_driver = SimpleNamespace(set_active=lambda active: stopped.append(active))
+    host = tk.Toplevel(tk_root)
+    host.withdraw()
+    try:
+        panel = tk.Frame(host)
+        app_ag = SimpleNamespace(
+            agent_status_pill=None,
+            agent_panel=panel,
+            agent_preferences=SimpleNamespace(enabled=False),
+            _agent_snapshot=AgentActivitySnapshot(),
+            agent_rows_frame=None,
+            _agent_pulse_drivers=[fake_driver],
+            _agent_elapsed_bindings=["stale"],
+            _agents_render_sig="sig",
+        )
+        render_popup_agents(app_ag)
+        assert stopped == [False]
+        assert app_ag._agent_pulse_drivers == []
+        assert app_ag._agent_elapsed_bindings == []
+
+        stopped.clear()
+        app_ag.agent_preferences.enabled = True
+        app_ag._agent_snapshot = None
+        app_ag._agent_pulse_drivers = [fake_driver]
+        app_ag._agent_elapsed_bindings = ["stale2"]
+        render_popup_agents(app_ag)
+        assert stopped == [False]
+        assert app_ag._agent_pulse_drivers == []
+        assert app_ag._agent_elapsed_bindings == []
+
+        # 5. _all_plans_sig invalidates when snapshot_from_cache / label / alert_threshold changes
+        frame = tk.Frame(host)
+        tk.Frame(frame).pack()
+        now = datetime.now(UTC)
+        w1 = QuotaWindow(
+            kind="five_hour", label="5 小时", used=10, quota=100, used_percent=10.0, reset_at=now + timedelta(hours=2),
+        )
+        snap1 = UsageSnapshot(plan_type="agent_plan", queried_at=now, windows=(w1,))
+        s1 = MonitorViewState(
+            status="ok", provider="volcengine", account_id="a1", target_id="a1:agent_plan",
+            snapshot=snap1, snapshot_from_cache=False, alert_threshold_percent=20,
+        )
+        multi1 = MultiPlanViewState(items=(s1,), active_target_id=s1.target_id)
+        app_pl = SimpleNamespace(
+            all_plans_frame=frame,
+            colors=LIGHT.colors,
+            font_family="Segoe UI",
+            numeric_font="Segoe UI",
+            px=lambda n: n,
+            _all_plans_sig=None,
+            _all_plan_cards=[],
+            _tooltips=[],
+        )
+        render_all_plans_overview(app_pl, multi1, now=now, quota_style="bar", on_focus_plan=lambda _tid: None)
+        sig1 = app_pl._all_plans_sig
+        s2 = MonitorViewState(
+            status="ok", provider="volcengine", account_id="a1", target_id="a1:agent_plan",
+            snapshot=snap1, snapshot_from_cache=True, alert_threshold_percent=20,
+        )
+        render_all_plans_overview(
+            app_pl, MultiPlanViewState(items=(s2,), active_target_id=s2.target_id),
+            now=now, quota_style="bar", on_focus_plan=lambda _tid: None,
+        )
+        assert app_pl._all_plans_sig != sig1
     finally:
         host.destroy()

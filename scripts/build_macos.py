@@ -73,7 +73,16 @@ def _normalize(name):
 
 
 # Build/test-time pins that never ship inside the app bundle.
-_NON_SHIPPING_PINS = {"altgraph", "iniconfig", "macholib", "modulegraph", "pytest"}
+_NON_SHIPPING_PINS = {
+    "altgraph",
+    "iniconfig",
+    "macholib",
+    "modulegraph",
+    "pluggy",
+    "pygments",
+    "pytest",
+    "setuptools",
+}
 
 
 def verify_resources(app):
@@ -109,21 +118,30 @@ def verify_resources(app):
         line = line.strip()
         if not line or line.startswith("#") or "==" not in line:
             continue
-        package = line.split("==")[0].strip()
+        package, version = (part.strip() for part in line.split("==", 1))
         if package.lower() in _NON_SHIPPING_PINS:
             continue
         # One PyObjC license covers the whole framework family.
         prefix = _normalize(package)
         if prefix.startswith("pyobjc"):
             prefix = "pyobjc"
-        if not any(name.startswith(prefix) for name in license_names):
-            uncovered.append(package)
+        expected_prefix = f"{prefix}{_normalize(version)}"
+        if not any(
+            name == expected_prefix
+            or (name.startswith(expected_prefix) and not name[len(expected_prefix)].isdigit())
+            for name in license_names
+        ):
+            uncovered.append(f"{package}=={version}")
     if uncovered:
         raise RuntimeError(
-            f"Pinned dependencies without a license file: {', '.join(uncovered)}")
+            f"Pinned dependencies without an exact-version license file: {', '.join(uncovered)}")
 
     interpreter = platform.python_version()
-    if not any(path.name.startswith(f"Python-{interpreter}") for path in expected):
+    if not any(
+        path.name.startswith((f"Python-{interpreter}.", f"Python-{interpreter}-"))
+        or path.stem == f"Python-{interpreter}"
+        for path in expected
+    ):
         raise RuntimeError(f"No license file for the running Python {interpreter}")
     print("Verified project and third-party license resources")
 

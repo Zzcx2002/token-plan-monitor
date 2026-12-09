@@ -1,7 +1,7 @@
 """Tests for Windows UI subagent parity and multi-plan display/switching."""
 from __future__ import annotations
 
-import gc
+import sys
 import tkinter as tk
 from datetime import UTC, datetime, timedelta
 from tkinter import ttk
@@ -9,6 +9,10 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+
+if sys.platform != "win32":
+    pytest.skip("Windows Tk GUI", allow_module_level=True)
+pytest.importorskip("pystray")
 
 from token_plan_monitor.agent.activity import (
     AgentActivitySnapshot,
@@ -69,24 +73,13 @@ from token_plan_monitor.ui_tk.ui import MonitorUI
 from token_plan_monitor.ui_tk.ui_tray import TrayController
 
 
-@pytest.fixture(scope="module")
-def tk_root():
-    try:
-        root = tk.Tk()
-    except tk.TclError as exc:
-        pytest.skip(f"Tk display unavailable: {exc}")
-    root.withdraw()
-    yield root
+@pytest.fixture(autouse=True)
+def _close_floating_menu():
+    yield
     try:
         FloatingMenu.close_active()
     except Exception:
         pass
-    gc.collect()
-    try:
-        root.destroy()
-    except tk.TclError:
-        pass
-    gc.collect()
 
 
 def _make_snapshot(
@@ -783,6 +776,7 @@ def test_settings_disabled_save_plan_scope_provider_switch_drafts_close_race_and
     tk_root: tk.Tk, tmp_path,
 ) -> None:
     import threading
+
     from token_plan_monitor.ui_tk.settings_account_page import _start_new_account
 
     storage = Storage(tmp_path, keyring_backend=_MemKeyring())

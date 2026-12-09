@@ -13,20 +13,25 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from .activity import (
-    AgentActivitySnapshot,
-    AgentNotificationEvent,
-    AgentPreferences,
-    evaluate_agent_notifications,
-    merge_agent_signals,
+from .activity import merge_agent_signals
+from .detector import (
+    ProcessActivityTracker,
+    ProcessSample,
+    candidate_exes_for,
+    sample_processes,
 )
-from .detector import ProcessActivityTracker, ProcessSample, sample_processes
 from .hooks import (
     agent_state_dir,
     hook_ttl_for_phase,
     read_hook_sessions,
 )
 from .log_watcher import AgentLogWatcher
+from .models import (
+    AgentActivitySnapshot,
+    AgentNotificationEvent,
+    AgentPreferences,
+)
+from .notifications import evaluate_agent_notifications
 
 logger = logging.getLogger(__name__)
 
@@ -118,6 +123,7 @@ class AgentActivityMonitor:
         self._last_process_at: datetime | None = None
         self._last_proc_sessions: list[Any] = []
         self._last_alive_pids: set[int] | None = None
+        self._last_alive_pids_sampled_at: datetime | None = None
         self._last_log_at: datetime | None = None
         self._last_log_sessions: list[Any] = []
         self._last_hook_sessions: list[Any] = []
@@ -158,11 +164,13 @@ class AgentActivityMonitor:
                 self._thread = None
                 self._stop.clear()
                 self._wake.clear()
+            self._cooldowns.clear()
             self._tracker = ProcessActivityTracker()
             self._last_process_samples = []
             self._last_process_at = None
             self._last_proc_sessions = []
             self._last_alive_pids = None
+            self._last_alive_pids_sampled_at = None
             self._last_log_at = None
             self._last_log_sessions = []
             self._last_hook_sessions = []
@@ -184,6 +192,8 @@ class AgentActivityMonitor:
             self._prefs = prefs
             self._prefs_gen += 1
             self._last_process_at = None
+            self._last_alive_pids = None
+            self._last_alive_pids_sampled_at = None
             self._last_log_at = None
             self._last_hook_read_at = None
             self._last_dir_sig = None
@@ -224,13 +234,19 @@ class AgentActivityMonitor:
         need_process = _elapsed_seconds_safe(last_proc_at, now) >= process_interval
 
         if need_process:
-            raw_samples = self.process_sampler()
+            sampled_at = self.clock()
+            raw_samples = (
+                sample_processes(candidate_exes=candidate_exes_for(prefs))
+                if self.process_sampler is sample_processes
+                else self.process_sampler()
+            )
             if raw_samples is None:
                 # Transient sampler error: keep cached process sessions and skip dead-PID pruning.
                 with self._lock:
                     proc_sessions = list(self._last_proc_sessions)
                     self._last_process_at = now
                 alive_pids = None
+                alive_pids_sampled_at = None
             else:
                 samples = list(raw_samples)
                 proc_sessions, alive_pids = self._tracker.evaluate(samples, prefs, now)
@@ -239,10 +255,13 @@ class AgentActivityMonitor:
                     self._last_process_at = now
                     self._last_proc_sessions = list(proc_sessions)
                     self._last_alive_pids = alive_pids
+                    self._last_alive_pids_sampled_at = sampled_at
+                alive_pids_sampled_at = sampled_at
         else:
             with self._lock:
                 proc_sessions = list(self._last_proc_sessions)
                 alive_pids = self._last_alive_pids
+                alive_pids_sampled_at = self._last_alive_pids_sampled_at
 
         current_sig = _dir_signature(self.state_dir)
         hook_changed = current_sig != last_sig
@@ -252,7 +271,12 @@ class AgentActivityMonitor:
             or _elapsed_seconds_safe(last_hook_read_at, now) >= 2.0
         )
         if need_hook_read:
-            hook_sessions = read_hook_sessions(self.state_dir, alive_pids, now)
+            hook_sessions = read_hook_sessions(
+                self.state_dir,
+                alive_pids,
+                now,
+                alive_pids_sampled_at=alive_pids_sampled_at,
+            )
             with self._lock:
                 self._last_dir_sig = current_sig
                 self._last_hook_sessions = list(hook_sessions)

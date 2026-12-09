@@ -706,3 +706,45 @@ def test_backup_file_uses_unique_temp_and_leaves_no_tmp(tmp_path):
     assert list(tmp_path.glob("*.tmp")) == []
     if os.name == "posix":
         assert (backup.stat().st_mode & 0o077) == 0
+
+
+def test_normalize_base_url_rejects_query_fragment_and_bom_and_onboarding_backup(tmp_path):
+    with pytest.raises(cc.ConfigurationError, match="查询参数或锚点"):
+        cc.normalize_base_url("https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic?foo=1", "bailian")
+    with pytest.raises(cc.ConfigurationError, match="查询参数或锚点"):
+        cc.normalize_base_url("https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic#frag", "bailian")
+
+    settings = tmp_path / "settings.json"
+    settings.write_bytes(b"\xef\xbb\xbf" + b'{"env": {"ANTHROPIC_MODEL": "qwen"}}')
+    doc, _, _ = cc.read_document_version(settings)
+    assert doc == {"env": {"ANTHROPIC_MODEL": "qwen"}}
+
+    claude_json = tmp_path / ".claude.json"
+    claude_json.write_text('{"projects": {"a": 1}}', encoding="utf-8")
+    assert cc.mark_onboarding_completed(claude_json, clock=lambda: 9999.0) is True
+    assert (tmp_path / ".claude.json.bak.9999").exists()
+
+
+
+def test_claude_config_fast_path_lock_and_url_validation(tmp_path):
+    from token_plan_monitor.core.claude_code import mark_onboarding_completed, normalize_base_url
+    from token_plan_monitor.core.models import ConfigurationError
+
+    # Reject '?' and '#' in normalize_base_url even without query/fragment content.
+    with pytest.raises(ConfigurationError):
+        normalize_base_url("https://coding.dashscope.aliyuncs.com/apps/anthropic?")
+    with pytest.raises(ConfigurationError):
+        normalize_base_url("https://coding.dashscope.aliyuncs.com/apps/anthropic#")
+
+    # Corrupt .claude.json fast-paths without creating any lockfile.
+    corrupt = tmp_path / ".claude.json"
+    corrupt.write_text("{corrupt", encoding="utf-8")
+    assert mark_onboarding_completed(corrupt) is False
+    assert not (tmp_path / ".claude.json.lock").exists()
+
+    # Already completed .claude.json fast-paths without creating any lockfile.
+    done = tmp_path / "done" / ".claude.json"
+    done.parent.mkdir(parents=True)
+    done.write_text('{"hasCompletedOnboarding": true}', encoding="utf-8")
+    assert mark_onboarding_completed(done) is True
+    assert not (done.parent / ".claude.json.lock").exists()

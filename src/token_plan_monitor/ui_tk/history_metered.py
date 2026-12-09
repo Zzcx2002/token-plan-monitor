@@ -6,7 +6,7 @@ from tkinter import ttk
 from typing import Any
 
 from ..core.appearance import SECTION_GAP
-from ..core.presentation import HISTORY_TABLE_COLLAPSE, HISTORY_TABLE_TITLE
+from ..core.presentation import HISTORY_TABLE_COLLAPSE, HISTORY_TABLE_TITLE, HISTORY_WINDOW_TITLE
 from ..metered.chart import (
     METERED_METRIC_KEYS,
     METERED_METRIC_LABELS,
@@ -33,8 +33,32 @@ def render_metered_filters(win: Any) -> None:
     px = getattr(win, "px", win.app.px)
     win.metered_acct_selector.pack(side="left", padx=(0, px(8)))
     win.metered_metric_selector.current(METERED_METRIC_KEYS.index(win.metered_metric))
-    win.metered_metric_selector.pack(side="left")
+    win.metered_metric_selector.pack(side="left", padx=(0, px(8)))
+    currencies = list(dict.fromkeys(a.config.currency for a in accts if a.config.currency))
+    win.metered_currency_choices = currencies
+    cur_sel = getattr(win, "metered_currency_selector", None)
+    if cur_sel is not None:
+        if win.metered_account is None and len(currencies) > 1:
+            if getattr(win, "metered_currency", None) not in currencies:
+                win.metered_currency = currencies[0]
+            cur_sel.configure(values=currencies)
+            cur_sel.current(currencies.index(win.metered_currency))
+            cur_sel.pack(side="left")
+        else:
+            cur_sel.pack_forget()
     win.filters.pack(anchor="w", pady=(px(6), 0))
+    title_text = f"按量监控 · {HISTORY_WINDOW_TITLE}"
+    if getattr(win, "_embedded", False):
+        if getattr(win.app, "_active_view", None) == "history" and hasattr(win.window, "_chrome"):
+            win.window._chrome.set_title(title_text)
+    else:
+        win.window.title(title_text)
+    if getattr(win, "refresh_button", None) is not None:
+        is_ref = bool(getattr(win.metered_state, "is_refreshing", False))
+        win.refresh_button.configure(
+            text="刷新中…" if is_ref else "立即刷新",
+            state="disabled" if is_ref else "normal",
+        )
     if win.context_label is not None:
         win.context_label.configure(text=f"按量计费 · {len(accts)} 个账户")
     if win.assign_button is not None and win.assign_button.winfo_manager():
@@ -64,10 +88,11 @@ def build_metered_table(win: Any, parent: tk.Misc, geom: MeteredChartGeometry) -
         anchor = "w" if key in ("bucket", "source") else "e"
         tree.heading(key, text=label, anchor=anchor)
         tree.column(key, width=px(width), anchor=anchor)
-    for row in geom.rows:
+    for idx, row in enumerate(geom.rows):
         tree.insert(
             "",
             "end",
+            iid=f"metered:{idx}:{row.bucket_label}:{row.source_label}",
             values=(row.bucket_label, row.source_label, row.cost_text, row.tokens_text, row.cache_text),
         )
     scrollbar = FluentScrollbar(
@@ -93,9 +118,13 @@ def rebuild_metered_document(win: Any, *, focus_disclosure: bool = False) -> Non
         (a for a in win.metered_state.accounts if a.config.account_id == sel_acct),
         None,
     )
-    currency = acct_obj.config.currency if acct_obj is not None else (
-        win.metered_state.accounts[0].config.currency if win.metered_state.accounts else "CNY"
-    )
+    currencies = list(dict.fromkeys(a.config.currency for a in win.metered_state.accounts if a.config.currency))
+    if acct_obj is not None:
+        currency = acct_obj.config.currency
+    elif len(currencies) > 1 and getattr(win, "metered_currency", None) in currencies:
+        currency = win.metered_currency
+    else:
+        currency = currencies[0] if currencies else "CNY"
     daily_budget = acct_obj.config.daily_budget if acct_obj is not None else None
     plot_width = win._plot_width()
     win._last_plot_width = plot_width

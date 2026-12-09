@@ -17,10 +17,10 @@ export const zh = {
   hero: {
     eyebrow: '开源 · 本地优先',
     titleLines: ['套餐余量，', '一眼看清。'],
-    description: '在 Windows 托盘和 macOS 菜单栏，随时查看火山方舟、阿里云百炼的 5 小时、每周与每月剩余额度。',
-    primaryCta: '下载 macOS 版', secondaryCta: '查看 GitHub',
-    requirement: '{version} · macOS 14+ · Apple Silicon',
-    uiNote: 'Windows 10 / 11 便携版已发布，可在下方直接下载。',
+    description: '在 Windows 托盘与 macOS 菜单栏随时查看火山方舟、阿里云百炼与 Antigravity 2.0 多套餐余量，并支持按量 API 双轨计费监控与 Agent Island 本机 Agent/子代理状态。',
+    primaryCta: '立即下载', secondaryCta: '查看 GitHub',
+    requirement: 'macOS 14+ (Apple Silicon) · Windows 10 / 11 (64 位) · {version}',
+    uiNote: 'Windows 与 macOS 均提供发行包；也可从源码运行最新开发版。',
     previewCaption: '产品界面预览 · 示例数据',
     previewAria: '桌面卡片显示火山方舟三个额度窗口的剩余百分比示例',
   },
@@ -34,13 +34,13 @@ export const zh = {
     lowest: '最低', updated: '更新于 23:12', refresh: '刷新',
   },
   facts: [
-    { value: '2', label: '家服务商' },
+    { value: '3', label: '套监控维度（套餐 / 按量 / Agent）' },
     { value: '3', label: '个额度窗口' },
     { value: '0', label: '遥测与用量上传' },
   ],
   providers: {
-    eyebrow: '支持范围', title: '常用的套餐，放在一起看。',
-    description: '只接入已经支持的服务商与套餐，不追求看起来很多，只确保显示得准确。',
+    eyebrow: '支持范围', title: '多套餐与本地监测，放在一起看。',
+    description: '支持火山方舟、阿里云百炼多套餐配置与 Antigravity 2.0 本地配额监测，并支持按量 API 双轨监控与本机 Agent Island 活动识别。',
     items: [
       {
         mark: '火', name: '火山方舟', plans: 'Agent Plan · Coding Plan', detail: '查看 5 小时、每周与每月窗口；接口提供时同时显示 AFP 或额度。',
@@ -80,8 +80,8 @@ export const zh = {
     eyebrow: '核心能力', title: '少一点打扰，多一点确定。',
     description: '不接管你的工作流，只在需要的时候，把额度和趋势放到眼前。',
     items: [
-      { icon: 'gauge', title: '额度就在眼前', description: '菜单栏、托盘与桌面卡片集中显示剩余百分比、进度和重置时间。后台默认每 15 分钟刷新。' },
-      { icon: 'bell', title: '提前知道将用完', description: '根据本机历史估算消耗速率与预计耗尽时刻；低于阈值时发送系统提醒，重置后自动恢复。' },
+      { icon: 'gauge', title: '多套餐与按量双轨监控', description: '集中展示火山方舟、阿里云百炼与 Antigravity 2.0 多套餐余量；支持按量 API 本地代理精确计量与账单/日志对账。' },
+      { icon: 'bell', title: 'Agent Island 与耗尽预警', description: '实时识别本机 AI Agent 与子代理运行状态，根据本地历史估算消耗速率并在低于阈值时发送系统提醒。' },
       { icon: 'code', title: '顺手接入 Claude Code', description: '选择服务商和模型后合并写入本地配置，先列出变更并确认，同时保留时间戳备份。' },
     ],
   },
@@ -94,11 +94,11 @@ export const zh = {
   },
   privacy: {
     eyebrow: '隐私与真实数据', title: '只显示真实数据，也只留在本机。',
-    description: '你的用量不需要成为另一个云端账号的数据。应用只访问固定的官方 HTTPS 地址，不上传任何用量到第三方。',
+    description: '你的用量不需要成为另一个云端账号的数据。应用只访问官方 HTTPS 地址（火山方舟、阿里云百炼、DeepSeek、Xiaomi MiMo）、用户配置的 OpenAI 兼容 HTTPS 端点与本机 127.0.0.1 回环端口，不上传任何用量到第三方。',
     items: [
-      { icon: 'shield', title: '无遥测，无上传', description: '没有账号体系、第三方统计或云端同步；查询失败时保留并明确标记上次成功数据。' },
+      { icon: 'shield', title: '无遥测，边界清晰', description: '只访问官方 HTTPS（火山方舟、百炼、DeepSeek、Xiaomi MiMo 及用户配置的 OpenAI 兼容端点）与本机 127.0.0.1（Antigravity 与按量本地代理）；绝不读取 Google OAuth 凭据或请求 cloudcode-pa.googleapis.com。' },
       { icon: 'key', title: '系统级凭据存储', description: '控制面凭据保存在 macOS 钥匙串或 Windows 凭据管理器，不写进历史记录。' },
-      { icon: 'database', title: '不虚构 token 数字', description: '不把 AFP 或额度换算成 token。接口只返回百分比时，就只显示百分比。' },
+      { icon: 'database', title: '不虚构 token 数字', description: '不把 AFP 或额度换算成 token；只读解析本机日志或代理计数，绝不落盘对话正文与代码。' },
     ],
     honesty: '历史仅保存在本机，默认保留 90 天；所有趋势与耗尽时刻都是基于本地记录的估算。',
     caveat: '例外说明：可选的 Claude Code 接入会在逐项确认后，将推理 Key 明文写入本地配置文件，并依靠文件权限或 ACL 保护。',
@@ -126,8 +126,8 @@ export const zh = {
   },
   closing: {
     title: '让额度看得见，让 coding 更安心。',
-    description: '一个小工具，三个时间窗口，少一些出乎意料的中断。',
-    cta: '下载 macOS 版', secondary: '在 GitHub 上查看源码',
+    description: '多套餐余量、按量双轨与 Agent 活动，一处看清。',
+    cta: '立即下载', secondary: '在 GitHub 上查看源码',
   },
   footer: {
     tagline: '安静驻留在菜单栏与托盘里的套餐用量工具。',

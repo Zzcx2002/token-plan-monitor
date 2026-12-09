@@ -401,13 +401,21 @@ def resolve_card_base_height(shell, current_height: float, prev_extra: float) ->
     stacked = is_stacked_plan_card_active(shell)
     was_stacked = bool(getattr(shell, "_card_was_stacked", False))
     base_h = current_height - prev_extra
-    if stacked and not was_stacked:
-        shell._single_card_height = base_h
-    elif not stacked and was_stacked:
-        saved = getattr(shell, "_single_card_height", None)
-        if saved is not None:
-            base_h = saved
-            shell._single_card_height = None
+    if stacked:
+        cur_count = shell.multi_state.item_count
+        prev_count = getattr(shell, "_card_stacked_count", None)
+        if not was_stacked:
+            shell._single_card_height = base_h
+        elif prev_count is not None and cur_count < prev_count:
+            base_h = float(stacked_card_min_height(cur_count))
+        shell._card_stacked_count = cur_count
+    else:
+        shell._card_stacked_count = None
+        if was_stacked:
+            saved = getattr(shell, "_single_card_height", None)
+            if saved is not None:
+                base_h = saved
+                shell._single_card_height = None
     return base_h, stacked, was_stacked
 
 
@@ -416,7 +424,7 @@ def layout_card_plan_pager(shell, title_right: float, margin: float, header_cent
     if pager is None or pager.isHidden():
         return title_right
     pw, ph = 66.0, 20.0
-    px = max(margin + 44.0, title_right - pw)
+    px = title_right - pw
     if header_center_y is None:
         pager.setFrame_(rect(px, 10, pw, ph))
     else:
@@ -466,14 +474,7 @@ def layout_stacked_card(shell, size) -> None:
         overflow.setFrame_(rect(margin, y, row_w, 16.0))
     if show_agents and hasattr(shell, "card_agent_strip"):
         strip_y = size.height - (64 if has_footer else 34)
-        strip_w = max(1.0, size.width - 2 * margin)
-        prev_w = shell.card_agent_strip.frame().size.width
-        shell.card_agent_strip.setFrame_(rect(margin, strip_y, strip_w, 24))
-        if abs(prev_w - strip_w) > 0.5 and getattr(shell, "agent_snapshot", None) is not None:
-            shell.card_agent_strip.update(
-                shell.agent_snapshot, visible=shell.card.isVisible(),
-                include_idle=False, animate=False, on_click=shell.show_details,
-            )
+        shell._layout_card_agent_strip(size, margin, strip_y)
     shell.card_updated.setFrame_(rect(margin, size.height - 29, max(1.0, size.width - 2 * margin), updated_height))
 
 

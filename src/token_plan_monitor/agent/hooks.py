@@ -26,11 +26,12 @@ from ..core.atomic_io import atomic_write_bytes
 from ..core.models import datetime_from_iso, datetime_to_iso
 from ..core.paths import data_directory
 from ..core.process_utils import windows_process_parent_map
-from .activity import (
+from .models import (
     AGENT_PHASES,
     AgentSession,
     agent_display_label,
     sanitize_detail,
+    sanitize_id,
 )
 
 logger = logging.getLogger(__name__)
@@ -41,13 +42,21 @@ MAX_HOOK_STDIN_BYTES = 256 * 1024
 HOOK_RUNNING_TTL_SECONDS = 120.0
 HOOK_COMPLETED_TTL_SECONDS = 12.0
 HOOK_WAITING_TTL_SECONDS = 600.0
+CORRUPT_FILE_UNLINK_AGE_SECONDS = 60.0
 CLAUDE_HOOK_MARKER = "token-plan-monitor-agent-hook"
 
 _SAFE_TOKEN = re.compile(r"[^A-Za-z0-9._-]+")
 _SHELL_WRAPPERS = frozenset({
-    "sh", "bash", "zsh", "fish", "dash", "ksh", "csh", "tcsh",
+    "sh", "bash", "zsh", "fish", "dash", "ksh", "csh", "tcsh", "env",
     "cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe",
+    "conhost", "conhost.exe", "wt", "wt.exe",
 })
+
+# Cache parsed hook fields by path -> (mtime_ns, size, parsed_tuple)
+_HOOK_PARSE_CACHE: dict[
+    Path,
+    tuple[int, int, tuple[str, str, datetime, datetime | None, int | None, str, str, bool, str | None, str | None, str, str]],
+] = {}
 
 
 def _resolve_ancestor_pid() -> int | None:
@@ -56,40 +65,47 @@ def _resolve_ancestor_pid() -> int | None:
         parent_map = windows_process_parent_map()
         if not parent_map:
             return None
-    else:
+        cur = os.getppid()
+        for _ in range(8):
+            if cur <= 1:
+                return None
+            info = parent_map.get(cur)
+            if info is None:
+                return None
+            ppid_val, comm_base = info
+            if comm_base not in _SHELL_WRAPPERS and comm_base.removesuffix(".exe") not in _SHELL_WRAPPERS:
+                return cur
+            if ppid_val == cur:
+                return None
+            cur = ppid_val
+        return None
+
+    cur = os.getppid()
+    for _ in range(8):
+        if cur <= 1:
+            return None
         try:
             proc = subprocess.run(
-                ["ps", "-eo", "pid=,ppid=,comm="],
+                ["ps", "-p", str(cur), "-o", "ppid=,comm="],
                 capture_output=True,
                 text=True,
-                timeout=0.5,
+                errors="replace",
+                timeout=0.3,
                 check=False,
             )
         except (OSError, subprocess.SubprocessError):
             return None
         if proc.returncode != 0:
             return None
-        parent_map = {}
-        for line in proc.stdout.splitlines():
-            parts = line.strip().split(None, 2)
-            if len(parts) < 3:
-                continue
-            try:
-                pid_val = int(parts[0])
-                ppid_val = int(parts[1])
-            except ValueError:
-                continue
-            comm_base = Path(parts[2].strip()).name.lower()
-            parent_map[pid_val] = (ppid_val, comm_base)
-
-    cur = os.getppid()
-    for _ in range(8):
-        if cur <= 1:
+        line = proc.stdout.strip()
+        parts = line.split(None, 1)
+        if len(parts) < 2:
             return None
-        info = parent_map.get(cur)
-        if info is None:
+        try:
+            ppid_val = int(parts[0])
+        except ValueError:
             return None
-        ppid_val, comm_base = info
+        comm_base = Path(parts[1].strip()).name.lower()
         if comm_base not in _SHELL_WRAPPERS and comm_base.removesuffix(".exe") not in _SHELL_WRAPPERS:
             return cur
         if ppid_val == cur:
@@ -114,7 +130,7 @@ def _state_filename(agent_id: str, session_id: str) -> str:
     return f"{safe_agent}__{safe_sess}__{digest}.json"
 
 
-def _cleanup_child_subagent_files(state_dir: Path, safe_agent: str, clean_sid: str) -> None:
+def _cleanup_child_subagent_files(state_dir: Path, agent_ids: set[str], clean_sid: str) -> None:
     """Remove subagent state files linked to ``clean_sid`` when the parent exits."""
     try:
         for entry in state_dir.iterdir():
@@ -128,7 +144,7 @@ def _cleanup_child_subagent_files(state_dir: Path, safe_agent: str, clean_sid: s
                 continue
             if (
                 isinstance(doc, dict)
-                and doc.get("agent_id") == safe_agent
+                and doc.get("agent_id") in agent_ids
                 and doc.get("is_subagent") is True
                 and doc.get("parent_session_id") == clean_sid
             ):
@@ -156,8 +172,9 @@ def write_hook_event(
     subagent_type: str = "",
 ) -> Path | None:
     """Atomically write or remove a local agent-state JSON document."""
-    safe_agent = _safe_filename_part(agent_id, "")
-    if not safe_agent:
+    logical_agent = sanitize_id(agent_id, max_length=64)
+    safe_agent = _safe_filename_part(logical_agent, "")
+    if not logical_agent or not safe_agent:
         raise ValueError("agent_id must not be empty")
     if phase not in (*AGENT_PHASES, "remove"):
         raise ValueError(f"Unsupported hook phase: {phase}")
@@ -169,14 +186,15 @@ def write_hook_event(
         logger.warning("Refusing to write agent state into symlinked directory: %s", state_dir)
         return None
     state_dir.mkdir(parents=True, exist_ok=True)
-    clean_parent_sid = sanitize_detail(parent_session_id or session_id or "default", max_length=64) or "default"
-    clean_sub_id = sanitize_detail(subagent_id or "", max_length=64) or None
+    clean_sid = sanitize_id(session_id or "default", max_length=64) or "default"
+    clean_parent_sid = sanitize_id(parent_session_id or clean_sid, max_length=64) or "default"
+    clean_sub_id = sanitize_id(subagent_id or "", max_length=64) or None
     clean_sub_type = sanitize_detail(subagent_type, max_length=28)
     is_sub = bool(is_subagent)
     file_session_key = (
         f"{clean_parent_sid}__sub__{clean_sub_id or 'subagent'}"
         if is_sub
-        else (session_id or "default")
+        else clean_sid
     )
     target = state_dir / _state_filename(safe_agent, file_session_key)
     if _is_unsafe_path(target):
@@ -189,8 +207,7 @@ def write_hook_event(
         except OSError:
             pass
         if not is_sub:
-            clean_sid = sanitize_detail(session_id or "default", max_length=64) or "default"
-            _cleanup_child_subagent_files(state_dir, safe_agent, clean_sid)
+            _cleanup_child_subagent_files(state_dir, {logical_agent, safe_agent}, clean_sid)
         return None
 
     now_utc = now.astimezone(UTC) if now and now.tzinfo else (now.replace(tzinfo=UTC) if now else datetime.now(UTC))
@@ -216,8 +233,8 @@ def write_hook_event(
     )
     payload: dict[str, Any] = {
         "schema_version": HOOK_SCHEMA_VERSION,
-        "agent_id": safe_agent,
-        "session_id": sanitize_detail(session_id or "default", max_length=64) or "default",
+        "agent_id": logical_agent,
+        "session_id": clean_sid,
         "phase": phase,
         "source": source,
         "detail": sanitize_detail(detail, max_length=60),
@@ -245,10 +262,22 @@ def hook_ttl_for_phase(phase: str) -> float:
     return HOOK_RUNNING_TTL_SECONDS
 
 
+def _maybe_unlink_corrupt(path: Path, mtime_ns: int, now_utc: datetime) -> None:
+    age = now_utc.timestamp() - (mtime_ns / 1_000_000_000.0)
+    if age > CORRUPT_FILE_UNLINK_AGE_SECONDS:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        _HOOK_PARSE_CACHE.pop(path, None)
+
+
 def read_hook_sessions(
     state_dir: Path,
     alive_pids: set[int] | None,
     now: datetime,
+    *,
+    alive_pids_sampled_at: datetime | None = None,
 ) -> list[AgentSession]:
     """Read valid non-stale hook/state-file sessions and prune expired files."""
     try:
@@ -257,6 +286,14 @@ def read_hook_sessions(
     except OSError:
         return []
     now_utc = now.astimezone(UTC) if now.tzinfo else now.replace(tzinfo=UTC)
+    if alive_pids_sampled_at is not None:
+        sampled_utc = (
+            alive_pids_sampled_at.astimezone(UTC)
+            if alive_pids_sampled_at.tzinfo
+            else alive_pids_sampled_at.replace(tzinfo=UTC)
+        )
+    else:
+        sampled_utc = now_utc
     sessions: list[AgentSession] = []
 
     try:
@@ -264,35 +301,105 @@ def read_hook_sessions(
     except OSError:
         return []
 
+    seen_paths: set[Path] = set()
     for path in entries:
         if path.suffix != ".json" or path.name.startswith(".") or _is_unsafe_path(path):
             continue
+        seen_paths.add(path)
         try:
             stat = path.stat()
         except OSError:
             continue
-        if stat.st_size > MAX_STATE_FILE_BYTES or stat.st_size == 0:
+        if stat.st_size == 0:
+            _maybe_unlink_corrupt(path, stat.st_mtime_ns, now_utc)
             continue
-        try:
-            doc = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, ValueError):
-            continue
-        if not isinstance(doc, dict) or doc.get("schema_version") != HOOK_SCHEMA_VERSION:
-            continue
-        agent_id = doc.get("agent_id")
-        phase = doc.get("phase")
-        if not isinstance(agent_id, str) or phase not in AGENT_PHASES:
-            continue
-        try:
-            updated_at = datetime_from_iso(doc.get("updated_at"))
-            started_at = datetime_from_iso(doc.get("started_at"))
-        except ValueError:
-            continue
-        if updated_at is None:
+        if stat.st_size > MAX_STATE_FILE_BYTES:
             continue
 
-        pid = doc.get("pid")
-        valid_pid = pid if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 else None
+        cached = _HOOK_PARSE_CACHE.get(path)
+        if cached is not None and cached[0] == stat.st_mtime_ns and cached[1] == stat.st_size:
+            parsed = cached[2]
+        else:
+            try:
+                doc = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeError, ValueError):
+                _maybe_unlink_corrupt(path, stat.st_mtime_ns, now_utc)
+                continue
+            if not isinstance(doc, dict) or doc.get("schema_version") != HOOK_SCHEMA_VERSION:
+                _maybe_unlink_corrupt(path, stat.st_mtime_ns, now_utc)
+                continue
+            agent_id = doc.get("agent_id")
+            phase = doc.get("phase")
+            if not isinstance(agent_id, str) or phase not in AGENT_PHASES:
+                _maybe_unlink_corrupt(path, stat.st_mtime_ns, now_utc)
+                continue
+            try:
+                updated_at = datetime_from_iso(doc.get("updated_at"))
+                started_at = datetime_from_iso(doc.get("started_at"))
+            except ValueError:
+                _maybe_unlink_corrupt(path, stat.st_mtime_ns, now_utc)
+                continue
+            if updated_at is None:
+                _maybe_unlink_corrupt(path, stat.st_mtime_ns, now_utc)
+                continue
+
+            pid = doc.get("pid")
+            valid_pid = pid if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 else None
+            source = doc.get("source")
+            if source not in ("hook", "state_file"):
+                source = "hook"
+            raw_sid = sanitize_id(str(doc.get("session_id") or "default"), max_length=64) or "default"
+            is_sub = bool(doc.get("is_subagent", False))
+            raw_parent_sid = doc.get("parent_session_id")
+            parent_sid = (
+                sanitize_id(raw_parent_sid, max_length=64) or None
+                if isinstance(raw_parent_sid, str)
+                else (raw_sid if is_sub else None)
+            )
+            raw_sub_id = doc.get("subagent_id")
+            sub_id = (
+                sanitize_id(raw_sub_id, max_length=64) or None
+                if isinstance(raw_sub_id, str)
+                else None
+            )
+            sub_type = sanitize_detail(doc.get("subagent_type", ""), max_length=28)
+            detail = sanitize_detail(doc.get("detail", ""))
+            session_key = (
+                f"hook:{agent_id}:{parent_sid or raw_sid}:sub:{sub_id or 'subagent'}"
+                if is_sub
+                else f"hook:{agent_id}:{raw_sid}"
+            )
+            parsed = (
+                agent_id,
+                phase,
+                updated_at,
+                started_at,
+                valid_pid,
+                source,
+                session_key,
+                is_sub,
+                parent_sid,
+                sub_id,
+                sub_type,
+                detail,
+            )
+            _HOOK_PARSE_CACHE[path] = (stat.st_mtime_ns, stat.st_size, parsed)
+
+        (
+            agent_id,
+            phase,
+            updated_at,
+            started_at,
+            valid_pid,
+            source,
+            session_key,
+            is_sub,
+            parent_sid,
+            sub_id,
+            sub_type,
+            detail,
+        ) = parsed
+
         age = (now_utc - updated_at).total_seconds()
         if age < -5.0:
             continue
@@ -301,6 +408,7 @@ def read_hook_sessions(
             alive_pids is not None
             and valid_pid is not None
             and valid_pid not in alive_pids
+            and updated_at < sampled_utc
             and (phase != "completed" or age > HOOK_COMPLETED_TTL_SECONDS)
         )
         if expired or dead_pid:
@@ -308,30 +416,9 @@ def read_hook_sessions(
                 path.unlink(missing_ok=True)
             except OSError:
                 pass
+            _HOOK_PARSE_CACHE.pop(path, None)
             continue
 
-        source = doc.get("source")
-        if source not in ("hook", "state_file"):
-            source = "hook"
-        raw_sid = str(doc.get("session_id") or "default")
-        is_sub = bool(doc.get("is_subagent", False))
-        raw_parent_sid = doc.get("parent_session_id")
-        parent_sid = (
-            sanitize_detail(raw_parent_sid, max_length=64) or None
-            if isinstance(raw_parent_sid, str)
-            else (sanitize_detail(raw_sid, max_length=64) if is_sub else None)
-        )
-        raw_sub_id = doc.get("subagent_id")
-        sub_id = (
-            sanitize_detail(raw_sub_id, max_length=64) or None
-            if isinstance(raw_sub_id, str)
-            else None
-        )
-        sub_type = sanitize_detail(doc.get("subagent_type", ""), max_length=28)
-        if is_sub:
-            session_key = f"hook:{agent_id}:{parent_sid or raw_sid}:sub:{sub_id or 'subagent'}"
-        else:
-            session_key = f"hook:{agent_id}:{raw_sid}"
         sessions.append(
             AgentSession(
                 agent_id=agent_id,
@@ -339,7 +426,7 @@ def read_hook_sessions(
                 phase=phase,
                 source=source,
                 session_key=session_key,
-                detail=sanitize_detail(doc.get("detail", "")),
+                detail=detail,
                 started_at=started_at,
                 updated_at=updated_at,
                 pid=valid_pid,
@@ -349,4 +436,9 @@ def read_hook_sessions(
                 subagent_type=sub_type,
             )
         )
+
+    for cached_path in list(_HOOK_PARSE_CACHE):
+        if cached_path not in seen_paths and cached_path.parent == state_dir:
+            _HOOK_PARSE_CACHE.pop(cached_path, None)
+
     return sessions

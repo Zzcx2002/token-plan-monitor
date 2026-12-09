@@ -12,11 +12,9 @@ from ..core.models import (
     AuthenticationError,
     ConfigurationError,
     Credentials,
-    NetworkError,
     NoActivePlanError,
     ParseError,
     ProviderError,
-    QueryError,
     QuotaWindow,
     Settings,
     TransientProviderError,
@@ -25,6 +23,11 @@ from ..core.models import (
     decode_json,
     parse_reset_time,
     safe_error,
+)
+from .http_common import (
+    parse_retry_after,
+    query_two_plans,
+    request_with_keepalive_retry,
 )
 from .volcengine_signer import OPENAPI_HOST, sign_request
 
@@ -131,55 +134,17 @@ class VolcengineClient:
         if plan_scope != "all":
             raise ConfigurationError(f"火山方舟不支持套餐范围：{plan_scope}")
 
-        snapshots: list[UsageSnapshot] = []
-        first_error: QueryError | None = None
-        try:
-            agent = self._query_agent()
-            if agent is not None:
-                snapshots.append(agent)
-        except NoActivePlanError:
-            pass
-        except ProviderError as exc:
-            if _is_no_plan_provider_error(exc):
-                first_error = exc
-            else:
-                raise
-        except AuthenticationError as exc:
-            if _is_permission_denied_auth_error(exc):
-                first_error = exc
-            else:
-                raise
-
-        try:
-            coding = self._query_coding()
-            if coding is not None:
-                snapshots.append(coding)
-        except NoActivePlanError:
-            pass
-        except ProviderError as exc:
-            if snapshots:
-                if not _is_no_plan_provider_error(exc):
-                    logger.warning("火山方舟 Coding Plan 查询失败（%s），仅保留已获取套餐", exc.message)
-            elif _is_no_plan_provider_error(exc):
-                if first_error is None:
-                    first_error = exc
-            else:
-                raise
-        except (AuthenticationError, TransientProviderError, NetworkError) as exc:
-            if snapshots:
-                logger.warning("火山方舟 Coding Plan 查询失败（%s），仅保留已获取套餐", exc.message)
-            elif isinstance(exc, AuthenticationError) and isinstance(first_error, AuthenticationError):
-                raise first_error from exc
-            else:
-                raise
-
-        if snapshots:
-            if isinstance(first_error, AuthenticationError):
-                logger.warning("火山方舟 Agent Plan 鉴权受限（%s），仅保留已获取套餐", first_error.message)
-            return snapshots
-        if first_error is not None:
-            raise first_error
-        raise NoActivePlanError("未找到有效的 Agent Plan 或 Coding Plan 套餐")
+        return query_two_plans(
+            self._query_agent,
+            self._query_coding,
+            is_no_plan_fn=_is_no_plan_provider_error,
+            is_perm_denied_fn=_is_permission_denied_auth_error,
+            logger=logger,
+            provider_label="火山方舟",
+            plan1_label="Agent Plan",
+            plan2_label="Coding Plan",
+            no_plan_message="未找到有效的 Agent Plan 或 Coding Plan 套餐",
+        )
 
     def _call(self, action: str) -> dict[str, Any]:
         signed = sign_request(
@@ -190,25 +155,24 @@ class VolcengineClient:
         )
         if not signed.url.startswith(f"https://{OPENAPI_HOST}/"):
             raise ProviderError("拒绝访问非官方 OpenAPI 地址")
-        try:
-            response = self.session.request(
-                method=signed.method,
-                url=signed.url,
-                headers=signed.headers,
-                data=signed.body,
-                timeout=self.timeout,
-                verify=True,
-                allow_redirects=False,
-            )
-        except requests.RequestException as exc:
-            raise NetworkError("无法连接火山方舟 OpenAPI，请检查网络或代理") from exc
+        response = request_with_keepalive_retry(
+            self.session,
+            method=signed.method,
+            url=signed.url,
+            headers=signed.headers,
+            data=signed.body,
+            timeout=self.timeout,
+            error_message="无法连接火山方舟 OpenAPI，请检查网络或代理",
+        )
 
         status = response.status_code
+        retry_after = parse_retry_after(getattr(response, "headers", None))
         body = decode_json(
             response,
             service="火山方舟",
             what="OpenAPI",
             auth_hint="AK/SK 鉴权失败，请检查凭据和系统时间",
+            retry_after=retry_after,
         )
 
         if not isinstance(body, dict):
@@ -221,14 +185,18 @@ class VolcengineClient:
             if category is AuthenticationError:
                 raise AuthenticationError(f"AK/SK 鉴权失败：{detail}；请检查凭据和系统时间")
             if category is TransientProviderError:
-                raise TransientProviderError(f"火山方舟暂时不可用：{detail}")
+                raise TransientProviderError(
+                    f"火山方舟暂时不可用：{detail}", retry_after=retry_after
+                )
             raise ProviderError(f"OpenAPI 错误：{detail}")
 
         category = classify_http_error(status)
         if category is AuthenticationError:
             raise AuthenticationError("AK/SK 鉴权失败，请检查凭据和系统时间")
         if category is TransientProviderError:
-            raise TransientProviderError(f"火山方舟暂时不可用（HTTP {status}）")
+            raise TransientProviderError(
+                f"火山方舟暂时不可用（HTTP {status}）", retry_after=retry_after
+            )
         if not 200 <= status < 300:
             raise ProviderError(f"OpenAPI 请求失败（HTTP {status}）")
         return body
@@ -276,6 +244,7 @@ def parse_coding_windows(result: Any) -> tuple[QuotaWindow, ...]:
         return ()
 
     windows: list[QuotaWindow] = []
+    seen: set[str] = set()
     incomplete = False
     for item in items:
         if not isinstance(item, dict):
@@ -285,14 +254,15 @@ def parse_coding_windows(result: Any) -> tuple[QuotaWindow, ...]:
         if not isinstance(label, str):
             incomplete = True
             continue
-        kind = WINDOW_ALIASES.get(label.lower())
-        if kind is None:
+        kind = WINDOW_ALIASES.get(label.strip().lower())
+        if kind is None or kind in seen:
             continue
         raw_percent = _first(item, ("Percent", "UsedPercent", "UsagePercent"))
         try:
             percent = _number(raw_percent, f"{kind}.Percent")
             reset_at = parse_reset_time(item.get("ResetTimestamp", item.get("ResetTime")))
             windows.append(QuotaWindow(kind, percent, reset_at))
+            seen.add(kind)
         except (ParseError, ValueError):
             incomplete = True
     if incomplete and not windows:

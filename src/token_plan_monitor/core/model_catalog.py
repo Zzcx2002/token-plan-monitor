@@ -18,6 +18,7 @@ and key explicitly so every path stays testable.
 
 from __future__ import annotations
 
+import json
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -30,6 +31,7 @@ from .models import HEAVY_ID_MARKS, MODEL_ID_PATTERN, PROVIDER_BAILIAN, PROVIDER
 #: OpenAI-compatible path that lists the models a plan's inference key can call.
 #: Verified live against both official Token Plan hosts (aliyuncs / qianwenaiapi).
 MODELS_PATH = "/compatible-mode/v1/models"
+MAX_CATALOG_BYTES = 4 * 1024 * 1024
 
 #: Substrings marking a model Claude Code cannot chat with: image, video, speech
 #: and decision-only models. Mirrors the exclusion documented on
@@ -150,25 +152,46 @@ def fetch_model_ids(
     url = models_url_for(base_url)
     owned_session = session is None
     http = session if session is not None else requests.Session()
+    response = None
     try:
+        get_kwargs: dict[str, Any] = {
+            "headers": {"Authorization": f"Bearer {api_key}"},
+            "timeout": timeout,
+            # A redirect could forward the Bearer key to another host; the
+            # control-plane clients already refuse redirects for this reason.
+            "allow_redirects": False,
+        }
+        if isinstance(http, requests.Session):
+            get_kwargs["stream"] = True
         try:
-            response = http.get(
-                url,
-                headers={"Authorization": f"Bearer {api_key}"},
-                timeout=timeout,
-                # A redirect could forward the Bearer key to another host; the
-                # control-plane clients already refuse redirects for this reason.
-                allow_redirects=False,
-            )
+            response = http.get(url, **get_kwargs)
+            if response.status_code != 200:
+                raise ModelCatalogError(f"模型列表接口返回 HTTP {response.status_code}")
+            iter_content = getattr(response, "iter_content", None)
+            if callable(iter_content):
+                chunks: list[bytes] = []
+                total = 0
+                for chunk in iter_content(chunk_size=65536):
+                    if not chunk:
+                        continue
+                    total += len(chunk)
+                    if total > MAX_CATALOG_BYTES:
+                        raise ModelCatalogError("模型列表响应体过大")
+                    chunks.append(chunk)
+                try:
+                    payload = json.loads(b"".join(chunks).decode("utf-8-sig", errors="replace"))
+                except ValueError as exc:
+                    raise ModelCatalogError("模型列表响应不是有效 JSON") from exc
+            else:
+                try:
+                    payload = response.json()
+                except ValueError as exc:
+                    raise ModelCatalogError("模型列表响应不是有效 JSON") from exc
         except requests.RequestException as exc:
             raise ModelCatalogError("无法连接模型列表接口") from exc
-        if response.status_code != 200:
-            raise ModelCatalogError(f"模型列表接口返回 HTTP {response.status_code}")
-        try:
-            payload = response.json()
-        except ValueError as exc:
-            raise ModelCatalogError("模型列表响应不是有效 JSON") from exc
     finally:
+        if response is not None and callable(getattr(response, "close", None)):
+            response.close()
         if owned_session:
             http.close()
     ids = parse_model_ids(payload)

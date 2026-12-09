@@ -44,7 +44,14 @@ ug_mod = SimpleNamespace(
 def _import_windows_modules():
     """Import Windows-only UI modules on non-Windows hosts without leaking stubs."""
     added_windll = not hasattr(ctypes, "windll")
-    added_pystray = "pystray" not in sys.modules and importlib.util.find_spec("pystray") is None
+    _missing = object()
+    prev_pystray = sys.modules.get("pystray", _missing)
+    need_pystray_stub = prev_pystray is None
+    if prev_pystray is _missing:
+        try:
+            need_pystray_stub = importlib.util.find_spec("pystray") is None
+        except ValueError:
+            need_pystray_stub = True
     if added_windll:
         ctypes.windll = SimpleNamespace(
             user32=SimpleNamespace(
@@ -53,8 +60,10 @@ def _import_windows_modules():
                 SystemParametersInfoW=SimpleNamespace(),
             )
         )
-    if added_pystray:
-        sys.modules["pystray"] = ModuleType("pystray")
+    if need_pystray_stub:
+        stub = ModuleType("pystray")
+        stub.Icon = type("Icon", (), {})
+        sys.modules["pystray"] = stub
     try:
         import token_plan_monitor.ui_tk.desktop_widget as desktop_widget
         import token_plan_monitor.ui_tk.ui as ui
@@ -62,8 +71,11 @@ def _import_windows_modules():
     finally:
         if added_windll and hasattr(ctypes, "windll"):
             delattr(ctypes, "windll")
-        if added_pystray:
-            sys.modules.pop("pystray", None)
+        if need_pystray_stub:
+            if prev_pystray is _missing:
+                sys.modules.pop("pystray", None)
+            else:
+                sys.modules["pystray"] = prev_pystray
 
 
 dw_mod, ui_mod = _import_windows_modules()
@@ -663,15 +675,12 @@ def test_set_theme_updates_custom_widgets_via_set_theme_without_hex_remap(monkey
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows Tk GUI")
-def test_desktop_widget_right_click_opens_menu_once_and_defers_settings(tmp_path, monkeypatch):
-    import tkinter as tk
-
+def test_desktop_widget_right_click_opens_menu_once_and_defers_settings(tmp_path, monkeypatch, tk_root):
     from token_plan_monitor.core.appearance import LIGHT
     from token_plan_monitor.core.storage import Storage
     from token_plan_monitor.ui_tk.popup_menu import FloatingMenu
 
-    root = tk.Tk()
-    root.withdraw()
+    root = tk_root
     settings_calls = []
     widget = None
     try:
@@ -724,19 +733,14 @@ def test_desktop_widget_right_click_opens_menu_once_and_defers_settings(tmp_path
             widget.close()
         import gc
         gc.collect()
-        root.destroy()
-        gc.collect()
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows Tk GUI")
-def test_desktop_widget_action_button_click_does_not_leak_to_card_release(tmp_path):
-    import tkinter as tk
-
+def test_desktop_widget_action_button_click_does_not_leak_to_card_release(tmp_path, tk_root):
     from token_plan_monitor.core.appearance import LIGHT
     from token_plan_monitor.core.storage import Storage
 
-    root = tk.Tk()
-    root.withdraw()
+    root = tk_root
     settings_calls = []
     widget = None
     try:
@@ -763,20 +767,15 @@ def test_desktop_widget_action_button_click_does_not_leak_to_card_release(tmp_pa
             widget.close()
         import gc
         gc.collect()
-        root.destroy()
-        gc.collect()
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows Tk GUI")
-def test_agent_island_menu_guards_reentry_and_defers_settings(monkeypatch):
-    import tkinter as tk
-
+def test_agent_island_menu_guards_reentry_and_defers_settings(monkeypatch, tk_root):
     from token_plan_monitor.core.appearance import LIGHT
     from token_plan_monitor.ui_tk.agent_island import AgentIslandWindow
     from token_plan_monitor.ui_tk.popup_menu import FloatingMenu
 
-    root = tk.Tk()
-    root.withdraw()
+    root = tk_root
     settings_calls = []
     island = None
     try:
@@ -819,16 +818,13 @@ def test_agent_island_menu_guards_reentry_and_defers_settings(monkeypatch):
             island.close()
         import gc
         gc.collect()
-        root.destroy()
-        gc.collect()
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows Tk GUI")
-def test_open_settings_skips_sync_focus_recreates_destroyed_and_guards_focus_account(monkeypatch):
+def test_open_settings_skips_sync_focus_recreates_destroyed_and_guards_focus_account(monkeypatch, tk_root):
     import tkinter as tk
 
-    root = tk.Tk()
-    root.withdraw()
+    root = tk_root
     events = []
 
     class _FakeDialog:
@@ -885,8 +881,6 @@ def test_open_settings_skips_sync_focus_recreates_destroyed_and_guards_focus_acc
         real_dialog.focus_account()
     finally:
         import gc
-        gc.collect()
-        root.destroy()
         gc.collect()
 
 
@@ -1111,11 +1105,9 @@ def test_settings_pages_build_lazily_and_history_renders_once(tmp_path, monkeypa
         app.shutdown()
 
 
-def test_desktop_widget_and_agent_island_stay_out_of_taskbar(tmp_path):
+def test_desktop_widget_and_agent_island_stay_out_of_taskbar(tmp_path, tk_root):
     if sys.platform != "win32":
         pytest.skip("Windows native taskbar styles")
-
-    import tkinter as tk
 
     from token_plan_monitor.agent.activity import AgentActivitySnapshot, AgentSession
     from token_plan_monitor.core.appearance import DARK, LIGHT
@@ -1131,8 +1123,7 @@ def test_desktop_widget_and_agent_island_stay_out_of_taskbar(tmp_path):
         assert exstyle & 0x00000080, f"missing WS_EX_TOOLWINDOW: {hex(exstyle)}"
         assert not (exstyle & 0x00040000), f"unexpected WS_EX_APPWINDOW: {hex(exstyle)}"
 
-    root = tk.Tk()
-    root.withdraw()
+    root = tk_root
     dw = None
     ai = None
     try:
@@ -1221,8 +1212,6 @@ def test_desktop_widget_and_agent_island_stay_out_of_taskbar(tmp_path):
         if dw is not None:
             dw.close()
         import gc
-        gc.collect()
-        root.destroy()
         gc.collect()
 
 
@@ -1332,9 +1321,12 @@ def test_shutdown_clears_menu_stops_and_joins_tray_thread_before_destroy():
     assert calls.index("stop") < calls.index("join:2.0") < calls.index("destroy")
 
 
-def test_shutdown_skips_theme_rollback_with_uncommitted_preview(tmp_path):
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Tk GUI")
+def test_shutdown_skips_theme_rollback_with_uncommitted_preview(tmp_path, monkeypatch, tk_root):
     from token_plan_monitor.core.storage import Storage
 
+    monkeypatch.setattr(ui_mod.tk, "Tk", lambda: tk_root)
+    monkeypatch.setattr(tk_root, "destroy", lambda: None)
     fake_monitor = SimpleNamespace(
         on_state=None,
         notifier=None,

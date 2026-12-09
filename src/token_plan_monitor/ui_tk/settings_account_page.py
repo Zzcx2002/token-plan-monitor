@@ -305,7 +305,9 @@ def build_account_page(
     credentials = dialog._panel("account", "账号凭据")
     _add_help_toggle(
         credentials, app, spec.credential_note.format(store=app.storage.credential_store_name),
-        spec.help_text, "如何获取 AK/SK", "收起获取说明",
+        spec.help_text,
+        "如何获取 AK/SK" if spec.auth_mode == "ak_sk" else "如何获取凭据",
+        "收起获取说明",
     )
     ak = dialog.existing.access_key_id if dialog.existing else ""
     if current is not None and current.provider == resolved_provider:
@@ -514,11 +516,19 @@ def delete_selected_account(dialog: Any, app: Any) -> None:
         return
     _bump_plan_test_seq(dialog)
     remaining = [a for a in accounts if a.account_id != sel_id]
+    next_target = (
+        target_id_for(
+            remaining[0].account_id,
+            None if remaining[0].plan_scope == "all" else remaining[0].plan_scope,
+        )
+        if remaining
+        else ""
+    )
     try:
         app.monitor.save_accounts(
             remaining,
             deleted_account_ids=(sel_id,),
-            active_target_id=target_id_for(remaining[0].account_id) if remaining else "",
+            active_target_id=next_target,
         )
     except QueryError as exc:
         dialog.show_form_message(exc.message)
@@ -655,7 +665,7 @@ def update_account_query(dialog: Any, state_or_multi: MonitorViewState | MultiPl
             dialog.entries["secret_key"].delete(0, "end")
         dialog.messages["account"] = ("连接成功", "ok")
         if dialog.page == "account":
-            dialog.close()
+            dialog.close(commit=True)
             dialog.app.show_popup()
         return
     text = (

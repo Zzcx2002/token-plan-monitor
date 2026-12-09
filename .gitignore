@@ -10,10 +10,10 @@ dist/
 .build-python/
 .uv-cache/
 .venv-build/
-data/*.json
-data/*.tmp
-data/*.corrupt
-logs/*.log
+data/
+logs/
+.ruff_cache/
+.claude/
 REVIEW-NOTES.md
 # Internal acceptance records live in the private token-plan-monitor-internal repo.
 docs/macos-validation.md

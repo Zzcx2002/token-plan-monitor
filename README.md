@@ -29,7 +29,7 @@
 
 > 截图来自离线界面预览，数值是假数据；渲染不含窗口外阴影与桌面背景模糊，实际观感以真机为准。
 
-当前支持两个服务商——**火山方舟**（Agent Plan / Coding Plan）与**阿里云百炼**（Token Plan 个人版 / Coding Plan）。
+当前支持两个云端套餐服务商——**火山方舟**（Agent Plan / Coding Plan）与**阿里云百炼**（Token Plan 个人版 / Coding Plan），同时支持 **Antigravity 2.0** 本地配额监测、**按量计费 API 双轨监控**（本地代理计量 + 日志/账单对账）以及 **Agent Island** 本机 AI Agent / 子代理活动识别。支持多套餐配置与统一展示。
 
 ## 快速下载
 
@@ -60,7 +60,8 @@
 
 **做**：
 
-- **额度就在眼前**：后台按间隔（默认 15 分钟，可设 5–1440 分钟）查询官方接口；菜单栏 / 托盘悬停看摘要，点开看三个窗口的剩余百分比、进度条和重置时间；桌面上放一张可拖动、可调整大小的常驻卡片。接口提供绝对额度时一并显示（火山方舟 Agent Plan 的 AFP、百炼 Coding Plan 的额度）。
+- **多套餐余量与按量双轨监控**：后台按间隔（默认 15 分钟，可设 5–1440 分钟）查询官方接口；支持火山方舟、阿里云百炼多套餐与 Antigravity 2.0 本地配额同时监控，以及按量 API 的本地代理精确计量与账单/日志对账。菜单栏 / 托盘悬停看摘要，点开看剩余百分比、进度条和重置时间；桌面上放一张可拖动、可调整大小的常驻卡片（macOS 含自适应环形卡片与 Bento 网格）。
+- **Agent Island 与本机子代理识别**：实时探测本机运行的 AI Agent 与子代理（subagent）会话状态，在悬浮浮岛/指示器中呈现当前活跃情况。
 - **本地历史与提前提醒**：每次成功查询追加进本机历史，据此估算消耗速率与预计耗尽时刻；任一窗口剩余低于可配置阈值（默认 10%）时发一次系统通知（macOS 通知中心 / Windows 托盘提示），窗口重置或剩余回升后自动重新启用。查询失败时保留上次成功数据并明确标记过期。所有趋势与耗尽时刻都是基于本地记录的估算。
 - **可选接入 Claude Code**：选好服务商和模型后，逐项确认再合并写入本地配置，并保留时间戳备份。写入会在本地配置中留下明文推理 Key，完整代价与权限说明见[接入 Claude Code](#接入-claude-code)。
 
@@ -162,7 +163,7 @@ py -3.13 -m venv .venv
 .venv\Scripts\pythonw.exe -m token_plan_monitor
 ```
 
-装好依赖后执行一次快捷方式脚本，桌面和当前用户开始菜单会各出现一个「火山方舟用量监控」，之后双击即可启动，不会闪控制台窗口。移动项目或重建 `.venv` 后要重新执行：
+装好依赖后执行一次快捷方式脚本，桌面和当前用户开始菜单会各出现一个「Token Plan Monitor」，之后双击即可启动，不会闪控制台窗口。移动项目或重建 `.venv` 后要重新执行：
 
 ```bat
 powershell -NoProfile -File .\scripts\New-AppShortcuts.ps1
@@ -340,8 +341,9 @@ AK/SK 与推理 Key 只存 Windows 凭据管理器，service 为 `TokenPlanMonit
 
 ## 隐私与安全边界
 
-- 只访问固定的官方 HTTPS 地址（火山引擎 OpenAPI、阿里云 Model Studio 与百炼控制台网关），不允许自定义脚本或任意请求地址，无遥测。
-- **Antigravity 本地监测（实验性）**：仅通过本机 `127.0.0.1` 回环端口向运行中的 Antigravity Language Server 查询配额，或只读增量解析 `~/.gemini/antigravity/brain` 中的 `PLANNER_RESPONSE` Token 计数；**绝不**读取 Google OAuth 凭据，**绝不**请求 `cloudcode-pa.googleapis.com`，也不读取或落盘对话正文与代码。
+- 只访问固定的官方 HTTPS 地址（火山引擎 OpenAPI、阿里云 Model Studio 与百炼控制台网关、DeepSeek、Xiaomi MiMo）以及用户显式配置的 OpenAI 兼容 HTTPS 端点，不允许自定义脚本，无遥测。
+- **Antigravity 本地监测**：仅通过本机 `127.0.0.1` 回环端口向运行中的 Antigravity Language Server 查询配额，或只读增量解析 `~/.gemini/antigravity/brain` 中的 `PLANNER_RESPONSE` Token 计数；**绝不**读取 Google OAuth 凭据，**绝不**请求 `cloudcode-pa.googleapis.com`，也不读取或落盘对话正文与代码。
+- **按量计费本地代理**：可选的本地转发代理仅监听 `127.0.0.1` 回环地址，仅统计请求与 token 用量元数据，不记录或落盘对话正文与代码。
 - Secret 只进系统凭据库，不进配置文件、缓存或日志；百炼的控制台访问令牌只在内存中持有。
 - 用量数据只在本机显示和缓存，不上传任何第三方。历史文件只含接口已报告的百分比/额度数字与 AccessKey ID 的单向指纹（sha256 前 12 位），不含 Secret、推理 Key 或任何可还原凭据的内容。
 - 界面是本地读取，不需要任何写权限——除了你主动点「写入 Claude 配置」。

@@ -263,20 +263,25 @@ class QuotaRing(A.NSView):
         return True
 
     def updateLayer(self):
-        track_color = T.DEPLETED_TRACK if self._percent <= 0.0 else T.RING_TRACK
-        self._track.setStrokeColor_(track_color.CGColor())
-        self._ticks_layer.setStrokeColor_(T.HEADROOM_TICK.CGColor())
-        start_c, end_c = T.headroom_colors(self._headroom)
-        # Conic gradient wraps 0->1 around 12 o'clock; repeat end_c at 0/1 to avoid seam.
-        self._fill_gradient.setColors_([end_c.CGColor(), start_c.CGColor(), end_c.CGColor()])
-        self._fill_gradient.setLocations_([0.0, 0.55, 1.0])
-        self._tip_bead.setFillColor_(T.HEADROOM_TIP.CGColor())
-        thresh_color = (
-            T.HEADROOM_THRESHOLD_ACTIVE
-            if self._percent < self._threshold_percent
-            else T.HEADROOM_THRESHOLD
-        )
-        self._threshold_layer.setStrokeColor_(thresh_color.CGColor())
+        Quartz.CATransaction.begin()
+        Quartz.CATransaction.setDisableActions_(True)
+        try:
+            track_color = T.DEPLETED_TRACK if self._percent <= 0.0 else T.RING_TRACK
+            self._track.setStrokeColor_(track_color.CGColor())
+            self._ticks_layer.setStrokeColor_(T.HEADROOM_TICK.CGColor())
+            start_c, end_c = T.headroom_colors(self._headroom)
+            # Conic gradient wraps 0->1 around 12 o'clock; repeat end_c at 0/1 to avoid seam.
+            self._fill_gradient.setColors_([end_c.CGColor(), start_c.CGColor(), end_c.CGColor()])
+            self._fill_gradient.setLocations_([0.0, 0.55, 1.0])
+            self._tip_bead.setFillColor_(T.HEADROOM_TIP.CGColor())
+            thresh_color = (
+                T.HEADROOM_THRESHOLD_ACTIVE
+                if self._percent < self._threshold_percent
+                else T.HEADROOM_THRESHOLD
+            )
+            self._threshold_layer.setStrokeColor_(thresh_color.CGColor())
+        finally:
+            Quartz.CATransaction.commit()
 
     def viewDidChangeEffectiveAppearance(self):
         super().viewDidChangeEffectiveAppearance()

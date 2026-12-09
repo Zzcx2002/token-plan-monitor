@@ -10,7 +10,7 @@ once more, a deliberate trade-off against a persisted state file.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from .models import AlertSettings, UsageSnapshot
 
@@ -44,22 +44,32 @@ def evaluate(
 ) -> tuple[list[AlertEvent], dict[str, bool]]:
     """Return (events, new armed map). Never mutates the input map."""
     next_armed = dict(armed)
-    if not alert.enabled:
-        return [], next_armed
     events: list[AlertEvent] = []
     previous_windows = (
         {window.kind: window for window in previous.windows} if previous else {}
     )
     for window in current.windows:
         before = previous_windows.get(window.kind)
-        new_cycle = (before is not None and before.reset_at is not None
-                     and window.reset_at is not None and before.reset_at != window.reset_at)
+        if before is None:
+            new_cycle = False
+        else:
+            drop = before.used_percent - window.used_percent
+            if before.reset_at is not None and window.reset_at is not None:
+                new_cycle = (
+                    window.reset_at > before.reset_at + timedelta(seconds=60)
+                    or (window.reset_at != before.reset_at and drop >= 5.0)
+                    or drop >= 20.0
+                )
+            elif before.reset_at is None and window.reset_at is None:
+                new_cycle = drop >= 20.0
+            else:
+                new_cycle = drop >= 5.0
         if new_cycle:
             next_armed[window.kind] = True
         if window.remaining_percent < alert.threshold_percent:
             # Missing entry means armed: the first observation already low
             # deserves a reminder too.
-            if next_armed.get(window.kind, True):
+            if alert.enabled and next_armed.get(window.kind, True):
                 events.append(
                     AlertEvent(
                         category="low_quota",
@@ -77,7 +87,7 @@ def evaluate(
                 next_armed[window.kind] = False
         else:
             next_armed[window.kind] = True
-        if new_cycle and alert.notify_on_reset:
+        if alert.enabled and new_cycle and alert.notify_on_reset:
             events.append(
                 AlertEvent(
                     category="reset",

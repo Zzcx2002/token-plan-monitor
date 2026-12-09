@@ -59,6 +59,7 @@ from .models import (
 from .models import (
     sanitize_detail as sanitize_detail,
 )
+from .notifications import evaluate_agent_notifications as evaluate_agent_notifications
 
 logger = logging.getLogger(__name__)
 
@@ -155,7 +156,8 @@ def _promote_hook_subagents(
     log_subs = [s for s in logs if s.is_subagent and s.subagent_id]
     log_mains = [s for s in logs if not s.is_subagent]
     prev_hook_subs = [
-        p for p in prev_by_key.values() if p.source == "hook" and p.is_subagent and p.subagent_id
+        p for p in prev_by_key.values()
+        if p.source in ("hook", "state_file") and p.is_subagent and p.subagent_id
     ]
     if not log_subs and not prev_hook_subs:
         return hooks, set()
@@ -258,8 +260,6 @@ def _merge_log_sessions(
     logs: list[AgentSession],
     hook_by_sid: dict[tuple[str, str], AgentSession],
     hook_by_sub_id: dict[tuple[str, str], AgentSession],
-    hook_main_working_agents: set[str],
-    hook_main_completed_agents: set[str],
     hook_has_default_sid: set[str],
     prev_by_key: dict[str, AgentSession],
     merged: dict[str, AgentSession],
@@ -290,11 +290,7 @@ def _merge_log_sessions(
                     continue
                 if session.phase == "completed" or session.updated_at <= matched_hook.updated_at + flush_skew:
                     continue
-            elif session.agent_id in hook_main_working_agents and (
-                session.agent_id in hook_has_default_sid or session.phase == "completed"
-            ):
-                continue
-            elif session.phase == "completed" and session.agent_id in hook_main_completed_agents:
+            elif session.agent_id in hook_has_default_sid:
                 continue
 
         prev = prev_by_key.get(session.session_key)
@@ -318,8 +314,8 @@ def _merge_log_sessions(
 def _merge_process_sessions(
     procs: list[AgentSession],
     hook_pids: set[int],
-    authoritative_working_agents: set[str],
-    authoritative_completed_agents: set[str],
+    authoritative_pidless_working: set[str],
+    authoritative_pidless_completed: set[str],
     authoritative_pidless_completed_recent: set[str],
     merged_subagent_pids: set[tuple[str, int]],
     merged_pidless_active_subagent_agents: set[str],
@@ -337,9 +333,9 @@ def _merge_process_sessions(
             if session.agent_id in merged_pidless_active_subagent_agents:
                 continue
         else:
-            if session.agent_id in authoritative_working_agents and session.phase in ("idle", "running"):
+            if session.agent_id in authoritative_pidless_working and session.phase in ("idle", "running"):
                 continue
-            if session.agent_id in authoritative_completed_agents and session.phase == "idle":
+            if session.agent_id in authoritative_pidless_completed and session.phase == "idle":
                 continue
             if session.agent_id in authoritative_pidless_completed_recent and session.phase == "running":
                 continue
@@ -389,9 +385,11 @@ def _carry_forward_vanished(
     prev_sessions: tuple[AgentSession, ...],
     prefs: AgentPreferences,
     merged: dict[str, AgentSession],
-    hook_main_active_agents: set[str],
+    hook_by_sid: dict[tuple[str, str], AgentSession],
+    hook_has_default_sid: set[str],
     hook_by_sub_id: dict[tuple[str, str], AgentSession],
-    authoritative_active_agents: set[str],
+    merged_pids: set[int],
+    pidless_authoritative_active_agents: set[str],
     merged_subagent_pids: set[tuple[str, int]],
     merged_pidless_active_subagent_agents: set[str],
     promoted_hook_keys: set[str],
@@ -405,7 +403,6 @@ def _carry_forward_vanished(
     for s in merged.values():
         if s.is_subagent and s.subagent_id:
             merged_subagent_ids.add((s.agent_id, s.subagent_id))
-            merged_subagent_ids.add((s.agent_id, s.subagent_id[:36]))
         elif not s.is_subagent:
             sid = s.session_key.rsplit(":", 1)[-1]
             if sid and sid != "default":
@@ -413,13 +410,13 @@ def _carry_forward_vanished(
     for prev in prev_sessions:
         if prev.session_key in merged or prev.session_key in promoted_hook_keys or not _is_enabled(prev.agent_id, prefs):
             continue
-        if prev.source == "hook" and prev.is_subagent and prev.subagent_id:
+        if prev.source in ("hook", "state_file") and prev.is_subagent and prev.subagent_id:
             if (prev.agent_id, prev.subagent_id) in merged_main_sids or (
                 len(prev.subagent_id) >= 8
                 and any(aid == prev.agent_id and _id_matches(sid, prev.subagent_id) for aid, sid in merged_main_sids)
             ):
                 continue
-        if prev.source == "hook" and not prev.is_subagent:
+        if prev.source in ("hook", "state_file") and not prev.is_subagent:
             prev_root = prev.session_key.split(":", 2)[-1]
             if prev_root and prev_root != "default" and (
                 (prev.agent_id, prev_root) in merged_subagent_ids
@@ -433,16 +430,35 @@ def _carry_forward_vanished(
             ):
                 continue
         if prev.source == "session_log":
-            if not prev.is_subagent and prev.agent_id in hook_main_active_agents:
-                continue
             if not prev.is_subagent:
                 prev_root = prev.session_key.split(":", 2)[-1]
-                if (prev.agent_id, prev_root) in merged_subagent_ids:
+                if (
+                    prev.agent_id in hook_has_default_sid
+                    or (prev.agent_id, prev_root) in hook_by_sid
+                    or (
+                        len(prev_root) >= 8
+                        and any(
+                            h_agent == prev.agent_id and _id_matches(prev_root, h_sid)
+                            for h_agent, h_sid in hook_by_sid
+                        )
+                    )
+                    or (prev.agent_id, prev_root) in merged_subagent_ids
+                    or (
+                        len(prev_root) >= 8
+                        and any(
+                            aid == prev.agent_id and _id_matches(sid, prev_root)
+                            for aid, sid in merged_subagent_ids
+                        )
+                    )
+                ):
                     continue
             if prev.is_subagent and prev.subagent_id and (prev.agent_id, prev.subagent_id) in hook_by_sub_id:
                 continue
         if prev.source in ("process", "process_active"):
-            if not prev.is_subagent and prev.agent_id in authoritative_active_agents:
+            if not prev.is_subagent and (
+                (prev.pid is not None and prev.pid in merged_pids)
+                or prev.agent_id in pidless_authoritative_active_agents
+            ):
                 continue
             if prev.is_subagent and (
                 (prev.pid is not None and (prev.agent_id, prev.pid) in merged_subagent_pids)
@@ -496,13 +512,6 @@ def merge_agent_signals(
     merged_hooks = tuple(merged.values())
 
     hook_pids = {s.pid for s in hooks if s.pid is not None}
-    hook_main_working_agents = {
-        s.agent_id for s in merged_hooks if not s.is_subagent and s.phase in ("running", "waiting_approval")
-    }
-    hook_main_completed_agents = {
-        s.agent_id for s in merged_hooks if not s.is_subagent and s.phase == "completed"
-    }
-    hook_main_active_agents = hook_main_working_agents | hook_main_completed_agents
     hook_by_sid = {
         (s.agent_id, s.session_key.rsplit(":", 1)[-1]): s
         for s in merged_hooks
@@ -518,22 +527,26 @@ def merge_agent_signals(
         logs,
         hook_by_sid,
         hook_by_sub_id,
-        hook_main_working_agents,
-        hook_main_completed_agents,
         hook_has_default_sid,
         prev_by_key,
         merged,
     )
 
-    authoritative_working_agents = hook_main_working_agents | {
+    ide_host_agents = {e.agent_id for e in AGENT_CATALOG if e.is_ide_host}
+    merged_pids = {s.pid for s in merged.values() if s.pid is not None}
+    authoritative_pidless_working = {
         s.agent_id
         for s in merged.values()
-        if not s.is_subagent and s.phase in ("running", "waiting_approval")
+        if not s.is_subagent
+        and s.phase in ("running", "waiting_approval")
+        and (s.pid is None or s.agent_id in ide_host_agents)
     }
-    authoritative_completed_agents = hook_main_completed_agents | {
+    authoritative_pidless_completed = {
         s.agent_id
         for s in merged.values()
-        if not s.is_subagent and s.phase == "completed"
+        if not s.is_subagent
+        and s.phase == "completed"
+        and (s.pid is None or s.agent_id in ide_host_agents)
     }
     authoritative_pidless_completed_recent = {
         s.agent_id
@@ -545,7 +558,7 @@ def merge_agent_signals(
             and -5.0 <= (now_utc - s.updated_at).total_seconds() <= PIDLESS_COMPLETED_PROC_COOLDOWN_SECONDS
         )
     }
-    authoritative_active_agents = authoritative_working_agents | authoritative_completed_agents
+    pidless_authoritative_active_agents = authoritative_pidless_working | authoritative_pidless_completed
     merged_subagent_pids = {
         (s.agent_id, s.pid) for s in merged.values() if s.is_subagent and s.pid is not None
     }
@@ -555,7 +568,7 @@ def merge_agent_signals(
         if (
             s.is_subagent
             and s.pid is None
-            and s.source in ("session_log", "hook")
+            and s.source in ("session_log", "hook", "state_file")
             and s.phase in ("running", "waiting_approval")
         )
     }
@@ -563,8 +576,8 @@ def merge_agent_signals(
     _merge_process_sessions(
         procs,
         hook_pids,
-        authoritative_working_agents,
-        authoritative_completed_agents,
+        authoritative_pidless_working,
+        authoritative_pidless_completed,
         authoritative_pidless_completed_recent,
         merged_subagent_pids,
         merged_pidless_active_subagent_agents,
@@ -577,9 +590,11 @@ def merge_agent_signals(
         prev_sessions,
         prefs,
         merged,
-        hook_main_active_agents,
+        hook_by_sid,
+        hook_has_default_sid,
         hook_by_sub_id,
-        authoritative_active_agents,
+        merged_pids,
+        pidless_authoritative_active_agents,
         merged_subagent_pids,
         merged_pidless_active_subagent_agents,
         promoted_hook_keys,
@@ -590,68 +605,3 @@ def merge_agent_signals(
 
     ordered = tuple(sorted(merged.values(), key=_session_sort_key))
     return AgentActivitySnapshot(sessions=ordered, observed_at=now_utc)
-
-
-def evaluate_agent_notifications(
-    previous: AgentActivitySnapshot | None,
-    current: AgentActivitySnapshot,
-    prefs: AgentPreferences,
-    cooldowns: dict[tuple[str, str], datetime],
-    now: datetime,
-) -> tuple[list[AgentNotificationEvent], dict[tuple[str, str], datetime]]:
-    """Return (events, updated cooldowns) without mutating ``cooldowns``."""
-    next_cooldowns = dict(cooldowns)
-    if not prefs.enabled:
-        return [], next_cooldowns
-
-    now_utc = now.astimezone(UTC) if now.tzinfo else now.replace(tzinfo=UTC)
-    cooldown_delta = timedelta(seconds=prefs.notify_cooldown_seconds)
-    prev_by_key = {s.session_key: s for s in (previous.sessions if previous else ())}
-    events: list[AgentNotificationEvent] = []
-
-    for session in current.sessions:
-        prev = prev_by_key.get(session.session_key)
-        prev_phase = prev.phase if prev is not None else None
-
-        category: str | None = None
-        if (
-            session.phase == "waiting_approval"
-            and prev_phase != "waiting_approval"
-            and prefs.notify_on_approval
-        ):
-            category = "agent_waiting_approval"
-        elif (
-            session.phase == "completed"
-            and prev_phase != "completed"
-            and prefs.notify_on_complete
-            and (not session.is_subagent or prefs.notify_on_subagent_complete)
-        ):
-            category = "agent_completed"
-
-        if category is None:
-            continue
-
-        cooldown_scope = (
-            f"{session.agent_id}:sub:{session.subagent_id or session.session_key}"
-            if session.is_subagent
-            else session.agent_id
-        )
-        key = (cooldown_scope, category)
-        last_sent = next_cooldowns.get(key)
-        if last_sent is not None and (now_utc - last_sent) < cooldown_delta:
-            continue
-
-        events.append(
-            AgentNotificationEvent(
-                category=category,
-                agent_id=session.agent_id,
-                label=session.label,
-                session_key=session.session_key,
-                detail=session.detail,
-                is_subagent=session.is_subagent,
-                subagent_type=session.subagent_type,
-            )
-        )
-        next_cooldowns[key] = now_utc
-
-    return events, next_cooldowns

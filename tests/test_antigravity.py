@@ -543,3 +543,104 @@ def test_call_connect_rpc_rejects_oversized_response(monkeypatch):
     with patch("token_plan_monitor.providers.antigravity._open_loopback_request", return_value=OversizedResp()):
         with pytest.raises(ParseError, match="过大"):
             agy_mod.call_connect_rpc(ep, "/exa.language_server_pb.LanguageServerService/GetUserStatus", {})
+
+
+def test_security_and_proto3_edge_cases(tmp_path, monkeypatch):
+    import json
+    import urllib.request
+
+    from token_plan_monitor.providers import antigravity as agy_mod
+    from token_plan_monitor.providers import antigravity_discovery as agy_disc
+
+    ep = LocalServerEndpoint(pid=1, host="127.0.0.1", port=57593, csrf_token="secret_tok", scheme="https")
+    assert "secret_tok" not in repr(ep)
+
+    built_handlers = []
+
+    class FakeResp:
+        status = 200
+        def read(self, _limit: int = -1) -> bytes:
+            return b"<html>not json</html>"
+        def __enter__(self):
+            return self
+        def __exit__(self, *_a):
+            return False
+
+    class FakeOpener:
+        def open(self, req, timeout=3.0):
+            return FakeResp()
+
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *h: (built_handlers.extend(h), FakeOpener())[1])
+    status, payload, valid_json = agy_mod._call_connect_rpc_checked(
+        ep, "/exa.language_server_pb.LanguageServerService/GetUserStatus", {}
+    )
+    assert status == 200
+    assert payload == {}
+    assert valid_json is False
+    assert any(isinstance(h, agy_mod._NoRedirectHandler) for h in built_handlers)
+
+    # Proto3 omitted remainingFraction with resetTime defaults to 100% used.
+    now = datetime(2026, 12, 3, 7, 0, tzinfo=UTC)
+    snap = parse_antigravity_user_status(
+        {"userStatus": {"cascadeModelConfigData": {"clientModelConfigs": [
+            {"label": "Gemini 3 Pro", "quotaInfo": {"resetTime": "2026-12-03T12:00:00Z"}}
+        ]}}},
+        now,
+    )
+    assert snap is not None
+    assert snap.windows[0].used_percent == 100.0
+
+    # String ports in daemon JSON
+    daemon_dir = tmp_path / "daemon"
+    daemon_dir.mkdir()
+    (daemon_dir / "hub.json").write_text(
+        json.dumps({"pid": 123, "httpsPort": "55554", "csrfToken": "tok"}),
+        encoding="utf-8",
+    )
+    eps = agy_disc._discover_daemon_file_servers(
+        {123: ("language_server_windows_arm64.exe", "--antigravity")},
+        daemon_dirs=(daemon_dir,),
+    )
+    assert len(eps) == 1
+    assert eps[0].port == 55554
+
+
+
+def test_antigravity_rejects_3xx_and_explicit_null_fraction(monkeypatch):
+    from token_plan_monitor.providers import antigravity as ag_mod
+    from token_plan_monitor.providers.antigravity_parser import _extract_quota_fraction
+
+    # Explicit null remainingFraction must return None, not default to 0.0.
+    assert _extract_quota_fraction({"remainingFraction": None, "resetTime": "2026-11-16T12:00:00Z"}) is None
+    # Epoch 0 resetTime with omitted remainingFraction must return None.
+    assert _extract_quota_fraction({"resetTime": "1970-01-01T00:00:00Z"}) is None
+
+    # 302 redirect must be rejected by _query_endpoint.
+    ep = LocalServerEndpoint(pid=1, host="127.0.0.1", port=42100, csrf_token="tok")
+    client = AntigravityClient(
+        Settings(provider="antigravity", region="local"),
+        discover_fn=lambda: [ep],
+        rpc_fn=lambda _ep, _m, _b: (302, {}),
+    )
+    snap, status, saw_json = client._query_endpoint(ep)
+    assert snap is None
+    assert status == 302
+    assert saw_json is False
+
+    # Empty non-2xx body in _call_connect_rpc_checked returns valid_json=False.
+    class FakeResp:
+        status = 302
+        def read(self, _n=-1):
+            return b""
+        def close(self):
+            pass
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(ag_mod, "_open_loopback_request", lambda *a, **kw: FakeResp())
+    st, body, valid = ag_mod._call_connect_rpc_checked(ep, "/m", {})
+    assert st == 302
+    assert body == {}
+    assert valid is False

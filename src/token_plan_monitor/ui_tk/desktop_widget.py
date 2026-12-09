@@ -3,7 +3,6 @@ from __future__ import annotations
 import ctypes
 import ctypes.wintypes as wintypes
 import logging
-import sys
 import tkinter as tk
 from collections.abc import Callable, Mapping
 from dataclasses import replace
@@ -26,19 +25,23 @@ from ..core.storage import Storage
 from ..metered.models import MeteredViewState
 from . import motion as motion_tk
 from .card_hover import CardHoverPreview, build_menu_summary_header
+from .desktop_widget_input import (
+    handle_widget_drag,
+    handle_widget_press,
+    handle_widget_release,
+    handle_widget_resize_cursor,
+    sync_button_hover,
+)
 from .popup_menu import FloatingMenu
 from .popup_plans import build_desktop_widget_menu_items
 from .quota_card import QuotaCard
 from .quota_card_plans import (
     card_is_refreshing,
-    handle_widget_drag,
-    handle_widget_press,
-    handle_widget_resize_cursor,
     is_stacked_multi_mode,
     stacked_card_min_height,
     sync_widget_min_height,
 )
-from .win32_display import MONITORINFO, RECT, dpi_scale
+from .win32_display import RECT, dpi_scale, load_win32_dll, work_area_for_point
 from .win32_effects import (
     apply_window_effects,
     hide_from_taskbar,
@@ -50,32 +53,16 @@ from .window_geometry import WindowGeometry
 logger = logging.getLogger(__name__)
 BAR_CARD_MIN_HEIGHT = 124
 
-_user32: ctypes.WinDLL | None = None
-
-
 def _user32_dll():
-    global _user32
-    windll = getattr(ctypes, "windll", None)
-    loader = getattr(ctypes, "LibraryLoader", None)
-    if windll is not None and (loader is None or not isinstance(windll, loader)):
-        return windll.user32
-    if _user32 is None:
-        win_dll = getattr(ctypes, "WinDLL", None)
-        if win_dll is None:
-            return windll.user32 if windll is not None else None
-        dll = win_dll("user32", use_last_error=True)
-        dll.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
-        dll.MonitorFromPoint.restype = wintypes.HANDLE
-        dll.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.POINTER(MONITORINFO)]
-        dll.GetMonitorInfoW.restype = wintypes.BOOL
-        dll.SystemParametersInfoW.argtypes = [wintypes.UINT, wintypes.UINT, ctypes.c_void_p, wintypes.DWORD]
-        dll.SystemParametersInfoW.restype = wintypes.BOOL
-        _user32 = dll
-    return _user32
-
-
-if sys.platform == "win32":
-    _user32_dll()
+    """Return cached user32 WinDLL with SystemParametersInfoW signature configured."""
+    dll = load_win32_dll("user32")
+    if dll is not None:
+        try:
+            dll.SystemParametersInfoW.argtypes = [wintypes.UINT, wintypes.UINT, ctypes.c_void_p, wintypes.DWORD]
+            dll.SystemParametersInfoW.restype = wintypes.BOOL
+        except AttributeError:
+            pass
+    return dll
 
 
 class DesktopWidget:
@@ -137,7 +124,6 @@ class DesktopWidget:
         self._preferences = storage.load_widget_preferences()
         self._hover_preview = CardHoverPreview(root, colors, font_family)
         self._hover: tk.Toplevel | None = None
-        self._hover_label: tk.Label | None = None
         self._hover_after: str | None = None
         self._hover_leave_after: str | None = None
         self._press: tuple[int, int, int, int] | None = None
@@ -237,13 +223,6 @@ class DesktopWidget:
         if preview is not None:
             preview.set_theme(colors)
             self._hover = preview.window
-        elif self._hover is not None:
-            try:
-                self._hover.destroy()
-            except tk.TclError:
-                pass
-            self._hover=None
-            self._hover_label=None
 
     def _bind_recursive(self, widget: tk.Misc) -> None:
         if widget is self.action_button:
@@ -464,8 +443,6 @@ class DesktopWidget:
         if preview is not None:
             preview.hide()
             self._hover = preview.window
-        elif self._hover is not None and self._hover.winfo_exists():
-            self._hover.withdraw()
 
     def _show_hover(self) -> None:
         self._hover_after = None
@@ -556,100 +533,13 @@ class DesktopWidget:
         handle_widget_press(self, event)
 
     def _sync_button_hover(self, event: tk.Event) -> None:
-        if getattr(event, "widget", None) is self.card and hasattr(event, "x") and hasattr(event, "y"):
-            try:
-                w = self.card.winfo_width()
-                h = self.card.winfo_height()
-            except (AttributeError, tk.TclError):
-                w = h = 0
-            if w <= 1 or h <= 1:
-                try:
-                    w = max(w, int(self.card["width"]))
-                    h = max(h, int(self.card["height"]))
-                except (KeyError, TypeError, ValueError, tk.TclError):
-                    pass
-            inside_card = 0 <= event.x < w and 0 <= event.y < h
-            if inside_card and hasattr(event, "x_root") and hasattr(event, "y_root"):
-                self._resize_cursor(event)
-                return
-            ref_hit = inside_card and self.card.refresh_hit(event.x, event.y)
-            hit_mode = self.card.mode_hit(event.x, event.y) if inside_card else None
-        else:
-            ref_hit, hit_mode = False, None
-        for setter, arg in (("set_refresh_hovered", ref_hit), ("set_mode_hovered", hit_mode), ("set_plan_nav_hovered", 0), ("set_plan_row_hovered", None)):
-            if hasattr(self.card, setter):
-                getattr(self.card, setter)(arg)
-        if hasattr(self.card, "configure"):
-            try:
-                self.card.configure(cursor="hand2" if (ref_hit or hit_mode is not None) else "")
-            except tk.TclError:
-                pass
+        sync_button_hover(self, event)
 
     def _on_drag(self, event: tk.Event) -> None:
         handle_widget_drag(self, event)
 
     def _on_release(self, event: tk.Event) -> None:
-        if getattr(self, "_refresh_press", False):
-            self._refresh_press = False
-            if hasattr(self.card, "set_refresh_pressed"):
-                self.card.set_refresh_pressed(False)
-            hit = getattr(event, "widget", None) is self.card and self.card.refresh_hit(event.x, event.y)
-            self._sync_button_hover(event)
-            if hit:
-                self.on_refresh()
-            return
-        if self._mode_press is not None:
-            mode = self._mode_press
-            self._mode_press = None
-            if hasattr(self.card, "set_mode_pressed"):
-                self.card.set_mode_pressed(None)
-            hit = getattr(event, "widget", None) is self.card and self.card.mode_hit(event.x, event.y) == mode
-            self._sync_button_hover(event)
-            if hit and self.on_mode_change is not None:
-                self.on_mode_change(mode)
-            return
-        if getattr(self, "_plan_nav_press", 0) != 0:
-            nav = self._plan_nav_press
-            self._plan_nav_press = 0
-            hit = getattr(event, "widget", None) is self.card and hasattr(self.card, "plan_nav_hit") and self.card.plan_nav_hit(event.x, event.y) == nav
-            self._sync_button_hover(event)
-            if hit and self.on_cycle_plan is not None:
-                self.on_cycle_plan(nav)
-            return
-        if self._resize_press is not None:
-            self._resize_press=None
-            self.geometry.flush()
-            self._save_preferences(replace(self._preferences,x=self.window.winfo_x(),y=self.window.winfo_y()))
-            return
-        if self._press is None:
-            return
-        dragged = self._dragged
-        row_press = getattr(self, "_plan_row_press", None)
-        self._press = None
-        self._dragged = False
-        self._plan_row_press = None
-        if dragged:
-            cur_x, cur_y = self.window.winfo_x(), self.window.winfo_y()
-            x, y = self._clamp_position(
-                cur_x,
-                cur_y,
-                self.window.winfo_width(),
-                self.window.winfo_height(),
-            )
-            self._glide_to(cur_x, cur_y, x, y)
-            self._save_preferences(replace(self._preferences, x=x, y=y))
-        elif row_press is not None and getattr(event, "widget", None) is self.card and hasattr(self.card, "plan_row_hit") and self.card.plan_row_hit(event.x, event.y) == row_press:
-            multi = getattr(self, "_multi_state", None)
-            active = multi.active_state if multi is not None else None
-            active_id = active.target_id if active is not None else ""
-            if row_press != active_id and self.on_select_plan is not None:
-                self.on_select_plan(row_press)
-            else:
-                self.on_open()
-        elif getattr(self, "_view_mode", "plan") == "plan" and self._state.status == "unconfigured":
-            self.on_settings()
-        else:
-            self.on_open()
+        handle_widget_release(self, event)
 
     def _destroy_context_menu(self) -> None:
         if self._context_menu is not None:
@@ -659,8 +549,12 @@ class DesktopWidget:
                 pass
             self._context_menu = None
 
+    def _on_menu_closed(self) -> None:
+        self._menu_open = False
+        self._context_menu = None
+
     def _show_menu(self, event: tk.Event) -> str:
-        if self._closed or self._menu_open:
+        if self._closed or getattr(self, "_menu_opening", False):
             return "break"
         self._cancel_hover()
         self._destroy_context_menu()
@@ -682,13 +576,18 @@ class DesktopWidget:
             items=items,
             header=header,
             min_width=244,
+            on_close=self._on_menu_closed,
         )
         self._context_menu = menu
         self._menu_open = True
+        self._menu_opening = True
         try:
             menu.popup(event.x_root, event.y_root, align_x="left", align_y="below")
-        finally:
+        except Exception:
             self._menu_open = False
+            raise
+        finally:
+            self._menu_opening = False
         return "break"
 
     def _quota_action(self) -> None:
@@ -718,7 +617,8 @@ class DesktopWidget:
     def _default_position(self) -> tuple[int, int]:
         width, height = self._size
         rect = RECT()
-        if _user32_dll().SystemParametersInfoW(0x0030, 0, ctypes.byref(rect), 0):
+        user32 = _user32_dll()
+        if user32 is not None and user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(rect), 0):
             return rect.right - width - 24, rect.bottom - height - 24
         return (
             self.root.winfo_screenwidth() - width - 24,
@@ -734,18 +634,8 @@ class DesktopWidget:
         return min(max(x, left), max_x), min(max(y, top), max_y)
 
     def _work_area(self, x: int, y: int, width: int, height: int) -> tuple[int, int, int, int]:
-        user32 = _user32_dll()
-        point = wintypes.POINT(x + width // 2, y + height // 2)
-        monitor = user32.MonitorFromPoint(point, 2)
-        info = MONITORINFO()
-        info.cbSize = ctypes.sizeof(MONITORINFO)
-        if monitor and user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
-            rect = info.rcWork
-            return rect.left, rect.top, rect.right, rect.bottom
-        rect = RECT()
-        if user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(rect), 0):
-            return rect.left, rect.top, rect.right, rect.bottom
-        return 0, 0, self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+        area, _ = work_area_for_point(self.root, x + width // 2, y + height // 2)
+        return area
 
     def close(self) -> None:
         if self._closed:

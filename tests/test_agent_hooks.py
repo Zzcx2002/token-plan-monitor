@@ -692,3 +692,212 @@ def test_hook_parsers_tolerate_non_string_event_fields() -> None:
     )
     assert ag_fallback.phase == "completed"
     assert ag_fallback.session_id == "c2"
+
+
+def test_read_hook_sessions_respects_alive_pids_sampled_at(tmp_path):
+    t_sampled = datetime(2026, 12, 1, 12, 0, 10, tzinfo=UTC)
+    t_newer = t_sampled + timedelta(seconds=2)
+    t_older = t_sampled - timedelta(seconds=2)
+
+    write_hook_event(
+        tmp_path,
+        agent_id="claude_code",
+        phase="running",
+        session_id="newer-sess",
+        pid=55551,
+        now=t_newer,
+    )
+    write_hook_event(
+        tmp_path,
+        agent_id="claude_code",
+        phase="running",
+        session_id="older-sess",
+        pid=55552,
+        now=t_older,
+    )
+
+    state_dir = agent_state_dir(tmp_path)
+    sessions = read_hook_sessions(
+        state_dir,
+        alive_pids={99999},
+        now=t_newer + timedelta(seconds=1),
+        alive_pids_sampled_at=t_sampled,
+    )
+    sids = {s.session_key for s in sessions}
+    assert "hook:claude_code:newer-sess" in sids
+    assert "hook:claude_code:older-sess" not in sids
+
+
+def test_partial_json_scanner_skips_nested_inputs_and_reads_tool_call_and_bools():
+    from token_plan_monitor.agent.hook_cli import (
+        _extract_partial_json_fields,
+        parse_antigravity_hook_event,
+    )
+
+    raw = (
+        '{"hookEventName":"PreToolUse",'
+        '"conversationId":"conv-scanner-1",'
+        '"tool_input":{"tool_name":"SecretTool","prompt":"do not leak"},'
+        '"input":{"content":"hidden"},'
+        '"content":"also hidden",'
+        '"isSubagent":true,'
+        '"toolCall":{"name":"run_command","args":{"cmd":"echo secret'
+    )
+    extracted = _extract_partial_json_fields(raw)
+    assert extracted["hookEventName"] == "PreToolUse"
+    assert extracted["conversationId"] == "conv-scanner-1"
+    assert extracted["isSubagent"] is True
+    assert extracted["toolCall"] == {"name": "run_command"}
+    assert "tool_name" not in extracted
+    assert "tool_input" not in extracted
+
+    parsed = parse_antigravity_hook_event(raw)
+    assert parsed.phase == "running"
+    assert parsed.detail == "执行 run_command"
+    assert parsed.is_subagent is True
+
+
+def test_handle_hook_cli_preserves_custom_agent_id_and_antigravity_fail_closed(tmp_path, capsys):
+    rc = handle_hook_cli(
+        ["--agent", "antigravity", "--pid", "notanint", "--data-dir", str(tmp_path)],
+        stdin_text="{invalid",
+    )
+    assert rc == 0
+    assert json.loads(capsys.readouterr().out.strip()) == {}
+
+    rc2 = handle_hook_cli(
+        ["--agent", "custom:mybot", "--phase", "running", "--session", "s1", "--pid", "1234", "--data-dir", str(tmp_path)],
+        stdin_text="{}",
+    )
+    assert rc2 == 0
+    sessions = read_hook_sessions(agent_state_dir(tmp_path), {1234}, datetime.now(UTC))
+    assert len(sessions) == 1
+    assert sessions[0].agent_id == "custom:mybot"
+
+
+def test_hook_install_preserves_colocated_hooks_toctou_comments_symlinks_and_notification(tmp_path):
+    import pytest
+
+    from token_plan_monitor.agent.hook_install import (
+        CLAUDE_HOOK_EVENTS,
+        apply_claude_hook_install,
+        plan_claude_hook_install,
+        remove_claude_hook_install,
+    )
+    from token_plan_monitor.core.claude_code import ClaudeConfigError, read_document_version
+
+    assert any(ev == "Notification" for ev, _ in CLAUDE_HOOK_EVENTS)
+
+    settings_path = tmp_path / "settings.json"
+    settings_path.write_text(
+        '{\n  // user comment\n  "hooks": {\n'
+        '    "PreToolUse": [{"matcher": "*", "hooks": [\n'
+        '      {"type": "command", "command": "user-lint-hook"},\n'
+        '      {"type": "command", "command": "old token-plan-monitor-agent-hook --event PreToolUse"}\n'
+        '    ]}]\n'
+        '  }\n}\n',
+        encoding="utf-8",
+    )
+    cmd = "tpm agent-hook --marker token-plan-monitor-agent-hook"
+    preview = plan_claude_hook_install(settings_path, cmd)
+    assert any("注释" in line for line in preview)
+
+    _, _, digest = read_document_version(settings_path)
+    with pytest.raises(ClaudeConfigError):
+        apply_claude_hook_install(settings_path, cmd, expected_version="stale-digest")
+
+    apply_claude_hook_install(settings_path, cmd, expected_version=digest, clock=lambda: 100.0)
+    doc_after_apply = json.loads(settings_path.read_text(encoding="utf-8"))
+    pre_commands = [
+        e["command"]
+        for item in doc_after_apply["hooks"]["PreToolUse"]
+        for e in item.get("hooks", [])
+    ]
+    assert "user-lint-hook" in pre_commands
+
+    remove_claude_hook_install(settings_path, clock=lambda: 200.0)
+    doc_after_rm = json.loads(settings_path.read_text(encoding="utf-8"))
+    assert doc_after_rm["hooks"]["PreToolUse"] == [
+        {"matcher": "*", "hooks": [{"type": "command", "command": "user-lint-hook"}]}
+    ]
+
+    if hasattr(os, "symlink"):
+        link_path = tmp_path / "link-settings.json"
+        try:
+            os.symlink(settings_path, link_path)
+        except OSError:
+            pass
+        else:
+            with pytest.raises(ClaudeConfigError):
+                apply_claude_hook_install(link_path, "tpm agent-hook")
+
+
+def test_read_hook_sessions_unlinks_stale_corrupt_and_empty_files(tmp_path):
+    state_dir = agent_state_dir(tmp_path)
+    state_dir.mkdir(parents=True, exist_ok=True)
+    empty_file = state_dir / "empty.json"
+    corrupt_file = state_dir / "corrupt.json"
+    empty_file.write_bytes(b"")
+    corrupt_file.write_text("{not json", encoding="utf-8")
+
+    now = datetime(2026, 12, 1, 12, 5, 0, tzinfo=UTC)
+    old_ts = (now - timedelta(seconds=120)).timestamp()
+    os.utime(empty_file, (old_ts, old_ts))
+    os.utime(corrupt_file, (old_ts, old_ts))
+
+    assert read_hook_sessions(state_dir, None, now) == []
+    assert not empty_file.exists()
+    assert not corrupt_file.exists()
+
+
+def test_hook_cli_reads_utf8_bytes_from_stdin_buffer_and_matcher_is_empty_string(tmp_path, monkeypatch):
+    import io
+
+    from token_plan_monitor.agent.hook_install import apply_claude_hook_install
+
+    # Simulate Windows GBK text wrapper over UTF-8 raw bytes
+    payload = '{"hook_event_name":"PreToolUse","tool_name":"测试工具","session_id":"中文会话"}'.encode()
+    fake_stdin = io.TextIOWrapper(io.BytesIO(payload), encoding="ascii", errors="strict")
+    fake_stdin.isatty = lambda: False  # type: ignore[method-assign]
+    monkeypatch.setattr(sys, "stdin", fake_stdin)
+
+    rc = handle_hook_cli(["--agent", "claude_code", "--data-dir", str(tmp_path)])
+    assert rc == 0
+    files = list(agent_state_dir(tmp_path).glob("claude_code__*.json"))
+    assert len(files) == 1
+    data = json.loads(files[0].read_text(encoding="utf-8"))
+    assert "测试工具" in data["detail"]
+
+    settings_path = tmp_path / "settings.json"
+    apply_claude_hook_install(settings_path, "tpm agent-hook", clock=lambda: 100.0)
+    saved = json.loads(settings_path.read_text(encoding="utf-8"))
+    assert saved["hooks"]["PreToolUse"][-1]["matcher"] == ""
+
+
+def test_main_module_lazy_imports_and_fatal_log_rotation(tmp_path, monkeypatch):
+    import subprocess
+
+    from token_plan_monitor import __main__ as main_mod
+
+    # Importing __main__ must NOT eagerly import core.storage / core.instance / logging.handlers
+    code = (
+        "import sys; "
+        "import token_plan_monitor.__main__; "
+        "heavy = [m for m in ('token_plan_monitor.core.storage', 'token_plan_monitor.core.instance', 'logging.handlers') if m in sys.modules]; "
+        "assert not heavy, heavy"
+    )
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=10)
+    assert proc.returncode == 0, proc.stderr
+
+    # On Windows, calling configure_logging() twice when fatal.log > 512KB rotates cleanly
+    monkeypatch.setattr("token_plan_monitor.core.paths.log_directory", lambda: tmp_path)
+    fatal_log = tmp_path / "fatal.log"
+    fatal_log.write_bytes(b"x" * 600_000)
+    main_mod.configure_logging()
+    assert (tmp_path / "fatal.log.1").is_file()
+    if main_mod._FATAL_LOG_HANDLE is not None:
+        fatal_log.write_bytes(b"y" * 600_000)
+        main_mod.configure_logging()
+        assert (tmp_path / "fatal.log.1").is_file()
+        main_mod._release_previous_fatal_handle(main_mod._FATAL_LOG_HANDLE)
+        main_mod._FATAL_LOG_HANDLE = None

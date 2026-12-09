@@ -21,6 +21,7 @@ from .base import BaseHttpMeteredClient, require_dict
 MIMO_BALANCE_URL = "https://api.xiaomimimo.com/v1/platform/balance"
 MIMO_DAILY_BILL_URL = "https://api.xiaomimimo.com/v1/platform/billing/daily"
 MAX_DAILY_SPAN_DAYS = 31
+MAX_BILL_PAGES = 20
 
 
 class XiaomiMiMoClient(BaseHttpMeteredClient):
@@ -81,26 +82,49 @@ class XiaomiMiMoClient(BaseHttpMeteredClient):
         )
 
     def fetch_daily_bills(self, start_date: date, end_date: date) -> tuple[OfficialDailyBill, ...]:
+        self.last_bills_truncated = False
         if end_date < start_date:
             return ()
         bills: list[OfficialDailyBill] = []
         cursor = start_date
         while cursor <= end_date:
             chunk_end = min(end_date, cursor + timedelta(days=MAX_DAILY_SPAN_DAYS - 1))
-            raw = require_dict(
-                self._request_json(
-                    "GET",
-                    MIMO_DAILY_BILL_URL,
-                    headers=self._headers(),
-                    params={
-                        "start_date": cursor.isoformat(),
-                        "end_date": chunk_end.isoformat(),
-                    },
-                    auth_hint="小米 MiMo 日账单查询鉴权失败",
-                ),
-                "小米 MiMo 日账单",
-            )
-            bills.extend(_parse_mimo_daily_rows(raw, self.config.account_id))
+            page = 1
+            next_cursor = ""
+            seen_cursors: set[str] = set()
+            for page_idx in range(MAX_BILL_PAGES):
+                params: dict[str, Any] = {
+                    "start_date": cursor.isoformat(),
+                    "end_date": chunk_end.isoformat(),
+                }
+                if next_cursor:
+                    params["cursor"] = next_cursor
+                elif page > 1:
+                    params["page"] = page
+                raw = require_dict(
+                    self._request_json(
+                        "GET",
+                        MIMO_DAILY_BILL_URL,
+                        headers=self._headers(),
+                        params=params,
+                        auth_hint="小米 MiMo 日账单查询鉴权失败",
+                    ),
+                    "小米 MiMo 日账单",
+                )
+                page_rows = _parse_mimo_daily_rows(raw, self.config.account_id)
+                if not page_rows:
+                    break
+                bills.extend(page_rows)
+                next_cursor, has_more = _mimo_next_page(raw, page)
+                if not has_more:
+                    break
+                if next_cursor:
+                    if next_cursor in seen_cursors:
+                        break
+                    seen_cursors.add(next_cursor)
+                if page_idx == MAX_BILL_PAGES - 1:
+                    self.last_bills_truncated = True
+                page += 1
             cursor = chunk_end + timedelta(days=1)
         return tuple(bills)
 
@@ -136,38 +160,59 @@ def _parse_mimo_daily_rows(body: dict[str, Any], account_id: str) -> list[Offici
             continue
         model = str(item.get("model") or item.get("model_name") or item.get("product") or "all")
         currency = normalize_currency(item.get("currency"), "CNY")
-        actual = optional_decimal(
-            item.get("actual_amount", item.get("payable_amount", item.get("real_amount", item.get("amount"))))
-        )
-        if actual is None:
-            actual = Decimal("0")
-        original = optional_decimal(item.get("original_amount", item.get("total_amount")))
-        discount = optional_decimal(item.get("discount_amount", item.get("deduct_amount")))
-        grant = optional_decimal(item.get("grant_amount", item.get("voucher_amount", item.get("granted_amount"))))
-
-        usage = TokenUsageBreakdown(
-            input_tokens=_int_field(item, "input_tokens", "prompt_tokens"),
-            output_tokens=_int_field(item, "output_tokens", "completion_tokens"),
-            cache_read_tokens=_int_field(item, "cache_read_tokens", "cached_tokens", "cache_hit_tokens"),
-            cache_write_tokens=_int_field(item, "cache_write_tokens"),
-            reasoning_tokens=_int_field(item, "reasoning_tokens"),
-            requests=_int_field(item, "requests", "request_count", "calls"),
-        )
-        rows.append(
-            OfficialDailyBill(
-                date=raw_date,
-                account_id=account_id,
-                model=model,
-                usage=usage,
-                actual_cost=parse_decimal(actual, field_name="actual_cost"),
-                currency=currency,
-                original_cost=original,
-                discount_cost=discount,
-                grant_offset=grant,
-                source="mimo_daily_bill",
+        try:
+            actual = optional_decimal(
+                item.get("actual_amount", item.get("payable_amount", item.get("real_amount", item.get("amount"))))
             )
-        )
+            if actual is None:
+                actual = Decimal("0")
+            original = optional_decimal(item.get("original_amount", item.get("total_amount")))
+            discount = optional_decimal(item.get("discount_amount", item.get("deduct_amount")))
+            grant = optional_decimal(item.get("grant_amount", item.get("voucher_amount", item.get("granted_amount"))))
+
+            in_tok = _int_field(item, "input_tokens", "prompt_tokens")
+            cache_read = _int_field(item, "cache_read_tokens", "cached_tokens", "cache_hit_tokens")
+            if "prompt_tokens" in item and item.get("input_tokens") is None and cache_read <= in_tok:
+                in_tok -= cache_read
+
+            usage = TokenUsageBreakdown(
+                input_tokens=in_tok,
+                output_tokens=_int_field(item, "output_tokens", "completion_tokens"),
+                cache_read_tokens=cache_read,
+                cache_write_tokens=_int_field(item, "cache_write_tokens"),
+                reasoning_tokens=_int_field(item, "reasoning_tokens"),
+                requests=_int_field(item, "requests", "request_count", "calls"),
+            )
+            rows.append(
+                OfficialDailyBill(
+                    date=raw_date,
+                    account_id=account_id,
+                    model=model,
+                    usage=usage,
+                    actual_cost=parse_decimal(actual, field_name="actual_cost"),
+                    currency=currency,
+                    original_cost=original,
+                    discount_cost=discount,
+                    grant_offset=grant,
+                    source="mimo_daily_bill",
+                )
+            )
+        except (ValueError, TypeError, KeyError):
+            continue
     return rows
+
+
+def _mimo_next_page(body: dict[str, Any], current_page: int) -> tuple[str, bool]:
+    container = body.get("data") if isinstance(body.get("data"), dict) else body
+    next_cursor = str(container.get("next_cursor") or "").strip()
+    if next_cursor:
+        return next_cursor, True
+    if container.get("has_more") is True:
+        return "", True
+    total_pages = container.get("total_pages")
+    if isinstance(total_pages, int) and not isinstance(total_pages, bool) and current_page < total_pages:
+        return "", True
+    return "", False
 
 
 def _int_field(item: dict[str, Any], *keys: str) -> int:

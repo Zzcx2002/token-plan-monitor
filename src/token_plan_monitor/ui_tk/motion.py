@@ -33,6 +33,8 @@ _PULSE_HIDDEN_POLL_MS = 500
 _SPI_GETCLIENTAREAANIMATION = 0x1042
 
 _REDUCED_MOTION_OVERRIDE: bool | None = None
+_REDUCED_MOTION_CACHE: tuple[float, bool] | None = None
+_REDUCED_MOTION_TTL_SEC = 3.0
 _SUPPRESS_DEPTH = 0
 _USER32: ctypes.WinDLL | None = None
 
@@ -64,22 +66,35 @@ def suppress_transitions() -> Iterator[None]:
         _SUPPRESS_DEPTH = max(0, _SUPPRESS_DEPTH - 1)
 
 
+def invalidate_reduced_motion_cache() -> None:
+    """Clear the cached OS reduced-motion query so the next check re-reads Windows settings."""
+    global _REDUCED_MOTION_CACHE
+    _REDUCED_MOTION_CACHE = None
+
+
 def _os_or_override_reduced_motion() -> bool:
     """Check OS reduced-motion setting or test override (excluding transient suppress_transitions)."""
+    global _REDUCED_MOTION_CACHE
     if _REDUCED_MOTION_OVERRIDE is not None:
         return _REDUCED_MOTION_OVERRIDE
     if sys.platform != "win32":
         return False
+    now = time.monotonic()
+    cached = _REDUCED_MOTION_CACHE
+    if cached is not None and (now - cached[0]) < _REDUCED_MOTION_TTL_SEC:
+        return cached[1]
+    result = False
     try:
         enabled = ctypes.c_int(1)
         ok = _user32_dll().SystemParametersInfoW(
             _SPI_GETCLIENTAREAANIMATION, 0, ctypes.byref(enabled), 0
         )
         if ok:
-            return not bool(enabled.value)
+            result = not bool(enabled.value)
     except (AttributeError, OSError, ctypes.ArgumentError):
-        pass
-    return False
+        result = False
+    _REDUCED_MOTION_CACHE = (now, result)
+    return result
 
 
 def prefers_reduced_motion() -> bool:

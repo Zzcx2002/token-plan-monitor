@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from functools import lru_cache
 
 from PIL import Image, ImageDraw
 
@@ -12,6 +13,7 @@ STATUS_COLORS = {
 }
 
 
+@lru_cache(maxsize=8)
 def make_brand_icon(size: int = 256) -> Image.Image:
     """Draw a Token monogram inside an open, recurring-quota ring."""
     scale = 4
@@ -98,7 +100,7 @@ AGENT_ACTIVITY_COLORS = {
 
 def make_tray_icon(status: str = "ok", agent_activity: str = "none") -> Image.Image:
     """Use the application identity with a shape-and-color status badge."""
-    image = make_brand_icon(64)
+    image = make_brand_icon(64).copy()
     scale = 4
     badge_size = 22 * scale
     badge = Image.new("RGBA", (badge_size, badge_size), (0, 0, 0, 0))

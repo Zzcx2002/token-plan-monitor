@@ -102,6 +102,8 @@ class ClaudeHookupState:
         return ("使用内置模型清单，可在线刷新", "neutral")
 
     def start_model_fetch(self, provider: str, base_url: str, key: str) -> None:
+        if provider in self.catalog_inflight:
+            return
         self.catalog_inflight.add(provider)
         threading.Thread(
             target=self._fetch_worker,

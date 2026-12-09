@@ -39,10 +39,14 @@ class SingleInstance:
         handle = kernel32.CreateMutexW(None, False, self.name)
         if not handle:
             raise OSError(ctypes.get_last_error(), "Unable to create instance mutex")
+        if ctypes.get_last_error() == ERROR_ALREADY_EXISTS:
+            kernel32.CloseHandle(handle)
+            self._owned = False
+            return False
         self._kernel32 = kernel32
         self._handle = handle
-        self._owned = ctypes.get_last_error() != ERROR_ALREADY_EXISTS
-        return self._owned
+        self._owned = True
+        return True
 
     def release(self) -> None:
         if self._file is not None:

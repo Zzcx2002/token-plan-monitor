@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -186,3 +188,104 @@ def aggregate_tray_tone(
     if "warning" in configured_tones:
         return "warning"
     return "ok"
+
+
+def disambiguate_titles(titles: Sequence[str], hints: Sequence[str] | None = None) -> list[str]:
+    """Ensure duplicate labels are strictly unique while keeping 1:1 indices."""
+    raw = [str(t) for t in titles]
+    counts = Counter(raw)
+    if all(c == 1 for c in counts.values()):
+        return raw
+    norm_hints = [
+        (hints[i] or "").strip() if hints is not None and i < len(hints) else ""
+        for i in range(len(raw))
+    ]
+    hint_counts = Counter((t, h) for t, h in zip(raw, norm_hints) if counts[t] > 1 and h)
+    used = {t for t, c in counts.items() if c == 1}
+    out: list[str] = []
+    dup_idx: Counter[str] = Counter()
+    for title, h in zip(raw, norm_hints):
+        if counts[title] == 1:
+            out.append(title)
+            continue
+        dup_idx[title] += 1
+        cand = f"{title} ({h})" if (h and hint_counts[(title, h)] == 1) else f"{title} #{dup_idx[title]}"
+        n = dup_idx[title]
+        while cand in used:
+            cand, n = f"{title} #{n}", n + 1
+        used.add(cand)
+        out.append(cand)
+    return out
+
+
+def status_tone_role(state: MonitorViewState, display: Any = None) -> tuple[str, str]:
+    """Return ``(text, role)`` where ``role`` is ``ok|warning|error|info|muted``."""
+    display = display or quota_display(state)
+    if state.status == "error":
+        tone = "error"
+    elif state.status == "stale" or state.snapshot_from_cache or display.status == "周期待核验":
+        tone = "warning"
+    elif state.is_refreshing:
+        tone = "info"
+    elif state.status == "ok":
+        tone = "ok"
+    else:
+        tone = "muted"
+    return display.status, tone
+
+
+def resolved_plan_status(state: MonitorViewState, display: Any = None) -> tuple[str, str]:
+    """Keep badge label and semantic color aligned when low-quota risk elevates tone."""
+    display = display or quota_display(state)
+    if state.is_refreshing:
+        return display.status, "info"
+    if state.status == "empty":
+        return display.status, "muted"
+    role = display.tone if display.tone in ("ok", "warning", "error", "info") else "muted"
+    if display.status == "数据正常" and role == "warning":
+        if any(row.tone == "error" for row in display.readings):
+            return "额度耗尽", "error"
+        if any(row.risk for row in display.readings):
+            return "额度偏低", "warning"
+    return display.status, role
+
+
+def plan_overview_header_meta(
+    multi_state: MultiPlanViewState | None,
+    *,
+    fallback_state: MonitorViewState | None = None,
+) -> tuple[str, str]:
+    """Return ``(title, subtitle)`` for the multi-plan overview header."""
+    if multi_state is not None and multi_state.has_multiple:
+        total = len(multi_state.items)
+        ok_count = sum(1 for it in multi_state.items if it.status in ("ok", "stale"))
+        return f"全部套餐（{total}）", f"已就绪 {ok_count}/{total}"
+    active = multi_state.active_state if multi_state is not None else fallback_state
+    if active is not None:
+        return card_title(active), active.provider_label
+    return "套餐用量", ""
+
+
+def primary_quota_menu_action(
+    display: Any,
+    multi_state: MultiPlanViewState | None,
+    *,
+    overview_mode: str | None = None,
+    card_plan_mode: str | None = None,
+) -> tuple[str, str, bool]:
+    """Return ``(label, icon, enabled)`` for tray/card primary quota action."""
+    if multi_state is not None and multi_state.has_multiple:
+        eff_mode = overview_mode if overview_mode is not None else multi_state.overview_mode
+        if eff_mode == "all" or card_plan_mode == "stacked":
+            if any(it.status != "unconfigured" for it in multi_state.items):
+                return (
+                    "刷新中…" if multi_state.is_refreshing else "立即刷新",
+                    "refresh",
+                    not multi_state.is_refreshing,
+                )
+            return ("连接账号", "settings", True)
+    return (
+        display.action,
+        "refresh" if display.command == "refresh" else "settings",
+        bool(display.action_enabled),
+    )

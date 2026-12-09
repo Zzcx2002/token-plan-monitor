@@ -10,7 +10,10 @@ from .widgets import status_tone_role
 class Actions(F.NSObject):
     def statusClick_(self, sender):
         event = A.NSApplication.sharedApplication().currentEvent()
-        if event.type() == A.NSEventTypeRightMouseUp or event.modifierFlags() & A.NSEventModifierFlagControl:
+        if event is not None and (
+            event.type() == A.NSEventTypeRightMouseUp
+            or event.modifierFlags() & A.NSEventModifierFlagControl
+        ):
             A.NSMenu.popUpContextMenu_withEvent_forView_(
                 self.owner.make_menu(), event, self.owner.status_item.button()
             )
@@ -44,6 +47,8 @@ class Actions(F.NSObject):
     def windowDidEndLiveResize_(self, notification):
         self.owner._live_resizing = False
         self.windowDidResize_(notification)
+        if hasattr(self.owner, "save_window_geometry"):
+            self.owner.save_window_geometry(notification.object())
 
     def windowDidResize_(self, notification):
         live = getattr(self.owner, "_live_resizing", False)
@@ -120,12 +125,16 @@ class Actions(F.NSObject):
         self.owner.shutdown()
 
     def windowShouldClose_(self, window):
+        if hasattr(self.owner, "save_window_geometry"):
+            self.owner.save_window_geometry(window)
         if window == self.owner.settings:
             self.owner.close_settings()
         else:
             if window == self.owner.details:
                 if hasattr(self.owner, "header_status_pill"):
                     self.owner.header_status_pill.set_pulsing(False)
+                if hasattr(self.owner, "stop_details_pills"):
+                    self.owner.stop_details_pills()
                 if hasattr(self.owner, "stop_details_agent_animations"):
                     self.owner.stop_details_agent_animations()
             window.orderOut_(None)

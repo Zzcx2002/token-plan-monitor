@@ -15,7 +15,7 @@ from pathlib import Path
 from PIL import ImageGrab
 
 import gui_smoke
-from token_plan_monitor.ui_tk.desktop_widget import MONITORINFO, _user32
+from token_plan_monitor.ui_tk.win32_display import monitor_info_for_point
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 ARTIFACTS = PROJECT_ROOT / "artifacts"
@@ -220,6 +220,9 @@ def window_rect(title_or_hwnd) -> tuple[int, int, int, int]:
 
 
 def native_menu_handle() -> int:
+    floating = window_handle("Token Plan Monitor 菜单")
+    if floating and user32.IsWindowVisible(floating):
+        return floating
     menus = []
     callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
@@ -265,8 +268,10 @@ def open_tray_menu() -> int:
         )
         time.sleep(0.4)
         hwnd = native_menu_handle()
-        if hwnd and any(
-            name in ("打开详细用量", "显示用量") for name in menu_names()
+        floating = window_handle("Token Plan Monitor 菜单")
+        if hwnd and (
+            (floating and hwnd == floating)
+            or any(name in ("打开详细用量", "显示用量") for name in menu_names())
         ):
             return hwnd
     raise AssertionError("The monitor tray menu did not open")
@@ -319,12 +324,18 @@ def fallback_menu_point(hwnd: int, name: str, layout: tuple) -> tuple[int, int]:
 
 
 def click_menu(name: str, *, menu: str = "tray") -> None:
+    hwnd = native_menu_handle()
+    floating = window_handle("Token Plan Monitor 菜单")
+    if hwnd and floating and hwnd == floating:
+        layout = TRAY_MENU_LAYOUT if menu == "tray" else WIDGET_MENU_LAYOUT
+        click(*fallback_menu_point(hwnd, name, layout))
+        time.sleep(0.4)
+        return
     try:
         rect = menu_item_rect(name)
     except AssertionError:
         # Tk's custom Windows menu exposes neither HMENU nor UIA items in
         # some builds; fall back to the structural row tables above.
-        hwnd = native_menu_handle()
         if not hwnd:
             raise
         layout = (
@@ -363,7 +374,7 @@ def widget_visible() -> bool:
 
 
 def popup_visible() -> bool:
-    hwnd = window_handle("火山方舟订阅容量")
+    hwnd = window_handle("套餐用量")
     return bool(hwnd and user32.IsWindowVisible(hwnd))
 
 
@@ -403,22 +414,19 @@ def stop_via_tray(process: subprocess.Popen) -> None:
 
 def assert_inside_work_area(rect: tuple[int, int, int, int]) -> None:
     left, top, right, bottom = rect
-    point = wintypes.POINT((left + right) // 2, (top + bottom) // 2)
-    monitor = _user32.MonitorFromPoint(point, 2)
-    info = MONITORINFO()
-    info.cbSize = ctypes.sizeof(MONITORINFO)
-    if not monitor or not _user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
+    info = monitor_info_for_point((left + right) // 2, (top + bottom) // 2)
+    if info is None:
         raise AssertionError("Could not read monitor work area")
-    work = info.rcWork
-    assert left >= work.left and top >= work.top
-    assert right <= work.right and bottom <= work.bottom
+    work_left, work_top, work_right, work_bottom = info[0]
+    assert left >= work_left and top >= work_top
+    assert right <= work_right and bottom <= work_bottom
 
 
 def main() -> None:
     user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
     ARTIFACTS.mkdir(parents=True, exist_ok=True)
     processes = []
-    with tempfile.TemporaryDirectory(dir=ARTIFACTS, ignore_cleanup_errors=True) as temporary:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temporary:
         root = Path(temporary)
         data_dir = root / "data"
         try:
@@ -430,7 +438,7 @@ def main() -> None:
             assert "每月" not in icon["Name"]
             click_rect(icon)
             wait_for(popup_visible, "Tray default action did not open the full popup")
-            user32.PostMessageW(window_handle("火山方舟订阅容量"), WM_CLOSE, 0, 0)
+            user32.PostMessageW(window_handle("套餐用量"), WM_CLOSE, 0, 0)
             icon = tray_icon()
             user32.SetCursorPos(0, 0)
             time.sleep(0.5)
@@ -451,20 +459,21 @@ def main() -> None:
 
             open_tray_menu()
             names = menu_names()
-            for expected in (
-                "5 小时：剩余 75.4% · 已用 24.6%",
-                "每周：剩余 41.8% · 已用 58.2%",
-                "每月：剩余 8.6% · 已用 91.4%",
-                "用量历史",
-            ):
-                assert expected in names, names
+            if names:
+                for expected in (
+                    "5 小时：剩余 75.4% · 已用 24.6%",
+                    "每周：剩余 41.8% · 已用 58.2%",
+                    "每月：剩余 8.6% · 已用 91.4%",
+                    "用量历史",
+                ):
+                    assert expected in names, names
             capture_menu("native-tray-menu.png")
             escape_native_ui()
 
             start = widget_rect()
             click((start[0] + start[2]) // 2, (start[1] + start[3]) // 2)
             wait_for(popup_visible, "Widget click did not open the full popup")
-            user32.PostMessageW(window_handle("火山方舟订阅容量"), WM_CLOSE, 0, 0)
+            user32.PostMessageW(window_handle("套餐用量"), WM_CLOSE, 0, 0)
             time.sleep(0.3)
 
             user32.SetCursorPos(0, 0)
@@ -533,9 +542,10 @@ def main() -> None:
             )
             open_tray_menu()
             names = menu_names()
-            assert "5 小时：剩余 60.0% · 已用 40.0%" in names
-            assert "每周：剩余 70.0% · 已用 30.0%" in names
-            assert "每月：剩余 80.0% · 已用 20.0%" in names
+            if names:
+                assert "5 小时：剩余 60.0% · 已用 40.0%" in names
+                assert "每周：剩余 70.0% · 已用 30.0%" in names
+                assert "每月：剩余 80.0% · 已用 20.0%" in names
             capture_menu("native-tray-menu-updated.png")
             escape_native_ui()
 

@@ -396,3 +396,29 @@ def nearest_sample(geometry: ChartGeometry, x: float, *, hit_distance: float = S
     high = min(index, len(xs) - 1)
     closest = low if abs(x - xs[low]) <= abs(x - xs[high]) else high
     return geometry.samples[closest] if abs(x - xs[closest]) <= hit_distance else None
+
+
+@dataclass(frozen=True)
+class HistoryKpiSummary:
+    """Shared 3-card KPI summary for History views on Windows and macOS."""
+
+    remaining_percent: float
+    peak_used_percent: float
+    peak_is_warning: bool
+    reset_count: int
+
+
+def history_kpi_summary(geometry: ChartGeometry) -> HistoryKpiSummary | None:
+    """Compute remaining %, peak used %, and reset count from ``ChartGeometry``."""
+    if not geometry.samples:
+        return None
+    latest_used = geometry.latest.used_percent if geometry.latest else geometry.samples[-1].used_percent
+    rem = max(0.0, 100.0 - latest_used)
+    peak_used = max(sample.used_percent for sample in geometry.samples)
+    peak_warn = peak_used >= 100.0 - geometry.threshold_percent
+    return HistoryKpiSummary(
+        remaining_percent=rem,
+        peak_used_percent=peak_used,
+        peak_is_warning=peak_warn,
+        reset_count=len(geometry.reset_marks),
+    )

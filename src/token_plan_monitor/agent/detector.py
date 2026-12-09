@@ -32,7 +32,7 @@ from ..core.process_utils import (
 from ..core.process_utils import (
     sample_processes_windows as _raw_sample_processes_windows,
 )
-from .activity import (
+from .models import (
     AGENT_CATALOG_BY_ID,
     AgentCatalogEntry,
     AgentPreferences,
@@ -49,12 +49,34 @@ _CANDIDATE_WIN_EXES: frozenset[str] = frozenset(
 )
 
 
-def sample_processes_windows() -> list[ProcessSample] | None:
-    return _raw_sample_processes_windows(candidate_exes=_CANDIDATE_WIN_EXES)
+def candidate_exes_for(prefs: AgentPreferences | None = None) -> frozenset[str]:
+    """Return Windows candidate executable names including user custom agent patterns."""
+    if prefs is None or not prefs.custom_agents:
+        return _CANDIDATE_WIN_EXES
+    extra: set[str] = set()
+    for spec in prefs.custom_agents:
+        pat = (spec.pattern or "").strip().lower()
+        if not pat:
+            continue
+        first_tok = pat.split(None, 1)[0]
+        norm = _normalize_exe_name(first_tok)
+        if norm:
+            extra.add(norm)
+    return _CANDIDATE_WIN_EXES | frozenset(extra) if extra else _CANDIDATE_WIN_EXES
 
 
-def sample_processes(platform: str | None = None) -> list[ProcessSample] | None:
-    return _raw_sample_processes(platform, candidate_exes=_CANDIDATE_WIN_EXES)
+def sample_processes_windows(
+    candidate_exes: frozenset[str] | None = None,
+) -> list[ProcessSample] | None:
+    return _raw_sample_processes_windows(candidate_exes=candidate_exes or _CANDIDATE_WIN_EXES)
+
+
+def sample_processes(
+    platform: str | None = None,
+    *,
+    candidate_exes: frozenset[str] | None = None,
+) -> list[ProcessSample] | None:
+    return _raw_sample_processes(platform, candidate_exes=candidate_exes or _CANDIDATE_WIN_EXES)
 _IGNORED_BINARIES = frozenset((
     "rg", "grep", "egrep", "fgrep", "ps", "top", "htop", "pgrep", "pkill",
     "git", "vim", "nvim", "vi", "nano", "less", "more", "cat", "tail", "head",
@@ -76,7 +98,7 @@ _CODEX_VALUE_FLAGS = frozenset((
     "-c", "--config", "-m", "--model", "-p", "--profile",
     "--cd", "-i", "--image", "-s", "--sandbox", "-a", "--ask-for-approval",
 ))
-_SCRIPT_EXTS = (".js", ".mjs", ".cjs", ".ts")
+_SCRIPT_EXTS = (".js", ".mjs", ".cjs", ".ts", ".py")
 
 
 def _strip_script_ext(name: str) -> str:
@@ -143,9 +165,9 @@ def _match_entry(
 ) -> bool:
     if "helper" in exe or "crashpad" in exe or "shipit" in exe:
         return False
+    if entry.agent_id == "antigravity" and _is_language_server(exe):
+        return "antigravity" in args_lower or "agy" in args_lower
     if exe in entry.process_names:
-        if _is_language_server(exe):
-            return "antigravity" in args_lower or "agy" in args_lower
         if entry.agent_id == "codex" and _is_codex_daemon(args_lower):
             return False
         if entry.is_ide_host and "--type=" in args_lower:
@@ -196,8 +218,18 @@ def match_process(
 
     for spec in custom_specs:
         pat = spec.pattern.lower()
-        if exe == pat or exe.startswith(pat + "-") or (exe in _INTERPRETER_NAMES and pat in args_lower):
+        if exe == pat or exe.startswith(pat + "-"):
             return spec.agent_id, spec.label, 3.5, False
+        if exe in _INTERPRETER_NAMES:
+            tokens = [t for t in args_lower.split()[1:] if not t.startswith("-")][:5]
+            for token in tokens:
+                token_base = _normalize_exe_name(token)
+                if (
+                    token_base == pat
+                    or _strip_script_ext(token_base) == pat
+                    or token_base.startswith(pat + "-")
+                ):
+                    return spec.agent_id, spec.label, 3.5, False
     return None
 
 
@@ -253,16 +285,15 @@ class ProcessActivityTracker:
             args_lower = (sample.args or sample.comm).lower()
             is_explicit_sub = _is_explicit_subagent_cli(agent_id, args_lower)
             cur_ppid = sample.ppid
-            for _ in range(4):
-                if cur_ppid <= 1:
-                    break
+            visited_ancestors = {pid}
+            while cur_ppid > 1 and cur_ppid not in visited_ancestors:
+                visited_ancestors.add(cur_ppid)
                 ancestor = matched_by_pid.get(cur_ppid)
                 if ancestor is not None and ancestor[1] == agent_id:
                     anc_sample = ancestor[0]
-                    anc_exe = _normalize_exe_name(anc_sample.comm)
                     anc_args = (anc_sample.args or anc_sample.comm).lower()
                     # Wrapper parent (npx/node/bun) launching the exact same subagent CLI should still deduplicate.
-                    if is_explicit_sub and anc_exe not in _INTERPRETER_NAMES and not _is_explicit_subagent_cli(agent_id, anc_args):
+                    if is_explicit_sub and not _is_explicit_subagent_cli(agent_id, anc_args):
                         subagent_parent_by_pid[pid] = cur_ppid
                     else:
                         suppressed_pids.add(pid)

@@ -774,7 +774,7 @@ def test_monitor_all_accounts_disabled_and_targeted_legacy_history(tmp_path):
     monitor = UsageMonitor(storage, client_factory=lambda *_: None)
     try:
         monitor.start()
-        assert monitor.get_state().status == "unconfigured"
+        wait_for(lambda: monitor.get_state().status == "unconfigured")
         assert monitor.get_multi_state().enabled_count == 0
     finally:
         monitor.stop()
@@ -991,7 +991,7 @@ def test_split_scope_shared_aksk_cache_merge_and_cold_start_active_target(tmp_pa
     try:
         mon2.start()
         # Placeholder state during cold start before first poll finishes
-        assert mon2.get_multi_state().active_target_id == "dual_1"
+        wait_for(lambda: mon2.get_multi_state().active_target_id == "dual_1")
         gate.set()
         wait_for(lambda: len(mon2.get_multi_state().items) == 2)
         assert mon2.get_multi_state().active_target_id == "dual_1:coding_plan"
@@ -1095,3 +1095,46 @@ def test_prepare_saved_accounts_prunes_dangling_active_target_and_ignores_local_
     assert ag_slot.configured is True
     assert ag_slot.source == expected_local_source
     assert storage.load_credentials("antigravity", account_id="ag_local") is None
+
+
+
+def test_prepare_saved_accounts_rollback_restores_prior_and_deletes_new(tmp_path):
+    from token_plan_monitor.core.plan_account_sync import prepare_saved_accounts
+    from token_plan_monitor.core.trends import trends_for_snapshot
+
+    ring = FakeKeyring()
+    storage = Storage(tmp_path, ring)
+    volc_def_id = default_account_id("volcengine")
+    prior = Credentials("AKLT-prior", "sk-prior")
+    storage.save_credentials(prior, "volcengine", account_id=volc_def_id)
+
+    a_def = PlanAccountConfig(volc_def_id, "volcengine", "cn-beijing", "默认", True, "all")
+    a_new = PlanAccountConfig("acct_new", "bailian", "cn-beijing", "新百炼", True, "all")
+    old_settings = Settings(provider="volcengine", accounts=(a_def,))
+    storage.save_settings(old_settings)
+
+    # Simulate save_settings failure after writing credentials for both accounts.
+    real_save_settings = storage.save_settings
+    storage.save_settings = lambda _s: (_ for _ in ()).throw(CacheError("disk full"))
+    try:
+        with pytest.raises(CacheError):
+            prepare_saved_accounts(
+                storage,
+                old_settings,
+                {},
+                (a_def, a_new),
+                credentials_updates={
+                    volc_def_id: Credentials("AKLT-new", "sk-new"),
+                    "acct_new": Credentials("LTAI-new", "sk-new"),
+                },
+                deleted_account_ids=(),
+                active_target_id=None,
+                next_rev=1,
+                trends_fn=trends_for_snapshot,
+            )
+    finally:
+        storage.save_settings = real_save_settings
+
+    # Prior credentials restored for a_def; newly created credentials deleted for acct_new.
+    assert storage.load_credentials("volcengine", account_id=volc_def_id) == prior
+    assert storage.load_credentials("bailian", account_id="acct_new") is None

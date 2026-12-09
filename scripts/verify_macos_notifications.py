@@ -41,8 +41,13 @@ def main() -> int:
     print("launching probe; follow the system prompts (Allow, then click the banner)", flush=True)
     subprocess.run(["open", "-W", str(APP), "--args", "--notify-probe"], check=True)
     if transcript.exists():
-        print(transcript.read_text(encoding="utf-8"), end="")
-        last = transcript.read_text(encoding="utf-8").strip().splitlines()[-1]
+        content = transcript.read_text(encoding="utf-8")
+        print(content, end="")
+        lines = content.strip().splitlines()
+        if not lines:
+            print("empty transcript: probe wrote no exit status")
+            return 2
+        last = lines[-1]
         return int(last.split("=", 1)[1]) if last.startswith("exit=") else 2
     print("no transcript: probe did not run (stale bundle without --notify-probe?)")
     return 2

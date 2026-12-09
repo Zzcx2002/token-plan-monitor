@@ -5,15 +5,17 @@ import logging
 import queue
 import threading
 import tkinter as tk
+from collections.abc import Callable
+from dataclasses import replace
 from tkinter import messagebox, ttk
 
 from ..core.models import Credentials, QueryError
+from ..core.plan_presentation import disambiguate_titles
 from ..core.settings_rules import FieldValidationError, SettingsDialogHost
 from ..metered.models import (
     MeteredAccountConfig,
     MeteredPreferences,
     decimal_to_str,
-    parse_decimal,
 )
 from ..metered.providers import METERED_PROVIDERS, get_metered_provider
 from ..metered.settings_rules import (
@@ -24,6 +26,7 @@ from ..metered.settings_rules import (
     save_metered_settings_form,
     validate_metered_account_form,
 )
+from .metered_settings_cards import build_fx_and_pricing_card, build_pipeline_card
 from .metered_views import CopyPillButton
 from .tk_widgets import RoundedPanel
 
@@ -47,7 +50,30 @@ class MeteredSettingsPanel:
         self.account_combo: ttk.Combobox | None = None
         self.provider_combo: ttk.Combobox | None = None
         self.reuse_var: tk.BooleanVar | None = None
+        self._override_count_label: ttk.Label | None = None
         self.build()
+
+    def _bump_metered_test_seq(self) -> None:
+        self.app._metered_test_seq = getattr(self.app, "_metered_test_seq", 0) + 1
+        self.app._metered_test_inflight = False
+
+    def _schedule_rebuild(self, callback: Callable[[], None]) -> None:
+        win = self.dialog.window
+        if win is None or not win.winfo_exists():
+            return
+        token = getattr(self.dialog, "_metered_rebuild_after", None)
+        if token is not None:
+            try:
+                win.after_cancel(token)
+            except tk.TclError:
+                pass
+
+        def _run() -> None:
+            self.dialog._metered_rebuild_after = None
+            if self.dialog.window is not None and self.dialog.window.winfo_exists():
+                callback()
+
+        self.dialog._metered_rebuild_after = win.after_idle(_run)
 
     def build(
         self,
@@ -60,6 +86,12 @@ class MeteredSettingsPanel:
             child.destroy()
         self.entries.clear()
         self.errors.clear()
+        for key in list(self.dialog.entries):
+            if key.startswith("m_"):
+                self.dialog.entries.pop(key, None)
+        for key in list(self.dialog.errors):
+            if key.startswith("m_"):
+                self.dialog.errors.pop(key, None)
 
         prefs = self.app.storage.load_metered_preferences()
         accounts = list(prefs.accounts)
@@ -173,11 +205,21 @@ class MeteredSettingsPanel:
             ttk.Label(frame, text="已配置账号", style="Card.TLabel").grid(
                 row=row, column=0, columnspan=2, sticky="w", pady=(px(2), px(4)),
             )
-            titles = [f"{a.label}（{get_metered_provider(a.provider).short_label}）" for a in accounts]
+            raw_titles = [
+                f"{a.label}（{get_metered_provider(a.provider).short_label}）"
+                + ("" if a.enabled else " (已停用)")
+                for a in accounts
+            ]
+            titles = disambiguate_titles(raw_titles, [a.account_id for a in accounts])
             self._acct_ids = [a.account_id for a in accounts]
+            if current is None:
+                titles.append("（新增账号）")
+                self._acct_ids.append("__new__")
+                idx = len(titles) - 1
+            else:
+                idx = self._acct_ids.index(current.account_id)
             self.account_var = tk.StringVar(self.dialog.window)
             combo = ttk.Combobox(frame, state="readonly", values=titles, textvariable=self.account_var)
-            idx = self._acct_ids.index(current.account_id) if current is not None else 0
             combo.current(idx)
             combo.grid(row=row + 1, column=0, columnspan=2, sticky="ew", pady=(0, px(6)))
             combo.bind("<<ComboboxSelected>>", self._on_account_selected)
@@ -333,6 +375,16 @@ class MeteredSettingsPanel:
         inject_chk.grid(row=row, column=0, columnspan=2, sticky="w", pady=(px(4), px(6)))
         row += 1
 
+        acct_passthrough_val = current.allow_unauthenticated_passthrough if current else False
+        self.passthrough_var = tk.BooleanVar(self.dialog.window, acct_passthrough_val)
+        ttk.Checkbutton(
+            frame,
+            text="允许本机免令牌透传（兼容无法附带 X-TPM-Proxy-Token 的客户端）",
+            variable=self.passthrough_var,
+            style="Card.TCheckbutton",
+        ).grid(row=row, column=0, columnspan=2, sticky="w", pady=(0, px(6)))
+        row += 1
+
         base_norm = acct_base_val.rstrip("/")
         proxy_suffix = "/v1" if base_norm.endswith("/v1") else ""
         proxy_url = f"http://127.0.0.1:{prefs.proxy.port}/p/{acct_id_val}{proxy_suffix}"
@@ -341,138 +393,36 @@ class MeteredSettingsPanel:
         )
 
     def _build_pipeline_card(self, prefs: MeteredPreferences) -> None:
-        px = self.app.px
-        frame = self._panel("实时计量通道（默认全关，仅本机）")
-        self.proxy_enabled_var = tk.BooleanVar(self.dialog.window, prefs.proxy.enabled)
-        ttk.Checkbutton(
-            frame,
-            text="开启本地回环计量代理（127.0.0.1，零正文落盘）",
-            variable=self.proxy_enabled_var,
-            style="Card.TCheckbutton",
-        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(px(2), px(4)))
-
-        self._entry(
-            frame, "m_proxy_port", "代理监听端口（1024–65535）", str(prefs.proxy.port), 2,
-            style="Mono.TEntry",
-        )
-
-        self.stream_usage_var = tk.BooleanVar(self.dialog.window, prefs.proxy.inject_stream_usage)
-        ttk.Checkbutton(
-            frame,
-            text="流式请求自动附带 include_usage",
-            variable=self.stream_usage_var,
-            style="Card.TCheckbutton",
-        ).grid(row=5, column=0, columnspan=2, sticky="w", pady=(px(4), px(6)))
-
-        proxy_token = None
-        if hasattr(self.app, "metered_monitor") and self.app.metered_monitor is not None:
-            try:
-                proxy_token = self.app.metered_monitor.get_proxy_token()
-            except Exception:
-                proxy_token = None
-        tok_row = ttk.Frame(frame, style="Card.TFrame")
-        tok_row.grid(row=6, column=0, columnspan=2, sticky="ew", pady=(0, px(8)))
-        tok_btn = CopyPillButton(
-            tok_row, "复制本地代理令牌", proxy_token or "", style="CardSecondary.TButton",
-        )
-        if not proxy_token:
-            tok_btn.configure(state="disabled")
-        tok_btn.pack(side="left")
-        ttk.Label(
-            tok_row,
-            text="启用 Key 注入时，客户端需携带此本地令牌" if proxy_token else "本地代理令牌暂不可用",
-            style="CardMuted.TLabel",
-            wraplength=px(260),
-        ).pack(side="left", padx=(px(8), 0))
-
-        self.log_enabled_var = tk.BooleanVar(self.dialog.window, prefs.log_reader.enabled)
-        ttk.Checkbutton(
-            frame,
-            text="开启免代理本机 Agent 日志被动计量",
-            variable=self.log_enabled_var,
-            style="Card.TCheckbutton",
-        ).grid(row=7, column=0, columnspan=2, sticky="w", pady=(px(2), px(2)))
-        self.log_claude_var = tk.BooleanVar(self.dialog.window, prefs.log_reader.claude_enabled)
-        ttk.Checkbutton(
-            frame, text="解析 Claude Code 会话日志", variable=self.log_claude_var, style="Card.TCheckbutton",
-        ).grid(row=8, column=0, columnspan=2, sticky="w", padx=(px(16), 0))
-        self.log_codex_var = tk.BooleanVar(self.dialog.window, prefs.log_reader.codex_enabled)
-        ttk.Checkbutton(
-            frame, text="解析 Codex 会话日志", variable=self.log_codex_var, style="Card.TCheckbutton",
-        ).grid(row=9, column=0, columnspan=2, sticky="w", padx=(px(16), 0))
-        self.log_antigravity_var = tk.BooleanVar(
-            self.dialog.window, prefs.log_reader.antigravity_enabled
-        )
-        ttk.Checkbutton(
-            frame,
-            text="解析 Antigravity 会话日志",
-            variable=self.log_antigravity_var,
-            style="Card.TCheckbutton",
-        ).grid(row=10, column=0, columnspan=2, sticky="w", padx=(px(16), 0))
+        build_pipeline_card(self, prefs)
 
     def _build_fx_and_pricing_card(
         self, prefs: MeteredPreferences, current: MeteredAccountConfig | None, spec
     ) -> None:
-        px = self.app.px
-        frame = self._panel("多币种参考汇率与自定义单价")
-        self.alert_enabled_var = tk.BooleanVar(self.dialog.window, prefs.alert_enabled)
-        ttk.Checkbutton(
-            frame, text="启用按量余额 / 预算 / 突增系统通知",
-            variable=self.alert_enabled_var, style="Card.TCheckbutton",
-        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(px(2), px(4)))
-
-        self.fx_enabled_var = tk.BooleanVar(self.dialog.window, prefs.fx.enabled)
-        ttk.Checkbutton(
-            frame, text="开启参考汇率汇总折算（结果带 ≈ 前缀）",
-            variable=self.fx_enabled_var, style="Card.TCheckbutton",
-        ).grid(row=2, column=0, columnspan=2, sticky="w", pady=(0, px(4)))
-
-        usd_rate = prefs.fx.rate_map().get("USD", parse_decimal("7.25"))
-        self._entry(
-            frame, "m_fx_usd", "1 USD 折算 CNY 参考汇率", decimal_to_str(usd_rate) or "7.25", 3,
-            style="Mono.TEntry",
-        )
-
-        curr_unit = current.currency if current is not None else spec.default_currency
-        self._entry(
-            frame, "m_price_prefix", "补充/覆盖模型单价 · 模型前缀（如 deepseek-chat）", "", 6,
-            style="Mono.TEntry",
-        )
-        self._entry(
-            frame, "m_price_in", f"输入单价（{curr_unit} / 百万 Token）", "", 9,
-            style="Mono.TEntry",
-        )
-        self._entry(
-            frame, "m_price_out", f"输出单价（{curr_unit} / 百万 Token）", "", 12,
-            style="Mono.TEntry",
-        )
-
-        price_row = ttk.Frame(frame, style="Card.TFrame")
-        price_row.grid(row=15, column=0, columnspan=2, sticky="ew", pady=(px(6), px(2)))
-        ttk.Button(price_row, text="保存单价覆盖", style="CardSecondary.TButton", command=self._add_price).pack(
-            side="left",
-        )
-        overrides = self.app.storage.load_pricing_overrides()
-        ttk.Label(
-            price_row, text=f"已保存自定义单价：{len(overrides)} 条", style="CardMuted.TLabel",
-        ).pack(side="left", padx=(px(10), 0))
+        build_fx_and_pricing_card(self, prefs, current, spec)
 
     def _on_account_selected(self, _event=None) -> None:
         if self.account_combo is None:
             return
         idx = self.account_combo.current()
         if 0 <= idx < len(self._acct_ids):
-            self.build(selected_id=self._acct_ids[idx])
+            target_id = self._acct_ids[idx]
+            self._bump_metered_test_seq()
+            if target_id == "__new__":
+                self._schedule_rebuild(lambda: self.build(creating_new=True))
+            else:
+                self._schedule_rebuild(lambda tid=target_id: self.build(selected_id=tid))
 
     def _on_provider_selected(self, _event=None) -> None:
         if self.provider_combo is None:
             return
         idx = self.provider_combo.current()
         if 0 <= idx < len(METERED_PROVIDERS):
-            self.build(
-                selected_id=self._selected_id,
-                override_provider=METERED_PROVIDERS[idx].id,
-                creating_new=self._creating_new,
+            pid = METERED_PROVIDERS[idx].id
+            self._bump_metered_test_seq()
+            self._schedule_rebuild(
+                lambda p=pid, sel=self._selected_id, new=self._creating_new: self.build(
+                    selected_id=sel, override_provider=p, creating_new=new,
+                )
             )
 
     def _on_reuse_toggled(self) -> None:
@@ -485,6 +435,7 @@ class MeteredSettingsPanel:
                 self.entries[key].configure(state=state)
 
     def _new_account(self) -> None:
+        self._bump_metered_test_seq()
         self.build(creating_new=True)
         if "m_id" in self.entries:
             self.entries["m_id"].focus_set()
@@ -494,27 +445,35 @@ class MeteredSettingsPanel:
         if not sel_id:
             return
         confirm = getattr(self.app, "_confirm_override", None)
-        ok = bool(confirm) if confirm is not None else messagebox.askyesno(
-            "删除按量账号",
-            f"确定删除按量账号「{sel_id}」？\n将删除该账号保存的凭据、官方账单缓存和本地事件记录。",
-            parent=self.dialog.window,
-        )
+        if confirm is not None:
+            ok = bool(confirm()) if callable(confirm) else bool(confirm)
+        else:
+            ok = messagebox.askyesno(
+                "删除按量账号",
+                f"确定删除按量账号「{sel_id}」？\n将删除该账号保存的凭据、官方账单缓存和本地事件记录。",
+                parent=self.dialog.window,
+            )
         if not ok:
             return
-        prefs = self.app.storage.load_metered_preferences()
-        remaining = tuple(a for a in prefs.accounts if a.account_id != sel_id)
-        if len(remaining) == len(prefs.accounts):
+        try:
+            prefs = self.app.storage.load_metered_preferences()
+            remaining = tuple(a for a in prefs.accounts if a.account_id != sel_id)
+            if len(remaining) == len(prefs.accounts):
+                return
+            next_prefs = MeteredPreferences(
+                accounts=remaining,
+                proxy=prefs.proxy,
+                log_reader=prefs.log_reader,
+                fx=prefs.fx,
+                alert_enabled=prefs.alert_enabled,
+            )
+            self.app.storage.save_metered_preferences(next_prefs)
+            self.app.storage.delete_metered_secrets(sel_id)
+            self.app.storage.delete_metered_account_data(sel_id)
+        except QueryError as exc:
+            self.dialog.show_form_message(exc.message)
             return
-        next_prefs = MeteredPreferences(
-            accounts=remaining,
-            proxy=prefs.proxy,
-            log_reader=prefs.log_reader,
-            fx=prefs.fx,
-            alert_enabled=prefs.alert_enabled,
-        )
-        self.app.storage.save_metered_preferences(next_prefs)
-        self.app.storage.delete_metered_secrets(sel_id)
-        self.app.storage.delete_metered_account_data(sel_id)
+        self._bump_metered_test_seq()
         self.app.metered_monitor.update_preferences(next_prefs)
         self.build()
         self.dialog.show_form_message("已删除按量账号", "ok")
@@ -627,12 +586,18 @@ class MeteredSettingsPanel:
         except FieldValidationError as exc:
             self.dialog._show_validation_error(exc.message, exc.field)
             return
-        updated = save_custom_price_rule(self.app.storage, rule)
+        try:
+            updated = save_custom_price_rule(self.app.storage, rule)
+            prefs = self.app.storage.load_metered_preferences()
+        except QueryError as exc:
+            self.dialog.show_form_message(exc.message)
+            return
         self.app.metered_monitor.update_preferences(
-            self.app.storage.load_metered_preferences(),
+            prefs,
             pricing_overrides=updated,
         )
-        self.build(selected_id=self._selected_id)
+        if self._override_count_label is not None and self._override_count_label.winfo_exists():
+            self._override_count_label.configure(text=f"已保存自定义单价：{len(updated)} 条")
         self.dialog.show_form_message(f"已保存 {rule.model_prefix} 单价覆盖", "ok")
 
     def save(self) -> None:
@@ -661,6 +626,21 @@ class MeteredSettingsPanel:
                 reuse_checked=reuse_checked,
             )
             next_prefs, saved_id = save_metered_settings_form(form, storage=self.app.storage)
+            allow_passthrough = (
+                bool(self.passthrough_var.get())
+                if getattr(self, "passthrough_var", None) is not None
+                else False
+            )
+            if saved_id is not None and any(a.account_id == saved_id for a in next_prefs.accounts):
+                next_prefs = replace(
+                    next_prefs,
+                    accounts=tuple(
+                        replace(a, allow_unauthenticated_passthrough=allow_passthrough)
+                        if a.account_id == saved_id else a
+                        for a in next_prefs.accounts
+                    ),
+                )
+                self.app.storage.save_metered_preferences(next_prefs)
             self.app.metered_monitor.update_preferences(next_prefs, force_refresh=True)
             self.build(selected_id=saved_id)
             self.dialog.show_form_message("按量配置已保存", "ok")

@@ -395,3 +395,25 @@ def test_agent_chip_lead_is_subagent_hover_effective_phase_and_summary_pill_vari
         observed_at=now,
     )
     assert agent_summary_pill(snap_main_completed) == ("刚刚完成", "ok")
+
+
+def test_group_agent_sessions_does_not_misattribute_orphan_with_explicit_parent():
+    now = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
+    snap = AgentActivitySnapshot(
+        sessions=(
+            AgentSession(
+                "claude_code", "Claude Code", "running", "hook",
+                "hook:claude_code:sess-main", "思考中", now - timedelta(seconds=10), now,
+            ),
+            AgentSession(
+                "claude_code", "Claude Code", "running", "hook",
+                "hook:claude_code:sess-other:sub:sub-1", "运行中", now - timedelta(seconds=5), now,
+                is_subagent=True, parent_session_id="sess-other", subagent_id="sub-1", subagent_type="Explore",
+            ),
+        ),
+        observed_at=now,
+    )
+    groups = group_agent_sessions(snap)
+    assert len(groups) == 2
+    assert groups[0].parent is not None and groups[0].subagents == ()
+    assert groups[1].parent is None and len(groups[1].subagents) == 1

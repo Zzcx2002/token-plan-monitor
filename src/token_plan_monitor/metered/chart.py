@@ -106,6 +106,7 @@ def build_metered_chart(
     width = max(120.0, float(plot_width))
     height = PLOT_HEIGHT
 
+    filter_currency = currency if metric_key == "cost" else None
     filtered_events = [
         e for e in events
         if (account_id is None or e.account_id == account_id)
@@ -114,14 +115,25 @@ def build_metered_chart(
     filtered_buckets = [
         b for b in buckets
         if (account_id is None or b.account_id == account_id)
-        and (currency is None or b.currency == currency)
+        and (filter_currency is None or b.currency == filter_currency)
     ]
 
     if range_key == "24h":
-        slots = _build_hourly_slots(filtered_events, current_now, currency=currency)
+        slots = _build_hourly_slots(
+            filtered_events,
+            current_now,
+            currency=filter_currency,
+            cost_currency=currency,
+        )
     else:
         days = {"7d": 7, "30d": 30, "90d": 90}[range_key]
-        slots = _build_daily_slots(filtered_buckets, current_now, days=days, currency=currency)
+        slots = _build_daily_slots(
+            filtered_buckets,
+            current_now,
+            days=days,
+            currency=filter_currency,
+            cost_currency=currency,
+        )
 
     has_any_data = any(
         s["cost"] > ZERO or s["usage"].total_tokens > 0
@@ -306,16 +318,18 @@ def _build_hourly_slots(
     events: Sequence[MeteredLedgerEvent],
     local_now: datetime,
     *,
-    currency: str,
+    currency: str | None,
+    cost_currency: str | None = None,
 ) -> list[dict]:
     hour_end = local_now.replace(minute=0, second=0, microsecond=0)
     buckets_cost: dict[str, Decimal] = defaultdict(lambda: ZERO)
     buckets_usage: dict[str, TokenUsageBreakdown] = defaultdict(TokenUsageBreakdown)
+    scoped_cost_currency = cost_currency or currency
     for ev in events:
-        if ev.currency != currency:
+        if currency is not None and ev.currency != currency:
             continue
         key = ev.timestamp.astimezone().strftime("%Y-%m-%d %H")
-        if ev.estimated_cost is not None:
+        if ev.estimated_cost is not None and (scoped_cost_currency is None or ev.currency == scoped_cost_currency):
             buckets_cost[key] += ev.estimated_cost
         buckets_usage[key] = buckets_usage[key] + ev.usage
 
@@ -339,17 +353,20 @@ def _build_daily_slots(
     local_now: datetime,
     *,
     days: int,
-    currency: str,
+    currency: str | None,
+    cost_currency: str | None = None,
 ) -> list[dict]:
     today = local_now.date()
     cost_map: dict[str, Decimal] = defaultdict(lambda: ZERO)
     usage_map: dict[str, TokenUsageBreakdown] = defaultdict(TokenUsageBreakdown)
     status_map: dict[str, set[str]] = defaultdict(set)
+    scoped_cost_currency = cost_currency or currency
 
     for b in buckets:
-        if b.currency != currency:
+        if currency is not None and b.currency != currency:
             continue
-        cost_map[b.date] += b.primary_cost
+        if scoped_cost_currency is None or b.currency == scoped_cost_currency:
+            cost_map[b.date] += b.primary_cost
         usage_map[b.date] = usage_map[b.date] + b.usage
         status_map[b.date].add(b.status)
 

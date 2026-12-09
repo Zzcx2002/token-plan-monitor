@@ -32,7 +32,7 @@ logger = logging.getLogger(__name__)
 
 BILLING_SERVICE = "billing"
 BILLING_VERSION = "2022-01-01"
-ARK_PRODUCT_KEYWORDS = ("ark", "方舟", "doubao", "豆包", "maas", "model")
+ARK_PRODUCT_KEYWORDS = ("ark", "方舟", "doubao", "豆包", "maas")
 MAX_BILL_PAGES = 50
 
 
@@ -157,10 +157,17 @@ class VolcengineMeteredClient(BaseHttpMeteredClient):
                     model = str(item.get("ModelName") or item.get("Element") or item.get("Product") or "方舟按量")[:120]
                     curr = normalize_currency(item.get("Currency"), "CNY")
                     key = (raw_date, model, curr)
-                    grouped_cost[key] += optional_decimal(item.get("PayableAmount")) or Decimal("0")
-                    grouped_orig[key] += optional_decimal(item.get("OriginalBillAmount")) or Decimal("0")
-                    grouped_disc[key] += optional_decimal(item.get("PreferentialBillAmount")) or Decimal("0")
-                    grouped_grant[key] += optional_decimal(item.get("CouponAmount")) or Decimal("0")
+                    try:
+                        cost_val = optional_decimal(item.get("PayableAmount")) or Decimal("0")
+                        orig_val = optional_decimal(item.get("OriginalBillAmount")) or Decimal("0")
+                        disc_val = optional_decimal(item.get("PreferentialBillAmount")) or Decimal("0")
+                        grant_val = optional_decimal(item.get("CouponAmount")) or Decimal("0")
+                    except ValueError:
+                        continue
+                    grouped_cost[key] += cost_val
+                    grouped_orig[key] += orig_val
+                    grouped_disc[key] += disc_val
+                    grouped_grant[key] += grant_val
                 if len(items) < limit:
                     break
                 if page_idx == MAX_BILL_PAGES - 1:

@@ -443,11 +443,11 @@ def match_price_rule(
     if not normalized_model:
         return None
 
-    def _pick(rules: Iterable[ModelPriceRule]) -> ModelPriceRule | None:
+    def _pick(rules: Iterable[ModelPriceRule], candidate: str) -> ModelPriceRule | None:
         exact_provider: list[ModelPriceRule] = []
         wildcard: list[ModelPriceRule] = []
         for rule in rules:
-            if not normalized_model.startswith(rule.model_prefix):
+            if not candidate.startswith(rule.model_prefix):
                 continue
             if rule.provider == provider:
                 exact_provider.append(rule)
@@ -461,7 +461,12 @@ def match_price_rule(
             return max(wildcard, key=lambda r: len(r.model_prefix))
         return None
 
-    return _pick(overrides) or _pick(BUILTIN_PRICE_RULES)
+    matched = _pick(overrides, normalized_model) or _pick(BUILTIN_PRICE_RULES, normalized_model)
+    if matched is None and "/" in normalized_model:
+        stripped = normalized_model.split("/", 1)[1].strip()
+        if stripped:
+            matched = _pick(overrides, stripped) or _pick(BUILTIN_PRICE_RULES, stripped)
+    return matched
 
 
 def estimate_cost(
@@ -504,12 +509,10 @@ def estimate_cost(
         rule.reasoning_per_m if rule.reasoning_per_m is not None else rule.output_per_m
     ) * multiplier
 
-    # Avoid double-counting reasoning tokens if caller already includes them in output_tokens;
-    # only bill separate reasoning_per_m delta when reasoning_per_m differs, or treat
-    # output_tokens as billed output when reasoning_tokens <= output_tokens.
-    # Standard OpenAI/DeepSeek/Anthropic APIs report reasoning_tokens inside completion/output_tokens.
-    extra_reasoning_tokens = max(0, usage.reasoning_tokens - usage.output_tokens)
+    # Avoid double-counting reasoning tokens when caller already includes them in output_tokens;
+    # when reasoning_tokens > output_tokens they are disjoint and billed in full.
     billed_output_tokens = usage.output_tokens
+    extra_reasoning_tokens = usage.reasoning_tokens if usage.reasoning_tokens > usage.output_tokens else 0
     if rule.reasoning_per_m is not None and usage.reasoning_tokens > 0 and usage.reasoning_tokens <= usage.output_tokens:
         billed_output_tokens = usage.output_tokens - usage.reasoning_tokens
         extra_reasoning_tokens = usage.reasoning_tokens

@@ -526,7 +526,6 @@ class PopupController(UiController):
                 all_frame.pack(before=agent_panel, fill="x")
             else:
                 all_frame.pack(fill="x")
-            self._render_popup_agents()
             return
         if all_frame is not None and (all_frame.winfo_manager() or all_frame.winfo_children()):
             all_frame.pack_forget()
@@ -625,12 +624,15 @@ class PopupController(UiController):
                     self.empty_frame.pack(before=agent_panel, fill="x")
                 else:
                     self.empty_frame.pack(fill="x")
-        self._render_popup_agents()
 
     def _render_empty_state(self, state: MonitorViewState) -> None:
         if state.status == "unconfigured":
+            spec = get_provider(state.provider)
             title = "连接服务商账号"
-            text = f"添加{state.provider_label}账号的 AK/SK 后即可查看套餐余量。"
+            if spec.auth_mode == "local_ls":
+                text = f"确保 {state.provider_label} 本地客户端已运行并登录，或点击下方「立即刷新」重新探测。"
+            else:
+                text = f"添加{state.provider_label}账号的 AK/SK 后即可查看套餐余量。"
         elif state.status == "error":
             title = "暂时无法获取用量"
             text = "可使用下方操作恢复查询。"

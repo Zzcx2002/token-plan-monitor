@@ -1628,13 +1628,13 @@ def test_macos_multi_plan_ui_switching_menu_card_details_history_settings(fake_c
 def test_macos_popup_duplicate_titles_and_disambiguation(fake_cocoa, tmp_path):
     from token_plan_monitor.core.models import Settings
     from token_plan_monitor.core.plan_profiles import MultiPlanViewState, PlanAccountConfig
+    from token_plan_monitor.macos.ui import MonitorUI
+    from token_plan_monitor.macos.widgets import disambiguate_titles, set_popup_titles
     from token_plan_monitor.metered.models import (
         MeteredAccountConfig,
         MeteredAccountState,
         MeteredViewState,
     )
-    from token_plan_monitor.macos.ui import MonitorUI
-    from token_plan_monitor.macos.widgets import disambiguate_titles, set_popup_titles
 
     # 1. Real-AppKit-like popup where addItemsWithTitles_ silently deduplicates, while NSMenu keeps 1:1 indices
     class _AppKitDedupPopUp:
@@ -1949,13 +1949,13 @@ def test_macos_card_stacked_height_restore_spinner_theme_and_history_layout(fake
     from token_plan_monitor.core.appearance import RING_CARD_MIN_HEIGHT
     from token_plan_monitor.core.models import Settings, WidgetPreferences
     from token_plan_monitor.core.plan_profiles import MultiPlanViewState, PlanAccountConfig
+    from token_plan_monitor.macos.ui import MonitorUI
+    from token_plan_monitor.macos.widgets import HISTORY_WIDTH
     from token_plan_monitor.metered.models import (
         MeteredAccountConfig,
         MeteredAccountState,
         MeteredViewState,
     )
-    from token_plan_monitor.macos.ui import MonitorUI
-    from token_plan_monitor.macos.widgets import HISTORY_WIDTH
 
     class _MemKeyring:
         def __init__(self):
@@ -2424,5 +2424,192 @@ def test_macos_precommit_account_drafts_provider_switch_history_queryerror_and_d
     assert ui.primary_button.title() == "立即刷新"
     assert ui.primary_button.identifier() == "refresh"
     assert ui.primary_button.isEnabled() is True
+
+
+def test_card_header_layout_320px_has_zero_overlap(fake_cocoa):
+    from token_plan_monitor.macos.card_layout import compute_card_header_layout
+
+    geom = compute_card_header_layout(
+        320.0, 14.0,
+        title_gap=8.0, btn_size=26.0,
+        show_text=False, show_pill=True, pill_w=60.0,
+        show_mode_pill=True, mode_w=84.0,
+        show_pager=True, pager_w=66.0,
+    )
+    assert geom.pill_x is not None
+    assert geom.mode_x is not None
+    assert geom.pager_x is not None
+    assert geom.title_x + geom.title_w <= geom.pager_x
+    assert geom.pager_x + 66.0 <= geom.mode_x
+    assert geom.mode_x + 84.0 <= geom.pill_x
+    assert geom.pill_x + 60.0 <= geom.btn_x
+
+
+def test_rounded_bar_corner_radius_clamps_to_half_height(fake_cocoa):
+    from token_plan_monitor.macos.metered_views import rounded_bar_corner_radius
+
+    assert rounded_bar_corner_radius(20.0, 3.0) == pytest.approx(1.5)
+    assert rounded_bar_corner_radius(4.0, 10.0) == pytest.approx(1.4)
+    assert rounded_bar_corner_radius(20.0, 20.0) == pytest.approx(3.0)
+    assert rounded_bar_corner_radius(10.0, 0.0) == pytest.approx(0.0)
+
+
+def test_metered_account_popup_sentinel_and_history_currencies(fake_cocoa):
+    from token_plan_monitor.macos.history_metered import metered_history_currencies
+    from token_plan_monitor.macos.metered_settings import metered_account_popup_items
+    from token_plan_monitor.metered.models import METERED_PROVIDER_OPENAI_COMPAT, MeteredAccountConfig
+
+    accts = [
+        MeteredAccountConfig(account_id="a1", provider="deepseek", label="DS", currency="CNY"),
+        MeteredAccountConfig(account_id="a2", provider=METERED_PROVIDER_OPENAI_COMPAT, label="OA", currency="USD"),
+    ]
+    titles, ids, sel = metered_account_popup_items(accts, ["DS", "OA"], True, None)
+    assert titles[-1] == "（新增账号）"
+    assert ids == ["a1", "a2", None]
+    assert sel == 2
+
+    titles2, ids2, sel2 = metered_account_popup_items(accts, ["DS", "OA"], False, "a2")
+    assert titles2 == ["DS", "OA"]
+    assert ids2 == ["a1", "a2"]
+    assert sel2 == 1
+
+    assert metered_history_currencies(accts) == ("CNY", "USD")
+
+
+def test_island_appkit_snap_and_clamped_drop(fake_cocoa):
+    from token_plan_monitor.macos.agent_island_view import (
+        appkit_to_top_left_work_area,
+        evaluate_appkit_island_drag,
+        resolve_appkit_island_drop,
+    )
+
+    vis = (0.0, 0.0, 1440.0, 875.0)
+    primary_top = 900.0
+    assert appkit_to_top_left_work_area(*vis, primary_top) == (0, 25, 1440, 900)
+
+    ev, dx, dy = evaluate_appkit_island_drag(
+        620.0, 830.0, 200.0, 32.0, 200.0, vis, primary_top, was_engaged=False,
+    )
+    assert ev.engaged is True
+    assert 600.0 <= dx <= 640.0
+
+    # Engaged drop snaps back to top-center (None, None)
+    px, py, wx, wy = resolve_appkit_island_drop(
+        620.0, 830.0, 200.0, 32.0, 200.0, 32.0, vis, primary_top,
+        engaged=True, centered_anchor=False,
+    )
+    assert (px, py) == (None, None)
+    assert wx == ev.dock_x
+
+    # Offscreen unsnapped drop is clamped into visible work area
+    px2, py2, wx2, wy2 = resolve_appkit_island_drop(
+        -200.0, 1200.0, 200.0, 32.0, 200.0, 32.0, vis, primary_top,
+        engaged=False, centered_anchor=False,
+    )
+    assert wx2 >= 0
+    assert wy2 <= 875 - 32
+
+
+def test_macos_island_pin_metered_test_invalidation_and_null_event(fake_cocoa, tmp_path, monkeypatch):
+    import AppKit as A
+
+    from token_plan_monitor.agent.activity import AgentActivitySnapshot, AgentSession
+    from token_plan_monitor.core.plan_profiles import MultiPlanViewState
+    from token_plan_monitor.macos import ui as ui_mod
+
+    monkeypatch.setattr(A, "NSWindowCollectionBehaviorMoveToActiveSpace", 1, raising=False)
+    monkeypatch.setattr(A, "NSWindowCollectionBehaviorCanJoinAllSpaces", 2, raising=False)
+    monkeypatch.setattr(A, "NSWindowCollectionBehaviorFullScreenAuxiliary", 4, raising=False)
+    monkeypatch.setattr(A, "NSWindowCollectionBehaviorStationary", 8, raising=False)
+
+    class _MemKeyring:
+        def __init__(self):
+            self._data = {}
+
+        def get_password(self, service, key):
+            return self._data.get((service, key))
+
+        def set_password(self, service, key, val):
+            self._data[(service, key)] = val
+
+        def delete_password(self, service, key):
+            self._data.pop((service, key), None)
+
+    storage = Storage(tmp_path, _MemKeyring())
+    mon = UsageMonitor(storage)
+    ui = ui_mod.MonitorUI(mon, storage)
+    ui.create_card()
+
+    # 1. statusClick_ with currentEvent() == None must not crash
+    from types import SimpleNamespace
+
+    from token_plan_monitor.macos import actions as actions_mod
+    monkeypatch.setattr(actions_mod.A.NSApplication, "sharedApplication", staticmethod(lambda: SimpleNamespace(currentEvent=lambda: None)))
+    opened_details = []
+    monkeypatch.setattr(ui, "show_details", lambda: opened_details.append(True))
+    ui.actions.statusClick_(None)
+    assert opened_details == [True]
+
+    # 2. invalidate_metered_test bumps seq and clears inflight
+    ui._metered_test_seq = 4
+    ui._metered_test_inflight = True
+    ui.invalidate_metered_test()
+    assert ui._metered_test_seq == 5
+    assert ui._metered_test_inflight is False
+
+    # 3. Island click-to-pin prevents mouse exit collapse
+    now = datetime.now(UTC)
+    ui._island_expanded = False
+    ui._island_pinned = False
+    ui.agent_snapshot = AgentActivitySnapshot(
+        sessions=(AgentSession(
+            agent_id="claude_code",
+            session_key="s1", source="hook", label="Claude",
+            phase="running", started_at=now - timedelta(seconds=5),
+        ),),
+    )
+    ui.toggle_agent_island_expanded(from_click=True)
+    assert ui._island_expanded is True
+    assert ui._island_pinned is True
+    ui._on_island_mouse_exited()
+    assert ui._island_expanded is True  # pinned stays open
+
+    # 4. Stacked card clamp_and_save_card preserves single-mode preferences.height
+    orig_h = ui.preferences.height
+    s1 = MonitorViewState(status="ok", provider="volcengine", account_id="a1", target_id="a1:agent_plan")
+    s2 = MonitorViewState(status="ok", provider="bailian", account_id="a2", target_id="a2:token_plan")
+    ui.set_card_plan_mode("stacked", persist=False)
+    ui.render(MultiPlanViewState(items=(s1, s2), active_target_id=s1.target_id))
+    ui.clamp_and_save_card()
+    assert ui.preferences.height == orig_h
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS AppKit only")
+def test_macos_agent_details_signature_uses_valid_session_fields_and_enabled():
+    from token_plan_monitor.agent.activity import AgentActivitySnapshot, AgentSession
+    from token_plan_monitor.macos.agent_details import AgentDetailsController
+
+    now = datetime.now(UTC)
+    s1 = AgentSession(
+        agent_id="claude_code",
+        session_key="k1",
+        source="hook",
+        label="Claude",
+        phase="running",
+        detail="Bash",
+        started_at=now,
+        is_subagent=True,
+        parent_session_id="p1",
+        subagent_id="sub1",
+        subagent_type="Explore",
+    )
+    snap = AgentActivitySnapshot(sessions=(s1,))
+    sig_enabled = AgentDetailsController._agent_details_signature(snap, {"g1"}, enabled=True)
+    sig_disabled = AgentDetailsController._agent_details_signature(snap, {"g1"}, enabled=False)
+    assert sig_enabled != sig_disabled
+    assert sig_enabled[0] is True
+    assert sig_enabled[1][0][:4] == ("k1", "Claude", "running", True)
+    assert AgentDetailsController._agent_details_signature(None, set()) is None
+
 
 

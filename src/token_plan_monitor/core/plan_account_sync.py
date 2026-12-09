@@ -1,0 +1,398 @@
+"""Account reconciliation, startup hydration, and transient retry backoff helpers."""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
+from datetime import datetime
+from typing import Any
+
+from ..providers.registry import get_provider
+from .alerts import AlertEvent
+from .history import HistoryEntry, QuotaSource
+from .models import ConfigurationError, Credentials, Settings, TransientProviderError, UsageSnapshot
+from .plan_monitor_helper import (
+    AccountSlot,
+    account_is_configured,
+    build_failure_items,
+    build_slot_for_account,
+    build_success_items,
+    evaluate_plan_alerts,
+)
+from .plan_profiles import PlanAccountConfig, default_account_for, default_account_id, split_target_id
+from .storage import Storage
+
+logger = logging.getLogger(__name__)
+
+
+def transient_retry_delay(consecutive_failures: int, retry_after: float | None) -> float:
+    """Compute bounded exponential backoff (30s..3600s), respecting ``retry_after``."""
+    exp_delay = min(3600.0, 30.0 * (2 ** min(max(0, consecutive_failures - 1), 7)))
+    if retry_after is not None:
+        return max(exp_delay, min(3600.0, float(retry_after)))
+    return exp_delay
+
+
+def hydrate_startup_slots(
+    storage: Storage,
+    trends_fn: Callable[[Sequence[HistoryEntry], UsageSnapshot], tuple[Any, ...]],
+    *,
+    settings: Settings | None = None,
+) -> tuple[Settings, dict[str, AccountSlot]]:
+    """Load settings and build initial enabled account slots off the main thread."""
+    resolved = settings if settings is not None else storage.load_settings()
+    slots = {
+        account.account_id: build_slot_for_account(
+            storage,
+            account,
+            resolved,
+            revision=0,
+            slot_revision=0,
+            trends_fn=trends_fn,
+        )
+        for account in resolved.effective_accounts()
+        if account.enabled
+    }
+    return resolved, slots
+
+
+def prepare_saved_accounts(
+    storage: Storage,
+    old_settings: Settings,
+    old_slots: Mapping[str, AccountSlot],
+    accounts_tuple: tuple[PlanAccountConfig, ...],
+    *,
+    credentials_updates: Mapping[str, Credentials | None] | None,
+    deleted_account_ids: Sequence[str],
+    active_target_id: str | None,
+    next_rev: int,
+    trends_fn: Callable[[Sequence[HistoryEntry], UsageSnapshot], tuple[Any, ...]],
+) -> tuple[Settings, list[tuple[PlanAccountConfig, AccountSlot, bool]], str]:
+    old_by_id = {a.account_id: a for a in old_settings.effective_accounts()}
+    new_by_id = {a.account_id: a for a in accounts_tuple}
+    updates = dict(credentials_updates or {})
+
+    primary = next((a for a in accounts_tuple if a.enabled), None)
+    if primary is None and accounts_tuple:
+        primary = accounts_tuple[0]
+    next_active = active_target_id if active_target_id is not None else old_settings.active_target_id
+    try:
+        new_settings = replace(
+            old_settings,
+            provider=primary.provider if primary is not None else old_settings.provider,
+            region=primary.region if primary is not None else old_settings.region,
+            accounts=accounts_tuple,
+            active_target_id=next_active,
+        )
+    except (TypeError, ValueError) as exc:
+        raise ConfigurationError(str(exc)) from exc
+    if active_target_id is None and next_active:
+        active_acct_id, _ = split_target_id(next_active)
+        if not any(a.account_id == active_acct_id and a.enabled for a in new_settings.effective_accounts()):
+            next_active = ""
+            new_settings = replace(new_settings, active_target_id="")
+
+    prior_creds: dict[tuple[str, str], Credentials | None] = {}
+    for acct_id, creds in updates.items():
+        acct = new_by_id.get(acct_id)
+        if acct is not None and creds is not None and get_provider(acct.provider).auth_mode != "local_ls":
+            try:
+                prior_creds[(acct_id, acct.provider)] = storage.load_credentials(
+                    acct.provider, account_id=acct_id
+                )
+            except Exception:
+                prior_creds[(acct_id, acct.provider)] = None
+
+    wrote_scoped: list[tuple[str, str]] = []
+    try:
+        for acct_id, creds in updates.items():
+            acct = new_by_id.get(acct_id)
+            if acct is not None and creds is not None:
+                storage.save_credentials(creds, acct.provider, account_id=acct_id)
+                if get_provider(acct.provider).auth_mode != "local_ls":
+                    wrote_scoped.append((acct_id, acct.provider))
+        storage.save_settings(new_settings)
+    except Exception:
+        for acct_id, provider in wrote_scoped:
+            prev = prior_creds.get((acct_id, provider))
+            try:
+                if prev is not None:
+                    storage.save_credentials(prev, provider, account_id=acct_id)
+                else:
+                    storage.delete_credentials(
+                        provider,
+                        account_id=acct_id,
+                        include_legacy=(acct_id == default_account_id(provider)),
+                    )
+            except Exception:
+                logger.warning("Failed to rollback credentials for %s after save error", acct_id)
+        raise
+
+    def _other_uses_default(provider: str, exclude_id: str | None = None) -> bool:
+        default_id = default_account_id(provider)
+        return any(
+            a.account_id == default_id and a.provider == provider and a.account_id != exclude_id
+            for a in accounts_tuple
+        )
+
+    for deleted_id in deleted_account_ids:
+        if deleted_id in new_by_id:
+            continue
+        old_acct = old_by_id.get(deleted_id)
+        if old_acct is None:
+            continue
+        provider = old_acct.provider
+        if get_provider(provider).auth_mode == "local_ls":
+            continue
+        include_legacy = deleted_id == default_account_id(provider) and not _other_uses_default(provider)
+        storage.delete_credentials(provider, account_id=deleted_id, include_legacy=include_legacy)
+
+    wrote_ids = {acct_id for acct_id, _ in wrote_scoped}
+    for acct_id, new_acct in new_by_id.items():
+        old_acct = old_by_id.get(acct_id)
+        if old_acct is None or old_acct.provider == new_acct.provider:
+            continue
+        if get_provider(old_acct.provider).auth_mode == "local_ls":
+            continue
+        include_legacy = (
+            old_acct.account_id == default_account_id(old_acct.provider)
+            and not _other_uses_default(old_acct.provider, exclude_id=acct_id)
+        )
+        if acct_id not in wrote_ids:
+            storage.delete_credentials(old_acct.provider, account_id=acct_id, include_legacy=include_legacy)
+        elif include_legacy:
+            storage.delete_credentials(
+                old_acct.provider, account_id=acct_id, include_legacy=True, include_scoped=False
+            )
+
+    prepared: list[tuple[PlanAccountConfig, AccountSlot, bool]] = []
+    for acct in new_settings.effective_accounts():
+        if not acct.enabled:
+            continue
+        if get_provider(acct.provider).auth_mode == "local_ls":
+            creds: Credentials | None = None
+            cred_error: str | None = None
+        elif (override := updates.get(acct.account_id)) is not None:
+            creds = override
+            cred_error = None
+        else:
+            try:
+                creds = storage.load_credentials(acct.provider, account_id=acct.account_id)
+                cred_error = None
+            except ConfigurationError as exc:
+                creds = None
+                cred_error = exc.message
+        configured = account_is_configured(acct.provider, creds)
+        prev = old_slots.get(acct.account_id)
+        unchanged = (
+            prev is not None
+            and cred_error is None
+            and prev.configured == configured
+            and prev.credentials == creds
+            and prev.account.provider == acct.provider
+            and prev.account.region == acct.region
+            and prev.account.plan_scope == acct.plan_scope
+        )
+        if unchanged and prev is not None:
+            prepared.append((acct, prev, True))
+        else:
+            built = build_slot_for_account(
+                storage,
+                acct,
+                new_settings,
+                revision=next_rev,
+                slot_revision=next_rev,
+                trends_fn=trends_fn,
+                credentials=creds,
+                load_credentials=False,
+                credential_error=cred_error,
+            )
+            prepared.append((acct, built, False))
+    return new_settings, prepared, next_active
+
+
+def reconcile_saved_slots(
+    live_slots: Mapping[str, AccountSlot],
+    prepared: Sequence[tuple[PlanAccountConfig, AccountSlot, bool]],
+    new_settings: Settings,
+    rev: int,
+    query_account_id: str | None,
+) -> dict[str, AccountSlot]:
+    reconciled: dict[str, AccountSlot] = {}
+    for acct, candidate, reused in prepared:
+        if reused and acct.account_id in live_slots:
+            live = live_slots[acct.account_id]
+            live.account = acct
+            live.items = [
+                replace(
+                    item,
+                    account_label=acct.label,
+                    alert_threshold_percent=new_settings.alert.threshold_percent,
+                    revision=rev,
+                )
+                for item in live.items
+            ]
+            if query_account_id == acct.account_id and live.configured and not live.in_flight:
+                live.pending = True
+            reconciled[acct.account_id] = live
+        else:
+            candidate.slot_revision = rev
+            candidate.items = [replace(item, revision=rev) for item in candidate.items]
+            reconciled[acct.account_id] = candidate
+    return reconciled
+
+
+def apply_slot_outcomes(
+    slots: Mapping[str, AccountSlot],
+    outcomes: Sequence[tuple[Any, ...]],
+    *,
+    settings: Settings,
+    revision: int,
+    now_dt: datetime,
+    now_mono: float,
+    source_alerts: dict[tuple[QuotaSource, str], dict[str, bool]],
+) -> list[AlertEvent]:
+    """Apply completed poll outcomes to matching slots and return alert events."""
+    events: list[AlertEvent] = []
+    for job, snapshots, error, cache_warning, trends_by_plan, history_rows in outcomes:
+        slot = slots.get(job.account.account_id)
+        if slot is None:
+            continue
+        slot.in_flight = False
+        if slot.slot_revision != job.slot_revision or slot.source != job.source:
+            continue
+        slot.attempt_id += 1
+        slot.last_attempt_at = now_dt
+        if snapshots is not None:
+            slot.consecutive_transient_failures = 0
+            slot.history = history_rows
+            slot.items = build_success_items(
+                slot,
+                snapshots,
+                now=now_dt,
+                revision=revision,
+                attempt_id=slot.attempt_id,
+                cache_warning=cache_warning,
+                alert_threshold=settings.alert.threshold_percent,
+                trends_by_plan=trends_by_plan,
+                history_rows=history_rows,
+            )
+            events.extend(
+                evaluate_plan_alerts(
+                    job.previous_by_plan,
+                    snapshots,
+                    settings.alert,
+                    job.source,
+                    source_alerts,
+                    provider=slot.account.provider,
+                    account_label=slot.account.label,
+                    account_id=slot.account.account_id,
+                    trends_by_plan=trends_by_plan,
+                )
+            )
+            slot.next_run = now_mono + settings.refresh_minutes * 60
+        else:
+            assert error is not None
+            slot.items = build_failure_items(
+                slot,
+                error,
+                now=now_dt,
+                revision=revision,
+                attempt_id=slot.attempt_id,
+                alert_threshold=settings.alert.threshold_percent,
+            )
+            if isinstance(error, TransientProviderError):
+                slot.consecutive_transient_failures += 1
+                slot.next_run = now_mono + transient_retry_delay(
+                    slot.consecutive_transient_failures, error.retry_after
+                )
+            else:
+                slot.consecutive_transient_failures = 0
+                slot.next_run = now_mono + settings.refresh_minutes * 60
+    return events
+
+
+def merge_hydrated_slots(
+    slots: dict[str, AccountSlot],
+    hydrated_settings: Settings,
+    current_settings: Settings,
+    *,
+    config_mutated: bool,
+    revision: int,
+    pending_refresh: bool,
+) -> tuple[Settings, dict[str, AccountSlot]]:
+    """Merge off-thread hydrated slots with any pre-hydration settings mutations."""
+    settings = hydrated_settings
+    if config_mutated:
+        settings = replace(
+            settings,
+            overview_mode=current_settings.overview_mode,
+            active_target_id=current_settings.active_target_id,
+            refresh_minutes=current_settings.refresh_minutes,
+            alert=current_settings.alert,
+        )
+    for slot in slots.values():
+        slot.slot_revision = revision
+        if pending_refresh and slot.configured:
+            slot.pending = True
+        slot.items = [
+            replace(
+                item,
+                revision=revision,
+                alert_threshold_percent=settings.alert.threshold_percent,
+            )
+            for item in slot.items
+        ]
+    return settings, slots
+
+
+def build_single_account_slots(
+    storage: Storage,
+    settings: Settings,
+    credentials: Credentials | None,
+    *,
+    next_rev: int,
+    prev_attempt: int,
+    trends_fn: Callable[[Sequence[HistoryEntry], UsageSnapshot], tuple[Any, ...]],
+) -> dict[str, AccountSlot]:
+    """Build enabled slots for ``UsageMonitor.update_configuration``."""
+    target_accounts = (
+        settings.effective_accounts()
+        if settings.accounts
+        else (default_account_for(settings.provider, settings.region),)
+    )
+    use_override = not settings.accounts
+    return {
+        acct.account_id: build_slot_for_account(
+            storage,
+            acct,
+            settings,
+            revision=next_rev,
+            slot_revision=next_rev,
+            trends_fn=trends_fn,
+            credentials=credentials if use_override else None,
+            load_credentials=not use_override,
+            attempt_id=prev_attempt if use_override else 0,
+        )
+        for acct in target_accounts
+        if acct.enabled
+    }
+
+
+def mark_due_slots_for_wake(
+    slots: Mapping[str, AccountSlot], now: datetime, interval_seconds: float
+) -> bool:
+    """Mark slots whose wall-clock deadline elapsed as pending; return True if any."""
+    woke = False
+    for slot in slots.values():
+        if not slot.configured or slot.in_flight or slot.pending:
+            continue
+        last = slot.last_attempt_at
+        if last is None:
+            snap_times = [item.snapshot.queried_at for item in slot.items if item.snapshot]
+            last = max(snap_times) if snap_times else None
+        if last is None or (now - last).total_seconds() >= interval_seconds:
+            slot.pending = True
+            woke = True
+    return woke

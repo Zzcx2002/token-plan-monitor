@@ -37,6 +37,7 @@ from __future__ import annotations
 import AppKit as A
 import Foundation as F
 import Quartz
+from objc import super
 
 # --- Metrics -----------------------------------------------------------------
 # Content sits PAGE_INSET from the window edge and GUTTER inside the card behind
@@ -585,7 +586,7 @@ class SurfaceView(A.NSView):
         # Re-resolve the stored CGColor for the new appearance. AppKit runs
         # updateLayer again once the view is marked for display.
         self.setNeedsDisplay_(True)
-        A.NSView.viewDidChangeEffectiveAppearance(self)
+        super().viewDidChangeEffectiveAppearance()
 
 
 def surface(parent, x, y, width, height, fill="card", corner=None, behind=True,

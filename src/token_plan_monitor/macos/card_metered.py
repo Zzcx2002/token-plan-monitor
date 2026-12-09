@@ -6,7 +6,7 @@ import Foundation as F
 
 from ..agent.presentation import visible_hud_sessions
 from ..core.models import CARD_MIN_WIDTH, WINDOW_ORDER
-from ..metered.presentation import metered_card_view_model
+from ..metered.presentation import metered_card_view_model, metered_hover_line
 from . import motion as M
 from . import theme as T
 from .widgets import SECONDARY, TEXT, rect, text_label
@@ -94,7 +94,7 @@ def layout_metered_card(shell, size):
             shell.card_metered_subs[idx].setFrame_(rect(inner_x, inner_top + 43, inner_w, caption_height))
         if show_agents and hasattr(shell, "card_agent_strip"):
             strip_y = size.height - (64 if has_footer else 34)
-            shell.card_agent_strip.setFrame_(rect(margin, strip_y, max(1, size.width - 2 * margin), 24))
+            shell._layout_card_agent_strip(size, margin, strip_y)
         shell.card_updated.setFrame_(rect(margin, size.height - 29, max(1, size.width - 2 * margin), updated_height))
 
 
@@ -150,12 +150,16 @@ def render_metered_card(shell, had_values):
         shell._card_show_updated = bool(vm.updated_text)
         shell.card_updated.setStringValue_(vm.updated_text)
         shell.card_updated.setHidden_(not vm.updated_text)
+        is_refreshing = bool(getattr(shell.metered_state, "is_refreshing", False))
         shell.card_refresh_button.setTitle_("")
         shell.card_refresh_button.setImage_(shell.card_refresh_image)
         shell.card_refresh_button.setImagePosition_(A.NSImageOnly)
         shell.card_refresh_button.setIdentifier_("metered-refresh")
-        shell.card_refresh_button.setEnabled_(True)
+        shell.card_refresh_button.setEnabled_(not is_refreshing)
+        shell.card_refresh_button.setAccessibilityLabel_("立即刷新")
         shell.card_refresh_button.setToolTip_("立即刷新按量数据")
+        tip = metered_hover_line(shell.metered_state) or f"{vm.title} · {vm.status_badge}"
+        shell.card_view.setToolTip_(f"{tip}\n拖动移动，边缘或角落调整大小")
 
         agent_prefs = getattr(shell, "agent_preferences", None)
         agent_snap = getattr(shell, "agent_snapshot", None)
@@ -178,5 +182,8 @@ def render_metered_card(shell, had_values):
                 animate=False,
                 on_click=shell.show_details,
             )
+        shell.card_refresh_button.set_refreshing(is_refreshing, visible=shell.card.isVisible())
+        shell.card_refresh_button.setNeedsDisplay_(True)
         shell.update_refresh_visibility(animate=False)
+        shell.card_status_pill.set_pulsing(show_pill and vm.status_tone == "info" and shell.card.isVisible())
         shell.apply_materials()

@@ -64,11 +64,14 @@ def test_reset_reminder_is_opt_in_and_needs_a_changed_known_reset():
     assert kinds(events) == []
     events, _ = evaluate(previous, current, AlertSettings(notify_on_reset=True), {}, "volcengine")
     assert kinds(events) == [("reset", "five_hour")]
-    # Same reset, or an unknown one on either side: no reset event.
+    # Same reset, or an unknown one with < 5% drop: no reset event.
     events, _ = evaluate(current, current, AlertSettings(notify_on_reset=True), {}, "volcengine")
     assert kinds(events) == []
-    events, _ = evaluate(snapshot(20), current, AlertSettings(notify_on_reset=True), {}, "volcengine")
+    events, _ = evaluate(snapshot(7), current, AlertSettings(notify_on_reset=True), {}, "volcengine")
     assert kinds(events) == []
+    # Unknown -> known reset with >= 5% drop triggers reset.
+    events, _ = evaluate(snapshot(20), current, AlertSettings(notify_on_reset=True), {}, "volcengine")
+    assert kinds(events) == [("reset", "five_hour")]
 
 
 def test_each_window_arms_independently_and_input_map_is_not_mutated():
@@ -96,3 +99,49 @@ def test_low_before_and_after_sleep_alerts_once_per_cycle():
         events, armed = evaluate(old, new, alert, armed, "volcengine")
         assert [e.category for e in events] == (["low_quota", "reset"] if notify_reset else ["low_quota"])
         assert evaluate(new, new, alert, armed, "volcengine")[0] == []
+
+
+def test_reset_jitter_within_60s_ignored_and_disabled_alert_rearms():
+    old = snapshot(95, BASE_TIME + timedelta(hours=1))
+    jittered = snapshot(94, BASE_TIME + timedelta(hours=1, seconds=45))
+    events, armed = evaluate(
+        old, jittered, AlertSettings(threshold_percent=10, notify_on_reset=True), {"five_hour": False}, "volcengine"
+    )
+    assert events == []
+    assert armed == {"five_hour": False}
+
+    # Recovery re-arms even when alert.enabled is False.
+    events2, armed2 = evaluate(
+        jittered, snapshot(10, BASE_TIME + timedelta(hours=1, seconds=45)),
+        AlertSettings(enabled=False, threshold_percent=10), armed, "volcengine",
+    )
+    assert events2 == []
+    assert armed2 == {"five_hour": True}
+
+
+
+def test_evaluate_reset_transitions_and_none_threshold():
+    alert = AlertSettings(enabled=True, threshold_percent=20, notify_on_reset=True)
+    t0 = datetime(2026, 11, 16, 12, 0, tzinfo=UTC)
+
+    # Both reset_at None: requires >= 20% drop (10% drop does not reset).
+    prev_none = UsageSnapshot("agent_plan", t0, (QuotaWindow("five_hour", 50.0, reset_at=None),))
+    curr_small = UsageSnapshot("agent_plan", t0, (QuotaWindow("five_hour", 40.0, reset_at=None),))
+    events, _ = evaluate(prev_none, curr_small, alert, {}, "volcengine")
+    assert [e.category for e in events] == []
+
+    curr_big = UsageSnapshot("agent_plan", t0, (QuotaWindow("five_hour", 20.0, reset_at=None),))
+    events, _ = evaluate(prev_none, curr_big, alert, {}, "volcengine")
+    assert [e.category for e in events] == ["reset"]
+
+    # <= 60s reset_at drift with >= 5% drop triggers reset.
+    prev_dt = UsageSnapshot("agent_plan", t0, (QuotaWindow("five_hour", 50.0, reset_at=t0),))
+    curr_drift = UsageSnapshot(
+        "agent_plan", t0, (QuotaWindow("five_hour", 44.0, reset_at=t0 + timedelta(seconds=30)),)
+    )
+    events, _ = evaluate(prev_dt, curr_drift, alert, {}, "volcengine")
+    assert [e.category for e in events] == ["reset"]
+
+    # None <-> datetime transition with >= 5% drop triggers reset.
+    events, _ = evaluate(prev_none, curr_drift, alert, {}, "volcengine")
+    assert [e.category for e in events] == ["reset"]

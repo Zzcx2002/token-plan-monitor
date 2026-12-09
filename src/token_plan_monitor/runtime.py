@@ -1,7 +1,7 @@
 """Cross-platform application runtime coordinating monitors and shared UI state."""
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Any
 
 from .agent.monitor import AgentActivityMonitor
@@ -29,7 +29,7 @@ class AppRuntime:
         on_agent_notify: Callable[[Any], None] | None = None,
         on_metered: Callable[[Any], None] | None = None,
         on_metered_alert: Callable[[Any], None] | None = None,
-        fetch_model_ids_fn: Callable[..., list[str]] | None = None,
+        fetch_model_ids_fn: Callable[..., tuple[str, ...]] | None = None,
     ) -> None:
         self.storage = storage
         self.monitor = monitor if monitor is not None else UsageMonitor(storage)
@@ -66,22 +66,25 @@ class AppRuntime:
             self.metered_monitor.start()
 
     def stop_all(self) -> None:
-        self.claude_state.key_drafts.clear()
-        self.claude_state.drafts.clear()
-        self.claude_state.pending_writes.clear()
+        self.claude_state.clear_secrets()
         self.monitor.on_state = None
         if hasattr(self.monitor, "on_multi_state"):
             self.monitor.on_multi_state = None
         self.monitor.notifier = None
-        self.monitor.stop()
         if self.agent_monitor is not None:
             self.agent_monitor.on_snapshot = None
             self.agent_monitor.on_notify = None
-            self.agent_monitor.stop()
         if self.metered_monitor is not None:
             self.metered_monitor.on_state = None
             self.metered_monitor.on_alert = None
-            self.metered_monitor.stop()
+        monitors = [m for m in (self.monitor, self.agent_monitor, self.metered_monitor) if m is not None]
+        for monitor in monitors:
+            try:
+                monitor.stop(timeout=0.0)
+            except TypeError:
+                pass
+        for monitor in monitors:
+            monitor.stop()
 
     def request_refresh(self, *, state: Any = None, target_id: str | None = None) -> None:
         if target_id is not None:
@@ -100,7 +103,7 @@ class AppRuntime:
                 current = self.monitor.get_state()
                 if current.status != "unconfigured" and not current.is_refreshing:
                     self.monitor.request_refresh()
-        if self.view_mode == "metered" and self.metered_monitor is not None:
+        if target_id is None and self.view_mode == "metered" and self.metered_monitor is not None:
             self.metered_monitor.request_refresh()
 
     def set_view_mode(self, mode: str) -> str:
@@ -120,3 +123,7 @@ class AppRuntime:
             return False
         self.collapsed_agent_groups.add(group_key)
         return True
+
+    def prune_collapsed_agent_groups(self, active_group_keys: Iterable[str]) -> None:
+        """Drop collapsed group keys that are no longer present in active groups."""
+        self.collapsed_agent_groups.intersection_update(active_group_keys)

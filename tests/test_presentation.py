@@ -392,3 +392,17 @@ def test_quota_window_custom_label_roundtrip_and_display():
         datetime(2026, 12, 3, 7, 0, tzinfo=UTC),
     ).readings[0]
     assert menu_window_line(reading).startswith("Gemini 主模型：剩余 70.0%")
+
+
+def test_usage_snapshot_sanitizes_plan_name():
+    from token_plan_monitor.core.models import QuotaWindow, UsageSnapshot
+
+    snap = UsageSnapshot(
+        plan_type="agent_plan",
+        plan_name="Agent\x00\nPlan " + ("X" * 80),
+        queried_at=datetime(2026, 12, 1, 12, 0, tzinfo=UTC),
+        windows=(QuotaWindow("five_hour", 10.0),),
+    )
+    assert "\x00" not in snap.plan_name
+    assert "\n" not in snap.plan_name
+    assert len(snap.plan_name) == 64

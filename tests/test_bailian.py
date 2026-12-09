@@ -240,16 +240,15 @@ def test_second_query_reuses_the_cached_bearer_token():
         gateway({"per5HourPercentage": 0.43, "per5HourResetTime": RESET_MS}),
         gateway(subscription_payload()),
         gateway({"per5HourPercentage": 0.44, "per5HourResetTime": RESET_MS}),
-        gateway(subscription_payload()),
     )
     client.query()
     second = client.query()
     assert second.windows[0].used_percent == 44.0
-    # One token mint + two gateway calls per query (usage + subscription).
-    assert len(session.calls) == 5
+    # One token mint + usage/subscription on first query + usage only on second (specCode cached 1h).
+    assert len(session.calls) == 4
     assert session.calls[1]["headers"]["Authorization"] == "Bearer token-1"
     assert session.calls[2]["headers"]["Authorization"] == "Bearer token-1"
-    assert session.calls[4]["headers"]["Authorization"] == "Bearer token-1"
+    assert session.calls[3]["headers"]["Authorization"] == "Bearer token-1"
 
 
 def test_close_releases_the_session_and_tolerates_fakes_without_close():
@@ -527,3 +526,90 @@ def test_bailian_query_all_primary_403_does_not_mask_secondary_transient_or_netw
     )
     with pytest.raises(NetworkError):
         client_net.query_all(plan_scope="all")
+
+
+def test_keepalive_reset_retries_and_auth_error_clears_token():
+    coding_ok = gateway({
+        "codingPlanInstanceInfos": [{
+            "status": "VALID",
+            "instanceType": "Lite",
+            "codingPlanQuotaInfo": {"per5HourUsedQuota": 10, "per5HourTotalQuota": 100},
+        }]
+    })
+    client_retry, session = make_client(
+        requests.ConnectionError(ConnectionResetError("reset by peer")),
+        token_response(),
+        FakeResponse({}, status=503),
+        coding_ok,
+    )
+    snaps = client_retry.query_all(plan_scope="all")
+    assert [s.plan_type for s in snaps] == ["coding_plan"]
+    assert len(session.calls) == 4
+
+    client_auth, _ = make_client(
+        token_response(),
+        gateway_failure("InvalidAccessKeyId.NotFound", "bad ak", status=403),
+    )
+    with pytest.raises(AuthenticationError):
+        client_auth.query()
+    assert client_auth._token is None
+
+
+
+def test_http_common_retry_after_overflow_protocol_error_and_two_plans(caplog):
+    import logging
+
+    from token_plan_monitor.core.models import NoActivePlanError, decode_json
+    from token_plan_monitor.providers.http_common import (
+        _is_stale_keepalive_reset,
+        parse_retry_after,
+        query_two_plans,
+    )
+
+    # parse_retry_after overflow on dt.astimezone(UTC) returns None instead of raising.
+    assert parse_retry_after({"Retry-After": "Fri, 31 Dec 9999 23:59:59 -0500"}) is None
+
+    # Bare ProtocolError (e.g. IncompleteRead) must NOT be treated as stale keepalive reset.
+    class ProtocolError(Exception):
+        pass
+
+    assert _is_stale_keepalive_reset(ProtocolError("IncompleteRead")) is False
+    assert _is_stale_keepalive_reset(ProtocolError(ConnectionResetError("reset"))) is True
+
+    # decode_json forwards retry_after to TransientProviderError on non-JSON 429.
+    class NonJson429:
+        status_code = 429
+        def json(self):
+            raise ValueError("not json")
+
+    with pytest.raises(TransientProviderError) as exc_info:
+        decode_json(NonJson429(), service="S", what="W", auth_hint="A", retry_after=12.0)
+    assert exc_info.value.retry_after == 12.0
+
+    # query_two_plans re-raises TransientProviderError when plan2 fails with permission denied.
+    with pytest.raises(TransientProviderError):
+        query_two_plans(
+            lambda: (_ for _ in ()).throw(TransientProviderError("busy")),
+            lambda: (_ for _ in ()).throw(AuthenticationError("AccessDenied")),
+            is_no_plan_fn=lambda e: False,
+            is_perm_denied_fn=lambda e: "AccessDenied" in e.message,
+            logger=logging.getLogger("test"),
+            provider_label="P",
+            plan1_label="P1",
+            plan2_label="P2",
+            no_plan_message="none",
+        )
+
+    # query_two_plans catches NoActivePlanError cleanly on both plans.
+    with pytest.raises(NoActivePlanError):
+        query_two_plans(
+            lambda: (_ for _ in ()).throw(NoActivePlanError("no p1")),
+            lambda: (_ for _ in ()).throw(NoActivePlanError("no p2")),
+            is_no_plan_fn=lambda e: False,
+            is_perm_denied_fn=lambda e: False,
+            logger=logging.getLogger("test"),
+            provider_label="P",
+            plan1_label="P1",
+            plan2_label="P2",
+            no_plan_message="none",
+        )

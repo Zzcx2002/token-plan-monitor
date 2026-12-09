@@ -9,12 +9,15 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from ..core.agent_log_common import is_unsafe_path
+from ..core.atomic_io import advisory_lock
 from ..core.claude_code import (
     ClaudeConfigError,
     backup_file,
     read_document_version,
     write_document_atomic,
 )
+from ..core.models import CacheError
 from .hook_cli import (
     default_hook_argv,
     default_hook_command,
@@ -30,6 +33,7 @@ CLAUDE_HOOK_EVENTS: tuple[tuple[str, bool], ...] = (
     ("PostToolUse", True),
     ("PostToolUseFailure", True),
     ("PermissionRequest", True),
+    ("Notification", True),
     ("SubagentStart", True),
     ("SubagentStop", True),
     ("Stop", False),
@@ -61,14 +65,51 @@ def inspect_antigravity_hooks(hooks_path: Path) -> bool:
     return isinstance(group, dict) and bool(group)
 
 
+def _guard_safe_config_path(path: Path) -> None:
+    if is_unsafe_path(path) or is_unsafe_path(path.parent):
+        raise ClaudeConfigError(f"拒绝修改符号链接或不可信路径：{path}")
+
+
+def _read_checked_document(
+    path: Path,
+    expected_version: str | None = None,
+) -> tuple[dict[str, Any] | None, bool, str]:
+    _guard_safe_config_path(path)
+    document, had_comments, digest = read_document_version(path)
+    if expected_version is not None and expected_version != digest:
+        raise ClaudeConfigError("配置已被其他程序修改，请重新查看并确认")
+    return document, had_comments, digest
+
+
+def _write_config_atomic(path: Path, document: dict[str, Any]) -> None:
+    _guard_safe_config_path(path)
+    try:
+        write_document_atomic(path, document)
+    except CacheError as exc:
+        raise ClaudeConfigError(str(exc)) from exc
+
+
+def _had_comments_flag(path: Path) -> bool:
+    if is_unsafe_path(path):
+        return False
+    try:
+        _, had_comments, _ = read_document_version(path)
+        return had_comments
+    except ClaudeConfigError:
+        return False
+
+
 def plan_antigravity_hook_install(hooks_path: Path, command: str) -> list[str]:
     events = "、".join(name for name, _ in ANTIGRAVITY_HOOK_EVENTS)
-    return [
+    lines = [
         f"写入目标：{hooks_path}",
         f"将注册以下 Antigravity Hook 事件：{events}",
         f"执行命令：{command}",
         "仅记录会话阶段与工具名，始终返回 {} 放行工具调用；写入前自动备份",
     ]
+    if _had_comments_flag(hooks_path):
+        lines.append("⚠ 原文件含 JSON 注释，重写后注释与键顺序将丢失（写入前会自动备份）")
+    return lines
 
 
 def apply_antigravity_hook_install(
@@ -76,42 +117,50 @@ def apply_antigravity_hook_install(
     command: str,
     *,
     clock: Callable[[], float] = time.time,
+    expected_version: str | None = None,
 ) -> Path | None:
     """Safely merge ``ANTIGRAVITY_HOOK_GROUP`` into ``~/.gemini/config/hooks.json``."""
-    document, _, _ = read_document_version(hooks_path)
-    merged = dict(document or {})
-    group: dict[str, Any] = {}
-    for event_name, use_matcher in ANTIGRAVITY_HOOK_EVENTS:
-        handler = {
-            "type": "command",
-            "command": f"{command} --event {event_name}",
-            "timeout": 5,
-        }
-        if use_matcher:
-            group[event_name] = [{"matcher": ".*", "hooks": [handler]}]
-        else:
-            group[event_name] = [handler]
-    merged[ANTIGRAVITY_HOOK_GROUP] = group
-    backup = backup_file(hooks_path, clock())
-    hooks_path.parent.mkdir(parents=True, exist_ok=True)
-    write_document_atomic(hooks_path, merged)
-    return backup
+    with advisory_lock(hooks_path):
+        document, _, _ = _read_checked_document(hooks_path, expected_version)
+        merged = dict(document or {})
+        group: dict[str, Any] = {}
+        for event_name, use_matcher in ANTIGRAVITY_HOOK_EVENTS:
+            handler = {
+                "type": "command",
+                "command": f"{command} --event {event_name}",
+                "timeout": 5,
+            }
+            if use_matcher:
+                group[event_name] = [{"matcher": ".*", "hooks": [handler]}]
+            else:
+                group[event_name] = [handler]
+        merged[ANTIGRAVITY_HOOK_GROUP] = group
+        backup = backup_file(hooks_path, clock())
+        hooks_path.parent.mkdir(parents=True, exist_ok=True)
+        _write_config_atomic(hooks_path, merged)
+        return backup
 
 
 def remove_antigravity_hook_install(
     hooks_path: Path,
     *,
     clock: Callable[[], float] = time.time,
+    expected_version: str | None = None,
 ) -> Path | None:
     """Remove only ``ANTIGRAVITY_HOOK_GROUP`` from ``hooks_path``, keeping user hooks."""
-    document, _, _ = read_document_version(hooks_path)
-    if not document or ANTIGRAVITY_HOOK_GROUP not in document:
-        return None
-    merged = dict(document)
-    merged.pop(ANTIGRAVITY_HOOK_GROUP, None)
-    backup = backup_file(hooks_path, clock())
-    write_document_atomic(hooks_path, merged)
-    return backup
+    with advisory_lock(hooks_path):
+        document, _, _ = _read_checked_document(hooks_path, expected_version)
+        if not document or ANTIGRAVITY_HOOK_GROUP not in document:
+            return None
+        merged = dict(document)
+        merged.pop(ANTIGRAVITY_HOOK_GROUP, None)
+        backup = backup_file(hooks_path, clock())
+        _write_config_atomic(hooks_path, merged)
+        return backup
+
+
+def _is_our_hook_entry(entry: Any) -> bool:
+    return isinstance(entry, dict) and CLAUDE_HOOK_MARKER in str(entry.get("command", ""))
 
 
 def _is_our_hook_item(item: Any) -> bool:
@@ -120,10 +169,24 @@ def _is_our_hook_item(item: Any) -> bool:
     hooks = item.get("hooks")
     if not isinstance(hooks, list):
         return False
-    for entry in hooks:
-        if isinstance(entry, dict) and CLAUDE_HOOK_MARKER in str(entry.get("command", "")):
-            return True
-    return False
+    return any(_is_our_hook_entry(entry) for entry in hooks)
+
+
+def _strip_our_hook_entries(item: Any) -> tuple[Any | None, bool]:
+    """Strip only our marker entries from ``item['hooks']``, preserving co-located user hooks."""
+    if not isinstance(item, dict):
+        return item, False
+    hooks = item.get("hooks")
+    if not isinstance(hooks, list):
+        return item, False
+    kept = [entry for entry in hooks if not _is_our_hook_entry(entry)]
+    if len(kept) == len(hooks):
+        return item, False
+    if not kept:
+        return None, True
+    updated = dict(item)
+    updated["hooks"] = kept
+    return updated, True
 
 
 def inspect_claude_hooks(settings_path: Path) -> bool:
@@ -164,13 +227,16 @@ def claude_hooks_support_subagents(settings_path: Path) -> bool:
 def plan_claude_hook_install(settings_path: Path, command: str) -> list[str]:
     """Return human-readable preview lines before modifying ``settings_path``."""
     events = "、".join(name for name, _ in CLAUDE_HOOK_EVENTS)
-    return [
+    lines = [
         f"写入目标：{settings_path}",
         f"将注册以下 Claude Code Hook 事件：{events}",
         f"执行命令：{command}",
         "仅记录会话阶段与工具名，不读取提示词、源码或密钥",
         "保留现有模型、env、permissions 及你已有的其他 hooks；写入前自动创建时间戳备份",
     ]
+    if _had_comments_flag(settings_path):
+        lines.append("⚠ 原文件含 JSON 注释，重写后注释与键顺序将丢失（写入前会自动备份）")
+    return lines
 
 
 def apply_claude_hook_install(
@@ -178,76 +244,88 @@ def apply_claude_hook_install(
     command: str,
     *,
     clock: Callable[[], float] = time.time,
+    expected_version: str | None = None,
 ) -> Path | None:
     """Merge our Claude Code hooks into ``settings_path`` without dropping user config."""
-    document, _, _ = read_document_version(settings_path)
-    merged = dict(document or {})
-    hooks_value = merged.get("hooks")
-    if hooks_value is not None and not isinstance(hooks_value, dict):
-        raise ClaudeConfigError("settings.json 的 hooks 不是 JSON 对象")
-    hooks: dict[str, Any] = dict(hooks_value) if isinstance(hooks_value, dict) else {}
+    with advisory_lock(settings_path):
+        document, _, _ = _read_checked_document(settings_path, expected_version)
+        merged = dict(document or {})
+        hooks_value = merged.get("hooks")
+        if hooks_value is not None and not isinstance(hooks_value, dict):
+            raise ClaudeConfigError("settings.json 的 hooks 不是 JSON 对象")
+        hooks: dict[str, Any] = dict(hooks_value) if isinstance(hooks_value, dict) else {}
 
-    for event_name, use_matcher in CLAUDE_HOOK_EVENTS:
-        existing_list = hooks.get(event_name)
-        if existing_list is not None and not isinstance(existing_list, list):
-            raise ClaudeConfigError(f"settings.json 的 hooks.{event_name} 不是数组")
-        filtered = [item for item in (existing_list or []) if not _is_our_hook_item(item)]
-        hook_entry: dict[str, Any] = {
-            "hooks": [
-                {
-                    "type": "command",
-                    "command": f"{command} --event {event_name}",
-                    "timeout": 5,
-                }
-            ]
-        }
-        if use_matcher:
-            hook_entry["matcher"] = "*"
-        filtered.append(hook_entry)
-        hooks[event_name] = filtered
+        for event_name, use_matcher in CLAUDE_HOOK_EVENTS:
+            existing_list = hooks.get(event_name)
+            if existing_list is not None and not isinstance(existing_list, list):
+                raise ClaudeConfigError(f"settings.json 的 hooks.{event_name} 不是数组")
+            filtered: list[Any] = []
+            for item in (existing_list or []):
+                kept_item, _ = _strip_our_hook_entries(item)
+                if kept_item is not None:
+                    filtered.append(kept_item)
+            hook_entry: dict[str, Any] = {
+                "hooks": [
+                    {
+                        "type": "command",
+                        "command": f"{command} --event {event_name}",
+                        "timeout": 5,
+                    }
+                ]
+            }
+            if use_matcher:
+                hook_entry["matcher"] = ""
+            filtered.append(hook_entry)
+            hooks[event_name] = filtered
 
-    merged["hooks"] = hooks
-    backup = backup_file(settings_path, clock())
-    write_document_atomic(settings_path, merged)
-    return backup
+        merged["hooks"] = hooks
+        backup = backup_file(settings_path, clock())
+        _write_config_atomic(settings_path, merged)
+        return backup
 
 
 def remove_claude_hook_install(
     settings_path: Path,
     *,
     clock: Callable[[], float] = time.time,
+    expected_version: str | None = None,
 ) -> Path | None:
     """Remove only our marker hooks from ``settings_path``, keeping everything else."""
-    document, _, _ = read_document_version(settings_path)
-    if not document:
-        return None
-    hooks_value = document.get("hooks")
-    if not isinstance(hooks_value, dict):
-        return None
+    with advisory_lock(settings_path):
+        document, _, _ = _read_checked_document(settings_path, expected_version)
+        if not document:
+            return None
+        hooks_value = document.get("hooks")
+        if not isinstance(hooks_value, dict):
+            return None
 
-    changed = False
-    next_hooks: dict[str, Any] = {}
-    for event_name, entries in hooks_value.items():
-        if isinstance(entries, list):
-            kept = [item for item in entries if not _is_our_hook_item(item)]
-            if len(kept) != len(entries):
-                changed = True
-            if kept:
-                next_hooks[event_name] = kept
+        changed = False
+        next_hooks: dict[str, Any] = {}
+        for event_name, entries in hooks_value.items():
+            if isinstance(entries, list):
+                kept: list[Any] = []
+                for item in entries:
+                    kept_item, item_changed = _strip_our_hook_entries(item)
+                    if item_changed:
+                        changed = True
+                    if kept_item is not None:
+                        kept.append(kept_item)
+                if kept:
+                    next_hooks[event_name] = kept
+            else:
+                next_hooks[event_name] = entries
+
+        if not changed:
+            return None
+
+        merged = dict(document)
+        if next_hooks:
+            merged["hooks"] = next_hooks
         else:
-            next_hooks[event_name] = entries
-
-    if not changed:
-        return None
-
-    merged = dict(document)
-    if next_hooks:
-        merged["hooks"] = next_hooks
-    else:
-        merged.pop("hooks", None)
-    backup = backup_file(settings_path, clock())
-    write_document_atomic(settings_path, merged)
-    return backup
+            merged.pop("hooks", None)
+        backup = backup_file(settings_path, clock())
+        _write_config_atomic(settings_path, merged)
+        return backup
 
 
 def codex_hook_snippet(command: str | None = None) -> str:

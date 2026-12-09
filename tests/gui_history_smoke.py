@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tkinter import ttk
 
-from gui_preview import ARTIFACTS, EmptyKeyring, FakeMonitor
+from gui_preview import EmptyKeyring, FakeMonitor
 from token_plan_monitor.core.history import HistoryEntry
 from token_plan_monitor.core.models import (
     WINDOW_ORDER,
@@ -142,7 +142,7 @@ def state_with(entries, *, status="ok", plan_type="agent_plan",
 
 
 def main():
-    with tempfile.TemporaryDirectory(dir=ARTIFACTS) as temporary:
+    with tempfile.TemporaryDirectory() as temporary:
         monitor = Monitor()
         app = MonitorUI(monitor, Storage(Path(temporary), EmptyKeyring()))
         callback_errors = []

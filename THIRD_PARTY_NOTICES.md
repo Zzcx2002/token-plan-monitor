@@ -241,15 +241,12 @@ directory, which is shipped inside the signed application under
   that notice; the unmodified bundle is shipped as `certifi/cacert.pem`.
 - Requests 2.34.2, Charset Normalizer 3.5.2, IDNA 3.20, and urllib3 2.8.0.
 - Keyring 25.7.0, Jaraco Classes 3.4.0, Jaraco Context 6.1.2, Jaraco
-  Functools 4.6.0, More Itertools 11.2.1, Packaging 26.3, Pluggy 1.7.0, and
-  Pygments 2.21.0.
+  Functools 4.6.0, More Itertools 11.2.1, and Packaging 26.3.
 - Pillow 12.3.0 (`Pillow-12.3.0-and-native-libraries.txt`). This upstream
   notice also covers the bundled Brotli, FreeType, HarfBuzz, JPEG, LCMS2,
   XZ/liblzma, OpenJPEG, libpng, libtiff, Xau, and XCB library notices.
 - PyObjC Core, Cocoa, Quartz, and UserNotifications 12.2.2, which share
   `PyObjC-12.2.2.txt`.
-- Setuptools 80.10.2 and its vendored dependencies. The vendored notices are
-  preserved by distribution name under `licenses/setuptools-vendored/`.
 - The py2app 0.28.10 application bootstrap (`Py2app-0.28.10-runtime.txt`).
 - OpenSSL 3.0.18 (`OpenSSL-3.0.18.txt`, Apache License 2.0), from
   <https://github.com/openssl/openssl/blob/openssl-3.0.18/LICENSE.txt>.
@@ -286,20 +283,17 @@ top level of the unzipped application folder next to `TokenPlanMonitor.exe`.
 - Certifi 2026.10.23, including the Mozilla CA bundle attribution and MPL 2.0
   notice (`Certifi-2026.10.23.txt`); the unmodified bundle is shipped as
   `certifi/cacert.pem` inside the application.
-- Setuptools 84.2.1 (MIT; the unchanged license text is in
-  `Setuptools-80.10.2.txt`, including the vendored-dependency notices under
-  `licenses/setuptools-vendored/`).
 - The PyInstaller 6.22.3 bootloader embedded in `TokenPlanMonitor.exe`
   (`PyInstaller-6.22.3.txt`, GPL v2 or later with the Bootloader Exception that
   permits distributing the embedded bootloader without restriction).
 - OpenSSL 3.0.19 (`OpenSSL-3.0.19.txt`, Apache License 2.0), zlib 1.3.1
   (`Zlib-1.3.1.txt`, zlib license), and libffi 3.4.6 (`LibFFI-3.4.6.txt`,
   MIT), shipped as shared libraries inside the application folder.
-- The Visual C++ Redistributable and Universal C Runtime DLLs
-  (`VCRUNTIME140.dll`, `VCRUNTIME140_1.dll`, `ucrtbase.dll`, and the
-  `api-ms-win-*.dll` API sets) are Microsoft components distributed under the
+- The Visual C++ Redistributable runtime DLLs (`VCRUNTIME140.dll`,
+  `VCRUNTIME140_1.dll`) are Microsoft components distributed under the
   Microsoft Software License Terms that accompany the python.org Windows
-  runtime.
+  runtime. OS Universal C Runtime binaries (`ucrtbase.dll`, `api-ms-win-*.dll`)
+  are intentionally excluded from the bundle.
 
 Only runtime components present in the application are listed here; build-
 and test-only tools (PyInstaller's analysis dependencies such as altgraph and

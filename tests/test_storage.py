@@ -789,3 +789,83 @@ def test_save_plan_snapshots_merge_and_delete_credentials_logging(tmp_path, capl
     warnings = [r.message for r in caplog.records if r.levelname == "WARNING"]
     assert any("plan:acct_1:sk" in msg and "RuntimeError" in msg for msg in warnings)
     assert not any("plan:acct_1:ak" in msg for msg in warnings)
+
+
+def test_read_modify_write_paths_recover_corrupt_json_and_backup(tmp_path):
+    storage = Storage(tmp_path, FakeKeyring())
+    storage.geometry_path.write_text("{bad json", encoding="utf-8")
+    storage.save_window_size("main", (400.0, 500.0))
+    assert (tmp_path / "window_geometry.json.bak").read_text(encoding="utf-8") == "{bad json"
+    assert storage.load_window_size("main") == (400.0, 500.0)
+
+    storage.claude_path.write_text("{bad json", encoding="utf-8")
+    storage.save_claude_prefs(ClaudeProviderPrefs(model="qwen"), "bailian")
+    assert (tmp_path / "claude.json.bak").read_text(encoding="utf-8") == "{bad json"
+    assert storage.load_claude_prefs("bailian").model == "qwen"
+
+    storage.models_path.write_text("[]", encoding="utf-8")
+    storage.save_model_catalog("bailian", ("qwen3-max",))
+    assert (tmp_path / "models.json.bak").read_text(encoding="utf-8") == "[]"
+    assert storage.load_model_catalog("bailian") == ("qwen3-max",)
+
+
+def test_append_history_batch_and_single_pass_unassigned(tmp_path):
+    storage = Storage(tmp_path, FakeKeyring())
+    e1 = history_entry(minutes=0, percent=10.0)
+    e2 = HistoryEntry(
+        queried_at=e1.queried_at,
+        account=e1.account,
+        plan_type="coding_plan",
+        windows=(QuotaWindow(kind="five_hour", used_percent=20.0),),
+    )
+    rows = storage.append_history_batch([e1, e2], "volcengine")
+    assert len(rows) == 2
+    # Identical batch within min_gap_seconds is deduped via tail cache.
+    rows2 = storage.append_history_batch([e1, e2], "volcengine")
+    assert len(rows2) == 2
+    loaded, unassigned = storage.load_history_with_unassigned("volcengine", e1.account)
+    assert loaded == [e1, e2]
+    assert unassigned == 0
+
+
+def test_macos_keychain_corrupt_json_raises_configuration_error(tmp_path, monkeypatch):
+    ring = FakeKeyring()
+    ring.values[(KEYRING_SERVICE, "plan:acct_1:credentials")] = "not-json"
+    storage = Storage(tmp_path, ring)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    with pytest.raises(ConfigurationError, match="损坏"):
+        storage.load_credentials("volcengine", account_id="acct_1")
+
+
+
+def test_history_cache_invalidation_external_edit_and_retention_caps(tmp_path, monkeypatch):
+    from token_plan_monitor.core import storage_history as sh_mod
+
+    storage = Storage(tmp_path, FakeKeyring())
+    e1 = history_entry(minutes=0, percent=10.0)
+    storage.append_history_batch([e1], "volcengine")
+
+    # 1. OSError during _append_rows_to_file must NOT poison _history_tail_cache / _history_entries_cache.
+    e2 = history_entry(minutes=1, percent=20.0)
+    monkeypatch.setattr(storage, "_append_rows_to_file", lambda *_a: (_ for _ in ()).throw(OSError("disk full")))
+    with pytest.raises(CacheError):
+        storage.append_history_batch([e2], "volcengine")
+    monkeypatch.undo()
+
+    # Now e2 must still be written (was not poisoned in tail cache).
+    rows = storage.append_history_batch([e2], "volcengine")
+    assert [r.windows[0].used_percent for r in rows] == [10.0, 20.0]
+
+    # 2. External edit on disk invalidates cached entries via (st_mtime_ns, st_size).
+    path = storage.history_path("volcengine")
+    path.write_text(e1.to_line() + "\n", encoding="utf-8")
+    e3 = history_entry(minutes=2, percent=30.0)
+    rows_after = storage.append_history_batch([e3], "volcengine")
+    assert [r.windows[0].used_percent for r in rows_after] == [10.0, 30.0]
+
+    # 3. Retention cap triggers pruning even when append_count < HISTORY_PRUNE_EVERY_APPENDS.
+    monkeypatch.setattr(sh_mod, "_effective_max_rows", lambda: 2)
+    e4 = history_entry(minutes=3, percent=40.0)
+    rows_capped = storage.append_history_batch([e4], "volcengine")
+    assert len(rows_capped) == 2
+    assert [r.windows[0].used_percent for r in rows_capped] == [30.0, 40.0]

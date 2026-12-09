@@ -2,10 +2,10 @@
 from __future__ import annotations
 
 import math
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 
-from ..core.models import QuotaWindow, UsageSnapshot, datetime_from_iso
+from ..core.models import ParseError, QuotaWindow, UsageSnapshot, parse_reset_time
 
 
 def _parse_fraction(value: Any) -> float | None:
@@ -18,15 +18,43 @@ def _parse_fraction(value: Any) -> float | None:
 
 
 def _parse_reset(raw: Any) -> datetime | None:
-    if not isinstance(raw, str) or not raw.strip():
-        return None
     try:
-        dt = datetime_from_iso(raw.strip())
-    except ValueError:
+        return parse_reset_time(raw)
+    except ParseError:
         return None
-    if dt is not None and dt.tzinfo is None:
-        return dt.replace(tzinfo=UTC)
-    return dt
+
+
+def _extract_quota_fraction(obj: dict[str, Any]) -> tuple[float, datetime | None] | None:
+    """Extract (remaining_fraction, reset_at), defaulting omitted proto3 0.0 when resetTime exists."""
+    reset_at = _parse_reset(obj.get("resetTime"))
+    if "remainingFraction" in obj:
+        raw_frac = obj["remainingFraction"]
+        if raw_frac is None:
+            return None
+        frac = _parse_fraction(raw_frac)
+        if frac is None:
+            return None
+    elif reset_at is not None and reset_at.timestamp() > 0:
+        frac = 0.0
+    else:
+        return None
+    return frac, reset_at
+
+
+def _is_tighter(
+    candidate: tuple[float, datetime | None],
+    current: tuple[float, datetime | None] | None,
+) -> bool:
+    """Deterministic tightness comparison: higher usage wins; ties prefer earlier non-None reset."""
+    if current is None:
+        return True
+    if candidate[0] != current[0]:
+        return candidate[0] > current[0]
+    if candidate[1] is None:
+        return False
+    if current[1] is None:
+        return True
+    return candidate[1] < current[1]
 
 
 def _classify_model_group(name: str) -> str:
@@ -47,18 +75,18 @@ def _extract_model_buckets(configs: list[Any]) -> dict[str, tuple[float, datetim
         quota_info = item.get("quotaInfo")
         if not isinstance(quota_info, dict):
             continue
-        frac = _parse_fraction(quota_info.get("remainingFraction"))
-        if frac is None:
+        parsed = _extract_quota_fraction(quota_info)
+        if parsed is None:
             continue
+        frac, reset_at = parsed
         used_percent = round(max(0.0, min(100.0, (1.0 - frac) * 100.0)), 2)
-        reset_at = _parse_reset(quota_info.get("resetTime"))
         alias = item.get("modelOrAlias")
         alias_model = alias.get("model") if isinstance(alias, dict) else None
         name = str(item.get("label") or alias_model or item.get("model") or "")
         group = _classify_model_group(name)
-        prev = buckets.get(group)
-        if prev is None or used_percent > prev[0]:
-            buckets[group] = (used_percent, reset_at)
+        candidate = (used_percent, reset_at)
+        if _is_tighter(candidate, buckets.get(group)):
+            buckets[group] = candidate
     return buckets
 
 
@@ -103,13 +131,14 @@ def _build_windows_from_payload(
     buckets = _extract_model_buckets(configs)
 
     if explicit_five_hour is not None:
-        frac = _parse_fraction(explicit_five_hour.get("remainingFraction"))
-        if frac is not None:
+        parsed_5h = _extract_quota_fraction(explicit_five_hour)
+        if parsed_5h is not None:
+            frac, reset_at = parsed_5h
             windows.append(
                 QuotaWindow(
                     kind="five_hour",
                     used_percent=round((1.0 - frac) * 100.0, 2),
-                    reset_at=_parse_reset(explicit_five_hour.get("resetTime")),
+                    reset_at=reset_at,
                     label="5 小时",
                 )
             )
@@ -118,13 +147,14 @@ def _build_windows_from_payload(
         windows.append(QuotaWindow(kind="five_hour", used_percent=used_p, reset_at=reset_at, label="Gemini 主模型"))
 
     if explicit_weekly is not None:
-        frac = _parse_fraction(explicit_weekly.get("remainingFraction"))
-        if frac is not None:
+        parsed_wk = _extract_quota_fraction(explicit_weekly)
+        if parsed_wk is not None:
+            frac, reset_at = parsed_wk
             windows.append(
                 QuotaWindow(
                     kind="weekly",
                     used_percent=round((1.0 - frac) * 100.0, 2),
-                    reset_at=_parse_reset(explicit_weekly.get("resetTime")),
+                    reset_at=reset_at,
                     label="每周",
                 )
             )
@@ -203,7 +233,7 @@ def _pick_tighter(
     current: tuple[float, datetime | None] | None,
     candidate: tuple[float, datetime | None],
 ) -> tuple[float, datetime | None]:
-    return candidate if (current is None or candidate[0] > current[0]) else current
+    return candidate if _is_tighter(candidate, current) else current
 
 
 def _collect_group_buckets(groups: list[Any]) -> dict[str, Any]:
@@ -226,10 +256,11 @@ def _collect_group_buckets(groups: list[Any]) -> dict[str, Any]:
         for bucket in buckets:
             if not isinstance(bucket, dict):
                 continue
-            frac = _parse_fraction(bucket.get("remainingFraction"))
-            if frac is None:
+            parsed = _extract_quota_fraction(bucket)
+            if parsed is None:
                 continue
-            entry = (round(max(0.0, min(100.0, (1.0 - frac) * 100.0)), 2), _parse_reset(bucket.get("resetTime")))
+            frac, reset_at = parsed
+            entry = (round(max(0.0, min(100.0, (1.0 - frac) * 100.0)), 2), reset_at)
             kind = _bucket_window_kind(bucket)
             if is_3p:
                 third_party_buckets.append(entry)
@@ -261,7 +292,10 @@ def _build_summary_windows(collected: dict[str, Any]) -> list[QuotaWindow]:
     has_third_party = collected["has_third_party"]
 
     def _tightest_3p() -> QuotaWindow:
-        tightest = max(third_party_buckets, key=lambda item: (item[0], 1 if item[1] is not None else 0))
+        tightest = third_party_buckets[0]
+        for candidate in third_party_buckets[1:]:
+            if _is_tighter(candidate, tightest):
+                tightest = candidate
         return QuotaWindow(kind="monthly", used_percent=tightest[0], reset_at=tightest[1], label="Claude · GPT")
 
     windows: list[QuotaWindow] = []

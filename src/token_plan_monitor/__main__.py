@@ -1,32 +1,45 @@
 from __future__ import annotations
 
-import ctypes
-import ctypes.wintypes as wintypes
-import faulthandler
-import logging
-import os
 import sys
-import threading
-import traceback
-import uuid
-from datetime import UTC, datetime
-from logging.handlers import RotatingFileHandler
-from pathlib import Path
 
-from . import __version__
-from .core.instance import SingleInstance
-from .core.models import APP_DISPLAY_TITLE
-from .core.paths import data_directory, log_directory, resource_path
-from .core.storage import Storage
+
+def _is_antigravity_argv(argv: list[str]) -> bool:
+    for idx, arg in enumerate(argv):
+        if arg == "--agent" and idx + 1 < len(argv):
+            return argv[idx + 1].strip().lower() == "antigravity"
+        if arg.startswith("--agent="):
+            return arg.split("=", 1)[1].strip().lower() == "antigravity"
+    return False
+
+
+def _dispatch_agent_hook_fast(argv: list[str]) -> int:
+    """Fast fail-safe hook dispatch before importing UI, storage, or keyring."""
+    try:
+        from .agent.hook_cli import handle_hook_cli
+        return handle_hook_cli(argv)
+    except Exception:
+        if _is_antigravity_argv(argv) and sys.stdout is not None:
+            try:
+                sys.stdout.write("{}\n")
+                sys.stdout.flush()
+            except (OSError, AttributeError):
+                pass
+        return 0
+
+
+if __name__ == "__main__" and len(sys.argv) >= 2 and sys.argv[1] == "agent-hook":
+    raise SystemExit(_dispatch_agent_hook_fast(sys.argv[2:]))
 
 SELF_CHECK_REPORT = "self-check-result.txt"
 SELF_CHECK_SERVICE = "TokenPlanMonitor.SelfCheck"
 _FATAL_LOG_HANDLE = None
 _ORIG_EXCEPTHOOK = sys.excepthook
-_ORIG_THREAD_EXCEPTHOOK = threading.excepthook
+_ORIG_THREAD_EXCEPTHOOK = None
 
 
 def _log_uncaught_exception(exc_type, exc_value, exc_tb) -> None:
+    import logging
+
     logging.getLogger(__name__).critical(
         "Uncaught exception", exc_info=(exc_type, exc_value, exc_tb)
     )
@@ -34,7 +47,9 @@ def _log_uncaught_exception(exc_type, exc_value, exc_tb) -> None:
         _ORIG_EXCEPTHOOK(exc_type, exc_value, exc_tb)
 
 
-def _log_uncaught_thread_exception(args: threading.ExceptHookArgs) -> None:
+def _log_uncaught_thread_exception(args) -> None:
+    import logging
+
     if args.exc_type is None or issubclass(args.exc_type, SystemExit):
         return
     thread_name = args.thread.name if args.thread is not None else "unknown"
@@ -48,7 +63,10 @@ def _log_uncaught_thread_exception(args: threading.ExceptHookArgs) -> None:
 
 
 def _redirect_native_stderr(handle) -> None:
+    import ctypes
+    import ctypes.wintypes as wintypes
     import msvcrt
+    import os
 
     fd = handle.fileno()
     os.dup2(fd, 2)
@@ -62,20 +80,62 @@ def _redirect_native_stderr(handle) -> None:
         sys.stderr = handle
 
 
+def _release_previous_fatal_handle(prev_handle) -> None:
+    """Close previous fatal.log handle and reset fd 2 before rotating on Windows."""
+    import faulthandler
+    import os
+
+    try:
+        if faulthandler.is_enabled():
+            faulthandler.disable()
+    except Exception:
+        pass
+    if sys.stderr is prev_handle:
+        sys.stderr = sys.__stderr__
+    if sys.platform == "win32":
+        try:
+            orig_err = sys.__stderr__
+            if orig_err is not None and hasattr(orig_err, "fileno"):
+                os.dup2(orig_err.fileno(), 2)
+            else:
+                devnull_fd = os.open(os.devnull, os.O_WRONLY)
+                try:
+                    os.dup2(devnull_fd, 2)
+                finally:
+                    os.close(devnull_fd)
+        except OSError:
+            pass
+    try:
+        prev_handle.close()
+    except OSError:
+        pass
+
+
 def configure_logging() -> None:
-    global _FATAL_LOG_HANDLE
+    global _FATAL_LOG_HANDLE, _ORIG_THREAD_EXCEPTHOOK
+    import faulthandler
+    import logging
+    import threading
+    from logging.handlers import RotatingFileHandler
+
+    from .core.paths import log_directory
+
+    if _ORIG_THREAD_EXCEPTHOOK is None:
+        _ORIG_THREAD_EXCEPTHOOK = threading.excepthook
     log_dir = log_directory()
     log_dir.mkdir(parents=True, exist_ok=True)
     if sys.platform == "win32":
         try:
+            fatal_log = log_dir / "fatal.log"
             prev_handle = _FATAL_LOG_HANDLE
-            new_handle = (log_dir / "fatal.log").open("a", encoding="utf-8", buffering=1)
+            if prev_handle is not None:
+                _FATAL_LOG_HANDLE = None
+                _release_previous_fatal_handle(prev_handle)
+            if fatal_log.is_file() and fatal_log.stat().st_size > 512_000:
+                fatal_log.replace(log_dir / "fatal.log.1")
+            new_handle = fatal_log.open("a", encoding="utf-8", buffering=1)
             faulthandler.enable(file=new_handle, all_threads=True)
             _FATAL_LOG_HANDLE = new_handle
-            if prev_handle is not None and prev_handle is not new_handle:
-                if sys.stderr is prev_handle:
-                    sys.stderr = new_handle
-                prev_handle.close()
             if getattr(sys, "frozen", False) or sys.stderr is None:
                 try:
                     _redirect_native_stderr(new_handle)
@@ -100,6 +160,9 @@ def configure_logging() -> None:
 
 
 def _enable_dpi_awareness() -> None:
+    import ctypes
+    import ctypes.wintypes as wintypes
+
     try:
         user32 = ctypes.WinDLL("user32", use_last_error=True)
         user32.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_void_p]
@@ -111,6 +174,11 @@ def _enable_dpi_awareness() -> None:
 
 
 def _show_already_running() -> None:
+    import ctypes
+    import ctypes.wintypes as wintypes
+
+    from .core.models import APP_DISPLAY_TITLE
+
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     user32.MessageBoxW.argtypes = [
         wintypes.HWND,
@@ -136,6 +204,14 @@ def _run_windows_self_check() -> int:
     JSON/JSONL storage, and a real Credential Manager round trip) are checked
     directly, and every probe artifact is removed before the build is zipped.
     """
+    import traceback
+    import uuid
+    from datetime import UTC, datetime
+    from pathlib import Path
+
+    from .core.paths import data_directory, log_directory, resource_path
+    from .core.storage import Storage
+
     lines: list[str] = []
     report = Path(sys.executable).resolve().parent / SELF_CHECK_REPORT
 
@@ -196,49 +272,93 @@ def _run_windows_self_check() -> int:
             raise AssertionError("log file was not created")
         check("rotating file logging works")
 
-        storage = Storage()
-        settings = storage.load_settings()
-        storage.save_settings(settings)
-        if storage.load_settings() != settings:
-            raise AssertionError("settings round trip mismatch")
-        check("settings JSON round trip in the portable data directory")
+        import json
+        import subprocess
+        import tempfile
 
         from .core.history import HistoryEntry
         from .core.models import QuotaWindow
-        entry = HistoryEntry(
-            queried_at=datetime.now(UTC),
-            account="0" * 12,
-            plan_type="token_plan",
-            windows=(QuotaWindow(kind="five_hour", used_percent=1.0),),
-        )
-        storage.append_history(entry, provider=settings.provider)
-        history_path = storage.history_path(settings.provider)
-        if not history_path.is_file() or not history_path.read_text(
-                encoding="utf-8").strip():
-            raise AssertionError(f"history file not written: {history_path}")
-        if not storage.load_history(settings.provider):
-            raise AssertionError("history round trip returned no rows")
-        check(f"history JSONL round trip ({history_path.name})")
 
-        secret = f"self-check-{uuid.uuid4().hex}"
-        keyring.set_password(SELF_CHECK_SERVICE, "probe", secret)
-        if keyring.get_password(SELF_CHECK_SERVICE, "probe") != secret:
-            raise AssertionError("credential readback mismatch")
-        keyring.delete_password(SELF_CHECK_SERVICE, "probe")
-        if keyring.get_password(SELF_CHECK_SERVICE, "probe") is not None:
-            raise AssertionError("credential was not deleted")
-        check("Credential Manager write/read/delete round trip")
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_data = Path(tmp_dir)
+            storage = Storage(data_dir=tmp_data)
+            settings = storage.load_settings()
+            storage.save_settings(settings)
+            if storage.load_settings() != settings:
+                raise AssertionError("settings round trip mismatch")
+            check("settings JSON round trip in temporary directory")
 
-        import subprocess
-        hook_proc = subprocess.run(
-            [str(Path(sys.executable)), "agent-hook", "--agent", "claude_code", "--marker", "token-plan-monitor"],
-            input=b"{}",
-            capture_output=True,
-            timeout=15,
-        )
-        if hook_proc.returncode != 0:
-            raise AssertionError(f"frozen agent-hook failed (exit {hook_proc.returncode})")
-        check("frozen agent-hook subcommand exited 0")
+            entry = HistoryEntry(
+                queried_at=datetime.now(UTC),
+                account="0" * 12,
+                plan_type="token_plan",
+                windows=(QuotaWindow(kind="five_hour", used_percent=1.0),),
+            )
+            storage.append_history(entry, provider=settings.provider)
+            history_path = storage.history_path(settings.provider)
+            if not history_path.is_file() or not history_path.read_text(
+                    encoding="utf-8").strip():
+                raise AssertionError(f"history file not written: {history_path}")
+            if not storage.load_history(settings.provider):
+                raise AssertionError("history round trip returned no rows")
+            check(f"history JSONL round trip ({history_path.name})")
+
+            secret = f"self-check-{uuid.uuid4().hex}"
+            keyring.set_password(SELF_CHECK_SERVICE, "probe", secret)
+            try:
+                if keyring.get_password(SELF_CHECK_SERVICE, "probe") != secret:
+                    raise AssertionError("credential readback mismatch")
+            finally:
+                try:
+                    keyring.delete_password(SELF_CHECK_SERVICE, "probe")
+                except Exception:
+                    pass
+            if keyring.get_password(SELF_CHECK_SERVICE, "probe") is not None:
+                raise AssertionError("credential was not deleted")
+            check("Credential Manager write/read/delete round trip")
+
+            hook_proc = subprocess.run(
+                [
+                    str(Path(sys.executable)),
+                    "agent-hook",
+                    "--agent",
+                    "claude_code",
+                    "--data-dir",
+                    str(tmp_data),
+                    "--marker",
+                    "token-plan-monitor",
+                ],
+                input=b'{"hook_event_name":"PreToolUse","tool_name":"Bash","session_id":"selfcheck-claude"}',
+                capture_output=True,
+                timeout=15,
+            )
+            if hook_proc.returncode != 0:
+                raise AssertionError(f"frozen agent-hook failed (exit {hook_proc.returncode})")
+            state_files = list((tmp_data / "agent-state").glob("claude_code__*.json"))
+            if not state_files:
+                raise AssertionError("frozen agent-hook did not persist state file")
+            check("frozen agent-hook claude_code persisted state file")
+
+            agy_proc = subprocess.run(
+                [
+                    str(Path(sys.executable)),
+                    "agent-hook",
+                    "--agent",
+                    "antigravity",
+                    "--data-dir",
+                    str(tmp_data),
+                    "--marker",
+                    "token-plan-monitor",
+                ],
+                input=b'{"hookEventName":"PreToolUse","conversationId":"selfcheck-agy","toolCall":{"name":"Bash"}}',
+                capture_output=True,
+                timeout=15,
+            )
+            if agy_proc.returncode != 0:
+                raise AssertionError(f"frozen antigravity hook failed (exit {agy_proc.returncode})")
+            if json.loads(agy_proc.stdout.decode("utf-8").strip()) != {}:
+                raise AssertionError(f"frozen antigravity hook stdout was not {{}}: {agy_proc.stdout!r}")
+            check("frozen agent-hook antigravity emitted {} JSON")
 
         lines.append("SELF-CHECK OK")
         report.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -252,8 +372,7 @@ def _run_windows_self_check() -> int:
 
 def main() -> None:
     if len(sys.argv) >= 2 and sys.argv[1] == "agent-hook":
-        from .agent.hook_cli import handle_hook_cli
-        raise SystemExit(handle_hook_cli(sys.argv[2:]))
+        raise SystemExit(_dispatch_agent_hook_fast(sys.argv[2:]))
     if sys.platform == "win32" and "--self-check" in sys.argv:
         raise SystemExit(_run_windows_self_check())
     if sys.platform == "darwin" and ("--preview" in sys.argv or "--smoke-test" in sys.argv):
@@ -278,6 +397,14 @@ def main() -> None:
         _enable_dpi_awareness()
     else:
         raise SystemExit("Only Windows and macOS are supported")
+    import logging
+    import os
+
+    from . import __version__
+    from .core.instance import SingleInstance
+    from .core.models import APP_DISPLAY_TITLE
+    from .core.storage import Storage
+
     instance = SingleInstance()
     if not instance.acquire():
         instance.release()

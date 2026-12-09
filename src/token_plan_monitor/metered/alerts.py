@@ -7,6 +7,7 @@ Supports:
 """
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -56,7 +57,10 @@ def evaluate_metered_alerts(
     month_marker = local_now.strftime("%Y-%m")
     spike_cutoff = current_now - SPIKE_WINDOW
 
-    event_list = list(events)
+    recent_spend_map: dict[tuple[str, str], Decimal] = defaultdict(lambda: ZERO)
+    for ev in events:
+        if ev.timestamp >= spike_cutoff and ev.estimated_cost is not None:
+            recent_spend_map[(ev.account_id, ev.currency)] += ev.estimated_cost
     alerts: list[MeteredAlertEvent] = []
 
     for acct in accounts:
@@ -117,17 +121,7 @@ def evaluate_metered_alerts(
 
         # 3. 10-minute rolling spend spike
         if cfg.spike_10m_threshold is not None and cfg.spike_10m_threshold > ZERO:
-            recent_spend = sum(
-                (
-                    ev.estimated_cost
-                    for ev in event_list
-                    if ev.account_id == cfg.account_id
-                    and ev.currency == cfg.currency
-                    and ev.timestamp >= spike_cutoff
-                    and ev.estimated_cost is not None
-                ),
-                ZERO,
-            )
+            recent_spend = recent_spend_map.get((cfg.account_id, cfg.currency), ZERO)
             if recent_spend >= cfg.spike_10m_threshold:
                 last_fired = next_cooldowns.get(cfg.account_id)
                 if last_fired is None or (current_now - last_fired) >= SPIKE_COOLDOWN:
@@ -186,6 +180,7 @@ def _check_budget_pair(
             armed[key_100] = marker
             armed[key_80] = marker
     elif ratio >= Decimal("0.8"):
+        armed.pop(key_100, None)
         if armed.get(key_80) != marker:
             alerts.append(
                 MeteredAlertEvent(
@@ -199,3 +194,6 @@ def _check_budget_pair(
                 )
             )
             armed[key_80] = marker
+    else:
+        armed.pop(key_100, None)
+        armed.pop(key_80, None)

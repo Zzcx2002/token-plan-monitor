@@ -14,15 +14,14 @@ import hashlib
 import json
 import os
 import re
-import tempfile
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-from urllib.parse import SplitResult, urlsplit
+from urllib.parse import SplitResult, urlsplit, urlunsplit
 
-from .atomic_io import atomic_replace, atomic_write_bytes
+from .atomic_io import advisory_lock, atomic_write_bytes
 from .models import PROVIDER_BAILIAN, PROVIDER_VOLCENGINE, CacheError, ConfigurationError
 
 ENV_BASE_URL = "ANTHROPIC_BASE_URL"
@@ -188,6 +187,8 @@ def normalize_base_url(raw: str, provider: str = "bailian") -> tuple[str, str | 
     transport_error = url_transport_error(parsed)
     if transport_error is not None:
         raise ConfigurationError(transport_error)
+    if parsed.query or parsed.fragment or "?" in trimmed or "#" in trimmed:
+        raise ConfigurationError("Base URL 不能包含查询参数或锚点")
     if not parsed.netloc:
         raise ConfigurationError("Base URL 缺少主机名")
     recognized = provider_for_base_url(trimmed)
@@ -207,12 +208,13 @@ def normalize_base_url(raw: str, provider: str = "bailian") -> tuple[str, str | 
         return trimmed, None
 
     if provider == "bailian" and "/compatible-mode" in parsed.path:
-        rewritten = re.sub(r"/compatible-mode(/v\d+)?", ANTHROPIC_PATH, trimmed)
-        return rewritten.rstrip("/"), raw.strip()
+        new_path = re.sub(r"/compatible-mode(/v\d+)?", ANTHROPIC_PATH, parsed.path).rstrip("/")
+        rewritten = urlunsplit((parsed.scheme, parsed.netloc, new_path, "", ""))
+        return rewritten, raw.strip()
 
     if provider == "bailian" and parsed.hostname and any(part in parsed.hostname for part in _REWRITABLE_HOSTS):
         if parsed.path in ("", "/"):
-            return f"{trimmed}{ANTHROPIC_PATH}", raw.strip()
+            return urlunsplit((parsed.scheme, parsed.netloc, ANTHROPIC_PATH, "", "")), raw.strip()
 
     if provider == "volcengine":
         raise ConfigurationError("请选择方舟套餐对应的 Anthropic 地址，或填写兼容代理地址")
@@ -495,17 +497,22 @@ def read_document_at(path: Path) -> tuple[dict[str, Any] | None, bool]:
     return document, comments
 
 
-def read_document_version(path: Path) -> tuple[dict[str, Any] | None, bool, str]:
-    """Hash the exact bytes reviewed by the user, including JSONC comments."""
+def _read_document_bytes(path: Path) -> tuple[dict[str, Any] | None, bool, str, bytes | None]:
     try:
         raw = path.read_bytes()
-        text = raw.decode("utf-8")
+        text = raw.decode("utf-8-sig")
     except FileNotFoundError:
-        return None, False, ""
+        return None, False, "", None
     except (OSError, UnicodeError) as exc:
         raise ClaudeConfigError(f"无法读取 {path.name}") from exc
     had_comments = strip_jsonc(text) != text
-    return parse_settings_document(text), had_comments, hashlib.sha256(raw).hexdigest()
+    return parse_settings_document(text), had_comments, hashlib.sha256(raw).hexdigest(), raw
+
+
+def read_document_version(path: Path) -> tuple[dict[str, Any] | None, bool, str]:
+    """Hash the exact bytes reviewed by the user, including JSONC comments."""
+    doc, had_comments, digest, _ = _read_document_bytes(path)
+    return doc, had_comments, digest
 
 
 #: Newest app-named backups to keep. Every backup after the first apply holds
@@ -513,49 +520,24 @@ def read_document_version(path: Path) -> tuple[dict[str, Any] | None, bool, str]
 BACKUP_KEEP_COUNT = 5
 
 
-def backup_file(path: Path, now: float) -> Path | None:
-    """Copy `path` aside at owner-only permissions, then tighten and prune older copies.
-
-    The backup holds the previous settings.json, which after the first apply
-    contains a plaintext ANTHROPIC_AUTH_TOKEN. `write_bytes` created it 0644 (the
-    process umask), so the rollback artifact leaked exactly what
-    write_document_atomic works to protect. Both chmod calls below are load
-    bearing: an O_CREAT mode is masked by the umask, and rename keeps whatever
-    mode the temp had.
-
-    Two applies in the same second overwrite rather than failing: that is the
-    documented "重复点击结果一致" behavior, and a name collision must not abort a
-    write that has not touched the live file yet. Writing through a temp name and
-    renaming -- the same shape write_document_atomic uses -- is what makes that
-    safe: opening the final name with O_TRUNC would empty the previous backup
-    before knowing this write can succeed, and cleaning up after a failure would
-    then delete the user's only rollback copy at exactly the moment it is needed.
-    The temp carries its own suffix, so nothing globbing *.bak.* mistakes it for
-    a finished backup.
-    """
-    if not path.exists():
-        return None
-    target = path.with_name(f"{path.name}.bak.{int(now)}")
-    temporary: Path | None = None
-    try:
-        payload = path.read_bytes()
-        descriptor, temporary_name = tempfile.mkstemp(
-            dir=path.parent, prefix=f"{target.name}.", suffix=".tmp"
-        )
-        temporary = Path(temporary_name)
-        with os.fdopen(descriptor, "wb") as handle:
-            handle.write(payload)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.chmod(temporary, 0o600)
-        atomic_replace(temporary, target)
-        os.chmod(target, 0o600)        # belt and braces, mirroring the writer above
-    except BaseException as exc:
-        if temporary is not None:
-            _discard(temporary)
-        if isinstance(exc, OSError):
+def backup_file(
+    path: Path, now: float, *, content: bytes | None = None
+) -> Path | None:
+    """Copy ``path`` aside at owner-only permissions, then tighten and prune older copies."""
+    if content is None:
+        if not path.exists():
+            return None
+        try:
+            payload = path.read_bytes()
+        except OSError as exc:
             raise ClaudeConfigError(f"无法备份 {path.name}") from exc
-        raise
+    else:
+        payload = content
+    target = path.with_name(f"{path.name}.bak.{int(now)}")
+    try:
+        atomic_write_bytes(target, payload, mode=0o600, fsync=True)
+    except OSError as exc:
+        raise ClaudeConfigError(f"无法备份 {path.name}") from exc
     _tighten_legacy_backups(path)
     _prune_old_backups(path)
     return target
@@ -631,27 +613,29 @@ def apply_request(
     expected_version: str | None = None,
 ) -> ApplyResult:
     """Read → validate → patch → backup → write. Aborts with zero writes on damage."""
-    document, had_comments, digest = read_document_version(settings_path)
-    if expected_version is not None and expected_version != digest:
-        raise ClaudeConfigError("配置已被其他程序修改，请重新查看并确认")
-    if document is not None and "env" in document and not isinstance(document["env"], dict):
-        # Overwriting a non-object env would discard data we cannot interpret.
-        raise ClaudeConfigError("settings.json 的 env 不是 JSON 对象")
-    patch = compute_env_patch(request, document)
-    created = document is None
-    merged = merge_settings(document or {}, patch)
-    backup_path = None
-    # A confirmed retry can recover after a restart without replacing an
-    # already-correct file or making a backup of the same key again.
-    unchanged = expected_version is not None and document == merged and not had_comments
-    if unchanged and os.name == "posix":
-        try:
-            unchanged = not (settings_path.stat().st_mode & 0o077)
-        except OSError as exc:
-            raise ClaudeConfigError(f"无法检查 {settings_path.name} 的权限") from exc
-    if not unchanged:
-        backup_path = backup_file(settings_path, clock())
-        digest = write_document_atomic(settings_path, merged)
+    with advisory_lock(settings_path):
+        document, had_comments, digest, raw_bytes = _read_document_bytes(settings_path)
+        if expected_version is not None and expected_version != digest:
+            raise ClaudeConfigError("配置已被其他程序修改，请重新查看并确认")
+        if document is not None and "env" in document and not isinstance(document["env"], dict):
+            # Overwriting a non-object env would discard data we cannot interpret.
+            raise ClaudeConfigError("settings.json 的 env 不是 JSON 对象")
+        patch = compute_env_patch(request, document)
+        created = document is None
+        merged = merge_settings(document or {}, patch)
+        backup_path = None
+        # A confirmed retry can recover after a restart without replacing an
+        # already-correct file or making a backup of the same key again.
+        unchanged = expected_version is not None and document == merged and not had_comments
+        if unchanged and os.name == "posix":
+            try:
+                unchanged = not (settings_path.stat().st_mode & 0o077)
+            except OSError as exc:
+                raise ClaudeConfigError(f"无法检查 {settings_path.name} 的权限") from exc
+        if not unchanged:
+            if raw_bytes is not None:
+                backup_path = backup_file(settings_path, clock(), content=raw_bytes)
+            digest = write_document_atomic(settings_path, merged)
 
     env = merged["env"]
     preserved = len([key for key in env if key not in patch.touched_env_keys])
@@ -666,31 +650,50 @@ def apply_request(
     )
 
 
-def mark_onboarding_completed(claude_json_path: Path) -> bool:
+def _read_onboarding_doc(claude_json_path: Path) -> tuple[dict[str, Any], bytes | None] | None:
+    try:
+        raw_bytes = claude_json_path.read_bytes()
+        text = raw_bytes.decode("utf-8-sig")
+    except FileNotFoundError:
+        return {}, None
+    except (OSError, UnicodeError):
+        return None
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    return parsed, raw_bytes
+
+
+def mark_onboarding_completed(
+    claude_json_path: Path,
+    *,
+    clock: Callable[[], float] = time.time,
+) -> bool:
     """Set hasCompletedOnboarding without ever rebuilding a file we cannot parse.
 
-    `.claude.json` carries project history, so a merge failure is reported as
+    ``.claude.json`` carries project history, so a merge failure is reported as
     "skipped" rather than repaired by writing a fresh document.
     """
-    try:
-        text = claude_json_path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        document: dict[str, Any] = {}
-    except (OSError, UnicodeError):
+    fast = _read_onboarding_doc(claude_json_path)
+    if fast is None:
         return False
-    else:
-        try:
-            parsed = json.loads(text)
-        except ValueError:
-            return False
-        if not isinstance(parsed, dict):
-            return False
-        document = parsed
-    if document.get("hasCompletedOnboarding") is True:
+    if fast[0].get("hasCompletedOnboarding") is True:
         return True
-    document["hasCompletedOnboarding"] = True
-    try:
-        write_document_atomic(claude_json_path, document)
-    except (CacheError, ClaudeConfigError):
-        return False
-    return True
+    with advisory_lock(claude_json_path):
+        loaded = _read_onboarding_doc(claude_json_path)
+        if loaded is None:
+            return False
+        document, raw_bytes = loaded
+        if document.get("hasCompletedOnboarding") is True:
+            return True
+        document["hasCompletedOnboarding"] = True
+        try:
+            if raw_bytes is not None:
+                backup_file(claude_json_path, clock(), content=raw_bytes)
+            write_document_atomic(claude_json_path, document)
+        except (CacheError, ClaudeConfigError):
+            return False
+        return True

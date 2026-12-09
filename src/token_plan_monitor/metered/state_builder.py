@@ -1,9 +1,13 @@
 """Pure state-reconciliation and official-bill merge helpers for MeteredMonitor."""
 from __future__ import annotations
 
-from collections.abc import Iterable
+import logging
+from collections.abc import Callable, Iterable
 from datetime import date, datetime, timedelta
+from typing import Any
 
+from ..core.models import PROVIDER_BAILIAN, PROVIDER_VOLCENGINE, Credentials, QueryError
+from ..core.plan_profiles import split_target_id
 from .alerts import MeteredAlertEvent, evaluate_metered_alerts
 from .log_reader import (
     ANTIGRAVITY_LOG_ACCOUNT_ID,
@@ -12,6 +16,7 @@ from .log_reader import (
 )
 from .models import (
     METERED_PROVIDER_OPENAI_COMPAT,
+    METERED_PROVIDER_VOLCENGINE,
     METERED_RETENTION_DAYS,
     MeteredAccountConfig,
     MeteredAccountState,
@@ -21,7 +26,10 @@ from .models import (
     MeteredViewState,
     OfficialDailyBill,
 )
+from .providers import MeteredProviderSpec, get_metered_provider
 from .reconciler import build_view_state, deduplicate_events, reconcile_account
+
+logger = logging.getLogger(__name__)
 
 
 def compute_rebuilt_state(
@@ -39,6 +47,7 @@ def compute_rebuilt_state(
     proxy_running: bool,
     proxy_port: int,
     proxy_error: str | None,
+    is_refreshing: bool = False,
     revision: int,
     evaluate_alerts: bool,
 ) -> tuple[
@@ -127,6 +136,7 @@ def compute_rebuilt_state(
         proxy_port=proxy_port,
         proxy_error=proxy_error,
         log_reader_active=prefs.log_reader.enabled,
+        is_refreshing=is_refreshing,
         revision=revision,
         already_deduped=True,
         now=now_dt,
@@ -164,3 +174,106 @@ def merge_official_bills(
     merged = [*kept, *fetched]
     merged.sort(key=lambda b: (b.date, b.model, b.currency))
     return merged
+
+
+def resolve_account_secrets(
+    storage: Any,
+    config: MeteredAccountConfig,
+    *,
+    override_key: str | None = None,
+    override_creds: Credentials | None = None,
+) -> tuple[str | None, Credentials | None]:
+    """Resolve API key or AK/SK credentials for a metered account from storage."""
+    spec = get_metered_provider(config.provider)
+    if spec.auth_kind == "ak_sk":
+        if override_creds is not None:
+            return None, override_creds
+        if config.reuse_plan_credentials:
+            plan_provider = (
+                PROVIDER_VOLCENGINE
+                if config.provider == METERED_PROVIDER_VOLCENGINE
+                else PROVIDER_BAILIAN
+            )
+            settings = storage.load_settings()
+            creds: Credentials | None = None
+            if settings.accounts:
+                active_acct_id, _ = split_target_id(settings.active_target_id)
+                candidates = [
+                    acct for acct in settings.effective_accounts()
+                    if acct.enabled and acct.provider == plan_provider
+                ]
+                candidates.sort(key=lambda a: a.account_id != active_acct_id)
+                for acct in candidates:
+                    creds = storage.load_credentials(
+                        plan_provider, account_id=acct.account_id
+                    )
+                    if creds is not None:
+                        break
+            else:
+                creds = storage.load_credentials(plan_provider)
+            if creds is not None:
+                return None, creds
+        ak = storage.load_metered_secret(config.account_id, "access_key_id")
+        sk = storage.load_metered_secret(config.account_id, "secret_access_key")
+        if ak and sk:
+            return None, Credentials(ak, sk)
+        return None, None
+    key = (
+        override_key
+        if override_key is not None
+        else storage.load_metered_secret(config.account_id, "api_key")
+    )
+    return key, None
+
+
+def poll_account_client(
+    *,
+    acct: MeteredAccountConfig,
+    spec: MeteredProviderSpec,
+    api_key: str | None,
+    creds: Credentials | None,
+    client_factory: Callable[..., Any],
+    clock: Callable[[], datetime],
+    start_d: date,
+    billing_today: date,
+) -> tuple[MeteredBalance | None, list[OfficialDailyBill] | None, bool, str | None, str | None]:
+    """Fetch balance and daily bills in isolated try/except blocks so bill failure preserves balance."""
+    balance: MeteredBalance | None = None
+    bills: list[OfficialDailyBill] | None = None
+    truncated = False
+    err_msg: str | None = None
+    err_cat: str | None = None
+
+    client = client_factory(
+        acct,
+        api_key=api_key,
+        credentials=creds,
+        clock=clock,
+    )
+    try:
+        if spec.supports_balance or acct.provider == METERED_PROVIDER_OPENAI_COMPAT:
+            try:
+                balance = client.fetch_balance()
+            except QueryError as exc:
+                err_msg, err_cat = exc.message, exc.category
+            except Exception as exc:
+                logger.exception("Unexpected error fetching balance for %s", acct.account_id)
+                err_msg, err_cat = str(exc) or "未知错误", "provider"
+
+        if spec.supports_daily_bill:
+            try:
+                bills = list(client.fetch_daily_bills(start_d, billing_today))
+                truncated = bool(getattr(client, "last_bills_truncated", False))
+            except QueryError as exc:
+                if err_msg is None:
+                    err_msg, err_cat = exc.message, exc.category
+            except Exception as exc:
+                logger.exception("Unexpected error fetching bills for %s", acct.account_id)
+                if err_msg is None:
+                    err_msg, err_cat = str(exc) or "未知错误", "provider"
+    finally:
+        close = getattr(client, "close", None)
+        if callable(close):
+            close()
+
+    return balance, bills, truncated, err_msg, err_cat

@@ -13,7 +13,7 @@ import tempfile
 from pathlib import Path
 from tkinter import ttk
 
-from gui_preview import ARTIFACTS, FakeMonitor
+from gui_preview import FakeMonitor
 from token_plan_monitor.core import claude_code
 from token_plan_monitor.core.model_catalog import ModelCatalogError
 from token_plan_monitor.core.storage import Storage
@@ -54,7 +54,7 @@ def label_texts(window):
 
 
 def main():
-    with tempfile.TemporaryDirectory(dir=ARTIFACTS) as temporary:
+    with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
         monitor = Monitor()
         storage = Storage(root / "data", MemoryKeyring())

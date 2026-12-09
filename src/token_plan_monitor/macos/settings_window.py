@@ -15,9 +15,8 @@ from . import motion as M
 from . import theme as T
 from .controller_base import UiController
 from .layout import FieldValidationError
-from .settings_pages import (
+from .settings_account_page import (
     build_account_page,
-    build_preferences_page,
     delete_plan_account_action,
     drain_plan_test_events,
     invalidate_plan_test,
@@ -25,6 +24,7 @@ from .settings_pages import (
     save_plan_account_settings,
     test_plan_account_action,
 )
+from .settings_prefs_page import build_preferences_page
 from .widgets import (
     SECONDARY,
     SETTINGS_FOOTER_HEIGHT,
@@ -57,7 +57,10 @@ class SettingsWindowController(UiController):
             return
         current = self.storage.load_settings()
         if self.settings is None:
-            self.settings = self.window("设置 · " + TITLE, 500, 490)
+            self.settings = self.window("设置 · " + TITLE, 500, 490, persist_key="settings")
+            F.NSNotificationCenter.defaultCenter().addObserver_selector_name_object_(
+                self.actions, "focusChanged:", A.NSWindowDidUpdateNotification, self.settings,
+            )
         self._settings_dirty = None
         self._account_query = None
         self._account_query_id = None
@@ -73,6 +76,8 @@ class SettingsWindowController(UiController):
 
     def close_settings(self):
         invalidate_plan_test(self)
+        if hasattr(self, "invalidate_metered_test"):
+            self.invalidate_metered_test()
         self._account_query = None
         self._account_query_id = None
         self.account_drafts.clear()
@@ -89,6 +94,8 @@ class SettingsWindowController(UiController):
         """
         if page in ("account", "account-select"):
             invalidate_plan_test(self)
+        elif page in ("metered-select", "metered-provider") and hasattr(self, "invalidate_metered_test"):
+            self.invalidate_metered_test()
         self._settings_dirty = page
 
     def flush_settings_rebuild(self):

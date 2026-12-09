@@ -11,6 +11,7 @@ import json
 import logging
 import math
 import re
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -22,7 +23,6 @@ from ..core.models import (
     AuthenticationError,
     ConfigurationError,
     Credentials,
-    NetworkError,
     NoActivePlanError,
     ParseError,
     ProviderError,
@@ -45,6 +45,11 @@ from .aliyun_signer import (
     console_gateway,
     model_studio_host,
     sign_request,
+)
+from .http_common import (
+    parse_retry_after,
+    query_two_plans,
+    request_with_keepalive_retry,
 )
 
 logger = logging.getLogger(__name__)
@@ -98,6 +103,8 @@ TEAM_NOT_AUTHORISED_HINT = (
     "阿里云百炼控制台未授权当前身份：请确认主账号已开通百炼（华北2·北京），"
     "并在百炼控制台「账号管理」中为该 RAM 用户分配管理员或订阅套餐权限"
 )
+TOKEN_TTL_SECONDS = 1800.0
+SPEC_CODE_TTL_SECONDS = 3600.0
 
 
 class _TokenExpired(Exception):
@@ -122,6 +129,8 @@ class BailianClient:
         self.clock = clock or (lambda: datetime.now(UTC))
         # Bearer tokens live in memory only: never cached to disk or logged.
         self._token: str | None = None
+        self._token_fetched_at: float | None = None
+        self._spec_suffix_cache: tuple[str, float] | None = None
 
     def close(self) -> None:
         """Release the HTTP session when the monitor retires this client."""
@@ -137,12 +146,20 @@ class BailianClient:
             return None
         # The tier is decoration: a failing subscription endpoint must not
         # fail the quota query, so degrade to the family name alone.
-        try:
-            suffix = token_plan_spec_suffix(
-                self._console_call(TOKEN_PLAN_SUBSCRIPTION_API, {})
-            )
-        except QueryError:
-            suffix = ""
+        now_mono = time.monotonic()
+        if (
+            self._spec_suffix_cache is not None
+            and (now_mono - self._spec_suffix_cache[1]) < SPEC_CODE_TTL_SECONDS
+        ):
+            suffix = self._spec_suffix_cache[0]
+        else:
+            try:
+                suffix = token_plan_spec_suffix(
+                    self._console_call(TOKEN_PLAN_SUBSCRIPTION_API, {})
+                )
+                self._spec_suffix_cache = (suffix, now_mono)
+            except QueryError:
+                suffix = ""
         return UsageSnapshot(
             plan_type="token_plan",
             plan_name=f"Token Plan 个人版{suffix}",
@@ -167,100 +184,88 @@ class BailianClient:
         )
 
     def query(self) -> UsageSnapshot:
-        token_plan = self._query_token_plan()
-        if token_plan is not None:
-            return token_plan
-        coding_plan = self._query_coding_plan()
-        if coding_plan is None:
-            raise NoActivePlanError("未找到有效的百炼 Token Plan 或 Coding Plan 订阅")
-        return coding_plan
+        try:
+            token_plan = self._query_token_plan()
+            if token_plan is not None:
+                return token_plan
+            coding_plan = self._query_coding_plan()
+            if coding_plan is None:
+                raise NoActivePlanError("未找到有效的百炼 Token Plan 或 Coding Plan 订阅")
+            return coding_plan
+        except AuthenticationError:
+            self._clear_token()
+            raise
 
     def query_all(self, *, plan_scope: str = "all") -> list[UsageSnapshot]:
-        if plan_scope == "token_plan":
-            snap = self._query_token_plan()
-            if snap is None:
-                raise NoActivePlanError("未找到有效的百炼 Token Plan 订阅")
-            return [snap]
-        if plan_scope == "coding_plan":
-            snap = self._query_coding_plan()
-            if snap is None:
-                raise NoActivePlanError("未找到有效的百炼 Coding Plan 订阅")
-            return [snap]
-        if plan_scope != "all":
-            raise ConfigurationError(f"阿里云百炼不支持套餐范围：{plan_scope}")
-
-        snapshots: list[UsageSnapshot] = []
-        first_error: QueryError | None = None
         try:
-            token_snap = self._query_token_plan()
-            if token_snap is not None:
-                snapshots.append(token_snap)
-        except NoActivePlanError:
-            pass
-        except ProviderError as exc:
-            if _is_no_plan_provider_error(exc):
-                first_error = exc
-            else:
-                raise
-        except AuthenticationError as exc:
-            if _is_permission_denied_auth_error(exc):
-                first_error = exc
-            else:
-                raise
+            if plan_scope == "token_plan":
+                snap = self._query_token_plan()
+                if snap is None:
+                    raise NoActivePlanError("未找到有效的百炼 Token Plan 订阅")
+                return [snap]
+            if plan_scope == "coding_plan":
+                snap = self._query_coding_plan()
+                if snap is None:
+                    raise NoActivePlanError("未找到有效的百炼 Coding Plan 订阅")
+                return [snap]
+            if plan_scope != "all":
+                raise ConfigurationError(f"阿里云百炼不支持套餐范围：{plan_scope}")
 
-        try:
-            coding_snap = self._query_coding_plan()
-            if coding_snap is not None:
-                snapshots.append(coding_snap)
-        except NoActivePlanError:
-            pass
-        except ProviderError as exc:
-            if snapshots:
-                if not _is_no_plan_provider_error(exc):
-                    logger.warning("阿里云百炼 Coding Plan 查询失败（%s），仅保留已获取套餐", exc.message)
-            elif _is_no_plan_provider_error(exc):
-                if first_error is None:
-                    first_error = exc
-            else:
-                raise
-        except (AuthenticationError, TransientProviderError, NetworkError) as exc:
-            if snapshots:
-                logger.warning("阿里云百炼 Coding Plan 查询失败（%s），仅保留已获取套餐", exc.message)
-            elif isinstance(exc, AuthenticationError) and isinstance(first_error, AuthenticationError):
-                raise first_error from exc
-            else:
-                raise
-
-        if snapshots:
-            if isinstance(first_error, AuthenticationError):
-                logger.warning("阿里云百炼 Token Plan 鉴权受限（%s），仅保留已获取套餐", first_error.message)
-            return snapshots
-        if first_error is not None:
-            raise first_error
-        raise NoActivePlanError("未找到有效的百炼 Token Plan 或 Coding Plan 订阅")
+            return query_two_plans(
+                self._query_token_plan,
+                self._query_coding_plan,
+                is_no_plan_fn=_is_no_plan_provider_error,
+                is_perm_denied_fn=_is_permission_denied_auth_error,
+                logger=logger,
+                provider_label="阿里云百炼",
+                plan1_label="Token Plan",
+                plan2_label="Coding Plan",
+                no_plan_message="未找到有效的百炼 Token Plan 或 Coding Plan 订阅",
+            )
+        except AuthenticationError:
+            self._clear_token()
+            raise
 
     # ------------------------------------------------------------------
     # Transport
     # ------------------------------------------------------------------
+
+    def _clear_token(self) -> None:
+        self._token = None
+        self._token_fetched_at = None
 
     def _console_call(self, api: str, data: dict[str, Any]) -> dict[str, Any]:
         try:
             return self._gateway_call(api, data, self._ensure_token())
         except _TokenExpired:
             pass
+        except AuthenticationError as exc:
+            if not _is_permission_denied_auth_error(exc):
+                self._clear_token()
+            raise
         # The cached token was rejected. Mint a fresh one and retry exactly once.
-        self._token = None
+        self._clear_token()
         try:
             return self._gateway_call(api, data, self._ensure_token())
         except _TokenExpired as exc:
-            self._token = None
+            self._clear_token()
             raise AuthenticationError(
                 "阿里云百炼控制台会话无效，请检查 AK/SK 及其权限"
             ) from exc
+        except AuthenticationError as exc:
+            if not _is_permission_denied_auth_error(exc):
+                self._clear_token()
+            raise
 
     def _ensure_token(self) -> str:
-        if self._token is None:
+        now_mono = time.monotonic()
+        if (
+            self._token is None
+            or self._token_fetched_at is None
+            or (now_mono - self._token_fetched_at) >= TOKEN_TTL_SECONDS
+        ):
             self._token = self._fetch_token()
+            self._token_fetched_at = now_mono
         return self._token
 
     def _fetch_token(self) -> str:
@@ -274,10 +279,11 @@ class BailianClient:
         )
         headers = {**signed.headers, "Accept": "application/json"}
         response = self._request(signed.method, signed.url, headers, signed.body)
+        retry_after = parse_retry_after(getattr(response, "headers", None))
         body = self._decode_json(response, "阿里云百炼令牌接口")
         if not isinstance(body, dict):
             raise ParseError("令牌接口响应顶层必须是 JSON 对象")
-        _raise_for_pop_status(response.status_code, body)
+        _raise_for_pop_status(response.status_code, body, retry_after=retry_after)
         token = body.get("cliAccessToken")
         if not isinstance(token, str) or not token.strip():
             raise ParseError("令牌接口未返回有效的访问令牌")
@@ -305,6 +311,7 @@ class BailianClient:
         response = self._request("POST", url, headers, body)
         if response.status_code == 401:
             raise _TokenExpired("HTTP 401")
+        retry_after = parse_retry_after(getattr(response, "headers", None))
         envelope = self._decode_json(response, "阿里云百炼控制台网关")
         if not isinstance(envelope, dict):
             raise ParseError("控制台网关响应顶层必须是 JSON 对象")
@@ -324,27 +331,28 @@ class BailianClient:
             if category is AuthenticationError:
                 raise AuthenticationError(f"阿里云百炼鉴权失败：{detail}")
             if category is TransientProviderError:
-                raise TransientProviderError(f"阿里云百炼暂时不可用：{detail}")
+                raise TransientProviderError(
+                    f"阿里云百炼暂时不可用：{detail}", retry_after=retry_after
+                )
             raise ProviderError(f"控制台网关错误：{detail}")
-        _raise_for_http_status(response.status_code, "阿里云百炼控制台网关")
+        _raise_for_http_status(
+            response.status_code, "阿里云百炼控制台网关", retry_after=retry_after
+        )
         return unwrap_console_payload(envelope)
 
     def _request(
         self, method: str, url: str, headers: dict[str, str], body: bytes
     ) -> Any:
         _reject_unofficial_host(url)
-        try:
-            return self.session.request(
-                method=method,
-                url=url,
-                headers=headers,
-                data=body,
-                timeout=self.timeout,
-                verify=True,
-                allow_redirects=False,
-            )
-        except requests.RequestException as exc:
-            raise NetworkError("无法连接阿里云百炼，请检查网络或代理") from exc
+        return request_with_keepalive_retry(
+            self.session,
+            method=method,
+            url=url,
+            headers=headers,
+            data=body,
+            timeout=self.timeout,
+            error_message="无法连接阿里云百炼，请检查网络或代理",
+        )
 
     def _decode_json(self, response: Any, what: str) -> Any:
         return decode_json(
@@ -352,6 +360,7 @@ class BailianClient:
             service="阿里云百炼",
             what=what,
             auth_hint="AK/SK 鉴权失败，请检查凭据、权限和系统时间",
+            retry_after=parse_retry_after(getattr(response, "headers", None)),
         )
 
 
@@ -541,7 +550,9 @@ def _gateway_error(node: dict[str, Any]) -> tuple[str, str]:
     )
 
 
-def _raise_for_pop_status(status: int, body: dict[str, Any]) -> None:
+def _raise_for_pop_status(
+    status: int, body: dict[str, Any], *, retry_after: float | None = None
+) -> None:
     """Map an Alibaba POP error envelope onto this app's error categories."""
     if body.get("Success") is not False and 200 <= status < 300:
         return
@@ -552,19 +563,25 @@ def _raise_for_pop_status(status: int, body: dict[str, Any]) -> None:
     if category is AuthenticationError:
         raise AuthenticationError(f"AK/SK 鉴权失败：{detail}；请检查凭据、权限和系统时间")
     if category is TransientProviderError:
-        raise TransientProviderError(f"阿里云百炼暂时不可用：{detail}")
+        raise TransientProviderError(
+            f"阿里云百炼暂时不可用：{detail}", retry_after=retry_after
+        )
     if not 200 <= status < 300 or body.get("Success") is False:
         raise ProviderError(f"阿里云百炼接口错误：{detail}")
 
 
-def _raise_for_http_status(status: int, what: str) -> None:
+def _raise_for_http_status(
+    status: int, what: str, *, retry_after: float | None = None
+) -> None:
     if 200 <= status < 300:
         return
     category = classify_http_error(status)
     if category is AuthenticationError:
         raise AuthenticationError("AK/SK 鉴权失败，请检查凭据、权限和系统时间")
     if category is TransientProviderError:
-        raise TransientProviderError(f"{what}暂时不可用（HTTP {status}）")
+        raise TransientProviderError(
+            f"{what}暂时不可用（HTTP {status}）", retry_after=retry_after
+        )
     raise ProviderError(f"{what}请求失败（HTTP {status}）")
 
 

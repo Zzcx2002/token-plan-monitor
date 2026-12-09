@@ -107,12 +107,18 @@ def test_strict_layer_boundaries() -> None:
                 top = target.split(".")[0]
                 target_pkg = _subpackage(target) if target.startswith("token_plan_monitor.") else ""
                 if pkg in non_ui_pkgs or mod == "token_plan_monitor.runtime":
-                    if target_pkg in {"ui_tk", "macos"} or top in {"tkinter", "AppKit", "Quartz", "pystray"}:
+                    if target_pkg in {"ui_tk", "macos"} or top in {
+                        "tkinter", "AppKit", "Quartz", "pystray", "UserNotifications",
+                    }:
                         violations.append(f"{mod} -> {target}")
                     if top in {"Foundation", "objc"} and mod != "token_plan_monitor.core.macos_keychain":
                         violations.append(f"{mod} -> {target}")
+                    if top == "winreg" and mod != "token_plan_monitor.core.appearance":
+                        violations.append(f"{mod} -> {target}")
                 if pkg == "ui_tk":
-                    if target_pkg == "macos" or top in {"AppKit", "Foundation", "Quartz", "objc"}:
+                    if target_pkg == "macos" or top in {
+                        "AppKit", "Foundation", "Quartz", "objc", "UserNotifications",
+                    }:
                         violations.append(f"{mod} -> {target}")
                 if pkg == "macos":
                     if target_pkg == "ui_tk" or top in {"tkinter", "pystray", "winreg"}:
@@ -205,8 +211,10 @@ def test_no_undefined_globals_via_symtable() -> None:
         for child in tbl.get_children():
             walk_table(child, module_defs, rel)
 
-    for path in _all_source_files():
-        rel = path.relative_to(SRC_ROOT).as_posix()
+    repo_root = SRC_ROOT.parents[1]
+    targets = _all_source_files() + sorted((repo_root / "scripts").glob("*.py"))
+    for path in targets:
+        rel = path.relative_to(repo_root).as_posix()
         table = symtable.symtable(path.read_text(encoding="utf-8"), str(path), "exec")
         module_defs = {
             sym.get_name()

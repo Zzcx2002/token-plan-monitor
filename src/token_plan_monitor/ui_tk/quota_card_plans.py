@@ -1,7 +1,6 @@
 """Multi-plan and agent-strip Canvas drawing helpers for Windows QuotaCard."""
 from __future__ import annotations
 
-import tkinter as tk
 import tkinter.font as tkfont
 from datetime import UTC, datetime
 from typing import Any
@@ -9,7 +8,7 @@ from typing import Any
 from PIL import ImageTk
 
 from ..agent.presentation import AgentChip, agent_chips
-from ..core.appearance import CARD_BAR_HEIGHT, headroom_palette, headroom_threshold_color
+from ..core.appearance import headroom_palette, headroom_threshold_color
 from ..core.plan_presentation import multi_plan_summary_rows, plan_short_label
 from ..core.plan_profiles import MultiPlanViewState
 from ..core.presentation import display_remaining, headroom_for_reading, quota_display, window_label
@@ -430,7 +429,13 @@ def is_stacked_multi_mode(obj: Any) -> bool:
 
 
 def card_is_refreshing(obj: Any) -> bool:
-    """True when the active card surface (single plan or stacked multi-plan) is refreshing."""
+    """True when the active card surface (plan, stacked multi-plan, or metered) is refreshing."""
+    view_mode = getattr(obj, "view_mode", None) or getattr(obj, "_view_mode", "plan")
+    if view_mode == "metered":
+        metered = getattr(obj, "metered_state", None)
+        if metered is None:
+            metered = getattr(obj, "_metered_state", None)
+        return bool(metered is not None and metered.is_refreshing)
     if is_stacked_multi_mode(obj):
         multi = getattr(obj, "multi_state", None)
         if multi is None:
@@ -475,121 +480,3 @@ def sync_widget_min_height(widget: Any) -> None:
         x, y = widget._clamp_position(x, y, width, new_h)
         widget._size = (width, new_h)
         widget.window.geometry(f"{width}x{new_h}+{x}+{y}")
-
-
-def handle_widget_resize_cursor(widget: Any, event: tk.Event) -> None:
-    edge = widget._edge(event)
-    cursors = {
-        "n": "size_ns", "s": "size_ns", "e": "size_we", "w": "size_we",
-        "ne": "size_ne_sw", "sw": "size_ne_sw", "nw": "size_nw_se", "se": "size_nw_se",
-    }
-    if edge:
-        for setter, arg in (("set_refresh_hovered", False), ("set_mode_hovered", None), ("set_plan_nav_hovered", 0), ("set_plan_row_hovered", None)):
-            if hasattr(widget.card, setter):
-                getattr(widget.card, setter)(arg)
-        event.widget.configure(cursor=cursors[edge])
-        return
-    if getattr(event, "widget", None) is widget.card:
-        ref_hit = widget.card.refresh_hit(event.x, event.y)
-        hit_mode = widget.card.mode_hit(event.x, event.y)
-        nav_hit = widget.card.plan_nav_hit(event.x, event.y) if hasattr(widget.card, "plan_nav_hit") else 0
-        row_hit = widget.card.plan_row_hit(event.x, event.y) if hasattr(widget.card, "plan_row_hit") else None
-        if hasattr(widget.card, "set_refresh_hovered"):
-            widget.card.set_refresh_hovered(ref_hit)
-        elif ref_hit != widget.card._refresh_hovered:
-            widget.card._refresh_hovered = ref_hit
-            widget.card.draw()
-        if hasattr(widget.card, "set_mode_hovered"):
-            widget.card.set_mode_hovered(hit_mode)
-        if hasattr(widget.card, "set_plan_nav_hovered"):
-            widget.card.set_plan_nav_hovered(nav_hit)
-        if hasattr(widget.card, "set_plan_row_hovered"):
-            widget.card.set_plan_row_hovered(row_hit)
-        event.widget.configure(cursor="hand2" if (ref_hit or hit_mode is not None or nav_hit != 0 or row_hit is not None) else "")
-        return
-    event.widget.configure(cursor="")
-
-
-def handle_widget_press(widget: Any, event: tk.Event) -> None:
-    widget._cancel_hover()
-    widget._stop_glide()
-    if getattr(event, "widget", None) is widget.card:
-        if widget.card.refresh_hit(event.x, event.y):
-            widget._refresh_press = True
-            if hasattr(widget.card, "set_refresh_pressed"):
-                widget.card.set_refresh_pressed(True)
-            return
-        hit_mode = widget.card.mode_hit(event.x, event.y)
-        if hit_mode is not None:
-            widget._mode_press = hit_mode
-            if hasattr(widget.card, "set_mode_pressed"):
-                widget.card.set_mode_pressed(hit_mode)
-            return
-        nav_hit = widget.card.plan_nav_hit(event.x, event.y) if hasattr(widget.card, "plan_nav_hit") else 0
-        if nav_hit != 0:
-            widget._plan_nav_press = nav_hit
-            return
-        widget._plan_row_press = widget.card.plan_row_hit(event.x, event.y) if hasattr(widget.card, "plan_row_hit") else None
-    else:
-        widget._plan_row_press = None
-    widget._refresh_press = False
-    widget._mode_press = None
-    widget._plan_nav_press = 0
-    edge = widget._edge(event)
-    if edge:
-        widget._resize_press = (
-            edge, event.x_root, event.y_root, widget.window.winfo_x(),
-            widget.window.winfo_y(), widget.window.winfo_width(), widget.window.winfo_height(),
-        )
-        return
-    widget._press = (event.x_root, event.y_root, widget.window.winfo_x(), widget.window.winfo_y())
-    widget._dragged = False
-
-
-def handle_widget_drag(widget: Any, event: tk.Event) -> None:
-    if getattr(widget, "_refresh_press", False):
-        inside = widget.card.refresh_hit(event.x, event.y)
-        if hasattr(widget.card, "set_refresh_pressed"):
-            widget.card.set_refresh_pressed(inside)
-        if hasattr(widget.card, "set_refresh_hovered"):
-            widget.card.set_refresh_hovered(inside)
-        if hasattr(widget.card, "configure"):
-            try:
-                widget.card.configure(cursor="hand2" if inside else "")
-            except tk.TclError:
-                pass
-        return
-    if widget._mode_press is not None:
-        inside = widget.card.mode_hit(event.x, event.y) == widget._mode_press
-        target = widget._mode_press if inside else None
-        if hasattr(widget.card, "set_mode_pressed"):
-            widget.card.set_mode_pressed(target)
-        if hasattr(widget.card, "set_mode_hovered"):
-            widget.card.set_mode_hovered(target)
-        if hasattr(widget.card, "configure"):
-            try:
-                widget.card.configure(cursor="hand2" if inside else "")
-            except tk.TclError:
-                pass
-        return
-    if widget._resize_press is not None:
-        edge, sx, sy, x, y, w, h = widget._resize_press
-        dx, dy = event.x_root - sx, event.y_root - sy
-        left, top, right, bottom = widget._work_area(x, y, w, h)
-        scale = dpi_scale(widget.window)
-        minw, minh = (round(n * scale) for n in widget.geometry.minimum)
-        nw = min(max(minw, w + dx if "e" in edge else w - dx if "w" in edge else w), right - left)
-        nh = min(max(minh, h + dy if "s" in edge else h - dy if "n" in edge else h), bottom - top)
-        nx = x + w - nw if "w" in edge else x
-        ny = y + h - nh if "n" in edge else y
-        nx, ny = widget._clamp_position(nx, ny, nw, nh)
-        widget.window.geometry(f"{nw}x{nh}+{nx}+{ny}")
-        return
-    if widget._press is None:
-        return
-    start_x, start_y, window_x, window_y = widget._press
-    dx, dy = event.x_root - start_x, event.y_root - start_y
-    if not widget._dragged and max(abs(dx), abs(dy)) < widget.DRAG_THRESHOLD:
-        return
-    widget._dragged = True
-    widget.window.geometry(f"+{window_x + dx}+{window_y + dy}")

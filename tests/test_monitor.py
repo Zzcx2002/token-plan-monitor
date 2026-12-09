@@ -758,6 +758,7 @@ def test_history_is_seeded_at_startup_before_the_first_refresh(tmp_path):
     monitor = UsageMonitor(storage, client_factory=lambda *_: BlockingClient())
     try:
         monitor.start()
+        wait_for(lambda: monitor.get_state().status == "ok")
         state = monitor.get_state()
         # Cached snapshot + seeded history: the history window has data at
         # revision 0, without waiting for the blocked first refresh.
@@ -785,7 +786,7 @@ def test_unconfigured_startup_carries_no_history(tmp_path):
     )
     try:
         monitor.start()
-        assert monitor.get_state().status == "unconfigured"
+        wait_for(lambda: monitor.get_state().status == "unconfigured")
         assert monitor.get_state().history == ()
     finally:
         monitor.stop()
@@ -858,7 +859,7 @@ def test_alert_threshold_reaches_every_view_state(tmp_path):
     try:
         monitor.start()
         # The startup state already carries the persisted threshold.
-        assert monitor.get_state().alert_threshold_percent == 30
+        wait_for(lambda: monitor.get_state().alert_threshold_percent == 30)
         wait_for(lambda: monitor.get_state().status == "ok")
         assert monitor.get_state().alert_threshold_percent == 30
         # A settings change updates the threshold immediately, before the
@@ -1187,7 +1188,7 @@ def test_update_configuration_and_save_snapshot_no_deadlock(tmp_path):
 
     monitor = UsageMonitor(
         storage,
-        client_factory=lambda _s, _c: FakeClient([snap]),
+        client_factory=lambda _s, _c: StaticClient(snap),
         clock=lambda: now,
     )
     errors: list[BaseException] = []
@@ -1269,3 +1270,69 @@ def test_metered_monitor_run_survives_poll_exception_and_publish_race(tmp_path):
     mm._wake.set()
     mm._run()
     assert calls["count"] == 2
+
+
+def test_request_refresh_ignores_unknown_target_and_transient_backoff(tmp_path):
+    from token_plan_monitor.core.models import TransientProviderError
+
+    storage = configured_storage(tmp_path)
+    calls = []
+
+    class TransientClient:
+        def query(self):
+            calls.append(1)
+            if len(calls) == 1:
+                raise TransientProviderError("rate limited", retry_after=120.0)
+            return snapshot()
+
+    monitor = UsageMonitor(storage, client_factory=lambda *_: TransientClient())
+    try:
+        monitor.start()
+        wait_for(lambda: len(calls) == 1 and monitor.get_state().status == "error")
+        slot = next(iter(monitor._slots.values()))
+        assert slot.consecutive_transient_failures == 1
+        assert slot.next_run is not None
+        # Unknown target_id must not trigger refresh on an unrelated configured slot.
+        monitor.request_refresh("nonexistent_account")
+        assert slot.pending is False
+        # Manual refresh succeeds and resets backoff counter.
+        monitor.request_refresh()
+        wait_for(lambda: monitor.get_state().status == "ok")
+        assert slot.consecutive_transient_failures == 0
+    finally:
+        monitor.stop()
+
+
+
+def test_startup_hydration_preserves_pre_hydration_mutations_and_pending_refresh(tmp_path, monkeypatch):
+    storage = configured_storage(tmp_path)
+    gate = threading.Event()
+    real_load_creds = storage.load_credentials
+
+    def slow_load_creds(*args, **kwargs):
+        gate.wait(2.0)
+        return real_load_creds(*args, **kwargs)
+
+    monkeypatch.setattr(storage, "load_credentials", slow_load_creds)
+    calls = []
+
+    class QuickClient:
+        def query(self):
+            calls.append(1)
+            return snapshot()
+
+    mon = UsageMonitor(storage, client_factory=lambda *_: QuickClient())
+    try:
+        mon.start()
+        # Mutators called immediately after start() (before hydration finishes) must NOT wipe config!
+        mon.set_overview_mode("all")
+        mon.request_refresh()
+        assert storage.load_settings().overview_mode == "all"
+        assert storage.load_settings().provider == "volcengine"
+        gate.set()
+        wait_for(lambda: mon._hydrated.is_set() and len(calls) >= 1 and mon.get_state().status == "ok")
+        assert mon.get_multi_state().overview_mode == "all"
+        assert mon.get_state().revision >= 1
+    finally:
+        gate.set()
+        mon.stop()

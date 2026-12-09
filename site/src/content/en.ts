@@ -17,9 +17,9 @@ export const en = {
   hero: {
     eyebrow: 'Open source · Local first',
     titleLines: ['Know what’s left,', 'at a glance.'],
-    description: 'Keep the 5-hour, weekly, and monthly remaining capacity for Volcengine Ark and Alibaba Cloud Model Studio in your Windows tray or macOS menu bar.',
-    primaryCta: 'Download for macOS', secondaryCta: 'View on GitHub',
-    requirement: '{version} · macOS 14+ · Apple Silicon',
+    description: 'Monitor multi-plan quotas (Volcengine Ark, Alibaba Cloud Model Studio, and local Antigravity 2.0), metered API dual-track usage, and Agent Island subagent activity from your Windows tray or macOS menu bar.',
+    primaryCta: 'Download', secondaryCta: 'View on GitHub',
+    requirement: 'macOS 14+ (Apple Silicon) · Windows 10 / 11 (64-bit) · {version}',
     uiNote: 'The app interface is currently Chinese-only. The preview shows the actual Chinese UI.',
     previewCaption: 'Product UI preview · Sample data',
     previewAria: 'Desktop card showing sample remaining percentages for three Volcengine Ark quota windows',
@@ -34,13 +34,13 @@ export const en = {
     lowest: '最低', updated: '更新于 23:12', refresh: '刷新',
   },
   facts: [
-    { value: '2', label: 'providers' },
+    { value: '3', label: 'tracking pillars (Plans / Metered / Agents)' },
     { value: '3', label: 'quota windows' },
     { value: '0', label: 'telemetry or usage uploads' },
   ],
   providers: {
-    eyebrow: 'Supported plans', title: 'The plans you use, together.',
-    description: 'A deliberately focused set of providers and plans. Accuracy matters more than a long compatibility list.',
+    eyebrow: 'Supported plans', title: 'Multi-plan quotas and local tracking, together.',
+    description: 'Supports Volcengine Ark, Alibaba Cloud Model Studio multi-plan setups, local Antigravity 2.0 quota tracking, metered API dual-track monitoring, and Agent Island activity.',
     items: [
       {
         mark: '火', name: 'Volcengine Ark', plans: 'Agent Plan · Coding Plan', detail: 'See 5-hour, weekly, and monthly windows, plus AFP or quota units when the API reports them.',
@@ -80,8 +80,8 @@ export const en = {
     eyebrow: 'Core features', title: 'Less interruption. More certainty.',
     description: 'It stays out of your workflow until you need a clear view of capacity or what comes next.',
     items: [
-      { icon: 'gauge', title: 'Capacity at a glance', description: 'Remaining percentages, progress, and reset times in the menu bar, tray, and desktop card. Refreshes every 15 minutes by default.' },
-      { icon: 'bell', title: 'A warning before it runs out', description: 'Local history powers consumption-rate and exhaustion estimates. Get a system alert below your threshold, re-armed after a reset.' },
+      { icon: 'gauge', title: 'Multi-plan & metered dual-track', description: 'Track Volcengine Ark, Model Studio, and Antigravity 2.0 plans together, plus metered APIs via local proxy metering and log/billing reconciliation.' },
+      { icon: 'bell', title: 'Agent Island & early alerts', description: 'Surface local AI Agent and subagent activity in real time, and get system notifications before a quota window runs out.' },
       { icon: 'code', title: 'A simpler Claude Code setup', description: 'Merge provider and model settings into your local config after an itemized confirmation, with a timestamped backup.' },
     ],
   },
@@ -94,11 +94,11 @@ export const en = {
   },
   privacy: {
     eyebrow: 'Privacy and honest data', title: 'Real data. Kept on your machine.',
-    description: 'Your usage does not need to become data in another cloud account. The app only contacts fixed official HTTPS endpoints and never uploads usage data to third parties.',
+    description: 'Your usage does not need to become data in another cloud account. The app only contacts official HTTPS endpoints (Volcengine Ark, Alibaba Cloud Model Studio, DeepSeek, Xiaomi MiMo), user-configured OpenAI-compatible HTTPS endpoints, and local 127.0.0.1 loopback ports, never uploading usage data.',
     items: [
-      { icon: 'shield', title: 'No telemetry or uploads', description: 'No account, third-party analytics, or cloud sync. Failed queries retain and clearly mark the last successful data as stale.' },
+      { icon: 'shield', title: 'No telemetry, strict boundaries', description: 'Only official HTTPS endpoints (Volcengine Ark, Model Studio, DeepSeek, Xiaomi MiMo, and user-configured OpenAI-compatible endpoints) and local 127.0.0.1 (Antigravity & metered proxy). Never reads Google OAuth credentials or calls cloudcode-pa.googleapis.com.' },
       { icon: 'key', title: 'OS credential storage', description: 'Control-plane credentials stay in macOS Keychain or Windows Credential Manager, never in usage history.' },
-      { icon: 'database', title: 'No invented token counts', description: 'AFP and quota units are never converted into tokens. If the API returns only a percentage, that is all you see.' },
+      { icon: 'database', title: 'No invented token counts', description: 'AFP and quota units are never converted into tokens; local log/proxy parsers read token counts only and never store prompts or code.' },
     ],
     honesty: 'History stays on your machine for up to 90 days by default. Every trend and exhaustion time is explicitly an estimate based on local records.',
     caveat: 'One exception: the optional Claude Code hookup writes an inference key in plaintext to a local config file after itemized confirmation, protected by file permissions or ACLs.',
@@ -126,8 +126,8 @@ export const en = {
   },
   closing: {
     title: 'Keep capacity visible. Code with fewer surprises.',
-    description: 'One small utility, three time windows, and fewer unexpected interruptions.',
-    cta: 'Download for macOS', secondary: 'Explore the source on GitHub',
+    description: 'Multi-plan quotas, metered dual-track, and local Agent activity in one place.',
+    cta: 'Download', secondary: 'Explore the source on GitHub',
   },
   footer: {
     tagline: 'A quiet plan-quota utility for your menu bar and system tray.',

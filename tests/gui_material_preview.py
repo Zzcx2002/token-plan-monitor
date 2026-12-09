@@ -16,7 +16,7 @@ from token_plan_monitor.ui_tk.ui import MonitorUI
 
 
 def render(mode):
-    with tempfile.TemporaryDirectory(dir=ARTIFACTS) as directory:
+    with tempfile.TemporaryDirectory() as directory:
         storage=Storage(Path(directory),EmptyKeyring())
         storage.save_appearance(AppearancePreferences(mode))
         monitor=FakeMonitor()

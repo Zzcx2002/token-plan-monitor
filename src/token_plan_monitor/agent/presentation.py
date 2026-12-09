@@ -47,6 +47,18 @@ class AgentTreeGroup:
     subagents: tuple[AgentSession, ...]
     effective_phase: str
 
+    @property
+    def has_waiting_subagent(self) -> bool:
+        return any(sub.phase == "waiting_approval" for sub in self.subagents)
+
+    def display_phase(self, *, collapsed: bool = False) -> str:
+        """Return effective display phase, promoting waiting subagents when collapsed."""
+        if collapsed and self.has_waiting_subagent:
+            return "waiting_approval"
+        if collapsed and self.parent is not None:
+            return self.effective_phase
+        return self.parent.phase if self.parent is not None else self.effective_phase
+
 
 @dataclass(frozen=True)
 class IslandHeadlineInfo:
@@ -59,6 +71,25 @@ class IslandHeadlineInfo:
     subagent_count: int = 0
     lead_is_subagent: bool = False
     lead_subagent_type: str = ""
+    lead_started_at: datetime | None = None
+
+
+@dataclass(frozen=True)
+class IslandRowViewModel:
+    """Typed, pre-formatted row view model for expanded Agent Island rows."""
+
+    kind: str  # "parent" | "sub" | "orphan"
+    group: AgentTreeGroup
+    session: AgentSession
+    has_next_sibling: bool
+    title: str
+    phase: str
+    phase_label: str
+    tone_role: str
+    detail: str
+    elapsed: str
+    started_at: datetime | None
+    is_subagent: bool
 
 
 @dataclass(frozen=True)
@@ -150,7 +181,9 @@ def group_agent_sessions(
                         break
         if matched is None:
             same_agent_mains = mains_by_agent.get(sub.agent_id, ())
-            if len(same_agent_mains) == 1:
+            if len(same_agent_mains) == 1 and (
+                not parent_sid or same_agent_mains[0].source in ("process", "process_active")
+            ):
                 matched = same_agent_mains[0]
         if matched is not None:
             children_by_main_key[matched.session_key].append(sub)
@@ -373,6 +406,7 @@ def island_headline_info(
             subagent_count=total_subagents,
             lead_is_subagent=True,
             lead_subagent_type=role,
+            lead_started_at=sub.started_at,
         )
 
     parent = lead_group.parent
@@ -388,6 +422,7 @@ def island_headline_info(
             subagent_count=total_subagents,
             lead_is_subagent=True,
             lead_subagent_type=role,
+            lead_started_at=waiting_sub.started_at,
         )
 
     running_sub = next((s for s in lead_group.subagents if s.phase == "running"), None)
@@ -402,6 +437,7 @@ def island_headline_info(
             subagent_count=total_subagents,
             lead_is_subagent=True,
             lead_subagent_type=role,
+            lead_started_at=running_sub.started_at,
         )
 
     phase_text = PHASE_LABELS.get(parent.phase, parent.phase)
@@ -414,6 +450,7 @@ def island_headline_info(
         subagent_count=total_subagents,
         lead_is_subagent=False,
         lead_subagent_type="",
+        lead_started_at=parent.started_at,
     )
 
 
@@ -601,3 +638,51 @@ def plan_island_rows(groups, max_rows: int = 6):
 
     total_sessions = sum((1 if g.parent is not None else 0) + len(g.subagents) for g in groups)
     return rows, max(0, total_sessions - len(rows))
+
+
+def plan_island_row_models(
+    groups,
+    max_rows: int = 6,
+    *,
+    now: datetime | None = None,
+) -> tuple[list[IslandRowViewModel], int]:
+    """Build typed ``IslandRowViewModel`` entries for expanded island rendering."""
+    raw_rows, hidden = plan_island_rows(groups, max_rows=max_rows)
+    models: list[IslandRowViewModel] = []
+    for kind, grp, session, has_next in raw_rows:
+        phase = session.phase
+        phase_label = PHASE_LABELS.get(phase, phase)
+        tone_role = PHASE_TONE_ROLES.get(phase, "muted")
+        detail = session.detail or ""
+        prefix = f"{phase_label} · "
+        if detail.startswith(prefix):
+            detail = detail[len(prefix):]
+        is_sub = kind in ("sub", "orphan") or session.is_subagent
+        if kind == "sub":
+            title = subagent_display_role(session)
+        elif kind == "orphan":
+            title = f"{agent_display_label(session.agent_id, short=True)} · {subagent_display_role(session)}"
+        else:
+            title = agent_display_label(session.agent_id, short=True)
+        elapsed = (
+            format_elapsed(session.started_at, now)
+            if phase in ("running", "waiting_approval")
+            else ""
+        )
+        models.append(
+            IslandRowViewModel(
+                kind=kind,
+                group=grp,
+                session=session,
+                has_next_sibling=has_next,
+                title=title,
+                phase=phase,
+                phase_label=phase_label,
+                tone_role=tone_role,
+                detail=detail,
+                elapsed=elapsed,
+                started_at=session.started_at,
+                is_subagent=is_sub,
+            )
+        )
+    return models, hidden

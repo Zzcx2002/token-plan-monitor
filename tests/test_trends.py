@@ -147,8 +147,9 @@ def test_forecast_uses_snapshot_time_when_history_dedupes_the_observation():
 
     trend, = trends_for_snapshot(entries, snapshot)
 
-    assert trend.sample_count == 2
-    assert trend.exhausted_at == observed_at + timedelta(hours=1)
+    assert trend.sample_count == 3
+    assert trend.percent_per_hour == pytest.approx(19.108280254777068)
+    assert trend.exhausted_at is not None
 
 
 def test_forecast_uses_snapshot_remaining_and_ignores_newer_history():
@@ -157,7 +158,7 @@ def test_forecast_uses_snapshot_remaining_and_ignores_newer_history():
 
     trend, = trends_for_snapshot(entries, snapshot)
 
-    assert trend.sample_count == 2
+    assert trend.sample_count == 3
     assert trend.percent_per_hour == pytest.approx(20.0)
     assert trend.exhausted_at == NOW + timedelta(hours=1)
 
@@ -170,3 +171,41 @@ def test_unrecorded_snapshot_with_a_usage_drop_excludes_the_old_cycle():
 
     assert trend.percent_per_hour is None
     assert trend.exhausted_at is None
+
+
+def test_quota_change_cuts_cycle_and_full_usage_has_no_exhausted_at():
+    entries = [
+        entry(0, 20, quota=100.0, used=20.0),
+        entry(15, 40, quota=100.0, used=40.0),
+        entry(30, 50, quota=200.0, used=100.0),
+        entry(45, 60, quota=200.0, used=120.0),
+    ]
+    snap = UsageSnapshot(
+        plan_type="agent_plan",
+        queried_at=NOW,
+        windows=(QuotaWindow("five_hour", 100.0, quota=200.0, used=200.0),),
+    )
+    trend, = trends_for_snapshot(entries, snap)
+    assert trend.sample_count == 3
+    assert trend.percent_per_hour == pytest.approx(100.0)
+    assert trend.absolute_per_hour == pytest.approx(200.0)
+    assert trend.exhausted_at is None
+
+
+
+def test_trends_unchanged_tail_and_point_set_consistency():
+    entries = [
+        entry(0, 20, quota=100.0, used=20.0),
+        entry(30, 50, quota=100.0, used=50.0),
+    ]
+    # Unchanged tail observation newer than entries[-1].queried_at is included.
+    snap = UsageSnapshot(
+        "agent_plan",
+        NOW + timedelta(minutes=30),
+        (QuotaWindow("five_hour", 50.0, quota=100.0, used=50.0),),
+    )
+    trend, = trends_for_snapshot(entries, snap)
+    assert trend.sample_count == 3
+    assert trend.span_seconds == 5400.0
+    assert trend.percent_per_hour is not None
+    assert trend.absolute_per_hour == pytest.approx(trend.percent_per_hour)

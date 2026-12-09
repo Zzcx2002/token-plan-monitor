@@ -147,7 +147,7 @@ def _pick_budget_progress(accounts: Sequence[MeteredAccountState]) -> tuple[floa
         if not acct.config.enabled:
             continue
         budget = acct.config.monthly_budget
-        if budget is not None and budget > ZERO:
+        if budget is not None and budget > ZERO and acct.display_currency == acct.config.currency:
             ratio = float(acct.month_cost / budget)
             ratios.append((ratio, f"月预算 {ratio * 100:.0f}%"))
     if not ratios:
@@ -168,7 +168,7 @@ def _lowest_balance_column(accounts: Sequence[MeteredAccountState]) -> MeteredCa
         avail = bal.effective_available
         if avail is not None:
             thresh = acct.config.balance_alert_threshold
-            low = thresh is not None and avail < thresh
+            low = thresh is not None and bal.currency == acct.config.currency and avail < thresh
             tone = "error" if avail <= ZERO else ("warning" if low else "ok")
             candidates.append((avail, acct.config.label, bal.currency, tone, low))
         elif bal.points:
@@ -250,7 +250,7 @@ def metered_card_view_model(state: MeteredViewState) -> MeteredCardViewModel:
     )
     col3 = _lowest_balance_column(enabled_accounts)
 
-    has_error = any(a.status == "error" for a in enabled_accounts)
+    has_error = any(a.status in ("error", "stale") for a in enabled_accounts)
     has_low = col3.tone in ("warning", "error")
     if not enabled_accounts:
         badge, b_tone = "未配置", "neutral"
@@ -377,6 +377,8 @@ def metered_details_view_model(state: MeteredViewState) -> MeteredDetailsViewMod
             "reconciled": "官方+估算",
             "estimated": "实时估算",
         }.get(acct.month_status, "实时估算")
+        if acct.bills_truncated:
+            source_badge = f"{source_badge} · 账单截断"
 
         status_label, status_tone = _account_status_badge(acct)
         cache_ratio = acct.month_usage.cache_hit_ratio
@@ -438,7 +440,7 @@ def _account_status_badge(acct: MeteredAccountState) -> tuple[str, str]:
     if avail is not None:
         if avail <= ZERO:
             return "余额耗尽", "error"
-        if thresh is not None and avail < thresh:
+        if thresh is not None and bal is not None and bal.currency == acct.config.currency and avail < thresh:
             return "余额偏低", "warning"
     return "正常", "ok"
 

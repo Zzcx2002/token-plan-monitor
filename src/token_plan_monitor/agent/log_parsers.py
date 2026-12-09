@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from .activity import sanitize_detail
+from .models import sanitize_detail, sanitize_id
 
 _CLAUDE_IGNORED_TYPES = frozenset((
     "ai-title",
@@ -114,10 +114,10 @@ def extract_claude_tail_lineage(records: list[dict[str, Any]]) -> tuple[bool, st
         if not is_sidechain and obj.get("isSidechain") is True:
             is_sidechain = True
         if agent_id is None and isinstance(obj.get("agentId"), str) and obj.get("agentId", "").strip():
-            agent_id = sanitize_detail(obj["agentId"], max_length=64) or None
+            agent_id = sanitize_id(obj["agentId"], max_length=64) or None
             is_sidechain = True
         if parent_sid is None and isinstance(obj.get("sessionId"), str) and obj.get("sessionId", "").strip():
-            parent_sid = sanitize_detail(obj["sessionId"], max_length=64) or None
+            parent_sid = sanitize_id(obj["sessionId"], max_length=64) or None
         if is_sidechain and agent_id and parent_sid:
             break
     return is_sidechain, parent_sid, agent_id
@@ -326,16 +326,16 @@ def parse_codex_head_meta(records: list[dict[str, Any]], fallback_stem: str) -> 
         payload = obj.get("payload")
         if not isinstance(payload, dict):
             break
-        canonical_sid = sanitize_detail(payload.get("id", ""), max_length=48) or None
+        canonical_sid = sanitize_id(payload.get("id", ""), max_length=64) or None
         source = payload.get("source")
-        forked_from = sanitize_detail(payload.get("forked_from_id", ""), max_length=64) or None
+        forked_from = sanitize_id(payload.get("forked_from_id", ""), max_length=64) or None
         if isinstance(source, dict) and "subagent" in source:
             sub_val = source.get("subagent")
             spawn = sub_val.get("thread_spawn") if isinstance(sub_val, dict) else None
             parent_sid = None
             sub_type = ""
             if isinstance(spawn, dict):
-                parent_sid = sanitize_detail(spawn.get("parent_thread_id", ""), max_length=64) or None
+                parent_sid = sanitize_id(spawn.get("parent_thread_id", ""), max_length=64) or None
                 sub_type = sanitize_detail(
                     spawn.get("agent_role") or spawn.get("agent_nickname") or "",
                     max_length=28,
@@ -389,7 +389,7 @@ def parse_antigravity_head_meta(records: list[dict[str, Any]], conv_id: str) -> 
         for pkey in ("parent_conversation_id", "parent_session_id", "parentConversationId"):
             val = obj.get(pkey)
             if isinstance(val, str) and val.strip():
-                parent_sid = sanitize_detail(val, max_length=64) or None
+                parent_sid = sanitize_id(val, max_length=64) or None
                 is_sub = True
                 explicit_parent = True
         for tkey in ("subagent_type", "subagentType", "role"):
@@ -408,7 +408,7 @@ def parse_antigravity_head_meta(records: list[dict[str, Any]], conv_id: str) -> 
             if isinstance(content, str):
                 match = _AGY_SYSTEM_SENDER_RE.search(content)
                 if match:
-                    cand_sender = sanitize_detail(match.group(1), max_length=64) or None
+                    cand_sender = sanitize_id(match.group(1), max_length=64) or None
                     if cand_sender and cand_sender != conv_id:
                         msg_sender = cand_sender
     if not has_explicit_user and msg_sender:
@@ -455,26 +455,40 @@ def _extract_created_subagent(raw_text: str) -> tuple[str, str]:
         if isinstance(payload, dict):
             raw_cid = payload.get("conversationId") or payload.get("conversation_id")
             if isinstance(raw_cid, str) and _AGY_CONV_ID_RE.fullmatch(raw_cid.strip()):
-                sub_conv = sanitize_detail(raw_cid, max_length=64)
+                sub_conv = sanitize_id(raw_cid, max_length=64)
             raw_role = payload.get("role") or payload.get("Role")
             if isinstance(raw_role, str) and raw_role.strip().lower() not in _GENERIC_CHAT_ROLES:
                 json_role = sanitize_detail(raw_role, max_length=28)
     if not sub_conv:
         match = _AGY_CREATED_SUBAGENT_RE.search(raw_text, max(0, header_match.end() - 32))
         if match:
-            sub_conv = sanitize_detail(match.group(1), max_length=64)
+            sub_conv = sanitize_id(match.group(1), max_length=64)
     return sub_conv, json_role
 
 
-def parse_antigravity_subagent_links(
+_AGY_MENTION_ID_RE = re.compile(
+    r"\b(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|conv-[A-Za-z0-9._-]+)\b"
+)
+
+
+def parse_antigravity_tail(
     raw_tail: bytes,
     *,
     skip_first_partial: bool,
-) -> tuple[tuple[tuple[int, str], ...], dict[str, str]]:
+) -> tuple[
+    list[dict[str, Any]],
+    tuple[tuple[int, str], ...],
+    dict[str, str],
+    dict[str, int],
+]:
+    """Single-pass decode of Antigravity tail JSONL returning records, invocations, links, and conv mentions."""
+    records: list[dict[str, Any]] = []
     invocations: list[tuple[int, str]] = []
     explicit_links: dict[str, str] = {}
+    mentioned_convs: dict[str, int] = {}
     if not raw_tail:
-        return (), {}
+        return records, (), explicit_links, mentioned_convs
+
     offset = 0
     lines = raw_tail.splitlines(keepends=True)
     if skip_first_partial and len(lines) > 1:
@@ -488,12 +502,16 @@ def parse_antigravity_subagent_links(
         offset = line_end
         if not stripped:
             continue
+        decoded_line = stripped.decode("utf-8", errors="replace")
+        for m in _AGY_MENTION_ID_RE.finditer(decoded_line):
+            mentioned_convs.setdefault(m.group(0), line_end)
         try:
-            obj = json.loads(stripped.decode("utf-8", errors="replace"))
-        except (ValueError, UnicodeError):
+            obj = json.loads(decoded_line)
+        except ValueError:
             continue
         if not isinstance(obj, dict):
             continue
+        records.append(obj)
         rec_type = str(obj.get("type") or "").strip()
         if rec_type == "PLANNER_RESPONSE":
             turn_invocations: list[tuple[str | None, str]] = []
@@ -547,7 +565,18 @@ def parse_antigravity_subagent_links(
                         if cid:
                             pending_by_id.pop(cid, None)
                     explicit_links[sub_conv] = role_hint or explicit_links.get(sub_conv, "")
-    return tuple(invocations), explicit_links
+    return records, tuple(invocations), explicit_links, mentioned_convs
+
+
+def parse_antigravity_subagent_links(
+    raw_tail: bytes,
+    *,
+    skip_first_partial: bool,
+) -> tuple[tuple[tuple[int, str], ...], dict[str, str]]:
+    _, invocations, explicit_links, _ = parse_antigravity_tail(
+        raw_tail, skip_first_partial=skip_first_partial
+    )
+    return invocations, explicit_links
 
 
 def parse_antigravity_invocations(

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import ctypes
-import gc
 import queue
 import sys
 import tkinter as tk
@@ -44,7 +43,12 @@ from token_plan_monitor.ui_tk.tk_icons import (
     radio_indicator_image,
     toggle_switch_image,
 )
-from token_plan_monitor.ui_tk.ui_tray import TrayController, _CustomMenuTrayIcon
+
+try:
+    from token_plan_monitor.ui_tk.ui_tray import TrayController, _CustomMenuTrayIcon
+except ModuleNotFoundError:  # pragma: no cover - non-Windows / headless CI without pystray
+    TrayController = None  # type: ignore[assignment]
+    _CustomMenuTrayIcon = None  # type: ignore[assignment]
 from token_plan_monitor.ui_tk.win32_display import native_handle
 
 _GWL_EXSTYLE = -20
@@ -52,21 +56,13 @@ _WS_EX_TOOLWINDOW = 0x00000080
 _WS_EX_APPWINDOW = 0x00040000
 
 
-@pytest.fixture(scope="module")
-def tk_root():
-    root = tk.Tk()
-    root.withdraw()
-    yield root
+@pytest.fixture(autouse=True)
+def _close_floating_menu():
+    yield
     try:
         FloatingMenu.close_active()
     except Exception:
         pass
-    gc.collect()
-    try:
-        root.destroy()
-    except tk.TclError:
-        pass
-    gc.collect()
 
 
 def _sample_state() -> MonitorViewState:
@@ -295,7 +291,8 @@ def test_card_hover_preview_all_modes_themes_and_toolwindow(tk_root: tk.Tk):
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows Tk GUI")
-def test_floating_menu_header_toggles_keyboard_deferred_and_singleton(tk_root: tk.Tk):
+def test_floating_menu_header_toggles_keyboard_deferred_and_singleton(tk_root: tk.Tk, monkeypatch):
+    monkeypatch.setattr(FloatingMenu, "_start_dismiss_watcher", lambda self: None)
     root = tk_root
     called: list[str] = []
     try:
@@ -363,6 +360,8 @@ def test_tray_custom_right_click_routes_to_floating_menu(tk_root: tk.Tk, monkeyp
     captured_clicks: list[tuple[int, int]] = []
     try:
         # 1. Verify _CustomMenuTrayIcon intercepts WM_RBUTTONUP with nonzero hwnd and handles GetCursorPos fallback
+        if _CustomMenuTrayIcon is None or TrayController is None:
+            pytest.skip("pystray is required for tray controller tests")
         native_calls: list[tuple[object, object]] = []
         monkeypatch.setattr(
             _CustomMenuTrayIcon.__mro__[1],

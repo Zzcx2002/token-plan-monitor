@@ -118,8 +118,15 @@ class ClaudeSettingsController(UiController):
         y += T.SEAM_HEIGHT + T.ROW_GAP
         key_views = [self.claude_provider_popup, self.fields["claude_region"]]
         if provider == "volcengine":
-            if not base_url and self.state.provider == provider and self.state.snapshot:
-                base_url = spec.default_claude_base_url("", self.state.snapshot.plan_type)
+            if not base_url:
+                multi = getattr(self, "multi_state", None)
+                candidates = (self.state, *(multi.items if multi is not None else ()))
+                volc_state = next(
+                    (it for it in candidates if it is not None and it.provider == provider and it.snapshot),
+                    None,
+                )
+                if volc_state is not None:
+                    base_url = spec.default_claude_base_url("", volc_state.snapshot.plan_type)
             urls = ("", *claude_code.ARK_PLAN_URLS.values())
             index = urls.index(base_url) if base_url in urls else 0
             y, self.ark_plan_popup = popup_row(

@@ -17,17 +17,11 @@ from typing import Any
 
 from ..core.agent_log_common import default_agent_log_roots
 from ..core.agent_log_common import is_unsafe_path as _is_unsafe_path
-from .activity import (
-    AgentPreferences,
-    AgentSession,
-    agent_display_label,
-    sanitize_detail,
-)
 from .log_parsers import (
     _LogTailState,
     _SessionLineage,
     parse_antigravity_head_meta,
-    parse_antigravity_subagent_links,
+    parse_antigravity_tail,
     parse_codex_head_meta,
 )
 from .log_parsers import (
@@ -39,76 +33,22 @@ from .log_parsers import (
 from .log_parsers import (
     classify_codex_tail as _classify_codex_tail,
 )
-
-
-def _decode_jsonl_bytes(chunk: bytes, *, skip_first_partial: bool) -> list[dict[str, Any]]:
-    raw_lines = [ln for ln in chunk.splitlines() if ln.strip()]
-    if skip_first_partial and len(raw_lines) > 1:
-        raw_lines = raw_lines[1:]
-    records: list[dict[str, Any]] = []
-    for raw in raw_lines:
-        try:
-            obj = json.loads(raw.decode("utf-8", errors="replace"))
-        except (ValueError, UnicodeError):
-            continue
-        if isinstance(obj, dict):
-            records.append(obj)
-    return records
-
-
-def _read_tail_dicts(path: Path, max_bytes: int) -> list[dict[str, Any]]:
-    """Read up to ``max_bytes`` from the end of a JSONL file and decode dicts."""
-    try:
-        with path.open("rb") as handle:
-            handle.seek(0, os.SEEK_END)
-            size = handle.tell()
-            if size <= 0:
-                return []
-            if size > max_bytes:
-                handle.seek(size - max_bytes)
-            else:
-                handle.seek(0)
-            chunk = handle.read(max_bytes)
-    except OSError:
-        return []
-    return _decode_jsonl_bytes(chunk, skip_first_partial=size > max_bytes)
-
-
-def _read_head_dicts(path: Path, max_bytes: int = 8192) -> list[dict[str, Any]]:
-    """Read up to ``max_bytes`` from the beginning of a JSONL file and decode dicts."""
-    try:
-        with path.open("rb") as handle:
-            chunk = handle.read(max_bytes)
-    except OSError:
-        return []
-    records: list[dict[str, Any]] = []
-    for raw in chunk.splitlines():
-        if not raw.strip():
-            continue
-        try:
-            obj = json.loads(raw.decode("utf-8", errors="replace"))
-        except (ValueError, UnicodeError):
-            continue
-        if isinstance(obj, dict):
-            records.append(obj)
-    return records
-
-
-def _read_raw_tail_bytes(path: Path, max_bytes: int = 65536) -> bytes:
-    """Read up to ``max_bytes`` from the end of a file for structural ID matching."""
-    try:
-        with path.open("rb") as handle:
-            handle.seek(0, os.SEEK_END)
-            size = handle.tell()
-            if size <= 0:
-                return b""
-            if size > max_bytes:
-                handle.seek(size - max_bytes)
-            else:
-                handle.seek(0)
-            return handle.read(max_bytes)
-    except OSError:
-        return b""
+from .log_scanner import (
+    AntigravityDirCache,
+    _read_head_dicts,  # noqa: F401
+    _read_raw_tail_bytes,
+    _read_tail_dicts,
+    codex_date_prefixes,
+    iter_recent_jsonl,
+    read_head_dicts_checked,
+)
+from .models import (
+    AgentPreferences,
+    AgentSession,
+    agent_display_label,
+    sanitize_detail,
+    sanitize_id,
+)
 
 
 class AgentLogWatcher:
@@ -148,11 +88,13 @@ class AgentLogWatcher:
         self._cache: dict[Path, tuple[int, int, _LogTailState | None]] = {}
         self._head_cache: dict[Path, tuple[int, int, int, int, _SessionLineage]] = {}
         self._meta_cache: dict[Path, tuple[int, int, str]] = {}
+        self._agy_dir_cache = AntigravityDirCache()
         self._agy_invoke_cache: dict[
             Path,
-            tuple[int, int, _LogTailState | None, tuple[tuple[int, str], ...], dict[str, str], bytes],
+            tuple[int, int, _LogTailState | None, tuple[tuple[int, str], ...], dict[str, str], dict[str, int]],
         ] = {}
         self._agy_subagent_links: dict[str, tuple[str, str]] = {}
+        self._agy_link_seen_at: dict[str, datetime] = {}
         self._started_at: dict[str, datetime] = {}
         self._started_at_by_conv: dict[str, datetime] = {}
 
@@ -197,8 +139,8 @@ class AgentLogWatcher:
         sub_type = self._read_claude_subagent_type(path)
         return _SessionLineage(
             is_subagent=True,
-            parent_session_id=sanitize_detail(parent_sid or "", max_length=64) or None,
-            subagent_id=sanitize_detail(sub_id, max_length=64) or None,
+            parent_session_id=sanitize_id(parent_sid or "", max_length=64) or None,
+            subagent_id=sanitize_id(sub_id, max_length=64) or None,
             subagent_type=sub_type,
         )
 
@@ -216,17 +158,24 @@ class AgentLogWatcher:
             if (st.st_dev, st.st_ino) == (c_dev, c_ino):
                 if st.st_size == c_size and st.st_mtime_ns == c_mtime_ns:
                     return c_lineage
+                has_meta = (
+                    c_lineage.canonical_session_id is not None
+                    or c_lineage.has_explicit_user
+                    or c_lineage.explicit_parent
+                )
                 if st.st_size > c_size and not (st.st_ino == 0 and c_ino == 0 and st.st_mtime_ns < c_mtime_ns):
-                    if (
-                        c_size >= head_bytes
-                        or c_lineage.canonical_session_id is not None
-                        or c_lineage.has_explicit_user
-                        or c_lineage.explicit_parent
-                    ):
+                    if has_meta or c_size >= 262144:
                         self._head_cache[path] = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, c_lineage)
                         return c_lineage
-        lineage = parser(_read_head_dicts(path, head_bytes))
-        self._head_cache[path] = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, lineage)
+        records, _bytes_read, had_error = read_head_dicts_checked(path, head_bytes)
+        lineage = parser(records)
+        has_meta = (
+            lineage.canonical_session_id is not None
+            or lineage.has_explicit_user
+            or lineage.explicit_parent
+        )
+        if not had_error or has_meta:
+            self._head_cache[path] = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, lineage)
         return lineage
 
     def _read_codex_head_meta(self, path: Path, st: os.stat_result) -> _SessionLineage:
@@ -241,22 +190,32 @@ class AgentLogWatcher:
 
     def _read_antigravity_tail_cached(
         self, path: Path, st: os.stat_result
-    ) -> tuple[_LogTailState | None, tuple[tuple[int, str], ...], dict[str, str], bytes]:
+    ) -> tuple[_LogTailState | None, tuple[tuple[int, str], ...], dict[str, str], dict[str, int]]:
         cached = self._agy_invoke_cache.get(path)
         if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
             return cached[2], cached[3], cached[4], cached[5]
         raw_tail = _read_raw_tail_bytes(path, self.TAIL_READ_BYTES)
         skip_first = st.st_size > self.TAIL_READ_BYTES
-        records = _decode_jsonl_bytes(raw_tail, skip_first_partial=skip_first)
+        records, inv_tuple, explicit_links, mentioned_convs = parse_antigravity_tail(
+            raw_tail, skip_first_partial=skip_first
+        )
         state = _classify_antigravity_tail(records)
         if state is None and st.st_size > self.TAIL_READ_BYTES:
             raw_tail = _read_raw_tail_bytes(path, self.TAIL_READ_BYTES * 8)
             skip_first = st.st_size > self.TAIL_READ_BYTES * 8
-            large_records = _decode_jsonl_bytes(raw_tail, skip_first_partial=skip_first)
-            state = _classify_antigravity_tail(large_records)
-        inv_tuple, explicit_links = parse_antigravity_subagent_links(raw_tail, skip_first_partial=skip_first)
-        self._agy_invoke_cache[path] = (st.st_mtime_ns, st.st_size, state, inv_tuple, explicit_links, raw_tail)
-        return state, inv_tuple, explicit_links, raw_tail
+            records, inv_tuple, explicit_links, mentioned_convs = parse_antigravity_tail(
+                raw_tail, skip_first_partial=skip_first
+            )
+            state = _classify_antigravity_tail(records)
+        self._agy_invoke_cache[path] = (
+            st.st_mtime_ns,
+            st.st_size,
+            state,
+            inv_tuple,
+            explicit_links,
+            mentioned_convs,
+        )
+        return state, inv_tuple, explicit_links, mentioned_convs
 
     def _read_cached(
         self,
@@ -279,70 +238,25 @@ class AgentLogWatcher:
         self,
         root: Path,
         now_utc: datetime,
+        *,
+        allowed_date_prefixes: tuple[str, ...] | None = None,
     ) -> list[tuple[Path, os.stat_result, float]]:
-        try:
-            if not root.is_dir() or _is_unsafe_path(root):
-                return []
-        except OSError:
-            return []
-        found: list[tuple[Path, os.stat_result, float]] = []
-        now_ts = now_utc.timestamp()
-        try:
-            for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
-                # Skip hidden dot-dirs and symlinked subdirs
-                dirnames[:] = [
-                    d for d in dirnames
-                    if not d.startswith(".") and not _is_unsafe_path(Path(dirpath) / d)
-                ]
-                for fname in filenames:
-                    if not fname.endswith(".jsonl") or fname.startswith("."):
-                        continue
-                    path = Path(dirpath) / fname
-                    if _is_unsafe_path(path):
-                        continue
-                    try:
-                        st = path.stat()
-                    except OSError:
-                        continue
-                    age = now_ts - (st.st_mtime_ns / 1_000_000_000.0)
-                    if -5.0 <= age <= self.MAX_LOOKBACK_SECONDS:
-                        found.append((path, st, max(0.0, age)))
-        except OSError:
-            return []
-        found.sort(key=lambda item: item[2])
-        return found
+        return iter_recent_jsonl(
+            root,
+            now_utc,
+            self.MAX_LOOKBACK_SECONDS,
+            allowed_date_prefixes=allowed_date_prefixes,
+        )
 
     def _iter_recent_antigravity(
         self,
         now_utc: datetime,
     ) -> list[tuple[str, Path, os.stat_result, float]]:
-        root = self.antigravity_root
-        try:
-            if not root.is_dir() or _is_unsafe_path(root):
-                return []
-            entries = list(root.iterdir())
-        except OSError:
-            return []
-        found: list[tuple[str, Path, os.stat_result, float]] = []
-        now_ts = now_utc.timestamp()
-        for conv_dir in entries:
-            try:
-                if conv_dir.name.startswith(".") or _is_unsafe_path(conv_dir) or not conv_dir.is_dir():
-                    continue
-            except OSError:
-                continue
-            transcript = conv_dir / ".system_generated" / "logs" / "transcript.jsonl"
-            if _is_unsafe_path(transcript):
-                continue
-            try:
-                st = transcript.stat()
-            except OSError:
-                continue
-            age = now_ts - (st.st_mtime_ns / 1_000_000_000.0)
-            if -5.0 <= age <= self.MAX_LOOKBACK_SECONDS:
-                found.append((conv_dir.name, transcript, st, max(0.0, age)))
-        found.sort(key=lambda item: item[3])
-        return found
+        return self._agy_dir_cache.iter_recent(
+            self.antigravity_root,
+            now_utc,
+            self.MAX_LOOKBACK_SECONDS,
+        )
 
     def _emit_from_state(
         self,
@@ -383,12 +297,13 @@ class AgentLogWatcher:
         parent_sid = lineage.parent_session_id if lineage else None
         sub_id = (lineage.subagent_id or session_id) if is_sub and lineage else None
         sub_type = lineage.subagent_type if is_sub and lineage else ""
+        clean_sid = sanitize_id(session_id, max_length=64) or session_id
         if is_sub:
-            p_part = (parent_sid or "orphan")[:24]
-            s_part = (sub_id or session_id)[:24]
+            p_part = sanitize_id(parent_sid or "orphan", max_length=64) or "orphan"
+            s_part = sanitize_id(sub_id or clean_sid, max_length=64) or clean_sid
             session_key = f"log:{agent_id}:{p_part}:sub:{s_part}"
         else:
-            session_key = f"log:{agent_id}:{session_id[:36]}"
+            session_key = f"log:{agent_id}:{clean_sid}"
 
         if phase == "running":
             active_keys.add(session_key)
@@ -461,7 +376,10 @@ class AgentLogWatcher:
         seen_paths: set[Path],
     ) -> list[AgentSession]:
         sessions: list[AgentSession] = []
-        for path, st, age in self._iter_recent_jsonl(self.codex_root, now_utc):
+        prefixes = codex_date_prefixes(now_utc)
+        for path, st, age in self._iter_recent_jsonl(
+            self.codex_root, now_utc, allowed_date_prefixes=prefixes
+        ):
             seen_paths.add(path)
             state = self._read_cached(path, st, _classify_codex_tail)
             lineage = self._read_codex_head_meta(path, st)
@@ -501,22 +419,24 @@ class AgentLogWatcher:
                 _SessionLineage,
                 tuple[tuple[int, str], ...],
                 dict[str, str],
-                bytes,
+                dict[str, int],
             ]
         ] = []
         for conv_id, path, st, age in agy_entries:
             seen_paths.add(path)
             seen_agy_convs.add(conv_id)
-            state, invocations, explicit_links, raw_tail = self._read_antigravity_tail_cached(path, st)
+            state, invocations, explicit_links, mentioned_convs = self._read_antigravity_tail_cached(path, st)
             lineage = self._read_antigravity_head_meta(path, st, conv_id)
-            agy_items.append((conv_id, path, st, age, state, lineage, invocations, explicit_links, raw_tail))
+            agy_items.append(
+                (conv_id, path, st, age, state, lineage, invocations, explicit_links, mentioned_convs)
+            )
 
         # Cross-link active sibling Antigravity transcripts (explicit paired links first, then tail heuristic).
         sub_links: dict[str, tuple[str, str]] = {}
         invocations_by_conv: dict[str, tuple[tuple[int, str], ...]] = {}
         lineage_by_conv = {item[0]: item[5] for item in agy_items}
         all_conv_ids = [item[0] for item in agy_items]
-        for p_conv, _p_path, _p_st, _age, _state, p_lineage, invocations, explicit_links, _raw_tail in agy_items:
+        for p_conv, _p_path, _p_st, _age, _state, p_lineage, invocations, explicit_links, _mentions in agy_items:
             if p_lineage.is_subagent:
                 continue
             if invocations:
@@ -529,10 +449,11 @@ class AgentLogWatcher:
                 merged_role = role_hint or (prev_link[1] if prev_link and prev_link[0] == p_conv else "")
                 sub_links[sub_conv] = (p_conv, merged_role)
                 self._agy_subagent_links[sub_conv] = (p_conv, merged_role)
+                self._agy_link_seen_at[sub_conv] = now_utc
 
         if len(all_conv_ids) > 1:
-            for p_conv, _p_path, _p_st, _age, _state, p_lineage, invocations, _explicit, raw_tail in agy_items:
-                if p_lineage.is_subagent or not invocations or not raw_tail:
+            for p_conv, _p_path, _p_st, _age, _state, p_lineage, invocations, _explicit, mentioned_convs in agy_items:
+                if p_lineage.is_subagent or not invocations or not mentioned_convs:
                     continue
                 for cand_conv in all_conv_ids:
                     cand_lineage = lineage_by_conv.get(cand_conv)
@@ -543,8 +464,8 @@ class AgentLogWatcher:
                         or (cand_lineage is not None and cand_lineage.has_explicit_user)
                     ):
                         continue
-                    pos = raw_tail.find(cand_conv.encode("utf-8"))
-                    if pos == -1:
+                    pos = mentioned_convs.get(cand_conv)
+                    if pos is None:
                         continue
                     role_hint = ""
                     for inv_offset, inv_role in invocations:
@@ -558,11 +479,13 @@ class AgentLogWatcher:
                     merged_role = role_hint or (prev_link[1] if prev_link and prev_link[0] == p_conv else "")
                     sub_links[cand_conv] = (p_conv, merged_role)
                     self._agy_subagent_links[cand_conv] = (p_conv, merged_role)
+                    self._agy_link_seen_at[cand_conv] = now_utc
 
         sessions: list[AgentSession] = []
-        for conv_id, _path, st, age, state, lineage, _inv, _exp, _raw in agy_items:
+        for conv_id, _path, st, age, state, lineage, _inv, _exp, _mentions in agy_items:
             if lineage.has_explicit_user:
                 self._agy_subagent_links.pop(conv_id, None)
+                self._agy_link_seen_at.pop(conv_id, None)
                 link = None
             else:
                 link = sub_links.get(conv_id) or self._agy_subagent_links.get(conv_id)
@@ -580,6 +503,7 @@ class AgentLogWatcher:
                     role_hint = next((r for _, r in reversed(parent_invs) if r), "")
                     if role_hint:
                         self._agy_subagent_links[conv_id] = (lineage.parent_session_id, role_hint)
+                        self._agy_link_seen_at[conv_id] = now_utc
                         lineage = _SessionLineage(
                             is_subagent=True,
                             parent_session_id=lineage.parent_session_id,
@@ -606,6 +530,7 @@ class AgentLogWatcher:
 
     def _prune_caches(
         self,
+        now_utc: datetime,
         active_keys: set[str],
         seen_paths: set[Path],
         seen_meta_paths: set[Path],
@@ -619,8 +544,14 @@ class AgentLogWatcher:
             if stale_conv not in active_conv_ids:
                 del self._started_at_by_conv[stale_conv]
         for stale_sub, (parent_conv, _role) in list(self._agy_subagent_links.items()):
-            if stale_sub not in seen_agy_convs and parent_conv not in seen_agy_convs:
+            seen_at = self._agy_link_seen_at.get(stale_sub)
+            expired_link = (
+                seen_at is not None
+                and (now_utc - seen_at).total_seconds() > self.MAX_LOOKBACK_SECONDS
+            )
+            if stale_sub not in seen_agy_convs and (parent_conv not in seen_agy_convs or expired_link):
                 del self._agy_subagent_links[stale_sub]
+                self._agy_link_seen_at.pop(stale_sub, None)
         for cache in (self._cache, self._head_cache, self._agy_invoke_cache):
             for cached_path in list(cache):
                 if cached_path not in seen_paths:
@@ -634,8 +565,10 @@ class AgentLogWatcher:
             self._cache.clear()
             self._head_cache.clear()
             self._meta_cache.clear()
+            self._agy_dir_cache.clear()
             self._agy_invoke_cache.clear()
             self._agy_subagent_links.clear()
+            self._agy_link_seen_at.clear()
             self._started_at.clear()
             self._started_at_by_conv.clear()
             return []
@@ -658,5 +591,5 @@ class AgentLogWatcher:
                 self._poll_antigravity(now_utc, active_keys, seen_paths, active_conv_ids, seen_agy_convs)
             )
 
-        self._prune_caches(active_keys, seen_paths, seen_meta_paths, active_conv_ids, seen_agy_convs)
+        self._prune_caches(now_utc, active_keys, seen_paths, seen_meta_paths, active_conv_ids, seen_agy_convs)
         return sessions

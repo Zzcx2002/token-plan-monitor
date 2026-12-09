@@ -7,12 +7,12 @@ from tkinter import messagebox, ttk
 
 from ..core.appearance import (
     RING_CARD_FONTS,
-    RING_DETAIL_FONTS,
     THEME_LABELS,
     AppearancePreferences,
     resolve_theme,
 )
 from ..core.models import QueryError
+from ..core.paths import resource_path
 from . import motion as motion_tk
 from .controller_base import UiController
 from .popup_menu import FloatingMenu, MenuAction
@@ -24,13 +24,16 @@ from .tk_ttk_styles import (
     configure_scrollbars,
     recolor_combobox_popdown,
 )
+from .win32_display import window_work_area
 from .win32_effects import (
     apply_window_effects,
     flush_view_layout,
     freeze_widget_redraw,
+    invalidate_transparency_cache,
 )
 
 logger = logging.getLogger(__name__)
+APP_ICON_PATH = resource_path("assets/app.ico")
 
 
 class ThemeController(UiController):
@@ -246,7 +249,6 @@ class ThemeController(UiController):
         )
 
     def _configure_ring_styles(self, style: ttk.Style) -> None:
-        sizes = RING_DETAIL_FONTS
         numeric_font = getattr(self, "numeric_font", self.latin_font)
         style.configure("RingDetail.Title.TLabel", font=(self.font_family, 14, "bold"))
         style.configure("RingDetail.Section.TLabel", font=(self.font_family, 10, "bold"))
@@ -277,12 +279,14 @@ class ThemeController(UiController):
             if self._settings_dialog is not None:
                 self._settings_dialog.original_mode = mode
         selected = resolve_theme(mode)
+        motion_tk.invalidate_reduced_motion_cache()
+        invalidate_transparency_cache()
         self.theme_mode = mode
         if self._settings_dialog is not None and self._settings_dialog.theme_var is not None:
             self._settings_dialog.theme_var.set(mode)
-        if getattr(self, "theme_button", None) is not None and hasattr(self.theme_button, "set_mode"):
-            self.theme_button.set_mode(self.theme_mode)
         if selected.name == self.theme.name:
+            if getattr(self, "theme_button", None) is not None and hasattr(self.theme_button, "set_mode"):
+                self.theme_button.set_mode(self.theme_mode)
             return
         self.theme = selected
         self.colors = dict(selected.colors)
@@ -290,6 +294,8 @@ class ThemeController(UiController):
         popup = getattr(self, "popup", None)
         freeze_target = view_stack if (popup is not None and popup.winfo_exists() and popup.winfo_viewable()) else None
         with motion_tk.suppress_transitions(), freeze_widget_redraw(freeze_target):
+            if getattr(self, "theme_button", None) is not None and hasattr(self.theme_button, "mode"):
+                self.theme_button.mode = self.theme_mode
             self._configure_style()
 
             # Update themed custom widgets explicitly by role instead of remapping
@@ -329,10 +335,11 @@ class ThemeController(UiController):
                 self.desktop_widget.set_theme(self.colors, self.theme.shadow_opacity)
             if getattr(self, "agent_island", None) is not None:
                 self.agent_island.set_theme(self.colors)
-            if getattr(self, "theme_button", None) is not None and hasattr(self.theme_button, "set_mode"):
-                self.theme_button.set_mode(self.theme_mode)
-                self.theme_button.set_theme(self.colors)
             self._render_state(self._state)
+            if getattr(self, "view_mode", "plan") == "metered":
+                self._render_popup()
+            self._agents_render_sig = None
+            self._render_popup_agents()
             if freeze_target is not None:
                 flush_view_layout(freeze_target)
 
@@ -398,3 +405,35 @@ class ThemeController(UiController):
             align_x="right",
             align_y="below",
         )
+
+    @staticmethod
+    def _apply_icon(window: tk.Tk | tk.Toplevel, default: bool = False) -> None:
+        if not APP_ICON_PATH.exists():
+            return
+        try:
+            if default:
+                window.iconbitmap(default=str(APP_ICON_PATH))
+            else:
+                window.iconbitmap(str(APP_ICON_PATH))
+        except tk.TclError:
+            pass
+
+    def _reclamp_visible_windows(self) -> None:
+        if self.desktop_widget is not None:
+            self.desktop_widget.reclamp()
+        if getattr(self, "agent_island", None) is not None:
+            self.agent_island.reclamp()
+        if (self.popup is not None and self.popup.winfo_exists() and self.popup.winfo_viewable()):
+            self._clamp_toplevel_to_work_area(self.popup)
+
+    @staticmethod
+    def _clamp_toplevel_to_work_area(window: tk.Toplevel) -> None:
+        left, top, right, bottom = window_work_area(window)
+        width, height = window.winfo_width(), window.winfo_height()
+        if min(width, height) <= 1:
+            return
+        x, y = window.winfo_x(), window.winfo_y()
+        new_x = min(max(x, left), max(left, right - width))
+        new_y = min(max(y, top), max(top, bottom - height))
+        if (new_x, new_y) != (x, y):
+            window.geometry(f"+{new_x}+{new_y}")

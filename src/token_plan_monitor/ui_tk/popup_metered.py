@@ -13,6 +13,21 @@ from .metered_views import CopyPillButton, StackedBreakdownBar
 from .tk_surfaces import pill_photo
 from .tk_widgets import RoundedPanel, RoundedProgress, StatusPill
 from .win32_display import dpi_scale
+from .win32_effects import freeze_widget_redraw
+
+
+def _shared_chip_font(master: tk.Misc, font_family: str) -> tkfont.Font:
+    host = master.winfo_toplevel()
+    key = (font_family, 8, "bold")
+    cache = getattr(host, "_shared_chip_fonts", None)
+    if cache is None:
+        cache = {}
+        host._shared_chip_fonts = cache
+    font = cache.get(key)
+    if font is None:
+        font = tkfont.Font(root=host, family=font_family, size=8, weight="bold")
+        cache[key] = font
+    return font
 
 
 def _create_points_chip(
@@ -26,7 +41,7 @@ def _create_points_chip(
 ) -> tk.Canvas:
     """Render a rounded 3x supersampled pill chip for metered points."""
     scale = dpi_scale(master)
-    font = tkfont.Font(root=master, family=font_family, size=8, weight="bold")
+    font = _shared_chip_font(master, font_family)
     tw = font.measure(text) if text else 0
     h = max(16, round(18 * scale))
     w = max(h, tw + round(14 * scale))
@@ -258,10 +273,20 @@ def _render_account_card(
 
 
 def render_popup_metered_inner(app: Any, frame: ttk.Frame) -> None:
-    for child in frame.winfo_children():
-        child.destroy()
     metered_state = getattr(app, "_metered_state", None)
     vm = metered_details_view_model(metered_state)
+    is_refreshing = bool(metered_state and metered_state.is_refreshing)
+    expanded = getattr(app, "metered_expanded_accounts", set())
+    sig = (
+        id(app.colors),
+        vm,
+        bool(metered_state and metered_state.proxy_running),
+        metered_state.proxy_port if metered_state else 0,
+        metered_state.proxy_error if metered_state else "",
+        is_refreshing,
+        tuple(sorted(expanded)),
+        metered_state.accounts[0].config.account_id if (metered_state and metered_state.accounts) else "",
+    )
     app.plan_label.configure(text="按量用量监控")
     if getattr(app, "header_status_pill", None) is not None:
         if metered_state and metered_state.proxy_error:
@@ -283,33 +308,44 @@ def render_popup_metered_inner(app: Any, frame: ttk.Frame) -> None:
     app.quota_frame.pack_forget()
     app.empty_frame.pack_forget()
     app.updated_label.configure(text="实时按量遥测" if vm.accounts else "尚未配置按量账号")
-    app.refresh_button.configure(text="立即刷新", state="normal")
+    app.refresh_button.configure(
+        text="刷新中…" if is_refreshing else "立即刷新",
+        state="disabled" if is_refreshing else "normal",
+    )
 
-    _render_kpi_row(app, frame, vm.kpis)
-    _render_proxy_banner(app, frame, vm, metered_state)
+    if sig != getattr(app, "_metered_render_sig", None) or not frame.winfo_children():
+        app._metered_render_sig = sig
+        with freeze_widget_redraw(frame):
+            for child in frame.winfo_children():
+                child.destroy()
+            _render_kpi_row(app, frame, vm.kpis)
+            _render_proxy_banner(app, frame, vm, metered_state)
 
-    prev_progress: dict[str, float] = getattr(app, "_metered_progress_values", {})
-    next_progress: dict[str, float] = {}
-    if not vm.accounts:
-        empty_card = RoundedPanel(
-            frame, radius=14, fill=app.colors["card"],
-            outline=app.colors["border"], background=app.colors["surface"],
-            padding=(12, 10),
-        )
-        empty_card.pack(fill="x")
-        ttk.Label(
-            empty_card.content, text=vm.empty_hint, style="CardMuted.TLabel",
-            wraplength=app.px(320), justify="left",
-        ).pack(anchor="w")
-        ttk.Button(
-            empty_card.content, text="前往按量设置…", style="CardPrimary.TButton",
-            command=lambda: app.open_settings("metered"),
-        ).pack(anchor="w", pady=(app.px(8), 0))
+            prev_progress: dict[str, float] = getattr(app, "_metered_progress_values", {})
+            next_progress: dict[str, float] = {}
+            if not vm.accounts:
+                empty_card = RoundedPanel(
+                    frame, radius=14, fill=app.colors["card"],
+                    outline=app.colors["border"], background=app.colors["surface"],
+                    padding=(12, 10),
+                )
+                empty_card.pack(fill="x")
+                ttk.Label(
+                    empty_card.content, text=vm.empty_hint, style="CardMuted.TLabel",
+                    wraplength=app.px(320), justify="left",
+                ).pack(anchor="w")
+                ttk.Button(
+                    empty_card.content, text="前往按量设置…", style="CardPrimary.TButton",
+                    command=lambda: app.open_settings("metered"),
+                ).pack(anchor="w", pady=(app.px(8), 0))
+            else:
+                for acct in vm.accounts:
+                    _render_account_card(app, frame, acct, expanded, prev_progress, next_progress)
+            app._metered_progress_values = next_progress
+
+    agent_panel = getattr(app, "agent_panel", None)
+    if agent_panel is not None and agent_panel.winfo_manager():
+        frame.pack(fill="x", before=agent_panel)
     else:
-        expanded = getattr(app, "metered_expanded_accounts", set())
-        for acct in vm.accounts:
-            _render_account_card(app, frame, acct, expanded, prev_progress, next_progress)
-    app._metered_progress_values = next_progress
-
-    frame.pack(fill="x")
+        frame.pack(fill="x")
     app._render_popup_agents()

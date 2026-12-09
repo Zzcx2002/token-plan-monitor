@@ -1,5 +1,12 @@
+import { readFileSync } from 'node:fs';
 import { test, expect } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
+
+const release = JSON.parse(
+  readFileSync(new URL('../src/data/release.json', import.meta.url), 'utf8'),
+);
+const macosAsset = release.platforms.macos.assetName;
+const windowsAsset = release.platforms.windows.assetName;
 
 const pages = [
   { path: '', lang: 'zh-CN', name: 'zh' },
@@ -14,8 +21,8 @@ for (const item of pages) {
     await expect(page.locator('html')).toHaveAttribute('lang', item.lang);
     await expect(page.locator('h1')).toBeVisible();
     await expect(page.locator('link[rel="canonical"]')).toHaveAttribute('href', new RegExp(`/token-plan-monitor/${item.path}$`));
-    await expect(page.locator('a[data-download="macos"]').first()).toHaveAttribute('href', /TokenPlanMonitor-0\.2\.1-arm64\.dmg$/);
-    await expect(page.locator('a[data-download="windows"]')).toHaveAttribute('href', /TokenPlanMonitor-0\.3\.0-win64\.zip$/);
+    await expect(page.locator('a[data-download="macos"]').first()).toHaveAttribute('href', new RegExp(`${macosAsset.replace(/\./g, '\\.')}$`));
+    await expect(page.locator('a[data-download="windows"]').first()).toHaveAttribute('href', new RegExp(`${windowsAsset.replace(/\./g, '\\.')}$`));
     await expect(page.locator('link[hreflang="x-default"]')).toHaveAttribute('href', 'https://zzcx2002.github.io/token-plan-monitor/');
     await page.locator('.language-link').click();
     await expect(page.locator('html')).toHaveAttribute('lang', item.lang === 'en' ? 'zh-CN' : 'en');
@@ -53,7 +60,7 @@ for (const item of pages) {
 }
 
 test('dark mode remains readable and overflow-free', async ({ page }) => {
-  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
   await page.goto('');
   await page.locator('.history-figure img').scrollIntoViewIfNeeded();
   await page.waitForFunction(() => { const image = document.querySelector('.history-figure img'); return image instanceof HTMLImageElement && image.complete && image.naturalWidth > 0; });

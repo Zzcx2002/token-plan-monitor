@@ -20,8 +20,8 @@ export const links = {
   license: `${REPOSITORY}/blob/main/LICENSE`,
   privacyZh: `${REPOSITORY}/blob/main/README.md#隐私与安全边界`,
   privacyEn: `${REPOSITORY}/blob/main/README.en.md#privacy-and-security-boundaries`,
-  windowsZh: `${REPOSITORY}/blob/main/README.md#windows`,
-  windowsEn: `${REPOSITORY}/blob/main/README.en.md#windows`,
+  windowsZh: `${REPOSITORY}/blob/main/README.md#从源码运行`,
+  windowsEn: `${REPOSITORY}/blob/main/README.en.md#run-from-source`,
   claudeZh: `${REPOSITORY}/blob/main/README.md#接入-claude-code`,
   claudeEn: `${REPOSITORY}/blob/main/README.en.md#claude-code-hookup`,
 };

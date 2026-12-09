@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import tkinter as tk
-import tkinter.font as tkfont
 from collections.abc import Mapping
 from datetime import datetime
 from math import pi, sin
@@ -19,7 +18,7 @@ from ..agent.presentation import (
     subagent_display_role,
 )
 from .tk_icons import phase_icon_image, subagent_branch_image
-from .tk_surfaces import mix_color, pill_photo, rounded_photo
+from .tk_surfaces import fit_text, mix_color, pill_photo, rounded_photo
 from .win32_display import window_work_area
 
 ISLAND_MAX_ROWS = 6
@@ -48,18 +47,6 @@ def row_status_text(session: Any) -> str:
     if detail.startswith(f"{phase_text} · "):
         detail = detail[len(phase_text) + 3 :].strip()
     return f"{phase_text} · {detail}" if (detail and detail != phase_text) else phase_text
-
-
-def fit_text(text: str, font: tkfont.Font, max_w: float) -> str:
-    if max_w <= 0:
-        return ""
-    if font.measure(text) <= max_w:
-        return text
-    if font.measure("…") > max_w:
-        return ""
-    while len(text) > 1 and font.measure(text + "…") > max_w:
-        text = text[:-1]
-    return text.rstrip() + "…"
 
 
 def draw_phase_indicator(
@@ -127,23 +114,6 @@ def draw_pill_badge(
     else:
         win.canvas.create_text(x1 + w / 2, cy, text=label, font=win._badge_font, fill=text_color, anchor="center")
     return float(w)
-
-
-def _headline_started_at(groups: tuple[Any, ...]) -> datetime | None:
-    if not groups:
-        return None
-    lead_group = groups[0]
-    if lead_group.parent is None:
-        sub = lead_group.subagents[0]
-        return sub.started_at if sub.phase in ("running", "waiting_approval") else None
-    parent = lead_group.parent
-    waiting_sub = next((s for s in lead_group.subagents if s.phase == "waiting_approval"), None)
-    if waiting_sub is not None and parent.phase != "waiting_approval":
-        return waiting_sub.started_at
-    running_sub = next((s for s in lead_group.subagents if s.phase == "running"), None)
-    if running_sub is not None and parent.phase not in ("running", "waiting_approval"):
-        return running_sub.started_at
-    return parent.started_at if parent.phase in ("running", "waiting_approval") else None
 
 
 def _headline_text_fill(colors: Mapping[str, str], info: Any) -> str:
@@ -284,7 +254,6 @@ def draw_collapsed_island(win: Any) -> None:
     win._action_rects.clear()
     win._footer_action_meta = {}
     win._hover_pill_photo = None
-    groups = group_agent_sessions(win._last_snapshot, include_idle=win._show_idle)
     info = island_headline_info(win._last_snapshot, include_idle=win._show_idle)
     if not info.headline:
         return
@@ -309,7 +278,7 @@ def draw_collapsed_island(win: Any) -> None:
 
     right_edge = ox + target_w - 10 * s
     if info.elapsed:
-        _add_elapsed_text(win, right_edge, cy, info.elapsed, _headline_started_at(groups), c["muted"])
+        _add_elapsed_text(win, right_edge, cy, info.elapsed, info.lead_started_at, c["muted"])
         right_edge -= elapsed_w
     if sub_tag:
         px1 = right_edge - pill_w
@@ -616,7 +585,7 @@ def draw_expanded_island(win: Any) -> None:
     surface = c.get("island_surface", c["card_top"])
     border = _island_border_color(win, c.get("island_border", c.get("border_subtle", c["border"])))
     _reset_canvas_frame(win, w, h, radius, surface, border)
-    _draw_expanded_header(win, info, _headline_started_at(groups), ox, target_w, pad_x, header_h, surface)
+    _draw_expanded_header(win, info, info.lead_started_at, ox, target_w, pad_x, header_h, surface)
 
     ry = float(header_h + top_gap)
     overflow_y = ry + sum(row_heights)

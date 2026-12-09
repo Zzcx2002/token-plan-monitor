@@ -342,7 +342,12 @@ class TrayController(UiController):
         self._update_tray_menu()
 
     def _update_tray_menu(self) -> None:
-        if self.icon is None or not getattr(self, "_tray_ready", True):
+        if (
+            self.icon is None
+            or not getattr(self, "_tray_ready", True)
+            or isinstance(self.icon, _CustomMenuTrayIcon)
+            or FloatingMenu.active() is not None
+        ):
             return
         agent_snap = self._active_agent_snapshot()
         agent_prefs = getattr(self, "agent_preferences", None)
@@ -452,10 +457,13 @@ class TrayController(UiController):
                 self._icon_key = key
             except (OSError, RuntimeError, ValueError) as exc:
                 logger.warning("Failed to update tray icon: %s", exc)
-        try:
-            self.icon.title = self._tray_tooltip_text(multi_state, agent_snap)
-        except (OSError, RuntimeError, ValueError) as exc:
-            logger.warning("Failed to update tray title: %s", exc)
+        new_title = self._tray_tooltip_text(multi_state, agent_snap)
+        if new_title != getattr(self, "_tray_title_cache", None):
+            try:
+                self.icon.title = new_title
+                self._tray_title_cache = new_title
+            except (OSError, RuntimeError, ValueError) as exc:
+                logger.warning("Failed to update tray title: %s", exc)
         self._update_tray_menu()
 
     def _notify_agent(self, event: AgentNotificationEvent) -> None:

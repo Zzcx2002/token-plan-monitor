@@ -27,7 +27,7 @@ from ..agent.hook_install import (
     remove_claude_hook_install,
 )
 from ..core.claude_code import ClaudeConfigError
-from ..core.models import QueryError
+from ..core.models import CacheError, QueryError
 from .metered_views import CopyPillButton
 
 
@@ -139,7 +139,7 @@ def install_claude_hook(dialog: Any) -> None:
         return
     try:
         apply_claude_hook_install(settings_path, command)
-    except ClaudeConfigError as exc:
+    except (ClaudeConfigError, CacheError) as exc:
         dialog.show_form_message(exc.message)
         return
     refresh_agent_hook_status(dialog)
@@ -150,7 +150,7 @@ def remove_claude_hook(dialog: Any) -> None:
     settings_path, _ = dialog.app.resolve_claude_paths()
     try:
         remove_claude_hook_install(settings_path)
-    except ClaudeConfigError as exc:
+    except (ClaudeConfigError, CacheError) as exc:
         dialog.show_form_message(exc.message)
         return
     refresh_agent_hook_status(dialog)
@@ -206,7 +206,7 @@ def install_antigravity_hook(dialog: Any) -> None:
         return
     try:
         apply_antigravity_hook_install(agy_path, command)
-    except ClaudeConfigError as exc:
+    except (ClaudeConfigError, CacheError) as exc:
         dialog.show_form_message(exc.message)
         return
     refresh_agent_hook_status(dialog)
@@ -217,7 +217,7 @@ def remove_antigravity_hook(dialog: Any) -> None:
     agy_path = antigravity_hooks_path()
     try:
         remove_antigravity_hook_install(agy_path)
-    except ClaudeConfigError as exc:
+    except (ClaudeConfigError, CacheError) as exc:
         dialog.show_form_message(exc.message)
         return
     refresh_agent_hook_status(dialog)

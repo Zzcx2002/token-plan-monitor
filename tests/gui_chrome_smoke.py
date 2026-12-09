@@ -46,7 +46,7 @@ def check_frame(window):
 
 
 def run(mode, scale):
-    with tempfile.TemporaryDirectory(dir=ARTIFACTS) as temporary:
+    with tempfile.TemporaryDirectory() as temporary:
         storage = Storage(Path(temporary), EmptyKeyring())
         storage.save_appearance(AppearancePreferences(mode))
         app = MonitorUI(FakeMonitor(), storage)

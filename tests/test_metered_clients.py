@@ -297,3 +297,120 @@ def test_generic_openai_test_connection_ssrf_dns_and_no_proxy(monkeypatch):
 
     with pytest.raises(ConfigurationError):
         validate_upstream_url("https://100.64.0.1/v1")
+
+
+def test_volcengine_and_bailian_omit_server_product_filter(monkeypatch):
+    from datetime import date
+
+    from token_plan_monitor.core.models import Credentials
+    from token_plan_monitor.metered.clients.bailian_metered import BailianMeteredClient
+    from token_plan_monitor.metered.clients.volcengine_metered import VolcengineMeteredClient
+    from token_plan_monitor.metered.models import METERED_PROVIDER_BAILIAN, METERED_PROVIDER_VOLCENGINE
+
+    creds = Credentials(access_key_id="ak", secret_access_key="sk")
+    volc_calls: list[dict] = []
+    volc = VolcengineMeteredClient(
+        MeteredAccountConfig(account_id="v1", provider=METERED_PROVIDER_VOLCENGINE, label="Volc"),
+        creds,
+    )
+    monkeypatch.setattr(
+        volc,
+        "_call_billing",
+        lambda action, body: volc_calls.append(body)
+        or {
+            "Result": {
+                "List": [
+                    {
+                        "Product": "方舟大模型",
+                        "ProductCode": "ark",
+                        "ExpenseDate": "2026-12-01",
+                        "PayableAmount": "1.25",
+                        "Currency": "CNY",
+                    },
+                    {
+                        "Product": "ECS",
+                        "ProductCode": "ecs",
+                        "ExpenseDate": "2026-12-01",
+                        "PayableAmount": "9.00",
+                        "Currency": "CNY",
+                    },
+                ]
+            }
+        },
+    )
+    v_bills = volc.fetch_daily_bills(date(2026, 12, 1), date(2026, 12, 1))
+    assert "Product" not in volc_calls[0]
+    assert len(v_bills) == 1 and str(v_bills[0].actual_cost) == "1.25"
+
+    bailian_calls: list[dict] = []
+    bailian = BailianMeteredClient(
+        MeteredAccountConfig(account_id="b1", provider=METERED_PROVIDER_BAILIAN, label="Bailian"),
+        creds,
+    )
+    monkeypatch.setattr(
+        bailian,
+        "_call_bss",
+        lambda action, params: bailian_calls.append(params)
+        or {
+            "Data": {
+                "Items": [
+                    {
+                        "ProductCode": "sfm_bailian",
+                        "BillingDate": "2026-12-01",
+                        "PretaxAmount": "2.50",
+                        "Currency": "CNY",
+                    },
+                    {
+                        "ProductCode": "oss",
+                        "BillingDate": "2026-12-01",
+                        "PretaxAmount": "5.00",
+                        "Currency": "CNY",
+                    },
+                ]
+            }
+        },
+    )
+    b_bills = bailian.fetch_daily_bills(date(2026, 12, 1), date(2026, 12, 1))
+    assert "ProductCode" not in bailian_calls[0]
+    assert len(b_bills) == 1 and str(b_bills[0].actual_cost) == "2.50"
+
+
+def test_mimo_pagination_cursor_loop_empty_rows_and_null_input_tokens(monkeypatch):
+    from datetime import date
+
+    from token_plan_monitor.metered.clients.mimo import XiaomiMiMoClient, _mimo_next_page, _parse_mimo_daily_rows
+
+    assert _mimo_next_page({"next_cursor": "c2", "has_more": True}, 1) == ("c2", True)
+    assert _mimo_next_page({"has_more": True}, 1) == ("", True)
+
+    rows = _parse_mimo_daily_rows(
+        {"items": [{"date": "2026-12-01", "input_tokens": None, "prompt_tokens": 100, "cached_tokens": 20, "actual_amount": "0.5"}]},
+        "m1",
+    )
+    assert len(rows) == 1
+    assert rows[0].usage.input_tokens == 80
+    assert rows[0].usage.cache_read_tokens == 20
+
+    client = XiaomiMiMoClient(
+        MeteredAccountConfig(account_id="m1", provider="xiaomi_mimo", label="MiMo"),
+        "sk-test",
+    )
+    # Repeated cursor terminates cleanly without infinite loop
+    calls = 0
+
+    def fake_req(_method, _url, **_kw):
+        nonlocal calls
+        calls += 1
+        return {
+            "data": {
+                "items": [{"date": "2026-12-01", "actual_amount": "0.1"}],
+                "next_cursor": "same-cursor",
+                "has_more": True,
+            }
+        }
+
+    monkeypatch.setattr(client, "_request_json", fake_req)
+    bills = client.fetch_daily_bills(date(2026, 12, 1), date(2026, 12, 1))
+    assert calls == 2
+    assert len(bills) == 2
+    assert client.last_bills_truncated is False

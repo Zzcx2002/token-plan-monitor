@@ -24,7 +24,7 @@
 - `src/token_plan_monitor/metered/`：按量 API 监控、本地代理、对账与计费规则（`types.py`、`models.py`、`providers.py`、`pricing.py`、`alerts.py`、`chart.py`、`presentation.py`、`reconciler.py`、`storage.py`、`log_reader.py`、`proxy_parser.py`、`proxy.py`、`state_builder.py`、`monitor.py`、`settings_rules.py` 及 `clients/`）。
 - `src/token_plan_monitor/ui_tk/`：Windows Tk 壳（`ui.py` 与组合控制器 `ui_theme.py` / `ui_popup.py` / `ui_claude.py` / `ui_tray.py`，以及 `desktop_widget.py`、`agent_island.py`、`history_view.py`、`settings_view.py`、`win32_display.py`、`win32_effects.py`、`tk_*.py`）。
 - `src/token_plan_monitor/macos/`：macOS AppKit 壳（`ui.py`、`actions.py` 与组合控制器 `card_window.py`、`details_window.py`、`history_window.py`、`settings_window.py`、`agent_island.py` 等）。离线预览套件位于 `tests/macos_preview/`。
-- CI 与架构守卫：`.github/workflows/ci.yml` 运行 `ruff check src tests scripts`、`compileall`、`tests/test_architecture.py` 以及 Windows/macOS 全量 `pytest`（`ruff` 配置见 `pyproject.toml`）。
+- CI 与架构守卫：`.github/workflows/ci.yml` 运行 `ruff check src tests scripts setup_macos.py`、`compileall`、`tests/test_architecture.py`、Windows/macOS 全量 `pytest`（Python 3.12 & 3.13）以及路径过滤的 `site` 构建与 Playwright 测试（`ruff` 配置见 `pyproject.toml`）。
 - 数据目录：macOS 用 `~/Library/Application Support/TokenPlanMonitor/` 与 `~/Library/Logs/TokenPlanMonitor/`；Windows 源码运行用项目内 `data/` 和 `logs/`，PyInstaller 便携版改用 **exe 旁边的 `data/` 和 `logs/`**（`core/paths.py` 的 `is_frozen()` 分支，两者都在 `.gitignore` 里）。
 - `artifacts/`、`build/`、`dist/` 同样被忽略，都是可随时重生的输出目录。
 
@@ -71,31 +71,28 @@ python3.13 -m venv .venv
 
 检查覆盖：默认/较小/加宽窗口的内容重排、进度条与无障碍标签、焦点和滚动保持、设置校验与帮助、卡片刷新按钮的单次命令路由、刷新中禁用、无障碍标签、父视图/翻转卡片坐标转换、可见按钮逐边与透明外圈命中、按钮/角落缩放分流、点击/移动/缩放的按下-拖动-释放事件路径、菜单入口、最小与加宽卡片布局、尺寸重启恢复。输出在 `artifacts/macos/`，含原生视图截图与通过记录。
 
-**视图截图不包含**桌面合成后的完整背景模糊、窗口外阴影和系统焦点环（输入框的聚焦描边由卡片自绘，会出现在截图里；系统控件的原生焦点环不会），所以这三项必须实机目视。给打包应用做检查时请为 `--artifacts` 指定**绝对路径**，避免 py2app 改变工作目录后把截图写进应用资源目录：
+**视图截图不包含**桌面合成后的完整背景模糊、窗口外阴影和系统焦点环（输入框的聚焦描边由卡片自绘，会出现在截图里；系统控件的原生焦点环不会），所以这三项必须实机目视。`--preview` 与 `--smoke-test` 仅在源码检出中可用（依赖 `tests.macos_preview`）；校验打包后的 `.app` 请直接通过 LaunchServices 启动或运行通知链路探针：
 
 ```sh
-dist/TokenPlanMonitor.app/Contents/MacOS/TokenPlanMonitor --smoke-test --artifacts /tmp/token-monitor-bundle-smoke
-open dist/TokenPlanMonitor.app --args --preview --state agent
+open dist/TokenPlanMonitor.app
+.venv/bin/python scripts/verify_macos_notifications.py dist/TokenPlanMonitor.app
 ```
 
 ## macOS：通知链路交互验证
 
-通知授权/投递/点击/拒绝降级无法离线断言，用编排脚本对着**已构建的 bundle** 跑（裸 venv 无 bundle proxy，守卫会报 unavailable）：
+通知授权/投递/点击/拒绝降级无法离线断言，使用编排脚本对着**已构建的 bundle** 运行（通过 `open -W` 经 LaunchServices 拉起，裸 venv 无 bundle proxy 会报 unavailable）：
 
 ```sh
-R=dist/TokenPlanMonitor.app/Contents/Resources
-PYTHONPATH=$R/lib/python3.13:$R/lib/python3.13/lib-dynload:$R/lib/python313.zip \
-RESOURCEPATH=$R \
-dist/TokenPlanMonitor.app/Contents/MacOS/python scripts/verify_macos_notifications.py
+.venv/bin/python scripts/verify_macos_notifications.py
 ```
 
-`PYTHONPATH` 必须带 `lib/python313.zip`：bundle 内 pyobjc 的 Python 半部分在 zip 里，只有 py2app bootstrap 会把它加进 sys.path。首跑按提示点「允许」再点通知横幅（exit 0 = 点击回环成立）；到系统设置→通知里拒绝后重跑，验证 legacy 降级横幅与点击（同样 exit 0）。exit 2 = 没收到点击，exit 1 = 环境不是 bundle。
+首跑按提示点「允许」再点通知横幅（exit 0 = 点击回环成立）；到系统设置→通知里拒绝后重跑，验证 legacy 降级横幅与点击（同样 exit 0）。exit 2 = 没收到点击，exit 1 = 环境不是 bundle。
 
 呈现层三个已取证的坑：同 identifier 重投被 UNC 当静默更新（故每次投递唯一标识）；专注/勿扰吞默认级通知（故 low_quota 设 timeSensitive）；覆盖安装版后授权身份漂移需 `lsregister -f` + 重拨开关。探针本身必须 `open -W` 启动并 `finishLaunching()`；PyObjC block 不接受 builtin method（如 `list.append`），bound method 可以。
 
 ## README 截图的再生成
 
-`docs/images/` 里的四张图来自离线预览，数值是假数据。重新生成后按下面的对应关系复制：
+`docs/images/` 里的五张图来自离线预览，数值是假数据。重新生成后按下面的对应关系复制：
 
 | `docs/images/` | 来源 |
 | --- | --- |
@@ -214,4 +211,4 @@ set TOKEN_PLAN_MONITOR_LIVE=
 
 发布前请确认 Release 资产自洽：GitHub 上当前 `TokenPlanMonitor-<版本>-arm64.dmg` 与 `TokenPlanMonitor-<版本>-win64.zip` 的实际摘要，分别与同目录 `.sha256` 文件内容一致，否则使用者按 README 校验必然失败。macOS 本地构建会一起更新并校验 DMG 和摘要文件。Windows 资产发布后应重新下载 zip 与 `.sha256` 到空目录跑一次 `sha256sum -c`，走一遍使用者的真实路径。
 
-镜像文件名现在由 `token_plan_monitor.__version__` 推导（`scripts/build_macos.py` 与 `scripts/build_windows.py` 同源），macOS 侧与 `CFBundleShortVersionString` 同源；发新版本改 `__init__.py`、`pyproject.toml` 与 `setup_macos.py` 三处版本号，不要在脚本里硬写文件名。
+镜像文件名现在由 `token_plan_monitor.__version__` 推导（`scripts/build_macos.py` 与 `scripts/build_windows.py` 同源），`pyproject.toml` 与 `CFBundleShortVersionString` 亦从此派生；发新版本只需修改 `src/token_plan_monitor/__init__.py` 中的 `__version__`（如需递增 macOS 构建号，同步更新 `setup_macos.py` 的 `CFBundleVersion`），不要在脚本里硬写文件名。

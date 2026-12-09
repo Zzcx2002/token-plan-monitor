@@ -46,6 +46,11 @@ def _rect(x: float, y: float, w: float, h: float):
     return F.NSMakeRect(x, y, w, h)
 
 
+def rounded_bar_corner_radius(width: float, height: float) -> float:
+    """Clamp rounded-bar corner radius so CGPathCreateWithRoundedRect never exceeds half-size."""
+    return max(0.0, min(3.0, float(width) * 0.35, float(height) * 0.5))
+
+
 class SegmentedPillView(T.SurfaceView):
     """Compact two-option pill switcher (``套餐 | 按量``) with GPU sliding thumb."""
 
@@ -59,6 +64,7 @@ class SegmentedPillView(T.SurfaceView):
         self.corner = "pill"
         self.border_role = "hairline"
         self.border_width = 0.75
+        self.setWantsLayer_(True)
         self._labels = ("套餐", "按量")
         self._selected = 0
         self._on_select = None
@@ -117,9 +123,17 @@ class SegmentedPillView(T.SurfaceView):
         self._thumb.setFrame_(_rect(target_x, pad, seg_w, seg_h))
         for idx, btn in enumerate(self._buttons):
             btn.setFrame_(_rect(pad + idx * seg_w, pad, seg_w, seg_h))
-            btn.setFont_(T.label_font(role="caption", bold=(idx == self._selected)))
-            if hasattr(btn, "setContentTintColor_"):
-                btn.setContentTintColor_(T.TEXT if idx == self._selected else T.SECONDARY)
+            font = T.label_font(role="caption", bold=(idx == self._selected))
+            color = T.TEXT if idx == self._selected else T.SECONDARY
+            title = self._labels[idx] if idx < len(self._labels) else ""
+            attr = F.NSAttributedString.alloc().initWithString_attributes_(
+                title,
+                {
+                    A.NSFontAttributeName: font,
+                    A.NSForegroundColorAttributeName: color,
+                },
+            )
+            btn.setAttributedTitle_(attr)
         if animate and from_x is not None:
             M.animate_segment_slide(self._thumb.layer(), from_x, target_x)
 
@@ -191,10 +205,15 @@ class StackedBreakdownBar(A.NSView):
         self.setNeedsDisplay_(True)
 
     def updateLayer(self):
-        self.layer().setBackgroundColor_(T.RING_TRACK.CGColor())
-        for seg, role in self._segments:
-            color = _METERED_ROLE_COLORS.get(role, T.SECONDARY)
-            seg.setBackgroundColor_(color.CGColor())
+        Quartz.CATransaction.begin()
+        Quartz.CATransaction.setDisableActions_(True)
+        try:
+            self.layer().setBackgroundColor_(T.RING_TRACK.CGColor())
+            for seg, role in self._segments:
+                color = _METERED_ROLE_COLORS.get(role, T.SECONDARY)
+                seg.setBackgroundColor_(color.CGColor())
+        finally:
+            Quartz.CATransaction.commit()
 
     def viewDidChangeEffectiveAppearance(self):
         self.setNeedsDisplay_(True)
@@ -289,10 +308,11 @@ class MeteredChartView(A.NSView):
                 if bar.height <= 0:
                     continue
                 shape = Quartz.CAShapeLayer.layer()
+                corner_r = rounded_bar_corner_radius(bar.width, bar.height)
                 bpath = Quartz.CGPathCreateWithRoundedRect(
                     _rect(Y_AXIS_WIDTH + bar.x, bar.y, bar.width, bar.height),
-                    min(3.0, bar.width * 0.35),
-                    min(3.0, bar.width * 0.35),
+                    corner_r,
+                    corner_r,
                     None,
                 )
                 shape.setPath_(bpath)
@@ -379,14 +399,19 @@ class MeteredChartView(A.NSView):
             self.addSubview_(blbl)
 
     def updateLayer(self):
-        for layer, role, mode in self._color_layers:
-            color = _METERED_ROLE_COLORS.get(role, T.SECONDARY).CGColor()
-            if mode == "bg":
-                layer.setBackgroundColor_(color)
-            elif mode == "fill":
-                layer.setFillColor_(color)
-            elif mode == "stroke":
-                layer.setStrokeColor_(color)
+        Quartz.CATransaction.begin()
+        Quartz.CATransaction.setDisableActions_(True)
+        try:
+            for layer, role, mode in self._color_layers:
+                color = _METERED_ROLE_COLORS.get(role, T.SECONDARY).CGColor()
+                if mode == "bg":
+                    layer.setBackgroundColor_(color)
+                elif mode == "fill":
+                    layer.setFillColor_(color)
+                elif mode == "stroke":
+                    layer.setStrokeColor_(color)
+        finally:
+            Quartz.CATransaction.commit()
 
     def viewDidChangeEffectiveAppearance(self):
         self.setNeedsDisplay_(True)
@@ -429,9 +454,11 @@ class MeteredChartView(A.NSView):
         if self._crosshair is not None:
             Quartz.CATransaction.begin()
             Quartz.CATransaction.setDisableActions_(True)
-            self._crosshair.setHidden_(False)
-            self._crosshair.setFrame_(_rect(cx, 0, 1, self.geometry.plot_height))
-            Quartz.CATransaction.commit()
+            try:
+                self._crosshair.setHidden_(False)
+                self._crosshair.setFrame_(_rect(cx, 0, 1, self.geometry.plot_height))
+            finally:
+                Quartz.CATransaction.commit()
 
         first_open = self._tooltip is None
         if self._tooltip is None:
@@ -494,6 +521,8 @@ class MeteredTableDataSource(F.NSObject):
         return len(self.rows)
 
     def tableView_objectValueForTableColumn_row_(self, table, column, row):
+        if row < 0 or row >= len(self.rows):
+            return ""
         item = self.rows[row]
         ident = str(column.identifier())
         if ident == "bucket":
@@ -514,10 +543,17 @@ class CopyPillButton(A.NSButton):
         self = super().initWithFrame_(frame)
         if self is None:
             return None
+        self.setWantsLayer_(True)
         self._default_title = "复制"
         self._copy_text = ""
         self._timer = None
         return self
+
+    def viewWillMoveToWindow_(self, new_window):
+        if new_window is None and getattr(self, "_timer", None) is not None:
+            self._timer.invalidate()
+            self._timer = None
+        super().viewWillMoveToWindow_(new_window)
 
     @python_method
     def configure(self, title: str, copy_text: str) -> None:

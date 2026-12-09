@@ -13,7 +13,7 @@ from ..agent.activity import AgentActivitySnapshot
 from ..agent.presentation import AgentChip, agent_chips
 from ..core.appearance import headroom_palette, headroom_threshold_color, installed_numeric_font
 from ..core.models import MonitorViewState
-from ..core.plan_presentation import PlanSummaryRow, multi_plan_summary_rows
+from ..core.plan_presentation import PlanSummaryRow, multi_plan_summary_rows, resolved_plan_status
 from ..core.plan_profiles import MultiPlanViewState
 from ..core.presentation import (
     QuotaDisplay,
@@ -28,7 +28,8 @@ from ..metered.presentation import format_currency_pairs, format_money, metered_
 from . import motion as motion_tk
 from .popup_menu import MenuSummaryHeader, MenuSummaryQuota
 from .tk_icons import dot_image, phase_icon_image, subagent_branch_image
-from .tk_surfaces import mix_color, pill_photo, progress_bar_image, rounded_photo
+from .tk_surfaces import cached_font_families, mix_color, pill_photo, progress_bar_image, rounded_photo
+from .tk_surfaces import fit_text as _fit_text
 from .win32_display import dpi_scale, hide_from_taskbar
 from .win32_effects import apply_window_effects, install_window_effects, set_rounded_region
 
@@ -73,36 +74,12 @@ class _RenderPayload:
     multi_state: MultiPlanViewState | None = None
 
 
-def _fit_text(text: str, font: tkfont.Font, max_width: float) -> str:
-    if max_width <= 0 or not text:
-        return ""
-    if font.measure(text) <= max_width:
-        return text
-    if font.measure("…") > max_width:
-        return ""
-    trimmed = text
-    while trimmed and font.measure(trimmed + "…") > max_width:
-        trimmed = trimmed[:-1]
-    return trimmed.rstrip() + "…" if trimmed else "…"
-
-
 def _status_role(tone: str) -> str:
     return tone if tone in ("ok", "warning", "error", "info") else "muted"
 
 
 def _resolved_plan_status(state: MonitorViewState, display: QuotaDisplay) -> tuple[str, str]:
-    """Keep badge label and semantic color aligned when low-quota risk elevates tone."""
-    if state.is_refreshing:
-        return display.status, "info"
-    if state.status == "empty":
-        return display.status, "muted"
-    role = _status_role(display.tone)
-    if display.status == "数据正常" and role == "warning":
-        if any(row.tone == "error" for row in display.readings):
-            return "额度耗尽", "error"
-        if any(row.risk for row in display.readings):
-            return "额度偏低", "warning"
-    return display.status, role
+    return resolved_plan_status(state, display)
 
 
 def _empty_state_copy(state: MonitorViewState) -> tuple[str, str, str]:
@@ -145,7 +122,7 @@ class CardHoverPreview:
     def __init__(self, root: tk.Tk, colors: Mapping[str, str], font_family: str) -> None:
         self.root, self.colors, self.font_family = root, colors, font_family
         self.scale = dpi_scale(root)
-        numeric_font = installed_numeric_font(tkfont.families(root))
+        numeric_font = installed_numeric_font(cached_font_families(root))
         self._title_font = tkfont.Font(root=root, family=font_family, size=10, weight="bold")
         self._value_font = tkfont.Font(root=root, family=numeric_font, size=12, weight="bold")
         self._label_font = tkfont.Font(root=root, family=font_family, size=9)
@@ -159,6 +136,7 @@ class CardHoverPreview:
         self._surface: ImageTk.PhotoImage | None = None
         self._surface_key: tuple[int, int, int, str, str, str, str] | None = None
         self._last_payload: _RenderPayload | None = None
+        self._rendered_sig: tuple[object, ...] | None = None
 
     @property
     def window(self) -> tk.Toplevel | None:
@@ -200,11 +178,15 @@ class CardHoverPreview:
     def _show_payload(self, payload: _RenderPayload) -> None:
         if self._closed:
             return
+        sig = (payload, id(self.colors))
+        if self.visible and sig == self._rendered_sig and self.window is not None:
+            return
         self._last_payload = payload
         try:
             was_visible = self.visible
             win, canvas = self._ensure_window()
             w, h = self._render(canvas, payload)
+            self._rendered_sig = sig
             x, y = compute_hover_geometry(payload.anchor_rect, (w, h), payload.work_area)
             if not was_visible:
                 motion_tk.cancel_window_fade(win)
@@ -256,6 +238,7 @@ class CardHoverPreview:
     def set_theme(self, colors: Mapping[str, str]) -> None:
         self.colors = colors
         self._surface = self._surface_key = None
+        self._rendered_sig = None
         if (win := self.window) is not None:
             try:
                 win.configure(background=colors["surface"])
@@ -643,9 +626,11 @@ def build_menu_summary_header(
     )
     metered_line = ""
     if metered_state is not None and metered_state.accounts:
-        today_val, _ = format_currency_pairs(metered_state.totals_today)
-        month_val, _ = format_currency_pairs(metered_state.totals_month)
-        metered_line = f"按量 · 今日 {today_val} · 本月 {month_val}"
+        today_val, today_approx = format_currency_pairs(metered_state.totals_today)
+        month_val, month_approx = format_currency_pairs(metered_state.totals_month)
+        today_text = f"≈{today_val}" if today_approx else today_val
+        month_text = f"≈{month_val}" if month_approx else month_val
+        metered_line = f"按量 · 今日 {today_text} · 本月 {month_text}"
     agent_line = ""
     agent_tone = "info"
     if agent_snapshot is not None:

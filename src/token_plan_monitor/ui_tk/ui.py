@@ -5,7 +5,6 @@ import logging
 import queue
 import threading
 import tkinter as tk
-import tkinter.font as tkfont
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -46,12 +45,13 @@ from .popup_plans import (
 )
 from .settings_view import SettingsDialog
 from .tk_containers import ScrollableBody
+from .tk_surfaces import cached_font_families
 from .tk_widgets import RoundedPanel
 from .ui_claude import ClaudeUiController
 from .ui_popup import PopupController
 from .ui_theme import ThemeController
 from .ui_tray import TrayController
-from .win32_display import dpi_scale, window_work_area
+from .win32_display import dpi_scale
 
 APP_ICON_PATH = resource_path("assets", "app.ico")
 
@@ -143,10 +143,11 @@ class MonitorUI:
         self.claude_paths_override: tuple[Path, Path] | None = None
         self.inference_key: str | None = None
         self._applying_claude = False
+        self._first_run_checked = False
 
         self.root = tk.Tk()
         self.root.report_callback_exception = self._report_callback_exception
-        families = tkfont.families(self.root)
+        families = cached_font_families(self.root)
         self.font_family, self.latin_font = installed_fonts(families)
         self.numeric_font = installed_numeric_font(families)
         self.mono_font = installed_mono_font(families)
@@ -202,18 +203,6 @@ class MonitorUI:
     def collapsed_agent_groups(self) -> set[str]:
         return self.runtime.collapsed_agent_groups
 
-    @staticmethod
-    def _apply_icon(window: tk.Tk | tk.Toplevel, default: bool = False) -> None:
-        if not APP_ICON_PATH.exists():
-            return
-        try:
-            if default:
-                window.iconbitmap(default=str(APP_ICON_PATH))
-            else:
-                window.iconbitmap(str(APP_ICON_PATH))
-        except tk.TclError:
-            pass
-
     def px(self,value:int) -> int:
         return round(value*dpi_scale(self.root))
 
@@ -239,11 +228,24 @@ class MonitorUI:
             self._icon_key = ("unconfigured", "none")
             self._start_tray_icon(icon)
             self._event_poll_after = self.root.after(100, self._process_events)
-            if self._should_auto_open_settings_on_startup():
-                self._startup_settings_after = self.root.after(200, self.open_settings)
+            self._maybe_open_first_run_settings(delay_ms=200)
             self.root.mainloop()
         finally:
             self.shutdown()
+
+    def _maybe_open_first_run_settings(self, *, delay_ms: int = 0) -> None:
+        """Open Settings once after initial hydration if no plans or metered accounts are configured."""
+        if getattr(self, "_first_run_checked", False):
+            return
+        items = self._multi_state.items if self._multi_state is not None else ()
+        if not items or not any(item.status != "empty" for item in items):
+            return
+        self._first_run_checked = True
+        if self._should_auto_open_settings_on_startup():
+            if delay_ms > 0 and getattr(self, "root", None) is not None:
+                self._startup_settings_after = self.root.after(delay_ms, self.open_settings)
+            else:
+                self.open_settings()
 
     def _should_auto_open_settings_on_startup(self) -> bool:
         items = self._multi_state.items if self._multi_state is not None else ()
@@ -270,9 +272,12 @@ class MonitorUI:
             pass
 
     def _toggle_agent_island(self) -> None:
+        want_show = not self.agent_preferences.show_floating_island
+        want_enabled = True if (want_show and not self.agent_preferences.enabled) else self.agent_preferences.enabled
         self.agent_preferences = replace(
             self.agent_preferences,
-            show_floating_island=not self.agent_preferences.show_floating_island,
+            enabled=want_enabled,
+            show_floating_island=want_show,
         )
         try:
             self.storage.save_agent_preferences(self.agent_preferences)
@@ -395,8 +400,19 @@ class MonitorUI:
                 if second != self._display_second:
                     self._display_second = second
                     display = quota_display(self._state, now)
-                    if display != self._display:
-                        self._render_state(self._state)
+                    multi = getattr(self, "_multi_state", None)
+                    multi_changed = False
+                    if (
+                        multi is not None
+                        and multi.has_multiple
+                        and (getattr(self, "_overview_mode", "single") == "all" or getattr(self, "card_plan_mode", "single") == "stacked")
+                    ):
+                        multi_displays = tuple(quota_display(it, now) for it in multi.items)
+                        if multi_displays != getattr(self, "_multi_displays", None):
+                            self._multi_displays = multi_displays
+                            multi_changed = True
+                    if display != self._display or multi_changed:
+                        self._render_state(self._state, multi_state=multi)
                     if getattr(self, "agent_island", None) is not None:
                         self.agent_island.tick_clock(now)
                     tick_popup_agent_clocks(self, now)
@@ -455,28 +471,8 @@ class MonitorUI:
             and (not getattr(self.history, "_embedded", False) or getattr(self, "_active_view", None) == "history")
         ):
             self.history.render_metered(state)
-        self._render_popup()
-
-    def _reclamp_visible_windows(self) -> None:
-        if self.desktop_widget is not None:
-            self.desktop_widget.reclamp()
-        if getattr(self, "agent_island", None) is not None:
-            self.agent_island.reclamp()
-        if (self.popup is not None and self.popup.winfo_exists()
-                and self.popup.winfo_viewable()):
-            self._clamp_toplevel_to_work_area(self.popup)
-
-    @staticmethod
-    def _clamp_toplevel_to_work_area(window: tk.Toplevel) -> None:
-        left, top, right, bottom = window_work_area(window)
-        width, height = window.winfo_width(), window.winfo_height()
-        if min(width, height) <= 1:
-            return
-        x, y = window.winfo_x(), window.winfo_y()
-        new_x = min(max(x, left), max(left, right - width))
-        new_y = min(max(y, top), max(top, bottom - height))
-        if (new_x, new_y) != (x, y):
-            window.geometry(f"+{new_x}+{new_y}")
+        if getattr(self, "view_mode", "plan") == "metered":
+            self._render_popup()
 
     def select_plan_target(self, target_id: str, *, switch_overview_to_single: bool = False) -> None:
         select_plan_target_action(self, target_id, switch_overview_to_single=switch_overview_to_single)
@@ -516,7 +512,9 @@ class MonitorUI:
             if hasattr(self.history, "set_multi_state"):
                 self.history.set_multi_state(self._multi_state)
             self.history.render(state)
-        self._render_popup()
+        if getattr(self, "view_mode", "plan") == "plan":
+            self._render_popup()
+        self._maybe_open_first_run_settings()
 
     def _render_agents(self, snapshot: AgentActivitySnapshot) -> None:
         self._agent_snapshot = snapshot
@@ -608,30 +606,29 @@ class MonitorUI:
 
     # Read-only shims for smoke scripts written before the dialog extraction.
     @property
-    def _settings_entries(self) -> dict[str,ttk.Entry]:
+    def _settings_entries(self) -> dict[str, ttk.Entry]:
         return self._settings_dialog.entries if self._settings_dialog is not None else {}
 
     @property
-    def _settings_errors(self) -> dict[str,ttk.Label]:
+    def _settings_errors(self) -> dict[str, ttk.Label]:
         return self._settings_dialog.errors if self._settings_dialog is not None else {}
 
     @property
-    def _settings_alert_reset(self) -> tk.BooleanVar|None:
+    def _settings_alert_reset(self) -> tk.BooleanVar | None:
         return self._settings_dialog.alert_reset if self._settings_dialog is not None else None
 
     @property
-    def _settings_alert_enabled(self) -> tk.BooleanVar|None:
+    def _settings_alert_enabled(self) -> tk.BooleanVar | None:
         return self._settings_dialog.alert_enabled if self._settings_dialog is not None else None
 
     @property
-    def _settings_theme_var(self) -> tk.StringVar|None:
+    def _settings_theme_var(self) -> tk.StringVar | None:
         return self._settings_dialog.theme_var if self._settings_dialog is not None else None
 
     def shutdown(self) -> None:
         if self._closing:
             return
         self._closing = True
-        # Never leave a drafted inference key reachable past this process.
         self._claude_key_drafts.clear()
         self._claude_drafts.clear()
         self._pending_claude_writes.clear()
@@ -654,19 +651,16 @@ class MonitorUI:
         if hasattr(self, "runtime") and self.runtime is not None:
             self.runtime.stop_all()
         else:
-            self.monitor.on_state = None
-            if hasattr(self.monitor, "on_multi_state"):
-                self.monitor.on_multi_state = None
-            self.monitor.notifier = None
-            self.monitor.stop()
-            if hasattr(self, "agent_monitor") and self.agent_monitor is not None:
-                self.agent_monitor.on_snapshot = None
-                self.agent_monitor.on_notify = None
-                self.agent_monitor.stop()
-            if hasattr(self, "metered_monitor") and self.metered_monitor is not None:
-                self.metered_monitor.on_state = None
-                self.metered_monitor.on_alert = None
-                self.metered_monitor.stop()
+            for mon, attrs in (
+                (self.monitor, ("on_state", "on_multi_state", "notifier")),
+                (getattr(self, "agent_monitor", None), ("on_snapshot", "on_notify")),
+                (getattr(self, "metered_monitor", None), ("on_state", "on_alert")),
+            ):
+                if mon is not None:
+                    for attr in attrs:
+                        if hasattr(mon, attr):
+                            setattr(mon, attr, None)
+                    mon.stop()
         self._stop_tray_icon()
         if self._settings_dialog is not None:
             self._settings_dialog.close(commit=False, return_to_overview=False)

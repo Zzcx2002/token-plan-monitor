@@ -8,11 +8,46 @@ from datetime import UTC, datetime
 from typing import Any
 
 from .plan_profiles import (
-    OVERVIEW_MODES,
-    PlanAccountConfig,
-    default_account_for,
-    normalize_accounts_tuple,
-    parse_accounts_list,
+    OVERVIEW_MODES as OVERVIEW_MODES,
+)
+from .plan_profiles import (
+    PlanAccountConfig as PlanAccountConfig,
+)
+from .plan_profiles import (
+    default_account_for as default_account_for,
+)
+from .plan_profiles import (
+    normalize_accounts_tuple as normalize_accounts_tuple,
+)
+from .plan_profiles import (
+    parse_accounts_list as parse_accounts_list,
+)
+from .provider_constants import (
+    CONTROL_CHARS as _CONTROL_CHARS,
+)
+from .provider_constants import (
+    DEFAULT_PROVIDER as DEFAULT_PROVIDER,
+)
+from .provider_constants import (
+    DEFAULT_REGION as DEFAULT_REGION,
+)
+from .provider_constants import (
+    PROVIDER_ANTIGRAVITY as PROVIDER_ANTIGRAVITY,
+)
+from .provider_constants import (
+    PROVIDER_BAILIAN as PROVIDER_BAILIAN,
+)
+from .provider_constants import (
+    PROVIDER_IDS as PROVIDER_IDS,
+)
+from .provider_constants import (
+    PROVIDER_LABELS as PROVIDER_LABELS,
+)
+from .provider_constants import (
+    PROVIDER_REGIONS as PROVIDER_REGIONS,
+)
+from .provider_constants import (
+    PROVIDER_VOLCENGINE as PROVIDER_VOLCENGINE,
 )
 
 logger = logging.getLogger(__name__)
@@ -21,27 +56,7 @@ SCHEMA_VERSION = 1
 APP_DISPLAY_TITLE = "Token Plan 用量监控"
 WINDOW_ORDER = ("five_hour", "weekly", "monthly")
 
-PROVIDER_VOLCENGINE = "volcengine"
-PROVIDER_BAILIAN = "bailian"
-PROVIDER_ANTIGRAVITY = "antigravity"
-PROVIDER_IDS = (PROVIDER_VOLCENGINE, PROVIDER_BAILIAN, PROVIDER_ANTIGRAVITY)
-PROVIDER_LABELS = {
-    PROVIDER_VOLCENGINE: "火山方舟",
-    PROVIDER_BAILIAN: "阿里云百炼",
-    PROVIDER_ANTIGRAVITY: "Antigravity（本地）",
-}
-DEFAULT_PROVIDER = PROVIDER_VOLCENGINE
-DEFAULT_REGION = "cn-beijing"
 PLAN_TYPES = ("agent_plan", "coding_plan", "token_plan", "antigravity_plan")
-
-# Regions each provider's control plane actually serves. None accepts any
-# well-formed region. Kept here so Settings can validate without importing the
-# provider registry (which depends on this module).
-PROVIDER_REGIONS: dict[str, tuple[str, ...] | None] = {
-    PROVIDER_VOLCENGINE: None,
-    PROVIDER_BAILIAN: ("cn-beijing",),
-    PROVIDER_ANTIGRAVITY: ("local",),
-}
 
 #: A model id safe to write into Claude Code config: the character set the
 #: vendors actually use, bounded so a hostile server response cannot smuggle
@@ -81,6 +96,10 @@ class NetworkError(QueryError):
 class TransientProviderError(QueryError):
     category = "transient_provider"
 
+    def __init__(self, message: str, *, retry_after: float | None = None):
+        super().__init__(message)
+        self.retry_after = retry_after
+
 
 class ProviderError(QueryError):
     category = "provider"
@@ -103,8 +122,6 @@ class CacheError(QueryError):
 # live here once; the user-facing copy stays with each provider, whose
 # wording differs deliberately.
 # ----------------------------------------------------------------------
-
-_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 
 
 def safe_error(code: str, message: str) -> str:
@@ -146,14 +163,8 @@ def classify_http_error(
     return ProviderError
 
 
-def decode_json(response: Any, *, service: str, what: str, auth_hint: str) -> Any:
-    """response.json() with the shared status ladder on decode failure.
-
-    ``service`` names the provider in transient copy, ``what`` names the
-    endpoint in parse/provider copy, ``auth_hint`` is the full credential
-    advice line. A 2xx body that is not JSON is a ParseError. ValueError
-    covers requests' JSONDecodeError too (it subclasses json.JSONDecodeError).
-    """
+def decode_json(response: Any, *, service: str, what: str, auth_hint: str, retry_after: float | None = None) -> Any:
+    """response.json() with the shared status ladder on decode failure."""
     try:
         return response.json()
     except ValueError as exc:
@@ -162,7 +173,7 @@ def decode_json(response: Any, *, service: str, what: str, auth_hint: str) -> An
         if category is AuthenticationError:
             raise AuthenticationError(auth_hint) from exc
         if category is TransientProviderError:
-            raise TransientProviderError(f"{service}暂时不可用（HTTP {status}）") from exc
+            raise TransientProviderError(f"{service}暂时不可用（HTTP {status}）", retry_after=retry_after) from exc
         if not 200 <= status < 300:
             raise ProviderError(f"{what}返回非 JSON 响应（HTTP {status}）") from exc
         raise ParseError(f"{what}成功响应不是有效 JSON") from exc
@@ -543,6 +554,9 @@ class UsageSnapshot:
             raise ValueError("Query time must be timezone-aware")
         if not self.windows:
             raise ValueError("A snapshot must contain at least one quota window")
+        if self.plan_name is not None:
+            cleaned = _CONTROL_CHARS.sub(" ", str(self.plan_name)).strip()[:64]
+            object.__setattr__(self, "plan_name", cleaned or None)
 
     def to_dict(self) -> dict[str, Any]:
         return {

@@ -7,6 +7,7 @@ import pytest
 
 if sys.platform != "win32":
     pytest.skip("Windows Tk UI tests", allow_module_level=True)
+pytest.importorskip("pystray")
 
 import json  # noqa: E402
 import tkinter as tk  # noqa: E402
@@ -116,17 +117,6 @@ def _sample_metered_state(*, proxy_running: bool = True) -> MeteredViewState:
         proxy_running=proxy_running,
         proxy_port=18765,
     )
-
-
-@pytest.fixture(scope="module")
-def tk_root():
-    root = tk.Tk()
-    root.withdraw()
-    yield root
-    try:
-        root.destroy()
-    except tk.TclError:
-        pass
 
 
 def _make_ui(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tk_root: tk.Tk) -> MonitorUI:
@@ -416,3 +406,24 @@ def test_agent_island_symmetric_morph_and_subagent_hierarchy(tk_root: tk.Tk, mon
     finally:
         motion_tk.set_reduced_motion_override(None)
         island.close()
+
+
+def test_claude_field_mapping_and_metered_refresh_button_state():
+    from types import SimpleNamespace
+
+    from token_plan_monitor.core.models import MonitorViewState
+    from token_plan_monitor.ui_tk.quota_card_plans import card_is_refreshing
+    from token_plan_monitor.ui_tk.settings_claude_page import _CLAUDE_FIELD_TO_ENTRY
+
+    assert _CLAUDE_FIELD_TO_ENTRY["model"] == "claude_model"
+    assert _CLAUDE_FIELD_TO_ENTRY["auto_model"] == "claude_auto_model"
+    assert _CLAUDE_FIELD_TO_ENTRY["subagent_model"] == "claude_subagent_model"
+
+    obj = SimpleNamespace(
+        view_mode="metered",
+        metered_state=MeteredViewState(is_refreshing=True),
+        state=MonitorViewState(is_refreshing=False),
+    )
+    assert card_is_refreshing(obj) is True
+    obj.metered_state = MeteredViewState(is_refreshing=False)
+    assert card_is_refreshing(obj) is False

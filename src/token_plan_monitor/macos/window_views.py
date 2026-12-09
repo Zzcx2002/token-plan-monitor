@@ -37,6 +37,48 @@ class DetailsWindow(A.NSWindow):
         return super().performKeyEquivalent_(event)
 
 
+def load_persisted_window_size(storage, name: str, width: float, height: float, min_h: float) -> tuple[float, float]:
+    """Load saved window size from storage, clamped to minimum dimensions."""
+    saved = storage.load_window_size(name)
+    if saved is None:
+        return float(width), float(height)
+    return max(float(width), saved[0]), max(float(min_h), saved[1])
+
+
+def persist_window_geometry(storage, window, mapping: tuple[tuple[str, object], ...]) -> None:
+    """Persist content size of ``window`` if it matches any entry in ``mapping``."""
+    if window is None:
+        return
+    for key, win in mapping:
+        if win is not None and window == win:
+            size = win.contentView().bounds().size if win.contentView() is not None else win.frame().size
+            try:
+                storage.save_window_size(key, (round(size.width, 1), round(size.height, 1)))
+            except Exception:
+                pass
+            return
+
+
+def cleanup_macos_windows_and_observers(ui) -> None:
+    """Remove notification observers, clear delegates/owner cycles, and hide windows."""
+    F.NSNotificationCenter.defaultCenter().removeObserver_(ui.actions)
+    A.NSWorkspace.sharedWorkspace().notificationCenter().removeObserver_(ui.actions)
+    A.NSDistributedNotificationCenter.defaultCenter().removeObserver_(ui.actions)
+    for window in (ui.details, ui.settings, ui.card, ui.history, ui.agent_island):
+        if window:
+            window.setDelegate_(None)
+            window.orderOut_(None)
+    for obj in (
+        ui.actions, ui.card, getattr(ui, "card_view", None),
+        ui.details, getattr(ui, "island_view", None),
+    ):
+        if obj is not None and hasattr(obj, "owner"):
+            obj.owner = None
+    if ui.status_item:
+        A.NSStatusBar.systemStatusBar().removeStatusItem_(ui.status_item)
+        ui.status_item = None
+
+
 class CardView(FlippedView):
     resize_margin = 8
 
@@ -78,7 +120,8 @@ class CardView(FlippedView):
                     return hit if hit is not None else child
             elif getattr(child, "is_agent_strip", False):
                 if not self._edges_at(local_point) and F.NSPointInRect(local_point, child.frame()):
-                    return child
+                    hit = child.hitTest_(local_point)
+                    return hit if hit is not None else child
         return self
 
     def acceptsFirstMouse_(self, event):
@@ -160,10 +203,24 @@ class CardView(FlippedView):
             return
         if getattr(self, "dragged", False):
             self.owner.clamp_and_save_card()
+        elif getattr(self, "owner", None) is not None:
+            point = self.convertPoint_fromView_(event.locationInWindow(), None)
+            if F.NSPointInRect(point, self.bounds()):
+                has_metered = bool(
+                    getattr(self.owner, "metered_state", None) and self.owner.metered_state.accounts
+                )
+                if (
+                    getattr(self.owner, "view_mode", "plan") != "metered"
+                    and self.owner.state.status == "unconfigured"
+                    and not has_metered
+                ):
+                    self.owner.open_settings()
+                else:
+                    self.owner.show_details()
         self.resize_edges = frozenset()
 
     def rightMouseDown_(self, event):
-        A.NSMenu.popUpContextMenu_withEvent_forView_(self.owner.make_menu(include_details=False), event, self)
+        A.NSMenu.popUpContextMenu_withEvent_forView_(self.owner.make_menu(include_details=True), event, self)
 
     def otherMouseDown_(self, event):
         self.rightMouseDown_(event)

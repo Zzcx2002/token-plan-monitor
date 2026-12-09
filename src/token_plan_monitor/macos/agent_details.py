@@ -51,6 +51,30 @@ def _add_meta_label(parent, text: str, x: float, y: float, width: float, fg):
 
 
 class AgentDetailsController(UiController):
+    @staticmethod
+    def _agent_details_signature(snapshot, collapsed_groups, *, enabled: bool = True):
+        if snapshot is None:
+            return None
+        return (
+            bool(enabled),
+            tuple(
+                (
+                    s.session_key,
+                    s.label,
+                    s.phase,
+                    s.is_subagent,
+                    s.parent_session_id,
+                    s.subagent_id,
+                    s.subagent_type,
+                    s.source,
+                    s.detail,
+                    s.started_at,
+                )
+                for s in snapshot.sessions
+            ),
+            tuple(sorted(collapsed_groups)),
+        )
+
     def stop_details_agent_animations(self):
         for ind in getattr(self, "_details_agent_indicators", ()):
             ind.set_phase("none", visible=False)
@@ -90,6 +114,9 @@ class AgentDetailsController(UiController):
         pill.setFrameOrigin_(F.NSMakePoint(pill_x, y))
         content.addSubview_(pill)
         pill.set_pulsing(pill_role in ("info", "subagent", "warning") and self.details.isVisible())
+        if not hasattr(self, "_details_document_pills"):
+            self._details_document_pills = []
+        self._details_document_pills.append(pill)
 
         config_btn = button(
             content, "配置…", x + width - 64, y - 2, 64,

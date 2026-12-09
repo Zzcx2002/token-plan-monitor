@@ -66,26 +66,36 @@ def _loopback_ssl_context() -> ssl.SSLContext:
     return ctx
 
 
+_LOOPBACK_SSL_CONTEXT = _loopback_ssl_context()
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse HTTP redirects so CERT_NONE + CSRF headers never leave loopback."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def _open_loopback_request(
     req: urllib.request.Request,
     *,
     timeout: float,
     context: ssl.SSLContext | None,
 ):
-    handlers: list[Any] = [urllib.request.ProxyHandler({})]
+    handlers: list[Any] = [_NoRedirectHandler(), urllib.request.ProxyHandler({})]
     if context is not None:
         handlers.append(urllib.request.HTTPSHandler(context=context))
     return urllib.request.build_opener(*handlers).open(req, timeout=timeout)
 
 
-def call_connect_rpc(
+def _call_connect_rpc_checked(
     endpoint: LocalServerEndpoint,
     method_path: str,
     payload: dict[str, Any],
     *,
     timeout: float = 3.0,
-) -> tuple[int, dict[str, Any]]:
-    """Invoke a local Connect HTTP+JSON RPC method on a validated loopback endpoint."""
+) -> tuple[int, dict[str, Any], bool]:
+    """Invoke a local Connect HTTP+JSON RPC method and return (status, body, valid_json)."""
     if not _is_loopback_host(endpoint.host):
         raise NetworkError("拒绝访问非本机回环地址")
     url = f"{endpoint.base_url}{method_path}"
@@ -101,7 +111,7 @@ def call_connect_rpc(
             "x-antigravity-csrf-token": endpoint.csrf_token,
         },
     )
-    context = _loopback_ssl_context() if endpoint.scheme == "https" else None
+    context = _LOOPBACK_SSL_CONTEXT if endpoint.scheme == "https" else None
     try:
         with _open_loopback_request(req, timeout=timeout, context=context) as resp:
             status = int(getattr(resp, "status", 200))
@@ -124,11 +134,29 @@ def call_connect_rpc(
     if len(raw) > MAX_RPC_RESPONSE_BYTES:
         raise ParseError("本机 Antigravity 响应体过大")
 
+    if not raw:
+        return status, {}, 200 <= status < 300
     try:
-        decoded = json.loads(raw.decode("utf-8", errors="replace")) if raw else {}
+        decoded = json.loads(raw.decode("utf-8", errors="replace"))
     except json.JSONDecodeError:
-        decoded = {}
-    return status, decoded if isinstance(decoded, dict) else {}
+        return status, {}, False
+    if not isinstance(decoded, dict):
+        return status, {}, False
+    return status, decoded, True
+
+
+def call_connect_rpc(
+    endpoint: LocalServerEndpoint,
+    method_path: str,
+    payload: dict[str, Any],
+    *,
+    timeout: float = 3.0,
+) -> tuple[int, dict[str, Any]]:
+    """Invoke a local Connect HTTP+JSON RPC method on a validated loopback endpoint."""
+    status, decoded, _ = _call_connect_rpc_checked(
+        endpoint, method_path, payload, timeout=timeout
+    )
+    return status, decoded
 
 
 _PARSERS = {
@@ -153,7 +181,7 @@ class AntigravityClient:
         self.settings = settings
         self.credentials = credentials
         self._discover = discover_fn or discover_local_servers
-        self._rpc = rpc_fn or call_connect_rpc
+        self._rpc = rpc_fn
         self._clock = clock or (lambda: datetime.now(UTC))
         self._cached_endpoint: LocalServerEndpoint | None = None
 
@@ -165,15 +193,18 @@ class AntigravityClient:
         last_status = 200
         saw_valid_json = False
         for method_path, body in _RPC_METHODS:
-            status, payload = self._rpc(endpoint, method_path, body)
+            if self._rpc is not None:
+                status, payload = self._rpc(endpoint, method_path, body)
+                valid_json = isinstance(payload, dict)
+            else:
+                status, payload, valid_json = _call_connect_rpc_checked(endpoint, method_path, body)
             last_status = status
             if status in (401, 403):
                 return None, status, saw_valid_json
-            if status in (404, 405, 501):
+            if not 200 <= status < 300:
                 continue
-            if status >= 400:
-                continue
-            saw_valid_json = True
+            if valid_json:
+                saw_valid_json = True
             parser = _PARSERS[method_path]
             snapshot = parser(payload, self._clock())
             if snapshot is not None:
@@ -191,6 +222,9 @@ class AntigravityClient:
         saw_valid_json = False
 
         for attempt in range(2):
+            auth_failed = False
+            had_transient = False
+            saw_valid_json = False
             endpoints = (
                 [self._cached_endpoint]
                 if attempt == 0 and self._cached_endpoint is not None
