@@ -1083,3 +1083,74 @@ def test_log_scanner_codex_plus_1d_retains_multiday_and_agy_ttl(tmp_path):
 
     found_agy = cache.iter_recent(agy_root, t_sub, 300.0)
     assert len(found_agy) == 1 and found_agy[0][0] == "conv-late"
+
+
+def test_antigravity_parent_stays_waiting_past_completed_ttl_while_subagent_runs(tmp_path: Path):
+    t0 = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
+    t_parent_done = t0
+    t_now = t0 + timedelta(seconds=30)  # Past ANTIGRAVITY_COMPLETED_TTL (15s), within MAX_LOOKBACK_SECONDS
+    prefs = AgentPreferences()
+    watcher = _watcher(tmp_path)
+
+    parent_path = tmp_path / "antigravity" / "conv-main-99" / ".system_generated" / "logs" / "transcript.jsonl"
+    _write_jsonl(
+        parent_path,
+        [
+            {"type": "USER_INPUT", "source": "USER_EXPLICIT"},
+            {"type": "PLANNER_RESPONSE", "status": "DONE",
+             "tool_calls": [{"name": "invoke_subagent", "args": {"Role": "Researcher"}}]},
+            {"type": "PLANNER_RESPONSE", "status": "DONE"},
+        ],
+        mtime=t_parent_done,
+    )
+    sub_path = tmp_path / "antigravity" / "conv-sub-99" / ".system_generated" / "logs" / "transcript.jsonl"
+    _write_jsonl(
+        sub_path,
+        [
+            {"type": "SYSTEM_MESSAGE", "source": "SYSTEM",
+             "content": "[Message] timestamp=2026-12-01T12:00:00Z sender=conv-main-99"},
+            {"type": "PLANNER_RESPONSE", "status": "RUNNING", "tool_calls": [{"name": "read_file"}]},
+        ],
+        mtime=t_now - timedelta(seconds=2),
+    )
+
+    sessions = watcher.poll(prefs, t_now)
+    by_key = {s.session_key: s for s in sessions}
+    assert "log:antigravity:conv-main-99" in by_key
+    parent_sess = by_key["log:antigravity:conv-main-99"]
+    assert parent_sess.phase == "idle"
+    assert parent_sess.detail == "等待中"
+
+
+def test_antigravity_tool_parent_stays_waiting_past_tool_ttl_while_subagent_runs(tmp_path: Path):
+    t0 = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
+    t_now = t0 + timedelta(seconds=140)  # Past ANTIGRAVITY_TOOL_TTL (120s), within MAX_LOOKBACK_SECONDS (180s)
+    prefs = AgentPreferences()
+    watcher = _watcher(tmp_path)
+
+    parent_path = tmp_path / "antigravity" / "conv-tool-77" / ".system_generated" / "logs" / "transcript.jsonl"
+    _write_jsonl(
+        parent_path,
+        [
+            {"type": "USER_INPUT", "source": "USER_EXPLICIT"},
+            {"type": "PLANNER_RESPONSE", "status": "RUNNING",
+             "tool_calls": [{"name": "invoke_subagent", "args": {"Role": "Researcher"}}]},
+        ],
+        mtime=t0,
+    )
+    sub_path = tmp_path / "antigravity" / "conv-sub-77" / ".system_generated" / "logs" / "transcript.jsonl"
+    _write_jsonl(
+        sub_path,
+        [
+            {"type": "SYSTEM_MESSAGE", "source": "SYSTEM",
+             "content": "[Message] timestamp=2026-12-01T12:00:00Z sender=conv-tool-77"},
+            {"type": "PLANNER_RESPONSE", "status": "RUNNING", "tool_calls": [{"name": "read_file"}]},
+        ],
+        mtime=t_now - timedelta(seconds=2),
+    )
+
+    sessions = watcher.poll(prefs, t_now)
+    by_key = {s.session_key: s for s in sessions}
+    assert "log:antigravity:conv-tool-77" in by_key
+    assert by_key["log:antigravity:conv-tool-77"].phase == "idle"
+    assert by_key["log:antigravity:conv-tool-77"].detail == "等待中"

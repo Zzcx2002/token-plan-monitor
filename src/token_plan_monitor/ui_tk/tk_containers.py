@@ -215,7 +215,8 @@ class ScrollableBody(tk.Frame):
                 return
             if widget not in self._bound:
                 widget.bind("<MouseWheel>", self._wheel, add=True)
-                widget.bind("<FocusIn>", self._reveal_focus, add=True)
+                if widget not in (self, self.canvas, self.content, self.bar):
+                    widget.bind("<FocusIn>", self._reveal_focus, add=True)
                 self._bound.add(widget)
             for child in widget.winfo_children():
                 visit(child)
@@ -227,16 +228,28 @@ class ScrollableBody(tk.Frame):
         self._bind_children()
 
     def _reveal_focus(self, event: tk.Event) -> None:
-        if self.content.winfo_height() <= self.canvas.winfo_height():
-            return
-        y = event.widget.winfo_rooty() - self.canvas.winfo_rooty()
-        bottom = y + event.widget.winfo_height()
+        content_h = self.content.winfo_height()
         visible = self.canvas.winfo_height()
+        if content_h <= visible or visible <= 0:
+            return
+        widget = event.widget
+        if widget in (self, self.canvas, self.content, self.bar):
+            return
+        try:
+            if self.focus_get() is not widget:
+                return
+            widget_h = widget.winfo_height()
+            if widget_h <= 0 or widget_h >= visible:
+                return
+            top = widget.winfo_rooty() - self.content.winfo_rooty()
+        except tk.TclError:
+            return
+        bottom = top + widget_h
         start = self.canvas.canvasy(0)
-        if y < 0:
-            self.canvas.yview_moveto(max(0, (start + y - 12) / self.content.winfo_height()))
-        elif bottom > visible:
-            self.canvas.yview_moveto((start + bottom - visible + 12) / self.content.winfo_height())
+        if top < start:
+            self.canvas.yview_moveto(max(0.0, (top - 12) / content_h))
+        elif bottom > start + visible:
+            self.canvas.yview_moveto(min(1.0, (bottom - visible + 12) / content_h))
 
     def _scroll_canvas_pixels(self, delta: int) -> bool:
         if self.content.winfo_reqheight() <= self.canvas.winfo_height():

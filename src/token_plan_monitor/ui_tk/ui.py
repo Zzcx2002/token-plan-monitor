@@ -36,6 +36,7 @@ from .desktop_widget import DesktopWidget
 from .history_view import HistoryWindow
 from .popup_agents import tick_popup_agent_clocks
 from .popup_plans import (
+    multi_state_render_sig,
     next_plan_target_id,
     select_plan_target_action,
     set_card_plan_mode_action,
@@ -44,6 +45,7 @@ from .popup_plans import (
     wrap_multi_state,
 )
 from .settings_view import SettingsDialog
+from .ui_lifecycle import open_history_window, open_settings_dialog, shutdown_monitor_ui
 from .tk_containers import ScrollableBody
 from .tk_surfaces import cached_font_families
 from .tk_widgets import RoundedPanel
@@ -115,6 +117,7 @@ class MonitorUI:
         self._metered_test_seq = 0
         self._metered_test_inflight = False
         self._menu_key: tuple[Any, ...] | None = None
+        self._last_rendered_multi_sig: tuple[Any, ...] | None = None
         self._popup_positioned = False
         appearance = storage.load_appearance()
         self.theme_mode = appearance.theme
@@ -336,7 +339,8 @@ class MonitorUI:
                     commands.append((command, payload))
             if latest_multi is not None:
                 try:
-                    self._render_multi_state(latest_multi)
+                    if self._multi_state_render_sig(latest_multi) != self._last_rendered_multi_sig:
+                        self._render_multi_state(latest_multi)
                     if self._settings_dialog is not None:
                         self._settings_dialog.update_account_query(latest_multi)
                 except Exception:
@@ -487,9 +491,15 @@ class MonitorUI:
     def set_card_plan_mode(self, mode: str, *, persist: bool = True) -> None:
         set_card_plan_mode_action(self, mode, persist=persist)
 
+    _multi_state_render_sig = staticmethod(multi_state_render_sig)
+
+    def _record_multi_state_sig(self, multi: MultiPlanViewState) -> None:
+        self._last_rendered_multi_sig = multi_state_render_sig(multi)
+
     def _render_multi_state(self, multi: MultiPlanViewState) -> None:
         self._multi_state = multi
         self._overview_mode = multi.overview_mode
+        self._last_rendered_multi_sig = multi_state_render_sig(multi)
         self._render_state(multi.active_state or self._state, multi_state=multi)
 
     def _render_state(self, state: MonitorViewState, *, multi_state: MultiPlanViewState | None = None) -> None:
@@ -538,65 +548,10 @@ class MonitorUI:
         logger.error("Tkinter callback failed", exc_info=(exc, val, tb))
 
     def open_settings(self, page: str | None = None, *, activate: bool = True) -> None:
-        popup = getattr(self, "popup", None)
-        embedded_host = popup is not None and getattr(self, "_settings_frame", None) is not None and popup.winfo_exists()
-        dialog = self._settings_dialog
-        if dialog is not None and dialog.window is not None and dialog.window.winfo_exists():
-            if page:
-                dialog.show_page(page)
-            if embedded_host:
-                self._show_main_view("settings", show_window=(activate or not popup.winfo_viewable()), activate=activate)
-            else:
-                dialog.focus()
-            if page == "account":
-                dialog.focus_account()
-            return
-        self._settings_dialog = self.settings_window = self.settings_body = None
-        dialog = SettingsDialog(self)
-        try:
-            if embedded_host:
-                self._fit_popup()
-                window = dialog.open(page or "account", container=self._settings_frame, host_window=self.popup)
-            else:
-                window = dialog.open(page or "account")
-        except Exception:
-            logger.exception("Failed to open settings dialog")
-            dialog.close(return_to_overview=False) if embedded_host else dialog.close()
-            raise
-        self._settings_dialog, self.settings_window, self.settings_body = dialog, window, dialog.body
-        if embedded_host:
-            self._show_main_view("settings", show_window=(activate or not popup.winfo_viewable()), activate=activate)
+        open_settings_dialog(self, SettingsDialog, page, activate=activate)
 
     def open_history(self, *, activate: bool = True) -> None:
-        popup = getattr(self, "popup", None)
-        embedded_host = popup is not None and getattr(self, "_history_frame", None) is not None and popup.winfo_exists()
-        if self.history is not None and self.history.window is not None and self.history.window.winfo_exists():
-            if embedded_host:
-                if getattr(self, "view_mode", "plan") == "metered":
-                    self.history.render_metered(self._metered_state)
-                else:
-                    if hasattr(self.history, "set_multi_state"):
-                        self.history.set_multi_state(self._multi_state)
-                    self.history.render(self._state)
-                self._show_main_view("history", show_window=(activate or not popup.winfo_viewable()), activate=activate)
-            else:
-                self.history.focus()
-            return
-        window = HistoryWindow(self)
-        self.history = window
-        if embedded_host:
-            self._fit_popup()
-            window.open(self._state, container=self._history_frame, host_window=self.popup, defer_render=True)
-            self._show_main_view(
-                "history", show_window=(activate or not popup.winfo_viewable()), activate=activate,
-                before_flush=lambda: (
-                    window.render_metered(self._metered_state)
-                    if getattr(self, "view_mode", "plan") == "metered"
-                    else window.render(self._state)
-                ),
-            )
-        else:
-            window.open(self._state)
+        open_history_window(self, HistoryWindow, activate=activate)
 
     def _close_settings(self,window:tk.Toplevel|None=None,*,commit:bool=False) -> None:
         # App-level entry point kept for existing callers; SettingsDialog owns
@@ -626,59 +581,4 @@ class MonitorUI:
         return self._settings_dialog.theme_var if self._settings_dialog is not None else None
 
     def shutdown(self) -> None:
-        if self._closing:
-            return
-        self._closing = True
-        self._claude_key_drafts.clear()
-        self._claude_drafts.clear()
-        self._pending_claude_writes.clear()
-        for handle_attr in ("_theme_poll_after", "_event_poll_after", "_startup_settings_after"):
-            handle = getattr(self, handle_attr, None)
-            if handle is not None:
-                try:
-                    self.root.after_cancel(handle)
-                except tk.TclError:
-                    pass
-                setattr(self, handle_attr, None)
-        history_window = self.history.window if self.history is not None else None
-        seen_windows: set[int] = set()
-        for window in (self.popup, self.settings_window, history_window):
-            if window is not None and window.winfo_exists() and id(window) not in seen_windows:
-                seen_windows.add(id(window))
-                controller = getattr(window, "_geometry", None) or getattr(self, "popup_geometry", None)
-                if controller:
-                    controller.flush()
-        if hasattr(self, "runtime") and self.runtime is not None:
-            self.runtime.stop_all()
-        else:
-            for mon, attrs in (
-                (self.monitor, ("on_state", "on_multi_state", "notifier")),
-                (getattr(self, "agent_monitor", None), ("on_snapshot", "on_notify")),
-                (getattr(self, "metered_monitor", None), ("on_state", "on_alert")),
-            ):
-                if mon is not None:
-                    for attr in attrs:
-                        if hasattr(mon, attr):
-                            setattr(mon, attr, None)
-                    mon.stop()
-        self._stop_tray_icon()
-        if self._settings_dialog is not None:
-            self._settings_dialog.close(commit=False, return_to_overview=False)
-        if self.history is not None:
-            self.history.close(return_to_overview=False)
-        if self.desktop_widget is not None:
-            self.desktop_widget.close()
-        if self.agent_island is not None:
-            self.agent_island.close()
-        if self.popup is not None:
-            try:
-                if self.popup.winfo_exists():
-                    self.popup.destroy()
-            except tk.TclError:
-                pass
-            self.popup = None
-        gc.collect()
-        try:
-            self.root.destroy()
-        except tk.TclError:
-            pass
+        shutdown_monitor_ui(self)

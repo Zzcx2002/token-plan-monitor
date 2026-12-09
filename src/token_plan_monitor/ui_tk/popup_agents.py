@@ -385,6 +385,7 @@ def _render_subagent_card(
     pulse_drivers: list[motion_tk.PulseDriver],
     elapsed_bindings: list[tuple[Any, Any, str, str]],
     orphan: bool = False,
+    orphan_title: str = "",
 ) -> RoundedPanel:
     is_wait = session.phase == "waiting_approval"
     fill_key = "warning_surface" if is_wait else "subagent_surface"
@@ -415,7 +416,7 @@ def _render_subagent_card(
     role_fg = app.colors["warning"] if is_wait else app.colors["subagent"]
     if orphan:
         tk.Label(
-            inner, text=session.label, bg=row_fill, fg=app.colors["text"],
+            inner, text=orphan_title or session.label, bg=row_fill, fg=app.colors["text"],
             font=(app.font_family, 10), borderwidth=0,
         ).pack(side="left")
         b_photo = ImageTk.PhotoImage(
@@ -449,7 +450,7 @@ def _render_subagent_card(
     _bind_self_wrap(meta_lbl, app.px(72), app.px(4))
     meta_lbl.pack(side="left", fill="x", expand=True, anchor="w")
     if session.phase in ("running", "waiting_approval") and session.started_at is not None:
-        elapsed_bindings.append((meta_lbl, session, "", meta_txt))
+        elapsed_bindings.append((meta_lbl, session, "", meta_txt, False))
     return card
 
 
@@ -543,6 +544,7 @@ def render_popup_agents(app: Any) -> None:
                         dot_sz=dot_sz, branch_sz=branch_sz,
                         icon_refs=icon_refs, pulse_drivers=pulse_drivers,
                         elapsed_bindings=elapsed_bindings, orphan=True,
+                        orphan_title=g.parent_title(),
                     )
                     orphan_card.pack(fill="x", pady=(0, app.px(3)))
                     continue
@@ -583,7 +585,7 @@ def render_popup_agents(app: Any) -> None:
                         _attach_phase_pulse(phase_lbl, display_phase, dot_sz, p_color, app.colors["card"])
                     )
 
-                ttk.Label(row, text=lead.label, style="Card.TLabel").pack(side="left")
+                ttk.Label(row, text=g.parent_title(), style="Card.TLabel").pack(side="left")
                 if has_subs:
                     _create_pill_chip(
                         row,
@@ -607,7 +609,11 @@ def render_popup_agents(app: Any) -> None:
                         icon_img=branch_img,
                     ).pack(side="left", padx=(app.px(4), 0))
 
-                meta_txt = format_session_meta(lead, include_source=True)
+                meta_txt = format_session_meta(
+                    lead,
+                    include_source=True,
+                    waiting_for_subagents=g.parent_waiting_subagents,
+                )
                 full_meta = f"  {meta_txt}"
                 meta_lbl = ttk.Label(
                     row, text=full_meta, style="CardMuted.TLabel",
@@ -616,7 +622,7 @@ def render_popup_agents(app: Any) -> None:
                 _bind_self_wrap(meta_lbl, app.px(72), app.px(4))
                 meta_lbl.pack(side="left", fill="x", expand=True, anchor="w")
                 if lead.phase in ("running", "waiting_approval") and lead.started_at is not None:
-                    elapsed_bindings.append((meta_lbl, lead, "  ", full_meta))
+                    elapsed_bindings.append((meta_lbl, lead, "  ", full_meta, g.parent_waiting_subagents))
 
                 if has_subs and not is_collapsed:
                     sub_box = ttk.Frame(rows_frame, style="Card.TFrame")
@@ -671,8 +677,10 @@ def tick_popup_agent_clocks(app: Any, now: datetime | None = None) -> None:
             return
     except tk.TclError:
         return
-    for idx, (label, session, prefix, last_text) in enumerate(bindings):
-        new_text = f"{prefix}{format_session_meta(session, include_source=True, now=now)}"
+    for idx, entry in enumerate(bindings):
+        label, session, prefix, last_text = entry[:4]
+        waiting_subs = entry[4] if len(entry) > 4 else False
+        new_text = f"{prefix}{format_session_meta(session, include_source=True, now=now, waiting_for_subagents=waiting_subs)}"
         if new_text == last_text:
             continue
         try:
@@ -681,4 +689,4 @@ def tick_popup_agent_clocks(app: Any, now: datetime | None = None) -> None:
             label.configure(text=new_text)
         except tk.TclError:
             continue
-        bindings[idx] = (label, session, prefix, new_text)
+        bindings[idx] = (label, session, prefix, new_text, waiting_subs)

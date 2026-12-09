@@ -460,9 +460,27 @@ class PopupController(UiController):
         metered_swapping = bool(
             getattr(self, "metered_frame", None) is not None and self.metered_frame.winfo_manager()
         )
+        multi_state = getattr(self, "_multi_state", None)
+        overview_mode = getattr(
+            self, "_overview_mode",
+            multi_state.overview_mode if multi_state is not None else "single",
+        )
+        want_all = bool(multi_state is not None and multi_state.has_multiple and overview_mode == "all")
+        all_frame = getattr(self, "all_plans_frame", None)
+        all_mode_swapping = bool(all_frame is not None and want_all != bool(all_frame.winfo_manager()))
+        single_layout_changing = False
+        if not want_all:
+            new_kinds = tuple(r.kind for r in self._display.readings)
+            banner = getattr(self, "status_banner", None) or getattr(self, "error_details", None)
+            banner_vis = bool(banner is not None and banner.winfo_manager())
+            single_layout_changing = bool(
+                new_kinds != self._visible_quota_kinds
+                or bool(self._state.error) != banner_vis
+            )
+        structural_swap = metered_swapping or all_mode_swapping or single_layout_changing
         freeze_target = (
             self._overview_frame
-            if (metered_swapping and self.popup is not None and self.popup.winfo_viewable() and getattr(self, "_active_view", "overview") == "overview")
+            if (structural_swap and self.popup is not None and self.popup.winfo_viewable() and getattr(self, "_active_view", "overview") == "overview")
             else None
         )
         with freeze_widget_redraw(freeze_target):
@@ -470,7 +488,7 @@ class PopupController(UiController):
                 self.metered_frame.pack_forget()
                 self._visible_quota_kinds = None
             self._render_popup_plan()
-            if metered_swapping:
+            if freeze_target is not None:
                 flush_view_layout(self._overview_frame)
 
     def _render_popup_plan(self) -> None:
@@ -554,12 +572,14 @@ class PopupController(UiController):
                 self.colors["error"],
             )
             if getattr(self, "status_banner", None) is not None:
-                self.status_banner._fill_key = banner_key
-                self.status_banner.set_theme(self.colors)
+                banner_fill = self.colors.get(banner_key, self.colors["surface"])
+                if self.status_banner._fill_key != banner_key or self.status_banner.fill != banner_fill:
+                    self.status_banner._fill_key = banner_key
+                    self.status_banner.set_theme(self.colors)
                 self.status_label.configure(
                     text=reason,
                     foreground=banner_fg,
-                    background=self.colors.get(banner_key, self.colors["surface"]),
+                    background=banner_fill,
                 )
                 self.status_banner.pack(
                     before=self.content_frame, fill="x", padx=7, pady=(self.px(6), 0)

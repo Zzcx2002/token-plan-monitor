@@ -3,24 +3,38 @@
 from __future__ import annotations
 
 import logging
+import threading
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import as_completed
 from dataclasses import replace
 from datetime import datetime
 from typing import Any
 
-from ..providers.registry import get_provider
+from ..providers.registry import get_provider, query_client_plans
 from .alerts import AlertEvent
 from .history import HistoryEntry, QuotaSource
 from .models import ConfigurationError, Credentials, Settings, TransientProviderError, UsageSnapshot
 from .plan_monitor_helper import (
     AccountSlot,
     account_is_configured,
+    account_settings_for,
+    apply_legacy_history_to_slot,
     build_failure_items,
+    build_multi_view_state,
     build_slot_for_account,
     build_success_items,
+    close_client_safely,
     evaluate_plan_alerts,
+    load_source_history,
+    resolve_requested_target,
 )
-from .plan_profiles import PlanAccountConfig, default_account_for, default_account_id, split_target_id
+from .plan_profiles import (
+    OVERVIEW_MODES,
+    PlanAccountConfig,
+    default_account_for,
+    default_account_id,
+    split_target_id,
+)
 from .storage import Storage
 
 logger = logging.getLogger(__name__)
@@ -396,3 +410,239 @@ def mark_due_slots_for_wake(
             slot.pending = True
             woke = True
     return woke
+
+
+class DebouncedSettingsSaver:
+    """Coalesce UI plan-view settings writes on a daemon timer without blocking Tk."""
+
+    def __init__(self, delay_seconds: float = 0.15) -> None:
+        self._delay = delay_seconds
+        self._lock = threading.Lock()
+        self._timer: threading.Timer | None = None
+        self._has_pending = False
+
+    def schedule(self, flush_fn: Callable[[], None]) -> None:
+        with self._lock:
+            self._has_pending = True
+            if self._timer is not None:
+                self._timer.cancel()
+            timer = threading.Timer(self._delay, flush_fn)
+            timer.daemon = True
+            self._timer = timer
+            timer.start()
+
+    def cancel(self) -> None:
+        with self._lock:
+            timer = self._timer
+            self._timer = None
+            self._has_pending = False
+        if timer is not None:
+            timer.cancel()
+
+    def flush(
+        self,
+        config_lock: threading.Lock,
+        state_lock: threading.RLock,
+        get_settings: Callable[[], Settings],
+        save_fn: Callable[[Settings], None],
+    ) -> None:
+        with config_lock:
+            with self._lock:
+                timer = self._timer
+                self._timer = None
+                pending = self._has_pending
+                self._has_pending = False
+            if timer is not None:
+                timer.cancel()
+            if not pending:
+                return
+            with state_lock:
+                latest = get_settings()
+            try:
+                save_fn(latest)
+            except Exception:
+                logger.exception("Failed to flush pending settings save")
+
+
+def resolve_plan_view_change(
+    settings: Settings,
+    slots: Mapping[str, AccountSlot],
+    active_target_id: str,
+    requested_target_id: str,
+    *,
+    target_id: str | None,
+    overview_mode: str | None,
+    hydrated: bool,
+    revision: int = 0,
+) -> tuple[Settings, str, bool]:
+    """Compute updated ``Settings`` and ``requested_active_target_id`` for a view switch."""
+    if overview_mode is not None and overview_mode not in OVERVIEW_MODES:
+        raise ConfigurationError("未知的多套餐总览模式")
+    changed = False
+    next_settings = settings
+    next_requested = requested_target_id
+    if overview_mode is not None and next_settings.overview_mode != overview_mode:
+        next_settings = replace(next_settings, overview_mode=overview_mode)
+        changed = True
+    if target_id is not None:
+        requested = (target_id or "").strip()
+        candidate_active = build_multi_view_state(
+            list(slots.values()), next_settings, requested, revision,
+        ).active_target_id
+        persisted = resolve_requested_target(
+            slots,
+            candidate_active or active_target_id,
+            requested,
+            pre_hydration=(not hydrated and not slots),
+        )
+        next_requested = persisted
+        if next_settings.active_target_id != persisted:
+            next_settings = replace(next_settings, active_target_id=persisted)
+            changed = True
+    return next_settings, next_requested, changed
+
+
+def run_test_plan_account(
+    storage: Storage,
+    client_factory: Callable[..., Any],
+    base_settings: Settings,
+    account: PlanAccountConfig,
+    credentials: Credentials | None,
+) -> list[UsageSnapshot]:
+    """Run a one-off live query against ``account`` without mutating monitor state."""
+    spec = get_provider(account.provider)
+    resolved_creds = credentials
+    if spec.auth_mode != "local_ls" and resolved_creds is None:
+        resolved_creds = storage.load_credentials(account.provider, account_id=account.account_id)
+        if resolved_creds is None:
+            raise ConfigurationError("请先填写账号凭据")
+    client = client_factory(account_settings_for(account, base_settings), resolved_creds)
+    try:
+        return query_client_plans(client, plan_scope=account.plan_scope)
+    finally:
+        close_client_safely(client, "test quota client")
+
+
+def run_due_poll_jobs(
+    due_jobs: Sequence[Any],
+    stop_ev: threading.Event,
+    execute_job: Callable[[Any, threading.Event], tuple[Any, ...]],
+    finish_outcomes: Callable[[Sequence[tuple[Any, ...]], threading.Event], None],
+    ensure_pool: Callable[[threading.Event], Any],
+) -> None:
+    """Execute one or more due poll jobs and deliver outcomes."""
+    if len(due_jobs) == 1:
+        finish_outcomes([execute_job(due_jobs[0], stop_ev)], stop_ev)
+        return
+    pool = ensure_pool(stop_ev)
+    if pool is None:
+        return
+    try:
+        futures = [pool.submit(execute_job, job, stop_ev) for job in due_jobs]
+    except RuntimeError:
+        if stop_ev.is_set():
+            return
+        raise
+    for future in as_completed(futures):
+        if stop_ev.is_set():
+            break
+        finish_outcomes([future.result()], stop_ev)
+
+
+def finalize_single_account_slots(
+    built_slots: Mapping[str, AccountSlot], revision: int
+) -> None:
+    """Stamp ``revision`` and reset transient refresh state on newly built single-account slots."""
+    for slot in built_slots.values():
+        slot.slot_revision = revision
+        slot.items = [replace(item, revision=revision, is_refreshing=False) for item in slot.items]
+        slot.next_run = None
+
+
+def merge_concurrent_view_settings(
+    new_settings: Settings,
+    current_settings: Settings,
+    old_settings: Settings,
+    slots: Mapping[str, AccountSlot],
+    *,
+    explicit_active_target: str | None,
+) -> tuple[Settings, str | None, bool]:
+    """Preserve concurrent UI ``overview_mode`` / ``active_target_id`` across ``save_accounts``."""
+    merged = new_settings
+    kept_target: str | None = None
+    if current_settings.overview_mode != old_settings.overview_mode:
+        merged = replace(merged, overview_mode=current_settings.overview_mode)
+    if explicit_active_target is None and current_settings.active_target_id != old_settings.active_target_id:
+        kept_target = resolve_requested_target(
+            slots, new_settings.active_target_id, current_settings.active_target_id,
+        )
+        merged = replace(merged, active_target_id=kept_target)
+    return merged, kept_target, merged != new_settings
+
+
+def target_item_revision_locked(
+    slot: AccountSlot, target_id: str | None, fallback_revision: int
+) -> int:
+    if target_id is None:
+        return fallback_revision
+    for item in slot.items:
+        if item.target_id == target_id:
+            return item.revision
+    return slot.items[0].revision if slot.items else fallback_revision
+
+
+def assign_legacy_history_for_monitor(
+    storage: Storage,
+    config_lock: threading.Lock,
+    state_lock: threading.RLock,
+    slots: Mapping[str, AccountSlot],
+    *,
+    region: str,
+    revision: int,
+    target_id: str | None,
+    resolve_slot_locked: Callable[[str | None], AccountSlot | None],
+    get_state_revision: Callable[[], int],
+    bump_revision: Callable[[], int],
+    trends_fn: Callable[[Sequence[HistoryEntry], UsageSnapshot], tuple[Any, ...]],
+    wake_event: threading.Event,
+    sync_states_locked: Callable[[], None],
+) -> None:
+    """Assign legacy history to ``target_id`` / active slot with revision verification."""
+    with config_lock:
+        with state_lock:
+            if target_id is not None:
+                req_acct, _ = split_target_id(target_id)
+                slot = slots.get(req_acct) if req_acct else None
+            else:
+                slot = resolve_slot_locked(None)
+            if (
+                slot is None
+                or not slot.configured
+                or slot.source is None
+                or revision != target_item_revision_locked(slot, target_id, get_state_revision())
+            ):
+                raise ConfigurationError("当前账号已切换，请重新选择")
+            account_id, source, expected_slot_rev = (
+                slot.account.account_id,
+                slot.source,
+                slot.slot_revision,
+            )
+
+        storage.assign_legacy_history(source, region)
+        history, count = load_source_history(storage, source)
+
+        with state_lock:
+            slot = slots.get(account_id)
+            if (
+                slot is None
+                or not slot.configured
+                or slot.source != source
+                or slot.slot_revision != expected_slot_rev
+            ):
+                raise ConfigurationError("当前账号已切换，请重新选择")
+            next_rev = bump_revision()
+            apply_legacy_history_to_slot(slot, history, count, next_rev, trends_fn)
+            if slot.in_flight:
+                slot.pending = True
+                wake_event.set()
+            sync_states_locked()

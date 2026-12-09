@@ -52,7 +52,7 @@ def test_agent_chips_and_overflow():
 def test_island_headline_and_accessibility_summary():
     snap = _snap()
     headline, phase, elapsed, overflow = island_headline(snap, now=snap.observed_at)
-    assert headline == "Codex · 等待确认"
+    assert headline == "Codex · 等待审批"
     assert phase == "waiting_approval"
     assert elapsed == "00:15"
     assert overflow == 2
@@ -62,8 +62,8 @@ def test_island_headline_and_accessibility_summary():
 
 def test_summary_pill_hover_menu_and_notifications():
     snap = _snap()
-    assert agent_summary_pill(snap) == ("1 个待确认", "warning")
-    assert "Codex 等待确认" in agent_hover_line(snap)
+    assert agent_summary_pill(snap) == ("1 个待审批", "warning")
+    assert "Codex 等待审批" in agent_hover_line(snap)
     lines = agent_menu_lines(snap)
     assert len(lines) == 3
 
@@ -137,17 +137,17 @@ def test_subagent_grouping_chips_headline_and_notifications():
     assert chips[0].phase == "waiting_approval"
 
     info = island_headline_info(snap, now=now)
-    assert info.headline == "Claude ↳ Plan · 等待确认"
+    assert info.headline == "Claude ↳ Plan · 等待审批"
     assert info.phase == "waiting_approval"
     assert info.subagent_count == 3
     assert info.overflow == 2
     assert info.lead_is_subagent is True
 
-    assert agent_summary_pill(snap) == ("1 个子代理待确认", "warning")
+    assert agent_summary_pill(snap) == ("1 个子代理待审批", "warning")
     assert "↳2" in agent_hover_line(snap)
     assert "含 2 个子代理" in agent_accessibility_summary(snap)
     menu = agent_menu_lines(snap)
-    assert any("└─ Plan · 等待确认" in line for line in menu)
+    assert any("└─ Plan · 等待审批 · Bash" in line for line in menu)
 
     sub_title, _ = agent_notification_copy(
         AgentNotificationEvent(
@@ -156,7 +156,7 @@ def test_subagent_grouping_chips_headline_and_notifications():
             is_subagent=True, subagent_type="Plan",
         )
     )
-    assert sub_title == "Claude Code · Plan 等待确认"
+    assert sub_title == "Claude Code · Plan 等待审批"
 
 
 def test_format_session_meta_trims_phase_prefix_and_formats_source() -> None:
@@ -323,9 +323,9 @@ def test_agent_chip_lead_is_subagent_hover_effective_phase_and_summary_pill_vari
     assert chips[1].is_subagent is True
     assert chips[1].lead_is_subagent is True
     hover = agent_hover_line(snap_sub_wait)
-    assert "Claude 等待确认" in hover
+    assert "Claude 等待审批" in hover
     assert "↳1" in hover
-    assert "子待确认" in hover
+    assert "子待审批" in hover
 
     # 2. Parent running + subagent running -> lead is parent (lead_is_subagent=False).
     snap_both_run = AgentActivitySnapshot(
@@ -356,7 +356,7 @@ def test_agent_chip_lead_is_subagent_hover_effective_phase_and_summary_pill_vari
     chips_done, _ = agent_chips(snap_parent_done, now=now)
     assert chips_done[0].is_subagent is False
     assert chips_done[0].lead_is_subagent is True
-    assert "Claude 执行中 (↳1)" in agent_hover_line(snap_parent_done)
+    assert "Claude 等待中 (↳1)" in agent_hover_line(snap_parent_done)
 
     # 4. agent_summary_pill waiting mixed (main + sub) and completed sub-only vs main.
     snap_mixed_wait = AgentActivitySnapshot(
@@ -372,7 +372,7 @@ def test_agent_chip_lead_is_subagent_hover_effective_phase_and_summary_pill_vari
         ),
         observed_at=now,
     )
-    assert agent_summary_pill(snap_mixed_wait) == ("1 主 · 2 子待确认", "warning")
+    assert agent_summary_pill(snap_mixed_wait) == ("1 主 · 2 子待审批", "warning")
 
     snap_sub_completed_only = AgentActivitySnapshot(
         sessions=(
@@ -417,3 +417,102 @@ def test_group_agent_sessions_does_not_misattribute_orphan_with_explicit_parent(
     assert len(groups) == 2
     assert groups[0].parent is not None and groups[0].subagents == ()
     assert groups[1].parent is None and len(groups[1].subagents) == 1
+
+
+def test_session_status_text_eliminates_redundant_prefixes():
+    from token_plan_monitor.agent.presentation import session_status_text
+
+    now = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
+    thinking = AgentSession("codex", "Codex", "running", "session_log", "k1", "思考中", now, now)
+    tool = AgentSession("claude_code", "Claude Code", "running", "hook", "k2", "执行 Bash", now, now)
+    replying = AgentSession("codex", "Codex", "running", "session_log", "k3", "回复中", now, now)
+    wait_app = AgentSession("codex", "Codex", "waiting_approval", "hook", "k4", "等待权限确认", now, now)
+    wait_tool = AgentSession("codex", "Codex", "waiting_approval", "hook", "k5", "等待确认 · Bash", now, now)
+    done = AgentSession("claude_code", "Claude Code", "completed", "session_log", "k6", "回合已完成", None, now)
+    idle = AgentSession("claude_code", "Claude Code", "idle", "hook", "k7", "等待输入", None, now)
+
+    assert session_status_text(thinking) == "思考中"
+    assert session_status_text(tool) == "执行 Bash"
+    assert session_status_text(replying) == "回复中"
+    assert session_status_text(wait_app) == "等待审批"
+    assert session_status_text(wait_tool) == "等待审批 · Bash"
+    assert session_status_text(done) == "已完成"
+    assert session_status_text(idle) == "等待中"
+    assert session_status_text(done, waiting_for_subagents=True) == "等待中"
+    assert format_session_meta(thinking, include_source=False, now=now) == "思考中 · 00:00"
+    assert format_session_meta(done, include_source=True, now=now) == "已完成 · 会话日志"
+
+
+def test_multi_conversation_subagents_disambiguated_with_short_id_and_never_merged_to_process():
+    now = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
+    snap = AgentActivitySnapshot(
+        sessions=(
+            AgentSession("antigravity", "Antigravity", "idle", "process", "proc:antigravity:100", "进程待机", None, now, pid=100),
+            AgentSession("antigravity", "Antigravity", "idle", "session_log", "log:antigravity:df734c26-aaaa",
+                         "等待中", None, now - timedelta(seconds=20)),
+            AgentSession("antigravity", "Antigravity", "running", "session_log", "log:antigravity:df734c26-aaaa:sub:sub-1",
+                         "思考中", now - timedelta(seconds=10), now,
+                         is_subagent=True, parent_session_id="df734c26-aaaa", subagent_id="sub-1", subagent_type="Researcher"),
+            AgentSession("antigravity", "Antigravity", "idle", "session_log", "log:antigravity:9a1cb200-bbbb",
+                         "等待中", None, now - timedelta(seconds=18)),
+            AgentSession("antigravity", "Antigravity", "running", "session_log", "log:antigravity:9a1cb200-bbbb:sub:sub-2",
+                         "执行工具", now - timedelta(seconds=5), now,
+                         is_subagent=True, parent_session_id="9a1cb200-bbbb", subagent_id="sub-2", subagent_type="Reviewer"),
+        ),
+        observed_at=now,
+    )
+    groups = group_agent_sessions(snap, include_idle=False)
+    assert len(groups) == 2
+    assert {g.conversation_tag for g in groups} == {"df73", "9a1c"}
+    assert all(g.parent is not None and g.parent_waiting_subagents for g in groups)
+    assert {g.parent_title() for g in groups} == {"Antigravity · df73", "Antigravity · 9a1c"}
+    assert all(len(g.subagents) == 1 for g in groups)
+
+    # Even without log parent sessions, two conversations' subagents never merge onto 1 process row
+    snap_proc_only = AgentActivitySnapshot(
+        sessions=(
+            AgentSession("antigravity", "Antigravity", "idle", "process", "proc:antigravity:100", "进程待机", None, now, pid=100),
+            AgentSession("antigravity", "Antigravity", "running", "session_log", "log:antigravity:df734c26:sub:s1",
+                         "思考中", now - timedelta(seconds=10), now,
+                         is_subagent=True, parent_session_id="df734c26", subagent_id="s1", subagent_type="Researcher"),
+            AgentSession("antigravity", "Antigravity", "running", "session_log", "log:antigravity:df734c26:sub:s2",
+                         "思考中", now - timedelta(seconds=9), now,
+                         is_subagent=True, parent_session_id="df734c26", subagent_id="s2", subagent_type="Coder"),
+            AgentSession("antigravity", "Antigravity", "running", "session_log", "log:antigravity:9a1cb200:sub:s3",
+                         "思考中", now - timedelta(seconds=5), now,
+                         is_subagent=True, parent_session_id="9a1cb200", subagent_id="s3", subagent_type="Reviewer"),
+        ),
+        observed_at=now,
+    )
+    groups_proc = group_agent_sessions(snap_proc_only, include_idle=False)
+    assert len(groups_proc) == 2
+    assert {g.conversation_tag for g in groups_proc} == {"df73", "9a1c"}
+
+    # Single conversation omits short ID suffix
+    snap_single = AgentActivitySnapshot(
+        sessions=(
+            AgentSession("antigravity", "Antigravity", "idle", "session_log", "log:antigravity:df734c26-aaaa",
+                         "等待中", None, now - timedelta(seconds=20)),
+            AgentSession("antigravity", "Antigravity", "running", "session_log", "log:antigravity:df734c26-aaaa:sub:sub-1",
+                         "思考中", now - timedelta(seconds=10), now,
+                         is_subagent=True, parent_session_id="df734c26-aaaa", subagent_id="sub-1", subagent_type="Researcher"),
+        ),
+        observed_at=now,
+    )
+    groups_single = group_agent_sessions(snap_single, include_idle=False)
+    assert len(groups_single) == 1
+    assert groups_single[0].conversation_tag == ""
+    assert groups_single[0].parent_title() == "Antigravity"
+
+    # Active parent keeps its own status in agent_hover_line even when a subagent is also running
+    snap_parent_thinking = AgentActivitySnapshot(
+        sessions=(
+            AgentSession("claude_code", "Claude Code", "running", "session_log", "log:claude_code:s1",
+                         "思考中", now - timedelta(seconds=20), now),
+            AgentSession("claude_code", "Claude Code", "running", "session_log", "log:claude_code:s1:sub:a1",
+                         "执行工具", now - timedelta(seconds=5), now,
+                         is_subagent=True, parent_session_id="s1", subagent_id="a1", subagent_type="Explore"),
+        ),
+        observed_at=now,
+    )
+    assert "Claude 思考中 (↳1)" in agent_hover_line(snap_parent_thinking)

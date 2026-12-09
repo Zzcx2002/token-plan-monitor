@@ -169,12 +169,12 @@ class SegmentedBar(tk.Canvas):
         key = self.items[idx][0]
         if idx != self._selected_idx:
             self._selected_idx = idx
+            if self.winfo_exists():
+                self._animator.animate_to(float(idx))
             if self._variable is not None and self._variable.get() != key:
                 self._variable.set(key)
             if self.on_select is not None:
                 self.on_select(key)
-            if self.winfo_exists():
-                self._animator.animate_to(float(idx))
 
     def _on_press(self, event: tk.Event) -> str:
         self.focus_set()
@@ -266,14 +266,14 @@ class SegmentedBar(tk.Canvas):
             if self._pressed_idx is not None
             else c["card"]
         )
-        thumb_key = (thumb_w, thumb_h, thumb_fill, None, thumb_r)
+        thumb_key = (thumb_w, thumb_h, thumb_fill, trough_fill, thumb_r)
         if thumb_key != self._thumb_cache_key or self._thumb_photo is None:
             cached = self._thumb_photos.get(thumb_key)
             if cached is None:
                 if len(self._thumb_photos) >= 32:
                     self._thumb_photos.clear()
                 cached = pill_photo(
-                    thumb_w, thumb_h, fill=thumb_fill, outline=None, background=None, radius=thumb_r, master=self,
+                    thumb_w, thumb_h, fill=thumb_fill, outline=None, background=trough_fill, radius=thumb_r, master=self,
                 )
                 self._thumb_photos[thumb_key] = cached
             self._thumb_photo = cached

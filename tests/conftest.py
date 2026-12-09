@@ -8,7 +8,7 @@ import pytest
 
 
 @pytest.fixture(scope="session")
-def tk_root():
+def _tk_root_session():
     """Shared session-scoped Tk root on Windows to avoid multi-interpreter TclError."""
     if sys.platform != "win32":
         pytest.skip("Windows Tk GUI")
@@ -28,3 +28,16 @@ def tk_root():
         except tk.TclError:
             pass
         gc.collect()
+
+
+@pytest.fixture(scope="function")
+def tk_root(_tk_root_session):
+    """Function-scoped wrapper that flushes idle tasks and collects Tk wrappers on the main thread."""
+    import tkinter as tk
+
+    yield _tk_root_session
+    try:
+        _tk_root_session.update_idletasks()
+    except tk.TclError:
+        pass
+    gc.collect()

@@ -1138,3 +1138,66 @@ def test_prepare_saved_accounts_rollback_restores_prior_and_deletes_new(tmp_path
     # Prior credentials restored for a_def; newly created credentials deleted for acct_new.
     assert storage.load_credentials("volcengine", account_id=volc_def_id) == prior
     assert storage.load_credentials("bailian", account_id="acct_new") is None
+
+
+def test_switch_plan_view_coalesces_async_save_and_flushes_on_stop(tmp_path):
+    ring = FakeKeyring()
+    storage = Storage(tmp_path, ring)
+    volc_id = default_account_id("volcengine")
+    acct_v = PlanAccountConfig(volc_id, "volcengine", "cn-beijing", "火山", True, "all")
+    acct_b = PlanAccountConfig("bailian_work", "bailian", "cn-beijing", "百炼", True, "all")
+    storage.save_credentials(Credentials("AKLT-1", "sk-1"), "volcengine", account_id=volc_id)
+    storage.save_credentials(Credentials("LTAI-2", "sk-2"), "bailian", account_id="bailian_work")
+    storage.save_settings(Settings(provider="volcengine", accounts=(acct_v, acct_b), overview_mode="all"))
+
+    published: list[MultiPlanViewState] = []
+    mon = UsageMonitor(storage, on_multi_state=published.append)
+    mon.save_accounts(
+        [acct_v, acct_b],
+        credentials_updates={
+            volc_id: Credentials("AKLT-1", "sk-1"),
+            "bailian_work": Credentials("LTAI-2", "sk-2"),
+        },
+    )
+    mon.set_overview_mode("all")
+
+    save_calls: list[Settings] = []
+    orig_save = storage.save_settings
+    storage.save_settings = lambda s: (save_calls.append(s), orig_save(s))[1]
+    try:
+        published.clear()
+        multi = mon.switch_plan_view("bailian_work", overview_mode="single", persist_async=True)
+        assert multi.active_target_id == "bailian_work"
+        assert multi.overview_mode == "single"
+        # Single _publish() and zero synchronous disk writes on the caller thread
+        assert len(published) == 1
+        assert save_calls == []
+        # No-op switch does not publish or schedule extra writes
+        mon.switch_plan_view("bailian_work", overview_mode="single", persist_async=True)
+        assert len(published) == 1
+        # stop() flushes pending settings immediately
+        mon.stop()
+        assert len(save_calls) == 1
+        reloaded = storage.load_settings()
+        assert reloaded.active_target_id == "bailian_work"
+        assert reloaded.overview_mode == "single"
+
+        # persist=False after an async switch must not leak the non-persisted target to disk
+        mon.switch_plan_view(volc_id, overview_mode="all", persist_async=True)
+        mon.set_active_target("bailian_work", persist=False)
+        reloaded2 = storage.load_settings()
+        assert reloaded2.active_target_id == volc_id
+        assert reloaded2.overview_mode == "all"
+
+        # save_accounts cancels pending async save and persists all accounts cleanly
+        mon.switch_plan_view("bailian_work", overview_mode="single", persist_async=True)
+        acct_extra = PlanAccountConfig("volc_2", "volcengine", "cn-beijing", "火山2", True, "all")
+        mon.save_accounts(
+            [acct_v, acct_b, acct_extra],
+            credentials_updates={"volc_2": Credentials("AKLT-3", "sk-3")},
+        )
+        mon.stop()
+        reloaded3 = storage.load_settings()
+        assert len(reloaded3.accounts) == 3
+    finally:
+        storage.save_settings = orig_save

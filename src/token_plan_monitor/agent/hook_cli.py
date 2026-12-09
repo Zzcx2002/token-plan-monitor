@@ -265,13 +265,13 @@ def parse_claude_hook_event(
     elif event in ("PostToolUse", "PostToolUseFailure"):
         phase, detail = "running", (f"处理 {tool_name} 结果" if tool_name else "处理结果")
     elif event == "PermissionRequest":
-        phase, detail = "waiting_approval", (f"等待确认 · {tool_name}" if tool_name else "等待权限确认")
+        phase, detail = "waiting_approval", (f"等待审批 · {tool_name}" if tool_name else "等待审批")
     elif event == "Notification":
         notif_type = _first_str(payload.get("notification_type"))
         if notif_type == "permission_prompt":
-            phase, detail = "waiting_approval", "等待权限确认"
+            phase, detail = "waiting_approval", "等待审批"
         elif notif_type == "idle_prompt":
-            phase, detail = "idle", "等待输入"
+            phase, detail = "idle", "等待中"
         else:
             phase, detail = "running", "运行中"
     elif event in ("Stop", "TaskCompleted"):

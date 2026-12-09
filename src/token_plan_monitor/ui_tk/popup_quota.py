@@ -161,8 +161,9 @@ def render_quota_window(
         val_color = app.colors["text"] if row.tone == "neutral" else app.colors[row.tone]
         unit_color = mix_color(val_color, app.colors["muted"], 0.35)
         ring_w: QuotaRing = widgets["ring"]
-        ring_w._bg_key = slot_key
-        ring_w.set_theme(app.colors)
+        if ring_w._bg_key != slot_key or ring_w.colors is not app.colors:
+            ring_w._bg_key = slot_key
+            ring_w.set_theme(app.colors)
         ring_w.set(
             percent, app.colors["trough"], start,
             end_color=end, threshold=threshold, show_ticks=False, show_tip=True,

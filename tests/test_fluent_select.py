@@ -295,3 +295,79 @@ def test_fluent_select_modal_grab_deferred_destroy_and_theme(tk_root):
             with tk.TclError if False else __import__("contextlib").suppress(tk.TclError):
                 win.grab_release()
             win.destroy()
+
+
+def test_scrollable_body_focus_does_not_jump_to_top_on_entry_or_select(tk_root: tk.Tk) -> None:
+    from tkinter import ttk
+
+    from token_plan_monitor.ui_tk.tk_widgets import RoundedPanel
+
+    motion_tk.set_reduced_motion_override(True)
+    win = tk.Toplevel(tk_root)
+    win.geometry("380x260+80+80")
+    try:
+        hdr = ttk.Button(win, text="Header")
+        hdr.pack(anchor="w", padx=8, pady=6)
+        body = ScrollableBody(win, LIGHT.colors)
+        body.pack(fill="both", expand=True)
+
+        p1 = RoundedPanel(body.content, radius=12, fill=LIGHT.colors["card"], background=LIGHT.colors["surface"])
+        p1.pack(fill="x", padx=10, pady=6)
+        e1 = ttk.Entry(p1.content)
+        e1.pack(fill="x", pady=6)
+        for i in range(6):
+            ttk.Label(p1.content, text=f"Spacer 1-{i}").pack(anchor="w", pady=12)
+
+        p2 = RoundedPanel(body.content, radius=12, fill=LIGHT.colors["card"], background=LIGHT.colors["surface"])
+        p2.pack(fill="x", padx=10, pady=6)
+        e2 = ttk.Entry(p2.content)
+        e2.pack(fill="x", pady=6)
+        sel = FluentSelect(
+            p2.content, LIGHT.colors, "Microsoft YaHei UI",
+            values=["Alpha", "Beta", "Gamma"], state="readonly", bg_key="card",
+        )
+        sel.pack(fill="x", pady=6)
+        for i in range(6):
+            ttk.Label(p2.content, text=f"Spacer 2-{i}").pack(anchor="w", pady=12)
+
+        win.update()
+        body.canvas.yview_moveto(0.5)
+        win.update()
+        scrolled_top = body.canvas.yview()[0]
+        assert scrolled_top > 0.3
+
+        # Focusing a visible Entry from outside ScrollableBody must not snap to top
+        hdr.focus_force()
+        win.update()
+        e2.focus_set()
+        win.update()
+        assert body.canvas.yview()[0] >= scrolled_top - 0.05
+
+        # Moving focus between panels must not overshoot upward
+        e1.focus_set()
+        win.update()
+        body.canvas.yview_moveto(0.5)
+        win.update()
+        mid_top = body.canvas.yview()[0]
+        e2.focus_set()
+        win.update()
+        assert abs(body.canvas.yview()[0] - mid_top) < 0.05
+
+        # Opening and committing FluentSelect popover must not jump viewport to top
+        sel.open_popover()
+        win.update()
+        assert sel._popover is not None
+        sel._popover._commit(1)
+        win.update()
+        assert sel.current() == 1
+        assert abs(body.canvas.yview()[0] - mid_top) < 0.05
+
+        # Focusing a genuinely off-screen Entry above viewport still reveals it
+        e1.focus_set()
+        win.update()
+        assert body.canvas.yview()[0] < mid_top
+    finally:
+        motion_tk.set_reduced_motion_override(None)
+        FluentSelect.close_active(animate=False)
+        if win.winfo_exists():
+            win.destroy()

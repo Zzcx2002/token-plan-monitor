@@ -7,7 +7,7 @@ import tkinter as tk
 from collections.abc import Mapping
 from contextlib import suppress
 from ctypes import wintypes as wt
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from PIL import ImageTk
 
@@ -19,16 +19,12 @@ from .popup_menu import (
     _buttons_state,
     _focus_win32_window,
     _win32_dismiss_api,
-    compute_menu_geometry,
 )
-from .tk_icons import checkmark_image, to_photo
 from .tk_scrollbar import FluentScrollbar
-from .tk_surfaces import fit_text, mix_color, pill_photo, rounded_photo
-from .win32_display import hide_from_taskbar, native_handle, work_area_for_point
+from .tk_select_render import apply_popover_hover_pill, measure_popover_layout, render_popover_rows
+from .tk_surfaces import rounded_photo
+from .win32_display import hide_from_taskbar, native_handle
 from .win32_effects import apply_window_effects, install_window_effects, set_rounded_region
-
-if TYPE_CHECKING:
-    from .tk_select import FluentSelect
 
 _HOVER_STEPS = 6
 
@@ -36,7 +32,7 @@ _HOVER_STEPS = 6
 class _SelectPopover:
     """Borderless, DPI-scaled Fluent dropdown list with FluentScrollbar & keyboard nav."""
 
-    def __init__(self, trigger: FluentSelect) -> None:
+    def __init__(self, trigger: Any) -> None:
         self.trigger = trigger
         self.colors: Mapping[str, str] = trigger.colors
         self.scale: float = trigger.scale
@@ -90,49 +86,21 @@ class _SelectPopover:
         FloatingMenu.close_active()
 
         s, c = self.scale, self.colors
-        trig.update_idletasks()
-        trig_x = trig.winfo_rootx()
-        trig_y = trig.winfo_rooty()
-        trig_w = max(1, trig.winfo_width() or trig.winfo_reqwidth())
-        trig_h = max(1, trig.winfo_height() or trig.winfo_reqheight())
-
-        area = work_area_for_point(trig, trig_x, trig_y)[0]
-        avail_w = max(120, area[2] - area[0] - round(16 * s))
-        avail_h = max(96, area[3] - area[1] - round(16 * s))
-
-        max_rows = max(1, trig._max_visible_rows)
-        fit_rows = max(1, (avail_h - 2 * self._pad_y) // self._row_h)
-        visible_rows = min(len(self._values), max_rows, fit_rows)
-        self._needs_scroll = len(self._values) > visible_rows
-
-        sb_reserve = max(12, round(14 * s)) if self._needs_scroll else 0
-        max_lbl_w = max((trig._bold_font.measure(v) for v in self._values), default=40)
-        desired_w = max(trig_w, max_lbl_w + round(54 * s) + sb_reserve)
-        max_popover_w = max(trig_w, min(avail_w, round(460 * s)))
-        width = min(avail_w, max(trig_w, min(max_popover_w, desired_w)))
-        content_h = len(self._values) * self._row_h
-        view_h = visible_rows * self._row_h
-        height = view_h + 2 * self._pad_y
-
-        gap = max(2, round(4 * s))
-        margin = round(8 * s)
-        space_below = (area[3] - margin) - (trig_y + trig_h + gap)
-        space_above = (trig_y - gap) - (area[1] + margin)
-        self._opened_above = space_below < height and space_above > space_below
-        x, y = compute_menu_geometry(
-            trig_x,
-            trig_y if self._opened_above else (trig_y + trig_h),
-            width,
-            height,
-            area,
-            align_x="left",
-            align_y="above" if self._opened_above else "below",
-            gap=gap,
+        layout = measure_popover_layout(
+            trig, self._values, s, self._row_h, self._pad_x, self._pad_y,
         )
-
+        width = layout["width"]
+        height = layout["height"]
+        x = layout["x"]
+        y = layout["y"]
+        view_h = layout["view_h"]
+        content_h = layout["content_h"]
+        sb_reserve = layout["sb_reserve"]
+        self._needs_scroll = layout["needs_scroll"]
+        self._opened_above = layout["opened_above"]
         self._x, self._y = x, y
-        self._bounds = (x, y, x + width, y + height)
-        self._list_w = max(1, width - 2 * self._pad_x)
+        self._bounds = layout["bounds"]
+        self._list_w = layout["list_w"]
         self._list_h = content_h
 
         self._parent_top = trig.winfo_toplevel()
@@ -253,65 +221,20 @@ class _SelectPopover:
         self._start_dismiss_watcher()
 
     def _render_rows(self, canvas: tk.Canvas, sb_reserve: int) -> None:
-        s, c = self.scale, self.colors
-        w = self._list_w
-        rh = self._row_h
-        rad = max(4, round(6 * s))
-        pad_inner = round(10 * s)
-        check_sz = max(12, round(13 * s))
-        check_right = w - max(round(10 * s), sb_reserve + round(4 * s))
-        accent_w = max(3, round(3 * s))
-        accent_h = max(12, round(14 * s))
-
-        for idx, label in enumerate(self._values):
-            y1 = idx * rh
-            y2 = y1 + rh
-            cy = (y1 + y2) / 2.0
-            is_sel = idx == self._selected_idx
-            self._row_rects.append((0, y1, w, y2))
-
-            if is_sel:
-                sel_bg = pill_photo(
-                    max(1, w),
-                    max(1, rh - round(2 * s)),
-                    radius=rad,
-                    fill=c["info_surface"],
-                    background=c["card"],
-                    master=canvas,
-                )
-                self._images.append(sel_bg)
-                canvas.create_image(0, y1 + round(1 * s), image=sel_bg, anchor="nw", tags=("sel_bg_layer",))
-                bar_photo = pill_photo(
-                    accent_w,
-                    accent_h,
-                    radius=max(1, accent_w // 2),
-                    fill=c["accent"],
-                    background=None,
-                    master=canvas,
-                )
-                self._images.append(bar_photo)
-                canvas.create_image(
-                    round(4 * s),
-                    round(cy - accent_h / 2.0),
-                    image=bar_photo,
-                    anchor="nw",
-                    tags=("sel_accent_layer",),
-                )
-                chk = to_photo(checkmark_image(check_sz, c["accent"], background=None), master=canvas)
-                self._images.append(chk)
-                canvas.create_image(check_right, cy, image=chk, anchor="e", tags=("fg_layer",))
-
-            text_x = pad_inner + round(3 * s)
-            max_txt_w = max(16.0, check_right - check_sz - round(8 * s) - text_x)
-            font = self.trigger._bold_font if is_sel else self.trigger._font
-            txt = fit_text(label, font, max_txt_w)
-            canvas.create_text(text_x, cy, text=txt, font=font, fill=c["text"], anchor="w", tags=("fg_layer",))
-
-        with suppress(tk.TclError):
-            canvas.tag_raise("sel_bg_layer")
-        with suppress(tk.TclError):
-            canvas.tag_raise("sel_accent_layer")
-        canvas.tag_raise("fg_layer")
+        render_popover_rows(
+            canvas,
+            self._values,
+            selected_idx=self._selected_idx,
+            list_w=self._list_w,
+            row_h=self._row_h,
+            scale=self.scale,
+            colors=self.colors,
+            sb_reserve=sb_reserve,
+            font_regular=self.trigger._font,
+            font_bold=self.trigger._bold_font,
+            images=self._images,
+            row_rects=self._row_rects,
+        )
 
     def _bind_events(self, win: tk.Toplevel, outer: tk.Canvas, list_canvas: tk.Canvas) -> None:
         list_canvas.bind("<Motion>", self._on_motion)
@@ -517,47 +440,7 @@ class _SelectPopover:
         self._apply_hover_pill(q, pressed=(self._pressed_idx is not None and self._pressed_idx == self._active_idx))
 
     def _apply_hover_pill(self, t: float, *, pressed: bool) -> None:
-        canvas = self._list_canvas
-        if canvas is None or self._closed or self._active_idx is None:
-            return
-        if not (0 <= self._active_idx < len(self._row_rects)):
-            return
-        q = round(max(0.0, min(1.0, float(t))) * _HOVER_STEPS) / float(_HOVER_STEPS)
-        is_sel = self._active_idx == self._selected_idx
-        key = (self._active_idx, q, bool(pressed), is_sel)
-        if key == self._hover_last_key:
-            return
-        self._hover_last_key = key
-
-        c, s = self.colors, self.scale
-        rx1, ry1, rx2, ry2 = self._row_rects[self._active_idx]
-        base = c["info_surface"] if is_sel else c["card"]
-        target = mix_color(c["info_surface"], c["hover"], 0.65) if is_sel else c["hover"]
-        fill = mix_color(base, target, q)
-        if pressed:
-            fill = mix_color(fill, c["pressed"], 0.55)
-        w = max(1, rx2 - rx1)
-        h = max(1, ry2 - ry1 - round(2 * s))
-        rad = max(4, round(6 * s))
-        ckey = (w, h, fill, rad)
-        photo = self._hover_cache.get(ckey)
-        if photo is None:
-            if len(self._hover_cache) >= 32:
-                self._hover_cache.clear()
-            photo = pill_photo(w, h, radius=rad, fill=fill, background=None, master=canvas)
-            self._hover_cache[ckey] = photo
-        self._hover_photo = photo
-        with suppress(tk.TclError):
-            if self._hover_item is None:
-                self._hover_item = canvas.create_image(rx1, ry1 + round(1 * s), image=photo, anchor="nw", tags=("hover_layer",))
-            else:
-                canvas.coords(self._hover_item, rx1, ry1 + round(1 * s))
-                canvas.itemconfigure(self._hover_item, image=photo, state="normal")
-            canvas.tag_lower("hover_layer", "fg_layer")
-            with suppress(tk.TclError):
-                canvas.tag_raise("hover_layer", "sel_bg_layer")
-            with suppress(tk.TclError):
-                canvas.tag_raise("sel_accent_layer", "hover_layer")
+        apply_popover_hover_pill(self, t, pressed=pressed)
 
     def _commit(self, idx: int) -> None:
         trig = self.trigger
@@ -588,6 +471,13 @@ class _SelectPopover:
             self._window = None
             if not self._closed:
                 self.close(animate=False, restore_focus=False)
+            self._images.clear()
+            self._hover_cache.clear()
+            self._hover_photo = None
+            self._list_canvas = None
+            self._scrollbar = None
+            self._hover_anim = None
+            self._parent_top = None
 
     def _start_dismiss_watcher(self) -> None:
         self._opened_at = time.monotonic()
@@ -663,6 +553,9 @@ class _SelectPopover:
         self._window = None
         self._list_canvas = None
         self._scrollbar = None
+        self._hover_photo = None
+        self._hover_anim = None
+        self._parent_top = None
         self._hover_cache.clear()
         self._images.clear()
         if win is not None:

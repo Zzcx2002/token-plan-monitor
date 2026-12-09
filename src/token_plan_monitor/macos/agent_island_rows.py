@@ -4,10 +4,10 @@ from __future__ import annotations
 import AppKit as A
 
 from ..agent.presentation import (
-    PHASE_LABELS,
     PHASE_TONE_ROLES,
     SOURCE_LABELS,
     format_elapsed,
+    session_status_text,
     subagent_display_role,
 )
 from . import motion as M
@@ -25,8 +25,8 @@ class AgentIslandRowsMixin:
     """Mixin providing expanded parent, subagent, and orphan row rendering for AgentIsland."""
 
     @staticmethod
-    def _island_row_meta(session) -> tuple[str, str, object]:
-        phase_text = PHASE_LABELS.get(session.phase, session.phase)
+    def _island_row_meta(session, *, waiting_for_subagents: bool = False) -> tuple[str, str, object]:
+        phase_text = session_status_text(session, waiting_for_subagents=waiting_for_subagents)
         tone_role = PHASE_TONE_ROLES.get(session.phase, "muted")
         fg = SECONDARY if tone_role == "muted" else T.tone(tone_role)
         right_lbl_text = format_elapsed(session.started_at) if session.phase in ("running", "waiting_approval") else ""
@@ -42,7 +42,9 @@ class AgentIslandRowsMixin:
             self._island_row_elapsed_labels.append((lbl, prefix, ts))
 
     def _render_island_parent_row(self, ry: float, row_w: float, grp, session, *, visible: bool) -> float:
-        phase_text, right_lbl_text, fg = self._island_row_meta(session)
+        phase_text, right_lbl_text, fg = self._island_row_meta(
+            session, waiting_for_subagents=grp.parent_waiting_subagents,
+        )
         row_card = T.surface(
             self.island_rows_container, 0, ry, row_w, 28.0,
             fill="well-inset", corner=8, behind=False,
@@ -52,15 +54,15 @@ class AgentIslandRowsMixin:
         row_card.addSubview_(ind)
         self._island_row_indicators.append(ind)
 
-        title_lbl = text_label(row_card, session.label, 27, 5, 118, size=11.5, bold=True)
+        title_lbl = text_label(row_card, grp.parent_title(), 27, 5, 134, size=11.5, bold=True)
         title_lbl.setMaximumNumberOfLines_(1)
         title_lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
 
-        right_x = 148.0
+        right_x = 164.0
         if grp.subagents:
             sub_badge = SubagentBadgeView.alloc().initWithFrame_(rect(0, 5, 32, 18))
             bw = sub_badge.set_count(len(grp.subagents), animate=False)
-            title_w = min(118.0, max(40.0, measure_label_size(title_lbl, pad_x=4.0)[0]))
+            title_w = min(134.0, max(40.0, measure_label_size(title_lbl, pad_x=4.0)[0]))
             title_lbl.setFrame_(rect(27.0, 5.0, title_w, 18.0))
             badge_x = 27.0 + title_w + 4.0
             sub_badge.setFrame_(rect(badge_x, 5.0, bw, 18.0))
@@ -107,7 +109,7 @@ class AgentIslandRowsMixin:
         role_badge.setFrame_(rect(21.0, 2.5, rw, 17.0))
         sub_card.addSubview_(role_badge)
 
-        detail_part = session.detail if (session.detail and session.detail != phase_text) else phase_text
+        detail_part = phase_text
         right_txt = f"{detail_part} · {right_lbl_text}" if right_lbl_text else detail_part
         mx = 21.0 + rw + 6.0
         meta_lbl = text_label(
@@ -127,7 +129,7 @@ class AgentIslandRowsMixin:
         self._island_rows_views.append(row_wrap)
         return ry + 26.0
 
-    def _render_island_orphan_row(self, ry: float, row_w: float, session, *, visible: bool) -> float:
+    def _render_island_orphan_row(self, ry: float, row_w: float, grp, session, *, visible: bool) -> float:
         phase_text, right_lbl_text, fg = self._island_row_meta(session)
         row_card = T.surface(
             self.island_rows_container, 0, ry, row_w, 28.0,
@@ -140,7 +142,7 @@ class AgentIslandRowsMixin:
         self._island_row_indicators.append(ind)
 
         title_lbl = text_label(
-            row_card, f"{session.label} ↳ {subagent_display_role(session)}",
+            row_card, f"{grp.parent_title()} ↳ {subagent_display_role(session)}",
             27, 5, 146, size=11.0, bold=True,
             color=T.tone("warning") if session.phase == "waiting_approval" else T.tone("subagent"),
         )

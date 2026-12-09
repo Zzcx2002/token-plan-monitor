@@ -1501,3 +1501,74 @@ def test_plan_actions_query_error_card_mode_var_sync_and_primary_menu_action(tk_
     assert len(primary_refresh) == 1 and primary_refresh[0].icon == "refresh"
     primary_refresh[0].command()
     assert refreshed == [True]
+
+
+def test_value_animator_does_not_restart_same_target_and_plan_switcher_preserves_select(tk_root: tk.Tk) -> None:
+    from token_plan_monitor.ui_tk import motion as motion_tk
+    from token_plan_monitor.ui_tk.popup_plans import render_plan_switcher
+    from token_plan_monitor.ui_tk.tk_select import FluentSelect
+
+    motion_tk.set_reduced_motion_override(False)
+    try:
+        anim = motion_tk.ValueAnimator(tk_root, lambda _v: None, duration_ms=260, initial=0.0)
+        anim.animate_to(1.0)
+        started_at = anim._started_at
+        after_id = anim._after_id
+        assert anim.is_running
+        anim.animate_to(1.0)
+        assert anim._started_at == started_at
+        assert anim._after_id == after_id
+        anim.stop()
+    finally:
+        motion_tk.set_reduced_motion_override(None)
+
+    # >4 plans switcher must not destroy/recreate FluentSelect on all <-> single toggle
+    host = tk.Frame(tk_root)
+    host.pack()
+    try:
+        multi = _make_multi_state(5, overview_mode="single")
+        app = SimpleNamespace(
+            plan_switcher_frame=host,
+            content_frame=None,
+            colors=dict(LIGHT.colors),
+            font_family="Microsoft YaHei UI",
+            theme=LIGHT,
+            px=lambda v: v,
+        )
+        assert render_plan_switcher(app, multi, "single", lambda _m: None, lambda _t: None) is True
+        combo_before = app.plan_switcher_combo
+        assert isinstance(combo_before, FluentSelect)
+        assert render_plan_switcher(app, multi, "all", lambda _m: None, lambda _t: None) is True
+        assert app.plan_switcher_combo is combo_before
+        assert combo_before.winfo_exists()
+        assert str(app.plan_switcher_all_btn.cget("style")) == "Primary.TButton"
+    finally:
+        host.destroy()
+
+
+def test_multi_state_render_sig_and_overview_mode_switch_catches_newer_revision() -> None:
+    from dataclasses import replace
+
+    from token_plan_monitor.ui_tk.popup_plans import multi_state_render_sig, set_overview_plan_mode_action
+
+    m1 = _make_multi_state(2, overview_mode="single")
+    m1_thresh = replace(m1, items=(replace(m1.items[0], alert_threshold_percent=25), m1.items[1]))
+    assert multi_state_render_sig(m1) != multi_state_render_sig(m1_thresh)
+
+    # When monitor returns a newer revision during overview mode toggle, full _render_multi_state runs
+    m2 = replace(_make_multi_state(2, overview_mode="all"), revision=m1.revision + 1)
+    rendered_multi: list[MultiPlanViewState] = []
+
+    class _FakeMonitor:
+        def switch_plan_view(self, target_id=None, *, overview_mode=None, persist_async=True):
+            return m2
+
+    app = SimpleNamespace(
+        monitor=_FakeMonitor(),
+        _overview_mode="single",
+        _multi_state=m1,
+        _render_multi_state=rendered_multi.append,
+        _render_popup=lambda: None,
+    )
+    set_overview_plan_mode_action(app, "all")
+    assert rendered_multi == [m2]

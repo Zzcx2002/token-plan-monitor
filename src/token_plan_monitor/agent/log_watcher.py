@@ -339,6 +339,46 @@ class AgentLogWatcher:
             subagent_type=sub_type,
         )
 
+    @staticmethod
+    def _has_active_subagent_for(
+        sessions: list[AgentSession],
+        agent_id: str,
+        conv_id: str,
+    ) -> bool:
+        if not conv_id:
+            return False
+        for s in sessions:
+            if not s.is_subagent or s.agent_id != agent_id or s.phase not in ("running", "waiting_approval"):
+                continue
+            psid = (s.parent_session_id or "").strip()
+            if not psid:
+                continue
+            if psid == conv_id or (len(psid) >= 8 and len(conv_id) >= 8 and (psid.startswith(conv_id) or conv_id.startswith(psid))):
+                return True
+        return False
+
+    @staticmethod
+    def _emit_waiting_parent(
+        *,
+        agent_id: str,
+        session_id: str,
+        st: os.stat_result,
+    ) -> AgentSession:
+        clean_sid = sanitize_id(session_id, max_length=64) or session_id
+        mtime_utc = datetime.fromtimestamp(st.st_mtime_ns / 1_000_000_000.0, tz=UTC)
+        return AgentSession(
+            agent_id=agent_id,
+            label=agent_display_label(agent_id),
+            phase="idle",
+            source="session_log",
+            session_key=f"log:{agent_id}:{clean_sid}",
+            detail="等待中",
+            started_at=None,
+            updated_at=mtime_utc,
+            pid=None,
+            is_subagent=False,
+        )
+
     def _poll_claude(
         self,
         now_utc: datetime,
@@ -347,6 +387,7 @@ class AgentLogWatcher:
         seen_meta_paths: set[Path],
     ) -> list[AgentSession]:
         sessions: list[AgentSession] = []
+        expired_parents: list[tuple[str, os.stat_result]] = []
         for path, st, age in self._iter_recent_jsonl(self.claude_root, now_utc):
             seen_paths.add(path)
             state = self._read_cached(path, st, _classify_claude_tail)
@@ -367,6 +408,11 @@ class AgentLogWatcher:
             )
             if sess is not None:
                 sessions.append(sess)
+            elif not lineage.is_subagent and state is not None:
+                expired_parents.append((path.stem, st))
+        for sid, st in expired_parents:
+            if self._has_active_subagent_for(sessions, "claude_code", sid):
+                sessions.append(self._emit_waiting_parent(agent_id="claude_code", session_id=sid, st=st))
         return sessions
 
     def _poll_codex(
@@ -376,6 +422,7 @@ class AgentLogWatcher:
         seen_paths: set[Path],
     ) -> list[AgentSession]:
         sessions: list[AgentSession] = []
+        expired_parents: list[tuple[str, os.stat_result]] = []
         prefixes = codex_date_prefixes(now_utc)
         for path, st, age in self._iter_recent_jsonl(
             self.codex_root, now_utc, allowed_date_prefixes=prefixes
@@ -383,9 +430,10 @@ class AgentLogWatcher:
             seen_paths.add(path)
             state = self._read_cached(path, st, _classify_codex_tail)
             lineage = self._read_codex_head_meta(path, st)
+            sid = lineage.canonical_session_id or path.stem
             sess = self._emit_from_state(
                 agent_id="codex",
-                session_id=lineage.canonical_session_id or path.stem,
+                session_id=sid,
                 state=state,
                 st=st,
                 age=age,
@@ -398,6 +446,11 @@ class AgentLogWatcher:
             )
             if sess is not None:
                 sessions.append(sess)
+            elif not lineage.is_subagent and state is not None:
+                expired_parents.append((sid, st))
+        for sid, st in expired_parents:
+            if self._has_active_subagent_for(sessions, "codex", sid):
+                sessions.append(self._emit_waiting_parent(agent_id="codex", session_id=sid, st=st))
         return sessions
 
     def _poll_antigravity(
@@ -482,6 +535,7 @@ class AgentLogWatcher:
                     self._agy_link_seen_at[cand_conv] = now_utc
 
         sessions: list[AgentSession] = []
+        expired_parents: list[tuple[str, os.stat_result]] = []
         for conv_id, _path, st, age, state, lineage, _inv, _exp, _mentions in agy_items:
             if lineage.has_explicit_user:
                 self._agy_subagent_links.pop(conv_id, None)
@@ -526,6 +580,11 @@ class AgentLogWatcher:
                 if sess.phase == "running":
                     active_conv_ids.add(conv_id)
                 sessions.append(sess)
+            elif not lineage.is_subagent and state is not None:
+                expired_parents.append((conv_id, st))
+        for conv_id, st in expired_parents:
+            if self._has_active_subagent_for(sessions, "antigravity", conv_id):
+                sessions.append(self._emit_waiting_parent(agent_id="antigravity", session_id=conv_id, st=st))
         return sessions
 
     def _prune_caches(

@@ -55,6 +55,14 @@ def shared_font(widget: tk.Misc, family: str, size: int, weight: str = "normal")
     if cache is None:
         cache = {}
         host._shared_ui_fonts = cache
+
+        def _clear_shared_fonts(event: tk.Event, h: tk.Misc = host) -> None:
+            if event.widget is h:
+                cache.clear()
+                if hasattr(h, "_shared_ui_fonts"):
+                    delattr(h, "_shared_ui_fonts")
+
+        host.bind("<Destroy>", _clear_shared_fonts, add=True)
     key = (family, size, weight)
     font = cache.get(key)
     if font is None:
@@ -209,7 +217,7 @@ def pill_photo(width: int, height: int, *, fill: str,
     )
 
 
-@lru_cache(maxsize=96)
+@lru_cache(maxsize=256)
 def quota_ring_image(diameter: int, stroke: int, remaining: float, track: str,
                      color: str, *, end_color: str | None = None,
                      threshold: float | None = None, show_ticks: bool = True,

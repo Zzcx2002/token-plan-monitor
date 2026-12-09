@@ -313,7 +313,7 @@ class AgentIslandController(UiController, AgentIslandRowsMixin):
                 )
             else:
                 next_known_subs.add(session.session_key)
-                ry = self._render_island_orphan_row(ry, row_w, session, visible=visible)
+                ry = self._render_island_orphan_row(ry, row_w, grp, session, visible=visible)
 
         self._island_known_sub_keys = next_known_subs
 

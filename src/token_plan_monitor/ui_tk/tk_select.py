@@ -349,8 +349,14 @@ class FluentSelect(tk.Canvas):
             self._chev_anim.stop()
             self._hover_driver.stop()
             self._detach_var()
+            self._variable = None
+            self._select_handlers.clear()
             self._bg_cache.clear()
             self._chev_cache.clear()
+            self._bg_photo = None
+            self._chev_photo = None
+            self._font = None
+            self._bold_font = None
 
     # ---------------------------------------------------- events & motion
     def _on_configure(self, event: tk.Event) -> None:

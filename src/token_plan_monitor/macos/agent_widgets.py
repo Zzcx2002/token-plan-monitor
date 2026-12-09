@@ -615,7 +615,7 @@ class AgentStripView(A.NSView):
                 tip = f"{chip.label} · {chip.phase_label}" + (f"（{chip.detail}）" if chip.detail else "")
             elif chip.subagent_count > 0:
                 if chip.subagent_waiting_count > 0:
-                    suffix = f"↳{chip.subagent_count} · 子待确认" if chip.lead_is_subagent else f"↳{chip.subagent_count}"
+                    suffix = f"↳{chip.subagent_count} · 子待审批" if chip.lead_is_subagent else f"↳{chip.subagent_count}"
                     text = f"{chip.short_label} {chip.phase_label} · {suffix}"
                 elif chip.lead_is_subagent and chip.subagent_type:
                     extra = f" · ↳{chip.subagent_count}" if chip.subagent_count > 1 else ""

@@ -87,9 +87,16 @@ class QuotaRing(tk.Canvas):
         self._paint_value_text()
 
     def set_value_text(self, value: str, value_color: str, unit_color: str | None = None) -> None:
+        resolved_unit = unit_color or value_color
+        if (
+            value == getattr(self, "_value_text", None)
+            and value_color == getattr(self, "_value_color", None)
+            and resolved_unit == getattr(self, "_unit_color", None)
+        ):
+            return
         self._value_text = value
         self._value_color = value_color
-        self._unit_color = unit_color or value_color
+        self._unit_color = resolved_unit
         self._paint_value_text()
 
     def _paint_value_text(self) -> None:
@@ -249,6 +256,7 @@ class RoundedPanel(tk.Frame):
     def _on_destroy(self, event: tk.Event | None = None) -> None:
         if event is None or event.widget is self:
             self._cancel_redraw()
+            self._image = None
 
     def _schedule_redraw(self, event: tk.Event | None = None) -> None:
         size = self.winfo_width(), self.winfo_height()

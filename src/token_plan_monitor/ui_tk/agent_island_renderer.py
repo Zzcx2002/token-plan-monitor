@@ -10,11 +10,11 @@ from typing import Any
 from PIL import Image, ImageTk
 
 from ..agent.presentation import (
-    PHASE_LABELS,
     format_elapsed,
     group_agent_sessions,
     island_headline_info,
     plan_island_rows,
+    session_status_text,
     subagent_display_role,
 )
 from .tk_icons import phase_icon_image, subagent_branch_image
@@ -41,12 +41,8 @@ def phase_color(colors: Mapping[str, str], phase: str, *, is_subagent: bool = Fa
     }.get(phase, colors["muted"])
 
 
-def row_status_text(session: Any) -> str:
-    phase_text = PHASE_LABELS.get(session.phase, session.phase)
-    detail = (session.detail or "").strip()
-    if detail.startswith(f"{phase_text} · "):
-        detail = detail[len(phase_text) + 3 :].strip()
-    return f"{phase_text} · {detail}" if (detail and detail != phase_text) else phase_text
+def row_status_text(session: Any, *, waiting_for_subagents: bool = False) -> str:
+    return session_status_text(session, waiting_for_subagents=waiting_for_subagents)
 
 
 def draw_phase_indicator(
@@ -365,7 +361,7 @@ def _draw_subagent_row(
 
 
 def _draw_orphan_row(
-    win: Any, session: Any, ry: float, rh: int, ox: float, pad_x: float,
+    win: Any, grp: Any, session: Any, ry: float, rh: int, ox: float, pad_x: float,
     card_w: int, surface: str, elapsed: str, elapsed_w: float,
 ) -> None:
     s, c = win.scale, win.colors
@@ -391,7 +387,7 @@ def _draw_orphan_row(
     avail = right_limit - tx
     status_raw = row_status_text(session)
     label_budget = min(110 * s, max(44 * s, avail)) if status_raw else avail
-    label_txt = fit_text(session.label, win._bold_font, min(avail, label_budget))
+    label_txt = fit_text(grp.parent_title(), win._bold_font, min(avail, label_budget))
     label_col = c["warning"] if is_wait else c["text"]
     if label_txt:
         win.canvas.create_text(tx, cy, text=label_txt, font=win._bold_font, fill=label_col, anchor="w")
@@ -417,7 +413,7 @@ def _draw_parent_row(
         _add_elapsed_text(win, right_limit, cy, elapsed, session.started_at, c["muted"])
         right_limit -= elapsed_w
     lx = ox + pad_x + 22 * s
-    label_txt = fit_text(session.label, win._bold_font, min(116 * s, max(44 * s, right_limit - lx)))
+    label_txt = fit_text(grp.parent_title(), win._bold_font, min(140 * s, max(44 * s, right_limit - lx)))
     win.canvas.create_text(lx, cy, text=label_txt, font=win._bold_font, fill=c["text"], anchor="w")
     nx = lx + win._bold_font.measure(label_txt) + 6 * s
     if grp.subagents:
@@ -429,7 +425,11 @@ def _draw_parent_row(
             icon=subagent_branch_image(max(9, round(10 * s)), c["subagent"]),
         )
         nx += bw + 6 * s
-    shown_status = fit_text(row_status_text(session), win._meta_font, right_limit - nx)
+    shown_status = fit_text(
+        row_status_text(session, waiting_for_subagents=grp.parent_waiting_subagents),
+        win._meta_font,
+        right_limit - nx,
+    )
     if shown_status:
         win.canvas.create_text(nx, cy, text=shown_status, font=win._meta_font, fill=c["muted"], anchor="w")
 
@@ -599,7 +599,7 @@ def draw_expanded_island(win: Any) -> None:
         if kind == "sub":
             _draw_subagent_row(win, session, has_next, ry, rh, ox, pad_x, target_w, surface, elapsed, elapsed_w)
         elif kind == "orphan":
-            _draw_orphan_row(win, session, ry, rh, ox, pad_x, card_w, surface, elapsed, elapsed_w)
+            _draw_orphan_row(win, grp, session, ry, rh, ox, pad_x, card_w, surface, elapsed, elapsed_w)
         else:
             _draw_parent_row(win, grp, session, ry, rh, ox, pad_x, card_w, surface, elapsed, elapsed_w)
         ry += rh

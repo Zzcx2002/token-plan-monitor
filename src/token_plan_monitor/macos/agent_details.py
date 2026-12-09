@@ -146,7 +146,7 @@ class AgentDetailsController(UiController):
                     y += T.SEAM_HEIGHT + 6
 
                 if group.parent is None:
-                    y = self._render_agent_orphan_row(content, x, y, width, group.subagents[0])
+                    y = self._render_agent_orphan_row(content, x, y, width, group, group.subagents[0])
                     continue
 
                 y = self._render_agent_parent_row(
@@ -171,13 +171,13 @@ class AgentDetailsController(UiController):
         card.setAccessibilityLabel_(agent_accessibility_summary(snapshot))
         return y + T.GROUP_GAP
 
-    def _render_agent_orphan_row(self, content, x: float, y: float, width: float, sub) -> float:
+    def _render_agent_orphan_row(self, content, x: float, y: float, width: float, group, sub) -> float:
         ind = PhaseIndicatorView.alloc().initWithFrame_(rect(x, y + 3, 14, 14))
         ind.set_phase(sub.phase, visible=self.details.isVisible(), animate=False, is_subagent=True)
         content.addSubview_(ind)
         self._details_agent_indicators.append(ind)
 
-        name_lbl = text_label(content, sub.label, x + 20, y + 1, 96, role="body", bold=True)
+        name_lbl = text_label(content, group.parent_title(), x + 20, y + 1, 96, role="body", bold=True)
         name_lbl.setMaximumNumberOfLines_(1)
         name_lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
 
@@ -223,13 +223,13 @@ class AgentDetailsController(UiController):
         content.addSubview_(ind)
         self._details_agent_indicators.append(ind)
 
-        name_lbl = text_label(content, session.label, x + 20, y + 1, 112, role="body", bold=True)
+        name_lbl = text_label(content, group.parent_title(), x + 20, y + 1, 128, role="body", bold=True)
         name_lbl.setMaximumNumberOfLines_(1)
         name_lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
 
-        meta_start_x = x + 134
+        meta_start_x = x + 150
         if group.subagents:
-            name_w = min(116.0, max(44.0, measure_label_size(name_lbl, pad_x=4.0)[0]))
+            name_w = min(132.0, max(44.0, measure_label_size(name_lbl, pad_x=4.0)[0]))
             name_lbl.setFrameSize_(F.NSMakeSize(name_w, name_lbl.frame().size.height))
             toggle_x = x + 20 + name_w + 6.0
             sub_badge = SubagentBadgeView.alloc().initWithFrame_(rect(toggle_x, y + 1.5, 58, 18))
@@ -243,7 +243,7 @@ class AgentDetailsController(UiController):
             )
             sub_badge.setFrame_(rect(toggle_x, y + 1.5, bw, 18.0))
             sub_badge.setAccessibilityLabel_(
-                f"{'收起' if is_expanded else '展开'} {session.label} 的 {len(group.subagents)} 个子代理"
+                f"{'收起' if is_expanded else '展开'} {group.parent_title()} 的 {len(group.subagents)} 个子代理"
             )
             content.addSubview_(sub_badge)
             if is_live_details and just_toggled == (group.group_key, is_expanded):
@@ -251,7 +251,7 @@ class AgentDetailsController(UiController):
             meta_start_x = toggle_x + bw + 8.0
 
         meta_lbl = _add_meta_label(
-            content, format_session_meta(session, include_source=True),
+            content, format_session_meta(session, include_source=True, waiting_for_subagents=group.parent_waiting_subagents),
             meta_start_x, y + 2, x + width - meta_start_x, _phase_color(session.phase),
         )
         self._details_agent_meta_bindings.append((meta_lbl, session))

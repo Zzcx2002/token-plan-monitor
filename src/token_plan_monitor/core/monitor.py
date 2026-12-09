@@ -4,14 +4,13 @@ import logging
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime
 from functools import partial
 from typing import Any
 
-from ..providers import create_client, get_provider
-from ..providers.registry import query_client_plans
+from ..providers import create_client
 from .alerts import AlertEvent
 from .atomic_io import atomic_replace
 from .history import QuotaSource
@@ -23,31 +22,33 @@ from .models import (
     UsageSnapshot,
 )
 from .plan_account_sync import (
+    DebouncedSettingsSaver,
     apply_slot_outcomes,
+    assign_legacy_history_for_monitor,
     build_single_account_slots,
+    finalize_single_account_slots,
     hydrate_startup_slots,
     mark_due_slots_for_wake,
+    merge_concurrent_view_settings,
     merge_hydrated_slots,
     prepare_saved_accounts,
     reconcile_saved_slots,
+    resolve_plan_view_change,
+    run_due_poll_jobs,
+    run_test_plan_account,
 )
 from .plan_monitor_helper import (
     AccountSlot,
     PollJob,
     account_client_key,
     account_is_configured,
-    account_settings_for,
-    apply_legacy_history_to_slot,
     apply_preferences_to_slots,
     build_multi_view_state,
     cleanup_stopped_slots,
-    close_client_safely,
     collect_due_jobs,
     execute_poll_job,
     has_stale_clients,
-    load_source_history,
     mark_slots_pending,
-    resolve_requested_target,
     retire_clients,
 )
 from .plan_profiles import (
@@ -109,6 +110,7 @@ class UsageMonitor:
         self._state: MonitorViewState = self._multi_state.active_state
         self._clients: dict[tuple[str, str, str, Credentials | None], Any] = {}
         self._pool: ThreadPoolExecutor | None = None
+        self._settings_saver = DebouncedSettingsSaver(0.15)
 
     @staticmethod
     def _is_configured(settings: Settings, credentials: Credentials | None) -> bool:
@@ -170,94 +172,110 @@ class UsageMonitor:
         with self._lock:
             return self._state
 
-    def set_active_target(self, target_id: str, *, persist: bool = True) -> MultiPlanViewState:
-        with self._config_lock:
+    def _flush_pending_settings_save(self) -> None:
+        self._settings_saver.flush(
+            self._config_lock,
+            self._lock,
+            lambda: self._settings,
+            self.storage.save_settings,
+        )
+
+    def _apply_plan_view(
+        self,
+        *,
+        target_id: str | None,
+        overview_mode: str | None,
+        persist: bool,
+        persist_async: bool,
+        force_publish: bool = False,
+    ) -> tuple[MultiPlanViewState, Settings]:
+        if overview_mode is not None and overview_mode not in OVERVIEW_MODES:
+            raise ConfigurationError("未知的多套餐总览模式")
+        if not persist:
+            self._flush_pending_settings_save()
+        if persist and persist_async:
             with self._lock:
-                requested = (target_id or "").strip()
-                self._requested_active_target_id = requested
-                self._sync_states_locked()
-                persisted = resolve_requested_target(
-                    self._slots,
-                    self._active_target_id,
-                    requested,
-                    pre_hydration=(not self._hydrated.is_set() and not self._slots),
+                next_settings, next_requested, changed = resolve_plan_view_change(
+                    self._settings, self._slots, self._active_target_id, self._requested_active_target_id,
+                    target_id=target_id, overview_mode=overview_mode, hydrated=self._hydrated.is_set(), revision=self._revision,
                 )
-                self._requested_active_target_id = persisted
-                self._settings = replace(self._settings, active_target_id=persisted)
+                if not changed and not force_publish:
+                    return self._multi_state, self._settings
+                self._requested_active_target_id = next_requested
+                self._settings = next_settings
                 self._config_mutated = True
                 self._sync_states_locked()
-                settings_to_save = self._settings
-                result = self._multi_state
-            if persist:
-                self.storage.save_settings(settings_to_save)
+                result, saved = self._multi_state, self._settings
+            if changed:
+                self._settings_saver.schedule(self._flush_pending_settings_save)
+        else:
+            with self._config_lock:
+                if persist:
+                    self._settings_saver.cancel()
+                with self._lock:
+                    next_settings, next_requested, changed = resolve_plan_view_change(
+                        self._settings, self._slots, self._active_target_id, self._requested_active_target_id,
+                        target_id=target_id, overview_mode=overview_mode, hydrated=self._hydrated.is_set(),
+                    )
+                    if not changed and not force_publish:
+                        return self._multi_state, self._settings
+                    self._requested_active_target_id = next_requested
+                    self._settings = next_settings
+                    self._config_mutated = True
+                    self._sync_states_locked()
+                    result, saved = self._multi_state, self._settings
+                if persist:
+                    self.storage.save_settings(saved)
         self._publish()
+        return result, saved
+
+    def switch_plan_view(
+        self,
+        target_id: str | None = None,
+        *,
+        overview_mode: str | None = None,
+        persist_async: bool = True,
+    ) -> MultiPlanViewState:
+        """Atomically switch active target and/or overview mode without blocking the UI thread."""
+        result, _ = self._apply_plan_view(
+            target_id=target_id, overview_mode=overview_mode, persist=True, persist_async=persist_async,
+        )
+        return result
+
+    def set_active_target(self, target_id: str, *, persist: bool = True) -> MultiPlanViewState:
+        result, _ = self._apply_plan_view(
+            target_id=target_id, overview_mode=None, persist=persist, persist_async=False, force_publish=True,
+        )
         return result
 
     def set_overview_mode(self, mode: str, *, persist: bool = True) -> Settings:
-        if mode not in OVERVIEW_MODES:
-            raise ConfigurationError("未知的多套餐总览模式")
-        with self._config_lock:
-            with self._lock:
-                self._settings = replace(self._settings, overview_mode=mode)
-                self._config_mutated = True
-                self._sync_states_locked()
-                settings_to_save = self._settings
-            if persist:
-                self.storage.save_settings(settings_to_save)
-        self._publish()
-        return settings_to_save
+        _, saved = self._apply_plan_view(
+            target_id=None, overview_mode=mode, persist=persist, persist_async=False,
+        )
+        return saved
 
-    def _target_item_revision_locked(self, slot: AccountSlot, target_id: str | None) -> int:
-        if target_id is None:
-            return self._state.revision
-        for item in slot.items:
-            if item.target_id == target_id:
-                return item.revision
-        return slot.items[0].revision if slot.items else self._state.revision
+    def _bump_revision_locked(self) -> int:
+        self._revision += 1
+        return self._revision
 
     def assign_legacy_history(
         self, region: str, revision: int, *, target_id: str | None = None
     ) -> None:
-        with self._config_lock:
-            with self._lock:
-                if target_id is not None:
-                    req_acct, _ = split_target_id(target_id)
-                    slot = self._slots.get(req_acct) if req_acct else None
-                else:
-                    slot = self._resolve_slot_locked(None)
-                if (
-                    slot is None
-                    or not slot.configured
-                    or slot.source is None
-                    or revision != self._target_item_revision_locked(slot, target_id)
-                ):
-                    raise ConfigurationError("当前账号已切换，请重新选择")
-                account_id, source, expected_slot_rev = (
-                    slot.account.account_id,
-                    slot.source,
-                    slot.slot_revision,
-                )
-
-            self.storage.assign_legacy_history(source, region)
-            history, count = load_source_history(self.storage, source)
-
-            with self._lock:
-                slot = self._slots.get(account_id)
-                if (
-                    slot is None
-                    or not slot.configured
-                    or slot.source != source
-                    or slot.slot_revision != expected_slot_rev
-                ):
-                    raise ConfigurationError("当前账号已切换，请重新选择")
-                self._revision += 1
-                apply_legacy_history_to_slot(
-                    slot, history, count, self._revision, trends_for_snapshot
-                )
-                if slot.in_flight:
-                    slot.pending = True
-                    self._wake.set()
-                self._sync_states_locked()
+        assign_legacy_history_for_monitor(
+            self.storage,
+            self._config_lock,
+            self._lock,
+            self._slots,
+            region=region,
+            revision=revision,
+            target_id=target_id,
+            resolve_slot_locked=self._resolve_slot_locked,
+            get_state_revision=lambda: self._state.revision,
+            bump_revision=self._bump_revision_locked,
+            trends_fn=trends_for_snapshot,
+            wake_event=self._wake,
+            sync_states_locked=self._sync_states_locked,
+        )
         self._publish()
 
     def _resolve_slot_locked(self, target_id: str | None) -> AccountSlot | None:
@@ -301,6 +319,7 @@ class UsageMonitor:
     ) -> tuple[int, int]:
         """Apply single-account config and return ``(revision, last_attempt_id)``."""
         with self._config_lock:
+            self._settings_saver.cancel()
             with self._lock:
                 self._config_mutated = True
                 self._accounts_mutated = True
@@ -335,10 +354,7 @@ class UsageMonitor:
                 with self._lock:
                     self._revision += 1
                     rev = self._revision
-                    for slot in built_slots.values():
-                        slot.slot_revision = rev
-                        slot.items = [replace(item, revision=rev, is_refreshing=False) for item in slot.items]
-                        slot.next_run = None
+                    finalize_single_account_slots(built_slots, rev)
                     self._settings = settings
                     self._slots = built_slots
                     self._requested_active_target_id = settings.active_target_id
@@ -366,6 +382,7 @@ class UsageMonitor:
             raise ConfigurationError(str(exc)) from exc
 
         with self._config_lock:
+            self._settings_saver.cancel()
             with self._lock:
                 self._config_mutated = True
                 self._accounts_mutated = True
@@ -383,13 +400,22 @@ class UsageMonitor:
                 trends_fn=trends_for_snapshot,
             )
 
+            extra_save: Settings | None = None
             with self._lock:
                 self._revision += 1
                 rev = self._revision
                 self._slots = reconcile_saved_slots(
                     self._slots, prepared, new_settings, rev, query_account_id
                 )
-                self._settings = new_settings
+                merged_settings, kept_target, need_extra_save = merge_concurrent_view_settings(
+                    new_settings, self._settings, old_settings, self._slots,
+                    explicit_active_target=active_target_id,
+                )
+                if kept_target is not None:
+                    next_active = kept_target
+                if need_extra_save:
+                    extra_save = merged_settings
+                self._settings = merged_settings
                 self._requested_active_target_id = next_active
                 self._sync_states_locked()
                 if self._pending or self._has_stale_clients_locked():
@@ -399,6 +425,8 @@ class UsageMonitor:
                     if query_account_id and query_account_id in self._slots
                     else (self._state.revision, self._state.attempt_id)
                 )
+            if extra_save is not None:
+                self.storage.save_settings(extra_save)
 
         self._publish()
         return receipt
@@ -407,22 +435,15 @@ class UsageMonitor:
         self, account: PlanAccountConfig, credentials: Credentials | None
     ) -> list[UsageSnapshot]:
         """Run a one-off live query against ``account`` without mutating monitor state."""
-        spec = get_provider(account.provider)
-        resolved_creds = credentials
-        if spec.auth_mode != "local_ls" and resolved_creds is None:
-            resolved_creds = self.storage.load_credentials(account.provider, account_id=account.account_id)
-            if resolved_creds is None:
-                raise ConfigurationError("请先填写账号凭据")
         with self._lock:
             base_settings = self._settings
-        client = self.client_factory(account_settings_for(account, base_settings), resolved_creds)
-        try:
-            return query_client_plans(client, plan_scope=account.plan_scope)
-        finally:
-            close_client_safely(client, "test quota client")
+        return run_test_plan_account(
+            self.storage, self.client_factory, base_settings, account, credentials,
+        )
 
     def update_preferences(self, settings: Settings) -> None:
         with self._config_lock:
+            self._settings_saver.cancel()
             with self._lock:
                 self._config_mutated = True
                 self._apply_preferences_locked(
@@ -446,6 +467,7 @@ class UsageMonitor:
     def stop(self, timeout: float = 2.0) -> None:
         self._stop.set()
         self._wake.set()
+        self._flush_pending_settings_save()
         with self._config_lock:
             self._stop.set()
             self._wake.set()
@@ -650,22 +672,9 @@ class UsageMonitor:
                 self._sync_states_locked()
             self._publish()
 
-            if len(due_jobs) == 1:
-                self._finish_outcomes([self._execute_job(due_jobs[0], stop_ev)], stop_ev)
-            else:
-                pool = self._ensure_pool(stop_ev)
-                if pool is None:
-                    return
-                try:
-                    futures = [pool.submit(self._execute_job, job, stop_ev) for job in due_jobs]
-                except RuntimeError:
-                    if stop_ev.is_set():
-                        return
-                    raise
-                for future in as_completed(futures):
-                    if stop_ev.is_set():
-                        break
-                    self._finish_outcomes([future.result()], stop_ev)
+            run_due_poll_jobs(
+                due_jobs, stop_ev, self._execute_job, self._finish_outcomes, self._ensure_pool,
+            )
 
     def _publish(self) -> None:
         with self._publish_lock:
