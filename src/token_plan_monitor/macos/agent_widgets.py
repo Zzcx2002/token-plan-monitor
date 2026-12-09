@@ -112,6 +112,7 @@ class PhaseIndicatorView(A.NSView):
         self.setAccessibilityElement_(False)
         self._phase = "none"
         self._visible_host = False
+        self._is_subagent = False
 
         bounds = self.bounds()
         self._wave = ActivityWaveView.alloc().initWithFrame_(bounds)
@@ -164,6 +165,7 @@ class PhaseIndicatorView(A.NSView):
         prev_phase = self._phase
         self._phase = phase
         self._visible_host = bool(visible)
+        self._is_subagent = bool(is_subagent)
 
         is_running = phase == "running"
         is_waiting = phase == "waiting_approval"
@@ -343,7 +345,8 @@ class SubagentBadgeView(T.SurfaceView):
 
     @python_method
     def set_count(self, count: int, *, animate: bool = False, on_click=None,
-                  collapsible: bool = False, expanded: bool = True) -> float:
+                  collapsible: bool = False, expanded: bool = True,
+                  warning: bool = False) -> float:
         prev_count = self._last_count
         self._last_count = max(0, int(count))
         self._on_click = on_click
@@ -352,8 +355,9 @@ class SubagentBadgeView(T.SurfaceView):
             self.setAccessibilityRole_(A.NSAccessibilityButtonRole)
         else:
             self.setAccessibilityElement_(False)
-        self.fill = "subagent-tint"
-        fg = T.tone("subagent")
+        role_tone = "warning" if warning else "subagent"
+        self.fill = "warning-tint" if warning else "subagent-tint"
+        fg = T.tone(role_tone)
         img = _symbol_image("arrow.triangle.branch", point_size=9.5)
         if img is not None:
             self._icon.setImage_(img)
@@ -386,12 +390,14 @@ class SubagentBadgeView(T.SurfaceView):
         return total_w
 
     @python_method
-    def set_role(self, role: str, *, max_width: float = 108.0) -> float:
+    def set_role(self, role: str, *, max_width: float = 108.0,
+                 warning: bool = False) -> float:
         self._on_click = None
         self.setAccessibilityElement_(False)
         self._chevron.setHidden_(True)
-        self.fill = "subagent-tint"
-        fg = T.tone("subagent")
+        role_tone = "warning" if warning else "subagent"
+        self.fill = "warning-tint" if warning else "subagent-tint"
+        fg = T.tone(role_tone)
         img = _symbol_image("arrow.turn.down.right", point_size=8.8)
         if img is not None:
             self._icon.setImage_(img)
@@ -478,10 +484,14 @@ class AgentChipView(T.SurfaceView):
     @python_method
     def set_chip(self, text: str, phase: str, *, visible: bool = True,
                  animate: bool = False, on_click=None, tool_tip: str | None = None,
-                 is_subagent: bool = False) -> float:
+                 is_subagent: bool = False, lead_is_subagent: bool = False,
+                 subagent_waiting_count: int = 0) -> float:
         self._on_click = on_click
+        promoted_sub = bool(is_subagent or lead_is_subagent)
         tone_role = PHASE_TONE_ROLES.get(phase, "muted")
-        if is_subagent and phase != "waiting_approval":
+        if phase == "waiting_approval" or subagent_waiting_count > 0:
+            tone_role = "warning"
+        elif promoted_sub:
             tone_role = "subagent"
         if (animate and self._tone != tone_role
                 and self.window() is not None and not M.prefers_reduced_motion()):
@@ -498,7 +508,7 @@ class AgentChipView(T.SurfaceView):
         self.setFrameSize_(F.NSMakeSize(total_w, height))
         self._indicator.setFrame_(rect(6, (height - 14.0) / 2.0, 14.0, 14.0))
         self._label.setFrame_(rect(23, (height - label_h) / 2.0 - 0.5, text_w, label_h))
-        self._indicator.set_phase(phase, visible=visible, animate=animate)
+        self._indicator.set_phase(phase, visible=visible, animate=animate, is_subagent=promoted_sub)
         self.setToolTip_(tool_tip)
         self.setNeedsDisplay_(True)
         return total_w
@@ -545,7 +555,10 @@ class AgentStripView(A.NSView):
         for chip in self._chips:
             if not chip.isHidden():
                 chip._indicator.set_phase(
-                    chip._indicator._phase, visible=active, animate=False,
+                    chip._indicator._phase,
+                    visible=active,
+                    animate=False,
+                    is_subagent=getattr(chip._indicator, "_is_subagent", False),
                 )
 
     @python_method
@@ -577,7 +590,14 @@ class AgentStripView(A.NSView):
                 text = f"{chip.short_label} ↳ {chip.subagent_type} {chip.phase_label}"
                 tip = f"{chip.label} · {chip.phase_label}" + (f"（{chip.detail}）" if chip.detail else "")
             elif chip.subagent_count > 0:
-                text = f"{chip.short_label} {chip.phase_label} · ↳{chip.subagent_count}"
+                if chip.subagent_waiting_count > 0:
+                    suffix = f"↳{chip.subagent_count} · 子待确认" if chip.lead_is_subagent else f"↳{chip.subagent_count}"
+                    text = f"{chip.short_label} {chip.phase_label} · {suffix}"
+                elif chip.lead_is_subagent and chip.subagent_type:
+                    extra = f" · ↳{chip.subagent_count}" if chip.subagent_count > 1 else ""
+                    text = f"{chip.short_label} ↳ {chip.subagent_type} {chip.phase_label}{extra}"
+                else:
+                    text = f"{chip.short_label} {chip.phase_label} · ↳{chip.subagent_count}"
                 tip_head = f"{chip.label} · {chip.phase_label}" + (f"（{chip.detail}）" if chip.detail else "")
                 tip = f"{tip_head}\n{chip.subagent_summary}" if chip.subagent_summary else tip_head
             else:
@@ -586,6 +606,8 @@ class AgentStripView(A.NSView):
             width = chip_view.set_chip(
                 text, chip.phase, visible=visible, animate=animate,
                 on_click=on_click, tool_tip=tip, is_subagent=chip.is_subagent,
+                lead_is_subagent=chip.lead_is_subagent,
+                subagent_waiting_count=chip.subagent_waiting_count,
             )
             reserve = 32.0 if (idx == 1 and overflow > 0) else 0.0
             if idx > 0 and x + width + reserve > max_w:

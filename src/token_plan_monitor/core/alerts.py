@@ -26,6 +26,10 @@ class AlertEvent:
     #: Optional trend context, attached by the monitor when available.
     exhausted_at: datetime | None = None
     resets_before_exhaustion: bool | None = None
+    account_label: str = ""
+    plan_type: str = ""
+    window_label: str | None = None
+    target_id: str = ""
 
 
 def evaluate(
@@ -34,6 +38,9 @@ def evaluate(
     alert: AlertSettings,
     armed: dict[str, bool],
     provider: str,
+    *,
+    account_label: str = "",
+    target_id: str = "",
 ) -> tuple[list[AlertEvent], dict[str, bool]]:
     """Return (events, new armed map). Never mutates the input map."""
     next_armed = dict(armed)
@@ -61,6 +68,10 @@ def evaluate(
                         remaining_percent=window.remaining_percent,
                         threshold_percent=alert.threshold_percent,
                         plan_name=current.plan_name,
+                        account_label=account_label,
+                        plan_type=current.plan_type,
+                        window_label=window.label,
+                        target_id=target_id,
                     )
                 )
                 next_armed[window.kind] = False
@@ -75,6 +86,10 @@ def evaluate(
                     remaining_percent=window.remaining_percent,
                     threshold_percent=alert.threshold_percent,
                     plan_name=current.plan_name,
+                    account_label=account_label,
+                    plan_type=current.plan_type,
+                    window_label=window.label,
+                    target_id=target_id,
                 )
             )
     return events, next_armed

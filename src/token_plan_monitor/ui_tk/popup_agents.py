@@ -10,6 +10,7 @@ from typing import Any
 
 from PIL import Image, ImageTk
 
+from ..agent.activity import PHASE_PRIORITY
 from ..agent.presentation import (
     agent_summary_pill,
     format_session_meta,
@@ -189,7 +190,88 @@ def _create_pill_chip(
     return canvas
 
 
-def _bind_self_wrap(label: ttk.Label, min_w: int, pad: int) -> None:
+class _CardLinkButton(tk.Label):
+    """Subtle clickable action link inside a card header that recolors on theme change."""
+
+    def __init__(
+        self,
+        master: tk.Misc,
+        text: str,
+        colors: Mapping[str, str],
+        font_family: str,
+        command: Callable[[], None],
+    ) -> None:
+        self._command = command
+        self._normal_font = (font_family, 9)
+        self._hover_font = (font_family, 9, "underline")
+        super().__init__(
+            master,
+            text=text,
+            bg=colors["card"],
+            fg=colors["accent"],
+            font=self._normal_font,
+            cursor="hand2",
+            borderwidth=0,
+            padx=2,
+            pady=0,
+        )
+        self.bind("<Enter>", lambda _e: self.configure(font=self._hover_font))
+        self.bind("<Leave>", lambda _e: self.configure(font=self._normal_font))
+        self.bind("<ButtonRelease-1>", lambda _e: self.invoke())
+
+    def invoke(self) -> None:
+        self._command()
+
+    def set_theme(self, colors: Mapping[str, str]) -> None:
+        self.configure(bg=colors["card"], fg=colors["accent"])
+
+
+class _BranchRailCanvas(tk.Canvas):
+    """Per-row L-shaped subagent branch connector matching the floating island."""
+
+    def __init__(
+        self,
+        master: tk.Misc,
+        color: str,
+        bg: str,
+        *,
+        width: int,
+        has_next: bool,
+        scale: float,
+    ) -> None:
+        super().__init__(
+            master,
+            width=max(14, width),
+            height=max(20, round(26 * scale)),
+            bg=bg,
+            highlightthickness=0,
+            borderwidth=0,
+        )
+        self._color = color
+        self._has_next = has_next
+        self._scale = scale
+        self.bind("<Configure>", lambda _e: self._draw(), add=True)
+
+    def _draw(self) -> None:
+        if not self.winfo_exists():
+            return
+        self.delete("all")
+        w = max(14, self.winfo_width())
+        h = max(20, self.winfo_height())
+        s = self._scale
+        rx = round(w * 0.36)
+        cy = h / 2.0
+        elbow = min(5.0 * s, max(2.0, cy - 1.0))
+        rw = max(1, round(1.5 * s))
+        self.create_line(
+            rx, 0, rx, cy - elbow, rx, cy, rx + elbow, cy, w, cy,
+            fill=self._color, width=rw, smooth=True, capstyle="round",
+        )
+        if self._has_next:
+            self.create_line(rx, cy - elbow, rx, h, fill=self._color, width=rw, capstyle="round")
+
+
+def _bind_self_wrap(label: tk.Label | ttk.Label, min_w: int, pad: int) -> None:
     """Wrap a multi-widget row label to its own allocated width instead of parent width."""
     label._wrap_to_parent = False
 
@@ -257,19 +339,111 @@ def create_agent_panel(app: Any, container: tk.Misc) -> None:
     agent_head = ttk.Frame(app.agent_panel.content, style="Card.TFrame")
     agent_head.pack(fill="x", pady=(0, app.px(4)))
     ttk.Label(agent_head, text="本地 AI Agent", style="Section.TLabel").pack(side="left")
+    app.agent_config_btn = _CardLinkButton(
+        agent_head,
+        "配置…",
+        app.colors,
+        app.font_family,
+        lambda: app.open_settings(page="agents"),
+    )
+    app.agent_config_btn.pack(side="right", padx=(app.px(6), 0))
     app.agent_status_pill = StatusPill(
         agent_head, app.colors, app.font_family, bg_key="card", height=20
     )
     app.agent_status_pill.pack(side="right")
-    app.agent_status_label = ttk.Label(
-        app.agent_panel.content, text="", style="CardMuted.TLabel"
-    )
     app.agent_rows_frame = ttk.Frame(app.agent_panel.content, style="Card.TFrame")
     app.agent_rows_frame.pack(fill="x", pady=(app.px(4), 0))
 
 
+def _phase_color(phase: str, colors: Mapping[str, str], *, subagent: bool = False) -> str:
+    return {
+        "waiting_approval": colors["warning"],
+        "running": colors["subagent"] if subagent else colors["accent"],
+        "completed": colors["success"],
+    }.get(phase, colors["muted"])
+
+
+def _render_subagent_card(
+    app: Any,
+    parent_frame: tk.Misc,
+    session: Any,
+    *,
+    dot_sz: int,
+    branch_sz: int,
+    icon_refs: list[ImageTk.PhotoImage],
+    pulse_drivers: list[motion_tk.PulseDriver],
+    elapsed_bindings: list[tuple[Any, Any, str, str]],
+    orphan: bool = False,
+) -> RoundedPanel:
+    is_wait = session.phase == "waiting_approval"
+    fill_key = "warning_surface" if is_wait else "subagent_surface"
+    row_fill = app.colors[fill_key]
+    card = RoundedPanel(
+        parent_frame,
+        radius=8,
+        fill=row_fill,
+        outline=None,
+        background=app.colors["card"],
+        padding=(8, 4),
+        fill_key=fill_key,
+        bg_key="card",
+        shadow=False,
+    )
+    inner = card.content
+    sub_color = _phase_color(session.phase, app.colors, subagent=True)
+    p_photo = ImageTk.PhotoImage(
+        phase_icon_image(session.phase, dot_sz, sub_color, background=row_fill),
+        master=inner,
+    )
+    icon_refs.append(p_photo)
+    icon_lbl = tk.Label(inner, image=p_photo, bg=row_fill, borderwidth=0)
+    icon_lbl.pack(side="left", padx=(0, app.px(5)))
+    if session.phase in ("running", "waiting_approval"):
+        pulse_drivers.append(_attach_phase_pulse(icon_lbl, session.phase, dot_sz, sub_color, row_fill))
+
+    role_fg = app.colors["warning"] if is_wait else app.colors["subagent"]
+    if orphan:
+        tk.Label(
+            inner, text=session.label, bg=row_fill, fg=app.colors["text"],
+            font=(app.font_family, 10), borderwidth=0,
+        ).pack(side="left")
+        b_photo = ImageTk.PhotoImage(
+            subagent_branch_image(branch_sz, role_fg, background=row_fill), master=inner,
+        )
+        icon_refs.append(b_photo)
+        tk.Label(inner, image=b_photo, bg=row_fill, borderwidth=0).pack(
+            side="left", padx=(app.px(4), app.px(3)),
+        )
+    _create_pill_chip(
+        inner,
+        subagent_display_role(session),
+        fill=app.colors["card"],
+        fg=role_fg,
+        bg=row_fill,
+        font_family=app.font_family,
+    ).pack(side="left", padx=(0, app.px(6)))
+
+    meta_txt = format_session_meta(session, include_source=True)
+    meta_lbl = tk.Label(
+        inner,
+        text=meta_txt,
+        bg=row_fill,
+        fg=app.colors["warning"] if is_wait else app.colors["muted"],
+        font=(app.font_family, 9),
+        justify="left",
+        anchor="w",
+        wraplength=app.px(180),
+        borderwidth=0,
+    )
+    _bind_self_wrap(meta_lbl, app.px(72), app.px(4))
+    meta_lbl.pack(side="left", fill="x", expand=True, anchor="w")
+    if session.phase in ("running", "waiting_approval") and session.started_at is not None:
+        elapsed_bindings.append((meta_lbl, session, "", meta_txt))
+    return card
+
+
 def render_popup_agents(app: Any) -> None:
-    elapsed_bindings: list[tuple[ttk.Label, Any, str, str]] = []
+    elapsed_bindings: list[tuple[Any, Any, str, str]] = []
     app._agent_elapsed_bindings = elapsed_bindings
     for prev_driver in getattr(app, "_agent_pulse_drivers", ()):
         prev_driver.set_active(False)
@@ -297,7 +471,7 @@ def render_popup_agents(app: Any) -> None:
     pill_text, pill_tone = agent_summary_pill(snap)
     if pill is not None:
         pill.set_status(pill_text, pill_tone)
-        pill.set_pulsing(pill_tone == "info")
+        pill.set_pulsing(pill_tone in ("info", "subagent", "warning"))
     if rows_frame is not None:
         for child in rows_frame.winfo_children():
             child.destroy()
@@ -306,7 +480,7 @@ def render_popup_agents(app: Any) -> None:
             app._agent_chevron_angles = {}
             ttk.Label(
                 rows_frame,
-                text="暂无运行中的本地 Agent（可点击设置安装 Hook）",
+                text="暂无运行中的本地 Agent（可点击右上角「配置…」安装 Hook）",
                 style="CardMuted.TLabel",
                 wraplength=app.px(280),
             ).pack(anchor="w")
@@ -320,11 +494,23 @@ def render_popup_agents(app: Any) -> None:
             chev_sz = max(10, app.px(11))
             branch_sz = max(10, app.px(11))
             dot_sz = max(8, app.px(9))
+            scale = dpi_scale(rows_frame)
+            rail_w = max(14, app.px(16))
             for g in groups[:6]:
                 lead = g.parent if g.parent is not None else g.subagents[0]
                 is_orphan = g.parent is None
                 has_subs = bool(g.parent is not None and g.subagents)
                 is_collapsed = g.group_key in collapsed
+
+                if is_orphan:
+                    orphan_card = _render_subagent_card(
+                        app, rows_frame, lead,
+                        dot_sz=dot_sz, branch_sz=branch_sz,
+                        icon_refs=icon_refs, pulse_drivers=pulse_drivers,
+                        elapsed_bindings=elapsed_bindings, orphan=True,
+                    )
+                    orphan_card.pack(fill="x", pady=(0, app.px(3)))
+                    continue
 
                 row = ttk.Frame(rows_frame, style="Card.TFrame")
                 row.pack(fill="x", pady=(0, app.px(3)))
@@ -343,48 +529,50 @@ def render_popup_agents(app: Any) -> None:
                     )
                     btn.pack(side="left", padx=(0, app.px(2)))
 
-                p_color = {
-                    "waiting_approval": app.colors["warning"],
-                    "running": app.colors["subagent"] if is_orphan else app.colors["accent"],
-                    "completed": app.colors["success"],
-                }.get(lead.phase, app.colors["muted"])
+                elevated = bool(
+                    has_subs
+                    and is_collapsed
+                    and PHASE_PRIORITY.get(g.effective_phase, 99) < PHASE_PRIORITY.get(lead.phase, 99)
+                )
+                display_phase = g.effective_phase if elevated else lead.phase
+                p_color = _phase_color(display_phase, app.colors, subagent=elevated)
                 p_photo = ImageTk.PhotoImage(
-                    phase_icon_image(lead.phase, dot_sz, p_color, background=app.colors["card"]),
+                    phase_icon_image(display_phase, dot_sz, p_color, background=app.colors["card"]),
                     master=row,
                 )
                 icon_refs.append(p_photo)
                 phase_lbl = tk.Label(row, image=p_photo, bg=app.colors["card"], borderwidth=0)
                 phase_lbl.pack(side="left", padx=(0, app.px(5)))
-                if lead.phase in ("running", "waiting_approval"):
+                if display_phase in ("running", "waiting_approval"):
                     pulse_drivers.append(
-                        _attach_phase_pulse(phase_lbl, lead.phase, dot_sz, p_color, app.colors["card"])
+                        _attach_phase_pulse(phase_lbl, display_phase, dot_sz, p_color, app.colors["card"])
                     )
 
-                if is_orphan:
-                    ttk.Label(row, text=lead.label, style="Card.TLabel").pack(side="left")
-                    b_photo = ImageTk.PhotoImage(
-                        subagent_branch_image(branch_sz, app.colors["subagent"], background=app.colors["card"]),
-                        master=row,
-                    )
-                    icon_refs.append(b_photo)
-                    tk.Label(row, image=b_photo, bg=app.colors["card"], borderwidth=0).pack(side="left", padx=(app.px(4), app.px(2)))
-                    ttk.Label(row, text=subagent_display_role(lead), style="CardSubagent.TLabel").pack(side="left")
-                else:
-                    ttk.Label(row, text=lead.label, style="Card.TLabel").pack(side="left")
+                ttk.Label(row, text=lead.label, style="Card.TLabel").pack(side="left")
                 if has_subs:
-                    branch_img = subagent_branch_image(
-                        branch_sz, app.colors["subagent"], background=app.colors["subagent_surface"]
-                    )
+                    _create_pill_chip(
+                        row,
+                        "主",
+                        fill=app.colors.get("hud_slot", app.colors["trough"]),
+                        fg=app.colors["muted"],
+                        bg=app.colors["card"],
+                        font_family=app.font_family,
+                    ).pack(side="left", padx=(app.px(5), 0))
+                    has_wait_sub = any(s.phase == "waiting_approval" for s in g.subagents)
+                    cnt_fill = app.colors["warning_surface"] if has_wait_sub else app.colors["subagent_surface"]
+                    cnt_fg = app.colors["warning"] if has_wait_sub else app.colors["subagent"]
+                    branch_img = subagent_branch_image(branch_sz, cnt_fg, background=cnt_fill)
                     _create_pill_chip(
                         row,
                         f"{len(g.subagents)}",
-                        fill=app.colors["subagent_surface"],
-                        fg=app.colors["subagent"],
+                        fill=cnt_fill,
+                        fg=cnt_fg,
                         bg=app.colors["card"],
                         font_family=app.font_family,
                         icon_img=branch_img,
-                    ).pack(side="left", padx=(app.px(6), 0))
-                meta_txt = format_session_meta(lead, include_source=False)
+                    ).pack(side="left", padx=(app.px(4), 0))
+
+                meta_txt = format_session_meta(lead, include_source=True)
                 full_meta = f"  {meta_txt}"
                 meta_lbl = ttk.Label(
                     row, text=full_meta, style="CardMuted.TLabel",
@@ -397,37 +585,34 @@ def render_popup_agents(app: Any) -> None:
 
                 if has_subs and not is_collapsed:
                     sub_box = ttk.Frame(rows_frame, style="Card.TFrame")
-                    sub_box.pack(fill="x", padx=(app.px(12), 0), pady=(0, app.px(3)))
-                    rail = tk.Frame(sub_box, width=max(2, app.px(2)), bg=app.colors["subagent_rail"])
-                    rail.pack(side="left", fill="y", padx=(0, app.px(8)))
-                    container = ttk.Frame(sub_box, style="Card.TFrame")
-                    container.pack(side="left", fill="x", expand=True)
-                    for sub in g.subagents[:4]:
-                        sub_row = ttk.Frame(container, style="Card.TFrame")
-                        sub_row.pack(fill="x", pady=app.px(1))
-                        sub_meta = format_session_meta(sub, include_source=False)
-                        _create_pill_chip(
-                            sub_row,
-                            subagent_display_role(sub),
-                            fill=app.colors["subagent_surface"],
-                            fg=app.colors["subagent"],
-                            bg=app.colors["card"],
-                            font_family=app.font_family,
-                        ).pack(side="left", padx=(0, app.px(6)))
-                        sub_lbl = ttk.Label(
-                            sub_row, text=sub_meta,
-                            style="CardMuted.TLabel", wraplength=app.px(180),
+                    sub_box.pack(fill="x", padx=(app.px(8), 0), pady=(0, app.px(3)))
+                    visible_subs = g.subagents[:6]
+                    rail_color = app.colors.get("subagent_rail", app.colors["subagent"])
+                    for s_idx, sub in enumerate(visible_subs):
+                        has_next = s_idx < len(visible_subs) - 1
+                        line_wrap = ttk.Frame(sub_box, style="Card.TFrame")
+                        line_wrap.pack(fill="x", pady=(0, app.px(2)))
+                        _BranchRailCanvas(
+                            line_wrap,
+                            rail_color,
+                            app.colors["card"],
+                            width=rail_w,
+                            has_next=has_next,
+                            scale=scale,
+                        ).pack(side="left", fill="y", padx=(0, app.px(3)))
+                        sub_card = _render_subagent_card(
+                            app, line_wrap, sub,
+                            dot_sz=dot_sz, branch_sz=branch_sz,
+                            icon_refs=icon_refs, pulse_drivers=pulse_drivers,
+                            elapsed_bindings=elapsed_bindings, orphan=False,
                         )
-                        _bind_self_wrap(sub_lbl, app.px(72), app.px(4))
-                        sub_lbl.pack(side="left", fill="x", expand=True, anchor="w")
-                        if sub.phase in ("running", "waiting_approval") and sub.started_at is not None:
-                            elapsed_bindings.append((sub_lbl, sub, "", sub_meta))
-                    if len(g.subagents) > 4:
+                        sub_card.pack(side="left", fill="x", expand=True)
+                    if len(g.subagents) > 6:
                         ttk.Label(
-                            container,
-                            text=f"另有 {len(g.subagents) - 4} 个子代理",
+                            sub_box,
+                            text=f"另有 {len(g.subagents) - 6} 个子代理",
                             style="CardCaption.TLabel",
-                        ).pack(anchor="w", padx=(app.px(18), 0), pady=(app.px(2), 0))
+                        ).pack(anchor="w", padx=(rail_w + app.px(6), 0), pady=(app.px(2), 0))
             app._agent_chevron_angles = next_angles
             if len(groups) > 6:
                 ttk.Label(
@@ -452,7 +637,7 @@ def tick_popup_agent_clocks(app: Any, now: datetime | None = None) -> None:
     except tk.TclError:
         return
     for idx, (label, session, prefix, last_text) in enumerate(bindings):
-        new_text = f"{prefix}{format_session_meta(session, include_source=False, now=now)}"
+        new_text = f"{prefix}{format_session_meta(session, include_source=True, now=now)}"
         if new_text == last_text:
             continue
         try:

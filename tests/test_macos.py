@@ -191,17 +191,30 @@ def test_keychain_denied_does_not_fall_back_to_files(tmp_path):
 
 
 def test_wake_refresh_only_when_due_and_coalesces(tmp_path):
+    from token_plan_monitor.core.models import Settings
+
+    class _MemKeyring:
+        def __init__(self):
+            self.data = {}
+        def get_password(self, service, username):
+            return self.data.get((service, username))
+        def set_password(self, service, username, value):
+            self.data[(service, username)] = value
+
     now = datetime(2026, 11, 8, tzinfo=UTC)
-    monitor = UsageMonitor(Storage(tmp_path, object()), clock=lambda: now)
-    monitor._credentials = Credentials("ak", "sk")
-    monitor._state = MonitorViewState(last_attempt_at=now - timedelta(minutes=1))
+    monitor = UsageMonitor(Storage(tmp_path, _MemKeyring()), clock=lambda: now)
+    monitor.update_configuration(Settings(), Credentials("ak", "sk"), query=False)
+    slot = next(iter(monitor._slots.values()))
+    slot.pending = False
+    monitor._pending = False
+    slot.last_attempt_at = now - timedelta(minutes=1)
     monitor.refresh_if_due()
     assert not monitor._pending
-    monitor._state = MonitorViewState(last_attempt_at=now - timedelta(hours=2))
-    monitor._in_flight = True
+    slot.last_attempt_at = now - timedelta(hours=2)
+    slot.in_flight = True
     monitor.refresh_if_due()
     assert not monitor._pending
-    monitor._in_flight = False
+    slot.in_flight = False
     monitor.refresh_if_due()
     assert monitor._pending
     monitor.refresh_if_due()
@@ -651,3 +664,1765 @@ def test_chart_view_tracking_area_includes_mouse_entered_and_exited():
     areas = list(view.trackingAreas())
     assert len(areas) == 1
     assert (areas[0].options() & AppKit.NSTrackingMouseEnteredAndExited) != 0
+
+
+# --- Headless macOS controller & widget tests (run cross-platform via Cocoa stubs) ---
+
+
+@pytest.fixture
+def fake_cocoa(monkeypatch):
+    """Install minimal AppKit/Foundation/Quartz/objc stubs for headless macOS logic tests."""
+    import importlib
+    import types
+
+    if sys.platform == "darwin":
+        pytest.skip("Real AppKit present on macOS; stub suite targets headless cross-platform runs")
+
+    class _Pt:
+        def __init__(self, x=0.0, y=0.0):
+            self.x, self.y = float(x), float(y)
+
+    class _Sz:
+        def __init__(self, w=0.0, h=0.0):
+            self.width, self.height = float(w), float(h)
+
+    class _Rect:
+        def __init__(self, x=0.0, y=0.0, w=0.0, h=0.0):
+            self.origin = _Pt(x, y)
+            self.size = _Sz(w, h)
+
+    class _Layer:
+        def __init__(self):
+            self._props = {}
+            self._sublayers = []
+            self._anims = {}
+            self._hidden = False
+        def setFrame_(self, f): self._frame = f
+        def setPath_(self, p): self._path = p
+        def setFillColor_(self, c): self._fill = c
+        def setStrokeColor_(self, c): self._stroke = c
+        def setBackgroundColor_(self, c): self._bg = c
+        def backgroundColor(self): return getattr(self, "_bg", None)
+        def setBorderColor_(self, c): self._border = c
+        def setBorderWidth_(self, w): self._bw = w
+        def setCornerRadius_(self, r): self._cr = r
+        def setCornerCurve_(self, c): self._cc = c
+        def setMasksToBounds_(self, m): self._mtb = m
+        def setLineWidth_(self, w): self._lw = w
+        def setLineCap_(self, c): self._lc = c
+        def setLineJoin_(self, j): self._lj = j
+        def setHidden_(self, h): self._hidden = bool(h)
+        def setOpacity_(self, o): self._opacity = o
+        def setTransform_(self, t): self._transform = t
+        def addSublayer_(self, sub): self._sublayers.append(sub)
+        def addAnimation_forKey_(self, anim, key): self._anims[key] = anim
+        def removeAnimationForKey_(self, key): self._anims.pop(key, None)
+        def animationForKey_(self, key): return self._anims.get(key)
+        def bounds(self): return _Rect(0, 0, 20, 20)
+        def frame(self): return getattr(self, "_frame", _Rect(0, 0, 20, 20))
+        def setAnchorPoint_(self, p): self._ap = p
+        def setPosition_(self, p): self._pos = p
+        def setColors_(self, c): self._colors = c
+        def colors(self): return getattr(self, "_colors", None)
+        def setStartPoint_(self, p): self._sp = p
+        def setEndPoint_(self, p): self._ep = p
+        def setMask_(self, m): self._mask = m
+        def setStrokeStart_(self, v): self._ss = v
+        def setStrokeEnd_(self, v): self._se = v
+        def setType_(self, t): self._type = t
+        def setLocations_(self, locs): self._locs = locs
+        def setShadowOpacity_(self, v): pass
+        def setShadowRadius_(self, v): pass
+        def setShadowOffset_(self, v): pass
+        def setShadowColor_(self, v): pass
+        def setContentsScale_(self, v): pass
+        def setSublayers_(self, v): self._sublayers = list(v or [])
+        def sublayers(self): return list(self._sublayers)
+        def removeFromSuperlayer(self): pass
+        def removeAllAnimations(self): self._anims.clear()
+        def setName_(self, n): self._name = n
+        def name(self): return getattr(self, "_name", "")
+        def setNeedsLayout(self): pass
+        def setNeedsDisplay(self): pass
+        def setBounds_(self, b): self._bounds = b
+        def init(self): return self
+        def __getattr__(self, name):
+            if name.startswith("set") and name.endswith("_"):
+                return lambda *a, **kw: None
+            raise AttributeError(name)
+
+    class _Obj:
+        @classmethod
+        def alloc(cls):
+            return cls.__new__(cls)
+        def init(self):
+            return self
+        def __getattr__(self, name):
+            if name.startswith("set") and name.endswith("_"):
+                return lambda *a, **kw: None
+            raise AttributeError(name)
+
+    class _ColorMeta(type):
+        def __getattr__(cls, name):
+            if name.endswith("Color"):
+                return lambda: cls(name)
+            raise AttributeError(name)
+
+    class _Color(_Obj, metaclass=_ColorMeta):
+        def __init__(self, tag="color"):
+            self.tag = tag
+        def CGColor(self):
+            return self.tag
+        def colorWithAlphaComponent_(self, a):
+            return _Color(f"{self.tag}@{a}")
+        def blendedColorWithFraction_ofColor_(self, f, other):
+            return self
+        @classmethod
+        def colorWithName_dynamicProvider_(cls, name, provider):
+            return cls(name)
+        @classmethod
+        def colorWithSRGBRed_green_blue_alpha_(cls, r, g, b, a):
+            return cls(f"rgba({r},{g},{b},{a})")
+
+    class _Font(_Obj):
+        def __init__(self, size=13.0):
+            self._size = float(size)
+        def pointSize(self): return self._size
+        def fontDescriptor(self):
+            return types.SimpleNamespace(fontDescriptorWithDesign_=lambda d: self)
+        @classmethod
+        def fontWithDescriptor_size_(cls, desc, s): return cls(s)
+        @classmethod
+        def systemFontSize(cls): return 13.0
+        @classmethod
+        def smallSystemFontSize(cls): return 11.0
+        @classmethod
+        def systemFontOfSize_weight_(cls, s, w): return cls(s)
+        @classmethod
+        def monospacedDigitSystemFontOfSize_weight_(cls, s, w): return cls(s)
+        @classmethod
+        def monospacedSystemFontOfSize_weight_(cls, s, w): return cls(s)
+        @classmethod
+        def fontWithName_size_(cls, n, s): return cls(s)
+
+    class _View(_Obj):
+        def initWithFrame_(self, frame):
+            self._frame = frame
+            self._subviews = []
+            self._hidden = False
+            self._layer = _Layer()
+            self._superview = None
+            self._identifier = ""
+            self._tooltip = None
+            self._target = None
+            self._action = None
+            self._enabled = True
+            self._tracking = []
+            return self
+        def frame(self): return getattr(self, "_frame", _Rect())
+        def setFrame_(self, f): self._frame = f
+        def setFrameSize_(self, s):
+            cur = self.frame()
+            self._frame = _Rect(cur.origin.x, cur.origin.y, s.width, s.height)
+        def setFrameOrigin_(self, p):
+            cur = self.frame()
+            self._frame = _Rect(p.x, p.y, cur.size.width, cur.size.height)
+        def bounds(self):
+            f = self.frame()
+            return _Rect(0, 0, f.size.width, f.size.height)
+        def intrinsicContentSize(self): return self.frame().size
+        def addSubview_(self, v):
+            v._superview = self
+            self._subviews.append(v)
+        def addSubview_positioned_relativeTo_(self, v, pos, rel):
+            v._superview = self
+            self._subviews.insert(0, v)
+        def subviews(self): return list(self._subviews)
+        def superview(self): return getattr(self, "_superview", None)
+        def wantsLayer(self): return True
+        def layer(self): return self._layer
+        def isHidden(self): return getattr(self, "_hidden", False)
+        def setHidden_(self, h): self._hidden = bool(h)
+        def alphaValue(self): return getattr(self, "_alpha", 1.0)
+        def setAlphaValue_(self, a): self._alpha = float(a)
+        def setIdentifier_(self, i): self._identifier = i
+        def identifier(self): return getattr(self, "_identifier", "")
+        def setToolTip_(self, t): self._tooltip = t
+        def toolTip(self): return getattr(self, "_tooltip", None)
+        def removeAllToolTips(self): pass
+        def addToolTipRect_owner_userData_(self, r, o, u): pass
+        def setTarget_(self, t): self._target = t
+        def target(self): return getattr(self, "_target", None)
+        def setAction_(self, a): self._action = a
+        def action(self): return getattr(self, "_action", None)
+        def setEnabled_(self, e): self._enabled = bool(e)
+        def isEnabled(self): return getattr(self, "_enabled", True)
+        def window(self): return None
+        def setNeedsDisplay_(self, v): pass
+        def viewDidChangeEffectiveAppearance(self): pass
+        def updateTrackingAreas(self): pass
+        def removeTrackingArea_(self, a): pass
+        def addTrackingArea_(self, a): self._tracking.append(a)
+        def convertPoint_fromView_(self, pt, view): return pt
+        def convertRect_toView_(self, r, view): return r
+        def scrollToPoint_(self, pt): pass
+        def scrollRectToVisible_(self, r): pass
+        def effectiveAppearance(self):
+            return types.SimpleNamespace(
+                performAsCurrentDrawingAppearance_=lambda fn: fn(),
+                bestMatchFromAppearancesWithNames_=lambda names: names[0],
+            )
+        def hitTest_(self, pt):
+            f = self.frame()
+            if f.origin.x <= pt.x <= f.origin.x + f.size.width and f.origin.y <= pt.y <= f.origin.y + f.size.height:
+                return self
+            return None
+        def scrollWheel_(self, event): pass
+        def keyDown_(self, event): pass
+        def setNextKeyView_(self, nxt): self._next_key = nxt
+
+    class _Cell(_Obj):
+        def __init__(self, text=""):
+            self._text = text
+        def cellSizeForBounds_(self, b):
+            return _Sz(max(12.0, len(self._text) * 7.0), 16.0)
+        def setUsesSingleLineMode_(self, v): pass
+        def setScrollable_(self, v): pass
+
+    class _TextField(_View):
+        def initWithFrame_(self, frame):
+            super().initWithFrame_(frame)
+            self._text = ""
+            self._font = _Font(13.0)
+            self._color = _Color("label")
+            self._cell = _Cell("")
+            return self
+        @classmethod
+        def labelWithString_(cls, s):
+            v = cls.alloc().initWithFrame_(_Rect(0, 0, max(20, len(s) * 7), 16))
+            v.setStringValue_(s)
+            return v
+        @classmethod
+        def wrappingLabelWithString_(cls, s):
+            return cls.labelWithString_(s)
+        def setStringValue_(self, s):
+            self._text = str(s)
+            self._cell._text = self._text
+        def stringValue(self): return self._text
+        def setFont_(self, f): self._font = f
+        def font(self): return self._font
+        def setTextColor_(self, c): self._color = c
+        def textColor(self): return self._color
+        def intrinsicContentSize(self): return _Sz(max(12.0, len(self._text) * 7.0), 16.0)
+        def cell(self): return self._cell
+        def attributedStringValue(self):
+            return types.SimpleNamespace(
+                boundingRectWithSize_options_=lambda sz, opt: _Rect(0, 0, max(12.0, len(self._text) * 7.0), 16.0),
+                size=lambda: _Sz(max(12.0, len(self._text) * 7.0), 16.0),
+            )
+        def currentEditor(self): return None
+
+    class _Button(_View):
+        def initWithFrame_(self, frame):
+            super().initWithFrame_(frame)
+            self._title = ""
+            self._state = 0
+            self._font = _Font(13.0)
+            return self
+        @classmethod
+        def buttonWithTitle_target_action_(cls, title, target, action):
+            v = cls.alloc().initWithFrame_(_Rect(0, 0, 80, 28))
+            v.setTitle_(title)
+            v.setTarget_(target)
+            v.setAction_(action)
+            return v
+        @classmethod
+        def checkboxWithTitle_target_action_(cls, title, target, action):
+            return cls.buttonWithTitle_target_action_(title, target, action)
+        def setTitle_(self, t): self._title = t
+        def title(self): return self._title
+        def setState_(self, s): self._state = s
+        def state(self): return self._state
+        def setFont_(self, f): self._font = f
+        def font(self): return self._font
+        def setImagePosition_(self, p): self._img_pos = p
+        def imagePosition(self): return getattr(self, "_img_pos", 0)
+        def setImage_(self, i): self._img = i
+        def image(self): return getattr(self, "_img", None)
+        def setBordered_(self, b): self._bordered = b
+        def setBezelStyle_(self, s): self._bezel = s
+        def setButtonType_(self, t): self._btn_type = t
+        def setAttributedTitle_(self, t): self._attr_title = t
+        def setKeyEquivalent_(self, k): self._key = k
+        def setContentTintColor_(self, c): self._tint = c
+        def isTransparent(self): return False
+
+    class _Segments(_View):
+        def initWithFrame_(self, frame):
+            super().initWithFrame_(frame)
+            self._labels = []
+            self._selected = 0
+            return self
+        def setSegmentCount_(self, n): self._labels = [""] * n
+        def segmentCount(self): return len(self._labels)
+        def setLabel_forSegment_(self, lbl, idx): self._labels[idx] = lbl
+        def labelForSegment_(self, idx): return self._labels[idx]
+        def setWidth_forSegment_(self, w, idx): pass
+        def setSelectedSegment_(self, idx): self._selected = idx
+        def selectedSegment(self): return self._selected
+
+    class _PopUp(_View):
+        def initWithFrame_pullsDown_(self, frame, pd):
+            super().initWithFrame_(frame)
+            self._items = []
+            self._selected = 0
+            return self
+        def removeAllItems(self):
+            self._items = []
+            self._selected = 0
+        def addItemsWithTitles_(self, titles):
+            self._items.extend(titles)
+        def selectItemAtIndex_(self, idx):
+            self._selected = idx
+        def indexOfSelectedItem(self):
+            return self._selected
+        def titleOfSelectedItem(self):
+            return self._items[self._selected] if 0 <= self._selected < len(self._items) else ""
+        def itemTitles(self):
+            return list(self._items)
+
+    class _ImageView(_View):
+        def initWithFrame_(self, frame):
+            super().initWithFrame_(frame)
+            self._image = None
+            self._tint = None
+            return self
+        def setImage_(self, img): self._image = img
+        def setContentTintColor_(self, c): self._tint = c
+
+    class _Image(_Obj):
+        @classmethod
+        def imageWithSystemSymbolName_accessibilityDescription_(cls, name, desc):
+            return cls()
+        def imageWithSymbolConfiguration_(self, cfg): return self
+        def initWithData_(self, data): return self
+        def setSize_(self, s): self._size = s
+        def size(self): return getattr(self, "_size", _Sz(16, 16))
+
+    class _MenuItem(_Obj):
+        def initWithTitle_action_keyEquivalent_(self, title, action, key):
+            self._title = title
+            self._action = action
+            self._key = key
+            self._target = None
+            self._rep = None
+            self._state = 0
+            self._enabled = True
+            self._submenu = None
+            return self
+        @classmethod
+        def separatorItem(cls):
+            it = cls.alloc().initWithTitle_action_keyEquivalent_("---", None, "")
+            it._sep = True
+            return it
+        def title(self): return self._title
+        def action(self): return self._action
+        def setTarget_(self, t): self._target = t
+        def target(self): return self._target
+        def setRepresentedObject_(self, o): self._rep = o
+        def representedObject(self): return self._rep
+        def setState_(self, s): self._state = s
+        def state(self): return self._state
+        def setEnabled_(self, e): self._enabled = bool(e)
+        def isEnabled(self): return self._enabled
+        def setSubmenu_(self, m): self._submenu = m
+        def submenu(self): return self._submenu
+
+    class _Menu(_Obj):
+        def initWithTitle_(self, title=""):
+            self._title = title
+            self._items = []
+            return self
+        def setAutoenablesItems_(self, v): pass
+        def addItem_(self, item): self._items.append(item)
+        def addItemWithTitle_action_keyEquivalent_(self, title, action, key):
+            item = _MenuItem.alloc().initWithTitle_action_keyEquivalent_(title, action, key)
+            self._items.append(item)
+            return item
+        def itemArray(self): return list(self._items)
+        def numberOfItems(self): return len(self._items)
+        def itemWithTitle_(self, title):
+            return next((it for it in self._items if it.title() == title), None)
+        def itemAtIndex_(self, idx): return self._items[idx]
+
+    class _AttrStr(_Obj):
+        def initWithString_attributes_(self, s, attrs):
+            self._s = s
+            return self
+        def addAttribute_value_range_(self, k, v, r): pass
+        def size(self): return _Sz(len(self._s) * 7.0, 16.0)
+        def boundingRectWithSize_options_(self, sz, opt): return _Rect(0, 0, len(self._s) * 7.0, 16.0)
+
+    class _Window(_Obj):
+        def initWithContentRect_styleMask_backing_defer_(self, r, s, b, d):
+            self._frame = r
+            self._visible = False
+            self._content = _View.alloc().initWithFrame_(r)
+            return self
+        def isVisible(self): return self._visible
+        def setFrame_display_(self, r, d): self._frame = r
+        def setFrame_display_animate_(self, r, d, a): self._frame = r
+        def setFrameSize_(self, s): self._frame = _Rect(self._frame.origin.x, self._frame.origin.y, s.width, s.height)
+        def frame(self): return self._frame
+        def contentView(self): return self._content
+        def setContentView_(self, v): self._content = v
+        def orderOut_(self, s): self._visible = False
+        def orderFrontRegardless(self): self._visible = True
+        def makeKeyAndOrderFront_(self, s): self._visible = True
+        def isKeyWindow(self): return self._visible
+        def firstResponder(self): return None
+        def makeFirstResponder_(self, v): return True
+        def invalidateCursorRectsForView_(self, v): pass
+        def center(self): pass
+        def setContentSize_(self, s):
+            self._frame = _Rect(self._frame.origin.x, self._frame.origin.y, s.width, s.height)
+            self._content.setFrame_(_Rect(0, 0, s.width, s.height))
+        def frameRectForContentRect_(self, r): return r
+        def screen(self): return None
+
+    class _Scroll(_View):
+        def initWithFrame_(self, frame):
+            super().initWithFrame_(frame)
+            self._doc = _View.alloc().initWithFrame_(frame)
+            self._clip = _View.alloc().initWithFrame_(frame)
+            return self
+        def contentView(self): return self._clip
+        def documentView(self): return self._doc
+        def setDocumentView_(self, v):
+            self._doc = v
+            v._enclosing_scroll = self
+        def reflectScrolledClipView_(self, c): pass
+
+    class _TableColumn(_Obj):
+        def initWithIdentifier_(self, ident):
+            self._ident = ident
+            return self
+
+    class _TableView(_View):
+        def initWithFrame_(self, frame):
+            super().initWithFrame_(frame)
+            self._columns = []
+            self._header = None
+            self._enclosing_scroll = None
+            self._selected_row = -1
+            return self
+        def setHeaderView_(self, h): self._header = h
+        def headerView(self): return self._header
+        def addTableColumn_(self, c): self._columns.append(c)
+        def tile(self): pass
+        def enclosingScrollView(self): return self._enclosing_scroll
+        def selectedRow(self): return self._selected_row
+        def selectRowIndexes_byExtendingSelection_(self, idx, ext): self._selected_row = idx
+
+    class _CocoaMod(types.ModuleType):
+        def __getattr__(self, name):
+            if name.startswith(("NS", "kCA", "kCG")):
+                return name
+            raise AttributeError(f"module {self.__name__!r} has no attribute {name!r}")
+
+    fake_a = _CocoaMod("AppKit")
+    fake_a.NSObject = _Obj
+    fake_a.NSView = _View
+    fake_a.NSWindow = _Window
+    fake_a.NSPanel = _Window
+    fake_a.NSScrollView = _Scroll
+    fake_a.NSTextField = _TextField
+    fake_a.NSSecureTextField = _TextField
+    fake_a.NSButton = _Button
+    fake_a.NSSwitch = _Button
+    fake_a.NSSegmentedControl = _Segments
+    fake_a.NSPopUpButton = _PopUp
+    fake_a.NSImageView = _ImageView
+    fake_a.NSImage = _Image
+    fake_a.NSImageSymbolConfiguration = types.SimpleNamespace(
+        configurationWithPointSize_weight_=lambda s, w: (s, w),
+    )
+    fake_a.NSMenu = _Menu
+    fake_a.NSMenuItem = _MenuItem
+    fake_a.NSColor = _Color
+    fake_a.NSFont = _Font
+    fake_a.NSMutableParagraphStyle = _Obj
+    fake_a.NSVisualEffectView = _View
+    fake_a.NSTableView = _TableView
+    fake_a.NSTableHeaderView = _View
+    fake_a.NSTableColumn = _TableColumn
+    fake_a.NSTextFieldCell = _Cell
+    fake_a.NSTrackingArea = types.SimpleNamespace(
+        alloc=lambda: types.SimpleNamespace(
+            initWithRect_options_owner_userInfo_=lambda *a: object()
+        )
+    )
+    fake_a.NSWorkspace = types.SimpleNamespace(
+        sharedWorkspace=lambda: types.SimpleNamespace(
+            accessibilityDisplayShouldReduceMotion=lambda: True,
+            accessibilityDisplayShouldReduceTransparency=lambda: False,
+            notificationCenter=lambda: types.SimpleNamespace(
+                addObserver_selector_name_object_=lambda *a: None,
+                removeObserver_=lambda *a: None,
+            ),
+        )
+    )
+    fake_a.NSApplication = types.SimpleNamespace(
+        sharedApplication=lambda: types.SimpleNamespace(
+            setActivationPolicy_=lambda *a: None,
+            setDelegate_=lambda *a: None,
+            setMainMenu_=lambda *a: None,
+            setAppearance_=lambda *a: None,
+            activateIgnoringOtherApps_=lambda *a: None,
+            terminate_=lambda *a: None,
+        )
+    )
+    fake_a.NSAppearance = types.SimpleNamespace(appearanceNamed_=lambda n: n)
+    fake_a.NSStatusBar = types.SimpleNamespace(
+        systemStatusBar=lambda: types.SimpleNamespace(
+            statusItemWithLength_=lambda length: None,
+            removeStatusItem_=lambda item: None,
+        )
+    )
+    fake_a.NSDistributedNotificationCenter = types.SimpleNamespace(
+        defaultCenter=lambda: types.SimpleNamespace(
+            addObserver_selector_name_object_=lambda *a: None,
+            removeObserver_=lambda *a: None,
+        )
+    )
+    fake_a.NSScreen = types.SimpleNamespace(screens=lambda: [], mainScreen=lambda: None)
+    fake_a.NSEvent = types.SimpleNamespace(mouseLocation=lambda: _Pt())
+    fake_a.NSCursor = types.SimpleNamespace(
+        resizeLeftRightCursor=lambda: None,
+        resizeUpDownCursor=lambda: None,
+        crosshairCursor=lambda: None,
+    )
+    fake_a.NSAlert = types.SimpleNamespace(alloc=lambda: _Obj())
+    for const_name, const_val in (
+        ("NSControlStateValueOff", 0), ("NSControlStateValueOn", 1),
+        ("NSTextAlignmentLeft", 0), ("NSTextAlignmentRight", 1), ("NSTextAlignmentCenter", 2),
+        ("NSLineBreakByTruncatingTail", 4), ("NSImageScaleProportionallyDown", 0),
+        ("NSFontWeightRegular", 0.0), ("NSFontWeightMedium", 0.2),
+        ("NSFontWeightSemibold", 0.3), ("NSFontWeightBold", 0.4),
+        ("NSFontDescriptorSystemDesignRounded", "rounded"),
+        ("NSFontDescriptorSystemDesignMonospaced", "mono"),
+        ("NSViewWidthSizable", 2), ("NSViewHeightSizable", 16),
+        ("NSViewMinXMargin", 1), ("NSViewMaxXMargin", 4), ("NSViewMinYMargin", 8),
+        ("NSWindowBelow", -1), ("NSWindowAbove", 1),
+        ("NSBezelStyleRounded", 1), ("NSBezelStyleRecessed", 13), ("NSBezelStyleInline", 15),
+        ("NSButtonTypeSwitch", 3), ("NSButtonTypeOnOff", 6),
+        ("NSImageOnly", 1), ("NSImageLeft", 2), ("NSImageRight", 3), ("NSNoImage", 0),
+        ("NSNoBorder", 0), ("NSAlertStyleWarning", 0), ("NSAlertFirstButtonReturn", 1000),
+        ("NSAlertSecondButtonReturn", 1001),
+        ("NSFontAttributeName", "font"), ("NSForegroundColorAttributeName", "fg"),
+        ("NSParagraphStyleAttributeName", "para"),
+        ("NSStringDrawingUsesLineFragmentOrigin", 1), ("NSStringDrawingUsesFontLeading", 2),
+        ("NSAppearanceNameAqua", "aqua"), ("NSAppearanceNameDarkAqua", "dark"),
+        ("NSAccessibilityButtonRole", "AXButton"),
+        ("NSTrackingMouseEnteredAndExited", 1), ("NSTrackingActiveAlways", 2),
+        ("NSTrackingActiveInKeyWindow", 4), ("NSTrackingInVisibleRect", 8),
+        ("NSWindowCollectionBehaviorCanJoinAllSpaces", 1),
+        ("NSWindowCollectionBehaviorStationary", 2),
+        ("NSWindowCollectionBehaviorIgnoresCycle", 4),
+        ("NSWindowCollectionBehaviorFullScreenNone", 8),
+        ("NSWindowCollectionBehaviorMoveToActiveSpace", 16),
+        ("NSApplicationActivationPolicyAccessory", 1),
+        ("NSVariableStatusItemLength", -1),
+        ("NSEventMaskLeftMouseUp", 1), ("NSEventMaskRightMouseUp", 2),
+        ("NSDeviceIndependentModifierFlagsMask", 0xFFFF),
+        ("NSEventModifierFlagCommand", 1 << 20), ("NSEventModifierFlagControl", 1 << 18),
+        ("NSLeftArrowFunctionKey", "left"), ("NSRightArrowFunctionKey", "right"),
+        ("NSWindowStyleMaskTitled", 1), ("NSWindowStyleMaskClosable", 2),
+        ("NSWindowStyleMaskResizable", 8), ("NSWindowStyleMaskBorderless", 0),
+        ("NSWindowStyleMaskNonactivatingPanel", 128), ("NSBackingStoreBuffered", 2),
+        ("NSVisualEffectMaterialPopover", 6), ("NSVisualEffectBlendingModeBehindWindow", 0),
+        ("NSVisualEffectStateActive", 1), ("NSVisualEffectStateInactive", 2),
+        ("NSFloatingWindowLevel", 3), ("NSNormalWindowLevel", 0),
+        ("NSApplicationDidChangeScreenParametersNotification", "screen"),
+        ("NSWindowDidUpdateNotification", "focus"),
+        ("NSWorkspaceDidWakeNotification", "wake"),
+        ("NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification", "ax"),
+    ):
+        setattr(fake_a, const_name, const_val)
+
+    fake_f = types.ModuleType("Foundation")
+    fake_f.NSObject = _Obj
+    fake_f.NSMakeRect = lambda x, y, w, h: _Rect(x, y, w, h)
+    fake_f.NSMakePoint = lambda x, y: _Pt(x, y)
+    fake_f.NSMakeSize = lambda w, h: _Sz(w, h)
+    fake_f.NSMakeRange = lambda loc, ln: (loc, ln)
+    fake_f.NSIndexSet = types.SimpleNamespace(indexSetWithIndex_=lambda idx: idx)
+    fake_f.NSPointInRect = lambda p, r: (
+        r.origin.x <= p.x <= r.origin.x + r.size.width
+        and r.origin.y <= p.y <= r.origin.y + r.size.height
+    )
+    fake_f.NSMaxY = lambda r: r.origin.y + r.size.height
+    fake_f.NSMaxX = lambda r: r.origin.x + r.size.width
+    fake_f.NSInsetRect = lambda r, dx, dy: _Rect(r.origin.x + dx, r.origin.y + dy, r.size.width - 2 * dx, r.size.height - 2 * dy)
+    fake_f.NSAttributedString = _AttrStr
+    fake_f.NSMutableAttributedString = _AttrStr
+    fake_f.NSString = types.SimpleNamespace(
+        stringWithString_=lambda s: types.SimpleNamespace(
+            sizeWithAttributes_=lambda a: _Sz(len(str(s)) * 7.0, 14.0),
+        )
+    )
+    fake_f.NSData = types.SimpleNamespace(dataWithBytes_length_=lambda d, n: d)
+    fake_f.NSBundle = types.SimpleNamespace(
+        mainBundle=lambda: types.SimpleNamespace(bundleIdentifier=lambda: None, bundlePath=lambda: None)
+    )
+    fake_f.NSOperationQueue = types.SimpleNamespace(
+        mainQueue=lambda: types.SimpleNamespace(addOperationWithBlock_=lambda fn: fn())
+    )
+    fake_f.NSNotificationCenter = types.SimpleNamespace(
+        defaultCenter=lambda: types.SimpleNamespace(
+            addObserver_selector_name_object_=lambda *a: None,
+            removeObserver_=lambda *a: None,
+        )
+    )
+    fake_f.NSRunLoop = types.SimpleNamespace(
+        mainRunLoop=lambda: types.SimpleNamespace(addTimer_forMode_=lambda *a: None)
+    )
+    fake_f.NSRunLoopCommonModes = "common"
+    fake_f.NSTimer = types.SimpleNamespace(
+        timerWithTimeInterval_target_selector_userInfo_repeats_=lambda *a: types.SimpleNamespace(invalidate=lambda: None)
+    )
+
+    fake_q = _CocoaMod("Quartz")
+    fake_q.CALayer = types.SimpleNamespace(layer=_Layer, alloc=_Layer)
+    fake_q.CAShapeLayer = types.SimpleNamespace(layer=_Layer, alloc=_Layer)
+    fake_q.CAGradientLayer = types.SimpleNamespace(layer=_Layer, alloc=_Layer)
+    fake_q.CATransaction = types.SimpleNamespace(
+        begin=lambda: None, commit=lambda: None, setDisableActions_=lambda v: None,
+    )
+    fake_q.CGPathCreateWithRoundedRect = lambda *a: "rrect"
+    fake_q.CGPathCreateWithEllipseInRect = lambda *a: "ellipse"
+    fake_q.CGPathCreateWithRect = lambda *a: "rect"
+    fake_q.CGPathCreateMutable = lambda: []
+    fake_q.CGPathMoveToPoint = lambda *a: None
+    fake_q.CGPathAddLineToPoint = lambda *a: None
+    fake_q.CGPathAddQuadCurveToPoint = lambda *a: None
+    fake_q.CGPathAddArc = lambda *a: None
+    fake_q.CGPathCloseSubpath = lambda *a: None
+    fake_q.kCALineCapRound = "round"
+    fake_q.kCALineCapButt = "butt"
+    fake_q.kCALineJoinRound = "round"
+    fake_q.kCACornerCurveContinuous = "continuous"
+    fake_q.kCAGradientLayerAxial = "axial"
+    fake_q.kCAGradientLayerConic = "conic"
+    fake_q.kCGDesktopIconWindowLevelKey = 1
+    fake_q.CGWindowLevelForKey = lambda k: -20
+    fake_q.CATransform3DMakeScale = lambda *a: a
+    fake_q.CATransform3DMakeRotation = lambda *a: a
+    fake_q.CATransform3DMakeTranslation = lambda *a: a
+    fake_q.CATransform3DIdentity = (1, 1, 1)
+
+    fake_objc = types.ModuleType("objc")
+    fake_objc.python_method = lambda fn: fn
+    fake_objc.super = super
+
+    monkeypatch.setitem(sys.modules, "AppKit", fake_a)
+    monkeypatch.setitem(sys.modules, "Foundation", fake_f)
+    monkeypatch.setitem(sys.modules, "Quartz", fake_q)
+    monkeypatch.setitem(sys.modules, "objc", fake_objc)
+
+    before = set(sys.modules)
+    try:
+        yield types.SimpleNamespace(A=fake_a, F=fake_f, Q=fake_q, Rect=_Rect, Pt=_Pt, Sz=_Sz)
+    finally:
+        for mod_name in list(sys.modules):
+            if mod_name not in before and mod_name.startswith("token_plan_monitor.macos."):
+                sys.modules.pop(mod_name, None)
+        importlib.invalidate_caches()
+
+
+def test_macos_subagent_bugfixes_and_live_clock(fake_cocoa):
+    from types import SimpleNamespace
+
+    from token_plan_monitor.agent.activity import AgentActivitySnapshot, AgentNotificationEvent, AgentSession
+    from token_plan_monitor.macos.agent_details import AgentDetailsController
+    from token_plan_monitor.macos.agent_widgets import AgentChipView, SubagentBadgeView
+    from token_plan_monitor.macos.notifications import MacNotifier
+
+    # 1. Notification dedupe key distinguishes main vs subagent sessions
+    e1 = AgentNotificationEvent("agent_completed", "claude_code", "Claude Code", "hook:claude_code:s1", is_subagent=False)
+    e2 = AgentNotificationEvent("agent_completed", "claude_code", "Claude Code", "hook:claude_code:s1:sub:a1", is_subagent=True)
+    assert MacNotifier._event_dedupe_key(e1) != MacNotifier._event_dedupe_key(e2)
+    assert MacNotifier._event_dedupe_key(e2) == ("agent_completed", "claude_code", True, "hook:claude_code:s1:sub:a1")
+
+    # 2. AgentChipView passes is_subagent=(is_subagent or lead_is_subagent) and handles waiting_count
+    chip = AgentChipView.alloc().initWithFrame_(fake_cocoa.Rect(0, 0, 120, 22))
+    chip.set_chip("Claude ↳ Explore 运行中", "running", visible=True, is_subagent=False, lead_is_subagent=True)
+    assert chip._indicator._is_subagent is True
+    assert chip._indicator._wave._tone_role == "subagent"
+    assert chip._tone == "subagent"
+    chip.set_chip("Claude 待确认", "running", visible=True, subagent_waiting_count=1)
+    assert chip._tone == "warning"
+
+    # 3. SubagentBadgeView warning styling
+    badge = SubagentBadgeView.alloc().initWithFrame_(fake_cocoa.Rect(0, 0, 60, 18))
+    badge.set_role("Explore", warning=True)
+    assert badge.fill == "warning-tint"
+    badge.set_count(2, warning=True)
+    assert badge.fill == "warning-tint"
+    badge.set_role("Explore", warning=False)
+    assert badge.fill == "subagent-tint"
+
+    # 4. AgentDetailsController: idle parent grouped with active subagent, purple waves, collapsed cue, live clock
+    now = datetime(2026, 12, 8, 12, 0, 0, tzinfo=UTC)
+    snap = AgentActivitySnapshot(
+        sessions=(
+            AgentSession("claude_code", "Claude Code", "idle", "hook", "hook:claude_code:s1", "空闲", None, now, 10),
+            AgentSession(
+                "claude_code", "Claude Code", "running", "hook", "hook:claude_code:s1:sub:a1",
+                "执行 Grep", now - timedelta(seconds=30), now, 10,
+                is_subagent=True, parent_session_id="s1", subagent_id="a1", subagent_type="Explore",
+            ),
+            AgentSession(
+                "codex", "Codex", "waiting_approval", "hook", "hook:codex:orphan:sub:b1",
+                "等待确认 · Bash", now - timedelta(seconds=15), now, 20,
+                is_subagent=True, parent_session_id="missing", subagent_id="b1", subagent_type="Plan",
+            ),
+        ),
+        observed_at=now,
+    )
+    details_win = fake_cocoa.A.NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
+        fake_cocoa.Rect(0, 0, 480, 400), 0, 0, False,
+    )
+    details_win._visible = True
+    host = SimpleNamespace(
+        agent_snapshot=snap,
+        details=details_win,
+        actions=object(),
+        collapsed_agent_groups=set(),
+        _just_toggled_agent_group=None,
+        _live_ui=False,
+        toggle_agent_group_collapse=lambda gk: None,
+    )
+    ctrl = AgentDetailsController(host)
+    content = fake_cocoa.A.NSView.alloc().initWithFrame_(fake_cocoa.Rect(0, 0, 456, 400))
+    ctrl._render_details_agents_section(content, 10, 456, 408)
+    # Idle parent + running subagent stayed grouped (not split), so subagent indicator has _is_subagent=True
+    sub_inds = [ind for ind in host._details_agent_indicators if ind._is_subagent]
+    assert len(sub_inds) == 2  # orphan subagent + grouped child subagent both marked is_subagent=True
+    assert len(host._details_agent_meta_bindings) == 3
+
+    # Live clock updates elapsed meta labels in-place
+    before_meta = [lbl.stringValue() for lbl, _ in host._details_agent_meta_bindings]
+    ctrl.refresh_agent_details_clock(now=now + timedelta(seconds=125))
+    after_meta = [lbl.stringValue() for lbl, _ in host._details_agent_meta_bindings]
+    assert after_meta != before_meta
+
+    # Collapsed parent promotes effective_phase from running subagent
+    host.collapsed_agent_groups.add("hook:claude_code:s1")
+    ctrl.stop_details_agent_animations()
+    content2 = fake_cocoa.A.NSView.alloc().initWithFrame_(fake_cocoa.Rect(0, 0, 456, 400))
+    ctrl._render_details_agents_section(content2, 10, 456, 408)
+    parent_ind = next(ind for ind in host._details_agent_indicators if ind._phase == "running")
+    assert parent_ind._is_subagent is True
+
+
+def test_macos_multi_plan_ui_switching_menu_card_details_history_settings(fake_cocoa, tmp_path):
+    from token_plan_monitor.core.appearance import AppearancePreferences
+    from token_plan_monitor.core.models import Settings
+    from token_plan_monitor.core.plan_profiles import MultiPlanViewState, PlanAccountConfig
+    from token_plan_monitor.macos.card_plans import stacked_card_min_height
+    from token_plan_monitor.macos.ui import MonitorUI
+
+    class _MemKeyring:
+        def __init__(self):
+            self.data = {}
+        def get_password(self, service, username):
+            return self.data.get((service, username))
+        def set_password(self, service, username, value):
+            self.data[(service, username)] = value
+        def delete_password(self, service, username):
+            self.data.pop((service, username), None)
+
+    now = datetime(2026, 12, 8, 12, 0, 0, tzinfo=UTC)
+    s1 = MonitorViewState(
+        status="ok", provider="volcengine", region="cn-beijing",
+        account_id="volc_main", account_label="方舟主号", target_id="volc_main:agent_plan",
+        snapshot=UsageSnapshot("agent_plan", now, (QuotaWindow("five_hour", 25, now + timedelta(hours=3)),)),
+    )
+    s2 = MonitorViewState(
+        status="ok", provider="bailian", region="cn-beijing",
+        account_id="bailian_team", account_label="百炼团队", target_id="bailian_team:token_plan",
+        snapshot=UsageSnapshot("token_plan", now, (QuotaWindow("monthly", 88, now + timedelta(days=5)),)),
+    )
+    s3 = MonitorViewState(
+        status="error", provider="antigravity", region="local",
+        account_id="default_antigravity", account_label="", target_id="default_antigravity:antigravity_plan",
+        error="未检测到本地服务",
+    )
+    accts = (
+        PlanAccountConfig("volc_main", "volcengine", "cn-beijing", "方舟主号", True, "all"),
+        PlanAccountConfig("bailian_team", "bailian", "cn-beijing", "百炼团队", True, "token_plan"),
+        PlanAccountConfig("default_antigravity", "antigravity", "local", "", True, "all"),
+    )
+    multi = MultiPlanViewState(
+        items=(s1, s2, s3), accounts=accts, active_target_id=s1.target_id, overview_mode="all",
+    )
+
+    class _MultiMonitor:
+        def __init__(self):
+            self.multi = multi
+            self.on_state = None
+            self.on_multi_state = None
+            self.notifier = None
+            self.saved_calls = []
+        def start(self): pass
+        def stop(self): pass
+        def get_state(self): return self.multi.active_state
+        def get_multi_state(self): return self.multi
+        def request_refresh(self, target_id=None): pass
+        def refresh_if_due(self): pass
+        def set_active_target(self, target_id, *, persist=True):
+            self.multi = MultiPlanViewState(
+                items=self.multi.items, accounts=self.multi.accounts,
+                active_target_id=target_id, overview_mode=self.multi.overview_mode,
+            )
+            return self.multi
+        def set_overview_mode(self, mode, *, persist=True):
+            self.multi = MultiPlanViewState(
+                items=self.multi.items, accounts=self.multi.accounts,
+                active_target_id=self.multi.active_target_id, overview_mode=mode,
+            )
+            return Settings(overview_mode=mode)
+        def save_accounts(self, accounts, **kwargs):
+            self.saved_calls.append((tuple(accounts), kwargs))
+            return (1, 1)
+        def test_plan_account(self, account, credentials):
+            return [s1.snapshot]
+
+    storage = Storage(tmp_path, _MemKeyring())
+    storage.save_settings(Settings(provider="volcengine", accounts=accts, active_target_id=s1.target_id))
+    mon = _MultiMonitor()
+    ui = MonitorUI(mon, storage)
+
+    assert ui.multi_state.has_multiple
+    assert ui.state.target_id == s1.target_id
+
+    # Menu: multi-plan lines, 切换套餐 submenu with checkmark, 悬浮卡：多套餐同屏 toggle
+    menu = ui.make_menu()
+    switch_item = menu.itemWithTitle_("切换套餐")
+    assert switch_item is not None and switch_item.submenu().numberOfItems() == 3
+    assert switch_item.submenu().itemAtIndex_(0).state() == 1
+    assert switch_item.submenu().itemAtIndex_(1).state() == 0
+    stacked_item = menu.itemWithTitle_("悬浮卡：多套餐同屏")
+    assert stacked_item is not None and stacked_item.state() == 0
+
+    # Actions trampolines: nextPlan_, prevPlan_, toggleCardPlanMode_
+    ui.actions.nextPlan_(None)
+    assert ui.state.target_id == s2.target_id
+    ui.actions.prevPlan_(None)
+    assert ui.state.target_id == s1.target_id
+    ui.actions.toggleCardPlanMode_(None)
+    assert ui.card_plan_mode == "stacked"
+    assert storage.load_appearance() == AppearancePreferences(card_plan_mode="stacked")
+    assert stacked_card_min_height(3) >= 133
+    assert stacked_card_min_height(5) > stacked_card_min_height(3)
+
+    # CardView scrollWheel_ cycles plan target
+    ui.create_card()
+    ui.card._visible = True
+    ui.render_card()
+    assert sum(not r.isHidden() for r in ui.card_stacked_rows) == 3
+    wheel_ev = type("Wheel", (), {"scrollingDeltaY": lambda self: -3.0, "deltaY": lambda self: -3.0})()
+    ui.card_view.scrollWheel_(wheel_ev)
+    assert ui.state.target_id == s2.target_id
+
+    # Details window: overview 'all' -> switcher -> focus single plan
+    ui.show_details()
+    assert ui.details_plan_switcher is not None
+    assert ui.details_plan_switcher.segmentCount() == 4  # 全部 (3) + 3 plans
+    ui.command(f"focus-plan:{s2.target_id}")
+    assert ui.multi_state.overview_mode == "single"
+    assert ui.state.target_id == s2.target_id
+    ui.details_plan_switcher.setSelectedSegment_(0)
+    ui.actions.planSegmentChanged_(ui.details_plan_switcher)
+    assert ui.multi_state.overview_mode == "all"
+
+    # History window: account switcher shown for multi-plan & switches target
+    ui.show_history()
+    assert not ui.history_plan_account_control.isHidden()
+    assert len(ui.history_plan_account_control.itemTitles()) == 3
+    ui.history_plan_account_control.selectItemAtIndex_(1)
+    ui.command("history-plan-account")
+    assert ui.history_target_id == s2.target_id
+
+    # Settings: account tab multi-plan CRUD + preferences card_plan_mode
+    ui.open_settings("account")
+    assert ui.plan_account_popup is not None
+    assert len(ui.plan_account_popup.itemTitles()) == 3
+    # Active target is s2 (bailian_team), so opening settings selects bailian_team with bailian provider
+    assert ui._plan_selected_id == "bailian_team"
+    assert ui.settings_provider == "bailian"
+    # Switch configured account popup to volc_main
+    ui.plan_account_popup.selectItemAtIndex_(0)
+    ui.command("plan-account-popup")
+    ui.flush_settings_rebuild()
+    assert ui._plan_selected_id == "volc_main"
+    assert ui.settings_provider == "volcengine"
+    ui.fields["ak"].setStringValue_("AK-test")
+    ui.fields["sk"].setStringValue_("SK-test")
+    ui.save_settings()
+    assert len(mon.saved_calls) == 1
+    assert mon.saved_calls[0][1]["query_account_id"] == "volc_main"
+
+    # Test connection action populates _plan_test_events and drains cleanly
+    ui._account_query = None
+    ui.set_account_editable(True)
+    ui.plan_test_account_action()
+    import time
+    for _ in range(50):
+        if not ui._plan_test_events.empty():
+            break
+        time.sleep(0.01)
+    ui.drain_plan_test()
+    assert "连接成功" in ui.setting_error.stringValue()
+
+    # Delete account action invokes save_accounts with deleted_account_ids
+    ui._confirm_override = True
+    ui.plan_delete_account_action()
+    ui._confirm_override = None
+    assert mon.saved_calls[-1][1]["deleted_account_ids"] == ("volc_main",)
+
+    ui.show_settings_page("preferences")
+    ui.card_plan_mode_segments.setSelectedSegment_(0)
+    ui.save_monitor_preferences()
+    assert ui.card_plan_mode == "single"
+    assert storage.load_appearance().card_plan_mode == "single"
+
+    # Details >4 plans renders NSPopUpButton switcher instead of KeyboardSegments
+    extra_items = tuple(
+        MonitorViewState(
+            status="ok", provider="volcengine", account_id=f"acct_{i}",
+            account_label=f"账号{i}", target_id=f"acct_{i}:agent_plan",
+        )
+        for i in range(5)
+    )
+    ui.render(MultiPlanViewState(items=extra_items, active_target_id="acct_0:agent_plan", overview_mode="all"))
+    ui.render_details()
+    assert hasattr(ui.details_plan_switcher, "indexOfSelectedItem")
+    assert len(ui.details_plan_switcher.itemTitles()) == 6  # 全部 (5) + 5 plans
+
+    # drain_events prefers multi_events over redundant single events
+    ui.multi_events.put(multi)
+    ui.events.put(s3)
+    ui.drain_events()
+    assert ui.multi_state.has_multiple and ui.state.target_id == s1.target_id
+
+    # refresh_display_clock calls agent_details_ctrl.refresh_agent_details_clock
+    called = []
+    ui.agent_details_ctrl.refresh_agent_details_clock = lambda now=None: called.append(now)
+    ui._display_second = -1
+    ui.refresh_display_clock()
+    assert len(called) == 1
+
+
+def test_macos_popup_duplicate_titles_and_disambiguation(fake_cocoa, tmp_path):
+    from token_plan_monitor.core.models import Settings
+    from token_plan_monitor.core.plan_profiles import MultiPlanViewState, PlanAccountConfig
+    from token_plan_monitor.metered.models import (
+        MeteredAccountConfig,
+        MeteredAccountState,
+        MeteredViewState,
+    )
+    from token_plan_monitor.macos.ui import MonitorUI
+    from token_plan_monitor.macos.widgets import disambiguate_titles, set_popup_titles
+
+    # 1. Real-AppKit-like popup where addItemsWithTitles_ silently deduplicates, while NSMenu keeps 1:1 indices
+    class _AppKitDedupPopUp:
+        def __init__(self):
+            self._menu = fake_cocoa.A.NSMenu.alloc().initWithTitle_("")
+            self._selected = 0
+
+        def menu(self):
+            return self._menu
+
+        def removeAllItems(self):
+            self._menu._items.clear()
+            self._selected = 0
+
+        def addItemsWithTitles_(self, titles):
+            seen = set()
+            for t in titles:
+                if t not in seen:
+                    seen.add(t)
+                    self._menu.addItemWithTitle_action_keyEquivalent_(t, None, "")
+
+        def selectItemAtIndex_(self, idx):
+            if not 0 <= idx < self._menu.numberOfItems():
+                raise IndexError("NSRangeException")
+            self._selected = idx
+
+        def itemTitles(self):
+            return [it.title() for it in self._menu.itemArray()]
+
+    popup = _AppKitDedupPopUp()
+    set_popup_titles(popup, ["火山方舟", "火山方舟", "火山方舟"])
+    assert len(popup.itemTitles()) == 3
+    popup.selectItemAtIndex_(2)  # must not raise NSRangeException
+
+    # 2. Disambiguation preserves 1:1 length and makes duplicates distinct
+    assert disambiguate_titles(["火山方舟", "火山方舟"], ["volc_1", "volc_2"]) == [
+        "火山方舟 (volc_1)", "火山方舟 (volc_2)",
+    ]
+    assert disambiguate_titles(["A", "A", "A"]) == ["A", "A #2", "A #3"]
+    assert disambiguate_titles(["A", "B"], ["h1", "h2"]) == ["A", "B"]
+
+    # 3. End-to-end duplicate account labels in settings, history (plan & metered), and details >4 switcher
+    class _MemKeyring:
+        def __init__(self):
+            self.data = {}
+        def get_password(self, s, u): return self.data.get((s, u))
+        def set_password(self, s, u, v): self.data[(s, u)] = v
+        def delete_password(self, s, u): self.data.pop((s, u), None)
+
+    now = datetime(2026, 12, 8, 12, 0, 0, tzinfo=UTC)
+    accts = tuple(
+        PlanAccountConfig(f"volc_{i}", "volcengine", "cn-beijing", "工作号", True, "agent_plan")
+        for i in range(5)
+    )
+    items = tuple(
+        MonitorViewState(
+            status="ok", provider="volcengine", region="cn-beijing",
+            account_id=f"volc_{i}", account_label="工作号", target_id=f"volc_{i}:agent_plan",
+            snapshot=UsageSnapshot("agent_plan", now, (QuotaWindow("five_hour", 40, now + timedelta(hours=2)),)),
+        )
+        for i in range(5)
+    )
+    multi = MultiPlanViewState(items=items, accounts=accts, active_target_id="volc_0:agent_plan", overview_mode="all")
+
+    class _Mon:
+        on_state = on_multi_state = notifier = None
+        def start(self): pass
+        def stop(self): pass
+        def get_state(self): return items[0]
+        def get_multi_state(self): return multi
+        def request_refresh(self, target_id=None): pass
+        def refresh_if_due(self): pass
+
+    storage = Storage(tmp_path, _MemKeyring())
+    storage.save_settings(Settings(provider="volcengine", accounts=accts, active_target_id="volc_0:agent_plan"))
+    ui = MonitorUI(_Mon(), storage)
+
+    ui.open_settings("account")
+    plan_titles = ui.plan_account_popup.itemTitles()
+    assert len(plan_titles) == 5 and len(set(plan_titles)) == 5
+
+    ui.show_details()
+    sw_titles = ui.details_plan_switcher.itemTitles()
+    assert len(sw_titles) == 6 and len(set(sw_titles)) == 6
+
+    ui.show_history()
+    hist_plan_titles = ui.history_plan_account_control.itemTitles()
+    assert len(hist_plan_titles) == 5 and len(set(hist_plan_titles)) == 5
+    ui.history_plan_account_control.selectItemAtIndex_(3)
+    ui.command("history-plan-account")
+    assert ui.history_target_id == "volc_3:agent_plan"
+
+    m_cfg1 = MeteredAccountConfig("m1", "openai_compatible", "同名按量", base_url="https://a.example", currency="USD")
+    m_cfg2 = MeteredAccountConfig("m2", "openai_compatible", "同名按量", base_url="https://b.example", currency="USD")
+    ui.metered_state = MeteredViewState(
+        accounts=(MeteredAccountState(config=m_cfg1), MeteredAccountState(config=m_cfg2)),
+    )
+    ui.view_mode = "metered"
+    ui.render_history()
+    m_titles = ui.history_metered_account_control.itemTitles()
+    assert len(m_titles) == 3 and len(set(m_titles)) == 3
+
+
+def test_macos_stacked_plan_row_hittest_and_click_drag(fake_cocoa):
+    from token_plan_monitor.core.presentation import quota_display
+    from token_plan_monitor.macos.card_plans import StackedPlanRowView
+
+    now = datetime(2026, 12, 8, 12, 0, 0, tzinfo=UTC)
+    state = MonitorViewState(
+        status="ok", provider="volcengine", region="cn-beijing",
+        account_id="volc_1", account_label="主号", target_id="volc_1:agent_plan",
+        snapshot=UsageSnapshot("agent_plan", now, (QuotaWindow("five_hour", 30, now + timedelta(hours=2)),)),
+    )
+    row = StackedPlanRowView.alloc().initWithFrame_(fake_cocoa.Rect(14, 34, 240, 28))
+    selected = []
+    row.configure_plan(state, quota_display(state, now), is_active=False, on_select=selected.append)
+
+    assert row.acceptsFirstMouse_(None) is True
+    assert row.hitTest_(fake_cocoa.Pt(40, 48)) is row
+    assert row.hitTest_(fake_cocoa.Pt(5, 48)) is None
+    row.setHidden_(True)
+    assert row.hitTest_(fake_cocoa.Pt(40, 48)) is None
+    row.setHidden_(False)
+
+    def _ev(x, y, mods=0):
+        return type("Ev", (), {"locationInWindow": lambda self: fake_cocoa.Pt(x, y), "modifierFlags": lambda self: mods})()
+
+    # mouseUp without prior mouseDown must not select
+    row.mouseUp_(_ev(20, 14))
+    assert selected == []
+
+    # Click with slight jitter <= 5pt inside bounds selects
+    row.mouseDown_(_ev(20, 14))
+    row.mouseUp_(_ev(23, 17))
+    assert selected == ["volc_1:agent_plan"]
+    assert row._pressed is False
+
+    # Drag > 5pt does not select and resets _pressed
+    row.mouseDown_(_ev(20, 14))
+    row.mouseDragged_(_ev(32, 14))
+    row.mouseUp_(_ev(32, 14))
+    assert selected == ["volc_1:agent_plan"]
+    assert row._pressed is False
+
+    # Release outside bounds does not select
+    row.mouseDown_(_ev(20, 14))
+    row.mouseUp_(_ev(20, 40))
+    assert selected == ["volc_1:agent_plan"]
+
+
+def test_macos_settings_creating_new_plan_test_seq_cred_isolation_and_popup_refresh(fake_cocoa, tmp_path):
+    from token_plan_monitor.core.models import Credentials, Settings
+    from token_plan_monitor.core.plan_profiles import MultiPlanViewState, PlanAccountConfig
+    from token_plan_monitor.macos.settings_window import SettingsWindowController
+    from token_plan_monitor.macos.ui import MonitorUI
+
+    assert not hasattr(SettingsWindowController, "_build_alert_group")
+
+    class _MemKeyring:
+        def __init__(self):
+            self.data = {}
+        def get_password(self, s, u): return self.data.get((s, u))
+        def set_password(self, s, u, v): self.data[(s, u)] = v
+        def delete_password(self, s, u): self.data.pop((s, u), None)
+
+    now = datetime(2026, 12, 8, 12, 0, 0, tzinfo=UTC)
+    accts = (
+        PlanAccountConfig("volc_main", "volcengine", "cn-beijing", "方舟主号", True, "all"),
+        PlanAccountConfig("bailian_team", "bailian", "cn-beijing", "百炼团队", True, "token_plan"),
+    )
+    s1 = MonitorViewState(
+        status="ok", provider="volcengine", region="cn-beijing", revision=1,
+        account_id="volc_main", account_label="方舟主号", target_id="volc_main:agent_plan",
+        snapshot=UsageSnapshot("agent_plan", now, (QuotaWindow("five_hour", 25, now + timedelta(hours=3)),)),
+    )
+    s2 = MonitorViewState(
+        status="ok", provider="bailian", region="cn-beijing", revision=1,
+        account_id="bailian_team", account_label="百炼团队", target_id="bailian_team:token_plan",
+        snapshot=UsageSnapshot("token_plan", now, (QuotaWindow("monthly", 60, now + timedelta(days=5)),)),
+    )
+    multi = MultiPlanViewState(items=(s1, s2), accounts=accts, active_target_id=s1.target_id, overview_mode="all")
+
+    storage = Storage(tmp_path, _MemKeyring())
+    storage.save_settings(Settings(provider="volcengine", accounts=accts, active_target_id=s1.target_id))
+    storage.save_credentials(Credentials("AK-volc-default", "SK-volc-default"), "volcengine")
+    storage.save_credentials(Credentials("AK-volc-main", "SK-volc-main"), "volcengine", account_id="volc_main")
+    storage.save_credentials(Credentials("AK-bailian", "SK-bailian"), "bailian", account_id="bailian_team")
+
+    class _Mon:
+        on_state = on_multi_state = notifier = None
+        def __init__(self):
+            self.rev = 1
+        def start(self): pass
+        def stop(self): pass
+        def get_state(self): return s1
+        def get_multi_state(self): return multi
+        def request_refresh(self, target_id=None): pass
+        def refresh_if_due(self): pass
+        def save_accounts(self, accounts, **kwargs):
+            self.rev += 1
+            storage.save_settings(Settings(provider=accounts[0].provider, accounts=tuple(accounts)))
+            return (self.rev, 1)
+
+    ui = MonitorUI(_Mon(), storage)
+    ui.open_settings("account")
+
+    # P1 #10: "新增账号" appends "（新增账号）" at end and selects it so Account 0 is selectable
+    ui.plan_new_account_action()
+    titles = ui.plan_account_popup.itemTitles()
+    assert titles[-1] == "（新增账号）"
+    assert ui.plan_account_popup.indexOfSelectedItem() == len(titles) - 1
+    assert ui._plan_account_ids[-1] is None
+    ui.plan_account_popup.selectItemAtIndex_(0)
+    ui.command("plan-account-popup")
+    ui.flush_settings_rebuild()
+    assert ui._plan_selected_id == "volc_main"
+    assert "（新增账号）" not in ui.plan_account_popup.itemTitles()
+
+    # P1 #16: Mid-edit provider switch in multi-account setup does NOT leak default provider credentials
+    ui.plan_account_popup.selectItemAtIndex_(1)
+    ui.command("plan-account-popup")
+    ui.flush_settings_rebuild()
+    assert ui._plan_selected_id == "bailian_team"
+    assert ui.settings_provider == "bailian"
+    ui.provider_popup.selectItemAtIndex_(0)  # volcengine
+    ui.provider_changed("account")
+    ui.flush_settings_rebuild()
+    assert ui.settings_provider == "volcengine"
+    assert ui.existing is None
+    assert ui.fields["ak"].stringValue() == ""
+
+    # P1 #9: _plan_test_seq invalidates on provider switch, account select, new, delete, save, close;
+    # and drain_plan_test_events does not re-enable plan_test_btn while _account_query is active
+    stale_seq = ui._plan_test_seq
+    ui._plan_test_inflight = True
+    ui.provider_changed("account")
+    assert ui._plan_test_seq > stale_seq and ui._plan_test_inflight is False
+
+    ui._plan_test_events.put((stale_seq, True, "stale result"))
+    ui.drain_plan_test()
+    assert "stale result" not in ui.setting_error.stringValue()
+
+    seq_before_new = ui._plan_test_seq
+    ui._plan_test_inflight = True
+    ui.plan_new_account_action()
+    assert ui._plan_test_seq > seq_before_new and ui._plan_test_inflight is False
+
+    # Save new enabled account -> refreshes plan_account_popup immediately & invalidates test seq
+    ui.fields["plan_label"].setStringValue_("新方舟号")
+    ui.fields["ak"].setStringValue_("AK-new")
+    ui.fields["sk"].setStringValue_("SK-new")
+    seq_before_save = ui._plan_test_seq
+    ui.save_settings()
+    assert ui._plan_test_seq > seq_before_save
+    assert any("新方舟号" in t for t in ui.plan_account_popup.itemTitles())
+    assert "（新增账号）" not in ui.plan_account_popup.itemTitles()
+    assert ui.plan_test_btn.isEnabled() is False
+
+    # Even a matching-seq test event must NOT re-enable plan_test_btn during active _account_query
+    ui._plan_test_events.put((ui._plan_test_seq, True, "race ok"))
+    ui.drain_plan_test()
+    assert ui.plan_test_btn.isEnabled() is False
+
+    # P1 #11: Failed query refreshes popup while preserving error banner & focus on "ak"
+    focused = []
+    ui.focus_settings_field = lambda key, shake=False: focused.append(key)
+    new_acct_id = ui._plan_selected_id
+    err_state = MonitorViewState(
+        status="error", provider="volcengine", region="cn-beijing", revision=ui._account_query[0],
+        attempt_id=ui._account_query[1] + 1, account_id=new_acct_id, error="鉴权失败", error_category="authentication",
+    )
+    ui.update_account_query(err_state)
+    assert "已保存，查询失败" in ui.setting_error.stringValue()
+    assert focused == ["ak"]
+    assert any("新方舟号" in t for t in ui.plan_account_popup.itemTitles())
+
+    # Background-tab non-closing success refreshes popup without switching tabs
+    ui.show_settings_page("preferences")
+    ui._account_query = (99, 1)
+    ui._account_query_id = new_acct_id
+    updated_accts = tuple(
+        PlanAccountConfig(a.account_id, a.provider, a.region, "后台重命名" if a.account_id == new_acct_id else a.label, a.enabled, a.plan_scope)
+        for a in storage.load_settings().effective_accounts()
+    )
+    storage.save_settings(Settings(provider="volcengine", accounts=updated_accts))
+    ok_state = MonitorViewState(
+        status="ok", provider="volcengine", region="cn-beijing", revision=99,
+        attempt_id=2, account_id=new_acct_id,
+        snapshot=UsageSnapshot("agent_plan", now, (QuotaWindow("five_hour", 50, now + timedelta(hours=2)),)),
+    )
+    ui.update_account_query(ok_state)
+    assert ui.settings.isVisible() and ui.settings_page == "preferences"
+    assert any("后台重命名" in t for t in ui.plan_account_popup.itemTitles())
+    assert ui.settings_messages["account"] == ("连接成功", "ok")
+
+    # close_settings & delete also bump _plan_test_seq
+    ui.show_settings_page("account")
+    seq_before_del = ui._plan_test_seq
+    ui._plan_test_inflight = True
+    ui._confirm_override = True
+    ui.plan_delete_account_action()
+    ui._confirm_override = None
+    assert ui._plan_test_seq > seq_before_del and ui._plan_test_inflight is False
+
+    seq_before_close = ui._plan_test_seq
+    ui._plan_test_inflight = True
+    ui.close_settings()
+    assert ui._plan_test_seq > seq_before_close and ui._plan_test_inflight is False
+
+
+def test_macos_card_stacked_height_restore_spinner_theme_and_history_layout(fake_cocoa, tmp_path):
+    from token_plan_monitor.core.appearance import RING_CARD_MIN_HEIGHT
+    from token_plan_monitor.core.models import Settings, WidgetPreferences
+    from token_plan_monitor.core.plan_profiles import MultiPlanViewState, PlanAccountConfig
+    from token_plan_monitor.metered.models import (
+        MeteredAccountConfig,
+        MeteredAccountState,
+        MeteredViewState,
+    )
+    from token_plan_monitor.macos.ui import MonitorUI
+    from token_plan_monitor.macos.widgets import HISTORY_WIDTH
+
+    class _MemKeyring:
+        def __init__(self):
+            self.data = {}
+        def get_password(self, s, u): return self.data.get((s, u))
+        def set_password(self, s, u, v): self.data[(s, u)] = v
+        def delete_password(self, s, u): self.data.pop((s, u), None)
+
+    now = datetime(2026, 12, 8, 12, 0, 0, tzinfo=UTC)
+    items = tuple(
+        MonitorViewState(
+            status="ok", provider="volcengine", region="cn-beijing",
+            account_id=f"acct_{i}", account_label=f"账号{i}", target_id=f"acct_{i}:agent_plan",
+            snapshot=UsageSnapshot("agent_plan", now, (QuotaWindow("five_hour", 30, now + timedelta(hours=2)),)),
+            is_refreshing=(i == 1),
+            history=(
+                UsageSnapshot("agent_plan", now, (QuotaWindow("five_hour", 30, now + timedelta(hours=2)),)),
+                UsageSnapshot("coding_plan", now, (QuotaWindow("five_hour", 40, now + timedelta(hours=2)),)),
+            ),
+        )
+        for i in range(4)
+    )
+    accts = tuple(
+        PlanAccountConfig(f"acct_{i}", "volcengine", "cn-beijing", f"账号{i}", True, "all")
+        for i in range(4)
+    )
+    multi = MultiPlanViewState(
+        items=items, accounts=accts, active_target_id="acct_0:agent_plan",
+        is_refreshing=True, overview_mode="all",
+    )
+
+    class _Mon:
+        on_state = on_multi_state = notifier = None
+        def start(self): pass
+        def stop(self): pass
+        def get_state(self): return items[0]
+        def get_multi_state(self): return multi
+        def request_refresh(self, target_id=None): pass
+        def refresh_if_due(self): pass
+
+    storage = Storage(tmp_path, _MemKeyring())
+    storage.save_settings(Settings(provider="volcengine", accounts=accts, active_target_id="acct_0:agent_plan"))
+    storage.save_widget_preferences(WidgetPreferences(height=136, visible=True))
+    ui = MonitorUI(_Mon(), storage)
+
+    # P1 #14: apply_appearance_theme also calls apply_island_materials
+    island_calls = []
+    ui.apply_island_materials = lambda: island_calls.append(True)
+    ui.apply_appearance_theme("dark")
+    assert island_calls == [True]
+
+    # P1 #13: restore single-mode height on stacked -> single (and clamp to new min height)
+    ui.create_card()
+    ui.card._visible = True
+    ui.render_card()
+    single_h = ui.card.frame().size.height
+    assert single_h == 136
+
+    ui.set_card_plan_mode("stacked", persist=False)
+    stacked_h = ui.card.frame().size.height
+    assert stacked_h > single_h
+    assert ui._single_card_height == single_h
+
+    # P2 #20: stacked spinner visibility follows multi_state.is_refreshing when active item is idle
+    revealed = []
+    ui.card_refresh_button.set_revealed = lambda flag, animate=True: revealed.append(flag)
+    assert ui.state.is_refreshing is False and ui.multi_state.is_refreshing is True
+    ui._card_hovered = False
+    ui._card_show_text = False
+    ui.update_refresh_visibility(animate=False)
+    assert revealed[-1] is True
+
+    ui.set_card_plan_mode("single", persist=False)
+    assert ui.card.frame().size.height == single_h
+
+    # Clamp restored single height when switching quota_style to ring before returning to single
+    ui.set_card_plan_mode("stacked", persist=False)
+    ui.quota_style = "ring"
+    ui.set_card_plan_mode("single", persist=False)
+    assert ui.card.frame().size.height >= RING_CARD_MIN_HEIGHT
+
+    # P2 #20: history_window non-overlapping header layout at width=600 when pill + both popups are visible
+    m_cfg = MeteredAccountConfig("m1", "openai_compatible", "按量主号", base_url="https://a.example", currency="USD")
+    ui.metered_state = MeteredViewState(accounts=(MeteredAccountState(config=m_cfg),))
+    ui.show_history()
+    assert not ui.history_mode_pill.isHidden()
+    assert not ui.history_plan_control.isHidden()
+    assert not ui.history_plan_account_control.isHidden()
+
+    f_title = ui.history_title.frame()
+    f_acct = ui.history_plan_account_control.frame()
+    f_plan = ui.history_plan_control.frame()
+    f_pill = ui.history_mode_pill.frame()
+    assert f_title.size.width >= 90
+    assert fake_cocoa.F.NSMaxX(f_title) <= f_acct.origin.x
+    assert fake_cocoa.F.NSMaxX(f_acct) <= f_plan.origin.x
+    assert fake_cocoa.F.NSMaxX(f_plan) <= f_pill.origin.x
+    assert fake_cocoa.F.NSMaxX(f_pill) <= HISTORY_WIDTH
+
+
+def test_macos_quota_alert_dedupe_key_multi_plan_targets(fake_cocoa):
+    from token_plan_monitor.core.alerts import AlertEvent
+    from token_plan_monitor.macos.notifications import MacNotifier
+
+    ev_a = AlertEvent("low_quota", "five_hour", "volcengine", 8.0, 10, "Agent Plan", target_id="acct_a:agent_plan")
+    ev_b = AlertEvent("low_quota", "five_hour", "volcengine", 6.0, 10, "Agent Plan", target_id="acct_b:agent_plan")
+    ev_a_new = AlertEvent("low_quota", "five_hour", "volcengine", 3.0, 10, "Agent Plan", target_id="acct_a:agent_plan")
+    ev_no_tid_v = AlertEvent("low_quota", "five_hour", "volcengine", 7.0, 10, "Agent Plan")
+    ev_no_tid_b = AlertEvent("low_quota", "five_hour", "bailian", 7.0, 10, "Token Plan")
+
+    assert MacNotifier._event_dedupe_key(ev_a) == ("low_quota", "five_hour", "acct_a:agent_plan")
+    assert MacNotifier._event_dedupe_key(ev_b) == ("low_quota", "five_hour", "acct_b:agent_plan")
+    assert MacNotifier._event_dedupe_key(ev_no_tid_v) == ("low_quota", "five_hour", "volcengine")
+    assert MacNotifier._event_dedupe_key(ev_no_tid_b) == ("low_quota", "five_hour", "bailian")
+
+    notifier = MacNotifier(center=None, legacy_center=None)
+    notifier._enqueue_pending(ev_a)
+    notifier._enqueue_pending(ev_b)
+    notifier._enqueue_pending(ev_a_new)
+    assert len(notifier._pending) == 2
+    assert {e.target_id: e.remaining_percent for e in notifier._pending} == {
+        "acct_a:agent_plan": 3.0,
+        "acct_b:agent_plan": 6.0,
+    }
+
+
+def test_macos_stacked_plan_row_drag_passthrough_and_active_click(fake_cocoa, tmp_path):
+    from token_plan_monitor.core.models import Settings
+    from token_plan_monitor.core.plan_profiles import MultiPlanViewState, PlanAccountConfig
+    from token_plan_monitor.core.presentation import quota_display
+    from token_plan_monitor.macos.card_plans import StackedPlanRowView
+    from token_plan_monitor.macos.ui import MonitorUI
+
+    now = datetime(2026, 12, 8, 12, 0, 0, tzinfo=UTC)
+    s1 = MonitorViewState(
+        status="ok", provider="volcengine", region="cn-beijing",
+        account_id="volc_1", account_label="主号", target_id="volc_1:agent_plan",
+        snapshot=UsageSnapshot("agent_plan", now, (QuotaWindow("five_hour", 30, now + timedelta(hours=2)),)),
+    )
+    s2 = MonitorViewState(
+        status="ok", provider="bailian", region="cn-beijing",
+        account_id="bailian_2", account_label="副号", target_id="bailian_2:token_plan",
+        snapshot=UsageSnapshot("token_plan", now, (QuotaWindow("monthly", 50, now + timedelta(days=3)),)),
+    )
+
+    class _FakeParent(fake_cocoa.A.NSView):
+        def initWithFrame_(self, frame):
+            super().initWithFrame_(frame)
+            self.calls = []
+            return self
+        def mouseDown_(self, event):
+            self.calls.append(("down", event))
+        def mouseDragged_(self, event):
+            self.calls.append(("drag", event))
+        def mouseUp_(self, event):
+            self.calls.append(("up", event))
+
+    parent = _FakeParent.alloc().initWithFrame_(fake_cocoa.Rect(0, 0, 320, 180))
+    row = StackedPlanRowView.alloc().initWithFrame_(fake_cocoa.Rect(14, 34, 240, 28))
+    parent.addSubview_(row)
+
+    selected = []
+    opened = []
+    row.configure_plan(
+        s1, quota_display(s1, now), is_active=False,
+        on_select=selected.append, on_open_details=lambda: opened.append("details"),
+    )
+
+    def _ev(x, y, mods=0):
+        return type("Ev", (), {"locationInWindow": lambda self: fake_cocoa.Pt(x, y), "modifierFlags": lambda self: mods})()
+
+    # Drag > 5pt forwards saved press event once to superview, then drag & mouseUp without selecting
+    ev_down = _ev(20, 14)
+    ev_small = _ev(23, 16)
+    ev_drag1 = _ev(32, 14)
+    ev_drag2 = _ev(45, 20)
+    ev_up = _ev(45, 20)
+    row.mouseDown_(ev_down)
+    row.mouseDragged_(ev_small)
+    assert parent.calls == []
+    row.mouseDragged_(ev_drag1)
+    assert parent.calls == [("down", ev_down), ("drag", ev_drag1)]
+    row.mouseDragged_(ev_drag2)
+    assert parent.calls == [("down", ev_down), ("drag", ev_drag1), ("drag", ev_drag2)]
+    row.mouseUp_(ev_up)
+    assert parent.calls == [("down", ev_down), ("drag", ev_drag1), ("drag", ev_drag2), ("up", ev_up)]
+    assert selected == [] and opened == []
+    assert row._pressed is False and row._dragging is False
+
+    # Inactive row click selects target without opening details
+    row.mouseDown_(_ev(20, 14))
+    row.mouseUp_(_ev(21, 14))
+    assert selected == ["volc_1:agent_plan"] and opened == []
+
+    # Active row click calls on_open_details when provided
+    row.configure_plan(
+        s1, quota_display(s1, now), is_active=True,
+        on_select=selected.append, on_open_details=lambda: opened.append("details"),
+    )
+    row.mouseDown_(_ev(20, 14))
+    row.mouseUp_(_ev(20, 14))
+    assert opened == ["details"]
+    assert selected == ["volc_1:agent_plan"]
+
+    # Active row click falls back to on_select when on_open_details is None
+    row.configure_plan(s1, quota_display(s1, now), is_active=True, on_select=selected.append)
+    row.mouseDown_(_ev(20, 14))
+    row.mouseUp_(_ev(20, 14))
+    assert selected == ["volc_1:agent_plan", "volc_1:agent_plan"]
+
+    # End-to-end: render_stacked_plan_card wires on_open_details=shell.show_details and CardView drag clamps/saves
+    class _MemKeyring:
+        def __init__(self): self.data = {}
+        def get_password(self, s, u): return self.data.get((s, u))
+        def set_password(self, s, u, v): self.data[(s, u)] = v
+        def delete_password(self, s, u): self.data.pop((s, u), None)
+
+    accts = (
+        PlanAccountConfig("volc_1", "volcengine", "cn-beijing", "主号", True, "agent_plan"),
+        PlanAccountConfig("bailian_2", "bailian", "cn-beijing", "副号", True, "token_plan"),
+    )
+    multi = MultiPlanViewState(items=(s1, s2), accounts=accts, active_target_id=s1.target_id, overview_mode="all")
+
+    class _Mon:
+        on_state = on_multi_state = notifier = None
+        def start(self): pass
+        def stop(self): pass
+        def get_state(self): return s1
+        def get_multi_state(self): return multi
+        def request_refresh(self, target_id=None): pass
+        def refresh_if_due(self): pass
+
+    storage = Storage(tmp_path, _MemKeyring())
+    storage.save_settings(Settings(provider="volcengine", accounts=accts, active_target_id=s1.target_id))
+    ui = MonitorUI(_Mon(), storage)
+    ui.create_card()
+    ui.card._visible = True
+    ui.set_card_plan_mode("stacked", persist=False)
+    active_row = ui.card_stacked_rows[0]
+    assert active_row._is_active is True
+    assert active_row._on_open_details == ui.show_details
+
+    # Dragging active_row inside real CardView forwards to CardView and invokes clamp_and_save_card()
+    clamped = []
+    ui.clamp_and_save_card = lambda: clamped.append(True)
+    ui.card_view.window = lambda: ui.card
+    mouse_pts = iter([fake_cocoa.Pt(100, 100), fake_cocoa.Pt(100, 100), fake_cocoa.Pt(130, 110)])
+    ui.card_view._mouse_location = lambda: next(mouse_pts)
+    active_row.mouseDown_(_ev(20, 14))
+    active_row.mouseDragged_(_ev(32, 14))
+    active_row.mouseDragged_(_ev(50, 24))
+    active_row.mouseUp_(_ev(50, 24))
+    assert clamped == [True]
+
+
+def test_macos_precommit_account_drafts_provider_switch_history_queryerror_and_details(
+    fake_cocoa, monkeypatch, tmp_path,
+):
+    from token_plan_monitor.core.models import Credentials, QueryError, Settings
+    from token_plan_monitor.core.plan_profiles import MultiPlanViewState, PlanAccountConfig
+    from token_plan_monitor.macos.ui import MonitorUI
+    ui_mod = sys.modules["token_plan_monitor.macos.ui"]
+
+    class _MemKeyring:
+        def __init__(self): self.data = {}
+        def get_password(self, s, u): return self.data.get((s, u))
+        def set_password(self, s, u, v): self.data[(s, u)] = v
+        def delete_password(self, s, u): self.data.pop((s, u), None)
+
+    now = datetime(2026, 12, 8, 12, 0, 0, tzinfo=UTC)
+    hist_a = (
+        UsageSnapshot("agent_plan", now, (
+            QuotaWindow("five_hour", 25, now + timedelta(hours=3)),
+            QuotaWindow("weekly", 40, now + timedelta(days=3)),
+        )),
+        UsageSnapshot("coding_plan", now, (
+            QuotaWindow("five_hour", 35, now + timedelta(hours=3)),
+            QuotaWindow("weekly", 55, now + timedelta(days=3)),
+        )),
+    )
+    s1 = MonitorViewState(
+        status="ok", provider="volcengine", region="cn-beijing", revision=1,
+        account_id="volc_1", account_label="方舟一号", target_id="volc_1:agent_plan",
+        snapshot=hist_a[0], history=hist_a,
+    )
+    s2 = MonitorViewState(
+        status="ok", provider="volcengine", region="cn-beijing", revision=1,
+        account_id="volc_2", account_label="方舟二号", target_id="volc_2:agent_plan",
+        snapshot=hist_a[0], history=hist_a,
+    )
+    s3 = MonitorViewState(
+        status="ok", provider="bailian", region="cn-beijing", revision=2,
+        account_id="bailian_1", account_label="百炼号", target_id="bailian_1:token_plan",
+        snapshot=UsageSnapshot("token_plan", now, (QuotaWindow("monthly", 60, now + timedelta(days=5)),)),
+    )
+    accts = (
+        PlanAccountConfig("volc_1", "volcengine", "cn-beijing", "方舟一号", True, "all"),
+        PlanAccountConfig("volc_2", "volcengine", "cn-beijing", "方舟二号", True, "all"),
+        PlanAccountConfig("bailian_1", "bailian", "cn-beijing", "百炼号", True, "token_plan"),
+    )
+    multi = MultiPlanViewState(items=(s1, s2, s3), accounts=accts, active_target_id=s1.target_id, overview_mode="all")
+
+    class _Mon:
+        on_state = on_multi_state = notifier = None
+        def __init__(self):
+            self.fail_overview = False
+            self.fail_active = False
+            self.rev = 1
+        def start(self): pass
+        def stop(self): pass
+        def get_state(self): return s1
+        def get_multi_state(self): return multi
+        def request_refresh(self, target_id=None): pass
+        def refresh_if_due(self): pass
+        def set_overview_mode(self, mode, *, persist=True):
+            if self.fail_overview:
+                raise QueryError("保存总览模式失败")
+            return Settings(overview_mode=mode)
+        def set_active_target(self, target_id, *, persist=True):
+            if self.fail_active:
+                raise QueryError("保存当前套餐失败")
+            return MultiPlanViewState(
+                items=multi.items, accounts=multi.accounts,
+                active_target_id=target_id, overview_mode=multi.overview_mode,
+            )
+        def save_accounts(self, accounts, **kwargs):
+            self.rev += 1
+            storage.save_settings(Settings(provider=accounts[0].provider, accounts=tuple(accounts)))
+            return (self.rev, 1)
+
+    storage = Storage(tmp_path, _MemKeyring())
+    storage.save_settings(Settings(provider="volcengine", accounts=accts, active_target_id=s1.target_id))
+    storage.save_credentials(Credentials("AK-1", "SK-1"), "volcengine", account_id="volc_1")
+    mon = _Mon()
+    ui = MonitorUI(mon, storage)
+
+    # 1. History filter persistence across active-card switches, reset only when rendered History target changes
+    ui.show_history()
+    ui.history._visible = True
+    ui.history_plan_account_control.selectItemAtIndex_(1)  # s2
+    ui.command("history-plan-account")
+    assert ui.history_target_id == s2.target_id
+    ui.history_plan_control.selectItemAtIndex_(1)  # coding_plan
+    ui.command("history-plan")
+    ui.history_kind_control.setSelectedSegment_(1)  # weekly
+    ui.command("history-kind")
+    ui.history_table_expanded.add("weekly")
+    assert ui.history_plan == "coding_plan" and ui.history_kind == "weekly"
+
+    # Active card switches from s1 (volcengine/cn-beijing/rev1) -> s3 (bailian/cn-shanghai/rev2):
+    # History is still viewing s2, so filters & expanded table MUST be preserved.
+    ui.render(MultiPlanViewState(items=(s1, s2, s3), accounts=accts, active_target_id=s3.target_id, overview_mode="all"))
+    assert ui.state.target_id == s3.target_id
+    assert ui.history_target_id == s2.target_id
+    assert ui.history_plan == "coding_plan"
+    assert ui.history_kind == "weekly"
+    assert "weekly" in ui.history_table_expanded
+
+    # Now rendered History target s2 bumps revision -> filters & expanded table MUST reset.
+    s2_rev2 = MonitorViewState(
+        status="ok", provider="volcengine", region="cn-beijing", revision=2,
+        account_id="volc_2", account_label="方舟二号", target_id="volc_2:agent_plan",
+        snapshot=hist_a[0], history=hist_a,
+    )
+    ui.render(MultiPlanViewState(items=(s1, s2_rev2, s3), accounts=accts, active_target_id=s3.target_id, overview_mode="all"))
+    assert ui.history_plan is None
+    assert ui.history_kind == "five_hour"
+    assert ui.history_table_expanded == set()
+
+    # 2. Provider switch preserves typed alias & enabled checkbox (including local_ls & creating_new)
+    ui.open_settings("account")
+    ui.plan_new_account_action()
+    ui.fields["plan_label"].setStringValue_("我的自定义别名")
+    ui.plan_enabled_btn.setState_(fake_cocoa.A.NSControlStateValueOff)
+    # Switch from volcengine -> antigravity (local_ls)
+    ag_idx = [p.id for p in __import__("token_plan_monitor.providers", fromlist=["PROVIDERS"]).PROVIDERS].index("antigravity")
+    bl_idx = [p.id for p in __import__("token_plan_monitor.providers", fromlist=["PROVIDERS"]).PROVIDERS].index("bailian")
+    ui.provider_popup.selectItemAtIndex_(ag_idx)
+    ui.provider_changed("account")
+    ui.flush_settings_rebuild()
+    assert ui.settings_provider == "antigravity"
+    assert ui.fields["plan_label"].stringValue() == "我的自定义别名"
+    assert ui.plan_enabled_btn.state() == fake_cocoa.A.NSControlStateValueOff
+
+    # Switch from local_ls (antigravity) -> bailian also preserves edited alias & enabled state
+    ui.fields["plan_label"].setStringValue_("本地切换别名")
+    ui.provider_popup.selectItemAtIndex_(bl_idx)
+    ui.provider_changed("account")
+    ui.flush_settings_rebuild()
+    assert ui.settings_provider == "bailian"
+    assert ui.fields["plan_label"].stringValue() == "本地切换别名"
+    assert ui.plan_enabled_btn.state() == fake_cocoa.A.NSControlStateValueOff
+
+    # 3. save_plan_account_settings clears shell.account_drafts (multi-account branch)
+    ui.account_drafts["stale_prov"] = ("AK-old", "SK-old", "cn-beijing", "旧草稿")
+    ui.fields["ak"].setStringValue_("AK-new")
+    ui.fields["sk"].setStringValue_("SK-new")
+    ui.save_settings()
+    assert ui.account_drafts == {}
+
+    # Also verify legacy branch (monitor without save_accounts) clears shell.account_drafts
+    class _LegacyMon:
+        on_state = notifier = None
+        def start(self): pass
+        def stop(self): pass
+        def get_state(self): return s1
+        def request_refresh(self): pass
+        def refresh_if_due(self): pass
+        def update_configuration(self, settings, creds, query=True): return (5, 1)
+
+    legacy_storage = Storage(tmp_path / "legacy", _MemKeyring())
+    legacy_ui = MonitorUI(_LegacyMon(), legacy_storage)
+    legacy_ui.open_settings("account")
+    legacy_ui.account_drafts["bailian"] = ("AK-draft", "SK-draft", "cn-beijing", "草稿")
+    legacy_ui.fields["ak"].setStringValue_("AK-leg")
+    legacy_ui.fields["sk"].setStringValue_("SK-leg")
+    legacy_ui.save_settings()
+    assert legacy_ui.account_drafts == {}
+
+    # 4. QueryError handling on set_card_plan_mode, select_plan_target, set_overview_plan_mode
+    alerts = []
+    monkeypatch.setattr(ui_mod, "alert", alerts.append)
+    orig_save_app = storage.save_appearance
+    monkeypatch.setattr(storage, "save_appearance", lambda app: (_ for _ in ()).throw(QueryError("外观写入失败")))
+    assert ui.card_plan_mode == "single"
+    ui.set_card_plan_mode("stacked", persist=True)
+    assert ui.card_plan_mode == "single"
+    assert alerts[-1] == "外观写入失败"
+    monkeypatch.setattr(storage, "save_appearance", orig_save_app)
+
+    mon.fail_overview = True
+    ui.set_overview_plan_mode("single")
+    assert ui.multi_state.overview_mode == "all"
+    assert alerts[-1] == "保存总览模式失败"
+
+    ui.select_plan_target(s2.target_id, switch_overview_to_single=True)
+    assert ui.multi_state.overview_mode == "all"
+    assert ui.state.target_id == s3.target_id
+    assert alerts[-1] == "保存总览模式失败"
+
+    mon.fail_overview = False
+    mon.fail_active = True
+    ui.select_plan_target(s2.target_id, switch_overview_to_single=False)
+    assert ui.state.target_id == s3.target_id
+    assert alerts[-1] == "保存当前套餐失败"
+
+    # 5. details_window: overview_mode == "all" with all plans unconfigured -> enabled "连接账号"
+    u1 = MonitorViewState(status="unconfigured", provider="volcengine", account_id="u1", target_id="u1:agent_plan")
+    u2 = MonitorViewState(status="unconfigured", provider="bailian", account_id="u2", target_id="u2:token_plan")
+    ui.render(MultiPlanViewState(items=(u1, u2), active_target_id=u1.target_id, overview_mode="all"))
+    ui.show_details()
+    assert ui.primary_button.title() == "连接账号"
+    assert ui.primary_button.identifier() == "check-credentials"
+    assert ui.primary_button.isEnabled() is True
+
+    # When refreshing while unconfigured -> disabled "正在刷新…"
+    ui.render(MultiPlanViewState(items=(u1, u2), active_target_id=u1.target_id, overview_mode="all", is_refreshing=True))
+    ui.render_details()
+    assert ui.primary_button.title() == "正在刷新…"
+    assert ui.primary_button.identifier() == "refresh"
+    assert ui.primary_button.isEnabled() is False
+
+    # When at least one plan is configured -> enabled "立即刷新"
+    ui.render(MultiPlanViewState(items=(s1, u2), active_target_id=s1.target_id, overview_mode="all"))
+    ui.render_details()
+    assert ui.primary_button.title() == "立即刷新"
+    assert ui.primary_button.identifier() == "refresh"
+    assert ui.primary_button.isEnabled() is True
+
+

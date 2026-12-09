@@ -454,3 +454,76 @@ def test_token_plan_accepts_iso8601_reset_time_and_rejects_overflow():
         parse_coding_plan_windows({
             "codingPlanQuotaInfo": {"per5HourUsedQuota": 1e308, "per5HourTotalQuota": 1e-10}
         })
+
+
+@pytest.mark.parametrize(
+    "secondary_outcome",
+    [
+        gateway_failure("AccessDenied", "no coding perm", status=403),
+        FakeResponse({}, status=503),
+        requests.ConnectionError("timeout"),
+        gateway_failure("InternalError", "boom", status=500),
+    ],
+)
+def test_bailian_query_all_keeps_token_plan_when_secondary_fails(secondary_outcome, caplog):
+    client, _ = make_client(
+        token_response(),
+        gateway({"per5HourPercentage": 0.2}),
+        gateway({"specCode": "pro"}),
+        secondary_outcome,
+    )
+    with caplog.at_level("WARNING"):
+        snaps = client.query_all(plan_scope="all")
+    assert [s.plan_type for s in snaps] == ["token_plan"]
+    assert any("Coding Plan" in rec.message for rec in caplog.records)
+
+
+def test_bailian_query_all_least_privilege_primary_403_and_symmetry():
+    coding_ok = gateway({
+        "codingPlanInstanceInfos": [{
+            "status": "VALID",
+            "instanceType": "Lite",
+            "codingPlanQuotaInfo": {"per5HourUsedQuota": 10, "per5HourTotalQuota": 100},
+        }]
+    })
+    client_lp, _ = make_client(
+        token_response(),
+        gateway_failure("AccessDenied", "no token plan perm", status=403),
+        coding_ok,
+    )
+    assert [s.plan_type for s in client_lp.query_all(plan_scope="all")] == ["coding_plan"]
+
+    # Symmetry: empty primary + 404/NoSubscription secondary vs 503 secondary
+    client_404, _ = make_client(
+        token_response(),
+        gateway({}),
+        gateway_failure("NoSubscription", "none", status=404),
+    )
+    with pytest.raises(ProviderError):
+        client_404.query_all(plan_scope="all")
+
+    client_503, _ = make_client(
+        token_response(),
+        gateway({}),
+        FakeResponse({}, status=503),
+    )
+    with pytest.raises(TransientProviderError):
+        client_503.query_all(plan_scope="all")
+
+
+def test_bailian_query_all_primary_403_does_not_mask_secondary_transient_or_network_error():
+    client_503, _ = make_client(
+        token_response(),
+        gateway_failure("AccessDenied", "no token plan perm", status=403),
+        FakeResponse({}, status=503),
+    )
+    with pytest.raises(TransientProviderError):
+        client_503.query_all(plan_scope="all")
+
+    client_net, _ = make_client(
+        token_response(),
+        gateway_failure("AccessDenied", "no token plan perm", status=403),
+        requests.ConnectionError("timeout"),
+    )
+    with pytest.raises(NetworkError):
+        client_net.query_all(plan_scope="all")

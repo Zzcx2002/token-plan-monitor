@@ -80,6 +80,7 @@ class AgentChip:
     subagent_waiting_count: int = 0
     subagent_type: str = ""
     subagent_summary: str = ""
+    lead_is_subagent: bool = False
 
 
 def subagent_display_role(session: AgentSession) -> str:
@@ -250,6 +251,7 @@ def chip_for_session(
         sf_symbol=agent_sf_symbol(session.agent_id),
         is_subagent=session.is_subagent,
         subagent_type=session.subagent_type,
+        lead_is_subagent=session.is_subagent,
     )
 
 
@@ -278,6 +280,7 @@ def _chip_for_group(
             subagent_waiting_count=1 if sub.phase == "waiting_approval" else 0,
             subagent_type=role,
             subagent_summary=f"{role}：{chip.detail or chip.phase_label}",
+            lead_is_subagent=True,
         )
 
     parent = group.parent
@@ -320,6 +323,7 @@ def _chip_for_group(
             subagent_display_role(waiting_subs[0]) if waiting_subs else ""
         ),
         subagent_summary="\n".join(sub_lines),
+        lead_is_subagent=(lead is not parent),
     )
 
 
@@ -437,7 +441,9 @@ def agent_summary_pill(snapshot: AgentActivitySnapshot | None) -> tuple[str, str
         waiting_sub = len(waiting) - waiting_main
         if waiting_main == 0 and waiting_sub > 0:
             return f"{waiting_sub} 个子代理待确认", "warning"
-        return f"{len(waiting)} 个待确认", "warning"
+        if waiting_main > 0 and waiting_sub > 0:
+            return f"{waiting_main} 主 · {waiting_sub} 子待确认", "warning"
+        return f"{waiting_main} 个待确认", "warning"
     if running:
         running_main = sum(1 for s in running if not s.is_subagent)
         running_sub = len(running) - running_main
@@ -446,8 +452,10 @@ def agent_summary_pill(snapshot: AgentActivitySnapshot | None) -> tuple[str, str
         if running_main > 0:
             return f"{running_main} 主 · {running_sub} 子活跃", "info"
         return f"{running_sub} 个子代理活跃", "subagent"
-    completed = len(snapshot.sessions) - len(snapshot.idle_sessions)
-    if completed > 0:
+    completed_sessions = [s for s in snapshot.sessions if s.phase == "completed"]
+    if completed_sessions:
+        if all(s.is_subagent for s in completed_sessions):
+            return "子代理已完成", "ok"
         return "刚刚完成", "ok"
     return "空闲", "muted"
 
@@ -480,9 +488,14 @@ def agent_hover_line(snapshot: AgentActivitySnapshot | None) -> str:
     for g in groups[:3]:
         short = agent_display_label(g.agent_id, short=True)
         if g.parent is not None:
-            text = f"{short} {PHASE_LABELS.get(g.parent.phase, g.parent.phase)}"
+            eff_label = PHASE_LABELS.get(g.effective_phase, g.effective_phase)
+            text = f"{short} {eff_label}"
             if g.subagents:
-                text += f" (↳{len(g.subagents)})"
+                has_waiting_sub = any(s.phase == "waiting_approval" for s in g.subagents)
+                if has_waiting_sub and g.parent.phase != "waiting_approval":
+                    text += f" (↳{len(g.subagents)} · 子待确认)"
+                else:
+                    text += f" (↳{len(g.subagents)})"
         else:
             sub = g.subagents[0]
             text = f"{short} ↳ {subagent_display_role(sub)} {PHASE_LABELS.get(sub.phase, sub.phase)}"

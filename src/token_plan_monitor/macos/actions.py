@@ -21,6 +21,23 @@ class Actions(F.NSObject):
         command = sender.representedObject() if isinstance(sender, A.NSMenuItem) else sender.identifier()
         self.owner.command(str(command))
 
+    def selectPlanTarget_(self, sender):
+        target_id = sender.representedObject() if isinstance(sender, A.NSMenuItem) else sender.identifier()
+        if target_id:
+            self.owner.select_plan_target(str(target_id))
+
+    def prevPlan_(self, sender):
+        self.owner.cycle_plan_target(-1)
+
+    def nextPlan_(self, sender):
+        self.owner.cycle_plan_target(1)
+
+    def toggleCardPlanMode_(self, sender):
+        self.owner.toggle_card_plan_mode()
+
+    def planSegmentChanged_(self, sender):
+        self.owner.handle_details_plan_switcher(sender)
+
     def windowWillStartLiveResize_(self, notification):
         self.owner._live_resizing = True
 
@@ -47,6 +64,7 @@ class Actions(F.NSObject):
         self.owner.flush_settings_rebuild()
         self.owner.drain_model_catalog()
         self.owner.drain_metered_test()
+        self.owner.drain_plan_test()
 
     def wake_(self, notification):
         self.owner.monitor.refresh_if_due()

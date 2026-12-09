@@ -722,7 +722,10 @@ def test_desktop_widget_right_click_opens_menu_once_and_defers_settings(tmp_path
         FloatingMenu.close_active()
         if widget is not None:
             widget.close()
+        import gc
+        gc.collect()
         root.destroy()
+        gc.collect()
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows Tk GUI")
@@ -758,7 +761,10 @@ def test_desktop_widget_action_button_click_does_not_leak_to_card_release(tmp_pa
     finally:
         if widget is not None:
             widget.close()
+        import gc
+        gc.collect()
         root.destroy()
+        gc.collect()
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows Tk GUI")
@@ -811,7 +817,10 @@ def test_agent_island_menu_guards_reentry_and_defers_settings(monkeypatch):
         FloatingMenu.close_active()
         if island is not None:
             island.close()
+        import gc
+        gc.collect()
         root.destroy()
+        gc.collect()
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows Tk GUI")
@@ -875,7 +884,10 @@ def test_open_settings_skips_sync_focus_recreates_destroyed_and_guards_focus_acc
         real_dialog.window.destroy()
         real_dialog.focus_account()
     finally:
+        import gc
+        gc.collect()
         root.destroy()
+        gc.collect()
 
 
 def test_report_callback_exception_logs_when_stderr_is_none(monkeypatch, caplog):
@@ -1208,7 +1220,10 @@ def test_desktop_widget_and_agent_island_stay_out_of_taskbar(tmp_path):
             ai.close()
         if dw is not None:
             dw.close()
+        import gc
+        gc.collect()
         root.destroy()
+        gc.collect()
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows Tk GUI")

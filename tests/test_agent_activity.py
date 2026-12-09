@@ -623,3 +623,280 @@ def test_negative_clock_skew_bounds_pidless_cooldown_and_in_memory_hook_ttl():
     s_expired = AgentSession("claude_code", "Claude Code", "completed", "hook", "hook:c:old", "已完成", t0, t0 - timedelta(seconds=20))
     live = _filter_live_hook_sessions([s_future, s_jitter, s_valid, s_expired], t0)
     assert [s.session_key for s in live] == ["hook:c:jitter", "hook:c:valid"]
+
+
+def test_hook_log_subagent_promotion_dedups_and_retires_old_main_key():
+    prefs = AgentPreferences()
+    t0 = _dt(0)
+    t1 = _dt(1)
+
+    # Poll 1: Antigravity hook arrives before log watcher links the subagent.
+    raw_hook = AgentSession(
+        "antigravity", "Antigravity", "running", "hook", "hook:antigravity:conv-sub-12345678",
+        "执行 edit_file", t0, t0,
+    )
+    snap1 = merge_agent_signals([raw_hook], [], prefs, None, t0)
+    assert len(snap1.sessions) == 1
+    assert snap1.sessions[0].is_subagent is False
+
+    # Poll 2: Log watcher identifies conv-sub-12345678 as a subagent of conv-main-1.
+    hook_t1 = AgentSession(
+        "antigravity", "Antigravity", "running", "hook", "hook:antigravity:conv-sub-12345678",
+        "执行 edit_file", t0, t1,
+    )
+    log_sub = AgentSession(
+        "antigravity", "Antigravity", "running", "session_log",
+        "log:antigravity:conv-main-1:sub:conv-sub-12345678",
+        "执行工具", t0, t1,
+        is_subagent=True, parent_session_id="conv-main-1",
+        subagent_id="conv-sub-12345678", subagent_type="Researcher",
+    )
+    snap2 = merge_agent_signals([hook_t1], [], prefs, snap1, t1, log_sessions=[log_sub])
+    assert len(snap2.sessions) == 1
+    promoted = snap2.sessions[0]
+    assert promoted.source == "hook"
+    assert promoted.is_subagent is True
+    assert promoted.parent_session_id == "conv-main-1"
+    assert promoted.subagent_id == "conv-sub-12345678"
+    assert promoted.subagent_type == "Researcher"
+    assert promoted.detail == "执行 edit_file"
+    assert promoted.session_key == "hook:antigravity:conv-main-1:sub:conv-sub-12345678"
+
+    # Prefix match (len >= 8) also promotes; "default" session_id must NOT be promoted.
+    long_sub_id = "conv-sub-abcdef1234567890-full"
+    trunc_hook = AgentSession(
+        "antigravity", "Antigravity", "running", "hook", f"hook:antigravity:{long_sub_id[:16]}",
+        "思考中", t0, t1,
+    )
+    default_hook = AgentSession(
+        "antigravity", "Antigravity", "running", "hook", "hook:antigravity:default",
+        "思考中", t0, t1,
+    )
+    long_log_sub = AgentSession(
+        "antigravity", "Antigravity", "running", "session_log",
+        f"log:antigravity:conv-main-1:sub:{long_sub_id[:24]}",
+        "执行工具", t0, t1,
+        is_subagent=True, parent_session_id="conv-main-1",
+        subagent_id=long_sub_id, subagent_type="Coder",
+    )
+    snap3 = merge_agent_signals([trunc_hook, default_hook], [], prefs, None, t1, log_sessions=[long_log_sub])
+    assert len(snap3.main_sessions) == 1
+    assert snap3.main_sessions[0].session_key == "hook:antigravity:default"
+    assert len(snap3.subagent_sessions) == 1
+    assert snap3.subagent_sessions[0].source == "hook"
+    assert snap3.subagent_sessions[0].subagent_id == long_sub_id
+
+
+def test_process_subagent_suppressed_when_pidless_log_or_hook_subagent_active():
+    prefs = AgentPreferences()
+    t0 = _dt(0)
+    t1 = _dt(1)
+
+    proc_sub = AgentSession(
+        "codex", "Codex", "running", "process_active", "proc:codex:sub:9001",
+        "CLI 子进程", t0, t0, pid=9001,
+        is_subagent=True, parent_session_id="pid:8000", subagent_id="pid:9001", subagent_type="CLI",
+    )
+    snap_proc_only = merge_agent_signals([], [proc_sub], prefs, None, t0)
+    assert len(snap_proc_only.subagent_sessions) == 1
+
+    # Once active pidless log subagent appears, duplicate process subagent is suppressed immediately (no carry-forward).
+    log_sub = AgentSession(
+        "codex", "Codex", "running", "session_log", "log:codex:thr-main:sub:thr-sub-1",
+        "执行 apply_patch", t0, t1, pid=None,
+        is_subagent=True, parent_session_id="thr-main", subagent_id="thr-sub-1", subagent_type="worker",
+    )
+    proc_sub_t1 = AgentSession(
+        "codex", "Codex", "running", "process_active", "proc:codex:sub:9001",
+        "CLI 子进程", t0, t1, pid=9001,
+        is_subagent=True, parent_session_id="pid:8000", subagent_id="pid:9001", subagent_type="CLI",
+    )
+    snap_dedup = merge_agent_signals([], [proc_sub_t1], prefs, snap_proc_only, t1, log_sessions=[log_sub])
+    assert len(snap_dedup.subagent_sessions) == 1
+    assert snap_dedup.subagent_sessions[0].source == "session_log"
+
+    # Completed pidless log subagent does NOT suppress a new running process subagent.
+    log_sub_done = AgentSession(
+        "codex", "Codex", "completed", "session_log", "log:codex:thr-main:sub:thr-sub-1",
+        "回合已完成", t0, t1, pid=None,
+        is_subagent=True, parent_session_id="thr-main", subagent_id="thr-sub-1", subagent_type="worker",
+    )
+    snap_new_proc = merge_agent_signals([], [proc_sub_t1], prefs, None, t1, log_sessions=[log_sub_done])
+    assert any(s.source == "process_active" and s.is_subagent for s in snap_new_proc.sessions)
+
+
+def test_sticky_hook_subagent_promotion_and_vanished_hook_suppression():
+    prefs = AgentPreferences()
+    t0, t1, t2 = _dt(0), _dt(1), _dt(2)
+
+    # Poll 1: Hook promoted via log subagent (exact + >=8-char prefix).
+    raw_hook = AgentSession(
+        "antigravity", "Antigravity", "running", "hook", "hook:antigravity:conv-sub-12345678",
+        "执行 edit_file", t0, t0,
+    )
+    log_sub = AgentSession(
+        "antigravity", "Antigravity", "running", "session_log",
+        "log:antigravity:conv-main-1:sub:conv-sub-12345678-full",
+        "执行工具", t0, t0,
+        is_subagent=True, parent_session_id="conv-main-1",
+        subagent_id="conv-sub-12345678-full", subagent_type="Researcher",
+    )
+    snap1 = merge_agent_signals([raw_hook], [], prefs, None, t0, log_sessions=[log_sub])
+    assert len(snap1.sessions) == 1
+    assert snap1.sessions[0].is_subagent is True
+    assert snap1.sessions[0].subagent_type == "Researcher"
+
+    # Poll 2: Log subagent expires/vanishes while hook is still active/completed -> stays promoted!
+    hook_t1 = AgentSession(
+        "antigravity", "Antigravity", "completed", "hook", "hook:antigravity:conv-sub-12345678",
+        "已完成", t0, t1,
+    )
+    snap2 = merge_agent_signals([hook_t1], [], prefs, snap1, t1, log_sessions=[])
+    assert len(snap2.sessions) == 1
+    sticky = snap2.sessions[0]
+    assert sticky.source == "hook"
+    assert sticky.is_subagent is True
+    assert sticky.parent_session_id == "conv-main-1"
+    assert sticky.subagent_id == "conv-sub-12345678-full"
+    assert sticky.subagent_type == "Researcher"
+    assert sticky.session_key == "hook:antigravity:conv-main-1:sub:conv-sub-12345678-full"
+
+    # Vanished non-subagent hook is NOT carried forward when merged already has that subagent_id.
+    unpromoted_hook = AgentSession(
+        "codex", "Codex", "running", "hook", "hook:codex:sub-uuid-98765432",
+        "思考中", t0, t0,
+    )
+    snap_h1 = merge_agent_signals([unpromoted_hook], [], prefs, None, t0)
+    assert len(snap_h1.main_sessions) == 1
+
+    codex_log_sub = AgentSession(
+        "codex", "Codex", "running", "session_log", "log:codex:parent-9:sub:sub-uuid-98765432-extra",
+        "执行工具", t0, t2,
+        is_subagent=True, parent_session_id="parent-9",
+        subagent_id="sub-uuid-98765432-extra", subagent_type="Worker",
+    )
+    snap_h2 = merge_agent_signals([], [], prefs, snap_h1, t2, log_sessions=[codex_log_sub])
+    assert len(snap_h2.main_sessions) == 0
+    assert len(snap_h2.subagent_sessions) == 1
+    assert snap_h2.subagent_sessions[0].subagent_id == "sub-uuid-98765432-extra"
+
+
+def test_provisionally_promoted_subagent_hook_flips_back_to_main_on_log_main():
+    prefs = AgentPreferences()
+    t0, t1 = _dt(0), _dt(1)
+
+    # Poll 1: Hook is provisionally promoted to subagent via a prefix-matched log_sub.
+    raw_hook = AgentSession(
+        "antigravity", "Antigravity", "running", "hook", "hook:antigravity:conv-flip-12345678",
+        "执行 edit_file", t0, t0,
+    )
+    log_sub = AgentSession(
+        "antigravity", "Antigravity", "running", "session_log",
+        "log:antigravity:conv-parent-1:sub:conv-flip-12345678-full",
+        "执行工具", t0, t0,
+        is_subagent=True, parent_session_id="conv-parent-1",
+        subagent_id="conv-flip-12345678-full", subagent_type="Researcher",
+    )
+    snap1 = merge_agent_signals([raw_hook], [], prefs, None, t0, log_sessions=[log_sub])
+    assert len(snap1.sessions) == 1
+    assert snap1.sessions[0].is_subagent is True
+
+    # Poll 2 (within exit_grace_seconds): logs now report it as a main session (is_subagent=False).
+    hook_t1 = AgentSession(
+        "antigravity", "Antigravity", "running", "hook", "hook:antigravity:conv-flip-12345678",
+        "思考中", None, t1,
+    )
+    log_main = AgentSession(
+        "antigravity", "Antigravity", "running", "session_log",
+        "log:antigravity:conv-flip-12345678-full",
+        "思考中", t0, t1,
+        is_subagent=False,
+    )
+    snap2 = merge_agent_signals([hook_t1], [], prefs, snap1, t1, log_sessions=[log_main])
+    assert len(snap2.sessions) == 1
+    assert len(snap2.main_sessions) == 1
+    assert len(snap2.subagent_sessions) == 0
+    restored = snap2.main_sessions[0]
+    assert restored.source == "hook"
+    assert restored.session_key == "hook:antigravity:conv-flip-12345678"
+    assert restored.is_subagent is False
+    assert restored.started_at == t0
+
+
+def test_merge_hook_sessions_collision_prefers_fresher_and_updates_hook_indexes():
+    prefs = AgentPreferences()
+    t0, t1, t2, t5 = _dt(0), _dt(1), _dt(2), _dt(5)
+    t_fresh_log = _dt(int(POST_HOOK_FLUSH_SKEW_SECONDS) + 10)
+
+    # Promoted hook collides with explicit subagent hook file on the same session_key.
+    explicit_newer = AgentSession(
+        "antigravity", "Antigravity", "running", "hook",
+        "hook:antigravity:conv-parent-1:sub:conv-col-12345678",
+        "最新步骤", t2, t5,
+        is_subagent=True, parent_session_id="conv-parent-1",
+        subagent_id="conv-col-12345678", subagent_type="Coder",
+    )
+    raw_older = AgentSession(
+        "antigravity", "Antigravity", "running", "hook",
+        "hook:antigravity:conv-col-12345678",
+        "旧步骤", t0, t1,
+    )
+    log_sub = AgentSession(
+        "antigravity", "Antigravity", "running", "session_log",
+        "log:antigravity:conv-parent-1:sub:conv-col-12345678",
+        "执行工具", t1, t2,
+        is_subagent=True, parent_session_id="conv-parent-1",
+        subagent_id="conv-col-12345678", subagent_type="Coder",
+    )
+
+    for hook_order in ([explicit_newer, raw_older], [raw_older, explicit_newer]):
+        snap = merge_agent_signals(hook_order, [], prefs, None, t5, log_sessions=[log_sub])
+        assert len(snap.subagent_sessions) == 1
+        winner = snap.subagent_sessions[0]
+        assert winner.detail == "最新步骤"
+        assert winner.updated_at == t5
+        assert winner.started_at == t0
+
+    # Stale completed hook's started_at must NOT pollute a fresher running hook.
+    explicit_done_old = AgentSession(
+        "antigravity", "Antigravity", "completed", "hook",
+        "hook:antigravity:conv-parent-1:sub:conv-col-12345678",
+        "已完成", t0, t1,
+        is_subagent=True, parent_session_id="conv-parent-1",
+        subagent_id="conv-col-12345678", subagent_type="Coder",
+    )
+    raw_running_new = AgentSession(
+        "antigravity", "Antigravity", "running", "hook",
+        "hook:antigravity:conv-col-12345678",
+        "新一轮", t5, t5,
+    )
+    snap_new_turn = merge_agent_signals(
+        [explicit_done_old, raw_running_new], [], prefs, None, t5, log_sessions=[log_sub]
+    )
+    assert len(snap_new_turn.subagent_sessions) == 1
+    assert snap_new_turn.subagent_sessions[0].phase == "running"
+    assert snap_new_turn.subagent_sessions[0].started_at == t5
+
+    # hook_by_sub_id must reflect merged winner (completed at t2), not trailing stale running hook (t1).
+    explicit_done_newer = AgentSession(
+        "antigravity", "Antigravity", "completed", "hook",
+        "hook:antigravity:conv-parent-1:sub:conv-col-12345678",
+        "已完成", None, t2,
+        is_subagent=True, parent_session_id="conv-parent-1",
+        subagent_id="conv-col-12345678", subagent_type="Coder",
+    )
+    fresh_log_sub = AgentSession(
+        "antigravity", "Antigravity", "running", "session_log",
+        "log:antigravity:conv-parent-1:sub:conv-col-12345678",
+        "新回合执行工具", t_fresh_log, t_fresh_log,
+        is_subagent=True, parent_session_id="conv-parent-1",
+        subagent_id="conv-col-12345678", subagent_type="Coder",
+    )
+    snap_idx = merge_agent_signals(
+        [explicit_done_newer, raw_older], [], prefs, None, t_fresh_log, log_sessions=[fresh_log_sub]
+    )
+    by_source = {s.source: s for s in snap_idx.subagent_sessions}
+    assert by_source["hook"].phase == "completed"
+    assert by_source["hook"].started_at == t0
+    assert "session_log" in by_source
+    assert by_source["session_log"].phase == "running"

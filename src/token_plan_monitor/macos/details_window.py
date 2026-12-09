@@ -7,15 +7,18 @@ import AppKit as A
 import Foundation as F
 
 from ..core.appearance import RING_DETAIL_FONTS, RING_DETAIL_MAX_HEIGHT
-from ..core.presentation import (
-    card_title,
-    display_remaining,
-    format_datetime,
-)
+from ..core.plan_presentation import plan_display_title
+from ..core.presentation import display_remaining, format_datetime
 from ..metered.presentation import format_money, format_tokens, metered_details_view_model
 from . import motion as M
 from . import theme as T
 from .controller_base import UiController
+from .details_plans import (
+    plan_overview_header_meta,
+    read_plan_switcher_selection,
+    render_all_plans_document,
+    render_plan_switcher,
+)
 from .details_quota import render_bar_row, render_ring_grid
 from .layout import lowest_windows
 from .metered_views import SegmentedPillView, StackedBreakdownBar
@@ -189,7 +192,35 @@ class DetailsWindowController(UiController):
             return
 
         self.details.setTitle_(self.app_title())
-        title = card_title(self.state)
+        multi = getattr(self, "multi_state", None)
+        if multi is not None and multi.has_multiple and multi.overview_mode == "all":
+            title, pill_text, pill_tone, updated_txt, refresh_ok = plan_overview_header_meta(
+                multi, self.state,
+            )
+            self.header_title.setStringValue_(title)
+            self.header_title.setToolTip_(title)
+            self.header_status_pill.set_status(pill_text, pill_tone)
+            self.header_updated.setStringValue_(updated_txt)
+            self.header_updated.setToolTip_(None)
+            self.header_reason.setStringValue_("")
+            self.header_reason_banner.fill = "warning-tint"
+            self.header_reason_banner.setNeedsDisplay_(True)
+            self.header_reason.setTextColor_(SECONDARY)
+            self.header_reason.setToolTip_(None)
+            self.layout_details()
+            self.header_status_pill.set_pulsing(pill_tone == "info" and self.details.isVisible())
+            any_configured = any(item.status != "unconfigured" for item in multi.items)
+            self.primary_button.setTitle_(
+                "正在刷新…" if multi.is_refreshing else ("立即刷新" if any_configured else "连接账号")
+            )
+            self.primary_button.setIdentifier_(
+                "refresh" if (multi.is_refreshing or any_configured) else "check-credentials"
+            )
+            self.primary_button.setEnabled_(refresh_ok if (multi.is_refreshing or any_configured) else True)
+            self.render_details_document(animate_rings=self.details.isVisible())
+            return
+
+        title = plan_display_title(self.state)
         self.header_title.setStringValue_(title)
         self.header_title.setToolTip_(title)
         display = self.display
@@ -218,6 +249,7 @@ class DetailsWindowController(UiController):
         if not hasattr(self, "details_scroll"):
             return
         self.stop_details_agent_animations()
+        self.details_plan_switcher = None
         content, origin, content_width, width = document_begin(self.details_scroll)
         prev_rings = dict(getattr(self, "_details_ring_values", {}))
         new_rings = {}
@@ -232,6 +264,31 @@ class DetailsWindowController(UiController):
             for current, following in zip(key_order, key_order[1:] + key_order[:1]):
                 current.setNextKeyView_(following)
             return
+        multi = getattr(self, "multi_state", None)
+        if multi is not None and multi.has_multiple:
+            y = render_plan_switcher(self, content, y, max(1, content_width - T.PAGE_INSET), multi)
+            if multi.overview_mode == "all":
+                y = render_all_plans_document(
+                    self, content, content_width, width, y, multi,
+                    prev_rings=prev_rings, new_rings=new_rings, animate_rings=animate_rings,
+                )
+                agent_prefs = getattr(self, "agent_preferences", None)
+                if agent_prefs is not None and agent_prefs.enabled:
+                    y = self._render_details_agents_section(content, y, content_width, width)
+                self._details_ring_values = new_rings
+                document_end(self.details_scroll, content, content_width, y, origin)
+                key_order = [
+                    v for v in (
+                        self.details_plan_switcher,
+                        self.details_history_button,
+                        self.settings_button,
+                        self.primary_button,
+                    )
+                    if v is not None
+                ]
+                for current, following in zip(key_order, key_order[1:] + key_order[:1]):
+                    current.setNextKeyView_(following)
+                return
         reason = self.header_reason.stringValue()
         lowest = lowest_windows(self.state)
         if self.display.readings:
@@ -294,9 +351,26 @@ class DetailsWindowController(UiController):
             y = self._render_details_agents_section(content, y, content_width, width)
         self._details_ring_values = new_rings
         document_end(self.details_scroll, content, content_width, y, origin)
-        key_order = [self.details_history_button, self.settings_button, self.primary_button]
+        key_order = [
+            v for v in (
+                getattr(self, "details_plan_switcher", None),
+                self.details_history_button,
+                self.settings_button,
+                self.primary_button,
+            )
+            if v is not None
+        ]
         for current, following in zip(key_order, key_order[1:] + key_order[:1]):
             current.setNextKeyView_(following)
+
+    def handle_details_plan_switcher(self, sender=None):
+        ok, target_id = read_plan_switcher_selection(self, sender)
+        if not ok:
+            return
+        if target_id is None:
+            self.set_overview_plan_mode("all")
+        else:
+            self.select_plan_target(target_id, switch_overview_to_single=True)
 
     def quota_row(self, content, y, width, row, *, is_lowest=False,
                   animate_ring=False, prev_ring_percent=None):

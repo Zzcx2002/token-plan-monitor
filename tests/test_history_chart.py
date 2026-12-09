@@ -221,12 +221,17 @@ def test_threshold_line_sits_at_the_alert_boundary():
     assert strict.threshold_percent == pytest.approx(25.0)
 
 
-def test_filter_keeps_a_plan_switch_as_a_gap_even_when_the_other_plan_is_hidden():
+def test_filter_keeps_single_plan_continuous_while_unfiltered_marks_plan_gap():
     entries = [entry(0, 10), replace(entry(15, 20), plan_type="coding_plan"), entry(30, 30)]
-    geometry = build_chart(entries, "five_hour", now=NOW, range_key="24h",
+    filtered = build_chart(entries, "five_hour", now=NOW, range_key="24h",
                            plot_width=WIDTH, plan_type="agent_plan")
-    assert [sample.used_percent for sample in geometry.samples] == [10, 30]
-    assert len(geometry.cycles) == 2 and geometry.reset_marks == ()
+    assert [sample.used_percent for sample in filtered.samples] == [10, 30]
+    assert len(filtered.cycles) == 1 and filtered.reset_marks == ()
+
+    unfiltered = build_chart(entries, "five_hour", now=NOW, range_key="24h",
+                             plot_width=WIDTH, plan_type=None)
+    assert [sample.used_percent for sample in unfiltered.samples] == [10, 20, 30]
+    assert len(unfiltered.cycles) == 3 and unfiltered.reset_marks == ()
 
 
 def test_reset_marks_are_density_gated():

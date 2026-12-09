@@ -11,6 +11,7 @@ from token_plan_monitor.core.models import (
     ParseError,
     ProviderError,
     Settings,
+    TransientProviderError,
 )
 from token_plan_monitor.providers.volcengine import (
     VolcengineClient,
@@ -243,3 +244,70 @@ def test_incomplete_coding_window_keeps_only_reported_usage(missing):
         parse_coding_windows({"QuotaUsage": rows})
     rows.append({"Level": "weekly", "UsedPercent": 0})
     assert [(w.kind, w.remaining_percent) for w in parse_coding_windows({"QuotaUsage": rows})] == [("weekly", 100)]
+
+
+@pytest.mark.parametrize(
+    "secondary_outcome",
+    [
+        FakeResponse({"ResponseMetadata": {"Error": {"Code": "AccessDenied", "Message": "no coding perm"}}}, status=403),
+        FakeResponse({"ResponseMetadata": {"Error": {"Code": "ServiceUnavailable", "Message": "busy"}}}, status=503),
+        requests.ConnectionError("timeout"),
+        FakeResponse({"ResponseMetadata": {"Error": {"Code": "InternalError", "Message": "oops"}}}, status=500),
+    ],
+)
+def test_query_all_keeps_agent_plan_when_secondary_fails(secondary_outcome, caplog):
+    client, _ = make_client(FakeResponse(agent_body(100, 25)), secondary_outcome)
+    with caplog.at_level("WARNING"):
+        snaps = client.query_all(plan_scope="all")
+    assert [s.plan_type for s in snaps] == ["agent_plan"]
+    assert any("Coding Plan" in rec.message for rec in caplog.records)
+
+
+def test_query_all_allows_least_privilege_primary_403_fallback_and_symmetry():
+    coding_ok = FakeResponse({"Result": {"QuotaUsage": [{"Level": "5h", "Percent": 40.0}]}})
+    # Least-privilege Coding-Plan-only key: GetAFPUsage returns AccessDenied, Coding succeeds.
+    client_lp, _ = make_client(
+        FakeResponse({"ResponseMetadata": {"Error": {"Code": "AccessDenied", "Message": "no afp"}}}, status=403),
+        coding_ok,
+    )
+    assert [s.plan_type for s in client_lp.query_all(plan_scope="all")] == ["coding_plan"]
+
+    # If both fail with AccessDenied -> primary AuthenticationError propagates.
+    client_denied, _ = make_client(
+        FakeResponse({"ResponseMetadata": {"Error": {"Code": "AccessDenied", "Message": "no afp"}}}, status=403),
+        FakeResponse({"ResponseMetadata": {"Error": {"Code": "AccessDenied", "Message": "no coding"}}}, status=403),
+    )
+    with pytest.raises(AuthenticationError):
+        client_denied.query_all(plan_scope="all")
+
+    # Symmetry: empty primary + 404 secondary raises the 404 ProviderError, non-no-plan error raises directly.
+    client_404, _ = make_client(
+        FakeResponse(agent_body(0, 0)),
+        FakeResponse({"ResponseMetadata": {"Error": {"Code": "NotFound", "Message": "none"}}}, status=404),
+    )
+    with pytest.raises(ProviderError):
+        client_404.query_all(plan_scope="all")
+
+    client_503, _ = make_client(
+        FakeResponse(agent_body(0, 0)),
+        FakeResponse({"ResponseMetadata": {"Error": {"Code": "ServiceUnavailable", "Message": "down"}}}, status=503),
+    )
+    with pytest.raises(TransientProviderError):
+        client_503.query_all(plan_scope="all")
+
+
+def test_query_all_primary_403_does_not_mask_secondary_transient_or_network_error():
+    primary_403 = FakeResponse(
+        {"ResponseMetadata": {"Error": {"Code": "AccessDenied", "Message": "no afp"}}},
+        status=403,
+    )
+    client_503, _ = make_client(
+        primary_403,
+        FakeResponse({"ResponseMetadata": {"Error": {"Code": "ServiceUnavailable", "Message": "busy"}}}, status=503),
+    )
+    with pytest.raises(TransientProviderError):
+        client_503.query_all(plan_scope="all")
+
+    client_net, _ = make_client(primary_403, requests.ConnectionError("timeout"))
+    with pytest.raises(NetworkError):
+        client_net.query_all(plan_scope="all")

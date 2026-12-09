@@ -23,6 +23,7 @@ class AppRuntime:
         agent_monitor: AgentActivityMonitor | None = None,
         metered_monitor: MeteredMonitor | None = None,
         on_state: Callable[[Any], None] | None = None,
+        on_multi_state: Callable[[Any], None] | None = None,
         on_quota_alert: Callable[[Any], None] | None = None,
         on_agent: Callable[[Any], None] | None = None,
         on_agent_notify: Callable[[Any], None] | None = None,
@@ -34,6 +35,8 @@ class AppRuntime:
         self.monitor = monitor if monitor is not None else UsageMonitor(storage)
         if on_state is not None:
             self.monitor.on_state = on_state
+        if on_multi_state is not None:
+            self.monitor.on_multi_state = on_multi_state
         if on_quota_alert is not None and getattr(self.monitor, "notifier", None) is None:
             self.monitor.notifier = on_quota_alert
 
@@ -67,6 +70,8 @@ class AppRuntime:
         self.claude_state.drafts.clear()
         self.claude_state.pending_writes.clear()
         self.monitor.on_state = None
+        if hasattr(self.monitor, "on_multi_state"):
+            self.monitor.on_multi_state = None
         self.monitor.notifier = None
         self.monitor.stop()
         if self.agent_monitor is not None:
@@ -78,10 +83,23 @@ class AppRuntime:
             self.metered_monitor.on_alert = None
             self.metered_monitor.stop()
 
-    def request_refresh(self, *, state: Any = None) -> None:
-        current = state if state is not None else self.monitor.get_state()
-        if current.status != "unconfigured" and not current.is_refreshing:
-            self.monitor.request_refresh()
+    def request_refresh(self, *, state: Any = None, target_id: str | None = None) -> None:
+        if target_id is not None:
+            self.monitor.request_refresh(target_id)
+        elif state is not None:
+            if state.status != "unconfigured" and not state.is_refreshing:
+                self.monitor.request_refresh()
+        else:
+            get_multi = getattr(self.monitor, "get_multi_state", None)
+            if callable(get_multi):
+                multi = get_multi()
+                has_configured = any(item.status != "unconfigured" for item in multi.items)
+                if has_configured and not multi.is_refreshing:
+                    self.monitor.request_refresh()
+            else:
+                current = self.monitor.get_state()
+                if current.status != "unconfigured" and not current.is_refreshing:
+                    self.monitor.request_refresh()
         if self.view_mode == "metered" and self.metered_monitor is not None:
             self.metered_monitor.request_refresh()
 

@@ -1,0 +1,370 @@
+"""Multi-plan overview and plan-switcher renderers for the macOS details window."""
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import UTC, datetime
+
+import AppKit as A
+import Foundation as F
+
+from ..core.models import MonitorViewState
+from ..core.plan_presentation import (
+    aggregate_tray_tone,
+    multi_plan_menu_lines,
+    plan_display_title,
+    plan_short_label,
+)
+from ..core.plan_profiles import MultiPlanViewState
+from ..core.presentation import display_remaining, format_datetime, lowest_windows, menu_lines, quota_display
+from ..metered.presentation import metered_menu_lines
+from ..providers import get_provider
+from . import theme as T
+from .details_quota import render_bar_row, render_ring_grid
+from .widgets import (
+    SECONDARY,
+    TITLE,
+    KeyboardSegments,
+    StatusPill,
+    button,
+    card_surface,
+    disambiguate_titles,
+    label,
+    rect,
+    set_popup_titles,
+    status_tone_role,
+    text_label,
+)
+
+MAX_SEGMENTS_PLANS = 4
+
+
+def plan_overview_header_meta(multi_state, active_state, now: datetime | None = None):
+    """Return ``(title, pill_text, pill_tone, updated_text, refresh_enabled)``."""
+    now = now or datetime.now(UTC)
+    title = f"多套餐总览（{multi_state.item_count}）"
+    agg_tone = aggregate_tray_tone(multi_state, now=now)
+    if multi_state.is_refreshing:
+        pill_text, pill_tone = "正在刷新", "info"
+    elif agg_tone == "error":
+        pill_text, pill_tone = "部分异常", "error"
+    elif agg_tone == "warning":
+        pill_text, pill_tone = "需关注", "warning"
+    elif agg_tone == "ok":
+        pill_text, pill_tone = "数据正常", "ok"
+    else:
+        pill_text, pill_tone = "未配置", "muted"
+    focus_label = plan_short_label(active_state) if active_state is not None else "—"
+    updated_text = f"共监控 {multi_state.item_count} 个套餐 · 当前聚焦：{focus_label}"
+    has_configured = any(item.status != "unconfigured" for item in multi_state.items)
+    return title, pill_text, pill_tone, updated_text, (has_configured and not multi_state.is_refreshing)
+
+
+def render_plan_switcher(ctrl, content, y: float, card_width: float, multi_state) -> float:
+    """Render top multi-plan switcher (segmented control <=4 plans, popup >4 plans)."""
+    items = multi_state.items
+    if len(items) <= 1:
+        ctrl.details_plan_switcher = None
+        ctrl._details_plan_switcher_targets = []
+        return y
+
+    active_state = multi_state.active_state
+    active_id = active_state.target_id if active_state is not None else multi_state.active_target_id
+    targets = [None, *(item.target_id for item in items)]
+    ctrl._details_plan_switcher_targets = targets
+    if multi_state.overview_mode == "all":
+        selected_idx = 0
+    else:
+        selected_idx = next(
+            (idx + 1 for idx, item in enumerate(items) if item.target_id == active_id),
+            1,
+        )
+
+    if len(items) <= MAX_SEGMENTS_PLANS:
+        labels = [f"全部 ({len(items)})", *(plan_short_label(item) for item in items)]
+        switcher = KeyboardSegments.alloc().initWithFrame_(rect(T.PAGE_INSET, y, card_width, 28))
+        switcher.setSegmentCount_(len(labels))
+        seg_w = max(24.0, (card_width - 8.0) / len(labels))
+        for idx, title in enumerate(labels):
+            switcher.setLabel_forSegment_(title, idx)
+            switcher.setWidth_forSegment_(seg_w, idx)
+        switcher.setSelectedSegment_(selected_idx)
+    else:
+        titles = disambiguate_titles(
+            [f"全部 ({len(items)})", *(plan_display_title(item) for item in items)],
+            [None, *(item.account_id or item.target_id for item in items)],
+        )
+        switcher = A.NSPopUpButton.alloc().initWithFrame_pullsDown_(
+            rect(T.PAGE_INSET, y, card_width, 28), False,
+        )
+        set_popup_titles(switcher, titles)
+        switcher.selectItemAtIndex_(selected_idx)
+
+    switcher.setTarget_(ctrl.actions)
+    switcher.setAction_("planSegmentChanged:")
+    switcher.setIdentifier_("plan-switcher")
+    switcher.setAccessibilityLabel_("切换套餐视图")
+    content.addSubview_(switcher)
+    ctrl.details_plan_switcher = switcher
+    return y + 28 + T.ROW_GAP
+
+
+def read_plan_switcher_selection(ctrl, sender=None) -> tuple[bool, str | None]:
+    """Read selected target id (or ``None`` for overview 'all') from switcher control."""
+    control = sender if sender is not None else getattr(ctrl, "details_plan_switcher", None)
+    targets = getattr(ctrl, "_details_plan_switcher_targets", None) or []
+    if control is None or not targets:
+        return False, None
+    if hasattr(control, "selectedSegment"):
+        idx = int(control.selectedSegment())
+    elif hasattr(control, "indexOfSelectedItem"):
+        idx = int(control.indexOfSelectedItem())
+    else:
+        return False, None
+    if not 0 <= idx < len(targets):
+        return False, None
+    return True, targets[idx]
+
+
+def render_all_plans_document(
+    ctrl,
+    content,
+    content_width: float,
+    width: float,
+    y: float,
+    multi_state,
+    now: datetime | None = None,
+    *,
+    prev_rings: dict | None = None,
+    new_rings: dict | None = None,
+    animate_rings: bool = False,
+) -> float:
+    """Stack one Bento card section per monitored plan target."""
+    now = now or datetime.now(UTC)
+    prev_rings = prev_rings or {}
+    new_rings = new_rings if new_rings is not None else {}
+    card_w = max(1, content_width - T.PAGE_INSET)
+    active_state = multi_state.active_state
+    active_id = active_state.target_id if active_state is not None else multi_state.active_target_id
+    x = T.PAGE_INSET + T.GUTTER
+
+    for item in multi_state.items:
+        start_y = y
+        y += T.CARD_PAD
+        item_display = quota_display(item, now=now)
+        is_active = bool(item.target_id and item.target_id == active_id)
+        title = plan_display_title(item)
+        status_text, status_role = status_tone_role(item, item_display)
+
+        focus_w = 54.0
+        focus_x = x + width - focus_w
+        focus_btn = button(
+            content, "聚焦", focus_x, y - 1, focus_w,
+            ctrl.actions, f"focus-plan:{item.target_id}",
+            bezel="recessed", height=22,
+        )
+        focus_btn.setFont_(T.sized_font(11.5, "medium"))
+        focus_btn.setAccessibilityLabel_(f"聚焦查看 {title}")
+
+        pill = StatusPill.alloc().initWithFrame_(rect(focus_x - 86, y, 80, 20))
+        pill_w = pill.set_status(status_text, status_role)
+        pill_x = max(x + 90.0, focus_x - pill_w - 6.0)
+        pill.setFrame_(rect(pill_x, y, pill_w, 20))
+        content.addSubview_(pill)
+        pill.set_pulsing(status_role == "info" and ctrl.details.isVisible())
+
+        title_right = pill_x - 6.0
+        if is_active:
+            badge_w = 38.0
+            badge_x = max(x + 70.0, pill_x - badge_w - 6.0)
+            badge = T.surface(content, badge_x, y + 1, badge_w, 18, fill="info-tint", corner="pill", behind=False)
+            b_lbl = text_label(badge, "当前", 0, 1, badge_w, size=10.5, bold=True, color=T.tone("info"))
+            b_lbl.setAlignment_(A.NSTextAlignmentCenter)
+            b_lbl.setMaximumNumberOfLines_(1)
+            title_right = badge_x - 6.0
+
+        title_lbl = text_label(
+            content, title, x, y, max(1.0, title_right - x), role="kind", bold=True,
+        )
+        title_lbl.setMaximumNumberOfLines_(1)
+        title_lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
+        title_lbl.setToolTip_(title)
+        y += max(22.0, title_lbl.frame().size.height) + 4.0
+
+        if item.error:
+            err_color = T.tone("error") if item.status == "error" else T.tone("warning")
+            y += label(content, item.error, x, y, width, role="caption", color=err_color) + 4.0
+
+        spec = get_provider(item.provider)
+        unit = spec.unit_label
+        lowest = lowest_windows(item)
+        threshold = float(item.alert_threshold_percent)
+        key_prefix = f"{item.target_id}:"
+        scoped_prev = {
+            k[len(key_prefix):]: v for k, v in prev_rings.items() if k.startswith(key_prefix)
+        }
+
+        if item_display.readings:
+            if ctrl.quota_style == "ring":
+                scoped_new: dict[str, float] = {}
+                y += 4.0
+                y = render_ring_grid(
+                    content, x, y, width, item_display.readings,
+                    lowest=lowest, unit=unit, threshold=threshold,
+                    animate_rings=animate_rings, prev_rings=scoped_prev, new_rings=scoped_new,
+                )
+                for kind, val in scoped_new.items():
+                    new_rings[f"{key_prefix}{kind}"] = val
+                y += 4.0
+            else:
+                for idx, row in enumerate(item_display.readings):
+                    if idx:
+                        T.surface(content, x, y, width, T.SEAM_HEIGHT, fill="seam")
+                        y += T.SEAM_HEIGHT + 4.0
+                    y = render_bar_row(
+                        content, x, y, width, row,
+                        is_lowest=(row.kind in lowest and len(item_display.readings) > 1),
+                        unit=unit, threshold=threshold,
+                        animate_ring=animate_rings and row.kind in scoped_prev,
+                        prev_ring_percent=scoped_prev.get(row.kind),
+                    )
+                    new_rings[f"{key_prefix}{row.kind}"] = display_remaining(row.window)
+        else:
+            empty_text = (
+                "连接服务商账号后即可查看套餐余量。" if item.status == "unconfigured"
+                else "正在查询套餐余量…" if item.is_refreshing else "尚未获取套餐余量。"
+            )
+            y += label(content, empty_text, x, y, width, role="detail", color=SECONDARY) + 4.0
+
+        if item_display.updated:
+            upd = text_label(
+                content, item_display.updated, x, y + 2.0, width,
+                role="caption", color=SECONDARY, numeric=True,
+            )
+            upd.setMaximumNumberOfLines_(1)
+            upd.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
+            if item.snapshot is not None:
+                upd.setToolTip_(format_datetime(item.snapshot.queried_at))
+            y += upd.frame().size.height + 2.0
+
+        y += T.CARD_PAD - 2
+        card = card_surface(content, start_y, card_w, y - start_y, x=T.PAGE_INSET)
+        if is_active:
+            card.border_role = "accent"
+            card.border_width = 1.0
+            card.setNeedsDisplay_(True)
+        y += T.ROW_GAP
+
+    return y + 2.0
+
+
+def wrap_multi_state(state_or_multi, prev_multi=None) -> MultiPlanViewState:
+    """Wrap single ``MonitorViewState`` into a 1-item ``MultiPlanViewState``."""
+    if isinstance(state_or_multi, MultiPlanViewState):
+        if state_or_multi.items:
+            return state_or_multi
+        return replace(state_or_multi, items=(MonitorViewState(),))
+    return MultiPlanViewState(
+        items=(state_or_multi,),
+        accounts=prev_multi.accounts if prev_multi is not None else (),
+        active_target_id=state_or_multi.target_id,
+        revision=state_or_multi.revision,
+        is_refreshing=state_or_multi.is_refreshing,
+        overview_mode=prev_multi.overview_mode if prev_multi is not None else "all",
+    )
+
+
+def build_status_menu(ui, *, include_details: bool = True):
+    """Build native macOS status-bar / desktop-card context menu."""
+    menu = A.NSMenu.alloc().initWithTitle_(TITLE)
+    menu.setAutoenablesItems_(False)
+    summary_lines = (
+        multi_plan_menu_lines(ui.multi_state, agent_snapshot=ui.agent_snapshot)
+        if ui.multi_state.has_multiple
+        else menu_lines(ui.state, agent_snapshot=ui.agent_snapshot)
+    )
+    for line in summary_lines:
+        item = menu.addItemWithTitle_action_keyEquivalent_(line, None, "")
+        item.setEnabled_(False)
+    for line in metered_menu_lines(ui.metered_state):
+        item = menu.addItemWithTitle_action_keyEquivalent_(line, None, "")
+        item.setEnabled_(False)
+    menu.addItem_(A.NSMenuItem.separatorItem())
+    add_multi_plan_menu_items(menu, ui)
+    entries = (
+        (ui.display.action, ui.display.command),
+        ("按量监控", "open-metered-details"),
+        ("按量设置…", "open-metered-settings"),
+        ("桌面卡片", "card"),
+        ("Agent 悬浮胶囊", "agent-island"),
+        ("显示模式", "display-mode"),
+        ("卡片置顶", "topmost"),
+        ("设置…", "settings"),
+        ("退出", "exit"),
+    )
+    if include_details:
+        entries = (("打开用量详情", "details"), ("用量历史", "history")) + entries
+    for title, command in entries:
+        item = menu.addItemWithTitle_action_keyEquivalent_(
+            title, "menuAction:", "q" if command == "exit" else "",
+        )
+        item.setTarget_(ui.actions)
+        item.setRepresentedObject_(command)
+        if command == "display-mode":
+            modes = A.NSMenu.alloc().initWithTitle_(title)
+            modes.setAutoenablesItems_(False)
+            for mode_title, mode_command, desktop in (
+                ("悬浮卡片", "floating-mode", False), ("桌面组件", "desktop-mode", True),
+            ):
+                mode_item = modes.addItemWithTitle_action_keyEquivalent_(mode_title, "menuAction:", "")
+                mode_item.setTarget_(ui.actions)
+                mode_item.setRepresentedObject_(mode_command)
+                mode_item.setState_(
+                    A.NSControlStateValueOn if ui.preferences.desktop_mode == desktop else A.NSControlStateValueOff
+                )
+            item.setSubmenu_(modes)
+        if command in ("card", "topmost", "agent-island"):
+            checked = (
+                ui.preferences.visible if command == "card"
+                else ui.preferences.topmost if command == "topmost"
+                else ui.agent_preferences.show_floating_island
+            )
+            item.setState_(A.NSControlStateValueOn if checked else A.NSControlStateValueOff)
+        if command == "topmost":
+            item.setEnabled_(not ui.preferences.desktop_mode)
+        if command in ("refresh", "check-credentials"):
+            item.setEnabled_(ui.display.action_enabled)
+    return menu
+
+
+def add_multi_plan_menu_items(menu, ui) -> None:
+    """Append native '切换套餐' submenu and stacked-card toggle when multiple plans exist."""
+    multi = getattr(ui, "multi_state", None)
+    if multi is None or not multi.has_multiple:
+        return
+    active_state = multi.active_state
+    active_id = active_state.target_id if active_state is not None else multi.active_target_id
+
+    switch_item = menu.addItemWithTitle_action_keyEquivalent_("切换套餐", None, "")
+    sub = A.NSMenu.alloc().initWithTitle_("切换套餐")
+    sub.setAutoenablesItems_(False)
+    for item in multi.items:
+        entry = sub.addItemWithTitle_action_keyEquivalent_(
+            plan_display_title(item), "selectPlanTarget:", "",
+        )
+        entry.setTarget_(ui.actions)
+        entry.setRepresentedObject_(item.target_id)
+        entry.setState_(
+            A.NSControlStateValueOn if item.target_id == active_id else A.NSControlStateValueOff
+        )
+    switch_item.setSubmenu_(sub)
+
+    stacked_item = menu.addItemWithTitle_action_keyEquivalent_(
+        "悬浮卡：多套餐同屏", "toggleCardPlanMode:", "",
+    )
+    stacked_item.setTarget_(ui.actions)
+    stacked_item.setRepresentedObject_("toggle-card-plan-mode")
+    stacked_item.setState_(
+        A.NSControlStateValueOn
+        if getattr(ui, "card_plan_mode", "single") == "stacked"
+        else A.NSControlStateValueOff
+    )

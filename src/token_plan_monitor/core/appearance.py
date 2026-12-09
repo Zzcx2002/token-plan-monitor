@@ -16,21 +16,31 @@ THEME_LABELS = {"light": "浅色", "dark": "深色", "system": "跟随系统"}
 QUOTA_STYLE_LABEL = "剩余额度图形"
 QUOTA_STYLE_LABELS = {"default": "默认", "ring": "圆环"}
 QUOTA_STYLES = tuple(QUOTA_STYLE_LABELS)
+CARD_PLAN_MODE_LABEL = "多套餐卡片模式"
+CARD_PLAN_MODE_LABELS = {"single": "单套餐切换", "stacked": "多套餐同屏"}
+CARD_PLAN_MODES = ("single", "stacked")
 
 
 @dataclass(frozen=True)
 class AppearancePreferences:
     theme: str = "system"
     quota_style: str = "default"
+    card_plan_mode: str = "single"
 
     def __post_init__(self) -> None:
         if self.theme not in THEME_MODES:
             raise ValueError("Unknown appearance theme")
         if self.quota_style not in QUOTA_STYLES:
             raise ValueError("Unknown quota style")
+        if self.card_plan_mode not in CARD_PLAN_MODES:
+            raise ValueError("Unknown card plan mode")
 
     def to_dict(self) -> dict[str, str]:
-        return {"theme": self.theme, "quota_style": self.quota_style}
+        return {
+            "theme": self.theme,
+            "quota_style": self.quota_style,
+            "card_plan_mode": self.card_plan_mode,
+        }
 
     @classmethod
     def from_dict(cls, value: Any) -> AppearancePreferences:
@@ -38,8 +48,12 @@ class AppearancePreferences:
             return cls()
         mode = value.get("theme")
         quota_style = value.get("quota_style")
-        return cls(mode if mode in THEME_MODES else "system",
-                   quota_style if quota_style in QUOTA_STYLES else "default")
+        card_plan_mode = value.get("card_plan_mode")
+        return cls(
+            mode if mode in THEME_MODES else "system",
+            quota_style if quota_style in QUOTA_STYLES else "default",
+            card_plan_mode if card_plan_mode in CARD_PLAN_MODES else "single",
+        )
 
 
 @dataclass(frozen=True)

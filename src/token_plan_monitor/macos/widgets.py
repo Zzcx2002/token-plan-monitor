@@ -241,6 +241,45 @@ def end_group(parent, card_start, y, width):
     return y - T.ROW_GAP + T.GUTTER + T.GROUP_GAP
 
 
+def disambiguate_titles(titles, hints=None) -> list[str]:
+    """Ensure duplicate popup titles are visually distinct while keeping 1:1 indices."""
+    raw = [str(t) for t in titles]
+    counts: dict[str, int] = {}
+    for title in raw:
+        counts[title] = counts.get(title, 0) + 1
+    hint_list = list(hints) if hints is not None else []
+    step1 = [
+        f"{title} ({hint_list[i]})" if counts[title] > 1 and i < len(hint_list) and hint_list[i] else title
+        for i, title in enumerate(raw)
+    ]
+    seen: dict[str, int] = {}
+    result: list[str] = []
+    for cand in step1:
+        n = seen.get(cand, 0) + 1
+        seen[cand] = n
+        if n == 1:
+            result.append(cand)
+        else:
+            out = f"{cand} #{n}"
+            while out in seen:
+                n += 1
+                out = f"{cand} #{n}"
+            seen[out] = 1
+            result.append(out)
+    return result
+
+
+def set_popup_titles(popup, titles) -> None:
+    """Populate an NSPopUpButton preserving 1:1 indices even for duplicate titles."""
+    popup.removeAllItems()
+    menu = popup.menu() if hasattr(popup, "menu") else None
+    if menu is not None and hasattr(menu, "addItemWithTitle_action_keyEquivalent_"):
+        for title in titles:
+            menu.addItemWithTitle_action_keyEquivalent_(str(title), None, "")
+    else:
+        popup.addItemsWithTitles_([str(title) for title in titles])
+
+
 def popup_row(parent, title, y, width, items, index, accessibility=None):
     """Label plus a stock pop-up.
 
@@ -251,8 +290,9 @@ def popup_row(parent, title, y, width, items, index, accessibility=None):
     y += height + T.LABEL_GAP
     popup = _stretch(A.NSPopUpButton.alloc().initWithFrame_pullsDown_(
         rect(T.PAGE_INSET, y, width, T.FIELD_HEIGHT), False))
-    popup.addItemsWithTitles_(items)
-    popup.selectItemAtIndex_(index)
+    set_popup_titles(popup, items)
+    if items and 0 <= index < len(items):
+        popup.selectItemAtIndex_(index)
     popup.setFont_(T.font("body"))
     popup.setAccessibilityLabel_(accessibility or title)
     parent.addSubview_(popup)
@@ -270,8 +310,9 @@ def popup_kv_row(parent, title, y, width, items, index, *,
     popup = _pin_right(A.NSPopUpButton.alloc().initWithFrame_pullsDown_(
         rect(x + width - popup_w, y + (row_h - T.FIELD_HEIGHT) / 2, popup_w, T.FIELD_HEIGHT),
         False))
-    popup.addItemsWithTitles_(items)
-    popup.selectItemAtIndex_(index)
+    set_popup_titles(popup, items)
+    if items and 0 <= index < len(items):
+        popup.selectItemAtIndex_(index)
     popup.setFont_(T.font("body"))
     popup.setAccessibilityLabel_(accessibility or title)
     parent.addSubview_(popup)
@@ -311,8 +352,7 @@ class ModelPopup:
 
     def repopulate(self, options, known, model_id, custom, fields):
         """Refresh the items in place, preserving (or demoting) the selection."""
-        self.popup.removeAllItems()
-        self.popup.addItemsWithTitles_(self.titles(options, self.placeholder))
+        set_popup_titles(self.popup, self.titles(options, self.placeholder))
         index, demoted = model_popup_restore(known, model_id, custom, self.offset)
         if demoted:
             fields[self.field_key].setStringValue_(demoted)
@@ -538,6 +578,7 @@ __all__ = [
     "card_surface",
     "center_view_at_y",
     "checkbox",
+    "disambiguate_titles",
     "disclosure_image",
     "document_begin",
     "document_end",
@@ -550,6 +591,7 @@ __all__ = [
     "popup_kv_row",
     "popup_row",
     "rect",
+    "set_popup_titles",
     "show_already_running",
     "status_presentation",
     "status_tone_role",

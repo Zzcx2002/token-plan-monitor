@@ -571,3 +571,124 @@ def test_windows_git_bash_wrappers_hook_ttl_helper_and_backward_clock_skew(tmp_p
     )
     assert expired == []
     assert not state_file.exists()
+
+
+def test_antigravity_hook_subagent_fields_and_cli_propagation(tmp_path, capsys, monkeypatch):
+    import token_plan_monitor.agent.hooks as hooks_mod
+    from token_plan_monitor.agent.hook_cli import parse_antigravity_hook_event
+
+    monkeypatch.setattr(hooks_mod, "_resolve_ancestor_pid", lambda: None)
+
+    parsed_parent = parse_antigravity_hook_event(
+        json.dumps({
+            "hookEventName": "PreToolUse",
+            "conversationId": "conv-sub-7",
+            "parentConversationId": "conv-main-7",
+            "subagentType": "Researcher",
+            "toolCall": {"name": "read_file"},
+        })
+    )
+    assert parsed_parent.is_subagent is True
+    assert parsed_parent.parent_session_id == "conv-main-7"
+    assert parsed_parent.subagent_id == "conv-sub-7"
+    assert parsed_parent.subagent_type == "Researcher"
+
+    parsed_bool = parse_antigravity_hook_event(
+        json.dumps({
+            "hookEventName": "PreInvocation",
+            "conversationId": "conv-sub-8",
+            "isSubagent": True,
+            "role": "Browser Operator",
+        })
+    )
+    assert parsed_bool.is_subagent is True
+    assert parsed_bool.parent_session_id is None
+    assert parsed_bool.subagent_id == "conv-sub-8"
+    assert parsed_bool.subagent_type == "Browser Operator"
+
+    rc = handle_hook_cli(
+        ["--agent", "antigravity", "--data-dir", str(tmp_path)],
+        stdin_text=json.dumps({
+            "hookEventName": "PreToolUse",
+            "conversationId": "conv-sub-7",
+            "parent_session_id": "conv-main-7",
+            "role": "Wave 1A",
+            "toolCall": {"name": "edit_file"},
+        }),
+    )
+    assert rc == 0
+    assert capsys.readouterr().out.strip() == "{}"
+
+    sessions = read_hook_sessions(agent_state_dir(tmp_path), None, datetime.now(UTC))
+    assert len(sessions) == 1
+    assert sessions[0].is_subagent is True
+    assert sessions[0].parent_session_id == "conv-main-7"
+    assert sessions[0].subagent_id == "conv-sub-7"
+    assert sessions[0].subagent_type == "Wave 1A"
+    assert sessions[0].detail == "执行 edit_file"
+
+
+def test_claude_subagent_hook_synthesizes_fallback_id() -> None:
+    from token_plan_monitor.agent.hook_cli import parse_claude_hook_event
+
+    with_tool_use = parse_claude_hook_event(
+        json.dumps({
+            "session_id": "main-1",
+            "hook_event_name": "SubagentStart",
+            "tool_use_id": "toolu_01XYZ",
+            "agent_type": "Explore",
+        })
+    )
+    assert with_tool_use.is_subagent is True
+    assert with_tool_use.subagent_id == "toolu_01XYZ"
+    assert with_tool_use.subagent_type == "Explore"
+
+    with_type_only = parse_claude_hook_event(
+        json.dumps({
+            "session_id": "main-1",
+            "hook_event_name": "SubagentStop",
+            "agent_type": "Plan",
+        })
+    )
+    assert with_type_only.is_subagent is True
+    assert with_type_only.phase == "completed"
+    assert with_type_only.subagent_id == "Plan"
+
+    bare = parse_claude_hook_event(
+        json.dumps({"session_id": "main-1", "hook_event_name": "SubagentStart"})
+    )
+    assert bare.subagent_id == "subagent"
+
+
+def test_hook_parsers_tolerate_non_string_event_fields() -> None:
+    from token_plan_monitor.agent.hook_cli import (
+        parse_antigravity_hook_event,
+        parse_claude_hook_event,
+        parse_codex_hook_payload,
+    )
+
+    for bad_event in (123, ["Stop"], {"name": "Stop"}, True, None):
+        claude = parse_claude_hook_event(
+            json.dumps({"session_id": "s1", "hook_event_name": bad_event, "notification_type": bad_event})
+        )
+        assert claude.phase == "running"
+        assert claude.session_id == "s1"
+
+        ag = parse_antigravity_hook_event(
+            json.dumps({"conversationId": "c1", "hookEventName": bad_event, "hook_event_name": bad_event})
+        )
+        assert ag.phase == "running"
+        assert ag.session_id == "c1"
+
+        codex_phase, _, codex_sid = parse_codex_hook_payload(
+            json.dumps({"thread-id": "t1", "type": bad_event})
+        )
+        assert codex_phase == "running"
+        assert codex_sid == "t1"
+
+    # Non-string primary key falls through to valid string fallback key.
+    ag_fallback = parse_antigravity_hook_event(
+        json.dumps({"conversationId": "c2", "hookEventName": 123, "hook_event_name": "Stop"})
+    )
+    assert ag_fallback.phase == "completed"
+    assert ag_fallback.session_id == "c2"

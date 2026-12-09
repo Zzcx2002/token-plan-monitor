@@ -16,6 +16,11 @@ from ..agent.activity import AgentNotificationEvent
 from ..agent.presentation import agent_menu_lines, agent_notification_copy
 from ..core.assets import make_tray_icon
 from ..core.models import APP_DISPLAY_TITLE, provider_label
+from ..core.plan_presentation import (
+    aggregate_tray_tone,
+    multi_plan_hover_summary,
+    multi_plan_menu_lines,
+)
 from ..core.presentation import (
     WINDOW_LABELS,
     alert_notification,
@@ -29,6 +34,7 @@ from ..metered.presentation import metered_alert_notification, metered_menu_line
 from .card_hover import build_menu_summary_header
 from .controller_base import UiController
 from .popup_menu import FloatingMenu, MenuAction, MenuEntry, MenuSeparator
+from .popup_plans import build_plan_menu_items, primary_quota_menu_action, wrap_multi_state
 
 logger = logging.getLogger(__name__)
 _WM_RBUTTONUP = 0x0205
@@ -87,6 +93,28 @@ class _CustomMenuTrayIcon(pystray.Icon):
 
 
 class TrayController(UiController):
+    def _active_agent_snapshot(self) -> Any:
+        prefs = getattr(self, "agent_preferences", None)
+        if prefs is not None and not prefs.enabled:
+            return None
+        return getattr(self, "_agent_snapshot", None)
+
+    def _current_multi_state(self) -> Any:
+        multi = getattr(self, "_multi_state", None)
+        if multi is not None:
+            return multi
+        return wrap_multi_state(getattr(self, "monitor", None), self._state)
+
+    def _primary_quota_action(self, multi_state: Any = None) -> tuple[str, str, bool]:
+        multi = self._current_multi_state() if multi_state is None else multi_state
+        overview_mode = getattr(self, "_overview_mode", multi.overview_mode if multi is not None else "single")
+        return primary_quota_menu_action(self._display, multi, overview_mode=overview_mode)
+
+    def _tray_tooltip_text(self, multi_state: Any, agent_snap: Any) -> str:
+        if multi_state is not None and multi_state.has_multiple:
+            return truncate_utf16(multi_plan_hover_summary(multi_state, agent_snapshot=agent_snap), 127)
+        return tray_tooltip(self._state, self._display, agent_snapshot=agent_snap)
+
     def _tray_icon_for(self, tone: str, agent_activity: str = "none") -> Any:
         key = (tone, agent_activity) if agent_activity != "none" else tone
         icon = self._tray_icons.get(key)
@@ -112,26 +140,51 @@ class TrayController(UiController):
         def island_checked(item: Any) -> bool:
             return self.agent_preferences.show_floating_island
 
-        def agent_line_text() -> str:
-            lines = agent_menu_lines(self._agent_snapshot)
-            return lines[0] if lines else ""
+        def agent_line_at(idx: int) -> str:
+            snap = self._active_agent_snapshot()
+            lines = agent_menu_lines(snap) if snap is not None else ()
+            return lines[idx] if idx < len(lines) else ""
 
         def metered_line_text() -> str:
-            lines = metered_menu_lines(self._metered_state)
+            m_state = getattr(self, "_metered_state", None)
+            lines = metered_menu_lines(m_state) if m_state is not None else ()
             return lines[0] if lines else ""
+
+        def is_multi_plan() -> bool:
+            multi = self._current_multi_state()
+            return bool(multi is not None and multi.has_multiple)
+
+        def multi_plan_line_at(idx: int) -> str:
+            multi = self._current_multi_state()
+            if multi is None or not multi.has_multiple:
+                return ""
+            lines = multi_plan_menu_lines(multi, agent_snapshot=None)
+            return lines[idx] if idx < len(lines) else ""
 
         return pystray.Menu(
             pystray.MenuItem(
-                lambda item: menu_context_line(self._state, self._display), None, enabled=False
+                lambda item: menu_context_line(self._state, self._display),
+                None,
+                enabled=False,
+                visible=lambda item: not is_multi_plan(),
             ),
             *(
                 pystray.MenuItem(
                     lambda item, chosen=kind: window_text(chosen),
                     None,
                     enabled=False,
-                    visible=lambda item, chosen=kind: bool(window_text(chosen)),
+                    visible=lambda item, chosen=kind: (not is_multi_plan()) and bool(window_text(chosen)),
                 )
                 for kind in WINDOW_LABELS
+            ),
+            *(
+                pystray.MenuItem(
+                    lambda item, i=i: multi_plan_line_at(i),
+                    None,
+                    enabled=False,
+                    visible=lambda item, i=i: bool(multi_plan_line_at(i)),
+                )
+                for i in range(8)
             ),
             pystray.MenuItem(
                 lambda item: metered_line_text(),
@@ -139,11 +192,14 @@ class TrayController(UiController):
                 enabled=False,
                 visible=lambda item: bool(metered_line_text()),
             ),
-            pystray.MenuItem(
-                lambda item: agent_line_text(),
-                None,
-                enabled=False,
-                visible=lambda item: bool(agent_line_text()),
+            *(
+                pystray.MenuItem(
+                    lambda item, i=i: agent_line_at(i),
+                    None,
+                    enabled=False,
+                    visible=lambda item, i=i: bool(agent_line_at(i)),
+                )
+                for i in range(4)
             ),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(
@@ -160,9 +216,9 @@ class TrayController(UiController):
                 self._tray_command("history"),
             ),
             pystray.MenuItem(
-                lambda item: self._display.action,
+                lambda item: self._primary_quota_action()[0],
                 self._tray_command("quota-action"),
-                enabled=lambda item: self._display.action_enabled,
+                enabled=lambda item: self._primary_quota_action()[2],
             ),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(
@@ -206,29 +262,46 @@ class TrayController(UiController):
             ay = self.root.winfo_pointery()
         else:
             ax, ay = anchor
-        agent_snap = getattr(self, "_agent_snapshot", None)
+        agent_snap = self._active_agent_snapshot()
         agent_prefs = getattr(self, "agent_preferences", None)
-        show_agent = agent_prefs.enabled if agent_prefs is not None else True
+        multi_state = self._current_multi_state()
         header = build_menu_summary_header(
             self._state,
             self._display,
             metered_state=getattr(self, "_metered_state", None),
-            agent_snapshot=agent_snap if show_agent else None,
+            agent_snapshot=agent_snap,
+            multi_state=multi_state,
             on_click=self.show_popup,
         )
         widget_visible = self.desktop_widget.visible if self.desktop_widget else True
         widget_topmost = self.desktop_widget.topmost if self.desktop_widget else True
         island_visible = agent_prefs.show_floating_island if agent_prefs is not None else True
+        card_mode = getattr(self, "card_plan_mode", "single")
+        action_label, action_icon, action_enabled = self._primary_quota_action(multi_state)
         items: list[MenuEntry] = [
             MenuAction("打开详细用量", self.show_popup, icon="details", primary=True),
             MenuAction("按量监控", self.open_metered_details, icon="metered"),
             MenuAction("用量历史", self.open_history, icon="history"),
             MenuAction(
-                self._display.action,
+                action_label,
                 self._quota_action,
-                icon="refresh" if self._display.command == "refresh" else "settings",
-                enabled=self._display.action_enabled,
+                icon=action_icon,
+                enabled=action_enabled,
             ),
+        ]
+        items.extend(
+            build_plan_menu_items(
+                multi_state,
+                on_select_plan=getattr(self, "select_plan_target", None),
+                card_plan_mode=card_mode,
+                on_toggle_card_mode=(
+                    (lambda: self.set_card_plan_mode("single" if card_mode == "stacked" else "stacked"))
+                    if hasattr(self, "set_card_plan_mode")
+                    else None
+                ),
+            )
+        )
+        items.extend([
             MenuSeparator(),
             MenuAction(
                 "桌面卡片",
@@ -253,7 +326,7 @@ class TrayController(UiController):
             MenuAction("设置", self.open_settings, icon="settings"),
             MenuSeparator(),
             MenuAction("退出", self.shutdown, icon="exit", danger=True),
-        ]
+        ])
         menu = FloatingMenu(
             self.root,
             colors=self.colors,
@@ -271,19 +344,26 @@ class TrayController(UiController):
     def _update_tray_menu(self) -> None:
         if self.icon is None or not getattr(self, "_tray_ready", True):
             return
-        agent_snap = getattr(self, "_agent_snapshot", None)
+        agent_snap = self._active_agent_snapshot()
         agent_prefs = getattr(self, "agent_preferences", None)
+        multi_state = self._current_multi_state()
         m_state = getattr(self, "_metered_state", None)
+        action_label, _, action_enabled = self._primary_quota_action(multi_state)
         key = (
-            tray_tooltip(self._state, self._display, agent_snapshot=agent_snap),
+            self._tray_tooltip_text(multi_state, agent_snap),
             menu_context_line(self._state, self._display),
-            agent_menu_lines(agent_snap),
+            tuple(multi_plan_menu_lines(multi_state, agent_snapshot=None))
+            if (multi_state is not None and multi_state.has_multiple)
+            else (),
+            agent_menu_lines(agent_snap) if agent_snap is not None else (),
             metered_menu_lines(m_state) if m_state is not None else (),
-            self._display.action,
-            self._display.action_enabled,
+            action_label,
+            action_enabled,
             self.desktop_widget.visible if self.desktop_widget else True,
             self.desktop_widget.topmost if self.desktop_widget else True,
             agent_prefs.show_floating_island if agent_prefs is not None else True,
+            getattr(self, "card_plan_mode", "single"),
+            multi_state.active_target_id if multi_state is not None else "",
         )
         if key != self._menu_key:
             self._menu_key = key
@@ -361,24 +441,19 @@ class TrayController(UiController):
     def _update_tray_icon(self) -> None:
         if self.icon is None or not getattr(self, "_tray_ready", True):
             return
-        agent_prefs = getattr(self, "agent_preferences", None)
-        agent_snap = getattr(self, "_agent_snapshot", None)
-        activity = (
-            agent_snap.tray_activity
-            if (agent_snap is not None and (agent_prefs is None or agent_prefs.enabled))
-            else "none"
-        )
-        key = (self._display.tone, activity)
+        agent_snap = self._active_agent_snapshot()
+        multi_state = self._current_multi_state()
+        activity = agent_snap.tray_activity if agent_snap is not None else "none"
+        tone = aggregate_tray_tone(multi_state) if (multi_state is not None and multi_state.has_multiple) else self._display.tone
+        key = (tone, activity)
         if key != getattr(self, "_icon_key", None):
             try:
-                self.icon.icon = self._tray_icon_for(self._display.tone, activity)
+                self.icon.icon = self._tray_icon_for(tone, activity)
                 self._icon_key = key
             except (OSError, RuntimeError, ValueError) as exc:
                 logger.warning("Failed to update tray icon: %s", exc)
         try:
-            self.icon.title = tray_tooltip(
-                self._state, self._display, agent_snapshot=agent_snap,
-            )
+            self.icon.title = self._tray_tooltip_text(multi_state, agent_snap)
         except (OSError, RuntimeError, ValueError) as exc:
             logger.warning("Failed to update tray title: %s", exc)
         self._update_tray_menu()
@@ -389,26 +464,21 @@ class TrayController(UiController):
     def _notify_metered(self, event: MeteredAlertEvent) -> None:
         self._notify_alert(event)
 
+    @staticmethod
+    def _alert_dedup_key(event: Any) -> tuple[Any, ...]:
+        if isinstance(event, AgentNotificationEvent):
+            return ("agent", event.category, event.agent_id, event.is_subagent, event.session_key)
+        if isinstance(event, MeteredAlertEvent):
+            return ("metered", event.category, event.account_id)
+        return ("quota", event.category, event.kind, getattr(event, "target_id", "") or getattr(event, "provider", ""))
+
     def _notify_alert(self, event: Any) -> None:
         """Quota alert channel: buffer and deliver on the Tk main thread."""
-        if isinstance(event, AgentNotificationEvent):
-            key = ("agent", event.category, event.agent_id)
-        elif isinstance(event, MeteredAlertEvent):
-            key = ("metered", event.category, event.account_id)
-        else:
-            key = ("quota", event.category, event.kind)
-
-        def _event_key(queued: Any) -> tuple[str, ...]:
-            if isinstance(queued, AgentNotificationEvent):
-                return ("agent", queued.category, queued.agent_id)
-            if isinstance(queued, MeteredAlertEvent):
-                return ("metered", queued.category, queued.account_id)
-            return ("quota", queued.category, queued.kind)
-
+        key = self._alert_dedup_key(event)
         with self._alert_lock:
             self._pending_alerts = [
                 queued for queued in self._pending_alerts
-                if _event_key(queued) != key
+                if self._alert_dedup_key(queued) != key
             ]
             self._pending_alerts.append(event)
             if len(self._pending_alerts) > 8:

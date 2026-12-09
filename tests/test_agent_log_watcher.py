@@ -127,7 +127,7 @@ def test_antigravity_transcript_states_and_corrupt_lines(tmp_path: Path):
     assert sessions[0].phase == "running"
     assert sessions[0].detail == "执行工具"
 
-    # Final PLANNER_RESPONSE with status=DONE and no tool_calls -> completed for <=10s.
+    # Final PLANNER_RESPONSE with status=DONE and no tool_calls -> completed for <=15s.
     _write_jsonl(
         transcript,
         [{"type": "PLANNER_RESPONSE", "status": "DONE", "tool_calls": []}],
@@ -136,7 +136,10 @@ def test_antigravity_transcript_states_and_corrupt_lines(tmp_path: Path):
     done = watcher.poll(prefs, now)
     assert len(done) == 1
     assert done[0].phase == "completed"
-    assert watcher.poll(prefs, now + timedelta(seconds=12)) == []
+    # Still visible at age 14s (<= ANTIGRAVITY_COMPLETED_TTL=15s), expired at 16s.
+    still_done = watcher.poll(prefs, now + timedelta(seconds=12))
+    assert len(still_done) == 1 and still_done[0].phase == "completed"
+    assert watcher.poll(prefs, now + timedelta(seconds=14)) == []
 
 
 def test_codex_ignores_user_messages_and_trailing_token_count_and_retries_large_tail(tmp_path: Path, monkeypatch):
@@ -673,3 +676,296 @@ def test_head_cache_invalidation_unresolved_growth_and_disabled_poll_clears_cach
     assert watcher._agy_invoke_cache == {}
     assert watcher._started_at == {}
     assert watcher._started_at_by_conv == {}
+    assert watcher._agy_subagent_links == {}
+
+
+def test_antigravity_head_meta_system_message_sender_and_main_exclusion() -> None:
+    from token_plan_monitor.agent.log_parsers import parse_antigravity_head_meta
+
+    sub_records = [
+        {"step_index": 0, "source": "SYSTEM_SDK", "type": "SYSTEM_MESSAGE", "content": "[startup snapshot]"},
+        {
+            "step_index": 1,
+            "source": "SYSTEM",
+            "type": "SYSTEM_MESSAGE",
+            "content": "[Message] timestamp=2026-12-08T15:06:27Z sender=fbe84f5c-ec5f-4339-ad18-88191e3525cf priority=HIGH content=task",
+        },
+    ]
+    sub_lineage = parse_antigravity_head_meta(sub_records, "conv-sub-9999")
+    assert sub_lineage.is_subagent is True
+    assert sub_lineage.parent_session_id == "fbe84f5c-ec5f-4339-ad18-88191e3525cf"
+    assert sub_lineage.subagent_id == "conv-sub-9999"
+
+    # Main conversation with USER_EXPLICIT + later subagent reply SYSTEM_MESSAGE must stay main.
+    main_records = [
+        {"step_index": 0, "source": "SYSTEM_SDK", "type": "SYSTEM_MESSAGE", "content": "[startup]"},
+        {"step_index": 1, "source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "hello"},
+        {
+            "step_index": 2,
+            "source": "SYSTEM",
+            "type": "SYSTEM_MESSAGE",
+            "content": "[Message] timestamp=2026-12-08T15:06:30Z sender=conv-sub-9999 priority=NORMAL content=done",
+        },
+    ]
+    main_lineage = parse_antigravity_head_meta(main_records, "fbe84f5c-ec5f-4339-ad18-88191e3525cf")
+    assert main_lineage.is_subagent is False
+    assert main_lineage.parent_session_id is None
+
+
+def test_antigravity_parallel_single_turn_fifo_pairing_and_tail_roll_persistence(tmp_path: Path):
+    now = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
+    prefs = AgentPreferences()
+    watcher = _watcher(tmp_path)
+
+    parent_id = "conv-parent-wave1"
+    sub_specs = [
+        ("conv-sub-wave1a", "Wave 1A Engineer"),
+        ("conv-sub-wave1b", "Wave 1B Engineer"),
+        ("conv-sub-wave1c", "Wave 1C Engineer"),
+    ]
+    parent_path = tmp_path / "antigravity" / parent_id / ".system_generated" / "logs" / "transcript.jsonl"
+    _write_jsonl(
+        parent_path,
+        [
+            {"step_index": 0, "type": "USER_INPUT", "source": "USER_EXPLICIT"},
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "status": "RUNNING",
+                "tool_calls": [
+                    {"name": "update_focus", "args": {"focus": "Launching wave"}},
+                    {"name": "invoke_subagent", "args": {"Role": '"Wave 1A Engineer"', "TypeName": '"self"'}},
+                    {"name": "invoke_subagent", "args": {"Role": '"Wave 1B Engineer"', "TypeName": '"self"'}},
+                    {"name": "invoke_subagent", "args": {"Role": '"Wave 1C Engineer"', "TypeName": '"self"'}},
+                ],
+            },
+            {"step_index": 2, "type": "GENERIC", "content": "OK"},
+            {
+                "step_index": 3,
+                "type": "GENERIC",
+                "content": 'Created the following subagent:\n{\n  "conversationId": "conv-sub-wave1a"\n}',
+            },
+            {
+                "step_index": 4,
+                "type": "GENERIC",
+                "content": 'Created the following subagent:\n{\n  "conversationId": "conv-sub-wave1b"\n}',
+            },
+            {
+                "step_index": 5,
+                "type": "GENERIC",
+                "content": 'Created the following subagent:\n{\n  "conversationId": "conv-sub-wave1c"\n}',
+            },
+        ],
+        mtime=now - timedelta(seconds=4),
+    )
+    for sub_id, _role in sub_specs:
+        _write_jsonl(
+            tmp_path / "antigravity" / sub_id / ".system_generated" / "logs" / "transcript.jsonl",
+            [
+                {"step_index": 0, "source": "SYSTEM_SDK", "type": "SYSTEM_MESSAGE", "content": "[snap]"},
+                {
+                    "step_index": 1,
+                    "source": "SYSTEM",
+                    "type": "SYSTEM_MESSAGE",
+                    "content": f"[Message] timestamp=2026-12-01T12:00:00Z sender={parent_id} priority=HIGH",
+                },
+                {"step_index": 2, "type": "PLANNER_RESPONSE", "status": "RUNNING", "tool_calls": [{"name": "read_file"}]},
+            ],
+            mtime=now - timedelta(seconds=2),
+        )
+
+    sessions = watcher.poll(prefs, now)
+    by_sub = {s.subagent_id: s for s in sessions if s.agent_id == "antigravity" and s.is_subagent}
+    assert set(by_sub) == {sid for sid, _ in sub_specs}
+    for sub_id, expected_role in sub_specs:
+        assert by_sub[sub_id].parent_session_id == parent_id
+        assert by_sub[sub_id].subagent_type == expected_role
+
+    # Scroll parent's raw_tail >70KB past the original invoke_subagent lines; cached links must survive.
+    t_roll = now + timedelta(seconds=5)
+    with parent_path.open("a", encoding="utf-8") as fh:
+        for i in range(80):
+            fh.write(json.dumps({"step_index": 10 + i, "type": "GENERIC", "content": "z" * 1000}) + "\n")
+        fh.write(json.dumps({"step_index": 99, "type": "PLANNER_RESPONSE", "status": "RUNNING", "tool_calls": [{"name": "read_file"}]}) + "\n")
+    os.utime(parent_path, (t_roll.timestamp(), t_roll.timestamp()))
+
+    sessions_rolled = watcher.poll(prefs, t_roll)
+    by_sub_rolled = {s.subagent_id: s for s in sessions_rolled if s.agent_id == "antigravity" and s.is_subagent}
+    for sub_id, expected_role in sub_specs:
+        assert by_sub_rolled[sub_id].parent_session_id == parent_id
+        assert by_sub_rolled[sub_id].subagent_type == expected_role
+
+    # Once a subagent ages out of MAX_LOOKBACK_SECONDS, its cached link is pruned.
+    t_expired = t_roll + timedelta(seconds=AgentLogWatcher.MAX_LOOKBACK_SECONDS + 10)
+    watcher.poll(prefs, t_expired)
+    assert watcher._agy_subagent_links == {}
+
+
+def test_claude_sidechain_outside_subagents_dir_reads_meta_json(tmp_path: Path):
+    now = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
+    prefs = AgentPreferences()
+    watcher = _watcher(tmp_path)
+
+    sidechain = tmp_path / "claude" / "proj" / "agent-side1.jsonl"
+    _write_jsonl(
+        sidechain,
+        [{
+            "type": "assistant",
+            "isSidechain": True,
+            "sessionId": "sess-root-1",
+            "agentId": "side1",
+            "message": {"stop_reason": "tool_use", "content": [{"type": "tool_use", "name": "Read"}]},
+        }],
+        mtime=now - timedelta(seconds=2),
+    )
+    meta_path = sidechain.with_name("agent-side1.meta.json")
+    meta_path.write_text(json.dumps({"agentType": "Plan"}), encoding="utf-8")
+
+    sessions = watcher.poll(prefs, now)
+    subs = [s for s in sessions if s.agent_id == "claude_code" and s.is_subagent]
+    assert len(subs) == 1
+    assert subs[0].parent_session_id == "sess-root-1"
+    assert subs[0].subagent_id == "side1"
+    assert subs[0].subagent_type == "Plan"
+    assert meta_path in watcher._meta_cache
+
+
+def test_antigravity_false_positive_guards_head_cache_and_generic_role(tmp_path: Path):
+    from token_plan_monitor.agent.log_parsers import (
+        parse_antigravity_head_meta,
+        parse_antigravity_subagent_links,
+    )
+
+    # 1. Generic chat roles must not populate subagent_type; mid-line/non-system [Message] must not trigger.
+    records = [
+        {"type": "GENERIC", "role": "assistant", "content": "quoted [Message] timestamp=2026-12-08Z sender=parent-12345678"},
+        {"type": "SYSTEM_MESSAGE", "role": "system", "content": "prose before [Message] timestamp=2026-12-08Z sender=parent-12345678"},
+    ]
+    lineage = parse_antigravity_head_meta(records, "conv-normal-1")
+    assert lineage.is_subagent is False
+    assert lineage.subagent_type == ""
+
+    # 2. USER_EXPLICIT past record 8 still marks has_explicit_user and blocks subagent classification.
+    late_user_records = [
+        {"type": "SYSTEM_MESSAGE", "source": "SYSTEM", "content": "[Message] timestamp=2026-12-08Z sender=parent-12345678"},
+        *[{"type": "GENERIC", "content": f"pad-{i}"} for i in range(9)],
+        {"type": "USER_INPUT", "source": "USER_EXPLICIT", "content": "hi"},
+    ]
+    late_lineage = parse_antigravity_head_meta(late_user_records, "conv-late-user")
+    assert late_lineage.has_explicit_user is True
+    assert late_lineage.is_subagent is False
+
+    # 3. Anchored Created subagent header rejects file-read snippets, accepts Created At prefix.
+    raw = b"\n".join([
+        json.dumps({"type": "PLANNER_RESPONSE", "tool_calls": [{"id": "tc-1", "name": "invoke_subagent", "args": {"Role": "Auditor"}}]}).encode(),
+        json.dumps({"type": "GENERIC", "content": 'Showing lines 1-5\n"Created the following subagent:\\n{\\"conversationId\\": \\"conv-fake-9999\\"}"'}).encode(),
+        json.dumps({"type": "GENERIC", "tool_call_id": "tc-1", "content": 'Created At: 2026-12-08T00:00:00Z\nCompleted At: 2026-12-08T00:00:01Z\nCreated the following subagent:\n{"conversationId": "conv-real-1234"}'}).encode(),
+    ])
+    _invs, links = parse_antigravity_subagent_links(raw, skip_first_partial=False)
+    assert links == {"conv-real-1234": "Auditor"}
+
+    # 4. Tiny Antigravity file does NOT permanently freeze heuristic is_subagent=True before USER_INPUT arrives,
+    #    and explicit-user main conv is NEVER hijacked by raw_tail.find()!
+    now = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
+    prefs = AgentPreferences()
+    watcher = _watcher(tmp_path)
+
+    main_a = "conv-main-alpha-1111"
+    main_b = "conv-main-beta-2222"
+    path_a = tmp_path / "antigravity" / main_a / ".system_generated" / "logs" / "transcript.jsonl"
+    path_b = tmp_path / "antigravity" / main_b / ".system_generated" / "logs" / "transcript.jsonl"
+
+    _write_jsonl(
+        path_a,
+        [
+            {"type": "USER_INPUT", "source": "USER_EXPLICIT"},
+            {"type": "PLANNER_RESPONSE", "status": "RUNNING", "tool_calls": [{"name": "invoke_subagent", "args": {"Role": "Worker"}}]},
+            {"type": "GENERIC", "content": f"Mentioning sibling {main_b} in tool output"},
+        ],
+        mtime=now - timedelta(seconds=3),
+    )
+    # Poll 1: path_b starts tiny with only a SYSTEM_MESSAGE sender (no USER_INPUT yet)
+    _write_jsonl(
+        path_b,
+        [
+            {"type": "SYSTEM_MESSAGE", "source": "SYSTEM", "role": "system", "content": f"[Message] timestamp=2026-12-01Z sender={main_a}"},
+            {"type": "PLANNER_RESPONSE", "status": "RUNNING", "tool_calls": [{"name": "read_file"}]},
+        ],
+        mtime=now - timedelta(seconds=2),
+    )
+    s1 = {s.subagent_id or s.session_key.rsplit(":", 1)[-1]: s for s in watcher.poll(prefs, now)}
+    assert s1[main_b].is_subagent is True
+    assert s1[main_b].subagent_type == "Worker"  # generic "system" role did NOT override "Worker"!
+
+    # Poll 2: USER_EXPLICIT arrives in path_b (still < 32KB) -> must re-parse and flip to main!
+    t2 = now + timedelta(seconds=2)
+    with path_b.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"type": "USER_INPUT", "source": "USER_EXPLICIT", "content": "real user"}) + "\n")
+    os.utime(path_b, (t2.timestamp(), t2.timestamp()))
+    s2 = watcher.poll(prefs, t2)
+    b_sessions = [s for s in s2 if main_b in s.session_key]
+    assert len(b_sessions) == 1
+    assert b_sessions[0].is_subagent is False
+
+
+def test_antigravity_role_id_correlation_intermediate_planner_and_link_retention(tmp_path: Path):
+    from token_plan_monitor.agent.log_parsers import parse_antigravity_subagent_links
+
+    # Intermediate PLANNER_RESPONSE without invoke_subagent preserves pending_roles;
+    # tool_call_id correlates out-of-order GENERIC results; JSON role works without pending_roles.
+    raw = b"\n".join([
+        json.dumps({
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [
+                {"id": "call-a", "name": "invoke_subagent", "args": {"Role": "Backend Fixer"}},
+                {"id": "call-b", "name": "invoke_subagent", "args": {"Role": "UI Fixer"}},
+            ],
+        }).encode(),
+        json.dumps({"type": "PLANNER_RESPONSE", "tool_calls": [{"name": "read_file"}]}).encode(),
+        json.dumps({"type": "GENERIC", "tool_call_id": "call-b", "content": 'Created the following subagent:\n{"conversationId": "conv-sub-ui"}'}).encode(),
+        json.dumps({"type": "GENERIC", "tool_call_id": "call-a", "content": 'Created the following subagent:\n{"conversationId": "conv-sub-be"}'}).encode(),
+        json.dumps({"type": "GENERIC", "content": 'Created the following subagent:\n{"conversationId": "conv-sub-json", "role": "Reviewer"}'}).encode(),
+    ])
+    _invs, links = parse_antigravity_subagent_links(raw, skip_first_partial=False)
+    assert links == {
+        "conv-sub-ui": "UI Fixer",
+        "conv-sub-be": "Backend Fixer",
+        "conv-sub-json": "Reviewer",
+    }
+
+    # _prune_caches keeps link while parent is still in seen_agy_convs even before subagent file appears.
+    now = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
+    prefs = AgentPreferences()
+    watcher = _watcher(tmp_path)
+    parent_id = "conv-parent-early"
+    sub_id = "conv-sub-late-999"
+    parent_path = tmp_path / "antigravity" / parent_id / ".system_generated" / "logs" / "transcript.jsonl"
+    _write_jsonl(
+        parent_path,
+        [
+            {"type": "USER_INPUT", "source": "USER_EXPLICIT"},
+            {"type": "PLANNER_RESPONSE", "status": "RUNNING", "tool_calls": [{"name": "invoke_subagent", "args": {"Role": "Early Linker"}}]},
+            {"type": "GENERIC", "content": f'Created the following subagent:\n{{"conversationId": "{sub_id}"}}'},
+        ],
+        mtime=now - timedelta(seconds=2),
+    )
+    watcher.poll(prefs, now)
+    assert watcher._agy_subagent_links.get(sub_id) == (parent_id, "Early Linker")
+
+    # Parent tail scrolls past the link before subagent file appears on Poll 2 -> link still applies!
+    t2 = now + timedelta(seconds=3)
+    with parent_path.open("a", encoding="utf-8") as fh:
+        for i in range(80):
+            fh.write(json.dumps({"type": "GENERIC", "content": "x" * 1000}) + "\n")
+    os.utime(parent_path, (t2.timestamp(), t2.timestamp()))
+    sub_path = tmp_path / "antigravity" / sub_id / ".system_generated" / "logs" / "transcript.jsonl"
+    _write_jsonl(
+        sub_path,
+        [{"type": "PLANNER_RESPONSE", "status": "RUNNING", "tool_calls": [{"name": "read_file"}]}],
+        mtime=t2 - timedelta(seconds=1),
+    )
+    sessions = watcher.poll(prefs, t2)
+    subs = [s for s in sessions if s.subagent_id == sub_id]
+    assert len(subs) == 1
+    assert subs[0].parent_session_id == parent_id
+    assert subs[0].subagent_type == "Early Linker"

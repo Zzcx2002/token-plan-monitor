@@ -342,8 +342,7 @@ class FloatingMenu:
         for e in self._items:
             if isinstance(e, MenuAction):
                 font = self._bold_font if e.primary else self._item_font
-                acc_w = (round(38 * s) if e.checked is not None else round(24 * s) if e.radio_selected is not None
-                         else (self._meta_font.measure(e.badge) + round(12 * s) if e.badge else 0))
+                acc_w = (round(38 * s) if e.checked is not None else round(24 * s) if e.radio_selected is not None else 0) + (self._meta_font.measure(e.badge) + round(12 * s) if e.badge else 0)
                 needed_w = max(needed_w, 2 * pad_x + round(26 * s) + icon_reserve + font.measure(e.label) + acc_w)
         n_rows = sum(1 for e in self._items if isinstance(e, MenuAction))
         n_seps = sum(1 for e in self._items if isinstance(e, MenuSeparator))
@@ -515,7 +514,7 @@ class FloatingMenu:
             r_acc, r_bdr = (c["accent"], c["muted"]) if item.enabled else (normal_fg, normal_fg)
             self._put_img(canvas, right_edge, cy, to_photo(radio_indicator_image(r_sz, bool(item.radio_selected), accent=r_acc, border=r_bdr), master=canvas), anchor="e")
             right_edge -= r_sz + round(8 * s)
-        elif item.badge:
+        if item.badge:
             self._put_txt(canvas, right_edge, cy, item.badge, self._meta_font, c["muted"] if item.enabled else normal_fg, anchor="e")
             right_edge -= self._meta_font.measure(item.badge) + round(8 * s)
         font = self._bold_font if item.primary else self._item_font

@@ -26,6 +26,7 @@ from ..core.model_catalog import fetch_model_ids
 from ..core.models import APP_DISPLAY_TITLE, MonitorViewState
 from ..core.monitor import UsageMonitor
 from ..core.paths import resource_path
+from ..core.plan_profiles import MultiPlanViewState
 from ..core.presentation import quota_display
 from ..core.storage import Storage
 from ..metered.models import MeteredViewState
@@ -35,6 +36,14 @@ from .agent_island import AgentIslandWindow
 from .desktop_widget import DesktopWidget
 from .history_view import HistoryWindow
 from .popup_agents import tick_popup_agent_clocks
+from .popup_plans import (
+    next_plan_target_id,
+    select_plan_target_action,
+    set_card_plan_mode_action,
+    set_overview_plan_mode_action,
+    sync_multi_state_with_single,
+    wrap_multi_state,
+)
 from .settings_view import SettingsDialog
 from .tk_containers import ScrollableBody
 from .tk_widgets import RoundedPanel
@@ -61,22 +70,16 @@ class MonitorUI:
     ):
         self._events: queue.Queue[tuple[str, Any]] = queue.Queue()
         self._closing = False
-        self.theme_ctrl = ThemeController(self)
-        self.popup_ctrl = PopupController(self)
-        self.claude_ctrl = ClaudeUiController(self)
-        self.tray_ctrl = TrayController(self)
-        self._controllers = (
-            self.theme_ctrl,
-            self.popup_ctrl,
-            self.claude_ctrl,
-            self.tray_ctrl,
-        )
+        self.theme_ctrl, self.popup_ctrl = ThemeController(self), PopupController(self)
+        self.claude_ctrl, self.tray_ctrl = ClaudeUiController(self), TrayController(self)
+        self._controllers = (self.theme_ctrl, self.popup_ctrl, self.claude_ctrl, self.tray_ctrl)
         self.runtime = runtime if runtime is not None else AppRuntime(
             storage,
             monitor=monitor,
             agent_monitor=agent_monitor,
             metered_monitor=metered_monitor,
             on_state=lambda state: self._events.put(("state", state)),
+            on_multi_state=lambda multi: self._events.put(("multi_state", multi)),
             on_quota_alert=self._notify_alert,
             on_agent=lambda snap: self._events.put(("agent", snap)),
             on_agent_notify=self._notify_agent,
@@ -88,6 +91,8 @@ class MonitorUI:
         self.storage = self.runtime.storage
         if runtime is not None:
             self.monitor.on_state = lambda state: self._events.put(("state", state))
+            if hasattr(self.monitor, "on_multi_state"):
+                self.monitor.on_multi_state = lambda multi: self._events.put(("multi_state", multi))
             if getattr(self.monitor, "notifier", None) is None:
                 self.monitor.notifier = self._notify_alert
             if self.runtime.agent_monitor is not None:
@@ -99,6 +104,8 @@ class MonitorUI:
         self.agent_monitor = self.runtime.agent_monitor
         self.metered_monitor = self.runtime.metered_monitor
         self._state = MonitorViewState()
+        self._multi_state: MultiPlanViewState = wrap_multi_state(self.monitor, self._state)
+        self._overview_mode: str = self._multi_state.overview_mode
         self._display = quota_display(self._state)
         self._display_second = None
         self.agent_preferences = storage.load_agent_preferences()
@@ -112,6 +119,7 @@ class MonitorUI:
         appearance = storage.load_appearance()
         self.theme_mode = appearance.theme
         self.quota_style = appearance.quota_style
+        self.card_plan_mode = appearance.card_plan_mode
         self.theme = resolve_theme(self.theme_mode)
         self.colors = dict(self.theme.colors)
         self._settings_dialog: SettingsDialog | None = None
@@ -149,16 +157,9 @@ class MonitorUI:
         self._configure_style()
 
         self.popup: tk.Toplevel | None = None
-        self.plan_label: ttk.Label | None = None
-        self.header_status_label: ttk.Label | None = None
-        self.status_label: ttk.Label | None = None
-        self.updated_label: ttk.Label | None = None
-        self.content_frame: ttk.Frame | None = None
-        self.quota_frame: ttk.Frame | None = None
-        self.empty_frame: tk.Frame | None = None
-        self.empty_title_label: ttk.Label | None = None
-        self.empty_text_label: ttk.Label | None = None
-        self.refresh_button: ttk.Button | None = None
+        self.plan_label = self.header_status_label = self.status_label = self.updated_label = None
+        self.content_frame = self.quota_frame = self.empty_frame = None
+        self.empty_title_label = self.empty_text_label = self.refresh_button = None
         self.rows: dict[str, dict[str, Any]] = {}
         self.settings_window: tk.Toplevel | None = None
         self.settings_body: ScrollableBody | None = None
@@ -166,8 +167,6 @@ class MonitorUI:
         self.desktop_widget: DesktopWidget | None = None
         self.agent_island: AgentIslandWindow | None = None
         self.agent_panel: RoundedPanel | None = None
-        self.agent_status_label: ttk.Label | None = None
-        self.agent_rows_label: ttk.Label | None = None
         self.icon: pystray.Icon | None = None
         self._theme_poll_after = self.root.after(2000, self._poll_theme)
 
@@ -222,12 +221,15 @@ class MonitorUI:
         try:
             self.runtime.start_all()
             self._state = self.monitor.get_state()
+            self._multi_state = wrap_multi_state(self.monitor, self._state)
+            self._overview_mode = self._multi_state.overview_mode
+            self._state = self._multi_state.active_state or self._state
             self._agent_snapshot = self.agent_monitor.get_snapshot()
             self._metered_state = self.metered_monitor.get_state()
             self._create_popup()
             self._create_desktop_widget()
             self._create_agent_island()
-            self._render_state(self._state)
+            self._render_multi_state(self._multi_state)
             self._render_agents(self._agent_snapshot)
             self._render_metered(self._metered_state)
             self._tray_ready = False
@@ -237,22 +239,27 @@ class MonitorUI:
             self._icon_key = ("unconfigured", "none")
             self._start_tray_icon(icon)
             self._event_poll_after = self.root.after(100, self._process_events)
-            if self._state.status == "unconfigured":
+            if self._should_auto_open_settings_on_startup():
                 self._startup_settings_after = self.root.after(200, self.open_settings)
             self.root.mainloop()
         finally:
             self.shutdown()
 
+    def _should_auto_open_settings_on_startup(self) -> bool:
+        items = self._multi_state.items if self._multi_state is not None else ()
+        all_plans_unconfigured = (
+            all(item.status == "unconfigured" for item in items)
+            if items
+            else self._state.status == "unconfigured"
+        )
+        return all_plans_unconfigured and not self._metered_state.accounts
+
     def _create_agent_island(self) -> None:
         self.agent_island = AgentIslandWindow(
-            self.root,
-            colors=self.colors,
-            font_family=self.font_family,
-            on_open=self.show_popup,
-            on_save_position=self._save_agent_island_position,
+            self.root, colors=self.colors, font_family=self.font_family,
+            on_open=self.show_popup, on_save_position=self._save_agent_island_position,
             initial_pos=(self.agent_preferences.island_x, self.agent_preferences.island_y),
-            on_open_settings=lambda: self.open_settings("agents"),
-            on_hide=self._toggle_agent_island,
+            on_open_settings=lambda: self.open_settings("agents"), on_hide=self._toggle_agent_island,
         )
 
     def _save_agent_island_position(self, x: int | None, y: int | None) -> None:
@@ -276,18 +283,16 @@ class MonitorUI:
 
     def _create_desktop_widget(self) -> None:
         self.desktop_widget = DesktopWidget(
-            self.root,
-            self.storage,
-            on_open=self.show_popup,
-            on_refresh=self._request_refresh,
-            on_settings=lambda: self.open_settings("account"),
-            on_exit=self.shutdown,
+            self.root, self.storage,
+            on_open=self.show_popup, on_refresh=self._request_refresh,
+            on_settings=lambda: self.open_settings("account"), on_exit=self.shutdown,
             on_preferences_changed=self._on_widget_preferences_changed,
-            on_mode_change=self.set_view_mode,
-            colors=self.colors,
-            font_family=self.font_family,
-            shadow_opacity=self.theme.shadow_opacity,
-            quota_style=self.quota_style,
+            on_mode_change=self.set_view_mode, on_select_plan=self.select_plan_target,
+            on_cycle_plan=self.cycle_plan_target,
+            on_toggle_card_plan_mode=lambda: self.set_card_plan_mode("single" if self.card_plan_mode == "stacked" else "stacked"),
+            colors=self.colors, font_family=self.font_family,
+            shadow_opacity=self.theme.shadow_opacity, quota_style=self.quota_style,
+            card_plan_mode=self.card_plan_mode,
         )
 
     def _on_widget_preferences_changed(self) -> None:
@@ -298,9 +303,7 @@ class MonitorUI:
         if self._closing:
             return
         try:
-            latest_state = None
-            latest_agent = None
-            latest_metered = None
+            latest_state = latest_multi = latest_agent = latest_metered = None
             commands: list[tuple[str, Any]] = []
             while True:
                 try:
@@ -310,7 +313,9 @@ class MonitorUI:
                 if command == "exit":
                     self.shutdown()
                     return
-                if command == "state":
+                if command == "multi_state":
+                    latest_multi = payload
+                elif command == "state":
                     latest_state = payload
                 elif command == "agent":
                     latest_agent = payload
@@ -324,7 +329,14 @@ class MonitorUI:
                     commands.append((command, payload))
                 else:
                     commands.append((command, payload))
-            if latest_state is not None:
+            if latest_multi is not None:
+                try:
+                    self._render_multi_state(latest_multi)
+                    if self._settings_dialog is not None:
+                        self._settings_dialog.update_account_query(latest_multi)
+                except Exception:
+                    logger.exception("Failed to render latest multi-plan state")
+            elif latest_state is not None:
                 try:
                     self._render_state(latest_state)
                     if self._settings_dialog is not None:
@@ -404,7 +416,10 @@ class MonitorUI:
                 self._event_poll_after = self.root.after(100, self._process_events)
 
     def _request_refresh(self) -> None:
-        self.runtime.request_refresh(state=self._state)
+        if callable(getattr(self.monitor, "get_multi_state", None)):
+            self.runtime.request_refresh()
+        else:
+            self.runtime.request_refresh(state=self._state)
 
     def set_view_mode(self, mode: str) -> None:
         prev = self.view_mode
@@ -463,10 +478,34 @@ class MonitorUI:
         if (new_x, new_y) != (x, y):
             window.geometry(f"+{new_x}+{new_y}")
 
-    def _render_state(self, state: MonitorViewState) -> None:
+    def select_plan_target(self, target_id: str, *, switch_overview_to_single: bool = False) -> None:
+        select_plan_target_action(self, target_id, switch_overview_to_single=switch_overview_to_single)
+
+    def cycle_plan_target(self, delta: int) -> None:
+        if (target := next_plan_target_id(self._multi_state, delta)) is not None:
+            self.select_plan_target(target)
+
+    def set_overview_plan_mode(self, mode: str) -> None:
+        set_overview_plan_mode_action(self, mode)
+
+    def set_card_plan_mode(self, mode: str, *, persist: bool = True) -> None:
+        set_card_plan_mode_action(self, mode, persist=persist)
+
+    def _render_multi_state(self, multi: MultiPlanViewState) -> None:
+        self._multi_state = multi
+        self._overview_mode = multi.overview_mode
+        self._render_state(multi.active_state or self._state, multi_state=multi)
+
+    def _render_state(self, state: MonitorViewState, *, multi_state: MultiPlanViewState | None = None) -> None:
+        self._multi_state = (
+            multi_state if multi_state is not None
+            else sync_multi_state_with_single(getattr(self, "_multi_state", None), state)
+        )
         self._state = state
         display = self._display = quota_display(state)
         if self.desktop_widget is not None:
+            if hasattr(self.desktop_widget, "set_multi_plan_state"):
+                self.desktop_widget.set_multi_plan_state(self._multi_state, getattr(self, "card_plan_mode", "single"))
             self.desktop_widget.render(state, display)
         self._update_tray_icon()
         if (
@@ -474,6 +513,8 @@ class MonitorUI:
             and self.history.window is not None
             and (not getattr(self.history, "_embedded", False) or getattr(self, "_active_view", None) == "history")
         ):
+            if hasattr(self.history, "set_multi_state"):
+                self.history.set_multi_state(self._multi_state)
             self.history.render(state)
         self._render_popup()
 
@@ -500,66 +541,46 @@ class MonitorUI:
 
     def open_settings(self, page: str | None = None, *, activate: bool = True) -> None:
         popup = getattr(self, "popup", None)
-        embedded_host = (
-            popup is not None
-            and getattr(self, "_settings_frame", None) is not None
-            and popup.winfo_exists()
-        )
+        embedded_host = popup is not None and getattr(self, "_settings_frame", None) is not None and popup.winfo_exists()
         dialog = self._settings_dialog
         if dialog is not None and dialog.window is not None and dialog.window.winfo_exists():
             if page:
                 dialog.show_page(page)
             if embedded_host:
-                show_window = activate or not popup.winfo_viewable()
-                self._show_main_view("settings", show_window=show_window, activate=activate)
+                self._show_main_view("settings", show_window=(activate or not popup.winfo_viewable()), activate=activate)
             else:
                 dialog.focus()
             if page == "account":
                 dialog.focus_account()
             return
-        self._settings_dialog = None
-        self.settings_window = None
-        self.settings_body = None
+        self._settings_dialog = self.settings_window = self.settings_body = None
         dialog = SettingsDialog(self)
         try:
             if embedded_host:
                 self._fit_popup()
-                window = dialog.open(
-                    page or "account",
-                    container=self._settings_frame,
-                    host_window=self.popup,
-                )
+                window = dialog.open(page or "account", container=self._settings_frame, host_window=self.popup)
             else:
                 window = dialog.open(page or "account")
         except Exception:
             logger.exception("Failed to open settings dialog")
-            if embedded_host:
-                dialog.close(return_to_overview=False)
-            else:
-                dialog.close()
+            dialog.close(return_to_overview=False) if embedded_host else dialog.close()
             raise
-        self._settings_dialog = dialog
-        self.settings_window = window
-        self.settings_body = dialog.body
+        self._settings_dialog, self.settings_window, self.settings_body = dialog, window, dialog.body
         if embedded_host:
-            show_window = activate or not popup.winfo_viewable()
-            self._show_main_view("settings", show_window=show_window, activate=activate)
+            self._show_main_view("settings", show_window=(activate or not popup.winfo_viewable()), activate=activate)
 
     def open_history(self, *, activate: bool = True) -> None:
         popup = getattr(self, "popup", None)
-        embedded_host = (
-            popup is not None
-            and getattr(self, "_history_frame", None) is not None
-            and popup.winfo_exists()
-        )
+        embedded_host = popup is not None and getattr(self, "_history_frame", None) is not None and popup.winfo_exists()
         if self.history is not None and self.history.window is not None and self.history.window.winfo_exists():
             if embedded_host:
                 if getattr(self, "view_mode", "plan") == "metered":
                     self.history.render_metered(self._metered_state)
                 else:
+                    if hasattr(self.history, "set_multi_state"):
+                        self.history.set_multi_state(self._multi_state)
                     self.history.render(self._state)
-                show_window = activate or not popup.winfo_viewable()
-                self._show_main_view("history", show_window=show_window, activate=activate)
+                self._show_main_view("history", show_window=(activate or not popup.winfo_viewable()), activate=activate)
             else:
                 self.history.focus()
             return
@@ -567,17 +588,9 @@ class MonitorUI:
         self.history = window
         if embedded_host:
             self._fit_popup()
-            window.open(
-                self._state,
-                container=self._history_frame,
-                host_window=self.popup,
-                defer_render=True,
-            )
-            show_window = activate or not popup.winfo_viewable()
+            window.open(self._state, container=self._history_frame, host_window=self.popup, defer_render=True)
             self._show_main_view(
-                "history",
-                show_window=show_window,
-                activate=activate,
+                "history", show_window=(activate or not popup.winfo_viewable()), activate=activate,
                 before_flush=lambda: (
                     window.render_metered(self._metered_state)
                     if getattr(self, "view_mode", "plan") == "metered"
@@ -642,6 +655,8 @@ class MonitorUI:
             self.runtime.stop_all()
         else:
             self.monitor.on_state = None
+            if hasattr(self.monitor, "on_multi_state"):
+                self.monitor.on_multi_state = None
             self.monitor.notifier = None
             self.monitor.stop()
             if hasattr(self, "agent_monitor") and self.agent_monitor is not None:

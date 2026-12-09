@@ -33,6 +33,7 @@ from .widgets import (
     _stretch,
     button,
     checkbox,
+    disambiguate_titles,
     end_group,
     form_row,
     group_title,
@@ -113,7 +114,10 @@ class MeteredSettingsController(UiController):
         card_start = group_title(body, "按量 API 账号", T.GUTTER, field_width)
         y = card_start + T.CARD_PAD
         if accounts:
-            titles = [f"{a.label}（{get_metered_provider(a.provider).short_label}）" for a in accounts]
+            titles = disambiguate_titles(
+                [f"{a.label}（{get_metered_provider(a.provider).short_label}）" for a in accounts],
+                [a.account_id for a in accounts],
+            )
             sel_idx = (
                 [a.account_id for a in accounts].index(current_acct.account_id)
                 if current_acct is not None

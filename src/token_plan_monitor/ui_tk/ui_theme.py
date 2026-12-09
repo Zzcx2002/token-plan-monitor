@@ -271,7 +271,7 @@ class ThemeController(UiController):
         )
 
     def _set_theme(self, mode: str, *, persist: bool = False) -> None:
-        preferences = AppearancePreferences(mode, self.quota_style)
+        preferences = AppearancePreferences(mode, self.quota_style, getattr(self, "card_plan_mode", "single"))
         if persist:
             self.storage.save_appearance(preferences)
             if self._settings_dialog is not None:
@@ -280,6 +280,8 @@ class ThemeController(UiController):
         self.theme_mode = mode
         if self._settings_dialog is not None and self._settings_dialog.theme_var is not None:
             self._settings_dialog.theme_var.set(mode)
+        if getattr(self, "theme_button", None) is not None and hasattr(self.theme_button, "set_mode"):
+            self.theme_button.set_mode(self.theme_mode)
         if selected.name == self.theme.name:
             return
         self.theme = selected

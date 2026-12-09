@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import math
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -9,11 +10,13 @@ import requests
 
 from ..core.models import (
     AuthenticationError,
+    ConfigurationError,
     Credentials,
     NetworkError,
     NoActivePlanError,
     ParseError,
     ProviderError,
+    QueryError,
     QuotaWindow,
     Settings,
     TransientProviderError,
@@ -24,6 +27,8 @@ from ..core.models import (
     safe_error,
 )
 from .volcengine_signer import OPENAPI_HOST, sign_request
+
+logger = logging.getLogger(__name__)
 
 AGENT_WINDOWS = (
     ("AFPFiveHour", "five_hour"),
@@ -75,31 +80,106 @@ class VolcengineClient:
         if callable(close):
             close()
 
-    def query(self) -> UsageSnapshot:
+    def _query_agent(self) -> UsageSnapshot | None:
         agent_body = self._call("GetAFPUsage")
         result = _result(agent_body)
         agent_windows = parse_agent_windows(result)
-        if agent_windows:
-            plan_type = result.get("PlanType")
-            suffix = plan_type.strip() if isinstance(plan_type, str) else ""
-            plan_name = f"Agent Plan {suffix}".strip()
-            return UsageSnapshot(
-                plan_type="agent_plan",
-                plan_name=plan_name,
-                queried_at=self.clock(),
-                windows=agent_windows,
-            )
+        if not agent_windows:
+            return None
+        plan_type = result.get("PlanType")
+        suffix = plan_type.strip() if isinstance(plan_type, str) else ""
+        plan_name = f"Agent Plan {suffix}".strip()
+        return UsageSnapshot(
+            plan_type="agent_plan",
+            plan_name=plan_name,
+            queried_at=self.clock(),
+            windows=agent_windows,
+        )
 
+    def _query_coding(self) -> UsageSnapshot | None:
         coding_body = self._call("GetCodingPlanUsage")
         coding_windows = parse_coding_windows(_result(coding_body))
         if not coding_windows:
-            raise NoActivePlanError("未找到有效的 Agent Plan 或 Coding Plan 套餐")
+            return None
         return UsageSnapshot(
             plan_type="coding_plan",
             plan_name="Coding Plan",
             queried_at=self.clock(),
             windows=coding_windows,
         )
+
+    def query(self) -> UsageSnapshot:
+        agent = self._query_agent()
+        if agent is not None:
+            return agent
+        coding = self._query_coding()
+        if coding is None:
+            raise NoActivePlanError("未找到有效的 Agent Plan 或 Coding Plan 套餐")
+        return coding
+
+    def query_all(self, *, plan_scope: str = "all") -> list[UsageSnapshot]:
+        if plan_scope == "agent_plan":
+            agent = self._query_agent()
+            if agent is None:
+                raise NoActivePlanError("未找到有效的 Agent Plan 套餐")
+            return [agent]
+        if plan_scope == "coding_plan":
+            coding = self._query_coding()
+            if coding is None:
+                raise NoActivePlanError("未找到有效的 Coding Plan 套餐")
+            return [coding]
+        if plan_scope != "all":
+            raise ConfigurationError(f"火山方舟不支持套餐范围：{plan_scope}")
+
+        snapshots: list[UsageSnapshot] = []
+        first_error: QueryError | None = None
+        try:
+            agent = self._query_agent()
+            if agent is not None:
+                snapshots.append(agent)
+        except NoActivePlanError:
+            pass
+        except ProviderError as exc:
+            if _is_no_plan_provider_error(exc):
+                first_error = exc
+            else:
+                raise
+        except AuthenticationError as exc:
+            if _is_permission_denied_auth_error(exc):
+                first_error = exc
+            else:
+                raise
+
+        try:
+            coding = self._query_coding()
+            if coding is not None:
+                snapshots.append(coding)
+        except NoActivePlanError:
+            pass
+        except ProviderError as exc:
+            if snapshots:
+                if not _is_no_plan_provider_error(exc):
+                    logger.warning("火山方舟 Coding Plan 查询失败（%s），仅保留已获取套餐", exc.message)
+            elif _is_no_plan_provider_error(exc):
+                if first_error is None:
+                    first_error = exc
+            else:
+                raise
+        except (AuthenticationError, TransientProviderError, NetworkError) as exc:
+            if snapshots:
+                logger.warning("火山方舟 Coding Plan 查询失败（%s），仅保留已获取套餐", exc.message)
+            elif isinstance(exc, AuthenticationError) and isinstance(first_error, AuthenticationError):
+                raise first_error from exc
+            else:
+                raise
+
+        if snapshots:
+            if isinstance(first_error, AuthenticationError):
+                logger.warning("火山方舟 Agent Plan 鉴权受限（%s），仅保留已获取套餐", first_error.message)
+            return snapshots
+        if first_error is not None:
+            raise first_error
+        raise NoActivePlanError("未找到有效的 Agent Plan 或 Coding Plan 套餐")
 
     def _call(self, action: str) -> dict[str, Any]:
         signed = sign_request(
@@ -218,6 +298,24 @@ def parse_coding_windows(result: Any) -> tuple[QuotaWindow, ...]:
     if incomplete and not windows:
         raise ParseError("Coding Plan 已返回用量窗口，但缺少有效的已用百分比")
     return tuple(windows)
+
+
+def _is_no_plan_provider_error(exc: ProviderError) -> bool:
+    text = exc.message.lower()
+    return any(
+        token in text
+        for token in ("404", "notfound", "not found", "invalidaction", "unsupported", "noactive")
+    )
+
+
+def _is_permission_denied_auth_error(exc: AuthenticationError) -> bool:
+    text = exc.message.lower()
+    if any(tok in text for tok in ("signature", "invalidaccesskey", "credential", "expiredtoken", "invalidtoken")):
+        return False
+    return any(
+        tok in text
+        for tok in ("accessdenied", "access denied", "unauthorizedoperation", "forbidden", "nopermission", "permission")
+    )
 
 
 def _result(body: dict[str, Any]) -> Any:

@@ -17,17 +17,22 @@ from ..core.appearance import (
     RING_GAP,
 )
 from ..core.models import CARD_MIN_HEIGHT, CARD_MIN_WIDTH, WINDOW_ORDER, QueryError
-from ..core.presentation import (
-    WINDOW_LABELS,
-    card_shows_updated,
-    card_title,
-    hover_summary,
-    window_label,
-)
+from ..core.presentation import WINDOW_LABELS, card_shows_updated, card_title, window_label
 from . import motion as M
 from . import theme as T
 from .agent_widgets import AgentStripView
 from .card_metered import ensure_metered_card_subviews, layout_metered_card, render_metered_card, sync_card_mode
+from .card_plans import (
+    card_tooltip_text,
+    ensure_plan_card_subviews,
+    hide_plan_card_extras,
+    is_stacked_plan_card_active,
+    layout_card_plan_pager,
+    layout_stacked_card,
+    resolve_card_base_height,
+    stacked_card_min_height,
+    sync_card_plan_mode,
+)
 from .controller_base import UiController
 from .layout import adaptive_ring_card_layout, clamp_card, fit_card_size, lowest_windows
 from .metered_views import SegmentedPillView
@@ -65,6 +70,8 @@ def _capture_cgcolor(effect, color):
 class CardWindowController(UiController):
     @property
     def card_min_height(self):
+        if is_stacked_plan_card_active(self):
+            return stacked_card_min_height(self.multi_state.item_count)
         return RING_CARD_MIN_HEIGHT if self.quota_style == "ring" else CARD_MIN_HEIGHT
 
     def create_card(self):
@@ -134,6 +141,7 @@ class CardWindowController(UiController):
             else:
                 center_view_at_y(self.card_mode_pill, mode_x, header_center_y - 3, mode_w, mode_h)
             title_right = mode_x - 6
+        title_right = layout_card_plan_pager(self, title_right, margin, header_center_y)
         title_w = max(1, title_right - margin)
         if header_center_y is None:
             self.card_title.setFrame_(rect(margin, 11, title_w, title_height))
@@ -141,12 +149,27 @@ class CardWindowController(UiController):
             center_view_at_y(self.card_title, margin, header_center_y, title_w, title_height)
         return show_text, bool(getattr(self, "_card_show_updated", False))
 
+    def _layout_card_agent_strip(self, size, margin: float, strip_y: float) -> None:
+        if not (getattr(self, "_card_show_agents", False) and hasattr(self, "card_agent_strip")):
+            return
+        strip_w = max(1, size.width - 2 * margin)
+        prev_w = self.card_agent_strip.frame().size.width
+        self.card_agent_strip.setFrame_(rect(margin, strip_y, strip_w, 24))
+        if abs(prev_w - strip_w) > 0.5 and getattr(self, "agent_snapshot", None) is not None:
+            self.card_agent_strip.update(
+                self.agent_snapshot, visible=self.card.isVisible(),
+                include_idle=False, animate=False, on_click=self.show_details,
+            )
+
     def layout_card(self):
         if not hasattr(self, "card_refresh_button"):
             return
         size = self.card_view.bounds().size
         if getattr(self, "view_mode", "plan") == "metered":
             self.layout_metered_card(size)
+            return
+        if is_stacked_plan_card_active(self):
+            layout_stacked_card(self, size)
             return
         if self.quota_style == "ring":
             self.layout_ring_card(size)
@@ -181,16 +204,7 @@ class CardWindowController(UiController):
         self.card_empty_slot.setFrame_(rect(margin, slot_top, size.width - 2 * margin, slot_height))
         center_view_at_y(self.card_empty, margin + 8, slot_top + slot_height / 2,
                          max(1, size.width - 2 * (margin + 8)), 20)
-        if show_agents and hasattr(self, "card_agent_strip"):
-            strip_y = size.height - (64 if has_footer else 34)
-            strip_w = max(1, size.width - 2 * margin)
-            prev_w = self.card_agent_strip.frame().size.width
-            self.card_agent_strip.setFrame_(rect(margin, strip_y, strip_w, 24))
-            if abs(prev_w - strip_w) > 0.5 and getattr(self, "agent_snapshot", None) is not None:
-                self.card_agent_strip.update(
-                    self.agent_snapshot, visible=self.card.isVisible(),
-                    include_idle=False, animate=False, on_click=self.show_details,
-                )
+        self._layout_card_agent_strip(size, margin, size.height - (64 if has_footer else 34))
         if show_text:
             button_width = 88
             button_x = size.width - 12 - button_width
@@ -235,16 +249,7 @@ class CardWindowController(UiController):
         self.card_empty_slot.setFrame_(rect(margin, 38, size.width - 2 * margin, max(64, size.height - 38 - empty_bottom)))
         center_view_at_y(self.card_empty, margin + 8, 38 + max(64, size.height - 38 - empty_bottom) / 2,
                          size.width - 2 * (margin + 8), 20)
-        if show_agents and hasattr(self, "card_agent_strip"):
-            strip_y = size.height - (62 if has_footer else 34)
-            strip_w = max(1, size.width - 2 * margin)
-            prev_w = self.card_agent_strip.frame().size.width
-            self.card_agent_strip.setFrame_(rect(margin, strip_y, strip_w, 24))
-            if abs(prev_w - strip_w) > 0.5 and getattr(self, "agent_snapshot", None) is not None:
-                self.card_agent_strip.update(
-                    self.agent_snapshot, visible=self.card.isVisible(),
-                    include_idle=False, animate=False, on_click=self.show_details,
-                )
+        self._layout_card_agent_strip(size, margin, size.height - (62 if has_footer else 34))
         if show_text:
             button_width = 88
             button_x = size.width - margin - button_width
@@ -299,6 +304,8 @@ class CardWindowController(UiController):
         if not had_values:
             self._ensure_card_subviews()
         if self._sync_card_mode(had_values):
+            return
+        if sync_card_plan_mode(self, had_values):
             return
         display = self.display
         use_rings = self.quota_style == "ring"
@@ -404,11 +411,14 @@ class CardWindowController(UiController):
         self.card_mode_pill.setHidden_(True)
         self.card_view.addSubview_(self.card_mode_pill)
         self._ensure_metered_card_subviews()
+        ensure_plan_card_subviews(self)
 
     def _ensure_metered_card_subviews(self):
         ensure_metered_card_subviews(self)
 
     def _sync_card_mode(self, had_values):
+        if getattr(self, "view_mode", "plan") == "metered":
+            hide_plan_card_extras(self)
         return sync_card_mode(self, had_values)
 
     def _render_card_header(self, display, use_rings: bool) -> str:
@@ -509,10 +519,7 @@ class CardWindowController(UiController):
         self.card_refresh_button.setEnabled_(display.action_enabled)
         self.card_refresh_button.setAccessibilityLabel_(display.action)
         self.card_refresh_button.setToolTip_(display.action)
-        self.card_view.setToolTip_(
-            hover_summary(self.state, display, agent_snapshot=getattr(self, "agent_snapshot", None))
-            + "\n拖动移动，边缘或角落调整大小"
-        )
+        self.card_view.setToolTip_(card_tooltip_text(self, display))
         agent_prefs = getattr(self, "agent_preferences", None)
         agent_snap = getattr(self, "agent_snapshot", None)
         show_agents = bool(
@@ -557,6 +564,7 @@ class CardWindowController(UiController):
         revealed = bool(
             getattr(self, "_card_show_text", False)
             or self.state.is_refreshing
+            or (is_stacked_plan_card_active(self) and self.multi_state.is_refreshing)
             or getattr(self, "_card_hovered", False)
             or focused
         )
@@ -581,15 +589,16 @@ class CardWindowController(UiController):
         size = self.card.frame().size
         prev_extra = getattr(self, "_card_agent_extra_height", 0)
         new_extra = 26 if getattr(self, "_card_show_agents", False) else 0
+        base_h, stacked, was_stacked = resolve_card_base_height(self, size.height, prev_extra)
         min_h = self.card_min_height + new_extra
-        desired_h = max(min_h, size.height - prev_extra + new_extra)
+        desired_h = max(min_h, base_h + new_extra)
         width, height = fit_card_size(
             self.preferences.x, self.preferences.y, size.width, desired_h, screens,
             min_height=min_h,
         )
         current = self.card.frame()
         raw_y = self.preferences.y
-        if prev_extra != new_extra and current.size.height > 0:
+        if (prev_extra != new_extra or stacked != was_stacked) and current.size.height > 0:
             raw_y = round(F.NSMaxY(current) - height)
         x, y = clamp_card(self.preferences.x, raw_y, width, height, screens)
         target = rect(x, y, width, height)
@@ -605,7 +614,8 @@ class CardWindowController(UiController):
         else:
             self.card.setFrame_display_(target, True)
         self._card_agent_extra_height = new_extra
-        if new_extra == 0:
+        self._card_was_stacked = stacked
+        if new_extra == 0 and not stacked:
             self.preferences = replace(self.preferences, x=x, y=y, width=width, height=height)
         else:
             self.preferences = replace(self.preferences, x=x, y=y, width=width)

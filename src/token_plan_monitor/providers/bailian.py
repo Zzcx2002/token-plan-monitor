@@ -8,6 +8,7 @@ gateway. Protocol behavior is adapted from modelstudioai/cli (Apache-2.0).
 from __future__ import annotations
 
 import json
+import logging
 import math
 import re
 from collections.abc import Callable
@@ -19,6 +20,7 @@ import requests
 
 from ..core.models import (
     AuthenticationError,
+    ConfigurationError,
     Credentials,
     NetworkError,
     NoActivePlanError,
@@ -44,6 +46,8 @@ from .aliyun_signer import (
     model_studio_host,
     sign_request,
 )
+
+logger = logging.getLogger(__name__)
 
 TOKEN_PLAN_USAGE_API = "zeldaHttp.apikeyMgr./tokenplan/personal/api/v2/usage"
 # The usage endpoint only reports ratios; the subscribed tier (specCode, e.g.
@@ -125,32 +129,34 @@ class BailianClient:
         if callable(close):
             close()
 
-    def query(self) -> UsageSnapshot:
+    def _query_token_plan(self) -> UsageSnapshot | None:
         token_plan = parse_token_plan_windows(
             self._console_call(TOKEN_PLAN_USAGE_API, {})
         )
-        if token_plan:
-            # The tier is decoration: a failing subscription endpoint must not
-            # fail the quota query, so degrade to the family name alone.
-            try:
-                suffix = token_plan_spec_suffix(
-                    self._console_call(TOKEN_PLAN_SUBSCRIPTION_API, {})
-                )
-            except QueryError:
-                suffix = ""
-            return UsageSnapshot(
-                plan_type="token_plan",
-                plan_name=f"Token Plan 个人版{suffix}",
-                queried_at=self.clock(),
-                windows=token_plan,
+        if not token_plan:
+            return None
+        # The tier is decoration: a failing subscription endpoint must not
+        # fail the quota query, so degrade to the family name alone.
+        try:
+            suffix = token_plan_spec_suffix(
+                self._console_call(TOKEN_PLAN_SUBSCRIPTION_API, {})
             )
+        except QueryError:
+            suffix = ""
+        return UsageSnapshot(
+            plan_type="token_plan",
+            plan_name=f"Token Plan 个人版{suffix}",
+            queried_at=self.clock(),
+            windows=token_plan,
+        )
 
+    def _query_coding_plan(self) -> UsageSnapshot | None:
         instance = valid_coding_plan_instance(
             self._console_call(CODING_PLAN_USAGE_API, _coding_plan_request())
         )
         coding_windows = parse_coding_plan_windows(instance) if instance else ()
         if not coding_windows:
-            raise NoActivePlanError("未找到有效的百炼 Token Plan 或 Coding Plan 订阅")
+            return None
         instance_type = instance.get("instanceType") if instance else None
         suffix = instance_type.strip() if isinstance(instance_type, str) else ""
         return UsageSnapshot(
@@ -159,6 +165,79 @@ class BailianClient:
             queried_at=self.clock(),
             windows=coding_windows,
         )
+
+    def query(self) -> UsageSnapshot:
+        token_plan = self._query_token_plan()
+        if token_plan is not None:
+            return token_plan
+        coding_plan = self._query_coding_plan()
+        if coding_plan is None:
+            raise NoActivePlanError("未找到有效的百炼 Token Plan 或 Coding Plan 订阅")
+        return coding_plan
+
+    def query_all(self, *, plan_scope: str = "all") -> list[UsageSnapshot]:
+        if plan_scope == "token_plan":
+            snap = self._query_token_plan()
+            if snap is None:
+                raise NoActivePlanError("未找到有效的百炼 Token Plan 订阅")
+            return [snap]
+        if plan_scope == "coding_plan":
+            snap = self._query_coding_plan()
+            if snap is None:
+                raise NoActivePlanError("未找到有效的百炼 Coding Plan 订阅")
+            return [snap]
+        if plan_scope != "all":
+            raise ConfigurationError(f"阿里云百炼不支持套餐范围：{plan_scope}")
+
+        snapshots: list[UsageSnapshot] = []
+        first_error: QueryError | None = None
+        try:
+            token_snap = self._query_token_plan()
+            if token_snap is not None:
+                snapshots.append(token_snap)
+        except NoActivePlanError:
+            pass
+        except ProviderError as exc:
+            if _is_no_plan_provider_error(exc):
+                first_error = exc
+            else:
+                raise
+        except AuthenticationError as exc:
+            if _is_permission_denied_auth_error(exc):
+                first_error = exc
+            else:
+                raise
+
+        try:
+            coding_snap = self._query_coding_plan()
+            if coding_snap is not None:
+                snapshots.append(coding_snap)
+        except NoActivePlanError:
+            pass
+        except ProviderError as exc:
+            if snapshots:
+                if not _is_no_plan_provider_error(exc):
+                    logger.warning("阿里云百炼 Coding Plan 查询失败（%s），仅保留已获取套餐", exc.message)
+            elif _is_no_plan_provider_error(exc):
+                if first_error is None:
+                    first_error = exc
+            else:
+                raise
+        except (AuthenticationError, TransientProviderError, NetworkError) as exc:
+            if snapshots:
+                logger.warning("阿里云百炼 Coding Plan 查询失败（%s），仅保留已获取套餐", exc.message)
+            elif isinstance(exc, AuthenticationError) and isinstance(first_error, AuthenticationError):
+                raise first_error from exc
+            else:
+                raise
+
+        if snapshots:
+            if isinstance(first_error, AuthenticationError):
+                logger.warning("阿里云百炼 Token Plan 鉴权受限（%s），仅保留已获取套餐", first_error.message)
+            return snapshots
+        if first_error is not None:
+            raise first_error
+        raise NoActivePlanError("未找到有效的百炼 Token Plan 或 Coding Plan 订阅")
 
     # ------------------------------------------------------------------
     # Transport
@@ -417,6 +496,24 @@ def parse_coding_plan_windows(instance: Any) -> tuple[QuotaWindow, ...]:
 # ----------------------------------------------------------------------
 # Helpers
 # ----------------------------------------------------------------------
+
+
+def _is_no_plan_provider_error(exc: ProviderError) -> bool:
+    text = exc.message.lower()
+    return any(
+        token in text
+        for token in ("404", "notfound", "not found", "unsupported", "nosubscription", "noactive")
+    )
+
+
+def _is_permission_denied_auth_error(exc: AuthenticationError) -> bool:
+    text = exc.message.lower()
+    if any(tok in text for tok in ("signature", "invalidaccesskey", "credential", "expiredtoken", "invalidtoken")):
+        return False
+    return any(
+        tok in text
+        for tok in ("accessdenied", "access denied", "unauthorizedoperation", "forbidden", "nopermission", "permission")
+    )
 
 
 def _coding_plan_request() -> dict[str, Any]:

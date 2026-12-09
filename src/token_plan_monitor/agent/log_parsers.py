@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import re
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -100,6 +102,8 @@ class _SessionLineage:
     subagent_id: str | None = None
     subagent_type: str = ""
     canonical_session_id: str | None = None
+    has_explicit_user: bool = False
+    explicit_parent: bool = False
 
 
 def extract_claude_tail_lineage(records: list[dict[str, Any]]) -> tuple[bool, str | None, str | None]:
@@ -357,29 +361,67 @@ def parse_codex_head_meta(records: list[dict[str, Any]], fallback_stem: str) -> 
     return _SessionLineage()
 
 
+_GENERIC_CHAT_ROLES = frozenset(("user", "assistant", "system", "tool", "model", "developer"))
+_AGY_SYSTEM_SENDER_RE = re.compile(
+    r"(?m)^\s*\[Message\]\s+timestamp=[^\n]*\bsender=([A-Za-z0-9_-]{8,64})\b"
+)
+_AGY_CREATED_SUBAGENT_HEADER_RE = re.compile(
+    r"^(?:\s*(?:Created|Completed)\s+At:[^\n]*\n)*\s*Created the following subagent:"
+)
+_AGY_CREATED_SUBAGENT_RE = re.compile(
+    r'Created the following subagent:[\s\S]{0,1024}?"conversation(?:Id|_id)"\s*:\s*"([A-Za-z0-9._-]{4,64})"'
+)
+_AGY_CONV_ID_RE = re.compile(r"[A-Za-z0-9._-]{4,64}")
+
+
 def parse_antigravity_head_meta(records: list[dict[str, Any]], conv_id: str) -> _SessionLineage:
     is_sub = False
     parent_sid: str | None = None
+    explicit_parent = False
     sub_type = ""
+    has_explicit_user = any(
+        str(obj.get("type") or "").strip() == "USER_INPUT"
+        and str(obj.get("source") or "").strip().upper() == "USER_EXPLICIT"
+        for obj in records
+    )
+    msg_sender: str | None = None
     for obj in records[:8]:
         for pkey in ("parent_conversation_id", "parent_session_id", "parentConversationId"):
             val = obj.get(pkey)
             if isinstance(val, str) and val.strip():
                 parent_sid = sanitize_detail(val, max_length=64) or None
                 is_sub = True
+                explicit_parent = True
         for tkey in ("subagent_type", "subagentType", "role"):
             val = obj.get(tkey)
             if isinstance(val, str) and val.strip():
+                if tkey == "role" and (val.strip().lower() in _GENERIC_CHAT_ROLES or sub_type):
+                    continue
                 sub_type = sanitize_detail(val, max_length=28)
-        if str(obj.get("type") or "").strip() == "USER_INPUT":
-            src = str(obj.get("source") or "").strip().upper()
-            if src and src != "USER_EXPLICIT" and any(k in src for k in ("SUBAGENT", "AGENT", "DELEGAT")):
+        rec_type = str(obj.get("type") or "").strip()
+        src = str(obj.get("source") or "").strip().upper()
+        if rec_type == "USER_INPUT":
+            if src != "USER_EXPLICIT" and src and any(k in src for k in ("SUBAGENT", "AGENT", "DELEGAT")):
                 is_sub = True
+        if msg_sender is None and (rec_type == "SYSTEM_MESSAGE" or src in ("SYSTEM", "SYSTEM_SDK")):
+            content = obj.get("content")
+            if isinstance(content, str):
+                match = _AGY_SYSTEM_SENDER_RE.search(content)
+                if match:
+                    cand_sender = sanitize_detail(match.group(1), max_length=64) or None
+                    if cand_sender and cand_sender != conv_id:
+                        msg_sender = cand_sender
+    if not has_explicit_user and msg_sender:
+        is_sub = True
+        if not parent_sid:
+            parent_sid = msg_sender
     return _SessionLineage(
         is_subagent=is_sub,
         parent_session_id=parent_sid,
         subagent_id=conv_id if is_sub else None,
         subagent_type=sub_type,
+        has_explicit_user=has_explicit_user,
+        explicit_parent=explicit_parent,
     )
 
 
@@ -397,19 +439,49 @@ def _unquote_json_str(value: Any) -> str:
     return sanitize_detail(text, max_length=28)
 
 
-def parse_antigravity_invocations(
+def _extract_created_subagent(raw_text: str) -> tuple[str, str]:
+    header_match = _AGY_CREATED_SUBAGENT_HEADER_RE.match(raw_text)
+    if header_match is None:
+        return "", ""
+    after = raw_text[header_match.end():]
+    sub_conv = ""
+    json_role = ""
+    brace = after.find("{")
+    if 0 <= brace <= 64:
+        try:
+            payload, _ = json.JSONDecoder().raw_decode(after, brace)
+        except ValueError:
+            payload = None
+        if isinstance(payload, dict):
+            raw_cid = payload.get("conversationId") or payload.get("conversation_id")
+            if isinstance(raw_cid, str) and _AGY_CONV_ID_RE.fullmatch(raw_cid.strip()):
+                sub_conv = sanitize_detail(raw_cid, max_length=64)
+            raw_role = payload.get("role") or payload.get("Role")
+            if isinstance(raw_role, str) and raw_role.strip().lower() not in _GENERIC_CHAT_ROLES:
+                json_role = sanitize_detail(raw_role, max_length=28)
+    if not sub_conv:
+        match = _AGY_CREATED_SUBAGENT_RE.search(raw_text, max(0, header_match.end() - 32))
+        if match:
+            sub_conv = sanitize_detail(match.group(1), max_length=64)
+    return sub_conv, json_role
+
+
+def parse_antigravity_subagent_links(
     raw_tail: bytes,
     *,
     skip_first_partial: bool,
-) -> tuple[tuple[int, str], ...]:
+) -> tuple[tuple[tuple[int, str], ...], dict[str, str]]:
     invocations: list[tuple[int, str]] = []
+    explicit_links: dict[str, str] = {}
     if not raw_tail:
-        return ()
+        return (), {}
     offset = 0
     lines = raw_tail.splitlines(keepends=True)
     if skip_first_partial and len(lines) > 1:
         offset += len(lines[0])
         lines = lines[1:]
+    pending_roles: deque[tuple[str | None, str]] = deque()
+    pending_by_id: dict[str, str] = {}
     for raw_line in lines:
         line_end = offset + len(raw_line)
         stripped = raw_line.strip()
@@ -420,13 +492,67 @@ def parse_antigravity_invocations(
             obj = json.loads(stripped.decode("utf-8", errors="replace"))
         except (ValueError, UnicodeError):
             continue
-        if not isinstance(obj, dict) or str(obj.get("type") or "").strip() != "PLANNER_RESPONSE":
+        if not isinstance(obj, dict):
             continue
-        for tc in (obj.get("tool_calls") or obj.get("toolCalls") or ()):
-            if isinstance(tc, dict) and tc.get("name") == "invoke_subagent":
-                args = tc.get("args")
-                role_hint = ""
-                if isinstance(args, dict):
-                    role_hint = _unquote_json_str(args.get("Role")) or _unquote_json_str(args.get("TypeName"))
-                invocations.append((line_end, role_hint))
-    return tuple(invocations)
+        rec_type = str(obj.get("type") or "").strip()
+        if rec_type == "PLANNER_RESPONSE":
+            turn_invocations: list[tuple[str | None, str]] = []
+            for tc in (obj.get("tool_calls") or obj.get("toolCalls") or ()):
+                if isinstance(tc, dict) and tc.get("name") == "invoke_subagent":
+                    args = tc.get("args")
+                    if isinstance(args, str):
+                        try:
+                            args = json.loads(args)
+                        except ValueError:
+                            args = None
+                    role_hint = ""
+                    if isinstance(args, dict):
+                        role_hint = _unquote_json_str(args.get("Role")) or _unquote_json_str(args.get("TypeName"))
+                    raw_tc_id = tc.get("id") or tc.get("tool_call_id") or tc.get("toolCallId")
+                    tc_id = raw_tc_id.strip() if isinstance(raw_tc_id, str) and raw_tc_id.strip() else None
+                    invocations.append((line_end, role_hint))
+                    turn_invocations.append((tc_id, role_hint))
+            if turn_invocations:
+                pending_roles.extend(turn_invocations)
+                for tc_id, role_hint in turn_invocations:
+                    if tc_id:
+                        pending_by_id[tc_id] = role_hint
+        elif rec_type == "USER_INPUT":
+            pending_roles.clear()
+            pending_by_id.clear()
+        elif rec_type == "GENERIC":
+            raw_text = obj.get("content") if isinstance(obj.get("content"), str) else obj.get("text")
+            if isinstance(raw_text, str):
+                sub_conv, json_role = _extract_created_subagent(raw_text)
+                if sub_conv:
+                    raw_res_id = obj.get("tool_call_id") or obj.get("toolCallId") or obj.get("call_id") or obj.get("id")
+                    res_id = raw_res_id.strip() if isinstance(raw_res_id, str) and raw_res_id.strip() else None
+                    role_hint = ""
+                    if res_id and res_id in pending_by_id:
+                        role_hint = pending_by_id.pop(res_id) or json_role
+                        for idx, (cid, _) in enumerate(pending_roles):
+                            if cid == res_id:
+                                del pending_roles[idx]
+                                break
+                    elif json_role:
+                        role_hint = json_role
+                        for idx, (cid, pr) in enumerate(pending_roles):
+                            if pr == json_role:
+                                del pending_roles[idx]
+                                if cid:
+                                    pending_by_id.pop(cid, None)
+                                break
+                    elif pending_roles:
+                        cid, role_hint = pending_roles.popleft()
+                        if cid:
+                            pending_by_id.pop(cid, None)
+                    explicit_links[sub_conv] = role_hint or explicit_links.get(sub_conv, "")
+    return tuple(invocations), explicit_links
+
+
+def parse_antigravity_invocations(
+    raw_tail: bytes,
+    *,
+    skip_first_partial: bool,
+) -> tuple[tuple[int, str], ...]:
+    return parse_antigravity_subagent_links(raw_tail, skip_first_partial=skip_first_partial)[0]

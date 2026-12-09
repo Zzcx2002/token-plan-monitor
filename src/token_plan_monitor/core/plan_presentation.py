@@ -1,0 +1,188 @@
+"""Shared multi-plan presentation helpers for Windows and macOS surfaces."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
+
+from ..agent.presentation import agent_hover_line, agent_menu_lines
+from .models import (
+    PROVIDER_ANTIGRAVITY,
+    PROVIDER_BAILIAN,
+    PROVIDER_VOLCENGINE,
+    MonitorViewState,
+)
+from .plan_profiles import MultiPlanViewState
+from .presentation import (
+    PLAN_LABELS,
+    card_title,
+    display_remaining,
+    hover_summary,
+    menu_lines,
+    quota_display,
+    window_label,
+)
+
+_SHORT_PROVIDER_PREFIX = {
+    PROVIDER_VOLCENGINE: "方舟",
+    PROVIDER_BAILIAN: "百炼",
+    PROVIDER_ANTIGRAVITY: "",
+}
+
+
+@dataclass(frozen=True)
+class PlanSummaryRow:
+    """Compact cross-platform summary row for one monitored plan target."""
+
+    target_id: str
+    account_id: str
+    provider: str
+    plan_type: str
+    title: str
+    short_label: str
+    status: str
+    tone: str
+    lowest_remaining: float | None
+    lowest_text: str
+    readings_summary: str
+    is_active: bool
+    is_refreshing: bool
+
+
+def plan_display_title(state: MonitorViewState, *, compact: bool = False) -> str:
+    """Return full or compact display title for a monitored plan target."""
+    if not compact:
+        return card_title(state)
+    plan_key = state.snapshot.plan_type if state.snapshot else (state.plan_type_filter or "")
+    plan_part = PLAN_LABELS.get(plan_key, plan_key) if plan_key else ""
+    label = (state.account_label or "").strip()
+    if label:
+        if plan_part and plan_part.casefold() not in label.casefold():
+            return f"{label} · {plan_part}"
+        return label
+    if plan_part:
+        prefix = _SHORT_PROVIDER_PREFIX.get(state.provider, state.provider_label)
+        return f"{prefix} {plan_part}".strip() if prefix else plan_part
+    return state.provider_label
+
+
+def plan_short_label(state: MonitorViewState) -> str:
+    """Short pill/tab label for multi-plan switchers."""
+    return plan_display_title(state, compact=True)
+
+
+def multi_plan_summary_rows(
+    multi: MultiPlanViewState, now: datetime | None = None
+) -> tuple[PlanSummaryRow, ...]:
+    """Build ordered summary rows for all targets in ``multi``."""
+    now = now or datetime.now(UTC)
+    active_state = multi.active_state
+    active_id = active_state.target_id if active_state is not None else multi.active_target_id
+    rows: list[PlanSummaryRow] = []
+    for item in multi.items:
+        display = quota_display(item, now=now)
+        lowest_reading = (
+            min(display.readings, key=lambda row: row.window.remaining_percent)
+            if display.readings
+            else None
+        )
+        lowest_remaining = (
+            display_remaining(lowest_reading.window) if lowest_reading is not None else None
+        )
+        lowest_text = (
+            f"{window_label(lowest_reading)} {lowest_reading.value}"
+            if lowest_reading is not None
+            else display.status
+        )
+        readings_summary = (
+            " · ".join(f"{window_label(row)} {row.value}" for row in display.readings)
+            if display.readings
+            else display.status
+        )
+        plan_type = item.snapshot.plan_type if item.snapshot else (item.plan_type_filter or "")
+        rows.append(
+            PlanSummaryRow(
+                target_id=item.target_id,
+                account_id=item.account_id,
+                provider=item.provider,
+                plan_type=plan_type,
+                title=plan_display_title(item, compact=False),
+                short_label=plan_short_label(item),
+                status=display.status,
+                tone=display.tone,
+                lowest_remaining=lowest_remaining,
+                lowest_text=lowest_text,
+                readings_summary=readings_summary,
+                is_active=(item.target_id == active_id),
+                is_refreshing=item.is_refreshing,
+            )
+        )
+    return tuple(rows)
+
+
+def multi_plan_hover_summary(
+    multi: MultiPlanViewState,
+    now: datetime | None = None,
+    *,
+    agent_snapshot: Any = None,
+) -> str:
+    """Concise multi-plan tooltip / hover text; delegates single-target states directly."""
+    now = now or datetime.now(UTC)
+    if len(multi.items) <= 1:
+        active = multi.active_state
+        if active is not None:
+            return hover_summary(active, quota_display(active, now=now), agent_snapshot=agent_snapshot)
+        return "尚未连接"
+    rows = multi_plan_summary_rows(multi, now=now)
+    lines = [f"已监控 {len(rows)} 个套餐"]
+    for row in rows[:4]:
+        lines.append(f"{row.short_label} · {row.lowest_text}")
+    if len(rows) > 4:
+        lines.append(f"…另 {len(rows) - 4} 个套餐")
+    agent_line = agent_hover_line(agent_snapshot)
+    if agent_line:
+        lines.append(agent_line)
+    return "\n".join(lines)
+
+
+def multi_plan_menu_lines(
+    multi: MultiPlanViewState,
+    now: datetime | None = None,
+    *,
+    agent_snapshot: Any = None,
+) -> list[str]:
+    """Tray/context-menu summary lines across all monitored plan targets."""
+    now = now or datetime.now(UTC)
+    if len(multi.items) <= 1:
+        active = multi.active_state
+        if active is not None:
+            return list(menu_lines(active, agent_snapshot=agent_snapshot))
+        return ["状态：尚未连接"]
+    rows = multi_plan_summary_rows(multi, now=now)
+    lines = [
+        f"{'● ' if row.is_active else ''}{row.title}：{row.readings_summary}"
+        for row in rows
+    ]
+    lines.extend(agent_menu_lines(agent_snapshot))
+    return lines
+
+
+def aggregate_tray_tone(
+    multi: MultiPlanViewState, now: datetime | None = None
+) -> str:
+    """Aggregate tray tone across all targets by severity: error > warning > ok > unconfigured."""
+    now = now or datetime.now(UTC)
+    if not multi.items:
+        return "unconfigured"
+    if len(multi.items) == 1:
+        return quota_display(multi.items[0], now=now).tone
+    tones = [quota_display(item, now=now).tone for item in multi.items]
+    configured_tones = [tone for tone in tones if tone != "unconfigured"]
+    if not configured_tones:
+        return "unconfigured"
+    if "error" in configured_tones:
+        return "error"
+    if "warning" in configured_tones:
+        return "warning"
+    return "ok"

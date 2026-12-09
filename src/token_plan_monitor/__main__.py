@@ -158,11 +158,16 @@ def _run_windows_self_check() -> int:
         import requests  # noqa: F401
 
         import token_plan_monitor.agent.monitor  # noqa: F401
+        import token_plan_monitor.core.plan_monitor_helper  # noqa: F401
+        import token_plan_monitor.core.plan_presentation  # noqa: F401
+        import token_plan_monitor.core.plan_profiles  # noqa: F401
         import token_plan_monitor.metered.monitor  # noqa: F401
         import token_plan_monitor.metered.proxy  # noqa: F401
         import token_plan_monitor.ui_tk.metered_views  # noqa: F401
+        import token_plan_monitor.ui_tk.popup_plans  # noqa: F401
+        import token_plan_monitor.ui_tk.quota_card_plans  # noqa: F401
         check("imports: pystray._win32, keyring Windows backend, tkinter, "
-              "Pillow, requests, certifi, metered/agent modules")
+              "Pillow, requests, certifi, multi-plan/metered/agent modules")
         active_backend = keyring.get_keyring()
         if not isinstance(active_backend, windows_keyring.WinVaultKeyring):
             raise AssertionError(

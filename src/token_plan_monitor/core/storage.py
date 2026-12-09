@@ -7,7 +7,7 @@ import os
 import sys
 import tempfile
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
@@ -43,6 +43,7 @@ from .models import (
     validate_region,
 )
 from .paths import data_directory
+from .plan_profiles import default_account_id, validate_account_id
 
 logger = logging.getLogger(__name__)
 
@@ -214,6 +215,61 @@ class Storage(MeteredStorageMixin):
                 "schema_version": SCHEMA_VERSION, "source": asdict(source), "snapshot": snapshot.to_dict(),
             }, commit=commit)
 
+    def _decode_plan_snapshots(self, value: Any, source: QuotaSource) -> dict[str, UsageSnapshot]:
+        if not isinstance(value, dict) or value.get("schema_version") != SCHEMA_VERSION or value.get("source") != asdict(source):
+            return {}
+        try:
+            raw_map = value.get("snapshots")
+            if isinstance(raw_map, dict) and raw_map:
+                result: dict[str, UsageSnapshot] = {}
+                for item in raw_map.values():
+                    try:
+                        snap = UsageSnapshot.from_dict(item)
+                        result[snap.plan_type] = snap
+                    except (KeyError, TypeError, ValueError):
+                        continue
+                if result:
+                    return result
+            legacy = value.get("snapshot")
+            if legacy is not None:
+                snap = UsageSnapshot.from_dict(legacy)
+                return {snap.plan_type: snap}
+        except (KeyError, TypeError, ValueError):
+            pass
+        return {}
+
+    def load_plan_snapshots(self, source: QuotaSource) -> dict[str, UsageSnapshot]:
+        with self._io_lock:
+            return self._decode_plan_snapshots(self._read_json(self.snapshot_path(source)), source)
+
+    def save_plan_snapshots(
+        self,
+        snapshots: Sequence[UsageSnapshot],
+        source: QuotaSource,
+        *,
+        commit=atomic_replace,
+        merge: bool = False,
+    ) -> None:
+        items = list(snapshots)
+        if not items:
+            return
+        path = self.snapshot_path(source)
+        with self._io_lock:
+            merged = self._decode_plan_snapshots(self._read_json(path), source) if merge else {}
+            for snap in items:
+                merged[snap.plan_type] = snap
+            primary = next(iter(merged.values()))
+            self._write_json(
+                path,
+                {
+                    "schema_version": SCHEMA_VERSION,
+                    "source": asdict(source),
+                    "snapshot": primary.to_dict(),
+                    "snapshots": {plan: snap.to_dict() for plan, snap in merged.items()},
+                },
+                commit=commit,
+            )
+
     def clear_snapshot(self, source: QuotaSource) -> None:
         with self._io_lock:
             try:
@@ -278,7 +334,11 @@ class Storage(MeteredStorageMixin):
             try:
                 entries = self._read_history(path)
                 last = next(
-                    (item for item in reversed(entries) if item.account == entry.account),
+                    (
+                        item
+                        for item in reversed(entries)
+                        if item.account == entry.account and item.plan_type == entry.plan_type
+                    ),
                     None,
                 )
                 if should_append(last, entry):
@@ -367,9 +427,45 @@ class Storage(MeteredStorageMixin):
         except OSError as exc:
             raise CacheError(f"无法写入用量历史：{path.name}") from exc
 
-    def load_credentials(self, provider: str = DEFAULT_PROVIDER) -> Credentials | None:
-        if get_provider(provider).auth_mode == "local_ls":
+    @staticmethod
+    def _safe_plan_account_id(account_id: str) -> str:
+        try:
+            return validate_account_id(account_id)
+        except ValueError as exc:
+            raise ConfigurationError(str(exc)) from exc
+
+    def _load_scoped_credentials(self, safe_id: str) -> Credentials | None:
+        try:
+            if sys.platform == "darwin":
+                pair = self._keyring.get_password(KEYRING_SERVICE, f"plan:{safe_id}:credentials")
+                if pair is None:
+                    return None
+                record = json.loads(pair)
+                return Credentials(record["ak"], record["sk"])
+            ak = self._keyring.get_password(KEYRING_SERVICE, f"plan:{safe_id}:ak")
+            sk = self._keyring.get_password(KEYRING_SERVICE, f"plan:{safe_id}:sk")
+        except Exception as exc:
+            raise ConfigurationError(f"无法读取{self.credential_store_name}") from exc
+        if not ak or not sk:
             return None
+        return Credentials(access_key_id=ak, secret_access_key=sk)
+
+    def _save_scoped_credentials(self, credentials: Credentials, safe_id: str) -> None:
+        try:
+            if sys.platform == "darwin":
+                pair = json.dumps({"ak": credentials.access_key_id, "sk": credentials.secret_access_key})
+                self._keyring.set_password(KEYRING_SERVICE, f"plan:{safe_id}:credentials", pair)
+                return
+            self._keyring.set_password(
+                KEYRING_SERVICE, f"plan:{safe_id}:sk", credentials.secret_access_key
+            )
+            self._keyring.set_password(
+                KEYRING_SERVICE, f"plan:{safe_id}:ak", credentials.access_key_id
+            )
+        except Exception as exc:
+            raise ConfigurationError(f"无法保存到{self.credential_store_name}") from exc
+
+    def _load_legacy_credentials(self, provider: str) -> Credentials | None:
         ak_name, sk_name = self._credential_entries(provider)
         try:
             if sys.platform == "darwin":
@@ -385,12 +481,7 @@ class Storage(MeteredStorageMixin):
             return None
         return Credentials(access_key_id=ak, secret_access_key=sk)
 
-    def save_credentials(
-        self, credentials: Credentials | None, provider: str = DEFAULT_PROVIDER
-    ) -> None:
-        """Commit a macOS pair as one vault item, with read-only legacy fallback."""
-        if get_provider(provider).auth_mode == "local_ls" or credentials is None:
-            return
+    def _save_legacy_credentials(self, credentials: Credentials, provider: str) -> None:
         ak_name, sk_name = self._credential_entries(provider)
         try:
             if sys.platform == "darwin":
@@ -405,6 +496,80 @@ class Storage(MeteredStorageMixin):
             self._keyring.set_password(KEYRING_SERVICE, ak_name, credentials.access_key_id)
         except Exception as exc:
             raise ConfigurationError(f"无法保存到{self.credential_store_name}") from exc
+
+    def load_credentials(
+        self, provider: str = DEFAULT_PROVIDER, *, account_id: str | None = None
+    ) -> Credentials | None:
+        if get_provider(provider).auth_mode == "local_ls":
+            return None
+        if account_id is not None:
+            safe_id = self._safe_plan_account_id(account_id)
+            scoped = self._load_scoped_credentials(safe_id)
+            if scoped is not None:
+                return scoped
+            if safe_id != default_account_id(provider):
+                return None
+        return self._load_legacy_credentials(provider)
+
+    def save_credentials(
+        self,
+        credentials: Credentials | None,
+        provider: str = DEFAULT_PROVIDER,
+        *,
+        account_id: str | None = None,
+    ) -> None:
+        """Commit a macOS pair as one vault item, with read-only legacy fallback."""
+        if get_provider(provider).auth_mode == "local_ls" or credentials is None:
+            return
+        if account_id is not None:
+            safe_id = self._safe_plan_account_id(account_id)
+            self._save_scoped_credentials(credentials, safe_id)
+            if safe_id == default_account_id(provider):
+                self._save_legacy_credentials(credentials, provider)
+            return
+        self._save_legacy_credentials(credentials, provider)
+        default_id = default_account_id(provider)
+        try:
+            has_scoped = self._load_scoped_credentials(default_id) is not None
+        except ConfigurationError:
+            has_scoped = False
+        if has_scoped:
+            self._save_scoped_credentials(credentials, default_id)
+
+    def delete_credentials(
+        self,
+        provider: str,
+        *,
+        account_id: str,
+        include_legacy: bool = False,
+        include_scoped: bool = True,
+    ) -> None:
+        get_provider(provider)
+        safe_id = self._safe_plan_account_id(account_id)
+        deleter = getattr(self._keyring, "delete_password", None)
+        if not callable(deleter):
+            return
+        usernames: list[str] = (
+            [f"plan:{safe_id}:credentials", f"plan:{safe_id}:ak", f"plan:{safe_id}:sk"]
+            if include_scoped
+            else []
+        )
+        if include_legacy and safe_id == default_account_id(provider):
+            ak_name, sk_name = self._credential_entries(provider)
+            if ak_name or sk_name:
+                usernames.append(f"{provider}_credentials")
+            if ak_name:
+                usernames.append(ak_name)
+            if sk_name:
+                usernames.append(sk_name)
+        delete_err = getattr(getattr(keyring, "errors", None), "PasswordDeleteError", None)
+        for username in usernames:
+            try:
+                deleter(KEYRING_SERVICE, username)
+            except Exception as exc:
+                if (delete_err is not None and isinstance(exc, delete_err)) or type(exc).__name__ == "PasswordDeleteError":
+                    continue
+                logger.warning("Failed to delete credential entry %s (%s)", username, type(exc).__name__)
 
     @staticmethod
     def _credential_entries(provider: str) -> tuple[str, str]:

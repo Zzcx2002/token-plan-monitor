@@ -21,6 +21,7 @@ from typing import Any
 
 from ..core.models import (
     AuthenticationError,
+    ConfigurationError,
     Credentials,
     NetworkError,
     ParseError,
@@ -178,6 +179,11 @@ class AntigravityClient:
             if snapshot is not None:
                 return snapshot, status, saw_valid_json
         return None, last_status, saw_valid_json
+
+    def query_all(self, *, plan_scope: str = "all") -> list[UsageSnapshot]:
+        if plan_scope not in ("all", "antigravity_plan"):
+            raise ConfigurationError(f"Antigravity 不支持套餐范围：{plan_scope}")
+        return [self.query()]
 
     def query(self) -> UsageSnapshot:
         auth_failed = False

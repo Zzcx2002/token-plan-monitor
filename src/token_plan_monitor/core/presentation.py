@@ -232,17 +232,17 @@ def lowest_windows(state: MonitorViewState) -> frozenset[str]:
 
 
 def card_title(state: MonitorViewState) -> str:
-    """Desktop-card title: provider plus the active plan/tier when known.
-
-    Shared by the desktop cards on both platforms. Before the first
-    successful query (no snapshot) the card names the provider alone;
-    legacy cached snapshots may lack plan_name, so fall back to PLAN_LABELS.
-    """
+    """Desktop-card title: account label or provider plus active plan/tier when known."""
+    account_label = (state.account_label or "").strip()
     if state.snapshot is None:
-        return state.provider_label
+        return account_label or state.provider_label
     plan = state.snapshot.plan_name or PLAN_LABELS.get(
         state.snapshot.plan_type, state.snapshot.plan_type
     )
+    if account_label:
+        if plan.casefold() in account_label.casefold():
+            return account_label
+        return f"{account_label} · {plan}"
     return f"{state.provider_label} · {plan}"
 
 
@@ -353,13 +353,22 @@ def _short_time(value: datetime, now: datetime | None = None) -> str:
 def alert_notification(event: AlertEvent, provider_name: str) -> tuple[str, str]:
     """Title and body for a system notification; the single copy source for
     every platform's notifier."""
-    label = WINDOW_LABELS.get(event.kind, event.kind)
+    label = event.window_label or WINDOW_LABELS.get(event.kind, event.kind)
+    account_label = (event.account_label or "").strip()
+    if account_label:
+        plan_text = event.plan_name or PLAN_LABELS.get(event.plan_type, event.plan_type)
+        if plan_text and plan_text.casefold() not in account_label.casefold():
+            source_prefix = f"{account_label} · {plan_text}"
+        else:
+            source_prefix = account_label
+    else:
+        source_prefix = provider_name
     shown = max(0.0, min(100.0, event.remaining_percent))
     if event.category == "reset":
-        title = f"{provider_name} · {label}窗口已重置"
+        title = f"{source_prefix} · {label}窗口已重置"
         body = f"剩余回到 {shown:.1f}%，新周期开始。"
     else:
-        title = f"{provider_name} · {label}额度偏低"
+        title = f"{source_prefix} · {label}额度偏低"
         body = f"剩余 {shown:.1f}%，低于阈值 {event.threshold_percent}%。"
     if event.exhausted_at is not None:
         body += f" 预计 {_short_time(event.exhausted_at)} 耗尽"
@@ -448,7 +457,7 @@ def history_coverage(geometry: ChartGeometry) -> str:
 
 
 def history_context_line(state: MonitorViewState, plan: str | None = None) -> str:
-    parts = [state.provider_label, state.region, "当前账号"]
+    parts = [state.provider_label, state.region, state.account_label or "当前账号"]
     plans = history_plans(state)
     plan = plan or (plans[0] if plans else None)
     if plan:

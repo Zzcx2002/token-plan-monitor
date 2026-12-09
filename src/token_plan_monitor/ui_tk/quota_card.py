@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from PIL import ImageTk
 
 from ..agent.activity import AgentActivitySnapshot
-from ..agent.presentation import agent_chips, visible_hud_sessions
+from ..agent.presentation import visible_hud_sessions
 from ..core.appearance import (
     CARD_BAR_HEIGHT,
     RING_CARD_FONTS,
@@ -21,6 +21,7 @@ from ..core.appearance import (
     installed_numeric_font,
 )
 from ..core.models import MonitorViewState
+from ..core.plan_profiles import MultiPlanViewState
 from ..core.presentation import (
     QuotaDisplay,
     card_shows_updated,
@@ -33,11 +34,14 @@ from ..core.presentation import (
 from ..metered.models import MeteredViewState
 from ..metered.presentation import metered_card_view_model
 from . import motion as motion_tk
+from .quota_card_plans import (
+    card_is_refreshing, draw_agent_strip, draw_mode_pill,
+    draw_plan_switcher_chip, draw_stacked_plans, draw_status_badge,
+)
 from .tk_icons import (
     dot_image,
     refresh_icon_image,
     spinner_frame_image,
-    subagent_branch_image,
 )
 from .tk_surfaces import mix_color, pill_photo, progress_bar_image, quota_ring_image, rounded_photo
 from .win32_display import dpi_scale
@@ -77,9 +81,16 @@ class QuotaCard(tk.Canvas):
         self.state=MonitorViewState(status="unconfigured")
         self.display=quota_display(self.state)
         self.metered_state = MeteredViewState()
+        self.multi_state: MultiPlanViewState | None = None
+        self.card_plan_mode: str = "single"
         self.view_mode = "plan"
         self._mode_rects: dict[str, tuple[float, float, float, float]] = {}
         self._refresh_rect: tuple[float, float, float, float] | None = None
+        self._plan_prev_rect: tuple[float, float, float, float] | None = None
+        self._plan_next_rect: tuple[float, float, float, float] | None = None
+        self._plan_row_rects: list[tuple[tuple[float, float, float, float], str]] = []
+        self._plan_nav_hovered: int = 0
+        self._plan_row_hovered: str | None = None
         self._card_hovered = False
         self._refresh_hovered = False
         self._refresh_pressed = False
@@ -193,7 +204,7 @@ class QuotaCard(tk.Canvas):
         if want == self._card_hovered:
             return
         self._card_hovered = want
-        target = 1.0 if (want or self.state.is_refreshing) else 0.0
+        target = 1.0 if (want or card_is_refreshing(self)) else 0.0
         self._refresh_reveal_anim.easing = motion_tk.ease_enter if target > 0.5 else motion_tk.ease_exit
         if self._is_viewable():
             self._refresh_reveal_anim.animate_to(target)
@@ -241,7 +252,7 @@ class QuotaCard(tk.Canvas):
                 1.0 if self._refresh_hovered else 0.0,
                 1.0 if self._refresh_pressed else 0.0,
             )
-            reveal_target = 1.0 if (self._card_hovered or self.state.is_refreshing) else 0.0
+            reveal_target = 1.0 if (self._card_hovered or card_is_refreshing(self)) else 0.0
             self._refresh_reveal_anim.stop()
             self._refresh_reveal_anim.current = self._refresh_reveal_anim.target = self._refresh_reveal_t = reveal_target
             mode_target = 1.0 if self.view_mode == "metered" else 0.0
@@ -288,6 +299,8 @@ class QuotaCard(tk.Canvas):
         *,
         agent_snapshot: AgentActivitySnapshot | None = None,
         show_agents: bool | None = None,
+        multi_state: MultiPlanViewState | None = None,
+        card_plan_mode: str | None = None,
     ) -> None:
         self.state=state
         self.display=display
@@ -295,6 +308,10 @@ class QuotaCard(tk.Canvas):
             self.agent_snapshot = agent_snapshot
         if show_agents is not None:
             self.show_agents = show_agents
+        if multi_state is not None:
+            self.multi_state = multi_state
+        if card_plan_mode is not None:
+            self.card_plan_mode = card_plan_mode
         self._in_render = True
         try:
             viewable = self._is_viewable()
@@ -328,7 +345,7 @@ class QuotaCard(tk.Canvas):
                     self._mode_anim.animate_to(mode_target)
                 else:
                     self._mode_anim.snap(mode_target)
-            reveal_target = 1.0 if (self._card_hovered or state.is_refreshing) else 0.0
+            reveal_target = 1.0 if (self._card_hovered or card_is_refreshing(self)) else 0.0
             if abs(self._refresh_reveal_anim.target - reveal_target) > 1e-6:
                 self._refresh_reveal_anim.easing = motion_tk.ease_enter if reveal_target > 0.5 else motion_tk.ease_exit
                 if viewable:
@@ -367,6 +384,33 @@ class QuotaCard(tk.Canvas):
         x1, y1, x2, y2 = self._refresh_rect
         return x1 <= x <= x2 and y1 <= y <= y2
 
+    def plan_nav_hit(self, x: float, y: float) -> int:
+        if self._plan_prev_rect is not None:
+            x1, y1, x2, y2 = self._plan_prev_rect
+            if x1 <= x <= x2 and y1 <= y <= y2:
+                return -1
+        if self._plan_next_rect is not None:
+            x1, y1, x2, y2 = self._plan_next_rect
+            if x1 <= x <= x2 and y1 <= y <= y2:
+                return 1
+        return 0
+
+    def plan_row_hit(self, x: float, y: float) -> str | None:
+        for (x1, y1, x2, y2), target_id in self._plan_row_rects:
+            if x1 <= x <= x2 and y1 <= y <= y2:
+                return target_id
+        return None
+
+    def set_plan_nav_hovered(self, direction: int) -> None:
+        if direction != self._plan_nav_hovered:
+            self._plan_nav_hovered = direction
+            self.draw()
+
+    def set_plan_row_hovered(self, target_id: str | None) -> None:
+        if target_id != self._plan_row_hovered:
+            self._plan_row_hovered = target_id
+            self.draw()
+
     def _draw_bento_slot(self, x1: float, y1: float, x2: float, y2: float, *, active: bool = False) -> None:
         c, s = self.colors, self.scale
         w = max(4, round(x2 - x1))
@@ -380,28 +424,10 @@ class QuotaCard(tk.Canvas):
         self.create_image(x1, y1, image=img, anchor="nw")
 
     def _draw_status_badge(self, right_x: float, header_y: float, text: str, tone_role: str, font: tkfont.Font) -> float:
-        c, s = self.colors, self.scale
-        key = tone_role if tone_role in ("ok", "warning", "error", "info") else "muted"
-        tint = c.get(f"status_{key}_tint", c["trough"])
-        dot = c.get(f"status_{key}_dot", c["muted"])
-        fg = c.get(f"status_{key}_text", c["text"])
-        tw = font.measure(text)
-        pill_w = max(round(36 * s), round(8 * s + 6 * s + 5 * s + tw + 9 * s))
-        pill_h = round(20 * s)
-        x1 = right_x - pill_w
-        y1 = header_y - pill_h / 2
-        img = pill_photo(pill_w, pill_h, fill=tint, background=None, master=self)
-        self._pill_images.append(img)
-        self.create_image(x1, y1, image=img, anchor="nw")
-        d = max(5, round(6 * s))
-        dot_img = ImageTk.PhotoImage(dot_image(d, dot), master=self)
-        self._pill_images.append(dot_img)
-        self.create_image(x1 + 10 * s, header_y, image=dot_img, anchor="center")
-        self.create_text(x1 + 17 * s, header_y, text=text, font=font, fill=fg, anchor="w")
-        return x1 - 6 * s
+        return draw_status_badge(self, right_x, header_y, text, tone_role, font)
 
     def _refresh_reveal_factor(self) -> float:
-        if self.state.is_refreshing:
+        if card_is_refreshing(self):
             return 1.0
         if self._refresh_reveal_anim.is_running:
             return self._refresh_reveal_t
@@ -428,7 +454,7 @@ class QuotaCard(tk.Canvas):
             if driver._press_anim.is_running
             else max(self._refresh_press_t, 1.0 if self._refresh_pressed else 0.0)
         )
-        disc_t = max(hover_t, press_t, 0.55 if self.state.is_refreshing else 0.0) * reveal_t
+        disc_t = max(hover_t, press_t, 0.55 if card_is_refreshing(self) else 0.0) * reveal_t
         if disc_t > 0.02:
             target_bg = mix_color(c["hover"], c["pressed"], press_t) if press_t > 0.01 else c["hover"]
             bg = mix_color(c["card_top"], target_bg, disc_t)
@@ -439,7 +465,7 @@ class QuotaCard(tk.Canvas):
         icon_sz = max(12, round(13 * s))
         self._refresh_center = (cx, cy)
         self._refresh_icon_size = icon_sz
-        if self.state.is_refreshing:
+        if card_is_refreshing(self):
             icon_img = spinner_frame_image(icon_sz, c["accent"], c["trough"], self.phase)
         else:
             base_col = mix_color(c["muted"], c["text"], max(hover_t, press_t))
@@ -462,60 +488,7 @@ class QuotaCard(tk.Canvas):
         self.itemconfigure("refresh-icon", image=self._refresh_photo)
 
     def _draw_mode_pill(self, right_x: float, header_y: float) -> float:
-        self._mode_rects.clear()
-        if not self.metered_state.accounts:
-            return right_x
-        c, s = self.colors, self.scale
-        font = self.ring_caption_font if self.quota_style == "ring" else self.label_font
-        pill_w = round(74 * s)
-        pill_h = round(20 * s)
-        x1 = right_x - pill_w
-        y1 = header_y - pill_h / 2
-        trough_img = pill_photo(pill_w, pill_h, fill=c["trough"], outline=None, background=None, master=self)
-        self._pill_images.append(trough_img)
-        self.create_image(x1, y1, image=trough_img, anchor="nw")
-        pad = round(2 * s)
-        half = (pill_w - 2 * pad) / 2
-        thumb_t = self._mode_thumb_t if self._mode_anim.is_running else (1.0 if self.view_mode == "metered" else 0.0)
-        seg_w = max(6, round(half))
-        seg_h = max(6, pill_h - 2 * pad)
-        if self._mode_pressed is not None and self._mode_pressed != self.view_mode:
-            p_idx = 0 if self._mode_pressed == "plan" else 1
-            press_img = pill_photo(
-                seg_w, seg_h, fill=mix_color(c["trough"], c["pressed"], 0.65),
-                outline=None, background=None, master=self,
-            )
-            self._pill_images.append(press_img)
-            self.create_image(x1 + pad + p_idx * half, y1 + pad, image=press_img, anchor="nw")
-        elif self._mode_hovered is not None and self._mode_hovered != self.view_mode:
-            h_idx = 0 if self._mode_hovered == "plan" else 1
-            hov_img = pill_photo(
-                seg_w, seg_h, fill=mix_color(c["trough"], c["hover"], 0.60),
-                outline=None, background=None, master=self,
-            )
-            self._pill_images.append(hov_img)
-            self.create_image(x1 + pad + h_idx * half, y1 + pad, image=hov_img, anchor="nw")
-        thumb_fill = (
-            mix_color(c["card"], c["pressed"], 0.45)
-            if self._mode_pressed == self.view_mode
-            else c["card"]
-        )
-        thumb_img = pill_photo(seg_w, seg_h, fill=thumb_fill, outline=None, background=None, master=self)
-        self._pill_images.append(thumb_img)
-        self.create_image(x1 + pad + thumb_t * half, y1 + pad, image=thumb_img, anchor="nw")
-        for idx, (mode, text) in enumerate((("plan", "套餐"), ("metered", "按量"))):
-            sx1 = x1 + pad + idx * half
-            sx2 = sx1 + half
-            weight = (1.0 - thumb_t) if idx == 0 else thumb_t
-            if self._mode_hovered == mode:
-                weight = max(weight, 0.6)
-            if self._mode_pressed == mode:
-                weight = 1.0
-            fg = mix_color(c["muted"], c["text"], weight)
-            ty = header_y + (0.5 * s if self._mode_pressed == mode else 0.0)
-            self.create_text((sx1 + sx2) / 2, ty, text=text, font=font, fill=fg, anchor="center")
-            self._mode_rects[mode] = (sx1, y1, sx2, y1 + pill_h)
-        return x1 - 6 * s
+        return draw_mode_pill(self, right_x, header_y)
 
     def _fit_bar_value_font(self, values: tuple[str, ...], max_w: float, max_h: float) -> tkfont.Font:
         font = self._bar_value_font
@@ -649,6 +622,9 @@ class QuotaCard(tk.Canvas):
         self._slot_images = []
         self._pill_images = []
         self._progress_images = []
+        self._plan_prev_rect = None
+        self._plan_next_rect = None
+        self._plan_row_rects = []
         self.delete("all")
         self.create_image(0,0,image=self._surface,anchor="nw")
         extra=max(0,height-BAR_CARD_MIN_HEIGHT*s)
@@ -659,6 +635,13 @@ class QuotaCard(tk.Canvas):
         header_y = RING_CARD_HEADER_CENTER * s
         if self.view_mode == "metered" and self.metered_state.accounts:
             self._draw_metered(width, height, inset, header_y)
+            return
+        show_updated = card_shows_updated(state, display)
+        if self.multi_state is not None and self.multi_state.has_multiple and self.card_plan_mode == "stacked":
+            draw_stacked_plans(
+                self, width, height, inset, header_y, self.multi_state,
+                show_agent_strip=self.has_agent_strip, show_updated=show_updated,
+            )
             return
         title_font = self.ring_title_font if use_rings else self.title_font
         caption_font = self.ring_caption_font if use_rings else self.label_font
@@ -676,9 +659,10 @@ class QuotaCard(tk.Canvas):
             self.create_image(dot_x, header_y, image=dot_img, anchor="center")
             right_edge = dot_x - 8 * s
         right_edge = self._draw_mode_pill(right_edge, header_y)
+        if self.multi_state is not None and self.multi_state.has_multiple:
+            right_edge = draw_plan_switcher_chip(self, right_edge, header_y, self.multi_state, caption_font)
         title = self._fit_title(card_title(state), right_edge - 8*s - inset, title_font)
         self.create_text(inset, header_y, text=title, font=title_font, fill=c["text"], anchor="w")
-        show_updated = card_shows_updated(state, display)
         agent_reserve = 24 * s if self.has_agent_strip else 0
         if self.has_agent_strip:
             self._draw_agent_strip(width, height, inset, show_updated=show_updated)
@@ -778,54 +762,7 @@ class QuotaCard(tk.Canvas):
             self.create_image(inner_x, bar_y, image=image, anchor="nw")
 
     def _draw_agent_strip(self, width: float, height: float, inset: float, *, show_updated: bool) -> None:
-        s, c = self.scale, self.colors
-        chips, overflow = agent_chips(self.agent_snapshot, max_visible=2, include_idle=False)
-        if not chips:
-            return
-        cy = height - (32 * s if show_updated else 16 * s)
-        x = inset
-        font = self.ring_caption_font if self.quota_style == "ring" else self.label_font
-        icon_sz = max(9, round(10 * s))
-        dot_sz = max(5, round(6 * s))
-        for chip in chips:
-            has_branch = chip.is_subagent or chip.subagent_count > 0
-            if chip.is_subagent:
-                text = f"{chip.short_label} · {chip.subagent_type} {chip.phase_label}"
-            elif chip.subagent_count > 0:
-                text = f"{chip.short_label} {chip.phase_label} · {chip.subagent_count}"
-            else:
-                text = f"{chip.short_label} {chip.phase_label}"
-            tw = font.measure(text)
-            branch_w = (icon_sz + 4 * s) if has_branch else 0
-            pill_w = tw + 22 * s + branch_w
-            if x + pill_w > width - inset:
-                break
-            dot_c = {"warning": c["warning"], "info": c["accent"], "ok": c["success"]}.get(chip.tone_role, c["muted"])
-            if chip.is_subagent and chip.phase != "waiting_approval":
-                dot_c = c["subagent"]
-                bg_c = c["subagent_surface"]
-            else:
-                bg_c = c["warning_surface"] if chip.tone_role == "warning" else c["info_surface"]
-            pill_h = max(14, round(18 * s))
-            pill_img = pill_photo(
-                max(20, round(pill_w)), pill_h, fill=bg_c, outline=None, background=None, master=self,
-            )
-            self._pill_images.append(pill_img)
-            self.create_image(x, cy - pill_h / 2, image=pill_img, anchor="nw")
-            dot_img = ImageTk.PhotoImage(dot_image(dot_sz, dot_c), master=self)
-            self._pill_images.append(dot_img)
-            self.create_image(x + 9 * s, cy, image=dot_img, anchor="center")
-            tx = x + 16 * s
-            if has_branch:
-                b_col = c["warning"] if (chip.is_subagent and chip.phase == "waiting_approval") else c["subagent"]
-                b_img = ImageTk.PhotoImage(subagent_branch_image(icon_sz, b_col), master=self)
-                self._pill_images.append(b_img)
-                self.create_image(tx + icon_sz / 2, cy, image=b_img, anchor="center")
-                tx += icon_sz + 4 * s
-            self.create_text(tx, cy, text=text, font=font, fill=c["text"], anchor="w")
-            x += pill_w + 6 * s
-        if overflow > 0 and x + 28 * s <= width - inset:
-            self.create_text(x + 2 * s, cy, text=f"+{overflow}", font=font, fill=c["muted"], anchor="w")
+        draw_agent_strip(self, width, height, inset, show_updated=show_updated)
 
     def _draw_rings(
         self,

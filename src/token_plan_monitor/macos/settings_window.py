@@ -7,18 +7,24 @@ from math import ceil
 import AppKit as A
 import Foundation as F
 
-from ..core.appearance import (
-    QUOTA_STYLES,
-    THEME_MODES,
-)
+from ..core.appearance import CARD_PLAN_MODES, QUOTA_STYLES, THEME_MODES
 from ..core.models import QueryError
 from ..core.settings_rules import account_query_result, validate_preferences
 from ..providers import CLAUDE_PROVIDERS, PROVIDERS, get_provider
 from . import motion as M
 from . import theme as T
 from .controller_base import UiController
-from .layout import FieldValidationError, validate_configuration
-from .settings_pages import build_account_page, build_alert_group, build_preferences_page
+from .layout import FieldValidationError
+from .settings_pages import (
+    build_account_page,
+    build_preferences_page,
+    delete_plan_account_action,
+    drain_plan_test_events,
+    invalidate_plan_test,
+    refresh_plan_account_popup,
+    save_plan_account_settings,
+    test_plan_account_action,
+)
 from .widgets import (
     SECONDARY,
     SETTINGS_FOOTER_HEIGHT,
@@ -54,6 +60,9 @@ class SettingsWindowController(UiController):
             self.settings = self.window("设置 · " + TITLE, 500, 490)
         self._settings_dirty = None
         self._account_query = None
+        self._account_query_id = None
+        self._plan_selected_id = None
+        self._plan_creating_new = False
         self.build_settings(current, page or "account")
         self.activate(self.settings)
         # AppKit installs its default key loop when a rebuilt window is shown.
@@ -63,7 +72,9 @@ class SettingsWindowController(UiController):
                 self.focus_settings_field("sk" if self.existing else "ak")
 
     def close_settings(self):
+        invalidate_plan_test(self)
         self._account_query = None
+        self._account_query_id = None
         self.account_drafts.clear()
         for key in ("sk", "api_key", "m_sk", "m_api_key"):
             if key in self.fields:
@@ -76,6 +87,8 @@ class SettingsWindowController(UiController):
         Never tear down the view hierarchy from inside the popup's own action
         dispatch: the control is still tracking the mouse when it fires.
         """
+        if page in ("account", "account-select"):
+            invalidate_plan_test(self)
         self._settings_dirty = page
 
     def flush_settings_rebuild(self):
@@ -93,6 +106,23 @@ class SettingsWindowController(UiController):
         if page in ("metered-select", "metered-provider"):
             self._handle_metered_popup_rebuild(page)
             return
+        if page == "account-select" and getattr(self, "plan_account_popup", None) is not None:
+            current = self.storage.load_settings()
+            acct_ids = getattr(self, "_plan_account_ids", None)
+            if acct_ids is None:
+                acct_ids = [a.account_id for a in current.effective_accounts()]
+            idx = self.plan_account_popup.indexOfSelectedItem()
+            if 0 <= idx < len(acct_ids):
+                picked_id = acct_ids[idx]
+                if picked_id is None:
+                    return
+                invalidate_plan_test(self)
+                self.account_drafts.clear()
+                self.settings_messages.pop("account", None)
+                self._build_account_page(None, current, selected_id=picked_id)
+                if self.settings_page == "account":
+                    self.show_settings_page("account")
+            return
         providers = PROVIDERS if page == "account" else CLAUDE_PROVIDERS
         popup = self.provider_popup if page == "account" else self.claude_provider_popup
         index = popup.indexOfSelectedItem()
@@ -100,13 +130,27 @@ class SettingsWindowController(UiController):
             return
         provider = providers[index].id
         if page == "account" and provider != self.settings_provider and self._account_query is None:
+            invalidate_plan_test(self)
+            label_draft = str(self.fields["plan_label"].stringValue()) if "plan_label" in self.fields else None
+            enabled_btn = getattr(self, "plan_enabled_btn", None)
+            enabled_draft = (enabled_btn.state() == A.NSControlStateValueOn) if enabled_btn is not None else None
             if get_provider(self.settings_provider).auth_mode != "local_ls" and all(
                 k in self.fields for k in ("ak", "sk", "region")
             ):
-                self.account_drafts[self.settings_provider] = tuple(
-                    str(self.fields[key].stringValue()) for key in ("ak", "sk", "region"))
+                self.account_drafts[self.settings_provider] = (
+                    *(str(self.fields[key].stringValue()) for key in ("ak", "sk", "region")),
+                    label_draft or "",
+                )
             self.settings_messages.pop(page, None)
-            self._build_account_page(provider, self.storage.load_settings())
+            self._build_account_page(
+                provider,
+                self.storage.load_settings(),
+                selected_id=getattr(self, "_plan_selected_id", None),
+                override_provider=provider,
+                creating_new=bool(getattr(self, "_plan_creating_new", False)),
+                label_override=label_draft,
+                enabled_override=enabled_draft,
+            )
         elif page == "claude" and provider != self.claude_provider:
             self.stash_claude_draft(self.claude_provider)
             self.claude_regions[self.claude_provider] = str(self.fields["claude_region"].stringValue())
@@ -133,9 +177,6 @@ class SettingsWindowController(UiController):
         if status == "not_determined":
             return "首次告警时会请求系统通知权限。", SECONDARY
         return "当前运行方式不支持系统通知（打包为 .app 后可用）。", SECONDARY
-
-    def _build_alert_group(self, body, y, width, field_width, current):
-        return build_alert_group(self, body, y, width, field_width, current)
 
     def refresh_alert_status(self, _status=None):
         if (self.settings is None or not self.settings.isVisible()
@@ -199,7 +240,7 @@ class SettingsWindowController(UiController):
         self.claude_feedback_scroll.setDocumentView_(feedback_body)
         self.claude_feedback = text_label(feedback_body, "", 0, 0, feedback_width, role="detail")
         self.claude_feedback.setSelectable_(True)
-        self._build_account_page(current.provider, current)
+        self._build_account_page(None, current)
         self._build_metered_page()
         self._build_preferences_page(current)
         self._build_agents_page()
@@ -230,8 +271,56 @@ class SettingsWindowController(UiController):
         popup.setIdentifier_(command)
         return y, popup
 
-    def _build_account_page(self, provider, current):
-        build_account_page(self, provider, current)
+    def _build_account_page(
+        self,
+        provider=None,
+        current=None,
+        *,
+        selected_id=None,
+        override_provider=None,
+        creating_new=False,
+        label_override=None,
+        enabled_override=None,
+    ):
+        build_account_page(
+            self,
+            provider,
+            current,
+            selected_id=selected_id,
+            override_provider=override_provider,
+            creating_new=creating_new,
+            label_override=label_override,
+            enabled_override=enabled_override,
+        )
+
+    def plan_new_account_action(self):
+        invalidate_plan_test(self)
+        self.account_drafts.clear()
+        self.settings_messages.pop("account", None)
+        self._build_account_page(None, self.storage.load_settings(), creating_new=True)
+        self.show_settings_page("account")
+        if "plan_label" in self.fields:
+            self.focus_settings_field("plan_label")
+
+    def _confirm_delete_plan_account(self, title: str) -> bool:
+        if getattr(self, "_confirm_override", None) is not None:
+            return bool(self._confirm_override)
+        box = A.NSAlert.alloc().init()
+        box.setMessageText_(f"删除套餐账号「{title}」？")
+        box.setInformativeText_("将移除该账号的套餐监控配置与保存的凭据。")
+        box.addButtonWithTitle_("删除")
+        box.addButtonWithTitle_("取消")
+        box.setAlertStyle_(A.NSAlertStyleWarning)
+        return box.runModal() == A.NSAlertFirstButtonReturn
+
+    def plan_delete_account_action(self):
+        delete_plan_account_action(self)
+
+    def plan_test_account_action(self):
+        test_plan_account_action(self)
+
+    def drain_plan_test(self):
+        drain_plan_test_events(self)
 
     def _build_preferences_page(self, current):
         build_preferences_page(self, current)
@@ -441,35 +530,14 @@ class SettingsWindowController(UiController):
             return
         if self.settings_page != "account" or self._account_query is not None:
             return
-        current = self.storage.load_settings()
-        alerts = current.alert
-        spec = get_provider(self.settings_provider)
+        invalidate_plan_test(self)
         try:
-            raw_vals = (
-                tuple(str(self.fields[key].stringValue()) for key in ("ak", "sk", "region"))
-                if spec.auth_mode != "local_ls"
-                else ("", "", spec.default_region)
-            )
-            settings, credentials = validate_configuration(
-                self.settings_provider,
-                *raw_vals,
-                str(current.refresh_minutes), self.existing, alerts.enabled,
-                str(alerts.threshold_percent), alerts.notify_on_reset)
-            if credentials is not None and credentials != self.existing:
-                self.storage.save_credentials(credentials, settings.provider)
-                self.existing = credentials
-            if settings != current:
-                self.storage.save_settings(settings)
+            save_plan_account_settings(self)
         except FieldValidationError as exc:
             self.show_form_message(exc.message)
             self.focus_settings_field(exc.field, shake=True)
-            return
         except QueryError as exc:
             self.show_form_message(exc.message)
-            return
-        self._account_query = self.monitor.update_configuration(settings, credentials, query=True)
-        self.set_account_editable(False)
-        self.show_form_message("已保存，正在查询套餐余量…", "neutral")
 
     def save_monitor_preferences(self):
         try:
@@ -489,17 +557,24 @@ class SettingsWindowController(UiController):
             quota_style = QUOTA_STYLES[idx] if 0 <= idx < len(QUOTA_STYLES) else self.quota_style
             theme_idx = self.theme_segments.selectedSegment()
             theme_mode = THEME_MODES[theme_idx] if 0 <= theme_idx < len(THEME_MODES) else self.theme_mode
-            if quota_style != self.quota_style or theme_mode != self.theme_mode:
+            cpm_seg = getattr(self, "card_plan_mode_segments", None)
+            cpm_idx = cpm_seg.selectedSegment() if cpm_seg is not None else -1
+            cur_cpm = getattr(self, "card_plan_mode", "single")
+            card_plan_mode = CARD_PLAN_MODES[cpm_idx] if 0 <= cpm_idx < len(CARD_PLAN_MODES) else cur_cpm
+            if quota_style != self.quota_style or theme_mode != self.theme_mode or card_plan_mode != cur_cpm:
                 appearance = replace(
                     self.storage.load_appearance(),
                     theme=theme_mode,
                     quota_style=quota_style,
+                    card_plan_mode=card_plan_mode,
                 )
                 self.storage.save_appearance(appearance)
                 if theme_mode != self.theme_mode:
                     self.apply_appearance_theme(theme_mode)
                 if quota_style != self.quota_style:
                     self._set_quota_style(quota_style)
+                if card_plan_mode != cur_cpm:
+                    self.set_card_plan_mode(card_plan_mode, persist=False)
         except FieldValidationError as exc:
             self.show_form_message(exc.message)
             self.focus_settings_field(exc.field, shake=True)
@@ -511,7 +586,18 @@ class SettingsWindowController(UiController):
 
     def set_account_editable(self, editable):
         self.provider_popup.setEnabled_(editable)
-        for key in ("ak", "sk", "region"):
+        for attr in ("plan_account_popup", "plan_scope_popup", "plan_enabled_btn", "plan_new_btn"):
+            ctrl = getattr(self, attr, None)
+            if ctrl is not None:
+                ctrl.setEnabled_(editable)
+        if getattr(self, "plan_test_btn", None) is not None:
+            self.plan_test_btn.setEnabled_(editable and not getattr(self, "_plan_test_inflight", False))
+        if getattr(self, "plan_delete_btn", None) is not None:
+            self.plan_delete_btn.setEnabled_(
+                editable and not getattr(self, "_plan_creating_new", False)
+                and getattr(self, "_plan_selected_id", None) is not None
+            )
+        for key in ("plan_label", "ak", "sk", "region"):
             if key in self.fields:
                 self.fields[key].setEnabled_(editable)
                 self.settings.invalidateCursorRectsForView_(self.field_wells[key])
@@ -520,10 +606,20 @@ class SettingsWindowController(UiController):
     def update_account_query(self, state):
         if self._account_query is None:
             return
-        result = account_query_result(state, self._account_query)
+        query_acct_id = getattr(self, "_account_query_id", None)
+        target_state = state
+        if query_acct_id and getattr(self, "multi_state", None) is not None:
+            matched = next(
+                (item for item in self.multi_state.items if item.account_id == query_acct_id),
+                None,
+            )
+            if matched is not None:
+                target_state = matched
+        result = account_query_result(target_state, self._account_query)
         if result is None:
             return
         self._account_query = None
+        self._account_query_id = None
         if not self.settings.isVisible():
             return
         self.set_account_editable(True)
@@ -536,15 +632,18 @@ class SettingsWindowController(UiController):
             if self.settings_page == "account":
                 self.close_settings()
                 self.show_details()
+            else:
+                refresh_plan_account_popup(self)
             return
+        refresh_plan_account_popup(self)
         message = "查询来源已切换，请再次查询。" if result == "superseded" else (
-            f"已保存，查询失败。{state.error or '请稍后重试。'}")
+            f"已保存，查询失败。{target_state.error or '请稍后重试。'}")
         self.settings_messages["account"] = (message, "error")
         if self.settings_page == "account":
             self.render_settings_message()
-            if state.error_category in ("authentication", "configuration") and "ak" in self.fields:
+            if target_state.error_category in ("authentication", "configuration") and "ak" in self.fields:
                 self.focus_settings_field("ak")
-            elif state.error_category == "no_active_plan" and "region" in self.fields:
+            elif target_state.error_category == "no_active_plan" and "region" in self.fields:
                 self.focus_settings_field("region")
             else:
                 self.settings.makeFirstResponder_(self.save_button)

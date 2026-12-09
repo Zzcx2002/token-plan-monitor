@@ -748,3 +748,44 @@ def test_atomic_replace_retries_windows_permission_error(tmp_path, monkeypatch):
     monkeypatch.setattr(os, "replace", lambda _s, _d: (_ for _ in ()).throw(PermissionError("locked")))
     with pytest.raises(PermissionError):
         atomic_io.atomic_replace(src2, dst, retries=3)
+
+
+def test_save_plan_snapshots_merge_and_delete_credentials_logging(tmp_path, caplog):
+    import keyring.errors
+
+    ring = FakeKeyring()
+    storage = Storage(tmp_path, ring)
+    s_agent = UsageSnapshot(
+        plan_type="agent_plan",
+        plan_name="Agent",
+        windows=(QuotaWindow("five_hour", 10.0),),
+        queried_at=datetime(2026, 12, 1, 12, 0, tzinfo=UTC),
+    )
+    s_coding = UsageSnapshot(
+        plan_type="coding_plan",
+        plan_name="Coding",
+        windows=(QuotaWindow("five_hour", 40.0),),
+        queried_at=datetime(2026, 12, 1, 12, 1, tzinfo=UTC),
+    )
+
+    storage.save_plan_snapshots([s_agent], SOURCE, merge=True)
+    storage.save_plan_snapshots([s_coding], SOURCE, merge=True)
+    loaded = storage.load_plan_snapshots(SOURCE)
+    assert set(loaded) == {"agent_plan", "coding_plan"}
+    assert loaded["agent_plan"] == s_agent
+    assert loaded["coding_plan"] == s_coding
+
+    # delete_credentials suppresses PasswordDeleteError silently, warns on unexpected errors.
+    class FlakyDeleteKeyring(FakeKeyring):
+        def delete_password(self, service, username):
+            if username.endswith(":ak"):
+                raise keyring.errors.PasswordDeleteError("missing")
+            if username.endswith(":sk"):
+                raise RuntimeError("keychain locked")
+
+    storage_err = Storage(tmp_path / "err", FlakyDeleteKeyring())
+    with caplog.at_level("WARNING"):
+        storage_err.delete_credentials("volcengine", account_id="acct_1")
+    warnings = [r.message for r in caplog.records if r.levelname == "WARNING"]
+    assert any("plan:acct_1:sk" in msg and "RuntimeError" in msg for msg in warnings)
+    assert not any("plan:acct_1:ak" in msg for msg in warnings)

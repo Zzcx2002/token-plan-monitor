@@ -134,8 +134,15 @@ def window_samples(
 
     Rows missing the kind are skipped, never fatal (mirrors trends.py).
     """
-    ordered = sorted((entry for entry in entries if start <= entry.queried_at <= end),
-                     key=lambda entry: entry.queried_at)
+    ordered = sorted(
+        (
+            entry
+            for entry in entries
+            if start <= entry.queried_at <= end
+            and (plan_type is None or entry.plan_type == plan_type)
+        ),
+        key=lambda entry: entry.queried_at,
+    )
     return tuple(
         ChartSample(
             queried_at=entry.queried_at,
@@ -145,8 +152,7 @@ def window_samples(
             reset_at=window.reset_at,
             plan_segment=segment,
         )
-        for segment, (plan, rows) in enumerate(groupby(ordered, key=lambda entry: entry.plan_type))
-        if plan_type is None or plan == plan_type
+        for segment, (_, rows) in enumerate(groupby(ordered, key=lambda entry: entry.plan_type))
         for entry in rows
         for window in entry.windows
         if window.kind == kind

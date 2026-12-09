@@ -7,6 +7,7 @@ offline test suite. The macOS package re-exports these names from
 """
 from __future__ import annotations
 
+from collections.abc import Collection
 from typing import Any, Protocol
 
 from ..providers import get_provider
@@ -25,6 +26,11 @@ from .models import (
     MonitorViewState,
     Settings,
     validate_region,
+)
+from .plan_profiles import (
+    PlanAccountConfig,
+    make_unique_account_id,
+    validate_plan_scope,
 )
 
 
@@ -87,6 +93,73 @@ def validate_configuration(provider: str, ak: str, sk: str, region: str, interva
         raise FieldValidationError("region", exc.message) from exc
     credentials = Credentials(ak, sk.strip() or (existing.secret_access_key if existing else ""))
     return settings, credentials
+
+
+def validate_plan_account_form(
+    provider: str,
+    ak: str,
+    sk: str,
+    region: str,
+    label: str = "",
+    plan_scope: str = "all",
+    enabled: bool = True,
+    *,
+    account_id: str | None = None,
+    existing_credentials: Credentials | None = None,
+    existing_account_ids: Collection[str] = (),
+) -> tuple[PlanAccountConfig, Credentials | None]:
+    """Validate one plan-account form entry and return ``(PlanAccountConfig, Credentials | None)``."""
+    spec = get_provider(provider)
+    try:
+        resolved_region = validate_region(provider, region.strip() or spec.default_region)
+    except ConfigurationError as exc:
+        raise FieldValidationError("region", exc.message) from exc
+    try:
+        resolved_scope = validate_plan_scope(provider, plan_scope)
+    except ValueError as exc:
+        raise FieldValidationError("plan_scope", str(exc)) from exc
+
+    cleaned_label = (label or "").strip()
+    if len(cleaned_label) > 32:
+        raise FieldValidationError("label", "账号备注不能超过 32 个字符")
+
+    credentials: Credentials | None = None
+    if spec.auth_mode != "local_ls":
+        if not ak.strip():
+            raise FieldValidationError("ak", _field_prompt("请填写", spec.access_key_label))
+        if not sk.strip() and existing_credentials is None:
+            raise FieldValidationError(
+                "sk", _field_prompt("首次连接请填写", spec.secret_key_label)
+            )
+        if (
+            not sk.strip()
+            and existing_credentials is not None
+            and ak.strip() != existing_credentials.access_key_id
+        ):
+            raise FieldValidationError(
+                "sk", _field_prompt("更换 AccessKey ID 后请填写", spec.secret_key_label)
+            )
+        credentials = Credentials(
+            ak, sk.strip() or (existing_credentials.secret_access_key if existing_credentials else "")
+        )
+
+    resolved_id = (
+        account_id.strip()
+        if isinstance(account_id, str) and account_id.strip()
+        else make_unique_account_id(provider, cleaned_label, existing_account_ids)
+    )
+    try:
+        config = PlanAccountConfig(
+            account_id=resolved_id,
+            provider=provider,
+            region=resolved_region,
+            label=cleaned_label,
+            enabled=bool(enabled),
+            plan_scope=resolved_scope,
+        )
+    except ValueError as exc:
+        raise FieldValidationError("label", str(exc)) from exc
+    return config, credentials
 
 
 def validate_preferences(interval: str, alert_enabled: bool, alert_threshold: str,

@@ -19,6 +19,7 @@ from ..core.models import (
     Credentials,
     QueryError,
 )
+from ..core.plan_profiles import split_target_id
 from ..core.storage import Storage
 from .alerts import MeteredAlertEvent
 from .clients import create_metered_client
@@ -296,7 +297,23 @@ class MeteredMonitor:
                     if config.provider == METERED_PROVIDER_VOLCENGINE
                     else PROVIDER_BAILIAN
                 )
-                creds = self.storage.load_credentials(plan_provider)
+                settings = self.storage.load_settings()
+                creds: Credentials | None = None
+                if settings.accounts:
+                    active_acct_id, _ = split_target_id(settings.active_target_id)
+                    candidates = [
+                        acct for acct in settings.effective_accounts()
+                        if acct.enabled and acct.provider == plan_provider
+                    ]
+                    candidates.sort(key=lambda a: a.account_id != active_acct_id)
+                    for acct in candidates:
+                        creds = self.storage.load_credentials(
+                            plan_provider, account_id=acct.account_id
+                        )
+                        if creds is not None:
+                            break
+                else:
+                    creds = self.storage.load_credentials(plan_provider)
                 if creds is not None:
                     return None, creds
             ak = self.storage.load_metered_secret(config.account_id, "access_key_id")

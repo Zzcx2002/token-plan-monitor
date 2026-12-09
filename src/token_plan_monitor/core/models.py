@@ -7,6 +7,14 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+from .plan_profiles import (
+    OVERVIEW_MODES,
+    PlanAccountConfig,
+    default_account_for,
+    normalize_accounts_tuple,
+    parse_accounts_list,
+)
+
 logger = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 1
@@ -220,6 +228,9 @@ class Settings:
     refresh_minutes: int = 15
     provider: str = DEFAULT_PROVIDER
     alert: AlertSettings = AlertSettings()
+    accounts: tuple[PlanAccountConfig, ...] = ()
+    active_target_id: str = ""
+    overview_mode: str = "all"
 
     def __post_init__(self) -> None:
         if not isinstance(self.alert, AlertSettings):
@@ -236,26 +247,42 @@ class Settings:
             raise ConfigurationError("刷新间隔必须是整数分钟")
         if not 5 <= self.refresh_minutes <= 1440:
             raise ConfigurationError("刷新间隔必须在 5–1440 分钟之间")
+        try:
+            normalized_accounts = normalize_accounts_tuple(self.accounts)
+        except ValueError as exc:
+            raise ConfigurationError(str(exc)) from exc
+        for acct in normalized_accounts:
+            validate_region(acct.provider, acct.region)
+        if not isinstance(self.active_target_id, str):
+            raise ConfigurationError("当前选中套餐 ID 必须是字符串")
+        if self.overview_mode not in OVERVIEW_MODES:
+            raise ConfigurationError("未知的多套餐总览模式")
         object.__setattr__(self, "provider", provider)
         object.__setattr__(self, "region", region)
+        object.__setattr__(self, "accounts", normalized_accounts)
+        object.__setattr__(self, "active_target_id", self.active_target_id.strip())
+
+    def effective_accounts(self) -> tuple[PlanAccountConfig, ...]:
+        return self.accounts or (default_account_for(self.provider, self.region),)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        data: dict[str, Any] = {
             "provider": self.provider,
             "region": self.region,
             "refresh_minutes": self.refresh_minutes,
             "alert": self.alert.to_dict(),
         }
+        if self.accounts:
+            data["accounts"] = [acct.to_dict() for acct in self.accounts]
+        if self.active_target_id:
+            data["active_target_id"] = self.active_target_id
+        if self.overview_mode != "all":
+            data["overview_mode"] = self.overview_mode
+        return data
 
     @classmethod
     def from_dict(cls, value: Any) -> Settings:
-        """Never raises: a malformed field defaults on its own, field by field.
-
-        Mirrors ``AlertSettings.from_dict``. One bad value used to reset the
-        whole document through ``Storage.load_settings``'s compatibility
-        fallback -- the user only saw "the provider changed back by itself".
-        The constructor stays strict for direct misuse.
-        """
+        """Never raises: a malformed field defaults on its own, field by field."""
         if not isinstance(value, dict):
             logger.warning("Settings document is not a dict; using defaults")
             return cls()
@@ -265,15 +292,16 @@ class Settings:
         else:
             logger.warning("Invalid provider in config; falling back to %s", DEFAULT_PROVIDER)
             provider = DEFAULT_PROVIDER
-        region = value.get("region", DEFAULT_REGION)
+        default_region = "local" if provider == PROVIDER_ANTIGRAVITY else DEFAULT_REGION
+        region = value.get("region", default_region)
         try:
             region = validate_region(provider, region)
         except ConfigurationError as exc:
             logger.warning(
                 "Invalid region in config (%s); falling back to %s",
-                exc.message, DEFAULT_REGION,
+                exc.message, default_region,
             )
-            region = DEFAULT_REGION
+            region = default_region
         refresh = value.get("refresh_minutes", 15)
         if (
             isinstance(refresh, bool)
@@ -282,11 +310,18 @@ class Settings:
         ):
             logger.warning("Invalid refresh_minutes in config; falling back to 15")
             refresh = 15
+        raw_active = value.get("active_target_id", "")
+        active_target_id = raw_active.strip() if isinstance(raw_active, str) else ""
+        raw_mode = value.get("overview_mode", "all")
+        overview_mode = raw_mode if raw_mode in OVERVIEW_MODES else "all"
         return cls(
             provider=provider,
             region=region,
             refresh_minutes=refresh,
             alert=AlertSettings.from_dict(value.get("alert")),
+            accounts=parse_accounts_list(value.get("accounts")),
+            active_target_id=active_target_id,
+            overview_mode=overview_mode,
         )
 
 
@@ -299,17 +334,7 @@ REGION_PATTERN = re.compile(r"[a-z]{2}-[a-z0-9-]+")
 
 
 def validate_region(provider: str, region: Any) -> str:
-    """The one region rule every path shares: returns the stripped region.
-
-    Previously locked inside ``Settings.__post_init__``, which left the Claude
-    Code apply path validating nothing -- and that path interpolates the region
-    straight into a base URL, so ``cn-beijing@evil.example.com/`` silently moved
-    the request (and the inference key) to another host. Both the save path and
-    the apply path call this now.
-
-    It does not fill in a default for an empty value: callers decide that, and
-    ``Settings`` has always rejected an empty region outright.
-    """
+    """Validate and return a stripped region id for ``provider``."""
     if not isinstance(region, str):
         raise ConfigurationError("Region 必须是字符串")
     normalized = region.strip()
@@ -317,9 +342,6 @@ def validate_region(provider: str, region: Any) -> str:
         return normalized
     if REGION_PATTERN.fullmatch(normalized) is None:
         raise ConfigurationError("Region 格式无效，例如 cn-beijing")
-    # .get, not [...]: this is public now, and an unknown provider id must raise
-    # the same "未知的服务商" style error the caller's own checks produce rather
-    # than a KeyError from a rule helper.
     allowed = PROVIDER_REGIONS.get(provider)
     if allowed is not None and normalized not in allowed:
         raise ConfigurationError(
@@ -574,26 +596,17 @@ class MonitorViewState:
     revision: int = 0
     error_category: str | None = None
     provider: str = DEFAULT_PROVIDER
-    #: The configured low-quota threshold, carried in the state so every
-    #: surface (tray, card, details) compares against the same number without
-    #: reaching back into storage. Default keeps legacy states at 10%.
     alert_threshold_percent: int = 10
-    #: Per-window trends computed by the monitor after each successful refresh
-    #: (one history read per cycle, so UI rendering stays IO-free). Empty until
-    #: the first successful refresh; retained across failed refreshes.
     trends: tuple[WindowTrend, ...] = ()
-    #: The same history read carried as raw rows so the history window can
-    #: build chart geometry without touching disk. Current account only;
-    #: seeded at startup, refreshed with trends, retained across failed
-    #: refreshes, cleared on account/provider change. Both shells feed this
-    #: into the shared history_chart geometry builder.
     history: tuple[Any, ...] = ()
     region: str = DEFAULT_REGION
     unassigned_history: int = 0
     snapshot_from_cache: bool = False
-    # Counts completed queries for this monitor. Together with revision this
-    # lets the account form distinguish its result from an earlier attempt.
     attempt_id: int = 0
+    account_id: str = ""
+    account_label: str = ""
+    target_id: str = ""
+    plan_type_filter: str | None = None
 
     @property
     def provider_label(self) -> str:

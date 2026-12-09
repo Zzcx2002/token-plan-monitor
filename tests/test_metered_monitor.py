@@ -208,3 +208,43 @@ def test_metered_monitor_preserves_prior_month_bills_and_polls_openrouter_and_pr
         assert mon.get_proxy_token() == tok
     finally:
         mon.stop()
+
+
+def test_metered_reuse_plan_credentials_prefers_active_configured_account_over_legacy(tmp_path):
+    from token_plan_monitor.core.models import Credentials, Settings
+    from token_plan_monitor.core.plan_profiles import PlanAccountConfig
+    from token_plan_monitor.metered.models import METERED_PROVIDER_VOLCENGINE
+
+    kr = _MemoryKeyring()
+    storage = Storage(data_dir=tmp_path, keyring_backend=kr)
+    stale_legacy = Credentials("AKLT-stale-legacy", "stale-sk")
+    acct_a_creds = Credentials("AKLT-acct-a", "sk-a")
+    acct_b_creds = Credentials("AKLT-acct-b", "sk-b")
+
+    # Populate stale legacy slot + two configured multi-plan accounts (with acct_b active)
+    storage.save_credentials(stale_legacy, "volcengine")
+    acct_a = PlanAccountConfig("volc_a", "volcengine", "cn-beijing", "账号A", True, "all")
+    acct_b = PlanAccountConfig("volc_b", "volcengine", "cn-beijing", "账号B", True, "all")
+    storage.save_credentials(acct_a_creds, "volcengine", account_id="volc_a")
+    storage.save_credentials(acct_b_creds, "volcengine", account_id="volc_b")
+    storage.save_settings(Settings(accounts=(acct_a, acct_b), active_target_id="volc_b:coding_plan"))
+
+    mm = MeteredMonitor(storage)
+    cfg = MeteredAccountConfig(
+        account_id="m_volc",
+        provider=METERED_PROVIDER_VOLCENGINE,
+        label="按量方舟",
+        reuse_plan_credentials=True,
+    )
+    key, creds = mm._resolve_secrets(cfg)
+    assert key is None and creds == acct_b_creds
+
+    # When active_target_id points to another provider, picks first enabled matching account (NOT stale legacy!)
+    storage.save_settings(Settings(accounts=(acct_a, acct_b), active_target_id="bailian_1:token_plan"))
+    key, creds = mm._resolve_secrets(cfg)
+    assert key is None and creds == acct_a_creds
+
+    # When settings.accounts is empty, falls back to bare legacy credentials.
+    storage.save_settings(Settings(accounts=()))
+    key, creds = mm._resolve_secrets(cfg)
+    assert key is None and creds == stale_legacy

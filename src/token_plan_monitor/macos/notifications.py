@@ -229,12 +229,12 @@ class MacNotifier:
     @staticmethod
     def _event_dedupe_key(
         event: AlertEvent | AgentNotificationEvent | MeteredAlertEvent,
-    ) -> tuple[str, str]:
+    ) -> tuple[object, ...]:
         if isinstance(event, AgentNotificationEvent):
-            return (event.category, event.agent_id)
+            return (event.category, event.agent_id, event.is_subagent, event.session_key)
         if isinstance(event, MeteredAlertEvent):
             return (event.category, event.account_id)
-        return (event.category, event.kind)
+        return (event.category, event.kind, event.target_id or event.provider)
 
     @staticmethod
     def _event_copy(

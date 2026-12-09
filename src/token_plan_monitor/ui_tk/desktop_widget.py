@@ -17,6 +17,7 @@ from ..core.appearance import (
     RING_CARD_MIN_HEIGHT,
 )
 from ..core.models import CARD_MIN_WIDTH, CacheError, MonitorViewState, WidgetPreferences
+from ..core.plan_profiles import MultiPlanViewState
 from ..core.presentation import (
     QuotaDisplay,
     quota_display,
@@ -25,8 +26,18 @@ from ..core.storage import Storage
 from ..metered.models import MeteredViewState
 from . import motion as motion_tk
 from .card_hover import CardHoverPreview, build_menu_summary_header
-from .popup_menu import FloatingMenu, MenuAction, MenuEntry, MenuSeparator
+from .popup_menu import FloatingMenu
+from .popup_plans import build_desktop_widget_menu_items
 from .quota_card import QuotaCard
+from .quota_card_plans import (
+    card_is_refreshing,
+    handle_widget_drag,
+    handle_widget_press,
+    handle_widget_resize_cursor,
+    is_stacked_multi_mode,
+    stacked_card_min_height,
+    sync_widget_min_height,
+)
 from .win32_display import MONITORINFO, RECT, dpi_scale
 from .win32_effects import (
     apply_window_effects,
@@ -82,10 +93,14 @@ class DesktopWidget:
         on_exit: Callable[[], None],
         on_preferences_changed: Callable[[], None],
         on_mode_change: Callable[[str], None] | None = None,
+        on_select_plan: Callable[[str], None] | None = None,
+        on_cycle_plan: Callable[[int], None] | None = None,
+        on_toggle_card_plan_mode: Callable[[], None] | None = None,
         colors: Mapping[str, str],
         font_family: str,
         shadow_opacity: float = 0.14,
         quota_style: str = "default",
+        card_plan_mode: str = "single",
     ):
         self.root = root
         self.storage = storage
@@ -95,6 +110,9 @@ class DesktopWidget:
         self.on_exit = on_exit
         self.on_preferences_changed = on_preferences_changed
         self.on_mode_change = on_mode_change
+        self.on_select_plan = on_select_plan
+        self.on_cycle_plan = on_cycle_plan
+        self.on_toggle_card_plan_mode = on_toggle_card_plan_mode
         self.colors = colors
         self.font_family = font_family
         self._padding = 0
@@ -102,10 +120,14 @@ class DesktopWidget:
         self._spinner_after = None
         self._state = MonitorViewState(status="unconfigured")
         self._display = quota_display(self._state)
+        self._multi_state: MultiPlanViewState | None = None
+        self._card_plan_mode = card_plan_mode
         self._metered_state = MeteredViewState()
         self._view_mode = "plan"
         self._mode_press: str | None = None
         self._refresh_press = False
+        self._plan_nav_press = 0
+        self._plan_row_press: str | None = None
         self._glide_anim: motion_tk.ValueAnimator | None = None
         self._glide_from: tuple[int, int] | None = None
         self._glide_to_pos: tuple[int, int] | None = None
@@ -159,29 +181,40 @@ class DesktopWidget:
         return self._preferences.topmost
 
     def _create_card(self, quota_style: str) -> None:
-        self.card=QuotaCard(self.window,self.colors,self.font_family,quota_style)
-        self.card.pack(fill="both",expand=True,padx=self._padding,pady=self._padding)
-        self.action_button=ttk.Button(self.card,text="连接账号",style="Primary.TButton",command=self._quota_action)
+        self.card = QuotaCard(self.window, self.colors, self.font_family, quota_style)
+        self.card.card_plan_mode = self._card_plan_mode
+        self.card.pack(fill="both", expand=True, padx=self._padding, pady=self._padding)
+        self.action_button = ttk.Button(self.card, text="连接账号", style="Primary.TButton", command=self._quota_action)
+
+    def min_size(self) -> tuple[int, int]:
+        if is_stacked_multi_mode(self):
+            return (CARD_MIN_WIDTH, stacked_card_min_height(self._multi_state, show_agent_strip=getattr(self.card, "has_agent_strip", False)))
+        return (CARD_MIN_WIDTH, RING_CARD_MIN_HEIGHT if self.card.quota_style == "ring" else BAR_CARD_MIN_HEIGHT)
+
+    def _sync_min_height(self) -> None:
+        sync_widget_min_height(self)
+
+    def set_multi_plan_state(self, multi_state: MultiPlanViewState | None, card_plan_mode: str | None = None, *, redraw: bool = False) -> None:
+        if self._closed:
+            return
+        self._multi_state = multi_state
+        if card_plan_mode is not None:
+            self._card_plan_mode = card_plan_mode
+        if hasattr(self.card, "multi_state"):
+            self.card.multi_state = multi_state
+        if hasattr(self.card, "card_plan_mode"):
+            self.card.card_plan_mode = self._card_plan_mode
+        self._sync_min_height()
+        if redraw:
+            self.render(self._state, self._display)
+
+    def set_card_plan_mode(self, mode: str) -> None:
+        self.set_multi_plan_state(self._multi_state, mode, redraw=True)
 
     def set_quota_style(self, style: str) -> None:
         self._stop_glide()
         self.card.quota_style = style
-        minimum_height = RING_CARD_MIN_HEIGHT if style == "ring" else BAR_CARD_MIN_HEIGHT
-        self.geometry.set_minimum((CARD_MIN_WIDTH, minimum_height))
-        width, height = self._size
-        target_height = round(minimum_height * dpi_scale(self.window))
-        if height < target_height:
-            if self.window.winfo_viewable():
-                x, y = self.window.winfo_x(), self.window.winfo_y()
-            elif self._preferences.x is not None and self._preferences.y is not None:
-                x, y = self._preferences.x, self._preferences.y
-            else:
-                x, y = self._default_position()
-            _, top, _, bottom = self._work_area(x, y, width, height)
-            height = min(target_height, bottom - top)
-            x, y = self._clamp_position(x, y, width, height)
-            self._size = (width, height)
-            self.window.geometry(f"{width}x{height}+{x}+{y}")
+        self._sync_min_height()
         self.render(self._state, self._display)
 
     def set_theme(self, colors: Mapping[str,str], shadow_opacity: float) -> None:
@@ -222,8 +255,18 @@ class DesktopWidget:
         widget.bind("<B1-Motion>", self._on_drag, add=True)
         widget.bind("<ButtonRelease-1>", self._on_release, add=True)
         widget.bind("<Button-3>", self._show_menu, add=True)
+        widget.bind("<MouseWheel>", self._on_mouse_wheel, add=True)
         for child in widget.winfo_children():
             self._bind_recursive(child)
+
+    def _on_mouse_wheel(self, event: tk.Event) -> str | None:
+        multi = getattr(self, "_multi_state", None)
+        if getattr(self, "_view_mode", "plan") == "plan" and multi is not None and multi.has_multiple and self.on_cycle_plan is not None:
+            delta = getattr(event, "delta", 0)
+            if delta:
+                self.on_cycle_plan(-1 if delta > 0 else 1)
+                return "break"
+        return None
 
     def _cancel_after(self, attr: str) -> None:
         token = getattr(self, attr, None)
@@ -237,12 +280,7 @@ class DesktopWidget:
     def _cancel_spinner(self) -> None:
         self._cancel_after("_spinner_after")
 
-    def set_agent_activity(
-        self,
-        snapshot: AgentActivitySnapshot,
-        *,
-        show_on_card: bool,
-    ) -> None:
+    def set_agent_activity(self, snapshot: AgentActivitySnapshot, *, show_on_card: bool) -> None:
         if self._closed:
             return
         self._agent_snapshot = snapshot
@@ -251,6 +289,7 @@ class DesktopWidget:
             self.card.agent_snapshot = snapshot
         if hasattr(self.card, "show_agents"):
             self.card.show_agents = show_on_card
+        self._sync_min_height()
         self.render(self._state, self._display)
 
     def set_metered_state(self, state: MeteredViewState, view_mode: str) -> None:
@@ -264,6 +303,7 @@ class DesktopWidget:
             self.card.set_view_mode(view_mode)
         elif hasattr(self.card, "view_mode"):
             self.card.view_mode = view_mode
+        self._sync_min_height()
         self.render(self._state, self._display)
 
     def render(self, state: MonitorViewState, display: QuotaDisplay | None = None) -> None:
@@ -278,7 +318,8 @@ class DesktopWidget:
             return
         self._dirty_render = False
         self.card.render(state, display)
-        if getattr(self, "_view_mode", "plan") == "plan" and display.command == "check-credentials" and not display.readings:
+        is_stacked_multi = is_stacked_multi_mode(self)
+        if getattr(self, "_view_mode", "plan") == "plan" and not is_stacked_multi and display.command == "check-credentials" and not display.readings:
             use_rings = self.card.quota_style == "ring"
             style = "RingCard.Primary.TButton" if use_rings else "Primary.TButton"
             self.action_button.configure(text=display.action, style=style)
@@ -290,7 +331,7 @@ class DesktopWidget:
         else:
             self.action_button.place_forget()
         self._fit_to_content()
-        if state.is_refreshing and self._spinner_after is None:
+        if card_is_refreshing(self) and self._spinner_after is None:
             self._spin()
         preview = getattr(self, "_hover_preview", None)
         if preview is not None and preview.visible:
@@ -300,7 +341,7 @@ class DesktopWidget:
 
     def _spin(self) -> None:
         self._spinner_after = None
-        if self._closed or not self._state.is_refreshing or not self.visible:
+        if self._closed or not card_is_refreshing(self) or not self.visible:
             return
         if motion_tk.prefers_reduced_motion():
             return
@@ -311,7 +352,7 @@ class DesktopWidget:
         except Exception:
             logger.exception("Desktop widget spinner tick failed")
         finally:
-            if not self._closed and self._state.is_refreshing and self.visible and not motion_tk.prefers_reduced_motion():
+            if not self._closed and card_is_refreshing(self) and self.visible and not motion_tk.prefers_reduced_motion():
                 self._spinner_after = self.root.after(50, self._spin)
 
     def _fit_to_content(self) -> None:
@@ -342,7 +383,7 @@ class DesktopWidget:
         self.window.deiconify()
         apply_window_effects(self.window, self.colors["surface"])
         set_rounded_region(self.window, round(16*dpi_scale(self.window)))
-        if self._state.is_refreshing and self._spinner_after is None:
+        if card_is_refreshing(self) and self._spinner_after is None:
             self._spin()
 
     def set_visible(self, visible: bool) -> None:
@@ -400,14 +441,11 @@ class DesktopWidget:
             containing = getattr(containing, "master", None)
         self._refresh_press = False
         self._mode_press = None
-        if hasattr(self.card, "set_refresh_pressed"):
-            self.card.set_refresh_pressed(False)
-        if hasattr(self.card, "set_refresh_hovered"):
-            self.card.set_refresh_hovered(False)
-        if hasattr(self.card, "set_mode_pressed"):
-            self.card.set_mode_pressed(None)
-        if hasattr(self.card, "set_mode_hovered"):
-            self.card.set_mode_hovered(None)
+        self._plan_nav_press = 0
+        self._plan_row_press = None
+        for setter, arg in (("set_refresh_pressed", False), ("set_refresh_hovered", False), ("set_mode_pressed", None), ("set_mode_hovered", None), ("set_plan_nav_hovered", 0), ("set_plan_row_hovered", None)):
+            if hasattr(self.card, setter):
+                getattr(self.card, setter)(arg)
         if hasattr(self.card, "set_card_hovered"):
             self.card.set_card_hovered(False)
         elif self.card._card_hovered or self.card._refresh_hovered:
@@ -453,6 +491,7 @@ class DesktopWidget:
             metered_state=getattr(self, "_metered_state", None),
             agent_snapshot=getattr(self, "_agent_snapshot", None) if getattr(self, "_show_agents", True) else None,
             view_mode=getattr(self, "_view_mode", "plan"),
+            multi_state=getattr(self, "_multi_state", None),
         )
         self._hover = preview.window
 
@@ -510,60 +549,11 @@ class DesktopWidget:
         anim.current = anim.target = 0.0
         anim.animate_to(1.0, duration_ms=160)
 
-    def _resize_cursor(self,event:tk.Event) -> None:
-        edge=self._edge(event)
-        cursors={"n":"size_ns","s":"size_ns","e":"size_we","w":"size_we",
-                 "ne":"size_ne_sw","sw":"size_ne_sw","nw":"size_nw_se","se":"size_nw_se"}
-        if edge:
-            if hasattr(self.card, "set_refresh_hovered"):
-                self.card.set_refresh_hovered(False)
-            if hasattr(self.card, "set_mode_hovered"):
-                self.card.set_mode_hovered(None)
-            event.widget.configure(cursor=cursors[edge])
-            return
-        if getattr(event, "widget", None) is self.card:
-            ref_hit = self.card.refresh_hit(event.x, event.y)
-            hit_mode = self.card.mode_hit(event.x, event.y)
-            if hasattr(self.card, "set_refresh_hovered"):
-                self.card.set_refresh_hovered(ref_hit)
-            elif ref_hit != self.card._refresh_hovered:
-                self.card._refresh_hovered = ref_hit
-                self.card.draw()
-            if hasattr(self.card, "set_mode_hovered"):
-                self.card.set_mode_hovered(hit_mode)
-            event.widget.configure(cursor="hand2" if (ref_hit or hit_mode is not None) else "")
-            return
-        event.widget.configure(cursor="")
+    def _resize_cursor(self, event: tk.Event) -> None:
+        handle_widget_resize_cursor(self, event)
 
     def _on_press(self, event: tk.Event) -> None:
-        self._cancel_hover()
-        self._stop_glide()
-        if getattr(event, "widget", None) is self.card:
-            if self.card.refresh_hit(event.x, event.y):
-                self._refresh_press = True
-                if hasattr(self.card, "set_refresh_pressed"):
-                    self.card.set_refresh_pressed(True)
-                return
-            hit_mode = self.card.mode_hit(event.x, event.y)
-            if hit_mode is not None:
-                self._mode_press = hit_mode
-                if hasattr(self.card, "set_mode_pressed"):
-                    self.card.set_mode_pressed(hit_mode)
-                return
-        self._refresh_press = False
-        self._mode_press = None
-        edge=self._edge(event)
-        if edge:
-            self._resize_press=(edge,event.x_root,event.y_root,self.window.winfo_x(),
-                                self.window.winfo_y(),self.window.winfo_width(),self.window.winfo_height())
-            return
-        self._press = (
-            event.x_root,
-            event.y_root,
-            self.window.winfo_x(),
-            self.window.winfo_y(),
-        )
-        self._dragged = False
+        handle_widget_press(self, event)
 
     def _sync_button_hover(self, event: tk.Event) -> None:
         if getattr(event, "widget", None) is self.card and hasattr(event, "x") and hasattr(event, "y"):
@@ -585,12 +575,10 @@ class DesktopWidget:
             ref_hit = inside_card and self.card.refresh_hit(event.x, event.y)
             hit_mode = self.card.mode_hit(event.x, event.y) if inside_card else None
         else:
-            ref_hit = False
-            hit_mode = None
-        if hasattr(self.card, "set_refresh_hovered"):
-            self.card.set_refresh_hovered(ref_hit)
-        if hasattr(self.card, "set_mode_hovered"):
-            self.card.set_mode_hovered(hit_mode)
+            ref_hit, hit_mode = False, None
+        for setter, arg in (("set_refresh_hovered", ref_hit), ("set_mode_hovered", hit_mode), ("set_plan_nav_hovered", 0), ("set_plan_row_hovered", None)):
+            if hasattr(self.card, setter):
+                getattr(self.card, setter)(arg)
         if hasattr(self.card, "configure"):
             try:
                 self.card.configure(cursor="hand2" if (ref_hit or hit_mode is not None) else "")
@@ -598,53 +586,7 @@ class DesktopWidget:
                 pass
 
     def _on_drag(self, event: tk.Event) -> None:
-        if getattr(self, "_refresh_press", False):
-            inside = self.card.refresh_hit(event.x, event.y)
-            if hasattr(self.card, "set_refresh_pressed"):
-                self.card.set_refresh_pressed(inside)
-            if hasattr(self.card, "set_refresh_hovered"):
-                self.card.set_refresh_hovered(inside)
-            if hasattr(self.card, "configure"):
-                try:
-                    self.card.configure(cursor="hand2" if inside else "")
-                except tk.TclError:
-                    pass
-            return
-        if self._mode_press is not None:
-            inside = self.card.mode_hit(event.x, event.y) == self._mode_press
-            target = self._mode_press if inside else None
-            if hasattr(self.card, "set_mode_pressed"):
-                self.card.set_mode_pressed(target)
-            if hasattr(self.card, "set_mode_hovered"):
-                self.card.set_mode_hovered(target)
-            if hasattr(self.card, "configure"):
-                try:
-                    self.card.configure(cursor="hand2" if inside else "")
-                except tk.TclError:
-                    pass
-            return
-        if self._resize_press is not None:
-            edge,sx,sy,x,y,w,h=self._resize_press
-            dx,dy=event.x_root-sx,event.y_root-sy
-            left,top,right,bottom=self._work_area(x,y,w,h)
-            scale = dpi_scale(self.window)
-            minw, minh = (round(n * scale) for n in self.geometry.minimum)
-            nw=min(max(minw,w+dx if "e" in edge else w-dx if "w" in edge else w),right-left)
-            nh=min(max(minh,h+dy if "s" in edge else h-dy if "n" in edge else h),bottom-top)
-            nx=x+w-nw if "w" in edge else x
-            ny=y+h-nh if "n" in edge else y
-            nx,ny=self._clamp_position(nx,ny,nw,nh)
-            self.window.geometry(f"{nw}x{nh}+{nx}+{ny}")
-            return
-        if self._press is None:
-            return
-        start_x, start_y, window_x, window_y = self._press
-        dx = event.x_root - start_x
-        dy = event.y_root - start_y
-        if not self._dragged and max(abs(dx), abs(dy)) < self.DRAG_THRESHOLD:
-            return
-        self._dragged = True
-        self.window.geometry(f"+{window_x + dx}+{window_y + dy}")
+        handle_widget_drag(self, event)
 
     def _on_release(self, event: tk.Event) -> None:
         if getattr(self, "_refresh_press", False):
@@ -666,6 +608,14 @@ class DesktopWidget:
             if hit and self.on_mode_change is not None:
                 self.on_mode_change(mode)
             return
+        if getattr(self, "_plan_nav_press", 0) != 0:
+            nav = self._plan_nav_press
+            self._plan_nav_press = 0
+            hit = getattr(event, "widget", None) is self.card and hasattr(self.card, "plan_nav_hit") and self.card.plan_nav_hit(event.x, event.y) == nav
+            self._sync_button_hover(event)
+            if hit and self.on_cycle_plan is not None:
+                self.on_cycle_plan(nav)
+            return
         if self._resize_press is not None:
             self._resize_press=None
             self.geometry.flush()
@@ -674,8 +624,10 @@ class DesktopWidget:
         if self._press is None:
             return
         dragged = self._dragged
+        row_press = getattr(self, "_plan_row_press", None)
         self._press = None
         self._dragged = False
+        self._plan_row_press = None
         if dragged:
             cur_x, cur_y = self.window.winfo_x(), self.window.winfo_y()
             x, y = self._clamp_position(
@@ -686,6 +638,14 @@ class DesktopWidget:
             )
             self._glide_to(cur_x, cur_y, x, y)
             self._save_preferences(replace(self._preferences, x=x, y=y))
+        elif row_press is not None and getattr(event, "widget", None) is self.card and hasattr(self.card, "plan_row_hit") and self.card.plan_row_hit(event.x, event.y) == row_press:
+            multi = getattr(self, "_multi_state", None)
+            active = multi.active_state if multi is not None else None
+            active_id = active.target_id if active is not None else ""
+            if row_press != active_id and self.on_select_plan is not None:
+                self.on_select_plan(row_press)
+            else:
+                self.on_open()
         elif getattr(self, "_view_mode", "plan") == "plan" and self._state.status == "unconfigured":
             self.on_settings()
         else:
@@ -711,32 +671,10 @@ class DesktopWidget:
             self._display,
             metered_state=metered_state,
             agent_snapshot=agent_snap,
+            multi_state=getattr(self, "_multi_state", None),
             on_click=self.on_open,
         )
-        items: list[MenuEntry] = [
-            MenuAction("打开详细用量", self.on_open, icon="details", primary=True),
-        ]
-        if metered_state and metered_state.accounts and getattr(self, "on_mode_change", None) is not None:
-            target = "plan" if getattr(self, "_view_mode", "plan") == "metered" else "metered"
-            label = "切换到套餐卡片" if target == "plan" else "切换到按量卡片"
-            items.append(MenuAction(label, lambda m=target: self.on_mode_change(m), icon="switch"))
-        display = self._display
-        items.append(
-            MenuAction(
-                display.action,
-                self._quota_action,
-                icon="refresh" if display.command == "refresh" else "settings",
-                enabled=display.action_enabled,
-            )
-        )
-        items.extend([
-            MenuSeparator(),
-            MenuAction("置顶显示", self.toggle_topmost, icon="pin", checked=self.topmost),
-            MenuAction("隐藏桌面卡片", lambda: self.set_visible(False), icon="hide"),
-            MenuAction("设置", self.on_settings, icon="settings"),
-            MenuSeparator(),
-            MenuAction("退出", self.on_exit, icon="exit", danger=True),
-        ])
+        items = build_desktop_widget_menu_items(self)
         menu = FloatingMenu(
             self.root,
             colors=self.colors,

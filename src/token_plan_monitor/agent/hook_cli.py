@@ -29,15 +29,27 @@ _JSON_STRING_FIELD_RE = {
     key: re.compile(rf'"{key}"\s*:\s*"((?:[^"\\]|\\.)*)"')
     for key in (
         "hook_event_name",
+        "hookEventName",
         "tool_name",
+        "toolName",
+        "tool_use_id",
         "session_id",
+        "sessionId",
+        "conversationId",
         "notification_type",
         "agent_id",
         "transcript_path",
         "cwd",
         "subagent_id",
+        "subagentId",
         "agent_type",
         "subagent_type",
+        "subagentType",
+        "role",
+        "parentConversationId",
+        "parent_conversation_id",
+        "parentSessionId",
+        "parent_session_id",
     )
 }
 
@@ -53,6 +65,15 @@ class ParsedHookEvent:
     parent_session_id: str | None = None
     subagent_id: str | None = None
     subagent_type: str = ""
+
+
+def _first_str(*values: Any) -> str:
+    for value in values:
+        if isinstance(value, str):
+            cleaned = value.strip()
+            if cleaned:
+                return cleaned
+    return ""
 
 
 def _extract_partial_json_fields(raw_text: str) -> dict[str, str]:
@@ -80,31 +101,34 @@ def parse_claude_hook_event(
         except ValueError:
             payload = _extract_partial_json_fields(raw_stdin)
 
-    event = (event_override or payload.get("hook_event_name") or "").strip()
+    event = _first_str(event_override, payload.get("hook_event_name"))
     tool_name = sanitize_detail(payload.get("tool_name", ""), max_length=28)
     session_id = sanitize_detail(payload.get("session_id", "default"), max_length=48) or "default"
     sub_id = sanitize_detail(payload.get("agent_id", ""), max_length=48)
     sub_type = sanitize_detail(payload.get("agent_type", ""), max_length=28)
 
-    if event == "SubagentStart":
-        detail = f"启动 {sub_type}" if sub_type else "子代理启动"
+    if event in ("SubagentStart", "SubagentStop"):
+        fallback_sub_id = (
+            sub_id
+            or sanitize_detail(
+                payload.get("subagent_id") or payload.get("tool_use_id") or payload.get("agent_type") or "",
+                max_length=48,
+            )
+            or "subagent"
+        )
+        if event == "SubagentStart":
+            phase = "running"
+            detail = f"启动 {sub_type}" if sub_type else "子代理启动"
+        else:
+            phase = "completed"
+            detail = "子代理已完成"
         return ParsedHookEvent(
-            phase="running",
+            phase=phase,
             detail=detail,
             session_id=session_id,
             is_subagent=True,
             parent_session_id=session_id,
-            subagent_id=sub_id or "subagent",
-            subagent_type=sub_type,
-        )
-    if event == "SubagentStop":
-        return ParsedHookEvent(
-            phase="completed",
-            detail="子代理已完成",
-            session_id=session_id,
-            is_subagent=True,
-            parent_session_id=session_id,
-            subagent_id=sub_id or "subagent",
+            subagent_id=fallback_sub_id,
             subagent_type=sub_type,
         )
 
@@ -121,7 +145,7 @@ def parse_claude_hook_event(
     elif event == "PermissionRequest":
         phase, detail = "waiting_approval", (f"等待确认 · {tool_name}" if tool_name else "等待权限确认")
     elif event == "Notification":
-        notif_type = str(payload.get("notification_type") or "").strip()
+        notif_type = _first_str(payload.get("notification_type"))
         if notif_type == "permission_prompt":
             phase, detail = "waiting_approval", "等待权限确认"
         elif notif_type == "idle_prompt":
@@ -167,12 +191,11 @@ def parse_antigravity_hook_event(
         except ValueError:
             payload = _extract_partial_json_fields(raw_stdin)
 
-    event = (
-        event_override
-        or payload.get("hookEventName")
-        or payload.get("hook_event_name")
-        or ""
-    ).strip()
+    event = _first_str(
+        event_override,
+        payload.get("hookEventName"),
+        payload.get("hook_event_name"),
+    )
     session_id = (
         sanitize_detail(
             payload.get("conversationId")
@@ -198,7 +221,39 @@ def parse_antigravity_hook_event(
     else:
         phase, detail = "running", (f"执行 {tool_name}" if tool_name else "运行中")
 
-    return ParsedHookEvent(phase=phase, detail=detail, session_id=session_id)
+    raw_parent = (
+        payload.get("parentConversationId")
+        or payload.get("parent_conversation_id")
+        or payload.get("parentSessionId")
+        or payload.get("parent_session_id")
+        or ""
+    )
+    parent_sid = sanitize_detail(raw_parent, max_length=64) or None
+    raw_sub_type = (
+        payload.get("subagentType")
+        or payload.get("subagent_type")
+        or payload.get("role")
+        or ""
+    )
+    sub_type = sanitize_detail(raw_sub_type, max_length=28)
+    explicit_sub = payload.get("isSubagent") is True or payload.get("is_subagent") is True
+    is_sub = bool(parent_sid) or explicit_sub
+    sub_id = (
+        sanitize_detail(payload.get("subagentId") or payload.get("subagent_id") or "", max_length=48)
+        or session_id
+        if is_sub
+        else None
+    )
+
+    return ParsedHookEvent(
+        phase=phase,
+        detail=detail,
+        session_id=session_id,
+        is_subagent=is_sub,
+        parent_session_id=parent_sid,
+        subagent_id=sub_id,
+        subagent_type=sub_type,
+    )
 
 
 def parse_codex_hook_payload(
@@ -213,7 +268,7 @@ def parse_codex_hook_payload(
                 payload = parsed
         except ValueError:
             payload = {}
-    event = (event_override or payload.get("type") or "").strip()
+    event = _first_str(event_override, payload.get("type"))
     session_id = sanitize_detail(payload.get("thread-id") or payload.get("session_id") or "codex", max_length=48) or "codex"
     if event == "agent-turn-complete":
         return "completed", "回合已完成", session_id
@@ -274,16 +329,11 @@ def handle_hook_cli(
                 phase, parsed_detail, parsed_sid = parse_codex_hook_payload(
                     extra_json, event_override=ns.event or None
                 )
-            elif is_antigravity:
-                parsed_ev = parse_antigravity_hook_event(
-                    raw_stdin, event_override=ns.event or None
-                )
-                phase = parsed_ev.phase
-                parsed_detail = parsed_ev.detail
-                parsed_sid = parsed_ev.session_id
             else:
-                parsed_ev = parse_claude_hook_event(
-                    raw_stdin, event_override=ns.event or None
+                parsed_ev = (
+                    parse_antigravity_hook_event(raw_stdin, event_override=ns.event or None)
+                    if is_antigravity
+                    else parse_claude_hook_event(raw_stdin, event_override=ns.event or None)
                 )
                 phase = parsed_ev.phase
                 parsed_detail = parsed_ev.detail

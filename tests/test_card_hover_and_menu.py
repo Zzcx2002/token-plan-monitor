@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ctypes
+import gc
 import queue
 import sys
 import tkinter as tk
@@ -57,9 +58,15 @@ def tk_root():
     root.withdraw()
     yield root
     try:
+        FloatingMenu.close_active()
+    except Exception:
+        pass
+    gc.collect()
+    try:
         root.destroy()
     except tk.TclError:
         pass
+    gc.collect()
 
 
 def _sample_state() -> MonitorViewState:

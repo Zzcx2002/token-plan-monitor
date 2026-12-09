@@ -18,7 +18,7 @@ from token_plan_monitor.metered.models import (
 from token_plan_monitor.metered.reconciler import build_view_state, reconcile_account
 
 from .assertions import assert_details_width, capture, collect_texts
-from .fixtures import agent_smoke_snapshots
+from .fixtures import agent_smoke_snapshots, multi_plan_smoke_state, states
 
 
 def check_metered_ui(ui, storage, artifacts):
@@ -263,3 +263,59 @@ def check_agent_indicators(ui, storage, artifacts):
     assert not ui.agent_island.isVisible()
     assert ui.card_agent_strip.isHidden()
     assert abs(ui.card.frame().size.height - base_h) < 1.0
+
+
+def check_multi_plan_ui(ui, storage, artifacts):
+    """Exercise multi-plan details overview, card single/stacked modes, menus, and history."""
+    import AppKit as A
+
+    multi = multi_plan_smoke_state()
+    ui.render(multi)
+    assert ui.multi_state.has_multiple
+
+    # 1. Menu includes switch-plan submenu & stacked-card toggle
+    menu = ui.make_menu()
+    switch_item = menu.itemWithTitle_("切换套餐")
+    assert switch_item is not None and switch_item.submenu() is not None
+    assert switch_item.submenu().numberOfItems() == 3
+    assert switch_item.submenu().itemAtIndex_(0).state() == A.NSControlStateValueOn
+    stacked_item = menu.itemWithTitle_("悬浮卡：多套餐同屏")
+    assert stacked_item is not None
+    assert stacked_item.state() == A.NSControlStateValueOff
+
+    # 2. Details overview ('all') + switcher -> single mode -> back to 'all'
+    ui.show_details()
+    assert_details_width(ui)
+    assert ui.details_plan_switcher is not None
+    overview_texts = collect_texts(ui.details_scroll.documentView())
+    assert any("方舟主号" in t for t in overview_texts), overview_texts
+    assert any("百炼团队" in t for t in overview_texts), overview_texts
+    ui.details.displayIfNeeded()
+    capture(ui.details, artifacts / "details-multi-plan-all.png")
+    ui.command(f"focus-plan:{multi.items[1].target_id}")
+    assert ui.multi_state.overview_mode == "single"
+    assert ui.state.target_id == multi.items[1].target_id
+    ui.details.orderOut_(None)
+
+    # 3. Card single pager + stacked mode
+    assert not ui.card_plan_pager.isHidden()
+    ui.cycle_plan_target(1)
+    assert ui.state.target_id == multi.items[2].target_id
+    ui.set_card_plan_mode("stacked")
+    assert ui.card_plan_mode == "stacked"
+    assert ui.card_plan_pager.isHidden()
+    assert sum(not r.isHidden() for r in ui.card_stacked_rows) == 3
+    ui.card.displayIfNeeded()
+    capture(ui.card, artifacts / "card-multi-plan-stacked.png")
+    ui.set_card_plan_mode("single")
+
+    # 4. History account switcher
+    ui.show_history()
+    assert not ui.history_plan_account_control.isHidden()
+    ui.history_plan_account_control.selectItemAtIndex_(1)
+    ui.select_history_plan_account()
+    assert ui.history_target_id == multi.items[1].target_id
+    ui.history.orderOut_(None)
+
+    # Restore single-plan state cleanly
+    ui.render(states()["agent"])

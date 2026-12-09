@@ -302,3 +302,68 @@ def test_metered_alert_notification_copy_and_dedupe_key():
     assert "DeepSeek 主力" in title
     assert "¥12.00" in body
     assert nt.MacNotifier._event_request_id(ev).startswith("low_balance-ds-main-")
+
+
+def test_agent_notification_dedupe_key_separates_main_and_subagents(cocoa, monkeypatch):
+    from token_plan_monitor.agent.activity import AgentNotificationEvent
+
+    main_ev = AgentNotificationEvent(
+        category="agent_waiting_approval",
+        agent_id="claude_code",
+        label="Claude Code",
+        session_key="hook:claude_code:s1",
+        detail="等待确认 · Bash",
+        is_subagent=False,
+    )
+    sub_ev_a = AgentNotificationEvent(
+        category="agent_waiting_approval",
+        agent_id="claude_code",
+        label="Claude Code",
+        session_key="hook:claude_code:s1:sub:a1",
+        detail="等待确认 · Bash",
+        is_subagent=True,
+        subagent_type="Explore",
+    )
+    sub_ev_b = AgentNotificationEvent(
+        category="agent_waiting_approval",
+        agent_id="claude_code",
+        label="Claude Code",
+        session_key="hook:claude_code:s1:sub:a2",
+        detail="等待确认 · Edit",
+        is_subagent=True,
+        subagent_type="Plan",
+    )
+    assert nt.MacNotifier._event_dedupe_key(main_ev) == (
+        "agent_waiting_approval", "claude_code", False, "hook:claude_code:s1",
+    )
+    assert nt.MacNotifier._event_dedupe_key(sub_ev_a) == (
+        "agent_waiting_approval", "claude_code", True, "hook:claude_code:s1:sub:a1",
+    )
+    notifier, _center = make_notifier(monkeypatch, 0)
+    notifier.notify_agent(main_ev)
+    notifier.notify_agent(sub_ev_a)
+    notifier.notify_agent(sub_ev_b)
+    assert len(notifier._pending) == 3
+
+
+def test_quota_alert_dedupe_key_separates_multi_plan_targets(cocoa, monkeypatch):
+    ev_a = AlertEvent("low_quota", "five_hour", "volcengine", 8.0, 10, "Agent Plan", target_id="acct_a:agent_plan")
+    ev_b = AlertEvent("low_quota", "five_hour", "volcengine", 6.0, 10, "Agent Plan", target_id="acct_b:agent_plan")
+    ev_a2 = AlertEvent("low_quota", "five_hour", "volcengine", 4.0, 10, "Agent Plan", target_id="acct_a:agent_plan")
+    ev_legacy_v = AlertEvent("low_quota", "five_hour", "volcengine", 7.0, 10, "Agent Plan")
+    ev_legacy_b = AlertEvent("low_quota", "five_hour", "bailian", 7.0, 10, "Token Plan")
+
+    assert nt.MacNotifier._event_dedupe_key(ev_a) == ("low_quota", "five_hour", "acct_a:agent_plan")
+    assert nt.MacNotifier._event_dedupe_key(ev_b) == ("low_quota", "five_hour", "acct_b:agent_plan")
+    assert nt.MacNotifier._event_dedupe_key(ev_legacy_v) == ("low_quota", "five_hour", "volcengine")
+    assert nt.MacNotifier._event_dedupe_key(ev_legacy_b) == ("low_quota", "five_hour", "bailian")
+
+    notifier, _center = make_notifier(monkeypatch, 0)
+    notifier.notify(ev_a)
+    notifier.notify(ev_b)
+    notifier.notify(ev_a2)
+    assert len(notifier._pending) == 2
+    assert {e.target_id: e.remaining_percent for e in notifier._pending} == {
+        "acct_a:agent_plan": 4.0,
+        "acct_b:agent_plan": 6.0,
+    }

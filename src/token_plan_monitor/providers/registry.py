@@ -19,6 +19,7 @@ from ..core.models import (
     ConfigurationError,
     Credentials,
     Settings,
+    UsageSnapshot,
     validate_region,
 )
 from .antigravity import AntigravityClient
@@ -210,3 +211,16 @@ def create_client(settings: Settings, credentials: Credentials | None) -> Any:
     and its tests can inject a stub without knowing about providers.
     """
     return get_provider(settings.provider).client(settings, credentials)
+
+
+def query_client_plans(client: Any, *, plan_scope: str = "all") -> list[UsageSnapshot]:
+    """Query all active plans supported by ``client`` within ``plan_scope``.
+
+    Falls back to legacy single-plan ``client.query()`` when the client (or test
+    stub) does not define ``query_all()``.
+    """
+    query_all = getattr(client, "query_all", None)
+    if callable(query_all):
+        return list(query_all(plan_scope=plan_scope))
+    snapshot = client.query()
+    return [snapshot] if snapshot is not None else []

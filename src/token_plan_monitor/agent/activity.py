@@ -114,6 +114,114 @@ def _clone_session(
     )
 
 
+def _id_matches(a: str, b: str) -> bool:
+    return a == b or (len(a) >= 8 and len(b) >= 8 and (a.startswith(b) or b.startswith(a)))
+
+
+def _match_subagent_candidate(
+    candidates: list[AgentSession],
+    exact: dict[tuple[str, str], AgentSession],
+    agent_id: str,
+    h_sid: str,
+) -> AgentSession | None:
+    hit = exact.get((agent_id, h_sid))
+    if hit is not None or len(h_sid) < 8:
+        return hit
+    for cand in candidates:
+        sub_id = cand.subagent_id or ""
+        if cand.agent_id == agent_id and _id_matches(sub_id, h_sid):
+            return cand
+    return None
+
+
+def _matches_main_log(
+    log_mains: list[tuple[str, str]],
+    exact_mains: set[tuple[str, str]],
+    agent_id: str,
+    h_sid: str,
+) -> bool:
+    if (agent_id, h_sid) in exact_mains:
+        return True
+    if len(h_sid) < 8:
+        return False
+    return any(m_agent == agent_id and _id_matches(m_sid, h_sid) for m_agent, m_sid in log_mains)
+
+
+def _promote_hook_subagents(
+    hooks: list[AgentSession],
+    logs: list[AgentSession],
+    prev_by_key: dict[str, AgentSession],
+) -> tuple[list[AgentSession], set[str]]:
+    log_subs = [s for s in logs if s.is_subagent and s.subagent_id]
+    log_mains = [s for s in logs if not s.is_subagent]
+    prev_hook_subs = [
+        p for p in prev_by_key.values() if p.source == "hook" and p.is_subagent and p.subagent_id
+    ]
+    if not log_subs and not prev_hook_subs:
+        return hooks, set()
+    exact_log = {(s.agent_id, s.subagent_id): s for s in log_subs if s.subagent_id}
+    exact_prev = {(p.agent_id, p.subagent_id): p for p in prev_hook_subs if p.subagent_id}
+    main_pairs = [
+        (m.agent_id, m_sid)
+        for m in log_mains
+        if (m_sid := m.session_key.rsplit(":", 1)[-1]) and m_sid != "default"
+    ]
+    exact_mains = set(main_pairs)
+    promoted_hooks: list[AgentSession] = []
+    promoted_hook_keys: set[str] = set()
+    for h in hooks:
+        if h.is_subagent:
+            promoted_hooks.append(h)
+            continue
+        h_sid = h.session_key.rsplit(":", 1)[-1]
+        matched: AgentSession | None = None
+        demoted_prev: AgentSession | None = None
+        if h_sid and h_sid != "default":
+            matched = _match_subagent_candidate(log_subs, exact_log, h.agent_id, h_sid)
+            if matched is None:
+                if _matches_main_log(main_pairs, exact_mains, h.agent_id, h_sid):
+                    demoted_prev = _match_subagent_candidate(prev_hook_subs, exact_prev, h.agent_id, h_sid)
+                    if demoted_prev is not None:
+                        promoted_hook_keys.add(demoted_prev.session_key)
+                else:
+                    matched = _match_subagent_candidate(prev_hook_subs, exact_prev, h.agent_id, h_sid)
+        if matched is None:
+            if (
+                demoted_prev is not None
+                and h.started_at is None
+                and demoted_prev.started_at is not None
+                and demoted_prev.phase in ("running", "waiting_approval")
+            ):
+                promoted_hooks.append(_clone_session(h, started_at=demoted_prev.started_at))
+            else:
+                promoted_hooks.append(h)
+            continue
+        promoted_hook_keys.add(h.session_key)
+        started_at = h.started_at
+        if started_at is None:
+            orig_prev = prev_by_key.get(h.session_key)
+            if orig_prev is not None and orig_prev.started_at is not None and orig_prev.phase in ("running", "waiting_approval"):
+                started_at = orig_prev.started_at
+        promoted_hooks.append(
+            AgentSession(
+                agent_id=h.agent_id,
+                label=h.label,
+                phase=h.phase,
+                source=h.source,
+                session_key=f"hook:{h.agent_id}:{matched.parent_session_id or 'root'}:sub:{matched.subagent_id}",
+                detail=h.detail,
+                started_at=started_at,
+                updated_at=h.updated_at,
+                pid=h.pid,
+                is_subagent=True,
+                parent_session_id=matched.parent_session_id,
+                subagent_id=matched.subagent_id,
+                subagent_type=h.subagent_type or matched.subagent_type,
+            )
+        )
+    return promoted_hooks, promoted_hook_keys
+
+
 def _merge_hook_sessions(
     hooks: list[AgentSession],
     prev_by_key: dict[str, AgentSession],
@@ -127,7 +235,22 @@ def _merge_hook_sessions(
                 started_at = prev.started_at
             elif session.phase in ("running", "waiting_approval"):
                 started_at = session.updated_at
-        merged[session.session_key] = _clone_session(session, started_at=started_at)
+        candidate = _clone_session(session, started_at=started_at)
+        existing = merged.get(session.session_key)
+        if existing is not None:
+            winner = candidate if candidate.updated_at >= existing.updated_at else existing
+            start_candidates = [
+                s.started_at
+                for s in (existing, candidate)
+                if s.started_at is not None and s.phase in ("running", "waiting_approval")
+            ]
+            if winner.started_at is not None:
+                start_candidates.append(winner.started_at)
+            merged[session.session_key] = _clone_session(
+                winner, started_at=min(start_candidates) if start_candidates else None,
+            )
+        else:
+            merged[session.session_key] = candidate
     return merged
 
 
@@ -157,6 +280,11 @@ def _merge_log_sessions(
         else:
             sid = session.session_key.rsplit(":", 1)[-1]
             matched_hook = hook_by_sid.get((session.agent_id, sid))
+            if matched_hook is None and len(sid) >= 8:
+                for (h_agent, h_sid), h_sess in hook_by_sid.items():
+                    if h_agent == session.agent_id and _id_matches(sid, h_sid):
+                        matched_hook = h_sess
+                        break
             if matched_hook is not None:
                 if matched_hook.phase in ("running", "waiting_approval"):
                     continue
@@ -194,6 +322,7 @@ def _merge_process_sessions(
     authoritative_completed_agents: set[str],
     authoritative_pidless_completed_recent: set[str],
     merged_subagent_pids: set[tuple[str, int]],
+    merged_pidless_active_subagent_agents: set[str],
     prev_by_key: dict[str, AgentSession],
     merged: dict[str, AgentSession],
     now_utc: datetime,
@@ -204,6 +333,8 @@ def _merge_process_sessions(
             continue
         if session.is_subagent:
             if session.pid is not None and (session.agent_id, session.pid) in merged_subagent_pids:
+                continue
+            if session.agent_id in merged_pidless_active_subagent_agents:
                 continue
         else:
             if session.agent_id in authoritative_working_agents and session.phase in ("idle", "running"):
@@ -262,19 +393,45 @@ def _carry_forward_vanished(
     hook_by_sub_id: dict[tuple[str, str], AgentSession],
     authoritative_active_agents: set[str],
     merged_subagent_pids: set[tuple[str, int]],
+    merged_pidless_active_subagent_agents: set[str],
+    promoted_hook_keys: set[str],
     now_utc: datetime,
     completed_dwell_seconds: float,
     exit_grace_seconds: float,
 ) -> None:
     """Carry forward brief exit grace or completed dwell for sessions that vanished."""
     merged_subagent_ids: set[tuple[str, str]] = set()
+    merged_main_sids: set[tuple[str, str]] = set()
     for s in merged.values():
         if s.is_subagent and s.subagent_id:
             merged_subagent_ids.add((s.agent_id, s.subagent_id))
             merged_subagent_ids.add((s.agent_id, s.subagent_id[:36]))
+        elif not s.is_subagent:
+            sid = s.session_key.rsplit(":", 1)[-1]
+            if sid and sid != "default":
+                merged_main_sids.add((s.agent_id, sid))
     for prev in prev_sessions:
-        if prev.session_key in merged or not _is_enabled(prev.agent_id, prefs):
+        if prev.session_key in merged or prev.session_key in promoted_hook_keys or not _is_enabled(prev.agent_id, prefs):
             continue
+        if prev.source == "hook" and prev.is_subagent and prev.subagent_id:
+            if (prev.agent_id, prev.subagent_id) in merged_main_sids or (
+                len(prev.subagent_id) >= 8
+                and any(aid == prev.agent_id and _id_matches(sid, prev.subagent_id) for aid, sid in merged_main_sids)
+            ):
+                continue
+        if prev.source == "hook" and not prev.is_subagent:
+            prev_root = prev.session_key.split(":", 2)[-1]
+            if prev_root and prev_root != "default" and (
+                (prev.agent_id, prev_root) in merged_subagent_ids
+                or (
+                    len(prev_root) >= 8
+                    and any(
+                        aid == prev.agent_id and _id_matches(sid, prev_root)
+                        for aid, sid in merged_subagent_ids
+                    )
+                )
+            ):
+                continue
         if prev.source == "session_log":
             if not prev.is_subagent and prev.agent_id in hook_main_active_agents:
                 continue
@@ -287,7 +444,10 @@ def _carry_forward_vanished(
         if prev.source in ("process", "process_active"):
             if not prev.is_subagent and prev.agent_id in authoritative_active_agents:
                 continue
-            if prev.is_subagent and prev.pid is not None and (prev.agent_id, prev.pid) in merged_subagent_pids:
+            if prev.is_subagent and (
+                (prev.pid is not None and (prev.agent_id, prev.pid) in merged_subagent_pids)
+                or prev.agent_id in merged_pidless_active_subagent_agents
+            ):
                 continue
         age = (now_utc - prev.updated_at).total_seconds()
         if prev.phase == "completed" and age < completed_dwell_seconds:
@@ -331,28 +491,29 @@ def merge_agent_signals(
     hooks = [s for s in hook_sessions if _is_enabled(s.agent_id, prefs)]
     logs = [s for s in log_sessions if _is_enabled(s.agent_id, prefs)]
     procs = [s for s in process_sessions if _is_enabled(s.agent_id, prefs)]
+    hooks, promoted_hook_keys = _promote_hook_subagents(hooks, logs, prev_by_key)
+    merged = _merge_hook_sessions(hooks, prev_by_key)
+    merged_hooks = tuple(merged.values())
 
     hook_pids = {s.pid for s in hooks if s.pid is not None}
     hook_main_working_agents = {
-        s.agent_id for s in hooks if not s.is_subagent and s.phase in ("running", "waiting_approval")
+        s.agent_id for s in merged_hooks if not s.is_subagent and s.phase in ("running", "waiting_approval")
     }
     hook_main_completed_agents = {
-        s.agent_id for s in hooks if not s.is_subagent and s.phase == "completed"
+        s.agent_id for s in merged_hooks if not s.is_subagent and s.phase == "completed"
     }
     hook_main_active_agents = hook_main_working_agents | hook_main_completed_agents
     hook_by_sid = {
         (s.agent_id, s.session_key.rsplit(":", 1)[-1]): s
-        for s in hooks
+        for s in merged_hooks
         if not s.is_subagent and s.phase in ACTIVE_PHASES
     }
     hook_has_default_sid = {s_agent for (s_agent, sid) in hook_by_sid if sid == "default"}
     hook_by_sub_id = {
         (s.agent_id, s.subagent_id): s
-        for s in hooks
+        for s in merged_hooks
         if s.is_subagent and s.subagent_id and s.phase in ACTIVE_PHASES
     }
-
-    merged = _merge_hook_sessions(hooks, prev_by_key)
     _merge_log_sessions(
         logs,
         hook_by_sid,
@@ -388,6 +549,16 @@ def merge_agent_signals(
     merged_subagent_pids = {
         (s.agent_id, s.pid) for s in merged.values() if s.is_subagent and s.pid is not None
     }
+    merged_pidless_active_subagent_agents = {
+        s.agent_id
+        for s in merged.values()
+        if (
+            s.is_subagent
+            and s.pid is None
+            and s.source in ("session_log", "hook")
+            and s.phase in ("running", "waiting_approval")
+        )
+    }
 
     _merge_process_sessions(
         procs,
@@ -396,6 +567,7 @@ def merge_agent_signals(
         authoritative_completed_agents,
         authoritative_pidless_completed_recent,
         merged_subagent_pids,
+        merged_pidless_active_subagent_agents,
         prev_by_key,
         merged,
         now_utc,
@@ -409,6 +581,8 @@ def merge_agent_signals(
         hook_by_sub_id,
         authoritative_active_agents,
         merged_subagent_pids,
+        merged_pidless_active_subagent_agents,
+        promoted_hook_keys,
         now_utc,
         completed_dwell_seconds,
         exit_grace_seconds,

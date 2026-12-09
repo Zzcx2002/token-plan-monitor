@@ -295,3 +295,103 @@ def test_agent_chips_promotes_running_subagent_over_completed_or_idle_parent() -
     # Defensive naive started_at normalization in format_elapsed.
     naive_start = datetime(2026, 12, 1, 11, 59, 15)
     assert format_elapsed(naive_start, now) == "00:45"
+
+
+def test_agent_chip_lead_is_subagent_hover_effective_phase_and_summary_pill_variants() -> None:
+    now = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
+
+    # 1. Parent running + subagent waiting_approval -> chip lead_is_subagent=True, is_subagent=False;
+    #    hover uses effective_phase ("等待确认") with subagent cue.
+    snap_sub_wait = AgentActivitySnapshot(
+        sessions=(
+            AgentSession("claude_code", "Claude Code", "running", "hook", "hook:claude_code:s1",
+                         "执行 Task", now - timedelta(seconds=30), now, pid=100),
+            AgentSession("claude_code", "Claude Code", "waiting_approval", "hook", "hook:claude_code:s1:sub:a1",
+                         "等待确认 · Bash", now - timedelta(seconds=5), now, pid=100,
+                         is_subagent=True, parent_session_id="s1", subagent_id="a1", subagent_type="Plan"),
+            AgentSession("antigravity", "Antigravity", "running", "session_log", "log:antigravity:orphan:sub:c1",
+                         "执行工具", now - timedelta(seconds=8), now,
+                         is_subagent=True, parent_session_id="missing", subagent_id="c1", subagent_type="Researcher"),
+        ),
+        observed_at=now,
+    )
+    chips, overflow = agent_chips(snap_sub_wait, max_visible=3, now=now)
+    assert overflow == 0
+    assert chips[0].is_subagent is False
+    assert chips[0].lead_is_subagent is True
+    assert chips[0].subagent_type == "Plan"
+    assert chips[1].is_subagent is True
+    assert chips[1].lead_is_subagent is True
+    hover = agent_hover_line(snap_sub_wait)
+    assert "Claude 等待确认" in hover
+    assert "↳1" in hover
+    assert "子待确认" in hover
+
+    # 2. Parent running + subagent running -> lead is parent (lead_is_subagent=False).
+    snap_both_run = AgentActivitySnapshot(
+        sessions=(
+            AgentSession("claude_code", "Claude Code", "running", "hook", "hook:claude_code:s1",
+                         "执行 Task", now - timedelta(seconds=30), now, pid=100),
+            AgentSession("claude_code", "Claude Code", "running", "hook", "hook:claude_code:s1:sub:a1",
+                         "执行 Grep", now - timedelta(seconds=10), now, pid=100,
+                         is_subagent=True, parent_session_id="s1", subagent_id="a1", subagent_type="Explore"),
+        ),
+        observed_at=now,
+    )
+    chips_run, _ = agent_chips(snap_both_run, now=now)
+    assert chips_run[0].is_subagent is False
+    assert chips_run[0].lead_is_subagent is False
+
+    # 3. Parent completed + subagent running -> chip lead_is_subagent=True; hover reflects running.
+    snap_parent_done = AgentActivitySnapshot(
+        sessions=(
+            AgentSession("claude_code", "Claude Code", "completed", "hook", "hook:claude_code:s1",
+                         "回合已完成", now - timedelta(seconds=60), now - timedelta(seconds=2), pid=100),
+            AgentSession("claude_code", "Claude Code", "running", "hook", "hook:claude_code:s1:sub:a1",
+                         "执行 Grep", now - timedelta(seconds=15), now, pid=100,
+                         is_subagent=True, parent_session_id="s1", subagent_id="a1", subagent_type="Explore"),
+        ),
+        observed_at=now,
+    )
+    chips_done, _ = agent_chips(snap_parent_done, now=now)
+    assert chips_done[0].is_subagent is False
+    assert chips_done[0].lead_is_subagent is True
+    assert "Claude 执行中 (↳1)" in agent_hover_line(snap_parent_done)
+
+    # 4. agent_summary_pill waiting mixed (main + sub) and completed sub-only vs main.
+    snap_mixed_wait = AgentActivitySnapshot(
+        sessions=(
+            AgentSession("codex", "Codex", "waiting_approval", "hook", "hook:codex:m1",
+                         "等待确认", now - timedelta(seconds=10), now),
+            AgentSession("claude_code", "Claude Code", "waiting_approval", "hook", "hook:claude_code:s1:sub:a1",
+                         "等待确认 · Bash", now - timedelta(seconds=5), now,
+                         is_subagent=True, parent_session_id="s1", subagent_id="a1", subagent_type="Plan"),
+            AgentSession("claude_code", "Claude Code", "waiting_approval", "hook", "hook:claude_code:s1:sub:a2",
+                         "等待确认 · Edit", now - timedelta(seconds=4), now,
+                         is_subagent=True, parent_session_id="s1", subagent_id="a2", subagent_type="Coder"),
+        ),
+        observed_at=now,
+    )
+    assert agent_summary_pill(snap_mixed_wait) == ("1 主 · 2 子待确认", "warning")
+
+    snap_sub_completed_only = AgentActivitySnapshot(
+        sessions=(
+            AgentSession("claude_code", "Claude Code", "completed", "hook", "hook:claude_code:s1:sub:a1",
+                         "子代理已完成", now - timedelta(seconds=20), now,
+                         is_subagent=True, parent_session_id="s1", subagent_id="a1", subagent_type="Explore"),
+        ),
+        observed_at=now,
+    )
+    assert agent_summary_pill(snap_sub_completed_only) == ("子代理已完成", "ok")
+
+    snap_main_completed = AgentActivitySnapshot(
+        sessions=(
+            AgentSession("claude_code", "Claude Code", "completed", "hook", "hook:claude_code:s1",
+                         "任务已完成", now - timedelta(seconds=20), now),
+            AgentSession("claude_code", "Claude Code", "completed", "hook", "hook:claude_code:s1:sub:a1",
+                         "子代理已完成", now - timedelta(seconds=20), now,
+                         is_subagent=True, parent_session_id="s1", subagent_id="a1", subagent_type="Explore"),
+        ),
+        observed_at=now,
+    )
+    assert agent_summary_pill(snap_main_completed) == ("刚刚完成", "ok")

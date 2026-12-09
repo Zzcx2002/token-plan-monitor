@@ -26,10 +26,9 @@ from ..core.models import (
     QueryError,
     Settings,
 )
+from ..core.plan_profiles import MultiPlanViewState
 from ..core.settings_rules import (
     FieldValidationError,
-    account_query_result,
-    validate_configuration,
     validate_preferences,
 )
 from ..providers import CLAUDE_PROVIDERS, PROVIDERS, get_provider
@@ -37,7 +36,13 @@ from . import motion as motion_tk
 from .claude_panel import CUSTOM_MARKER as CUSTOM_MARKER
 from .claude_panel import ClaudePanel
 from .metered_settings import MeteredSettingsPanel
-from .settings_account_page import build_account_page
+from .settings_account_page import (
+    build_account_page,
+    handle_account_provider_change,
+    save_account_page,
+    set_account_editable,
+    update_account_query as _update_account_query,
+)
 from .settings_agents_page import (
     build_agents_page,
     copy_agent_hook,
@@ -63,6 +68,7 @@ from .window_geometry import WindowGeometry
 _FIELD_TO_ENTRY = {
     "ak": "access_key",
     "sk": "secret_key",
+    "label": "account_label",
     "interval": "refresh",
     "region": "region",
     "alert_threshold": "alert_threshold",
@@ -92,6 +98,7 @@ class SettingsDialog:
         self.errors: dict[str, ttk.Label] = {}
         self.theme_var: tk.StringVar | None = None
         self.quota_style_var: tk.StringVar | None = None
+        self.card_plan_mode_var: tk.StringVar | None = None
         self.provider_var: tk.StringVar | None = None
         self.alert_enabled: tk.BooleanVar | None = None
         self.alert_reset: tk.BooleanVar | None = None
@@ -103,6 +110,9 @@ class SettingsDialog:
         self._footer: ttk.Frame | None = None
         self._rebuild_pending = None
         self._rebuild_after: str | None = None
+        self._account_select_after: str | None = None
+        self._plan_test_seq: int = 0
+        self._plan_test_inflight: bool = False
         self._label_to_id = {spec.label: spec.id for spec in PROVIDERS}
         self.claude_panel: ClaudePanel | None = None
         self.metered_panel: MeteredSettingsPanel | None = None
@@ -255,6 +265,7 @@ class SettingsDialog:
 
         self.theme_var = tk.StringVar(window, app.theme_mode)
         self.quota_style_var = tk.StringVar(window, app.quota_style)
+        self.card_plan_mode_var = tk.StringVar(window, getattr(app, "card_plan_mode", "single"))
         self.provider_var = tk.StringVar(window)
         self.claude_provider_var = tk.StringVar(window)
         self._built_pages = set()
@@ -288,7 +299,7 @@ class SettingsDialog:
         if page in self._built_pages or page not in self.pages:
             return
         if page == "account":
-            self._build_account(self.settings.provider)
+            self._build_account(None)
         elif page == "metered":
             self.metered_panel = MeteredSettingsPanel(self, self.pages["metered"])
         elif page == "preferences":
@@ -387,18 +398,7 @@ class SettingsDialog:
             return
         self._rebuild_pending = None
         if page == "account":
-            provider = self._label_to_id[self.provider_var.get()]
-            if provider == self.provider or self.account_query is not None:
-                return
-            if get_provider(self.provider).auth_mode != "local_ls" and all(
-                k in self.entries for k in ("access_key", "secret_key", "region")
-            ):
-                self.account_drafts[self.provider] = tuple(
-                    self.entries[key].get() for key in ("access_key", "secret_key", "region"))
-            self.messages.pop(page, None)
-            self._build_account(provider)
-            if self.page == page:
-                self.focus_account()
+            handle_account_provider_change(self)
         else:
             provider = self._label_to_id[self.claude_provider_var.get()]
             if provider == self.claude_provider:
@@ -517,71 +517,13 @@ class SettingsDialog:
         self.show_form_message("", "neutral")
 
     def _save_account(self) -> None:
-        app = self.app
-        spec = get_provider(self.provider)
-        keys = ("access_key", "secret_key", "region") if spec.auth_mode != "local_ls" else ()
-        if keys:
-            self._clear_errors(keys)
-        current = app.storage.load_settings()
-        alerts = current.alert
-        try:
-            raw_vals = tuple(self.entries[key].get() for key in ("access_key", "secret_key", "region")) if keys else ("", "", spec.default_region)
-            settings, credentials = validate_configuration(
-                self.provider, *raw_vals,
-                str(current.refresh_minutes), self.existing,
-                alerts.enabled, str(alerts.threshold_percent), alerts.notify_on_reset,
-            )
-            if credentials is not None and credentials != self.existing:
-                app.storage.save_credentials(credentials, self.provider)
-                self.existing = credentials
-            if settings != current:
-                app.storage.save_settings(settings)
-        except FieldValidationError as exc:
-            self._show_validation_error(exc.message, _FIELD_TO_ENTRY[exc.field])
-            return
-        except QueryError as exc:
-            self.show_form_message(exc.message)
-            return
-        self.settings = settings
-        self.account_query = app.monitor.update_configuration(settings, credentials, query=True)
-        self._set_account_editable(False)
-        self.show_form_message("已保存，正在查询套餐余量…", "neutral")
+        save_account_page(self, self.app)
 
     def _set_account_editable(self, editable: bool) -> None:
-        self.provider_combo.configure(state="readonly" if editable else "disabled")
-        for key in ("access_key", "secret_key", "region"):
-            entry = self.entries.get(key)
-            if entry is not None and entry.winfo_exists():
-                entry.configure(state="normal" if editable else "disabled")
-        self._update_save_button()
+        set_account_editable(self, editable)
 
-    def update_account_query(self, state: MonitorViewState) -> None:
-        if self.account_query is None or self.window is None:
-            return
-        result = account_query_result(state, self.account_query)
-        if result is None:
-            return
-        self.account_query = None
-        self._set_account_editable(True)
-        if result == "success":
-            if "secret_key" in self.entries and self.entries["secret_key"].winfo_exists():
-                self.entries["secret_key"].delete(0, "end")
-            self.messages["account"] = ("连接成功", "ok")
-            if self.page == "account":
-                self.close()
-                self.app.show_popup()
-            return
-        text = "查询来源已切换，请再次查询。" if result == "superseded" else (
-            f"已保存，查询失败。{state.error or '请稍后重试。'}")
-        self.messages["account"] = (text, "error")
-        if self.page == "account":
-            self._render_message()
-            if state.error_category in ("authentication", "configuration") and "access_key" in self.entries:
-                self.entries["access_key"].focus_set()
-            elif state.error_category == "no_active_plan" and "region" in self.entries:
-                self.entries["region"].focus_set()
-            else:
-                self.save_button.focus_set()
+    def update_account_query(self, state: MonitorViewState | MultiPlanViewState) -> None:
+        _update_account_query(self, state)
 
     def _save_preferences(self) -> None:
         app = self.app
@@ -595,11 +537,19 @@ class SettingsDialog:
             if self.settings != current:
                 app.storage.save_settings(self.settings)
                 app.monitor.update_preferences(self.settings)
-            appearance = AppearancePreferences(app.theme_mode, self.quota_style_var.get())
-            if (appearance.theme, appearance.quota_style) != (self.original_mode, app.quota_style):
+            card_mode = (
+                self.card_plan_mode_var.get()
+                if self.card_plan_mode_var is not None
+                else getattr(app, "card_plan_mode", "single")
+            )
+            appearance = AppearancePreferences(app.theme_mode, self.quota_style_var.get(), card_mode)
+            prev_appearance = (self.original_mode, app.quota_style, getattr(app, "card_plan_mode", "single"))
+            if (appearance.theme, appearance.quota_style, appearance.card_plan_mode) != prev_appearance:
                 app.storage.save_appearance(appearance)
             self.original_mode = app.theme_mode
             app._set_quota_style(appearance.quota_style)
+            if hasattr(app, "set_card_plan_mode"):
+                app.set_card_plan_mode(appearance.card_plan_mode, persist=False)
         except FieldValidationError as exc:
             self._show_validation_error(exc.message, _FIELD_TO_ENTRY[exc.field])
             return
@@ -664,10 +614,18 @@ class SettingsDialog:
         app.settings_window = None
         app.settings_body = None
         app._settings_dialog = None
+        self._plan_test_seq = getattr(self, "_plan_test_seq", 0) + 1
+        self._plan_test_inflight = False
         window = self.window
         if window is not None and window.winfo_exists():
-            if self._rebuild_after is not None:
-                window.after_cancel(self._rebuild_after)
+            for attr in ("_rebuild_after", "_account_select_after"):
+                token = getattr(self, attr, None)
+                if token is not None:
+                    try:
+                        window.after_cancel(token)
+                    except tk.TclError:
+                        pass
+                    setattr(self, attr, None)
             if not embedded:
                 motion_tk.cancel_window_fade(window)
                 window._geometry.flush()
@@ -684,6 +642,7 @@ class SettingsDialog:
         self.metered_panel = None
         self.claude_panel = None
         self._rebuild_after = None
+        self._account_select_after = None
         self._rebuild_pending = None
         if not commit and original is not None and not getattr(app, "_closing", False):
             app._set_theme(original)

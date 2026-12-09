@@ -5,6 +5,7 @@ import AppKit as A
 import Foundation as F
 
 from ..agent.presentation import (
+    PHASE_PRIORITY,
     PHASE_TONE_ROLES,
     agent_accessibility_summary,
     agent_summary_pill,
@@ -55,11 +56,28 @@ class AgentDetailsController(UiController):
             ind.set_phase("none", visible=False)
         if hasattr(self, "_details_agent_indicators"):
             self._details_agent_indicators.clear()
+        if hasattr(self, "_details_agent_meta_bindings"):
+            self._details_agent_meta_bindings.clear()
+
+    def refresh_agent_details_clock(self, now=None) -> None:
+        details = getattr(self, "details", None)
+        if details is None or not details.isVisible():
+            return
+        bindings = getattr(self, "_details_agent_meta_bindings", None)
+        if not bindings:
+            return
+        for meta_lbl, session in bindings:
+            if session.phase not in ("running", "waiting_approval"):
+                continue
+            text = format_session_meta(session, include_source=True, now=now)
+            if str(meta_lbl.stringValue()) != text:
+                meta_lbl.setStringValue_(text)
 
     def _render_details_agents_section(self, content, y, content_width, width):
         snapshot = getattr(self, "agent_snapshot", None)
         if not hasattr(self, "_details_agent_indicators"):
             self._details_agent_indicators = []
+        self._details_agent_meta_bindings = []
         x = T.PAGE_INSET + T.GUTTER
         start_y = y
         y += T.GUTTER
@@ -71,7 +89,7 @@ class AgentDetailsController(UiController):
         pill_x = x + header_lbl.intrinsicContentSize().width + 10
         pill.setFrameOrigin_(F.NSMakePoint(pill_x, y))
         content.addSubview_(pill)
-        pill.set_pulsing(pill_role == "warning" and self.details.isVisible())
+        pill.set_pulsing(pill_role in ("info", "subagent", "warning") and self.details.isVisible())
 
         config_btn = button(
             content, "配置…", x + width - 64, y - 2, 64,
@@ -81,7 +99,7 @@ class AgentDetailsController(UiController):
         config_btn.setAccessibilityLabel_("配置 Agent 运行提示")
         y += max(24, header_lbl.frame().size.height) + 6
 
-        groups = group_agent_sessions(snapshot, include_idle=False)
+        groups = group_agent_sessions(snapshot, include_idle=True)
         collapsed_groups = getattr(self, "collapsed_agent_groups", set())
         just_toggled = getattr(self, "_just_toggled_agent_group", None)
         if hasattr(self, "_just_toggled_agent_group"):
@@ -128,7 +146,7 @@ class AgentDetailsController(UiController):
 
     def _render_agent_orphan_row(self, content, x: float, y: float, width: float, sub) -> float:
         ind = PhaseIndicatorView.alloc().initWithFrame_(rect(x, y + 3, 14, 14))
-        ind.set_phase(sub.phase, visible=self.details.isVisible(), animate=False)
+        ind.set_phase(sub.phase, visible=self.details.isVisible(), animate=False, is_subagent=True)
         content.addSubview_(ind)
         self._details_agent_indicators.append(ind)
 
@@ -137,7 +155,11 @@ class AgentDetailsController(UiController):
         name_lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
 
         role_badge = SubagentBadgeView.alloc().initWithFrame_(rect(x + 118, y + 2, 72, 17))
-        rw = role_badge.set_role(subagent_display_role(sub), max_width=108.0)
+        rw = role_badge.set_role(
+            subagent_display_role(sub),
+            max_width=108.0,
+            warning=(sub.phase == "waiting_approval"),
+        )
         name_w = min(112.0, max(44.0, measure_label_size(name_lbl, pad_x=4.0)[0]))
         name_lbl.setFrameSize_(F.NSMakeSize(name_w, name_lbl.frame().size.height))
         badge_x = x + 20 + name_w + 6.0
@@ -149,6 +171,7 @@ class AgentDetailsController(UiController):
             content, format_session_meta(sub, include_source=True),
             meta_x, y + 2, x + width - meta_x, _phase_color(sub.phase),
         )
+        self._details_agent_meta_bindings.append((meta_lbl, sub))
         return y + max(22, meta_lbl.frame().size.height) + 6
 
     def _render_agent_parent_row(
@@ -156,8 +179,20 @@ class AgentDetailsController(UiController):
         collapsed_groups, is_live_details: bool, just_toggled,
     ) -> float:
         session = group.parent
+        is_expanded = group.group_key not in collapsed_groups
+        promoted_collapsed = bool(
+            group.subagents
+            and not is_expanded
+            and PHASE_PRIORITY.get(group.effective_phase, 99) < PHASE_PRIORITY.get(session.phase, 99)
+        )
+        display_phase = group.effective_phase if promoted_collapsed else session.phase
         ind = PhaseIndicatorView.alloc().initWithFrame_(rect(x, y + 3, 14, 14))
-        ind.set_phase(session.phase, visible=self.details.isVisible(), animate=False)
+        ind.set_phase(
+            display_phase,
+            visible=self.details.isVisible(),
+            animate=False,
+            is_subagent=promoted_collapsed,
+        )
         content.addSubview_(ind)
         self._details_agent_indicators.append(ind)
 
@@ -167,7 +202,6 @@ class AgentDetailsController(UiController):
 
         meta_start_x = x + 134
         if group.subagents:
-            is_expanded = group.group_key not in collapsed_groups
             name_w = min(116.0, max(44.0, measure_label_size(name_lbl, pad_x=4.0)[0]))
             name_lbl.setFrameSize_(F.NSMakeSize(name_w, name_lbl.frame().size.height))
             toggle_x = x + 20 + name_w + 6.0
@@ -178,6 +212,7 @@ class AgentDetailsController(UiController):
                 on_click=lambda gk=group.group_key: self.toggle_agent_group_collapse(gk),
                 collapsible=True,
                 expanded=is_expanded,
+                warning=any(s.phase == "waiting_approval" for s in group.subagents),
             )
             sub_badge.setFrame_(rect(toggle_x, y + 1.5, bw, 18.0))
             sub_badge.setAccessibilityLabel_(
@@ -192,6 +227,7 @@ class AgentDetailsController(UiController):
             content, format_session_meta(session, include_source=True),
             meta_start_x, y + 2, x + width - meta_start_x, _phase_color(session.phase),
         )
+        self._details_agent_meta_bindings.append((meta_lbl, session))
         return y + max(22, meta_lbl.frame().size.height) + 4
 
     def _render_agent_sub_rows(
@@ -218,20 +254,25 @@ class AgentDetailsController(UiController):
                 corner=6, behind=False,
             )
             sub_ind = PhaseIndicatorView.alloc().initWithFrame_(rect(6.0, 5.0, 12.0, 12.0))
-            sub_ind.set_phase(sub.phase, visible=self.details.isVisible(), animate=False)
+            sub_ind.set_phase(sub.phase, visible=self.details.isVisible(), animate=False, is_subagent=True)
             row_bg.addSubview_(sub_ind)
             self._details_agent_indicators.append(sub_ind)
 
             role_badge = SubagentBadgeView.alloc().initWithFrame_(rect(22.0, 2.5, 84.0, 17.0))
-            rw = role_badge.set_role(subagent_display_role(sub), max_width=108.0)
+            rw = role_badge.set_role(
+                subagent_display_role(sub),
+                max_width=108.0,
+                warning=(sub.phase == "waiting_approval"),
+            )
             role_badge.setFrame_(rect(22.0, 2.5, rw, 17.0))
             row_bg.addSubview_(role_badge)
 
             sub_mx = 22.0 + rw + 8.0
-            _add_meta_label(
+            meta_lbl = _add_meta_label(
                 row_bg, format_session_meta(sub, include_source=True),
                 sub_mx, 3.0, row_bg.frame().size.width - sub_mx - 8.0, _phase_color(sub.phase),
             )
+            self._details_agent_meta_bindings.append((meta_lbl, sub))
             sub_y += row_h
 
         if len(group.subagents) > 6:

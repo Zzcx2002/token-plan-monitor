@@ -1,20 +1,24 @@
 """AppKit shell. All Cocoa objects are owned and mutated on the main thread."""
 from __future__ import annotations
 
-import queue
+from dataclasses import replace
 from datetime import UTC, datetime
+import queue
 
 import AppKit as A
 import Foundation as F
 
 from ..agent.activity import AgentActivitySnapshot
+from ..core.appearance import CARD_PLAN_MODES
 from ..core.assets import make_tray_icon
 from ..core.history_chart import RANGE_KEYS
 from ..core.model_catalog import fetch_model_ids
-from ..core.models import DEFAULT_PROVIDER
-from ..core.presentation import hover_summary, menu_lines, quota_display
+from ..core.models import CARD_MIN_WIDTH, DEFAULT_PROVIDER, MonitorViewState, QueryError
+from ..core.plan_presentation import aggregate_tray_tone, multi_plan_hover_summary
+from ..core.plan_profiles import OVERVIEW_MODES, MultiPlanViewState
+from ..core.presentation import hover_summary, quota_display
 from ..metered.models import MeteredViewState
-from ..metered.presentation import metered_hover_line, metered_menu_lines
+from ..metered.presentation import metered_hover_line
 from ..providers import get_provider
 from ..runtime import AppRuntime
 from .actions import Actions
@@ -23,45 +27,24 @@ from .agent_island import AgentIslandController
 from .agent_settings import AgentSettingsController
 from .card_window import CardWindowController
 from .claude_settings import ClaudeSettingsController
+from .details_plans import build_status_menu, wrap_multi_state
 from .details_window import DetailsWindowController
 from .history_window import HistoryWindowController
 from .metered_settings import MeteredSettingsController
 from .notifications import MacNotifier
 from .settings_window import SettingsWindowController
 from .widgets import (
-    DESKTOP_CARD_BEHAVIOR,
-    DESKTOP_CARD_LEVEL,
-    FLOATING_CARD_BEHAVIOR,
-    HISTORY_HEIGHT,
-    HISTORY_MIN_HEIGHT,
-    HISTORY_WIDTH,
-    SETTINGS_MAX_HEIGHT,
-    SETTINGS_MIN_HEIGHT,
-    SETTINGS_PAGES,
-    SETTINGS_WIDTH,
-    TITLE,
-    alert,
-    rect,
-    show_already_running,
-    status_presentation,
+    DESKTOP_CARD_BEHAVIOR, DESKTOP_CARD_LEVEL, FLOATING_CARD_BEHAVIOR,
+    HISTORY_HEIGHT, HISTORY_MIN_HEIGHT, HISTORY_WIDTH,
+    SETTINGS_MAX_HEIGHT, SETTINGS_MIN_HEIGHT, SETTINGS_PAGES, SETTINGS_WIDTH,
+    TITLE, alert, rect, show_already_running, status_presentation,
 )
 
 __all__ = [
-    "Actions",
-    "DESKTOP_CARD_BEHAVIOR",
-    "DESKTOP_CARD_LEVEL",
-    "FLOATING_CARD_BEHAVIOR",
-    "HISTORY_HEIGHT",
-    "HISTORY_MIN_HEIGHT",
-    "HISTORY_WIDTH",
-    "MonitorUI",
-    "SETTINGS_MAX_HEIGHT",
-    "SETTINGS_MIN_HEIGHT",
-    "SETTINGS_WIDTH",
-    "TITLE",
-    "alert",
-    "show_already_running",
-    "status_presentation",
+    "Actions", "DESKTOP_CARD_BEHAVIOR", "DESKTOP_CARD_LEVEL", "FLOATING_CARD_BEHAVIOR",
+    "HISTORY_HEIGHT", "HISTORY_MIN_HEIGHT", "HISTORY_WIDTH", "MonitorUI",
+    "SETTINGS_MAX_HEIGHT", "SETTINGS_MIN_HEIGHT", "SETTINGS_WIDTH",
+    "TITLE", "alert", "show_already_running", "status_presentation",
 ]
 
 
@@ -73,6 +56,7 @@ class MonitorUI:
         self.actions.owner = self
         self.app.setDelegate_(self.actions)
         self.events = queue.SimpleQueue()
+        self.multi_events = queue.SimpleQueue()
         self.agent_events = queue.SimpleQueue()
         self.metered_events = queue.SimpleQueue()
 
@@ -107,6 +91,7 @@ class MonitorUI:
             agent_monitor=agent_monitor,
             metered_monitor=metered_monitor,
             on_state=self.events.put,
+            on_multi_state=self.multi_events.put,
             on_quota_alert=self.notifier.notify,
             on_agent=self.agent_events.put,
             on_agent_notify=self.notifier.notify_agent,
@@ -118,6 +103,8 @@ class MonitorUI:
         self.storage = self.runtime.storage
         if runtime is not None:
             self.monitor.on_state = self.events.put
+            if hasattr(self.monitor, "on_multi_state"):
+                self.monitor.on_multi_state = self.multi_events.put
             if getattr(self.monitor, "notifier", None) is None:
                 self.monitor.notifier = self.notifier.notify
             if self.runtime.agent_monitor is not None:
@@ -129,7 +116,10 @@ class MonitorUI:
         self.agent_monitor = self.runtime.agent_monitor
         self.metered_monitor = self.runtime.metered_monitor
 
-        self.state = self.monitor.get_state()
+        get_multi = getattr(self.monitor, "get_multi_state", None)
+        initial = get_multi() if callable(get_multi) else self.monitor.get_state()
+        self.multi_state = self._wrap_multi_state(initial)
+        self.state = self.multi_state.active_state or MonitorViewState()
         self.display = quota_display(self.state)
         self._display_second = None
         self.preferences = storage.load_widget_preferences()
@@ -141,13 +131,20 @@ class MonitorUI:
         self._metered_test_seq = 0
         self._metered_test_inflight = False
         self.metered_test_btn = None
+        self._plan_test_events = queue.SimpleQueue()
+        self._plan_test_seq = 0
+        self._plan_test_inflight = False
+        self.plan_test_btn = None
         self._just_toggled_agent_group = None
         self.metered_history_account = None
         self.metered_history_metric = "cost"
         self.metered_history_currency = "CNY"
+        self.history_target_id = None
+        self._history_rendered_key = None
         appearance = storage.load_appearance()
         self.theme_mode = appearance.theme
         self.quota_style = appearance.quota_style
+        self.card_plan_mode = appearance.card_plan_mode
         self.status_item = None
         self.details = None
         self._details_ring_values = {}
@@ -175,6 +172,7 @@ class MonitorUI:
         self.claude_provider = DEFAULT_PROVIDER
         self._settings_dirty = None
         self._account_query = None
+        self._account_query_id = None
         self.model_popup = None
         self.auto_popup = None
         self.subagent_popup = None
@@ -295,13 +293,15 @@ class MonitorUI:
         self.monitor.start()
         self.agent_monitor.start()
         self.metered_monitor.start()
-        self.render(self.monitor.get_state())
+        get_multi = getattr(self.monitor, "get_multi_state", None)
+        self.render(get_multi() if callable(get_multi) else self.monitor.get_state())
         self.render_agents(self.agent_monitor.get_snapshot())
         self.render_metered(self.metered_monitor.get_state())
         self.timer = F.NSTimer.timerWithTimeInterval_target_selector_userInfo_repeats_(
             0.1, self.actions, "tick:", None, True)
         F.NSRunLoop.mainRunLoop().addTimer_forMode_(self.timer, F.NSRunLoopCommonModes)
-        if self.state.status == "unconfigured" and not any(
+        any_plan_configured = any(item.status != "unconfigured" for item in self.multi_state.items)
+        if not any_plan_configured and not any(
             a.config.enabled for a in self.metered_state.accounts
         ):
             self.open_settings()
@@ -334,49 +334,7 @@ class MonitorUI:
         return f"{self.state.provider_label}用量监控"
 
     def make_menu(self, include_details=True):
-        menu = A.NSMenu.alloc().initWithTitle_(TITLE)
-        menu.setAutoenablesItems_(False)
-        for line in menu_lines(self.state, agent_snapshot=self.agent_snapshot):
-            item = menu.addItemWithTitle_action_keyEquivalent_(line, None, "")
-            item.setEnabled_(False)
-        for line in metered_menu_lines(self.metered_state):
-            item = menu.addItemWithTitle_action_keyEquivalent_(line, None, "")
-            item.setEnabled_(False)
-        menu.addItem_(A.NSMenuItem.separatorItem())
-        entries = ((self.display.action, self.display.command), ("按量监控", "open-metered-details"),
-                   ("按量设置…", "open-metered-settings"),
-                   ("桌面卡片", "card"), ("Agent 悬浮胶囊", "agent-island"),
-                   ("显示模式", "display-mode"), ("卡片置顶", "topmost"),
-                   ("设置…", "settings"), ("退出", "exit"))
-        if include_details:
-            entries = (("打开用量详情", "details"), ("用量历史", "history")) + entries
-        for title, command in entries:
-            item = menu.addItemWithTitle_action_keyEquivalent_(title, "menuAction:", "q" if command == "exit" else "")
-            item.setTarget_(self.actions)
-            item.setRepresentedObject_(command)
-            if command == "display-mode":
-                modes = A.NSMenu.alloc().initWithTitle_(title)
-                modes.setAutoenablesItems_(False)
-                for mode_title, mode_command, desktop in (
-                    ("悬浮卡片", "floating-mode", False), ("桌面组件", "desktop-mode", True),
-                ):
-                    mode_item = modes.addItemWithTitle_action_keyEquivalent_(mode_title, "menuAction:", "")
-                    mode_item.setTarget_(self.actions)
-                    mode_item.setRepresentedObject_(mode_command)
-                    mode_item.setState_(A.NSControlStateValueOn if self.preferences.desktop_mode == desktop else A.NSControlStateValueOff)
-                item.setSubmenu_(modes)
-            if command in ("card", "topmost", "agent-island"):
-                checked = (
-                    self.preferences.visible if command == "card"
-                    else self.preferences.topmost if command == "topmost"
-                    else self.agent_preferences.show_floating_island
-                )
-                item.setState_(A.NSControlStateValueOn if checked else A.NSControlStateValueOff)
-            if command == "topmost":
-                item.setEnabled_(not self.preferences.desktop_mode)
-            if command in ("refresh", "check-credentials"):
-                item.setEnabled_(self.display.action_enabled)
-        return menu
+        return build_status_menu(self, include_details=include_details)
 
     def command(self, command):
         handlers = {"details": self.show_details, "refresh": self.refresh_active_mode,
@@ -424,7 +382,17 @@ class MonitorUI:
                     "history-range": lambda: self.set_history_range(
                         RANGE_KEYS[self.history_range_control.selectedSegment()]),
                     "history-plan": self.select_history_plan,
+                    "history-plan-account": self.select_history_plan_account,
                     "history-kind": self.select_history_kind,
+                    "plan-prev": lambda: self.cycle_plan_target(-1),
+                    "plan-next": lambda: self.cycle_plan_target(1),
+                    "toggle-card-plan-mode": self.toggle_card_plan_mode,
+                    "plan-overview-all": lambda: self.set_overview_plan_mode("all"),
+                    "plan-switcher": self.handle_details_plan_switcher,
+                    "plan-account-popup": lambda: self.provider_changed("account-select"),
+                    "plan-new-account": self.plan_new_account_action,
+                    "plan-delete-account": self.plan_delete_account_action,
+                    "plan-test-account": self.plan_test_account_action,
                     "close-history": lambda: self.history.orderOut_(None),
                     "exit": lambda: self.app.terminate_(None)}
         if command.startswith("history-table:"):
@@ -433,6 +401,10 @@ class MonitorUI:
             self.toggle_metered_account_expand(command.split(":", 1)[1])
         elif command.startswith("quota-style-card:"):
             self.select_quota_style_card(command.split(":", 1)[1])
+        elif command.startswith("select-plan:"):
+            self.select_plan_target(command.split(":", 1)[1])
+        elif command.startswith("focus-plan:"):
+            self.select_plan_target(command.split(":", 1)[1], switch_overview_to_single=True)
         elif command in handlers:
             handlers[command]()
 
@@ -446,37 +418,102 @@ class MonitorUI:
             appearance = None
         self.app.setAppearance_(appearance)
         self.apply_materials()
+        self.apply_island_materials()
 
     def check_credentials(self):
         self.open_settings("account")
         if self._account_query is None:
             self.focus_settings_field("ak")
 
-    def drain_events(self):
+    def _wrap_multi_state(self, state_or_multi) -> MultiPlanViewState:
+        return wrap_multi_state(state_or_multi, getattr(self, "multi_state", None))
+
+    def select_plan_target(self, target_id: str, *, switch_overview_to_single: bool = False):
+        if switch_overview_to_single and self.multi_state.overview_mode != "single":
+            set_overview = getattr(self.monitor, "set_overview_mode", None)
+            if callable(set_overview):
+                try:
+                    set_overview("single", persist=True)
+                except QueryError as exc:
+                    alert(exc.message)
+                    return
+            self.multi_state = replace(self.multi_state, overview_mode="single")
+        set_active = getattr(self.monitor, "set_active_target", None)
+        if callable(set_active):
+            try:
+                updated = set_active(target_id, persist=True)
+            except QueryError as exc:
+                alert(exc.message)
+                return
+            if isinstance(updated, MultiPlanViewState):
+                self.render(updated)
+                return
+        self.render(replace(self.multi_state, active_target_id=target_id))
+
+    def cycle_plan_target(self, delta: int):
+        items = self.multi_state.items
+        if len(items) <= 1:
+            return
+        active_id = self.state.target_id or self.multi_state.active_target_id
+        idx = next((i for i, item in enumerate(items) if item.target_id == active_id), 0)
+        next_idx = (idx + (1 if delta >= 0 else -1)) % len(items)
+        self.select_plan_target(items[next_idx].target_id)
+
+    def set_overview_plan_mode(self, mode: str):
+        if mode not in OVERVIEW_MODES:
+            return
+        set_overview = getattr(self.monitor, "set_overview_mode", None)
+        if callable(set_overview):
+            try:
+                set_overview(mode, persist=True)
+            except QueryError as exc:
+                alert(exc.message)
+                return
+        self.multi_state = replace(self.multi_state, overview_mode=mode)
+        if self.details is not None and self.details.isVisible():
+            self.render_details()
+
+    def set_card_plan_mode(self, mode: str, *, persist: bool = True):
+        if mode not in CARD_PLAN_MODES or mode == self.card_plan_mode:
+            return
+        if persist:
+            try:
+                appearance = replace(self.storage.load_appearance(), card_plan_mode=mode)
+                self.storage.save_appearance(appearance)
+            except QueryError as exc:
+                alert(exc.message)
+                return
+        self.card_plan_mode = mode
+        if self.card is not None:
+            self.card.setContentMinSize_(F.NSMakeSize(CARD_MIN_WIDTH, self.card_min_height))
+            if self.card.isVisible():
+                self.render_card()
+            else:
+                self.position_card()
+
+    def toggle_card_plan_mode(self):
+        self.set_card_plan_mode("single" if self.card_plan_mode == "stacked" else "stacked")
+
+    @staticmethod
+    def _drain_latest(q):
         latest = None
         while True:
             try:
-                latest = self.events.get_nowait()
+                latest = q.get_nowait()
             except queue.Empty:
-                break
-        if latest is not None:
-            self.render(latest)
+                return latest
 
-        latest_agent = None
-        while True:
-            try:
-                latest_agent = self.agent_events.get_nowait()
-            except queue.Empty:
-                break
+    def drain_events(self):
+        latest_multi = self._drain_latest(self.multi_events)
+        latest = self._drain_latest(self.events)
+        if latest_multi is not None:
+            self.render(latest_multi)
+        elif latest is not None:
+            self.render(latest)
+        latest_agent = self._drain_latest(self.agent_events)
         if latest_agent is not None:
             self.render_agents(latest_agent)
-
-        latest_metered = None
-        while True:
-            try:
-                latest_metered = self.metered_events.get_nowait()
-            except queue.Empty:
-                break
+        latest_metered = self._drain_latest(self.metered_events)
         if latest_metered is not None:
             self.render_metered(latest_metered)
 
@@ -532,14 +569,14 @@ class MonitorUI:
             self.render_history(animate_chart=False)
 
     def render(self, state):
-        if (state.provider, state.region, state.revision) != (self.state.provider, self.state.region, self.state.revision):
-            self.history_plan = self.history_kind = None
-            self.history_table_expanded.clear()
-        self.state = state
-        self.render_quota(quota_display(state))
+        multi = self._wrap_multi_state(state)
+        active = multi.active_state or MonitorViewState()
+        self.multi_state = multi
+        self.state = active
+        self.render_quota(quota_display(active))
         if self.history is not None and self.history.isVisible():
             self.render_history()
-        self.update_account_query(state)
+        self.update_account_query(active)
 
     def render_agents(self, snapshot):
         self.agent_snapshot = snapshot
@@ -560,43 +597,43 @@ class MonitorUI:
         if display != self.display:
             self.render_quota(display)
         self.refresh_agent_island_clock()
+        self.agent_details_ctrl.refresh_agent_details_clock(now)
 
     def _update_status_item(self):
         if self.status_item is None:
             return
-        tone = self.display.tone
+        tone = aggregate_tray_tone(self.multi_state) if self.multi_state.has_multiple else self.display.tone
         activity = self.agent_snapshot.tray_activity if self.agent_preferences.enabled else "none"
         cache_key = (tone, activity)
         image = self._icon_cache.get(cache_key)
         if image is None:
-            data = F.NSData.dataWithBytes_length_(*self.icon_data(activity))
+            data = F.NSData.dataWithBytes_length_(*self.icon_data(activity, tone=tone))
             image = A.NSImage.alloc().initWithData_(data)
             image.setSize_(F.NSMakeSize(20, 20))
             self._icon_cache[cache_key] = image
         if image is not self.status_image:
             self.status_image = image
             self.status_item.button().setImage_(image)
-        tip = hover_summary(self.state, self.display, agent_snapshot=self.agent_snapshot)
+        tip = (
+            multi_plan_hover_summary(self.multi_state, agent_snapshot=self.agent_snapshot)
+            if self.multi_state.has_multiple
+            else hover_summary(self.state, self.display, agent_snapshot=self.agent_snapshot)
+        )
         m_line = metered_hover_line(self.metered_state)
         self.status_item.button().setToolTip_(f"{tip}\n{m_line}" if m_line else tip)
 
     def render_quota(self, display):
         self.display = display
         self._update_status_item()
-        # Hidden windows must not render: an orderOut_'d details window used
-        # to rebuild every NSTextField + measurement on each refresh, and the
-        # card repainted even while hidden. The show paths (show_details,
-        # show_history, sync_card_visibility) render explicitly before
-        # ordering front, so nothing stale is ever presented.
         if self.card is not None and self.card.isVisible():
             self.render_card()
         if self.details is not None and self.details.isVisible():
             self.render_details()
 
-    def icon_data(self, agent_activity="none"):
+    def icon_data(self, agent_activity="none", *, tone=None):
         import io
         output = io.BytesIO()
-        make_tray_icon(self.display.tone, agent_activity=agent_activity).save(output, format="PNG")
+        make_tray_icon(tone or self.display.tone, agent_activity=agent_activity).save(output, format="PNG")
         data = output.getvalue()
         return data, len(data)
 
@@ -619,6 +656,8 @@ class MonitorUI:
             self.runtime.stop_all()
         else:
             self.monitor.on_state = None
+            if hasattr(self.monitor, "on_multi_state"):
+                self.monitor.on_multi_state = None
             self.monitor.notifier = None
             self.monitor.stop()
             if hasattr(self, "agent_monitor") and self.agent_monitor is not None:

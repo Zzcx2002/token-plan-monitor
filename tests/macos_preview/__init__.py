@@ -19,7 +19,7 @@ from token_plan_monitor.macos.ui import MonitorUI
 from .assertions import key_event
 from .checks_card import check_card_modes, check_quota_rings, check_states_and_details
 from .checks_claude import check_claude_and_catalog
-from .checks_features import check_agent_indicators, check_metered_ui
+from .checks_features import check_agent_indicators, check_metered_ui, check_multi_plan_ui
 from .checks_history import check_history_window
 from .checks_settings import check_settings_and_providers, check_window_geometry_and_drafts
 from .fixtures import FakeAgentMonitor, FakeMonitor, MemoryKeyring, offline_fetch, states
@@ -121,6 +121,7 @@ def main(argv=None):
                 check_quota_rings(ui, storage, args.artifacts)
                 check_agent_indicators(ui, storage, args.artifacts)
                 check_metered_ui(ui, storage, args.artifacts)
+                check_multi_plan_ui(ui, storage, args.artifacts)
                 assert "winreg" not in sys.modules
                 _write_smoke_report(args.artifacts, args.appearance, focus_modes)
                 print("Native macOS smoke checks passed", flush=True)

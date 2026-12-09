@@ -137,7 +137,7 @@ def trends_for_snapshot(
         if entry.queried_at > snapshot.queried_at:
             continue
         if entry.plan_type != snapshot.plan_type:
-            break
+            continue
         eligible.append(entry)
     eligible.reverse()
     return tuple(

@@ -1,6 +1,7 @@
 """Unit tests for Windows Fluent scrollbar, hover/overlay motion, typography, and layout polish."""
 from __future__ import annotations
 
+import gc
 import sys
 import tkinter as tk
 import tkinter.font as tkfont
@@ -27,7 +28,9 @@ def tk_root():
     try:
         yield root
     finally:
+        gc.collect()
         root.destroy()
+        gc.collect()
 
 
 def test_installed_numeric_and_mono_font_selection():

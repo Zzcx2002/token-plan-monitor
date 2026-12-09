@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import tkinter as tk
+from datetime import UTC, datetime
 from tkinter import ttk
 from typing import Any
 
@@ -10,10 +11,11 @@ from ..core.appearance import (
     RING_DETAIL_MAX_HEIGHT,
 )
 from ..core.models import MonitorViewState
+from ..core.plan_presentation import aggregate_tray_tone, plan_display_title
 from ..core.presentation import (
     QuotaReading,
-    card_title,
     display_remaining,
+    quota_display,
 )
 from ..providers import get_provider
 from . import motion as motion_tk
@@ -21,6 +23,7 @@ from .controller_base import UiController
 from .metered_views import SegmentedPill
 from .popup_agents import create_agent_panel, render_popup_agents
 from .popup_metered import render_popup_metered_inner
+from .popup_plans import clear_all_plans_overview, render_all_plans_overview, render_plan_switcher
 from .popup_quota import create_quota_cards, layout_ring_grid, render_quota_window
 from .tk_containers import ScrollableBody, SegmentedBar, Tooltip
 from .tk_widgets import RoundedPanel, StatusPill
@@ -138,6 +141,8 @@ class PopupController(UiController):
         self.content_frame = ttk.Frame(container)
         self.content_frame.pack(fill="both", expand=True, pady=(self.px(8), 0))
         self.error_details = ttk.Label(container, wraplength=self.px(290), justify="left")
+        self.plan_switcher_frame = ttk.Frame(self.content_frame)
+        self.all_plans_frame = ttk.Frame(self.content_frame)
         self.quota_frame = ttk.Frame(self.content_frame)
         self._create_quota_cards(self.quota_frame)
         self.metered_frame = ttk.Frame(self.content_frame)
@@ -199,6 +204,17 @@ class PopupController(UiController):
         if getattr(self, "view_mode", "plan") == "metered":
             if hasattr(self, "metered_monitor"):
                 self.metered_monitor.request_refresh()
+            return
+        multi = getattr(self, "_multi_state", None)
+        overview_mode = getattr(
+            self, "_overview_mode",
+            multi.overview_mode if multi is not None else "single",
+        )
+        if multi is not None and multi.has_multiple and overview_mode == "all":
+            if any(it.status != "unconfigured" for it in multi.items):
+                self._request_refresh()
+            else:
+                self.open_settings("account")
             return
         if self._display.command == "check-credentials":
             self.open_settings("account")
@@ -435,6 +451,10 @@ class PopupController(UiController):
             elif mode_pill.winfo_manager():
                 mode_pill.pack_forget()
         if view_mode == "metered":
+            for extra in (getattr(self, "plan_switcher_frame", None), getattr(self, "all_plans_frame", None)):
+                if extra is not None and extra.winfo_manager():
+                    extra.pack_forget()
+            clear_all_plans_overview(self._ui)
             self._render_popup_metered()
             return
         metered_swapping = bool(
@@ -455,7 +475,63 @@ class PopupController(UiController):
 
     def _render_popup_plan(self) -> None:
         state, display = self._state, self._display
-        self.plan_label.config(text=card_title(state))
+        multi_state = getattr(self, "_multi_state", None)
+        overview_mode = getattr(
+            self, "_overview_mode",
+            multi_state.overview_mode if multi_state is not None else "single",
+        )
+        render_plan_switcher(
+            self._ui,
+            multi_state,
+            overview_mode,
+            self.set_overview_plan_mode,
+            lambda tid: self.select_plan_target(tid, switch_overview_to_single=True),
+        )
+        all_frame = getattr(self, "all_plans_frame", None)
+        agent_panel = getattr(self, "agent_panel", None)
+        if multi_state is not None and multi_state.has_multiple and overview_mode == "all" and all_frame is not None:
+            self.quota_frame.pack_forget()
+            self.empty_frame.pack_forget()
+            if getattr(self, "status_banner", None) is not None:
+                self.status_banner.pack_forget()
+            self.error_details.pack_forget()
+            self._visible_quota_kinds = None
+            self.plan_label.config(text="全部套餐余量")
+            now = datetime.now(UTC)
+            agg_tone = aggregate_tray_tone(multi_state, now=now)
+            pill_tone = "info" if multi_state.is_refreshing else agg_tone
+            pill_text = "刷新中" if multi_state.is_refreshing else f"{len(multi_state.items)} 个套餐"
+            if getattr(self, "header_status_pill", None) is not None:
+                self.header_status_pill.set_status(pill_text, pill_tone)
+                self.header_status_pill.set_pulsing(pill_tone == "info")
+            self.header_status_label.pack_forget()
+            updated = display.updated or next(
+                (quota_display(it, now=now).updated for it in multi_state.items if quota_display(it, now=now).updated),
+                "",
+            )
+            self.updated_label.config(text=updated)
+            any_cfg = any(it.status != "unconfigured" for it in multi_state.items)
+            self.refresh_button.config(
+                text="刷新中…" if multi_state.is_refreshing else ("立即刷新" if any_cfg else "连接账号"),
+                state="disabled" if multi_state.is_refreshing else "normal",
+            )
+            render_all_plans_overview(
+                self._ui,
+                multi_state,
+                now,
+                quota_style=self.quota_style,
+                on_focus_plan=lambda tid: self.select_plan_target(tid, switch_overview_to_single=True),
+            )
+            if agent_panel is not None and agent_panel.winfo_manager():
+                all_frame.pack(before=agent_panel, fill="x")
+            else:
+                all_frame.pack(fill="x")
+            self._render_popup_agents()
+            return
+        if all_frame is not None and (all_frame.winfo_manager() or all_frame.winfo_children()):
+            all_frame.pack_forget()
+            clear_all_plans_overview(self._ui)
+        self.plan_label.config(text=plan_display_title(state))
         status_style = {"error": "Error.TLabel", "warning": "Warning.TLabel"}.get(display.tone, "Muted.TLabel")
         if self.quota_style == "ring":
             status_style = "RingDetail." + status_style
@@ -515,7 +591,10 @@ class PopupController(UiController):
             self._visible_quota_kinds = kinds
             if kinds:
                 self.empty_frame.pack_forget()
-                self.quota_frame.pack(fill="x")
+                if agent_panel is not None and agent_panel.winfo_manager():
+                    self.quota_frame.pack(before=agent_panel, fill="x")
+                else:
+                    self.quota_frame.pack(fill="x")
                 for seam in getattr(self, "row_seams", {}).values():
                     seam.pack_forget()
                 for _kind, row in self.rows.items():
@@ -542,7 +621,10 @@ class PopupController(UiController):
                         self.rows[kind]["frame"].pack(fill="x")
             else:
                 self.quota_frame.pack_forget()
-                self.empty_frame.pack(fill="x")
+                if agent_panel is not None and agent_panel.winfo_manager():
+                    self.empty_frame.pack(before=agent_panel, fill="x")
+                else:
+                    self.empty_frame.pack(fill="x")
         self._render_popup_agents()
 
     def _render_empty_state(self, state: MonitorViewState) -> None:

@@ -8,6 +8,7 @@ import Foundation as F
 
 from ..core.history_chart import PLOT_HEIGHT, RANGE_KEYS, X_AXIS_HEIGHT, Y_AXIS_WIDTH, build_chart
 from ..core.models import PROVIDER_REGIONS, QueryError
+from ..core.plan_presentation import plan_display_title
 from ..core.presentation import (
     HISTORY_RANGE_LABELS,
     HISTORY_TABLE_COLLAPSE,
@@ -23,11 +24,13 @@ from ..core.presentation import (
     history_empty_text,
     history_plans,
     history_windows,
+    quota_display,
     remaining_percent,
     window_labels_for_state,
 )
 from ..metered.chart import METERED_METRIC_KEYS, METERED_METRIC_LABELS, build_metered_chart
 from ..metered.presentation import format_currency_pairs, format_tokens
+from ..providers import get_provider
 from . import motion as M
 from . import theme as T
 from .chart import ChartView, HistoryTableDataSource
@@ -48,25 +51,39 @@ from .widgets import (
     alert,
     button,
     card_surface,
+    disambiguate_titles,
     disclosure_image,
     document_begin,
     document_end,
     label,
     rect,
+    set_popup_titles,
     text_label,
     window_scaffold,
 )
 
 
 class HistoryWindowController(UiController):
+    def _history_target_state(self):
+        multi = getattr(self, "multi_state", None)
+        if multi is None or len(multi.items) <= 1:
+            return self.state
+        target_id = getattr(self, "history_target_id", None)
+        if target_id:
+            found = multi.find_item(target_id)
+            if found is not None:
+                return found
+        self.history_target_id = self.state.target_id
+        return self.state
+
     def show_history(self):
         was_visible = self.history is not None and self.history.isVisible()
         if self.history is None:
+            target = self._history_target_state()
             self.history = self.window(
-                f"{self.state.provider_label} · {HISTORY_WINDOW_TITLE}",
+                f"{target.provider_label} · {HISTORY_WINDOW_TITLE}",
                 HISTORY_WIDTH, HISTORY_HEIGHT)
-            self.history.setContentMinSize_(
-                F.NSMakeSize(HISTORY_WIDTH, HISTORY_MIN_HEIGHT))
+            self.history.setContentMinSize_(F.NSMakeSize(HISTORY_WIDTH, HISTORY_MIN_HEIGHT))
         self.render_history(animate_chart=not was_visible)
         self.activate(self.history)
 
@@ -107,14 +124,22 @@ class HistoryWindowController(UiController):
         self.history_kind_control.setIdentifier_("history-kind")
         self.history_kind_control.setAccessibilityLabel_("额度周期")
         self.history_header.addSubview_(self.history_kind_control)
-        self.history_plan_control = A.NSPopUpButton.alloc().initWithFrame_pullsDown_(
-            rect(HISTORY_WIDTH - T.PAGE_INSET - 180, 10, 180, 28), False)
-        self.history_plan_control.setAutoresizingMask_(A.NSViewMinXMargin)
-        self.history_plan_control.setTarget_(self.actions)
-        self.history_plan_control.setAction_("menuAction:")
-        self.history_plan_control.setIdentifier_("history-plan")
-        self.history_plan_control.setAccessibilityLabel_("历史套餐")
-        self.history_header.addSubview_(self.history_plan_control)
+        def _popup(x, w, ident, a11y=None, hidden=False):
+            ctrl = A.NSPopUpButton.alloc().initWithFrame_pullsDown_(rect(x, 10, w, 28), False)
+            ctrl.setAutoresizingMask_(A.NSViewMinXMargin)
+            ctrl.setTarget_(self.actions)
+            ctrl.setAction_("menuAction:")
+            ctrl.setIdentifier_(ident)
+            if a11y:
+                ctrl.setAccessibilityLabel_(a11y)
+            if hidden:
+                ctrl.setHidden_(True)
+            self.history_header.addSubview_(ctrl)
+            return ctrl
+
+        self.history_plan_control = _popup(HISTORY_WIDTH - T.PAGE_INSET - 180, 180, "history-plan", "历史套餐")
+        self.history_plan_account_control = _popup(
+            HISTORY_WIDTH - T.PAGE_INSET - 304, 184, "history-plan-account", "历史套餐账号", hidden=True)
 
         self.history_mode_pill = SegmentedPillView.alloc().initWithFrame_(
             rect(HISTORY_WIDTH - T.PAGE_INSET - 112, 11, 112, 22))
@@ -126,14 +151,8 @@ class HistoryWindowController(UiController):
         self.history_mode_pill.setHidden_(True)
         self.history_header.addSubview_(self.history_mode_pill)
 
-        self.history_metered_account_control = A.NSPopUpButton.alloc().initWithFrame_pullsDown_(
-            rect(HISTORY_WIDTH - T.PAGE_INSET - 304, 10, 184, 28), False)
-        self.history_metered_account_control.setAutoresizingMask_(A.NSViewMinXMargin)
-        self.history_metered_account_control.setTarget_(self.actions)
-        self.history_metered_account_control.setAction_("menuAction:")
-        self.history_metered_account_control.setIdentifier_("metered-history-account")
-        self.history_metered_account_control.setHidden_(True)
-        self.history_header.addSubview_(self.history_metered_account_control)
+        self.history_metered_account_control = _popup(
+            HISTORY_WIDTH - T.PAGE_INSET - 304, 184, "metered-history-account", hidden=True)
 
         self.history_metered_metric_control = KeyboardSegments.alloc().initWithFrame_(
             rect(HISTORY_WIDTH - T.PAGE_INSET - 246, 62, 246, 30))
@@ -178,16 +197,25 @@ class HistoryWindowController(UiController):
             pill_x = right_edge - pill_w
             self.history_mode_pill.setFrameOrigin_(F.NSMakePoint(pill_x, 11))
             right_edge = pill_x - 8
-        if not self.history_plan_control.isHidden():
-            plan_w = self.history_plan_control.frame().size.width
-            plan_x = max(T.PAGE_INSET + 120, right_edge - plan_w)
-            self.history_plan_control.setFrameOrigin_(F.NSMakePoint(plan_x, 10))
-            right_edge = plan_x - 8
-        if hasattr(self, "history_metered_account_control") and not self.history_metered_account_control.isHidden():
-            acct_w = self.history_metered_account_control.frame().size.width
-            acct_x = max(T.PAGE_INSET + 120, right_edge - acct_w)
-            self.history_metered_account_control.setFrameOrigin_(F.NSMakePoint(acct_x, 10))
-            right_edge = acct_x - 8
+        plan_ctrl = None if self.history_plan_control.isHidden() else self.history_plan_control
+        acct_ctrl = next(
+            (c for n in ("history_plan_account_control", "history_metered_account_control")
+             if (c := getattr(self, n, None)) is not None and not c.isHidden()),
+            None,
+        )
+        budget = max(80.0, right_edge - (T.PAGE_INSET + 96.0 + 8.0))
+        if plan_ctrl is not None and acct_ctrl is not None:
+            avail = max(80.0, budget - 8.0)
+            plan_w = min(148.0, max(64.0, round(avail * 0.43)))
+            acct_w = min(184.0, max(64.0, avail - plan_w))
+            plan_w = min(plan_w, max(40.0, avail - acct_w))
+        else:
+            plan_w, acct_w = min(180.0, budget), min(184.0, budget)
+        for ctrl, ctrl_w in ((plan_ctrl, plan_w), (acct_ctrl, acct_w)):
+            if ctrl is not None:
+                ctrl_x = right_edge - ctrl_w
+                ctrl.setFrame_(rect(ctrl_x, 10, ctrl_w, 28))
+                right_edge = ctrl_x - 8
         title_w = max(1, right_edge - T.PAGE_INSET)
         self.history_title.setFrameSize_(F.NSMakeSize(title_w, self.history_title.frame().size.height))
         self.history_context.setFrameSize_(F.NSMakeSize(
@@ -208,16 +236,20 @@ class HistoryWindowController(UiController):
             self.history.setTitle_("API 按量监控 · 用量历史")
             self.history_title.setStringValue_("按量花费与 Token 历史")
             self.history_plan_control.setHidden_(True)
+            if hasattr(self, "history_plan_account_control"):
+                self.history_plan_account_control.setHidden_(True)
             self.history_kind_control.setHidden_(True)
             self.history_assign_button.setHidden_(True)
             self.history_metered_account_control.setHidden_(False)
             self.history_metered_metric_control.setHidden_(False)
 
             acct_choices = [None] + [a.config.account_id for a in self.metered_state.accounts]
-            acct_titles = ["全部按量账号"] + [a.config.label for a in self.metered_state.accounts]
-            if acct_choices != getattr(self, "_metered_history_account_choices", None):
-                self.history_metered_account_control.removeAllItems()
-                self.history_metered_account_control.addItemsWithTitles_(acct_titles)
+            acct_titles = disambiguate_titles(
+                ["全部按量账号"] + [a.config.label for a in self.metered_state.accounts], acct_choices,
+            )
+            if (acct_choices, acct_titles) != getattr(self, "_metered_history_account_state", None):
+                set_popup_titles(self.history_metered_account_control, acct_titles)
+            self._metered_history_account_state = (acct_choices, acct_titles)
             self._metered_history_account_choices = acct_choices
             sel_id = getattr(self, "metered_history_account", None)
             if sel_id not in acct_choices:
@@ -244,38 +276,76 @@ class HistoryWindowController(UiController):
         if hasattr(self, "history_metered_account_control"):
             self.history_metered_account_control.setHidden_(True)
             self.history_metered_metric_control.setHidden_(True)
+        multi = getattr(self, "multi_state", None)
+        items = multi.items if multi is not None else ()
+        if hasattr(self, "history_plan_account_control"):
+            show_accts = len(items) > 1
+            self.history_plan_account_control.setHidden_(not show_accts)
+            if show_accts:
+                t_ids = [item.target_id for item in items]
+                t_titles = disambiguate_titles(
+                    [plan_display_title(item) for item in items],
+                    [item.account_id or item.target_id for item in items],
+                )
+                if t_ids != getattr(self, "_history_plan_account_choices", None) or t_titles != getattr(
+                    self, "_history_plan_account_titles", None
+                ):
+                    set_popup_titles(self.history_plan_account_control, t_titles)
+                self._history_plan_account_choices = t_ids
+                self._history_plan_account_titles = t_titles
+                sel_tid = getattr(self, "history_target_id", None)
+                if sel_tid not in t_ids:
+                    sel_tid = self.state.target_id if self.state.target_id in t_ids else t_ids[0]
+                    self.history_target_id = sel_tid
+                self.history_plan_account_control.selectItemAtIndex_(t_ids.index(sel_tid))
+        target = self._history_target_state()
+        rendered_key = (target.target_id, target.provider, target.region, target.revision)
+        prev_key = getattr(self, "_history_rendered_key", None)
+        if prev_key is not None and rendered_key != prev_key:
+            self.history_plan = self.history_kind = None
+            self.history_table_expanded.clear()
+        self._history_rendered_key = rendered_key
+        target_display = self.display if target is self.state else quota_display(target, self.history_end)
         self.history_title.setStringValue_(HISTORY_WINDOW_TITLE)
-        self.history.setTitle_(f"{self.state.provider_label} · {HISTORY_WINDOW_TITLE}")
-        plans = history_plans(self.state)
+        self.history.setTitle_(f"{target.provider_label} · {HISTORY_WINDOW_TITLE}")
+        plans = history_plans(target)
         if plans != getattr(self, "history_plan_choices", None):
-            self.history_plan_control.removeAllItems()
-            self.history_plan_control.addItemsWithTitles_([PLAN_LABELS.get(plan, plan) for plan in plans])
+            set_popup_titles(self.history_plan_control, [PLAN_LABELS.get(plan, plan) for plan in plans])
         self.history_plan_choices = plans
         plan = self.history_plan if self.history_plan in plans else plans[0] if plans else None
         if plan:
             self.history_plan_control.selectItemAtIndex_(plans.index(plan))
         self.history_plan_control.setHidden_(len(plans) < 2)
-        kinds = history_windows(self.state, plan)
+        kinds = history_windows(target, plan)
         self.history_kind_choices = kinds
         if self.history_kind not in kinds:
             self.history_kind = kinds[0] if kinds else None
         self.history_kind_control.setSegmentCount_(len(kinds))
-        kind_labels = window_labels_for_state(self.state)
+        kind_labels = window_labels_for_state(target)
         for index, kind in enumerate(kinds):
             self.history_kind_control.setLabel_forSegment_(kind_labels.get(kind, WINDOW_LABELS[kind]), index)
             self.history_kind_control.setWidth_forSegment_(70, index)
         if self.history_kind:
             self.history_kind_control.setSelectedSegment_(kinds.index(self.history_kind))
         self.history_kind_control.setHidden_(len(kinds) < 2)
-        self.history_context.setStringValue_(history_context_line(self.state, plan))
-        count = self.state.unassigned_history
+        self.history_context.setStringValue_(history_context_line(target, plan))
+        count = target.unassigned_history
         self.history_assign_button.setTitle_(f"为 {count} 条旧记录指定地域…")
         self.history_assign_button.setHidden_(not count)
-        self.history_refresh_button.setTitle_(self.display.action)
-        self.history_refresh_button.setIdentifier_(self.display.command)
-        self.history_refresh_button.setEnabled_(self.display.action_enabled)
+        self.history_refresh_button.setTitle_(target_display.action)
+        self.history_refresh_button.setIdentifier_(target_display.command)
+        self.history_refresh_button.setEnabled_(target_display.action_enabled)
         self.layout_history()
         self.render_history_document(animate_chart=animate_chart)
+
+    def select_history_plan_account(self):
+        choices = getattr(self, "_history_plan_account_choices", ())
+        idx = self.history_plan_account_control.indexOfSelectedItem()
+        if 0 <= idx < len(choices):
+            self.history_target_id = choices[idx]
+            self.history_plan = self.history_kind = None
+            self.history_table_expanded.clear()
+            self.render_history(animate_chart=True)
 
     def select_history_plan(self):
         index = self.history_plan_control.indexOfSelectedItem()
@@ -304,14 +374,14 @@ class HistoryWindowController(UiController):
             self.render_history_document(animate_chart=True)
 
     def assign_history_region(self):
-        state = self.state
+        state = self._history_target_state()
         box = A.NSAlert.alloc().init()
         box.setMessageText_("旧历史属于哪个地域？")
         box.setInformativeText_(f"{state.provider_label}当前账号的 {state.unassigned_history} 条旧记录将一起归入所选地域。")
         choices = PROVIDER_REGIONS[state.provider]
         if choices:
             field = A.NSPopUpButton.alloc().initWithFrame_pullsDown_(rect(0, 0, 240, 28), False)
-            field.addItemsWithTitles_(choices)
+            set_popup_titles(field, choices)
             field.selectItemWithTitle_(state.region)
         else:
             field = A.NSTextField.alloc().initWithFrame_(rect(0, 0, 240, 24))
@@ -323,7 +393,13 @@ class HistoryWindowController(UiController):
         if box.runModal() == A.NSAlertSecondButtonReturn:
             region = field.titleOfSelectedItem() if choices else field.stringValue()
             try:
-                self.monitor.assign_legacy_history(str(region), state.revision)
+                if state.target_id:
+                    try:
+                        self.monitor.assign_legacy_history(str(region), state.revision, target_id=state.target_id)
+                    except TypeError:
+                        self.monitor.assign_legacy_history(str(region), state.revision)
+                else:
+                    self.monitor.assign_legacy_history(str(region), state.revision)
             except QueryError as exc:
                 alert(exc.message)
 
@@ -376,30 +452,32 @@ class HistoryWindowController(UiController):
             )
             document_end(self.history_scroll, content, content_width, y, origin)
             return
+        target = self._history_target_state()
         kind = self.history_kind
         plan = self.history_plan_choices[0] if self.history_plan not in self.history_plan_choices and self.history_plan_choices else self.history_plan
-        if self.state.error and self.state.status in ("stale", "error"):
-            y += label(content, f"最近查询失败：{self.state.error}", T.PAGE_INSET + T.GUTTER, y,
+        if target.error and target.status in ("stale", "error"):
+            y += label(content, f"最近查询失败：{target.error}", T.PAGE_INSET + T.GUTTER, y,
                        width, role="body", color=T.tone("warning")) + T.ROW_GAP
         if not kind:
             start_y = y
             y += T.GUTTER
-            y += label(content, history_empty_text(self.state, "no_history"),
+            y += label(content, history_empty_text(target, "no_history"),
                        T.PAGE_INSET + T.GUTTER, y, width, role="body") + T.GUTTER
             card_surface(content, start_y, max(1, content_width - 24),
                          y - T.GUTTER - start_y, x=T.PAGE_INSET)
             y += T.GROUP_GAP
         else:
             geometry = build_chart(
-                self.state.history, kind, now=self.history_end, range_key=self.history_range,
+                target.history, kind, now=self.history_end, range_key=self.history_range,
                 plot_width=max(1.0, width - Y_AXIS_WIDTH),
-                alert_threshold_percent=self.state.alert_threshold_percent, plan_type=plan)
+                alert_threshold_percent=target.alert_threshold_percent, plan_type=plan)
             self._history_geometries[kind] = geometry
             y = self.history_panel(content, y, content_width, width, geometry,
                                    animate_chart=animate_chart, animate_table=animate_table)
         document_end(self.history_scroll, content, content_width, y, origin)
         table = self.history_data_table
-        order = [self.history_range_control, self.history_plan_control, self.history_kind_control,
+        order = [self.history_range_control, getattr(self, "history_plan_account_control", None),
+                 self.history_plan_control, self.history_kind_control,
                  self.history_disclosure, table, self.history_refresh_button,
                  self.history_assign_button, self.history_close_button]
         order = [view for view in order if view is not None and not view.isHidden()]
@@ -460,19 +538,20 @@ class HistoryWindowController(UiController):
                 view_type=FocusButton, bezel="recessed", height=28)
             self.history_disclosure.setImage_(disclosure_image(expanded, 10))
             self.history_disclosure.setImagePosition_(A.NSImageRight)
+        target = self._history_target_state()
         title_w = max(1, width - (btn_w + 10 if geometry.samples else 0))
         y += label(content, history_chart_title(kind), x, y, title_w, role="kind", bold=True)
-        note = history_coverage(geometry) if self.state.history else history_empty_text(self.state, "no_history")
+        note = history_coverage(geometry) if target.history else history_empty_text(target, "no_history")
         y += label(content, note, x, y + 2, title_w, role="caption", color=SECONDARY) + 12
         if geometry.samples:
             chart = ChartView.alloc().initWithFrame_(rect(x, y, width, PLOT_HEIGHT + X_AXIS_HEIGHT))
-            chart.set_chart(geometry, self.provider_spec.unit_label, animate=animate_chart)
+            chart.set_chart(geometry, get_provider(target.provider).unit_label, animate=animate_chart)
             chart.setIdentifier_(f"history-chart-{kind}")
             content.addSubview_(chart)
             self._history_charts[kind] = chart
             y += PLOT_HEIGHT + X_AXIS_HEIGHT + 6
             if geometry.empty_reason == "thin":
-                y += label(content, history_empty_text(self.state, "thin"), x, y, width,
+                y += label(content, history_empty_text(target, "thin"), x, y, width,
                            role="caption", color=SECONDARY) + 4
             if expanded:
                 y += 4
@@ -481,44 +560,30 @@ class HistoryWindowController(UiController):
         card_surface(content, start, card_w, y - start, x=T.PAGE_INSET)
         return y + 8
 
-    def _history_table(self, content, geometry, kind, y, width, *, animate=False):
-        """Every recorded sample is reachable without hovering the plot."""
-        unit = self.provider_spec.unit_label
-        columns = [("time", HISTORY_TABLE_HEADERS["time"], 110.0),
-                   ("remaining", HISTORY_TABLE_HEADERS["remaining"], 75.0),
-                   ("percent", HISTORY_TABLE_HEADERS["percent"], 75.0)]
-        if geometry.has_absolute:
-            columns.append(("absolute", history_absolute_header(unit),
-                            max(80.0, width - 260.0)))
-        rows = tuple(reversed(geometry.samples))
-        row_count = len(rows)
+    def _mount_history_table(
+        self, content, y, width, identifier, columns, source, row_count, *, animate=False, accessibility=None,
+    ):
         table_height = max(1, row_count) * HISTORY_TABLE_ROW_HEIGHT
-        scroll_height = min(HISTORY_TABLE_MAX_HEIGHT,
-                            table_height + 24)  # + header band
+        scroll_height = min(HISTORY_TABLE_MAX_HEIGHT, table_height + 24)
         scroll = A.NSScrollView.alloc().initWithFrame_(
             rect(T.PAGE_INSET + T.GUTTER, y, width, scroll_height))
         scroll.setHasVerticalScroller_(True)
         scroll.setBorderType_(A.NSNoBorder)
         scroll.setDrawsBackground_(False)
-        kind_label = window_labels_for_state(self.state).get(kind, WINDOW_LABELS[kind])
         table = A.NSTableView.alloc().initWithFrame_(rect(0, 0, width, table_height))
-        table.setIdentifier_(f"history-table-{kind}")
-        table.setAccessibilityLabel_(f"{kind_label}用量数据列表")
+        table.setIdentifier_(identifier)
+        if accessibility:
+            table.setAccessibilityLabel_(accessibility)
         table.setRowHeight_(HISTORY_TABLE_ROW_HEIGHT)
         table.setUsesAlternatingRowBackgroundColors_(True)
-        header = A.NSTableHeaderView.alloc().initWithFrame_(rect(0, 0, width, 24))
-        table.setHeaderView_(header)
-        for key, title, column_width in columns:
-            column = A.NSTableColumn.alloc().initWithIdentifier_(key)
-            column.setTitle_(title)
-            column.setWidth_(column_width)
-            column.setMinWidth_(40)
-            column.setDataCell_(A.NSTextFieldCell.alloc().init())
-            table.addTableColumn_(column)
-        source = HistoryTableDataSource.alloc().initWithRows_columns_(
-            rows, tuple(key for key, _, _ in columns))
-        # NSTableView does not retain its data source; the shell keeps it alive
-        # for as long as the document view lives.
+        table.setHeaderView_(A.NSTableHeaderView.alloc().initWithFrame_(rect(0, 0, width, 24)))
+        for key, title, col_w in columns:
+            col = A.NSTableColumn.alloc().initWithIdentifier_(key)
+            col.setTitle_(title)
+            col.setWidth_(col_w)
+            col.setMinWidth_(40)
+            col.setDataCell_(A.NSTextFieldCell.alloc().init())
+            table.addTableColumn_(col)
         self._history_table_sources.append(source)
         table.setDataSource_(source)
         scroll.setDocumentView_(table)
@@ -532,6 +597,24 @@ class HistoryWindowController(UiController):
                                duration=M.DUR_STANDARD, key="motion.history-table")
         self.history_data_table = table
         return scroll_height
+
+    def _history_table(self, content, geometry, kind, y, width, *, animate=False):
+        """Every recorded sample is reachable without hovering the plot."""
+        target = self._history_target_state()
+        unit = get_provider(target.provider).unit_label
+        columns = [("time", HISTORY_TABLE_HEADERS["time"], 110.0),
+                   ("remaining", HISTORY_TABLE_HEADERS["remaining"], 75.0),
+                   ("percent", HISTORY_TABLE_HEADERS["percent"], 75.0)]
+        if geometry.has_absolute:
+            columns.append(("absolute", history_absolute_header(unit), max(80.0, width - 260.0)))
+        rows = tuple(reversed(geometry.samples))
+        kind_label = window_labels_for_state(target).get(kind, WINDOW_LABELS[kind])
+        source = HistoryTableDataSource.alloc().initWithRows_columns_(
+            rows, tuple(key for key, _, _ in columns))
+        return self._mount_history_table(
+            content, y, width, f"history-table-{kind}", columns, source, len(rows),
+            animate=animate, accessibility=f"{kind_label}用量数据列表",
+        )
 
     def _render_metered_history_document(
         self, content, y, content_width, width, *, animate_chart=False, animate_table=False
@@ -607,37 +690,8 @@ class HistoryWindowController(UiController):
             ("tokens", "Tokens", 88.0),
             ("cache", "缓存命中", max(60.0, width - 324.0)),
         ]
-        row_count = len(geom.rows)
-        table_height = max(1, row_count) * HISTORY_TABLE_ROW_HEIGHT
-        scroll_height = min(HISTORY_TABLE_MAX_HEIGHT, table_height + 24)
-        scroll = A.NSScrollView.alloc().initWithFrame_(
-            rect(T.PAGE_INSET + T.GUTTER, y, width, scroll_height))
-        scroll.setHasVerticalScroller_(True)
-        scroll.setBorderType_(A.NSNoBorder)
-        scroll.setDrawsBackground_(False)
-        table = A.NSTableView.alloc().initWithFrame_(rect(0, 0, width, table_height))
-        table.setIdentifier_(f"metered-table-{geom.metric_key}")
-        table.setRowHeight_(HISTORY_TABLE_ROW_HEIGHT)
-        table.setUsesAlternatingRowBackgroundColors_(True)
-        table.setHeaderView_(A.NSTableHeaderView.alloc().initWithFrame_(rect(0, 0, width, 24)))
-        for key, title, col_w in columns:
-            col = A.NSTableColumn.alloc().initWithIdentifier_(key)
-            col.setTitle_(title)
-            col.setWidth_(col_w)
-            col.setMinWidth_(40)
-            col.setDataCell_(A.NSTextFieldCell.alloc().init())
-            table.addTableColumn_(col)
         source = MeteredTableDataSource.alloc().initWithRows_(geom.rows)
-        self._history_table_sources.append(source)
-        table.setDataSource_(source)
-        scroll.setDocumentView_(table)
-        table.tile()
-        header_h = table.headerView().frame().size.height if table.headerView() is not None else 24.0
-        scroll.contentView().scrollToPoint_(F.NSMakePoint(0, -header_h))
-        scroll.reflectScrolledClipView_(scroll.contentView())
-        content.addSubview_(scroll)
-        if animate:
-            M.animate_entrance(M.ensure_layer(scroll), dy=-6.0, fade=True,
-                               duration=M.DUR_STANDARD, key="motion.history-table")
-        self.history_data_table = table
-        return scroll_height
+        return self._mount_history_table(
+            content, y, width, f"metered-table-{geom.metric_key}",
+            columns, source, len(geom.rows), animate=animate,
+        )

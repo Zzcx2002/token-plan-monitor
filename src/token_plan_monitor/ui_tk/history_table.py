@@ -19,7 +19,7 @@ from .tk_scrollbar import FluentScrollbar
 from .win32_display import dpi_scale
 
 
-def assign_legacy_region(win: Any, plan_type: str) -> bool:
+def assign_legacy_region(win: Any, plan_type: str = "") -> bool:
     state = win.state
     if state.unassigned_history <= 0 or win.window is None or not win.window.winfo_exists():
         return
@@ -61,7 +61,10 @@ def assign_legacy_region(win: Any, plan_type: str) -> bool:
     def confirm() -> None:
         region = field.get().strip()
         try:
-            app.monitor.assign_legacy_history(region, state.revision)
+            try:
+                app.monitor.assign_legacy_history(region, state.revision, target_id=state.target_id)
+            except TypeError:
+                app.monitor.assign_legacy_history(region, state.revision)
         except QueryError as exc:
             messagebox.showerror("无法归入旧历史", exc.message, parent=dialog)
             return

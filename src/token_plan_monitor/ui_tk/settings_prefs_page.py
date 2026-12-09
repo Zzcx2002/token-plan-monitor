@@ -5,7 +5,13 @@ import tkinter as tk
 from tkinter import ttk
 from typing import Any
 
-from ..core.appearance import QUOTA_STYLE_LABEL, QUOTA_STYLE_LABELS, THEME_LABELS
+from ..core.appearance import (
+    CARD_PLAN_MODE_LABEL,
+    CARD_PLAN_MODE_LABELS,
+    QUOTA_STYLE_LABEL,
+    QUOTA_STYLE_LABELS,
+    THEME_LABELS,
+)
 from .tk_containers import SegmentedBar
 
 
@@ -40,6 +46,20 @@ def build_preferences_page(dialog: Any) -> None:
         bg_key="card",
         variable=dialog.quota_style_var,
     ).grid(row=5, column=0, sticky="w")
+    if getattr(dialog, "card_plan_mode_var", None) is not None:
+        ttk.Label(appearance, text=CARD_PLAN_MODE_LABEL, style="Card.TLabel").grid(
+            row=6, column=0, sticky="w", pady=(app.px(12), app.px(4))
+        )
+        SegmentedBar(
+            appearance,
+            app.colors,
+            app.font_family,
+            tuple(CARD_PLAN_MODE_LABELS.items()),
+            selected_key=dialog.card_plan_mode_var.get(),
+            variant="compact",
+            bg_key="card",
+            variable=dialog.card_plan_mode_var,
+        ).grid(row=7, column=0, sticky="w")
     dialog._entry(
         dialog._panel("preferences", "自动刷新"),
         "refresh",

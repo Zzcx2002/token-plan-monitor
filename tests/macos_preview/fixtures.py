@@ -8,6 +8,7 @@ from token_plan_monitor.agent.activity import AgentActivitySnapshot, AgentPrefer
 from token_plan_monitor.core.history import HistoryEntry, account_fingerprint
 from token_plan_monitor.core.model_catalog import ModelCatalogError
 from token_plan_monitor.core.models import MonitorViewState, QuotaWindow, UsageSnapshot
+from token_plan_monitor.core.plan_profiles import MultiPlanViewState, PlanAccountConfig
 from token_plan_monitor.core.trends import trends_for_snapshot
 
 
@@ -20,6 +21,9 @@ class MemoryKeyring:
 
     def set_password(self, service, username, value):
         self.values[service, username] = value
+
+    def delete_password(self, service, username):
+        self.values.pop((service, username), None)
 
 
 def offline_fetch(base_url, api_key):
@@ -276,3 +280,41 @@ def agent_smoke_snapshots():
         "completed": completed,
         "empty": AgentActivitySnapshot(),
     }
+
+
+def multi_plan_smoke_state() -> MultiPlanViewState:
+    base = states()
+    volc = replace(
+        base["history_agent"],
+        account_id="volc_main",
+        account_label="方舟主号",
+        target_id="volc_main:agent_plan",
+        plan_type_filter="agent_plan",
+    )
+    bailian = replace(
+        base["history_percent_only"],
+        account_id="bailian_work",
+        account_label="百炼团队",
+        target_id="bailian_work:token_plan",
+        plan_type_filter="token_plan",
+    )
+    ag = replace(
+        base["antigravity"],
+        account_id="default_antigravity",
+        account_label="",
+        target_id="default_antigravity:antigravity_plan",
+        plan_type_filter="antigravity_plan",
+    )
+    accounts = (
+        PlanAccountConfig("volc_main", "volcengine", "cn-beijing", "方舟主号", True, "all"),
+        PlanAccountConfig("bailian_work", "bailian", "cn-beijing", "百炼团队", True, "token_plan"),
+        PlanAccountConfig("default_antigravity", "antigravity", "local", "", True, "all"),
+    )
+    return MultiPlanViewState(
+        items=(volc, bailian, ag),
+        accounts=accounts,
+        active_target_id=volc.target_id,
+        revision=1,
+        is_refreshing=False,
+        overview_mode="all",
+    )

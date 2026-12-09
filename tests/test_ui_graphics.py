@@ -7,8 +7,22 @@ if sys.platform != "win32":
     pytest.skip("Windows native effects", allow_module_level=True)
 
 import ctypes
+import gc
 import tkinter as tk
 from types import SimpleNamespace
+
+
+@pytest.fixture(scope="module")
+def tk_root():
+    root = tk.Tk()
+    root.withdraw()
+    yield root
+    gc.collect()
+    try:
+        root.destroy()
+    except tk.TclError:
+        pass
+    gc.collect()
 
 from token_plan_monitor.ui_tk import (
     tk_containers,
@@ -141,15 +155,14 @@ def test_glass_false_keeps_rounded_corners_without_colorkey_composition(monkeypa
     assert window.options["-transparentcolor"] == ""
 
 
-def test_shared_widgets_pill_segmented_seam_and_stacked_bar():
+def test_shared_widgets_pill_segmented_seam_and_stacked_bar(tk_root: tk.Tk):
     from token_plan_monitor.core.appearance import DARK, LIGHT
     from token_plan_monitor.metered.models import ModelCostSummary, TokenUsageBreakdown
     from token_plan_monitor.ui_tk.metered_views import StackedBreakdownBar
 
-    root = tk.Tk()
-    root.withdraw()
+    root = tk.Frame(tk_root)
     try:
-        photo = graphics.pill_photo(80, 24, fill=LIGHT.colors["card"], outline=LIGHT.colors["border"])
+        photo = graphics.pill_photo(80, 24, fill=LIGHT.colors["card"], outline=LIGHT.colors["border"], master=tk_root)
         assert photo.width() == 80 and photo.height() == 24
 
         seam = graphics.HairlineSeam(root, LIGHT.colors)
@@ -163,7 +176,7 @@ def test_shared_widgets_pill_segmented_seam_and_stacked_bar():
         pill.set_theme(DARK.colors)
 
         selected: list[str] = []
-        var = tk.StringVar(root, "a")
+        var = tk.StringVar(tk_root, "a")
         bar = graphics.SegmentedBar(
             root, LIGHT.colors, "Segoe UI",
             [("a", "概览"), ("b", "历史"), ("c", "设置")],
@@ -186,6 +199,7 @@ def test_shared_widgets_pill_segmented_seam_and_stacked_bar():
         bar._on_anim_frame(1.5)
         bar._hover_idx = 1
         bar._draw()
+        bar.delete = orig_delete
         assert delete_calls == []
         assert bar._trough_item == trough_id
         assert bar._thumb_item == thumb_id
@@ -205,6 +219,7 @@ def test_shared_widgets_pill_segmented_seam_and_stacked_bar():
         spill._on_anim_frame(0.6)
         spill._hover_idx = 1
         spill._draw()
+        spill.delete = orig_pdel
         assert pill_deletes == []
         assert spill._trough_item == p_trough
         assert spill._thumb_item == p_thumb
@@ -256,8 +271,7 @@ def test_rounded_image_9slice_matches_direct_rendering():
                     assert max_diff <= 1, f"diff={max_diff} for {theme.name} shadow={shadow} outline={outline} size={(w, h)}"
 
 
-def test_checkbox_indicator_sprites_and_ttk_layout():
-    import tkinter as tk
+def test_checkbox_indicator_sprites_and_ttk_layout(tk_root: tk.Tk):
     from tkinter import ttk
 
     from PIL import ImageChops
@@ -293,24 +307,19 @@ def test_checkbox_indicator_sprites_and_ttk_layout():
         ]
         assert len(bright) >= 3
 
-    root = tk.Tk()
-    root.withdraw()
-    try:
-        style = ttk.Style(root)
-        if "clam" in style.theme_names():
-            style.theme_use("clam")
-        graphics.configure_checkbuttons(style, LIGHT)
-        for style_name in ("TCheckbutton", "Card.TCheckbutton"):
-            layout = str(style.layout(style_name))
-            assert "checkindicator" in layout
-            assert "Checkbutton.indicator" not in layout
-        graphics.configure_checkbuttons(style, DARK)
-        assert "Macdark" in str(style.layout("Card.TCheckbutton"))
-    finally:
-        root.destroy()
+    style = ttk.Style(tk_root)
+    if "clam" in style.theme_names():
+        style.theme_use("clam")
+    graphics.configure_checkbuttons(style, LIGHT)
+    for style_name in ("TCheckbutton", "Card.TCheckbutton"):
+        layout = str(style.layout(style_name))
+        assert "checkindicator" in layout
+        assert "Checkbutton.indicator" not in layout
+    graphics.configure_checkbuttons(style, DARK)
+    assert "Macdark" in str(style.layout("Card.TCheckbutton"))
 
 
-def test_overlay_windows_preserve_toolwindow_across_effects_and_popup_keeps_taskbar():
+def test_overlay_windows_preserve_toolwindow_across_effects_and_popup_keeps_taskbar(tk_root: tk.Tk):
     from token_plan_monitor.core.appearance import DARK, LIGHT
     from token_plan_monitor.ui_tk.window_chrome import WindowChrome
 
@@ -320,8 +329,7 @@ def test_overlay_windows_preserve_toolwindow_across_effects_and_popup_keeps_task
         hwnd = graphics.native_handle(win)
         return user32.GetWindowLongW(hwnd, -20) & 0xFFFFFFFF
 
-    root = tk.Tk()
-    root.withdraw()
+    root = tk_root
     overlay = None
     fallback = None
     popup = None
@@ -401,7 +409,6 @@ def test_overlay_windows_preserve_toolwindow_across_effects_and_popup_keeps_task
                     win.destroy()
                 except tk.TclError:
                     pass
-        root.destroy()
 
 
 def test_tk_icons_render_exact_sizes_and_transparency():
@@ -433,7 +440,7 @@ def test_tk_icons_render_exact_sizes_and_transparency():
         assert img.getpixel((0, 0))[3] == 0
 
 
-def test_quota_card_ring_layout_avoids_agent_strip_and_updates_spinner_in_place():
+def test_quota_card_ring_layout_avoids_agent_strip_and_updates_spinner_in_place(tk_root: tk.Tk):
     from datetime import UTC, datetime
     from token_plan_monitor.agent.activity import AgentActivitySnapshot, AgentSession
     from token_plan_monitor.core.appearance import LIGHT
@@ -441,8 +448,7 @@ def test_quota_card_ring_layout_avoids_agent_strip_and_updates_spinner_in_place(
     from token_plan_monitor.core.presentation import quota_display
     from token_plan_monitor.ui_tk.quota_card import QuotaCard
 
-    root = tk.Tk()
-    root.withdraw()
+    root = tk.Frame(tk_root)
     try:
         card = QuotaCard(root, LIGHT.colors, "Segoe UI", quota_style="ring")
         card.configure(width=380, height=196)
@@ -465,7 +471,7 @@ def test_quota_card_ring_layout_avoids_agent_strip_and_updates_spinner_in_place(
             sessions=(AgentSession(session_key="s1", agent_id="codex", source="hook", label="Codex", phase="running", detail="editing"),),
         )
         card.render(state, quota_display(state), agent_snapshot=snap, show_agents=True)
-        root.update_idletasks()
+        tk_root.update_idletasks()
         ring_bbox = card.bbox("quota-ring")
         assert ring_bbox is not None
         assert ring_bbox[3] < 196 - 30
@@ -481,6 +487,7 @@ def test_quota_card_ring_layout_avoids_agent_strip_and_updates_spinner_in_place(
         card.draw = _count_draw
         card.phase = 72
         card.update_spinner_frame()
+        card.draw = orig_draw
         assert draw_calls == 0
     finally:
         root.destroy()

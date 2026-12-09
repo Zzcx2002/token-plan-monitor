@@ -34,15 +34,11 @@ from ..core.presentation import (
     HISTORY_TABLE_COLLAPSE,
     HISTORY_TABLE_TITLE,
     HISTORY_WINDOW_TITLE,
-    PLAN_LABELS,
     history_chart_title,
     history_context_line,
     history_coverage,
     history_empty_text,
-    history_plans,
-    history_windows,
     quota_display,
-    window_labels_for_state,
 )
 from ..metered.chart import METERED_METRIC_KEYS, METERED_METRIC_LABELS, MeteredChartGeometry
 from ..metered.models import MeteredViewState
@@ -51,6 +47,7 @@ from . import motion as motion_tk
 from .history_chart_view import HistoryChart
 from .history_metered import build_metered_table, rebuild_metered_document, render_metered_filters
 from .metered_views import MeteredChartCanvas, SegmentedPill
+from .popup_plans import handle_history_plan_account_select, resolve_history_plan_state, sync_history_plan_filters
 from .tk_containers import ScrollableBody, SegmentedBar
 from .tk_widgets import RoundedPanel
 from .win32_display import dpi_scale, window_work_area
@@ -91,6 +88,9 @@ class HistoryWindow:
         self.range_var: tk.StringVar | None = None
         self.range_buttons: dict[str, ttk.Radiobutton] = {}
         self.state: MonitorViewState = MonitorViewState()
+        self.multi_state = getattr(app, "_multi_state", None)
+        self.plan_account_choices: list[str] = []
+        self.selected_plan_target_id: str | None = None
         self.metered_state: MeteredViewState = getattr(app, "_metered_state", MeteredViewState())
         self.view_mode: str = getattr(app, "view_mode", "plan")
         self.metered_account: str | None = None
@@ -216,17 +216,13 @@ class HistoryWindow:
         self.range_buttons = {key: _RangeButtonProxy(self.range_segment, key) for key in RANGE_KEYS}
 
         self.filters = ttk.Frame(self.header)
-        self.plan_selector = ttk.Combobox(
-            self.filters, state="readonly", width=14, style="Surface.TCombobox",
-        )
+        self.plan_account_selector = ttk.Combobox(self.filters, state="readonly", width=18, style="Surface.TCombobox")
+        self.plan_account_selector.bind("<<ComboboxSelected>>", lambda _e: handle_history_plan_account_select(self))
+        self.plan_selector = ttk.Combobox(self.filters, state="readonly", width=14, style="Surface.TCombobox")
         self.plan_selector.bind("<<ComboboxSelected>>", self._select_plan)
-        self.kind_selector = ttk.Combobox(
-            self.filters, state="readonly", width=9, style="Surface.TCombobox",
-        )
+        self.kind_selector = ttk.Combobox(self.filters, state="readonly", width=9, style="Surface.TCombobox")
         self.kind_selector.bind("<<ComboboxSelected>>", self._select_kind)
-        self.metered_acct_selector = ttk.Combobox(
-            self.filters, state="readonly", width=16, style="Surface.TCombobox",
-        )
+        self.metered_acct_selector = ttk.Combobox(self.filters, state="readonly", width=16, style="Surface.TCombobox")
         self.metered_acct_selector.bind("<<ComboboxSelected>>", self._select_metered_account)
         self.metered_metric_selector = ttk.Combobox(
             self.filters, state="readonly", width=12, style="Surface.TCombobox",
@@ -438,7 +434,12 @@ class HistoryWindow:
         else:
             self.render(self.state)
 
+    def set_multi_state(self, multi_state) -> None:
+        self.multi_state = multi_state
+
     def render_metered_filters(self) -> None:
+        if getattr(self, "plan_account_selector", None) is not None:
+            self.plan_account_selector.pack_forget()
         render_metered_filters(self)
 
     def _plot_width(self) -> float:
@@ -462,11 +463,13 @@ class HistoryWindow:
 
     # ---------------------------------------------------------------- render
     def render(self, state: MonitorViewState) -> None:
-        if (state.provider, state.region, state.revision) != (
-                self.state.provider, self.state.region, self.state.revision):
+        state = resolve_history_plan_state(self, state)
+        if (state.target_id, state.provider, state.region, state.revision) != (
+                self.state.target_id, self.state.provider, self.state.region, self.state.revision):
             self.plan = self.kind = None
             self.table_expanded.clear()
         self.state = state
+        app = getattr(self, "app", None)
         if not self._laid_out or self.window is None:
             return
         if getattr(self, "view_mode", "plan") == "metered":
@@ -478,31 +481,12 @@ class HistoryWindow:
                 sel.pack_forget()
         title_text = f"{state.provider_label} · {HISTORY_WINDOW_TITLE}"
         if getattr(self, "_embedded", False):
-            if getattr(self.app, "_active_view", None) == "history" and hasattr(self.window, "_chrome"):
+            if getattr(app, "_active_view", None) == "history" and hasattr(self.window, "_chrome"):
                 self.window._chrome.set_title(title_text)
         else:
             self.window.title(title_text)
         self.chart_end = datetime.now(UTC)
-        self.plan_choices = history_plans(state)
-        plan = self.plan if self.plan in self.plan_choices else self.plan_choices[0] if self.plan_choices else None
-        self.kind_choices = history_windows(state, plan)
-        if self.kind not in self.kind_choices:
-            self.kind = self.kind_choices[0] if self.kind_choices else None
-        kind_labels = window_labels_for_state(state)
-        for selector, choices, selected, labels in (
-                (self.plan_selector, self.plan_choices, plan, PLAN_LABELS),
-                (self.kind_selector, self.kind_choices, self.kind, kind_labels)):
-            selector.configure(values=[labels.get(item, item) for item in choices])
-            if selected:
-                selector.current(choices.index(selected))
-            if len(choices) > 1:
-                selector.pack(side="left", padx=(0, self.px(8)))
-            else:
-                selector.pack_forget()
-        if len(self.plan_choices) > 1 or len(self.kind_choices) > 1:
-            self.filters.pack(anchor="w", pady=(self.px(6), 0))
-        else:
-            self.filters.pack_forget()
+        plan = sync_history_plan_filters(self, state)
         if self.context_label is not None:
             self.context_label.configure(text=history_context_line(state, plan))
         if self.assign_button is not None:
@@ -520,7 +504,7 @@ class HistoryWindow:
             )
         self._rebuild_document()
 
-    def _assign_legacy_region(self, plan_type: str) -> bool:
+    def _assign_legacy_region(self, plan_type: str = "") -> bool:
         from .history_table import assign_legacy_region
         return assign_legacy_region(self, plan_type)
 
@@ -538,6 +522,7 @@ class HistoryWindow:
         return (
             getattr(self, "view_mode", "plan"),
             id(state),
+            state.target_id,
             state.provider,
             state.region,
             state.revision,

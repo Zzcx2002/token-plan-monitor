@@ -533,9 +533,9 @@ def test_tick_popup_agent_clocks_inplace_visibility_and_tclerror():
             self.text = kw["text"]
             self.calls.append(self.text)
 
-    lbl1 = _FakeLabel("  执行中 · Editing · 00:05")
-    lbl2 = _FakeLabel("执行中 · Searching · 00:05")
-    broken = _FakeLabel("执行中 · Searching · 00:05", fail=True)
+    lbl1 = _FakeLabel("  执行中 · Editing · 00:05 · Hook 精确")
+    lbl2 = _FakeLabel("执行中 · Searching · 00:05 · Hook 精确")
+    broken = _FakeLabel("执行中 · Searching · 00:05 · Hook 精确", fail=True)
     popup = _FakeWidget(viewable=False)
     app = SimpleNamespace(
         popup=popup,
@@ -554,8 +554,8 @@ def test_tick_popup_agent_clocks_inplace_visibility_and_tclerror():
     # Visible popup -> updates in-place, tolerates TclError on destroyed label
     popup._viewable = True
     tick_popup_agent_clocks(app, started + timedelta(seconds=6))
-    assert lbl1.text == "  执行中 · Editing · 00:06"
-    assert lbl2.text == "执行中 · Searching · 00:06"
+    assert lbl1.text == "  执行中 · Editing · 00:06 · Hook 精确"
+    assert lbl2.text == "执行中 · Searching · 00:06 · Hook 精确"
     assert len(lbl1.calls) == 1
 
     # Same second -> no redundant configure

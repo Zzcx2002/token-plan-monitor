@@ -1,6 +1,8 @@
 """Custom AppKit window and desktop card view subclasses for macOS."""
 from __future__ import annotations
 
+import time
+
 import AppKit as A
 import Foundation as F
 from objc import super
@@ -165,3 +167,22 @@ class CardView(FlippedView):
 
     def otherMouseDown_(self, event):
         self.rightMouseDown_(event)
+
+    def scrollWheel_(self, event):
+        owner = getattr(self, "owner", None)
+        if (
+            owner is not None
+            and getattr(owner, "view_mode", "plan") == "plan"
+            and getattr(getattr(owner, "multi_state", None), "has_multiple", False)
+            and hasattr(owner, "cycle_plan_target")
+        ):
+            delta = float(event.scrollingDeltaY() or event.deltaY() or 0.0)
+            if abs(delta) < 0.01:
+                delta = float(event.scrollingDeltaX() or event.deltaX() or 0.0)
+            if abs(delta) >= 0.5:
+                now = time.monotonic()
+                if now - getattr(self, "_last_wheel_switch", 0.0) >= 0.18:
+                    self._last_wheel_switch = now
+                    owner.cycle_plan_target(1 if delta < 0 else -1)
+                return
+        super().scrollWheel_(event)

@@ -13,6 +13,8 @@ from ..agent.activity import AgentActivitySnapshot
 from ..agent.presentation import AgentChip, agent_chips
 from ..core.appearance import headroom_palette, headroom_threshold_color, installed_numeric_font
 from ..core.models import MonitorViewState
+from ..core.plan_presentation import PlanSummaryRow, multi_plan_summary_rows
+from ..core.plan_profiles import MultiPlanViewState
 from ..core.presentation import (
     QuotaDisplay,
     QuotaReading,
@@ -68,6 +70,7 @@ class _RenderPayload:
     metered_state: MeteredViewState | None
     agent_snapshot: AgentActivitySnapshot | None
     view_mode: str
+    multi_state: MultiPlanViewState | None = None
 
 
 def _fit_text(text: str, font: tkfont.Font, max_width: float) -> str:
@@ -236,8 +239,9 @@ class CardHoverPreview:
         self, *, anchor_rect: tuple[int, int, int, int], work_area: tuple[int, int, int, int],
         state: MonitorViewState, display: QuotaDisplay, metered_state: MeteredViewState | None = None,
         agent_snapshot: AgentActivitySnapshot | None = None, view_mode: str = "plan",
+        multi_state: MultiPlanViewState | None = None,
     ) -> None:
-        self._show_payload(_RenderPayload(anchor_rect, work_area, state, display, metered_state, agent_snapshot, view_mode))
+        self._show_payload(_RenderPayload(anchor_rect, work_area, state, display, metered_state, agent_snapshot, view_mode, multi_state))
 
     def hide(self) -> None:
         self._visible = False
@@ -305,14 +309,21 @@ class CardHoverPreview:
         is_metered = bool(payload.view_mode == "metered" and metered is not None and metered.accounts)
         m_vm = metered_card_view_model(metered) if is_metered and metered is not None else None
         has_m_strip = bool(not is_metered and metered is not None and metered.accounts)
+        other_plans = (
+            tuple(r for r in multi_plan_summary_rows(payload.multi_state) if not r.is_active)
+            if (not is_metered and payload.multi_state is not None and payload.multi_state.has_multiple)
+            else ()
+        )
         chips, overflow = agent_chips(payload.agent_snapshot, max_visible=2, include_idle=False) if payload.agent_snapshot is not None else ((), 0)
 
         header_h = self._lh(self._title_font, 20, 4)
         body_h = self._metered_layout(metered, payload.display)[1] if is_metered and metered is not None else self._measure_plan_body(payload.display)
+        other_h = self._measure_other_plans(other_plans) if other_plans else 0.0
         m_strip_h, a_strip_h, footer_h = self._lh(self._meta_font, 16), self._lh(self._badge_font, 19, 4), self._lh(self._footer_font, 14)
         has_between_sep = bool(has_m_strip and chips)
         h = round(
             pad_top + header_h + gap + body_h
+            + (gap + other_h if other_plans else 0)
             + (gap + m_strip_h if has_m_strip else 0)
             + ((sgap * 2 + 1 if has_between_sep else gap) + a_strip_h if chips else 0)
             + gap + footer_h + pad_bottom
@@ -337,6 +348,9 @@ class CardHoverPreview:
         self._draw_header(canvas, pad_x, w - pad_x, y + header_h / 2.0, title, status, role)
         y += header_h + gap
         y = self._draw_metered_body(canvas, pad_x, w - pad_x, y, metered, payload.display) if is_metered and metered is not None else self._draw_plan_body(canvas, pad_x, w - pad_x, y, payload.state, payload.display)
+        if other_plans:
+            y += gap
+            y = self._draw_other_plans(canvas, pad_x, w - pad_x, y, other_plans)
         if has_m_strip and metered is not None:
             y += gap
             self._draw_metered_strip(canvas, pad_x, w - pad_x, y + m_strip_h / 2.0, metered)
@@ -486,6 +500,47 @@ class CardHoverPreview:
             canvas.create_text(left_x, strip_y, text=_fit_text(f"套餐 · {parts}", self._meta_font, right_x - left_x), font=self._meta_font, fill=c["muted"], anchor="w")
         return top_y + total_h
 
+    def _measure_other_plans(self, rows: tuple[PlanSummaryRow, ...]) -> float:
+        s = self.scale
+        shown = rows[:4]
+        extra = max(0, len(rows) - 4)
+        title_h = self._lh(self._meta_font, 14)
+        row_h = self._lh(self._label_font, 18, 2)
+        return float(
+            2 * round(8 * s) + title_h + round(4 * s) + len(shown) * row_h
+            + (round(2 * s) + title_h if extra > 0 else 0)
+        )
+
+    def _draw_other_plans(
+        self, canvas: tk.Canvas, left_x: float, right_x: float, top_y: float, rows: tuple[PlanSummaryRow, ...],
+    ) -> float:
+        c, s = self.colors, self.scale
+        slot_h = self._measure_other_plans(rows)
+        self._draw_slot(canvas, left_x, top_y, right_x, top_y + slot_h)
+        inner_x, inner_right = left_x + round(10 * s), right_x - round(10 * s)
+        title_h, row_h, dot_d = self._lh(self._meta_font, 14), self._lh(self._label_font, 18, 2), max(6, round(6 * s))
+        y = top_y + round(8 * s)
+        canvas.create_text(inner_x, y + title_h / 2.0, text="其他监控套餐", font=self._meta_font, fill=c["muted"], anchor="w")
+        y += title_h + round(4 * s)
+        for row in rows[:4]:
+            cy = y + row_h / 2.0
+            role = _status_role(row.tone)
+            self._place_img(canvas, dot_image(dot_d, c.get(f"status_{role}_dot", c["muted"])), round(inner_x), round(cy - dot_d / 2.0))
+            val_col = c["error"] if role == "error" else (c["warning"] if role == "warning" else c["text"])
+            avail_w = inner_right - inner_x
+            raw_summary = row.readings_summary or row.lowest_text
+            if self._meta_font.measure(raw_summary) > avail_w * 0.44 and row.lowest_text:
+                raw_summary = row.lowest_text
+            summary = _fit_text(raw_summary, self._meta_font, avail_w * 0.48)
+            canvas.create_text(inner_right, cy, text=summary, font=self._meta_font, fill=val_col, anchor="e")
+            name_x = inner_x + dot_d + round(6 * s)
+            name_w = max(20.0, inner_right - self._meta_font.measure(summary) - round(8 * s) - name_x)
+            canvas.create_text(name_x, cy, text=_fit_text(row.short_label, self._label_font, name_w), font=self._label_font, fill=c["text"], anchor="w")
+            y += row_h
+        if len(rows) > 4:
+            canvas.create_text(inner_x, y + round(2 * s), text=f"另有 {len(rows) - 4} 个套餐", font=self._meta_font, fill=c["muted"], anchor="nw")
+        return top_y + slot_h
+
     def _draw_metered_strip(self, canvas: tk.Canvas, left_x: float, right_x: float, cy: float, metered_state: MeteredViewState) -> None:
         c, s = self.colors, self.scale
         label = "按量 API"
@@ -499,9 +554,15 @@ class CardHoverPreview:
         c, s = self.colors, self.scale
         icon_sz, dot_sz, x, hidden = max(9, round(10 * s)), max(6, round(6 * s)), left_x, overflow
         for idx, chip in enumerate(chips):
-            trailing_sub = (not chip.is_subagent) and chip.subagent_count > 0
             leading_sub = chip.is_subagent
-            base_text = f"{chip.short_label} · {chip.subagent_type} {chip.phase_label}" if leading_sub else f"{chip.short_label} {chip.phase_label}"
+            promoted_sub = chip.lead_is_subagent and not chip.is_subagent
+            trailing_sub = (not chip.is_subagent) and (chip.subagent_count > 1 if promoted_sub else chip.subagent_count > 0)
+            if leading_sub:
+                base_text = f"{chip.short_label} · {chip.subagent_type} {chip.phase_label}"
+            elif promoted_sub:
+                base_text = f"{chip.short_label} ↳ {chip.subagent_type} {chip.phase_label}"
+            else:
+                base_text = f"{chip.short_label} {chip.phase_label}"
             sub_count_str = f" {chip.subagent_count}" if trailing_sub else ""
             sub_extra_w = (round(6 * s) + icon_sz + self._badge_font.measure(sub_count_str)) if trailing_sub else 0.0
             lead_branch_w = (icon_sz + 4 * s) if leading_sub else 0.0
@@ -516,11 +577,16 @@ class CardHoverPreview:
             text_w = self._badge_font.measure(text)
             pill_w = min(round(right_x - x), max(round(24 * s), round(text_w + 20 * s + lead_branch_w + sub_extra_w)))
 
-            dot_c = {"warning": c["warning"], "info": c["accent"], "ok": c["success"]}.get(chip.tone_role, c["muted"])
-            if chip.is_subagent and chip.phase != "waiting_approval":
+            if chip.tone_role == "warning" or chip.phase == "waiting_approval":
+                dot_c, bg_c = c["warning"], c["warning_surface"]
+            elif chip.tone_role == "ok" or chip.phase == "completed":
+                dot_c, bg_c = c["success"], c.get("status_ok_tint", c["info_surface"])
+            elif chip.is_subagent or chip.lead_is_subagent:
                 dot_c, bg_c = c["subagent"], c["subagent_surface"]
+            elif chip.tone_role == "info":
+                dot_c, bg_c = c["accent"], c["info_surface"]
             else:
-                bg_c = c["warning_surface"] if chip.tone_role == "warning" else c["info_surface"]
+                dot_c, bg_c = c["muted"], c.get("status_muted_tint", c["trough"])
 
             self._place_img(canvas, pill_photo(pill_w, pill_h, fill=bg_c, outline=None, background=None, master=canvas), round(x), round(cy - pill_h / 2.0))
             if chip.phase in ("waiting_approval", "completed"):
@@ -536,9 +602,10 @@ class CardHoverPreview:
                 tx += icon_sz + 4 * s
             canvas.create_text(tx, text_cy, text=text, font=self._badge_font, fill=c["text"], anchor="w")
             if trailing_sub:
+                sub_col = c["warning"] if chip.subagent_waiting_count > 0 else c["subagent"]
                 bx = tx + text_w + round(5 * s)
-                self._place_img(canvas, subagent_branch_image(icon_sz, c["subagent"]), round(bx), round(cy - icon_sz / 2.0))
-                canvas.create_text(bx + icon_sz + round(1 * s), text_cy, text=str(chip.subagent_count), font=self._badge_font, fill=c["subagent"], anchor="w")
+                self._place_img(canvas, subagent_branch_image(icon_sz, sub_col), round(bx), round(cy - icon_sz / 2.0))
+                canvas.create_text(bx + icon_sz + round(1 * s), text_cy, text=str(chip.subagent_count), font=self._badge_font, fill=sub_col, anchor="w")
             x += pill_w + 6 * s
         if hidden > 0 and x + 2 * s + self._badge_font.measure(f"+{hidden}") <= right_x:
             canvas.create_text(x + 2 * s, cy - round(0.5 * s), text=f"+{hidden}", font=self._badge_font, fill=c["muted"], anchor="w")
@@ -558,6 +625,7 @@ def build_menu_summary_header(
     *,
     metered_state: MeteredViewState | None = None,
     agent_snapshot: AgentActivitySnapshot | None = None,
+    multi_state: MultiPlanViewState | None = None,
     on_click: Callable[[], None] | None = None,
 ) -> MenuSummaryHeader:
     """Build a structured telemetry header for tray and desktop-card menus."""
@@ -584,19 +652,29 @@ def build_menu_summary_header(
         chips, overflow = agent_chips(agent_snapshot, max_visible=1, include_idle=False)
         if chips:
             lead = chips[0]
-            head = (
-                f"{lead.short_label} · {lead.subagent_type} {lead.phase_label}"
-                if lead.is_subagent
-                else f"{lead.short_label} {lead.phase_label}"
-            )
+            if lead.is_subagent:
+                head = f"{lead.short_label} · {lead.subagent_type} {lead.phase_label}"
+            elif lead.lead_is_subagent:
+                head = f"{lead.short_label} ↳ {lead.subagent_type} {lead.phase_label}"
+            else:
+                head = f"{lead.short_label} {lead.phase_label}"
             parts = [head]
-            if not lead.is_subagent and lead.subagent_count > 0:
+            if not lead.is_subagent and lead.subagent_count > (1 if lead.lead_is_subagent else 0):
                 parts.append(f"{lead.subagent_count} 子代理")
             if overflow > 0:
                 parts.append(f"+{overflow}")
             agent_line = " · ".join(parts)
-            agent_tone = "subagent" if (lead.is_subagent and lead.phase != "waiting_approval") else lead.tone_role
+            if lead.phase == "waiting_approval":
+                agent_tone = "warning"
+            elif (lead.is_subagent or lead.lead_is_subagent) and lead.phase == "running":
+                agent_tone = "subagent"
+            else:
+                agent_tone = lead.tone_role
     status, status_tone = _resolved_plan_status(state, display)
+    updated_text = display.updated
+    if multi_state is not None and multi_state.has_multiple:
+        tag = f"共 {len(multi_state.items)} 个套餐"
+        updated_text = f"{tag} · {updated_text}" if updated_text else tag
     return MenuSummaryHeader(
         title=card_title(state),
         status=status,
@@ -605,6 +683,6 @@ def build_menu_summary_header(
         metered_line=metered_line,
         agent_line=agent_line,
         agent_tone=agent_tone,
-        updated=display.updated,
+        updated=updated_text,
         on_click=on_click,
     )
