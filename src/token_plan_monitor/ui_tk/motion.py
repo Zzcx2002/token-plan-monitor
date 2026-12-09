@@ -636,3 +636,84 @@ def fade_in_overlay(
 
     anim.snap(0.0)
     anim.animate_to(1.0, duration_ms=duration_ms)
+
+
+def fade_out_overlay(
+    window: tk.Misc | None,
+    *,
+    on_done: Callable[[], None],
+    duration_ms: int = 90,
+    offset_y: int = 0,
+    start_x: int | None = None,
+    start_y: int | None = None,
+) -> None:
+    """Quickly fade out (and optionally retract) a non-glass overlay, then call ``on_done``."""
+    finished = False
+
+    def _finish() -> None:
+        nonlocal finished
+        if not finished:
+            finished = True
+            on_done()
+
+    if window is None:
+        _finish()
+        return
+    try:
+        if not window.winfo_exists():
+            _finish()
+            return
+    except tk.TclError:
+        _finish()
+        return
+
+    if prefers_reduced_motion() or duration_ms <= 0:
+        cancel_window_fade(window)
+        _finish()
+        return
+
+    try:
+        start_alpha = float(window.attributes("-alpha"))
+    except (tk.TclError, TypeError, ValueError):
+        start_alpha = 1.0
+    start_alpha = max(0.0, min(1.0, start_alpha))
+    use_slide = offset_y != 0 and start_x is not None and start_y is not None
+    last_y: list[int | None] = [None]
+
+    def _apply_frame(progress: float) -> None:
+        try:
+            if not window.winfo_exists():
+                _finish()
+                return
+            t = max(0.0, min(1.0, float(progress)))
+            alpha = start_alpha * (1.0 - t)
+            window.attributes("-alpha", max(0.0, min(1.0, alpha)))
+            if use_slide and start_x is not None and start_y is not None:
+                cur_y = start_y + round(offset_y * t)
+                if cur_y != last_y[0]:
+                    last_y[0] = cur_y
+                    window.geometry(f"+{start_x}+{cur_y}")
+            if t >= 1.0:
+                _finish()
+        except tk.TclError:
+            _finish()
+
+    anim = getattr(window, "_motion_fade_anim", None)
+    if anim is None or anim._destroyed:
+        anim = ValueAnimator(
+            window,
+            _apply_frame,
+            duration_ms=duration_ms,
+            easing=ease_exit,
+            initial=0.0,
+        )
+        window._motion_fade_anim = anim
+    else:
+        anim.stop()
+        anim.on_frame = _apply_frame
+        anim.duration_ms = max(0, int(duration_ms))
+        anim.easing = ease_exit
+        anim.current = anim.target = 0.0
+
+    anim.snap(0.0)
+    anim.animate_to(1.0, duration_ms=duration_ms)

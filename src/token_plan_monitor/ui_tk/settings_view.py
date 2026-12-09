@@ -33,6 +33,7 @@ from ..core.settings_rules import (
 )
 from ..providers import CLAUDE_PROVIDERS, PROVIDERS, get_provider
 from . import motion as motion_tk
+from .tk_select import FluentSelect
 from .claude_panel import CUSTOM_MARKER as CUSTOM_MARKER
 from .claude_panel import ClaudePanel
 from .metered_settings import MeteredSettingsPanel
@@ -366,8 +367,10 @@ class SettingsDialog:
         return field
 
     def _provider_selector(self, frame, var, page, *, providers=PROVIDERS):
-        combo = ttk.Combobox(frame, textvariable=var, state="readonly",
-                             values=[option.label for option in providers])
+        combo = FluentSelect(
+            frame, self.app.colors, self.app.font_family,
+            textvariable=var, state="readonly", values=[option.label for option in providers], bg_key="card",
+        )
         combo.grid(row=1, column=0, sticky="ew")
         combo.bind("<<ComboboxSelected>>", lambda event: self._schedule_rebuild(page))
         return combo

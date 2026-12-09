@@ -539,3 +539,28 @@ def radio_indicator_image(
         draw.ellipse((cx - r, cy - r, cx + r, cy + r), outline=border, width=stroke)
     img = _composite_bg(img, background)
     return img.resize((s, s), Image.Resampling.LANCZOS)
+
+
+@lru_cache(maxsize=128)
+def checkmark_image(
+    size: int,
+    color: str,
+    *,
+    background: str | None = None,
+) -> Image.Image:
+    """Render a 3x supersampled rounded checkmark icon."""
+    s = max(10, size)
+    ss = 3
+    dim = s * ss
+    img = Image.new("RGBA", (dim, dim), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    cx = cy = (dim - 1) / 2.0
+    stroke = max(2.6, dim * 0.135)
+    pts = (
+        (cx - dim * 0.25, cy + dim * 0.02),
+        (cx - dim * 0.06, cy + dim * 0.21),
+        (cx + dim * 0.27, cy - dim * 0.18),
+    )
+    _round_line(draw, pts, color, stroke)
+    img = _composite_bg(img, background)
+    return img.resize((s, s), Image.Resampling.LANCZOS)

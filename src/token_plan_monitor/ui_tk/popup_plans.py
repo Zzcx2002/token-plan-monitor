@@ -40,6 +40,7 @@ from ..core.presentation import (
 from ..providers import get_provider
 from .popup_menu import MenuAction, MenuEntry, MenuSeparator
 from .tk_containers import SegmentedBar
+from .tk_select import FluentSelect
 from .tk_surfaces import mix_color
 from .tk_widgets import QuotaRing, RoundedPanel, RoundedProgress, StatusPill
 from .win32_effects import freeze_widget_redraw
@@ -256,7 +257,10 @@ def render_plan_switcher(
                     [it.target_id or it.region for it in items],
                 )
                 ids = [it.target_id for it in items]
-                combo = ttk.Combobox(frame, state="readonly", values=labels, width=22, style="Surface.TCombobox")
+                combo = FluentSelect(
+                    frame, app.colors, app.font_family, state="readonly", values=labels, width=22,
+                    bg_key="surface", compact=True,
+                )
                 cur_idx = ids.index(active_id) if active_id in ids else 0
                 combo.current(cur_idx)
 

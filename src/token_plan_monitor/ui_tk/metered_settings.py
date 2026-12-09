@@ -28,6 +28,7 @@ from ..metered.settings_rules import (
 )
 from .metered_settings_cards import build_fx_and_pricing_card, build_pipeline_card
 from .metered_views import CopyPillButton
+from .tk_select import FluentSelect
 from .tk_widgets import RoundedPanel
 
 logger = logging.getLogger(__name__)
@@ -47,8 +48,8 @@ class MeteredSettingsPanel:
         self.errors: dict[str, ttk.Label] = {}
         self.test_button: ttk.Button | None = None
         self.delete_button: ttk.Button | None = None
-        self.account_combo: ttk.Combobox | None = None
-        self.provider_combo: ttk.Combobox | None = None
+        self.account_combo: FluentSelect | None = None
+        self.provider_combo: FluentSelect | None = None
         self.reuse_var: tk.BooleanVar | None = None
         self._override_count_label: ttk.Label | None = None
         self.build()
@@ -219,7 +220,10 @@ class MeteredSettingsPanel:
             else:
                 idx = self._acct_ids.index(current.account_id)
             self.account_var = tk.StringVar(self.dialog.window)
-            combo = ttk.Combobox(frame, state="readonly", values=titles, textvariable=self.account_var)
+            combo = FluentSelect(
+                frame, self.app.colors, self.app.font_family, state="readonly", values=titles,
+                textvariable=self.account_var, bg_key="card",
+            )
             combo.current(idx)
             combo.grid(row=row + 1, column=0, columnspan=2, sticky="ew", pady=(0, px(6)))
             combo.bind("<<ComboboxSelected>>", self._on_account_selected)
@@ -250,10 +254,10 @@ class MeteredSettingsPanel:
             row=row, column=0, columnspan=2, sticky="w", pady=(px(4), px(4)),
         )
         self.provider_var = tk.StringVar(self.dialog.window)
-        prov_combo = ttk.Combobox(
-            frame, state="readonly",
+        prov_combo = FluentSelect(
+            frame, self.app.colors, self.app.font_family, state="readonly",
             values=[s.label for s in METERED_PROVIDERS],
-            textvariable=self.provider_var,
+            textvariable=self.provider_var, bg_key="card",
         )
         prov_ids = [s.id for s in METERED_PROVIDERS]
         prov_combo.current(prov_ids.index(provider))

@@ -25,6 +25,7 @@ from ..core.settings_rules import (
 )
 from ..providers import get_provider
 from .popup_plans import disambiguate_titles
+from .tk_select import FluentSelect
 
 _ACCOUNT_FIELD_TO_ENTRY = {
     "ak": "access_key",
@@ -213,7 +214,9 @@ def build_account_page(
     if accounts:
         ttk.Label(panel, text="已配置账号", style="Card.TLabel").grid(row=row, column=0, sticky="w", pady=(0, app.px(4)))
         dialog.account_var = tk.StringVar(dialog.window)
-        acct_combo = ttk.Combobox(panel, textvariable=dialog.account_var, state="readonly")
+        acct_combo = FluentSelect(
+            panel, app.colors, app.font_family, textvariable=dialog.account_var, state="readonly", bg_key="card",
+        )
         dialog.account_combo = acct_combo
         _sync_account_combo(dialog)
 
@@ -283,9 +286,9 @@ def build_account_page(
         )
         ttk.Label(panel, text="监控套餐范围", style="Card.TLabel").grid(row=row, column=0, sticky="w", pady=(app.px(8), app.px(4)))
         dialog.plan_scope_var = tk.StringVar(dialog.window, PLAN_SCOPE_LABELS.get(cur_scope, cur_scope))
-        scope_combo = ttk.Combobox(
-            panel, textvariable=dialog.plan_scope_var, state="readonly",
-            values=[PLAN_SCOPE_LABELS.get(s, s) for s in scopes],
+        scope_combo = FluentSelect(
+            panel, app.colors, app.font_family, textvariable=dialog.plan_scope_var, state="readonly",
+            values=[PLAN_SCOPE_LABELS.get(s, s) for s in scopes], bg_key="card",
         )
         scope_combo.current(scopes.index(cur_scope))
         scope_combo.grid(row=row + 1, column=0, sticky="ew")

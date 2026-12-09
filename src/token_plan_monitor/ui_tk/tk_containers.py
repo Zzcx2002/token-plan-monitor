@@ -8,6 +8,7 @@ from tkinter import ttk
 
 from .tk_controls import SegmentedBar, Tooltip
 from .tk_scrollbar import FluentScrollbar
+from .tk_select import FluentSelect
 from .win32_display import dpi_scale
 
 __all__ = ["ScrollableBody", "SegmentedBar", "Tooltip"]
@@ -283,7 +284,7 @@ class ScrollableBody(tk.Frame):
         if delta == 0:
             return None
 
-        if isinstance(widget, ttk.Combobox):
+        if isinstance(widget, (ttk.Combobox, FluentSelect)):
             self._scroll_canvas_pixels(delta)
             return "break"
 

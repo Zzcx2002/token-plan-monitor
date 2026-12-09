@@ -23,6 +23,7 @@ from ..core.presentation import (
 )
 from .history_chart_view import HistoryChart
 from .tk_scrollbar import FluentScrollbar
+from .tk_select import FluentSelect
 from .tk_widgets import RoundedPanel
 from .win32_display import dpi_scale
 from .win32_effects import apply_window_effects
@@ -51,9 +52,9 @@ def assign_legacy_region(win: Any, plan_type: str = "") -> bool:
     choices = PROVIDER_REGIONS.get(state.provider)
     if choices:
         region_var = tk.StringVar(dialog, state.region if state.region in choices else choices[0])
-        field: ttk.Combobox | ttk.Entry = ttk.Combobox(
-            body, textvariable=region_var, state="readonly", values=list(choices), width=28,
-            style="Surface.TCombobox",
+        field: FluentSelect | ttk.Entry = FluentSelect(
+            body, win.app.colors, win.app.font_family,
+            textvariable=region_var, state="readonly", values=list(choices), width=28, bg_key="surface",
         )
         field.pack(fill="x", pady=(0, app.px(12)))
     else:

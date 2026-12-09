@@ -16,6 +16,7 @@ from ..core.paths import resource_path
 from . import motion as motion_tk
 from .controller_base import UiController
 from .popup_menu import FloatingMenu, MenuAction
+from .tk_select import FluentSelect
 from .tk_ttk_styles import (
     combobox_palette,
     configure_checkbuttons,
@@ -314,6 +315,7 @@ class ThemeController(UiController):
             for tip in self._tooltips:
                 tip.hide()
             FloatingMenu.close_active()
+            FluentSelect.close_active(animate=False)
             history_window = self.history.window if self.history is not None else None
             if self.history is not None and history_window is not None and history_window.winfo_exists():
                 for chart in self.history.charts.values():

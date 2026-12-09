@@ -8,6 +8,7 @@ from ..core.models import ClaudeProviderPrefs
 from ..core.settings_rules import SettingsDialogHost
 from ..metered.log_reader import LOCAL_LOG_ACCOUNT_IDS
 from ..providers import get_provider
+from .tk_select import FluentSelect
 
 #: Combobox sentinel rows; the free-form Entry next to each combobox wins when
 #: its row is selected.
@@ -86,7 +87,9 @@ class ClaudePanel:
             row=3, column=0, columnspan=2, sticky="w", pady=(px(6), px(5))
         )
         model_values = labels + [CUSTOM_MARKER]
-        self.model_combo = ttk.Combobox(frame, state="readonly", values=model_values)
+        self.model_combo = FluentSelect(
+            frame, self.app.colors, self.app.font_family, state="readonly", values=model_values, bg_key="card",
+        )
         model_index = (
             known.index(seed["claude_model"])
             if seed["claude_model"] in known else len(known)
@@ -105,7 +108,9 @@ class ClaudePanel:
             frame, text="Auto mode 分类模型（可选）", style="Card.TLabel",
         ).grid(row=8, column=0, columnspan=2, sticky="w", pady=(px(6), px(5)))
         auto_values = [AUTO_UNSET] + labels + [CUSTOM_MARKER]
-        self.auto_combo = ttk.Combobox(frame, state="readonly", values=auto_values)
+        self.auto_combo = FluentSelect(
+            frame, self.app.colors, self.app.font_family, state="readonly", values=auto_values, bg_key="card",
+        )
         if seed["claude_auto_custom"]:
             auto_index = len(auto_values) - 1
         elif seed["claude_auto_model"] in known:
@@ -135,7 +140,9 @@ class ClaudePanel:
             frame, text="Subagent 模型（可选）", style="Card.TLabel",
         ).grid(row=14, column=0, columnspan=2, sticky="w", pady=(px(6), px(5)))
         subagent_values = [SUBAGENT_DEFAULT] + labels + [CUSTOM_MARKER]
-        self.subagent_combo = ttk.Combobox(frame, state="readonly", values=subagent_values)
+        self.subagent_combo = FluentSelect(
+            frame, self.app.colors, self.app.font_family, state="readonly", values=subagent_values, bg_key="card",
+        )
         if seed["claude_subagent_custom"]:
             subagent_index = len(subagent_values) - 1
         elif seed["claude_subagent_model"] in known:
@@ -161,8 +168,9 @@ class ClaudePanel:
             ttk.Label(frame, text="方舟套餐地址", style="Card.TLabel").grid(
                 row=base_row, column=0, columnspan=2, sticky="w", pady=(px(6), px(5))
             )
-            plan = ttk.Combobox(
-                frame, state="readonly", values=("自定义或选择套餐…", "Agent Plan", "Coding Plan")
+            plan = FluentSelect(
+                frame, self.app.colors, self.app.font_family, state="readonly",
+                values=("自定义或选择套餐…", "Agent Plan", "Coding Plan"), bg_key="card",
             )
             url = seed["claude_base_url"]
             plan.current(urls.index(url) if url in urls else 0)
@@ -362,7 +370,7 @@ class ClaudePanel:
 
     def _restore_optional_combo(
         self,
-        combo: ttk.Combobox,
+        combo: FluentSelect,
         placeholder: str,
         labels: list[str],
         known: list[str],

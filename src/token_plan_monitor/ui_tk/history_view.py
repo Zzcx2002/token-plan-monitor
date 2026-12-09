@@ -29,6 +29,7 @@ from ..core.history_chart import (
     build_chart,
 )
 from ..core.models import MonitorViewState
+from .tk_select import FluentSelect
 from ..core.presentation import (
     HISTORY_RANGE_LABELS,
     HISTORY_WINDOW_TITLE,
@@ -214,22 +215,30 @@ class HistoryWindow:
         self.range_buttons = {key: _RangeButtonProxy(self.range_segment, key) for key in RANGE_KEYS}
 
         self.filters = ttk.Frame(self.header)
-        self.plan_account_selector = ttk.Combobox(self.filters, state="readonly", width=18, style="Surface.TCombobox")
+        self.plan_account_selector = FluentSelect(
+            self.filters, app.colors, app.font_family, state="readonly", width=18, bg_key="surface", compact=True,
+        )
         self.plan_account_selector.bind("<<ComboboxSelected>>", lambda _e: handle_history_plan_account_select(self))
-        self.plan_selector = ttk.Combobox(self.filters, state="readonly", width=14, style="Surface.TCombobox")
+        self.plan_selector = FluentSelect(
+            self.filters, app.colors, app.font_family, state="readonly", width=14, bg_key="surface", compact=True,
+        )
         self.plan_selector.bind("<<ComboboxSelected>>", self._select_plan)
-        self.kind_selector = ttk.Combobox(self.filters, state="readonly", width=9, style="Surface.TCombobox")
+        self.kind_selector = FluentSelect(
+            self.filters, app.colors, app.font_family, state="readonly", width=9, bg_key="surface", compact=True,
+        )
         self.kind_selector.bind("<<ComboboxSelected>>", self._select_kind)
-        self.metered_acct_selector = ttk.Combobox(self.filters, state="readonly", width=16, style="Surface.TCombobox")
+        self.metered_acct_selector = FluentSelect(
+            self.filters, app.colors, app.font_family, state="readonly", width=16, bg_key="surface", compact=True,
+        )
         self.metered_acct_selector.bind("<<ComboboxSelected>>", self._select_metered_account)
-        self.metered_metric_selector = ttk.Combobox(
-            self.filters, state="readonly", width=12, style="Surface.TCombobox",
+        self.metered_metric_selector = FluentSelect(
+            self.filters, app.colors, app.font_family, state="readonly", width=12, bg_key="surface", compact=True,
             values=[METERED_METRIC_LABELS[k] for k in METERED_METRIC_KEYS],
         )
         self.metered_metric_selector.current(METERED_METRIC_KEYS.index(self.metered_metric))
         self.metered_metric_selector.bind("<<ComboboxSelected>>", self._select_metered_metric)
-        self.metered_currency_selector = ttk.Combobox(
-            self.filters, state="readonly", width=7, style="Surface.TCombobox",
+        self.metered_currency_selector = FluentSelect(
+            self.filters, app.colors, app.font_family, state="readonly", width=7, bg_key="surface", compact=True,
         )
         self.metered_currency_selector.bind("<<ComboboxSelected>>", self._select_metered_currency)
 
@@ -381,7 +390,7 @@ class HistoryWindow:
         self._rebuild_document()
 
     def _activate_shortcut(self, event) -> None:
-        if not isinstance(event.widget, (ttk.Button, ttk.Radiobutton, ttk.Combobox, ttk.Treeview)):
+        if not isinstance(event.widget, (ttk.Button, ttk.Radiobutton, ttk.Combobox, ttk.Treeview, FluentSelect)):
             self.app._quota_action()
 
     def _select_plan(self, event) -> None:
