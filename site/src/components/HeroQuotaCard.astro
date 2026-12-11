@@ -27,7 +27,7 @@ const preview = content.quotaPreview;
               {item.lowest && <small>{preview.lowest}</small>}
             </div>
             <div class="quota-value">{item.value.toFixed(1)}<span>%</span></div>
-            <div class="quota-meter" role="progressbar" aria-label={`${item.label} ${item.value}%`} aria-valuenow={item.value} aria-valuemin={0} aria-valuemax={100}>
+            <div class="quota-meter" role="progressbar" aria-label={item.label} aria-valuetext={`${item.value}%`} aria-valuenow={item.value} aria-valuemin={0} aria-valuemax={100}>
               <span style={`width: ${item.value}%`}></span>
             </div>
           </div>

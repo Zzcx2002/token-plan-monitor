@@ -1,20 +1,34 @@
 """Unified Windows 11 Fluent custom popover menu for tray, card, and island."""
 from __future__ import annotations
 
-import ctypes
 import sys
-import time
 import tkinter as tk
 import tkinter.font as tkfont
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
-from ctypes import wintypes as wt
-from typing import Any
 
 from PIL import ImageTk
 
 from ..core.appearance import installed_numeric_font
 from . import motion as motion_tk
+from .overlay_utils import (
+    DISMISS_POLL_MS as _DISMISS_POLL_MS,  # noqa: F401
+)
+from .overlay_utils import (
+    FOREGROUND_GRACE_SEC as _FOREGROUND_GRACE_SEC,  # noqa: F401
+)
+from .overlay_utils import (
+    OutsideDismissWatcher,
+)
+from .overlay_utils import (
+    buttons_state as _buttons_state,  # noqa: F401
+)
+from .overlay_utils import (
+    focus_win32_window as _focus_win32_window,
+)
+from .overlay_utils import (
+    win32_dismiss_api as _win32_dismiss_api,
+)
 from .popup_menu_render import (
     MenuAction,
     MenuEntry,
@@ -28,7 +42,7 @@ from .popup_menu_render import (
 )
 from .tk_icons import menu_icon_image, to_photo
 from .tk_surfaces import cached_font_families
-from .win32_display import dpi_scale, load_win32_dll, native_handle, work_area_for_point
+from .win32_display import dpi_scale, native_handle, work_area_for_point
 from .win32_effects import apply_window_effects, hide_from_taskbar, install_window_effects, set_rounded_region
 
 __all__ = [
@@ -36,10 +50,6 @@ __all__ = [
     "MenuSummaryHeader", "MenuSummaryQuota", "compute_menu_geometry",
 ]
 
-_VK_LBUTTON, _VK_RBUTTON, _VK_MBUTTON = 0x01, 0x02, 0x04
-_DISMISS_POLL_MS, _FOREGROUND_GRACE_SEC = 25, 0.18
-_DISMISS_USER: Any = None
-_FOCUS_USER: Any = None
 _LATIN_FONT_CACHE: str | None = None
 
 
@@ -70,42 +80,6 @@ def _resolve_latin_font(root: tk.Misc, fallback: str) -> str:
         with suppress(tk.TclError, RuntimeError):
             _LATIN_FONT_CACHE = installed_numeric_font(cached_font_families(root))
     return _LATIN_FONT_CACHE or fallback
-
-
-def _win32_dismiss_api() -> Any:
-    global _DISMISS_USER
-    if sys.platform != "win32":
-        return None
-    u32 = load_win32_dll("user32")
-    if u32 is None or not all(hasattr(u32, a) for a in ("GetForegroundWindow", "GetAsyncKeyState", "GetCursorPos")):
-        return None
-    if u32 is not _DISMISS_USER:
-        with suppress(AttributeError, TypeError):
-            u32.GetForegroundWindow.argtypes, u32.GetForegroundWindow.restype = [], ctypes.c_void_p
-            u32.GetAsyncKeyState.argtypes, u32.GetAsyncKeyState.restype = [ctypes.c_int], ctypes.c_short
-            u32.GetCursorPos.argtypes, u32.GetCursorPos.restype = [ctypes.POINTER(wt.POINT)], wt.BOOL
-        _DISMISS_USER = u32
-    return u32
-
-
-def _focus_win32_window(hwnd: int) -> None:
-    global _FOCUS_USER
-    if sys.platform == "win32" and hwnd:
-        with suppress(AttributeError, OSError, TypeError):
-            u32 = load_win32_dll("user32")
-            if u32 is not None and hasattr(u32, "SetForegroundWindow"):
-                if u32 is not _FOCUS_USER:
-                    u32.SetForegroundWindow.argtypes, u32.SetForegroundWindow.restype = [ctypes.c_void_p], wt.BOOL
-                    _FOCUS_USER = u32
-                u32.SetForegroundWindow(ctypes.c_void_p(hwnd))
-
-
-def _buttons_state(u32: Any) -> tuple[tuple[bool, bool], ...]:
-    states: list[tuple[bool, bool]] = []
-    for vk in (_VK_LBUTTON, _VK_RBUTTON, _VK_MBUTTON):
-        raw = int(u32.GetAsyncKeyState(vk))
-        states.append((bool(raw & 0x8000), bool(raw & 0x0001)))
-    return tuple(states)
 
 
 class FloatingMenu:
@@ -141,13 +115,17 @@ class FloatingMenu:
         self._value_font = tkfont.Font(root=root, family=numeric, size=9, weight="bold")
         self._window: tk.Toplevel | None = None
         self._canvas: tk.Canvas | None = None
-        self._hwnd, self._bounds, self._opened_at = 0, (0, 0, 0, 0), 0.0
+        self._hwnd, self._bounds = 0, (0, 0, 0, 0)
         self._closed, self._close_notified = False, False
-        self._prev_buttons: tuple[bool, ...] = (False, False, False)
-        self._initial_fg, self._had_foreground = 0, False
         self._row_h, self._sep_h, self._show_header_updated = round(32 * self._scale), round(9 * self._scale), True
-        self._poll_after: str | None = None
         self._focus_after: str | None = None
+        self._dismiss_watcher = OutsideDismissWatcher(
+            root,
+            on_dismiss=self.close,
+            bounds_fn=self._dismiss_bounds,
+            on_tick=lambda: not self._closed and self._window is not None,
+            api_provider=lambda: _win32_dismiss_api(),
+        )
         self._reset_canvas_state()
 
     def _reset_canvas_state(self) -> None:
@@ -189,6 +167,9 @@ class FloatingMenu:
         self, anchor_x: int, anchor_y: int, *, align_x: str = "left", align_y: str = "below",
         work_area: tuple[int, int, int, int] | None = None,
     ) -> None:
+        tk_select_mod = sys.modules.get(f"{__package__}.tk_select")
+        if tk_select_mod is not None and hasattr(tk_select_mod, "FluentSelect"):
+            tk_select_mod.FluentSelect.close_active()
         FloatingMenu.close_active()
         self._closed, self._close_notified = False, False
         s, c = self._scale, self.colors
@@ -308,6 +289,29 @@ class FloatingMenu:
                     n_rows = sum(1 for e in visible_items if isinstance(e, MenuAction))
                     n_seps = sum(1 for e in visible_items if isinstance(e, MenuSeparator))
                     total_h = _total(row_h, sep_h, show_upd, n_rows, n_seps)
+                # Drop non-primary, non-danger middle actions if still taller than max_height so bottom items (e.g. 退出) never clip.
+                while total_h > max_height:
+                    droppable = [
+                        idx for idx, entry in enumerate(visible_items)
+                        if isinstance(entry, MenuAction) and not entry.primary and not entry.danger
+                    ]
+                    if not droppable:
+                        break
+                    visible_items.pop(droppable[-1])
+                    # Collapse leading/trailing/adjacent separators.
+                    cleaned: list[MenuEntry] = []
+                    for entry in visible_items:
+                        if isinstance(entry, MenuSeparator) and (not cleaned or isinstance(cleaned[-1], MenuSeparator)):
+                            continue
+                        cleaned.append(entry)
+                    if cleaned and isinstance(cleaned[-1], MenuSeparator):
+                        cleaned.pop()
+                    visible_items = cleaned
+                    n_rows = sum(1 for e in visible_items if isinstance(e, MenuAction))
+                    n_seps = sum(1 for e in visible_items if isinstance(e, MenuSeparator))
+                    total_h = _total(row_h, sep_h, show_upd, n_rows, n_seps)
+        if max_height is not None:
+            total_h = min(total_h, max_height)
         self._visible_items = tuple(visible_items)
         self._row_h, self._sep_h, self._show_header_updated = row_h, sep_h, show_upd
         return max(min_w, min(max_w, round(needed_w))), max(round(24 * s), total_h)
@@ -463,49 +467,26 @@ class FloatingMenu:
                 return
         self.close()
 
+    @property
+    def _opened_at(self) -> float:
+        return self._dismiss_watcher.opened_at
+
+    @_opened_at.setter
+    def _opened_at(self, value: float) -> None:
+        self._dismiss_watcher.opened_at = value
+
+    def _dismiss_bounds(self) -> tuple[int, int, int, int]:
+        x1, y1, x2, y2 = self._bounds
+        fade_anim = getattr(self._window, "_motion_fade_anim", None)
+        if fade_anim is not None and getattr(fade_anim, "is_running", False):
+            y2 += round(4 * self._scale)
+        return (x1, y1, x2, y2)
+
     def _start_dismiss_watcher(self) -> None:
-        self._opened_at, u32 = time.monotonic(), _win32_dismiss_api()
-        if u32 is None:
-            return
-        self._prev_buttons = (False, False, False)
-        self._initial_fg, self._had_foreground = 0, False
-        with suppress(AttributeError, OSError, TypeError):
-            self._prev_buttons = tuple(down for down, _ in _buttons_state(u32))
-            self._initial_fg = int(u32.GetForegroundWindow() or 0)
-            self._had_foreground = bool(self._hwnd and self._initial_fg == self._hwnd)
-        with suppress(tk.TclError):
-            self._poll_after = self.root.after(_DISMISS_POLL_MS, self._poll_outside_dismiss)
+        self._dismiss_watcher.start(hwnd=self._hwnd, enable_win32=True)
 
     def _poll_outside_dismiss(self) -> None:
-        self._poll_after = None
-        if self._closed or self._window is None or (u32 := _win32_dismiss_api()) is None:
-            return
-        try:
-            states = _buttons_state(u32)
-            pressed_edge = any((down and not prev) or bit0 for (down, bit0), prev in zip(states, self._prev_buttons, strict=True))
-            self._prev_buttons = tuple(down for down, _ in states)
-            if pressed_edge:
-                pt = wt.POINT()
-                if u32.GetCursorPos(ctypes.byref(pt)):
-                    x1, y1, x2, y2 = self._bounds
-                    fade_anim = getattr(self._window, "_motion_fade_anim", None)
-                    if fade_anim is not None and getattr(fade_anim, "is_running", False):
-                        y2 += round(4 * self._scale)
-                    if not (x1 <= pt.x < x2 and y1 <= pt.y < y2):
-                        self.close()
-                        return
-            fg = int(u32.GetForegroundWindow() or 0)
-            if self._hwnd and fg == self._hwnd:
-                self._had_foreground = True
-            if time.monotonic() - self._opened_at >= _FOREGROUND_GRACE_SEC:
-                if (self._had_foreground and fg != self._hwnd) or (not self._had_foreground and fg and fg != self._initial_fg):
-                    self.close()
-                    return
-        except (AttributeError, OSError, TypeError):
-            return
-        if not self._closed and self._window is not None:
-            with suppress(tk.TclError):
-                self._poll_after = self.root.after(_DISMISS_POLL_MS, self._poll_outside_dismiss)
+        self._dismiss_watcher.poll()
 
     def _fire(self, callback: Callable[[], None]) -> bool:
         self.close()
@@ -534,7 +515,7 @@ class FloatingMenu:
                 self.root.after_cancel(token)
 
     def close(self) -> None:
-        self._cancel_timer("_poll_after")
+        self._dismiss_watcher.stop()
         self._cancel_timer("_focus_after")
         if FloatingMenu._active is self:
             FloatingMenu._active = None

@@ -9,11 +9,9 @@ import Foundation as F
 from ..core.appearance import RING_DETAIL_FONTS, RING_DETAIL_MAX_HEIGHT
 from ..core.plan_presentation import plan_display_title
 from ..core.presentation import display_remaining, format_datetime
-from ..metered.presentation import format_money, format_tokens, metered_details_view_model
-from . import motion as M
 from . import theme as T
-from .agent_widgets import measure_label_size
 from .controller_base import UiController
+from .details_metered import render_metered_details_document
 from .details_plans import (
     plan_overview_header_meta,
     read_plan_switcher_selection,
@@ -22,10 +20,9 @@ from .details_plans import (
 )
 from .details_quota import render_bar_row, render_ring_grid
 from .layout import lowest_windows
-from .metered_views import CopyPillButton, SegmentedPillView, StackedBreakdownBar
+from .metered_views import SegmentedPillView
 from .widgets import (
     SECONDARY,
-    TEXT,
     TITLE,
     DetailsWindow,
     StatusPill,
@@ -49,7 +46,7 @@ class DetailsWindowController(UiController):
             height = RING_DETAIL_MAX_HEIGHT if use_ring else 520
             self.details = self.window(TITLE, 480, height, window_type=DetailsWindow, persist_key="details")
             self.details.owner = getattr(self, "_ui", self)
-        self.render_details()
+        self.render_details(visible=True)
         if first_open and self.storage.load_window_size("details") is None:
             root_size = self.details_root.bounds().size
             desired = (self.details_header.frame().size.height + self.details_footer.frame().size.height
@@ -143,9 +140,10 @@ class DetailsWindowController(UiController):
             self.header_reason.setFrame_(rect(10, 4, max(1, banner_w - 20),
                                               self.header_reason.frame().size.height))
 
-    def render_details(self):
+    def render_details(self, *, visible=None):
         if not hasattr(self, "details_root"):
             self.create_details_shell()
+        is_visible = self.details.isVisible() if visible is None else bool(visible)
         fonts = self.details_default_fonts
         if self.quota_style == "ring":
             sizes = RING_DETAIL_FONTS
@@ -186,10 +184,11 @@ class DetailsWindowController(UiController):
             self.header_reason.setTextColor_(T.tone("error") if m_state.proxy_error else SECONDARY)
             self.layout_details()
             self.header_status_pill.set_pulsing(False)
-            self.primary_button.setTitle_("立即刷新")
+            m_refreshing = bool(getattr(m_state, "is_refreshing", False))
+            self.primary_button.setTitle_("正在刷新…" if m_refreshing else "立即刷新")
             self.primary_button.setIdentifier_("metered-refresh")
-            self.primary_button.setEnabled_(True)
-            self.render_details_document(animate_rings=False)
+            self.primary_button.setEnabled_(not m_refreshing)
+            self.render_details_document(animate_rings=False, visible=is_visible)
             return
 
         self.details.setTitle_(self.app_title())
@@ -209,7 +208,7 @@ class DetailsWindowController(UiController):
             self.header_reason.setTextColor_(SECONDARY)
             self.header_reason.setToolTip_(None)
             self.layout_details()
-            self.header_status_pill.set_pulsing(pill_tone == "info" and self.details.isVisible())
+            self.header_status_pill.set_pulsing(pill_tone == "info" and is_visible)
             any_configured = any(item.status != "unconfigured" for item in multi.items)
             self.primary_button.setTitle_(
                 "正在刷新…" if multi.is_refreshing else ("立即刷新" if any_configured else "连接账号")
@@ -218,7 +217,7 @@ class DetailsWindowController(UiController):
                 "refresh" if (multi.is_refreshing or any_configured) else "check-credentials"
             )
             self.primary_button.setEnabled_(refresh_ok if (multi.is_refreshing or any_configured) else True)
-            self.render_details_document(animate_rings=self.details.isVisible())
+            self.render_details_document(animate_rings=is_visible, visible=is_visible)
             return
 
         title = plan_display_title(self.state)
@@ -240,20 +239,21 @@ class DetailsWindowController(UiController):
             else T.tone("warning") if reason else SECONDARY)
         self.header_reason.setToolTip_(reason or None)
         self.layout_details()
-        self.header_status_pill.set_pulsing(tone_role == "info" and self.details.isVisible())
+        self.header_status_pill.set_pulsing(tone_role == "info" and is_visible)
         self.primary_button.setTitle_(display.action)
         self.primary_button.setIdentifier_(display.command)
         self.primary_button.setEnabled_(display.action_enabled)
-        self.render_details_document(animate_rings=self.details.isVisible())
+        self.render_details_document(animate_rings=is_visible, visible=is_visible)
 
     def stop_details_pills(self):
         for pill in getattr(self, "_details_document_pills", ()):
             pill.set_pulsing(False)
         self._details_document_pills = []
 
-    def render_details_document(self, focus=None, *, animate_rings=False):
+    def render_details_document(self, focus=None, *, animate_rings=False, visible=None):
         if not hasattr(self, "details_scroll"):
             return
+        is_visible = self.details.isVisible() if visible is None else bool(visible)
         self.stop_details_agent_animations()
         self.stop_details_pills()
         self.details_plan_switcher = None
@@ -262,10 +262,10 @@ class DetailsWindowController(UiController):
         new_rings = {}
         y = 10
         if getattr(self, "view_mode", "plan") == "metered":
-            y = self._render_metered_details_document(content, y, content_width, width)
+            y = render_metered_details_document(self, content, y, content_width, width, visible=is_visible)
             agent_prefs = getattr(self, "agent_preferences", None)
             if agent_prefs is not None and agent_prefs.enabled:
-                y = self._render_details_agents_section(content, y, content_width, width)
+                y = self._render_details_agents_section(content, y, content_width, width, visible=is_visible)
             document_end(self.details_scroll, content, content_width, y, origin)
             key_order = [self.details_history_button, self.settings_button, self.primary_button]
             for current, following in zip(key_order, key_order[1:] + key_order[:1]):
@@ -281,7 +281,7 @@ class DetailsWindowController(UiController):
                 )
                 agent_prefs = getattr(self, "agent_preferences", None)
                 if agent_prefs is not None and agent_prefs.enabled:
-                    y = self._render_details_agents_section(content, y, content_width, width)
+                    y = self._render_details_agents_section(content, y, content_width, width, visible=is_visible)
                 self._details_ring_values = new_rings
                 document_end(self.details_scroll, content, content_width, y, origin)
                 key_order = [
@@ -355,7 +355,7 @@ class DetailsWindowController(UiController):
             y += T.GROUP_GAP
         agent_prefs = getattr(self, "agent_preferences", None)
         if agent_prefs is not None and agent_prefs.enabled:
-            y = self._render_details_agents_section(content, y, content_width, width)
+            y = self._render_details_agents_section(content, y, content_width, width, visible=is_visible)
         self._details_ring_values = new_rings
         document_end(self.details_scroll, content, content_width, y, origin)
         key_order = [
@@ -394,205 +394,4 @@ class DetailsWindowController(UiController):
             prev_ring_percent=prev_ring_percent,
         )
 
-    def _render_metered_details_document(self, content, y, content_width, width):
-        vm = metered_details_view_model(self.metered_state)
-        card_w = max(1, content_width - T.PAGE_INSET)
 
-        # 1. Top 3-column KPI Bento row
-        kpi_gap = T.BENTO_GAP
-        kpi_w = max(1, (card_w - 2 * kpi_gap) / 3.0)
-        kpi_h = 64
-        for idx, kpi in enumerate(vm.kpis):
-            kx = T.PAGE_INSET + idx * (kpi_w + kpi_gap)
-            T.surface(content, kx, y, kpi_w, kpi_h, fill="card", corner=T.RADIUS_CARD, behind=True)
-            t_lbl = text_label(content, kpi.title, kx + 10, y + 8, max(1, kpi_w - 20), role="caption", color=SECONDARY)
-            t_lbl.setMaximumNumberOfLines_(1)
-            val_color = TEXT if kpi.tone == "neutral" else T.tone(kpi.tone)
-            v_lbl = text_label(content, kpi.value, kx + 10, y + 23, max(1, kpi_w - 20),
-                               role="plan", bold=True, color=val_color, numeric=True)
-            v_lbl.setMaximumNumberOfLines_(1)
-            v_lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
-            s_lbl = text_label(content, kpi.subtitle, kx + 10, y + 44, max(1, kpi_w - 20),
-                               role="caption", color=SECONDARY, numeric=True)
-            s_lbl.setMaximumNumberOfLines_(1)
-            s_lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
-        y += kpi_h + T.ROW_GAP
-
-        # 2. Proxy / Passive Log Reader Status Banner
-        banner_fill = f"{vm.proxy_tone}-tint" if vm.proxy_tone in ("info", "ok", "error") else "well-inset"
-        banner_h = 28 if self.metered_state.proxy_running else 26
-        T.surface(content, T.PAGE_INSET, y, card_w, banner_h, fill=banner_fill, corner=7, behind=True)
-        banner_color = SECONDARY if vm.proxy_tone == "neutral" else T.tone(vm.proxy_tone)
-        copy_right = T.PAGE_INSET + card_w - 8
-        if self.metered_state.proxy_running and self.metered_state.proxy_port:
-            acct_id = self.metered_state.accounts[0].config.account_id if self.metered_state.accounts else "default"
-            proxy_url = f"http://127.0.0.1:{self.metered_state.proxy_port}/p/{acct_id}"
-            proxy_token = None
-            if hasattr(self, "metered_monitor") and self.metered_monitor is not None:
-                try:
-                    proxy_token = self.metered_monitor.get_proxy_token()
-                except Exception:
-                    proxy_token = None
-            if proxy_token:
-                tok_btn = CopyPillButton.alloc().initWithFrame_(rect(copy_right - 72, y + 4, 72, 20))
-                tok_btn.setBezelStyle_(A.NSBezelStyleRounded)
-                tok_btn.setFont_(T.sized_font(10.5, "medium"))
-                tok_btn.configure("复制令牌", proxy_token)
-                content.addSubview_(tok_btn)
-                copy_right -= 78
-            url_btn = CopyPillButton.alloc().initWithFrame_(rect(copy_right - 72, y + 4, 72, 20))
-            url_btn.setBezelStyle_(A.NSBezelStyleRounded)
-            url_btn.setFont_(T.sized_font(10.5, "medium"))
-            url_btn.configure("复制地址", proxy_url)
-            content.addSubview_(url_btn)
-            copy_right -= 78
-        banner_text_w = max(1, copy_right - (T.PAGE_INSET + 10))
-        b_lbl = text_label(content, vm.proxy_banner, T.PAGE_INSET + 10, y + 6, banner_text_w,
-                           role="caption", color=banner_color)
-        b_lbl.setMaximumNumberOfLines_(1)
-        b_lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
-        y += banner_h + T.GUTTER
-
-        # 3. Empty state or Per-account Cards
-        if not vm.accounts:
-            start_y = y
-            y += T.CARD_PAD
-            y += label(content, vm.empty_hint, T.PAGE_INSET + T.GUTTER, y, width, role="body", color=SECONDARY) + T.ROW_GAP
-            open_btn = button(content, "前往按量设置…", T.PAGE_INSET + T.GUTTER, y, 128,
-                              self.actions, "open-metered-settings", accent=True, height=28)
-            y += open_btn.frame().size.height + T.CARD_PAD
-            card_surface(content, start_y, card_w, y - start_y, x=T.PAGE_INSET)
-            return y + T.GROUP_GAP
-
-        expanded = getattr(self, "metered_expanded_accounts", set())
-        just_expanded = getattr(self, "_just_expanded_metered_account", None)
-        self._just_expanded_metered_account = None
-        for acct in vm.accounts:
-            start_y = y
-            y += T.CARD_PAD
-            x = T.PAGE_INSET + T.GUTTER
-
-            # Header row: SF Symbol + title + provider/source + balance + status pill
-            icon_view = A.NSImageView.alloc().initWithFrame_(rect(x, y + 2, 16, 16))
-            sym = A.NSImage.imageWithSystemSymbolName_accessibilityDescription_(acct.sf_symbol, acct.provider_label)
-            if sym is not None:
-                icon_view.setImage_(sym)
-                icon_view.setContentTintColor_(T.metered_tone("cost_official"))
-            content.addSubview_(icon_view)
-
-            bal_lbl = text_label(content, acct.balance_value, x + width - 140, y - 1, 140,
-                                 role="plan", bold=True, color=TEXT, numeric=True)
-            bal_lbl.setAlignment_(A.NSTextAlignmentRight)
-            bal_lbl.setMaximumNumberOfLines_(1)
-
-            title_lbl = text_label(content, acct.title, x + 22, y, max(1, width - 170), role="kind", bold=True)
-            title_lbl.setMaximumNumberOfLines_(1)
-            title_lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
-            y += max(20, title_lbl.frame().size.height) + 2
-
-            # Sub-header: provider + source micro-badge + status pill
-            pill = StatusPill.alloc().initWithFrame_(rect(x + width - 84, y, 84, 18))
-            pill_w = pill.set_status(acct.status_label, acct.status_tone)
-            pill.setFrame_(rect(x + width - pill_w, y, pill_w, 18))
-            content.addSubview_(pill)
-            pill.set_pulsing(acct.status_tone == "info" and self.details.isVisible())
-            if not hasattr(self, "_details_document_pills"):
-                self._details_document_pills = []
-            self._details_document_pills.append(pill)
-            meta_txt = f"{acct.provider_label} · {acct.source_badge}"
-            meta_lbl = text_label(content, meta_txt, x + 22, y + 1, max(1, width - pill_w - 30),
-                                  role="caption", color=SECONDARY)
-            meta_lbl.setMaximumNumberOfLines_(1)
-            meta_lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
-            y += 20
-
-            # Cash / granted / credit breakdown
-            if acct.balance_breakdown:
-                y += label(content, acct.balance_breakdown, x, y, width,
-                           role="caption", color=SECONDARY, numeric=True) + 4
-
-            # Points / Credits / Granted Chips (first-class prominence)
-            if acct.points_chips:
-                chip_x = x
-                chip_row_h = 20
-                for chip_text in acct.points_chips:
-                    c_lbl = A.NSTextField.labelWithString_(chip_text)
-                    c_lbl.setFont_(T.label_font(role="caption", numeric=True))
-                    c_lbl.setTextColor_(T.metered_tone("points"))
-                    c_lbl.setMaximumNumberOfLines_(1)
-                    c_lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
-                    measured_w, _ = measure_label_size(c_lbl, pad_x=0.0)
-                    chip_w = min(width, max(64.0, measured_w + 18.0))
-                    if chip_x + chip_w > x + width:
-                        chip_x = x
-                        y += chip_row_h + 4
-                    chip_bg = T.surface(content, chip_x, y, chip_w, chip_row_h, fill="metered-points-tint", corner=6, behind=False)
-                    c_lbl.setFrame_(rect(8, 2, max(1, chip_w - 16), 16))
-                    chip_bg.addSubview_(c_lbl)
-                    chip_x += chip_w + 6
-                y += chip_row_h + 6
-
-            # Spend summary line
-            spend_parts = [acct.today_text, acct.month_text]
-            if acct.cache_text:
-                spend_parts.append(acct.cache_text)
-            y += label(content, " · ".join(spend_parts), x, y, width, role="detail", color=TEXT, numeric=True) + 4
-
-            # Optional budget progress bar
-            if acct.budget_ratio is not None:
-                if acct.budget_text:
-                    y += label(content, acct.budget_text, x, y, width, role="caption", color=SECONDARY, numeric=True) + 3
-                b_track = T.surface(content, x, y, width, 6, fill="well-inset", corner=3, behind=False)
-                b_fill_role = "warning-dot" if acct.budget_ratio >= 0.8 else "metered-cost_official"
-                T.surface(b_track, 0, 0, max(2.0, width * acct.budget_ratio), 6, fill=b_fill_role, corner=3, behind=False)
-                y += 10
-
-            if acct.error_text:
-                y += label(content, acct.error_text, x, y, width, role="caption", color=T.tone("error")) + 4
-
-            # Expandable Top Model Breakdown
-            if acct.model_rows:
-                is_open = acct.account_id in expanded
-                arrow = "▾" if is_open else "▸"
-                exp_btn = button(
-                    content, f"模型成本分布 {arrow}", x, y, 124,
-                    self.actions, f"metered-expand:{acct.account_id}",
-                    bezel="recessed", height=22,
-                )
-                exp_btn.setFont_(T.sized_font(11.5, "medium"))
-                y += 26
-                if is_open:
-                    detail_box = T.surface(content, x, y, width, 10, fill="well-inset", corner=8, behind=False)
-                    box_y = 8
-                    bar = StackedBreakdownBar.alloc().initWithFrame_(rect(10, box_y, max(1, width - 20), 8))
-                    detail_box.addSubview_(bar)
-                    bar.set_rows(acct.model_rows)
-                    box_y += 14
-                    for m_row in acct.model_rows:
-                        m_cost = format_money(m_row.cost, m_row.currency, precise=True)
-                        if m_row.has_unpriced and m_row.cost == 0:
-                            m_cost = "未配置单价"
-                        m_tok = format_tokens(m_row.usage.total_tokens) if m_row.usage.total_tokens else "—"
-                        row_lbl = text_label(
-                            detail_box, f"{m_row.model}", 10, box_y, max(1, width - 160),
-                            role="caption", color=TEXT,
-                        )
-                        row_lbl.setMaximumNumberOfLines_(1)
-                        row_lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
-                        val_lbl = text_label(
-                            detail_box, f"{m_tok} · {m_cost}", max(10, width - 150), box_y, 140,
-                            role="caption", color=SECONDARY, numeric=True,
-                        )
-                        val_lbl.setAlignment_(A.NSTextAlignmentRight)
-                        box_y += 18
-                    box_y += 4
-                    detail_box.setFrameSize_(F.NSMakeSize(width, box_y))
-                    if just_expanded == acct.account_id and self.details.isVisible():
-                        M.animate_disclosure_reveal(M.ensure_layer(detail_box), opening=True)
-                    y += box_y + 4
-
-            y += T.CARD_PAD - 2
-            card_surface(content, start_y, card_w, y - start_y, x=T.PAGE_INSET)
-            y += T.ROW_GAP
-
-        return y + T.GROUP_GAP

@@ -85,12 +85,58 @@ _IGNORED_BINARIES = frozenset((
 ))
 
 
-def _is_self_process(args_lower: str) -> bool:
-    return (
-        "token_plan_monitor" in args_lower
-        or "token-plan-monitor" in args_lower
-        or "tokenplanmonitor" in args_lower
-    )
+_SELF_PROCESS_NAMES = ("token_plan_monitor", "token-plan-monitor", "tokenplanmonitor")
+
+
+def _has_self_tag(token: str) -> bool:
+    return any(tag in token for tag in _SELF_PROCESS_NAMES)
+
+
+def _is_self_process(exe: str, args_lower: str) -> bool:
+    if _has_self_tag(exe):
+        return True
+    stripped = args_lower.lstrip()
+    if not stripped:
+        return False
+    if stripped[0] in ('"', "'"):
+        end_quote = stripped.find(stripped[0], 1)
+        if end_quote != -1:
+            first_tok = stripped[1:end_quote]
+            rest_tokens = stripped[end_quote + 1 :].split()
+        else:
+            tokens = stripped.split()
+            first_tok, rest_tokens = tokens[0], tokens[1:]
+    else:
+        tokens = stripped.split()
+        first_tok, rest_tokens = tokens[0], tokens[1:]
+        if exe in _INTERPRETER_NAMES and _normalize_exe_name(first_tok) != exe:
+            for idx, tok in enumerate(rest_tokens):
+                if _has_self_tag(tok) or _has_self_tag(_normalize_exe_name(tok)):
+                    return True
+                if _normalize_exe_name(tok) == exe:
+                    rest_tokens = rest_tokens[idx + 1 :]
+                    break
+                if tok.startswith("-"):
+                    break
+    if _has_self_tag(first_tok) or _has_self_tag(_normalize_exe_name(first_tok)):
+        return True
+    if exe in _INTERPRETER_NAMES:
+        i = 0
+        while i < len(rest_tokens):
+            tok = rest_tokens[i]
+            if tok == "-m":
+                if i + 1 < len(rest_tokens):
+                    mod = rest_tokens[i + 1]
+                    return _has_self_tag(mod) or _has_self_tag(_normalize_exe_name(mod))
+                return False
+            if tok.startswith("-m") and len(tok) > 2:
+                mod = tok[2:]
+                return _has_self_tag(mod) or _has_self_tag(_normalize_exe_name(mod))
+            if tok.startswith("-"):
+                i += 1
+                continue
+            return _has_self_tag(tok) or _has_self_tag(_normalize_exe_name(tok))
+    return False
 
 
 _CODEX_DAEMON_SUBCOMMANDS = frozenset(("app-server", "exec-server", "mcp-server", "mcp"))
@@ -204,7 +250,7 @@ def match_process(
     if not exe or exe in _IGNORED_BINARIES:
         return None
     args_lower = (sample.args or sample.comm).lower()
-    if _is_self_process(args_lower):
+    if _is_self_process(exe, args_lower):
         return None
 
     for entry in enabled_entries:

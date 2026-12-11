@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-import math
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -25,9 +24,14 @@ from ..core.models import (
     safe_error,
 )
 from .http_common import (
+    DEFAULT_TIMEOUT,
+    close_session,
+    is_no_plan_provider_error,
+    is_permission_denied_auth_error,
     parse_retry_after,
     query_two_plans,
     request_with_keepalive_retry,
+    require_number,
 )
 from .volcengine_signer import OPENAPI_HOST, sign_request
 
@@ -68,7 +72,7 @@ class VolcengineClient:
         settings: Settings,
         credentials: Credentials,
         session: Any = None,
-        timeout: float = 15,
+        timeout: float | tuple[float, float] = DEFAULT_TIMEOUT,
         clock: Callable[[], datetime] | None = None,
     ):
         self.settings = settings
@@ -76,12 +80,15 @@ class VolcengineClient:
         self.session = session or requests.Session()
         self.timeout = timeout
         self.clock = clock or (lambda: datetime.now(UTC))
+        self._absent_plans: dict[str, float] = {}
+
+    def clear_absent_plan_cache(self) -> None:
+        """Clear TTL negative-cache entries (e.g. on manual refresh)."""
+        self._absent_plans.clear()
 
     def close(self) -> None:
         """Release the HTTP session when the monitor retires this client."""
-        close = getattr(self.session, "close", None)
-        if callable(close):
-            close()
+        close_session(self.session)
 
     def _query_agent(self) -> UsageSnapshot | None:
         agent_body = self._call("GetAFPUsage")
@@ -120,7 +127,9 @@ class VolcengineClient:
             raise NoActivePlanError("未找到有效的 Agent Plan 或 Coding Plan 套餐")
         return coding
 
-    def query_all(self, *, plan_scope: str = "all") -> list[UsageSnapshot]:
+    def query_all(self, *, plan_scope: str = "all", force_refresh: bool = False) -> list[UsageSnapshot]:
+        if force_refresh:
+            self.clear_absent_plan_cache()
         if plan_scope == "agent_plan":
             agent = self._query_agent()
             if agent is None:
@@ -137,30 +146,31 @@ class VolcengineClient:
         return query_two_plans(
             self._query_agent,
             self._query_coding,
-            is_no_plan_fn=_is_no_plan_provider_error,
-            is_perm_denied_fn=_is_permission_denied_auth_error,
+            is_no_plan_fn=is_no_plan_provider_error,
+            is_perm_denied_fn=is_permission_denied_auth_error,
             logger=logger,
             provider_label="火山方舟",
             plan1_label="Agent Plan",
             plan2_label="Coding Plan",
             no_plan_message="未找到有效的 Agent Plan 或 Coding Plan 套餐",
+            absent_cache=self._absent_plans,
         )
 
     def _call(self, action: str) -> dict[str, Any]:
-        signed = sign_request(
-            self.credentials.access_key_id,
-            self.credentials.secret_access_key,
-            action,
-            self.settings.region,
-        )
-        if not signed.url.startswith(f"https://{OPENAPI_HOST}/"):
-            raise ProviderError("拒绝访问非官方 OpenAPI 地址")
+        def _build_signed_request() -> tuple[str, str, dict[str, str], bytes | None]:
+            signed = sign_request(
+                self.credentials.access_key_id,
+                self.credentials.secret_access_key,
+                action,
+                self.settings.region,
+            )
+            if not signed.url.startswith(f"https://{OPENAPI_HOST}/"):
+                raise ProviderError("拒绝访问非官方 OpenAPI 地址")
+            return signed.method, signed.url, signed.headers, signed.body
+
         response = request_with_keepalive_retry(
             self.session,
-            method=signed.method,
-            url=signed.url,
-            headers=signed.headers,
-            data=signed.body,
+            request_builder=_build_signed_request,
             timeout=self.timeout,
             error_message="无法连接火山方舟 OpenAPI，请检查网络或代理",
         )
@@ -215,10 +225,10 @@ def parse_agent_windows(result: Any) -> tuple[QuotaWindow, ...]:
             incomplete = True
             continue
         try:
-            quota = _number(value.get("Quota"), f"{key}.Quota")
+            quota = require_number(value.get("Quota"), f"{key}.Quota")
             if quota <= 0:
                 continue
-            used = _number(value.get("Used"), f"{key}.Used")
+            used = require_number(value.get("Used"), f"{key}.Used")
             reset_at = parse_reset_time(value.get("ResetTime"))
             windows.append(QuotaWindow(kind, used / quota * 100, reset_at, quota, used))
         except (ParseError, ValueError):
@@ -259,7 +269,7 @@ def parse_coding_windows(result: Any) -> tuple[QuotaWindow, ...]:
             continue
         raw_percent = _first(item, ("Percent", "UsedPercent", "UsagePercent"))
         try:
-            percent = _number(raw_percent, f"{kind}.Percent")
+            percent = require_number(raw_percent, f"{kind}.Percent")
             reset_at = parse_reset_time(item.get("ResetTimestamp", item.get("ResetTime")))
             windows.append(QuotaWindow(kind, percent, reset_at))
             seen.add(kind)
@@ -270,39 +280,8 @@ def parse_coding_windows(result: Any) -> tuple[QuotaWindow, ...]:
     return tuple(windows)
 
 
-def _is_no_plan_provider_error(exc: ProviderError) -> bool:
-    text = exc.message.lower()
-    return any(
-        token in text
-        for token in ("404", "notfound", "not found", "invalidaction", "unsupported", "noactive")
-    )
-
-
-def _is_permission_denied_auth_error(exc: AuthenticationError) -> bool:
-    text = exc.message.lower()
-    if any(tok in text for tok in ("signature", "invalidaccesskey", "credential", "expiredtoken", "invalidtoken")):
-        return False
-    return any(
-        tok in text
-        for tok in ("accessdenied", "access denied", "unauthorizedoperation", "forbidden", "nopermission", "permission")
-    )
-
-
 def _result(body: dict[str, Any]) -> Any:
     return body.get("Result", body)
-
-
-def _number(value: Any, field: str) -> float:
-    if isinstance(value, bool):
-        raise ParseError(f"{field} 必须是数字")
-    if isinstance(value, str):
-        try:
-            value = float(value.strip())
-        except ValueError as exc:
-            raise ParseError(f"{field} 必须是数字") from exc
-    if not isinstance(value, (int, float)) or not math.isfinite(value):
-        raise ParseError(f"{field} 必须是有限数字")
-    return float(value)
 
 
 def _first(value: dict[str, Any], keys: tuple[str, ...], default: Any = None) -> Any:

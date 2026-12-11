@@ -4,6 +4,7 @@ from __future__ import annotations
 import AppKit as A
 import Foundation as F
 
+from .. import __version__
 from ..core.appearance import (
     CARD_PLAN_MODE_LABEL,
     CARD_PLAN_MODE_LABELS,
@@ -127,6 +128,9 @@ def build_preferences_page(shell, current):
         shell.theme_segments.setLabel_forSegment_(THEME_LABELS[mode], idx)
         shell.theme_segments.setWidth_forSegment_(68, idx)
     shell.theme_segments.setSelectedSegment_(THEME_MODES.index(shell.theme_mode))
+    shell.theme_segments.setTarget_(shell.actions)
+    shell.theme_segments.setAction_("menuAction:")
+    shell.theme_segments.setIdentifier_("theme-segments")
     shell.theme_segments.setAccessibilityLabel_("界面外观主题")
     body.addSubview_(shell.theme_segments)
     y += 32 + T.ROW_GAP
@@ -157,9 +161,25 @@ def build_preferences_page(shell, current):
     alerts = current.alert
     y = build_alert_group(shell, body, y, field_width, width,
                           alerts.enabled, str(alerts.threshold_percent), alerts.notify_on_reset)
+    y = group_title(body, "关于与诊断", y, field_width)
+    start = y
+    y += T.CARD_PAD
+    _stretch(text_label(body, f"Token Plan Monitor v{__version__}", T.PAGE_INSET, y, field_width, role="body"))
+    y += 22 + T.ROW_GAP
+    shell.open_logs_button = button(
+        body, "打开日志目录", T.PAGE_INSET, y, 112, shell.actions, "open-logs-dir",
+    )
+    shell.open_data_button = button(
+        body, "打开数据目录", T.PAGE_INSET + 120, y, 112, shell.actions, "open-data-dir",
+    )
+    shell.copy_diagnostics_button = button(
+        body, "复制诊断摘要", T.PAGE_INSET + 240, y, 118, shell.actions, "copy-diagnostics",
+    )
+    y = end_group(body, start, y + T.BUTTON_HEIGHT + T.ROW_GAP, width)
     body.setFrameSize_(F.NSMakeSize(width, y))
     shell.settings_key_order["preferences"] = [
         shell.quota_style_popup, shell.theme_segments, shell.card_plan_mode_segments,
         shell.fields["interval"], shell.alert_enabled_button,
         shell.fields["alert_threshold"], shell.alert_reset_button,
+        shell.open_logs_button, shell.open_data_button, shell.copy_diagnostics_button,
     ]

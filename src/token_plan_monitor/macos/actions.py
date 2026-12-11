@@ -80,30 +80,28 @@ class Actions(F.NSObject):
 
     def screenChanged_(self, notification):
         self.owner.position_card()
-        self.owner.render_agent_island(animate=False)
+        prefs = getattr(self.owner, "agent_preferences", None)
+        redock = prefs is not None and prefs.island_x is None
+        self.owner.render_agent_island(animate=False, redock=redock)
 
     def accessibilityChanged_(self, notification):
         self.owner.apply_materials()
         self.owner.apply_island_materials()
-        _, tone_role = status_tone_role(self.owner.state, self.owner.display)
         if self.owner.card is not None and self.owner.card.isVisible():
-            if hasattr(self.owner, "card_refresh_button"):
-                self.owner.card_refresh_button.set_refreshing(
-                    self.owner.state.is_refreshing, visible=True
-                )
-            if hasattr(self.owner, "card_status_pill"):
-                self.owner.card_status_pill.set_pulsing(tone_role == "info")
-            if hasattr(self.owner, "card_agent_strip"):
-                self.owner.card_agent_strip.update(
-                    self.owner.agent_snapshot,
-                    visible=True,
-                    include_idle=False,
-                    animate=False,
-                    on_click=self.owner.show_details,
-                )
+            self.owner.render_card()
         if self.owner.details is not None and self.owner.details.isVisible():
+            _, tone_role = status_tone_role(self.owner.state, self.owner.display)
             if hasattr(self.owner, "header_status_pill"):
                 self.owner.header_status_pill.set_pulsing(tone_role == "info")
+            for pill in getattr(self.owner, "_details_document_pills", ()):
+                pill.set_pulsing(getattr(pill, "_tone", None) == "info")
+            for ind in getattr(self.owner, "_details_agent_indicators", ()):
+                ind.set_phase(
+                    getattr(ind, "_phase", "none"),
+                    visible=True,
+                    animate=False,
+                    is_subagent=getattr(ind, "_is_subagent", False),
+                )
         self.owner.render_agent_island(animate=False)
 
     def focusChanged_(self, notification):

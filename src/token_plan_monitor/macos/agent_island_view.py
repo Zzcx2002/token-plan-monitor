@@ -58,6 +58,7 @@ def resolve_appkit_island_drop(
     *,
     engaged: bool,
     centered_anchor: bool,
+    is_primary: bool = True,
 ) -> tuple[int | None, int | None, int, int]:
     """Resolve dropped island position in AppKit coords; returns (pref_x, pref_y, win_x, win_y)."""
     work_area = appkit_to_top_left_work_area(*vis_rect, primary_top)
@@ -65,9 +66,13 @@ def resolve_appkit_island_drop(
         ev = evaluate_top_center_snap(
             round(x), round(primary_top - (appkit_y + h)),
             round(w), round(h), round(compact_w),
-            work_area, 1.0, was_engaged=True,
+            work_area, 1.0, was_engaged=True, is_primary=is_primary,
         )
-        return None, None, ev.dock_x, round(primary_top - ev.dock_y - h)
+        win_appkit_y = round(primary_top - ev.dock_y - h)
+        if is_primary:
+            return None, None, ev.dock_x, win_appkit_y
+        compact_appkit_y = round(primary_top - ev.dock_y - (compact_h if centered_anchor else h))
+        return ev.compact_dock_x, compact_appkit_y, ev.dock_x, win_appkit_y
     top_y = round(primary_top - (appkit_y + h))
     cx, cy, compact_x, _, _ = resolve_dropped_position(
         round(x), top_y, round(w), round(h), round(compact_w), round(compact_h),
@@ -128,6 +133,13 @@ class AgentIslandView(A.NSView):
             owner._on_island_mouse_exited()
 
     def mouseDown_(self, event):
+        mods = event.modifierFlags() if hasattr(event, "modifierFlags") else 0
+        if mods & A.NSEventModifierFlagControl:
+            self._press_point = None
+            self._origin = None
+            self._dragged = False
+            self.rightMouseDown_(event)
+            return
         self._press_point = A.NSEvent.mouseLocation()
         self._origin = self.window().frame().origin
         self._dragged = False

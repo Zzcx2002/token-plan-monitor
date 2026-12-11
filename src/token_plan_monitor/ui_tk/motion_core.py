@@ -248,15 +248,18 @@ class ValueAnimator:
         self._start = self.current
         self.target = val
         self._started_at = time.perf_counter()
-        self._tick(dur)
+        self._tick(dur, _first=True)
 
-    def _tick(self, dur_ms: int) -> None:
+    def _tick(self, dur_ms: int, *, _first: bool = False) -> None:
         if self._destroyed or self.widget is None or self.on_frame is None:
             self._after_id = None
             return
         try:
             if not self.widget.winfo_exists():
                 self._after_id = None
+                return
+            if not _first and not self.widget.winfo_viewable():
+                self.snap(self.target)
                 return
         except tk.TclError:
             self._after_id = None

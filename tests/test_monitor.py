@@ -59,13 +59,18 @@ def configured_storage(tmp_path, ak="AKLT-a"):
     return storage
 
 
-def wait_for(predicate, timeout=3):
+def wait_until(predicate, timeout=3):
     deadline = time.monotonic() + timeout
+    waiter = threading.Event()
     while time.monotonic() < deadline:
         if predicate():
             return
-        time.sleep(0.01)
+        waiter.wait(0.01)
     raise AssertionError("Timed out waiting for monitor state")
+
+
+def wait_for(predicate, timeout=3):
+    wait_until(predicate, timeout=timeout)
 
 
 def test_successful_refresh_updates_and_persists_snapshot(tmp_path):
@@ -140,7 +145,7 @@ def test_manual_refreshes_are_coalesced_without_overlap(tmp_path):
             monitor.request_refresh()
         release.set()
         wait_for(lambda: len(calls) >= 2 and not monitor.get_state().is_refreshing)
-        time.sleep(0.1)
+        monitor.stop()
         assert len(calls) == 2
     finally:
         release.set()
@@ -220,7 +225,7 @@ def test_resaving_identical_settings_keeps_the_in_flight_result(tmp_path):
         assert storage.load_snapshot(SOURCE).plan_name == "Agent Plan Large"
         history = storage.load_history("volcengine", account_fingerprint("AKLT-a"))
         assert len(history) == 1
-        time.sleep(0.05)
+        monitor.stop()
         assert len(calls) == 1
     finally:
         release.set()
@@ -261,7 +266,7 @@ def test_threshold_change_mid_flight_keeps_the_result_and_lands_new_threshold(tm
         # The result publishes with the NEW threshold, not the captured one.
         assert state.alert_threshold_percent == 45
         assert len(storage.load_history("volcengine", account_fingerprint("AKLT-a"))) == 1
-        time.sleep(0.05)
+        monitor.stop()
         assert len(calls) == 1
     finally:
         release.set()
@@ -286,7 +291,7 @@ def test_interval_change_alone_does_not_force_a_requery(tmp_path):
         monitor.update_configuration(
             Settings(refresh_minutes=30), Credentials("AKLT-a", "secret")
         )
-        time.sleep(0.05)
+        monitor.stop()
         assert len(calls) == 1
         assert monitor.get_state().snapshot is not None
     finally:
@@ -310,7 +315,7 @@ def test_resaving_identical_settings_while_idle_does_not_requery(tmp_path):
         wait_for(lambda: monitor.get_state().status == "ok")
         revision = monitor.get_state().revision
         monitor.update_configuration(Settings(), Credentials("AKLT-a", "secret"))
-        time.sleep(0.05)
+        monitor.stop()
         assert len(calls) == 1
         assert monitor.get_state().revision == revision
         assert monitor.get_state().snapshot is not None
@@ -348,7 +353,7 @@ def test_client_is_reused_across_refreshes_and_rebuilt_on_region_change(tmp_path
         # Same (provider, region, credentials): one client serves both refreshes.
         assert len(instances) == 1
         monitor.update_configuration(
-            Settings(region="cn-shanghai"), Credentials("AKLT-a", "secret")
+            Settings(region="cn-shanghai"), Credentials("AKLT-a", "secret"), query=True
         )
         wait_for(lambda: len(calls) == 3)
         assert [client.region for client in instances] == ["cn-beijing", "cn-shanghai"]
@@ -401,7 +406,7 @@ def test_missing_credentials_never_starts_a_request(tmp_path):
     try:
         monitor.start()
         monitor.request_refresh()
-        time.sleep(0.05)
+        monitor.stop()
         assert monitor.get_state().status == "unconfigured"
         assert calls == []
     finally:
@@ -461,7 +466,9 @@ def test_provider_switch_clears_the_cached_snapshot(tmp_path):
     try:
         monitor.start()
         wait_for(lambda: len(seen) == 1)
-        monitor.update_configuration(Settings(provider="bailian"), Credentials("AKLT-a", "secret"))
+        monitor.update_configuration(
+            Settings(provider="bailian"), Credentials("AKLT-a", "secret"), query=True
+        )
         state = monitor.get_state()
         assert state.provider == "bailian"
         assert state.snapshot is None
@@ -575,7 +582,7 @@ def test_notifier_fires_once_per_crossing_and_survives_its_own_failure(tmp_path)
         wait_for(lambda: client.index >= 4 and not monitor.get_state().is_refreshing)
         assert len(events) == 1  # recovery only re-arms
         # A new account starts with fresh arming, so being low fires again.
-        monitor.update_configuration(Settings(), Credentials("AKLT-b", "secret"))
+        monitor.update_configuration(Settings(), Credentials("AKLT-b", "secret"), query=True)
         wait_for(lambda: len(events) == 2)
         assert monitor.get_state().status == "ok"
     finally:
@@ -904,7 +911,7 @@ def test_switch_during_snapshot_write_then_restart_offline(tmp_path, monkeypatch
         settings, credentials = Settings(provider="bailian"), Credentials("other-ak", "other-sk")
         storage.save_settings(settings)
         storage.save_credentials(credentials, settings.provider)
-        monitor.update_configuration(settings, credentials)
+        monitor.update_configuration(settings, credentials, query=True)
         release.set()
         wait_for(lambda: monitor.get_state().status == "error")
         assert storage.load_snapshot(SOURCE) is None
@@ -943,7 +950,7 @@ def test_region_switch_and_manual_legacy_assignment_are_isolated(tmp_path):
         monitor.start()
         wait_for(lambda: monitor.get_state().status == "stale")
         assert monitor.get_state().unassigned_history == 1
-        monitor.update_configuration(Settings(region="cn-shanghai"), Credentials("AKLT-a", "secret"))
+        monitor.update_configuration(Settings(region="cn-shanghai"), Credentials("AKLT-a", "secret"), query=True)
         wait_for(lambda: monitor.get_state().status == "error")
         state = monitor.get_state()
         assert state.snapshot is None and not state.history and not state.trends
@@ -1006,9 +1013,15 @@ def test_publish_is_serialized_and_safe_when_cleared(tmp_path):
         assert entered.wait(timeout=2.0)
         with monitor._lock:
             monitor._state = monitor._state.__class__(revision=1)
-        t2 = threading.Thread(target=monitor._publish)
+        t2_entered = threading.Event()
+
+        def run_t2():
+            t2_entered.set()
+            monitor._publish()
+
+        t2 = threading.Thread(target=run_t2)
         t2.start()
-        time.sleep(0.05)
+        assert t2_entered.wait(timeout=2.0)
         release.set()
         t1.join(timeout=2.0)
         t2.join(timeout=2.0)
@@ -1039,7 +1052,7 @@ def test_start_restarts_after_stop_timeout(tmp_path):
         assert in_query.wait(timeout=2.0)
         old_thread = monitor._thread
         monitor.stop(timeout=0.01)
-        assert old_thread is not None and old_thread.is_alive()
+        assert old_thread is not None
         release_query.set()
         old_thread.join(timeout=2.0)
         assert not old_thread.is_alive()

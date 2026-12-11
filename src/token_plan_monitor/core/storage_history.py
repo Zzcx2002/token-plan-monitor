@@ -6,14 +6,13 @@ import logging
 import os
 import sys
 from collections.abc import Sequence
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from ..providers import get_provider
 from .atomic_io import atomic_write_bytes
 from .history import (
-    HISTORY_MAX_AGE_DAYS,
     HISTORY_MAX_ROWS,
     HistoryEntry,
     QuotaSource,
@@ -52,6 +51,8 @@ class HistoryStorageMixin:
         self._history_file_stat: dict[Path, tuple[int, int] | None] = {}
         self._history_append_counts: dict[Path, int] = {}
         self._history_last_prune_size: dict[Path, int] = {}
+        self._legacy_assignment_cache: dict[Path, tuple[tuple[int, int] | None, dict[str, Any] | None]] = {}
+        self._legacy_rows_cache: dict[tuple[Path, str], tuple[tuple[int, int] | None, list[HistoryEntry]]] = {}
 
     @staticmethod
     def _history_stat_key(path: Path) -> tuple[int, int] | None:
@@ -97,14 +98,36 @@ class HistoryStorageMixin:
                 if saved.get("region") != region:
                     raise ConfigurationError("这批旧记录已归入其他地域")
                 return
-            if self._legacy_rows(source):
+            if self._cached_legacy_rows(source):
                 self._write_json(path, {"region": region})
+                self._legacy_assignment_cache.pop(path, None)
+
+    def _cached_assignment(self, source: QuotaSource) -> dict[str, Any] | None:
+        path = self._assignment_path(source)
+        stat_key = self._history_stat_key(path)
+        cached = self._legacy_assignment_cache.get(path)
+        if cached is not None and cached[0] == stat_key:
+            return cached[1]
+        value = self._read_json(path)
+        self._legacy_assignment_cache[path] = (stat_key, value)
+        return value
+
+    def _cached_legacy_rows(self, source: QuotaSource) -> list[HistoryEntry]:
+        path = self.data_dir / "history" / f"{source.provider}.jsonl"
+        stat_key = self._history_stat_key(path)
+        key = (path, source.account)
+        cached = self._legacy_rows_cache.get(key)
+        if cached is not None and cached[0] == stat_key:
+            return list(cached[1])
+        rows = self._legacy_rows(source)
+        self._legacy_rows_cache[key] = (stat_key, rows)
+        return list(rows)
 
     def _include_legacy(self, entries: list[HistoryEntry], source: QuotaSource) -> list[HistoryEntry]:
-        assignment = self._read_json(self._assignment_path(source)) or {}
+        assignment = self._cached_assignment(source) or {}
         if assignment.get("region") != source.region:
             return entries
-        combined = dict.fromkeys((*self._legacy_rows(source), *entries))
+        combined = dict.fromkeys((*self._cached_legacy_rows(source), *entries))
         return sorted(combined, key=lambda row: row.queried_at)
 
     def _populate_tail_cache(
@@ -191,37 +214,54 @@ class HistoryStorageMixin:
                 max_ts = max(item.queried_at for item in items)
                 append_count = self._history_append_counts.get(path, 0)
                 growth = file_size - self._history_last_prune_size.get(path, 0)
-                over_rows = len(entries) > max_rows
-                over_age = bool(
-                    entries and entries[0].queried_at < max_ts - timedelta(days=HISTORY_MAX_AGE_DAYS)
-                )
                 should_prune = (
                     cold_cache
-                    or over_rows
-                    or over_age
-                    or max_rows <= HISTORY_PRUNE_EVERY_APPENDS
                     or append_count >= HISTORY_PRUNE_EVERY_APPENDS
                     or growth >= HISTORY_PRUNE_GROWTH_BYTES
+                    or len(entries) > max_rows + HISTORY_PRUNE_EVERY_APPENDS
+                    or max_rows <= HISTORY_PRUNE_EVERY_APPENDS
                 )
                 if should_prune:
                     kept = prune(entries, max_ts, max_rows=max_rows)
                     if len(kept) != len(entries):
                         self._write_history(path, kept)
                         self._populate_tail_cache(path, provider, region, kept)
-                        self._history_file_stat[path] = self._history_stat_key(path)
+                        stat_key = self._history_stat_key(path)
+                        self._history_file_stat[path] = stat_key
+                        self._history_last_prune_size[path] = stat_key[1] if stat_key else file_size
                     else:
                         self._history_append_counts[path] = 0
                         stat_key = self._history_stat_key(path)
                         self._history_file_stat[path] = stat_key
                         self._history_last_prune_size[path] = stat_key[1] if stat_key else file_size
-                    entries = kept
+                    view_entries = kept
+                else:
+                    view_entries = prune(entries, max_ts, max_rows=max_rows)
 
                 return self._include_legacy(
-                    list(entries), QuotaSource(provider, region, items[-1].account)
+                    list(view_entries), QuotaSource(provider, region, items[-1].account)
                 )
             except OSError as exc:
                 self._invalidate_history_cache(path, provider, region)
                 raise CacheError(f"无法写入用量历史：{path.name}") from exc
+
+    def _load_cached_history(
+        self, path: Path, provider: str, region: str, account: str | None = None
+    ) -> list[HistoryEntry]:
+        current_stat = self._history_stat_key(path)
+        if (
+            path in self._history_entries_cache
+            and self._history_file_stat.get(path) == current_stat
+        ):
+            entries = self._history_entries_cache[path]
+        else:
+            entries = self._read_history(path)
+            self._populate_tail_cache(path, provider, region, entries)
+            self._history_file_stat[path] = current_stat
+            self._history_last_prune_size[path] = current_stat[1] if current_stat else 0
+        if account is None:
+            return list(entries)
+        return [entry for entry in entries if entry.account == account]
 
     def load_history(
         self,
@@ -235,7 +275,7 @@ class HistoryStorageMixin:
         path = self.history_path(provider, region)
         with self._lock_for("history"):
             try:
-                entries = self._read_history(path, account)
+                entries = self._load_cached_history(path, provider, region, account)
             except OSError as exc:
                 raise CacheError(f"无法读取用量历史：{path.name}") from exc
             if account:
@@ -255,17 +295,17 @@ class HistoryStorageMixin:
         source = QuotaSource(provider, region, account)
         with self._lock_for("history"):
             try:
-                entries = self._read_history(path, account)
+                entries = self._load_cached_history(path, provider, region, account)
             except OSError as exc:
                 raise CacheError(f"无法读取用量历史：{path.name}") from exc
-            assignment = self._read_json(self._assignment_path(source))
+            assignment = self._cached_assignment(source)
             if assignment:
                 unassigned = 0
                 if assignment.get("region") == source.region:
-                    combined = dict.fromkeys((*self._legacy_rows(source), *entries))
+                    combined = dict.fromkeys((*self._cached_legacy_rows(source), *entries))
                     entries = sorted(combined, key=lambda row: row.queried_at)
             else:
-                unassigned = len(self._legacy_rows(source))
+                unassigned = len(self._cached_legacy_rows(source))
             return (entries[-limit:] if limit > 0 else []), unassigned
 
     def _read_history(self, path: Path, account: str | None = None) -> list[HistoryEntry]:

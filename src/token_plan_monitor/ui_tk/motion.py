@@ -12,32 +12,32 @@ from collections.abc import Callable
 from math import cos, pi
 
 from .motion_core import (
-    _FRAME_MS,
-    DUR_DATA,
-    DUR_EXIT,
-    DUR_FAST,
-    DUR_HOVER,
-    DUR_HOVER_EXIT,
-    DUR_MOVE,
-    DUR_PRESS,
-    DUR_PULSE,
-    DUR_STANDARD,
-    DUR_TOOLTIP,
-    ValueAnimator,
-    _os_or_override_reduced_motion,
-    _user32_dll,
-    cubic_bezier,
-    ease_enter,
-    ease_exit,
-    ease_in_out,
-    ease_move,
-    ease_press,
-    ease_snap,
-    invalidate_reduced_motion_cache,
-    is_transitions_suppressed,
-    prefers_reduced_motion,
-    set_reduced_motion_override,
-    suppress_transitions,
+    _FRAME_MS as _FRAME_MS,
+    DUR_DATA as DUR_DATA,
+    DUR_EXIT as DUR_EXIT,
+    DUR_FAST as DUR_FAST,
+    DUR_HOVER as DUR_HOVER,
+    DUR_HOVER_EXIT as DUR_HOVER_EXIT,
+    DUR_MOVE as DUR_MOVE,
+    DUR_PRESS as DUR_PRESS,
+    DUR_PULSE as DUR_PULSE,
+    DUR_STANDARD as DUR_STANDARD,
+    DUR_TOOLTIP as DUR_TOOLTIP,
+    ValueAnimator as ValueAnimator,
+    _os_or_override_reduced_motion as _os_or_override_reduced_motion,
+    _user32_dll as _user32_dll,
+    cubic_bezier as cubic_bezier,
+    ease_enter as ease_enter,
+    ease_exit as ease_exit,
+    ease_in_out as ease_in_out,
+    ease_move as ease_move,
+    ease_press as ease_press,
+    ease_snap as ease_snap,
+    invalidate_reduced_motion_cache as invalidate_reduced_motion_cache,
+    is_transitions_suppressed as is_transitions_suppressed,
+    prefers_reduced_motion as prefers_reduced_motion,
+    set_reduced_motion_override as set_reduced_motion_override,
+    suppress_transitions as suppress_transitions,
 )
 
 _PULSE_FRAME_MS = 33
@@ -61,11 +61,36 @@ class PulseDriver:
         self._after_id: str | None = None
         self._started_at = 0.0
         self._destroyed = False
+        self._unmapped = False
         self._last_emitted_phase: float | None = None
         try:
             widget.bind("<Destroy>", self._on_destroy, add=True)
+            widget.bind("<Unmap>", self._on_unmap, add=True)
+            widget.bind("<Map>", self._on_map, add=True)
         except tk.TclError:
             pass
+
+    def _on_unmap(self, event: tk.Event) -> None:
+        if event.widget is not self.widget:
+            return
+        self._unmapped = True
+        if self._after_id is not None and self.widget is not None:
+            try:
+                self.widget.after_cancel(self._after_id)
+            except tk.TclError:
+                pass
+            self._after_id = None
+        if not self._destroyed and self.on_phase is not None and self._last_emitted_phase != 0.0:
+            self._last_emitted_phase = 0.0
+            self.on_phase(0.0)
+
+    def _on_map(self, event: tk.Event) -> None:
+        if event.widget is not self.widget:
+            return
+        self._unmapped = False
+        if self.active and self._after_id is None and not self._destroyed and self.widget is not None:
+            self._started_at = time.perf_counter()
+            self._tick()
 
     def _on_destroy(self, event: tk.Event) -> None:
         if event.widget is self.widget:
@@ -92,6 +117,11 @@ class PulseDriver:
                 self.on_phase(0.0)
             return
         self._last_emitted_phase = None
+        if self._unmapped:
+            if not self._destroyed and self.on_phase is not None and self._last_emitted_phase != 0.0:
+                self._last_emitted_phase = 0.0
+                self.on_phase(0.0)
+            return
         self._started_at = time.perf_counter()
         self._tick()
 
@@ -122,7 +152,7 @@ class PulseDriver:
                 self._last_emitted_phase = 0.0
                 self.on_phase(0.0)
             delay_ms = _PULSE_FRAME_MS if (is_transitions_suppressed() and viewable) else _PULSE_HIDDEN_POLL_MS
-        if not self.active or self._destroyed or self.widget is None:
+        if not self.active or self._destroyed or self._unmapped or self.widget is None:
             self._after_id = None
             return
         try:

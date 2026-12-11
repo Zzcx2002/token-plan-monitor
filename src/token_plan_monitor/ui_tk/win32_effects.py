@@ -5,7 +5,6 @@ import ctypes
 import sys
 import tkinter as tk
 from contextlib import contextmanager
-from ctypes import wintypes as wt
 from dataclasses import dataclass
 
 try:
@@ -58,12 +57,6 @@ def set_rounded_region(
         user32 = load_win32_dll("user32")
         if gdi32 is None or user32 is None:
             return
-        gdi32.CreateRoundRectRgn.argtypes = [ctypes.c_int] * 6
-        gdi32.CreateRoundRectRgn.restype = ctypes.c_void_p
-        gdi32.DeleteObject.argtypes = [ctypes.c_void_p]
-        gdi32.DeleteObject.restype = wt.BOOL
-        user32.SetWindowRgn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int]
-        user32.SetWindowRgn.restype = ctypes.c_int
         region = gdi32.CreateRoundRectRgn(
             0, 0, w + 1, h + 1, rad * 2, rad * 2
         )
@@ -87,13 +80,6 @@ def enable_rounded_corners(window: tk.Toplevel | tk.Tk) -> bool:
         if dwmapi is None:
             return False
         function: Any = dwmapi.DwmSetWindowAttribute
-        function.argtypes = [
-            ctypes.c_void_p,
-            ctypes.c_uint32,
-            ctypes.c_void_p,
-            ctypes.c_uint32,
-        ]
-        function.restype = ctypes.c_long
         preference = ctypes.c_uint32(2)  # DWMWCP_ROUND
         hwnd = ctypes.c_void_p(native_handle(window))
         return function(hwnd, 33, ctypes.byref(preference), ctypes.sizeof(preference)) == 0
@@ -128,27 +114,12 @@ def _preserve_toolwindow_style(window: tk.Toplevel, hwnd_val: int) -> None:
         if user32 is None:
             return
         get_long, set_long = user32.GetWindowLongPtrW, user32.SetWindowLongPtrW
-        get_long.argtypes = [ctypes.c_void_p, ctypes.c_int]
-        get_long.restype = ctypes.c_ssize_t
-        set_long.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t]
-        set_long.restype = ctypes.c_ssize_t
         exstyle = get_long(ctypes.c_void_p(hwnd), _GWL_EXSTYLE)
         desired = (exstyle | _WS_EX_TOOLWINDOW) & ~_WS_EX_APPWINDOW
         if desired != exstyle:
             set_long(ctypes.c_void_p(hwnd), _GWL_EXSTYLE, desired)
             try:
-                set_pos = user32.SetWindowPos
-                set_pos.argtypes = [
-                    ctypes.c_void_p,
-                    ctypes.c_void_p,
-                    ctypes.c_int,
-                    ctypes.c_int,
-                    ctypes.c_int,
-                    ctypes.c_int,
-                    ctypes.c_uint,
-                ]
-                set_pos.restype = ctypes.c_int
-                set_pos(ctypes.c_void_p(hwnd), None, 0, 0, 0, 0, 0x0037)
+                user32.SetWindowPos(ctypes.c_void_p(hwnd), None, 0, 0, 0, 0, 0x0037)
             except (AttributeError, OSError):
                 pass
     except (AttributeError, OSError, tk.TclError):
@@ -227,18 +198,6 @@ def apply_window_effects(window: tk.Toplevel, surface: str, *, glass: bool = Tru
                     window._applied_effects_key = key
                     window._window_effects = result
                 return result
-            dwm.DwmSetWindowAttribute.argtypes = [
-                ctypes.c_void_p,
-                ctypes.c_uint32,
-                ctypes.c_void_p,
-                ctypes.c_uint32,
-            ]
-            dwm.DwmSetWindowAttribute.restype = ctypes.c_long
-            dwm.DwmExtendFrameIntoClientArea.argtypes = [
-                ctypes.c_void_p,
-                ctypes.POINTER(_MARGINS),
-            ]
-            dwm.DwmExtendFrameIntoClientArea.restype = ctypes.c_long
             dark = ctypes.c_uint32(int(sum(bytes.fromhex(surface[1:])) < 384))
             dwm.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark), ctypes.sizeof(dark))
             border = ctypes.c_uint32(0xFFFFFFFE)  # DWMWA_COLOR_NONE (Windows 11)
@@ -248,10 +207,6 @@ def apply_window_effects(window: tk.Toplevel, surface: str, *, glass: bool = Tru
             dwm.DwmSetWindowAttribute(hwnd, 2, ctypes.byref(policy), ctypes.sizeof(policy))
             dwm.DwmExtendFrameIntoClientArea(hwnd, ctypes.byref(_MARGINS(0, 0, 0, 0)))
             get_style, set_style = user32.GetClassLongPtrW, user32.SetClassLongPtrW
-            get_style.argtypes = [ctypes.c_void_p, ctypes.c_int]
-            get_style.restype = ctypes.c_size_t
-            set_style.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_size_t]
-            set_style.restype = ctypes.c_size_t
             set_style(hwnd, -26, get_style(hwnd, -26) & ~0x00020000)
             if not trans:
                 prev_effects = getattr(window, "_window_effects", None)
@@ -260,8 +215,6 @@ def apply_window_effects(window: tk.Toplevel, surface: str, *, glass: bool = Tru
                     if compose is not None:
                         accent = _ACCENT_POLICY(0, 0, 0, 0)  # ACCENT_DISABLED
                         data = _WINCOMPATTRDATA(19, ctypes.cast(ctypes.pointer(accent), ctypes.c_void_p), ctypes.sizeof(accent))
-                        compose.argtypes = [ctypes.c_void_p, ctypes.POINTER(_WINCOMPATTRDATA)]
-                        compose.restype = ctypes.c_int
                         compose(hwnd, ctypes.byref(data))
                 result = WindowEffects(rounded, False, shadow)
                 if hwnd_val:
@@ -275,8 +228,6 @@ def apply_window_effects(window: tk.Toplevel, surface: str, *, glass: bool = Tru
             accent = _ACCENT_POLICY(4, 0, tint, 0)
             data = _WINCOMPATTRDATA(19, ctypes.cast(ctypes.pointer(accent), ctypes.c_void_p), ctypes.sizeof(accent))
             compose = user32.SetWindowCompositionAttribute
-            compose.argtypes = [ctypes.c_void_p, ctypes.POINTER(_WINCOMPATTRDATA)]
-            compose.restype = ctypes.c_int
             if compose(hwnd, ctypes.byref(data)):
                 try:
                     window.attributes("-transparentcolor", surface)
@@ -378,8 +329,6 @@ def freeze_widget_redraw(widget: tk.Misc | None) -> Iterator[None]:
     widget._redraw_freeze_depth = depth + 1
     if depth == 0:
         try:
-            user.SendMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
-            user.SendMessageW.restype = ctypes.c_ssize_t
             user.SendMessageW(hwnd, 0x000B, 0, 0)  # WM_SETREDRAW(FALSE)
         except (AttributeError, OSError):
             pass
@@ -396,8 +345,6 @@ def freeze_widget_redraw(widget: tk.Misc | None) -> Iterator[None]:
             if exists:
                 try:
                     user.SendMessageW(hwnd, 0x000B, 1, 0)  # WM_SETREDRAW(TRUE)
-                    user.RedrawWindow.argtypes = [wt.HWND, ctypes.c_void_p, wt.HANDLE, wt.UINT]
-                    user.RedrawWindow.restype = wt.BOOL
                     # RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN (avoid synchronous RDW_UPDATENOW)
                     user.RedrawWindow(hwnd, None, None, 0x0001 | 0x0004 | 0x0080)
                 except (AttributeError, OSError):

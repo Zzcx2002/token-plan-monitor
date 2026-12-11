@@ -194,9 +194,14 @@ class ScrollableBody(tk.Frame):
         ch = self.canvas.winfo_height()
         if ch <= 2 or not self.winfo_viewable():
             return
-        need = self.content.winfo_reqheight() > ch
+        content_h = self.content.winfo_reqheight()
+        need = content_h > ch
         if need:
             self._show_overlay_bar()
+            first, _last = self.canvas.yview()
+            max_first = max(0.0, 1.0 - ch / max(1, content_h))
+            if first > max_first + 1e-6:
+                self.canvas.yview_moveto(max_first)
         else:
             if self.bar.winfo_manager():
                 self.bar.place_forget()

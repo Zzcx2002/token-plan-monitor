@@ -35,8 +35,20 @@ def draw_card_metered(
     caption_font = card.ring_caption_font if use_rings else card.label_font
     right_edge = width - inset
     right_edge = card._draw_refresh_button(right_edge, header_y)
+    min_title_span = 64 * s + 8 * s
     if vm.status_badge != "按量正常":
-        right_edge = card._draw_status_badge(right_edge, header_y, vm.status_badge, vm.status_tone, caption_font)
+        est_badge_w = max(36 * s, caption_font.measure(vm.status_badge) + 28 * s)
+        if right_edge - est_badge_w - inset >= min_title_span:
+            right_edge = card._draw_status_badge(right_edge, header_y, vm.status_badge, vm.status_tone, caption_font)
+        else:
+            dot_x = right_edge - 3 * s
+            tone_map = {"ok": "success", "warning": "warning", "error": "error", "info": "accent", "neutral": "muted"}
+            colour = c.get(tone_map.get(vm.status_tone, "muted"), c["muted"])
+            d = max(5, round(6 * s))
+            dot_img = ImageTk.PhotoImage(dot_image(d, colour), master=card)
+            card._pill_images.append(dot_img)
+            card.create_image(dot_x, header_y, image=dot_img, anchor="center")
+            right_edge = dot_x - 8 * s
     elif card._refresh_reveal_factor() <= 0.01:
         dot_x = right_edge - 3 * s
         tone_map = {"ok": "success", "warning": "warning", "error": "error", "info": "accent", "neutral": "muted"}
@@ -46,7 +58,8 @@ def draw_card_metered(
         card._pill_images.append(dot_img)
         card.create_image(dot_x, header_y, image=dot_img, anchor="center")
         right_edge = dot_x - 8 * s
-    right_edge = card._draw_mode_pill(right_edge, header_y)
+    if right_edge - inset > min_title_span:
+        right_edge = card._draw_mode_pill(right_edge, header_y)
     title = card._fit_title(vm.title, right_edge - 8 * s - inset, title_font)
     card.create_text(inset, header_y, text=title, font=title_font, fill=c["text"], anchor="w")
 
@@ -65,7 +78,7 @@ def draw_card_metered(
         )
 
     card._progress_images = []
-    if not vm.columns:
+    if not vm.columns or not card.metered_state.accounts:
         card.create_text(
             inset,
             height / 2,
@@ -105,7 +118,8 @@ def draw_card_metered(
         x = margin + idx * (col_w + gutter)
         card._draw_bento_slot(x, slot_top, x + col_w, slot_bottom, active=(idx == 0 and count > 1))
         inner_x = x + 8 * s
-        val_color = c["text"] if col.tone == "neutral" else c.get(col.tone, c["text"])
+        _tone_key = {"ok": "success", "info": "accent"}.get(col.tone, col.tone)
+        val_color = c["text"] if col.tone == "neutral" else c.get(_tone_key, c["text"])
         title_y = slot_top + pad_t + lbl_h / 2.0
         shown_title = card._fit_title(col.title, inner_w, lbl_font)
         card.create_text(inner_x, title_y, text=shown_title, font=lbl_font, fill=c["muted"], anchor="w")

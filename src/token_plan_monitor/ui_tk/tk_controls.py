@@ -9,9 +9,9 @@ from typing import Any
 from PIL import ImageTk
 
 from . import motion as motion_tk
-from .tk_surfaces import mix_color, pill_photo
-from .win32_display import dpi_scale, hide_from_taskbar, work_area_for_point
-from .win32_effects import apply_window_effects, set_rounded_region
+from .overlay_utils import HoverTooltip
+from .tk_surfaces import fit_text, mix_color, pill_photo
+from .win32_display import dpi_scale
 
 
 class SegmentedBar(tk.Canvas):
@@ -66,19 +66,14 @@ class SegmentedBar(tk.Canvas):
         pad_x = 14 if variant == "nav" else 11
         min_seg = round((54 if variant == "compact" else 68) * self.scale)
         if self._proportional and self.items:
-            raw_widths = [
+            self._raw_widths = [
                 max(min_seg, self._font.measure(lbl) + round(2 * pad_x * self.scale))
                 for _, lbl in self.items
             ]
-            total_w = round(width * self.scale) if width is not None else (sum(raw_widths) + 2 * pad)
-            inner_w = max(1.0, float(total_w - 2 * pad))
-            raw_sum = max(1.0, float(sum(raw_widths)))
-            cur_x = float(pad)
-            for idx, rw in enumerate(raw_widths):
-                nxt_x = float(total_w - pad) if idx == len(raw_widths) - 1 else cur_x + inner_w * (rw / raw_sum)
-                self._seg_bounds.append((cur_x, nxt_x))
-                cur_x = nxt_x
+            total_w = round(width * self.scale) if width is not None else (sum(self._raw_widths) + 2 * pad)
+            self._recompute_seg_bounds(total_w)
         else:
+            self._raw_widths = []
             max_label = max((self._font.measure(lbl) for _, lbl in self.items), default=40)
             seg_w = max(min_seg, max_label + round(2 * pad_x * self.scale))
             total_w = round(width * self.scale) if width is not None else (seg_w * max(1, len(self.items)) + round(6 * self.scale))
@@ -105,6 +100,7 @@ class SegmentedBar(tk.Canvas):
         if variable is not None:
             self._trace_id = variable.trace_add("write", self._on_var_write)
         self.bind("<Destroy>", self._on_destroy, add=True)
+        self.bind("<Configure>", self._on_configure, add=True)
         self.bind("<ButtonPress-1>", self._on_press)
         self.bind("<ButtonRelease-1>", self._on_release)
         self.bind("<Motion>", self._on_motion)
@@ -114,6 +110,28 @@ class SegmentedBar(tk.Canvas):
         self.bind("<FocusIn>", lambda _e: self._draw())
         self.bind("<FocusOut>", lambda _e: self._draw())
         self._draw()
+
+    def _recompute_seg_bounds(self, total_w: int) -> None:
+        self._seg_bounds = []
+        if not self._proportional or not self.items:
+            return
+        pad = round(3 * self.scale)
+        inner_w = max(1.0, float(total_w - 2 * pad))
+        raw_sum = max(1.0, float(sum(self._raw_widths)))
+        cur_x = float(pad)
+        for idx, rw in enumerate(self._raw_widths):
+            nxt_x = float(total_w - pad) if idx == len(self._raw_widths) - 1 else cur_x + inner_w * (rw / raw_sum)
+            self._seg_bounds.append((cur_x, nxt_x))
+            cur_x = nxt_x
+
+    def _on_configure(self, event: tk.Event) -> None:
+        w = int(getattr(event, "width", 0) or 0)
+        if w > 1 and w != self._total_w:
+            self._total_w = w
+            self._recompute_seg_bounds(w)
+            self._trough_cache_key = None
+            self._thumb_cache_key = None
+            self._draw()
 
     def _on_destroy(self, event: tk.Event) -> None:
         if event.widget is self:
@@ -295,19 +313,30 @@ class SegmentedBar(tk.Canvas):
                 is_sel = idx == self._selected_idx
                 fg = c["text"] if (is_sel or idx == self._hover_idx) else c["muted"]
                 font = self._font if is_sel else self._font_normal
+                shown_lbl = fit_text(label, self._font, max(8.0, (x2 - x1) - round(8 * s)))
                 self._label_items.append(
-                    self.create_text((x1 + x2) / 2, h / 2, text=label, font=font, fill=fg, anchor="center")
+                    self.create_text((x1 + x2) / 2, h / 2, text=shown_lbl, font=font, fill=fg, anchor="center")
                 )
             return
 
         self.itemconfigure(self._trough_item, image=self._trough_photo)
         self.itemconfigure(self._thumb_item, image=self._thumb_photo)
         self.coords(self._thumb_item, tx, pad)
+        self._segments = []
         for idx, item_id in enumerate(self._label_items):
+            key, label = self.items[idx]
+            if self._proportional and idx < len(self._seg_bounds):
+                x1, x2 = self._seg_bounds[idx]
+            else:
+                x1 = pad + idx * seg_w
+                x2 = x1 + seg_w
+            self._segments.append((key, x1, x2))
             is_sel = idx == self._selected_idx
             fg = c["text"] if (is_sel or idx == self._hover_idx) else c["muted"]
             font = self._font if is_sel else self._font_normal
-            self.itemconfigure(item_id, fill=fg, font=font)
+            shown_lbl = fit_text(label, self._font, max(8.0, (x2 - x1) - round(8 * s)))
+            self.coords(item_id, (x1 + x2) / 2, h / 2)
+            self.itemconfigure(item_id, text=shown_lbl, fill=fg, font=font)
 
 
 class Tooltip:
@@ -323,6 +352,7 @@ class Tooltip:
     ):
         self.widget, self.text, self.colors = widget, text, colors
         self.font_family = font_family
+        self._hover_tip = HoverTooltip(widget)
         self.window: tk.Toplevel | None = None
         self.pending: str | None = None
         widget.bind("<Enter>", self._enter, add=True)
@@ -339,6 +369,9 @@ class Tooltip:
         try:
             if not self.widget.winfo_exists():
                 return
+            top = self.widget.winfo_toplevel()
+            if not top.winfo_viewable():
+                return
         except tk.TclError:
             return
         s = dpi_scale(self.widget)
@@ -348,63 +381,22 @@ class Tooltip:
                 family = tkfont.nametofont("TkDefaultFont", root=self.widget).actual("family")
             except tk.TclError:
                 family = "Segoe UI"
-        c = self.colors()
-        win = tk.Toplevel(self.widget)
-        self.window = win
-        win.withdraw()
-        win.overrideredirect(True)
-        hide_from_taskbar(win)
-        win.attributes("-topmost", True)
-        win.configure(background=c["card"])
-        holder = tk.Frame(
-            win,
-            bg=c["card"],
-            highlightbackground=c.get("border_subtle", c["border"]),
-            highlightthickness=1,
-            borderwidth=0,
-        )
-        holder.pack(fill="both", expand=True)
-        tk.Label(
-            holder,
-            text=self.text,
-            bg=c["card"],
-            fg=c["text"],
-            font=(family, 9),
-            padx=max(6, round(10 * s)),
-            pady=max(4, round(6 * s)),
-        ).pack()
-        win.update_idletasks()
-        win_w = max(1, win.winfo_reqwidth())
-        win_h = max(1, win.winfo_reqheight())
-        anchor_x = self.widget.winfo_rootx()
-        anchor_y = self.widget.winfo_rooty()
-        (left, top, right, bottom), _ = work_area_for_point(
-            self.widget,
-            anchor_x + self.widget.winfo_width() // 2,
-            anchor_y + self.widget.winfo_height() // 2,
-        )
-        margin = round(6 * s)
-        tx = max(left + margin, min(right - win_w - margin, anchor_x))
-        ty = anchor_y + self.widget.winfo_height() + margin
-        if ty + win_h + margin > bottom:
-            ty = max(top + margin, anchor_y - win_h - margin)
-        offset_y = round(3 * s)
-        reduced = motion_tk.prefers_reduced_motion()
-        if not reduced:
-            try:
-                win.attributes("-alpha", 0.0)
-            except tk.TclError:
-                pass
-        win.geometry(f"+{tx}+{ty if reduced else ty + offset_y}")
-        win.deiconify()
-        apply_window_effects(win, c["surface"], glass=False)
-        set_rounded_region(win, round(8 * s))
-        motion_tk.fade_in_overlay(
-            win,
-            duration_ms=motion_tk.DUR_TOOLTIP,
-            offset_y=offset_y,
-            target_x=tx,
-            target_y=ty,
+        self.window = self._hover_tip.show(
+            (self.text,),
+            colors=self.colors(),
+            scale=s,
+            header_font=(family, 9),
+            anchor_x=self.widget.winfo_rootx(),
+            anchor_y=self.widget.winfo_rooty(),
+            label_padx=max(6, round(10 * s)),
+            label_pady=max(4, round(6 * s)),
+            anchor_mode="widget",
+            anchor_height=self.widget.winfo_height(),
+            margin=round(6 * s),
+            rounded_radius=8,
+            fade_ms=motion_tk.DUR_TOOLTIP,
+            slide_offset_y=round(3 * s),
+            use_effects=True,
         )
 
     def hide(self, event: tk.Event | None = None) -> None:
@@ -414,10 +406,5 @@ class Tooltip:
             except tk.TclError:
                 pass
             self.pending = None
-        if self.window:
-            motion_tk.cancel_window_fade(self.window)
-            try:
-                self.window.destroy()
-            except tk.TclError:
-                pass
-            self.window = None
+        self._hover_tip.hide()
+        self.window = None

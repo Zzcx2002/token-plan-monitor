@@ -7,8 +7,15 @@ import HeroQuotaCard from './HeroQuotaCard.astro';
 
 interface Props { content: LandingContent }
 const { content } = Astro.props;
-const rawRequirement = content.hero.requirement.replace('{version}', release.latestTag ?? '');
-const requirement = rawRequirement.replace(/^\s*·\s*|\s*·\s*$/g, '').replace(/\s*·\s*·\s*/g, ' · ');
+const mac = release.platforms.macos;
+const win = release.platforms.windows;
+const macVersion = mac.status === 'available' ? mac.tag : '';
+const winVersion = win.status === 'available' ? win.tag : '';
+const rawRequirement = content.hero.requirement
+  .replace('{macVersion}', macVersion)
+  .replace('{winVersion}', winVersion)
+  .replace('{version}', release.latestTag ?? '');
+const requirement = rawRequirement.replace(/\s+/g, ' ').replace(/^\s*·\s*|\s*·\s*$/g, '').replace(/\s*·\s*·\s*/g, ' · ');
 ---
 <section class="hero container">
   <div class="hero-copy">

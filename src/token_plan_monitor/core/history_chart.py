@@ -26,7 +26,7 @@ from datetime import datetime, timedelta
 from itertools import groupby
 
 from .history import HistoryEntry
-from .trends import RESET_JUMP_TOLERANCE_PERCENT
+from .trends import RESET_JUMP_TOLERANCE_PERCENT, is_reset_boundary
 
 #: Selectable time ranges, oldest last. 90 days is the retention cap
 #: (history.HISTORY_MAX_AGE_DAYS), so a longer range would only show air.
@@ -124,6 +124,8 @@ class ChartGeometry:
     has_absolute: bool
     #: None | "no_history" (0 samples) | "thin" (1 sample).
     empty_reason: str | None
+    #: True count of cycle reset cuts before MAX_RESET_MARKS visual suppression.
+    reset_count: int = 0
 
 
 def window_samples(
@@ -179,11 +181,7 @@ def split_cycles(
     for sample in samples:
         if cycles:
             previous = cycles[-1][-1]
-            reset_changed = (
-                previous.reset_at is not None
-                and sample.reset_at is not None
-                and previous.reset_at != sample.reset_at
-            )
+            reset_changed = is_reset_boundary(previous.reset_at, sample.reset_at)
             usage_dropped = (
                 sample.used_percent
                 < previous.used_percent - RESET_JUMP_TOLERANCE_PERCENT
@@ -316,7 +314,7 @@ def build_chart(
             )
     rows.reverse()  # newest first for the table
 
-    reset_marks = _reset_marks(cycles, start, end, plot_width)
+    reset_marks, reset_count = _reset_marks(cycles, start, end, plot_width)
     return ChartGeometry(
         kind=kind,
         range_key=range_key,
@@ -349,6 +347,7 @@ def build_chart(
             for sample in samples
         ),
         empty_reason=empty_reason,
+        reset_count=reset_count,
     )
 
 
@@ -357,8 +356,8 @@ def _reset_marks(
     start: datetime,
     end: datetime,
     plot_width: float,
-) -> tuple[tuple[float, bool], ...]:
-    """One hairline per cycle cut, density-gated.
+) -> tuple[tuple[tuple[float, bool], ...], int]:
+    """One hairline per cycle cut, density-gated, plus true reset cut count.
 
     The first cycle may begin mid-cycle (its earlier part is left of the
     range); that clipped edge is NOT a reset and gets no mark at x=0.
@@ -368,8 +367,9 @@ def _reset_marks(
         for before, cycle in zip(cycles, cycles[1:])
         if not _plan_changed(before.samples[-1], cycle.samples[0])
     ]
-    if len(xs) > MAX_RESET_MARKS:
-        return ()
+    reset_count = len(xs)
+    if reset_count > MAX_RESET_MARKS:
+        return (), reset_count
     marks: list[tuple[float, bool]] = []
     for index, x in enumerate(xs):
         previous = xs[index - 1] if index > 0 else 0.0
@@ -379,7 +379,7 @@ def _reset_marks(
             and following - x >= RESET_CAPTION_MIN_GAP
         )
         marks.append((x, show_caption))
-    return tuple(marks)
+    return tuple(marks), reset_count
 
 
 def nearest_sample(geometry: ChartGeometry, x: float, *, hit_distance: float = SAMPLE_HIT_DISTANCE) -> ChartSample | None:
@@ -420,5 +420,5 @@ def history_kpi_summary(geometry: ChartGeometry) -> HistoryKpiSummary | None:
         remaining_percent=rem,
         peak_used_percent=peak_used,
         peak_is_warning=peak_warn,
-        reset_count=len(geometry.reset_marks),
+        reset_count=geometry.reset_count,
     )

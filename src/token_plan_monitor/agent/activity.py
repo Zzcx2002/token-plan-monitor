@@ -517,7 +517,7 @@ def merge_agent_signals(
         for s in merged_hooks
         if not s.is_subagent and s.phase in ACTIVE_PHASES
     }
-    hook_has_default_sid = {s_agent for (s_agent, sid) in hook_by_sid if sid == "default"}
+    hook_has_default_sid = {s_agent for (s_agent, sid) in hook_by_sid if sid in ("default", s_agent)}
     hook_by_sub_id = {
         (s.agent_id, s.subagent_id): s
         for s in merged_hooks

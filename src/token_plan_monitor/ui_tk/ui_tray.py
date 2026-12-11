@@ -22,10 +22,8 @@ from ..core.plan_presentation import (
     multi_plan_menu_lines,
 )
 from ..core.presentation import (
-    WINDOW_LABELS,
     alert_notification,
     menu_context_line,
-    menu_window_line,
     tray_tooltip,
     truncate_utf16,
 )
@@ -106,6 +104,14 @@ class TrayController(UiController):
         return wrap_multi_state(getattr(self, "monitor", None), self._state)
 
     def _primary_quota_action(self, multi_state: Any = None) -> tuple[str, str, bool]:
+        if getattr(self, "view_mode", "plan") == "metered":
+            m_state = getattr(self, "_metered_state", None)
+            has_accounts = bool(m_state is not None and getattr(m_state, "accounts", ()))
+            if not has_accounts:
+                return ("配置按量 API", "settings", True)
+            if bool(getattr(m_state, "is_refreshing", False)):
+                return ("刷新中…", "refresh", False)
+            return ("刷新按量数据", "refresh", True)
         multi = self._current_multi_state() if multi_state is None else multi_state
         overview_mode = getattr(self, "_overview_mode", multi.overview_mode if multi is not None else "single")
         return primary_quota_menu_action(self._display, multi, overview_mode=overview_mode)
@@ -127,127 +133,14 @@ class TrayController(UiController):
             self._tray_icons[key] = icon
         return icon
 
-    def _create_tray_menu(self) -> pystray.Menu:
-        def window_text(kind: str) -> str:
-            return next((menu_window_line(row) for row in self._display.readings if row.kind == kind), "")
-
-        def widget_checked(item: Any) -> bool:
-            return self.desktop_widget.visible if self.desktop_widget else True
-
-        def topmost_checked(item: Any) -> bool:
-            return self.desktop_widget.topmost if self.desktop_widget else True
-
-        def island_checked(item: Any) -> bool:
-            return self.agent_preferences.show_floating_island
-
-        def agent_line_at(idx: int) -> str:
-            snap = self._active_agent_snapshot()
-            lines = agent_menu_lines(snap) if snap is not None else ()
-            return lines[idx] if idx < len(lines) else ""
-
-        def metered_line_text() -> str:
-            m_state = getattr(self, "_metered_state", None)
-            lines = metered_menu_lines(m_state) if m_state is not None else ()
-            return lines[0] if lines else ""
-
-        def is_multi_plan() -> bool:
-            multi = self._current_multi_state()
-            return bool(multi is not None and multi.has_multiple)
-
-        def multi_plan_line_at(idx: int) -> str:
-            multi = self._current_multi_state()
-            if multi is None or not multi.has_multiple:
-                return ""
-            lines = multi_plan_menu_lines(multi, agent_snapshot=None)
-            return lines[idx] if idx < len(lines) else ""
-
-        return pystray.Menu(
-            pystray.MenuItem(
-                lambda item: menu_context_line(self._state, self._display),
-                None,
-                enabled=False,
-                visible=lambda item: not is_multi_plan(),
-            ),
-            *(
-                pystray.MenuItem(
-                    lambda item, chosen=kind: window_text(chosen),
-                    None,
-                    enabled=False,
-                    visible=lambda item, chosen=kind: (not is_multi_plan()) and bool(window_text(chosen)),
-                )
-                for kind in WINDOW_LABELS
-            ),
-            *(
-                pystray.MenuItem(
-                    lambda item, i=i: multi_plan_line_at(i),
-                    None,
-                    enabled=False,
-                    visible=lambda item, i=i: bool(multi_plan_line_at(i)),
-                )
-                for i in range(8)
-            ),
-            pystray.MenuItem(
-                lambda item: metered_line_text(),
-                None,
-                enabled=False,
-                visible=lambda item: bool(metered_line_text()),
-            ),
-            *(
-                pystray.MenuItem(
-                    lambda item, i=i: agent_line_at(i),
-                    None,
-                    enabled=False,
-                    visible=lambda item, i=i: bool(agent_line_at(i)),
-                )
-                for i in range(4)
-            ),
-            pystray.Menu.SEPARATOR,
-            pystray.MenuItem(
-                "打开详细用量",
-                self._tray_command("show"),
-                default=True,
-            ),
-            pystray.MenuItem(
-                "按量监控",
-                self._tray_command("metered_details"),
-            ),
-            pystray.MenuItem(
-                "用量历史",
-                self._tray_command("history"),
-            ),
-            pystray.MenuItem(
-                lambda item: self._primary_quota_action()[0],
-                self._tray_command("quota-action"),
-                enabled=lambda item: self._primary_quota_action()[2],
-            ),
-            pystray.Menu.SEPARATOR,
-            pystray.MenuItem(
-                "桌面卡片",
-                self._tray_command("toggle_widget"),
-                checked=widget_checked,
-            ),
-            pystray.MenuItem(
-                "Agent 悬浮胶囊",
-                self._tray_command("toggle_agent_island"),
-                checked=island_checked,
-            ),
-            pystray.MenuItem(
-                "卡片置顶",
-                self._tray_command("toggle_topmost"),
-                checked=topmost_checked,
-            ),
-            pystray.MenuItem("按量设置…", self._tray_command("metered_settings")),
-            pystray.MenuItem("设置", self._tray_command("settings")),
-            pystray.Menu.SEPARATOR,
-            pystray.MenuItem("退出", self._tray_command("exit")),
-        )
-
     def _build_tray_icon(self) -> pystray.Icon:
         return _CustomMenuTrayIcon(
             "token-plan-monitor",
             self._tray_icon_for("unconfigured", "none"),
             APP_DISPLAY_TITLE,
-            menu=self._create_tray_menu(),
+            menu=pystray.Menu(
+                pystray.MenuItem("打开详细用量", self._tray_command("show"), default=True),
+            ),
             on_right_click=self._on_tray_right_click,
         )
 

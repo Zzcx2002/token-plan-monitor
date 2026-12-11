@@ -25,11 +25,11 @@ from .settings_account_state import (
     _ensure_accounts_loaded,
     _load_account_credentials,
     _resolve_selected_account,
-    _selected_plan_scope,
+    _selected_plan_scope as _selected_plan_scope,
     _sync_account_combo,
     set_account_editable,
     test_account_connection,
-    update_account_query,
+    update_account_query as update_account_query,
 )
 from .tk_select import FluentSelect
 from .win32_effects import flush_view_layout, freeze_widget_redraw

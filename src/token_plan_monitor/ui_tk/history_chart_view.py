@@ -4,6 +4,7 @@ from __future__ import annotations
 import tkinter as tk
 import tkinter.font as tkfont
 from collections.abc import Mapping
+from typing import Any
 
 from ..core.appearance import installed_numeric_font
 from ..core.history_chart import (
@@ -24,9 +25,9 @@ from ..core.presentation import (
     remaining_percent,
 )
 from . import motion as motion_tk
+from .overlay_utils import HoverTooltip
 from .tk_surfaces import cached_font_families
-from .win32_display import dpi_scale, work_area_for_point
-from .win32_effects import apply_window_effects, hide_from_taskbar, set_rounded_region
+from .win32_display import dpi_scale
 
 #: Chart color role -> Tk theme color key. The Tk palette has no dedicated
 #: chart tokens, so the roles map onto the existing semantic colors.
@@ -62,9 +63,10 @@ class HistoryChart(tk.Canvas):
         self.geometry: ChartGeometry | None = None
         self.unit_label = ""
         self._gutter = round(Y_AXIS_WIDTH * self.scale)
+        self._hover_tip = HoverTooltip(self)
         self._tooltip: tk.Toplevel | None = None
-        self._tooltip_holder: tk.Frame | None = None
         self._tooltip_labels: list[tk.Label] = []
+        self._hovered_sample_key: Any = None
         self._crosshair_visible = False
         self._crosshair_x: float | None = None
         plot_height = round(PLOT_HEIGHT * self.scale)
@@ -266,6 +268,14 @@ class HistoryChart(tk.Canvas):
         if sample is None or not (0 <= event.y <= geometry.plot_height):
             self.hide_tooltip()
             return
+        sample_key = (sample.queried_at, getattr(sample, "used_percent", None))
+        if (
+            sample_key == self._hovered_sample_key
+            and self._tooltip is not None
+            and self._tooltip.winfo_exists()
+        ):
+            return
+        self._hovered_sample_key = sample_key
         crosshair_x = self._gutter + x_scale(
             sample.queried_at, geometry.range_start, geometry.range_end,
             geometry.plot_width,
@@ -282,101 +292,35 @@ class HistoryChart(tk.Canvas):
     def _show_tooltip(
         self, lines: tuple[str, ...], anchor_x: int, pointer_y: int
     ) -> None:
-        c, s = self.colors, self.scale
-        try:
-            created = self._tooltip is None or not self._tooltip.winfo_exists()
-        except tk.TclError:
-            created = True
-        if created:
-            tip = tk.Toplevel(self)
-            tip.withdraw()
-            tip.overrideredirect(True)
-            hide_from_taskbar(tip)
-            tip.attributes("-topmost", True)
-            tip.configure(background=c["card"])
-            border = c.get("border_subtle", c["border"])
-            holder = tk.Frame(
-                tip,
-                bg=c["card"],
-                highlightthickness=1,
-                highlightbackground=border,
-                highlightcolor=border,
-                padx=max(6, round(10 * s)),
-                pady=max(4, round(6 * s)),
-            )
-            holder.pack(fill="both", expand=True)
-            self._tooltip = tip
-            self._tooltip_holder = holder
-            self._tooltip_labels = []
-        # The line count only changes between percent-only and absolute plans;
-        # rebuild the labels then, otherwise just re-point the text in place.
-        rebuilt = len(self._tooltip_labels) != len(lines)
-        if rebuilt:
-            for label in self._tooltip_labels:
-                label.destroy()
-            self._tooltip_labels = []
-            for index, line in enumerate(lines):
-                label = tk.Label(
-                    self._tooltip_holder,
-                    text=line,
-                    justify="left",
-                    padx=max(1, round(2 * s)),
-                    pady=max(1, round(1 * s)),
-                    bg=c["card"],
-                    fg=c["text"] if index == 0 else c["muted"],
-                    font=(
-                        (self.font_family, 9, "bold")
-                        if index == 0
-                        else (self.numeric_font_family, 9)
-                    ),
-                )
-                label.pack(anchor="w")
-                self._tooltip_labels.append(label)
-        else:
-            for label, line in zip(self._tooltip_labels, lines):
-                label.configure(text=line)
-        tip = self._tooltip
-        if tip is None:
-            return
-        tip.update_idletasks()
-        width = tip.winfo_reqwidth()
-        height = tip.winfo_reqheight()
-        (left, top, right, bottom), _ = work_area_for_point(self, anchor_x, pointer_y)
-        offset_x = round(12 * s)
-        margin = round(8 * s)
-        offset_y = round(10 * s)
-        x = anchor_x + offset_x
-        if x + width > right - margin:
-            x = max(left + margin, anchor_x - width - offset_x)
-        x = max(left + margin, min(right - width - margin, x))
-        y = max(top + margin, min(bottom - height - margin, pointer_y - height - offset_y))
-        if created:
-            if not motion_tk.prefers_reduced_motion():
-                try:
-                    tip.attributes("-alpha", 0.0)
-                except tk.TclError:
-                    pass
-            tip.geometry(f"+{int(x)}+{int(y)}")
-            tip.deiconify()
-            apply_window_effects(tip, c["surface"], glass=False)
-            set_rounded_region(tip, round(8 * s), width=width, height=height)
-            motion_tk.fade_in_overlay(tip, duration_ms=90)
-        else:
-            tip.geometry(f"+{int(x)}+{int(y)}")
-            set_rounded_region(tip, round(8 * s), width=width, height=height)
+        s = self.scale
+        self._tooltip = self._hover_tip.show(
+            lines,
+            colors=self.colors,
+            scale=s,
+            header_font=(self.font_family, 9, "bold"),
+            detail_font=(self.numeric_font_family, 9),
+            anchor_x=anchor_x,
+            anchor_y=pointer_y,
+            holder_padx=max(6, round(10 * s)),
+            holder_pady=max(4, round(6 * s)),
+            label_padx=max(1, round(2 * s)),
+            label_pady=max(1, round(1 * s)),
+            margin=round(8 * s),
+            offset_x=round(12 * s),
+            offset_y=round(10 * s),
+            rounded_radius=8,
+            fade_ms=90,
+            use_effects=True,
+        )
+        self._tooltip_labels = self._hover_tip.labels
 
     def hide_tooltip(self) -> None:
+        self._hovered_sample_key = None
         self._crosshair_anim.stop()
         self._crosshair_visible = False
-        if self._tooltip is not None:
-            motion_tk.cancel_window_fade(self._tooltip)
-            try:
-                self._tooltip.destroy()
-            except tk.TclError:
-                pass
-            self._tooltip = None
-            self._tooltip_holder = None
-            self._tooltip_labels = []
+        self._hover_tip.hide()
+        self._tooltip = None
+        self._tooltip_labels = []
         if self.geometry is not None:
             try:
                 self.itemconfigure("crosshair", state="hidden")

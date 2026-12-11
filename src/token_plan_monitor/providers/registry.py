@@ -213,12 +213,18 @@ def create_client(settings: Settings, credentials: Credentials | None) -> Any:
     return get_provider(settings.provider).client(settings, credentials)
 
 
-def query_client_plans(client: Any, *, plan_scope: str = "all") -> list[UsageSnapshot]:
+def query_client_plans(
+    client: Any, *, plan_scope: str = "all", force_refresh: bool = False
+) -> list[UsageSnapshot]:
     """Query all active plans supported by ``client`` within ``plan_scope``.
 
     Falls back to legacy single-plan ``client.query()`` when the client (or test
     stub) does not define ``query_all()``.
     """
+    if force_refresh:
+        clear_cache = getattr(client, "clear_absent_plan_cache", None)
+        if callable(clear_cache):
+            clear_cache()
     query_all = getattr(client, "query_all", None)
     if callable(query_all):
         return list(query_all(plan_scope=plan_scope))

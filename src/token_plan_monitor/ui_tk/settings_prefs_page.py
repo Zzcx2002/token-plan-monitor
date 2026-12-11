@@ -1,10 +1,15 @@
 """Preferences settings tab builder for Windows Tk SettingsDialog."""
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 import tkinter as tk
+from pathlib import Path
 from tkinter import ttk
 from typing import Any
 
+from .. import __version__
 from ..core.appearance import (
     CARD_PLAN_MODE_LABEL,
     CARD_PLAN_MODE_LABELS,
@@ -12,7 +17,30 @@ from ..core.appearance import (
     QUOTA_STYLE_LABELS,
     THEME_LABELS,
 )
+from ..core.export import build_redacted_diagnostics
+from ..core.paths import data_directory, log_directory
 from .tk_containers import SegmentedBar
+
+
+def _open_directory(path: Path) -> None:
+    path.mkdir(parents=True, exist_ok=True)
+    if sys.platform == "win32":
+        os.startfile(str(path))  # type: ignore[attr-defined]
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", str(path)])
+
+
+def _copy_diagnostics(dialog: Any) -> None:
+    app = dialog.app
+    summary = build_redacted_diagnostics(
+        app.storage,
+        dialog.settings,
+        getattr(app, "metered_preferences", None),
+        getattr(app, "agent_preferences", None),
+    )
+    dialog.window.clipboard_clear()
+    dialog.window.clipboard_append(summary)
+    dialog.show_form_message("已复制诊断摘要到剪贴板", "ok")
 
 
 def build_preferences_page(dialog: Any) -> None:
@@ -89,3 +117,28 @@ def build_preferences_page(dialog: Any) -> None:
         variable=dialog.alert_reset,
         style="Card.TCheckbutton",
     ).grid(row=7, column=0, sticky="w", pady=(app.px(8), 0))
+
+    about = dialog._panel("preferences", "关于与诊断")
+    ttk.Label(
+        about, text=f"Token Plan Monitor v{__version__}", style="Card.TLabel"
+    ).grid(row=1, column=0, sticky="w", pady=(0, app.px(8)))
+    about_btns = ttk.Frame(about, style="Card.TFrame")
+    about_btns.grid(row=2, column=0, sticky="w")
+    ttk.Button(
+        about_btns,
+        text="打开日志目录",
+        style="CardSecondary.TButton",
+        command=lambda: _open_directory(log_directory()),
+    ).pack(side="left", padx=(0, app.px(6)))
+    ttk.Button(
+        about_btns,
+        text="打开数据目录",
+        style="CardSecondary.TButton",
+        command=lambda: _open_directory(getattr(app.storage, "data_dir", None) or data_directory()),
+    ).pack(side="left", padx=(0, app.px(6)))
+    ttk.Button(
+        about_btns,
+        text="复制诊断摘要",
+        style="CardSecondary.TButton",
+        command=lambda: _copy_diagnostics(dialog),
+    ).pack(side="left")

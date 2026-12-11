@@ -25,6 +25,18 @@ MIN_RATE_PERCENT_PER_HOUR = 0.01
 #: history_chart.py so the chart's cycle cuts and the trend's current-cycle
 #: slice can never disagree about what counts as a reset.
 RESET_JUMP_TOLERANCE_PERCENT = 1.0
+RESET_TIME_TOLERANCE_SECONDS = 60.0
+
+
+def is_reset_boundary(
+    prev_reset: datetime | None,
+    curr_reset: datetime | None,
+    tolerance_seconds: float = RESET_TIME_TOLERANCE_SECONDS,
+) -> bool:
+    """Return True when two known reset timestamps differ beyond clock-jitter tolerance."""
+    if prev_reset is None or curr_reset is None:
+        return False
+    return abs((curr_reset - prev_reset).total_seconds()) > tolerance_seconds
 
 
 def _slope_per_hour(points: list[tuple[float, float]]) -> float | None:
@@ -62,11 +74,7 @@ def _cycle_samples(
         window = next((item for item in entry.windows if item.kind == kind), None)
         if window is None:
             continue
-        if (
-            reset_at is not None
-            and window.reset_at is not None
-            and window.reset_at != reset_at
-        ):
+        if is_reset_boundary(window.reset_at, reset_at):
             break
         if (
             latest_quota is not None

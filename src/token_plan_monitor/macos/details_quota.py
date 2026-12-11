@@ -36,7 +36,7 @@ def ring_value_fonts(diameter: float, stroke: float) -> tuple[object, object]:
     return T.metric_sized(num_pt), T.metric_sized(pct_pt)
 
 
-def _ring_attributed_value(value: str, color, number_font, percent_font, align):
+def _ring_attributed_value(value: str, color, number_font, percent_font, align, *, tone_role: str | None = None):
     text = F.NSMutableAttributedString.alloc().initWithString_attributes_(
         value,
         {
@@ -46,7 +46,12 @@ def _ring_attributed_value(value: str, color, number_font, percent_font, align):
         },
     )
     if value.endswith("%"):
-        pct_color = SECONDARY if color == TEXT else color.colorWithAlphaComponent_(0.75)
+        if color == TEXT:
+            pct_color = SECONDARY
+        elif tone_role is not None:
+            pct_color = T.tone_subdued(tone_role)
+        else:
+            pct_color = color.colorWithAlphaComponent_(0.75)
         idx = len(value) - 1
         text.addAttribute_value_range_(A.NSFontAttributeName, percent_font, F.NSMakeRange(idx, 1))
         text.addAttribute_value_range_(A.NSForegroundColorAttributeName, pct_color, F.NSMakeRange(idx, 1))
@@ -165,7 +170,7 @@ def render_ring_grid(
             content.addSubview_(ring)
 
             tone = TEXT if row.tone == "neutral" else T.tone(row.tone)
-            attr_val = _ring_attributed_value(row.value, tone, num_font, pct_font, align)
+            attr_val = _ring_attributed_value(row.value, tone, num_font, pct_font, align, tone_role=row.tone)
             val_size = attr_val.size()
             val_lbl = text_label(
                 content, row.value, tx + 4.0, ring_y, max(1.0, tile_w - 8.0),

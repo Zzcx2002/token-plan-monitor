@@ -3,10 +3,14 @@ from __future__ import annotations
 
 import tkinter as tk
 import tkinter.font as tkfont
+from dataclasses import replace
+from decimal import Decimal
 from tkinter import ttk
 from typing import Any
 
 from ..core.appearance import POPUP_BAR_HEIGHT
+from ..metered import presentation as metered_pres
+from ..metered.log_reader import LOCAL_LOG_ACCOUNT_IDS
 from ..metered.presentation import format_money, format_tokens, metered_details_view_model
 from . import motion as motion_tk
 from .metered_views import CopyPillButton, StackedBreakdownBar
@@ -61,9 +65,24 @@ def _create_points_chip(
     return canvas
 
 
-def _render_kpi_row(app: Any, frame: ttk.Frame, kpis: tuple[Any, ...]) -> None:
+def _pick_proxy_banner_account(metered_state: Any) -> Any:
+    if metered_state is None:
+        return None
+    accounts = getattr(metered_state, "accounts", ())
+    selector = getattr(metered_pres, "select_proxy_banner_account", None)
+    if callable(selector):
+        return selector(accounts)
+    for acct in accounts:
+        cfg = getattr(acct, "config", None)
+        if cfg is not None and getattr(cfg, "enabled", True) and cfg.account_id not in LOCAL_LOG_ACCOUNT_IDS:
+            return acct
+    return None
+
+
+def _render_kpi_row(app: Any, frame: ttk.Frame, kpis: tuple[Any, ...]) -> list[tuple[ttk.Label, ttk.Label, ttk.Label]]:
     kpi_row = ttk.Frame(frame)
     kpi_row.pack(fill="x", pady=(0, app.px(8)))
+    refs: list[tuple[ttk.Label, ttk.Label, ttk.Label]] = []
     for idx, kpi in enumerate(kpis):
         kpi_row.columnconfigure(idx, weight=1)
         card = RoundedPanel(
@@ -72,17 +91,34 @@ def _render_kpi_row(app: Any, frame: ttk.Frame, kpis: tuple[Any, ...]) -> None:
             padding=(8, 6),
         )
         card.grid(row=0, column=idx, sticky="nsew", padx=(0 if idx == 0 else app.px(6), 0))
-        ttk.Label(card.content, text=kpi.title, style="CardCaption.TLabel").pack(anchor="w")
+        t_lbl = ttk.Label(card.content, text=kpi.title, style="CardCaption.TLabel")
+        t_lbl.pack(anchor="w")
         val_style = {
             "ok": "MetricKPIOk.TLabel",
             "warning": "MetricKPIWarning.TLabel",
             "error": "MetricKPIError.TLabel",
         }.get(kpi.tone, "MetricKPI.TLabel")
-        ttk.Label(card.content, text=kpi.value, style=val_style).pack(anchor="w", pady=(app.px(2), app.px(1)))
-        ttk.Label(card.content, text=kpi.subtitle, style="CardCaption.TLabel").pack(anchor="w")
+        v_lbl = ttk.Label(card.content, text=kpi.value, style=val_style)
+        v_lbl.pack(anchor="w", pady=(app.px(2), app.px(1)))
+        s_lbl = ttk.Label(card.content, text=kpi.subtitle, style="CardCaption.TLabel")
+        s_lbl.pack(anchor="w")
+        refs.append((t_lbl, v_lbl, s_lbl))
+    return refs
 
 
-def _render_proxy_banner(app: Any, frame: ttk.Frame, vm: Any, metered_state: Any) -> None:
+def _update_kpi_row(refs: list[tuple[ttk.Label, ttk.Label, ttk.Label]], kpis: tuple[Any, ...]) -> None:
+    for (t_lbl, v_lbl, s_lbl), kpi in zip(refs, kpis, strict=True):
+        val_style = {
+            "ok": "MetricKPIOk.TLabel",
+            "warning": "MetricKPIWarning.TLabel",
+            "error": "MetricKPIError.TLabel",
+        }.get(kpi.tone, "MetricKPI.TLabel")
+        t_lbl.configure(text=kpi.title)
+        v_lbl.configure(text=kpi.value, style=val_style)
+        s_lbl.configure(text=kpi.subtitle)
+
+
+def _render_proxy_banner(app: Any, frame: ttk.Frame, vm: Any, metered_state: Any) -> RoundedPanel:
     banner_key = f"status_{vm.proxy_tone}_tint" if vm.proxy_tone in ("info", "ok", "error") else "well_inset"
     banner_bg = app.colors.get(banner_key, app.colors["card"])
     banner = RoundedPanel(
@@ -99,8 +135,9 @@ def _render_proxy_banner(app: Any, frame: ttk.Frame, vm: Any, metered_state: Any
         font=(app.font_family, 9, "bold" if vm.proxy_tone == "error" else "normal"),
         wraplength=app.px(320), justify="left", anchor="w",
     ).pack(anchor="w", fill="x")
-    if metered_state is not None and metered_state.proxy_running:
-        acct_id = metered_state.accounts[0].config.account_id if metered_state.accounts else "default"
+    banner_acct = _pick_proxy_banner_account(metered_state)
+    if metered_state is not None and metered_state.proxy_running and banner_acct is not None:
+        acct_id = banner_acct.config.account_id
         proxy_url = f"http://127.0.0.1:{metered_state.proxy_port}/p/{acct_id}"
         ttk.Label(
             banner.content,
@@ -121,19 +158,33 @@ def _render_proxy_banner(app: Any, frame: ttk.Frame, vm: Any, metered_state: Any
             CopyPillButton(
                 copy_bar, "复制代理令牌", token, style="CardSecondary.TButton",
             ).pack(side="left")
+    return banner
 
 
-def _render_account_breakdown(app: Any, acard: RoundedPanel, acct: Any, expanded: set[str]) -> None:
+def _breakdown_bar_rows(model_rows: tuple[Any, ...]) -> list[Any]:
+    if all(float(r.cost or 0) <= 0 for r in model_rows) and any(r.usage.total_tokens > 0 for r in model_rows):
+        return [replace(r, cost=Decimal(max(0, r.usage.total_tokens))) for r in model_rows]
+    return list(model_rows)
+
+
+def _format_model_cost(mrow: Any) -> str:
+    if float(mrow.cost or 0) > 0:
+        return format_money(mrow.cost, mrow.currency, precise=True)
+    return "未配置单价"
+
+
+def _render_account_breakdown(app: Any, acard: RoundedPanel, acct: Any, expanded: set[str]) -> dict[str, Any] | None:
     if not acct.model_rows:
-        return
+        return None
     is_open = acct.account_id in expanded
     toggle_text = f"▾ 收起模型拆解 ({len(acct.model_rows)})" if is_open else f"▸ 按模型拆解 ({len(acct.model_rows)})"
-    ttk.Button(
+    btn = ttk.Button(
         acard.content, text=toggle_text, style="CardSecondary.TButton",
         command=lambda aid=acct.account_id: app.toggle_metered_account_expand(aid),
-    ).pack(anchor="w", pady=(app.px(4), 0))
+    )
+    btn.pack(anchor="w", pady=(app.px(4), 0))
     if not is_open:
-        return
+        return {"btn": btn, "sbar": None, "rows": []}
     well = RoundedPanel(
         acard.content, radius=10,
         fill=app.colors.get("well_inset", app.colors["surface"]),
@@ -143,13 +194,33 @@ def _render_account_breakdown(app: Any, acard: RoundedPanel, acct: Any, expanded
     well.pack(fill="x", pady=(app.px(4), 0))
     sbar = StackedBreakdownBar(well.content, app.colors, app.font_family)
     sbar.pack(fill="x", pady=(0, app.px(6)))
-    sbar.set_rows(acct.model_rows)
-    for mrow in acct.model_rows[:5]:
+    sbar.set_rows(_breakdown_bar_rows(acct.model_rows))
+    row_lbls: list[tuple[ttk.Label, ttk.Label]] = []
+    for mrow in acct.model_rows:
         m_row_f = ttk.Frame(well.content, style="Well.TFrame")
         m_row_f.pack(fill="x", pady=app.px(1))
-        ttk.Label(m_row_f, text=mrow.model, style="Well.TLabel").pack(side="left")
-        m_right = f"{format_tokens(mrow.usage.total_tokens)} · {format_money(mrow.cost, mrow.currency)}"
-        ttk.Label(m_row_f, text=m_right, style="WellMuted.TLabel").pack(side="right")
+        name_lbl = ttk.Label(m_row_f, text=mrow.model, style="Well.TLabel")
+        name_lbl.pack(side="left")
+        m_right = f"{format_tokens(mrow.usage.total_tokens)} · {_format_model_cost(mrow)}"
+        val_lbl = ttk.Label(m_row_f, text=m_right, style="WellMuted.TLabel")
+        val_lbl.pack(side="right")
+        row_lbls.append((name_lbl, val_lbl))
+    return {"btn": btn, "sbar": sbar, "rows": row_lbls}
+
+
+def _account_card_shape(app: Any, acct: Any, expanded: set[str]) -> tuple[Any, ...]:
+    is_open = acct.account_id in expanded
+    return (
+        id(app.colors),
+        bool(acct.balance_breakdown),
+        tuple(acct.points_chips),
+        acct.budget_ratio is not None,
+        bool(acct.budget_text),
+        bool(acct.error_text),
+        bool(acct.model_rows),
+        is_open,
+        len(acct.model_rows) if is_open else 0,
+    )
 
 
 def _render_account_card(
@@ -159,7 +230,7 @@ def _render_account_card(
     expanded: set[str],
     prev_progress: dict[str, float],
     next_progress: dict[str, float],
-) -> None:
+) -> RoundedPanel:
     acard = RoundedPanel(
         frame, radius=14, fill=app.colors["card"],
         outline=None, background=app.colors["surface"],
@@ -168,18 +239,23 @@ def _render_account_card(
     acard.pack(fill="x", pady=(0, app.px(6)))
     top = ttk.Frame(acard.content, style="Card.TFrame")
     top.pack(fill="x")
-    ttk.Label(top, text=acct.title, style="Section.TLabel").pack(side="left")
-    ttk.Label(top, text=acct.balance_value, style="CardNumeric.TLabel").pack(side="right")
+    title_lbl = ttk.Label(top, text=acct.title, style="Section.TLabel")
+    title_lbl.pack(side="left")
+    bal_lbl = ttk.Label(top, text=acct.balance_value, style="CardNumeric.TLabel")
+    bal_lbl.pack(side="right")
 
     sub = ttk.Frame(acard.content, style="Card.TFrame")
     sub.pack(fill="x", pady=(app.px(2), 0))
-    ttk.Label(sub, text=f"{acct.provider_label} · {acct.source_badge}", style="CardMuted.TLabel").pack(side="left")
+    sub_lbl = ttk.Label(sub, text=f"{acct.provider_label} · {acct.source_badge}", style="CardMuted.TLabel")
+    sub_lbl.pack(side="left")
     acct_pill = StatusPill(sub, app.colors, app.font_family, bg_key="card", height=18)
     acct_pill.set_status(acct.status_label, acct.status_tone)
     acct_pill.pack(side="right")
 
+    bd_lbl = None
     if acct.balance_breakdown:
-        ttk.Label(acard.content, text=acct.balance_breakdown, style="CardCaption.TLabel").pack(anchor="w", pady=(app.px(2), 0))
+        bd_lbl = ttk.Label(acard.content, text=acct.balance_breakdown, style="CardCaption.TLabel")
+        bd_lbl.pack(anchor="w", pady=(app.px(2), 0))
     if acct.points_chips:
         chips_row = ttk.Frame(acard.content, style="Card.TFrame")
         chips_row.pack(fill="x", pady=(app.px(4), 0))
@@ -195,14 +271,18 @@ def _render_account_card(
     spend_parts = [acct.today_text, acct.month_text]
     if acct.cache_text:
         spend_parts.append(acct.cache_text)
-    ttk.Label(
+    spend_lbl = ttk.Label(
         acard.content, text=" · ".join(spend_parts), style="Card.TLabel",
         wraplength=app.px(320),
-    ).pack(anchor="w", pady=(app.px(4), 0))
+    )
+    spend_lbl.pack(anchor="w", pady=(app.px(4), 0))
 
+    budget_lbl = None
+    bar = None
     if acct.budget_ratio is not None:
         if acct.budget_text:
-            ttk.Label(acard.content, text=acct.budget_text, style="CardMuted.TLabel").pack(anchor="w", pady=(app.px(2), 0))
+            budget_lbl = ttk.Label(acard.content, text=acct.budget_text, style="CardMuted.TLabel")
+            budget_lbl.pack(anchor="w", pady=(app.px(2), 0))
         bar = RoundedProgress(
             acard.content,
             background=app.colors["card"],
@@ -264,19 +344,75 @@ def _render_account_card(
             bar.set(new_val, bar_color, app.colors["accent"], show_ticks=False)
         next_progress[acct.account_id] = new_val
 
+    err_lbl = None
     if acct.error_text:
-        ttk.Label(
+        err_lbl = ttk.Label(
             acard.content, text=acct.error_text, style="CardError.TLabel",
             wraplength=app.px(320),
-        ).pack(anchor="w", pady=(app.px(2), 0))
-    _render_account_breakdown(app, acard, acct, expanded)
+        )
+        err_lbl.pack(anchor="w", pady=(app.px(2), 0))
+    bd_refs = _render_account_breakdown(app, acard, acct, expanded)
+    acard._metered_refs = {
+        "shape": _account_card_shape(app, acct, expanded),
+        "title_lbl": title_lbl,
+        "bal_lbl": bal_lbl,
+        "sub_lbl": sub_lbl,
+        "acct_pill": acct_pill,
+        "bd_lbl": bd_lbl,
+        "spend_lbl": spend_lbl,
+        "budget_lbl": budget_lbl,
+        "bar": bar,
+        "err_lbl": err_lbl,
+        "breakdown": bd_refs,
+    }
+    return acard
 
 
-def render_popup_metered_inner(app: Any, frame: ttk.Frame) -> None:
+def _update_account_card(
+    app: Any,
+    acard: RoundedPanel,
+    acct: Any,
+    next_progress: dict[str, float],
+) -> None:
+    refs = acard._metered_refs
+    refs["title_lbl"].configure(text=acct.title)
+    refs["bal_lbl"].configure(text=acct.balance_value)
+    refs["sub_lbl"].configure(text=f"{acct.provider_label} · {acct.source_badge}")
+    refs["acct_pill"].set_status(acct.status_label, acct.status_tone)
+    if refs["bd_lbl"] is not None and acct.balance_breakdown:
+        refs["bd_lbl"].configure(text=acct.balance_breakdown)
+    spend_parts = [acct.today_text, acct.month_text]
+    if acct.cache_text:
+        spend_parts.append(acct.cache_text)
+    refs["spend_lbl"].configure(text=" · ".join(spend_parts))
+    if refs["budget_lbl"] is not None and acct.budget_text:
+        refs["budget_lbl"].configure(text=acct.budget_text)
+    if refs["bar"] is not None and acct.budget_ratio is not None:
+        bar_color = app.colors["warning"] if acct.budget_ratio >= 0.8 else app.colors["metered_official"]
+        new_val = max(0.0, min(100.0, acct.budget_ratio * 100.0))
+        refs["bar"].set(new_val, bar_color, app.colors["accent"], show_ticks=False)
+        next_progress[acct.account_id] = new_val
+    if refs["err_lbl"] is not None and acct.error_text:
+        refs["err_lbl"].configure(text=acct.error_text)
+    bd_refs = refs["breakdown"]
+    if bd_refs is not None and acct.model_rows:
+        if bd_refs["sbar"] is not None:
+            bd_refs["btn"].configure(text=f"▾ 收起模型拆解 ({len(acct.model_rows)})")
+            bd_refs["sbar"].set_rows(_breakdown_bar_rows(acct.model_rows))
+            for (name_lbl, val_lbl), mrow in zip(bd_refs["rows"], acct.model_rows, strict=True):
+                name_lbl.configure(text=mrow.model)
+                val_lbl.configure(text=f"{format_tokens(mrow.usage.total_tokens)} · {_format_model_cost(mrow)}")
+        else:
+            bd_refs["btn"].configure(text=f"▸ 按模型拆解 ({len(acct.model_rows)})")
+
+
+def render_popup_metered_inner(app: Any, frame: ttk.Frame) -> bool:
     metered_state = getattr(app, "_metered_state", None)
     vm = metered_details_view_model(metered_state)
     is_refreshing = bool(metered_state and metered_state.is_refreshing)
     expanded = getattr(app, "metered_expanded_accounts", set())
+    banner_acct = _pick_proxy_banner_account(metered_state)
+    banner_acct_id = banner_acct.config.account_id if banner_acct is not None else ""
     sig = (
         id(app.colors),
         vm,
@@ -285,7 +421,7 @@ def render_popup_metered_inner(app: Any, frame: ttk.Frame) -> None:
         metered_state.proxy_error if metered_state else "",
         is_refreshing,
         tuple(sorted(expanded)),
-        metered_state.accounts[0].config.account_id if (metered_state and metered_state.accounts) else "",
+        banner_acct_id,
     )
     app.plan_label.configure(text="按量用量监控")
     if getattr(app, "header_status_pill", None) is not None:
@@ -313,35 +449,96 @@ def render_popup_metered_inner(app: Any, frame: ttk.Frame) -> None:
         state="disabled" if is_refreshing else "normal",
     )
 
-    if sig != getattr(app, "_metered_render_sig", None) or not frame.winfo_children():
+    changed = sig != getattr(app, "_metered_render_sig", None) or not frame.winfo_children()
+    if changed:
         app._metered_render_sig = sig
+        prev_progress: dict[str, float] = getattr(app, "_metered_progress_values", {})
+        next_progress: dict[str, float] = {}
+        existing_cards: dict[str, RoundedPanel] = dict(getattr(app, "_metered_account_cards", {}))
+        can_reconcile = bool(
+            vm.accounts
+            and getattr(app, "_metered_theme_id", None) == id(app.colors)
+            and getattr(app, "_metered_kpi_refs", None)
+            and len(getattr(app, "_metered_kpi_refs", ())) == len(vm.kpis)
+            and getattr(app, "_metered_banner_panel", None) is not None
+            and app._metered_banner_panel.winfo_exists()
+            and getattr(app, "_metered_banner_sig", None) == (
+                vm.proxy_banner,
+                vm.proxy_tone,
+                bool(metered_state and metered_state.proxy_running),
+                metered_state.proxy_port if metered_state else 0,
+                banner_acct_id,
+            )
+            and existing_cards
+        )
         with freeze_widget_redraw(frame):
-            for child in frame.winfo_children():
-                child.destroy()
-            _render_kpi_row(app, frame, vm.kpis)
-            _render_proxy_banner(app, frame, vm, metered_state)
-
-            prev_progress: dict[str, float] = getattr(app, "_metered_progress_values", {})
-            next_progress: dict[str, float] = {}
-            if not vm.accounts:
-                empty_card = RoundedPanel(
-                    frame, radius=14, fill=app.colors["card"],
-                    outline=app.colors["border"], background=app.colors["surface"],
-                    padding=(12, 10),
-                )
-                empty_card.pack(fill="x")
-                ttk.Label(
-                    empty_card.content, text=vm.empty_hint, style="CardMuted.TLabel",
-                    wraplength=app.px(320), justify="left",
-                ).pack(anchor="w")
-                ttk.Button(
-                    empty_card.content, text="前往按量设置…", style="CardPrimary.TButton",
-                    command=lambda: app.open_settings("metered"),
-                ).pack(anchor="w", pady=(app.px(8), 0))
-            else:
+            if can_reconcile:
+                _update_kpi_row(app._metered_kpi_refs, vm.kpis)
+                next_cards: dict[str, RoundedPanel] = {}
+                reordered = False
                 for acct in vm.accounts:
-                    _render_account_card(app, frame, acct, expanded, prev_progress, next_progress)
-            app._metered_progress_values = next_progress
+                    shape = _account_card_shape(app, acct, expanded)
+                    prev_card = existing_cards.get(acct.account_id)
+                    if (
+                        prev_card is not None
+                        and prev_card.winfo_exists()
+                        and getattr(prev_card, "_metered_refs", {}).get("shape") == shape
+                    ):
+                        _update_account_card(app, prev_card, acct, next_progress)
+                        next_cards[acct.account_id] = prev_card
+                    else:
+                        if prev_card is not None and prev_card.winfo_exists():
+                            prev_card.destroy()
+                        next_cards[acct.account_id] = _render_account_card(
+                            app, frame, acct, expanded, prev_progress, next_progress,
+                        )
+                        reordered = True
+                for aid, old_card in existing_cards.items():
+                    if aid not in next_cards and old_card.winfo_exists():
+                        old_card.destroy()
+                        reordered = True
+                if reordered or list(next_cards) != list(existing_cards):
+                    for card in next_cards.values():
+                        card.pack_forget()
+                    for card in next_cards.values():
+                        card.pack(fill="x", pady=(0, app.px(6)))
+                app._metered_account_cards = next_cards
+            else:
+                for child in frame.winfo_children():
+                    child.destroy()
+                app._metered_theme_id = id(app.colors)
+                app._metered_kpi_refs = _render_kpi_row(app, frame, vm.kpis)
+                app._metered_banner_panel = _render_proxy_banner(app, frame, vm, metered_state)
+                app._metered_banner_sig = (
+                    vm.proxy_banner,
+                    vm.proxy_tone,
+                    bool(metered_state and metered_state.proxy_running),
+                    metered_state.proxy_port if metered_state else 0,
+                    banner_acct_id,
+                )
+                next_cards = {}
+                if not vm.accounts:
+                    empty_card = RoundedPanel(
+                        frame, radius=14, fill=app.colors["card"],
+                        outline=app.colors["border"], background=app.colors["surface"],
+                        padding=(12, 10),
+                    )
+                    empty_card.pack(fill="x")
+                    ttk.Label(
+                        empty_card.content, text=vm.empty_hint, style="CardMuted.TLabel",
+                        wraplength=app.px(320), justify="left",
+                    ).pack(anchor="w")
+                    ttk.Button(
+                        empty_card.content, text="前往按量设置…", style="CardPrimary.TButton",
+                        command=lambda: app.open_settings("metered"),
+                    ).pack(anchor="w", pady=(app.px(8), 0))
+                else:
+                    for acct in vm.accounts:
+                        next_cards[acct.account_id] = _render_account_card(
+                            app, frame, acct, expanded, prev_progress, next_progress,
+                        )
+                app._metered_account_cards = next_cards
+        app._metered_progress_values = next_progress
 
     agent_panel = getattr(app, "agent_panel", None)
     if agent_panel is not None and agent_panel.winfo_manager():
@@ -349,3 +546,4 @@ def render_popup_metered_inner(app: Any, frame: ttk.Frame) -> None:
     else:
         frame.pack(fill="x")
     app._render_popup_agents()
+    return changed

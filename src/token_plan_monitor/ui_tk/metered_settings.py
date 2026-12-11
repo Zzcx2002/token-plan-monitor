@@ -6,7 +6,6 @@ import queue
 import threading
 import tkinter as tk
 from collections.abc import Callable
-from dataclasses import replace
 from tkinter import messagebox, ttk
 
 from ..core.models import Credentials, QueryError
@@ -30,6 +29,7 @@ from .metered_settings_cards import build_fx_and_pricing_card, build_pipeline_ca
 from .metered_views import CopyPillButton
 from .tk_select import FluentSelect
 from .tk_widgets import RoundedPanel
+from .win32_effects import flush_view_layout, freeze_widget_redraw
 
 logger = logging.getLogger(__name__)
 
@@ -83,29 +83,31 @@ class MeteredSettingsPanel:
         override_provider: str | None = None,
         creating_new: bool = False,
     ) -> None:
-        for child in self.page_frame.winfo_children():
-            child.destroy()
-        self.entries.clear()
-        self.errors.clear()
-        for key in list(self.dialog.entries):
-            if key.startswith("m_"):
-                self.dialog.entries.pop(key, None)
-        for key in list(self.dialog.errors):
-            if key.startswith("m_"):
-                self.dialog.errors.pop(key, None)
+        with freeze_widget_redraw(self.page_frame):
+            for child in self.page_frame.winfo_children():
+                child.destroy()
+            self.entries.clear()
+            self.errors.clear()
+            for key in list(self.dialog.entries):
+                if key.startswith("m_"):
+                    self.dialog.entries.pop(key, None)
+            for key in list(self.dialog.errors):
+                if key.startswith("m_"):
+                    self.dialog.errors.pop(key, None)
 
-        prefs = self.app.storage.load_metered_preferences()
-        accounts = list(prefs.accounts)
-        current = self._resolve_selection(accounts, selected_id, creating_new)
-        provider = override_provider or (
-            current.provider if current is not None else METERED_PROVIDERS[0].id
-        )
-        self._form_provider = provider
-        spec = get_metered_provider(provider)
+            prefs = self.app.storage.load_metered_preferences()
+            accounts = list(prefs.accounts)
+            current = self._resolve_selection(accounts, selected_id, creating_new)
+            provider = override_provider or (
+                current.provider if current is not None else METERED_PROVIDERS[0].id
+            )
+            self._form_provider = provider
+            spec = get_metered_provider(provider)
 
-        self._build_account_card(prefs, accounts, current, provider, spec)
-        self._build_pipeline_card(prefs)
-        self._build_fx_and_pricing_card(prefs, current, spec)
+            self._build_account_card(prefs, accounts, current, provider, spec)
+            self._build_pipeline_card(prefs)
+            self._build_fx_and_pricing_card(prefs, current, spec)
+            flush_view_layout(self.page_frame)
 
     def _resolve_selection(
         self,
@@ -503,6 +505,11 @@ class MeteredSettingsPanel:
             api_key=self.entries["m_api_key"].get() if "m_api_key" in self.entries else "",
             ak=self.entries["m_ak"].get() if "m_ak" in self.entries else "",
             sk=self.entries["m_sk"].get() if "m_sk" in self.entries else "",
+            allow_unauthenticated_passthrough=(
+                bool(self.passthrough_var.get())
+                if getattr(self, "passthrough_var", None) is not None
+                else False
+            ),
         )
 
     def _collect_account(self) -> tuple[MeteredAccountConfig, str | None, Credentials | None]:
@@ -630,21 +637,6 @@ class MeteredSettingsPanel:
                 reuse_checked=reuse_checked,
             )
             next_prefs, saved_id = save_metered_settings_form(form, storage=self.app.storage)
-            allow_passthrough = (
-                bool(self.passthrough_var.get())
-                if getattr(self, "passthrough_var", None) is not None
-                else False
-            )
-            if saved_id is not None and any(a.account_id == saved_id for a in next_prefs.accounts):
-                next_prefs = replace(
-                    next_prefs,
-                    accounts=tuple(
-                        replace(a, allow_unauthenticated_passthrough=allow_passthrough)
-                        if a.account_id == saved_id else a
-                        for a in next_prefs.accounts
-                    ),
-                )
-                self.app.storage.save_metered_preferences(next_prefs)
             self.app.metered_monitor.update_preferences(next_prefs, force_refresh=True)
             self.build(selected_id=saved_id)
             self.dialog.show_form_message("按量配置已保存", "ok")

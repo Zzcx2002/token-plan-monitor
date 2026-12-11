@@ -67,9 +67,11 @@ class _NotificationDelegate(A.NSObject):
     def userNotificationCenter_didReceiveNotificationResponse_withCompletionHandler_(
         self, center, response, handler
     ):
-        if self._owner.on_response is not None:
-            self._owner.on_response()
-        self._owner._click_on_main_thread()
+        owner = getattr(self, "_owner", None)
+        if owner is not None:
+            if owner.on_response is not None:
+                owner.on_response()
+            owner._click_on_main_thread()
         handler()
 
     def userNotificationCenter_willPresentNotification_withCompletionHandler_(
@@ -77,13 +79,16 @@ class _NotificationDelegate(A.NSObject):
     ):
         import UserNotifications as UN
 
-        if self._owner.on_present is not None:
-            self._owner.on_present()
+        owner = getattr(self, "_owner", None)
+        if owner is not None and owner.on_present is not None:
+            owner.on_present()
         handler(UN.UNNotificationPresentationOptionBanner | UN.UNNotificationPresentationOptionSound)
 
     # NSUserNotificationCenterDelegate (legacy fallback)
     def userNotificationCenter_didActivateNotification_(self, center, notification):
-        self._owner._click_on_main_thread()
+        owner = getattr(self, "_owner", None)
+        if owner is not None:
+            owner._click_on_main_thread()
 
 
 class MacNotifier:
@@ -158,9 +163,15 @@ class MacNotifier:
     def _set_status(self, new_status: str) -> None:
         old_status = self._status
         self._status = new_status
-        if new_status != old_status and self.on_status_change is not None:
+        if (
+            new_status != old_status
+            and self.on_status_change is not None
+            and not getattr(self, "_closed", False)
+        ):
             callback = self.on_status_change
-            F.NSOperationQueue.mainQueue().addOperationWithBlock_(lambda: callback(new_status))
+            F.NSOperationQueue.mainQueue().addOperationWithBlock_(
+                lambda: None if getattr(self, "_closed", False) else callback(new_status)
+            )
 
     def _refresh_status(self) -> None:
         if self._center is None:
@@ -211,9 +222,30 @@ class MacNotifier:
             logger.exception("Could not request notification authorization")
 
     def _click_on_main_thread(self) -> None:
-        if self.on_click is None:
+        if self.on_click is None or getattr(self, "_closed", False):
             return
-        F.NSOperationQueue.mainQueue().addOperationWithBlock_(self.on_click)
+        callback = self.on_click
+        F.NSOperationQueue.mainQueue().addOperationWithBlock_(
+            lambda: None if getattr(self, "_closed", False) else callback()
+        )
+
+    def close(self) -> None:
+        """Break delegate retain cycle and suppress queued main-queue callbacks."""
+        self._closed = True
+        self.on_click = None
+        self.on_status_change = None
+        delegate = getattr(self, "_delegate", None)
+        if delegate is not None:
+            delegate._owner = None
+        for center in (self._center, self._legacy_center):
+            if center is not None:
+                set_delegate = getattr(center, "setDelegate_", None)
+                if callable(set_delegate):
+                    try:
+                        set_delegate(None)
+                    except Exception:
+                        pass
+        self._delegate = None
 
     def _enqueue_pending(self, event: AlertEvent | AgentNotificationEvent) -> None:
         key = self._event_dedupe_key(event)

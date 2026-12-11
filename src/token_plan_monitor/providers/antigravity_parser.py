@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import re
 from datetime import datetime
 from typing import Any
 
@@ -57,9 +58,12 @@ def _is_tighter(
     return candidate[1] < current[1]
 
 
+_OPENAI_O_SERIES_RE = re.compile(r"(?:^|[^a-z0-9])o[34](?:$|[^a-z0-9])")
+
+
 def _classify_model_group(name: str) -> str:
     lower = name.lower()
-    if any(k in lower for k in ("claude", "sonnet", "opus", "haiku", "gpt", "o3", "o4")):
+    if any(k in lower for k in ("claude", "sonnet", "opus", "haiku", "gpt")) or _OPENAI_O_SERIES_RE.search(lower):
         return "claude_gpt"
     if "flash" in lower or "lite" in lower:
         return "gemini_flash"

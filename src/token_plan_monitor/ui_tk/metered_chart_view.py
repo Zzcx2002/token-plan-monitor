@@ -15,9 +15,9 @@ from ..metered.chart import (
     TokenStackBarGeometry,
 )
 from . import motion as motion_tk
+from .overlay_utils import HoverTooltip
 from .tk_surfaces import cached_font_families
-from .win32_display import dpi_scale, work_area_for_point
-from .win32_effects import apply_window_effects, hide_from_taskbar, set_rounded_region
+from .win32_display import dpi_scale
 
 
 class MeteredChartCanvas(tk.Canvas):
@@ -34,9 +34,10 @@ class MeteredChartCanvas(tk.Canvas):
         self.geometry: MeteredChartGeometry | None = None
         self._gutter = round(Y_AXIS_WIDTH * self.scale)
         self._x_scale = 1.0
+        self._hover_tip = HoverTooltip(self)
         self._tooltip: tk.Toplevel | None = None
-        self._tooltip_holder: tk.Frame | None = None
         self._tooltip_labels: list[tk.Label] = []
+        self._hovered_item_key: Any = None
         self._crosshair_item: int | None = None
         self._crosshair_visible = False
         self._bar_targets: list[tuple[int, float, float, float, float]] = []
@@ -289,28 +290,39 @@ class MeteredChartCanvas(tk.Canvas):
         xs = self._x_scale
         lines: tuple[str, ...] | None = None
         hit_x: float | None = None
+        hover_key: Any = None
         if geom.metric_key == "cost" and geom.cost_bars:
-            bar = min(geom.cost_bars, key=lambda b: abs((b.x + b.width / 2) * xs - local_x))
+            idx, bar = min(enumerate(geom.cost_bars), key=lambda item: abs((item[1].x + item[1].width / 2) * xs - local_x))
             center_x = (bar.x + bar.width / 2) * xs
             if abs(center_x - local_x) <= max(18.0, bar.width * xs):
                 lines = bar.tooltip_lines
                 hit_x = self._gutter + center_x
+                hover_key = ("cost", idx)
         elif geom.metric_key == "tokens" and geom.token_bars:
-            bar = min(geom.token_bars, key=lambda b: abs((b.x + b.width / 2) * xs - local_x))
+            idx, bar = min(enumerate(geom.token_bars), key=lambda item: abs((item[1].x + item[1].width / 2) * xs - local_x))
             center_x = (bar.x + bar.width / 2) * xs
             if abs(center_x - local_x) <= max(18.0, bar.width * xs):
                 lines = bar.tooltip_lines
                 hit_x = self._gutter + center_x
+                hover_key = ("tokens", idx)
         elif geom.metric_key == "cache_rate" and geom.rate_points:
-            pt = min(geom.rate_points, key=lambda p: abs(p.x * xs - local_x))
+            idx, pt = min(enumerate(geom.rate_points), key=lambda item: abs(item[1].x * xs - local_x))
             pt_x = pt.x * xs
             if abs(pt_x - local_x) <= 22.0 * self.scale:
                 lines = pt.tooltip_lines
                 hit_x = self._gutter + pt_x
+                hover_key = ("cache_rate", idx)
 
         if not lines or hit_x is None:
             self.hide_tooltip()
             return
+        if (
+            hover_key == self._hovered_item_key
+            and self._tooltip is not None
+            and self._tooltip.winfo_exists()
+        ):
+            return
+        self._hovered_item_key = hover_key
         if self._crosshair_item is not None:
             if not self._crosshair_visible:
                 self._crosshair_visible = True
@@ -321,83 +333,30 @@ class MeteredChartCanvas(tk.Canvas):
         self._show_tooltip(event.x_root, event.y_root, lines)
 
     def _show_tooltip(self, rx: int, ry: int, lines: tuple[str, ...]) -> None:
-        c, s = self.colors, self.scale
-        border = c.get("border_subtle", c["border"])
-        try:
-            newly_created = self._tooltip is None or not self._tooltip.winfo_exists()
-        except tk.TclError:
-            newly_created = True
-        if newly_created:
-            win = tk.Toplevel(self)
-            win.withdraw()
-            win.overrideredirect(True)
-            hide_from_taskbar(win)
-            win.attributes("-topmost", True)
-            win.configure(background=c["card"])
-            holder = tk.Frame(
-                win, bg=c["card"], padx=round(8 * s), pady=round(5 * s),
-                highlightthickness=1, highlightbackground=border, highlightcolor=border,
-            )
-            holder.pack(fill="both", expand=True)
-            self._tooltip = win
-            self._tooltip_holder = holder
-            self._tooltip_labels = []
-        tip = self._tooltip
-        assert tip is not None and self._tooltip_holder is not None
-        tip.configure(background=c["card"])
-        self._tooltip_holder.configure(bg=c["card"], highlightbackground=border, highlightcolor=border)
-        while len(self._tooltip_labels) < len(lines):
-            idx = len(self._tooltip_labels)
-            lbl = tk.Label(
-                self._tooltip_holder,
-                font=self._tip_header_font if idx == 0 else self._tip_detail_font,
-                bg=c["card"],
-                fg=c["text"] if idx == 0 else c["muted"],
-                padx=round(2 * s),
-                pady=round(1 * s),
-                justify="left",
-                anchor="w",
-            )
-            lbl.pack(anchor="w")
-            self._tooltip_labels.append(lbl)
-        for idx, lbl in enumerate(self._tooltip_labels):
-            if idx < len(lines):
-                lbl.configure(
-                    text=lines[idx],
-                    font=self._tip_header_font if idx == 0 else self._tip_detail_font,
-                    bg=c["card"],
-                    fg=c["text"] if idx == 0 else c["muted"],
-                )
-                if not lbl.winfo_manager():
-                    lbl.pack(anchor="w")
-            else:
-                lbl.pack_forget()
-        tip.update_idletasks()
-        tw = tip.winfo_reqwidth()
-        th = tip.winfo_reqheight()
-        (left, top, right, bottom), _ = work_area_for_point(self, rx, ry)
-        margin = round(8 * s)
-        x = rx + round(12 * s)
-        if x + tw > right - margin:
-            x = max(left + margin, rx - tw - round(12 * s))
-        x = max(left + margin, min(right - tw - margin, x))
-        y = max(top + margin, min(bottom - th - margin, ry - th - round(10 * s)))
-        tip.geometry(f"+{int(x)}+{int(y)}")
-        if newly_created:
-            if not motion_tk.prefers_reduced_motion():
-                try:
-                    tip.attributes("-alpha", 0.0)
-                except tk.TclError:
-                    pass
-            tip.deiconify()
-            apply_window_effects(tip, c["surface"], glass=False)
-            set_rounded_region(tip, round(8 * s), width=tw, height=th)
-            motion_tk.fade_in_overlay(tip, duration_ms=90)
-        else:
-            tip.deiconify()
-            set_rounded_region(tip, round(8 * s), width=tw, height=th)
+        s = self.scale
+        self._tooltip = self._hover_tip.show(
+            lines,
+            colors=self.colors,
+            scale=s,
+            header_font=self._tip_header_font,
+            detail_font=self._tip_detail_font,
+            anchor_x=rx,
+            anchor_y=ry,
+            holder_padx=round(8 * s),
+            holder_pady=round(5 * s),
+            label_padx=round(2 * s),
+            label_pady=round(1 * s),
+            margin=round(8 * s),
+            offset_x=round(12 * s),
+            offset_y=round(10 * s),
+            rounded_radius=8,
+            fade_ms=90,
+            use_effects=True,
+        )
+        self._tooltip_labels = self._hover_tip.labels
 
     def hide_tooltip(self) -> None:
+        self._hovered_item_key = None
         self._crosshair_anim.stop()
         self._crosshair_visible = False
         if self._crosshair_item is not None:
@@ -406,12 +365,6 @@ class MeteredChartCanvas(tk.Canvas):
                     self.itemconfigure(self._crosshair_item, state="hidden")
             except tk.TclError:
                 pass
-        if self._tooltip is not None:
-            motion_tk.cancel_window_fade(self._tooltip)
-            try:
-                self._tooltip.destroy()
-            except tk.TclError:
-                pass
-            self._tooltip = None
-            self._tooltip_holder = None
-            self._tooltip_labels.clear()
+        self._hover_tip.hide()
+        self._tooltip = None
+        self._tooltip_labels = []

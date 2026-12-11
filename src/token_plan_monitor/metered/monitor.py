@@ -42,6 +42,7 @@ from .proxy import MeteredLocalProxy
 from .reconciler import deduplicate_events
 from .state_builder import compute_rebuilt_state, poll_account_client, resolve_account_secrets
 from .state_builder import merge_official_bills as _merge_official_bills
+from .storage import event_rank
 
 logger = logging.getLogger(__name__)
 
@@ -53,10 +54,6 @@ CN_BILLING_PROVIDERS = frozenset((
     METERED_PROVIDER_XIAOMI_MIMO,
 ))
 TRANSIENT_ERROR_CATEGORIES = frozenset(("network", "rate_limit", "provider", "transient_provider"))
-
-
-def _event_rank(ev: MeteredLedgerEvent) -> tuple[int, int, int]:
-    return (1 if ev.source == "local_proxy" else 0, ev.usage.output_tokens, ev.usage.total_tokens)
 
 
 class MeteredMonitor:
@@ -101,8 +98,10 @@ class MeteredMonitor:
         self._last_sync: dict[str, datetime] = {}
         self._next_poll: dict[str, float] = {}
         self._pending_accounts: set[str] = set()
+        self._full_bill_refresh_accounts: set[str] = set()
         self._refreshing_accounts: set[str] = set()
         self._next_log_poll: float = 0.0
+        self._next_maintenance_at: float = 0.0
         self._dirty_reconcile = False
         self._dirty_deadline: float | None = None
         self._revision = 0
@@ -148,7 +147,7 @@ class MeteredMonitor:
                 logger.warning("Could not read metered events cache: %s", exc.message)
                 self._events = []
             self._known_event_ids = {e.event_id for e in self._events}
-            self._known_ranks = {e.event_id: _event_rank(e) for e in self._events}
+            self._known_ranks = {e.event_id: event_rank(e) for e in self._events}
             self._mutation_gen += 1
 
             for acct in self._prefs.accounts:
@@ -200,10 +199,12 @@ class MeteredMonitor:
                 return
             if account_id is not None:
                 self._pending_accounts.add(account_id)
+                self._full_bill_refresh_accounts.add(account_id)
             else:
                 for acct in self._prefs.accounts:
                     if acct.enabled:
                         self._pending_accounts.add(acct.account_id)
+                        self._full_bill_refresh_accounts.add(acct.account_id)
             self._wake.set()
 
     def refresh_if_due(self) -> None:
@@ -246,7 +247,7 @@ class MeteredMonitor:
             if removed_ids:
                 self._events = [e for e in self._events if e.account_id not in removed_ids]
                 self._known_event_ids = {e.event_id for e in self._events}
-                self._known_ranks = {e.event_id: _event_rank(e) for e in self._events}
+                self._known_ranks = {e.event_id: event_rank(e) for e in self._events}
 
             self._prefs = prefs
             self._mutation_gen += 1
@@ -368,7 +369,7 @@ class MeteredMonitor:
         except Exception:
             logger.exception("Failed persisting metered event")
         with self._lock:
-            rank = _event_rank(event)
+            rank = event_rank(event)
             prev_rank = self._known_ranks.get(event.event_id)
             if prev_rank is None or rank > prev_rank:
                 self._known_event_ids.add(event.event_id)
@@ -393,6 +394,10 @@ class MeteredMonitor:
                     self._poll_due_accounts()
                     self._poll_local_logs()
                     self._flush_dirty_reconcile()
+                    now_mono = time.monotonic()
+                    if now_mono >= self._next_maintenance_at:
+                        self._next_maintenance_at = now_mono + 300.0
+                        self.storage.maintain_metered_events(self.clock())
                 except Exception:
                     logger.exception("Metered monitor loop iteration failed")
                     self._stop.wait(0.5)
@@ -438,14 +443,27 @@ class MeteredMonitor:
         billing_tz = CN_BILLING_TZ if acct.provider in CN_BILLING_PROVIDERS else None
         billing_today = (now_dt.astimezone(billing_tz) if billing_tz else now_dt.astimezone()).date()
         month_start = date(billing_today.year, billing_today.month, 1)
-        start_d = month_start
-        if billing_today.day <= 3:
-            yesterday_str = (billing_today - timedelta(days=1)).isoformat()
-            prev_month_end_str = (month_start - timedelta(days=1)).isoformat()
-            with self._lock:
-                existing_dates = {b.date for b in self._bills.get(acct.account_id, ())}
-            if yesterday_str not in existing_dates or prev_month_end_str not in existing_dates:
-                start_d = billing_today - timedelta(days=7)
+        with self._lock:
+            is_manual_full = acct.account_id in self._full_bill_refresh_accounts
+            self._full_bill_refresh_accounts.discard(acct.account_id)
+            has_cached_bills = bool(self._bills.get(acct.account_id))
+            last_sync_dt = self._last_sync.get(acct.account_id)
+            existing_dates = {b.date for b in self._bills.get(acct.account_id, ())}
+        if is_manual_full or last_sync_dt is None or not has_cached_bills:
+            start_d = month_start
+            if billing_today.day <= 3:
+                yesterday_str = (billing_today - timedelta(days=1)).isoformat()
+                prev_month_end_str = (month_start - timedelta(days=1)).isoformat()
+                if yesterday_str not in existing_dates or prev_month_end_str not in existing_dates:
+                    start_d = billing_today - timedelta(days=7)
+        else:
+            last_sync_date = (
+                last_sync_dt.astimezone(billing_tz) if billing_tz else last_sync_dt.astimezone()
+            ).date()
+            start_d = max(
+                month_start,
+                min(billing_today - timedelta(days=2), last_sync_date - timedelta(days=1)),
+            )
 
         with self._lock:
             self._refreshing_accounts.add(acct.account_id)
@@ -540,21 +558,26 @@ class MeteredMonitor:
         if not new_events:
             return
 
+        deduped_batch: dict[str, MeteredLedgerEvent] = {}
+        for ev in new_events:
+            prev_ev = deduped_batch.get(ev.event_id)
+            if prev_ev is None or event_rank(ev) > event_rank(prev_ev):
+                deduped_batch[ev.event_id] = ev
+
         with self._lock:
             unseen: list[MeteredLedgerEvent] = []
-            for ev in new_events:
-                rank = _event_rank(ev)
+            for ev in deduped_batch.values():
+                rank = event_rank(ev)
                 prev_rank = self._known_ranks.get(ev.event_id)
                 if prev_rank is None or rank > prev_rank:
                     self._known_ranks[ev.event_id] = rank
                     unseen.append(ev)
         if not unseen:
             return
-        for ev in unseen:
-            try:
-                self.storage.append_metered_event(ev)
-            except Exception:
-                logger.exception("Failed persisting log-reader event")
+        try:
+            self.storage.append_metered_events_batch(unseen)
+        except Exception:
+            logger.exception("Failed persisting log-reader events batch")
         with self._lock:
             for ev in unseen:
                 self._events.append(ev)
@@ -605,7 +628,7 @@ class MeteredMonitor:
     ) -> None:
         self._events = list(deduped)
         self._known_event_ids = {e.event_id for e in deduped}
-        self._known_ranks = {e.event_id: _event_rank(e) for e in deduped}
+        self._known_ranks = {e.event_id: event_rank(e) for e in deduped}
         self._revision = next_rev
         self._state = new_state
         self._armed_alerts = next_armed
@@ -632,7 +655,7 @@ class MeteredMonitor:
         )
 
     def _rebuild_state(self, *, evaluate_alerts: bool) -> list[MeteredAlertEvent]:
-        for _attempt in range(2):
+        for _attempt in range(4):
             with self._lock:
                 snap = self._snapshot_rebuild_inputs_locked()
             deduped, new_state, alerts, next_armed, next_cd = self._run_rebuild(
@@ -645,14 +668,10 @@ class MeteredMonitor:
                     )
                     return alerts
         with self._lock:
-            snap = self._snapshot_rebuild_inputs_locked()
-            deduped, new_state, alerts, next_armed, next_cd = self._run_rebuild(
-                snap, evaluate_alerts=evaluate_alerts
-            )
-            self._apply_rebuilt_state_locked(
-                deduped, new_state, next_armed, next_cd, snap["next_rev"]
-            )
-            return alerts
+            self._dirty_reconcile = True
+            self._dirty_deadline = time.monotonic()
+        self._wake.set()
+        return []
 
     def _publish(self) -> None:
         with self._publish_lock:

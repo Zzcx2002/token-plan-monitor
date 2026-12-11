@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ctypes
 import tkinter as tk
+from contextlib import suppress
 from ctypes import wintypes as wt
 from typing import Any
 
@@ -46,9 +47,77 @@ class MONITORINFO(ctypes.Structure):
 
 MONITORINFOF_PRIMARY = 1
 _MONITORINFO = MONITORINFO
-_WORK_AREA_USER: Any = None
-_POINT_WORK_AREA_USER: Any = None
 _DLL_CACHE: dict[str, Any] = {}
+_POINT_WORK_AREA_USER: Any = None
+
+
+def _set_sig(dll: Any, attr: str, argtypes: list[Any], restype: Any) -> None:
+    fn = getattr(dll, attr, None)
+    if fn is not None:
+        with suppress(AttributeError, TypeError):
+            fn.argtypes = argtypes
+            fn.restype = restype
+
+
+def _configure_win32_dll(name: str, dll: Any) -> Any:
+    """Initialize Win32 DLL argtypes/restype once per DLL object."""
+    if dll is None or getattr(dll, "_tpm_win32_configured", None) is True:
+        return dll
+    if name == "user32":
+        _set_sig(dll, "GetAncestor", [ctypes.c_void_p, ctypes.c_uint], ctypes.c_void_p)
+        _set_sig(dll, "MonitorFromWindow", [ctypes.c_void_p, wt.DWORD], ctypes.c_void_p)
+        _set_sig(dll, "MonitorFromPoint", [wt.POINT, wt.DWORD], ctypes.c_void_p)
+        _set_sig(dll, "GetMonitorInfoW", [ctypes.c_void_p, ctypes.c_void_p], wt.BOOL)
+        _set_sig(dll, "GetDpiForWindow", [wt.HWND], wt.UINT)
+        _set_sig(dll, "SetWindowRgn", [wt.HWND, wt.HANDLE, wt.BOOL], ctypes.c_int)
+        _set_sig(dll, "GetWindowLongPtrW", [wt.HWND, ctypes.c_int], ctypes.c_ssize_t)
+        _set_sig(dll, "SetWindowLongPtrW", [wt.HWND, ctypes.c_int, ctypes.c_ssize_t], ctypes.c_ssize_t)
+        _set_sig(dll, "GetClassLongPtrW", [ctypes.c_void_p, ctypes.c_int], ctypes.c_size_t)
+        _set_sig(dll, "SetClassLongPtrW", [ctypes.c_void_p, ctypes.c_int, ctypes.c_size_t], ctypes.c_size_t)
+        _set_sig(
+            dll,
+            "SetWindowPos",
+            [wt.HWND, wt.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.UINT],
+            wt.BOOL,
+        )
+        _set_sig(dll, "SetWindowCompositionAttribute", [ctypes.c_void_p, ctypes.c_void_p], ctypes.c_int)
+        _set_sig(dll, "SendMessageW", [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM], ctypes.c_ssize_t)
+        _set_sig(dll, "PostMessageW", [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM], wt.BOOL)
+        _set_sig(dll, "CallWindowProcW", [ctypes.c_void_p, wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM], ctypes.c_ssize_t)
+        _set_sig(dll, "DefWindowProcW", [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM], ctypes.c_ssize_t)
+        _set_sig(dll, "ReleaseCapture", [], wt.BOOL)
+        _set_sig(dll, "GetDC", [wt.HWND], wt.HDC)
+        _set_sig(dll, "ReleaseDC", [wt.HWND, wt.HDC], ctypes.c_int)
+        _set_sig(dll, "GetWindowRect", [wt.HWND, ctypes.POINTER(wt.RECT)], wt.BOOL)
+        _set_sig(dll, "GetClientRect", [wt.HWND, ctypes.POINTER(wt.RECT)], wt.BOOL)
+        _set_sig(dll, "FillRect", [wt.HDC, ctypes.POINTER(wt.RECT), wt.HBRUSH], ctypes.c_int)
+        _set_sig(dll, "IsZoomed", [wt.HWND], wt.BOOL)
+        _set_sig(dll, "IsIconic", [wt.HWND], wt.BOOL)
+        _set_sig(dll, "ShowWindow", [wt.HWND, ctypes.c_int], wt.BOOL)
+        _set_sig(dll, "RedrawWindow", [wt.HWND, ctypes.c_void_p, wt.HANDLE, wt.UINT], wt.BOOL)
+        _set_sig(dll, "GetForegroundWindow", [], ctypes.c_void_p)
+        _set_sig(dll, "GetAsyncKeyState", [ctypes.c_int], ctypes.c_short)
+        _set_sig(dll, "GetCursorPos", [ctypes.POINTER(wt.POINT)], wt.BOOL)
+        _set_sig(dll, "SetForegroundWindow", [ctypes.c_void_p], wt.BOOL)
+    elif name == "gdi32":
+        _set_sig(dll, "CreateRoundRectRgn", [ctypes.c_int] * 6, wt.HANDLE)
+        _set_sig(dll, "CreateSolidBrush", [wt.DWORD], wt.HBRUSH)
+        _set_sig(dll, "DeleteObject", [wt.HANDLE], wt.BOOL)
+    elif name == "dwmapi":
+        _set_sig(
+            dll,
+            "DwmSetWindowAttribute",
+            [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32],
+            ctypes.c_long,
+        )
+        _set_sig(dll, "DwmExtendFrameIntoClientArea", [ctypes.c_void_p, ctypes.c_void_p], ctypes.c_long)
+    elif name == "comctl32":
+        _set_sig(dll, "SetWindowSubclass", [wt.HWND, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t], wt.BOOL)
+        _set_sig(dll, "DefSubclassProc", [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM], ctypes.c_ssize_t)
+        _set_sig(dll, "RemoveWindowSubclass", [wt.HWND, ctypes.c_void_p, ctypes.c_size_t], wt.BOOL)
+    with suppress(AttributeError, TypeError):
+        dll._tpm_win32_configured = True
+    return dll
 
 
 def load_win32_dll(name: str) -> Any:
@@ -56,7 +125,7 @@ def load_win32_dll(name: str) -> Any:
     windll = getattr(ctypes, "windll", None)
     loader = getattr(ctypes, "LibraryLoader", None)
     if windll is not None and (loader is None or not isinstance(windll, loader)):
-        return getattr(windll, name, None)
+        return _configure_win32_dll(name, getattr(windll, name, None))
     if name in _DLL_CACHE:
         return _DLL_CACHE[name]
     windll_cls = getattr(ctypes, "WinDLL", None)
@@ -66,21 +135,39 @@ def load_win32_dll(name: str) -> Any:
         dll = windll_cls(name, use_last_error=True)
     except OSError:
         return None
+    _configure_win32_dll(name, dll)
     _DLL_CACHE[name] = dll
     return dll
 
 
 def native_handle(window: tk.Misc) -> int:
     """Tk exposes the client HWND; DWM needs its outer top-level wrapper."""
+    try:
+        wid = window.winfo_id()
+    except (AttributeError, tk.TclError):
+        return 0
+    if not isinstance(wid, int) or wid <= 0:
+        return 0
     user32 = load_win32_dll("user32")
     if user32 is None:
-        return int(window.winfo_id())
-    user32.GetAncestor.argtypes = [ctypes.c_void_p, ctypes.c_uint]
-    user32.GetAncestor.restype = ctypes.c_void_p
-    return user32.GetAncestor(window.winfo_id(), 2) or window.winfo_id()
+        return wid
+    try:
+        return int(user32.GetAncestor(wid, 2) or wid)
+    except (AttributeError, OSError, ctypes.ArgumentError, TypeError, ValueError):
+        return wid
 
 
 def dpi_scale(widget: tk.Misc) -> float:
+    """Return per-window DPI scale via GetDpiForWindow when available, else Tk scaling."""
+    with suppress(AttributeError, OSError, tk.TclError, TypeError, ValueError):
+        hwnd = native_handle(widget)
+        if hwnd:
+            user32 = load_win32_dll("user32")
+            get_dpi = getattr(user32, "GetDpiForWindow", None) if user32 is not None else None
+            if get_dpi is not None:
+                dpi = int(get_dpi(hwnd) or 0)
+                if dpi > 0:
+                    return max(0.75, dpi / 96.0)
     return max(0.75, float(widget.tk.call("tk", "scaling")) / (96 / 72))
 
 
@@ -94,19 +181,12 @@ def hide_from_taskbar(window: tk.Toplevel) -> None:
 
 def work_area_for_hwnd(hwnd: int) -> tuple[int, int, int, int] | None:
     """Return monitor work area for a native HWND without calling into Tcl."""
-    global _WORK_AREA_USER
     if not hwnd:
         return None
     try:
         user = load_win32_dll("user32")
         if user is None:
             return None
-        if user is not _WORK_AREA_USER:
-            user.MonitorFromWindow.argtypes = [ctypes.c_void_p, wt.DWORD]
-            user.MonitorFromWindow.restype = ctypes.c_void_p
-            user.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-            user.GetMonitorInfoW.restype = wt.BOOL
-            _WORK_AREA_USER = user
         monitor = user.MonitorFromWindow(hwnd, 2)
         info = MONITORINFO()
         info.cbSize = ctypes.sizeof(info)
@@ -121,17 +201,10 @@ def work_area_for_hwnd(hwnd: int) -> tuple[int, int, int, int] | None:
 
 def monitor_info_for_point(x: int, y: int) -> tuple[tuple[int, int, int, int], bool] | None:
     """Return ``((left, top, right, bottom), is_primary)`` via MonitorFromPoint."""
-    global _POINT_WORK_AREA_USER
     try:
-        user = load_win32_dll("user32")
+        user = _POINT_WORK_AREA_USER if _POINT_WORK_AREA_USER is not None else load_win32_dll("user32")
         if user is None:
             return None
-        if user is not _POINT_WORK_AREA_USER:
-            user.MonitorFromPoint.argtypes = [wt.POINT, wt.DWORD]
-            user.MonitorFromPoint.restype = ctypes.c_void_p
-            user.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-            user.GetMonitorInfoW.restype = wt.BOOL
-            _POINT_WORK_AREA_USER = user
         monitor = user.MonitorFromPoint(wt.POINT(int(x), int(y)), 2)
         info = MONITORINFO()
         info.cbSize = ctypes.sizeof(info)

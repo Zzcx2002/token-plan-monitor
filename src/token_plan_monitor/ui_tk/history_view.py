@@ -29,7 +29,6 @@ from ..core.history_chart import (
     build_chart,
 )
 from ..core.models import MonitorViewState
-from .tk_select import FluentSelect
 from ..core.presentation import (
     HISTORY_RANGE_LABELS,
     HISTORY_WINDOW_TITLE,
@@ -42,10 +41,12 @@ from ..metered.models import MeteredViewState
 from ..providers import get_provider
 from . import motion as motion_tk
 from .history_chart_view import HistoryChart
+from .history_export import add_history_export_buttons, bind_history_shortcuts
 from .history_metered import build_metered_table, rebuild_metered_document, render_metered_filters
 from .metered_views import MeteredChartCanvas, SegmentedPill
 from .popup_plans import handle_history_plan_account_select, resolve_history_plan_state, sync_history_plan_filters
 from .tk_containers import ScrollableBody, SegmentedBar
+from .tk_select import FluentSelect
 from .tk_widgets import RoundedPanel
 from .win32_display import dpi_scale, window_work_area
 from .win32_effects import (
@@ -159,6 +160,7 @@ class HistoryWindow:
             window.protocol("WM_DELETE_WINDOW", self.close)
             window.bind("<Escape>", lambda event: self.close())
             window.bind("<Return>", self._activate_shortcut)
+            bind_history_shortcuts(self, window)
             parent = window
 
         self.header = ttk.Frame(parent)
@@ -257,6 +259,7 @@ class HistoryWindow:
             self.footer, text="", style="Secondary.TButton",
             command=self._assign_legacy_region,
         )
+        add_history_export_buttons(self, self.footer)
         self.refresh_button = ttk.Button(
             self.footer, text="立即刷新", style="Primary.TButton",
             command=app._quota_action,
@@ -377,7 +380,12 @@ class HistoryWindow:
         if plot_width != self._last_plot_width:
             if self._resize_after is not None:
                 self.window.after_cancel(self._resize_after)
-            self._resize_after = self.window.after(80, self._rebuild_document)
+            self._resize_after = self.window.after(80, self._resize_charts_in_place)
+
+    def _resize_charts_in_place(self) -> None:
+        self._resize_after = None
+        from .history_table import resize_history_charts_in_place
+        resize_history_charts_in_place(self)
 
     def _on_range_selected(self, key: str) -> None:
         if self.range_var is not None and self.range_var.get() != key:
@@ -434,6 +442,7 @@ class HistoryWindow:
 
     def render_metered(self, state: MeteredViewState) -> None:
         self.metered_state = state
+        self.chart_end = datetime.now(UTC)
         if self.mode_pill is not None and self.window is not None and self.window.winfo_exists():
             if state.accounts or self.view_mode == "metered":
                 if not self.mode_pill.winfo_manager():
@@ -447,6 +456,7 @@ class HistoryWindow:
         if not self._laid_out or self.window is None:
             return
         if self.view_mode == "metered":
+            self.chart_end = datetime.now(UTC)
             self.render_metered_filters()
             self._rebuild_document()
         else:
@@ -535,14 +545,16 @@ class HistoryWindow:
         metered_state = self.metered_state
         theme = getattr(self.app, "theme", None)
         theme_name = getattr(theme, "name", "")
-        history_tail = state.history[-1].queried_at if state.history else None
+        tail_entry = state.history[-1] if state.history else None
+        history_tail = (tail_entry.queried_at, tail_entry.plan_type, tail_entry.windows) if tail_entry else None
+        snap_plan = state.snapshot.plan_type if state.snapshot is not None else None
         metered_sig = (
             getattr(metered_state, "revision", None),
             len(getattr(metered_state, "accounts", ())),
             len(getattr(metered_state, "daily_buckets", ())),
             len(getattr(metered_state, "events", ())),
             bool(getattr(metered_state, "is_refreshing", False)),
-            getattr(metered_state, "error", None),
+            getattr(metered_state, "proxy_error", None),
             self.metered_currency,
         )
         return (
@@ -553,6 +565,7 @@ class HistoryWindow:
             state.revision,
             state.status,
             state.error,
+            snap_plan,
             history_tail,
             len(state.history),
             state.alert_threshold_percent,

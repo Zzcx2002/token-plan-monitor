@@ -20,6 +20,7 @@ class StandaloneBundle(py2app):
         return recipes
 
 setup(
+    name="TokenPlanMonitor",
     cmdclass={"py2app": StandaloneBundle},
     app=["scripts/macos_launcher.py"],
     options={"py2app": {
@@ -58,6 +59,7 @@ setup(
                      "setuptools", "pkg_resources", "_distutils_hack", "test"],
         "plist": {
             "CFBundleName": "TokenPlanMonitor",
+            "CFBundleExecutable": "TokenPlanMonitor",
             "CFBundleDisplayName": "Token Plan 用量监控",
             "CFBundleIdentifier": "com.zzcx2002.tokenplanmonitor",
             # Same source as the dmg name (scripts/build_macos.py) and

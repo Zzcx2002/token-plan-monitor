@@ -265,14 +265,29 @@ class ClaudePanel:
             url_entry.delete(0, "end")
             url_entry.insert(0, url)
         msg = f"已填入按量代理路由：{acct.config.label}"
+        tone = "ok"
         key_entry = self.entries.get("api_key")
-        if acct.config.proxy_inject_key and key_entry is not None and hasattr(self.app, "metered_monitor"):
-            token = self.app.metered_monitor.get_proxy_token()
-            if token:
+        has_entered_key = bool(key_entry is not None and key_entry.get().strip())
+        has_stored_key = bool(self.app.stored_inference_key(self.dialog.claude_provider))
+        if acct.config.proxy_inject_key:
+            token = self.app.metered_monitor.get_proxy_token() if hasattr(self.app, "metered_monitor") else None
+            if token and key_entry is not None:
                 key_entry.delete(0, "end")
                 key_entry.insert(0, token)
                 msg += "（已填入本地代理令牌）"
-        self.dialog._claude_feedback(msg, "ok")
+            elif not token:
+                msg = f"{msg}；本地代理令牌尚未就绪，直接请求可能返回 401"
+                tone = "warning"
+        elif acct.config.allow_unauthenticated_passthrough:
+            if not has_entered_key and not has_stored_key:
+                msg = f"{msg}；该账号已关闭密钥注入，请填写上游 API Key（否则将返回 401）"
+                tone = "warning"
+            else:
+                msg += "（透传模式）"
+        else:
+            msg = f"{msg}；该账号未开启密钥注入且未允许无鉴权透传，未携带有效密钥将返回 401"
+            tone = "warning"
+        self.dialog._claude_feedback(msg, tone)
 
     def _entry(
         self, row: int, key: str, label: str, value: str, *, secret: bool = False

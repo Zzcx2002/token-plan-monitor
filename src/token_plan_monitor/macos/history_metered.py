@@ -118,9 +118,10 @@ class HistoryMeteredMixin:
         self.history_context.setStringValue_(
             f"本月累计 {month_val} · {format_tokens(self.metered_state.total_tokens_month)} tokens"
         )
-        self.history_refresh_button.setTitle_("立即刷新")
+        refreshing = bool(getattr(self.metered_state, "is_refreshing", False))
+        self.history_refresh_button.setTitle_("正在刷新…" if refreshing else "立即刷新")
         self.history_refresh_button.setIdentifier_("metered-refresh")
-        self.history_refresh_button.setEnabled_(True)
+        self.history_refresh_button.setEnabled_(not refreshing)
 
     def select_metered_history_account(self):
         choices = getattr(self, "_metered_history_account_choices", [None])

@@ -383,10 +383,10 @@ def strip_jsonc(text: str) -> str:
     return "".join(output)
 
 
-def parse_settings_document(text: str) -> dict[str, Any]:
+def parse_settings_document(text: str, *, stripped: bool = False) -> dict[str, Any]:
     """Parse a settings document; a malformed file is fatal, never overwritten."""
     try:
-        document = json.loads(strip_jsonc(text))
+        document = json.loads(text if stripped else strip_jsonc(text))
     except (ValueError, TypeError) as exc:
         raise ClaudeConfigError("settings.json 不是有效的 JSON 对象") from exc
     if not isinstance(document, dict):
@@ -505,8 +505,9 @@ def _read_document_bytes(path: Path) -> tuple[dict[str, Any] | None, bool, str, 
         return None, False, "", None
     except (OSError, UnicodeError) as exc:
         raise ClaudeConfigError(f"无法读取 {path.name}") from exc
-    had_comments = strip_jsonc(text) != text
-    return parse_settings_document(text), had_comments, hashlib.sha256(raw).hexdigest(), raw
+    stripped = strip_jsonc(text)
+    had_comments = stripped != text
+    return parse_settings_document(stripped, stripped=True), had_comments, hashlib.sha256(raw).hexdigest(), raw
 
 
 def read_document_version(path: Path) -> tuple[dict[str, Any] | None, bool, str]:
@@ -520,9 +521,7 @@ def read_document_version(path: Path) -> tuple[dict[str, Any] | None, bool, str]
 BACKUP_KEEP_COUNT = 5
 
 
-def backup_file(
-    path: Path, now: float, *, content: bytes | None = None
-) -> Path | None:
+def backup_file(path: Path, now: float, *, content: bytes | None = None) -> Path | None:
     """Copy ``path`` aside at owner-only permissions, then tighten and prune older copies."""
     if content is None:
         if not path.exists():
@@ -533,7 +532,12 @@ def backup_file(
             raise ClaudeConfigError(f"无法备份 {path.name}") from exc
     else:
         payload = content
-    target = path.with_name(f"{path.name}.bak.{int(now)}")
+    ts = int(now)
+    target = path.with_name(f"{path.name}.bak.{ts}")
+    if target.exists():
+        seq = max(1, int((now % 1.0) * 1000))
+        while (target := path.with_name(f"{path.name}.bak.{ts}.{seq}")).exists():
+            seq += 1
     try:
         atomic_write_bytes(target, payload, mode=0o600, fsync=True)
     except OSError as exc:
@@ -541,6 +545,11 @@ def backup_file(
     _tighten_legacy_backups(path)
     _prune_old_backups(path)
     return target
+
+
+def _backup_sort_key(path: Path) -> tuple[int, int] | None:
+    ts_part, sep, seq_part = path.name.rsplit(".bak.", 1)[-1].partition(".")
+    return (int(ts_part), int(seq_part) if sep else 0) if ts_part.isdigit() and (not sep or seq_part.isdigit()) else None
 
 
 def _prune_old_backups(path: Path) -> None:
@@ -552,12 +561,7 @@ def _prune_old_backups(path: Path) -> None:
     is never ours to delete. Best effort -- a failed unlink must not fail the
     write that just succeeded.
     """
-    owned: list[tuple[int, Path]] = []
-    for candidate in path.parent.glob(f"{path.name}.bak.*"):
-        suffix = candidate.name.rsplit(".bak.", 1)[-1]
-        if suffix.isdigit():
-            owned.append((int(suffix), candidate))
-    owned.sort(key=lambda pair: pair[0], reverse=True)
+    owned = sorted(((k, c) for c in path.parent.glob(f"{path.name}.bak.*") if (k := _backup_sort_key(c)) is not None), key=lambda p: p[0], reverse=True)
     for _, stale in owned[BACKUP_KEEP_COUNT:]:
         try:
             stale.unlink()
@@ -574,7 +578,7 @@ def _tighten_legacy_backups(path: Path) -> None:
     succeeded.
     """
     for stale in path.parent.glob(f"{path.name}.bak.*"):
-        if not stale.name.rsplit(".bak.", 1)[-1].isdigit():
+        if _backup_sort_key(stale) is None:
             continue
         try:
             os.chmod(stale, 0o600)
@@ -595,14 +599,6 @@ def write_document_atomic(path: Path, document: Mapping[str, Any]) -> str:
         return hashlib.sha256(payload).hexdigest()
     except OSError as exc:
         raise CacheError(f"无法写入 {path.name}") from exc
-
-
-def _discard(path: Path) -> None:
-    """Best-effort temp removal. `missing_ok` only covers FileNotFoundError."""
-    try:
-        path.unlink(missing_ok=True)
-    except OSError:
-        pass
 
 
 def apply_request(

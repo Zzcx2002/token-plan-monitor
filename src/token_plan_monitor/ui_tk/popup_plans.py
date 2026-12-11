@@ -27,10 +27,12 @@ from ..core.presentation import (
     window_labels_for_state,
 )
 from .popup_menu import MenuAction, MenuEntry, MenuSeparator
-from .popup_plans_overview import clear_all_plans_overview, render_all_plans_overview
+from .popup_plans_overview import (
+    clear_all_plans_overview as clear_all_plans_overview,
+    render_all_plans_overview as render_all_plans_overview,
+)
 from .tk_containers import SegmentedBar
 from .tk_select import FluentSelect
-from .win32_effects import freeze_widget_redraw
 from .win32_effects import freeze_widget_redraw
 
 logger = logging.getLogger(__name__)
@@ -211,7 +213,11 @@ def render_plan_switcher(
             app.plan_switcher_combo = None
             app.plan_switcher_all_btn = None
             if use_bar:
-                options = [("all", f"全部 ({len(items)})"), *((it.target_id, plan_short_label(it)) for it in items)]
+                short_labels = disambiguate_titles(
+                    [plan_short_label(it) for it in items],
+                    [it.target_id or it.region for it in items],
+                )
+                options = [("all", f"全部 ({len(items)})"), *zip((it.target_id for it in items), short_labels)]
 
                 def _on_pick(key: str) -> None:
                     if key == "all":
@@ -230,7 +236,7 @@ def render_plan_switcher(
                     bg_key="surface",
                     proportional=True,
                 )
-                bar.pack(anchor="w")
+                bar.pack(fill="x", expand=True)
                 app.plan_switcher_bar = bar
             else:
                 all_style = "Primary.TButton" if overview_mode == "all" else "Secondary.TButton"

@@ -219,33 +219,22 @@ def disambiguate_titles(titles: Sequence[str], hints: Sequence[str] | None = Non
 
 
 def status_tone_role(state: MonitorViewState, display: Any = None) -> tuple[str, str]:
-    """Return ``(text, role)`` where ``role`` is ``ok|warning|error|info|muted``."""
-    display = display or quota_display(state)
-    if state.status == "error":
-        tone = "error"
-    elif state.status == "stale" or state.snapshot_from_cache or display.status == "周期待核验":
-        tone = "warning"
-    elif state.is_refreshing:
-        tone = "info"
-    elif state.status == "ok":
-        tone = "ok"
-    else:
-        tone = "muted"
-    return display.status, tone
+    """Return ``(text, role)`` delegated to :func:`resolved_plan_status`."""
+    return resolved_plan_status(state, display)
 
 
 def resolved_plan_status(state: MonitorViewState, display: Any = None) -> tuple[str, str]:
-    """Keep badge label and semantic color aligned when low-quota risk elevates tone."""
+    """Keep badge label and semantic color aligned across all plan surfaces."""
     display = display or quota_display(state)
     if state.is_refreshing:
-        return display.status, "info"
+        return "刷新中", "info"
     if state.status == "empty":
         return display.status, "muted"
     role = display.tone if display.tone in ("ok", "warning", "error", "info") else "muted"
-    if display.status == "数据正常" and role == "warning":
+    if display.status == "数据正常":
         if any(row.tone == "error" for row in display.readings):
             return "额度耗尽", "error"
-        if any(row.risk for row in display.readings):
+        if role == "warning" and any(row.risk for row in display.readings):
             return "额度偏低", "warning"
     return display.status, role
 

@@ -7,6 +7,7 @@ network quota refresh loop in ``monitor.py``.
 from __future__ import annotations
 
 import logging
+import sys
 import threading
 from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
@@ -21,7 +22,9 @@ from .detector import (
     sample_processes,
 )
 from .hooks import (
+    HOOK_ALIVE_PID_MAX_TTL_SECONDS,
     agent_state_dir,
+    clear_hook_parse_cache,
     hook_ttl_for_phase,
     read_hook_sessions,
 )
@@ -44,14 +47,30 @@ def _elapsed_seconds_safe(last: datetime | None, now: datetime) -> float:
     return float("inf") if delta < 0 else delta
 
 
-def _filter_live_hook_sessions(sessions: list[Any], now: datetime) -> list[Any]:
+def _filter_live_hook_sessions(
+    sessions: list[Any],
+    now: datetime,
+    *,
+    alive_pids: set[int] | None = None,
+) -> list[Any]:
     """Expire cached hook sessions promptly in-memory between full directory reads."""
     if not sessions:
         return []
     now_utc = now.astimezone(UTC) if now.tzinfo else now.replace(tzinfo=UTC)
     live: list[Any] = []
     for sess in sessions:
-        ttl = hook_ttl_for_phase(sess.phase)
+        pid = getattr(sess, "pid", None)
+        is_pid_alive = (
+            alive_pids is not None
+            and isinstance(pid, int)
+            and pid > 0
+            and pid in alive_pids
+        )
+        ttl = (
+            HOOK_ALIVE_PID_MAX_TTL_SECONDS
+            if is_pid_alive and sess.phase in ("running", "waiting_approval")
+            else hook_ttl_for_phase(sess.phase)
+        )
         age = (now_utc - sess.updated_at).total_seconds()
         if -5.0 <= age <= ttl:
             live.append(sess)
@@ -80,7 +99,9 @@ class AgentActivityMonitor:
     """Watches local hooks + processes and publishes ``AgentActivitySnapshot`` updates."""
 
     HOOK_TICK_SECONDS = 0.25
+    HOOK_IDLE_TICK_SECONDS = 1.0
     PROCESS_IDLE_SECONDS = 2.5
+    PROCESS_MACOS_IDLE_SECONDS = 4.5
     PROCESS_ACTIVE_SECONDS = 1.5
     LOG_IDLE_SECONDS = 1.25
     LOG_ACTIVE_SECONDS = 0.75
@@ -118,8 +139,7 @@ class AgentActivityMonitor:
         self._prefs = AgentPreferences()
         self._snapshot = AgentActivitySnapshot()
         self._tracker = ProcessActivityTracker()
-        self._cooldowns: dict[tuple[str, str], datetime] = {}
-        self._last_process_samples: list[ProcessSample] = []
+        self._cooldowns: dict[tuple[str, ...], datetime] = {}
         self._last_process_at: datetime | None = None
         self._last_proc_sessions: list[Any] = []
         self._last_alive_pids: set[int] | None = None
@@ -160,13 +180,13 @@ class AgentActivityMonitor:
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout=timeout)
         with self._lock:
-            if self._thread is not None and not self._thread.is_alive():
-                self._thread = None
-                self._stop.clear()
-                self._wake.clear()
+            if self._thread is not None and self._thread.is_alive():
+                return
+            self._thread = None
+            self._stop.clear()
+            self._wake.clear()
             self._cooldowns.clear()
             self._tracker = ProcessActivityTracker()
-            self._last_process_samples = []
             self._last_process_at = None
             self._last_proc_sessions = []
             self._last_alive_pids = None
@@ -177,6 +197,7 @@ class AgentActivityMonitor:
             self._last_hook_read_at = None
             self._last_dir_sig = None
             self._published_once = False
+        clear_hook_parse_cache()
 
     def get_snapshot(self) -> AgentActivitySnapshot:
         with self._lock:
@@ -200,6 +221,8 @@ class AgentActivityMonitor:
             if not prefs.enabled:
                 self._snapshot = AgentActivitySnapshot(sessions=(), observed_at=self.clock())
                 snapshot_to_publish = self._snapshot
+        if not prefs.enabled:
+            clear_hook_parse_cache()
         self._wake.set()
         if snapshot_to_publish is not None:
             self._publish(snapshot_to_publish, [])
@@ -217,6 +240,7 @@ class AgentActivityMonitor:
             last_hook_read_at = self._last_hook_read_at
 
         if not prefs.enabled:
+            clear_hook_parse_cache()
             empty = AgentActivitySnapshot(sessions=(), observed_at=now)
             with self._lock:
                 if self._prefs_gen != prefs_gen:
@@ -228,9 +252,12 @@ class AgentActivityMonitor:
                 self._publish(empty, [])
             return empty
 
-        process_interval = (
-            self.PROCESS_ACTIVE_SECONDS if previous.has_live_activity else self.PROCESS_IDLE_SECONDS
-        )
+        if previous.has_live_activity:
+            process_interval = self.PROCESS_ACTIVE_SECONDS
+        elif sys.platform == "darwin":
+            process_interval = self.PROCESS_MACOS_IDLE_SECONDS
+        else:
+            process_interval = self.PROCESS_IDLE_SECONDS
         need_process = _elapsed_seconds_safe(last_proc_at, now) >= process_interval
 
         if need_process:
@@ -251,7 +278,6 @@ class AgentActivityMonitor:
                 samples = list(raw_samples)
                 proc_sessions, alive_pids = self._tracker.evaluate(samples, prefs, now)
                 with self._lock:
-                    self._last_process_samples = samples
                     self._last_process_at = now
                     self._last_proc_sessions = list(proc_sessions)
                     self._last_alive_pids = alive_pids
@@ -281,9 +307,12 @@ class AgentActivityMonitor:
                 self._last_dir_sig = current_sig
                 self._last_hook_sessions = list(hook_sessions)
                 self._last_hook_read_at = now
+            hook_expired = False
         else:
             with self._lock:
-                hook_sessions = _filter_live_hook_sessions(list(self._last_hook_sessions), now)
+                cached_hooks = list(self._last_hook_sessions)
+            hook_sessions = _filter_live_hook_sessions(cached_hooks, now, alive_pids=alive_pids)
+            hook_expired = len(hook_sessions) != len(cached_hooks)
 
         log_interval = (
             self.LOG_ACTIVE_SECONDS if previous.has_live_activity else self.LOG_IDLE_SECONDS
@@ -302,6 +331,16 @@ class AgentActivityMonitor:
                 log_sessions = list(self._last_log_sessions)
         else:
             log_sessions = []
+
+        if (
+            not need_process
+            and not need_hook_read
+            and not need_log
+            and not hook_expired
+            and self._published_once
+            and not any(s.phase == "completed" for s in previous.sessions)
+        ):
+            return previous
 
         merged = merge_agent_signals(
             hook_sessions,
@@ -368,4 +407,10 @@ class AgentActivityMonitor:
                 break
             with self._lock:
                 enabled = self._prefs.enabled
-            self._wake.wait(self.HOOK_TICK_SECONDS if enabled else None)
+                active = self._snapshot.has_live_activity
+            wait_s = (
+                (self.HOOK_TICK_SECONDS if active else self.HOOK_IDLE_TICK_SECONDS)
+                if enabled
+                else None
+            )
+            self._wake.wait(wait_s)

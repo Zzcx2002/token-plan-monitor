@@ -14,20 +14,49 @@ from ..models import (
     optional_decimal,
 )
 from ..providers import validate_resolved_host, validate_upstream_url
+from ..proxy_transport import _build_pooled_session, pinned_dns_target
 from .base import BaseHttpMeteredClient
+
+_ANTHROPIC_VERSION = "2023-06-01"
 
 
 class GenericOpenAIMeteredClient(BaseHttpMeteredClient):
     service_name = "兼容推理网关"
 
     def __init__(self, config: MeteredAccountConfig, api_key: str = "", **kwargs) -> None:
+        custom_session = kwargs.get("session")
         super().__init__(config, **kwargs)
+        if custom_session is None:
+            try:
+                self.session.close()
+            except Exception:
+                pass
+            self.session = _build_pooled_session()
         self._upstream_url = validate_upstream_url(config.base_url)
         self._api_key = (api_key or "").strip()
 
-    def _headers(self) -> dict[str, str]:
+    def _is_anthropic_upstream(self) -> bool:
+        parsed = urlsplit(self._upstream_url)
+        host = (parsed.hostname or "").lower()
+        path = parsed.path.lower().rstrip("/")
+        return (
+            host == "api.anthropic.com"
+            or host.endswith(".anthropic.com")
+            or path == "/anthropic"
+            or path.endswith("/anthropic")
+            or "/anthropic/" in path
+            or path.endswith("/apps/anthropic")
+            or path.endswith("/api/compatible")
+        )
+
+    def _headers(self, *, anthropic: bool | None = None) -> dict[str, str]:
+        is_anthropic = self._is_anthropic_upstream() if anthropic is None else anthropic
         headers = {"Accept": "application/json"}
-        if self._api_key:
+        if is_anthropic:
+            headers["anthropic-version"] = _ANTHROPIC_VERSION
+            if self._api_key:
+                headers["x-api-key"] = self._api_key
+        elif self._api_key:
             headers["Authorization"] = f"Bearer {self._api_key}"
         return headers
 
@@ -65,18 +94,26 @@ class GenericOpenAIMeteredClient(BaseHttpMeteredClient):
         return ()
 
     def test_connection(self) -> str:
-        validate_resolved_host(urlsplit(self._upstream_url).hostname or "")
-        url = f"{self._upstream_url}/models"
+        host = urlsplit(self._upstream_url).hostname or ""
+        resolved_ips = validate_resolved_host(host, respect_env_proxy=False)
+        is_anthropic = self._is_anthropic_upstream()
+        if is_anthropic:
+            base = self._upstream_url.rstrip("/")
+            url = f"{base}/models" if base.endswith("/v1") else f"{base}/v1/models"
+        else:
+            url = f"{self._upstream_url}/models"
         try:
-            self._request_json(
-                "GET",
-                url,
-                headers=self._headers(),
-                auth_hint="上游 API Key 鉴权失败",
-            )
-            return "上游网关连通正常（已校验 /models）"
+            with pinned_dns_target(host, resolved_ips):
+                self._request_json(
+                    "GET",
+                    url,
+                    headers=self._headers(anthropic=is_anthropic),
+                    auth_hint="上游 API Key 鉴权失败",
+                )
+            return "上游网关连通正常（已校验 Anthropic /v1/models）" if is_anthropic else "上游网关连通正常（已校验 /models）"
         except QueryError:
-            bal = self.fetch_balance()
+            with pinned_dns_target(host, resolved_ips):
+                bal = self.fetch_balance()
             if bal is not None:
                 return f"Credits 连接正常 · 剩余 {bal.currency} {bal.effective_available}"
             raise

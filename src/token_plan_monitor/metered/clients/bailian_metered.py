@@ -145,6 +145,8 @@ class BailianMeteredClient(BaseHttpMeteredClient):
                     "Granularity": "DAILY",
                     "MaxResults": "300",
                 }
+                if start_date == end_date:
+                    params["BillingDate"] = start_date.isoformat()
                 if next_token:
                     params["NextToken"] = next_token
                 body = self._call_bss("DescribeInstanceBill", params)

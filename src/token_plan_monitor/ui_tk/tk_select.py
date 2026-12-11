@@ -177,6 +177,8 @@ class FluentSelect(tk.Canvas):
 
         redraw = False
         if "values" in opts:
+            if self.is_open:
+                self.close_popover(animate=False)
             raw_vals = opts.pop("values") or ()
             self._values = tuple(str(v) for v in raw_vals)
             cur_text = self._text

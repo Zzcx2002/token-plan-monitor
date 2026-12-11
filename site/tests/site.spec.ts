@@ -29,12 +29,12 @@ for (const item of pages) {
     expect(errors).toEqual([]);
   });
 
-  test(`${item.name}: no serious accessibility violations`, async ({ page }) => {
+  test(`${item.name}: no serious or moderate accessibility violations`, async ({ page }) => {
     // Disable the hero reveal animation so axe never samples mid-fade contrast.
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await page.goto(item.path);
     const results = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21aa']).analyze();
-    expect(results.violations.filter((issue) => ['serious', 'critical'].includes(issue.impact ?? ''))).toEqual([]);
+    expect(results.violations.filter((issue) => ['moderate', 'serious', 'critical'].includes(issue.impact ?? ''))).toEqual([]);
   });
 
   test(`${item.name}: mobile layout has no horizontal overflow`, async ({ page }) => {
@@ -59,16 +59,34 @@ for (const item of pages) {
   });
 }
 
-test('dark mode remains readable and overflow-free', async ({ page }) => {
-  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+for (const item of pages) {
+  test(`${item.name}: dark mode remains readable and overflow-free`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+    await page.goto(item.path);
+    await page.locator('.history-figure img').scrollIntoViewIfNeeded();
+    await page.waitForFunction(() => { const image = document.querySelector('.history-figure img'); return image instanceof HTMLImageElement && image.complete && image.naturalWidth > 0; });
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.screenshot({ path: test.info().outputPath(`${item.name}-dark-desktop.png`), fullPage: true });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    const results = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21aa']).analyze();
+    expect(results.violations.filter((issue) => ['moderate', 'serious', 'critical'].includes(issue.impact ?? ''))).toEqual([]);
+  });
+}
+
+test('mobile nav opens and closes on Escape, and launch-details toggles', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('');
-  await page.locator('.history-figure img').scrollIntoViewIfNeeded();
-  await page.waitForFunction(() => { const image = document.querySelector('.history-figure img'); return image instanceof HTMLImageElement && image.complete && image.naturalWidth > 0; });
-  await page.evaluate(() => window.scrollTo(0, 0));
-  await page.screenshot({ path: test.info().outputPath('zh-dark-desktop.png'), fullPage: true });
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-  const results = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21aa']).analyze();
-  expect(results.violations.filter((issue) => ['serious', 'critical'].includes(issue.impact ?? ''))).toEqual([]);
+  const mobileNav = page.locator('details.mobile-nav');
+  await mobileNav.locator('summary').click();
+  await expect(mobileNav).toHaveAttribute('open', '');
+  await expect(mobileNav.locator('.mobile-nav-menu')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(mobileNav).not.toHaveAttribute('open', '');
+
+  const launchDetails = page.locator('details.launch-details').first();
+  await launchDetails.locator('summary').click();
+  await expect(launchDetails).toHaveAttribute('open', '');
+  await expect(launchDetails.locator('p')).toBeVisible();
 });
 
 for (const width of [320, 768, 1024]) {

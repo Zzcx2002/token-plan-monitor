@@ -241,6 +241,7 @@ class TokenUsageBreakdown:
     cache_write_tokens: int = 0
     reasoning_tokens: int = 0
     requests: int = 0
+    reasoning_included_in_output: bool | None = None
 
     def __post_init__(self) -> None:
         for attr in (
@@ -256,6 +257,22 @@ class TokenUsageBreakdown:
     def __add__(self, other: TokenUsageBreakdown) -> TokenUsageBreakdown:
         if not isinstance(other, TokenUsageBreakdown):
             return NotImplemented
+        if self.reasoning_included_in_output == other.reasoning_included_in_output:
+            reasoning_included = self.reasoning_included_in_output
+        elif self.reasoning_tokens == 0 and (
+            other.reasoning_tokens > 0 or self.reasoning_included_in_output is None
+        ):
+            reasoning_included = other.reasoning_included_in_output
+        elif other.reasoning_tokens == 0 and (
+            self.reasoning_tokens > 0 or other.reasoning_included_in_output is None
+        ):
+            reasoning_included = self.reasoning_included_in_output
+        elif self.reasoning_tokens == 0:
+            reasoning_included = other.reasoning_included_in_output
+        elif other.reasoning_tokens == 0:
+            reasoning_included = self.reasoning_included_in_output
+        else:
+            reasoning_included = None
         return TokenUsageBreakdown(
             input_tokens=self.input_tokens + other.input_tokens,
             output_tokens=self.output_tokens + other.output_tokens,
@@ -263,13 +280,19 @@ class TokenUsageBreakdown:
             cache_write_tokens=self.cache_write_tokens + other.cache_write_tokens,
             reasoning_tokens=self.reasoning_tokens + other.reasoning_tokens,
             requests=self.requests + other.requests,
+            reasoning_included_in_output=reasoning_included,
         )
 
     @property
     def total_tokens(self) -> int:
-        extra_reasoning = (
-            self.reasoning_tokens if self.reasoning_tokens > self.output_tokens else 0
-        )
+        if self.reasoning_included_in_output is True:
+            extra_reasoning = 0
+        elif self.reasoning_included_in_output is False:
+            extra_reasoning = self.reasoning_tokens
+        else:
+            extra_reasoning = (
+                self.reasoning_tokens if self.reasoning_tokens > self.output_tokens else 0
+            )
         return (
             self.input_tokens
             + self.output_tokens
@@ -285,8 +308,8 @@ class TokenUsageBreakdown:
             return None
         return self.cache_read_tokens / denom
 
-    def to_dict(self) -> dict[str, int]:
-        return {
+    def to_dict(self) -> dict[str, Any]:
+        data: dict[str, Any] = {
             "input_tokens": self.input_tokens,
             "output_tokens": self.output_tokens,
             "cache_read_tokens": self.cache_read_tokens,
@@ -294,11 +317,16 @@ class TokenUsageBreakdown:
             "reasoning_tokens": self.reasoning_tokens,
             "requests": self.requests,
         }
+        if self.reasoning_included_in_output is not None:
+            data["reasoning_included_in_output"] = self.reasoning_included_in_output
+        return data
 
     @classmethod
     def from_dict(cls, value: Any) -> TokenUsageBreakdown:
         if not isinstance(value, dict):
             return cls()
+        raw_ri = value.get("reasoning_included_in_output")
+        reasoning_included = raw_ri if isinstance(raw_ri, bool) else None
         return cls(
             input_tokens=_coerce_non_neg_int(value.get("input_tokens", 0)),
             output_tokens=_coerce_non_neg_int(value.get("output_tokens", 0)),
@@ -306,6 +334,7 @@ class TokenUsageBreakdown:
             cache_write_tokens=_coerce_non_neg_int(value.get("cache_write_tokens", 0)),
             reasoning_tokens=_coerce_non_neg_int(value.get("reasoning_tokens", 0)),
             requests=_coerce_non_neg_int(value.get("requests", 0)),
+            reasoning_included_in_output=reasoning_included,
         )
 
 

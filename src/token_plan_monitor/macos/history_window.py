@@ -6,6 +6,12 @@ from datetime import UTC, datetime
 import AppKit as A
 import Foundation as F
 
+from ..core.export import (
+    export_metered_csv,
+    export_metered_json,
+    export_plan_history_csv,
+    export_plan_history_json,
+)
 from ..core.history_chart import PLOT_HEIGHT, RANGE_KEYS, X_AXIS_HEIGHT, Y_AXIS_WIDTH, build_chart, history_kpi_summary
 from ..core.models import PROVIDER_REGIONS, QueryError
 from ..core.plan_presentation import plan_display_title
@@ -59,6 +65,7 @@ from .widgets import (
     text_label,
     window_scaffold,
 )
+from .window_views import DetailsWindow
 
 
 class HistoryWindowController(UiController, HistoryMeteredMixin):
@@ -80,7 +87,8 @@ class HistoryWindowController(UiController, HistoryMeteredMixin):
             target = self._history_target_state()
             self.history = self.window(
                 f"{target.provider_label} · {HISTORY_WINDOW_TITLE}",
-                HISTORY_WIDTH, HISTORY_HEIGHT, persist_key="history")
+                HISTORY_WIDTH, HISTORY_HEIGHT, window_type=DetailsWindow, persist_key="history")
+            self.history.owner = self
             self.history.setContentMinSize_(F.NSMakeSize(HISTORY_WIDTH, HISTORY_MIN_HEIGHT))
         self.render_history(animate_chart=not was_visible)
         self.activate(self.history)
@@ -155,6 +163,12 @@ class HistoryWindowController(UiController, HistoryMeteredMixin):
             key="\r", accent=True)
         self.history_assign_button = button(
             self.history_footer, "", T.PAGE_INSET + 132, 12, 220, self.actions, "assign-history")
+        self.history_export_csv_button = button(
+            self.history_footer, "导出 CSV", HISTORY_WIDTH - T.PAGE_INSET - 286, 12, 84,
+            self.actions, "export-history-csv")
+        self.history_export_json_button = button(
+            self.history_footer, "导出 JSON", HISTORY_WIDTH - T.PAGE_INSET - 196, 12, 88,
+            self.actions, "export-history-json")
         self.history_close_button = button(
             self.history_footer, "关闭", HISTORY_WIDTH - T.PAGE_INSET - 100, 12, 100,
             self.actions, "close-history", key="\x1b")
@@ -174,7 +188,17 @@ class HistoryWindowController(UiController, HistoryMeteredMixin):
             max(0, size.height - header_height - HISTORY_FOOTER_HEIGHT)))
         self.history_footer.setFrame_(
             rect(0, size.height - HISTORY_FOOTER_HEIGHT, size.width, HISTORY_FOOTER_HEIGHT))
-        self.history_close_button.setFrameOrigin_(F.NSMakePoint(size.width - T.PAGE_INSET - 100, 12))
+        close_x = size.width - T.PAGE_INSET - 100
+        self.history_close_button.setFrameOrigin_(F.NSMakePoint(close_x, 12))
+        if hasattr(self, "history_export_json_button"):
+            self.history_export_json_button.setFrameOrigin_(F.NSMakePoint(close_x - 96, 12))
+        csv_x = close_x - 186
+        if hasattr(self, "history_export_csv_button"):
+            self.history_export_csv_button.setFrameOrigin_(F.NSMakePoint(csv_x, 12))
+        if hasattr(self, "history_assign_button"):
+            assign_x = self.history_assign_button.frame().origin.x
+            assign_h = self.history_assign_button.frame().size.height
+            self.history_assign_button.setFrameSize_(F.NSMakeSize(max(0, csv_x - assign_x - 8), assign_h))
         right_edge = size.width - T.PAGE_INSET
         if hasattr(self, "history_mode_pill") and not self.history_mode_pill.isHidden():
             pill_w = self.history_mode_pill.frame().size.width
@@ -209,6 +233,44 @@ class HistoryWindowController(UiController, HistoryMeteredMixin):
         self.history_title.setFrameSize_(F.NSMakeSize(title_w, self.history_title.frame().size.height))
         self.history_context.setFrameSize_(F.NSMakeSize(
             size.width - 2 * T.PAGE_INSET, self.history_context.frame().size.height))
+
+    def export_history(self, fmt: str):
+        is_metered = getattr(self, "view_mode", "plan") == "metered"
+        default_name = f"{'metered' if is_metered else 'plan'}-history.{fmt}"
+        panel = A.NSSavePanel.savePanel()
+        panel.setNameFieldStringValue_(default_name)
+        if hasattr(panel, "setAllowedFileTypes_"):
+            panel.setAllowedFileTypes_([fmt])
+        if panel.runModal() != getattr(A, "NSModalResponseOK", 1):
+            return
+        url = panel.URL()
+        if url is None:
+            return
+        path = str(url.path()) if hasattr(url, "path") else str(url)
+        if not path:
+            return
+        try:
+            if is_metered:
+                events = list(getattr(self.metered_state, "events", ()) or ())
+                acct = getattr(self, "history_metered_account", None)
+                if acct:
+                    events = [ev for ev in events if ev.account_id == acct]
+                if fmt == "csv":
+                    export_metered_csv(events, path)
+                else:
+                    export_metered_json(events, path)
+            else:
+                target = self._history_target_state()
+                entries = list(getattr(target, "history", ()) or ())
+                plan = getattr(self, "history_plan", None)
+                if plan:
+                    entries = [e for e in entries if e.plan_type == plan]
+                if fmt == "csv":
+                    export_plan_history_csv(entries, path)
+                else:
+                    export_plan_history_json(entries, path)
+        except OSError as exc:
+            alert("导出失败", str(exc))
 
     def render_history(self, *, animate_chart=False):
         if not hasattr(self, "history_root"):

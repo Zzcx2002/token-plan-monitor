@@ -152,7 +152,7 @@ def test_query_agent_does_not_call_coding_and_request_is_exact():
     call = session.calls[0]
     assert call["method"] == "POST"
     assert call["data"] == b""
-    assert call["timeout"] == 15
+    assert call["timeout"] == (5.0, 10.0)
     assert call["verify"] is True
     assert call["allow_redirects"] is False
     assert "Action=GetAFPUsage" in call["url"]

@@ -11,19 +11,13 @@ from token_plan_monitor.metered.models import (
 from token_plan_monitor.metered.pricing import (
     ModelPriceRule,
     estimate_cost,
-    is_deepseek_off_peak,
 )
 
 
-def test_deepseek_peak_vs_off_peak_and_cache_savings():
-    # 2026-12-01 is Tuesday. Peak UTC: 01:00-04:00 & 06:00-10:00
-    peak_dt = datetime(2026, 12, 1, 2, 30, tzinfo=UTC)
-    off_peak_dt = datetime(2026, 12, 1, 12, 30, tzinfo=UTC)
-    weekend_dt = datetime(2026, 12, 5, 2, 30, tzinfo=UTC)
-
-    assert not is_deepseek_off_peak(peak_dt)
-    assert is_deepseek_off_peak(off_peak_dt)
-    assert is_deepseek_off_peak(weekend_dt)
+def test_deepseek_unified_pricing_and_cache_savings():
+    # DeepSeek V3/R1 unified pricing (no off-peak discount window)
+    dt1 = datetime(2026, 12, 1, 2, 30, tzinfo=UTC)
+    dt2 = datetime(2026, 12, 1, 12, 30, tzinfo=UTC)
 
     usage = TokenUsageBreakdown(
         input_tokens=500_000,
@@ -31,17 +25,17 @@ def test_deepseek_peak_vs_off_peak_and_cache_savings():
         cache_read_tokens=1_000_000,
         requests=10,
     )
-    peak_est = estimate_cost(METERED_PROVIDER_DEEPSEEK, "deepseek-chat", usage, peak_dt)
-    off_est = estimate_cost(METERED_PROVIDER_DEEPSEEK, "deepseek-chat", usage, off_peak_dt)
+    est1 = estimate_cost(METERED_PROVIDER_DEEPSEEK, "deepseek-chat", usage, dt1)
+    est2 = estimate_cost(METERED_PROVIDER_DEEPSEEK, "deepseek-chat", usage, dt2)
+    r1_est = estimate_cost(METERED_PROVIDER_DEEPSEEK, "deepseek-reasoner", usage, dt1)
 
-    assert peak_est.off_peak_applied is False
-    assert off_est.off_peak_applied is True
-    # Peak: 0.5*2.0 + 0.25*8.0 + 1.0*0.2 = 1.0 + 2.0 + 0.2 = 3.2 CNY
-    assert peak_est.cost == Decimal("3.200000")
-    # Off-peak is exact 0.5x
-    assert off_est.cost == Decimal("1.600000")
-    assert peak_est.cache_saved == Decimal("1.800000")
-    assert off_est.cache_saved == Decimal("0.900000")
+    assert est1.off_peak_applied is False
+    assert est2.off_peak_applied is False
+    # 0.5*2.0 + 0.25*8.0 + 1.0*0.2 = 1.0 + 2.0 + 0.2 = 3.2 CNY
+    assert est1.cost == Decimal("3.200000")
+    assert est2.cost == Decimal("3.200000")
+    assert r1_est.cost == Decimal("3.200000")
+    assert est1.cache_saved == Decimal("1.800000")
 
 
 def test_user_override_precedence_and_unpriced_honesty():

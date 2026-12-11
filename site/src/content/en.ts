@@ -4,7 +4,7 @@ export const en = {
   locale: 'en',
   meta: {
     title: 'Token Plan Quota Monitor — Know what’s left, at a glance',
-    description: 'A Windows tray and macOS menu bar utility for 5-hour, weekly, and monthly remaining plan capacity. Official API data only, with no telemetry or usage uploads.',
+    description: 'A Windows tray and macOS menu bar utility for Volcengine Ark, Alibaba Cloud Model Studio, and local Antigravity 2.0 multi-plan quotas, metered API dual-track monitoring, and Agent Island activity. Local-first, with no telemetry or usage uploads.',
     ogAlt: 'Token Plan Quota Monitor: Know what’s left, at a glance.',
   },
   brandName: 'Token Plan',
@@ -19,8 +19,8 @@ export const en = {
     titleLines: ['Know what’s left,', 'at a glance.'],
     description: 'Monitor multi-plan quotas (Volcengine Ark, Alibaba Cloud Model Studio, and local Antigravity 2.0), metered API dual-track usage, and Agent Island subagent activity from your Windows tray or macOS menu bar.',
     primaryCta: 'Download', secondaryCta: 'View on GitHub',
-    requirement: 'macOS 14+ (Apple Silicon) · Windows 10 / 11 (64-bit) · {version}',
-    uiNote: 'The app interface is currently Chinese-only. The preview shows the actual Chinese UI.',
+    requirement: 'macOS 14+ (Apple Silicon) {macVersion} · Windows 10 / 11 (64-bit) {winVersion}',
+    uiNote: 'The app interface is currently Chinese-only. Both macOS and Windows offer release packages, or you can run the latest version from source.',
     previewCaption: 'Product UI preview · Sample data',
     previewAria: 'Desktop card showing sample remaining percentages for three Volcengine Ark quota windows',
   },
@@ -31,7 +31,7 @@ export const en = {
       { label: '每周剩余', value: 36 },
       { label: '每月剩余', value: 19, lowest: true },
     ],
-    lowest: '最低', updated: '更新于 23:12', refresh: '刷新',
+    lowest: '最低', updated: '更新于 23:12',
   },
   facts: [
     { value: '3', label: 'tracking pillars (Plans / Metered / Agents)' },
@@ -72,6 +72,30 @@ export const en = {
           ] },
         ],
       },
+      {
+        mark: 'AG', name: 'Antigravity 2.0', plans: 'Local Quotas · Agent Island', detail: 'Tracks model quotas and AI Agent / subagent activity via local loopback and read-only logs, without touching OAuth credentials.',
+        columns: { tier: 'Channel', price: 'Mode', quota: 'Capability' },
+        tiers: [
+          { plan: 'Local Quota Tracking', entries: [
+            { name: 'Language Server', price: '127.0.0.1 loopback', quota: 'Real-time model quotas & reset time' },
+            { name: 'Local Log Parser', price: 'Read-only', quota: 'PLANNER_RESPONSE token counts' },
+          ] },
+          { plan: 'Agent Island', entries: [
+            { name: 'Main & Subagents', price: 'Live status', quota: 'Running state, tool progress & approval alerts' },
+          ] },
+        ],
+      },
+      {
+        mark: 'API', name: 'Metered APIs', plans: 'Local Proxy · Official Reconciliation', detail: 'Supports DeepSeek, Xiaomi MiMo, and custom OpenAI-compatible endpoints with dual-track local proxy and billing/log metering.',
+        columns: { tier: 'Channel', price: 'Mode', quota: 'Capability' },
+        tiers: [
+          { plan: 'Dual-Track Metering', entries: [
+            { name: 'Local Proxy', price: '127.0.0.1', quota: 'Exact request token & cost metering' },
+            { name: 'Official Billing / Usage', price: 'DeepSeek · MiMo', quota: 'Official HTTPS reconciliation & balance' },
+            { name: 'Custom Endpoints', price: 'OpenAI-compatible', quota: 'User-configured HTTPS Base URL' },
+          ] },
+        ],
+      },
     ],
     tierTable: { caption: 'tiers and list prices', tier: 'Tier', price: 'List price', quota: 'Monthly allowance' },
     pricingNote: 'List prices (CNY) verified on 2026-11-19; limited-time promotions are subject to each provider’s official campaign pages.',
@@ -89,7 +113,7 @@ export const en = {
     eyebrow: 'Local history', title: 'See the trend, not just the current number.',
     description: 'Every successful query contributes to local history. See consumption over time, where resets happen, and which window needs attention.',
     points: ['24-hour, 7-day, 30-day, and 90-day views', 'Breaks at resets instead of connecting separate quota periods', 'Warnings when estimated exhaustion comes before reset; honest copy when samples are insufficient'],
-    imageAlt: 'Chinese usage-history window showing sample consumption ratios, reset breaks, and alert thresholds for 5-hour and weekly windows',
+    imageAlt: 'Chinese usage-history window showing sample remaining percentage (剩余%) curves, reset breaks, and alert thresholds for 5-hour and weekly windows',
     caption: 'Offline UI preview with sample values. The app interface is currently Chinese-only.',
   },
   privacy: {
@@ -108,6 +132,7 @@ export const en = {
     eyebrow: 'Download', title: 'Keep capacity within reach.',
     description: 'Free, MIT licensed, and no registration. Public downloads are available for both macOS and Windows.',
     verified: 'Release information checked {date}',
+    versionLag: 'Note: The Windows release ({windowsVersion}) currently trails macOS ({macVersion}); run from source if you need the latest features.',
     mac: {
       badge: 'Available', title: 'macOS', requirements: 'macOS 14+ · Apple Silicon (arm64) · {version}',
       description: 'Open the DMG and drag TokenPlanMonitor into Applications. No separate Python installation is needed.',

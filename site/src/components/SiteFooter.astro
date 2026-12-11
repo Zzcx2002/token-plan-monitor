@@ -3,22 +3,12 @@ import { Image } from 'astro:assets';
 import type { LandingContent } from '../content/types';
 import { appIcon } from '../data/media';
 import { links } from '../data/site';
-import Icon from './Icon.astro';
 
 interface Props { content: LandingContent }
 const { content } = Astro.props;
 const copy = content.footer;
 const privacyLink = content.locale === 'zh-CN' ? links.privacyZh : links.privacyEn;
 ---
-<div class="container closing-wrap">
-  <section class="closing" aria-labelledby="closing-title">
-    <div><h2 id="closing-title">{content.closing.title}</h2><p>{content.closing.description}</p></div>
-    <div class="closing-actions">
-      <a class="button closing-primary" href="#download"><Icon name="download" size={18} />{content.closing.cta}</a>
-      <a class="closing-secondary" href={links.repository} target="_blank" rel="noreferrer">{content.closing.secondary}<Icon name="arrow" size={15} /></a>
-    </div>
-  </section>
-</div>
 <footer class="site-footer">
   <div class="container footer-grid">
     <div class="footer-brand">

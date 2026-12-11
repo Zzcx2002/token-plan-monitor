@@ -12,11 +12,7 @@ import Quartz
 from objc import python_method, super
 
 from ..agent.activity import AgentActivitySnapshot
-from ..agent.presentation import (
-    PHASE_TONE_ROLES,
-    agent_accessibility_summary,
-    agent_chips,
-)
+from ..agent.presentation import PHASE_TONE_ROLES, agent_accessibility_summary, agent_chips
 from . import motion as M
 from . import theme as T
 from .widgets import SECONDARY, rect
@@ -27,20 +23,15 @@ def measure_label_size(label: A.NSTextField, *, pad_x: float = 4.0) -> tuple[flo
     measured = label.intrinsicContentSize()
     cell = label.cell()
     cell_size = cell.cellSizeForBounds_(rect(0, 0, 10000, 10000)) if cell is not None else measured
-    return (
-        max(measured.width, cell_size.width) + pad_x,
-        max(measured.height, cell_size.height),
-    )
+    return max(measured.width, cell_size.width) + pad_x, max(measured.height, cell_size.height)
 
 
 def _symbol_image(name: str, accessibility: str | None = None, *, point_size: float = 11.0):
     image = A.NSImage.imageWithSystemSymbolName_accessibilityDescription_(name, accessibility)
     if image is None:
         return None
-    config = A.NSImageSymbolConfiguration.configurationWithPointSize_weight_(
-        point_size, A.NSFontWeightSemibold,
-    )
-    return image.imageWithSymbolConfiguration_(config)
+    cfg = A.NSImageSymbolConfiguration.configurationWithPointSize_weight_(point_size, A.NSFontWeightSemibold)
+    return image.imageWithSymbolConfiguration_(cfg)
 
 
 class ActivityWaveView(A.NSView):
@@ -67,10 +58,7 @@ class ActivityWaveView(A.NSView):
             by = (frame.size.height - bar_h) / 2.0
             layer.setFrame_(F.NSMakeRect(bx, by, bar_w, bar_h))
             path = Quartz.CGPathCreateWithRoundedRect(
-                F.NSMakeRect(0.0, 0.0, bar_w, bar_h),
-                bar_w / 2.0,
-                bar_w / 2.0,
-                None,
+                F.NSMakeRect(0.0, 0.0, bar_w, bar_h), bar_w / 2.0, bar_w / 2.0, None
             )
             layer.setPath_(path)
             self.layer().addSublayer_(layer)
@@ -185,8 +173,7 @@ class PhaseIndicatorView(A.NSView):
 
         self._wave.setHidden_(not is_running)
         self._wave.set_active(
-            is_running and self._visible_host,
-            tone_role="subagent" if is_subagent else "info",
+            is_running and self._visible_host, tone_role="subagent" if is_subagent else "info"
         )
 
         self._icon.setHidden_(not (is_waiting or is_completed))
@@ -334,8 +321,7 @@ class SubagentBadgeView(T.SurfaceView):
             self._tracking_area = A.NSTrackingArea.alloc().initWithRect_options_owner_userInfo_(
                 self.bounds(),
                 A.NSTrackingMouseEnteredAndExited | A.NSTrackingActiveAlways | A.NSTrackingInVisibleRect,
-                self,
-                None,
+                self, None,
             )
             self.addTrackingArea_(self._tracking_area)
         super().updateTrackingAreas()
@@ -432,6 +418,55 @@ class SubagentBadgeView(T.SurfaceView):
         return total_w
 
 
+def _init_drag_state(view) -> None:
+    view._pressed = view._dragging = False
+    view._press_point = view._press_event = None
+
+
+def _drag_mouse_down(view, event) -> bool:
+    mods = event.modifierFlags() if hasattr(event, "modifierFlags") else 0
+    if mods & A.NSEventModifierFlagControl:
+        _init_drag_state(view)
+        return True
+    view._pressed, view._dragging = True, False
+    view._press_event = event
+    view._press_point = view.convertPoint_fromView_(event.locationInWindow(), None)
+    return False
+
+
+def _drag_mouse_dragged(view, event) -> bool:
+    if not getattr(view, "_pressed", False):
+        return False
+    parent = view.superview()
+    if not getattr(view, "_dragging", False):
+        pt = view.convertPoint_fromView_(event.locationInWindow(), None)
+        ppt = getattr(view, "_press_point", None)
+        if ppt is not None and (pt.x - ppt.x) ** 2 + (pt.y - ppt.y) ** 2 <= 25.0:
+            return True
+        view._dragging = True
+        if parent is not None:
+            parent.mouseDown_(getattr(view, "_press_event", None) or event)
+    if parent is not None:
+        parent.mouseDragged_(event)
+    return True
+
+
+def _drag_mouse_up(view, event, on_click) -> bool:
+    pressed, dragging, ppt = getattr(view, "_pressed", False), getattr(view, "_dragging", False), getattr(view, "_press_point", None)
+    _init_drag_state(view)
+    if not pressed:
+        return False
+    parent = view.superview()
+    if dragging:
+        if parent is not None:
+            parent.mouseUp_(event)
+        return True
+    pt = view.convertPoint_fromView_(event.locationInWindow(), None)
+    if (ppt is None or (pt.x - ppt.x) ** 2 + (pt.y - ppt.y) ** 2 <= 25.0) and F.NSPointInRect(pt, view.bounds()) and callable(on_click):
+        on_click()
+    return True
+
+
 class AgentChipView(T.SurfaceView):
     """Single-line compact semantic chip: phase indicator + short label."""
 
@@ -448,6 +483,7 @@ class AgentChipView(T.SurfaceView):
         self._on_click = None
         self._hovered = False
         self._tracking_area = None
+        _init_drag_state(self)
 
         self._indicator = PhaseIndicatorView.alloc().initWithFrame_(rect(6, 4, 14, 14))
         self.addSubview_(self._indicator)
@@ -466,11 +502,22 @@ class AgentChipView(T.SurfaceView):
         self._tracking_area = A.NSTrackingArea.alloc().initWithRect_options_owner_userInfo_(
             self.bounds(),
             A.NSTrackingMouseEnteredAndExited | A.NSTrackingActiveAlways | A.NSTrackingInVisibleRect,
-            self,
-            None,
+            self, None,
         )
         self.addTrackingArea_(self._tracking_area)
         super().updateTrackingAreas()
+
+    def mouseDown_(self, event):
+        if _drag_mouse_down(self, event):
+            super().mouseDown_(event)
+
+    def mouseDragged_(self, event):
+        if not _drag_mouse_dragged(self, event):
+            super().mouseDragged_(event)
+
+    def mouseUp_(self, event):
+        if not _drag_mouse_up(self, event, self._on_click):
+            super().mouseUp_(event)
 
     def mouseEntered_(self, event):
         self._hovered = True
@@ -480,11 +527,6 @@ class AgentChipView(T.SurfaceView):
     def mouseExited_(self, event):
         self._hovered = False
         self.layer().setOpacity_(1.0)
-
-    def mouseUp_(self, event):
-        point = self.convertPoint_fromView_(event.locationInWindow(), None)
-        if F.NSPointInRect(point, self.bounds()) and callable(self._on_click):
-            self._on_click()
 
     def updateLayer(self):
         super().updateLayer()
@@ -497,9 +539,8 @@ class AgentChipView(T.SurfaceView):
             )
 
     @python_method
-    def set_chip(self, text: str, phase: str, *, visible: bool = True,
-                 animate: bool = False, on_click=None, tool_tip: str | None = None,
-                 is_subagent: bool = False, lead_is_subagent: bool = False,
+    def set_chip(self, text: str, phase: str, *, visible: bool = True, animate: bool = False, on_click=None,
+                 tool_tip: str | None = None, is_subagent: bool = False, lead_is_subagent: bool = False,
                  subagent_waiting_count: int = 0) -> float:
         self._on_click = on_click
         promoted_sub = bool(is_subagent or lead_is_subagent)
@@ -540,10 +581,8 @@ class AgentStripView(A.NSView):
             return None
         self.setWantsLayer_(True)
         self._on_click = None
-        self._chips = [
-            AgentChipView.alloc().initWithFrame_(rect(0, 0, 90, 22)),
-            AgentChipView.alloc().initWithFrame_(rect(0, 0, 90, 22)),
-        ]
+        _init_drag_state(self)
+        self._chips = [AgentChipView.alloc().initWithFrame_(rect(0, 0, 90, 22)) for _ in range(2)]
         for chip in self._chips:
             chip.setHidden_(True)
             self.addSubview_(chip)
@@ -560,6 +599,18 @@ class AgentStripView(A.NSView):
     def isFlipped(self):
         return True
 
+    def mouseDown_(self, event):
+        if _drag_mouse_down(self, event):
+            super().mouseDown_(event)
+
+    def mouseDragged_(self, event):
+        if not _drag_mouse_dragged(self, event):
+            super().mouseDragged_(event)
+
+    def mouseUp_(self, event):
+        if not _drag_mouse_up(self, event, self._on_click):
+            super().mouseUp_(event)
+
     def hitTest_(self, point):
         if self.isHidden() or not F.NSPointInRect(point, self.frame()):
             return None
@@ -569,19 +620,12 @@ class AgentStripView(A.NSView):
                 return chip_view
         return self
 
-    def mouseUp_(self, event):
-        point = self.convertPoint_fromView_(event.locationInWindow(), None)
-        if F.NSPointInRect(point, self.bounds()) and callable(self._on_click):
-            self._on_click()
-
     @python_method
     def set_animations_active(self, active: bool) -> None:
         for chip in self._chips:
             if not chip.isHidden():
                 chip._indicator.set_phase(
-                    chip._indicator._phase,
-                    visible=active,
-                    animate=False,
+                    chip._indicator._phase, visible=active, animate=False,
                     is_subagent=getattr(chip._indicator, "_is_subagent", False),
                 )
 
@@ -628,9 +672,8 @@ class AgentStripView(A.NSView):
                 text = f"{chip.short_label} {chip.phase_label}"
                 tip = f"{chip.label} · {chip.phase_label}" + (f"（{chip.detail}）" if chip.detail else "")
             width = chip_view.set_chip(
-                text, chip.phase, visible=visible, animate=animate,
-                on_click=on_click, tool_tip=tip, is_subagent=chip.is_subagent,
-                lead_is_subagent=chip.lead_is_subagent,
+                text, chip.phase, visible=visible, animate=animate, on_click=on_click, tool_tip=tip,
+                is_subagent=chip.is_subagent, lead_is_subagent=chip.lead_is_subagent,
                 subagent_waiting_count=chip.subagent_waiting_count,
             )
             reserve = 36.0 if (overflow > 0 or idx < len(chips) - 1) else 0.0

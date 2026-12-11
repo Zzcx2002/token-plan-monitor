@@ -1,11 +1,14 @@
 """Safe hook installation and configuration guides for Claude Code, Codex, and generic agents."""
 from __future__ import annotations
 
+import inspect
 import json
+import os
 import shlex
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -65,9 +68,46 @@ def inspect_antigravity_hooks(hooks_path: Path) -> bool:
     return isinstance(group, dict) and bool(group)
 
 
+_DARWIN_OS_ROOT_SYMLINKS = frozenset({"/var", "/tmp", "/etc"})
+
+
 def _guard_safe_config_path(path: Path) -> None:
-    if is_unsafe_path(path) or is_unsafe_path(path.parent):
-        raise ClaudeConfigError(f"拒绝修改符号链接或不可信路径：{path}")
+    abs_path = Path(os.path.abspath(path))
+    for candidate in (abs_path, *abs_path.parents):
+        if sys.platform == "darwin" and candidate.as_posix() in _DARWIN_OS_ROOT_SYMLINKS:
+            continue
+        if is_unsafe_path(candidate):
+            raise ClaudeConfigError(f"拒绝修改符号链接或不可信路径：{path}")
+
+
+@contextmanager
+def _config_lock(path: Path) -> Iterator[None]:
+    """Acquire advisory lock in ``data_directory() / 'locks'`` with fail-closed when supported."""
+    from ..core.paths import data_directory
+
+    params = inspect.signature(advisory_lock).parameters
+    kwargs: dict[str, Any] = {}
+    if "lock_dir" in params:
+        kwargs["lock_dir"] = data_directory() / "locks"
+    if "fail_closed" in params:
+        kwargs["fail_closed"] = True
+    cm = advisory_lock(path, **kwargs)
+    try:
+        cm.__enter__()
+    except OSError as exc:
+        raise ClaudeConfigError(f"无法获取配置文件锁：{path}") from exc
+    exc_info: tuple[Any, Any, Any] = (None, None, None)
+    try:
+        yield
+    except BaseException:
+        exc_info = sys.exc_info()
+        raise
+    finally:
+        try:
+            cm.__exit__(*exc_info)
+        except OSError as exc:
+            if exc_info[0] is None:
+                raise ClaudeConfigError(f"无法释放配置文件锁：{path}") from exc
 
 
 def _read_checked_document(
@@ -120,7 +160,8 @@ def apply_antigravity_hook_install(
     expected_version: str | None = None,
 ) -> Path | None:
     """Safely merge ``ANTIGRAVITY_HOOK_GROUP`` into ``~/.gemini/config/hooks.json``."""
-    with advisory_lock(hooks_path):
+    _guard_safe_config_path(hooks_path)
+    with _config_lock(hooks_path):
         document, _, _ = _read_checked_document(hooks_path, expected_version)
         merged = dict(document or {})
         group: dict[str, Any] = {}
@@ -148,7 +189,8 @@ def remove_antigravity_hook_install(
     expected_version: str | None = None,
 ) -> Path | None:
     """Remove only ``ANTIGRAVITY_HOOK_GROUP`` from ``hooks_path``, keeping user hooks."""
-    with advisory_lock(hooks_path):
+    _guard_safe_config_path(hooks_path)
+    with _config_lock(hooks_path):
         document, _, _ = _read_checked_document(hooks_path, expected_version)
         if not document or ANTIGRAVITY_HOOK_GROUP not in document:
             return None
@@ -247,7 +289,8 @@ def apply_claude_hook_install(
     expected_version: str | None = None,
 ) -> Path | None:
     """Merge our Claude Code hooks into ``settings_path`` without dropping user config."""
-    with advisory_lock(settings_path):
+    _guard_safe_config_path(settings_path)
+    with _config_lock(settings_path):
         document, _, _ = _read_checked_document(settings_path, expected_version)
         merged = dict(document or {})
         hooks_value = merged.get("hooks")
@@ -291,7 +334,8 @@ def remove_claude_hook_install(
     expected_version: str | None = None,
 ) -> Path | None:
     """Remove only our marker hooks from ``settings_path``, keeping everything else."""
-    with advisory_lock(settings_path):
+    _guard_safe_config_path(settings_path)
+    with _config_lock(settings_path):
         document, _, _ = _read_checked_document(settings_path, expected_version)
         if not document:
             return None

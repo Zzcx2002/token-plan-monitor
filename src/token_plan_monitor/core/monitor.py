@@ -7,14 +7,13 @@ from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime
-from functools import partial
 from typing import Any
 
 from ..providers import create_client
 from .alerts import AlertEvent
-from .atomic_io import atomic_replace
 from .history import QuotaSource
 from .models import (
+    AlertSettings,
     ConfigurationError,
     Credentials,
     MonitorViewState,
@@ -34,22 +33,28 @@ from .plan_account_sync import (
     prepare_saved_accounts,
     reconcile_saved_slots,
     resolve_plan_view_change,
-    run_due_poll_jobs,
-    run_test_plan_account,
 )
 from .plan_monitor_helper import (
     AccountSlot,
     PollJob,
-    account_client_key,
     account_is_configured,
     apply_preferences_to_slots,
     build_multi_view_state,
-    cleanup_stopped_slots,
-    collect_due_jobs,
-    execute_poll_job,
     has_stale_clients,
     mark_slots_pending,
     retire_clients,
+)
+from .plan_poll_runner import (
+    cleanup_monitor_run,
+    commit_monitor_snapshot,
+    deliver_poll_outcomes,
+    execute_monitor_job,
+    harvest_future_and_drain_clients,
+    hydrate_monitor_startup,
+    pop_drainable_retired_clients,
+    publish_monitor_state,
+    run_monitor_poll_loop,
+    run_test_plan_account,
 )
 from .plan_profiles import (
     OVERVIEW_MODES,
@@ -85,6 +90,7 @@ class UsageMonitor:
         self._source_alerts: dict[tuple[QuotaSource, str], dict[str, bool]] = {}
         self._config_lock = threading.Lock()
         self._lock = threading.RLock()
+        self._revision_lock = threading.Lock()
         self._publish_lock = threading.RLock()
         self._wake = threading.Event()
         self._stop = threading.Event()
@@ -109,6 +115,10 @@ class UsageMonitor:
         )
         self._state: MonitorViewState = self._multi_state.active_state
         self._clients: dict[tuple[str, str, str, Credentials | None], Any] = {}
+        self._active_futures: dict[Any, PollJob] = {}
+        self._retired_clients: list[tuple[tuple[str, str, str, Credentials | None], Any]] = []
+        self._slot_revisions: dict[str, int] = {}
+        self._committed_revision = 0
         self._pool: ThreadPoolExecutor | None = None
         self._settings_saver = DebouncedSettingsSaver(0.15)
 
@@ -138,11 +148,28 @@ class UsageMonitor:
         self._next_run = min(scheduled) if scheduled else None
         self._in_flight = any(slot.in_flight for slot in self._slots.values())
         self._pending = any(slot.pending for slot in self._slots.values())
+        with self._revision_lock:
+            self._committed_revision = self._revision
+            self._slot_revisions = {
+                aid: slot.slot_revision for aid, slot in self._slots.items()
+            }
+
+    def _prune_source_alerts_locked(self) -> None:
+        active_sources = {slot.source for slot in self._slots.values() if slot.source is not None}
+        for key in [k for k in self._source_alerts if k[0] not in active_sources]:
+            self._source_alerts.pop(key, None)
 
     def start(self) -> None:
         with self._config_lock:
             with self._lock:
-                if self._thread is not None and self._thread.is_alive() and not self._stop.is_set():
+                thread = self._thread
+                stopping = self._stop.is_set()
+            if thread is not None and thread.is_alive():
+                if not stopping:
+                    return
+                if thread is not threading.current_thread():
+                    thread.join(timeout=0.5)
+                if thread.is_alive():
                     return
             settings = self.storage.load_settings()
             with self._lock:
@@ -180,6 +207,26 @@ class UsageMonitor:
             self.storage.save_settings,
         )
 
+    def _apply_plan_view_locked(
+        self,
+        *,
+        target_id: str | None,
+        overview_mode: str | None,
+        revision: int | None,
+        force_publish: bool,
+    ) -> tuple[MultiPlanViewState, Settings, bool]:
+        next_settings, next_requested, changed = resolve_plan_view_change(
+            self._settings, self._slots, self._active_target_id, self._requested_active_target_id,
+            target_id=target_id, overview_mode=overview_mode, hydrated=self._hydrated.is_set(), revision=revision,
+        )
+        if not changed and not force_publish:
+            return self._multi_state, self._settings, False
+        self._requested_active_target_id = next_requested
+        self._settings = next_settings
+        self._config_mutated = True
+        self._sync_states_locked()
+        return self._multi_state, self._settings, changed
+
     def _apply_plan_view(
         self,
         *,
@@ -195,17 +242,12 @@ class UsageMonitor:
             self._flush_pending_settings_save()
         if persist and persist_async:
             with self._lock:
-                next_settings, next_requested, changed = resolve_plan_view_change(
-                    self._settings, self._slots, self._active_target_id, self._requested_active_target_id,
-                    target_id=target_id, overview_mode=overview_mode, hydrated=self._hydrated.is_set(), revision=self._revision,
+                result, saved, changed = self._apply_plan_view_locked(
+                    target_id=target_id, overview_mode=overview_mode,
+                    revision=self._revision, force_publish=force_publish,
                 )
                 if not changed and not force_publish:
-                    return self._multi_state, self._settings
-                self._requested_active_target_id = next_requested
-                self._settings = next_settings
-                self._config_mutated = True
-                self._sync_states_locked()
-                result, saved = self._multi_state, self._settings
+                    return result, saved
             if changed:
                 self._settings_saver.schedule(self._flush_pending_settings_save)
         else:
@@ -213,17 +255,12 @@ class UsageMonitor:
                 if persist:
                     self._settings_saver.cancel()
                 with self._lock:
-                    next_settings, next_requested, changed = resolve_plan_view_change(
-                        self._settings, self._slots, self._active_target_id, self._requested_active_target_id,
-                        target_id=target_id, overview_mode=overview_mode, hydrated=self._hydrated.is_set(),
+                    result, saved, changed = self._apply_plan_view_locked(
+                        target_id=target_id, overview_mode=overview_mode,
+                        revision=None, force_publish=force_publish,
                     )
                     if not changed and not force_publish:
-                        return self._multi_state, self._settings
-                    self._requested_active_target_id = next_requested
-                    self._settings = next_settings
-                    self._config_mutated = True
-                    self._sync_states_locked()
-                    result, saved = self._multi_state, self._settings
+                        return result, saved
                 if persist:
                     self.storage.save_settings(saved)
         self._publish()
@@ -287,7 +324,7 @@ class UsageMonitor:
             return self._slots[self._state.account_id]
         return next(iter(self._slots.values()), None)
 
-    def request_refresh(self, target_id: str | None = None) -> None:
+    def _wake_or_defer_refresh(self, mark_fn: Callable[[], bool]) -> None:
         with self._lock:
             if self._stop.is_set():
                 return
@@ -295,24 +332,22 @@ class UsageMonitor:
                 self._pending_refresh = True
                 self._wake.set()
                 return
-            if mark_slots_pending(self._slots, target_id):
+            if mark_fn():
                 self._pending = True
                 self._wake.set()
 
+    def request_refresh(self, target_id: str | None = None) -> None:
+        self._wake_or_defer_refresh(
+            lambda: mark_slots_pending(self._slots, target_id, force_refresh=True)
+        )
+
     def refresh_if_due(self) -> None:
         """Recheck wall-clock deadlines after OS sleep/wake."""
-        with self._lock:
-            if self._stop.is_set():
-                return
-            if not self._hydrated.is_set() and not self._slots:
-                self._pending_refresh = True
-                self._wake.set()
-                return
-            if mark_due_slots_for_wake(
+        self._wake_or_defer_refresh(
+            lambda: mark_due_slots_for_wake(
                 self._slots, self.clock(), self._settings.refresh_minutes * 60
-            ):
-                self._pending = True
-                self._wake.set()
+            )
+        )
 
     def update_configuration(
         self, settings: Settings, credentials: Credentials | None, *, query: bool = False
@@ -340,6 +375,7 @@ class UsageMonitor:
                         self.request_refresh()
                     receipt = (self._state.revision, self._state.attempt_id)
                 else:
+                    old_settings = self._settings
                     prev_attempt, next_rev = self._state.attempt_id, self._revision + 1
 
             if source_changed:
@@ -350,14 +386,27 @@ class UsageMonitor:
                     next_rev=next_rev,
                     prev_attempt=prev_attempt,
                     trends_fn=trends_for_snapshot,
+                    query=query,
                 )
                 with self._lock:
                     self._revision += 1
                     rev = self._revision
-                    finalize_single_account_slots(built_slots, rev)
-                    self._settings = settings
+                    finalize_single_account_slots(built_slots, rev, query=query)
+                    explicit_target = (
+                        settings.active_target_id
+                        if settings.active_target_id != old_settings.active_target_id
+                        else None
+                    )
+                    merged_settings, kept_target, _ = merge_concurrent_view_settings(
+                        settings, self._settings, old_settings, built_slots,
+                        explicit_active_target=explicit_target,
+                    )
+                    self._settings = merged_settings
                     self._slots = built_slots
-                    self._requested_active_target_id = settings.active_target_id
+                    self._requested_active_target_id = (
+                        kept_target if kept_target is not None else merged_settings.active_target_id
+                    )
+                    self._prune_source_alerts_locked()
                     self._sync_states_locked()
                     if self._pending or self._has_stale_clients_locked():
                         self._wake.set()
@@ -417,6 +466,8 @@ class UsageMonitor:
                     extra_save = merged_settings
                 self._settings = merged_settings
                 self._requested_active_target_id = next_active
+                self._settings_saver.cancel()
+                self._prune_source_alerts_locked()
                 self._sync_states_locked()
                 if self._pending or self._has_stale_clients_locked():
                     self._wake.set()
@@ -441,14 +492,27 @@ class UsageMonitor:
             self.storage, self.client_factory, base_settings, account, credentials,
         )
 
-    def update_preferences(self, settings: Settings) -> None:
+    def update_preferences(
+        self,
+        settings: Settings | None = None,
+        *,
+        refresh_minutes: int | None = None,
+        alert: AlertSettings | None = None,
+        persist: bool = True,
+    ) -> None:
         with self._config_lock:
             self._settings_saver.cancel()
             with self._lock:
                 self._config_mutated = True
-                self._apply_preferences_locked(
-                    replace(self._settings, refresh_minutes=settings.refresh_minutes, alert=settings.alert)
+                base = settings if settings is not None else self._settings
+                merged = replace(
+                    self._settings,
+                    refresh_minutes=refresh_minutes if refresh_minutes is not None else base.refresh_minutes,
+                    alert=alert if alert is not None else base.alert,
                 )
+                self._apply_preferences_locked(merged)
+            if persist:
+                self.storage.save_settings(merged)
         self._publish()
 
     def _apply_preferences_locked(self, settings: Settings) -> None:
@@ -491,8 +555,32 @@ class UsageMonitor:
 
     def _retire_clients_locked(
         self, keep_keys: set[tuple[str, str, str, Credentials | None]] | None = None
-    ) -> None:
-        retire_clients(self._clients, keep_keys)
+    ) -> list[Any]:
+        in_flight_keys = {job.client_key for job in self._active_futures.values()}
+        return retire_clients(
+            self._clients,
+            keep_keys,
+            in_flight_keys=in_flight_keys,
+            retired_clients=self._retired_clients,
+        )
+
+    def _pop_drainable_retired_clients_locked(self) -> list[Any]:
+        remaining, to_close = pop_drainable_retired_clients(
+            self._retired_clients, self._active_futures
+        )
+        self._retired_clients = remaining
+        return to_close
+
+    def _register_active_future(self, future: Any, job: PollJob) -> None:
+        with self._lock:
+            self._active_futures[future] = job
+
+    def _on_future_harvested(self, future: Any) -> None:
+        harvest_future_and_drain_clients(self, future)
+
+    def _on_future_done(self, future: Any, wake_ev: threading.Event) -> None:
+        self._on_future_harvested(future)
+        wake_ev.set()
 
     def _ensure_pool(self, stop_ev: threading.Event | None = None) -> ThreadPoolExecutor | None:
         ev = stop_ev or self._stop
@@ -509,46 +597,12 @@ class UsageMonitor:
         wake_event: threading.Event,
         startup_settings: Settings,
     ) -> None:
-        if stop_event.is_set():
-            return
-        try:
-            settings, slots = hydrate_startup_slots(
-                self.storage, trends_for_snapshot, settings=startup_settings
-            )
-        except Exception:
-            logger.exception("Async startup hydration failed")
-            with self._lock:
-                if not stop_event.is_set() and self._thread is threading.current_thread():
-                    self._hydrated.set()
-            return
-        hydrated = False
-        with self._config_lock:
-            with self._lock:
-                if stop_event.is_set() or self._thread is not threading.current_thread():
-                    return
-                if not self._accounts_mutated:
-                    self._revision = max(1, self._revision + 1)
-                    merged_settings, merged_slots = merge_hydrated_slots(
-                        slots, settings, self._settings,
-                        config_mutated=self._config_mutated,
-                        revision=self._revision,
-                        pending_refresh=self._pending_refresh,
-                    )
-                    self._settings = merged_settings
-                    self._slots = merged_slots
-                    self._requested_active_target_id = merged_settings.active_target_id
-                    self._pending_refresh = False
-                    self._sync_states_locked()
-                    if self._pending:
-                        wake_event.set()
-                    hydrated = True
-                elif self._pending_refresh and mark_slots_pending(self._slots):
-                    self._pending_refresh = False
-                    self._sync_states_locked()
-                    wake_event.set()
-                self._hydrated.set()
-        if hydrated and not stop_event.is_set():
-            self._publish()
+        hydrate_monitor_startup(
+            self, stop_event, wake_event, startup_settings,
+            hydrate_fn=hydrate_startup_slots,
+            merge_fn=merge_hydrated_slots,
+            trends_fn=trends_for_snapshot,
+        )
 
     def _run(
         self,
@@ -556,56 +610,22 @@ class UsageMonitor:
         wake_event: threading.Event | None = None,
         startup_settings: Settings | None = None,
     ) -> None:
-        stop_ev = stop_event or self._stop
-        wake_ev = wake_event or self._wake
+        stop_ev, wake_ev = stop_event or self._stop, wake_event or self._wake
         try:
             self._hydrate_startup(stop_ev, wake_ev, startup_settings or self._settings)
             self._run_loop(stop_ev, wake_ev)
         finally:
-            need_publish = False
-            pool = None
-            with self._lock:
-                if self._thread is threading.current_thread():
-                    self._retire_clients_locked()
-                    pool = self._pool
-                    self._pool = None
-                    self._thread = None
-                    need_publish = cleanup_stopped_slots(self._slots, stop_ev.is_set())
-                    self._sync_states_locked()
-            if pool is not None:
-                pool.shutdown(wait=False, cancel_futures=True)
-            if need_publish:
-                self._publish()
+            cleanup_monitor_run(self, stop_ev)
 
     def _commit_snapshot(
         self, revision: int, temporary: Any, path: Any, *, account_id: str | None = None
     ) -> bool:
-        with self._lock:
-            if account_id is not None:
-                slot = self._slots.get(account_id)
-                if slot is None or slot.slot_revision != revision:
-                    return False
-            elif self._revision != revision:
-                return False
-        atomic_replace(temporary, path, retries=3)
-        return True
+        return commit_monitor_snapshot(self, revision, temporary, path, account_id=account_id)
 
     def _execute_job(
         self, job: PollJob, stop_event: threading.Event | None = None
     ) -> tuple[Any, ...]:
-        return execute_poll_job(
-            job,
-            client_factory=self.client_factory,
-            lock=self._lock,
-            slots=self._slots,
-            clients=self._clients,
-            storage=self.storage,
-            commit_fn=partial(
-                self._commit_snapshot, job.slot_revision, account_id=job.account.account_id
-            ),
-            trends_fn=trends_for_snapshot,
-            stop_event=stop_event,
-        )
+        return execute_monitor_job(self, job, trends_for_snapshot, stop_event=stop_event)
 
     def _apply_outcomes(self, outcomes: Sequence[tuple[Any, ...]]) -> list[AlertEvent]:
         now_dt, now_mono = self.clock(), time.monotonic()
@@ -625,72 +645,14 @@ class UsageMonitor:
         return events
 
     def _finish_outcomes(self, outcomes: Sequence[tuple[Any, ...]], stop_event: threading.Event) -> None:
-        if stop_event.is_set():
-            return
-        events = self._apply_outcomes(outcomes)
-        if stop_event.is_set():
-            return
-        self._publish()
-        notifier = self.notifier
-        if notifier is None:
-            return
-        for event in events:
-            if stop_event.is_set():
-                break
-            try:
-                notifier(event)
-            except Exception:
-                logger.exception("Alert notifier failed")
+        deliver_poll_outcomes(self, outcomes, stop_event)
 
     def _run_loop(
         self,
         stop_event: threading.Event | None = None,
         wake_event: threading.Event | None = None,
     ) -> None:
-        stop_ev = stop_event or self._stop
-        wake_ev = wake_event or self._wake
-        while not stop_ev.is_set():
-            timeout: float | None = None
-            with self._lock:
-                if self._next_run is not None:
-                    timeout = max(0.0, self._next_run - time.monotonic())
-            wake_ev.wait(timeout)
-            wake_ev.clear()
-            if stop_ev.is_set():
-                return
-
-            with self._lock:
-                active_keys = {
-                    account_client_key(slot.account, slot.credentials)
-                    for slot in self._slots.values()
-                    if slot.configured
-                }
-                self._retire_clients_locked(active_keys)
-                due_jobs = collect_due_jobs(self._slots, self._clients, self._settings, time.monotonic())
-                if not due_jobs:
-                    continue
-                self._sync_states_locked()
-            self._publish()
-
-            run_due_poll_jobs(
-                due_jobs, stop_ev, self._execute_job, self._finish_outcomes, self._ensure_pool,
-            )
+        run_monitor_poll_loop(self, stop_event or self._stop, wake_event or self._wake)
 
     def _publish(self) -> None:
-        with self._publish_lock:
-            multi_listener = self.on_multi_state
-            state_listener = self.on_state
-            if multi_listener is None and state_listener is None:
-                return
-            with self._lock:
-                state, multi_state = self._state, self._multi_state
-            if multi_listener is not None:
-                try:
-                    multi_listener(multi_state)
-                except Exception:
-                    logger.exception("Multi-state listener failed")
-            if state_listener is not None:
-                try:
-                    state_listener(state)
-                except Exception:
-                    logger.exception("State listener failed")
+        publish_monitor_state(self)

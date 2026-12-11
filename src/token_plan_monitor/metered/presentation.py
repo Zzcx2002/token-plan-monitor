@@ -6,8 +6,10 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from .alerts import MeteredAlertEvent
+from .log_reader import LOCAL_LOG_ACCOUNT_IDS
 from .models import (
     CURRENCY_SYMBOLS,
+    MeteredAccountConfig,
     MeteredAccountState,
     MeteredViewState,
     ModelCostSummary,
@@ -201,15 +203,76 @@ def _lowest_balance_column(accounts: Sequence[MeteredAccountState]) -> MeteredCa
     )
 
 
+def _fallback_empty_money(accounts: Sequence[MeteredAccountState]) -> str:
+    currencies = {a.display_currency for a in accounts if a.config.enabled}
+    if len(currencies) == 1:
+        return format_money(ZERO, next(iter(currencies)))
+    return "¥0.00"
+
+
+def select_proxy_banner_account(
+    accounts: Sequence[MeteredAccountState | MeteredAccountConfig],
+) -> MeteredAccountState | MeteredAccountConfig | None:
+    """Return the first enabled proxy-capable account excluding local-log synthetic accounts."""
+    for item in accounts:
+        cfg = getattr(item, "config", item)
+        if not getattr(cfg, "enabled", True):
+            continue
+        if cfg.account_id in LOCAL_LOG_ACCOUNT_IDS:
+            continue
+        spec = get_metered_provider(cfg.provider)
+        if (cfg.base_url or "").strip() or spec.default_upstream_url or spec.default_anthropic_url:
+            return item
+    return None
+
+
+def format_metered_model_row_meta(row: ModelCostSummary, *, precise: bool = True) -> str:
+    """Format token count and cost metadata for a model breakdown row."""
+    tok = format_tokens(row.usage.total_tokens) if row.usage.total_tokens else "—"
+    if row.has_unpriced and row.cost == ZERO:
+        cost_text = "未配置单价"
+    elif row.has_unpriced:
+        cost_text = f"{format_money(row.cost, row.currency, precise=precise)}（含未配置单价）"
+    else:
+        cost_text = format_money(row.cost, row.currency, precise=precise)
+    return f"{tok} · {cost_text}"
+
+
+METERED_HISTORY_SUBTITLES = {
+    "cost": "实心柱为官方账单，虚线框为实时估算",
+    "tokens": "蓝=输入 · 绿=缓存命中 · 琥珀=输出 · 紫=推理",
+    "cache_rate": "提示词缓存命中占比",
+}
+
+METERED_HISTORY_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("bucket", "时间"),
+    ("source", "口径"),
+    ("cost", "花费"),
+    ("tokens", "Tokens"),
+    ("cache", "缓存命中"),
+)
+
+
+def metered_history_subtitle(metric: str) -> str:
+    """Shared subtitle copy for metered history charts across Windows and macOS."""
+    return METERED_HISTORY_SUBTITLES.get(metric, METERED_HISTORY_SUBTITLES["cache_rate"])
+
+
+def metered_history_columns() -> tuple[tuple[str, str], ...]:
+    """Shared ``(key, label)`` column definitions for metered history tables."""
+    return METERED_HISTORY_COLUMNS
+
+
 def metered_card_view_model(state: MeteredViewState) -> MeteredCardViewModel:
     enabled_accounts = [a for a in state.accounts if a.config.enabled]
+    empty_money = _fallback_empty_money(state.accounts)
     # On the compact 3-column HUD card, keep the primary number crisp (no multi-currency overflow)
     if state.totals_today:
         p_curr, p_val = state.totals_today[0]
         today_primary = format_money(p_val, p_curr)
         extra_today = [format_money(v, c) for c, v in state.totals_today[1:]]
     else:
-        today_primary = "¥0.00"
+        today_primary = empty_money
         extra_today = []
 
     if state.totals_month:
@@ -217,7 +280,7 @@ def metered_card_view_model(state: MeteredViewState) -> MeteredCardViewModel:
         month_primary = format_money(m_val, m_curr)
         extra_month = [format_money(v, c) for c, v in state.totals_month[1:]]
     else:
-        month_primary = "¥0.00"
+        month_primary = empty_money
         extra_month = []
 
     has_official_today = any(a.today_status in ("official", "reconciled") for a in enabled_accounts)
@@ -277,8 +340,9 @@ def metered_card_view_model(state: MeteredViewState) -> MeteredCardViewModel:
 
 def metered_details_view_model(state: MeteredViewState) -> MeteredDetailsViewModel:
     enabled = [a for a in state.accounts if a.config.enabled]
-    today_val, today_approx = format_currency_pairs(state.totals_today, approx=state.approx_today)
-    month_val, month_approx = format_currency_pairs(state.totals_month, approx=state.approx_month)
+    empty_money = _fallback_empty_money(state.accounts)
+    today_val, today_approx = format_currency_pairs(state.totals_today, approx=state.approx_today, empty=empty_money)
+    month_val, month_approx = format_currency_pairs(state.totals_month, approx=state.approx_month, empty=empty_money)
 
     total_reqs_today = sum(a.today_usage.requests for a in state.accounts)
     today_sub = today_approx or (f"{total_reqs_today} 次请求" if total_reqs_today else "等待调用记录")
@@ -293,10 +357,12 @@ def metered_details_view_model(state: MeteredViewState) -> MeteredDetailsViewMod
     hit_ratio = agg_usage.cache_hit_ratio
     saved_text = "+".join(format_money(v, c) for c, v in state.cache_saved_month) if state.cache_saved_month else ""
     if hit_ratio is not None:
+        cache_title = "缓存命中率"
         cache_val = f"{hit_ratio * 100:.0f}%"
         cache_sub = f"省费 {saved_text}" if saved_text else f"命中 {format_tokens(agg_usage.cache_read_tokens)}"
         cache_tone = "ok"
     else:
+        cache_title = "本月 Token"
         cache_val = format_tokens(state.total_tokens_month) if state.total_tokens_month else "0"
         cache_sub = "本月累计 Token"
         cache_tone = "neutral"
@@ -309,7 +375,7 @@ def metered_details_view_model(state: MeteredViewState) -> MeteredDetailsViewMod
             subtitle=month_sub,
             tone="warning" if (budget_ratio is not None and budget_ratio >= 0.8) else "neutral",
         ),
-        MeteredKpiItem(title="缓存命中率", value=cache_val, subtitle=cache_sub, tone=cache_tone),
+        MeteredKpiItem(title=cache_title, value=cache_val, subtitle=cache_sub, tone=cache_tone),
     )
 
     if state.proxy_error:
@@ -412,7 +478,7 @@ def metered_details_view_model(state: MeteredViewState) -> MeteredDetailsViewMod
         )
 
     empty_hint = (
-        "尚未添加按量 API 账号。\n前往「设置 → 按量 API」添加火山、百炼、DeepSeek、小米 MiMo 或兼容接口。"
+        "尚未添加按量 API 账号。\n前往「设置 → 按量」添加火山、百炼、DeepSeek、小米 MiMo 或兼容接口。"
         if not state.accounts
         else ""
     )
@@ -448,16 +514,18 @@ def _account_status_badge(acct: MeteredAccountState) -> tuple[str, str]:
 def metered_hover_line(state: MeteredViewState) -> str:
     if not state.accounts:
         return ""
-    today_val, _ = format_currency_pairs(state.totals_today)
-    month_val, _ = format_currency_pairs(state.totals_month)
+    empty_money = _fallback_empty_money(state.accounts)
+    today_val, _ = format_currency_pairs(state.totals_today, empty=empty_money)
+    month_val, _ = format_currency_pairs(state.totals_month, empty=empty_money)
     return f"按量 API：今日 {today_val} · 本月 {month_val}"
 
 
 def metered_menu_lines(state: MeteredViewState) -> list[str]:
     if not state.accounts:
         return []
-    today_val, _ = format_currency_pairs(state.totals_today)
-    month_val, _ = format_currency_pairs(state.totals_month)
+    empty_money = _fallback_empty_money(state.accounts)
+    today_val, _ = format_currency_pairs(state.totals_today, empty=empty_money)
+    month_val, _ = format_currency_pairs(state.totals_month, empty=empty_money)
     lines = [f"按量 API · 今日 {today_val} / 本月 {month_val}"]
     for acct in state.accounts[:3]:
         if acct.balance and acct.balance.effective_available is not None:

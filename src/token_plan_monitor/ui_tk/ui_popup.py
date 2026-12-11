@@ -11,7 +11,7 @@ from ..core.appearance import (
     RING_DETAIL_MAX_HEIGHT,
 )
 from ..core.models import MonitorViewState
-from ..core.plan_presentation import aggregate_tray_tone, plan_display_title
+from ..core.plan_presentation import aggregate_tray_tone, plan_display_title, resolved_plan_status
 from ..core.presentation import (
     QuotaReading,
     display_remaining,
@@ -21,7 +21,7 @@ from ..providers import get_provider
 from . import motion as motion_tk
 from .controller_base import UiController
 from .metered_views import SegmentedPill
-from .popup_agents import create_agent_panel, render_popup_agents
+from .popup_agents import _stop_popup_agent_timers, create_agent_panel, render_popup_agents
 from .popup_metered import render_popup_metered_inner
 from .popup_plans import clear_all_plans_overview, render_all_plans_overview, render_plan_switcher
 from .popup_quota import create_quota_cards, layout_ring_grid, render_quota_window
@@ -53,6 +53,10 @@ class PopupController(UiController):
         popup.bind("<Escape>", self._on_popup_escape)
         popup.bind("<Return>", self._on_popup_return)
         popup.bind("<F5>", lambda event: self._request_refresh())
+        popup.bind("<Control-r>", lambda event: self._quota_action())
+        popup.bind("<Control-comma>", lambda event: self.open_settings())
+        popup.bind("<Control-1>", lambda event: self.set_view_mode("plan"))
+        popup.bind("<Control-2>", lambda event: self.set_view_mode("metered"))
         self._apply_icon(popup)
         install_window_effects(popup, self.colors["surface"], glass=False)
         self.popup = popup
@@ -202,6 +206,10 @@ class PopupController(UiController):
 
     def _quota_action(self) -> None:
         if getattr(self, "view_mode", "plan") == "metered":
+            m_state = getattr(self, "_metered_state", None)
+            if not (m_state is not None and getattr(m_state, "accounts", ())):
+                self.open_settings("metered")
+                return
             if hasattr(self, "metered_monitor"):
                 self.metered_monitor.request_refresh()
             return
@@ -229,7 +237,7 @@ class PopupController(UiController):
         else:
             self._show_main_view("overview", show_window=False, activate=False)
 
-    def _apply_view_size(self, view: str) -> None:
+    def _apply_view_size(self, view: str, *, previous: str | None = None) -> None:
         if self.popup is None or not self.popup_geometry.initialized:
             return
         minimums = {"overview": (360, 340), "history": (480, 420), "settings": (600, 340)}
@@ -239,19 +247,28 @@ class PopupController(UiController):
         chrome = getattr(self.popup, "_chrome", None)
         if chrome is not None and not chrome.normal:
             return
-        if view == "overview":
-            return
         cur_w, cur_h = self.popup.winfo_width(), self.popup.winfo_height()
         if min(cur_w, cur_h) <= 1:
             self.popup.update_idletasks()
             cur_w, cur_h = self.popup.winfo_width(), self.popup.winfo_height()
             if min(cur_w, cur_h) <= 1 and getattr(self.popup_geometry, "pixel_size", None) is not None:
                 cur_w, cur_h = self.popup_geometry.pixel_size
+        if previous == "overview" and view != "overview" and min(cur_w, cur_h) > 1:
+            self._overview_saved_size = (cur_w, cur_h)
         scale = dpi_scale(self.popup)
-        target_w, target_h = (round(n * scale) for n in min_size)
         left, top, right, bottom = window_work_area(self.popup)
-        new_w = min(max(cur_w, target_w), right - left - 20)
-        new_h = min(max(cur_h, target_h), bottom - top - 60)
+        if view == "overview":
+            saved = getattr(self, "_overview_saved_size", None)
+            if saved is None:
+                return
+            self._overview_saved_size = None
+            min_w, min_h = (round(n * scale) for n in min_size)
+            new_w = min(max(saved[0], min_w), right - left - 20)
+            new_h = min(max(saved[1], min_h), bottom - top - 60)
+        else:
+            target_w, target_h = (round(n * scale) for n in min_size)
+            new_w = min(max(cur_w, target_w), right - left - 20)
+            new_h = min(max(cur_h, target_h), bottom - top - 60)
         if (new_w, new_h) != (cur_w, cur_h):
             if self._popup_positioned:
                 x = min(max(self.popup.winfo_x(), left), max(left, right - new_w))
@@ -302,7 +319,7 @@ class PopupController(UiController):
                 self._active_view = view
                 self._nav_var.set(view)
                 self.popup._chrome.set_title(titles.get(view, "订阅用量"))
-                self._apply_view_size(view)
+                self._apply_view_size(view, previous=previous)
                 target_frame = frames[view]
                 if target_frame.winfo_manager() != "grid":
                     target_frame.grid(row=0, column=0, sticky="nsew")
@@ -417,24 +434,27 @@ class PopupController(UiController):
             )
         self.popup_geometry.fit((width, height))
 
-    def _render_popup_agents(self) -> None:
+    def _render_popup_agents(self, *, force: bool = False) -> None:
+        if not force and self.popup is not None:
+            try:
+                if not self.popup.winfo_exists() or not self.popup.winfo_viewable():
+                    self._ui._popup_dirty = True
+                    _stop_popup_agent_timers(self._ui)
+                    return
+            except tk.TclError:
+                return
         render_popup_agents(self._ui)
 
     def _render_popup_metered(self) -> None:
         frame = getattr(self, "metered_frame", None)
         if frame is None:
             return
-        freeze_target = (
-            self._overview_frame
-            if (self.popup is not None and self.popup.winfo_viewable() and getattr(self, "_active_view", "overview") == "overview")
-            else None
-        )
-        with freeze_widget_redraw(freeze_target):
-            self._render_popup_metered_inner(frame)
+        changed = self._render_popup_metered_inner(frame)
+        if changed and self.popup is not None and self.popup.winfo_viewable() and getattr(self, "_active_view", "overview") == "overview":
             flush_view_layout(self._overview_frame)
 
-    def _render_popup_metered_inner(self, frame: ttk.Frame) -> None:
-        render_popup_metered_inner(self._ui, frame)
+    def _render_popup_metered_inner(self, frame: ttk.Frame) -> bool:
+        return bool(render_popup_metered_inner(self._ui, frame))
 
     def _render_popup(self) -> None:
         if self.plan_label is None or self.content_frame is None:
@@ -549,19 +569,9 @@ class PopupController(UiController):
             all_frame.pack_forget()
             clear_all_plans_overview(self._ui)
         self.plan_label.config(text=plan_display_title(state))
-        status_style = {"error": "Error.TLabel", "warning": "Warning.TLabel"}.get(display.tone, "Muted.TLabel")
-        if self.quota_style == "ring":
-            status_style = "RingDetail." + status_style
-        self.header_status_label.config(text=display.status, style=status_style)
         if getattr(self, "header_status_pill", None) is not None:
-            pill_tone = (
-                "error" if state.status == "error"
-                else "warning" if (state.status == "stale" or state.snapshot_from_cache or display.status == "周期待核验")
-                else "info" if state.is_refreshing
-                else "ok" if state.status == "ok"
-                else "muted"
-            )
-            self.header_status_pill.set_status(display.status, pill_tone)
+            pill_text, pill_tone = resolved_plan_status(state, display)
+            self.header_status_pill.set_status(pill_text, pill_tone)
             self.header_status_pill.set_pulsing(pill_tone == "info")
         self.header_status_label.pack_forget()
         if state.error:
@@ -584,9 +594,11 @@ class PopupController(UiController):
                 self.status_banner.pack(
                     before=self.content_frame, fill="x", padx=7, pady=(self.px(6), 0)
                 )
-                self.error_details.configure(text=reason, style=status_style)
                 self.error_details.pack_forget()
             else:
+                status_style = {"error": "Error.TLabel", "warning": "Warning.TLabel"}.get(display.tone, "Muted.TLabel")
+                if self.quota_style == "ring":
+                    status_style = "RingDetail." + status_style
                 self.error_details.configure(text=reason, style=status_style)
                 self.error_details.pack(fill="x", pady=(self.px(8), 0))
         else:

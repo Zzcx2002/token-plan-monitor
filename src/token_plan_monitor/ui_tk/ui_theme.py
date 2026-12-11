@@ -337,11 +337,16 @@ class ThemeController(UiController):
                 self.desktop_widget.set_theme(self.colors, self.theme.shadow_opacity)
             if getattr(self, "agent_island", None) is not None:
                 self.agent_island.set_theme(self.colors)
-            self._render_state(self._state)
+            multi_state = getattr(self, "_multi_state", None)
+            if multi_state is not None:
+                self._render_state(self._state, multi_state=multi_state)
+            else:
+                self._render_state(self._state)
             if getattr(self, "view_mode", "plan") == "metered":
                 self._render_popup()
             self._agents_render_sig = None
-            self._render_popup_agents()
+            if getattr(self, "popup_ctrl", None) is not None:
+                self._render_popup_agents()
             if freeze_target is not None:
                 flush_view_layout(freeze_target)
 
@@ -361,7 +366,7 @@ class ThemeController(UiController):
         if self._closing:
             return
         try:
-            if self.theme_mode == "system":
+            if self.theme_mode == "system" and resolve_theme("system").name != self.theme.name:
                 self._set_theme("system")
         except Exception:
             logger.exception("Theme poll failed")

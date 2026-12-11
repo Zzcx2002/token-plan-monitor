@@ -26,7 +26,7 @@ const claudeLink = content.locale === 'zh-CN' ? links.claudeZh : links.claudeEn;
       </dl>
     </div>
 
-    <section class="providers-section" aria-labelledby="providers-title">
+    <section class="providers-section" id="providers" aria-labelledby="providers-title">
       <div class="container">
         <div class="section-heading">
           <p class="eyebrow">{content.providers.eyebrow}</p>
@@ -41,11 +41,11 @@ const claudeLink = content.locale === 'zh-CN' ? links.claudeZh : links.claudeEn;
               <table class="provider-tiers">
                 <caption class="visually-hidden">{provider.name} {content.providers.tierTable.caption}</caption>
                 <thead>
-                  <tr><th scope="col">{content.providers.tierTable.tier}</th><th scope="col">{content.providers.tierTable.price}</th><th scope="col">{content.providers.tierTable.quota}</th></tr>
+                  <tr><th scope="col">{provider.columns?.tier ?? content.providers.tierTable.tier}</th><th scope="col">{provider.columns?.price ?? content.providers.tierTable.price}</th><th scope="col">{provider.columns?.quota ?? content.providers.tierTable.quota}</th></tr>
                 </thead>
                 {provider.tiers.map((group) => (
                   <tbody>
-                    <tr class="tier-plan"><th colspan="3" scope="colgroup">{group.plan}</th></tr>
+                    <tr class="tier-plan"><th colspan="3" scope="rowgroup">{group.plan}</th></tr>
                     {group.entries.map((tier) => (
                       <tr><th scope="row">{tier.name}</th><td class="tier-price">{tier.price}</td><td>{tier.quota}</td></tr>
                     ))}
@@ -116,6 +116,16 @@ const claudeLink = content.locale === 'zh-CN' ? links.claudeZh : links.claudeEn;
     </section>
 
     <DownloadSection content={content} />
+
+    <div class="container closing-wrap">
+      <section class="closing" aria-labelledby="closing-title">
+        <div><h2 id="closing-title">{content.closing.title}</h2><p>{content.closing.description}</p></div>
+        <div class="closing-actions">
+          <a class="button closing-primary" href="#download"><Icon name="download" size={18} />{content.closing.cta}</a>
+          <a class="closing-secondary" href={links.repository} target="_blank" rel="noreferrer">{content.closing.secondary}<Icon name="arrow" size={15} /></a>
+        </div>
+      </section>
+    </div>
   </main>
   <SiteFooter content={content} />
 </BaseLayout>

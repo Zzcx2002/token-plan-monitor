@@ -11,7 +11,6 @@ from __future__ import annotations
 import ctypes
 import hashlib
 import os
-import platform
 import re
 import shutil
 import subprocess
@@ -140,6 +139,11 @@ _NON_SHIPPING_PINS = {
     "pytest",
     "setuptools",
 }
+_EXCLUDED_LICENSE_PREFIXES = ("PyObjC-", "Py2app-")
+
+
+def _is_windows_license(rel_path: Path) -> bool:
+    return not rel_path.name.startswith(_EXCLUDED_LICENSE_PREFIXES)
 
 
 def bundle_notices(work_app: Path) -> None:
@@ -147,7 +151,15 @@ def bundle_notices(work_app: Path) -> None:
         source = ROOT / name
         target = work_app / name
         if source.is_dir():
-            shutil.copytree(source, target)
+            for src_file in source.rglob("*"):
+                if not src_file.is_file():
+                    continue
+                rel_path = src_file.relative_to(source)
+                if name == "licenses" and not _is_windows_license(rel_path):
+                    continue
+                dest = target / rel_path
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src_file, dest)
         else:
             shutil.copy2(source, target)
     missing = [name for name in NOTICE_FILES if not (work_app / name).exists()]
@@ -158,12 +170,16 @@ def bundle_notices(work_app: Path) -> None:
     bundled = work_app / "licenses"
     expected = {
         path.relative_to(source_licenses)
-        for path in source_licenses.rglob("*") if path.is_file()
+        for path in source_licenses.rglob("*")
+        if path.is_file() and _is_windows_license(path.relative_to(source_licenses))
     }
     actual = {
         path.relative_to(bundled)
         for path in bundled.rglob("*") if path.is_file()
     } if bundled.is_dir() else set()
+    excluded_bundled = sorted(str(path) for path in actual if not _is_windows_license(path))
+    if excluded_bundled:
+        raise RuntimeError(f"Non-Windows license resources bundled: {', '.join(excluded_bundled)}")
     missing_licenses = sorted(str(path) for path in expected - actual)
     if missing_licenses:
         raise RuntimeError(f"Missing bundled license resources: {', '.join(missing_licenses)}")
@@ -189,13 +205,13 @@ def bundle_notices(work_app: Path) -> None:
             f"Pinned dependencies without an exact-version license file: {', '.join(uncovered)}"
         )
 
-    interpreter = platform.python_version()
+    major_minor = f"{sys.version_info.major}.{sys.version_info.minor}"
     if not any(
-        path.name.startswith((f"Python-{interpreter}.", f"Python-{interpreter}-"))
-        or path.stem == f"Python-{interpreter}"
+        path.name.startswith((f"Python-{major_minor}.", f"Python-{major_minor}-"))
+        or path.stem == f"Python-{major_minor}"
         for path in expected
     ):
-        raise RuntimeError(f"No license file for the running Python {interpreter}")
+        raise RuntimeError(f"No license file for the running Python {major_minor}")
     print("Bundled and verified third-party notices and license texts")
 
 

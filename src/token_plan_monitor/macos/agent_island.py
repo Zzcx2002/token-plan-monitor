@@ -128,7 +128,7 @@ class AgentIslandController(UiController, AgentIslandRowsMixin):
         self.island_view.addSubview_(self.island_rows_container)
 
         self.island_details_btn = button(
-            self.island_view, "打开详情", 12, 0, 86, self.actions, "details",
+            self.island_view, "打开详情", 12, 0, 86, self.actions, "island-open-details",
             bezel="recessed", height=24,
         )
         self.island_hide_btn = button(
@@ -149,11 +149,13 @@ class AgentIslandController(UiController, AgentIslandRowsMixin):
         self.island_effect.setState_(
             A.NSVisualEffectStateInactive if reduced else A.NSVisualEffectStateActive
         )
+        engaged = bool(getattr(self, "_island_snap_engaged", False))
         captured = []
 
         def _capture():
             bg = T.ISLAND_SURFACE if reduced else T.CLEAR
-            captured.append((bg.CGColor(), T.ISLAND_BORDER.CGColor()))
+            border = T.tone("info") if engaged else T.ISLAND_BORDER
+            captured.append((bg.CGColor(), border.CGColor()))
 
         self.island_effect.effectiveAppearance().performAsCurrentDrawingAppearance_(_capture)
         layer = self.island_effect.layer()
@@ -162,6 +164,7 @@ class AgentIslandController(UiController, AgentIslandRowsMixin):
         try:
             layer.setBackgroundColor_(captured[0][0])
             layer.setBorderColor_(captured[0][1])
+            layer.setBorderWidth_(1.5 if engaged else 0.5)
         finally:
             Quartz.CATransaction.commit()
 
@@ -330,7 +333,19 @@ class AgentIslandController(UiController, AgentIslandRowsMixin):
         self.island_details_btn.setHidden_(False)
         self.island_hide_btn.setHidden_(False)
 
-    def _position_agent_island(self, width: float, height: float, *, animate: bool = False):
+    def _animate_island_frame(self, target, *, animate: bool):
+        if (animate and self.agent_island.isVisible()
+                and getattr(self, "_live_ui", False) and not M.prefers_reduced_motion()):
+            def _group(ctx):
+                ctx.setDuration_(M.DUR_MOVE)
+                ctx.setAllowsImplicitAnimation_(True)
+                self.agent_island.animator().setFrame_display_(target, True)
+
+            A.NSAnimationContext.runAnimationGroup_completionHandler_(_group, None)
+        else:
+            self.agent_island.setFrame_display_(target, True)
+
+    def _position_agent_island(self, width: float, height: float, *, animate: bool = False, redock: bool = False):
         if self.agent_island is None:
             return
         screens = [
@@ -340,22 +355,21 @@ class AgentIslandController(UiController, AgentIslandRowsMixin):
         ]
         if not screens:
             return
-        main = A.NSScreen.mainScreen()
-        vis = main.visibleFrame() if main is not None else F.NSMakeRect(*screens[0])
+        primary_vis = F.NSMakeRect(*screens[0])
         prefs = self.agent_preferences
 
         current = self.agent_island.frame()
-        if current.size.width > 0 and self.agent_island.isVisible():
+        if not redock and current.size.width > 0 and self.agent_island.isVisible():
             center_x = current.origin.x + current.size.width / 2.0
             top_y = current.origin.y + current.size.height
             raw_x = round(center_x - width / 2.0)
             raw_y = round(top_y - height)
-        elif prefs.island_x is not None and prefs.island_y is not None:
+        elif not redock and prefs.island_x is not None and prefs.island_y is not None:
             raw_x = prefs.island_x
             raw_y = prefs.island_y
         else:
-            raw_x = round(vis.origin.x + (vis.size.width - width) / 2.0)
-            raw_y = round(vis.origin.y + vis.size.height - height - ISLAND_TOP_OFFSET)
+            raw_x = round(primary_vis.origin.x + (primary_vis.size.width - width) / 2.0)
+            raw_y = round(primary_vis.origin.y + primary_vis.size.height - height - ISLAND_TOP_OFFSET)
 
         x, y = clamp_card(raw_x, raw_y, round(width), round(height), screens)
         target = rect(x, y, width, height)
@@ -367,13 +381,9 @@ class AgentIslandController(UiController, AgentIslandRowsMixin):
         )
         if not changed:
             return
-        if (animate and self.agent_island.isVisible()
-                and getattr(self, "_live_ui", False) and not M.prefers_reduced_motion()):
-            self.agent_island.setFrame_display_animate_(target, True, True)
-        else:
-            self.agent_island.setFrame_display_(target, True)
+        self._animate_island_frame(target, animate=animate)
 
-    def render_agent_island(self, *, animate: bool = True):
+    def render_agent_island(self, *, animate: bool = True, redock: bool = False):
         if not hasattr(self, "agent_island") or self.agent_island is None:
             return
         sessions = self._island_sessions()
@@ -382,11 +392,13 @@ class AgentIslandController(UiController, AgentIslandRowsMixin):
             self.sync_agent_island_visibility(animate=animate)
             return
 
+        was_visible = self.agent_island.isVisible()
         width, height = self._compute_island_geometry(sessions)
-        self._position_agent_island(width, height, animate=animate)
         self._layout_island_contents(width, height, sessions, visible=True)
         self.island_view.setAccessibilityLabel_(agent_accessibility_summary(self.agent_snapshot))
         self.apply_island_materials()
+        if was_visible:
+            self._position_agent_island(width, height, animate=animate, redock=redock)
         self.sync_agent_island_visibility(animate=animate)
 
     def refresh_agent_island_clock(self):
@@ -520,44 +532,64 @@ class AgentIslandController(UiController, AgentIslandRowsMixin):
                 timer.invalidate()
                 setattr(self, attr, None)
 
-    def _island_screen_metrics(self):
-        screens = A.NSScreen.screens()
+    def _island_screen_metrics(self, center_point: tuple[float, float] | None = None):
+        screens = list(A.NSScreen.screens())
         if not screens:
-            return None, 0.0
+            return None, 0.0, True
         primary = screens[0].frame()
         primary_top = float(primary.origin.y + primary.size.height)
-        win_screen = self.agent_island.screen() if self.agent_island is not None else None
-        main = win_screen or A.NSScreen.mainScreen() or screens[0]
-        vis = main.visibleFrame()
-        return (float(vis.origin.x), float(vis.origin.y), float(vis.size.width), float(vis.size.height)), primary_top
+        target_screen = None
+        if center_point is not None:
+            pt = F.NSMakePoint(center_point[0], center_point[1])
+            for s in screens:
+                if F.NSPointInRect(pt, s.frame()):
+                    target_screen = s
+                    break
+        if target_screen is None:
+            win_screen = self.agent_island.screen() if self.agent_island is not None else None
+            target_screen = win_screen or A.NSScreen.mainScreen() or screens[0]
+        is_primary = target_screen == screens[0]
+        vis = target_screen.visibleFrame()
+        return (float(vis.origin.x), float(vis.origin.y), float(vis.size.width), float(vis.size.height)), primary_top, is_primary
 
     def _on_island_drag(self, raw_x: float, raw_appkit_y: float):
         if self.agent_island is None:
             return
-        vis_rect, primary_top = self._island_screen_metrics()
+        frame = self.agent_island.frame()
+        center = (raw_x + frame.size.width / 2.0, raw_appkit_y + frame.size.height / 2.0)
+        vis_rect, primary_top, is_primary = self._island_screen_metrics(center_point=center)
         if vis_rect is None:
             self.agent_island.setFrameOrigin_(F.NSMakePoint(raw_x, raw_appkit_y))
             return
-        frame = self.agent_island.frame()
         compact_w = getattr(self, "_last_compact_width", ISLAND_COMPACT_MIN_WIDTH)
+        prev_engaged = bool(getattr(self, "_island_snap_engaged", False))
         ev, dx, dy = evaluate_appkit_island_drag(
             raw_x, raw_appkit_y, frame.size.width, frame.size.height, compact_w,
-            vis_rect, primary_top, was_engaged=getattr(self, "_island_snap_engaged", False),
+            vis_rect, primary_top, was_engaged=prev_engaged, is_primary=is_primary,
         )
         self._island_snap_engaged = ev.engaged
+        if ev.engaged != prev_engaged:
+            self.apply_island_materials()
         self.agent_island.setFrameOrigin_(F.NSMakePoint(dx, dy))
 
     def snap_island_to_top_center(self):
+        was_engaged = bool(getattr(self, "_island_snap_engaged", False))
         self._island_snap_engaged = False
+        if was_engaged:
+            self.apply_island_materials()
         self.agent_preferences = replace(self.agent_preferences, island_x=None, island_y=None)
         try:
             self.storage.save_agent_preferences(self.agent_preferences)
         except Exception:
             pass
         if self.agent_island is not None:
-            frame = self.agent_island.frame()
-            vis_rect, primary_top = self._island_screen_metrics()
-            if vis_rect is not None:
+            screens = list(A.NSScreen.screens())
+            if screens:
+                primary = screens[0].frame()
+                primary_top = float(primary.origin.y + primary.size.height)
+                pvis = screens[0].visibleFrame()
+                vis_rect = (float(pvis.origin.x), float(pvis.origin.y), float(pvis.size.width), float(pvis.size.height))
+                frame = self.agent_island.frame()
                 work_area = appkit_to_top_left_work_area(*vis_rect, primary_top)
                 dock_x, dock_top_y = clamp_island_position(
                     round(vis_rect[0] + (vis_rect[2] - frame.size.width) / 2.0),
@@ -566,10 +598,7 @@ class AgentIslandController(UiController, AgentIslandRowsMixin):
                 )
                 target = rect(dock_x, round(primary_top - dock_top_y - frame.size.height),
                               frame.size.width, frame.size.height)
-                if getattr(self, "_live_ui", False) and not M.prefers_reduced_motion():
-                    self.agent_island.setFrame_display_animate_(target, True, True)
-                else:
-                    self.agent_island.setFrame_display_(target, True)
+                self._animate_island_frame(target, animate=True)
 
     def save_island_position(self):
         if self.agent_island is None:
@@ -579,12 +608,15 @@ class AgentIslandController(UiController, AgentIslandRowsMixin):
         centered = bool(getattr(self, "_island_expanded", False) or frame.size.height > ISLAND_COMPACT_HEIGHT + 1.0)
         engaged = bool(getattr(self, "_island_snap_engaged", False))
         self._island_snap_engaged = False
-        vis_rect, primary_top = self._island_screen_metrics()
+        if engaged:
+            self.apply_island_materials()
+        center = (frame.origin.x + frame.size.width / 2.0, frame.origin.y + frame.size.height / 2.0)
+        vis_rect, primary_top, is_primary = self._island_screen_metrics(center_point=center)
         if vis_rect is not None:
             pref_x, pref_y, win_x, win_y = resolve_appkit_island_drop(
                 frame.origin.x, frame.origin.y, frame.size.width, frame.size.height,
                 compact_w, ISLAND_COMPACT_HEIGHT, vis_rect, primary_top,
-                engaged=engaged, centered_anchor=centered,
+                engaged=engaged, centered_anchor=centered, is_primary=is_primary,
             )
             self.agent_island.setFrameOrigin_(F.NSMakePoint(win_x, win_y))
         elif centered:
@@ -615,6 +647,10 @@ class AgentIslandController(UiController, AgentIslandRowsMixin):
         if hasattr(self, "agent_monitor") and self.agent_monitor is not None:
             self.agent_monitor.update_preferences(self.agent_preferences)
         self.render_agent_island(animate=True)
+
+    def open_details_from_island(self):
+        self.toggle_agent_island_expanded(False)
+        self.show_details()
 
     def hide_agent_island_pref(self):
         if self.agent_preferences.show_floating_island:

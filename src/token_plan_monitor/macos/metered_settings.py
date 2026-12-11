@@ -4,7 +4,6 @@ from __future__ import annotations
 import logging
 import queue
 import threading
-from dataclasses import replace
 
 import AppKit as A
 import Foundation as F
@@ -101,9 +100,9 @@ class MeteredSettingsController(UiController):
         y, acct_curr_val = self._build_metered_account_card(
             body, width, field_width, prefs, accounts, current_acct, provider, spec, key_views,
         )
-        y = self._build_metered_pipeline_card(body, width, field_width, y, prefs)
+        y = self._build_metered_pipeline_card(body, width, field_width, y, prefs, key_views)
         y = self._build_metered_fx_and_pricing_card(
-            body, width, field_width, y, prefs, acct_curr_val,
+            body, width, field_width, y, prefs, acct_curr_val, key_views,
         )
 
         body.setFrameSize_(F.NSMakeSize(width, y))
@@ -217,6 +216,7 @@ class MeteredSettingsController(UiController):
         )
 
         self.metered_enabled_btn, y = checkbox(body, "启用此按量账号监控", acct_enabled_val, y, field_width)
+        key_views.append(self.metered_enabled_btn)
         y += 4
 
         y, self.fields["m_id"], self.field_wells["m_id"] = form_row(
@@ -238,6 +238,7 @@ class MeteredSettingsController(UiController):
             self.metered_reuse_btn.setTarget_(self.actions)
             self.metered_reuse_btn.setAction_("menuAction:")
             self.metered_reuse_btn.setIdentifier_("metered-reuse-toggle")
+            key_views.append(self.metered_reuse_btn)
             y += 4
 
         y = self._build_metered_auth_fields(body, y, field_width, current_acct, spec, key_views)
@@ -261,6 +262,7 @@ class MeteredSettingsController(UiController):
             val = decimal_to_str(getattr(current_acct, attr)) or "" if current_acct else ""
             y, self.fields[key], self.field_wells[key] = kv_numeric_row(
                 body, title, val, y, field_width, unit=acct_curr_val)
+            key_views.append(self.fields[key])
             y += T.ROW_GAP
 
         self.metered_inject_key_btn, y = checkbox(
@@ -268,12 +270,14 @@ class MeteredSettingsController(UiController):
         if spec.auth_kind == "ak_sk":
             self.metered_inject_key_btn.setState_(A.NSControlStateValueOff)
             self.metered_inject_key_btn.setEnabled_(False)
+        key_views.append(self.metered_inject_key_btn)
         y += 4
 
         acct_passthrough_val = current_acct.allow_unauthenticated_passthrough if current_acct else False
         self.metered_passthrough_btn, y = checkbox(
             body, "允许本机免令牌透传（兼容无法附带 X-TPM-Proxy-Token 的客户端）",
             acct_passthrough_val, y, field_width)
+        key_views.append(self.metered_passthrough_btn)
         y += 4
 
         base_norm = acct_base_val.rstrip("/")
@@ -285,6 +289,7 @@ class MeteredSettingsController(UiController):
         copy_btn.configure("复制本地代理地址", proxy_url)
         body.addSubview_(copy_btn)
         self.metered_copy_proxy_btn = copy_btn
+        key_views.append(copy_btn)
         y += 30
 
         return end_group(body, card_start, y, width), acct_curr_val
@@ -322,6 +327,7 @@ class MeteredSettingsController(UiController):
 
     def _build_metered_pipeline_card(
         self, body, width: float, field_width: float, y: float, prefs: MeteredPreferences,
+        key_views: list | None = None,
     ) -> float:
         p_start = group_title(body, "实时计量通道（默认全关，仅本机）", y, field_width)
         y = p_start + T.CARD_PAD
@@ -364,6 +370,17 @@ class MeteredSettingsController(UiController):
         self.metered_log_antigravity_btn, y = checkbox(
             body, "解析 Antigravity 日志", prefs.log_reader.antigravity_enabled, y, field_width
         )
+        if key_views is not None:
+            key_views.extend((
+                self.metered_proxy_enabled_btn,
+                self.fields["m_proxy_port"],
+                self.metered_stream_usage_btn,
+                self.metered_copy_token_btn,
+                self.metered_log_enabled_btn,
+                self.metered_log_claude_btn,
+                self.metered_log_codex_btn,
+                self.metered_log_antigravity_btn,
+            ))
         return end_group(body, p_start, y + 4, width)
 
     def _build_metered_fx_and_pricing_card(
@@ -374,6 +391,7 @@ class MeteredSettingsController(UiController):
         y: float,
         prefs: MeteredPreferences,
         acct_curr_val: str,
+        key_views: list | None = None,
     ) -> float:
         f_start = group_title(body, "多币种参考汇率与自定义单价", y, field_width)
         y = f_start + T.CARD_PAD
@@ -398,7 +416,19 @@ class MeteredSettingsController(UiController):
         y, self.fields["m_price_out"], self.field_wells["m_price_out"] = kv_numeric_row(
             body, "输出单价（每百万 Token）", "", y, field_width, unit=acct_curr_val)
         y += T.ROW_GAP
-        button(body, "保存单价覆盖", T.PAGE_INSET, y, 118, self.actions, "metered-add-price", bezel="recessed", height=26)
+        add_price_btn = button(
+            body, "保存单价覆盖", T.PAGE_INSET, y, 118, self.actions, "metered-add-price", bezel="recessed", height=26,
+        )
+        if key_views is not None:
+            key_views.extend((
+                self.metered_alert_enabled_btn,
+                self.metered_fx_enabled_btn,
+                self.fields["m_fx_usd"],
+                self.fields["m_price_prefix"],
+                self.fields["m_price_in"],
+                self.fields["m_price_out"],
+                add_price_btn,
+            ))
         overrides = self.storage.load_pricing_overrides()
         _stretch(text_label(
             body, f"已保存自定义单价：{len(overrides)} 条", T.PAGE_INSET + 128, y + 4,
@@ -440,6 +470,10 @@ class MeteredSettingsController(UiController):
         for key in ("m_ak", "m_sk"):
             if key in self.fields:
                 self.fields[key].setEnabled_(not reuse)
+        if getattr(self, "settings", None) is not None and getattr(self, "settings_body", None) is not None:
+            invalidate = getattr(self.settings, "invalidateCursorRectsForView_", None)
+            if callable(invalidate):
+                invalidate(self.settings_body)
 
     def metered_new_account_action(self):
         self.invalidate_metered_test()
@@ -511,6 +545,11 @@ class MeteredSettingsController(UiController):
             enabled=self.metered_enabled_btn.state() == A.NSControlStateValueOn,
             reuse_plan_credentials=reuse,
             proxy_inject_key=inject_key,
+            allow_unauthenticated_passthrough=(
+                self.metered_passthrough_btn.state() == A.NSControlStateValueOn
+                if getattr(self, "metered_passthrough_btn", None) is not None
+                else False
+            ),
             api_key=str(self.fields["m_api_key"].stringValue()) if "m_api_key" in self.fields else "",
             ak=str(self.fields["m_ak"].stringValue()) if "m_ak" in self.fields else "",
             sk=str(self.fields["m_sk"].stringValue()) if "m_sk" in self.fields else "",
@@ -631,21 +670,6 @@ class MeteredSettingsController(UiController):
                 reuse_checked=reuse_checked,
             )
             next_prefs, saved_id = save_metered_settings_form(form, storage=self.storage)
-            allow_passthrough = (
-                self.metered_passthrough_btn.state() == A.NSControlStateValueOn
-                if getattr(self, "metered_passthrough_btn", None) is not None
-                else False
-            )
-            if saved_id is not None and any(a.account_id == saved_id for a in next_prefs.accounts):
-                next_prefs = replace(
-                    next_prefs,
-                    accounts=tuple(
-                        replace(a, allow_unauthenticated_passthrough=allow_passthrough)
-                        if a.account_id == saved_id else a
-                        for a in next_prefs.accounts
-                    ),
-                )
-                self.storage.save_metered_preferences(next_prefs)
             self.invalidate_metered_test()
             self.metered_monitor.update_preferences(next_prefs, force_refresh=True)
             if next_prefs.alert_enabled:

@@ -17,6 +17,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -42,6 +43,7 @@ MAX_HOOK_STDIN_BYTES = 256 * 1024
 HOOK_RUNNING_TTL_SECONDS = 120.0
 HOOK_COMPLETED_TTL_SECONDS = 12.0
 HOOK_WAITING_TTL_SECONDS = 600.0
+HOOK_ALIVE_PID_MAX_TTL_SECONDS = 7200.0
 CORRUPT_FILE_UNLINK_AGE_SECONDS = 60.0
 CLAUDE_HOOK_MARKER = "token-plan-monitor-agent-hook"
 
@@ -53,10 +55,17 @@ _SHELL_WRAPPERS = frozenset({
 })
 
 # Cache parsed hook fields by path -> (mtime_ns, size, parsed_tuple)
+_HOOK_PARSE_CACHE_LOCK = threading.Lock()
 _HOOK_PARSE_CACHE: dict[
     Path,
     tuple[int, int, tuple[str, str, datetime, datetime | None, int | None, str, str, bool, str | None, str | None, str, str]],
 ] = {}
+
+
+def clear_hook_parse_cache() -> None:
+    """Clear the module-level hook file parse cache."""
+    with _HOOK_PARSE_CACHE_LOCK:
+        _HOOK_PARSE_CACHE.clear()
 
 
 def _resolve_ancestor_pid() -> int | None:
@@ -80,32 +89,40 @@ def _resolve_ancestor_pid() -> int | None:
             cur = ppid_val
         return None
 
+    try:
+        proc = subprocess.run(
+            ["ps", "-eo", "pid=,ppid=,comm="],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=0.5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    parent_map: dict[int, tuple[int, str]] = {}
+    for line in proc.stdout.splitlines():
+        parts = line.strip().split(None, 2)
+        if len(parts) < 3:
+            continue
+        try:
+            pid_val = int(parts[0])
+            ppid_val = int(parts[1])
+        except ValueError:
+            continue
+        comm_base = Path(parts[2].strip()).name.lower()
+        parent_map[pid_val] = (ppid_val, comm_base)
+
     cur = os.getppid()
     for _ in range(8):
         if cur <= 1:
             return None
-        try:
-            proc = subprocess.run(
-                ["ps", "-p", str(cur), "-o", "ppid=,comm="],
-                capture_output=True,
-                text=True,
-                errors="replace",
-                timeout=0.3,
-                check=False,
-            )
-        except (OSError, subprocess.SubprocessError):
+        info = parent_map.get(cur)
+        if info is None:
             return None
-        if proc.returncode != 0:
-            return None
-        line = proc.stdout.strip()
-        parts = line.split(None, 1)
-        if len(parts) < 2:
-            return None
-        try:
-            ppid_val = int(parts[0])
-        except ValueError:
-            return None
-        comm_base = Path(parts[1].strip()).name.lower()
+        ppid_val, comm_base = info
         if comm_base not in _SHELL_WRAPPERS and comm_base.removesuffix(".exe") not in _SHELL_WRAPPERS:
             return cur
         if ppid_val == cur:
@@ -269,7 +286,8 @@ def _maybe_unlink_corrupt(path: Path, mtime_ns: int, now_utc: datetime) -> None:
             path.unlink(missing_ok=True)
         except OSError:
             pass
-        _HOOK_PARSE_CACHE.pop(path, None)
+        with _HOOK_PARSE_CACHE_LOCK:
+            _HOOK_PARSE_CACHE.pop(path, None)
 
 
 def read_hook_sessions(
@@ -316,7 +334,8 @@ def read_hook_sessions(
         if stat.st_size > MAX_STATE_FILE_BYTES:
             continue
 
-        cached = _HOOK_PARSE_CACHE.get(path)
+        with _HOOK_PARSE_CACHE_LOCK:
+            cached = _HOOK_PARSE_CACHE.get(path)
         if cached is not None and cached[0] == stat.st_mtime_ns and cached[1] == stat.st_size:
             parsed = cached[2]
         else:
@@ -383,7 +402,8 @@ def read_hook_sessions(
                 sub_type,
                 detail,
             )
-            _HOOK_PARSE_CACHE[path] = (stat.st_mtime_ns, stat.st_size, parsed)
+            with _HOOK_PARSE_CACHE_LOCK:
+                _HOOK_PARSE_CACHE[path] = (stat.st_mtime_ns, stat.st_size, parsed)
 
         (
             agent_id,
@@ -403,7 +423,17 @@ def read_hook_sessions(
         age = (now_utc - updated_at).total_seconds()
         if age < -5.0:
             continue
-        expired = age > hook_ttl_for_phase(phase)
+        is_pid_alive = (
+            alive_pids is not None
+            and valid_pid is not None
+            and valid_pid in alive_pids
+        )
+        ttl = (
+            HOOK_ALIVE_PID_MAX_TTL_SECONDS
+            if is_pid_alive and phase in ("running", "waiting_approval")
+            else hook_ttl_for_phase(phase)
+        )
+        expired = age > ttl
         dead_pid = (
             alive_pids is not None
             and valid_pid is not None
@@ -416,7 +446,8 @@ def read_hook_sessions(
                 path.unlink(missing_ok=True)
             except OSError:
                 pass
-            _HOOK_PARSE_CACHE.pop(path, None)
+            with _HOOK_PARSE_CACHE_LOCK:
+                _HOOK_PARSE_CACHE.pop(path, None)
             continue
 
         sessions.append(
@@ -437,8 +468,9 @@ def read_hook_sessions(
             )
         )
 
-    for cached_path in list(_HOOK_PARSE_CACHE):
-        if cached_path not in seen_paths and cached_path.parent == state_dir:
-            _HOOK_PARSE_CACHE.pop(cached_path, None)
+    with _HOOK_PARSE_CACHE_LOCK:
+        for cached_path in list(_HOOK_PARSE_CACHE):
+            if cached_path not in seen_paths and cached_path.parent == state_dir:
+                _HOOK_PARSE_CACHE.pop(cached_path, None)
 
     return sessions

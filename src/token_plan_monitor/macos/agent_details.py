@@ -82,6 +82,8 @@ class AgentDetailsController(UiController):
             self._details_agent_indicators.clear()
         if hasattr(self, "_details_agent_meta_bindings"):
             self._details_agent_meta_bindings.clear()
+        if hasattr(self, "_details_agent_waiting_labels"):
+            self._details_agent_waiting_labels.clear()
 
     def refresh_agent_details_clock(self, now=None) -> None:
         details = getattr(self, "details", None)
@@ -90,18 +92,26 @@ class AgentDetailsController(UiController):
         bindings = getattr(self, "_details_agent_meta_bindings", None)
         if not bindings:
             return
+        waiting_ids = getattr(self, "_details_agent_waiting_labels", ())
         for meta_lbl, session in bindings:
             if session.phase not in ("running", "waiting_approval"):
                 continue
-            text = format_session_meta(session, include_source=True, now=now)
+            text = format_session_meta(
+                session,
+                include_source=True,
+                waiting_for_subagents=(id(meta_lbl) in waiting_ids),
+                now=now,
+            )
             if str(meta_lbl.stringValue()) != text:
                 meta_lbl.setStringValue_(text)
 
-    def _render_details_agents_section(self, content, y, content_width, width):
+    def _render_details_agents_section(self, content, y, content_width, width, *, visible=None):
+        is_visible = self.details.isVisible() if visible is None else bool(visible)
         snapshot = getattr(self, "agent_snapshot", None)
         if not hasattr(self, "_details_agent_indicators"):
             self._details_agent_indicators = []
         self._details_agent_meta_bindings = []
+        self._details_agent_waiting_labels = set()
         x = T.PAGE_INSET + T.GUTTER
         start_y = y
         y += T.GUTTER
@@ -113,7 +123,7 @@ class AgentDetailsController(UiController):
         pill_x = x + header_lbl.intrinsicContentSize().width + 10
         pill.setFrameOrigin_(F.NSMakePoint(pill_x, y))
         content.addSubview_(pill)
-        pill.set_pulsing(pill_role in ("info", "subagent", "warning") and self.details.isVisible())
+        pill.set_pulsing(pill_role in ("info", "subagent", "warning") and is_visible)
         if not hasattr(self, "_details_document_pills"):
             self._details_document_pills = []
         self._details_document_pills.append(pill)
@@ -131,7 +141,7 @@ class AgentDetailsController(UiController):
         just_toggled = getattr(self, "_just_toggled_agent_group", None)
         if hasattr(self, "_just_toggled_agent_group"):
             self._just_toggled_agent_group = None
-        is_live_details = bool(self.details.isVisible() and getattr(self, "_live_ui", False))
+        is_live_details = bool(is_visible and getattr(self, "_live_ui", False))
 
         if not groups:
             y += label(
@@ -146,16 +156,24 @@ class AgentDetailsController(UiController):
                     y += T.SEAM_HEIGHT + 6
 
                 if group.parent is None:
-                    y = self._render_agent_orphan_row(content, x, y, width, group, group.subagents[0])
+                    for sub in group.subagents[:6]:
+                        y = self._render_agent_orphan_row(
+                            content, x, y, width, group, sub, visible=is_visible,
+                        )
+                    if len(group.subagents) > 6:
+                        y += label(
+                            content, f"另有 {len(group.subagents) - 6} 个子代理未展开",
+                            x + 20, y, max(1, width - 20), role="caption", color=SECONDARY,
+                        ) + 4
                     continue
 
                 y = self._render_agent_parent_row(
                     content, x, y, width, group,
-                    collapsed_groups, is_live_details, just_toggled,
+                    collapsed_groups, is_live_details, just_toggled, visible=is_visible,
                 )
                 if group.subagents and group.group_key not in collapsed_groups:
                     y = self._render_agent_sub_rows(
-                        content, x, y, width, group, is_live_details, just_toggled,
+                        content, x, y, width, group, is_live_details, just_toggled, visible=is_visible,
                     )
                 else:
                     y += 2
@@ -171,9 +189,11 @@ class AgentDetailsController(UiController):
         card.setAccessibilityLabel_(agent_accessibility_summary(snapshot))
         return y + T.GROUP_GAP
 
-    def _render_agent_orphan_row(self, content, x: float, y: float, width: float, group, sub) -> float:
+    def _render_agent_orphan_row(
+        self, content, x: float, y: float, width: float, group, sub, *, visible: bool = True,
+    ) -> float:
         ind = PhaseIndicatorView.alloc().initWithFrame_(rect(x, y + 3, 14, 14))
-        ind.set_phase(sub.phase, visible=self.details.isVisible(), animate=False, is_subagent=True)
+        ind.set_phase(sub.phase, visible=visible, animate=False, is_subagent=True)
         content.addSubview_(ind)
         self._details_agent_indicators.append(ind)
 
@@ -203,7 +223,7 @@ class AgentDetailsController(UiController):
 
     def _render_agent_parent_row(
         self, content, x: float, y: float, width: float, group,
-        collapsed_groups, is_live_details: bool, just_toggled,
+        collapsed_groups, is_live_details: bool, just_toggled, *, visible: bool = True,
     ) -> float:
         session = group.parent
         is_expanded = group.group_key not in collapsed_groups
@@ -216,7 +236,7 @@ class AgentDetailsController(UiController):
         ind = PhaseIndicatorView.alloc().initWithFrame_(rect(x, y + 3, 14, 14))
         ind.set_phase(
             display_phase,
-            visible=self.details.isVisible(),
+            visible=visible,
             animate=False,
             is_subagent=promoted_collapsed,
         )
@@ -255,11 +275,13 @@ class AgentDetailsController(UiController):
             meta_start_x, y + 2, x + width - meta_start_x, _phase_color(session.phase),
         )
         self._details_agent_meta_bindings.append((meta_lbl, session))
+        if group.parent_waiting_subagents:
+            self._details_agent_waiting_labels.add(id(meta_lbl))
         return y + max(22, meta_lbl.frame().size.height) + 4
 
     def _render_agent_sub_rows(
         self, content, x: float, y: float, width: float, group,
-        is_live_details: bool, just_toggled,
+        is_live_details: bool, just_toggled, *, visible: bool = True,
     ) -> float:
         shown_subs = group.subagents[:6]
         row_h = 24.0
@@ -281,7 +303,7 @@ class AgentDetailsController(UiController):
                 corner=6, behind=False,
             )
             sub_ind = PhaseIndicatorView.alloc().initWithFrame_(rect(6.0, 5.0, 12.0, 12.0))
-            sub_ind.set_phase(sub.phase, visible=self.details.isVisible(), animate=False, is_subagent=True)
+            sub_ind.set_phase(sub.phase, visible=visible, animate=False, is_subagent=True)
             row_bg.addSubview_(sub_ind)
             self._details_agent_indicators.append(sub_ind)
 

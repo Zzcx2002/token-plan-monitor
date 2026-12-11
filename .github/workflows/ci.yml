@@ -26,7 +26,7 @@ jobs:
     runs-on: windows-latest
     strategy:
       matrix:
-        python-version: ["3.12", "3.13"]
+        python-version: ["3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -36,12 +36,18 @@ jobs:
         run: python -m pip install --upgrade pip && pip install -e ".[dev]"
       - name: Run Windows test suite
         run: pytest -q --tb=short
+      - name: Run Windows GUI smoke checks
+        shell: cmd
+        env:
+          PYTHONPATH: src;tests
+          CI: "true"
+        run: python tests/gui_chrome_smoke.py && python tests/gui_history_smoke.py && python tests/gui_claude_smoke.py
 
   test-macos:
     runs-on: macos-14
     strategy:
       matrix:
-        python-version: ["3.12", "3.13"]
+        python-version: ["3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

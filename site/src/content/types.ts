@@ -43,7 +43,6 @@ export interface LandingContent {
     windows: Array<{ label: string; value: number; lowest?: boolean }>;
     lowest: string;
     updated: string;
-    refresh: string;
   };
   facts: Array<{ value: string; label: string }>;
   providers: {
@@ -55,6 +54,7 @@ export interface LandingContent {
       name: string;
       plans: string;
       detail: string;
+      columns?: { tier: string; price: string; quota: string };
       tiers: Array<{ plan: string; entries: Array<{ name: string; price: string; quota: string }> }>;
     }>;
     tierTable: { caption: string; tier: string; price: string; quota: string };
@@ -88,6 +88,7 @@ export interface LandingContent {
     title: string;
     description: string;
     verified: string;
+    versionLag: string;
     mac: {
       badge: string;
       title: string;

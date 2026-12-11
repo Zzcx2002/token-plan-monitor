@@ -14,6 +14,7 @@ from __future__ import annotations
 import tkinter as tk
 from dataclasses import replace
 from tkinter import ttk
+from typing import Any
 
 from ..core.appearance import (
     OUTER_PADDING,
@@ -33,7 +34,6 @@ from ..core.settings_rules import (
 )
 from ..providers import CLAUDE_PROVIDERS, PROVIDERS, get_provider
 from . import motion as motion_tk
-from .tk_select import FluentSelect
 from .claude_panel import CUSTOM_MARKER as CUSTOM_MARKER
 from .claude_panel import ClaudePanel
 from .metered_settings import MeteredSettingsPanel
@@ -57,6 +57,7 @@ from .settings_agents_page import (
 )
 from .settings_prefs_page import build_preferences_page
 from .tk_containers import ScrollableBody, SegmentedBar
+from .tk_select import FluentSelect
 from .tk_widgets import HairlineSeam, RoundedPanel
 from .win32_display import dpi_scale, window_work_area
 from .win32_effects import (
@@ -106,6 +107,7 @@ class SettingsDialog:
         self.alert_enabled: tk.BooleanVar | None = None
         self.alert_reset: tk.BooleanVar | None = None
         self.original_mode: str | None = None
+        self._appearance_committed: bool = False
         self.provider: str = ""
         self.settings: Settings | None = None
         self.existing: Credentials | None = None
@@ -206,6 +208,7 @@ class SettingsDialog:
         app = self.app
         self.settings = app.storage.load_settings()
         self.original_mode = app.theme_mode
+        self._appearance_committed = False
         embedded = container is not None and host_window is not None
         self._embedded = embedded
         self.container = container if embedded else None
@@ -228,6 +231,8 @@ class SettingsDialog:
                 window, "设置", app.colors, app.font_family, self.close)
             window.protocol("WM_DELETE_WINDOW", self.close)
             window.bind("<Escape>", lambda event: self.close())
+            window.bind("<Return>", self._on_return_shortcut)
+            window.bind("<Control-r>", lambda event: app._quota_action())
             parent = window
 
         self.tabs = ttk.Frame(parent, padding=(app.px(OUTER_PADDING), app.px(8)))
@@ -470,7 +475,7 @@ class SettingsDialog:
             widget.selection_range(0, "end")
             motion_tk.shake_widget(widget)
         self._fit()
-        if field is not None:
+        if field is not None and field in self.entries:
             self.window.update_idletasks()
             target = self.entries[field].winfo_rooty() - self.body.content.winfo_rooty()
             self.body.canvas.yview_moveto(
@@ -505,7 +510,18 @@ class SettingsDialog:
             title = "保存偏好"
         self.save_button.configure(text=title, state="disabled" if busy else "normal")
 
+    def _on_return_shortcut(self, event: Any = None) -> str | None:
+        if getattr(self, "page", "") == "claude":
+            return None
+        if isinstance(getattr(event, "widget", None), tk.Text):
+            return None
+        self._save()
+        return "break"
+
     def _save(self) -> None:
+        dismiss = getattr(self.app, "dismiss_onboarding", None)
+        if callable(dismiss):
+            dismiss()
         if self.page == "preferences":
             self._save_preferences()
         elif self.page == "metered" and self.metered_panel is not None:
@@ -537,11 +553,9 @@ class SettingsDialog:
             interval, alerts = validate_preferences(
                 self.entries["refresh"].get(), self.alert_enabled.get(),
                 self.entries["alert_threshold"].get(), self.alert_reset.get())
-            current = app.storage.load_settings()
-            self.settings = replace(current, refresh_minutes=interval, alert=alerts)
-            if self.settings != current:
-                app.storage.save_settings(self.settings)
-                app.monitor.update_preferences(self.settings)
+            base = self.settings if self.settings is not None else Settings()
+            self.settings = replace(base, refresh_minutes=interval, alert=alerts)
+            app.monitor.update_preferences(self.settings)
             card_mode = (
                 self.card_plan_mode_var.get()
                 if self.card_plan_mode_var is not None
@@ -551,6 +565,7 @@ class SettingsDialog:
             prev_appearance = (self.original_mode, app.quota_style, getattr(app, "card_plan_mode", "single"))
             if (appearance.theme, appearance.quota_style, appearance.card_plan_mode) != prev_appearance:
                 app.storage.save_appearance(appearance)
+                self._appearance_committed = True
             self.original_mode = app.theme_mode
             app._set_quota_style(appearance.quota_style)
             if hasattr(app, "set_card_plan_mode"):
@@ -611,8 +626,13 @@ class SettingsDialog:
         apply_claude_config(self)
 
     def close(self, *, commit: bool = False, return_to_overview: bool = True) -> None:
+        dismiss = getattr(self.app, "dismiss_onboarding", None)
+        if callable(dismiss):
+            dismiss()
         original = self.original_mode
+        appearance_committed = self._appearance_committed
         self.original_mode = None
+        self._appearance_committed = False
         app = self.app
         embedded = getattr(self, "_embedded", False)
         container = getattr(self, "container", None)
@@ -651,7 +671,7 @@ class SettingsDialog:
         self._rebuild_after = None
         self._account_select_after = None
         self._rebuild_pending = None
-        if not commit and original is not None and not getattr(app, "_closing", False):
+        if not appearance_committed and original is not None and not getattr(app, "_closing", False):
             app._set_theme(original)
         if embedded:
             if return_to_overview and getattr(app, "_active_view", None) == "settings":

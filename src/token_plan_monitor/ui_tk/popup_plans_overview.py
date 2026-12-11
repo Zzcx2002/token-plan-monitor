@@ -15,7 +15,7 @@ from ..core.appearance import (
     headroom_threshold_color,
 )
 from ..core.models import MonitorViewState
-from ..core.plan_presentation import plan_display_title
+from ..core.plan_presentation import plan_display_title, resolved_plan_status
 from ..core.plan_profiles import MultiPlanViewState
 from ..core.presentation import (
     detail_caption,
@@ -31,15 +31,7 @@ from .win32_effects import freeze_widget_redraw
 
 
 def _resolved_pill_tone(state: MonitorViewState, display: Any) -> str:
-    if state.status == "error":
-        return "error"
-    if state.status == "stale" or state.snapshot_from_cache or display.status == "周期待核验":
-        return "warning"
-    if state.is_refreshing:
-        return "info"
-    if state.status == "ok":
-        return "ok"
-    return "muted"
+    return resolved_plan_status(state, display)[1]
 
 
 def _empty_copy_for_item(state: MonitorViewState) -> str:
@@ -74,6 +66,29 @@ def clear_all_plans_overview(app: Any) -> None:
     app._all_plans_sig = None
 
 
+def _build_active_indicator(
+    app: Any, hdr: ttk.Frame, is_active: bool, focus_cb: Callable[[], None]
+) -> tk.Label:
+    if is_active:
+        lbl = tk.Label(
+            hdr, text="桌面主卡", bg=app.colors["info_surface"], fg=app.colors["accent"],
+            font=(app.font_family, 8, "bold"), padx=app.px(6), pady=app.px(1), borderwidth=0,
+        )
+        lbl.pack(side="left", padx=(app.px(8), 0))
+        return lbl
+    focus_link = tk.Label(
+        hdr, text="聚焦", bg=app.colors["card"], fg=app.colors["accent"],
+        font=(app.font_family, 9), cursor="hand2", padx=app.px(4), borderwidth=0, takefocus=1,
+    )
+    focus_link.pack(side="left", padx=(app.px(6), 0))
+    focus_link.bind("<ButtonRelease-1>", lambda _e, cb=focus_cb: cb())
+    focus_link.bind("<Return>", lambda _e, cb=focus_cb: cb())
+    focus_link.bind("<space>", lambda _e, cb=focus_cb: cb())
+    focus_link.bind("<FocusIn>", lambda _e, w=focus_link: w.configure(font=(app.font_family, 9, "underline")))
+    focus_link.bind("<FocusOut>", lambda _e, w=focus_link: w.configure(font=(app.font_family, 9)))
+    return focus_link
+
+
 def _render_overview_card(
     app: Any,
     frame: ttk.Frame,
@@ -99,22 +114,7 @@ def _render_overview_card(
     title_lbl.pack(side="left")
     title_lbl.bind("<ButtonRelease-1>", lambda _e, cb=focus_cb: cb())
 
-    if is_active:
-        tk.Label(
-            hdr, text="桌面主卡", bg=app.colors["info_surface"], fg=app.colors["accent"],
-            font=(app.font_family, 8, "bold"), padx=app.px(6), pady=app.px(1), borderwidth=0,
-        ).pack(side="left", padx=(app.px(8), 0))
-    else:
-        focus_link = tk.Label(
-            hdr, text="聚焦", bg=app.colors["card"], fg=app.colors["accent"],
-            font=(app.font_family, 9), cursor="hand2", padx=app.px(4), borderwidth=0, takefocus=1,
-        )
-        focus_link.pack(side="left", padx=(app.px(6), 0))
-        focus_link.bind("<ButtonRelease-1>", lambda _e, cb=focus_cb: cb())
-        focus_link.bind("<Return>", lambda _e, cb=focus_cb: cb())
-        focus_link.bind("<space>", lambda _e, cb=focus_cb: cb())
-        focus_link.bind("<FocusIn>", lambda _e, w=focus_link: w.configure(font=(app.font_family, 9, "underline")))
-        focus_link.bind("<FocusOut>", lambda _e, w=focus_link: w.configure(font=(app.font_family, 9)))
+    active_lbl = _build_active_indicator(app, hdr, is_active, focus_cb)
 
     pill = StatusPill(hdr, app.colors, app.font_family, bg_key="card", height=20)
     pill_tone = _resolved_pill_tone(item, display)
@@ -122,14 +122,32 @@ def _render_overview_card(
     pill.set_pulsing(pill_tone == "info")
     pill.pack(side="right")
 
+    refs: dict[str, Any] = {
+        "shape": (id(app.colors), use_rings, tuple(r.kind for r in display.readings)),
+        "hdr": hdr,
+        "title_lbl": title_lbl,
+        "active_lbl": active_lbl,
+        "is_active": is_active,
+        "focus_cb": focus_cb,
+        "pill": pill,
+        "readings": [],
+        "empty_lbl": None,
+        "err_lbl": None,
+    }
+    card._overview_refs = refs
+
     if not display.readings:
-        ttk.Label(card.content, text=_empty_copy_for_item(item), style="CardMuted.TLabel").pack(anchor="w")
+        empty_lbl = ttk.Label(card.content, text=_empty_copy_for_item(item), style="CardMuted.TLabel")
+        empty_lbl.pack(anchor="w")
+        refs["empty_lbl"] = empty_lbl
         if item.error:
             err_style = "CardError.TLabel" if item.status == "error" else "CardWarning.TLabel"
-            ttk.Label(
+            err_lbl = ttk.Label(
                 card.content, text=" ".join(item.error.split()), style=err_style,
                 wraplength=app.px(340), justify="left",
-            ).pack(anchor="w", pady=(app.px(4), 0))
+            )
+            err_lbl.pack(anchor="w", pady=(app.px(4), 0))
+            refs["err_lbl"] = err_lbl
         return card
 
     unit = get_provider(item.provider).unit_label
@@ -149,10 +167,11 @@ def _render_overview_card(
                 padding=(6, 8), fill_key=slot_key, bg_key="card", shadow=False,
             )
             tile.grid(row=0, column=idx, sticky="nsew", padx=(0 if idx == 0 else app.px(6), 0))
-            tk.Label(
+            lbl_w = tk.Label(
                 tile.content, text=window_label(reading), bg=slot_bg, fg=app.colors["muted"],
                 font=(app.font_family, 9, "bold"), borderwidth=0,
-            ).pack(anchor="center")
+            )
+            lbl_w.pack(anchor="center")
             ring = QuotaRing(
                 tile.content, app.px(POPUP_RING_COMPACT_SIZE), app.px(POPUP_RING_COMPACT_STROKE),
                 slot_bg, bg_key=slot_key,
@@ -169,35 +188,42 @@ def _render_overview_card(
             val_color = app.colors["text"] if reading.tone == "neutral" else app.colors[reading.tone]
             ring.set_value_text(reading.value, val_color, mix_color(val_color, app.colors["muted"], 0.35))
             caption = "\n".join(filter(None, (detail_caption(reading, unit), reading.forecast)))
+            sum_fg = (
+                app.colors[reading.tone] if reading.tone in ("warning", "error")
+                else (app.colors["warning"] if reading.forecast else app.colors["muted"])
+            )
+            cap_lbl = tk.Label(
+                tile.content, text=caption, bg=slot_bg, fg=sum_fg,
+                font=(app.font_family, 8), justify="center", wraplength=app.px(120), borderwidth=0,
+            )
             if caption:
-                sum_fg = (
-                    app.colors[reading.tone] if reading.tone in ("warning", "error")
-                    else (app.colors["warning"] if reading.forecast else app.colors["muted"])
-                )
-                tk.Label(
-                    tile.content, text=caption, bg=slot_bg, fg=sum_fg,
-                    font=(app.font_family, 8), justify="center", wraplength=app.px(120), borderwidth=0,
-                ).pack(anchor="center", fill="x")
+                cap_lbl.pack(anchor="center", fill="x")
+            refs["readings"].append({
+                "tile": tile, "lbl": lbl_w, "ring": ring, "cap_lbl": cap_lbl, "slot_bg": slot_bg,
+            })
     else:
         for idx, reading in enumerate(display.readings):
             row_f = ttk.Frame(card.content, style="Card.TFrame")
             row_f.pack(fill="x", pady=(0 if idx == 0 else app.px(5), 0))
             row_f.columnconfigure(0, weight=1)
-            ttk.Label(row_f, text=window_label(reading), style="Card.TLabel").grid(row=0, column=0, sticky="w")
+            lbl_w = ttk.Label(row_f, text=window_label(reading), style="Card.TLabel")
+            lbl_w.grid(row=0, column=0, sticky="w")
             val_style = {"warning": "CardWarning.TLabel", "error": "CardError.TLabel"}.get(
                 reading.tone, "CardNumeric.TLabel",
             )
-            ttk.Label(row_f, text=reading.value, style=val_style).grid(row=0, column=1, sticky="e")
+            val_w = ttk.Label(row_f, text=reading.value, style=val_style)
+            val_w.grid(row=0, column=1, sticky="e")
             overview = " · ".join(filter(None, (detail_caption(reading, unit), reading.forecast)))
+            cap_style = (
+                "CardError.TLabel" if reading.tone == "error"
+                else "CardWarning.TLabel" if (reading.tone == "warning" or reading.forecast)
+                else "CardCaption.TLabel"
+            )
+            cap_lbl = ttk.Label(
+                row_f, text=overview, style=cap_style, wraplength=app.px(320), justify="left",
+            )
             if overview:
-                cap_style = (
-                    "CardError.TLabel" if reading.tone == "error"
-                    else "CardWarning.TLabel" if (reading.tone == "warning" or reading.forecast)
-                    else "CardCaption.TLabel"
-                )
-                ttk.Label(
-                    row_f, text=overview, style=cap_style, wraplength=app.px(320), justify="left",
-                ).grid(row=1, column=0, columnspan=2, sticky="w")
+                cap_lbl.grid(row=1, column=0, columnspan=2, sticky="w")
             percent = display_remaining(reading.window)
             start_c, end_c = headroom_palette(app.colors, headroom_for_reading(reading, threshold))
             prog = RoundedProgress(
@@ -209,13 +235,118 @@ def _render_overview_card(
                 depleted_trough=app.colors.get("depleted_trough"), tick_color=app.colors.get("headroom_tick"),
                 threshold_color=headroom_threshold_color(app.colors, percent, threshold),
             )
+            refs["readings"].append({"lbl": lbl_w, "val": val_w, "cap_lbl": cap_lbl, "prog": prog})
     if item.error:
         err_style = "CardError.TLabel" if item.status == "error" else "CardWarning.TLabel"
-        ttk.Label(
+        err_lbl = ttk.Label(
             card.content, text=" ".join(item.error.split()), style=err_style,
             wraplength=app.px(340), justify="left",
-        ).pack(anchor="w", pady=(app.px(5), 0))
+        )
+        err_lbl.pack(anchor="w", pady=(app.px(5), 0))
+        refs["err_lbl"] = err_lbl
     return card
+
+
+def _update_overview_card(
+    app: Any,
+    card: RoundedPanel,
+    item: MonitorViewState,
+    display: Any,
+    *,
+    is_active: bool,
+    use_rings: bool,
+) -> None:
+    refs = card._overview_refs
+    refs["title_lbl"].configure(text=plan_display_title(item))
+    if refs["is_active"] != is_active:
+        refs["active_lbl"].destroy()
+        refs["active_lbl"] = _build_active_indicator(app, refs["hdr"], is_active, refs["focus_cb"])
+        refs["is_active"] = is_active
+        refs["pill"].pack_forget()
+        refs["pill"].pack(side="right")
+    pill_tone = _resolved_pill_tone(item, display)
+    refs["pill"].set_status(display.status, pill_tone)
+    refs["pill"].set_pulsing(pill_tone == "info")
+
+    if not display.readings:
+        if refs["empty_lbl"] is not None:
+            refs["empty_lbl"].configure(text=_empty_copy_for_item(item))
+    else:
+        unit = get_provider(item.provider).unit_label
+        threshold = float(item.alert_threshold_percent)
+        lowest_kind = (
+            min(display.readings, key=lambda r: display_remaining(r.window)).kind if len(display.readings) > 1 else None
+        )
+        for idx, reading in enumerate(display.readings):
+            r_ref = refs["readings"][idx]
+            percent = display_remaining(reading.window)
+            start_c, end_c = headroom_palette(app.colors, headroom_for_reading(reading, threshold))
+            if use_rings:
+                slot_key = "hud_slot_active" if reading.kind == lowest_kind else "hud_slot"
+                slot_bg = app.colors.get(slot_key, app.colors["card"])
+                if r_ref["slot_bg"] != slot_bg:
+                    r_ref["slot_bg"] = slot_bg
+                    r_ref["tile"]._fill_key = slot_key
+                    r_ref["tile"].set_theme(app.colors)
+                    r_ref["lbl"].configure(bg=slot_bg)
+                    r_ref["ring"]._bg_key = slot_key
+                    r_ref["ring"].set_theme(app.colors)
+                r_ref["lbl"].configure(text=window_label(reading))
+                r_ref["ring"].set(
+                    percent, app.colors["trough"], start_c, end_color=end_c, threshold=threshold,
+                    show_ticks=False, show_tip=True, depleted_track=app.colors.get("depleted_trough"),
+                    tick_color=app.colors.get("headroom_tick"),
+                    threshold_color=headroom_threshold_color(app.colors, percent, threshold),
+                )
+                val_color = app.colors["text"] if reading.tone == "neutral" else app.colors[reading.tone]
+                r_ref["ring"].set_value_text(reading.value, val_color, mix_color(val_color, app.colors["muted"], 0.35))
+                caption = "\n".join(filter(None, (detail_caption(reading, unit), reading.forecast)))
+                sum_fg = (
+                    app.colors[reading.tone] if reading.tone in ("warning", "error")
+                    else (app.colors["warning"] if reading.forecast else app.colors["muted"])
+                )
+                r_ref["cap_lbl"].configure(text=caption, bg=slot_bg, fg=sum_fg)
+                if caption and not r_ref["cap_lbl"].winfo_manager():
+                    r_ref["cap_lbl"].pack(anchor="center", fill="x")
+                elif not caption and r_ref["cap_lbl"].winfo_manager():
+                    r_ref["cap_lbl"].pack_forget()
+            else:
+                r_ref["lbl"].configure(text=window_label(reading))
+                val_style = {"warning": "CardWarning.TLabel", "error": "CardError.TLabel"}.get(
+                    reading.tone, "CardNumeric.TLabel",
+                )
+                r_ref["val"].configure(text=reading.value, style=val_style)
+                overview = " · ".join(filter(None, (detail_caption(reading, unit), reading.forecast)))
+                cap_style = (
+                    "CardError.TLabel" if reading.tone == "error"
+                    else "CardWarning.TLabel" if (reading.tone == "warning" or reading.forecast)
+                    else "CardCaption.TLabel"
+                )
+                r_ref["cap_lbl"].configure(text=overview, style=cap_style)
+                if overview and not r_ref["cap_lbl"].winfo_manager():
+                    r_ref["cap_lbl"].grid(row=1, column=0, columnspan=2, sticky="w")
+                elif not overview and r_ref["cap_lbl"].winfo_manager():
+                    r_ref["cap_lbl"].grid_remove()
+                r_ref["prog"].set(
+                    percent, end_c, start_c, threshold=threshold, show_ticks=True, show_tip=True,
+                    depleted_trough=app.colors.get("depleted_trough"), tick_color=app.colors.get("headroom_tick"),
+                    threshold_color=headroom_threshold_color(app.colors, percent, threshold),
+                )
+
+    if item.error:
+        err_style = "CardError.TLabel" if item.status == "error" else "CardWarning.TLabel"
+        err_text = " ".join(item.error.split())
+        if refs["err_lbl"] is None:
+            refs["err_lbl"] = ttk.Label(
+                card.content, text=err_text, style=err_style,
+                wraplength=app.px(340), justify="left",
+            )
+        else:
+            refs["err_lbl"].configure(text=err_text, style=err_style)
+        if not refs["err_lbl"].winfo_manager():
+            refs["err_lbl"].pack(anchor="w", pady=(app.px(5 if display.readings else 4), 0))
+    elif refs["err_lbl"] is not None and refs["err_lbl"].winfo_manager():
+        refs["err_lbl"].pack_forget()
 
 
 def render_all_plans_overview(
@@ -270,16 +401,47 @@ def render_all_plans_overview(
     if sig == getattr(app, "_all_plans_sig", None) and frame.winfo_children():
         return
     with freeze_widget_redraw(frame):
-        clear_all_plans_overview(app)
         app._all_plans_sig = sig
-        cards: list[tuple[str, RoundedPanel]] = []
-        app._all_plan_cards = cards
+        existing: dict[str, RoundedPanel] = dict(getattr(app, "_all_plan_cards", ()))
         use_rings = quota_style == "ring"
+        cards: list[tuple[str, RoundedPanel]] = []
+        kept_ids: set[str] = set()
+        reordered = False
         for item, display in displays:
-            card = _render_overview_card(
-                app, frame, item, display,
-                is_active=(item.target_id == active_id),
-                use_rings=use_rings,
-                on_focus_plan=on_focus_plan,
-            )
-            cards.append((item.target_id, card))
+            shape = (id(app.colors), use_rings, tuple(r.kind for r in display.readings))
+            prev_card = existing.get(item.target_id)
+            if (
+                prev_card is not None
+                and prev_card.winfo_exists()
+                and getattr(prev_card, "_overview_refs", {}).get("shape") == shape
+            ):
+                _update_overview_card(
+                    app, prev_card, item, display,
+                    is_active=(item.target_id == active_id),
+                    use_rings=use_rings,
+                )
+                cards.append((item.target_id, prev_card))
+                kept_ids.add(item.target_id)
+            else:
+                if prev_card is not None and prev_card.winfo_exists():
+                    prev_card.destroy()
+                card = _render_overview_card(
+                    app, frame, item, display,
+                    is_active=(item.target_id == active_id),
+                    use_rings=use_rings,
+                    on_focus_plan=on_focus_plan,
+                )
+                cards.append((item.target_id, card))
+                reordered = True
+        for tid, old_card in existing.items():
+            if tid not in kept_ids and old_card.winfo_exists():
+                if hasattr(old_card, "_overview_refs"):
+                    old_card._overview_refs["pill"].set_pulsing(False)
+                old_card.destroy()
+                reordered = True
+        if reordered or [tid for tid, _ in cards] != [tid for tid, _ in getattr(app, "_all_plan_cards", ())]:
+            for _tid, card in cards:
+                card.pack_forget()
+            for _tid, card in cards:
+                card.pack(fill="x", pady=(0, app.px(8)))
+        app._all_plan_cards = cards

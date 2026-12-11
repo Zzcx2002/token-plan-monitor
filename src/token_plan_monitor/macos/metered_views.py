@@ -104,6 +104,7 @@ class SegmentedPillView(T.SurfaceView):
         self._on_select = on_select
         for idx, btn in enumerate(self._buttons):
             btn.setTitle_(labels[idx])
+            btn.setAccessibilityLabel_(f"切换到{labels[idx]}视图")
         self.set_selected(selected, animate=False)
 
     @python_method
@@ -385,7 +386,9 @@ class MeteredChartView(A.NSView):
             lbl.setFont_(font)
             lbl.setTextColor_(T.SECONDARY)
             lbl.setAlignment_(A.NSTextAlignmentCenter)
-            lbl_w = 46.0
+            lbl.setMaximumNumberOfLines_(1)
+            lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
+            lbl_w = max(46.0, float(lbl.intrinsicContentSize().width) + 8.0)
             lx = max(Y_AXIS_WIDTH, min(self.frame().size.width - lbl_w, Y_AXIS_WIDTH + x - lbl_w * 0.5))
             lbl.setFrame_(_rect(lx, geom.plot_height + 2, lbl_w, cap_h))
             self.addSubview_(lbl)
@@ -434,6 +437,9 @@ class MeteredChartView(A.NSView):
 
     def mouseMoved_(self, event):
         pt = self.convertPoint_fromView_(event.locationInWindow(), None)
+        if self.geometry is None or pt.y < 0 or pt.y > self.geometry.plot_height:
+            self.hide_tooltip()
+            return
         self.show_tooltip_at(pt.x)
 
     def mouseExited_(self, event):

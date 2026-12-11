@@ -637,6 +637,7 @@ def test_write_cleans_temp_file_on_non_os_error(tmp_path):
     assert list(tmp_path.glob("*.tmp")) == []
 
 
+@pytest.mark.real_keyring
 def test_non_darwin_refuses_plaintext_keyring(tmp_path, monkeypatch):
     import keyring
 

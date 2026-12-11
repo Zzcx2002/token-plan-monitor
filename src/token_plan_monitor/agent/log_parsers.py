@@ -6,9 +6,10 @@ import re
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 
+from ..core.models import datetime_from_iso
 from .models import sanitize_detail, sanitize_id
 
 _CLAUDE_IGNORED_TYPES = frozenset((
@@ -58,18 +59,12 @@ def _extract_record_timestamp(obj: dict[str, Any]) -> datetime | None:
     """Parse an ISO-8601 timestamp from common JSONL record fields, returning UTC or None."""
     for key in ("timestamp", "created_at", "createdAt", "time"):
         raw = obj.get(key)
-        if not isinstance(raw, str):
+        if not isinstance(raw, str) or not raw.strip():
             continue
-        text = raw.strip()
-        if not text:
-            continue
-        if text.endswith("Z"):
-            text = text[:-1] + "+00:00"
         try:
-            dt = datetime.fromisoformat(text)
+            return datetime_from_iso(raw)
         except ValueError:
             continue
-        return dt.astimezone(UTC) if dt.tzinfo else dt.replace(tzinfo=UTC)
     return None
 
 

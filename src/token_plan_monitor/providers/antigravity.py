@@ -19,6 +19,9 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
+import requests
+from requests.adapters import HTTPAdapter
+
 from ..core.models import (
     AuthenticationError,
     ConfigurationError,
@@ -76,6 +79,33 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
         return None
 
 
+class _LoopbackHTTPSAdapter(HTTPAdapter):
+    """Mount an explicit loopback SSLContext without global warnings mutation."""
+
+    def __init__(self, ssl_context: ssl.SSLContext, **kwargs: Any) -> None:
+        self._ssl_context = ssl_context
+        super().__init__(**kwargs)
+
+    def init_poolmanager(
+        self,
+        connections: int,
+        maxsize: int,
+        block: bool = False,
+        **pool_kwargs: Any,
+    ) -> None:
+        pool_kwargs["ssl_context"] = self._ssl_context
+        super().init_poolmanager(connections, maxsize, block=block, **pool_kwargs)
+
+
+def _create_loopback_session() -> requests.Session:
+    """Create a proxy-free, redirect-free session for local loopback RPCs."""
+    session = requests.Session()
+    session.trust_env = False
+    session.proxies.update({"http": None, "https": None})
+    session.mount("https://", _LoopbackHTTPSAdapter(_LOOPBACK_SSL_CONTEXT))
+    return session
+
+
 def _open_loopback_request(
     req: urllib.request.Request,
     *,
@@ -88,48 +118,98 @@ def _open_loopback_request(
     return urllib.request.build_opener(*handlers).open(req, timeout=timeout)
 
 
+def _call_connect_rpc_via_session(
+    session: Any,
+    endpoint: LocalServerEndpoint,
+    url: str,
+    body: bytes,
+    headers: dict[str, str],
+    *,
+    timeout: float,
+) -> tuple[int, bytes]:
+    verify = False if endpoint.scheme == "https" else True
+    try:
+        resp = session.post(
+            url,
+            data=body,
+            headers=headers,
+            timeout=timeout,
+            allow_redirects=False,
+            verify=verify,
+            stream=True,
+        )
+        try:
+            status = int(getattr(resp, "status_code", 200))
+            if hasattr(resp, "iter_content"):
+                chunks: list[bytes] = []
+                total = 0
+                for chunk in resp.iter_content(chunk_size=65536):
+                    if not chunk:
+                        continue
+                    chunks.append(chunk)
+                    total += len(chunk)
+                    if total > MAX_RPC_RESPONSE_BYTES:
+                        raise ParseError("本机 Antigravity 响应体过大")
+                raw = b"".join(chunks)
+            else:
+                raw = getattr(resp, "content", b"")[: MAX_RPC_RESPONSE_BYTES + 1]
+                if len(raw) > MAX_RPC_RESPONSE_BYTES:
+                    raise ParseError("本机 Antigravity 响应体过大")
+        finally:
+            close_resp = getattr(resp, "close", None)
+            if callable(close_resp):
+                close_resp()
+    except ParseError:
+        raise
+    except (requests.exceptions.RequestException, TimeoutError, OSError, ssl.SSLError) as exc:
+        raise TransientProviderError("本机 Antigravity 端口连接失败") from exc
+    return status, raw
+
+
 def _call_connect_rpc_checked(
     endpoint: LocalServerEndpoint,
     method_path: str,
     payload: dict[str, Any],
     *,
     timeout: float = 3.0,
+    session: Any = None,
 ) -> tuple[int, dict[str, Any], bool]:
     """Invoke a local Connect HTTP+JSON RPC method and return (status, body, valid_json)."""
     if not _is_loopback_host(endpoint.host):
         raise NetworkError("拒绝访问非本机回环地址")
     url = f"{endpoint.base_url}{method_path}"
     body = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(
-        url,
-        data=body,
-        method="POST",
-        headers={
-            "Content-Type": "application/json",
-            "Connect-Protocol-Version": "1",
-            "X-Codeium-Csrf-Token": endpoint.csrf_token,
-            "x-antigravity-csrf-token": endpoint.csrf_token,
-        },
-    )
-    context = _LOOPBACK_SSL_CONTEXT if endpoint.scheme == "https" else None
-    try:
-        with _open_loopback_request(req, timeout=timeout, context=context) as resp:
-            status = int(getattr(resp, "status", 200))
-            raw = resp.read(MAX_RPC_RESPONSE_BYTES + 1)
-    except urllib.error.HTTPError as exc:
-        status = int(exc.code)
+    headers = {
+        "Content-Type": "application/json",
+        "Connect-Protocol-Version": "1",
+        "X-Codeium-Csrf-Token": endpoint.csrf_token,
+        "x-antigravity-csrf-token": endpoint.csrf_token,
+    }
+    if session is not None:
+        status, raw = _call_connect_rpc_via_session(
+            session, endpoint, url, body, headers, timeout=timeout
+        )
+    else:
+        req = urllib.request.Request(url, data=body, method="POST", headers=headers)
+        context = _LOOPBACK_SSL_CONTEXT if endpoint.scheme == "https" else None
         try:
-            raw = exc.read(MAX_RPC_RESPONSE_BYTES) if exc.fp is not None else b""
-        except OSError:
-            raw = b""
-        finally:
-            if exc.fp is not None:
-                try:
-                    exc.close()
-                except OSError:
-                    pass
-    except (urllib.error.URLError, TimeoutError, OSError, ssl.SSLError) as exc:
-        raise TransientProviderError("本机 Antigravity 端口连接失败") from exc
+            with _open_loopback_request(req, timeout=timeout, context=context) as resp:
+                status = int(getattr(resp, "status", 200))
+                raw = resp.read(MAX_RPC_RESPONSE_BYTES + 1)
+        except urllib.error.HTTPError as exc:
+            status = int(exc.code)
+            try:
+                raw = exc.read(MAX_RPC_RESPONSE_BYTES) if exc.fp is not None else b""
+            except OSError:
+                raw = b""
+            finally:
+                if exc.fp is not None:
+                    try:
+                        exc.close()
+                    except OSError:
+                        pass
+        except (urllib.error.URLError, TimeoutError, OSError, ssl.SSLError) as exc:
+            raise TransientProviderError("本机 Antigravity 端口连接失败") from exc
 
     if len(raw) > MAX_RPC_RESPONSE_BYTES:
         raise ParseError("本机 Antigravity 响应体过大")
@@ -177,16 +257,21 @@ class AntigravityClient:
         discover_fn: Callable[[], list[LocalServerEndpoint]] | None = None,
         rpc_fn: Callable[[LocalServerEndpoint, str, dict[str, Any]], tuple[int, dict[str, Any]]] | None = None,
         clock: Callable[[], datetime] | None = None,
+        session: Any = None,
     ) -> None:
         self.settings = settings
         self.credentials = credentials
         self._discover = discover_fn or discover_local_servers
         self._rpc = rpc_fn
         self._clock = clock or (lambda: datetime.now(UTC))
+        self._session = session if session is not None else (_create_loopback_session() if rpc_fn is None else None)
         self._cached_endpoint: LocalServerEndpoint | None = None
 
     def close(self) -> None:
         self._cached_endpoint = None
+        close = getattr(self._session, "close", None)
+        if callable(close):
+            close()
 
     def _query_endpoint(self, endpoint: LocalServerEndpoint) -> tuple[UsageSnapshot | None, int, bool]:
         """Try 3-tier RPC methods against ``endpoint``. Returns (snapshot, last_status, saw_valid_json)."""
@@ -197,7 +282,9 @@ class AntigravityClient:
                 status, payload = self._rpc(endpoint, method_path, body)
                 valid_json = isinstance(payload, dict)
             else:
-                status, payload, valid_json = _call_connect_rpc_checked(endpoint, method_path, body)
+                status, payload, valid_json = _call_connect_rpc_checked(
+                    endpoint, method_path, body, session=self._session
+                )
             last_status = status
             if status in (401, 403):
                 return None, status, saw_valid_json
@@ -225,13 +312,14 @@ class AntigravityClient:
             auth_failed = False
             had_transient = False
             saw_valid_json = False
+            used_cached = attempt == 0 and self._cached_endpoint is not None
             endpoints = (
                 [self._cached_endpoint]
-                if attempt == 0 and self._cached_endpoint is not None
+                if used_cached
                 else self._discover()
             )
             if not endpoints:
-                if attempt == 0 and self._cached_endpoint is not None:
+                if used_cached:
                     self._cached_endpoint = None
                     continue
                 raise NetworkError("未检测到运行中的 Antigravity 进程，请启动 Antigravity 后重试")
@@ -251,12 +339,11 @@ class AntigravityClient:
                 if snap is not None:
                     self._cached_endpoint = ep
                     return snap
-            if self._cached_endpoint is not None and attempt == 0:
+            if used_cached:
                 self._cached_endpoint = None
                 continue
-            if not auth_failed:
-                break
             self._cached_endpoint = None
+            break
 
         if saw_valid_json:
             raise ParseError("本地 Antigravity 接口未返回可识别的配额数据")

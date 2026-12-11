@@ -6,10 +6,12 @@ import http.server
 import json
 import logging
 import time
+from collections.abc import Iterator
 from typing import Any
 from urllib.parse import urlsplit
 
 import requests
+import urllib3.exceptions
 import urllib3.response
 
 from ..core.models import ConfigurationError
@@ -173,6 +175,7 @@ class _ProxyRequestHandler(http.server.BaseHTTPRequestHandler):
                 for cand in candidates
             )
             if not matched:
+                self.proxy_owner._inc_diag("auth_401")
                 self._send_json_error(401, "Missing or invalid local proxy token")
                 return None
         if route.config.proxy_inject_key and not route.api_key:
@@ -246,11 +249,19 @@ class _ProxyRequestHandler(http.server.BaseHTTPRequestHandler):
             if tok.strip()
         }
         skip = _REQ_HOP_BY_HOP_HEADERS | conn_nominated
-        fwd_headers = {
-            k: v
-            for k, v in self.headers.items()
-            if k.lower() not in skip
-        }
+        fwd_headers: dict[str, str] = {}
+        key_map: dict[str, str] = {}
+        for k, v in self.headers.items():
+            lower_k = k.lower()
+            if lower_k in skip:
+                continue
+            existing_k = key_map.get(lower_k)
+            if existing_k is None:
+                key_map[lower_k] = k
+                fwd_headers[k] = v
+            else:
+                sep = "; " if lower_k == "cookie" else ", "
+                fwd_headers[existing_k] = f"{fwd_headers[existing_k]}{sep}{v}"
         fwd_headers["Accept-Encoding"] = "identity"
         if route.config.proxy_inject_key and route.api_key:
             is_anthropic = self._is_anthropic_protocol(rest_path, fwd_headers)
@@ -285,6 +296,24 @@ class _ProxyRequestHandler(http.server.BaseHTTPRequestHandler):
         ) | _DECODED_BY_URLLIB3
         tokens = [tok.strip() for tok in ce.split(",") if tok.strip() and tok.strip() != "identity"]
         return bool(tokens) and any(tok in supported for tok in tokens)
+
+    @staticmethod
+    def _iter_response_chunks(resp: requests.Response, *, sse_mode: bool) -> Iterator[bytes]:
+        if sse_mode:
+            ce = (resp.headers.get("Content-Encoding") or "").strip().lower()
+            is_compressed = bool(ce and ce != "identity")
+            raw = getattr(resp, "raw", None)
+            read1 = getattr(raw, "read1", None) if (not is_compressed and raw is not None) else None
+            if callable(read1):
+                while True:
+                    chunk = read1(4096)
+                    if not chunk:
+                        break
+                    yield chunk
+                return
+            yield from resp.iter_content(chunk_size=1024)
+            return
+        yield from resp.iter_content(chunk_size=8192)
 
     def _forward_and_relay(
         self,
@@ -330,8 +359,17 @@ class _ProxyRequestHandler(http.server.BaseHTTPRequestHandler):
                 if tok.strip()
             }
             resp_skip = _RESP_HOP_BY_HOP_HEADERS | resp_conn_nominated
-            if self._should_strip_content_encoding(resp):
+            ce = (resp.headers.get("Content-Encoding") or "").strip().lower()
+            has_ce = bool(ce and ce != "identity")
+            stripped_ce = self._should_strip_content_encoding(resp)
+            if stripped_ce:
                 resp_skip = resp_skip | {"content-encoding"}
+            unstripped_compressed = has_ce and not stripped_ce
+            if unstripped_compressed and not bodyless:
+                logger.warning("Metered proxy skipping usage parse for unstripped Content-Encoding: %s", ce)
+                self.proxy_owner._inc_diag("unstripped_encoding")
+            if resp.status_code == 401:
+                self.proxy_owner._inc_diag("upstream_401")
 
             self.send_response(resp.status_code)
             for k, v in resp.headers.items():
@@ -344,7 +382,11 @@ class _ProxyRequestHandler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.close_connection = True
 
-            sse_acc = _SSEUsageAccumulator(fallback_model=req_model) if (sse_mode and not bodyless) else None
+            sse_acc = (
+                _SSEUsageAccumulator(fallback_model=req_model)
+                if (sse_mode and not bodyless and not unstripped_compressed)
+                else None
+            )
             non_stream_buf = bytearray()
             non_stream_tail = bytearray()
             non_stream_overflow = False
@@ -353,8 +395,7 @@ class _ProxyRequestHandler(http.server.BaseHTTPRequestHandler):
 
             if not bodyless:
                 try:
-                    iter_chunk_size = None if sse_mode else 8192
-                    for chunk in resp.iter_content(chunk_size=iter_chunk_size):
+                    for chunk in self._iter_response_chunks(resp, sse_mode=sse_mode):
                         if not chunk:
                             continue
                         try:
@@ -364,6 +405,8 @@ class _ProxyRequestHandler(http.server.BaseHTTPRequestHandler):
                         except OSError:
                             client_aborted = True
                             break
+                        if unstripped_compressed:
+                            continue
                         if sse_acc is not None:
                             sse_acc.feed_bytes(chunk)
                         elif not non_stream_overflow:
@@ -380,7 +423,7 @@ class _ProxyRequestHandler(http.server.BaseHTTPRequestHandler):
                             non_stream_tail.extend(chunk)
                             if len(non_stream_tail) > ROLLING_TAIL_BYTES:
                                 del non_stream_tail[: len(non_stream_tail) - ROLLING_TAIL_BYTES]
-                except (requests.RequestException, OSError) as exc:
+                except (requests.RequestException, OSError, urllib3.exceptions.HTTPError) as exc:
                     reusable = False
                     upstream_error = True
                     logger.warning("Metered proxy upstream stream interrupted: %s", type(exc).__name__)
@@ -421,6 +464,14 @@ class _ProxyRequestHandler(http.server.BaseHTTPRequestHandler):
                     status_code=resp.status_code,
                     latency_ms=latency_ms,
                 )
+            elif (
+                usage is None
+                and 200 <= resp.status_code < 300
+                and not bodyless
+                and not unstripped_compressed
+                and not client_aborted
+            ):
+                self.proxy_owner._inc_diag("parse_miss")
         except OSError:
             pass
         except Exception:

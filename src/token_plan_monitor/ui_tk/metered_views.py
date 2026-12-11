@@ -13,9 +13,9 @@ from ..metered.models import ModelCostSummary
 from ..metered.presentation import format_money
 from . import motion as motion_tk
 from .metered_chart_view import MeteredChartCanvas
+from .overlay_utils import HoverTooltip
 from .tk_surfaces import mix_color, pill_photo
-from .win32_display import dpi_scale, work_area_for_point
-from .win32_effects import hide_from_taskbar
+from .win32_display import dpi_scale
 
 __all__ = ["CopyPillButton", "MeteredChartCanvas", "SegmentedPill", "StackedBreakdownBar"]
 
@@ -233,9 +233,9 @@ class StackedBreakdownBar(tk.Canvas):
         self._rows: tuple[ModelCostSummary, ...] = ()
         self._segments: list[tuple[float, float, str]] = []
         self._tip_font = tkfont.Font(root=master, family=font_family, size=8)
+        self._hover_tip = HoverTooltip(self)
         self._tooltip: tk.Toplevel | None = None
-        self._tooltip_holder: tk.Frame | None = None
-        self._tooltip_label: tk.Label | None = None
+        self._hovered_segment_idx: int | None = None
         self._photo: ImageTk.PhotoImage | None = None
         self._configure_after: str | None = None
         super().__init__(
@@ -323,58 +323,41 @@ class StackedBreakdownBar(tk.Canvas):
         self.create_image(0, 0, image=self._photo, anchor="nw")
 
     def _on_motion(self, event: tk.Event) -> None:
-        for x1, x2, tip in self._segments:
+        for idx, (x1, x2, tip) in enumerate(self._segments):
             if x1 <= event.x <= x2:
+                if (
+                    idx == self._hovered_segment_idx
+                    and self._tooltip is not None
+                    and self._tooltip.winfo_exists()
+                ):
+                    return
+                self._hovered_segment_idx = idx
                 self._show_tooltip(event.x_root, event.y_root, tip)
                 return
         self.hide_tooltip()
 
     def _show_tooltip(self, rx: int, ry: int, text: str) -> None:
-        c = self.colors
-        if self._tooltip is None or not self._tooltip.winfo_exists():
-            win = tk.Toplevel(self)
-            win.withdraw()
-            win.overrideredirect(True)
-            hide_from_taskbar(win)
-            win.attributes("-topmost", True)
-            holder = tk.Frame(
-                win, bg=c["card"],
-                highlightbackground=c.get("border_subtle", c["border"]), highlightthickness=1, borderwidth=0,
-            )
-            holder.pack(fill="both", expand=True)
-            lbl = tk.Label(
-                holder, text=text, font=self._tip_font,
-                bg=c["card"], fg=c["text"],
-                padx=round(8 * self.scale), pady=round(4 * self.scale),
-                borderwidth=0,
-            )
-            lbl.pack()
-            self._tooltip = win
-            self._tooltip_holder = holder
-            self._tooltip_label = lbl
-        else:
-            if self._tooltip_holder is not None:
-                self._tooltip_holder.configure(bg=c["card"], highlightbackground=c["border"])
-            if self._tooltip_label is not None:
-                self._tooltip_label.configure(text=text, bg=c["card"], fg=c["text"])
-        self._tooltip.update_idletasks()
-        tw = max(1, self._tooltip.winfo_reqwidth())
-        th = max(1, self._tooltip.winfo_reqheight())
-        (left, top, right, bottom), _ = work_area_for_point(self, rx, ry)
-        margin = round(6 * self.scale)
-        tx = max(left + margin, min(right - tw - margin, rx + round(10 * self.scale)))
-        ty = max(top + margin, min(bottom - th - margin, ry - th - round(6 * self.scale)))
-        self._tooltip.geometry(f"+{tx}+{ty}")
-        self._tooltip.deiconify()
+        self._tooltip = self._hover_tip.show(
+            (text,),
+            colors=self.colors,
+            scale=self.scale,
+            header_font=self._tip_font,
+            anchor_x=rx,
+            anchor_y=ry,
+            label_padx=round(8 * self.scale),
+            label_pady=round(4 * self.scale),
+            margin=round(6 * self.scale),
+            offset_x=round(10 * self.scale),
+            offset_y=round(6 * self.scale),
+            rounded_radius=None,
+            fade_ms=0,
+            use_effects=False,
+        )
 
     def hide_tooltip(self) -> None:
-        if self._tooltip is not None:
-            try:
-                self._tooltip.destroy()
-            except tk.TclError:
-                pass
-            self._tooltip = None
-            self._tooltip_label = None
+        self._hovered_segment_idx = None
+        self._hover_tip.hide()
+        self._tooltip = None
 
 
 class CopyPillButton(ttk.Button):

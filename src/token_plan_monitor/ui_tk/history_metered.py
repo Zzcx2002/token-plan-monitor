@@ -6,6 +6,7 @@ from tkinter import ttk
 from typing import Any
 
 from ..core.appearance import SECTION_GAP
+from ..core.plan_presentation import disambiguate_titles
 from ..core.presentation import HISTORY_TABLE_COLLAPSE, HISTORY_TABLE_TITLE, HISTORY_WINDOW_TITLE
 from ..metered.chart import (
     METERED_METRIC_KEYS,
@@ -25,7 +26,11 @@ def render_metered_filters(win: Any) -> None:
     win.kind_selector.pack_forget()
     accts = list(win.metered_state.accounts)
     win.metered_account_choices = [None, *(a.config.account_id for a in accts)]
-    labels = ["全部按量账户", *(a.config.label for a in accts)]
+    acct_titles = disambiguate_titles(
+        [a.config.label for a in accts],
+        [a.config.account_id for a in accts],
+    )
+    labels = ["全部按量账户", *acct_titles]
     win.metered_acct_selector.configure(values=labels)
     if win.metered_account not in win.metered_account_choices:
         win.metered_account = None
@@ -110,8 +115,7 @@ def build_metered_table(win: Any, parent: tk.Misc, geom: MeteredChartGeometry) -
     win.table = tree
 
 
-def rebuild_metered_document(win: Any, *, focus_disclosure: bool = False) -> None:
-    app = win.app
+def build_metered_chart_geometry(win: Any, plot_width: float) -> tuple[MeteredChartGeometry, str, str]:
     sel_acct = win.metered_account
     metric = win.metered_metric
     acct_obj = next(
@@ -126,8 +130,6 @@ def rebuild_metered_document(win: Any, *, focus_disclosure: bool = False) -> Non
     else:
         currency = currencies[0] if currencies else "CNY"
     daily_budget = acct_obj.config.daily_budget if acct_obj is not None else None
-    plot_width = win._plot_width()
-    win._last_plot_width = plot_width
     geom = build_metered_chart(
         win.metered_state.daily_buckets,
         win.metered_state.events,
@@ -139,6 +141,14 @@ def rebuild_metered_document(win: Any, *, focus_disclosure: bool = False) -> Non
         currency=currency,
         now=win.chart_end,
     )
+    return geom, metric, currency
+
+
+def rebuild_metered_document(win: Any, *, focus_disclosure: bool = False) -> None:
+    app = win.app
+    plot_width = win._plot_width()
+    win._last_plot_width = plot_width
+    geom, metric, currency = build_metered_chart_geometry(win, plot_width)
     table_key = f"metered-{metric}"
     win.geometries[table_key] = geom
     if geom.empty_reason:
@@ -181,8 +191,8 @@ def rebuild_metered_document(win: Any, *, focus_disclosure: bool = False) -> Non
     )
     ttk.Label(frame, text=subtitle, style="CardMuted.TLabel").pack(anchor="w", pady=(px(2), px(8)))
     chart = MeteredChartCanvas(frame, app.colors, app.font_family)
-    chart.set_chart(geom)
     chart.pack(fill="x")
+    chart.set_chart(geom)
     win.charts[table_key] = chart
     if expanded and geom.rows:
         win._build_metered_table(frame, geom)

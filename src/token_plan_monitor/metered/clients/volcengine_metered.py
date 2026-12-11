@@ -132,14 +132,14 @@ class VolcengineMeteredClient(BaseHttpMeteredClient):
             offset = 0
             limit = 100
             for page_idx in range(MAX_BILL_PAGES):
-                body = self._call_billing(
-                    "ListSplitBillDetail",
-                    {
-                        "BillPeriod": period,
-                        "Limit": limit,
-                        "Offset": offset,
-                    },
-                )
+                req_payload: dict[str, Any] = {
+                    "BillPeriod": period,
+                    "Limit": limit,
+                    "Offset": offset,
+                }
+                if start_date == end_date:
+                    req_payload["ExpenseDate"] = start_date.isoformat()
+                body = self._call_billing("ListSplitBillDetail", req_payload)
                 result = body.get("Result") if isinstance(body.get("Result"), dict) else {}
                 items = result.get("List") or result.get("Items") or []
                 if not isinstance(items, list) or not items:

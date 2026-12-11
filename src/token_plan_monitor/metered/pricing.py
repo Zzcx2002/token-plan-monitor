@@ -2,7 +2,7 @@
 
 Supports:
 - Input / Output / Cache Read / Cache Write / Reasoning per-1M-token rates
-- DeepSeek peak vs off-peak 50% discount window (UTC Mon-Fri 01:00-04:00 & 06:00-10:00 peak)
+- Token-boundary prefix matching with multi-segment normalization & cross-provider fallback
 - User-defined pricing overrides persisted in ``metered_pricing.json``
 - Honesty rule: if no price rule matches a model, return ``cost=None`` rather
   than inventing a fallback price.
@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
@@ -123,314 +123,117 @@ class PriceEstimate:
     off_peak_applied: bool = False
 
 
-def is_deepseek_off_peak(timestamp: datetime) -> bool:
-    """DeepSeek off-peak discount window.
-
-    Peak hours are UTC 01:00-04:00 and 06:00-10:00, Monday through Friday.
-    All other hours (including weekends) are off-peak (0.5x).
-    """
-    utc_dt = timestamp.astimezone(UTC) if timestamp.tzinfo else timestamp.replace(tzinfo=UTC)
-    if utc_dt.weekday() >= 5:
-        return True
-    hour = utc_dt.hour
-    in_peak = (1 <= hour < 4) or (6 <= hour < 10)
-    return not in_peak
+_BOUNDARY_CHARS = frozenset({"-", ".", "@", ":"})
+_CROSS_PROVIDER_SOURCES = frozenset({METERED_PROVIDER_OPENAI_COMPAT, "local_log"})
 
 
-_OFF_PEAK_FUNCS = {
-    "deepseek_utc": is_deepseek_off_peak,
-}
+def _rule(
+    rule_id: str,
+    provider: str,
+    model_prefix: str,
+    currency: str,
+    inp: str,
+    out: str,
+    cr: str | None = None,
+    cw: str | None = None,
+) -> ModelPriceRule:
+    return ModelPriceRule(
+        rule_id=rule_id,
+        provider=provider,
+        model_prefix=model_prefix,
+        currency=currency,
+        input_per_m=Decimal(inp),
+        output_per_m=Decimal(out),
+        cache_read_per_m=Decimal(cr) if cr is not None else None,
+        cache_write_per_m=Decimal(cw) if cw is not None else None,
+    )
 
 
 # Built-in reference catalog (per 1M tokens). Users can override any entry.
 BUILTIN_PRICE_RULES: tuple[ModelPriceRule, ...] = (
-    # --- DeepSeek Official (CNY, peak rates with 0.5x off-peak window) ---
-    ModelPriceRule(
-        rule_id="builtin.deepseek.chat",
-        provider=METERED_PROVIDER_DEEPSEEK,
-        model_prefix="deepseek-chat",
-        currency="CNY",
-        input_per_m=Decimal("2.0"),
-        output_per_m=Decimal("8.0"),
-        cache_read_per_m=Decimal("0.2"),
-        off_peak_multiplier=Decimal("0.5"),
-        off_peak_fn="deepseek_utc",
-    ),
-    ModelPriceRule(
-        rule_id="builtin.deepseek.reasoner",
-        provider=METERED_PROVIDER_DEEPSEEK,
-        model_prefix="deepseek-reasoner",
-        currency="CNY",
-        input_per_m=Decimal("4.0"),
-        output_per_m=Decimal("16.0"),
-        cache_read_per_m=Decimal("1.0"),
-        off_peak_multiplier=Decimal("0.5"),
-        off_peak_fn="deepseek_utc",
-    ),
-    ModelPriceRule(
-        rule_id="builtin.deepseek.flash",
-        provider=METERED_PROVIDER_DEEPSEEK,
-        model_prefix="deepseek-flash",
-        currency="CNY",
-        input_per_m=Decimal("2.1"),
-        output_per_m=Decimal("8.4"),
-        cache_read_per_m=Decimal("0.04"),
-        off_peak_multiplier=Decimal("0.5"),
-        off_peak_fn="deepseek_utc",
-    ),
-    ModelPriceRule(
-        rule_id="builtin.deepseek.v4-pro",
-        provider=METERED_PROVIDER_DEEPSEEK,
-        model_prefix="deepseek-v4-pro",
-        currency="CNY",
-        input_per_m=Decimal("9.5"),
-        output_per_m=Decimal("28.5"),
-        cache_read_per_m=Decimal("0.32"),
-        off_peak_multiplier=Decimal("0.5"),
-        off_peak_fn="deepseek_utc",
-    ),
+    # --- DeepSeek Official (CNY, unified V3/R1 pricing) ---
+    _rule("builtin.deepseek.chat", METERED_PROVIDER_DEEPSEEK, "deepseek-chat", "CNY", "2.0", "8.0", "0.2"),
+    _rule("builtin.deepseek.reasoner", METERED_PROVIDER_DEEPSEEK, "deepseek-reasoner", "CNY", "2.0", "8.0", "0.2"),
+    _rule("builtin.deepseek.flash", METERED_PROVIDER_DEEPSEEK, "deepseek-flash", "CNY", "2.1", "8.4", "0.04"),
+    _rule("builtin.deepseek.v4-pro", METERED_PROVIDER_DEEPSEEK, "deepseek-v4-pro", "CNY", "9.5", "28.5", "0.32"),
     # --- Xiaomi MiMo Official (CNY) ---
-    ModelPriceRule(
-        rule_id="builtin.mimo.v2.6-pro",
-        provider=METERED_PROVIDER_XIAOMI_MIMO,
-        model_prefix="mimo-v2.6-pro",
-        currency="CNY",
-        input_per_m=Decimal("4.0"),
-        output_per_m=Decimal("16.0"),
-        cache_read_per_m=Decimal("1.0"),
-    ),
-    ModelPriceRule(
-        rule_id="builtin.mimo.v2-pro",
-        provider=METERED_PROVIDER_XIAOMI_MIMO,
-        model_prefix="mimo-v2-pro",
-        currency="CNY",
-        input_per_m=Decimal("3.0"),
-        output_per_m=Decimal("12.0"),
-        cache_read_per_m=Decimal("0.75"),
-    ),
-    ModelPriceRule(
-        rule_id="builtin.mimo.v2-flash",
-        provider=METERED_PROVIDER_XIAOMI_MIMO,
-        model_prefix="mimo-v2-flash",
-        currency="CNY",
-        input_per_m=Decimal("0.7"),
-        output_per_m=Decimal("2.1"),
-        cache_read_per_m=Decimal("0.18"),
-    ),
+    _rule("builtin.mimo.v2.6-pro", METERED_PROVIDER_XIAOMI_MIMO, "mimo-v2.6-pro", "CNY", "4.0", "16.0", "1.0"),
+    _rule("builtin.mimo.v2-pro", METERED_PROVIDER_XIAOMI_MIMO, "mimo-v2-pro", "CNY", "3.0", "12.0", "0.75"),
+    _rule("builtin.mimo.v2-flash", METERED_PROVIDER_XIAOMI_MIMO, "mimo-v2-flash", "CNY", "0.7", "2.1", "0.18"),
     # --- Volcengine Ark (CNY reference rates) ---
-    ModelPriceRule(
-        rule_id="builtin.volcengine.doubao-seed-1-6",
-        provider=METERED_PROVIDER_VOLCENGINE,
-        model_prefix="doubao-seed-1-6",
-        currency="CNY",
-        input_per_m=Decimal("0.8"),
-        output_per_m=Decimal("8.0"),
-        cache_read_per_m=Decimal("0.16"),
-    ),
-    ModelPriceRule(
-        rule_id="builtin.volcengine.doubao-1-5-pro",
-        provider=METERED_PROVIDER_VOLCENGINE,
-        model_prefix="doubao-1-5-pro",
-        currency="CNY",
-        input_per_m=Decimal("0.8"),
-        output_per_m=Decimal("2.0"),
-        cache_read_per_m=Decimal("0.16"),
-    ),
-    ModelPriceRule(
-        rule_id="builtin.volcengine.deepseek-v3",
-        provider=METERED_PROVIDER_VOLCENGINE,
-        model_prefix="deepseek-v3",
-        currency="CNY",
-        input_per_m=Decimal("2.0"),
-        output_per_m=Decimal("8.0"),
-        cache_read_per_m=Decimal("0.5"),
-    ),
-    ModelPriceRule(
-        rule_id="builtin.volcengine.deepseek-r1",
-        provider=METERED_PROVIDER_VOLCENGINE,
-        model_prefix="deepseek-r1",
-        currency="CNY",
-        input_per_m=Decimal("4.0"),
-        output_per_m=Decimal("16.0"),
-        cache_read_per_m=Decimal("1.0"),
-    ),
+    _rule("builtin.volcengine.doubao-seed-2-0-pro", METERED_PROVIDER_VOLCENGINE, "doubao-seed-2-0-pro", "CNY", "3.2", "16.0", "0.64"),
+    _rule("builtin.volcengine.doubao-seed-2-0-lite", METERED_PROVIDER_VOLCENGINE, "doubao-seed-2-0-lite", "CNY", "0.6", "3.6", "0.12"),
+    _rule("builtin.volcengine.doubao-seed-2-0-mini", METERED_PROVIDER_VOLCENGINE, "doubao-seed-2-0-mini", "CNY", "0.2", "2.0", "0.04"),
+    _rule("builtin.volcengine.doubao-seed-2", METERED_PROVIDER_VOLCENGINE, "doubao-seed-2", "CNY", "0.8", "8.0", "0.16"),
+    _rule("builtin.volcengine.doubao-seed-1-6", METERED_PROVIDER_VOLCENGINE, "doubao-seed-1-6", "CNY", "0.8", "8.0", "0.16"),
+    _rule("builtin.volcengine.doubao-1-5-pro", METERED_PROVIDER_VOLCENGINE, "doubao-1-5-pro", "CNY", "0.8", "2.0", "0.16"),
+    _rule("builtin.volcengine.deepseek-v3", METERED_PROVIDER_VOLCENGINE, "deepseek-v3", "CNY", "2.0", "8.0", "0.5"),
+    _rule("builtin.volcengine.deepseek-r1", METERED_PROVIDER_VOLCENGINE, "deepseek-r1", "CNY", "2.0", "8.0", "0.5"),
     # --- Aliyun Bailian (CNY reference rates) ---
-    ModelPriceRule(
-        rule_id="builtin.bailian.qwen3.8-max",
-        provider=METERED_PROVIDER_BAILIAN,
-        model_prefix="qwen3.8-max",
-        currency="CNY",
-        input_per_m=Decimal("2.4"),
-        output_per_m=Decimal("9.6"),
-        cache_read_per_m=Decimal("0.48"),
-    ),
-    ModelPriceRule(
-        rule_id="builtin.bailian.qwen3.8-flash",
-        provider=METERED_PROVIDER_BAILIAN,
-        model_prefix="qwen3.8-flash",
-        currency="CNY",
-        input_per_m=Decimal("0.15"),
-        output_per_m=Decimal("1.5"),
-        cache_read_per_m=Decimal("0.03"),
-    ),
-    ModelPriceRule(
-        rule_id="builtin.bailian.qwen-max",
-        provider=METERED_PROVIDER_BAILIAN,
-        model_prefix="qwen-max",
-        currency="CNY",
-        input_per_m=Decimal("2.4"),
-        output_per_m=Decimal("9.6"),
-        cache_read_per_m=Decimal("0.48"),
-    ),
-    ModelPriceRule(
-        rule_id="builtin.bailian.qwen-plus",
-        provider=METERED_PROVIDER_BAILIAN,
-        model_prefix="qwen-plus",
-        currency="CNY",
-        input_per_m=Decimal("0.8"),
-        output_per_m=Decimal("2.0"),
-        cache_read_per_m=Decimal("0.16"),
-    ),
-    ModelPriceRule(
-        rule_id="builtin.bailian.qwen-turbo",
-        provider=METERED_PROVIDER_BAILIAN,
-        model_prefix="qwen-turbo",
-        currency="CNY",
-        input_per_m=Decimal("0.3"),
-        output_per_m=Decimal("0.6"),
-        cache_read_per_m=Decimal("0.06"),
-    ),
+    _rule("builtin.bailian.qwen3.8-max", METERED_PROVIDER_BAILIAN, "qwen3.8-max", "CNY", "2.4", "9.6", "0.48"),
+    _rule("builtin.bailian.qwen3.8-flash", METERED_PROVIDER_BAILIAN, "qwen3.8-flash", "CNY", "0.15", "1.5", "0.03"),
+    _rule("builtin.bailian.qwen3-coder-plus", METERED_PROVIDER_BAILIAN, "qwen3-coder-plus", "CNY", "2.0", "8.0", "0.4"),
+    _rule("builtin.bailian.qwen3-max", METERED_PROVIDER_BAILIAN, "qwen3-max", "CNY", "2.4", "9.6", "0.48"),
+    _rule("builtin.bailian.qwen3-235b", METERED_PROVIDER_BAILIAN, "qwen3-235b", "CNY", "2.0", "8.0", "0.4"),
+    _rule("builtin.bailian.qwen3-plus", METERED_PROVIDER_BAILIAN, "qwen3-plus", "CNY", "0.8", "2.0", "0.16"),
+    _rule("builtin.bailian.qwen3-flash", METERED_PROVIDER_BAILIAN, "qwen3-flash", "CNY", "0.15", "1.5", "0.03"),
+    _rule("builtin.bailian.qwen3", METERED_PROVIDER_BAILIAN, "qwen3", "CNY", "0.8", "2.0", "0.16"),
+    _rule("builtin.bailian.qwen-max", METERED_PROVIDER_BAILIAN, "qwen-max", "CNY", "2.4", "9.6", "0.48"),
+    _rule("builtin.bailian.qwen-plus", METERED_PROVIDER_BAILIAN, "qwen-plus", "CNY", "0.8", "2.0", "0.16"),
+    _rule("builtin.bailian.qwen-turbo", METERED_PROVIDER_BAILIAN, "qwen-turbo", "CNY", "0.3", "0.6", "0.06"),
+    # --- CN Open-weight / Multi-provider (CNY reference rates) ---
+    _rule("builtin.global.kimi-k2-thinking", "*", "kimi-k2-thinking", "CNY", "4.0", "16.0", "1.0"),
+    _rule("builtin.global.kimi-k2.5", "*", "kimi-k2.5", "CNY", "4.0", "16.0", "1.0"),
+    _rule("builtin.global.kimi-k2", "*", "kimi-k2", "CNY", "4.0", "16.0", "1.0"),
+    _rule("builtin.global.glm-5", "*", "glm-5", "CNY", "4.0", "16.0", "1.0"),
+    _rule("builtin.global.glm-4.7", "*", "glm-4.7", "CNY", "2.0", "8.0", "0.4"),
+    _rule("builtin.global.glm-4.5", "*", "glm-4.5", "CNY", "2.0", "8.0", "0.4"),
+    _rule("builtin.global.minimax-m2.5", "*", "minimax-m2.5", "CNY", "2.1", "8.4", "0.21"),
+    _rule("builtin.global.minimax-m2", "*", "minimax-m2", "CNY", "2.1", "8.4", "0.21"),
+    _rule("builtin.global.minimax-m1", "*", "minimax-m1", "CNY", "1.0", "8.0", "0.2"),
     # --- Global / Claude Code & Codex passive log reference rates (USD) ---
-    ModelPriceRule(
-        rule_id="builtin.global.claude-opus-4",
-        provider="*",
-        model_prefix="claude-opus-4",
-        currency="USD",
-        input_per_m=Decimal("15.0"),
-        output_per_m=Decimal("75.0"),
-        cache_read_per_m=Decimal("1.5"),
-        cache_write_per_m=Decimal("18.75"),
-    ),
-    ModelPriceRule(
-        rule_id="builtin.global.claude-sonnet-4",
-        provider="*",
-        model_prefix="claude-sonnet-4",
-        currency="USD",
-        input_per_m=Decimal("3.0"),
-        output_per_m=Decimal("15.0"),
-        cache_read_per_m=Decimal("0.3"),
-        cache_write_per_m=Decimal("3.75"),
-    ),
-    ModelPriceRule(
-        rule_id="builtin.global.claude-haiku-4",
-        provider="*",
-        model_prefix="claude-haiku-4",
-        currency="USD",
-        input_per_m=Decimal("0.8"),
-        output_per_m=Decimal("4.0"),
-        cache_read_per_m=Decimal("0.08"),
-        cache_write_per_m=Decimal("1.0"),
-    ),
-    ModelPriceRule(
-        rule_id="builtin.global.gpt-5",
-        provider="*",
-        model_prefix="gpt-5",
-        currency="USD",
-        input_per_m=Decimal("1.25"),
-        output_per_m=Decimal("10.0"),
-        cache_read_per_m=Decimal("0.125"),
-    ),
-    ModelPriceRule(
-        rule_id="builtin.global.gpt-4.1",
-        provider="*",
-        model_prefix="gpt-4.1",
-        currency="USD",
-        input_per_m=Decimal("2.0"),
-        output_per_m=Decimal("8.0"),
-        cache_read_per_m=Decimal("0.5"),
-    ),
-    ModelPriceRule(
-        rule_id="builtin.global.o3",
-        provider="*",
-        model_prefix="o3",
-        currency="USD",
-        input_per_m=Decimal("2.0"),
-        output_per_m=Decimal("8.0"),
-        cache_read_per_m=Decimal("0.5"),
-    ),
-    ModelPriceRule(
-        rule_id="builtin.global.o4-mini",
-        provider="*",
-        model_prefix="o4-mini",
-        currency="USD",
-        input_per_m=Decimal("1.1"),
-        output_per_m=Decimal("4.4"),
-        cache_read_per_m=Decimal("0.275"),
-    ),
-    ModelPriceRule(
-        rule_id="builtin.global.gemini-4-neon",
-        provider="*",
-        model_prefix="gemini-4-neon",
-        currency="USD",
-        input_per_m=Decimal("3.0"),
-        output_per_m=Decimal("15.0"),
-        cache_read_per_m=Decimal("0.15"),
-    ),
-    ModelPriceRule(
-        rule_id="builtin.global.gemini-3.1-pro",
-        provider="*",
-        model_prefix="gemini-3.1-pro",
-        currency="USD",
-        input_per_m=Decimal("2.0"),
-        output_per_m=Decimal("12.0"),
-        cache_read_per_m=Decimal("0.20"),
-    ),
-    ModelPriceRule(
-        rule_id="builtin.global.gemini-3-pro",
-        provider="*",
-        model_prefix="gemini-3-pro",
-        currency="USD",
-        input_per_m=Decimal("2.0"),
-        output_per_m=Decimal("12.0"),
-        cache_read_per_m=Decimal("0.20"),
-    ),
-    ModelPriceRule(
-        rule_id="builtin.global.gemini-3-flash",
-        provider="*",
-        model_prefix="gemini-3-flash",
-        currency="USD",
-        input_per_m=Decimal("0.5"),
-        output_per_m=Decimal("3.0"),
-        cache_read_per_m=Decimal("0.05"),
-    ),
-    ModelPriceRule(
-        rule_id="builtin.global.gemini-2.5-pro",
-        provider="*",
-        model_prefix="gemini-2.5-pro",
-        currency="USD",
-        input_per_m=Decimal("1.25"),
-        output_per_m=Decimal("10.0"),
-        cache_read_per_m=Decimal("0.125"),
-    ),
-    ModelPriceRule(
-        rule_id="builtin.global.gemini-2.5-flash-lite",
-        provider="*",
-        model_prefix="gemini-2.5-flash-lite",
-        currency="USD",
-        input_per_m=Decimal("0.10"),
-        output_per_m=Decimal("0.40"),
-        cache_read_per_m=Decimal("0.01"),
-    ),
-    ModelPriceRule(
-        rule_id="builtin.global.gemini-2.5-flash",
-        provider="*",
-        model_prefix="gemini-2.5-flash",
-        currency="USD",
-        input_per_m=Decimal("0.30"),
-        output_per_m=Decimal("2.50"),
-        cache_read_per_m=Decimal("0.03"),
-    ),
+    _rule("builtin.global.claude-opus-4-6", "*", "claude-opus-4-6", "USD", "5.0", "25.0", "0.5", "6.25"),
+    _rule("builtin.global.claude-opus-4-5", "*", "claude-opus-4-5", "USD", "5.0", "25.0", "0.5", "6.25"),
+    _rule("builtin.global.claude-opus-4-1", "*", "claude-opus-4-1", "USD", "15.0", "75.0", "1.5", "18.75"),
+    _rule("builtin.global.claude-opus-4", "*", "claude-opus-4", "USD", "15.0", "75.0", "1.5", "18.75"),
+    _rule("builtin.global.claude-sonnet-4-6", "*", "claude-sonnet-4-6", "USD", "3.0", "15.0", "0.3", "3.75"),
+    _rule("builtin.global.claude-sonnet-4-5", "*", "claude-sonnet-4-5", "USD", "3.0", "15.0", "0.3", "3.75"),
+    _rule("builtin.global.claude-sonnet-4", "*", "claude-sonnet-4", "USD", "3.0", "15.0", "0.3", "3.75"),
+    _rule("builtin.global.claude-3-7-sonnet", "*", "claude-3-7-sonnet", "USD", "3.0", "15.0", "0.3", "3.75"),
+    _rule("builtin.global.claude-3-5-sonnet", "*", "claude-3-5-sonnet", "USD", "3.0", "15.0", "0.3", "3.75"),
+    _rule("builtin.global.claude-haiku-4-5", "*", "claude-haiku-4-5", "USD", "1.0", "5.0", "0.1", "1.25"),
+    _rule("builtin.global.claude-haiku-4", "*", "claude-haiku-4", "USD", "0.8", "4.0", "0.08", "1.0"),
+    _rule("builtin.global.claude-3-5-haiku", "*", "claude-3-5-haiku", "USD", "0.8", "4.0", "0.08", "1.0"),
+    _rule("builtin.global.gpt-5-nano", "*", "gpt-5-nano", "USD", "0.05", "0.4", "0.005"),
+    _rule("builtin.global.gpt-5-mini", "*", "gpt-5-mini", "USD", "0.25", "2.0", "0.025"),
+    _rule("builtin.global.gpt-5", "*", "gpt-5", "USD", "1.25", "10.0", "0.125"),
+    _rule("builtin.global.gpt-4.1-nano", "*", "gpt-4.1-nano", "USD", "0.10", "0.40", "0.025"),
+    _rule("builtin.global.gpt-4.1-mini", "*", "gpt-4.1-mini", "USD", "0.40", "1.60", "0.10"),
+    _rule("builtin.global.gpt-4.1", "*", "gpt-4.1", "USD", "2.0", "8.0", "0.5"),
+    _rule("builtin.global.gpt-4o-mini", "*", "gpt-4o-mini", "USD", "0.15", "0.60", "0.075"),
+    _rule("builtin.global.gpt-4o", "*", "gpt-4o", "USD", "2.50", "10.0", "1.25"),
+    _rule("builtin.global.o3-mini", "*", "o3-mini", "USD", "1.10", "4.40", "0.55"),
+    _rule("builtin.global.o3-pro", "*", "o3-pro", "USD", "20.0", "80.0"),
+    _rule("builtin.global.o3", "*", "o3", "USD", "2.0", "8.0", "0.5"),
+    _rule("builtin.global.o4-mini", "*", "o4-mini", "USD", "1.1", "4.4", "0.275"),
+    _rule("builtin.global.gemini-4-neon", "*", "gemini-4-neon", "USD", "3.0", "15.0", "0.15"),
+    _rule("builtin.global.gemini-3.1-pro", "*", "gemini-3.1-pro", "USD", "2.0", "12.0", "0.20"),
+    _rule("builtin.global.gemini-3-pro", "*", "gemini-3-pro", "USD", "2.0", "12.0", "0.20"),
+    _rule("builtin.global.gemini-3-flash", "*", "gemini-3-flash", "USD", "0.5", "3.0", "0.05"),
+    _rule("builtin.global.gemini-2.5-pro", "*", "gemini-2.5-pro", "USD", "1.25", "10.0", "0.125"),
+    _rule("builtin.global.gemini-2.5-flash-lite", "*", "gemini-2.5-flash-lite", "USD", "0.10", "0.40", "0.01"),
+    _rule("builtin.global.gemini-2.5-flash", "*", "gemini-2.5-flash", "USD", "0.30", "2.50", "0.03"),
 )
+
+
+def _matches_prefix(candidate: str, prefix: str) -> bool:
+    if candidate == prefix:
+        return True
+    if not candidate.startswith(prefix):
+        return False
+    if prefix and prefix[-1] in _BOUNDARY_CHARS:
+        return True
+    return candidate[len(prefix)] in _BOUNDARY_CHARS
 
 
 def match_price_rule(
@@ -442,30 +245,32 @@ def match_price_rule(
     normalized_model = (model or "").strip().lower()
     if not normalized_model:
         return None
+    allow_cross = provider in _CROSS_PROVIDER_SOURCES
 
     def _pick(rules: Iterable[ModelPriceRule], candidate: str) -> ModelPriceRule | None:
         exact_provider: list[ModelPriceRule] = []
         wildcard: list[ModelPriceRule] = []
+        cross_provider: list[ModelPriceRule] = []
         for rule in rules:
-            if not candidate.startswith(rule.model_prefix):
+            if not _matches_prefix(candidate, rule.model_prefix):
                 continue
             if rule.provider == provider:
                 exact_provider.append(rule)
-            elif rule.provider == "*" or (
-                provider == METERED_PROVIDER_OPENAI_COMPAT and rule.provider == "*"
-            ):
+            elif rule.provider == "*":
                 wildcard.append(rule)
-        if exact_provider:
-            return max(exact_provider, key=lambda r: len(r.model_prefix))
-        if wildcard:
-            return max(wildcard, key=lambda r: len(r.model_prefix))
+            elif allow_cross:
+                cross_provider.append(rule)
+        for bucket in (exact_provider, wildcard, cross_provider):
+            if bucket:
+                return max(bucket, key=lambda r: len(r.model_prefix))
         return None
 
-    matched = _pick(overrides, normalized_model) or _pick(BUILTIN_PRICE_RULES, normalized_model)
+    overrides_tuple = tuple(overrides)
+    matched = _pick(overrides_tuple, normalized_model) or _pick(BUILTIN_PRICE_RULES, normalized_model)
     if matched is None and "/" in normalized_model:
-        stripped = normalized_model.split("/", 1)[1].strip()
+        stripped = normalized_model.rsplit("/", 1)[-1].strip()
         if stripped:
-            matched = _pick(overrides, stripped) or _pick(BUILTIN_PRICE_RULES, stripped)
+            matched = _pick(overrides_tuple, stripped) or _pick(BUILTIN_PRICE_RULES, stripped)
     return matched
 
 
@@ -491,11 +296,6 @@ def estimate_cost(
 
     multiplier = Decimal("1")
     off_peak_applied = False
-    if rule.off_peak_fn and rule.off_peak_multiplier is not None:
-        fn = _OFF_PEAK_FUNCS.get(rule.off_peak_fn)
-        if fn is not None and fn(timestamp):
-            multiplier = rule.off_peak_multiplier
-            off_peak_applied = True
 
     input_rate = rule.input_per_m * multiplier
     output_rate = rule.output_per_m * multiplier
@@ -509,13 +309,23 @@ def estimate_cost(
         rule.reasoning_per_m if rule.reasoning_per_m is not None else rule.output_per_m
     ) * multiplier
 
-    # Avoid double-counting reasoning tokens when caller already includes them in output_tokens;
-    # when reasoning_tokens > output_tokens they are disjoint and billed in full.
-    billed_output_tokens = usage.output_tokens
-    extra_reasoning_tokens = usage.reasoning_tokens if usage.reasoning_tokens > usage.output_tokens else 0
-    if rule.reasoning_per_m is not None and usage.reasoning_tokens > 0 and usage.reasoning_tokens <= usage.output_tokens:
-        billed_output_tokens = usage.output_tokens - usage.reasoning_tokens
+    if usage.reasoning_included_in_output is True:
+        if rule.reasoning_per_m is not None and usage.reasoning_tokens > 0:
+            billed_output_tokens = max(0, usage.output_tokens - usage.reasoning_tokens)
+            extra_reasoning_tokens = usage.reasoning_tokens
+        else:
+            billed_output_tokens = usage.output_tokens
+            extra_reasoning_tokens = 0
+    elif usage.reasoning_included_in_output is False:
+        billed_output_tokens = usage.output_tokens
         extra_reasoning_tokens = usage.reasoning_tokens
+    else:
+        # Legacy fallback heuristic when reasoning_included_in_output is None
+        billed_output_tokens = usage.output_tokens
+        extra_reasoning_tokens = usage.reasoning_tokens if usage.reasoning_tokens > usage.output_tokens else 0
+        if rule.reasoning_per_m is not None and usage.reasoning_tokens > 0 and usage.reasoning_tokens <= usage.output_tokens:
+            billed_output_tokens = usage.output_tokens - usage.reasoning_tokens
+            extra_reasoning_tokens = usage.reasoning_tokens
 
     total = (
         Decimal(usage.input_tokens) * input_rate

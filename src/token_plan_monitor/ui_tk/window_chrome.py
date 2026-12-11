@@ -77,9 +77,11 @@ __all__ = ["ChromeButton", "ThemeIconButton", "WindowChrome", "resize_hit"]
 class WindowChrome:
     def __init__(self, window: tk.Toplevel, title: str, colors: Mapping[str, str],
                  font_family: str, on_close: Callable[[], None],
-                 *, on_display_change: Callable[[], None] | None = None):
+                 *, on_display_change: Callable[[], None] | None = None,
+                 on_dpi_change: Callable[[int], None] | None = None):
         self.window, self.colors, self.on_close = window, colors, on_close
         self._on_display_change = on_display_change
+        self._on_dpi_change = on_dpi_change
         self.hwnd = 0
         self.old_proc = 0
         self._subclassed_hwnd = 0
@@ -123,65 +125,13 @@ class WindowChrome:
         window.bind("<Destroy>", self._destroy, add=True)
         window.bind("<Alt-F4>", lambda e: self.close())
         self.user = load_win32_dll("user32")
-        if self.user is not None:
-            self.user.SetWindowLongPtrW.argtypes = [wt.HWND, ctypes.c_int, ctypes.c_ssize_t]
-            self.user.SetWindowLongPtrW.restype = ctypes.c_ssize_t
-            self.user.GetWindowLongPtrW.argtypes = [wt.HWND, ctypes.c_int]
-            self.user.GetWindowLongPtrW.restype = ctypes.c_ssize_t
-            self.user.CallWindowProcW.argtypes = [ctypes.c_void_p, wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
-            self.user.CallWindowProcW.restype = LRESULT
-            self.user.DefWindowProcW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
-            self.user.DefWindowProcW.restype = LRESULT
-            self.user.SendMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
-            self.user.SendMessageW.restype = LRESULT
-            self.user.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
-            self.user.PostMessageW.restype = wt.BOOL
-            self.user.ReleaseCapture.argtypes = []
-            self.user.ReleaseCapture.restype = wt.BOOL
-            self.user.GetDC.argtypes = [wt.HWND]
-            self.user.GetDC.restype = wt.HDC
-            self.user.ReleaseDC.argtypes = [wt.HWND, wt.HDC]
-            self.user.ReleaseDC.restype = ctypes.c_int
-            self.user.SetWindowPos.argtypes = [wt.HWND, wt.HWND, ctypes.c_int, ctypes.c_int,
-                                               ctypes.c_int, ctypes.c_int, wt.UINT]
-            self.user.SetWindowPos.restype = wt.BOOL
-            self.user.GetWindowRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
-            self.user.GetWindowRect.restype = wt.BOOL
-            self.user.GetClientRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
-            self.user.GetClientRect.restype = wt.BOOL
-            self.user.FillRect.argtypes = [wt.HDC, ctypes.POINTER(wt.RECT), wt.HBRUSH]
-            self.user.FillRect.restype = ctypes.c_int
-            self.user.IsZoomed.argtypes = [wt.HWND]
-            self.user.IsZoomed.restype = wt.BOOL
-            self.user.IsIconic.argtypes = [wt.HWND]
-            self.user.IsIconic.restype = wt.BOOL
-            self.user.ShowWindow.argtypes = [wt.HWND, ctypes.c_int]
-            self.user.ShowWindow.restype = wt.BOOL
-            self.user.MonitorFromWindow.argtypes = [wt.HWND, wt.DWORD]
-            self.user.MonitorFromWindow.restype = wt.HANDLE
-            self.user.GetMonitorInfoW.argtypes = [wt.HANDLE, ctypes.c_void_p]
-            self.user.GetMonitorInfoW.restype = wt.BOOL
-            self.user.SetWindowRgn.argtypes = [wt.HWND, wt.HANDLE, wt.BOOL]
-            self.user.SetWindowRgn.restype = ctypes.c_int
         self.gdi = load_win32_dll("gdi32")
-        if self.gdi is not None:
-            self.gdi.CreateSolidBrush.argtypes = [wt.DWORD]
-            self.gdi.CreateSolidBrush.restype = wt.HBRUSH
-            self.gdi.CreateRoundRectRgn.argtypes = [ctypes.c_int] * 6
-            self.gdi.CreateRoundRectRgn.restype = wt.HANDLE
-            self.gdi.DeleteObject.argtypes = [wt.HANDLE]
-            self.gdi.DeleteObject.restype = wt.BOOL
         self._comctl32 = load_win32_dll("comctl32")
-        if self._comctl32 is not None:
-            try:
-                self._comctl32.SetWindowSubclass.argtypes = [wt.HWND, SUBCLASSPROC, ctypes.c_size_t, ctypes.c_size_t]
-                self._comctl32.SetWindowSubclass.restype = wt.BOOL
-                self._comctl32.DefSubclassProc.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
-                self._comctl32.DefSubclassProc.restype = LRESULT
-                self._comctl32.RemoveWindowSubclass.argtypes = [wt.HWND, SUBCLASSPROC, ctypes.c_size_t]
-                self._comctl32.RemoveWindowSubclass.restype = wt.BOOL
-            except (AttributeError, OSError):
-                self._comctl32 = None
+        if self._comctl32 is not None and not all(
+            hasattr(self._comctl32, a)
+            for a in ("SetWindowSubclass", "DefSubclassProc", "RemoveWindowSubclass")
+        ):
+            self._comctl32 = None
         self._resize_edge = max(4, round(6 * scale))
         self._update_bg_brush(colors["surface"])
         try:
@@ -312,6 +262,13 @@ class WindowChrome:
                     self._resize_edge = max(4, round(6 * dpi / 96))
                     self._corner_radius = round(20 * dpi / 96)
                     self.sync_region(redraw=False)
+                    self._schedule()
+                    dpi_cb = getattr(self, "_on_dpi_change", None)
+                    if dpi_cb is not None:
+                        dpi_cb(dpi)
+                    disp_cb = getattr(self, "_on_display_change", None)
+                    if disp_cb is not None:
+                        disp_cb()
             if message == 0x0005:  # WM_SIZE: keep rounded region in sync without waiting for idle
                 result = self._previous(hwnd, message, wparam, lparam)
                 forwarded = True

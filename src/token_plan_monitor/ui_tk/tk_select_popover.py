@@ -1,25 +1,18 @@
 """Fluent popover dropdown list for :class:`FluentSelect`."""
 from __future__ import annotations
 
-import ctypes
 import time
 import tkinter as tk
 from collections.abc import Mapping
 from contextlib import suppress
-from ctypes import wintypes as wt
 from typing import Any
 
 from PIL import ImageTk
 
 from . import motion as motion_tk
-from .popup_menu import (
-    _DISMISS_POLL_MS,
-    _FOREGROUND_GRACE_SEC,
-    FloatingMenu,
-    _buttons_state,
-    _focus_win32_window,
-    _win32_dismiss_api,
-)
+from .overlay_utils import OutsideDismissWatcher
+from .overlay_utils import focus_win32_window as _focus_win32_window
+from .popup_menu import FloatingMenu
 from .tk_scrollbar import FluentScrollbar
 from .tk_select_render import apply_popover_hover_pill, measure_popover_layout, render_popover_rows
 from .tk_surfaces import rounded_photo
@@ -65,11 +58,6 @@ class _SelectPopover:
         self._bounds = (0, 0, 0, 0)
         self._opened_above = False
         self._hwnd = 0
-        self._opened_at = 0.0
-        self._prev_buttons: tuple[bool, ...] = (False, False, False)
-        self._initial_fg = 0
-        self._had_foreground = False
-        self._poll_after: str | None = None
         self._focus_after: str | None = None
         self._prev_grab: tk.Misc | None = None
         self._grab_owned = False
@@ -77,6 +65,12 @@ class _SelectPopover:
         self._parent_pos: tuple[int, int] | None = None
         self._type_buf = ""
         self._type_at = 0.0
+        self._dismiss_watcher = OutsideDismissWatcher(
+            trigger,
+            on_dismiss=lambda: self.close(animate=True, restore_focus=False, from_outside_dismiss=True),
+            bounds_fn=lambda: self._bounds,
+            on_tick=self._check_poll_alive,
+        )
 
     def show(self) -> None:
         trig = self.trigger
@@ -480,67 +474,27 @@ class _SelectPopover:
             self._parent_top = None
 
     def _start_dismiss_watcher(self) -> None:
-        self._opened_at = time.monotonic()
-        u32 = _win32_dismiss_api()
-        if u32 is not None and not self._grab_owned:
-            self._prev_buttons = (False, False, False)
-            self._initial_fg, self._had_foreground = 0, False
-            with suppress(AttributeError, OSError, TypeError):
-                self._prev_buttons = tuple(down for down, _ in _buttons_state(u32))
-                self._initial_fg = int(u32.GetForegroundWindow() or 0)
-                self._had_foreground = bool(self._hwnd and self._initial_fg == self._hwnd)
-        with suppress(tk.TclError):
-            self._poll_after = self.trigger.after(_DISMISS_POLL_MS, self._poll_dismiss)
+        self._dismiss_watcher.start(hwnd=self._hwnd, enable_win32=not self._grab_owned)
 
-    def _poll_dismiss(self) -> None:
-        self._poll_after = None
+    def _check_poll_alive(self) -> bool:
         if self._closed or self._window is None:
-            return
+            return False
         if not self.trigger.winfo_exists():
             self.close(animate=False, restore_focus=False)
-            return
+            return False
         if self._parent_top is not None:
             try:
                 if not self._parent_top.winfo_exists() or not self._parent_top.winfo_viewable():
                     self.close(animate=False, restore_focus=False)
-                    return
+                    return False
                 cur_pos = (self._parent_top.winfo_rootx(), self._parent_top.winfo_rooty())
                 if self._parent_pos is not None and cur_pos != self._parent_pos:
                     self.close(animate=False, restore_focus=False)
-                    return
+                    return False
             except tk.TclError:
                 self.close(animate=False, restore_focus=False)
-                return
-
-        if not self._grab_owned and (u32 := _win32_dismiss_api()) is not None:
-            try:
-                states = _buttons_state(u32)
-                pressed_edge = any(
-                    (down and not prev) or bit0 for (down, bit0), prev in zip(states, self._prev_buttons, strict=True)
-                )
-                self._prev_buttons = tuple(down for down, _ in states)
-                if pressed_edge:
-                    pt = wt.POINT()
-                    if u32.GetCursorPos(ctypes.byref(pt)):
-                        x1, y1, x2, y2 = self._bounds
-                        if not (x1 <= pt.x < x2 and y1 <= pt.y < y2):
-                            self.close(animate=True, restore_focus=False, from_outside_dismiss=True)
-                            return
-                fg = int(u32.GetForegroundWindow() or 0)
-                if self._hwnd and fg == self._hwnd:
-                    self._had_foreground = True
-                if time.monotonic() - self._opened_at >= _FOREGROUND_GRACE_SEC:
-                    if (self._had_foreground and fg != self._hwnd) or (
-                        not self._had_foreground and fg and fg != self._initial_fg
-                    ):
-                        self.close(animate=True, restore_focus=False, from_outside_dismiss=True)
-                        return
-            except (AttributeError, OSError, TypeError):
-                pass
-
-        if not self._closed and self._window is not None:
-            with suppress(tk.TclError):
-                self._poll_after = self.trigger.after(_DISMISS_POLL_MS, self._poll_dismiss)
+                return False
+        return True
 
     def _cancel_timer(self, attr: str) -> None:
         if (token := getattr(self, attr)) is not None:
@@ -568,7 +522,7 @@ class _SelectPopover:
         if self._closed:
             return
         self._closed = True
-        self._cancel_timer("_poll_after")
+        self._dismiss_watcher.stop()
         self._cancel_timer("_focus_after")
         if self._hover_anim is not None:
             self._hover_anim.stop()

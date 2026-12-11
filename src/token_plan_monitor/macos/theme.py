@@ -217,6 +217,12 @@ _TONE_DOTS = {
                   A.NSColor.colorWithSRGBRed_green_blue_alpha_(*dark, 1))
     for role, (light, dark) in TONE_DOT_VALUES.items()
 }
+_TONE_SUBDUED = {
+    role: dynamic("tone-subdued-" + role,
+                  A.NSColor.colorWithSRGBRed_green_blue_alpha_(*light, 0.75),
+                  A.NSColor.colorWithSRGBRed_green_blue_alpha_(*dark, 0.75))
+    for role, (light, dark) in TONE_VALUES.items()
+}
 HEADROOM_START_VALUES = {
     "abundant": ((0.09, 0.64, 0.29), (0.13, 0.77, 0.37)),
     "steady": ((0.00, 0.40, 0.90), (0.15, 0.52, 0.96)),
@@ -311,6 +317,11 @@ PRIMARY_BTN = dynamic(
     A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.0, 0.42, 0.88, 1.0),
     A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.03, 0.44, 0.88, 1.0),
 )
+PRIMARY_BTN_HOVER = dynamic(
+    "primary-btn-hover",
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.0, 0.37, 0.78, 1.0),
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.03, 0.39, 0.78, 1.0),
+)
 PRIMARY_BTN_DISABLED = dynamic(
     "primary-btn-disabled",
     A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.0, 0.42, 0.88, 0.42),
@@ -397,6 +408,11 @@ def tone_tint(role):
 def tone_dot(role):
     """Vibrant dot / ring-accent color matching a semantic tone."""
     return _TONE_DOTS.get(role, _TONE_DOTS["neutral"])
+
+
+def tone_subdued(role):
+    """75%-alpha dynamic color matching a semantic tone."""
+    return _TONE_SUBDUED.get(role, SECONDARY)
 
 
 def headroom_colors(level):

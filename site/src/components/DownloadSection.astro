@@ -17,6 +17,10 @@ const formatRequirements = (template: string, platform: typeof mac | typeof wind
 const macRequirements = formatRequirements(copy.mac.requirements, mac);
 const windowsRequirements = formatRequirements(copy.windows.requirements, windows);
 const verified = copy.verified.replace('{date}', release.verifiedAt);
+const hasVersionLag = mac.status === 'available' && windows.status === 'available' && windows.tag !== mac.tag;
+const versionLagNote = hasVersionLag
+  ? copy.versionLag.replace('{windowsVersion}', windows.tag).replace('{macVersion}', mac.tag)
+  : '';
 ---
 <section class="section download-section" id="download" aria-labelledby="download-title">
   <div class="container">
@@ -54,6 +58,7 @@ const verified = copy.verified.replace('{date}', release.verifiedAt);
       </article>
     </div>
     <p class="download-verified">{verified}</p>
+    {versionLagNote && <p class="download-ui-note"><Icon name="info" size={15} />{versionLagNote}</p>}
     <p class="download-ui-note"><Icon name="info" size={15} />{copy.uiNote}</p>
   </div>
 </section>

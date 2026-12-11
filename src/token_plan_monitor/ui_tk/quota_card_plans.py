@@ -9,7 +9,7 @@ from PIL import ImageTk
 
 from ..agent.presentation import AgentChip, agent_chips
 from ..core.appearance import headroom_palette, headroom_threshold_color
-from ..core.plan_presentation import multi_plan_summary_rows, plan_short_label
+from ..core.plan_presentation import disambiguate_titles, multi_plan_summary_rows, plan_short_label
 from ..core.plan_profiles import MultiPlanViewState
 from ..core.presentation import display_remaining, headroom_for_reading, quota_display, window_label
 from .tk_icons import dot_image, phase_icon_image, subagent_branch_image
@@ -303,9 +303,19 @@ def draw_stacked_plans(
         card.create_text(inset, height - 12 * s, text=card.display.updated, font=caption_font, fill=c["muted"], anchor="w")
 
     rows = multi_plan_summary_rows(multi_state, now=now)
-    visible_items = multi_state.items[:STACKED_MAX_VISIBLE]
-    visible_rows = rows[:STACKED_MAX_VISIBLE]
-    extra = max(0, len(multi_state.items) - STACKED_MAX_VISIBLE)
+    n_total = len(multi_state.items)
+    if n_total <= STACKED_MAX_VISIBLE:
+        start = 0
+    else:
+        active_idx = next((i for i, r in enumerate(rows) if r.is_active), 0)
+        start = max(0, min(n_total - STACKED_MAX_VISIBLE, active_idx - STACKED_MAX_VISIBLE // 2))
+    visible_items = multi_state.items[start : start + STACKED_MAX_VISIBLE]
+    visible_rows = rows[start : start + STACKED_MAX_VISIBLE]
+    row_titles = disambiguate_titles(
+        [plan_short_label(it) for it in visible_items],
+        [it.target_id or it.region for it in visible_items],
+    )
+    extra = max(0, n_total - STACKED_MAX_VISIBLE)
 
     margin = 14 * s
     row_top = 34 * s
@@ -319,7 +329,7 @@ def draw_stacked_plans(
     card._plan_row_rects = []
     hovered_row = getattr(card, "_plan_row_hovered", None)
     y = row_top
-    for item, summary in zip(visible_items, visible_rows):
+    for item, summary, raw_title in zip(visible_items, visible_rows, row_titles):
         x1, x2 = margin, width - margin
         y2 = y + row_h
         active_slot = summary.is_active or (hovered_row == item.target_id)
@@ -338,7 +348,8 @@ def draw_stacked_plans(
         )
         name_x = x1 + 18 * s
         row_font = title_font if summary.is_active else caption_font
-        name_text = card._fit_title(plan_short_label(item), max(24.0, pills_left - name_x), row_font)
+        label_str = f"{raw_title} · 缓存" if (item.status == "stale" or item.snapshot_from_cache) else raw_title
+        name_text = card._fit_title(label_str, max(24.0, pills_left - name_x), row_font)
         card.create_text(
             name_x, cy, text=name_text, font=row_font,
             fill=c["text"], anchor="w",

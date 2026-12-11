@@ -37,6 +37,7 @@ from .widgets import (
     end_group,
     form_row,
     group_title,
+    kv_numeric_row,
     rect,
     stretch_label,
     text_label,
@@ -72,7 +73,11 @@ class AgentSettingsController(UiController):
         self.agent_notify_approval_btn, y = checkbox(
             body, "Agent 等待权限确认/审批时提醒",
             prefs.notify_on_approval, y, field_width)
-        y = end_group(body, start, y, width)
+        y += T.ROW_GAP
+        y, self.fields["agent_cooldown"], self.field_wells["agent_cooldown"] = kv_numeric_row(
+            body, "同类通知冷却时间（5–600）", str(prefs.notify_cooldown_seconds),
+            y, field_width, unit="秒")
+        y = end_group(body, start, y + T.ROW_GAP, width)
 
         y = group_title(body, "监控的 Agent", y, field_width)
         start = y
@@ -163,13 +168,31 @@ class AgentSettingsController(UiController):
             self.agent_enabled_btn, self.agent_card_btn,
             self.agent_island_btn, self.agent_island_idle_btn,
             self.agent_notify_complete_btn, self.agent_notify_subagent_complete_btn,
-            self.agent_notify_approval_btn,
+            self.agent_notify_approval_btn, self.fields["agent_cooldown"],
             *order, self.fields["agent_custom"],
             self.agent_install_hook_btn, self.agent_remove_hook_btn, self.agent_copy_hook_btn,
             self.agy_install_hook_btn, self.agy_remove_hook_btn,
         ]
 
     def save_agent_preferences(self):
+        raw_cooldown = (
+            str(self.fields["agent_cooldown"].stringValue()).strip()
+            if "agent_cooldown" in self.fields
+            else ""
+        )
+        cooldown: int | None = None
+        if raw_cooldown:
+            try:
+                parsed = int(raw_cooldown)
+            except ValueError:
+                self.show_form_message("通知冷却时间必须是 5–600 之间的整数秒")
+                self.focus_settings_field("agent_cooldown", shake=True)
+                return
+            if not 5 <= parsed <= 600:
+                self.show_form_message("通知冷却时间必须在 5–600 秒之间")
+                self.focus_settings_field("agent_cooldown", shake=True)
+                return
+            cooldown = parsed
         try:
             custom_specs = parse_custom_patterns(str(self.fields["agent_custom"].stringValue()))
             enabled_agents = tuple(
@@ -188,7 +211,7 @@ class AgentSettingsController(UiController):
                 notify_on_complete=self.agent_notify_complete_btn.state() == A.NSControlStateValueOn,
                 notify_on_subagent_complete=self.agent_notify_subagent_complete_btn.state() == A.NSControlStateValueOn,
                 notify_on_approval=self.agent_notify_approval_btn.state() == A.NSControlStateValueOn,
-                notify_cooldown_seconds=current.notify_cooldown_seconds,
+                notify_cooldown_seconds=current.notify_cooldown_seconds if cooldown is None else cooldown,
                 enabled_agents=enabled_agents,
                 custom_agents=custom_specs,
             )
@@ -268,16 +291,39 @@ class AgentSettingsController(UiController):
         else:
             self.show_form_message(f"已移除 Antigravity Hook（备份：{backup.name}）", "ok")
 
-    def copy_agent_hook_action(self):
-        agent_mon = getattr(self, "agent_monitor", None)
-        text = codex_hook_snippet() + "\n\n" + generic_hook_guide(getattr(agent_mon, "state_dir", None))
-        pb = A.NSPasteboard.generalPasteboard()
-        pb.clearContents()
-        pb.setString_forType_(text, A.NSPasteboardTypeString)
-        self.show_form_message("已复制 Codex / 通用 Hook 接入命令到剪贴板", "ok")
-
     def _refresh_agent_hook_status(self):
         if not hasattr(self, "agent_hook_status_label"):
+            return
+        if getattr(self, "settings_page", None) == "agents":
+            draft_custom = str(self.fields["agent_custom"].stringValue()) if "agent_custom" in self.fields else None
+            draft_cooldown = (
+                str(self.fields["agent_cooldown"].stringValue()) if "agent_cooldown" in self.fields else None
+            )
+            draft_checks = {
+                attr: getattr(self, attr).state()
+                for attr in (
+                    "agent_enabled_btn", "agent_card_btn", "agent_island_btn",
+                    "agent_island_idle_btn", "agent_notify_complete_btn",
+                    "agent_notify_subagent_complete_btn", "agent_notify_approval_btn",
+                )
+                if hasattr(self, attr)
+            }
+            draft_catalog = {
+                aid: btn.state()
+                for aid, btn in getattr(self, "agent_catalog_buttons", {}).items()
+            }
+            self._build_agents_page()
+            if draft_custom is not None and "agent_custom" in self.fields:
+                self.fields["agent_custom"].setStringValue_(draft_custom)
+            if draft_cooldown is not None and "agent_cooldown" in self.fields:
+                self.fields["agent_cooldown"].setStringValue_(draft_cooldown)
+            for attr, state in draft_checks.items():
+                if hasattr(self, attr):
+                    getattr(self, attr).setState_(state)
+            for aid, state in draft_catalog.items():
+                if aid in getattr(self, "agent_catalog_buttons", {}):
+                    self.agent_catalog_buttons[aid].setState_(state)
+            self.show_settings_page("agents")
             return
         settings_path, _ = self.resolve_claude_paths()
         installed = inspect_claude_hooks(settings_path)

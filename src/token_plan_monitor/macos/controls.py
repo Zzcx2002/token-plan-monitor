@@ -236,12 +236,13 @@ class AccentButton(FocusButton):
             self.setNeedsDisplay_(True)
 
     def updateLayer(self):
+        super().updateLayer()
         layer = self.layer()
         old_bg = layer.backgroundColor()
         if not self.isEnabled():
             color = T.PRIMARY_BTN_DISABLED
         elif getattr(self, "_hovered", False):
-            color = T.PRIMARY_BTN.blendedColorWithFraction_ofColor_(0.12, A.NSColor.blackColor()) or T.PRIMARY_BTN
+            color = T.PRIMARY_BTN_HOVER
         else:
             color = T.PRIMARY_BTN
         layer.setBackgroundColor_(color.CGColor())
@@ -366,6 +367,7 @@ class CardRefreshButton(FocusButton):
         return resigned
 
     def updateLayer(self):
+        super().updateLayer()
         layer = self.layer()
         old_bg = layer.backgroundColor()
         has_title = bool(self.title())
@@ -415,6 +417,10 @@ class CardRefreshButton(FocusButton):
     def setFrame_(self, frame):
         super().setFrame_(frame)
         self._layout_spin_view()
+        tip = self.toolTip() if hasattr(self, "toolTip") else None
+        if tip:
+            self.setToolTip_(None)
+            self.setToolTip_(tip)
 
     @python_method
     def _layout_spin_view(self):

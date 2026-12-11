@@ -1,12 +1,16 @@
 """Custom AppKit window and desktop card view subclasses for macOS."""
 from __future__ import annotations
 
+import subprocess
 import time
+from pathlib import Path
 
 import AppKit as A
 import Foundation as F
 from objc import super
 
+from ..core.export import build_redacted_diagnostics
+from ..core.paths import data_directory, log_directory
 from .controls import CardRefreshButton, FlippedView, _rect
 from .layout import resize_card_frame
 
@@ -16,7 +20,9 @@ class CardPanel(A.NSPanel):
         return True
 
     def cancelOperation_(self, sender):
-        self.owner.hide_card()
+        owner = getattr(self, "owner", None)
+        if owner is not None:
+            owner.hide_card()
 
 
 class DetailsWindow(A.NSWindow):
@@ -33,6 +39,10 @@ class DetailsWindow(A.NSWindow):
                 return True
             if chars == "2" and owner is not None and hasattr(owner, "set_view_mode"):
                 owner.set_view_mode("metered", animate=False)
+                return True
+            if chars.lower() == "r" and owner is not None and hasattr(owner, "command"):
+                cmd = "metered-refresh" if getattr(owner, "view_mode", "plan") == "metered" else "refresh"
+                owner.command(cmd)
                 return True
         return super().performKeyEquivalent_(event)
 
@@ -70,13 +80,147 @@ def cleanup_macos_windows_and_observers(ui) -> None:
             window.orderOut_(None)
     for obj in (
         ui.actions, ui.card, getattr(ui, "card_view", None),
-        ui.details, getattr(ui, "island_view", None),
+        ui.details, ui.history, getattr(ui, "island_view", None),
     ):
         if obj is not None and hasattr(obj, "owner"):
             obj.owner = None
     if ui.status_item:
         A.NSStatusBar.systemStatusBar().removeStatusItem_(ui.status_item)
         ui.status_item = None
+    raise_obs = getattr(ui, "_raise_observer", None)
+    if raise_obs is not None and hasattr(A, "NSDistributedNotificationCenter"):
+        A.NSDistributedNotificationCenter.defaultCenter().removeObserver_(raise_obs)
+        if hasattr(raise_obs, "owner"):
+            raise_obs.owner = None
+        ui._raise_observer = None
+
+
+if hasattr(F, "NSObject"):
+    class RaiseObserver(F.NSObject):
+        def raiseExisting_(self, _notification):
+            owner = getattr(self, "owner", None)
+            if owner is not None and not getattr(owner, "closed", False):
+                owner.show_details()
+else:
+    class RaiseObserver:  # pragma: no cover - test stub fallback
+        pass
+
+
+def signal_existing_macos(notification_name: str) -> bool:
+    """Post a distributed notification to raise an already-running macOS instance."""
+    if not hasattr(A, "NSDistributedNotificationCenter"):
+        return False
+    center = A.NSDistributedNotificationCenter.defaultCenter()
+    center.postNotificationName_object_userInfo_deliverImmediately_(
+        notification_name, None, None, True
+    )
+    return True
+
+
+def register_raise_observer(ui) -> None:
+    instance = getattr(ui, "_instance", None)
+    if instance is None or not hasattr(A, "NSDistributedNotificationCenter"):
+        return
+    try:
+        observer = RaiseObserver.alloc().init() if hasattr(RaiseObserver, "alloc") else RaiseObserver()
+        observer.owner = ui
+        ui._raise_observer = observer
+        A.NSDistributedNotificationCenter.defaultCenter().addObserver_selector_name_object_(
+            observer, "raiseExisting:", instance.raise_notification_name, None,
+        )
+    except Exception:
+        pass
+
+
+def _add_menu_item(menu, title: str, action: str | None, key: str, *, target=None, cmd: str | None = None):
+    item = A.NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(title, action, key)
+    if target is not None and hasattr(item, "setTarget_"):
+        item.setTarget_(target)
+    if cmd is not None and hasattr(item, "setRepresentedObject_"):
+        item.setRepresentedObject_(cmd)
+    menu.addItem_(item)
+    return item
+
+
+def build_macos_main_menu(ui) -> None:
+    """Build native App/File/Edit/View menu bar with standard Cmd shortcuts."""
+    main = A.NSMenu.alloc().init()
+    for menu_title, items in (
+        ("Token Plan Monitor", (
+            ("偏好设置…", "menuAction:", ",", "settings"),
+            None,
+            ("退出 Token Plan Monitor", "terminate:", "q", None),
+        )),
+        ("文件", (
+            ("关闭窗口", "menuAction:", "w", "close-active-window"),
+        )),
+        ("编辑", (
+            ("撤销", "undo:", "z", None),
+            ("剪切", "cut:", "x", None),
+            ("复制", "copy:", "c", None),
+            ("粘贴", "paste:", "v", None),
+            ("全选", "selectAll:", "a", None),
+        )),
+        ("视图", (
+            ("立即刷新", "menuAction:", "r", "refresh"),
+            None,
+            ("套餐历史", "menuAction:", "1", "show-history-plan"),
+            ("按量历史", "menuAction:", "2", "show-history-metered"),
+        )),
+    ):
+        top_item = A.NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(menu_title, None, "")
+        sub = A.NSMenu.alloc().initWithTitle_(menu_title)
+        for spec in items:
+            if spec is None:
+                sub.addItem_(A.NSMenuItem.separatorItem())
+            else:
+                title, sel, key, cmd = spec
+                _add_menu_item(sub, title, sel, key, target=ui.actions if cmd else None, cmd=cmd)
+        top_item.setSubmenu_(sub)
+        main.addItem_(top_item)
+    ui.app.setMainMenu_(main)
+
+
+def handle_macos_extra_command(ui, command: str) -> bool:
+    if command == "open-logs-dir":
+        d = log_directory()
+        d.mkdir(parents=True, exist_ok=True)
+        subprocess.Popen(["open", str(d)])
+        return True
+    if command == "open-data-dir":
+        d = getattr(ui.storage, "data_dir", None) or data_directory()
+        Path(d).mkdir(parents=True, exist_ok=True)
+        subprocess.Popen(["open", str(d)])
+        return True
+    if command == "copy-diagnostics":
+        summary = build_redacted_diagnostics(
+            ui.storage, ui.storage.load_settings(),
+            getattr(ui, "metered_preferences", None), getattr(ui, "agent_preferences", None),
+        )
+        if hasattr(A, "NSPasteboard") and hasattr(A.NSPasteboard, "generalPasteboard"):
+            pb = A.NSPasteboard.generalPasteboard()
+            pb.clearContents()
+            pb.setString_forType_(summary, A.NSPasteboardTypeString)
+        ui.show_form_message("已复制诊断摘要到剪贴板", "ok")
+        return True
+    if command == "export-history-csv":
+        ui.export_history("csv")
+        return True
+    if command == "export-history-json":
+        ui.export_history("json")
+        return True
+    if command == "close-active-window":
+        key_win = ui.app.keyWindow() if hasattr(ui.app, "keyWindow") else None
+        if key_win is not None and hasattr(key_win, "performClose_"):
+            key_win.performClose_(None)
+        return True
+    if command == "show-history-plan":
+        ui.set_view_mode("plan", animate=False)
+        return True
+    if command == "show-history-metered":
+        ui.set_view_mode("metered", animate=False)
+        return True
+    return False
 
 
 class CardView(FlippedView):
@@ -132,7 +276,9 @@ class CardView(FlippedView):
 
     def resizeSubviewsWithOldSize_(self, old_size):
         super().resizeSubviewsWithOldSize_(old_size)
-        self.owner.layout_card()
+        owner = getattr(self, "owner", None)
+        if owner is not None:
+            owner.layout_card()
 
     def _edges_at(self, point):
         size = self.bounds().size
@@ -220,7 +366,9 @@ class CardView(FlippedView):
         self.resize_edges = frozenset()
 
     def rightMouseDown_(self, event):
-        A.NSMenu.popUpContextMenu_withEvent_forView_(self.owner.make_menu(include_details=True), event, self)
+        owner = getattr(self, "owner", None)
+        if owner is not None:
+            A.NSMenu.popUpContextMenu_withEvent_forView_(owner.make_menu(include_details=True), event, self)
 
     def otherMouseDown_(self, event):
         self.rightMouseDown_(event)

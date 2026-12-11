@@ -289,8 +289,8 @@ class CardHoverPreview:
         c, s = self.colors, self.scale
         w, pad_x, pad_top, pad_bottom, gap, sgap = round(HOVER_CARD_WIDTH * s), round(14 * s), round(12 * s), round(12 * s), round(8 * s), round(7 * s)
         metered = payload.metered_state
-        is_metered = bool(payload.view_mode == "metered" and metered is not None and metered.accounts)
-        m_vm = metered_card_view_model(metered) if is_metered and metered is not None else None
+        is_metered = bool(payload.view_mode == "metered")
+        m_vm = metered_card_view_model(metered or MeteredViewState()) if is_metered else None
         has_m_strip = bool(not is_metered and metered is not None and metered.accounts)
         other_plans = (
             tuple(r for r in multi_plan_summary_rows(payload.multi_state) if not r.is_active)
@@ -300,7 +300,7 @@ class CardHoverPreview:
         chips, overflow = agent_chips(payload.agent_snapshot, max_visible=2, include_idle=False) if payload.agent_snapshot is not None else ((), 0)
 
         header_h = self._lh(self._title_font, 20, 4)
-        body_h = self._metered_layout(metered, payload.display)[1] if is_metered and metered is not None else self._measure_plan_body(payload.display)
+        body_h = self._metered_layout(metered or MeteredViewState(), payload.display)[1] if is_metered else self._measure_plan_body(payload.display)
         other_h = self._measure_other_plans(other_plans) if other_plans else 0.0
         m_strip_h, a_strip_h, footer_h = self._lh(self._meta_font, 16), self._lh(self._badge_font, 19, 4), self._lh(self._footer_font, 14)
         has_between_sep = bool(has_m_strip and chips)
@@ -330,7 +330,7 @@ class CardHoverPreview:
             status, role = _resolved_plan_status(payload.state, payload.display)
         self._draw_header(canvas, pad_x, w - pad_x, y + header_h / 2.0, title, status, role)
         y += header_h + gap
-        y = self._draw_metered_body(canvas, pad_x, w - pad_x, y, metered, payload.display) if is_metered and metered is not None else self._draw_plan_body(canvas, pad_x, w - pad_x, y, payload.state, payload.display)
+        y = self._draw_metered_body(canvas, pad_x, w - pad_x, y, metered or MeteredViewState(), payload.display) if is_metered else self._draw_plan_body(canvas, pad_x, w - pad_x, y, payload.state, payload.display)
         if other_plans:
             y += gap
             y = self._draw_other_plans(canvas, pad_x, w - pad_x, y, other_plans)
@@ -435,6 +435,9 @@ class CardHoverPreview:
 
     def _metered_layout(self, metered_state: MeteredViewState, display: QuotaDisplay) -> tuple[float, float, list[MeteredAccountState], int, int, int]:
         s = self.scale
+        if not metered_state.accounts:
+            slot_h = float(2 * round(12 * s) + self._lh(self._label_font, 18))
+            return slot_h, slot_h, [], 0, 0, 0
         source = [a for a in metered_state.accounts if a.config.enabled] or list(metered_state.accounts)
         shown, extra = source[:HOVER_MAX_METERED_ACCOUNTS], max(0, len(source) - HOVER_MAX_METERED_ACCOUNTS)
         label_lh = self._meta_font.metrics("linespace")
@@ -449,6 +452,16 @@ class CardHoverPreview:
         slot_h, total_h, shown, extra, kpi_h, acct_row_h = self._metered_layout(metered_state, display)
         self._draw_slot(canvas, left_x, top_y, right_x, top_y + slot_h)
         inner_x, inner_right = left_x + round(10 * s), right_x - round(10 * s)
+        if not metered_state.accounts:
+            canvas.create_text(
+                inner_x,
+                top_y + slot_h / 2.0,
+                text="在「按量」设置页添加 API 账号",
+                font=self._label_font,
+                fill=c["muted"],
+                anchor="w",
+            )
+            return top_y + total_h
         mid_x, label_lh = (inner_x + inner_right) / 2.0, self._meta_font.metrics("linespace")
         today_text, _ = format_currency_pairs(metered_state.totals_today, approx=metered_state.approx_today)
         month_text, _ = format_currency_pairs(metered_state.totals_month, approx=metered_state.approx_month)

@@ -5,15 +5,22 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Callable, Mapping, Sequence
-from concurrent.futures import as_completed
 from dataclasses import replace
 from datetime import datetime
 from typing import Any
 
-from ..providers.registry import get_provider, query_client_plans
+from ..providers.registry import get_provider
 from .alerts import AlertEvent
 from .history import HistoryEntry, QuotaSource
-from .models import ConfigurationError, Credentials, Settings, TransientProviderError, UsageSnapshot
+from .models import (
+    AuthenticationError,
+    ConfigurationError,
+    Credentials,
+    NetworkError,
+    Settings,
+    TransientProviderError,
+    UsageSnapshot,
+)
 from .plan_monitor_helper import (
     AccountSlot,
     account_is_configured,
@@ -23,7 +30,6 @@ from .plan_monitor_helper import (
     build_multi_view_state,
     build_slot_for_account,
     build_success_items,
-    close_client_safely,
     evaluate_plan_alerts,
     load_source_history,
     resolve_requested_target,
@@ -46,6 +52,12 @@ def transient_retry_delay(consecutive_failures: int, retry_after: float | None) 
     if retry_after is not None:
         return max(exp_delay, min(3600.0, float(retry_after)))
     return exp_delay
+
+
+def auth_retry_delay(consecutive_failures: int, base_interval_seconds: float) -> float:
+    """Compute bounded exponential backoff for consecutive authentication failures."""
+    base = max(300.0, float(base_interval_seconds))
+    return min(24 * 3600.0, base * (2 ** min(max(0, consecutive_failures - 1), 6)))
 
 
 def hydrate_startup_slots(
@@ -280,6 +292,7 @@ def apply_slot_outcomes(
         slot.last_attempt_at = now_dt
         if snapshots is not None:
             slot.consecutive_transient_failures = 0
+            slot.consecutive_auth_failures = 0
             slot.history = history_rows
             slot.items = build_success_items(
                 slot,
@@ -317,12 +330,26 @@ def apply_slot_outcomes(
                 alert_threshold=settings.alert.threshold_percent,
             )
             if isinstance(error, TransientProviderError):
+                slot.consecutive_auth_failures = 0
                 slot.consecutive_transient_failures += 1
                 slot.next_run = now_mono + transient_retry_delay(
                     slot.consecutive_transient_failures, error.retry_after
                 )
+            elif isinstance(error, NetworkError):
+                slot.consecutive_auth_failures = 0
+                slot.consecutive_transient_failures += 1
+                slot.next_run = now_mono + transient_retry_delay(
+                    slot.consecutive_transient_failures, None
+                )
+            elif isinstance(error, AuthenticationError):
+                slot.consecutive_transient_failures = 0
+                slot.consecutive_auth_failures += 1
+                slot.next_run = now_mono + auth_retry_delay(
+                    slot.consecutive_auth_failures, settings.refresh_minutes * 60
+                )
             else:
                 slot.consecutive_transient_failures = 0
+                slot.consecutive_auth_failures = 0
                 slot.next_run = now_mono + settings.refresh_minutes * 60
     return events
 
@@ -369,6 +396,7 @@ def build_single_account_slots(
     next_rev: int,
     prev_attempt: int,
     trends_fn: Callable[[Sequence[HistoryEntry], UsageSnapshot], tuple[Any, ...]],
+    query: bool = False,
 ) -> dict[str, AccountSlot]:
     """Build enabled slots for ``UsageMonitor.update_configuration``."""
     target_accounts = (
@@ -388,6 +416,7 @@ def build_single_account_slots(
             credentials=credentials if use_override else None,
             load_credentials=not use_override,
             attempt_id=prev_attempt if use_override else 0,
+            pending=query,
         )
         for acct in target_accounts
         if acct.enabled
@@ -401,6 +430,8 @@ def mark_due_slots_for_wake(
     woke = False
     for slot in slots.values():
         if not slot.configured or slot.in_flight or slot.pending:
+            continue
+        if slot.consecutive_transient_failures > 0 or slot.consecutive_auth_failures > 0:
             continue
         last = slot.last_attempt_at
         if last is None:
@@ -502,59 +533,13 @@ def resolve_plan_view_change(
     return next_settings, next_requested, changed
 
 
-def run_test_plan_account(
-    storage: Storage,
-    client_factory: Callable[..., Any],
-    base_settings: Settings,
-    account: PlanAccountConfig,
-    credentials: Credentials | None,
-) -> list[UsageSnapshot]:
-    """Run a one-off live query against ``account`` without mutating monitor state."""
-    spec = get_provider(account.provider)
-    resolved_creds = credentials
-    if spec.auth_mode != "local_ls" and resolved_creds is None:
-        resolved_creds = storage.load_credentials(account.provider, account_id=account.account_id)
-        if resolved_creds is None:
-            raise ConfigurationError("请先填写账号凭据")
-    client = client_factory(account_settings_for(account, base_settings), resolved_creds)
-    try:
-        return query_client_plans(client, plan_scope=account.plan_scope)
-    finally:
-        close_client_safely(client, "test quota client")
-
-
-def run_due_poll_jobs(
-    due_jobs: Sequence[Any],
-    stop_ev: threading.Event,
-    execute_job: Callable[[Any, threading.Event], tuple[Any, ...]],
-    finish_outcomes: Callable[[Sequence[tuple[Any, ...]], threading.Event], None],
-    ensure_pool: Callable[[threading.Event], Any],
-) -> None:
-    """Execute one or more due poll jobs and deliver outcomes."""
-    if len(due_jobs) == 1:
-        finish_outcomes([execute_job(due_jobs[0], stop_ev)], stop_ev)
-        return
-    pool = ensure_pool(stop_ev)
-    if pool is None:
-        return
-    try:
-        futures = [pool.submit(execute_job, job, stop_ev) for job in due_jobs]
-    except RuntimeError:
-        if stop_ev.is_set():
-            return
-        raise
-    for future in as_completed(futures):
-        if stop_ev.is_set():
-            break
-        finish_outcomes([future.result()], stop_ev)
-
-
 def finalize_single_account_slots(
-    built_slots: Mapping[str, AccountSlot], revision: int
+    built_slots: Mapping[str, AccountSlot], revision: int, *, query: bool = False
 ) -> None:
     """Stamp ``revision`` and reset transient refresh state on newly built single-account slots."""
     for slot in built_slots.values():
         slot.slot_revision = revision
+        slot.pending = slot.configured and query
         slot.items = [replace(item, revision=revision, is_refreshing=False) for item in slot.items]
         slot.next_run = None
 

@@ -60,8 +60,6 @@ def extract_comm_from_args(args: str) -> str:
             for seg in (".app/", ".framework/", ".xpc/", ".bundle/", "/application support/")
         ):
             base = candidate.rsplit("/", 1)[-1].strip()
-            if " " in base:
-                base = base.split(None, 1)[0]
             if base:
                 return base
     return args.split(None, 1)[0]
@@ -153,6 +151,8 @@ _WINDOWS_CPU_ESTIMATOR = WINDOWS_CPU_ESTIMATOR
 _WIN_CMDLINE_LOCK = threading.Lock()
 _WIN_CMDLINE_CACHE: dict[int, tuple[int, str]] = {}
 _MAX_WIN_CMDLINE_CACHE = 512
+_WIN_NON_AGENT_CACHE: dict[tuple[int, int], None] = {}
+_MAX_WIN_NON_AGENT_CACHE = 1024
 _WIN32_API_LOCK = threading.Lock()
 _WIN32_APIS: tuple[Any, Any] | None = None
 
@@ -244,11 +244,20 @@ def _get_win32_process_apis() -> tuple[Any, Any]:
         return _WIN32_APIS
 
 
+def _is_electron_helper_cmdline(cmdline: str | None) -> bool:
+    if not cmdline:
+        return False
+    return any(tok.startswith("--type=") for tok in cmdline.split())
+
+
 def _prune_windows_cmdline_cache(alive_pids: set[int]) -> None:
     with _WIN_CMDLINE_LOCK:
         for pid in list(_WIN_CMDLINE_CACHE):
             if pid not in alive_pids:
                 _WIN_CMDLINE_CACHE.pop(pid, None)
+        for key in list(_WIN_NON_AGENT_CACHE):
+            if key[0] not in alive_pids:
+                _WIN_NON_AGENT_CACHE.pop(key, None)
 
 
 def _read_windows_process_details(
@@ -259,7 +268,8 @@ def _read_windows_process_details(
     fetch_cmdline: bool,
     now_mono: float,
     sample_cpu: bool = True,
-) -> tuple[float, str | None]:
+    skip_non_agent: bool = False,
+) -> tuple[float, str | None, bool]:
     """Query Windows CPU% and optional command line for one process handle."""
     PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
     PROCESS_CMDLINE_INFO_CLASS = 60
@@ -267,7 +277,7 @@ def _read_windows_process_details(
 
     handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
     if not handle:
-        return 0.0, None
+        return 0.0, None, False
     cpu_pct = 0.0
     cmdline: str | None = None
     creation_time_100ns = 0
@@ -281,6 +291,10 @@ def _read_windows_process_details(
                 handle, ctypes.byref(ct), ctypes.byref(et), ctypes.byref(kt), ctypes.byref(ut)
             ):
                 creation_time_100ns = (ct.dwHighDateTime << 32) | ct.dwLowDateTime
+                if skip_non_agent and creation_time_100ns != 0:
+                    with _WIN_CMDLINE_LOCK:
+                        if (pid, creation_time_100ns) in _WIN_NON_AGENT_CACHE:
+                            return 0.0, None, True
                 if sample_cpu:
                     k_100ns = (kt.dwHighDateTime << 32) | kt.dwLowDateTime
                     u_100ns = (ut.dwHighDateTime << 32) | ut.dwLowDateTime
@@ -313,6 +327,12 @@ def _read_windows_process_details(
                 if status == 0:
                     cmdline = _decode_unicode_string_buffer(buf, buf_len)
                     if cmdline is not None and creation_time_100ns != 0:
+                        if skip_non_agent and _is_electron_helper_cmdline(cmdline):
+                            with _WIN_CMDLINE_LOCK:
+                                if len(_WIN_NON_AGENT_CACHE) >= _MAX_WIN_NON_AGENT_CACHE:
+                                    _WIN_NON_AGENT_CACHE.pop(next(iter(_WIN_NON_AGENT_CACHE)), None)
+                                _WIN_NON_AGENT_CACHE[(pid, creation_time_100ns)] = None
+                            return 0.0, cmdline, True
                         with _WIN_CMDLINE_LOCK:
                             if pid in _WIN_CMDLINE_CACHE:
                                 _WIN_CMDLINE_CACHE.pop(pid, None)
@@ -324,7 +344,7 @@ def _read_windows_process_details(
         logger.debug("Windows process detail query failed for pid=%d: %s", pid, exc)
     finally:
         kernel32.CloseHandle(handle)
-    return cpu_pct, cmdline
+    return cpu_pct, cmdline, False
 
 
 def sample_processes_windows(
@@ -369,19 +389,22 @@ def sample_processes_windows(
                     candidate_exes is None
                     or norm in candidate_exes
                     or norm.startswith("language_server")
+                    or ("-" in norm and any(norm.startswith(pat + "-") for pat in candidate_exes))
                 )
                 if is_candidate:
-                    candidate_pids.add(pid)
-                    cpu_pct, cmdline = _read_windows_process_details(
+                    cpu_pct, cmdline, skipped_non_agent = _read_windows_process_details(
                         kernel32,
                         ntdll,
                         pid,
                         fetch_cmdline=True,
                         now_mono=now_mono,
                         sample_cpu=sample_cpu,
+                        skip_non_agent=True,
                     )
-                    if cmdline:
-                        args = cmdline
+                    if not skipped_non_agent:
+                        candidate_pids.add(pid)
+                        if cmdline:
+                            args = cmdline
                 idx_by_pid[pid] = len(samples)
                 children_by_ppid.setdefault(ppid, []).append(pid)
                 samples.append(
@@ -414,7 +437,7 @@ def sample_processes_windows(
                 descendant_pids.append(child_pid)
                 queue.append((child_pid, depth + 1))
         for desc_pid in descendant_pids:
-            desc_cpu, _ = _read_windows_process_details(
+            desc_cpu, _, _ = _read_windows_process_details(
                 kernel32,
                 ntdll,
                 desc_pid,
@@ -482,7 +505,7 @@ def read_windows_process_command_lines(pids: Iterable[int]) -> dict[int, str]:
     kernel32, ntdll = _get_win32_process_apis()
     result: dict[int, str] = {}
     for pid in clean_pids:
-        _, cmdline = _read_windows_process_details(
+        _, cmdline, _ = _read_windows_process_details(
             kernel32,
             ntdll,
             pid,
@@ -495,6 +518,57 @@ def read_windows_process_command_lines(pids: Iterable[int]) -> dict[int, str]:
     return result
 
 
+def sample_processes_linux(proc_root: Path | None = None) -> list[ProcessSample] | None:
+    """Sample local processes on Linux via ``/proc``."""
+    root = proc_root or Path("/proc")
+    try:
+        if not root.is_dir():
+            return None
+        with os.scandir(root) as it:
+            entries = list(it)
+    except OSError:
+        return None
+
+    own_pid = os.getpid()
+    samples: list[ProcessSample] = []
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        if pid <= 0 or pid == own_pid:
+            continue
+        ep = Path(entry.path)
+        try:
+            stat_text = (ep / "stat").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        lparen = stat_text.find("(")
+        rparen = stat_text.rfind(")")
+        if lparen == -1 or rparen == -1 or rparen <= lparen:
+            continue
+        stat_comm = stat_text[lparen + 1 : rparen]
+        rest = stat_text[rparen + 1 :].split()
+        if len(rest) < 2:
+            continue
+        try:
+            ppid = int(rest[1])
+        except ValueError:
+            continue
+        args = ""
+        try:
+            raw_cmd = (ep / "cmdline").read_bytes()
+            if raw_cmd:
+                parts = [p.decode("utf-8", errors="replace") for p in raw_cmd.split(b"\x00") if p]
+                args = " ".join(parts).strip()
+        except OSError:
+            pass
+        comm = extract_comm_from_args(args) if args else stat_comm
+        if not args:
+            args = stat_comm
+        samples.append(ProcessSample(pid=pid, ppid=ppid, cpu_percent=0.0, comm=comm, args=args))
+    return samples
+
+
 def sample_processes(
     platform: str | None = None,
     *,
@@ -505,4 +579,6 @@ def sample_processes(
         return sample_processes_macos()
     if target == "win32":
         return sample_processes_windows(candidate_exes=candidate_exes)
+    if target.startswith("linux"):
+        return sample_processes_linux()
     return []

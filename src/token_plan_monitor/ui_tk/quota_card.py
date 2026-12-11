@@ -18,6 +18,7 @@ from ..core.appearance import (
     installed_numeric_font,
 )
 from ..core.models import MonitorViewState
+from ..core.plan_presentation import resolved_plan_status
 from ..core.plan_profiles import MultiPlanViewState
 from ..core.presentation import (
     QuotaDisplay,
@@ -470,9 +471,15 @@ class QuotaCard(tk.Canvas):
             if driver._press_anim.is_running
             else max(self._refresh_press_t, 1.0 if self._refresh_pressed else 0.0)
         )
-        disc_t = max(hover_t, press_t, 0.55 if card_is_refreshing(self) else 0.0) * reveal_t
+        def _q(t: float) -> float:
+            return round(max(0.0, min(1.0, t)) * 5.0) / 5.0
+
+        q_reveal = _q(reveal_t)
+        q_hover = _q(hover_t)
+        q_press = _q(press_t)
+        disc_t = _q(max(q_hover, q_press, 0.55 if card_is_refreshing(self) else 0.0) * q_reveal)
         if disc_t > 0.02:
-            target_bg = mix_color(c["hover"], c["pressed"], press_t) if press_t > 0.01 else c["hover"]
+            target_bg = mix_color(c["hover"], c["pressed"], q_press) if q_press > 0.01 else c["hover"]
             bg = mix_color(c["card_top"], target_bg, disc_t)
             img = pill_photo(size, size, fill=bg, outline=None, background=None, master=self)
             self._pill_images.append(img)
@@ -484,9 +491,9 @@ class QuotaCard(tk.Canvas):
         if card_is_refreshing(self):
             icon_img = spinner_frame_image(icon_sz, c["accent"], c["trough"], self.phase)
         else:
-            base_col = mix_color(c["muted"], c["text"], max(hover_t, press_t))
-            icon_col = mix_color(c["card_top"], base_col, reveal_t)
-            y_off = round(press_t * 1.0 * 2.0) / 2.0
+            base_col = mix_color(c["muted"], c["text"], max(q_hover, q_press))
+            icon_col = mix_color(c["card_top"], base_col, q_reveal)
+            y_off = round(q_press * 1.0 * 2.0) / 2.0
             icon_img = refresh_icon_image(icon_sz, icon_col, y_offset=y_off)
         self._refresh_photo = ImageTk.PhotoImage(icon_img, master=self)
         self.create_image(cx, cy, image=self._refresh_photo, anchor="center", tags=("refresh-icon",))
@@ -558,7 +565,7 @@ class QuotaCard(tk.Canvas):
         use_rings = self.quota_style == "ring"
         inset = (RING_CARD_MARGIN if use_rings else 16) * s
         header_y = RING_CARD_HEADER_CENTER * s
-        if self.view_mode == "metered" and self.metered_state.accounts:
+        if self.view_mode == "metered":
             self._draw_metered(width, height, inset, header_y)
             return
         show_updated = card_shows_updated(state, display)
@@ -570,21 +577,34 @@ class QuotaCard(tk.Canvas):
             return
         title_font = self.ring_title_font if use_rings else self.title_font
         caption_font = self.ring_caption_font if use_rings else self.label_font
-        tone=display.tone
+        status_text, pill_role = resolved_plan_status(state, display)
+        tone_map = {"ok": "success", "warning": "warning", "error": "error", "info": "accent"}
         right_edge = width - inset
         right_edge = self._draw_refresh_button(right_edge, header_y)
-        if display.status != "数据正常":
-            pill_role = "info" if state.is_refreshing else tone
-            right_edge = self._draw_status_badge(right_edge, header_y, display.status, pill_role, caption_font)
+        min_title_span = 64 * s + 8 * s
+        if status_text != "数据正常":
+            est_badge_w = max(36 * s, caption_font.measure(status_text) + 28 * s)
+            if right_edge - est_badge_w - inset >= min_title_span:
+                right_edge = self._draw_status_badge(right_edge, header_y, status_text, pill_role, caption_font)
+            else:
+                dot_x = right_edge - 3 * s
+                d = max(5, round(6 * s))
+                dot_col = c.get(tone_map.get(pill_role, "muted"), c["muted"])
+                dot_img = ImageTk.PhotoImage(dot_image(d, dot_col), master=self)
+                self._pill_images.append(dot_img)
+                self.create_image(dot_x, header_y, image=dot_img, anchor="center")
+                right_edge = dot_x - 8 * s
         elif self._refresh_reveal_factor() <= 0.01 and not state.is_refreshing:
             dot_x = right_edge - 3 * s
             d = max(5, round(6 * s))
-            dot_img = ImageTk.PhotoImage(dot_image(d, c["success"]), master=self)
+            dot_col = c.get(tone_map.get(pill_role, "success"), c["success"])
+            dot_img = ImageTk.PhotoImage(dot_image(d, dot_col), master=self)
             self._pill_images.append(dot_img)
             self.create_image(dot_x, header_y, image=dot_img, anchor="center")
             right_edge = dot_x - 8 * s
-        right_edge = self._draw_mode_pill(right_edge, header_y)
-        if self.multi_state is not None and self.multi_state.has_multiple:
+        if right_edge - inset > min_title_span:
+            right_edge = self._draw_mode_pill(right_edge, header_y)
+        if self.multi_state is not None and self.multi_state.has_multiple and right_edge - inset > min_title_span:
             right_edge = draw_plan_switcher_chip(self, right_edge, header_y, self.multi_state, caption_font)
         title = self._fit_title(card_title(state), right_edge - 8*s - inset, title_font)
         self.create_text(inset, header_y, text=title, font=title_font, fill=c["text"], anchor="w")

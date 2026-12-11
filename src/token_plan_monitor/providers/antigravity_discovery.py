@@ -179,7 +179,7 @@ def _discover_daemon_file_servers(
             continue
 
     candidates.sort(key=lambda item: item[0], reverse=True)
-    endpoints: list[LocalServerEndpoint] = []
+    parsed_entries: list[tuple[int, str, int | None, int | None]] = []
     for _, path in candidates:
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
@@ -206,6 +206,21 @@ def _discover_daemon_file_servers(
             continue
         https_port = _parse_valid_port(data.get("httpsPort")) or _parse_valid_port(data.get("https_port"))
         http_port = _parse_valid_port(data.get("httpPort")) or _parse_valid_port(data.get("http_port"))
+        parsed_entries.append((pid, csrf_token, https_port, http_port))
+
+    missing_port_pids = {
+        pid
+        for pid, _, https_port, http_port in parsed_entries
+        if https_port is None and http_port is None
+    }
+    looked_up_ports = (
+        port_lookup(missing_port_pids)
+        if missing_port_pids and port_lookup is not None
+        else {}
+    )
+
+    endpoints: list[LocalServerEndpoint] = []
+    for pid, csrf_token, https_port, http_port in parsed_entries:
         if https_port is not None:
             endpoints.append(
                 LocalServerEndpoint(
@@ -219,7 +234,7 @@ def _discover_daemon_file_servers(
                 )
             )
         if https_port is None and http_port is None and port_lookup is not None:
-            for item in port_lookup({pid}).get(pid, []):
+            for item in looked_up_ports.get(pid, []):
                 if isinstance(item, tuple):
                     host, port = item
                 else:
@@ -265,52 +280,77 @@ def _query_windows_tcp_table(
     return buf, min(num_entries, max_rows), row_size
 
 
+class _MIB_TCPROW_OWNER_PID(ctypes.Structure):
+    _fields_ = [
+        ("dwState", wintypes.DWORD),
+        ("dwLocalAddr", wintypes.DWORD),
+        ("dwLocalPort", wintypes.DWORD),
+        ("dwRemoteAddr", wintypes.DWORD),
+        ("dwRemotePort", wintypes.DWORD),
+        ("dwOwningPid", wintypes.DWORD),
+    ]
+
+
+class _MIB_TCP6ROW_OWNER_PID(ctypes.Structure):
+    _fields_ = [
+        ("ucLocalAddr", ctypes.c_ubyte * 16),
+        ("dwLocalScopeId", wintypes.DWORD),
+        ("dwLocalPort", wintypes.DWORD),
+        ("ucRemoteAddr", ctypes.c_ubyte * 16),
+        ("dwRemoteScopeId", wintypes.DWORD),
+        ("dwRemotePort", wintypes.DWORD),
+        ("dwState", wintypes.DWORD),
+        ("dwOwningPid", wintypes.DWORD),
+    ]
+
+
+_IPHLPAPI_GET_TCP_TABLE: Any = None
+_KERNEL32_HANDLE: Any = None
+
+
+def _get_iphlpapi_get_tcp_table() -> Any:
+    global _IPHLPAPI_GET_TCP_TABLE
+    if _IPHLPAPI_GET_TCP_TABLE is None:
+        iphlpapi = ctypes.WinDLL("iphlpapi", use_last_error=True)
+        get_tcp_table = iphlpapi.GetExtendedTcpTable
+        get_tcp_table.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(wintypes.DWORD),
+            wintypes.BOOL,
+            wintypes.ULONG,
+            ctypes.c_int,
+            wintypes.ULONG,
+        ]
+        get_tcp_table.restype = wintypes.DWORD
+        _IPHLPAPI_GET_TCP_TABLE = get_tcp_table
+    return _IPHLPAPI_GET_TCP_TABLE
+
+
+def _get_kernel32() -> Any:
+    global _KERNEL32_HANDLE
+    if _KERNEL32_HANDLE is None:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        _KERNEL32_HANDLE = kernel32
+    return _KERNEL32_HANDLE
+
+
 def _windows_listening_ports_by_pid(target_pids: set[int]) -> dict[int, list[tuple[str, int]]]:
     """Query IPv4 and IPv6 listening loopback TCP (host, port) pairs for ``target_pids``."""
     if sys.platform != "win32" or not target_pids:
         return {}
 
-    class MIB_TCPROW_OWNER_PID(ctypes.Structure):
-        _fields_ = [
-            ("dwState", wintypes.DWORD),
-            ("dwLocalAddr", wintypes.DWORD),
-            ("dwLocalPort", wintypes.DWORD),
-            ("dwRemoteAddr", wintypes.DWORD),
-            ("dwRemotePort", wintypes.DWORD),
-            ("dwOwningPid", wintypes.DWORD),
-        ]
-
-    class MIB_TCP6ROW_OWNER_PID(ctypes.Structure):
-        _fields_ = [
-            ("ucLocalAddr", ctypes.c_ubyte * 16),
-            ("dwLocalScopeId", wintypes.DWORD),
-            ("dwLocalPort", wintypes.DWORD),
-            ("ucRemoteAddr", ctypes.c_ubyte * 16),
-            ("dwRemoteScopeId", wintypes.DWORD),
-            ("dwRemotePort", wintypes.DWORD),
-            ("dwState", wintypes.DWORD),
-            ("dwOwningPid", wintypes.DWORD),
-        ]
-
-    iphlpapi = ctypes.WinDLL("iphlpapi", use_last_error=True)
-    get_tcp_table = iphlpapi.GetExtendedTcpTable
-    get_tcp_table.argtypes = [
-        ctypes.c_void_p,
-        ctypes.POINTER(wintypes.DWORD),
-        wintypes.BOOL,
-        wintypes.ULONG,
-        ctypes.c_int,
-        wintypes.ULONG,
-    ]
-    get_tcp_table.restype = wintypes.DWORD
-
+    get_tcp_table = _get_iphlpapi_get_tcp_table()
     by_pid: dict[int, list[tuple[str, int]]] = {}
 
-    buf4, count4, size4 = _query_windows_tcp_table(get_tcp_table, 2, MIB_TCPROW_OWNER_PID)
+    buf4, count4, size4 = _query_windows_tcp_table(get_tcp_table, 2, _MIB_TCPROW_OWNER_PID)
     if buf4 is not None and count4 > 0:
         base4 = ctypes.addressof(buf4) + ctypes.sizeof(wintypes.DWORD)
         for idx in range(count4):
-            row = MIB_TCPROW_OWNER_PID.from_address(base4 + idx * size4)
+            row = _MIB_TCPROW_OWNER_PID.from_address(base4 + idx * size4)
             pid = int(row.dwOwningPid)
             if pid not in target_pids:
                 continue
@@ -324,11 +364,11 @@ def _windows_listening_ports_by_pid(target_pids: set[int]) -> dict[int, list[tup
                 if pair not in entries:
                     entries.append(pair)
 
-    buf6, count6, size6 = _query_windows_tcp_table(get_tcp_table, 23, MIB_TCP6ROW_OWNER_PID)
+    buf6, count6, size6 = _query_windows_tcp_table(get_tcp_table, 23, _MIB_TCP6ROW_OWNER_PID)
     if buf6 is not None and count6 > 0:
         base6 = ctypes.addressof(buf6) + ctypes.sizeof(wintypes.DWORD)
         for idx in range(count6):
-            row6 = MIB_TCP6ROW_OWNER_PID.from_address(base6 + idx * size6)
+            row6 = _MIB_TCP6ROW_OWNER_PID.from_address(base6 + idx * size6)
             pid = int(row6.dwOwningPid)
             if pid not in target_pids:
                 continue
@@ -346,20 +386,14 @@ def _windows_listening_ports_by_pid(target_pids: set[int]) -> dict[int, list[tup
 
 
 def _is_access_denied_pid(pid: int) -> bool:
-    """Return True if OpenProcess fails with ERROR_ACCESS_DENIED (5)."""
+    """Return True if OpenProcess fails with ERROR_ACCESS_DENIED (5) or ERROR_INVALID_PARAMETER (87)."""
     try:
-        from ctypes import wintypes
-
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-        kernel32.OpenProcess.restype = wintypes.HANDLE
-        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-        kernel32.CloseHandle.restype = wintypes.BOOL
+        kernel32 = _get_kernel32()
         handle = kernel32.OpenProcess(0x1000, False, pid)
         if handle:
             kernel32.CloseHandle(handle)
             return False
-        return ctypes.get_last_error() == 5
+        return ctypes.get_last_error() in (5, 87)
     except (OSError, OverflowError):
         return False
 
@@ -433,17 +467,11 @@ def _discover_windows_servers() -> list[LocalServerEndpoint]:
     if not candidates:
         return daemon_endpoints
 
-    inline_args: dict[int, str] = {}
-    need_cmdline_pids: list[int] = []
-    for pid, comm, args in candidates:
-        if args and args.strip().lower() != comm.strip().lower():
-            inline_args[pid] = args
-        else:
-            need_cmdline_pids.append(pid)
-
-    cmdlines = dict(inline_args)
-    if need_cmdline_pids:
-        cmdlines.update(_windows_process_command_lines(need_cmdline_pids))
+    cmdlines = {
+        pid: args
+        for pid, comm, args in candidates
+        if args and args.strip().lower() != comm.strip().lower()
+    }
 
     tcp_ports = _windows_listening_ports_by_pid({pid for pid, _, _ in candidates})
     prioritized: list[tuple[int, list[LocalServerEndpoint]]] = []
@@ -474,34 +502,42 @@ def _discover_windows_servers() -> list[LocalServerEndpoint]:
     return _dedupe_endpoints(daemon_endpoints + cli_endpoints)
 
 
+_LSOF_LINE_RE = re.compile(r"^\S+\s+(\d+)\s+.*?(127\.0\.0\.1|\[::1\]|\*):(\d+)\s+\(LISTEN\)")
+
+
 def _macos_listening_ports_by_pid(target_pids: set[int]) -> dict[int, list[tuple[str, int]]]:
     if sys.platform != "darwin" or not target_pids:
         return {}
+    pid_arg = ",".join(str(pid) for pid in sorted(target_pids))
+    try:
+        lsof_proc = subprocess.run(
+            ["lsof", "-nP", "-a", "-iTCP", "-sTCP:LISTEN", "-p", pid_arg],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=1.5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    if lsof_proc.returncode != 0:
+        return {}
     by_pid: dict[int, list[tuple[str, int]]] = {}
-    for pid in sorted(target_pids):
-        try:
-            lsof_proc = subprocess.run(
-                ["lsof", "-nP", "-a", "-p", str(pid), "-iTCP", "-sTCP:LISTEN"],
-                capture_output=True,
-                text=True,
-                errors="replace",
-                timeout=1.5,
-                check=False,
-            )
-            if lsof_proc.returncode == 0:
-                pairs: list[tuple[str, int]] = []
-                for m in re.finditer(r"(127\.0\.0\.1|\[::1\]|\*):(\d+)\s+\(LISTEN\)", lsof_proc.stdout):
-                    raw_host, port_str = m.group(1), m.group(2)
-                    p = int(port_str)
-                    if 1 <= p <= 65535:
-                        host = "::1" if raw_host == "[::1]" else "127.0.0.1"
-                        pair = (host, p)
-                        if pair not in pairs:
-                            pairs.append(pair)
-                if pairs:
-                    by_pid[pid] = pairs
-        except (OSError, subprocess.SubprocessError):
+    for line in lsof_proc.stdout.splitlines():
+        m = _LSOF_LINE_RE.match(line)
+        if not m:
             continue
+        pid = int(m.group(1))
+        if pid not in target_pids:
+            continue
+        raw_host, port_str = m.group(2), m.group(3)
+        p = int(port_str)
+        if 1 <= p <= 65535:
+            host = "::1" if raw_host == "[::1]" else "127.0.0.1"
+            pairs = by_pid.setdefault(pid, [])
+            pair = (host, p)
+            if pair not in pairs:
+                pairs.append(pair)
     return by_pid
 
 

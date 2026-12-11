@@ -120,6 +120,17 @@ def configure_treeview_style(win: Any) -> None:
         background=[("selected", colors["info_surface"])],
         foreground=[("selected", colors["text"])],
     )
+    doc = getattr(win, "doc", None)
+    if doc is not None and doc.winfo_exists():
+        slot_bg = colors.get("hud_slot", colors["surface"])
+
+        def _refresh_kpi_bg(node: tk.Misc) -> None:
+            for child in node.winfo_children():
+                if getattr(child, "_is_history_kpi_label", False):
+                    child.configure(background=slot_bg)
+                _refresh_kpi_bg(child)
+
+        _refresh_kpi_bg(doc)
 
 
 def build_plan_table(
@@ -217,8 +228,21 @@ def build_history_kpi_row(
             padding=(8, 6), fill_key="hud_slot", bg_key="card", shadow=False,
         )
         panel.grid(row=0, column=idx, sticky="nsew", padx=(0 if idx == 0 else px(6), 0))
-        ttk.Label(panel.content, text=title, style="CardCaption.TLabel", background=slot_bg).pack(anchor="w")
-        ttk.Label(panel.content, text=value, style=style_name, background=slot_bg).pack(anchor="w", pady=(px(1), 0))
+        l1 = ttk.Label(panel.content, text=title, style="CardCaption.TLabel", background=slot_bg)
+        l1._is_history_kpi_label = True
+        l1.pack(anchor="w")
+        l2 = ttk.Label(panel.content, text=value, style=style_name, background=slot_bg)
+        l2._is_history_kpi_label = True
+        l2.pack(anchor="w", pady=(px(1), 0))
+        orig_set_theme = panel.set_theme
+
+        def _kpi_set_theme(cols, _orig=orig_set_theme, _l1=l1, _l2=l2) -> None:
+            _orig(cols)
+            bg = cols.get("hud_slot", cols["surface"])
+            _l1.configure(background=bg)
+            _l2.configure(background=bg)
+
+        panel.set_theme = _kpi_set_theme
 
 
 def build_kind_panel(
@@ -266,3 +290,42 @@ def build_kind_panel(
     win.disclosure.pack(anchor="w", pady=(win.px(8), 0))
     if expanded:
         win._build_table(content, geometry, unit_label)
+
+
+def resize_history_charts_in_place(win: Any) -> None:
+    """Resize active plan or metered charts on <Configure> without destroying doc/Treeview."""
+    if win.doc is None or win.window is None or not win._laid_out:
+        return
+    if not win.charts or not win.doc.winfo_children():
+        win._rebuild_document()
+        return
+    plot_width = win._plot_width()
+    win._last_plot_width = plot_width
+    win._last_render_signature = win._render_signature(plot_width)
+    if getattr(win, "view_mode", "plan") == "metered":
+        from .history_metered import build_metered_chart_geometry
+
+        geom, metric, _ = build_metered_chart_geometry(win, plot_width)
+        table_key = f"metered-{metric}"
+        chart = win.charts.get(table_key)
+        if chart is None or geom.empty_reason:
+            win._rebuild_document()
+            return
+        win.geometries[table_key] = geom
+        chart.set_chart(geom)
+        return
+    from ..core.history_chart import PLOT_HEIGHT, build_chart
+    from ..providers import get_provider
+
+    state = win.state
+    unit_label = get_provider(state.provider).unit_label
+    plan = win.plan if win.plan in win.plan_choices else (win.plan_choices[0] if win.plan_choices else None)
+    plot_height = round(PLOT_HEIGHT * dpi_scale(win.window))
+    for kind, chart in list(win.charts.items()):
+        geometry = build_chart(
+            state.history, kind, now=win.chart_end, range_key=win.range_key,
+            plot_width=plot_width, plot_height=plot_height,
+            alert_threshold_percent=state.alert_threshold_percent, plan_type=plan,
+        )
+        win.geometries[kind] = geometry
+        chart.set_chart(geometry, unit_label)

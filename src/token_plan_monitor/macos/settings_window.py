@@ -66,6 +66,8 @@ class SettingsWindowController(UiController):
         self._account_query_id = None
         self._plan_selected_id = None
         self._plan_creating_new = False
+        self._saved_theme_mode = self.theme_mode
+        self._last_focus_state = None
         self.build_settings(current, page or "account")
         self.activate(self.settings)
         # AppKit installs its default key loop when a rebuilt window is shown.
@@ -75,9 +77,13 @@ class SettingsWindowController(UiController):
                 self.focus_settings_field("sk" if self.existing else "ak")
 
     def close_settings(self):
+        self.dismiss_onboarding()
         invalidate_plan_test(self)
         if hasattr(self, "invalidate_metered_test"):
             self.invalidate_metered_test()
+        saved_theme = getattr(self, "_saved_theme_mode", None)
+        if saved_theme is not None and saved_theme != self.theme_mode:
+            self.apply_appearance_theme(saved_theme)
         self._account_query = None
         self._account_query_id = None
         self.account_drafts.clear()
@@ -350,6 +356,14 @@ class SettingsWindowController(UiController):
             M.animate_scale_release(M.ensure_layer(card), from_scale=0.985,
                                     duration=M.DUR_PRESS, key="motion.style-card")
 
+    def preview_appearance_theme(self):
+        segs = getattr(self, "theme_segments", None)
+        if segs is None:
+            return
+        idx = segs.selectedSegment()
+        if 0 <= idx < len(THEME_MODES):
+            self.apply_appearance_theme(THEME_MODES[idx])
+
     def show_settings_page(self, page):
         old_page = getattr(self, "settings_page", None)
         was_visible = self.settings is not None and self.settings.isVisible()
@@ -371,20 +385,30 @@ class SettingsWindowController(UiController):
             desired = (self.settings_body.frame().size.height
                        + self.settings_header_height + SETTINGS_FOOTER_HEIGHT)
             target_h = min(SETTINGS_MAX_HEIGHT, max(SETTINGS_MIN_HEIGHT, desired))
-            if size.height < target_h:
-                if (was_visible and getattr(self, "_live_ui", False)
-                        and not M.prefers_reduced_motion()):
-                    current_frame = self.settings.frame()
-                    new_rect = self.settings.frameRectForContentRect_(rect(0, 0, size.width, target_h))
-                    new_rect.origin.x = current_frame.origin.x
-                    new_rect.origin.y = F.NSMaxY(current_frame) - new_rect.size.height
-                    self.settings.setFrame_display_animate_(new_rect, True, True)
+            screen = self.settings.screen() or A.NSScreen.mainScreen()
+            vis = screen.visibleFrame() if screen is not None else None
+            if vis is not None:
+                chrome_h = max(0.0, float(self.settings.frame().size.height - size.height))
+                target_h = min(target_h, max(SETTINGS_MIN_HEIGHT, float(vis.size.height) - chrome_h))
+            if (was_visible or self.storage.load_window_size("settings") is None) and size.height < target_h:
+                if was_visible and getattr(self, "_live_ui", False) and not M.prefers_reduced_motion():
+                    cur = self.settings.frame()
+                    nr = self.settings.frameRectForContentRect_(rect(0, 0, size.width, target_h))
+                    nr.origin.x = cur.origin.x
+                    nr.origin.y = F.NSMaxY(cur) - nr.size.height
+                    if vis is not None:
+                        nr.origin.x = max(vis.origin.x, min(vis.origin.x + vis.size.width - nr.size.width, nr.origin.x))
+                        nr.origin.y = max(vis.origin.y, min(vis.origin.y + vis.size.height - nr.size.height, nr.origin.y))
+                    self.settings.setFrame_display_animate_(nr, True, True)
                 else:
                     self.settings.setContentSize_(F.NSMakeSize(size.width, target_h))
                 self.layout_settings()
         self.update_settings_key_order()
+        self._last_focus_state = None
         self.refresh_field_focus()
         if page == "claude":
+            if hasattr(self, "_refresh_claude_proxy_button"):
+                self._refresh_claude_proxy_button()
             self._maybe_auto_fetch(self.claude_provider)
 
     def update_settings_key_order(self):
@@ -432,22 +456,16 @@ class SettingsWindowController(UiController):
             self.field_wells[key].shake()
 
     def refresh_field_focus(self):
-        """Light the ring on the row actually being edited, and only that one.
-
-        Two conditions, matching how macOS draws focus: the field must own the
-        shared field editor (``currentEditor`` is non-nil only then, so this is
-        an identity test against the window's first responder rather than a guess
-        about how focus moved), and the window must be key. Without the second,
-        the ring stayed lit on a bright blue outline after the user clicked into
-        another application, because AppKit keeps the first responder in place.
-        """
+        """Light the focus ring on the active field editor when window is key."""
         wells = getattr(self, "field_wells", None)
         if not wells or self.settings is None:
             return
-        responder = self.settings.firstResponder() if self.settings.isKeyWindow() else None
-        # The nil check matters: before the form has installed its field editor
-        # (and while it is being torn down) firstResponder is nil, and every
-        # field's currentEditor is nil too -- nil is nil, so all rows would light.
+        is_key = bool(self.settings.isKeyWindow())
+        responder = self.settings.firstResponder() if is_key else None
+        focus_state = (id(responder) if responder is not None else None, is_key)
+        if getattr(self, "_last_focus_state", None) == focus_state:
+            return
+        self._last_focus_state = focus_state
         lit = responder is not None
         for key, field in self.fields.items():
             wells[key].set_focused(lit and responder is field.currentEditor())
@@ -568,7 +586,8 @@ class SettingsWindowController(UiController):
             cpm_idx = cpm_seg.selectedSegment() if cpm_seg is not None else -1
             cur_cpm = getattr(self, "card_plan_mode", "single")
             card_plan_mode = CARD_PLAN_MODES[cpm_idx] if 0 <= cpm_idx < len(CARD_PLAN_MODES) else cur_cpm
-            if quota_style != self.quota_style or theme_mode != self.theme_mode or card_plan_mode != cur_cpm:
+            saved_theme = getattr(self, "_saved_theme_mode", self.theme_mode)
+            if quota_style != self.quota_style or theme_mode != saved_theme or card_plan_mode != cur_cpm:
                 appearance = replace(
                     self.storage.load_appearance(),
                     theme=theme_mode,
@@ -576,6 +595,7 @@ class SettingsWindowController(UiController):
                     card_plan_mode=card_plan_mode,
                 )
                 self.storage.save_appearance(appearance)
+                self._saved_theme_mode = theme_mode
                 if theme_mode != self.theme_mode:
                     self.apply_appearance_theme(theme_mode)
                 if quota_style != self.quota_style:

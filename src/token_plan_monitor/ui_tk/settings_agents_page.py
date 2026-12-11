@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import tkinter as tk
-from tkinter import ttk
+from tkinter import messagebox, ttk
 from typing import Any
 
 from ..agent.activity import (
@@ -68,6 +68,10 @@ def build_agents_page(dialog: Any) -> None:
         notif, text="Agent 等待权限确认/审批时提醒",
         variable=dialog._agent_notify_approval_var, style="Card.TCheckbutton",
     ).grid(row=3, column=0, sticky="w", pady=(app.px(2), app.px(2)))
+    dialog._entry(
+        notif, "agent_cooldown", "同类通知冷却时间（秒，5–600）",
+        str(prefs.notify_cooldown_seconds), 4,
+    )
 
     monitored = dialog._panel("agents", "监控的 Agent")
     grid_frame = ttk.Frame(monitored, style="Card.TFrame")
@@ -199,10 +203,18 @@ def refresh_agent_hook_status(dialog: Any) -> None:
         dialog.agy_remove_hook_btn.configure(state="normal" if agy_installed else "disabled")
 
 
+def _confirm_antigravity_write(dialog: Any, lines: list[str]) -> bool:
+    override = getattr(dialog.app, "_confirm_override", None)
+    if override is not None:
+        return bool(override(lines)) if callable(override) else bool(override)
+    parent = dialog.window or getattr(dialog.app, "settings_window", None) or dialog.app.root
+    return messagebox.askyesno("写入 Antigravity Hook 配置？", "\n".join(lines), parent=parent)
+
+
 def install_antigravity_hook(dialog: Any) -> None:
     agy_path = antigravity_hooks_path()
     command = default_hook_command("antigravity")
-    if not dialog.app.confirm_claude_write(plan_antigravity_hook_install(agy_path, command)):
+    if not _confirm_antigravity_write(dialog, plan_antigravity_hook_install(agy_path, command)):
         return
     try:
         apply_antigravity_hook_install(agy_path, command)
@@ -226,7 +238,19 @@ def remove_antigravity_hook(dialog: Any) -> None:
 
 def save_agents_page(dialog: Any) -> None:
     app = dialog.app
-    dialog._clear_errors(("agent_custom",))
+    dialog._clear_errors(("agent_custom", "agent_cooldown"))
+    raw_cooldown = dialog.entries["agent_cooldown"].get().strip() if "agent_cooldown" in dialog.entries else ""
+    cooldown: int | None = None
+    if raw_cooldown:
+        try:
+            parsed = int(raw_cooldown)
+        except ValueError:
+            dialog._show_validation_error("通知冷却时间必须是 5–600 之间的整数秒", "agent_cooldown")
+            return
+        if not 5 <= parsed <= 600:
+            dialog._show_validation_error("通知冷却时间必须在 5–600 秒之间", "agent_cooldown")
+            return
+        cooldown = parsed
     try:
         custom_specs = parse_custom_patterns(dialog.entries["agent_custom"].get())
         enabled_agents = tuple(
@@ -244,7 +268,7 @@ def save_agents_page(dialog: Any) -> None:
             notify_on_complete=dialog.agent_notify_complete_var.get(),
             notify_on_subagent_complete=dialog.agent_notify_subagent_complete_var.get(),
             notify_on_approval=dialog.agent_notify_approval_var.get(),
-            notify_cooldown_seconds=current.notify_cooldown_seconds,
+            notify_cooldown_seconds=current.notify_cooldown_seconds if cooldown is None else cooldown,
             enabled_agents=enabled_agents,
             custom_agents=custom_specs,
         )

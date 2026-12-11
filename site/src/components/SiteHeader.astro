@@ -43,10 +43,26 @@ const languageHref = content.locale === 'zh-CN' ? withBase('en/') : withBase();
   </div>
 </header>
 <script>
+  const mobileNav = document.querySelector('details.mobile-nav');
   for (const link of document.querySelectorAll('.mobile-nav-menu a')) {
     link.addEventListener('click', () => {
-      const details = link.closest('details.mobile-nav');
-      if (details instanceof HTMLDetailsElement) details.open = false;
+      if (mobileNav instanceof HTMLDetailsElement) mobileNav.open = false;
     });
   }
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && mobileNav instanceof HTMLDetailsElement && mobileNav.open) {
+      mobileNav.open = false;
+      mobileNav.querySelector('summary')?.focus();
+    }
+  });
+  document.addEventListener('click', (event) => {
+    if (
+      mobileNav instanceof HTMLDetailsElement &&
+      mobileNav.open &&
+      event.target instanceof Node &&
+      !mobileNav.contains(event.target)
+    ) {
+      mobileNav.open = false;
+    }
+  });
 </script>

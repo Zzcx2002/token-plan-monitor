@@ -164,7 +164,7 @@ def test_client_csrf_403_triggers_rediscovery():
     def fake_discover():
         nonlocal discover_calls
         discover_calls += 1
-        return [ep1] if discover_calls == 1 else [ep2]
+        return [ep2]
 
     def fake_rpc(ep, method_path, _body):
         if ep.csrf_token == "stale":
@@ -174,8 +174,9 @@ def test_client_csrf_403_triggers_rediscovery():
         }
 
     client = AntigravityClient(_settings(), discover_fn=fake_discover, rpc_fn=fake_rpc)
+    client._cached_endpoint = ep1
     snap = client.query()
-    assert discover_calls == 2
+    assert discover_calls == 1
     assert snap.windows[0].used_percent == pytest.approx(40.0)
 
 

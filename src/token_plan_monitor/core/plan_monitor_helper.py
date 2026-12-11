@@ -51,9 +51,11 @@ class AccountSlot:
     last_attempt_at: datetime | None = None
     next_run: float | None = None
     pending: bool = False
+    force_refresh: bool = False
     in_flight: bool = False
     attempt_id: int = 0
     consecutive_transient_failures: int = 0
+    consecutive_auth_failures: int = 0
 
 
 @dataclass(frozen=True)
@@ -68,6 +70,7 @@ class PollJob:
     client_key: tuple[str, str, str, Credentials | None]
     reuse_client: Any
     settings: Settings
+    force_refresh: bool = False
 
 
 def close_client_safely(client: Any, label: str = "quota client") -> None:
@@ -147,6 +150,7 @@ def build_slot_for_account(
     load_credentials: bool = True,
     credential_error: str | None = None,
     attempt_id: int = 0,
+    pending: bool | None = None,
 ) -> AccountSlot:
     error: str | None = credential_error
     creds = credentials
@@ -225,7 +229,7 @@ def build_slot_for_account(
         history=history,
         unassigned_history=unassigned,
         slot_revision=slot_revision,
-        pending=configured,
+        pending=configured if pending is None else (configured and pending),
         attempt_id=attempt_id,
     )
 
@@ -243,7 +247,9 @@ def collect_due_jobs(
         due = slot.pending or (slot.next_run is not None and now_mono >= slot.next_run)
         if not due:
             continue
+        force_refresh = slot.force_refresh
         slot.pending = False
+        slot.force_refresh = False
         slot.in_flight = True
         slot.items = [replace(item, is_refreshing=True) for item in slot.items]
         key = account_client_key(slot.account, slot.credentials)
@@ -262,6 +268,7 @@ def collect_due_jobs(
                 client_key=key,
                 reuse_client=clients.get(key),
                 settings=account_settings_for(slot.account, settings),
+                force_refresh=force_refresh,
             )
         )
     return due_jobs
@@ -278,14 +285,7 @@ def execute_poll_job(
     commit_fn: Callable[..., Any],
     trends_fn: Callable[[Sequence[HistoryEntry], UsageSnapshot], tuple[Any, ...]],
     stop_event: Any = None,
-) -> tuple[
-    PollJob,
-    list[UsageSnapshot] | None,
-    QueryError | None,
-    str | None,
-    dict[str, tuple[Any, ...]],
-    tuple[HistoryEntry, ...],
-]:
+) -> tuple[PollJob, list[UsageSnapshot] | None, QueryError | None, str | None, dict[str, tuple[Any, ...]], tuple[HistoryEntry, ...]]:
     client = job.reuse_client
     adopted = job.reuse_client is not None
     snapshots: list[UsageSnapshot] | None = None
@@ -308,7 +308,9 @@ def execute_poll_job(
                     adopted = True
             if stop_event is not None and stop_event.is_set():
                 return job, None, None, None, {}, ()
-        snapshots = query_client_plans(client, plan_scope=job.account.plan_scope)
+        snapshots = query_client_plans(
+            client, plan_scope=job.account.plan_scope, force_refresh=job.force_refresh
+        )
         if not snapshots:
             snapshots = None
             error = QueryError("未获取到有效套餐用量")
@@ -389,7 +391,7 @@ def persist_account_snapshots(
         try:
             if merge or len(ordered) > 1:
                 storage.save_plan_snapshots(ordered, source, commit=commit_fn, merge=merge)
-            else:
+            elif ordered:
                 storage.save_snapshot(ordered[0], source, commit=commit_fn)
         except CacheError as exc:
             cache_warning = exc.message
@@ -634,26 +636,43 @@ def has_stale_clients(
 def retire_clients(
     clients: dict[tuple[str, str, str, Credentials | None], Any],
     keep_keys: set[tuple[str, str, str, Credentials | None]] | None = None,
-) -> None:
-    """Close and remove any cached HTTP clients not in ``keep_keys``."""
+    *,
+    in_flight_keys: set[tuple[str, str, str, Credentials | None]] | None = None,
+    retired_clients: list[tuple[tuple[str, str, str, Credentials | None], Any]] | None = None,
+) -> list[Any]:
+    """Remove cached HTTP clients not in ``keep_keys``; defer closing any still in flight."""
     keep = keep_keys or set()
+    in_flight = in_flight_keys or set()
+    to_close: list[Any] = []
     for key in [k for k in clients if k not in keep]:
-        close_client_safely(clients.pop(key))
+        client = clients.pop(key)
+        if key in in_flight and retired_clients is not None:
+            retired_clients.append((key, client))
+        else:
+            to_close.append(client)
+    return to_close
 
 
-def mark_slots_pending(slots: Mapping[str, AccountSlot], target_id: str | None = None) -> bool:
+def mark_slots_pending(
+    slots: Mapping[str, AccountSlot],
+    target_id: str | None = None,
+    *,
+    force_refresh: bool = False,
+) -> bool:
     """Mark matching configured slots as pending; return True if any slot was marked."""
     if target_id is not None:
         account_id, _ = split_target_id(target_id)
         slot = slots.get(account_id) if account_id else None
         if slot is not None and slot.configured:
             slot.pending = True
+            slot.force_refresh = slot.force_refresh or force_refresh
             return True
         return False
     woke = False
     for slot in slots.values():
         if slot.configured:
             slot.pending = True
+            slot.force_refresh = slot.force_refresh or force_refresh
             woke = True
     return woke
 

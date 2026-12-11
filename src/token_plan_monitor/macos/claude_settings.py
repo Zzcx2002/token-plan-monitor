@@ -147,6 +147,16 @@ class ClaudeSettingsController(UiController):
         ):
             y, self.fields[key], self.field_wells[key] = form_row(
                 body, title, value, secure, y, field_width)
+            if key == "api_key":
+                self.claude_api_key_label = next(
+                    (
+                        v for v in reversed(list(body.subviews()))
+                        if isinstance(v, A.NSTextField)
+                        and v is not self.fields[key]
+                        and str(v.stringValue()) == key_title
+                    ),
+                    None,
+                )
             key_views.append(self.fields[key])
             y += T.ROW_GAP
         if not spec.claude_base_url_verified:
@@ -154,16 +164,28 @@ class ClaudeSettingsController(UiController):
                                "⚠ 该服务商的 Anthropic 兼容端点未经验证，请填写服务商提供的地址并自行确认。",
                                y, field_width, 12,
                                color=T.tone("warning")) + T.ROW_GAP
-        metered_state = getattr(self, "metered_state", None)
-        if metered_state is not None and metered_state.proxy_running and metered_state.accounts:
-            proxy_btn = button(
-                body, "通过本地计量代理路由", T.PAGE_INSET, y, 168,
-                self.actions, "use-metered-proxy-claude", bezel="recessed", height=24,
-            )
-            proxy_btn.setFont_(T.sized_font(11.5, "medium"))
-            key_views.append(proxy_btn)
+        self.claude_proxy_btn = button(
+            body, "通过本地计量代理路由", T.PAGE_INSET, y, 168,
+            self.actions, "use-metered-proxy-claude", bezel="recessed", height=24,
+        )
+        self.claude_proxy_btn.setFont_(T.sized_font(11.5, "medium"))
+        key_views.append(self.claude_proxy_btn)
+        if self._refresh_claude_proxy_button():
             y += 28
         return end_group(body, card_start, y, width), key_views
+
+    def _refresh_claude_proxy_button(self) -> bool:
+        btn = getattr(self, "claude_proxy_btn", None)
+        if btn is None:
+            return False
+        metered_state = getattr(self, "metered_state", None)
+        visible = bool(
+            metered_state is not None
+            and metered_state.proxy_running
+            and any(a.config.account_id not in LOCAL_LOG_ACCOUNT_IDS for a in metered_state.accounts)
+        )
+        btn.setHidden_(not visible)
+        return visible
 
     def fill_claude_metered_proxy(self):
         state = getattr(self, "metered_state", None)
@@ -550,6 +572,8 @@ class ClaudeSettingsController(UiController):
                 self.inference_key = request.api_key
                 self._claude_key_drafts.pop(provider, None)
                 self.fields["api_key"].setStringValue_("")
+                if getattr(self, "claude_api_key_label", None) is not None:
+                    self.claude_api_key_label.setStringValue_("推理 API Key（已保存，留空保持不变）")
                 notes.append("钥匙串已保存")
             except QueryError as exc:
                 failures.append(f"钥匙串待保存：{exc.message}")

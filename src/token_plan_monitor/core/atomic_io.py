@@ -1,6 +1,7 @@
 """Atomic file write helpers shared across storage, hooks, and config writers."""
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -20,32 +21,71 @@ _ADVISORY_PATH_LOCKS: dict[Path, threading.Lock] = {}
 
 
 @contextmanager
-def advisory_lock(path: Path) -> Iterator[None]:
+def advisory_lock(
+    path: Path,
+    *,
+    lock_dir: Path | None = None,
+    timeout: float = 10.0,
+    fail_closed: bool = True,
+) -> Iterator[None]:
     """Serialize read-modify-write on ``path`` across threads and processes."""
-    resolved = path.resolve()
-    with _ADVISORY_LOCK_GUARD:
-        tlock = _ADVISORY_PATH_LOCKS.setdefault(resolved, threading.Lock())
-    with tlock:
+    if lock_dir is not None:
+        target_abs = os.path.normcase(os.path.abspath(os.fspath(path)))
+        digest = hashlib.sha256(target_abs.encode("utf-8")).hexdigest()[:16]
+        lock_file = lock_dir / f".{path.name.lstrip('.')}.{digest}.lock"
+        lock_key = Path(os.path.normcase(os.path.abspath(os.fspath(lock_file))))
+        prepare_dir = lock_dir
+    else:
+        resolved = path.resolve()
         lock_file = resolved.with_name(f".{resolved.name.lstrip('.')}.lock")
-        handle = None
+        lock_key = resolved
+        prepare_dir = resolved.parent
+
+    with _ADVISORY_LOCK_GUARD:
+        tlock = _ADVISORY_PATH_LOCKS.setdefault(lock_key, threading.Lock())
+
+    deadline = time.monotonic() + max(0.0, timeout)
+    if not tlock.acquire(timeout=max(0.0, timeout)):
+        if fail_closed:
+            raise OSError(f"Timed out waiting for advisory lock for {path.name}")
+        logger.warning("Timed out waiting for advisory thread lock for %s", path.name)
+        yield
+        return
+
+    handle = None
+    try:
         try:
-            resolved.parent.mkdir(parents=True, exist_ok=True)
+            prepare_dir.mkdir(parents=True, exist_ok=True)
             handle = lock_file.open("a+b")
-            if sys.platform != "win32":
-                import fcntl
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-            else:
-                import msvcrt
-                handle.seek(0)
-                msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+            delay = 0.005
+            while True:
+                try:
+                    if sys.platform != "win32":
+                        import fcntl
+                        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    else:
+                        import msvcrt
+                        handle.seek(0)
+                        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError as exc:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise OSError(
+                            f"Could not acquire advisory lock for {path.name}: {exc}"
+                        ) from exc
+                    time.sleep(min(delay, remaining))
+                    delay = min(0.05, delay * 1.5)
         except OSError as exc:
-            logger.warning("Could not acquire advisory lock for %s: %s", resolved.name, exc)
             if handle is not None:
                 try:
                     handle.close()
                 except OSError:
                     pass
                 handle = None
+            if fail_closed:
+                raise
+            logger.warning("Could not acquire advisory lock for %s: %s", path.name, exc)
         try:
             yield
         finally:
@@ -64,6 +104,8 @@ def advisory_lock(path: Path) -> Iterator[None]:
                     handle.close()
                 except OSError:
                     pass
+    finally:
+        tlock.release()
 
 
 def atomic_replace(src: Path, dst: Path, *, retries: int = 6) -> None:
@@ -165,3 +207,14 @@ def atomic_write_json(
         fsync=fsync,
         commit=commit,
     )
+
+
+def backup_corrupt_json(path: Path) -> None:
+    """Move a corrupt JSON file aside to ``<name>.bak`` on best effort."""
+    if not path.is_file():
+        return
+    backup = path.with_name(f"{path.name}.bak")
+    try:
+        path.replace(backup)
+    except OSError:
+        logger.warning("Could not back up corrupt %s", path.name)

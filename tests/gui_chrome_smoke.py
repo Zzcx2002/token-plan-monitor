@@ -1,5 +1,6 @@
 """Exercise the real outer HWND, including frame, sizing and taskbar states."""
 import ctypes
+import os
 import tempfile
 from ctypes import wintypes as wt
 from pathlib import Path
@@ -70,9 +71,13 @@ def run(mode, scale):
                 chrome = window._chrome
                 check_frame(window)
                 assert_layout(window, body)
-                if scale == 1:
-                    ImageGrab.grab(bbox=outer_bounds(chrome), all_screens=True).save(
-                        ARTIFACTS/f"chrome-{mode}-{name}-full.png")
+                if scale == 1 and not os.environ.get("CI"):
+                    try:
+                        ImageGrab.grab(bbox=outer_bounds(chrome), all_screens=True).save(
+                            ARTIFACTS / f"chrome-{mode}-{name}-full.png"
+                        )
+                    except OSError:
+                        pass
                 for width, height in ((360 if name == "popup" else 400, 320), (600, 680)):
                     factor = dpi_scale(window)
                     window.geometry(f"{round(width*factor)}x{round(height*factor)}")

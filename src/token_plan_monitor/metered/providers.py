@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import ipaddress
 import os
+import re
 import socket
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 from ..core.models import ConfigurationError
 from .models import (
@@ -244,6 +245,32 @@ def validate_resolved_host(
     return resolved_ips
 
 
+def _map_custom_anthropic_url(provider: str, validated_url: str) -> str:
+    """Map custom Bailian/Volcengine OpenAI-compatible URLs to their Anthropic endpoint."""
+    parsed = urlsplit(validated_url)
+    path = parsed.path or ""
+    if provider == METERED_PROVIDER_BAILIAN:
+        if "/apps/anthropic" in path:
+            return validated_url
+        if "/compatible-mode" in path:
+            new_path = re.sub(r"/compatible-mode(/v\d+)?", "/apps/anthropic", path).rstrip("/")
+            return validate_upstream_url(urlunsplit((parsed.scheme, parsed.netloc, new_path, "", "")))
+        host = (parsed.hostname or "").lower()
+        if path in ("", "/") and any(part in host for part in ("dashscope", "maas.aliyuncs.com", "token-plan")):
+            return validate_upstream_url(urlunsplit((parsed.scheme, parsed.netloc, "/apps/anthropic", "", "")))
+    elif provider == METERED_PROVIDER_VOLCENGINE:
+        if "/api/compatible" in path or path.rstrip("/").endswith("/anthropic"):
+            return validated_url
+        trimmed_path = path.rstrip("/")
+        if trimmed_path == "/api/v3" or trimmed_path.endswith("/api/v3"):
+            new_path = re.sub(r"/api/v3$", "/api/compatible", trimmed_path)
+            return validate_upstream_url(urlunsplit((parsed.scheme, parsed.netloc, new_path, "", "")))
+        host = (parsed.hostname or "").lower()
+        if path in ("", "/") and ("volces.com" in host or "volcengine" in host):
+            return validate_upstream_url(urlunsplit((parsed.scheme, parsed.netloc, "/api/compatible", "", "")))
+    return validated_url
+
+
 def resolve_account_upstream_url(
     provider: str,
     custom_base_url: str = "",
@@ -254,7 +281,8 @@ def resolve_account_upstream_url(
     spec = get_metered_provider(provider)
     candidate = (custom_base_url or "").strip()
     if candidate:
-        return validate_upstream_url(candidate)
+        validated = validate_upstream_url(candidate)
+        return _map_custom_anthropic_url(provider, validated) if anthropic else validated
     default_url = spec.default_anthropic_url if anthropic and spec.default_anthropic_url else spec.default_upstream_url
     if not default_url:
         raise ConfigurationError(f"{spec.label} 必须填写上游 Base URL")

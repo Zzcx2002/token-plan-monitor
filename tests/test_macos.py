@@ -1,5 +1,7 @@
 import subprocess
 import sys
+import threading
+import time
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -224,7 +226,7 @@ def test_wake_refresh_only_when_due_and_coalesces(tmp_path):
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS flock")
 def test_lock_survives_duplicate_release_and_recovers_after_crash(tmp_path):
     from token_plan_monitor.core.instance import SingleInstance
-    code = "from pathlib import Path; from token_plan_monitor.core.instance import SingleInstance; import sys, time; lock=SingleInstance('crash',lock_dir=Path(sys.argv[1])); assert lock.acquire(); print('ready',flush=True); time.sleep(30)"
+    code = "from pathlib import Path; from token_plan_monitor.core.instance import SingleInstance; import sys, threading; lock=SingleInstance('crash',lock_dir=Path(sys.argv[1])); assert lock.acquire(); print('ready',flush=True); threading.Event().wait(30)"
     child = subprocess.Popen([sys.executable, "-c", code, str(tmp_path)], stdout=subprocess.PIPE, text=True)
     try:
         assert child.stdout.readline().strip() == "ready"
@@ -1578,11 +1580,10 @@ def test_macos_multi_plan_ui_switching_menu_card_details_history_settings(fake_c
     ui._account_query = None
     ui.set_account_editable(True)
     ui.plan_test_account_action()
-    import time
-    for _ in range(50):
-        if not ui._plan_test_events.empty():
-            break
-        time.sleep(0.01)
+    deadline = time.monotonic() + 2.0
+    waiter = threading.Event()
+    while time.monotonic() < deadline and ui._plan_test_events.empty():
+        waiter.wait(0.01)
     ui.drain_plan_test()
     assert "连接成功" in ui.setting_error.stringValue()
 

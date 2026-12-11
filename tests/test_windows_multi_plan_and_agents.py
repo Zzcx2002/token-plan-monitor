@@ -14,16 +14,16 @@ if sys.platform != "win32":
     pytest.skip("Windows Tk GUI", allow_module_level=True)
 pytest.importorskip("pystray")
 
-from token_plan_monitor.agent.activity import (
+from token_plan_monitor.agent.activity import (  # noqa: E402
     AgentActivitySnapshot,
     AgentNotificationEvent,
     AgentPreferences,
     AgentSession,
 )
-from token_plan_monitor.core.alerts import AlertEvent
-from token_plan_monitor.core.appearance import DARK, LIGHT, AppearancePreferences
-from token_plan_monitor.core.history import HistoryEntry
-from token_plan_monitor.core.models import (
+from token_plan_monitor.core.alerts import AlertEvent  # noqa: E402
+from token_plan_monitor.core.appearance import DARK, LIGHT, AppearancePreferences  # noqa: E402
+from token_plan_monitor.core.history import HistoryEntry  # noqa: E402
+from token_plan_monitor.core.models import (  # noqa: E402
     Credentials,
     MonitorViewState,
     QueryError,
@@ -32,20 +32,20 @@ from token_plan_monitor.core.models import (
     UsageSnapshot,
     WidgetPreferences,
 )
-from token_plan_monitor.core.plan_profiles import MultiPlanViewState, PlanAccountConfig
-from token_plan_monitor.core.presentation import quota_display
-from token_plan_monitor.core.storage import Storage
-from token_plan_monitor.ui_tk.card_hover import CardHoverPreview, build_menu_summary_header
-from token_plan_monitor.ui_tk.desktop_widget import DesktopWidget
-from token_plan_monitor.ui_tk.history_view import HistoryWindow
-from token_plan_monitor.ui_tk.popup_agents import (
+from token_plan_monitor.core.plan_profiles import MultiPlanViewState, PlanAccountConfig  # noqa: E402
+from token_plan_monitor.core.presentation import quota_display  # noqa: E402
+from token_plan_monitor.core.storage import Storage  # noqa: E402
+from token_plan_monitor.ui_tk.card_hover import CardHoverPreview, build_menu_summary_header  # noqa: E402
+from token_plan_monitor.ui_tk.desktop_widget import DesktopWidget  # noqa: E402
+from token_plan_monitor.ui_tk.history_view import HistoryWindow  # noqa: E402
+from token_plan_monitor.ui_tk.popup_agents import (  # noqa: E402
     _BranchRailCanvas,
     create_agent_panel,
     render_popup_agents,
     tick_popup_agent_clocks,
 )
-from token_plan_monitor.ui_tk.popup_menu import FloatingMenu, MenuAction
-from token_plan_monitor.ui_tk.popup_plans import (
+from token_plan_monitor.ui_tk.popup_menu import FloatingMenu, MenuAction  # noqa: E402
+from token_plan_monitor.ui_tk.popup_plans import (  # noqa: E402
     build_desktop_widget_menu_items,
     build_plan_menu_items,
     disambiguate_titles,
@@ -56,21 +56,21 @@ from token_plan_monitor.ui_tk.popup_plans import (
     set_overview_plan_mode_action,
     sync_history_plan_account_selector,
 )
-from token_plan_monitor.ui_tk.quota_card import QuotaCard
-from token_plan_monitor.ui_tk.quota_card_plans import card_is_refreshing
-from token_plan_monitor.ui_tk.settings_account_page import (
+from token_plan_monitor.ui_tk.quota_card import QuotaCard  # noqa: E402
+from token_plan_monitor.ui_tk.quota_card_plans import card_is_refreshing  # noqa: E402
+from token_plan_monitor.ui_tk.settings_account_page import (  # noqa: E402
     build_account_page,
     delete_selected_account,
     handle_account_provider_change,
     save_account_page,
     update_account_query,
 )
-from token_plan_monitor.ui_tk.settings_account_page import (
+from token_plan_monitor.ui_tk.settings_account_page import (  # noqa: E402
     test_account_connection as run_test_account_connection,
 )
-from token_plan_monitor.ui_tk.settings_view import SettingsDialog
-from token_plan_monitor.ui_tk.ui import MonitorUI
-from token_plan_monitor.ui_tk.ui_tray import TrayController
+from token_plan_monitor.ui_tk.settings_view import SettingsDialog  # noqa: E402
+from token_plan_monitor.ui_tk.ui import MonitorUI  # noqa: E402
+from token_plan_monitor.ui_tk.ui_tray import TrayController  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -401,18 +401,23 @@ def test_tray_agent_disabled_multiline_menu_dedup_and_multi_plan_tooltip(tk_root
     assert "Agent：" in host.icon.title
     assert len(host.icon.title.encode("utf-16-le")) <= 127 * 2
 
-    # Fallback pystray.Menu renders indented subagent line as 2nd agent line
-    menu = ctrl._create_tray_menu()
-    visible_texts = [item.text for item in menu.items if item.visible and item.text]
-    assert any("└─ Explore" in t for t in visible_texts)
+    # Summary header & agent_menu_lines render subagent info, and disabling strips it
+    from token_plan_monitor.agent.presentation import agent_menu_lines
+    from token_plan_monitor.ui_tk.card_hover import build_menu_summary_header
+    assert any("└─ Explore" in line for line in agent_menu_lines(host._agent_snapshot))
+    header = build_menu_summary_header(
+        host._state, host._display, agent_snapshot=ctrl._active_agent_snapshot(), multi_state=host._multi_state,
+    )
+    assert header.agent_line is not None and "Explore" in header.agent_line
 
-    # Disabling agent monitoring strips agent info from tooltip AND fallback menu
+    # Disabling agent monitoring strips agent info from tooltip AND summary header
     host.agent_preferences = AgentPreferences(enabled=False)
     ctrl._update_tray_icon()
     assert "Agent：" not in host.icon.title
-    menu2 = ctrl._create_tray_menu()
-    visible_texts2 = [item.text for item in menu2.items if item.visible and item.text]
-    assert not any("Explore" in t or "Agent：" in t for t in visible_texts2)
+    header2 = build_menu_summary_header(
+        host._state, host._display, agent_snapshot=ctrl._active_agent_snapshot(), multi_state=host._multi_state,
+    )
+    assert header2.agent_line == ""
 
     # Dedup key preserves concurrent main + subagent alerts for same agent_id & category
     ev_main = AgentNotificationEvent(
@@ -1186,10 +1191,16 @@ def test_monitor_ui_unconfigured_active_refresh_startup_theme_mode_and_tray_fall
         app._set_theme(app.theme.name, persist=False)
         assert app.theme_button.mode == app.theme.name
 
-        # Fallback native pystray tray menu includes multi-plan lines when has_multiple
-        menu = app.tray_ctrl._create_tray_menu()
-        visible_texts = [item.text for item in menu.items if item.visible and item.text]
-        assert any("●" in text for text in visible_texts)
+        # Tray plan menu items include multi-plan entries when has_multiple
+        from token_plan_monitor.ui_tk.popup_menu import MenuAction
+        from token_plan_monitor.ui_tk.popup_plans import build_plan_menu_items
+        plan_items = build_plan_menu_items(
+            app.tray_ctrl._current_multi_state(),
+            on_select_plan=None,
+            card_plan_mode="single",
+            on_toggle_card_mode=None,
+        )
+        assert any(isinstance(it, MenuAction) for it in plan_items)
     finally:
         app.shutdown()
 
@@ -1485,8 +1496,6 @@ def test_plan_actions_query_error_card_mode_var_sync_and_primary_menu_action(tk_
     )
     ctrl = TrayController(tray_host)
     assert ctrl._primary_quota_action(mixed_multi) == ("立即刷新", "refresh", True)
-    fallback_menu = ctrl._create_tray_menu()
-    assert any(item.text == "立即刷新" for item in fallback_menu.items if item.visible)
 
     refreshed = []
     widget_stub = SimpleNamespace(

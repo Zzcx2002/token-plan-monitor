@@ -3,14 +3,14 @@ from __future__ import annotations
 
 import hashlib
 import logging
-import shutil
 from collections import defaultdict
+from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from ..core.atomic_io import atomic_write_text
+from ..core.atomic_io import atomic_write_text, backup_corrupt_json
 from ..core.models import CacheError, ConfigurationError
 from .models import (
     ACCOUNT_ID_PATTERN,
@@ -30,25 +30,17 @@ KEYRING_SERVICE = "TokenPlanMonitor"
 
 
 class MeteredStorageMixin:
-    def _backup_corrupt_metered_json(self) -> None:
-        try:
-            if self.metered_path.is_file():
-                backup = self.metered_path.with_suffix(".json.bak")
-                shutil.copy2(self.metered_path, backup)
-        except OSError:
-            logger.warning("Could not back up corrupt %s", self.metered_path.name)
-
     def load_metered_preferences(self) -> MeteredPreferences:
         with self._lock_for("metered"):
             try:
                 value = self._read_json(self.metered_path)
             except CacheError as exc:
                 logger.warning("Could not read metered preferences (%s); backing up", exc.message)
-                self._backup_corrupt_metered_json()
+                backup_corrupt_json(self.metered_path)
                 return MeteredPreferences()
             if value is None:
                 if self.metered_path.is_file():
-                    self._backup_corrupt_metered_json()
+                    backup_corrupt_json(self.metered_path)
                 return MeteredPreferences()
             try:
                 if value.get("schema_version") != METERED_SCHEMA_VERSION:
@@ -56,7 +48,7 @@ class MeteredStorageMixin:
                 return MeteredPreferences.from_dict(value)
             except (ConfigurationError, KeyError, TypeError, ValueError) as exc:
                 logger.warning("Could not load metered preferences (%s); backing up and using defaults", exc)
-                self._backup_corrupt_metered_json()
+                backup_corrupt_json(self.metered_path)
                 return MeteredPreferences()
 
     def save_metered_preferences(self, preferences: MeteredPreferences) -> None:
@@ -102,38 +94,58 @@ class MeteredStorageMixin:
         return self.metered_dir / "bills"
 
     def append_metered_event(self, event: MeteredLedgerEvent) -> None:
-        account_id = self._safe_account_id(event.account_id)
-        month_tag = event.timestamp.astimezone(UTC).strftime("%Y-%m")
-        path = self._metered_events_dir() / f"{account_id}.{month_tag}.jsonl"
+        self.append_metered_events_batch((event,))
+
+    def append_metered_events_batch(self, events: Iterable[MeteredLedgerEvent]) -> None:
+        by_path: dict[Path, list[str]] = {}
+        events_dir = self._metered_events_dir()
+        for event in events:
+            account_id = self._safe_account_id(event.account_id)
+            month_tag = event.timestamp.astimezone(UTC).strftime("%Y-%m")
+            path = events_dir / f"{account_id}.{month_tag}.jsonl"
+            by_path.setdefault(path, []).append(event.to_line())
+        if not by_path:
+            return
         with self._lock_for("metered"):
-            try:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                with path.open("a", encoding="utf-8", newline="\n") as handle:
-                    handle.write(event.to_line() + "\n")
-                    handle.flush()
-            except OSError as exc:
-                raise CacheError(f"无法写入按量计量事件：{path.name}") from exc
-            count = self._metered_append_counts.get(path, 0) + 1
-            self._metered_append_counts[path] = count
-            need_prune = count >= 200
-            current_size = 0
-            if not need_prune:
+            for path, lines in by_path.items():
                 try:
-                    current_size = path.stat().st_size
-                    last_size = self._metered_last_prune_size.get(path, 0)
-                    need_prune = (
-                        current_size >= 4 * 1024 * 1024
-                        and (current_size - last_size) >= 2 * 1024 * 1024
-                    )
-                except OSError:
-                    need_prune = False
-            if need_prune:
-                self._metered_append_counts[path] = 0
-                self._prune_metered_events_if_needed(path, datetime.now(UTC))
-                try:
-                    self._metered_last_prune_size[path] = path.stat().st_size
-                except OSError:
-                    self._metered_last_prune_size[path] = current_size
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    with path.open("a", encoding="utf-8", newline="\n") as handle:
+                        handle.write("\n".join(lines) + "\n")
+                        handle.flush()
+                except OSError as exc:
+                    raise CacheError(f"无法写入按量计量事件：{path.name}") from exc
+                self._metered_append_counts[path] = (
+                    self._metered_append_counts.get(path, 0) + len(lines)
+                )
+
+    def maintain_metered_events(self, now: datetime) -> None:
+        events_dir = self._metered_events_dir()
+        with self._lock_for("metered"):
+            if not events_dir.is_dir():
+                return
+            self._prune_expired_event_files(events_dir, now)
+            for path in list(self._metered_append_counts):
+                count = self._metered_append_counts.get(path, 0)
+                need_prune = count >= 200
+                current_size = 0
+                if not need_prune:
+                    try:
+                        current_size = path.stat().st_size
+                        last_size = self._metered_last_prune_size.get(path, 0)
+                        need_prune = (
+                            current_size >= 4 * 1024 * 1024
+                            and (current_size - last_size) >= 2 * 1024 * 1024
+                        )
+                    except OSError:
+                        need_prune = False
+                if need_prune:
+                    self._metered_append_counts[path] = 0
+                    self._prune_metered_events_if_needed(path, now)
+                    try:
+                        self._metered_last_prune_size[path] = path.stat().st_size
+                    except OSError:
+                        self._metered_last_prune_size[path] = current_size
 
     def prune_expired_metered_events(self, now: datetime) -> None:
         events_dir = self._metered_events_dir()
@@ -179,7 +191,7 @@ class MeteredStorageMixin:
                 existing_rollups.append(ev)
                 continue
             prev = deduped_raw.get(ev.event_id)
-            if prev is None or _event_rank(ev) > _event_rank(prev):
+            if prev is None or event_rank(ev) > event_rank(prev):
                 deduped_raw[ev.event_id] = ev
         raw_events = list(deduped_raw.values())
         removed_or_deduped = (len(valid) < len(lines)) or (
@@ -362,7 +374,7 @@ class MeteredStorageMixin:
                 raise ConfigurationError(f"无法保存到{self.credential_store_name}") from exc
 
 
-def _event_rank(ev: MeteredLedgerEvent) -> tuple[int, int, int]:
+def event_rank(ev: MeteredLedgerEvent) -> tuple[int, int, int]:
     return (1 if ev.source == "local_proxy" else 0, ev.usage.output_tokens, ev.usage.total_tokens)
 
 

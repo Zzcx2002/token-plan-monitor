@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from collections import defaultdict
 from collections.abc import Callable, Iterable
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -60,6 +61,9 @@ def compute_rebuilt_state(
     retention_cutoff = now_dt - timedelta(days=METERED_RETENTION_DAYS)
     pruned_events = [e for e in events if e.timestamp >= retention_cutoff]
     deduped = deduplicate_events(pruned_events)
+    events_by_account: dict[str, list[MeteredLedgerEvent]] = defaultdict(list)
+    for ev in deduped:
+        events_by_account[ev.account_id].append(ev)
 
     account_states: list[MeteredAccountState] = []
     all_bills: list[OfficialDailyBill] = []
@@ -71,6 +75,7 @@ def compute_rebuilt_state(
         bal = balances_by_id.get(acct.account_id)
         err_msg, err_cat = errors_by_id.get(acct.account_id, (None, None))
         synced_at = last_sync_by_id.get(acct.account_id)
+        acct_events = events_by_account.get(acct.account_id, ())
 
         if not acct.enabled:
             st = "disabled"
@@ -78,7 +83,7 @@ def compute_rebuilt_state(
             st = "stale" if (bal is not None or bills) else (
                 "unconfigured" if err_cat == "configuration" else "error"
             )
-        elif bal is not None or bills or any(e.account_id == acct.account_id for e in deduped):
+        elif bal is not None or bills or acct_events:
             st = "ok"
         else:
             st = "empty"
@@ -88,7 +93,7 @@ def compute_rebuilt_state(
                 acct,
                 balance=bal,
                 bills=bills,
-                events=deduped,
+                events=acct_events,
                 status=st,
                 last_synced_at=synced_at,
                 error=err_msg,
@@ -107,7 +112,8 @@ def compute_rebuilt_state(
         ):
             if log_id in configured_ids:
                 continue
-            if any(e.account_id == log_id for e in deduped):
+            acct_events = events_by_account.get(log_id, ())
+            if acct_events:
                 synth_cfg = MeteredAccountConfig(
                     account_id=log_id,
                     provider=METERED_PROVIDER_OPENAI_COMPAT,
@@ -119,7 +125,7 @@ def compute_rebuilt_state(
                         synth_cfg,
                         balance=None,
                         bills=(),
-                        events=deduped,
+                        events=acct_events,
                         status="ok",
                         last_synced_at=now_dt,
                         already_deduped=True,
@@ -153,7 +159,6 @@ def compute_rebuilt_state(
         enabled=prefs.alert_enabled,
     )
     return deduped, new_state, alerts, next_armed, next_cd
-
 
 
 def merge_official_bills(

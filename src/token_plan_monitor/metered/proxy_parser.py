@@ -255,13 +255,16 @@ def extract_usage_from_payload(payload: Any) -> tuple[str | None, TokenUsageBrea
         if isinstance(comp_details, dict):
             reasoning = _non_neg(comp_details.get("reasoning_tokens", 0))
 
+        cache_write = _non_neg(usage_obj.get("cache_creation_input_tokens", 0))
+
         return model_str, TokenUsageBreakdown(
             input_tokens=uncached_input,
             output_tokens=completion_tokens,
             cache_read_tokens=cached,
-            cache_write_tokens=0,
+            cache_write_tokens=cache_write,
             reasoning_tokens=reasoning,
             requests=1,
+            reasoning_included_in_output=True,
         )
 
     # OpenAI Responses API & Anthropic style
@@ -278,9 +281,10 @@ def extract_usage_from_payload(payload: Any) -> tuple[str | None, TokenUsageBrea
                 input_tokens=uncached_in,
                 output_tokens=out_tok,
                 cache_read_tokens=cached,
-                cache_write_tokens=0,
+                cache_write_tokens=_non_neg(usage_obj.get("cache_creation_input_tokens", 0)),
                 reasoning_tokens=reasoning,
                 requests=1,
+                reasoning_included_in_output=True,
             )
         return model_str, TokenUsageBreakdown(
             input_tokens=in_tok,
@@ -289,6 +293,7 @@ def extract_usage_from_payload(payload: Any) -> tuple[str | None, TokenUsageBrea
             cache_write_tokens=_non_neg(usage_obj.get("cache_creation_input_tokens", 0)),
             reasoning_tokens=_non_neg(usage_obj.get("thinking_tokens", 0)),
             requests=1,
+            reasoning_included_in_output=False,
         )
 
     return model_str, None
@@ -304,6 +309,7 @@ class _SSEUsageAccumulator:
         self.cache_read_tokens = 0
         self.cache_write_tokens = 0
         self.reasoning_tokens = 0
+        self.reasoning_included_in_output: bool | None = None
         self.has_usage = False
         self._buf = bytearray()
 
@@ -333,6 +339,7 @@ class _SSEUsageAccumulator:
             cache_write_tokens=self.cache_write_tokens,
             reasoning_tokens=self.reasoning_tokens,
             requests=1,
+            reasoning_included_in_output=self.reasoning_included_in_output,
         )
 
     def _process_line(self, raw: bytes) -> None:
@@ -351,6 +358,8 @@ class _SSEUsageAccumulator:
         if usage is None:
             return
         self.has_usage = True
+        if usage.reasoning_included_in_output is not None:
+            self.reasoning_included_in_output = usage.reasoning_included_in_output
         # Anthropic sends input/cache tokens in message_start and final output_tokens in message_delta
         if obj.get("type") == "message_start":
             self.input_tokens = usage.input_tokens

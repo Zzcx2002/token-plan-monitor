@@ -253,7 +253,7 @@ def hover_summary(
     agent_snapshot: AgentActivitySnapshot | None = None,
 ) -> str:
     display = display or quota_display(state)
-    heading = f"{state.provider_label} · {display.status}"
+    heading = f"{card_title(state)} · {display.status}"
     if display.readings:
         detail = " · ".join(
             f"{window_label(row)} 剩余 {row.value}{' ' + row.risk if row.risk else ''}"

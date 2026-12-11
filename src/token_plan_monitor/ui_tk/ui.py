@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import gc
 import logging
 import queue
 import threading
@@ -24,7 +23,6 @@ from ..core.appearance import (
 from ..core.model_catalog import fetch_model_ids
 from ..core.models import APP_DISPLAY_TITLE, MonitorViewState
 from ..core.monitor import UsageMonitor
-from ..core.paths import resource_path
 from ..core.plan_profiles import MultiPlanViewState
 from ..core.presentation import quota_display
 from ..core.storage import Storage
@@ -45,17 +43,15 @@ from .popup_plans import (
     wrap_multi_state,
 )
 from .settings_view import SettingsDialog
-from .ui_lifecycle import open_history_window, open_settings_dialog, shutdown_monitor_ui
 from .tk_containers import ScrollableBody
 from .tk_surfaces import cached_font_families
 from .tk_widgets import RoundedPanel
 from .ui_claude import ClaudeUiController
+from .ui_lifecycle import open_history_window, open_settings_dialog, shutdown_monitor_ui
 from .ui_popup import PopupController
 from .ui_theme import ThemeController
 from .ui_tray import TrayController
 from .win32_display import dpi_scale
-
-APP_ICON_PATH = resource_path("assets", "app.ico")
 
 logger = logging.getLogger(__name__)
 
@@ -69,8 +65,10 @@ class MonitorUI:
         agent_monitor: AgentActivityMonitor | None = None,
         metered_monitor: MeteredMonitor | None = None,
         runtime: AppRuntime | None = None,
+        instance: Any = None,
     ):
         self._events: queue.Queue[tuple[str, Any]] = queue.Queue()
+        self._instance = instance
         self._closing = False
         self.theme_ctrl, self.popup_ctrl = ThemeController(self), PopupController(self)
         self.claude_ctrl, self.tray_ctrl = ClaudeUiController(self), TrayController(self)
@@ -119,6 +117,8 @@ class MonitorUI:
         self._menu_key: tuple[Any, ...] | None = None
         self._last_rendered_multi_sig: tuple[Any, ...] | None = None
         self._popup_positioned = False
+        self._popup_dirty = False
+        self._defer_hidden_popup = False
         appearance = storage.load_appearance()
         self.theme_mode = appearance.theme
         self.quota_style = appearance.quota_style
@@ -251,6 +251,16 @@ class MonitorUI:
                 self.open_settings()
 
     def _should_auto_open_settings_on_startup(self) -> bool:
+        storage = getattr(self, "storage", None)
+        widget_prefs = getattr(getattr(self, "widget", None), "preferences", None)
+        if widget_prefs is None and storage is not None:
+            widget_prefs = storage.load_widget_preferences()
+        if widget_prefs is not None and widget_prefs.onboarding_dismissed:
+            return False
+        agent_prefs = getattr(self, "agent_preferences", None)
+        agents_path = getattr(storage, "agents_path", None) if storage is not None else None
+        if agents_path is not None and agents_path.exists() and agent_prefs is not None and agent_prefs.enabled:
+            return False
         items = self._multi_state.items if self._multi_state is not None else ()
         all_plans_unconfigured = (
             all(item.status == "unconfigured" for item in items)
@@ -258,6 +268,15 @@ class MonitorUI:
             else self._state.status == "unconfigured"
         )
         return all_plans_unconfigured and not self._metered_state.accounts
+
+    def dismiss_onboarding(self) -> None:
+        widget = getattr(self, "widget", None)
+        prefs = getattr(widget, "preferences", None) or self.storage.load_widget_preferences()
+        if not prefs.onboarding_dismissed:
+            updated = replace(prefs, onboarding_dismissed=True)
+            if widget is not None:
+                widget.preferences = updated
+            self.storage.save_widget_preferences(updated)
 
     def _create_agent_island(self) -> None:
         self.agent_island = AgentIslandWindow(
@@ -337,31 +356,35 @@ class MonitorUI:
                     commands.append((command, payload))
                 else:
                     commands.append((command, payload))
-            if latest_multi is not None:
-                try:
-                    if self._multi_state_render_sig(latest_multi) != self._last_rendered_multi_sig:
-                        self._render_multi_state(latest_multi)
-                    if self._settings_dialog is not None:
-                        self._settings_dialog.update_account_query(latest_multi)
-                except Exception:
-                    logger.exception("Failed to render latest multi-plan state")
-            elif latest_state is not None:
-                try:
-                    self._render_state(latest_state)
-                    if self._settings_dialog is not None:
-                        self._settings_dialog.update_account_query(latest_state)
-                except Exception:
-                    logger.exception("Failed to render latest monitor state")
-            if latest_agent is not None:
-                try:
-                    self._render_agents(latest_agent)
-                except Exception:
-                    logger.exception("Failed to render latest agent activity")
-            if latest_metered is not None:
-                try:
-                    self._render_metered(latest_metered)
-                except Exception:
-                    logger.exception("Failed to render latest metered state")
+            self._defer_hidden_popup = True
+            try:
+                if latest_multi is not None:
+                    try:
+                        if self._multi_state_render_sig(latest_multi) != self._last_rendered_multi_sig:
+                            self._render_multi_state(latest_multi)
+                        if self._settings_dialog is not None:
+                            self._settings_dialog.update_account_query(latest_multi)
+                    except Exception:
+                        logger.exception("Failed to render latest multi-plan state")
+                elif latest_state is not None:
+                    try:
+                        self._render_state(latest_state)
+                        if self._settings_dialog is not None:
+                            self._settings_dialog.update_account_query(latest_state)
+                    except Exception:
+                        logger.exception("Failed to render latest monitor state")
+                if latest_agent is not None:
+                    try:
+                        self._render_agents(latest_agent)
+                    except Exception:
+                        logger.exception("Failed to render latest agent activity")
+                if latest_metered is not None:
+                    try:
+                        self._render_metered(latest_metered)
+                    except Exception:
+                        logger.exception("Failed to render latest metered state")
+            finally:
+                self._defer_hidden_popup = False
             for command, payload in commands:
                 try:
                     if command == "show":
@@ -416,10 +439,17 @@ class MonitorUI:
                             self._multi_displays = multi_displays
                             multi_changed = True
                     if display != self._display or multi_changed:
-                        self._render_state(self._state, multi_state=multi)
+                        self._defer_hidden_popup = True
+                        try:
+                            self._render_state(self._state, multi_state=multi)
+                        finally:
+                            self._defer_hidden_popup = False
                     if getattr(self, "agent_island", None) is not None:
                         self.agent_island.tick_clock(now)
-                    tick_popup_agent_clocks(self, now)
+                    if self._popup_overview_visible():
+                        tick_popup_agent_clocks(self, now)
+                    elif getattr(self, "_agent_snapshot", None) and getattr(self._agent_snapshot, "sessions", ()):
+                        self._popup_dirty = True
             except Exception:
                 logger.exception("Failed to refresh display clock")
             try:
@@ -432,8 +462,57 @@ class MonitorUI:
                 except Exception:
                     logger.exception("Failed to drain metered test updates")
         finally:
+            if getattr(self, "_instance", None) is not None and self._instance.poll_raise_signal():
+                self.show_popup()
             if not self._closing:
                 self._event_poll_after = self.root.after(100, self._process_events)
+
+    def _popup_overview_visible(self) -> bool:
+        popup = getattr(self, "popup", None)
+        if popup is None:
+            return False
+        try:
+            return bool(popup.winfo_exists() and popup.winfo_viewable()) and getattr(self, "_active_view", "overview") == "overview"
+        except tk.TclError:
+            return False
+
+    def _create_popup(self) -> None:
+        self.popup_ctrl._create_popup()
+        if self.popup is not None and self.popup.winfo_exists():
+            self.popup.bind("<Map>", self._on_popup_map, add=True)
+        overview = getattr(self, "_overview_frame", None)
+        if overview is not None and overview.winfo_exists():
+            overview.bind("<Map>", self._on_popup_map, add=True)
+
+    def _on_popup_map(self, _event: tk.Event | None = None) -> None:
+        self._flush_popup_dirty()
+
+    def _flush_popup_dirty(self, *, force: bool = False) -> None:
+        if not getattr(self, "_popup_dirty", False):
+            return
+        if not force and not self._popup_overview_visible():
+            return
+        self._popup_dirty = False
+        self.popup_ctrl._render_popup()
+        self.popup_ctrl._render_popup_agents(force=force)
+
+    def show_popup(self) -> None:
+        self._flush_popup_dirty(force=True)
+        self.popup_ctrl.show_popup()
+        self._flush_popup_dirty(force=True)
+
+    def _render_popup(self) -> None:
+        if getattr(self, "_defer_hidden_popup", False) and not self._popup_overview_visible():
+            self._popup_dirty = True
+            return
+        self._popup_dirty = False
+        self.popup_ctrl._render_popup()
+
+    def _render_popup_agents(self) -> None:
+        if getattr(self, "_defer_hidden_popup", False) and not self._popup_overview_visible():
+            self._popup_dirty = True
+            return
+        self.popup_ctrl._render_popup_agents()
 
     def _request_refresh(self) -> None:
         if callable(getattr(self.monitor, "get_multi_state", None)):

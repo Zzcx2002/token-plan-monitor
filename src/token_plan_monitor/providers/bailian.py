@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import logging
-import math
 import re
 import time
 from collections.abc import Callable
@@ -47,6 +46,11 @@ from .aliyun_signer import (
     sign_request,
 )
 from .http_common import (
+    DEFAULT_TIMEOUT,
+    close_session,
+    is_no_plan_provider_error,
+    is_permission_denied_auth_error,
+    optional_number,
     parse_retry_after,
     query_two_plans,
     request_with_keepalive_retry,
@@ -119,7 +123,7 @@ class BailianClient:
         settings: Settings,
         credentials: Credentials,
         session: Any = None,
-        timeout: float = 15,
+        timeout: float | tuple[float, float] = DEFAULT_TIMEOUT,
         clock: Callable[[], datetime] | None = None,
     ):
         self.settings = settings
@@ -131,12 +135,15 @@ class BailianClient:
         self._token: str | None = None
         self._token_fetched_at: float | None = None
         self._spec_suffix_cache: tuple[str, float] | None = None
+        self._absent_plans: dict[str, float] = {}
+
+    def clear_absent_plan_cache(self) -> None:
+        """Clear TTL negative-cache entries (e.g. on manual refresh)."""
+        self._absent_plans.clear()
 
     def close(self) -> None:
         """Release the HTTP session when the monitor retires this client."""
-        close = getattr(self.session, "close", None)
-        if callable(close):
-            close()
+        close_session(self.session)
 
     def _query_token_plan(self) -> UsageSnapshot | None:
         token_plan = parse_token_plan_windows(
@@ -196,7 +203,9 @@ class BailianClient:
             self._clear_token()
             raise
 
-    def query_all(self, *, plan_scope: str = "all") -> list[UsageSnapshot]:
+    def query_all(self, *, plan_scope: str = "all", force_refresh: bool = False) -> list[UsageSnapshot]:
+        if force_refresh:
+            self.clear_absent_plan_cache()
         try:
             if plan_scope == "token_plan":
                 snap = self._query_token_plan()
@@ -214,13 +223,14 @@ class BailianClient:
             return query_two_plans(
                 self._query_token_plan,
                 self._query_coding_plan,
-                is_no_plan_fn=_is_no_plan_provider_error,
-                is_perm_denied_fn=_is_permission_denied_auth_error,
+                is_no_plan_fn=is_no_plan_provider_error,
+                is_perm_denied_fn=is_permission_denied_auth_error,
                 logger=logger,
                 provider_label="阿里云百炼",
                 plan1_label="Token Plan",
                 plan2_label="Coding Plan",
                 no_plan_message="未找到有效的百炼 Token Plan 或 Coding Plan 订阅",
+                absent_cache=self._absent_plans,
             )
         except AuthenticationError:
             self._clear_token()
@@ -240,7 +250,7 @@ class BailianClient:
         except _TokenExpired:
             pass
         except AuthenticationError as exc:
-            if not _is_permission_denied_auth_error(exc):
+            if not is_permission_denied_auth_error(exc):
                 self._clear_token()
             raise
         # The cached token was rejected. Mint a fresh one and retry exactly once.
@@ -253,7 +263,7 @@ class BailianClient:
                 "阿里云百炼控制台会话无效，请检查 AK/SK 及其权限"
             ) from exc
         except AuthenticationError as exc:
-            if not _is_permission_denied_auth_error(exc):
+            if not is_permission_denied_auth_error(exc):
                 self._clear_token()
             raise
 
@@ -269,16 +279,25 @@ class BailianClient:
         return self._token
 
     def _fetch_token(self) -> str:
-        signed = sign_request(
-            self.credentials.access_key_id,
-            self.credentials.secret_access_key,
-            host=model_studio_host(self.settings.region),
-            path=TOKEN_PATH,
-            action=TOKEN_ACTION,
-            version=TOKEN_API_VERSION,
+        def _build_signed_request() -> tuple[str, str, dict[str, str], bytes]:
+            signed = sign_request(
+                self.credentials.access_key_id,
+                self.credentials.secret_access_key,
+                host=model_studio_host(self.settings.region),
+                path=TOKEN_PATH,
+                action=TOKEN_ACTION,
+                version=TOKEN_API_VERSION,
+            )
+            _reject_unofficial_host(signed.url)
+            headers = {**signed.headers, "Accept": "application/json"}
+            return signed.method, signed.url, headers, signed.body
+
+        response = request_with_keepalive_retry(
+            self.session,
+            request_builder=_build_signed_request,
+            timeout=self.timeout,
+            error_message="无法连接阿里云百炼，请检查网络或代理",
         )
-        headers = {**signed.headers, "Accept": "application/json"}
-        response = self._request(signed.method, signed.url, headers, signed.body)
         retry_after = parse_retry_after(getattr(response, "headers", None))
         body = self._decode_json(response, "阿里云百炼令牌接口")
         if not isinstance(body, dict):
@@ -316,8 +335,13 @@ class BailianClient:
         if not isinstance(envelope, dict):
             raise ParseError("控制台网关响应顶层必须是 JSON 对象")
         node = envelope.get("data")
+        error_node: dict[str, Any] | None = None
         if isinstance(node, dict) and node.get("success") is False:
-            code, message = _gateway_error(node)
+            error_node = node
+        elif envelope.get("success") is False:
+            error_node = envelope
+        if error_node is not None:
+            code, message = _gateway_error(error_node)
             # The console reports an expired session as e.g. Console.NotLogined.
             if response.status_code != 403 and "notlogined" in code.lower():
                 raise _TokenExpired(code)
@@ -420,7 +444,7 @@ def parse_token_plan_windows(payload: Any) -> tuple[QuotaWindow, ...]:
             continue
         count, unit, kind = match.groups()
         if kind == "Percentage":
-            parsed_value: Any = _optional_number(value)
+            parsed_value: Any = optional_number(value)
             if parsed_value is None:
                 continue
         else:
@@ -481,8 +505,8 @@ def parse_coding_plan_windows(instance: Any) -> tuple[QuotaWindow, ...]:
 
     windows: list[QuotaWindow] = []
     for prefix, kind in CODING_PLAN_WINDOWS:
-        used = _optional_number(quota_info.get(f"{prefix}UsedQuota"))
-        total = _optional_number(quota_info.get(f"{prefix}TotalQuota"))
+        used = optional_number(quota_info.get(f"{prefix}UsedQuota"))
+        total = optional_number(quota_info.get(f"{prefix}TotalQuota"))
         # Console rule: a usage rate only exists with a positive total and a
         # used value, so an unlimited/absent window is skipped entirely.
         if used is None or total is None or total <= 0:
@@ -507,24 +531,6 @@ def parse_coding_plan_windows(instance: Any) -> tuple[QuotaWindow, ...]:
 # ----------------------------------------------------------------------
 
 
-def _is_no_plan_provider_error(exc: ProviderError) -> bool:
-    text = exc.message.lower()
-    return any(
-        token in text
-        for token in ("404", "notfound", "not found", "unsupported", "nosubscription", "noactive")
-    )
-
-
-def _is_permission_denied_auth_error(exc: AuthenticationError) -> bool:
-    text = exc.message.lower()
-    if any(tok in text for tok in ("signature", "invalidaccesskey", "credential", "expiredtoken", "invalidtoken")):
-        return False
-    return any(
-        tok in text
-        for tok in ("accessdenied", "access denied", "unauthorizedoperation", "forbidden", "nopermission", "permission")
-    )
-
-
 def _coding_plan_request() -> dict[str, Any]:
     return {
         "queryCodingPlanInstanceInfoRequest": {
@@ -542,8 +548,8 @@ def _reject_unofficial_host(url: str) -> None:
 
 
 def _gateway_error(node: dict[str, Any]) -> tuple[str, str]:
-    code = node.get("errorCode")
-    message = node.get("errorMsg")
+    code = node.get("errorCode") or node.get("code") or node.get("Code")
+    message = node.get("errorMsg") or node.get("message") or node.get("Message")
     return (
         code if isinstance(code, str) else json.dumps(code, ensure_ascii=False) if code else "",
         message if isinstance(message, str) else "",
@@ -583,18 +589,5 @@ def _raise_for_http_status(
             f"{what}暂时不可用（HTTP {status}）", retry_after=retry_after
         )
     raise ProviderError(f"{what}请求失败（HTTP {status}）")
-
-
-def _optional_number(value: Any) -> float | None:
-    """Accept only finite numbers; anything else counts as absent."""
-    if isinstance(value, str):
-        try:
-            value = float(value.strip())
-        except ValueError:
-            return None
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    number = float(value)
-    return number if math.isfinite(number) else None
 
 

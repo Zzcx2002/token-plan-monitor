@@ -15,7 +15,7 @@ from ..core.history_chart import RANGE_KEYS
 from ..core.model_catalog import fetch_model_ids
 from ..core.models import CARD_MIN_WIDTH, DEFAULT_PROVIDER, MonitorViewState, QueryError
 from ..core.plan_presentation import aggregate_tray_tone, multi_plan_hover_summary
-from ..core.plan_profiles import OVERVIEW_MODES, MultiPlanViewState, wrap_multi_state
+from ..core.plan_profiles import OVERVIEW_MODES, MultiPlanViewState, next_plan_target_id, wrap_multi_state
 from ..core.presentation import hover_summary, quota_display
 from ..metered.models import MeteredViewState
 from ..metered.presentation import metered_hover_line
@@ -51,9 +51,12 @@ from .widgets import (
     status_presentation,
 )
 from .window_views import (
+    build_macos_main_menu,
     cleanup_macos_windows_and_observers,
+    handle_macos_extra_command,
     load_persisted_window_size,
     persist_window_geometry,
+    register_raise_observer,
 )
 
 __all__ = [
@@ -65,7 +68,8 @@ __all__ = [
 
 
 class MonitorUI:
-    def __init__(self, monitor, storage, *, agent_monitor=None, metered_monitor=None, runtime=None):
+    def __init__(self, monitor, storage, *, agent_monitor=None, metered_monitor=None, runtime=None, instance=None):
+        self._instance = instance
         self.app = A.NSApplication.sharedApplication()
         self.app.setActivationPolicy_(A.NSApplicationActivationPolicyAccessory)
         self.actions = Actions.alloc().init()
@@ -98,8 +102,8 @@ class MonitorUI:
         )
 
         self.notifier = MacNotifier(
-            on_click=self.show_details,
-            on_status_change=self.refresh_alert_status,
+            on_click=lambda: None if self.closed else self.show_details(),
+            on_status_change=lambda status: None if self.closed else self.refresh_alert_status(status),
         )
         self.runtime = runtime if runtime is not None else AppRuntime(
             storage,
@@ -274,17 +278,8 @@ class MonitorUI:
             self.shutdown()
 
     def setup(self):
-        # An accessory app still needs a main menu for native text editing shortcuts.
-        main = A.NSMenu.alloc().init()
-        edit_item = A.NSMenuItem.alloc().initWithTitle_action_keyEquivalent_("编辑", None, "")
-        edit = A.NSMenu.alloc().initWithTitle_("编辑")
-        for title, selector, key in (("撤销", "undo:", "z"), ("剪切", "cut:", "x"),
-                                      ("复制", "copy:", "c"), ("粘贴", "paste:", "v"),
-                                      ("全选", "selectAll:", "a")):
-            edit.addItemWithTitle_action_keyEquivalent_(title, selector, key)
-        edit_item.setSubmenu_(edit)
-        main.addItem_(edit_item)
-        self.app.setMainMenu_(main)
+        build_macos_main_menu(self)
+        register_raise_observer(self)
         self.status_item = A.NSStatusBar.systemStatusBar().statusItemWithLength_(A.NSVariableStatusItemLength)
         status_button = self.status_item.button()
         status_button.setTarget_(self.actions)
@@ -322,10 +317,24 @@ class MonitorUI:
         if not items or not any(item.status != "empty" for item in items):
             return
         self._first_run_checked = True
+        storage = getattr(self, "storage", None)
+        prefs = getattr(self, "preferences", None) or (storage.load_widget_preferences() if storage is not None else None)
+        if prefs is not None and prefs.onboarding_dismissed:
+            return
+        agents_path = getattr(storage, "agents_path", None) if storage is not None else None
+        if agents_path is not None and agents_path.exists() and self.agent_preferences.enabled:
+            return
         all_plans_unconfigured = all(item.status == "unconfigured" for item in items)
         has_metered = bool(getattr(self.metered_state, "accounts", ()))
         if all_plans_unconfigured and not has_metered:
             self.open_settings()
+
+    def dismiss_onboarding(self):
+        prefs = getattr(self, "preferences", None) or self.storage.load_widget_preferences()
+        if not prefs.onboarding_dismissed:
+            updated = replace(prefs, onboarding_dismissed=True)
+            self.preferences = updated
+            self.storage.save_widget_preferences(updated)
 
     def window(self, title, width, height, *, window_type=A.NSWindow, persist_key=None):
         min_w = float(width)
@@ -368,6 +377,10 @@ class MonitorUI:
         return build_status_menu(self, include_details=include_details)
 
     def command(self, command):
+        if command in ("save", "cancel"):
+            self.dismiss_onboarding()
+        if handle_macos_extra_command(self, command):
+            return
         if command == "settings-page":
             self.show_settings_page(SETTINGS_PAGES[self.settings_tabs.selectedSegment()])
         elif command == "history-range":
@@ -425,13 +438,9 @@ class MonitorUI:
         self.render(replace(self.multi_state, active_target_id=target_id))
 
     def cycle_plan_target(self, delta: int):
-        items = self.multi_state.items
-        if len(items) <= 1:
-            return
-        active_id = self.state.target_id or self.multi_state.active_target_id
-        idx = next((i for i, item in enumerate(items) if item.target_id == active_id), 0)
-        next_idx = (idx + (1 if delta >= 0 else -1)) % len(items)
-        self.select_plan_target(items[next_idx].target_id)
+        next_id = next_plan_target_id(self.multi_state, delta)
+        if next_id:
+            self.select_plan_target(next_id)
 
     def set_overview_plan_mode(self, mode: str):
         if mode not in OVERVIEW_MODES:
@@ -677,4 +686,6 @@ class MonitorUI:
                 self.metered_monitor.on_state = None
                 self.metered_monitor.on_alert = None
                 self.metered_monitor.stop()
+        if hasattr(self, "notifier") and self.notifier is not None:
+            self.notifier.close()
         cleanup_macos_windows_and_observers(self)

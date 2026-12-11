@@ -169,7 +169,14 @@ class PlanAccountConfig:
         account_id = validate_account_id(value.get("account_id"))
         default_region = _PROVIDER_DEFAULT_REGIONS[provider]
         region_raw = value.get("region", default_region)
-        region = _validate_profile_region(provider, region_raw)
+        try:
+            region = _validate_profile_region(provider, region_raw)
+        except ValueError as exc:
+            logger.warning(
+                "Invalid region %r for plan account %s (%s): %s; falling back to %s",
+                region_raw, account_id, provider, exc, default_region,
+            )
+            region = default_region
         label_raw = value.get("label", "")
         label = label_raw if isinstance(label_raw, str) else ""
         enabled_raw = value.get("enabled", True)

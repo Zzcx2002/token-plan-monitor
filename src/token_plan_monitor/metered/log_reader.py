@@ -13,13 +13,20 @@ import hashlib
 import json
 import logging
 import os
+import time
+from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from ..core.agent_log_common import default_agent_log_roots, safe_walk_jsonl
+from ..core.agent_log_common import (
+    codex_date_prefixes,
+    default_agent_log_roots,
+    is_unsafe_path,
+    safe_walk_jsonl,
+)
 from ..core.atomic_io import atomic_write_json
 from ..core.models import datetime_from_iso
 from .models import (
@@ -43,6 +50,8 @@ LOCAL_LOG_ACCOUNT_IDS = frozenset((
 MAX_FILES_PER_ROOT = 200
 MAX_READ_BYTES_PER_FILE = 1024 * 1024
 MAX_PERSISTED_CURSORS = 1000
+_DIR_CACHE_TTL_SECONDS = 15.0
+_FULL_CODEX_SCAN_SECONDS = 60.0
 
 
 @dataclass
@@ -71,8 +80,17 @@ class MeteredLogReader:
         self.antigravity_root = antigravity_root or default_antigravity
         self._pricing_overrides = pricing_overrides or (lambda: ())
         self._cursor_path = cursor_path
-        self._cursors: dict[Path, _FileCursor] = {}
+        self._cursors: OrderedDict[Path, _FileCursor] = OrderedDict()
+        self._dir_cache: dict[tuple[str, Path], tuple[int, float, list[Path]]] = {}
+        self._last_codex_full_scan: float = -1.0
         self._load_cursors()
+
+    def _set_cursor(self, path: Path, cursor: _FileCursor) -> None:
+        if path in self._cursors:
+            self._cursors.move_to_end(path)
+        self._cursors[path] = cursor
+        while len(self._cursors) > MAX_PERSISTED_CURSORS:
+            self._cursors.popitem(last=False)
 
     def _load_cursors(self) -> None:
         if self._cursor_path is None:
@@ -97,14 +115,17 @@ class MeteredLogReader:
             ):
                 last_model = info.get("last_model")
                 last_total = info.get("last_total_tokens")
-                self._cursors[Path(raw_path)] = _FileCursor(
-                    mtime_ns=mtime_ns,
-                    offset=offset,
-                    last_model=last_model if isinstance(last_model, str) else "",
-                    last_total_tokens=(
-                        last_total
-                        if isinstance(last_total, int) and not isinstance(last_total, bool)
-                        else -1
+                self._set_cursor(
+                    Path(raw_path),
+                    _FileCursor(
+                        mtime_ns=mtime_ns,
+                        offset=offset,
+                        last_model=last_model if isinstance(last_model, str) else "",
+                        last_total_tokens=(
+                            last_total
+                            if isinstance(last_total, int) and not isinstance(last_total, bool)
+                            else -1
+                        ),
                     ),
                 )
 
@@ -169,19 +190,38 @@ class MeteredLogReader:
     ) -> tuple[list[MeteredLedgerEvent], bool]:
         """Scan only ``<conv_id>/.system_generated/logs/transcript.jsonl`` (never transcript_full.jsonl)."""
         try:
-            if not root.is_dir():
+            if not root.is_dir() or is_unsafe_path(root):
                 return [], False
+            root_st = root.stat()
+            now_mono = time.monotonic()
+            cached = self._dir_cache.get(("antigravity", root))
             stat_pairs: list[tuple[Path, os.stat_result]] = []
-            for entry in root.iterdir():
-                try:
-                    if entry.is_symlink() or not entry.is_dir():
+            if (
+                cached is not None
+                and cached[0] == root_st.st_mtime_ns
+                and (now_mono - cached[1]) < _DIR_CACHE_TTL_SECONDS
+            ):
+                for transcript in cached[2]:
+                    try:
+                        if is_unsafe_path(transcript) or not transcript.is_file():
+                            continue
+                        stat_pairs.append((transcript, transcript.stat()))
+                    except OSError:
                         continue
-                    transcript = entry / ".system_generated" / "logs" / "transcript.jsonl"
-                    if transcript.is_symlink() or not transcript.is_file():
+            else:
+                cached_paths: list[Path] = []
+                for entry in root.iterdir():
+                    try:
+                        if is_unsafe_path(entry) or not entry.is_dir():
+                            continue
+                        transcript = entry / ".system_generated" / "logs" / "transcript.jsonl"
+                        if is_unsafe_path(transcript) or not transcript.is_file():
+                            continue
+                        cached_paths.append(transcript)
+                        stat_pairs.append((transcript, transcript.stat()))
+                    except OSError:
                         continue
-                    stat_pairs.append((transcript, transcript.stat()))
-                except OSError:
-                    continue
+                self._dir_cache[("antigravity", root)] = (root_st.st_mtime_ns, now_mono, cached_paths)
             stat_pairs.sort(key=lambda pair: pair[1].st_mtime_ns, reverse=True)
             candidates = stat_pairs[:MAX_FILES_PER_ROOT]
         except OSError:
@@ -196,9 +236,40 @@ class MeteredLogReader:
         overrides: tuple[ModelPriceRule, ...],
     ) -> tuple[list[MeteredLedgerEvent], bool]:
         try:
-            if not root.is_dir():
+            if not root.is_dir() or is_unsafe_path(root):
                 return [], False
-            stat_pairs = list(safe_walk_jsonl(root))
+            root_st = root.stat()
+            now_mono = time.monotonic()
+            cached = self._dir_cache.get((kind, root))
+            if (
+                cached is not None
+                and cached[0] == root_st.st_mtime_ns
+                and (now_mono - cached[1]) < _DIR_CACHE_TTL_SECONDS
+            ):
+                stat_pairs = []
+                for fp in cached[2]:
+                    if is_unsafe_path(fp):
+                        continue
+                    try:
+                        stat_pairs.append((fp, fp.stat()))
+                    except OSError:
+                        continue
+            else:
+                prefixes: tuple[str, ...] | None = None
+                if kind == "codex":
+                    if (
+                        self._last_codex_full_scan >= 0.0
+                        and (now_mono - self._last_codex_full_scan) < _FULL_CODEX_SCAN_SECONDS
+                    ):
+                        prefixes = codex_date_prefixes(datetime.now(UTC))
+                    else:
+                        self._last_codex_full_scan = now_mono
+                stat_pairs = list(safe_walk_jsonl(root, allowed_date_prefixes=prefixes))
+                self._dir_cache[(kind, root)] = (
+                    root_st.st_mtime_ns,
+                    now_mono,
+                    [fp for fp, _ in stat_pairs],
+                )
             stat_pairs.sort(key=lambda pair: pair[1].st_mtime_ns, reverse=True)
             candidates = stat_pairs[:MAX_FILES_PER_ROOT]
         except OSError:
@@ -250,11 +321,14 @@ class MeteredLogReader:
                             MAX_READ_BYTES_PER_FILE,
                             path.name,
                         )
-                        self._cursors[path] = _FileCursor(
-                            mtime_ns=st.st_mtime_ns,
-                            offset=skipped_to,
-                            last_model=last_model,
-                            last_total_tokens=last_total,
+                        self._set_cursor(
+                            path,
+                            _FileCursor(
+                                mtime_ns=st.st_mtime_ns,
+                                offset=skipped_to,
+                                last_model=last_model,
+                                last_total_tokens=last_total,
+                            ),
                         )
                         dirty = True
                         continue
@@ -301,11 +375,14 @@ class MeteredLogReader:
                     if ev is not None:
                         events.append(ev)
                 line_offset += line_len
-            self._cursors[path] = _FileCursor(
-                mtime_ns=st.st_mtime_ns,
-                offset=min(consumed_offset, new_offset),
-                last_model=last_model,
-                last_total_tokens=last_total,
+            self._set_cursor(
+                path,
+                _FileCursor(
+                    mtime_ns=st.st_mtime_ns,
+                    offset=min(consumed_offset, new_offset),
+                    last_model=last_model,
+                    last_total_tokens=last_total,
+                ),
             )
             dirty = True
         return events, dirty
@@ -349,6 +426,7 @@ def _parse_claude_line(
         cache_read_tokens=cache_read,
         cache_write_tokens=cache_write,
         requests=1,
+        reasoning_included_in_output=False,
     )
     est = estimate_cost(
         METERED_PROVIDER_OPENAI_COMPAT,
@@ -428,6 +506,10 @@ def _parse_codex_line_with_state(
 
     in_tok = _non_neg(usage_obj.get("input_tokens", usage_obj.get("prompt_tokens", 0)))
     cached = _non_neg(usage_obj.get("cached_input_tokens", usage_obj.get("cache_read_input_tokens", 0)))
+    for details_key in ("input_tokens_details", "prompt_tokens_details"):
+        details = usage_obj.get(details_key)
+        if isinstance(details, dict):
+            cached = max(cached, _non_neg(details.get("cached_tokens", 0)))
     if cached > 0 and cached <= in_tok:
         in_tok -= cached
     out_tok = _non_neg(usage_obj.get("output_tokens", usage_obj.get("completion_tokens", 0)))
@@ -450,6 +532,7 @@ def _parse_codex_line_with_state(
         cache_read_tokens=cached,
         reasoning_tokens=reasoning,
         requests=1,
+        reasoning_included_in_output=True,
     )
     est = estimate_cost(
         METERED_PROVIDER_OPENAI_COMPAT,
@@ -529,6 +612,7 @@ def _parse_antigravity_line(
         output_tokens=out_tok,
         cache_read_tokens=cache_read,
         requests=1,
+        reasoning_included_in_output=False,
     )
     est = estimate_cost(
         METERED_PROVIDER_OPENAI_COMPAT,

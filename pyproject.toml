@@ -44,6 +44,7 @@ testpaths = ["tests"]
 addopts = "-ra --basetemp=.pytest-tmp"
 markers = [
     "live: opt-in tests that call the real Volcengine OpenAPI",
+    "real_keyring: opt-in tests that bypass the in-memory keyring mock",
 ]
 
 [tool.ruff]
@@ -54,3 +55,16 @@ src = ["src", "tests"]
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
 ignore = ["E501", "B905"]
+
+[tool.mypy]
+python_version = "3.11"
+files = [
+    "src/token_plan_monitor/core",
+    "src/token_plan_monitor/providers",
+    "src/token_plan_monitor/agent",
+    "src/token_plan_monitor/metered",
+    "src/token_plan_monitor/runtime.py",
+]
+ignore_missing_imports = true
+warn_unused_ignores = true
+check_untyped_defs = true

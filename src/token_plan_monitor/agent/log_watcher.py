@@ -35,12 +35,17 @@ from .log_parsers import (
 )
 from .log_scanner import (
     AntigravityDirCache,
+    _aligned_tail_offset,
+    _decode_jsonl_bytes,
     _read_head_dicts,  # noqa: F401
     _read_raw_tail_bytes,
     _read_tail_dicts,
+    _tail_newline_offset,
+    clear_log_scanner_caches,
     codex_date_prefixes,
     iter_recent_jsonl,
     read_head_dicts_checked,
+    read_tail_incremental_bytes,
 )
 from .models import (
     AgentPreferences,
@@ -192,28 +197,51 @@ class AgentLogWatcher:
         self, path: Path, st: os.stat_result
     ) -> tuple[_LogTailState | None, tuple[tuple[int, str], ...], dict[str, str], dict[str, int]]:
         cached = self._agy_invoke_cache.get(path)
-        if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
-            return cached[2], cached[3], cached[4], cached[5]
+        if cached is not None:
+            c_mtime_ns, c_offset, c_state, c_inv, c_links, c_mentioned = cached
+            if c_mtime_ns == st.st_mtime_ns and c_offset == st.st_size:
+                return c_state, c_inv, c_links, c_mentioned
+            if (
+                st.st_size > c_offset
+                and st.st_mtime_ns >= c_mtime_ns
+                and (st.st_size - c_offset) < self.TAIL_READ_BYTES
+            ):
+                chunk, new_offset = read_tail_incremental_bytes(
+                    path, c_offset, self.TAIL_READ_BYTES
+                )
+                if chunk:
+                    records, new_inv, new_links, new_mentioned = parse_antigravity_tail(
+                        chunk, skip_first_partial=False
+                    )
+                    new_state = _classify_antigravity_tail(records)
+                    final_state = new_state if new_state is not None else c_state
+                    merged_inv = (c_inv + new_inv)[-64:]
+                    merged_links = {**c_links, **new_links} if new_links else c_links
+                    merged_mentioned = {**c_mentioned, **new_mentioned} if new_mentioned else c_mentioned
+                    self._agy_invoke_cache[path] = (
+                        st.st_mtime_ns, new_offset, final_state, merged_inv, merged_links, merged_mentioned
+                    )
+                    return final_state, merged_inv, merged_links, merged_mentioned
+                self._agy_invoke_cache[path] = (
+                    st.st_mtime_ns, c_offset, c_state, c_inv, c_links, c_mentioned
+                )
+                return c_state, c_inv, c_links, c_mentioned
         raw_tail = _read_raw_tail_bytes(path, self.TAIL_READ_BYTES)
-        skip_first = st.st_size > self.TAIL_READ_BYTES
         records, inv_tuple, explicit_links, mentioned_convs = parse_antigravity_tail(
-            raw_tail, skip_first_partial=skip_first
+            raw_tail, skip_first_partial=st.st_size > self.TAIL_READ_BYTES
         )
         state = _classify_antigravity_tail(records)
         if state is None and st.st_size > self.TAIL_READ_BYTES:
             raw_tail = _read_raw_tail_bytes(path, self.TAIL_READ_BYTES * 8)
-            skip_first = st.st_size > self.TAIL_READ_BYTES * 8
             records, inv_tuple, explicit_links, mentioned_convs = parse_antigravity_tail(
-                raw_tail, skip_first_partial=skip_first
+                raw_tail, skip_first_partial=st.st_size > self.TAIL_READ_BYTES * 8
             )
             state = _classify_antigravity_tail(records)
+        if state is None and cached is not None and cached[2] is not None:
+            state = cached[2]
         self._agy_invoke_cache[path] = (
-            st.st_mtime_ns,
-            st.st_size,
-            state,
-            inv_tuple,
-            explicit_links,
-            mentioned_convs,
+            st.st_mtime_ns, _aligned_tail_offset(st.st_size, raw_tail),
+            state, inv_tuple, explicit_links, mentioned_convs,
         )
         return state, inv_tuple, explicit_links, mentioned_convs
 
@@ -224,39 +252,49 @@ class AgentLogWatcher:
         classifier: Callable[[list[dict[str, Any]]], _LogTailState | None],
     ) -> _LogTailState | None:
         cached = self._cache.get(path)
-        if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
-            return cached[2]
+        if cached is not None:
+            c_mtime_ns, c_offset, c_state = cached
+            if c_mtime_ns == st.st_mtime_ns and c_offset == st.st_size:
+                return c_state
+            if (
+                st.st_size > c_offset
+                and st.st_mtime_ns >= c_mtime_ns
+                and (st.st_size - c_offset) < self.TAIL_READ_BYTES
+            ):
+                chunk, new_offset = read_tail_incremental_bytes(
+                    path, c_offset, self.TAIL_READ_BYTES
+                )
+                if chunk:
+                    records = _decode_jsonl_bytes(chunk, skip_first_partial=False)
+                    new_state = classifier(records) if records else None
+                    final_state = new_state if new_state is not None else c_state
+                    self._cache[path] = (st.st_mtime_ns, new_offset, final_state)
+                    return final_state
+                self._cache[path] = (st.st_mtime_ns, c_offset, c_state)
+                return c_state
         records = _read_tail_dicts(path, self.TAIL_READ_BYTES)
         state = classifier(records)
+        read_limit = self.TAIL_READ_BYTES
         if state is None and st.st_size > self.TAIL_READ_BYTES:
-            records = _read_tail_dicts(path, self.TAIL_READ_BYTES * 8)
+            read_limit = self.TAIL_READ_BYTES * 8
+            records = _read_tail_dicts(path, read_limit)
             state = classifier(records)
-        self._cache[path] = (st.st_mtime_ns, st.st_size, state)
+        if state is None and cached is not None and cached[2] is not None:
+            state = cached[2]
+        self._cache[path] = (
+            st.st_mtime_ns, _tail_newline_offset(path, st.st_size, read_limit), state
+        )
         return state
 
     def _iter_recent_jsonl(
-        self,
-        root: Path,
-        now_utc: datetime,
-        *,
-        allowed_date_prefixes: tuple[str, ...] | None = None,
+        self, root: Path, now_utc: datetime, *, allowed_date_prefixes: tuple[str, ...] | None = None
     ) -> list[tuple[Path, os.stat_result, float]]:
         return iter_recent_jsonl(
-            root,
-            now_utc,
-            self.MAX_LOOKBACK_SECONDS,
-            allowed_date_prefixes=allowed_date_prefixes,
+            root, now_utc, self.MAX_LOOKBACK_SECONDS, allowed_date_prefixes=allowed_date_prefixes
         )
 
-    def _iter_recent_antigravity(
-        self,
-        now_utc: datetime,
-    ) -> list[tuple[str, Path, os.stat_result, float]]:
-        return self._agy_dir_cache.iter_recent(
-            self.antigravity_root,
-            now_utc,
-            self.MAX_LOOKBACK_SECONDS,
-        )
+    def _iter_recent_antigravity(self, now_utc: datetime) -> list[tuple[str, Path, os.stat_result, float]]:
+        return self._agy_dir_cache.iter_recent(self.antigravity_root, now_utc, self.MAX_LOOKBACK_SECONDS)
 
     def _emit_from_state(
         self,
@@ -307,13 +345,19 @@ class AgentLogWatcher:
 
         if phase == "running":
             active_keys.add(session_key)
-            candidate_start = mtime_utc
-            if state.started_at is not None:
-                if (mtime_utc - timedelta(hours=2)) <= state.started_at <= (mtime_utc + timedelta(seconds=5)):
-                    candidate_start = state.started_at
+            has_valid_start = (
+                state.started_at is not None
+                and (mtime_utc - timedelta(hours=2)) <= state.started_at <= (mtime_utc + timedelta(seconds=5))
+            )
+            candidate_start = state.started_at if has_valid_start else mtime_utc
             if agent_id == "antigravity" and session_id in self._started_at_by_conv:
-                candidate_start = self._started_at_by_conv[session_id]
-            started_at = self._started_at.setdefault(session_key, candidate_start)
+                conv_start = self._started_at_by_conv[session_id]
+                if not has_valid_start or conv_start > candidate_start:
+                    candidate_start = conv_start
+            existing_start = self._started_at.get(session_key)
+            if existing_start is None or (has_valid_start and candidate_start > existing_start):
+                self._started_at[session_key] = candidate_start
+            started_at = self._started_at[session_key]
             if agent_id == "antigravity":
                 self._started_at_by_conv[session_id] = started_at
         else:
@@ -630,6 +674,7 @@ class AgentLogWatcher:
             self._agy_link_seen_at.clear()
             self._started_at.clear()
             self._started_at_by_conv.clear()
+            clear_log_scanner_caches()
             return []
 
         now_utc = now.astimezone(UTC) if now.tzinfo else now.replace(tzinfo=UTC)

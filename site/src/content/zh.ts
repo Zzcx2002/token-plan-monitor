@@ -4,7 +4,7 @@ export const zh = {
   locale: 'zh-CN',
   meta: {
     title: 'Token Plan 用量监控 — 套餐余量，一眼看清',
-    description: 'Windows 托盘与 macOS 菜单栏用量工具，查看火山方舟、阿里云百炼的 5 小时、每周与每月剩余额度。无遥测，不上传用量。',
+    description: 'Windows 托盘与 macOS 菜单栏用量工具，集中查看火山方舟、阿里云百炼与 Antigravity 2.0 多套餐余量、按量 API 双轨监控与 Agent Island 本机活动。无遥测，不上传用量。',
     ogAlt: 'Token Plan 用量监控：套餐余量，一眼看清。',
   },
   brandName: 'Token Plan',
@@ -19,8 +19,8 @@ export const zh = {
     titleLines: ['套餐余量，', '一眼看清。'],
     description: '在 Windows 托盘与 macOS 菜单栏随时查看火山方舟、阿里云百炼与 Antigravity 2.0 多套餐余量，并支持按量 API 双轨计费监控与 Agent Island 本机 Agent/子代理状态。',
     primaryCta: '立即下载', secondaryCta: '查看 GitHub',
-    requirement: 'macOS 14+ (Apple Silicon) · Windows 10 / 11 (64 位) · {version}',
-    uiNote: 'Windows 与 macOS 均提供发行包；也可从源码运行最新开发版。',
+    requirement: 'macOS 14+ (Apple Silicon) {macVersion} · Windows 10 / 11 (64 位) {winVersion}',
+    uiNote: '应用界面目前为中文；macOS 与 Windows 均提供发行包，也可从源码运行最新开发版。',
     previewCaption: '产品界面预览 · 示例数据',
     previewAria: '桌面卡片显示火山方舟三个额度窗口的剩余百分比示例',
   },
@@ -31,7 +31,7 @@ export const zh = {
       { label: '每周剩余', value: 36 },
       { label: '每月剩余', value: 19, lowest: true },
     ],
-    lowest: '最低', updated: '更新于 23:12', refresh: '刷新',
+    lowest: '最低', updated: '更新于 23:12',
   },
   facts: [
     { value: '3', label: '套监控维度（套餐 / 按量 / Agent）' },
@@ -72,6 +72,30 @@ export const zh = {
           ] },
         ],
       },
+      {
+        mark: 'AG', name: 'Antigravity 2.0', plans: '本地配额 · Agent Island', detail: '仅通过本机回环端口与只读日志追踪模型配额与 AI Agent / 子代理活动，不读取 OAuth 凭据。',
+        columns: { tier: '方式', price: '通道', quota: '能力' },
+        tiers: [
+          { plan: '本地配额监测', entries: [
+            { name: 'Language Server', price: '127.0.0.1 回环', quota: '实时模型余量与重置时间' },
+            { name: '本地日志解析', price: '只读增量', quota: 'PLANNER_RESPONSE Token 计数' },
+          ] },
+          { plan: 'Agent Island', entries: [
+            { name: '主代理与子代理', price: '实时状态', quota: '运行状态、工具进度与审批提醒' },
+          ] },
+        ],
+      },
+      {
+        mark: 'API', name: '按量计费 API', plans: '本地代理 · 官方对账', detail: '支持 DeepSeek、Xiaomi MiMo 与自定义 OpenAI 兼容端点，结合本地代理与账单/日志双轨计量。',
+        columns: { tier: '方式', price: '通道', quota: '能力' },
+        tiers: [
+          { plan: '双轨计量', entries: [
+            { name: '本地代理', price: '127.0.0.1', quota: '精确统计请求 Token 与费用估算' },
+            { name: '官方账单 / 用量', price: 'DeepSeek · MiMo', quota: '官方 HTTPS 对账与余额查询' },
+            { name: '自定义端点', price: 'OpenAI 兼容', quota: '用户配置的 HTTPS Base URL' },
+          ] },
+        ],
+      },
     ],
     tierTable: { caption: '档位与价格', tier: '档位', price: '目录价', quota: '月额度' },
     pricingNote: '以上为 2026-11-19 核实的目录价（原价），限时优惠以各服务商官方活动页为准。',
@@ -89,7 +113,7 @@ export const zh = {
     eyebrow: '本地历史', title: '不只看现在，也看见接下来的趋势。',
     description: '每次成功查询都会成为本机历史的一部分。用量如何变化、哪里发生重置、哪个窗口更紧张，都有迹可循。',
     points: ['24 小时、7 天、30 天与 90 天视图', '重置处断开，不用折线掩盖周期变化', '预计耗尽早于重置时给出提醒；样本不足就如实说明'],
-    imageAlt: '用量历史窗口，展示 5 小时与每周额度的已用比例、周期重置断点和告警阈值线',
+    imageAlt: '用量历史窗口，展示 5 小时与每周额度的剩余%曲线、周期重置断点和告警阈值线',
     caption: '离线界面预览，数值为示例数据；实际界面以真机为准。',
   },
   privacy: {
@@ -108,6 +132,7 @@ export const zh = {
     eyebrow: '下载', title: '把额度，放在伸手可见的地方。',
     description: '免费、MIT 开源，不需要注册。macOS 与 Windows 均提供公开发行包。',
     verified: '发布信息核对日期：{date}',
+    versionLag: '注：当前 Windows 发行包（{windowsVersion}）暂滞后于 macOS（{macVersion}）；如需最新功能可从源码运行。',
     mac: {
       badge: '可下载', title: 'macOS', requirements: 'macOS 14+ · Apple Silicon (arm64) · {version}',
       description: '下载 DMG 后，将 TokenPlanMonitor 拖入“应用程序”即可，无需另外安装 Python。',

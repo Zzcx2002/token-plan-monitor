@@ -37,6 +37,7 @@ class MeteredAccountFormInput:
     api_key: str
     ak: str
     sk: str
+    allow_unauthenticated_passthrough: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -107,6 +108,12 @@ def validate_metered_account_form(
     preserve_region = existing_acct.region if existing_acct is not None else "cn-beijing"
     preserve_refresh = existing_acct.refresh_minutes if existing_acct is not None else 15
     inject_key = False if spec.auth_kind == "ak_sk" else bool(form.proxy_inject_key)
+    if form.allow_unauthenticated_passthrough is not None:
+        allow_passthrough = bool(form.allow_unauthenticated_passthrough)
+    elif existing_acct is not None:
+        allow_passthrough = existing_acct.allow_unauthenticated_passthrough
+    else:
+        allow_passthrough = False
 
     try:
         acct = MeteredAccountConfig(
@@ -124,6 +131,7 @@ def validate_metered_account_form(
             balance_alert_threshold=bal_t,
             spike_10m_threshold=spike_t,
             proxy_inject_key=inject_key,
+            allow_unauthenticated_passthrough=allow_passthrough,
         )
     except QueryError as exc:
         target = "m_id" if "ID" in exc.message else "m_label"

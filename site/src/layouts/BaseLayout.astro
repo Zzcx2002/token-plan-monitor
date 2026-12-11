@@ -12,6 +12,14 @@ const canonical = absoluteUrl(isEnglish ? 'en/' : '');
 const chinese = absoluteUrl('');
 const english = absoluteUrl('en/');
 const ogImage = absoluteUrl(`og/og-${isEnglish ? 'en' : 'zh'}.png`);
+const mac = release.platforms.macos;
+const win = release.platforms.windows;
+const macVer = mac.status === 'available' ? mac.version : '';
+const winVer = win.status === 'available' ? win.version : '';
+const softwareVersion =
+  macVer && winVer && macVer !== winVer
+    ? `macOS ${macVer}; Windows ${winVer}`
+    : (macVer || winVer || release.latestTag.slice(1));
 const schema = {
   '@context': 'https://schema.org',
   '@type': 'SoftwareApplication',
@@ -20,7 +28,7 @@ const schema = {
   url: canonical,
   applicationCategory: 'UtilitiesApplication',
   operatingSystem: 'macOS 14 or later (Apple Silicon); Windows 10/11 64-bit',
-  softwareVersion: release.latestTag.slice(1),
+  softwareVersion,
   isAccessibleForFree: true,
   offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
   license: links.license,

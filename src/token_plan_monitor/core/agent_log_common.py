@@ -2,8 +2,36 @@
 from __future__ import annotations
 
 import os
+import stat
 from collections.abc import Iterator
+from datetime import datetime, timedelta
 from pathlib import Path
+
+_REPARSE_UNSAFE_TAGS = (
+    getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003),
+    getattr(stat, "IO_REPARSE_TAG_SYMLINK", 0xA000000C),
+)
+
+
+def _is_unsafe_stat(st: os.stat_result) -> bool:
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    reparse_tag = getattr(st, "st_reparse_tag", 0)
+    return bool(reparse_tag and reparse_tag in _REPARSE_UNSAFE_TAGS)
+
+
+def codex_date_prefixes(now_utc: datetime) -> tuple[str, ...]:
+    """Return ``YYYY/MM/DD`` prefixes for yesterday, today, and tomorrow (UTC + local)."""
+    now_local = now_utc.astimezone()
+    dates = {
+        (now_utc + timedelta(days=1)).date(),
+        now_utc.date(),
+        (now_utc - timedelta(days=1)).date(),
+        (now_local + timedelta(days=1)).date(),
+        now_local.date(),
+        (now_local - timedelta(days=1)).date(),
+    }
+    return tuple(sorted(d.strftime("%Y/%m/%d") for d in dates))
 
 
 def is_unsafe_path(path: Path) -> bool:
@@ -46,44 +74,48 @@ def safe_walk_jsonl(
     ``YYYY/MM/DD`` roots), top-level year/month/day subtrees outside those
     prefixes are pruned without descending.
     """
-    if not root.exists() or is_unsafe_path(root):
+    if is_unsafe_path(root):
         return
     try:
-        root_depth = len(root.parts)
+        if not root.is_dir():
+            return
     except OSError:
         return
-    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
-        dp = Path(dirpath)
-        if is_unsafe_path(dp):
-            dirnames[:] = []
-            continue
-        depth = len(dp.parts) - root_depth
-        kept_dirs: list[str] = []
-        for name in dirnames:
-            sub = dp / name
-            if is_unsafe_path(sub):
-                continue
-            if allowed_date_prefixes is not None:
-                if depth == 0 and not any(p.startswith(f"{name}/") or p == name for p in allowed_date_prefixes):
-                    continue
-                if depth == 1:
-                    rel_ym = f"{dp.name}/{name}"
-                    if not any(p.startswith(f"{rel_ym}/") or p == rel_ym for p in allowed_date_prefixes):
-                        continue
-                if depth == 2:
-                    rel_ymd = f"{dp.parent.name}/{dp.name}/{name}"
-                    if rel_ymd not in allowed_date_prefixes:
-                        continue
-            kept_dirs.append(name)
-        dirnames[:] = kept_dirs
-        for fname in filenames:
-            if not fname.endswith(".jsonl"):
-                continue
-            fp = dp / fname
-            if is_unsafe_path(fp):
-                continue
+
+    def _walk(directory: Path, depth: int, rel_parts: tuple[str, ...]) -> Iterator[tuple[Path, os.stat_result]]:
+        try:
+            with os.scandir(directory) as it:
+                entries = list(it)
+        except OSError:
+            return
+        for entry in entries:
             try:
-                st = fp.stat()
+                if entry.is_symlink():
+                    continue
+                st = entry.stat(follow_symlinks=False)
             except OSError:
                 continue
-            yield fp, st
+            if _is_unsafe_stat(st):
+                continue
+            if stat.S_ISDIR(st.st_mode):
+                name = entry.name
+                if allowed_date_prefixes is not None:
+                    if depth == 0 and not any(
+                        p.startswith(f"{name}/") or p == name for p in allowed_date_prefixes
+                    ):
+                        continue
+                    if depth == 1:
+                        rel_ym = f"{rel_parts[0]}/{name}"
+                        if not any(
+                            p.startswith(f"{rel_ym}/") or p == rel_ym for p in allowed_date_prefixes
+                        ):
+                            continue
+                    if depth == 2:
+                        rel_ymd = f"{rel_parts[0]}/{rel_parts[1]}/{name}"
+                        if rel_ymd not in allowed_date_prefixes:
+                            continue
+                yield from _walk(Path(entry.path), depth + 1, (*rel_parts, name))
+            elif stat.S_ISREG(st.st_mode) and entry.name.endswith(".jsonl"):
+                yield Path(entry.path), st
+
+    yield from _walk(root, 0, ())

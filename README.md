@@ -69,7 +69,7 @@
 
 - 不把 AFP 或额度换算成 token，也不根据请求日志猜测容量。接口只返回百分比时，就只显示百分比，不虚构绝对数字。
 - 不读取、不修改 CC Switch 或百炼 CLI 的配置和数据库（协议实现参考二者，但不依赖它们）。
-- 不上传任何用量数据到第三方，无遥测。程序只访问固定的官方 HTTPS 地址，不允许自定义脚本或任意请求地址。
+- 不上传任何用量数据到第三方，无遥测。程序只访问官方 HTTPS（火山方舟、百炼、DeepSeek、Xiaomi MiMo 及用户配置的 OpenAI 兼容端点）与本机 127.0.0.1（Antigravity 与按量本地代理），不允许自定义脚本或任意非配置地址。
 - 不设置开机自启。
 
 ## 支持范围
@@ -78,12 +78,12 @@
 | --- | --- | --- |
 | 获取方式 | GitHub Release 的 DMG（最新 v0.4.0，说明见下） | GitHub Release 的便携 zip（v0.3.0 起），也可源码运行 |
 | 系统要求 | macOS 14 及以上，仅 Apple Silicon（arm64） | Windows 10 / 11 64 位（exe）；源码运行需 Python 3.11+ |
-| 服务商 | 火山方舟 + 阿里云百炼，设置中可切换 | 相同，设置中可切换 |
+| 服务商 | 火山方舟 + 阿里云百炼 + Antigravity 2.0 + 按量计费 API，支持多套餐与多账号 | 相同 |
 | 桌面卡片 | 三列（5 小时 / 每周 / 每月），可切换悬浮卡片或桌面组件 | 三列（5 小时 / 每周 / 每月），可拖动、缩放、置顶或隐藏 |
-| 接入 Claude Code | 有（设置窗口底部） | 有（设置窗口底部） |
+| 接入 Claude Code | 有（「设置 → Claude Code」页签） | 有（「设置 → Claude Code」页签） |
 | 低额度告警 | 系统通知中心，阈值可配置，点击通知打开详情 | 托盘气泡提示，阈值可配置；气泡点击受限（见告警一节） |
 | 用量历史与趋势 | 有（详情窗趋势行 + 用量历史窗口） | 有（详情窗趋势行 + 用量历史窗口） |
-| 外观 | 跟随系统浅色/深色，无应用内开关 | 浅色 / 深色 / 跟随系统，应用内可切换 |
+| 外观 | 浅色 / 深色 / 跟随系统，应用内可切换 | 浅色 / 深色 / 跟随系统，应用内可切换 |
 | 凭据存放 | macOS 登录钥匙串 | Windows 凭据管理器 |
 
 百炼 Token Plan 个人版按订阅月计量，接口只返回各窗口的使用比例与重置时间，没有绝对额度；百炼新人免费额度（按模型的免费 token）和 Token Plan 团队版暂不支持。
@@ -227,27 +227,32 @@ powershell -NoProfile -File .\scripts\New-AppShortcuts.ps1
 
 ### Windows
 
-单击托盘图标打开用量弹窗（悬停看摘要，右键看三个窗口的详情与操作），弹窗里「展开详情」看已用百分比和绝对额度。桌面卡片**单击会打开弹窗**（拖动不会误触），悬停看摘要，右键看菜单，边缘和四角可缩放。卡片默认置顶，可取消置顶或隐藏，用托盘菜单「桌面卡片」恢复。
+Windows 版采用统一主窗口，顶部提供「概览」「用量历史」「设置」三栏导航。单击托盘图标打开主窗口（悬停看摘要，右键看三个窗口的详情与操作）。桌面卡片**单击会打开主窗口**（拖动不会误触），悬停看摘要，右键看菜单，边缘和四角可缩放。卡片默认置顶，可取消置顶或隐藏，用托盘菜单「桌面卡片」恢复。
+
+### 多套餐、按量 API 与 Agent Island
+
+- **5 页签设置**：macOS 设置窗口分为「套餐」「按量」「偏好」「Agent」「Claude Code」5 个页签；Windows 统一窗口的「设置」标签内分为「账号」「按量」「偏好」「Agent 监控」「Claude Code」5 个页签，分别管理多套云端套餐（火山方舟 / 百炼）、按量计费账号与本地代理、外观/刷新/告警、本机 Agent 与 Hook 接入，以及 Claude Code 一键配置。
+- **Agent Island**：实时监测本机 Claude Code（含 Hook 精确追踪与子代理状态）及 Antigravity 2.0 活跃会话，在桌面卡片状态条或独立悬浮胶囊（灵动岛样式）中展示，支持任务完成与等待审批提醒。
 
 ### 用量历史与低额度告警
 
 - **历史**：每次成功查询追加一行到 `history/<服务商>.<地域>.jsonl`（见下文数据目录），只含接口已报告的百分比/额度数字和 AccessKey ID 的单向指纹，不含任何凭据。数值没变化时 15 分钟内只记一条，有变化立即记录；保留 90 天、单文件上限 1 万行，超出自动轮转。切换服务商或账号**不清历史**（趋势只按当前账号和当前窗口周期计算），想删除直接删文件。 macOS 历史窗口可为当前账号的旧版记录一次性指定地域。原始文件保留。
-- **历史窗口**：托盘/菜单栏菜单「用量历史」打开独立窗口，按当前快照里实际存在的窗口各画一张已用%折线/面积图（固定 0–100 轴）。顶部一行时间范围选择器（24小时 / 7天 / 30天 / 90天，默认 24小时，90 天即保留上限）同步作用于全部图表。每个窗口周期一条独立线段，**重置处断开不连线**，重置位置有细线与「重置」标注（周期过密时自动省略标注）；告警阈值画成虚线参考线（剩余低于阈值即告警的位置）。悬停显示十字线与提示（数值领先：已用%、时间，绝对值仅在接口报告过时显示）；每张图下有「数据列表」披露表格，不悬停也能读到每个采样桶的数值。只展示**当前账号**的历史；只报比例的套餐绝不显示编造的绝对额度；记录不足时如实说明。启动时从磁盘播种历史，刷新失败保留上次数据。两端图表由同一套布局数据驱动：macOS 用原生绘图，Windows 用 Tk Canvas 渲染，视觉不是像素级一致，但数据、断点、阈值线与交互行为相同。
+- **历史窗口**：托盘/菜单栏菜单「用量历史」打开独立窗口（Windows 在统一窗口切到「用量历史」标签），按当前快照里实际存在的窗口各画一张剩余%折线/面积图（固定 0–100 轴）。顶部一行时间范围选择器（24小时 / 7天 / 30天 / 90天，默认 24小时，90 天即保留上限）同步作用于全部图表。每个窗口周期一条独立线段，**重置处断开不连线**，重置位置有细线与「重置」标注（周期过密时自动省略标注）；告警阈值画成虚线参考线（剩余低于阈值即告警的位置）。悬停显示十字线与提示（数值领先：剩余%、时间，绝对值仅在接口报告过时显示）；每张图下有「数据列表」披露表格，不悬停也能读到每个采样桶的数值。只展示**当前账号**的历史；只报比例的套餐绝不显示编造的绝对额度；记录不足时如实说明。启动时从磁盘播种历史，刷新失败保留上次数据。两端图表由同一套布局数据驱动：macOS 用原生绘图，Windows 用 Tk Canvas 渲染，视觉不是像素级一致，但数据、断点、阈值线与交互行为相同。
 - **告警**：设置窗「低额度告警」组可开关系统通知、设阈值（1–99%）、可选「窗口重置时提醒」。任一窗口剩余下穿阈值时通知一次；剩余回到阈值以上或窗口重置后自动重新启用，不会重复轰炸。重启应用后若仍低于阈值会再提醒一次。
-- **通知渠道**：macOS 走通知中心（首次会请求授权；被拒绝时降级为旧版通知 API，再不可用则在设置窗如实说明），点击通知打开用量详情；低额度通知为**时效性通知**，专注/勿扰模式下也可突破（需系统「允许时效性通知」开启，默认开）。ad-hoc 签名重新构建后系统可能要求重新授权。Windows 走托盘气泡提示；受 pystray 0.19.5 的能力限制，**点击气泡不会打开应用**（该库的 Windows 通知没有点击回调），请单击或右键托盘图标打开用量弹窗与菜单。源码运行 / `--preview` 模式不发系统通知，设置窗会说明原因。
+- **通知渠道**：macOS 走通知中心（首次会请求授权；被拒绝时降级为旧版通知 API，再不可用则在设置窗如实说明），点击通知打开用量详情；低额度通知为**时效性通知**，专注/勿扰模式下也可突破（需系统「允许时效性通知」开启，默认开）。ad-hoc 签名重新构建后系统可能要求重新授权。Windows 走托盘气泡提示；受 pystray 0.19.5 的能力限制，**点击气泡不会打开应用**（该库的 Windows 通知没有点击回调），请单击或右键托盘图标打开主窗口与菜单。源码运行 / `--preview` 模式不发系统通知，设置窗会说明原因。
 
 <img src="docs/images/history-ark.png" width="330" alt="用量历史窗口：24小时范围下 5 小时窗口的周期折线、重置断点与告警虚线（离线预览渲染、假数据）">
 
 ## 外观
 
-- **macOS**：用量窗口、设置窗口和桌面卡片跟随系统浅色/深色，没有应用内开关。颜色全部使用系统动态色或按外观配对的自定色，切换系统外观时已打开的窗口立即重绘。强调色、按钮高亮和焦点环跟随系统「强调色」；卡片圆角、阴影和背景材质是原生的，并遵循系统「辅助功能 → 显示 → 降低透明度」。
-- **Windows**：默认跟随系统应用主题，每 2 秒检查一次；弹窗右上角 ◐ 菜单和设置里的三段选择器可立即选浅色 / 深色 / 跟随系统，选择实时预览，取消或按 Esc 会回滚。系统关闭「透明效果」时自动改用实心背景。
+- **macOS**：支持**浅色 / 深色 / 跟随系统**三段式外观切换（可在用量详情窗口或「设置 → 偏好」实时预览并切换，取消或按 Esc 回滚）。颜色全部使用系统动态色或按外观配对的自定色，切换系统外观或应用内主题时已打开的窗口立即重绘。强调色、按钮高亮和焦点环跟随系统「强调色」；卡片圆角、阴影和背景材质是原生的，并遵循系统「辅助功能 → 显示 → 降低透明度」。
+- **Windows**：默认跟随系统应用主题，每 2 秒检查一次；主窗口右上角 ◐ 菜单和设置里的三段选择器可立即选浅色 / 深色 / 跟随系统，选择实时预览，取消或按 Esc 会回滚。系统关闭「透明效果」时自动改用实心背景。
 
 设置正文可滚动，Tab / 回车保存 / Esc 取消，以及 ⌘C、⌘V 等原生文本编辑快捷键都可用。校验失败时保留你输入的内容并聚焦到出错的字段；鉴权或配置错误优先提示「检查凭据」，网络错误优先提示「重试」。断网时保留上次成功数据并标记过期；从睡眠唤醒后如果已到期，只会合并刷新一次。
 
 ## 接入 Claude Code
 
-选好服务商后可以顺带选模型，一键把接入信息写进 Claude Code 的本地配置，省掉手抄 Base URL、手贴 Key、手改模型名。入口在设置窗口底部，桌面卡片上没有。macOS 与 Windows 的设置项、写入规则和确认流程完全一致。
+选好服务商后可以顺带选模型，一键把接入信息写进 Claude Code 的本地配置，省掉手抄 Base URL、手贴 Key、手改模型名。入口在「设置 → Claude Code」页签，桌面卡片上没有。macOS 与 Windows 的设置项、写入规则和确认流程完全一致。
 
 <img src="docs/images/settings-claude-code.png" width="330" alt="设置窗口：顶部服务商下拉与底部 Claude Code 接入区">
 
@@ -289,26 +294,35 @@ powershell -NoProfile -File .\scripts\New-AppShortcuts.ps1
 
 ```text
 ~/Library/Application Support/TokenPlanMonitor/
-  config.json         服务商、Region、刷新间隔和告警设置
-  claude.json         Claude Code 接入选择（模型 / Base URL，不含 Key）
+  config.json                 服务商、多套餐账号、Region、刷新间隔和告警设置
+  claude.json                 Claude Code 接入选择（模型 / Base URL，不含 Key）
+  models.json                 服务商模型清单缓存
+  agents.json                 Agent Island 与 Hook 偏好配置
+  metered.json                按量计费账号与本地代理配置
+  metered_pricing.json        按量计费单价配置
+  metered/                    按量账单缓存（bills/*.json）与事件日志（events/*.jsonl）
   snapshots/<服务商>/<地域>/<账号指纹>.json   对应来源最近成功的用量缓存
   history/<服务商>.<地域>.jsonl   追加式用量历史（百分比/额度 + AK 指纹，90 天 / 1 万行轮转）
-  widget.json         卡片位置、尺寸、可见性、置顶状态和桌面组件模式
-  instance-*.lock     单实例锁；退出后保留文件，由系统释放锁
+  agent-state/                本机 Agent Hook 运行状态文件（*.json）
+  widget.json                 卡片位置、尺寸、可见性、置顶状态和桌面组件模式
+  window_geometry.json        各窗口与卡片的尺寸位置
+  appearance.json             外观选择：light / dark / system 及卡片样式偏好
+  instance-*.lock             单实例锁；退出后保留文件，由系统释放锁
 ~/Library/Logs/TokenPlanMonitor/app.log     脱敏运行日志
 ```
 
-AK/SK 只存 macOS 登录钥匙串，service 为 `TokenPlanMonitor`，每个服务商的 AK/SK 合存为一条记录。升级后仍可读取旧的两个条目（后缀为 `_access_key_id` 和 `_secret_access_key`）：
+AK/SK 与 API Key 只存 macOS 登录钥匙串，service 为 `TokenPlanMonitor`，按用途分条目存储（升级后仍可读取旧的 `_access_key_id` 和 `_secret_access_key` 后缀条目）：
 
 | 用途 | account |
 | --- | --- |
-| 火山方舟控制面 | `volcengine_credentials` |
-| 百炼控制面 | `bailian_credentials` |
+| 火山方舟 / 百炼默认控制面 | `volcengine_credentials` / `bailian_credentials` |
+| 多套餐账号控制面 | `plan:<account_id>:credentials`（或 `plan:<account_id>:ak` / `plan:<account_id>:sk`） |
+| 按量计费 API 与代理令牌 | `metered:<account_id>:api_key`、`metered:<account_id>:access_key_id`、`metered:<account_id>:secret_access_key`、`metered:__proxy__:token` |
 | 接入 Claude Code 的推理 Key | `volcengine_inference_api_key` / `bailian_inference_api_key` |
 
 切换服务商不会读取或覆盖另一家的凭据，控制面 AK/SK 与推理 Key 互不复用。拒绝钥匙串访问会直接报错，**不会**降级成明文文件。
 
-彻底清除：在「钥匙串访问」里只删除上面这几条 account，删掉上面的数据目录和日志目录，并删掉接入 Claude Code 时写到 `~/.claude` 的内容——`settings.json` 里的明文 Key 以及它的每一份 `settings.json.bak.*` 备份。切换服务商、地域或账号时只读取对应来源的快照（历史记录按服务商保留，可手动删 `history/` 下对应文件），不会自动迁移 Windows 的配置。
+彻底清除：在「钥匙串访问」里删除 service 为 `TokenPlanMonitor` 的上述条目，删掉上面的数据目录和日志目录，并清理外部写入——`~/.claude/settings.json` 里的明文 Key 与每一份 `settings.json.bak.*` 备份，以及如接入过 Antigravity Hook 则从 `~/.gemini/config/hooks.json` 移除本工具写入的 Hook 项（或先在设置中点击移除）。切换服务商、地域或账号时只读取对应来源的快照（历史记录按服务商保留，可手动删 `history/` 下对应文件），不会自动迁移 Windows 的配置。
 
 ### Windows
 
@@ -316,11 +330,17 @@ AK/SK 只存 macOS 登录钥匙串，service 为 `TokenPlanMonitor`，每个服�
 
 ```text
 <根目录>\
-  data\config.json              服务商、Region、刷新间隔、告警设置等非敏感配置
+  data\config.json              服务商、多套餐账号、Region、刷新间隔、告警设置等非敏感配置
   data\claude.json              Claude Code 接入选择（模型 / Base URL，不含 Key）
   data\models.json              服务商模型清单缓存
-  data\snapshot.json            最近一次成功用量缓存
-  data\history\<服务商>.jsonl   追加式用量历史（百分比/额度 + AK 指纹，90 天 / 1 万行轮转）
+  data\agents.json              Agent Island 与 Hook 偏好配置
+  data\metered.json             按量计费账号与本地代理配置
+  data\metered_pricing.json     按量计费单价配置
+  data\metered\                 按量账单缓存（bills\*.json）与事件日志（events\*.jsonl）
+  data\snapshots\<服务商>\<地域>\<账号指纹>.json   多套餐用量缓存
+  data\snapshot.json            最近一次成功用量缓存（兼容单套餐）
+  data\history\<服务商>.<地域>.jsonl   追加式用量历史（百分比/额度 + AK 指纹，90 天 / 1 万行轮转）
+  data\agent-state\             本机 Agent Hook 运行状态文件（*.json）
   data\widget.json              卡片位置、可见性和置顶状态
   data\window_geometry.json     各窗口与卡片的尺寸
   data\appearance.json          外观选择：light / dark / system
@@ -329,15 +349,16 @@ AK/SK 只存 macOS 登录钥匙串，service 为 `TokenPlanMonitor`，每个服�
 
 源码运行的根目录下还有 `assets\app.ico`（快捷方式与窗口图标）；便携版的图标是只读资源，随 exe 打包在应用内部，不进数据目录。单实例靠 Windows 命名互斥锁实现，不产生锁文件。
 
-AK/SK 与推理 Key 只存 Windows 凭据管理器，service 为 `TokenPlanMonitor`，每个服务商各用独立的 account：
+AK/SK 与 API Key 只存 Windows 凭据管理器，service 为 `TokenPlanMonitor`，按用途分条目存储：
 
 | 用途 | account |
 | --- | --- |
-| 火山方舟控制面 | `volcengine_access_key_id` / `volcengine_secret_access_key` |
-| 百炼控制面 | `bailian_access_key_id` / `bailian_secret_access_key` |
+| 火山方舟 / 百炼默认控制面 | `volcengine_access_key_id` / `volcengine_secret_access_key`、`bailian_access_key_id` / `bailian_secret_access_key` |
+| 多套餐账号控制面 | `plan:<account_id>:ak` / `plan:<account_id>:sk` |
+| 按量计费 API 与代理令牌 | `metered:<account_id>:api_key`、`metered:<account_id>:access_key_id`、`metered:<account_id>:secret_access_key`、`metered:__proxy__:token` |
 | 接入 Claude Code 的推理 Key | `volcengine_inference_api_key` / `bailian_inference_api_key` |
 
-切换服务商不会读取或覆盖另一家的凭据，控制面 AK/SK 与推理 Key 互不复用。程序不会自动删除它们；不想保留时到「凭据管理器 → Windows 凭据」手动删除上面这几条，再删掉便携文件夹（或项目目录）。配置或缓存损坏时会用安全默认值或空状态，不会导致启动崩溃。
+切换服务商不会读取或覆盖另一家的凭据，控制面 AK/SK 与推理 Key 互不复用。程序不会自动删除它们；不想保留时到「凭据管理器 → Windows 凭据」手动删除 service 为 `TokenPlanMonitor` 的上述条目，清理 `%USERPROFILE%\.claude\settings.json`（及 `settings.json.bak.*`）和 `%USERPROFILE%\.gemini\config\hooks.json` 中的对应写入（如曾接入），再删掉便携文件夹（或项目目录）。配置或缓存损坏时会用安全默认值或空状态，不会导致启动崩溃。
 
 ## 隐私与安全边界
 
@@ -346,7 +367,7 @@ AK/SK 与推理 Key 只存 Windows 凭据管理器，service 为 `TokenPlanMonit
 - **按量计费本地代理**：可选的本地转发代理仅监听 `127.0.0.1` 回环地址，仅统计请求与 token 用量元数据，不记录或落盘对话正文与代码。
 - Secret 只进系统凭据库，不进配置文件、缓存或日志；百炼的控制台访问令牌只在内存中持有。
 - 用量数据只在本机显示和缓存，不上传任何第三方。历史文件只含接口已报告的百分比/额度数字与 AccessKey ID 的单向指纹（sha256 前 12 位），不含 Secret、推理 Key 或任何可还原凭据的内容。
-- 界面是本地读取，不需要任何写权限——除了你主动点「写入 Claude 配置」。
+- 界面监控本身只做本地读取，不修改外部工具配置；仅在你主动点击「写入 Claude 配置」或「配置 Antigravity Hook / Claude Code Hook」时，才会分别合并写入 `~/.claude/settings.json`（及 `~/.claude.json`）或 `~/.gemini/config/hooks.json`（均带备份与逐条确认）。
 
 ## 常见问题
 
@@ -368,4 +389,4 @@ MIT 许可，见 [LICENSE](LICENSE)。签名与响应解析参考 [CC Switch](ht
 
 ### 产品网站
 
-双语产品官网（[中文](https://zzcx2002.github.io/token-plan-monitor/) / [English](https://zzcx2002.github.io/token-plan-monitor/en/)）是 `site/` 目录下的 Astro 静态站点，通过 GitHub Actions 部署到 GitHub Pages（工作流：[.github/workflows/pages.yml](.github/workflows/pages.yml)）。本地开发、图标与 OG 图生成、发布数据更新和浏览器验证见 [site/README.md](site/README.md)；网站不使用分析脚本、外部字体或运行时客户端 JavaScript。
+双语产品官网（[中文](https://zzcx2002.github.io/token-plan-monitor/) / [English](https://zzcx2002.github.io/token-plan-monitor/en/)）是 `site/` 目录下的 Astro 静态站点，通过 GitHub Actions 部署到 GitHub Pages（工作流：[.github/workflows/pages.yml](.github/workflows/pages.yml)）。本地开发、图标与 OG 图生成、发布数据更新和浏览器验证见 [site/README.md](site/README.md)；网站不使用分析脚本或外部字体，仅使用极简原生 JavaScript 处理移动端导航菜单的关闭交互。

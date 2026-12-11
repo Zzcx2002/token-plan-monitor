@@ -49,6 +49,9 @@ from .provider_constants import (
 from .provider_constants import (
     PROVIDER_VOLCENGINE as PROVIDER_VOLCENGINE,
 )
+from .provider_constants import (
+    validate_provider_region,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -346,19 +349,17 @@ REGION_PATTERN = re.compile(r"[a-z]{2}-[a-z0-9-]+")
 
 def validate_region(provider: str, region: Any) -> str:
     """Validate and return a stripped region id for ``provider``."""
-    if not isinstance(region, str):
-        raise ConfigurationError("Region 必须是字符串")
-    normalized = region.strip()
-    if provider == PROVIDER_ANTIGRAVITY and normalized == "local":
-        return normalized
-    if REGION_PATTERN.fullmatch(normalized) is None:
-        raise ConfigurationError("Region 格式无效，例如 cn-beijing")
-    allowed = PROVIDER_REGIONS.get(provider)
-    if allowed is not None and normalized not in allowed:
-        raise ConfigurationError(
-            f"{provider_label(provider)}只支持 {' / '.join(allowed)} 地域"
-        )
-    return normalized
+    try:
+        return validate_provider_region(provider, region)
+    except ValueError as exc:
+        message = str(exc)
+        if message.startswith("服务商 "):
+            allowed = PROVIDER_REGIONS.get(provider)
+            if allowed is not None:
+                raise ConfigurationError(
+                    f"{provider_label(provider)}只支持 {' / '.join(allowed)} 地域"
+                ) from exc
+        raise ConfigurationError(message) from exc
 
 
 @dataclass(frozen=True)
@@ -422,6 +423,7 @@ class WidgetPreferences:
     desktop_mode: bool = False
     width: int = CARD_DEFAULT_WIDTH
     height: int = CARD_DEFAULT_HEIGHT
+    onboarding_dismissed: bool = False
 
     def __post_init__(self) -> None:
         for coordinate in (self.x, self.y):
@@ -431,7 +433,7 @@ class WidgetPreferences:
                 or abs(coordinate) > 1_000_000
             ):
                 raise ValueError("Widget coordinates must be reasonable integers")
-        if any(type(flag) is not bool for flag in (self.visible, self.topmost, self.desktop_mode)):
+        if any(type(flag) is not bool for flag in (self.visible, self.topmost, self.desktop_mode, self.onboarding_dismissed)):
             raise ValueError("Widget visibility, topmost and desktop mode flags must be booleans")
         for dimension, minimum in ((self.width, CARD_MIN_WIDTH), (self.height, CARD_MIN_HEIGHT)):
             if (
@@ -450,6 +452,7 @@ class WidgetPreferences:
             "desktop_mode": self.desktop_mode,
             "width": self.width,
             "height": self.height,
+            "onboarding_dismissed": self.onboarding_dismissed,
         }
 
     @classmethod
@@ -464,6 +467,7 @@ class WidgetPreferences:
             desktop_mode=value.get("desktop_mode", False),
             width=value.get("width", CARD_DEFAULT_WIDTH),
             height=value.get("height", CARD_DEFAULT_HEIGHT),
+            onboarding_dismissed=value.get("onboarding_dismissed", False),
         )
 
 

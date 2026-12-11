@@ -59,6 +59,7 @@ from .proxy_transport import (
 logger = logging.getLogger(__name__)
 
 MAX_SESSION_POOL_SIZE = 16
+MAX_EVENT_QUEUE_SIZE = 4096
 
 __all__ = [
     "CLIENT_SOCKET_TIMEOUT",
@@ -116,6 +117,26 @@ class MeteredLocalProxy:
         self._server: _ThreadedHTTPServer | None = None
         self._thread: threading.Thread | None = None
         self._bound_port: int | None = None
+        self._event_queue: queue.Queue[MeteredLedgerEvent] = queue.Queue(maxsize=MAX_EVENT_QUEUE_SIZE)
+        self._event_stop: threading.Event | None = None
+        self._event_thread: threading.Thread | None = None
+        self._diag_lock = threading.Lock()
+        self._diagnostics: dict[str, int] = {
+            "auth_401": 0,
+            "upstream_401": 0,
+            "unstripped_encoding": 0,
+            "parse_miss": 0,
+            "dropped_events": 0,
+        }
+
+    def _inc_diag(self, key: str, delta: int = 1) -> None:
+        with self._diag_lock:
+            self._diagnostics[key] = self._diagnostics.get(key, 0) + delta
+
+    @property
+    def diagnostics(self) -> dict[str, int]:
+        with self._diag_lock:
+            return dict(self._diagnostics)
 
     def _acquire_session(self) -> tuple[Any, int | None]:
         if self._uses_custom_session:
@@ -240,20 +261,35 @@ class MeteredLocalProxy:
                 name="metered-local-proxy",
                 daemon=True,
             )
+            event_queue: queue.Queue[MeteredLedgerEvent] = queue.Queue(maxsize=MAX_EVENT_QUEUE_SIZE)
+            event_stop = threading.Event()
+            event_thread = threading.Thread(
+                target=self._event_writer_loop,
+                args=(event_queue, event_stop),
+                name="metered-proxy-event-writer",
+                daemon=True,
+            )
             with self._lock:
                 self._stopped = False
                 self._config = cfg
                 self._server = server
                 self._bound_port = actual_port
                 self._thread = thread
+                self._event_queue = event_queue
+                self._event_stop = event_stop
+                self._event_thread = event_thread
             try:
+                event_thread.start()
                 thread.start()
             except Exception:
+                event_stop.set()
                 with self._lock:
                     if self._server is server:
                         self._server = None
                         self._thread = None
                         self._bound_port = None
+                        self._event_stop = None
+                        self._event_thread = None
                 try:
                     server.server_close()
                 except Exception:
@@ -268,9 +304,13 @@ class MeteredLocalProxy:
                 self._pool_generation += 1
                 server = self._server
                 thread = self._thread
+                event_thread = self._event_thread
+                event_stop = self._event_stop
                 self._server = None
                 self._thread = None
                 self._bound_port = None
+                self._event_stop = None
+                self._event_thread = None
             if server is not None:
                 try:
                     server.shutdown()
@@ -283,6 +323,11 @@ class MeteredLocalProxy:
                     server.server_close()
                 except Exception:
                     pass
+            if event_stop is not None:
+                event_stop.set()
+            if event_thread is not None and event_thread.is_alive():
+                if event_thread is not threading.current_thread():
+                    event_thread.join(timeout=2.0)
             drained: list[requests.Session] = []
             while True:
                 try:
@@ -294,6 +339,33 @@ class MeteredLocalProxy:
                     session.close()
                 except Exception:
                     pass
+
+    def _deliver_event(self, event: MeteredLedgerEvent) -> None:
+        try:
+            self._on_event(event)
+        except Exception:
+            logger.exception("Failed delivering metered proxy event")
+
+    def _event_writer_loop(
+        self,
+        event_queue: queue.Queue[MeteredLedgerEvent],
+        stop_event: threading.Event,
+    ) -> None:
+        while True:
+            try:
+                item = event_queue.get(timeout=0.5)
+            except queue.Empty:
+                if stop_event.is_set():
+                    break
+                continue
+            batch: list[MeteredLedgerEvent] = [item]
+            while len(batch) < 64:
+                try:
+                    batch.append(event_queue.get_nowait())
+                except queue.Empty:
+                    break
+            for ev in batch:
+                self._deliver_event(ev)
 
     def _emit_event(
         self,
@@ -329,7 +401,14 @@ class MeteredLocalProxy:
             latency_ms=latency_ms,
             source="local_proxy",
         )
-        try:
-            self._on_event(event)
-        except Exception:
-            logger.exception("Failed delivering metered proxy event")
+        with self._lock:
+            writer_active = self._event_thread is not None and self._event_thread.is_alive()
+            event_queue = self._event_queue
+        if writer_active:
+            try:
+                event_queue.put_nowait(event)
+            except queue.Full:
+                self._inc_diag("dropped_events")
+                logger.warning("Metered proxy event queue full (%d); dropping event", MAX_EVENT_QUEUE_SIZE)
+        else:
+            self._deliver_event(event)

@@ -248,9 +248,9 @@ def test_heading_and_labels_follow_the_active_provider():
         sample_state().snapshot, plan_type="token_plan", plan_name="Token Plan 个人版"
     )
     bailian = replace(sample_state(), provider="bailian", snapshot=snapshot)
-    assert hover_summary(bailian).startswith("阿里云百炼 · 数据正常\n")
+    assert hover_summary(bailian).startswith("阿里云百炼 · Token Plan 个人版 · 数据正常\n")
     # The default provider keeps the original branding.
-    assert hover_summary(sample_state()).startswith("火山方舟 · 数据正常\n")
+    assert hover_summary(sample_state()).startswith("火山方舟 · Agent Plan Large · 数据正常\n")
 
 
 # --- History window copy -----------------------------------------------------

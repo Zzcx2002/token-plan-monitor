@@ -17,7 +17,7 @@ from ..agent.activity import AgentPreferences
 from ..metered.storage import KEYRING_SERVICE, MeteredStorageMixin
 from ..providers import get_provider
 from .appearance import AppearancePreferences
-from .atomic_io import atomic_replace, atomic_write_json
+from .atomic_io import atomic_replace, atomic_write_json, backup_corrupt_json
 from .history import (
     HISTORY_MAX_ROWS as HISTORY_MAX_ROWS,
 )
@@ -86,7 +86,7 @@ def _select_keyring_backend() -> tuple[Any, str]:
 
 class Storage(HistoryStorageMixin, MeteredStorageMixin):
     def __init__(self, data_dir: Path | None = None, keyring_backend: Any = None):
-        self.data_dir = data_dir or DEFAULT_DATA_DIR
+        self.data_dir = data_dir if data_dir is not None else data_directory()
         self.config_path = self.data_dir / "config.json"
         self.widget_path = self.data_dir / "widget.json"
         self.geometry_path = self.data_dir / "window_geometry.json"
@@ -153,8 +153,8 @@ class Storage(HistoryStorageMixin, MeteredStorageMixin):
 
     def load_agent_preferences(self) -> AgentPreferences:
         with self._lock_for("config"):
-            value = self._read_json(self.agents_path)
-        if value is None:
+            value = self._read_json(self.agents_path, recover_corrupt=True)
+        if not value:
             return AgentPreferences()
         try:
             if value.get("schema_version") != SCHEMA_VERSION:
@@ -172,8 +172,8 @@ class Storage(HistoryStorageMixin, MeteredStorageMixin):
 
     def load_settings(self) -> Settings:
         with self._lock_for("config"):
-            value = self._read_json(self.config_path)
-        if value is None:
+            value = self._read_json(self.config_path, recover_corrupt=True)
+        if not value:
             return Settings()
         try:
             if value.get("schema_version") != SCHEMA_VERSION:
@@ -192,8 +192,8 @@ class Storage(HistoryStorageMixin, MeteredStorageMixin):
 
     def load_widget_preferences(self) -> WidgetPreferences:
         with self._lock_for("config"):
-            value = self._read_json(self.widget_path)
-        if value is None:
+            value = self._read_json(self.widget_path, recover_corrupt=True)
+        if not value:
             return WidgetPreferences()
         try:
             if value.get("schema_version") != SCHEMA_VERSION:
@@ -225,10 +225,19 @@ class Storage(HistoryStorageMixin, MeteredStorageMixin):
             return None
 
     def save_snapshot(self, snapshot: UsageSnapshot, source: QuotaSource, *, commit=atomic_replace) -> None:
+        snap_dict = snapshot.to_dict()
         with self._lock_for("snapshots"):
-            self._write_json(self.snapshot_path(source), {
-                "schema_version": SCHEMA_VERSION, "source": asdict(source), "snapshot": snapshot.to_dict(),
-            }, commit=commit)
+            self._write_json(
+                self.snapshot_path(source),
+                {
+                    "schema_version": SCHEMA_VERSION,
+                    "source": asdict(source),
+                    "snapshot": snap_dict,
+                    "snapshots": {snapshot.plan_type: snap_dict},
+                },
+                fsync=False,
+                commit=commit,
+            )
 
     def _decode_plan_snapshots(self, value: Any, source: QuotaSource) -> dict[str, UsageSnapshot]:
         if not isinstance(value, dict) or value.get("schema_version") != SCHEMA_VERSION or value.get("source") != asdict(source):
@@ -282,6 +291,7 @@ class Storage(HistoryStorageMixin, MeteredStorageMixin):
                     "snapshot": primary.to_dict(),
                     "snapshots": {plan: snap.to_dict() for plan, snap in merged.items()},
                 },
+                fsync=False,
                 commit=commit,
             )
 
@@ -440,14 +450,14 @@ class Storage(HistoryStorageMixin, MeteredStorageMixin):
             deleter = getattr(self._keyring, "delete_password", None)
             if not callable(deleter):
                 return
-            usernames: list[str] = (
-                [f"plan:{safe_id}:credentials", f"plan:{safe_id}:ak", f"plan:{safe_id}:sk"]
-                if include_scoped
-                else []
-            )
+            usernames: list[str] = []
+            if include_scoped:
+                if sys.platform == "darwin":
+                    usernames.append(f"plan:{safe_id}:credentials")
+                usernames.extend((f"plan:{safe_id}:ak", f"plan:{safe_id}:sk"))
             if include_legacy and safe_id == default_account_id(provider):
                 ak_name, sk_name = self._credential_entries(provider)
-                if ak_name or sk_name:
+                if sys.platform == "darwin" and (ak_name or sk_name):
                     usernames.append(f"{provider}_credentials")
                 if ak_name:
                     usernames.append(ak_name)
@@ -474,6 +484,8 @@ class Storage(HistoryStorageMixin, MeteredStorageMixin):
         the model API, and an inference key must never be sent to the OpenAPI.
         """
         username = get_provider(provider).inference_key_username
+        if not username:
+            raise ConfigurationError(f"{provider} 不支持推理 API Key")
         with self._lock_for("vault"):
             try:
                 value = self._keyring.get_password(KEYRING_SERVICE, username)
@@ -483,6 +495,8 @@ class Storage(HistoryStorageMixin, MeteredStorageMixin):
 
     def save_inference_key(self, api_key: str, provider: str = DEFAULT_PROVIDER) -> None:
         username = get_provider(provider).inference_key_username
+        if not username:
+            raise ConfigurationError(f"{provider} 不支持推理 API Key")
         secret = api_key.strip()
         if not secret:
             raise ConfigurationError("推理 API Key 不能为空")
@@ -565,13 +579,6 @@ class Storage(HistoryStorageMixin, MeteredStorageMixin):
                 {"schema_version": SCHEMA_VERSION, "providers": providers},
             )
 
-    def _backup_corrupt_json(self, path: Path) -> None:
-        backup = path.with_name(f"{path.name}.bak")
-        try:
-            path.replace(backup)
-        except OSError:
-            pass
-
     def _read_json(
         self, path: Path, *, strict: bool = False, recover_corrupt: bool = False
     ) -> dict[str, Any] | None:
@@ -598,7 +605,7 @@ class Storage(HistoryStorageMixin, MeteredStorageMixin):
             except (UnicodeError, json.JSONDecodeError) as exc:
                 if recover_corrupt:
                     logger.warning("Corrupt JSON in %s (%s); backing up to .bak", path.name, exc)
-                    self._backup_corrupt_json(path)
+                    backup_corrupt_json(path)
                     return {}
                 if strict:
                     raise CacheError(f"本地文件格式损坏：{path.name}") from exc
@@ -607,7 +614,7 @@ class Storage(HistoryStorageMixin, MeteredStorageMixin):
         if not isinstance(value, dict):
             if recover_corrupt:
                 logger.warning("Unexpected JSON shape in %s; backing up to .bak", path.name)
-                self._backup_corrupt_json(path)
+                backup_corrupt_json(path)
                 return {}
             if strict:
                 raise CacheError(f"本地文件格式异常：{path.name}")
@@ -616,8 +623,9 @@ class Storage(HistoryStorageMixin, MeteredStorageMixin):
         return value
 
     def _write_json(self, path: Path, value: dict[str, Any], *,
+                    fsync: bool = True,
                     commit: Callable[[Path, Path], bool | None] = atomic_replace) -> None:
         try:
-            atomic_write_json(path, value, indent=2, fsync=True, commit=commit)
+            atomic_write_json(path, value, indent=2, fsync=fsync, commit=commit)
         except OSError as exc:
             raise CacheError(f"无法写入本地文件：{path.name}") from exc

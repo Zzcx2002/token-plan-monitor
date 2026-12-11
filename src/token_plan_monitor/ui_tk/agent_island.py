@@ -84,6 +84,7 @@ class AgentIslandWindow:
         self._pill_images: list[ImageTk.PhotoImage] = []
         self._icon_images: list[ImageTk.PhotoImage] = []
         self._last_snapshot = AgentActivitySnapshot()
+        self._last_state_sig: tuple[Any, ...] | None = None
         init_w, init_h = round(210 * self.scale), round(ISLAND_COMPACT_H * self.scale)
         init_rad = round(ISLAND_COMPACT_RADIUS * self.scale)
         self._current_size = self._last_compact_size = (init_w, init_h)
@@ -158,6 +159,7 @@ class AgentIslandWindow:
         self.window.configure(background=colors["surface"])
         self.window._material_surface = colors["surface"]
         self.window._rounded_region_key = None
+        self._last_state_sig = None
         self._reset_footer_driver(
             1.0 if self._hover_action else 0.0,
             1.0 if getattr(self, "_press_action", None) else 0.0,
@@ -171,6 +173,10 @@ class AgentIslandWindow:
     def update_state(self, snapshot: AgentActivitySnapshot, *, enabled: bool, show_idle: bool) -> None:
         if self._closed:
             return
+        sig = (snapshot, bool(enabled), bool(show_idle), self._expanded, self._visible, self._pinned)
+        if sig == getattr(self, "_last_state_sig", None) and not self._morph_anim.is_running:
+            return
+        self._last_state_sig = sig
         prev_visible, prev_sub = self._visible, self._last_subagent_count
         self._last_snapshot, self._show_enabled, self._show_idle = snapshot, bool(enabled), bool(show_idle)
         sessions = visible_hud_sessions(snapshot, include_idle=show_idle) if enabled else ()

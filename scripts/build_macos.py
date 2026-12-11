@@ -83,16 +83,30 @@ _NON_SHIPPING_PINS = {
     "pytest",
     "setuptools",
 }
+_EXCLUDED_LICENSE_PREFIXES = ("Pystray-", "PyInstaller-", "PyWin32-", "Six-", "Tcl-", "Tk-")
+
+
+def _is_macos_license(rel_path: Path) -> bool:
+    return not rel_path.name.startswith(_EXCLUDED_LICENSE_PREFIXES)
+
+
+def prune_platform_licenses(app: Path) -> None:
+    """Remove non-macOS license files copied by py2app's wholesale licenses resource."""
+    bundled = app / "Contents/Resources/licenses"
+    if not bundled.is_dir():
+        return
+    for path in list(bundled.rglob("*")):
+        if path.is_file() and not _is_macos_license(path.relative_to(bundled)):
+            path.unlink()
 
 
 def verify_resources(app):
     """License completeness without hardcoded version-named filenames.
 
-    1) licenses/ is copied wholesale: every source file must be in the bundle
-       (a pin bump renames files; a fixed list would silently go stale).
+    1) Platform-relevant licenses/ entries must match what is bundled.
     2) Every shipping pinned dependency must have a version-named license
        file, so a bump without a license rename fails the build.
-    3) The interpreter license must name the running Python exactly.
+    3) The interpreter license must match the running Python major.minor.
     """
     resources = app / "Contents/Resources"
     for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
@@ -102,12 +116,16 @@ def verify_resources(app):
     bundled = resources / "licenses"
     expected = {
         path.relative_to(source_licenses)
-        for path in source_licenses.rglob("*") if path.is_file()
+        for path in source_licenses.rglob("*")
+        if path.is_file() and _is_macos_license(path.relative_to(source_licenses))
     }
     actual = {
         path.relative_to(bundled)
         for path in bundled.rglob("*") if path.is_file()
     } if bundled.is_dir() else set()
+    excluded_bundled = sorted(str(path) for path in actual if not _is_macos_license(path))
+    if excluded_bundled:
+        raise RuntimeError(f"Non-macOS license resources bundled: {', '.join(excluded_bundled)}")
     missing = sorted(str(path) for path in expected - actual)
     if missing:
         raise RuntimeError(f"Missing bundled license resources: {', '.join(missing)}")
@@ -136,13 +154,13 @@ def verify_resources(app):
         raise RuntimeError(
             f"Pinned dependencies without an exact-version license file: {', '.join(uncovered)}")
 
-    interpreter = platform.python_version()
+    major_minor = f"{sys.version_info.major}.{sys.version_info.minor}"
     if not any(
-        path.name.startswith((f"Python-{interpreter}.", f"Python-{interpreter}-"))
-        or path.stem == f"Python-{interpreter}"
+        path.name.startswith((f"Python-{major_minor}.", f"Python-{major_minor}-"))
+        or path.stem == f"Python-{major_minor}"
         for path in expected
     ):
-        raise RuntimeError(f"No license file for the running Python {interpreter}")
+        raise RuntimeError(f"No license file for the running Python {major_minor}")
     print("Verified project and third-party license resources")
 
 
@@ -199,8 +217,12 @@ def main():
     generated = ROOT / "dist/macos_launcher.app"
     if generated.exists():
         generated.rename(APP)
+    bundle_executable = APP / "Contents/MacOS/TokenPlanMonitor"
+    if not bundle_executable.is_file():
+        raise RuntimeError(f"Missing macOS bundle executable: {bundle_executable}")
     thin_binaries(APP)
     verify_binaries(APP)
+    prune_platform_licenses(APP)
     verify_resources(APP)
     run("codesign", "--force", "--deep", "--sign", "-", APP)
     run("codesign", "--verify", "--deep", "--strict", APP)

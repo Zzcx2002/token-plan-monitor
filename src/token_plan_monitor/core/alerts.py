@@ -10,9 +10,10 @@ once more, a deliberate trade-off against a persisted state file.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from .models import AlertSettings, UsageSnapshot
+from .trends import is_reset_boundary
 
 
 @dataclass(frozen=True)
@@ -56,7 +57,7 @@ def evaluate(
             drop = before.used_percent - window.used_percent
             if before.reset_at is not None and window.reset_at is not None:
                 new_cycle = (
-                    window.reset_at > before.reset_at + timedelta(seconds=60)
+                    is_reset_boundary(before.reset_at, window.reset_at)
                     or (window.reset_at != before.reset_at and drop >= 5.0)
                     or drop >= 20.0
                 )

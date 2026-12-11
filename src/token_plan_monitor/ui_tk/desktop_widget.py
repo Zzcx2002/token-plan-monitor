@@ -151,6 +151,7 @@ class DesktopWidget:
         self._resize_press=None
         self._create_card(quota_style)
         self.window.bind("<Configure>",self._on_size,add=True)
+        self.window.bind("<Escape>", lambda _e: self.set_visible(False), add=True)
         self._bind_recursive(self.card)
         self.render(self._state)
         if self._preferences.visible:

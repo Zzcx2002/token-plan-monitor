@@ -111,6 +111,41 @@ def _release_previous_fatal_handle(prev_handle) -> None:
         pass
 
 
+def _candidate_log_directories():
+    import os
+    import tempfile
+    from pathlib import Path
+
+    from .core.paths import log_directory
+
+    candidates: list[Path] = [log_directory()]
+    if sys.platform == "win32":
+        local_app_data = (os.environ.get("LOCALAPPDATA") or "").strip()
+        if local_app_data:
+            candidates.append(Path(local_app_data) / "TokenPlanMonitor" / "logs")
+        else:
+            candidates.append(Path.home() / "AppData" / "Local" / "TokenPlanMonitor" / "logs")
+    candidates.append(Path(tempfile.gettempdir()) / "TokenPlanMonitor" / "logs")
+    unique: list[Path] = []
+    for candidate in candidates:
+        if candidate not in unique:
+            unique.append(candidate)
+    return unique
+
+
+def _open_writable_log_dir():
+    for candidate in _candidate_log_directories():
+        try:
+            candidate.mkdir(parents=True, exist_ok=True)
+            app_log = candidate / "app.log"
+            with app_log.open("a", encoding="utf-8"):
+                pass
+            return candidate
+        except OSError:
+            continue
+    return None
+
+
 def configure_logging() -> None:
     global _FATAL_LOG_HANDLE, _ORIG_THREAD_EXCEPTHOOK
     import faulthandler
@@ -118,13 +153,10 @@ def configure_logging() -> None:
     import threading
     from logging.handlers import RotatingFileHandler
 
-    from .core.paths import log_directory
-
     if _ORIG_THREAD_EXCEPTHOOK is None:
         _ORIG_THREAD_EXCEPTHOOK = threading.excepthook
-    log_dir = log_directory()
-    log_dir.mkdir(parents=True, exist_ok=True)
-    if sys.platform == "win32":
+    log_dir = _open_writable_log_dir()
+    if log_dir is not None and sys.platform in ("win32", "darwin"):
         try:
             fatal_log = log_dir / "fatal.log"
             prev_handle = _FATAL_LOG_HANDLE
@@ -136,23 +168,32 @@ def configure_logging() -> None:
             new_handle = fatal_log.open("a", encoding="utf-8", buffering=1)
             faulthandler.enable(file=new_handle, all_threads=True)
             _FATAL_LOG_HANDLE = new_handle
-            if getattr(sys, "frozen", False) or sys.stderr is None:
+            if sys.platform == "win32" and (getattr(sys, "frozen", False) or sys.stderr is None):
                 try:
                     _redirect_native_stderr(new_handle)
                 except OSError:
                     pass
         except OSError:
             pass
-    handler = RotatingFileHandler(
-        log_dir / "app.log",
-        maxBytes=512_000,
-        backupCount=2,
-        encoding="utf-8",
-    )
+    handlers: list[logging.Handler] = []
+    if log_dir is not None:
+        try:
+            handlers.append(
+                RotatingFileHandler(
+                    log_dir / "app.log",
+                    maxBytes=512_000,
+                    backupCount=2,
+                    encoding="utf-8",
+                )
+            )
+        except OSError:
+            pass
+    if not handlers:
+        handlers.append(logging.StreamHandler() if sys.stderr is not None else logging.NullHandler())
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-        handlers=[handler],
+        handlers=handlers,
         force=True,
     )
     sys.excepthook = _log_uncaught_exception
@@ -370,6 +411,53 @@ def _run_windows_self_check() -> int:
         return 1
 
 
+def _show_startup_error(exc: BaseException) -> None:
+    """Show a native fallback error dialog in frozen windowed mode."""
+    if not getattr(sys, "frozen", False):
+        return
+    try:
+        from .core.models import APP_DISPLAY_TITLE
+
+        title = APP_DISPLAY_TITLE
+    except Exception:
+        title = "Token Plan 用量监控"
+    message = f"应用启动失败：{type(exc).__name__}: {exc}\n\n请查看日志文件获取详细信息。"
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            import ctypes.wintypes as wintypes
+
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
+            user32.MessageBoxW.argtypes = [
+                wintypes.HWND,
+                wintypes.LPCWSTR,
+                wintypes.LPCWSTR,
+                wintypes.UINT,
+            ]
+            user32.MessageBoxW.restype = ctypes.c_int
+            user32.MessageBoxW(None, message, title, 0x00040010)
+        except Exception:
+            pass
+    elif sys.platform == "darwin":
+        try:
+            import subprocess
+
+            script = (
+                "on run argv\n"
+                "display dialog (item 1 of argv) with title (item 2 of argv) "
+                'buttons {"OK"} default button "OK" with icon stop\n'
+                "end run"
+            )
+            subprocess.run(
+                ["osascript", "-e", script, message, title],
+                check=False,
+                timeout=10,
+                capture_output=True,
+            )
+        except Exception:
+            pass
+
+
 def main() -> None:
     if len(sys.argv) >= 2 and sys.argv[1] == "agent-hook":
         raise SystemExit(_dispatch_agent_hook_fast(sys.argv[2:]))
@@ -389,30 +477,43 @@ def main() -> None:
         # (open -W ... --args --notify-probe) for authorization prompts to work.
         from .macos.notify_probe import run as notify_probe
         raise SystemExit(notify_probe())
-    if sys.platform == "darwin":
-        from .macos.ui import MonitorUI, show_already_running
-    elif sys.platform == "win32":
-        from .ui_tk.ui import MonitorUI
-        show_already_running = _show_already_running
-        _enable_dpi_awareness()
-    else:
+    if sys.platform not in ("darwin", "win32"):
         raise SystemExit("Only Windows and macOS are supported")
+
     import logging
     import os
 
-    from . import __version__
-    from .core.instance import SingleInstance
-    from .core.models import APP_DISPLAY_TITLE
-    from .core.storage import Storage
-
-    instance = SingleInstance()
-    if not instance.acquire():
-        instance.release()
-        show_already_running()
-        return
+    logger = logging.getLogger(__name__)
+    instance = None
     try:
+        from . import __version__
+        from .core.instance import SingleInstance
+        from .core.models import APP_DISPLAY_TITLE
+        from .core.storage import Storage
+
+        instance = SingleInstance()
+        if not instance.acquire():
+            darwin_sig = None
+            if sys.platform == "darwin":
+                from .macos.window_views import signal_existing_macos
+                darwin_sig = signal_existing_macos
+            signaled = instance.signal_existing(darwin_signal=darwin_sig)
+            instance.release()
+            instance = None
+            if not signaled:
+                if sys.platform == "darwin":
+                    from .macos.ui import show_already_running
+                else:
+                    show_already_running = _show_already_running
+                show_already_running()
+            return
+
         configure_logging()
-        logger = logging.getLogger(__name__)
+        if sys.platform == "darwin":
+            from .macos.ui import MonitorUI
+        else:
+            from .ui_tk.ui import MonitorUI
+            _enable_dpi_awareness()
         mode = "frozen" if getattr(sys, "frozen", False) else "source"
         logger.info(
             "Starting %s v%s (pid=%d, mode=%s)",
@@ -424,11 +525,16 @@ def main() -> None:
         from .runtime import AppRuntime
         storage = Storage()
         runtime = AppRuntime(storage)
-        app = MonitorUI(runtime.monitor, storage, runtime=runtime)
+        app = MonitorUI(runtime.monitor, storage, runtime=runtime, instance=instance)
         app.run()
         logger.info("Clean shutdown completed (pid=%d)", os.getpid())
+    except Exception as exc:
+        logger.exception("Startup failed")
+        _show_startup_error(exc)
+        raise
     finally:
-        instance.release()
+        if instance is not None:
+            instance.release()
 
 
 if __name__ == "__main__":

@@ -89,16 +89,18 @@ class CardLayoutMixin:
         show_mode = hasattr(self, "card_mode_pill") and not self.card_mode_pill.isHidden()
         pager = getattr(self, "card_plan_pager", None)
         show_pager = pager is not None and not pager.isHidden()
+        mode_w = 68.0 if (width <= 336 and (show_pager or show_pill)) else 84.0
+        eff_gap = min(title_gap, 6.0) if (width <= 336 and show_mode and show_pager and show_pill) else title_gap
         geom = compute_card_header_layout(
             width,
             margin,
-            title_gap=title_gap,
+            title_gap=eff_gap,
             btn_size=btn_size,
             show_text=show_text,
             show_pill=show_pill,
             pill_w=pill_w,
             show_mode_pill=show_mode,
-            mode_w=84.0,
+            mode_w=mode_w,
             show_pager=show_pager,
             pager_w=66.0,
         )
@@ -114,9 +116,9 @@ class CardLayoutMixin:
                 center_view_at_y(self.card_status_pill, geom.pill_x, header_center_y - 3, pill_w, pill_h)
         if show_mode and geom.mode_x is not None:
             if header_center_y is None:
-                self.card_mode_pill.setFrame_(rect(geom.mode_x, 10, 84.0, 20.0))
+                self.card_mode_pill.setFrame_(rect(geom.mode_x, 10, mode_w, 20.0))
             else:
-                center_view_at_y(self.card_mode_pill, geom.mode_x, header_center_y - 3, 84.0, 20.0)
+                center_view_at_y(self.card_mode_pill, geom.mode_x, header_center_y - 3, mode_w, 20.0)
         if show_pager and geom.pager_x is not None:
             if header_center_y is None:
                 pager.setFrame_(rect(geom.pager_x, 10, 66.0, 20.0))
@@ -221,7 +223,9 @@ class CardLayoutMixin:
             ring.configure_style(stroke=layout.stroke, show_ticks=False)
             center_view_at_y(self.card_titles[kind], x + 4, block_top + layout.label_height / 2 + 1.5, max(1.0, layout.column_width - 8), 16)
             tone = TEXT if reading.tone == "neutral" else T.tone(reading.tone)
-            self.card_values[kind].setAttributedStringValue_(self.ring_card_value(reading.value, tone, font=num_font, percent_font=pct_font))
+            self.card_values[kind].setAttributedStringValue_(
+                self.ring_card_value(reading.value, tone, font=num_font, percent_font=pct_font, tone_role=reading.tone)
+            )
             center_view_at_y(self.card_values[kind], x, ring_top + layout.diameter / 2 + 2.0, layout.column_width, 22)
             center_view_at_y(self.card_risks[kind], x + 2, ring_top + layout.diameter + 4.0 + layout.risk_height / 2.0, max(1.0, layout.column_width - 4), 14)
         empty_bottom = (48 if has_footer else 16) + (28 if show_agents else 0)
@@ -261,7 +265,7 @@ class CardLayoutMixin:
         self.card_percent_font = pct_font
         return num_font, pct_font
 
-    def ring_card_value(self, value, color, *, font=None, percent_font=None):
+    def ring_card_value(self, value, color, *, font=None, percent_font=None, tone_role: str | None = None):
         num_font = font or self.card_ring_font
         pct_font = percent_font or self.card_percent_font
         text = F.NSMutableAttributedString.alloc().initWithString_attributes_(value, {
@@ -270,7 +274,12 @@ class CardLayoutMixin:
             A.NSParagraphStyleAttributeName: self.card_ring_alignment,
         })
         if value.endswith("%"):
-            pct_color = SECONDARY if color == TEXT else color.colorWithAlphaComponent_(0.75)
+            if color == TEXT:
+                pct_color = SECONDARY
+            elif tone_role is not None:
+                pct_color = T.tone_subdued(tone_role)
+            else:
+                pct_color = color.colorWithAlphaComponent_(0.75)
             idx = len(value) - 1
             text.addAttribute_value_range_(A.NSFontAttributeName, pct_font, F.NSMakeRange(idx, 1))
             text.addAttribute_value_range_(A.NSForegroundColorAttributeName, pct_color, F.NSMakeRange(idx, 1))
@@ -292,9 +301,12 @@ class CardLayoutMixin:
             min_height=min_h,
         )
         current = self.card.frame()
-        raw_y = self.preferences.y
         if (prev_extra != new_extra or stacked != was_stacked) and current.size.height > 0:
             raw_y = round(F.NSMaxY(current) - height)
+        elif (new_extra > 0 or stacked) and self.preferences.y is not None:
+            raw_y = round(self.preferences.y + self.preferences.height - height)
+        else:
+            raw_y = self.preferences.y
         x, y = clamp_card(self.preferences.x, raw_y, width, height, screens)
         target = rect(x, y, width, height)
         changed = (
@@ -313,7 +325,8 @@ class CardLayoutMixin:
         if new_extra == 0 and not stacked:
             self.preferences = replace(self.preferences, x=x, y=y, width=width, height=height)
         else:
-            self.preferences = replace(self.preferences, x=x, y=y, width=width)
+            unexpanded_y = round(y + height - self.preferences.height)
+            self.preferences = replace(self.preferences, x=x, y=unexpanded_y, width=width)
 
     def clamp_and_save_card(self):
         frame = self.card.frame()
@@ -324,10 +337,15 @@ class CardLayoutMixin:
             if stacked
             else max(self.card_min_height, round(frame.size.height) - extra_h)
         )
+        unexpanded_y = (
+            round(frame.origin.y + frame.size.height - new_height)
+            if (extra_h > 0 or stacked)
+            else round(frame.origin.y)
+        )
         self.preferences = replace(
             self.preferences,
             x=round(frame.origin.x),
-            y=round(frame.origin.y),
+            y=unexpanded_y,
             width=round(frame.size.width),
             height=new_height,
         )

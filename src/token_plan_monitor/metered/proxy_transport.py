@@ -59,28 +59,42 @@ def pinned_dns_target(host: str, ips: list[str]) -> Iterator[None]:
             mapping[clean_host] = prev
 
 
-class _PinnedHTTPSConnection(urllib3.connection.HTTPSConnection):
-    """HTTPSConnection that connects to pre-validated IPs while preserving TLS SNI & Host."""
+class _PinnedConnectionMixin:
+    """Mixin that connects to pre-validated IPs while preserving TLS SNI & Host."""
 
     def _new_conn(self) -> socket.socket:
-        pinned_ips = _get_pinned_ips(self.host)
+        pinned_ips = _get_pinned_ips(self.host)  # type: ignore[attr-defined]
         if not pinned_ips:
-            pinned_ips = validate_resolved_host(self.host, respect_env_proxy=False)
+            pinned_ips = validate_resolved_host(self.host, respect_env_proxy=False)  # type: ignore[attr-defined]
         if not pinned_ips:
-            raise OSError(f"Refusing unvalidated connection to {self.host}: no validated IP addresses")
-        orig_dns_host = self._dns_host
+            raise OSError(f"Refusing unvalidated connection to {self.host}: no validated IP addresses")  # type: ignore[attr-defined]
+        orig_dns_host = self._dns_host  # type: ignore[attr-defined]
         last_exc: OSError | None = None
         try:
             for ip in pinned_ips:
-                self._dns_host = ip
+                self._dns_host = ip  # type: ignore[attr-defined]
                 try:
-                    return super()._new_conn()
+                    return super()._new_conn()  # type: ignore[misc]
                 except OSError as exc:
                     last_exc = exc
         finally:
-            self._dns_host = orig_dns_host
+            self._dns_host = orig_dns_host  # type: ignore[attr-defined]
         assert last_exc is not None
         raise last_exc
+
+
+class _PinnedHTTPConnection(_PinnedConnectionMixin, urllib3.connection.HTTPConnection):
+    """HTTPConnection that connects to pre-validated IPs while preserving Host."""
+
+
+class _PinnedHTTPConnectionPool(urllib3.connectionpool.HTTPConnectionPool):
+    """HTTPConnectionPool using ``_PinnedHTTPConnection``."""
+
+    ConnectionCls = _PinnedHTTPConnection
+
+
+class _PinnedHTTPSConnection(_PinnedConnectionMixin, urllib3.connection.HTTPSConnection):
+    """HTTPSConnection that connects to pre-validated IPs while preserving TLS SNI & Host."""
 
 
 class _PinnedHTTPSConnectionPool(urllib3.connectionpool.HTTPSConnectionPool):
@@ -90,12 +104,13 @@ class _PinnedHTTPSConnectionPool(urllib3.connectionpool.HTTPSConnectionPool):
 
 
 class _PinnedPoolManager(urllib3.poolmanager.PoolManager):
-    """PoolManager using ``_PinnedHTTPSConnectionPool`` for HTTPS."""
+    """PoolManager using pinned connection pools for both HTTP and HTTPS."""
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self.pool_classes_by_scheme = {
             **urllib3.poolmanager.pool_classes_by_scheme,
+            "http": _PinnedHTTPConnectionPool,
             "https": _PinnedHTTPSConnectionPool,
         }
 
@@ -165,7 +180,7 @@ class _ThreadedHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
             + payload
         )
         try:
-            request.settimeout(2.0)
+            request.settimeout(0.05)
             request.sendall(resp)
         except OSError:
             pass

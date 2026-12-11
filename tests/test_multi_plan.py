@@ -121,13 +121,18 @@ def make_snapshot(
     )
 
 
-def wait_for(predicate, timeout: float = 3.0) -> None:
+def wait_until(predicate, timeout: float = 3.0) -> None:
     deadline = time.monotonic() + timeout
+    waiter = threading.Event()
     while time.monotonic() < deadline:
         if predicate():
             return
-        time.sleep(0.01)
+        waiter.wait(0.01)
     assert predicate()
+
+
+def wait_for(predicate, timeout: float = 3.0) -> None:
+    wait_until(predicate, timeout=timeout)
 
 
 # ---------------------------------------------------------------------------
@@ -674,7 +679,7 @@ def test_monitor_multi_account_crud_targeted_refresh_and_runtime(tmp_path):
         assert multi_after.active_target_id == "bailian_1:token_plan"
         assert multi_after.find_item("volc_main:agent_plan").account_label == "方舟新名"
         # Unchanged slots were not unnecessarily re-queried
-        time.sleep(0.05)
+        runtime.stop_all()
         assert call_counts["volcengine"] == volc_calls_before
     finally:
         runtime.stop_all()

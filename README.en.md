@@ -72,7 +72,7 @@ Full install steps, SHA-256 checksums and Gatekeeper / SmartScreen first-launch 
 
 - It never converts AFP or quota units into tokens, and never infers capacity from request logs. If the API only returns a percentage, you only get a percentage — no invented absolute numbers.
 - It does not read or modify the configuration or databases of CC Switch or the Model Studio CLI (the protocol implementations were studied from both, but nothing depends on them).
-- It uploads no usage data anywhere; there is no telemetry. The program only contacts fixed official HTTPS endpoints and accepts no custom scripts or arbitrary request URLs.
+- It uploads no usage data anywhere; there is no telemetry. The program only contacts official HTTPS endpoints (Volcengine Ark, Model Studio, DeepSeek, Xiaomi MiMo, and user-configured OpenAI-compatible HTTPS URLs) and local `127.0.0.1` (Antigravity and the metered local proxy), and accepts no custom scripts or arbitrary unconfigured URLs.
 - It does not register itself to launch at login.
 
 ## Support matrix
@@ -81,12 +81,12 @@ Full install steps, SHA-256 checksums and Gatekeeper / SmartScreen first-launch 
 | --- | --- | --- |
 | Distribution | DMG on GitHub Releases (latest is v0.4.0, see note below) | portable zip on GitHub Releases (from v0.3.0), or run from source |
 | Requirements | macOS 14 or later, Apple Silicon (arm64) only | Windows 10 / 11 64-bit (exe); Python 3.11+ for source runs |
-| Providers | Volcengine Ark + Model Studio, switchable in Settings | same two, switchable in Settings |
+| Providers | Volcengine Ark + Model Studio + Antigravity 2.0 + Metered APIs (multi-plan & multi-account) | same |
 | Desktop card | three columns (5-hour / weekly / monthly), floating card or desktop component | three columns (5-hour / weekly / monthly), draggable, resizable, pinnable or hideable |
-| Claude Code hookup | yes (bottom of the Settings window) | yes (bottom of the Settings window) |
+| Claude Code hookup | yes (Settings → Claude Code tab) | yes (Settings → Claude Code tab) |
 | Low-quota alerts | Notification Center, configurable threshold, click opens details | tray balloon toast, configurable threshold; toast clicks are limited (see Alerts) |
 | Usage history & trends | yes (trend line in the details window + usage-history window) | yes (trend line in the details window + usage-history window) |
-| Appearance | follows the system light/dark setting, no in-app switch | light / dark / system, switchable in-app |
+| Appearance | light / dark / system, switchable in-app | light / dark / system, switchable in-app |
 | Credential storage | macOS login keychain | Windows Credential Manager |
 
 Model Studio Token Plan (Individual) is metered per subscription month: the API returns only usage ratios and reset times, with no absolute amounts. Model Studio free per-model token allowances and the Token Plan team edition are not supported.
@@ -230,27 +230,32 @@ Below each reset time there is a trend caption: consumption rate (about x%/hour,
 
 ### Windows
 
-Single-click the tray icon to open the usage popup (hover for a summary, right-click for the three-window detail and actions); 展开详情 expands it to show used percentages and absolute amounts. On the desktop card, a **single click opens the popup** (a drag never misfires), hover shows the summary, right click shows the menu, and edges and corners resize. The card starts top-most; you can un-pin or hide it and restore it from the tray menu 桌面卡片.
+Windows uses a unified main window with three top navigation tabs: **概览 (Overview)**, **用量历史 (Usage history)**, and **设置 (Settings)**. Single-click the tray icon to open the main window (hover for a summary, right-click for the three-window detail and actions). On the desktop card, a **single click opens the main window** (a drag never misfires), hover shows the summary, right click shows the menu, and edges and corners resize. The card starts top-most; you can un-pin or hide it and restore it from the tray menu 桌面卡片.
+
+### Multi-plan, metered APIs & Agent Island
+
+- **5-tab Settings**: macOS Settings is organized into 5 tabs — **套餐 (Plans)**, **按量 (Metered)**, **偏好 (Preferences)**, **Agent**, and **Claude Code**; the Windows unified window's **设置 (Settings)** tab is organized into **账号 (Accounts)**, **按量 (Metered)**, **偏好 (Preferences)**, **Agent 监控 (Agent Monitoring)**, and **Claude Code** — covering multiple cloud plans, metered accounts & local proxy, appearance/refresh/alerts, local Agent & hook integration, and one-click Claude Code setup.
+- **Agent Island**: Monitors local Claude Code sessions (with optional hook tracking for subagents) and active Antigravity 2.0 sessions in real time, displayed in the desktop card status bar or a floating Dynamic-Island-style capsule with completion and approval-wait alerts.
 
 ### Usage history and low-quota alerts
 
 - **History**: every successful query appends one row to `history/<provider>.<region>.jsonl` (see the data directory below), containing only the percentages/amounts the API reported plus a one-way fingerprint of the AccessKey ID — never credentials. Unchanged values are recorded at most once per 15 minutes; any change is recorded immediately. Retention is 90 days and 10,000 rows per file with automatic rotation. Switching provider or account does **not** clear history (trends only use the current account and window cycle); delete the file to remove it. On macOS, the history window can assign the current account’s legacy rows to a region once. The original file is retained.
-- **History window**: the menu's 用量历史 (Usage history) opens a standalone window with one used-% line/area chart per quota window present in the current snapshot (fixed 0–100 axis). A single range selector at the top (24小时 / 7天 / 30天 / 90天 — 24 hours / 7 / 30 / 90 days, default 24 hours; 90 days is the retention cap) rescopes every chart at once. Each window cycle is its own line segment — **the line breaks at resets, never connects across them** — with a hairline and a 重置 (Reset) caption at the cut (captions drop out automatically when cycles are too dense); the alert threshold is a dashed reference line at the used-% where remaining drops below it. Hovering shows a crosshair and a value-first tooltip (used %, time, and absolutes only when the API reported them); each chart has a 数据列表 (Data list) disclosure table so every bucketed sample is readable without hovering. Only the **current account**'s history is shown; percent-only plans never display fabricated absolutes; thin evidence says so in words. History is seeded from disk at launch and retained across failed refreshes. Both platforms draw from the same layout data: macOS renders natively while Windows uses a Tk Canvas, so the look is not pixel-identical, but the data, reset breaks, threshold lines and interactions match.
+- **History window**: the menu's 用量历史 (Usage history) opens a standalone window (or switches to the 用量历史 tab in the Windows unified window) with one remaining-% line/area chart per quota window present in the current snapshot (fixed 0–100 axis). A single range selector at the top (24小时 / 7天 / 30天 / 90天 — 24 hours / 7 / 30 / 90 days, default 24 hours; 90 days is the retention cap) rescopes every chart at once. Each window cycle is its own line segment — **the line breaks at resets, never connects across them** — with a hairline and a 重置 (Reset) caption at the cut (captions drop out automatically when cycles are too dense); the alert threshold is a dashed reference line at the remaining-% threshold. Hovering shows a crosshair and a value-first tooltip (remaining %, time, and absolutes only when the API reported them); each chart has a 数据列表 (Data list) disclosure table so every bucketed sample is readable without hovering. Only the **current account**'s history is shown; percent-only plans never display fabricated absolutes; thin evidence says so in words. History is seeded from disk at launch and retained across failed refreshes. Both platforms draw from the same layout data: macOS renders natively while Windows uses a Tk Canvas, so the look is not pixel-identical, but the data, reset breaks, threshold lines and interactions match.
 - **Alerts**: the Settings "低额度告警" group toggles system notifications, sets the threshold (1–99%) and optionally reminds on window resets. A window notifies once per downward crossing; recovery above the threshold or a window reset re-arms it, so there is no repeat spam. Restarting the app while still low reminds once more.
-- **Channels**: macOS uses Notification Center (authorization is requested once; if denied it falls back to the legacy notification API, and if that is unavailable the Settings window says so honestly); clicking a notification opens the details window. Low-quota notifications are **time-sensitive**, so they can break through Focus/Do Not Disturb (requires the system "Allow Time-Sensitive Notifications" toggle, on by default). After an ad-hoc-signed rebuild macOS may ask for authorization again. Windows uses a tray balloon toast. Because pystray 0.19.5 exposes no notification-click callback on Windows, **clicking the toast does not open the app**; single-click or right-click the tray icon to open the usage popup and menu instead. Source runs and `--preview` never send system notifications; the Settings window explains why.
+- **Channels**: macOS uses Notification Center (authorization is requested once; if denied it falls back to the legacy notification API, and if that is unavailable the Settings window says so honestly); clicking a notification opens the details window. Low-quota notifications are **time-sensitive**, so they can break through Focus/Do Not Disturb (requires the system "Allow Time-Sensitive Notifications" toggle, on by default). After an ad-hoc-signed rebuild macOS may ask for authorization again. Windows uses a tray balloon toast. Because pystray 0.19.5 exposes no notification-click callback on Windows, **clicking the toast does not open the app**; single-click or right-click the tray icon to open the main window and menu instead. Source runs and `--preview` never send system notifications; the Settings window explains why.
 
 <img src="docs/images/history-ark.png" width="330" alt="Usage history window: five-hour cycle lines over 24 hours with reset breaks and the dashed alert threshold (offline preview render, fake data)">
 
 ## Appearance
 
-- **macOS**: the usage window, Settings window and desktop card follow the system light/dark appearance with no in-app switch. Colors are all system dynamic colors or appearance-paired custom colors, so open windows redraw immediately when you change the system appearance. Accent color, button highlights and focus rings follow the system **Accent color**; card corners, shadows and materials are native and respect System Settings → Accessibility → Display → **Reduce transparency**.
-- **Windows**: follows the app theme by default, re-checked every 2 seconds; the ◐ menu in the popup corner and the three-way selector in Settings apply light / dark / system immediately, with live preview and rollback on cancel or Esc. When the system turns off **Transparency effects**, solid theme backgrounds are used instead.
+- **macOS**: supports a three-way **light / dark / system** appearance switch (in the usage details window and under Settings → 偏好 (Preferences), with live preview and rollback on cancel or Esc). Colors are all system dynamic colors or appearance-paired custom colors, so open windows redraw immediately when you change the system or in-app appearance. Accent color, button highlights and focus rings follow the system **Accent color**; card corners, shadows and materials are native and respect System Settings → Accessibility → Display → **Reduce transparency**.
+- **Windows**: follows the app theme by default, re-checked every 2 seconds; the ◐ menu in the main window corner and the three-way selector in Settings apply light / dark / system immediately, with live preview and rollback on cancel or Esc. When the system turns off **Transparency effects**, solid theme backgrounds are used instead.
 
 The Settings body scrolls; Tab, Enter to save, Esc to cancel, and native text-editing shortcuts such as ⌘C / ⌘V all work. Validation keeps what you typed and focuses the offending field; authentication or configuration errors lead with 检查凭据 (Check credentials), network errors lead with 重试 (Retry). Offline, the last successful data is retained and marked stale; after a wake, an overdue deadline triggers at most one coalesced refresh.
 
 ## Claude Code hookup
 
-After picking a provider you can also pick a model and write the connection details into Claude Code's local config in one click — no hand-copying Base URLs, pasting keys or editing model names. The entry point is at the bottom of the Settings window; the desktop card has none. The settings, write rules and confirmation flow are identical on macOS and Windows.
+After picking a provider you can also pick a model and write the connection details into Claude Code's local config in one click — no hand-copying Base URLs, pasting keys or editing model names. The entry point is the **Claude Code** tab in Settings; the desktop card has none. The settings, write rules and confirmation flow are identical on macOS and Windows.
 
 <img src="docs/images/settings-claude-code.png" width="330" alt="Settings window: provider pop-up at the top, Claude Code hookup section at the bottom">
 
@@ -292,28 +297,35 @@ Switching back and forth between providers remembers each one's model and Base U
 
 ```text
 ~/Library/Application Support/TokenPlanMonitor/
-  config.json         provider, region, refresh interval, alert settings
-  claude.json         Claude Code choices (model / base URL, never the key)
+  config.json                 provider, multi-plan accounts, region, refresh interval, alert settings
+  claude.json                 Claude Code choices (model / base URL, never the key)
+  models.json                 cached provider model catalogue
+  agents.json                 Agent Island and hook preferences
+  metered.json                metered API accounts and local proxy config
+  metered_pricing.json        metered API pricing table
+  metered/                    metered bill caches (bills/*.json) and event logs (events/*.jsonl)
   snapshots/<provider>/<region>/<account>.json       last successful usage cache
   history/<provider>.<region>.jsonl   append-only usage history (percentages/amounts + AK fingerprint, 90-day / 10k-row rotation)
-  widget.json         card position, size, visibility, top-most state, display mode
-  instance-*.lock     single-instance lock; the file survives exit, the OS releases the lock
+  agent-state/                local Agent hook state files (*.json)
+  widget.json                 card position, size, visibility, top-most state, display mode
+  window_geometry.json        saved sizes and positions for windows and the card
+  appearance.json             light / dark / system appearance and card style preferences
+  instance-*.lock             single-instance lock; the file survives exit, the OS releases the lock
 ~/Library/Logs/TokenPlanMonitor/app.log     sanitized run log
 ```
 
-AK/SK go only into the macOS login keychain under service `TokenPlanMonitor`, with a separate account pair per provider:
+AK/SK and API keys go only into the macOS login keychain under service `TokenPlanMonitor`, separated by purpose (older pairs with `_access_key_id` and `_secret_access_key` suffixes remain readable):
 
 | Purpose | Account |
 | --- | --- |
-| Volcengine Ark control plane | `volcengine_credentials` |
-| Model Studio control plane | `bailian_credentials` |
+| Volcengine Ark / Model Studio default control plane | `volcengine_credentials` / `bailian_credentials` |
+| Multi-plan control plane | `plan:<account_id>:credentials` (or `plan:<account_id>:ak` / `plan:<account_id>:sk`) |
+| Metered API & local proxy token | `metered:<account_id>:api_key`, `metered:<account_id>:access_key_id`, `metered:<account_id>:secret_access_key`, `metered:__proxy__:token` |
 | Inference key for Claude Code | `volcengine_inference_api_key` / `bailian_inference_api_key` |
-
-Older pairs with the suffixes `_access_key_id` and `_secret_access_key` remain readable.
 
 Switching providers never reads or overwrites the other provider's credentials, and control-plane AK/SK are never reused as inference keys. Denying keychain access surfaces an error — it does **not** fall back to a plaintext file.
 
-To remove everything: delete exactly the accounts above in Keychain Access, delete the data and log directories above, and delete what the hookup wrote under `~/.claude` — `settings.json` with its plaintext key and every `settings.json.bak.*` copy of it. Changing provider, region or credentials selects that source’s snapshot (history is kept per provider; delete the matching file under `history/` to remove it); nothing is migrated automatically from Windows.
+To remove everything: delete all `TokenPlanMonitor` service entries listed above in Keychain Access, delete the data and log directories above, and clean up external hookups — `~/.claude/settings.json` with its plaintext key and every `settings.json.bak.*` copy of it, plus any hook entry added to `~/.gemini/config/hooks.json` if you enabled the Antigravity Hook (or remove it from Settings first). Changing provider, region or credentials selects that source’s snapshot (history is kept per provider; delete the matching file under `history/` to remove it); nothing is migrated automatically from Windows.
 
 ### Windows
 
@@ -321,11 +333,17 @@ The portable build writes everything next to the exe; source runs use the projec
 
 ```text
 <root>\
-  data\config.json              provider, region, refresh interval, alert settings, other non-secret config
+  data\config.json              provider, multi-plan accounts, region, refresh interval, alert settings
   data\claude.json              Claude Code choices (model / base URL, never the key)
   data\models.json              cached provider model catalogue
-  data\snapshot.json            last successful usage cache
-  data\history\<provider>.jsonl append-only usage history (percentages/amounts + AK fingerprint, 90-day / 10k-row rotation)
+  data\agents.json              Agent Island and hook preferences
+  data\metered.json             metered API accounts and local proxy config
+  data\metered_pricing.json     metered API pricing table
+  data\metered\                 metered bill caches (bills\*.json) and event logs (events\*.jsonl)
+  data\snapshots\<provider>\<region>\<account>.json   multi-plan usage caches
+  data\snapshot.json            last successful usage cache (legacy single-plan)
+  data\history\<provider>.<region>.jsonl   append-only usage history (percentages/amounts + AK fingerprint, 90-day / 10k-row rotation)
+  data\agent-state\             local Agent hook state files (*.json)
   data\widget.json              card position, visibility, top-most state
   data\window_geometry.json     saved sizes for each window and the card
   data\appearance.json          light / dark / system
@@ -334,15 +352,16 @@ The portable build writes everything next to the exe; source runs use the projec
 
 Source runs also keep `assets\app.ico` (shortcut and window icon) under the root; in the portable build the icon is a read-only resource packaged inside the app, not in the data folder. The single-instance guarantee uses a Windows named mutex, so no lock file is created.
 
-AK/SK and inference keys go only into Windows Credential Manager under service `TokenPlanMonitor`, with separate accounts per provider:
+AK/SK and API keys go only into Windows Credential Manager under service `TokenPlanMonitor`, separated by purpose:
 
 | Purpose | Account |
 | --- | --- |
-| Volcengine Ark control plane | `volcengine_access_key_id` / `volcengine_secret_access_key` |
-| Model Studio control plane | `bailian_access_key_id` / `bailian_secret_access_key` |
+| Volcengine Ark / Model Studio default control plane | `volcengine_access_key_id` / `volcengine_secret_access_key`, `bailian_access_key_id` / `bailian_secret_access_key` |
+| Multi-plan control plane | `plan:<account_id>:ak` / `plan:<account_id>:sk` |
+| Metered API & local proxy token | `metered:<account_id>:api_key`, `metered:<account_id>:access_key_id`, `metered:<account_id>:secret_access_key`, `metered:__proxy__:token` |
 | Inference key for Claude Code | `volcengine_inference_api_key` / `bailian_inference_api_key` |
 
-Switching providers never reads or overwrites the other provider's credentials, and control-plane AK/SK are never reused as inference keys. The program never deletes them on its own; to get rid of them, delete the accounts above under Credential Manager → Windows Credentials, then delete the portable folder (or the project directory). Corrupt config or cache files fall back to safe defaults or an empty state rather than crashing at startup.
+Switching providers never reads or overwrites the other provider's credentials, and control-plane AK/SK are never reused as inference keys. The program never deletes them on its own; to get rid of them, delete the `TokenPlanMonitor` entries above under Credential Manager → Windows Credentials, clean up `%USERPROFILE%\.claude\settings.json` (and `settings.json.bak.*`) plus `%USERPROFILE%\.gemini\config\hooks.json` if you enabled hooks, then delete the portable folder (or the project directory). Corrupt config or cache files fall back to safe defaults or an empty state rather than crashing at startup.
 
 ## Privacy and security boundaries
 
@@ -351,7 +370,7 @@ Switching providers never reads or overwrites the other provider's credentials, 
 - **Local metered proxy**: the optional metered forwarding proxy binds only to `127.0.0.1` loopback, recording only request and token-count metadata without storing prompts or code.
 - Secrets go only into the OS credential store — never into config files, caches or logs. The Model Studio console access token is memory-only.
 - Usage data is displayed and cached locally only; nothing is uploaded to any third party. History files contain only the percentages/amounts the API reported and a one-way fingerprint of the AccessKey ID (first 12 hex chars of sha256) — no Secret, no inference key, nothing credential-recoverable.
-- The app needs no write access for reading usage — the one exception is the Claude Code write, which happens only when you click it.
+- Reading usage requires no write access to external tools; external writes only happen on explicit user action: clicking "Write Claude config" (merges `~/.claude/settings.json` and `~/.claude.json`) or "Configure Antigravity Hook / Claude Code Hook" (merges `~/.gemini/config/hooks.json` or `~/.claude/settings.json`), both with backups and itemized confirmation.
 
 ## FAQ
 
@@ -371,7 +390,7 @@ Switching providers never reads or overwrites the other provider's credentials, 
 | 打开用量详情 | Open usage details |
 | 用量历史 | Usage history |
 | 24小时 / 7天 / 30天 / 90天 | 24 hours / 7 days / 30 days / 90 days |
-| 已用% | Used % |
+| 剩余% | Remaining % |
 | 告警线 | Alert threshold line |
 | 重置 | Reset |
 | 数据列表 / 收起数据列表 | Data list / Collapse data list |
@@ -413,4 +432,4 @@ Source runs, macOS DMG and Windows portable-zip packaging, offline UI preview an
 
 ### Product site
 
-The bilingual product site ([中文](https://zzcx2002.github.io/token-plan-monitor/) / [English](https://zzcx2002.github.io/token-plan-monitor/en/)) is an Astro static site under `site/`, deployed to GitHub Pages through GitHub Actions (workflow: [.github/workflows/pages.yml](.github/workflows/pages.yml)). See [site/README.md](site/README.md) for local development, icon and OG-image generation, release-manifest updates and browser verification. The site uses no analytics, external fonts or runtime client-side JavaScript.
+The bilingual product site ([中文](https://zzcx2002.github.io/token-plan-monitor/) / [English](https://zzcx2002.github.io/token-plan-monitor/en/)) is an Astro static site under `site/`, deployed to GitHub Pages through GitHub Actions (workflow: [.github/workflows/pages.yml](.github/workflows/pages.yml)). See [site/README.md](site/README.md) for local development, icon and OG-image generation, release-manifest updates and browser verification. The site uses no analytics or external fonts, and uses minimal vanilla JavaScript only to dismiss the mobile navigation menu.

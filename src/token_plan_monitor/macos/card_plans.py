@@ -6,13 +6,16 @@ import Foundation as F
 from objc import python_method, super
 
 from ..agent.presentation import visible_hud_sessions
+from ..core.appearance import stacked_card_min_height as _core_stacked_card_min_height
 from ..core.models import CARD_MIN_HEIGHT, CARD_MIN_WIDTH, WINDOW_ORDER
 from ..core.plan_presentation import (
     aggregate_tray_tone,
     multi_plan_hover_summary,
     plan_display_title,
     plan_short_label,
+    resolved_plan_status,
 )
+from ..core.plan_profiles import active_plan_index
 from ..core.presentation import hover_summary, quota_display, window_label
 from . import motion as M
 from . import theme as T
@@ -22,7 +25,6 @@ from .widgets import (
     TEXT,
     FocusButton,
     button,
-    center_view_at_y,
     rect,
     text_label,
 )
@@ -34,22 +36,16 @@ STACKED_ROW_GAP = 5.0
 
 def stacked_card_min_height(item_count: int) -> int:
     """Return minimum desktop card height for stacked multi-plan rows."""
-    shown = min(MAX_STACKED_PLANS, max(1, int(item_count)))
-    overflow_h = 18 if item_count > MAX_STACKED_PLANS else 0
-    rows_h = shown * int(STACKED_ROW_HEIGHT) + max(0, shown - 1) * int(STACKED_ROW_GAP)
-    return max(CARD_MIN_HEIGHT, 38 + rows_h + overflow_h + 16)
-
-
-def active_plan_index(multi_state) -> int:
-    items = getattr(multi_state, "items", ())
-    if not items:
-        return 0
-    active_state = multi_state.active_state
-    active_id = active_state.target_id if active_state is not None else multi_state.active_target_id
-    for idx, item in enumerate(items):
-        if item.target_id == active_id:
-            return idx
-    return 0
+    return _core_stacked_card_min_height(
+        item_count,
+        max_visible=MAX_STACKED_PLANS,
+        row_height=int(STACKED_ROW_HEIGHT),
+        row_gap=int(STACKED_ROW_GAP),
+        header_height=38,
+        footer_height=16,
+        extra_caption_height=18,
+        min_height=CARD_MIN_HEIGHT,
+    )
 
 
 def card_tooltip_text(shell, display) -> str:
@@ -278,7 +274,7 @@ class StackedPlanRowView(T.SurfaceView):
         self._is_active = bool(is_active)
         self._on_select = on_select
         self._on_open_details = on_open_details
-        tone = display.tone
+        status_text, tone = resolved_plan_status(state, display)
         dot_role = f"{tone}-dot" if tone in ("ok", "warning", "error", "info") else "neutral-dot"
         self._dot.fill = dot_role
         self._dot.setNeedsDisplay_(True)
@@ -291,13 +287,13 @@ class StackedPlanRowView(T.SurfaceView):
         self._title.setToolTip_(plan_display_title(state))
         self.setAccessibilityElement_(True)
         self.setAccessibilityRole_(A.NSAccessibilityButtonRole)
-        self.setAccessibilityLabel_(f"{plan_display_title(state)}，{display.status}")
+        self.setAccessibilityLabel_(f"{plan_display_title(state)}，{status_text}")
 
         readings = display.readings[:3]
         self._visible_windows = len(readings)
         threshold = float(state.alert_threshold_percent)
         if not readings:
-            self._status.setStringValue_(display.status)
+            self._status.setStringValue_(status_text)
             self._status.setTextColor_(
                 T.tone(tone) if tone in ("error", "warning") else SECONDARY
             )
@@ -340,9 +336,11 @@ class StackedPlanRowView(T.SurfaceView):
             return
         n = self._visible_windows
         cell_gap = 6.0
-        cell_w = min(56.0, max(38.0, (w * 0.54 - (n - 1) * cell_gap) / n))
+        min_title_w = 72.0 if w <= 300.0 else 52.0
+        max_metrics_w = max(100.0, w - 19.0 - min_title_w - 14.0)
+        cell_w = min(56.0, max(34.0, (min(w * 0.54, max_metrics_w) - (n - 1) * cell_gap) / n))
         metrics_w = n * cell_w + (n - 1) * cell_gap
-        title_w = max(52.0, w - 19.0 - metrics_w - 14.0)
+        title_w = max(min_title_w, w - 19.0 - metrics_w - 14.0)
         self._title.setFrame_(rect(19.0, (h - 16.0) / 2.0, title_w, 16.0))
         start_x = w - 8.0 - metrics_w
         for idx in range(n):
@@ -417,19 +415,6 @@ def resolve_card_base_height(shell, current_height: float, prev_extra: float) ->
                 base_h = saved
                 shell._single_card_height = None
     return base_h, stacked, was_stacked
-
-
-def layout_card_plan_pager(shell, title_right: float, margin: float, header_center_y) -> float:
-    pager = getattr(shell, "card_plan_pager", None)
-    if pager is None or pager.isHidden():
-        return title_right
-    pw, ph = 66.0, 20.0
-    px = title_right - pw
-    if header_center_y is None:
-        pager.setFrame_(rect(px, 10, pw, ph))
-    else:
-        center_view_at_y(pager, px, header_center_y - 3, pw, ph)
-    return px - 6.0
 
 
 def sync_card_plan_mode(shell, had_values: bool) -> bool:
@@ -509,11 +494,17 @@ def render_stacked_card(shell, had_values: bool) -> None:
     shell.card_status_pill.setHidden_(not show_pill)
 
     animate_data = had_values and shell.card.isVisible() and not M.prefers_reduced_motion()
+    active_idx = active_plan_index(multi)
+    if len(items) <= MAX_STACKED_PLANS:
+        window_start = 0
+    else:
+        window_start = max(0, min(len(items) - MAX_STACKED_PLANS, active_idx - MAX_STACKED_PLANS + 1))
+    visible_items = items[window_start:window_start + MAX_STACKED_PLANS]
     for idx, row_view in enumerate(shell.card_stacked_rows):
-        if idx >= len(items):
+        if idx >= len(visible_items):
             row_view.setHidden_(True)
             continue
-        item = items[idx]
+        item = visible_items[idx]
         row_view.setHidden_(False)
         row_view.configure_plan(
             item,
