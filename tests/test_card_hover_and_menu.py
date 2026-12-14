@@ -15,6 +15,7 @@ from token_plan_monitor.agent.activity import AgentActivitySnapshot, AgentSessio
 from token_plan_monitor.agent.models import AgentPreferences
 from token_plan_monitor.core.appearance import DARK, LIGHT
 from token_plan_monitor.core.models import (
+    APP_DISPLAY_TITLE,
     MonitorViewState,
     QuotaWindow,
     UsageSnapshot,
@@ -246,7 +247,7 @@ def test_card_hover_preview_all_modes_themes_and_toolwindow(tk_root: tk.Tk):
         root.update()
         assert preview.visible
         assert preview.window is not None
-        assert preview.window.title() == "火山方舟容量摘要"
+        assert preview.window.title() == APP_DISPLAY_TITLE
         _assert_toolwindow(preview.window)
 
         # Theme switch while visible keeps valid geometry and dark palette

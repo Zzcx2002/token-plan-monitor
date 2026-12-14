@@ -15,7 +15,7 @@ from ..core.appearance import (
     RING_CARD_MARGIN,
     RING_CARD_MIN_HEIGHT,
 )
-from ..core.models import CARD_MIN_WIDTH, CacheError, MonitorViewState, WidgetPreferences
+from ..core.models import APP_DISPLAY_TITLE, CARD_MIN_WIDTH, CacheError, MonitorViewState, WidgetPreferences
 from ..core.plan_profiles import MultiPlanViewState
 from ..core.presentation import (
     QuotaDisplay,
@@ -144,7 +144,7 @@ class DesktopWidget:
 
         self.window = tk.Toplevel(root)
         self.window.withdraw()
-        self.window.title("火山方舟桌面容量")
+        self.window.title(APP_DISPLAY_TITLE)
         self.window._shadow_opacity = shadow_opacity
         self.window.overrideredirect(True)
         hide_from_taskbar(self.window)

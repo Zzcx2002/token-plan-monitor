@@ -15,6 +15,7 @@ from pathlib import Path
 from PIL import ImageGrab
 
 import gui_smoke
+from token_plan_monitor.core.models import APP_DISPLAY_TITLE
 from token_plan_monitor.ui_tk.win32_display import monitor_info_for_point
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -365,11 +366,11 @@ def capture_menu(filename: str) -> None:
 
 
 def widget_rect() -> tuple[int, int, int, int]:
-    return window_rect("火山方舟桌面容量")
+    return window_rect(APP_DISPLAY_TITLE)
 
 
 def widget_visible() -> bool:
-    hwnd = window_handle("火山方舟桌面容量")
+    hwnd = window_handle(APP_DISPLAY_TITLE)
     return bool(hwnd and user32.IsWindowVisible(hwnd))
 
 
@@ -483,7 +484,7 @@ def main() -> None:
             hover = wait_for(
                 lambda: (
                     hwnd
-                    if (hwnd := window_handle("火山方舟容量摘要"))
+                    if (hwnd := window_handle(APP_DISPLAY_TITLE))
                     and user32.IsWindowVisible(hwnd)
                     else 0
                 ),
@@ -517,7 +518,7 @@ def main() -> None:
             click_menu("置顶显示", menu="widget")
             preferences = load_preferences(data_dir)
             assert preferences["topmost"] is False
-            style = user32.GetWindowLongW(window_handle("火山方舟桌面容量"), GWL_EXSTYLE)
+            style = user32.GetWindowLongW(window_handle(APP_DISPLAY_TITLE), GWL_EXSTYLE)
             assert not style & WS_EX_TOPMOST
 
             left, top, right, bottom = widget_rect()
@@ -555,7 +556,7 @@ def main() -> None:
             process = launch(data_dir, root)
             processes.append(process)
             assert widget_rect() == dragged
-            style = user32.GetWindowLongW(window_handle("火山方舟桌面容量"), GWL_EXSTYLE)
+            style = user32.GetWindowLongW(window_handle(APP_DISPLAY_TITLE), GWL_EXSTYLE)
             assert not style & WS_EX_TOPMOST
             assert load_preferences(data_dir)["topmost"] is False
             stop_via_tray(process)
