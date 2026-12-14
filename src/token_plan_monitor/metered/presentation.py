@@ -208,10 +208,21 @@ def _lowest_balance_column(accounts: Sequence[MeteredAccountState]) -> MeteredCa
             points_only.append((acct.config.label, bal.points[0], bal.currency))
 
     if candidates:
-        # Rank by lowest numeric value when single currency, or flag low accounts first
-        candidates.sort(key=lambda c: (0 if c[3] == "error" else (1 if c[3] == "warning" else 2), c[0]))
-        avail, label, curr, tone, low = candidates[0]
-        sub = f"{label} · 偏低" if low else label
+        currencies = {c[2] for c in candidates}
+        if len(currencies) == 1:
+            ranked = candidates
+        else:
+            # Never compare raw amounts across currencies: only rank within the currency
+            # used by the most candidate accounts (CNY wins ties, then alphabetical).
+            counts = {cur: sum(1 for c in candidates if c[2] == cur) for cur in currencies}
+            dominant = min(counts, key=lambda cur: (-counts[cur], 0 if cur == "CNY" else 1, cur))
+            ranked = [c for c in candidates if c[2] == dominant]
+        # Keep the existing tone priority (error > warning > ok), then lowest numeric value.
+        ranked.sort(key=lambda c: (0 if c[3] == "error" else (1 if c[3] == "warning" else 2), c[0]))
+        avail, label, curr, tone, low = ranked[0]
+        sub = f"{label} · {curr}" if len(currencies) > 1 else label
+        if low:
+            sub = f"{sub} · 偏低"
         return MeteredCardColumn(
             title="最低余额",
             value=format_money(avail, curr),
@@ -236,9 +247,11 @@ def _lowest_balance_column(accounts: Sequence[MeteredAccountState]) -> MeteredCa
 
 def _fallback_empty_money(accounts: Sequence[MeteredAccountState]) -> str:
     currencies = {a.display_currency for a in accounts if a.config.enabled}
-    if len(currencies) == 1:
-        return format_money(ZERO, next(iter(currencies)))
-    return "¥0.00"
+    # No enabled account or ambiguous multi-currency totals: show an explicit placeholder
+    # instead of a hard-coded "¥0.00" that would imply a wrong currency and a real zero.
+    if len(currencies) != 1:
+        return "—"
+    return format_money(ZERO, next(iter(currencies)))
 
 
 def select_proxy_banner_account(
@@ -413,7 +426,8 @@ def metered_details_view_model(state: MeteredViewState) -> MeteredDetailsViewMod
     today_val, today_approx = format_currency_pairs(state.totals_today, approx=state.approx_today, empty=empty_money)
     month_val, month_approx = format_currency_pairs(state.totals_month, approx=state.approx_month, empty=empty_money)
 
-    total_reqs_today = sum(a.today_usage.requests for a in state.accounts)
+    # Cross-account aggregates must match the enabled-only account rows.
+    total_reqs_today = sum(a.today_usage.requests for a in enabled)
     today_sub = today_approx or (f"{total_reqs_today} 次请求" if total_reqs_today else "等待调用记录")
 
     budget_ratio, budget_label = _pick_budget_progress(enabled)
@@ -421,7 +435,7 @@ def metered_details_view_model(state: MeteredViewState) -> MeteredDetailsViewMod
 
     # Cache savings / total tokens KPI
     agg_usage = TokenUsageBreakdown()
-    for a in state.accounts:
+    for a in enabled:
         agg_usage = agg_usage + a.month_usage
     hit_ratio = agg_usage.cache_hit_ratio
     saved_text = "+".join(format_money(v, c) for c, v in state.cache_saved_month) if state.cache_saved_month else ""

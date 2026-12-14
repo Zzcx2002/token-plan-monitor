@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -574,3 +575,85 @@ def test_build_view_state_uses_per_account_month_prefixes(monkeypatch):
         ("qwen-cn", Decimal("3.00")),
         ("gpt-utc", Decimal("4.50")),
     }
+
+
+def test_disabled_account_excluded_from_aggregates_and_restored_on_reenable():
+    from token_plan_monitor.metered.presentation import (
+        metered_card_view_model,
+        metered_details_view_model,
+    )
+
+    now = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
+    cfg_on = MeteredAccountConfig(account_id="on-1", provider="deepseek", label="启用", currency="CNY")
+    cfg_off = MeteredAccountConfig(
+        account_id="off-1", provider="deepseek", label="停用", currency="CNY", enabled=False
+    )
+    ev_on = MeteredLedgerEvent(
+        event_id="on-ev",
+        timestamp=now,
+        account_id="on-1",
+        provider="deepseek",
+        model="deepseek-chat",
+        usage=TokenUsageBreakdown(100, 50, 0, 0, 0, 1),
+        estimated_cost=Decimal("1.00"),
+        cache_saved_cost=Decimal("0.10"),
+        currency="CNY",
+    )
+    ev_off = MeteredLedgerEvent(
+        event_id="off-ev",
+        timestamp=now,
+        account_id="off-1",
+        provider="deepseek",
+        model="deepseek-chat",
+        usage=TokenUsageBreakdown(100, 50, 0, 0, 0, 1),
+        estimated_cost=Decimal("2.00"),
+        cache_saved_cost=Decimal("0.20"),
+        currency="CNY",
+    )
+    s_on = reconcile_account(cfg_on, balance=None, bills=(), events=[ev_on, ev_off], now=now)
+    s_off = reconcile_account(
+        cfg_off, balance=None, bills=(), events=[ev_on, ev_off], status="disabled", now=now
+    )
+    s_off_enabled = reconcile_account(
+        replace(cfg_off, enabled=True), balance=None, bills=(), events=[ev_on, ev_off], now=now
+    )
+
+    disabled_view = build_view_state([s_on, s_off], events=[ev_on, ev_off], now=now)
+    assert dict(disabled_view.totals_today) == {"CNY": Decimal("1.00")}
+    assert dict(disabled_view.totals_month) == {"CNY": Decimal("1.00")}
+    assert dict(disabled_view.cache_saved_month) == {"CNY": Decimal("0.10")}
+    assert disabled_view.total_tokens_month == 150
+    assert disabled_view.live_tokens_per_min == 150
+    assert {b.account_id for b in disabled_view.daily_buckets} == {"on-1"}
+    assert [ev.account_id for ev in disabled_view.events] == ["on-1"]
+    assert sum((m.cost for m in disabled_view.model_summaries), Decimal("0")) == Decimal("1.00")
+    # Per-account state keeps the disabled account and its history for later re-enabling.
+    off_state = next(a for a in disabled_view.accounts if a.config.account_id == "off-1")
+    assert off_state.status == "disabled"
+    assert off_state.today_cost == Decimal("2.00")
+    off_bucket_costs = [b.primary_cost for b in off_state.daily_buckets]
+    assert off_bucket_costs == [Decimal("2.00")]
+
+    card = metered_card_view_model(disabled_view)
+    assert [r.account_id for r in card.account_rows] == ["on-1"]
+    det = metered_details_view_model(disabled_view)
+    assert det.kpis[0].value == "¥1.00"
+    assert det.kpis[0].subtitle == "1 次请求"
+    assert det.kpis[2].value == "0%"
+    assert det.kpis[2].subtitle == "省费 ¥0.10"
+
+    enabled_view = build_view_state([s_on, s_off_enabled], events=[ev_on, ev_off], now=now)
+    assert dict(enabled_view.totals_today) == {"CNY": Decimal("3.00")}
+    assert dict(enabled_view.totals_month) == {"CNY": Decimal("3.00")}
+    assert dict(enabled_view.cache_saved_month) == {"CNY": Decimal("0.30")}
+    assert enabled_view.total_tokens_month == 300
+    assert enabled_view.live_tokens_per_min == 300
+    assert {b.account_id for b in enabled_view.daily_buckets} == {"on-1", "off-1"}
+    assert [r.account_id for r in metered_card_view_model(enabled_view).account_rows] == [
+        "on-1",
+        "off-1",
+    ]
+    det_enabled = metered_details_view_model(enabled_view)
+    assert det_enabled.kpis[0].value == "¥3.00"
+    assert det_enabled.kpis[0].subtitle == "2 次请求"
+    assert det_enabled.kpis[2].subtitle == "省费 ¥0.30"

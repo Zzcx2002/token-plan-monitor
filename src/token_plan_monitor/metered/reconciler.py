@@ -474,6 +474,9 @@ def build_view_state(
         acct.config.account_id: _billing_tz_for_provider(acct.config.provider)
         for acct in account_states
     }
+    # Cross-account aggregates (cost, tokens, cache savings, live rate, history) only
+    # include enabled accounts; per-account states keep their history for re-enabling.
+    enabled_ids = {acct.config.account_id for acct in account_states if acct.config.enabled}
 
     def _event_date(ev: MeteredLedgerEvent) -> str:
         ev_tz = (
@@ -542,13 +545,16 @@ def build_view_state(
                 )
             )
     all_buckets.sort(key=lambda b: (b.date, b.account_id, b.currency))
+    # Keep ``all_buckets`` intact for per-account re-summarization, but aggregate only
+    # enabled accounts so headers and account rows share one accounting scope.
+    agg_buckets = [b for b in all_buckets if b.account_id in enabled_ids]
 
     totals_today_map: dict[str, Decimal] = defaultdict(lambda: ZERO)
     totals_month_map: dict[str, Decimal] = defaultdict(lambda: ZERO)
     saved_month_map: dict[str, Decimal] = defaultdict(lambda: ZERO)
     total_tokens_month = 0
 
-    for b in all_buckets:
+    for b in agg_buckets:
         acct_now = current_now.astimezone(tz_by_account.get(b.account_id))
         acct_today_str = acct_now.strftime("%Y-%m-%d")
         acct_month_prefix = acct_now.strftime("%Y-%m")
@@ -566,7 +572,9 @@ def build_view_state(
 
     one_min_ago = current_now - timedelta(seconds=60)
     live_tokens = sum(
-        ev.usage.total_tokens for ev in deduped if ev.timestamp >= one_min_ago
+        ev.usage.total_tokens
+        for ev in deduped
+        if ev.timestamp >= one_min_ago and ev.account_id in enabled_ids
     )
 
     reconciled_events = (
@@ -637,9 +645,11 @@ def build_view_state(
         account_id: current_now.astimezone(tz).strftime("%Y-%m")
         for account_id, tz in tz_by_account.items()
     }
+    enabled_events = tuple(ev for ev in reconciled_events if ev.account_id in enabled_ids)
+    enabled_bills = [b for b in bill_list if b.account_id in enabled_ids]
     model_summaries = build_model_breakdown(
-        reconciled_events,
-        bill_list,
+        enabled_events,
+        enabled_bills,
         month_prefix=month_prefix,
         top_n=6,
         tz_by_account=tz_by_account,
@@ -649,8 +659,8 @@ def build_view_state(
     return MeteredViewState(
         revision=revision,
         accounts=adjusted_accounts,
-        daily_buckets=tuple(all_buckets),
-        events=deduped,
+        daily_buckets=tuple(agg_buckets),
+        events=enabled_events,
         model_summaries=model_summaries,
         totals_today=totals_today,
         totals_month=totals_month,
