@@ -404,12 +404,12 @@ class HistoryWindow:
             self.app._quota_action()
 
     def _select_plan(self, event) -> None:
-        self.plan = self.plan_choices[self.plan_selector.current()]
+        self.plan = self.plan_selector.selected_value(self.plan, values=self.plan_choices)
         self.kind = None
         self.render(self.state)
 
     def _select_kind(self, event) -> None:
-        self.kind = self.kind_choices[self.kind_selector.current()]
+        self.kind = self.kind_selector.selected_value(self.kind, values=self.kind_choices)
         self._rebuild_document()
 
     def _select_metered_account(self, _event=None) -> None:

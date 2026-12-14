@@ -161,6 +161,19 @@ def main():
             assert history.context_label.cget("text")
 
             assert history.kind_choices == WINDOW_ORDER
+
+            # A missing valid option must fall back to the current plan/kind
+            # instead of indexing -1 and silently selecting another entry.
+            plan_before, kind_before = history.plan, history.kind
+            history.plan_selector._selected_idx = -1
+            history._select_plan(None)
+            assert history.plan == plan_before
+            assert history.plan in history.plan_choices
+            history.kind_selector._selected_idx = -1
+            history._select_kind(None)
+            assert history.kind == kind_before
+            assert history.kind in history.kind_choices
+
             assert tuple(history.charts) == ("five_hour",)
             five = history.charts["five_hour"]
             five_geo = history.geometries["five_hour"]

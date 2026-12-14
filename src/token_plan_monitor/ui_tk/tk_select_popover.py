@@ -63,6 +63,7 @@ class _SelectPopover:
         self._grab_owned = False
         self._parent_top: tk.Misc | None = None
         self._parent_pos: tuple[int, int] | None = None
+        self._trigger_pos: tuple[int, int] | None = None
         self._type_buf = ""
         self._type_at = 0.0
         self._dismiss_watcher = OutsideDismissWatcher(
@@ -100,6 +101,8 @@ class _SelectPopover:
         self._parent_top = trig.winfo_toplevel()
         with suppress(tk.TclError):
             self._parent_pos = (self._parent_top.winfo_rootx(), self._parent_top.winfo_rooty())
+        with suppress(tk.TclError):
+            self._trigger_pos = (trig.winfo_rootx(), trig.winfo_rooty())
         with suppress(tk.TclError):
             self._prev_grab = trig.grab_current()
 
@@ -472,6 +475,7 @@ class _SelectPopover:
             self._scrollbar = None
             self._hover_anim = None
             self._parent_top = None
+            self._trigger_pos = None
 
     def _start_dismiss_watcher(self) -> None:
         self._dismiss_watcher.start(hwnd=self._hwnd, enable_win32=not self._grab_owned)
@@ -494,6 +498,15 @@ class _SelectPopover:
             except tk.TclError:
                 self.close(animate=False, restore_focus=False)
                 return False
+        if self._trigger_pos is not None:
+            try:
+                cur_trigger = (self.trigger.winfo_rootx(), self.trigger.winfo_rooty())
+            except tk.TclError:
+                self.close(animate=False, restore_focus=False)
+                return False
+            if cur_trigger != self._trigger_pos:
+                self.close(animate=False, restore_focus=False)
+                return False
         return True
 
     def _cancel_timer(self, attr: str) -> None:
@@ -510,6 +523,7 @@ class _SelectPopover:
         self._hover_photo = None
         self._hover_anim = None
         self._parent_top = None
+        self._trigger_pos = None
         self._hover_cache.clear()
         self._images.clear()
         if win is not None:

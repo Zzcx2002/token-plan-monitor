@@ -158,6 +158,7 @@ def build_model_breakdown(
     month_prefix: str,
     top_n: int = 4,
     tz_by_account: Mapping[str, tzinfo | None] | None = None,
+    month_prefix_by_account: Mapping[str, str] | None = None,
 ) -> tuple[ModelCostSummary, ...]:
     """Aggregate monthly model costs and fold tail into ``其他`` with Decimal conservation."""
     # Group by (currency, model)
@@ -169,8 +170,13 @@ def build_model_breakdown(
     official_model_cost: dict[tuple[str, str], Decimal] = defaultdict(lambda: ZERO)
     official_model_usage: dict[tuple[str, str], TokenUsageBreakdown] = defaultdict(TokenUsageBreakdown)
 
+    def _month_prefix_for(account_id: str) -> str:
+        if month_prefix_by_account is None:
+            return month_prefix
+        return month_prefix_by_account.get(account_id, month_prefix)
+
     for bill in bills:
-        if not bill.date.startswith(month_prefix):
+        if not bill.date.startswith(_month_prefix_for(bill.account_id)):
             continue
         official_keys.add((bill.account_id, bill.date, bill.currency))
         official_dates.add((bill.account_id, bill.date))
@@ -190,7 +196,7 @@ def build_model_breakdown(
             else _billing_tz_for_provider(ev.provider)
         )
         local_date = ev.timestamp.astimezone(ev_tz).strftime("%Y-%m-%d")
-        if not local_date.startswith(month_prefix):
+        if not local_date.startswith(_month_prefix_for(ev.account_id)):
             continue
         if (ev.account_id, local_date, ev.currency) in official_keys or (
             ev.account_id,
@@ -627,12 +633,17 @@ def build_view_state(
         adjusted_accounts = tuple(updated_accts)
     else:
         adjusted_accounts = tuple(account_states)
+    month_prefix_by_account = {
+        account_id: current_now.astimezone(tz).strftime("%Y-%m")
+        for account_id, tz in tz_by_account.items()
+    }
     model_summaries = build_model_breakdown(
         reconciled_events,
         bill_list,
         month_prefix=month_prefix,
         top_n=6,
         tz_by_account=tz_by_account,
+        month_prefix_by_account=month_prefix_by_account,
     )
 
     return MeteredViewState(

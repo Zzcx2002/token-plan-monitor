@@ -538,7 +538,12 @@ class UsageMonitor:
     def stop(self, timeout: float = 2.0) -> None:
         self._stop.set()
         self._wake.set()
-        self._flush_pending_settings_save()
+        try:
+            self._flush_pending_settings_save()
+        finally:
+            # A failed final flush arms a retry timer; cancel it so no save
+            # attempt outlives the monitor (and cannot race a replacement).
+            self._settings_saver.cancel()
         with self._config_lock:
             self._stop.set()
             self._wake.set()

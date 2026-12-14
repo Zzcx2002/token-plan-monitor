@@ -965,7 +965,7 @@ def test_server_backpressure_503_and_cancel_cleanup(monkeypatch):
     assert all(req.closed for _f, req in fake_futs)
 
 
-def test_should_strip_content_encoding_handles_compound_and_br():
+def test_should_strip_content_encoding_requires_all_compound_tokens(monkeypatch):
     import urllib3.response
 
     from token_plan_monitor.metered.proxy_handler import _ProxyRequestHandler
@@ -984,7 +984,24 @@ def test_should_strip_content_encoding_handles_compound_and_br():
             self.headers = {"Content-Encoding": ce}
             self.raw = _FakeRaw(decoded)
 
+    # urllib3 already built a decoder for this response: the body is decoded,
+    # so the encoding header must be stripped even when no fake decoder ran.
     assert _ProxyRequestHandler._should_strip_content_encoding(_FakeResp("br", True)) is True
-    assert _ProxyRequestHandler._should_strip_content_encoding(_FakeResp("gzip, br", False)) is True
-    if "zstd" not in urllib3.response.HTTPResponse.CONTENT_DECODERS:
-        assert _ProxyRequestHandler._should_strip_content_encoding(_FakeResp("zstd", False)) is False
+
+    # Pin decoder support so assertions do not depend on the host urllib3 build
+    # (this machine may or may not ship brotli/zstd support).
+    monkeypatch.setattr(
+        urllib3.response.HTTPResponse,
+        "CONTENT_DECODERS",
+        ("gzip", "deflate"),
+    )
+
+    # Compound header with at least one unsupported token: do NOT strip, since
+    # stripping would expose raw compressed bytes for the unsupported codec.
+    assert _ProxyRequestHandler._should_strip_content_encoding(_FakeResp("gzip, br", False)) is False
+    assert _ProxyRequestHandler._should_strip_content_encoding(_FakeResp("zstd", False)) is False
+    assert _ProxyRequestHandler._should_strip_content_encoding(_FakeResp("gzip, zstd", False)) is False
+
+    # Every non-identity token supported: safe to strip.
+    assert _ProxyRequestHandler._should_strip_content_encoding(_FakeResp("gzip, deflate", False)) is True
+    assert _ProxyRequestHandler._should_strip_content_encoding(_FakeResp("gzip, identity", False)) is True

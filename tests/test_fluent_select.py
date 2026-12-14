@@ -297,6 +297,52 @@ def test_fluent_select_modal_grab_deferred_destroy_and_theme(tk_root):
             win.destroy()
 
 
+def test_fluent_select_selected_value_and_popover_trigger_move(tk_root: tk.Tk) -> None:
+    motion_tk.set_reduced_motion_override(True)
+    win = tk.Toplevel(tk_root)
+    win.geometry("360x220+90+90")
+    try:
+        host = tk.Frame(win)
+        host.pack(fill="x", padx=20, pady=20)
+        sel = FluentSelect(host, LIGHT.colors, "Microsoft YaHei UI", values=("Alpha", "Beta", "Gamma"))
+        sel.pack(anchor="w")
+        win.update()
+
+        # Invalid selection falls back to the default instead of indexing -1.
+        assert sel.selected_value() is None
+        assert sel.selected_value("fallback") == "fallback"
+        sel.current(1)
+        assert sel.selected_value() == "Beta"
+        assert sel.selected_value(values=("raw-a", "raw-b", "raw-c")) == "raw-b"
+        sel.configure(values=())
+        assert sel.selected_value("fallback") == "fallback"
+        sel.configure(values=("Alpha", "Beta", "Gamma"))
+        sel.current(0)
+        win.update()
+
+        sel.open_popover()
+        win.update()
+        pop = sel._popover
+        assert pop is not None
+        # Stationary trigger keeps the popover alive.
+        assert pop._check_poll_alive() is True
+        assert pop._trigger_pos is not None
+
+        # Moving the trigger while the parent window stays put closes the popover.
+        sel.pack_configure(padx=80)
+        win.update_idletasks()
+        assert (sel.winfo_rootx(), sel.winfo_rooty()) != pop._trigger_pos
+        assert pop._check_poll_alive() is False
+        assert pop._closed
+        assert not sel.is_open
+        assert pop._trigger_pos is None
+    finally:
+        motion_tk.set_reduced_motion_override(None)
+        FluentSelect.close_active(animate=False)
+        if win.winfo_exists():
+            win.destroy()
+
+
 def test_scrollable_body_focus_does_not_jump_to_top_on_entry_or_select(tk_root: tk.Tk) -> None:
     from tkinter import ttk
 

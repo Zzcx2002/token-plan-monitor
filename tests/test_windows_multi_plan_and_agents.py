@@ -1555,6 +1555,28 @@ def test_value_animator_does_not_restart_same_target_and_plan_switcher_preserves
         host.destroy()
 
 
+def test_settings_agents_save_button_label_is_agent_specific() -> None:
+    from token_plan_monitor.ui_tk.settings_view import SettingsDialog
+
+    class _SaveButton:
+        def __init__(self) -> None:
+            self.options: dict = {}
+
+        def configure(self, **kwargs) -> None:
+            self.options.update(kwargs)
+
+    for page, expected in (
+        ("agents", "保存 Agent 配置"),
+        ("preferences", "保存偏好"),
+        ("metered", "保存按量配置"),
+        ("account", "保存并查询"),
+    ):
+        dialog = SimpleNamespace(page=page, account_query=None, save_button=_SaveButton())
+        SettingsDialog._update_save_button(dialog)
+        assert dialog.save_button.options["text"] == expected
+        assert dialog.save_button.options["state"] == "normal"
+
+
 def test_multi_state_render_sig_and_overview_mode_switch_catches_newer_revision() -> None:
     from dataclasses import replace
 

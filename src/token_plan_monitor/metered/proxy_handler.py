@@ -325,7 +325,9 @@ class _ProxyRequestHandler(http.server.BaseHTTPRequestHandler):
             for tok in getattr(urllib3.response.HTTPResponse, "CONTENT_DECODERS", ())
         ) | _DECODED_BY_URLLIB3
         tokens = [tok.strip() for tok in ce.split(",") if tok.strip() and tok.strip() != "identity"]
-        return bool(tokens) and any(tok in supported for tok in tokens)
+        # Only strip when every encoding token is decodable by urllib3; a partially
+        # supported compound header would otherwise leave raw compressed bytes.
+        return bool(tokens) and all(tok in supported for tok in tokens)
 
     @staticmethod
     def _iter_response_chunks(resp: requests.Response, *, sse_mode: bool) -> Iterator[bytes]:

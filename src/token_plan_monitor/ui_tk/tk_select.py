@@ -160,6 +160,14 @@ class FluentSelect(tk.Canvas):
             return self._values[self._selected_idx]
         return self._text
 
+    def selected_value(
+        self, default: str | None = None, *, values: Sequence[str] | None = None
+    ) -> str | None:
+        selected_values = self._values if values is None else values
+        if 0 <= self._selected_idx < len(selected_values):
+            return selected_values[self._selected_idx]
+        return default
+
     def set(self, value: str) -> None:
         val = str(value)
         self._text = val

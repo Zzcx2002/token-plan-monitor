@@ -426,3 +426,151 @@ def test_reconciler_scoped_log_suppression_zero_token_bills_and_pricing():
     assert b_list is None
     assert err_msg == "bills down"
     assert err_cat == "transient_provider"
+
+
+def _ledger_event(event_id, timestamp, account_id, provider, model, cost, currency):
+    return MeteredLedgerEvent(
+        event_id=event_id,
+        timestamp=timestamp,
+        account_id=account_id,
+        provider=provider,
+        model=model,
+        usage=TokenUsageBreakdown(100, 50, 0, 0, 0, 1),
+        estimated_cost=cost,
+        cache_saved_cost=None,
+        currency=currency,
+    )
+
+
+def test_model_breakdown_filters_bills_and_events_by_account_month_prefix():
+    from token_plan_monitor.metered.reconciler import CN_BILLING_TZ
+
+    bills = [
+        OfficialDailyBill(
+            date="2027-01-01",
+            account_id="cn-1",
+            model="qwen-cn",
+            usage=TokenUsageBreakdown(100, 50, 0, 0, 0, 1),
+            actual_cost=Decimal("2.00"),
+            currency="CNY",
+        ),
+        # CN account's previous-month bill must be excluded by its Jan prefix.
+        OfficialDailyBill(
+            date="2026-12-31",
+            account_id="cn-1",
+            model="qwen-cn-old",
+            usage=TokenUsageBreakdown(100, 50, 0, 0, 0, 1),
+            actual_cost=Decimal("7.00"),
+            currency="CNY",
+        ),
+        OfficialDailyBill(
+            date="2026-12-30",
+            account_id="utc-1",
+            model="gpt-utc",
+            usage=TokenUsageBreakdown(100, 50, 0, 0, 0, 1),
+            actual_cost=Decimal("3.00"),
+            currency="USD",
+        ),
+        # UTC account's next-month bill must be excluded by its Dec prefix.
+        OfficialDailyBill(
+            date="2027-01-01",
+            account_id="utc-1",
+            model="gpt-utc-future",
+            usage=TokenUsageBreakdown(100, 50, 0, 0, 0, 1),
+            actual_cost=Decimal("9.00"),
+            currency="USD",
+        ),
+    ]
+    events = [
+        # 2027-01-02 04:00 UTC == 2027-01-02 12:00 CN -> included for CN account.
+        _ledger_event(
+            "cn-new", datetime(2027, 1, 2, 4, 0, tzinfo=UTC), "cn-1", "deepseek", "qwen-cn",
+            Decimal("1.00"), "CNY",
+        ),
+        # 2026-12-15 12:00 UTC == 2026-12-15 20:00 CN -> excluded for CN (Jan prefix).
+        _ledger_event(
+            "cn-old", datetime(2026, 12, 15, 12, 0, tzinfo=UTC), "cn-1", "deepseek", "qwen-cn-old",
+            Decimal("5.00"), "CNY",
+        ),
+        # 2026-12-31 17:00 UTC -> included for UTC account (Dec prefix).
+        _ledger_event(
+            "utc-dec", datetime(2026, 12, 31, 17, 0, tzinfo=UTC), "utc-1", "openai_compatible",
+            "gpt-utc", Decimal("1.50"), "USD",
+        ),
+        # 2027-01-01 01:00 UTC -> excluded for UTC (Dec prefix).
+        _ledger_event(
+            "utc-jan", datetime(2027, 1, 1, 1, 0, tzinfo=UTC), "utc-1", "openai_compatible",
+            "gpt-utc-future", Decimal("9.00"), "USD",
+        ),
+    ]
+    rows = build_model_breakdown(
+        events,
+        bills,
+        month_prefix="2026-12",
+        top_n=6,
+        tz_by_account={"cn-1": CN_BILLING_TZ, "utc-1": UTC},
+        month_prefix_by_account={"cn-1": "2027-01", "utc-1": "2026-12"},
+    )
+    assert {(r.model, r.cost) for r in rows} == {
+        ("qwen-cn", Decimal("3.00")),
+        ("gpt-utc", Decimal("4.50")),
+    }
+
+
+def test_build_view_state_uses_per_account_month_prefixes(monkeypatch):
+    from token_plan_monitor.metered import reconciler
+    from token_plan_monitor.metered.reconciler import CN_BILLING_TZ
+
+    # Pin non-CN accounts to UTC so the assertion is host-timezone independent.
+    monkeypatch.setattr(
+        reconciler,
+        "_billing_tz_for_provider",
+        lambda provider: CN_BILLING_TZ if provider == "deepseek" else UTC,
+    )
+    now = datetime(2026, 12, 31, 18, 0, tzinfo=UTC)
+    cfg_cn = MeteredAccountConfig(account_id="cn-1", provider="deepseek", label="CN", currency="CNY")
+    cfg_utc = MeteredAccountConfig(
+        account_id="utc-1", provider="openai_compatible", label="UTC", currency="USD"
+    )
+    bills = [
+        OfficialDailyBill(
+            date="2027-01-01", account_id="cn-1", model="qwen-cn",
+            usage=TokenUsageBreakdown(100, 50, 0, 0, 0, 1),
+            actual_cost=Decimal("2.00"), currency="CNY",
+        ),
+        OfficialDailyBill(
+            date="2026-12-30", account_id="utc-1", model="gpt-utc",
+            usage=TokenUsageBreakdown(100, 50, 0, 0, 0, 1),
+            actual_cost=Decimal("3.00"), currency="USD",
+        ),
+        OfficialDailyBill(
+            date="2027-01-01", account_id="utc-1", model="gpt-utc-future",
+            usage=TokenUsageBreakdown(100, 50, 0, 0, 0, 1),
+            actual_cost=Decimal("9.00"), currency="USD",
+        ),
+    ]
+    events = [
+        _ledger_event(
+            "cn-new", datetime(2027, 1, 2, 4, 0, tzinfo=UTC), "cn-1", "deepseek", "qwen-cn",
+            Decimal("1.00"), "CNY",
+        ),
+        _ledger_event(
+            "cn-old", datetime(2026, 12, 15, 12, 0, tzinfo=UTC), "cn-1", "deepseek", "qwen-cn-old",
+            Decimal("5.00"), "CNY",
+        ),
+        _ledger_event(
+            "utc-dec", datetime(2026, 12, 31, 17, 0, tzinfo=UTC), "utc-1", "openai_compatible",
+            "gpt-utc", Decimal("1.50"), "USD",
+        ),
+        _ledger_event(
+            "utc-jan", datetime(2027, 1, 1, 1, 0, tzinfo=UTC), "utc-1", "openai_compatible",
+            "gpt-utc-future", Decimal("9.00"), "USD",
+        ),
+    ]
+    cn_state = reconcile_account(cfg_cn, balance=None, bills=bills, events=events, now=now)
+    utc_state = reconcile_account(cfg_utc, balance=None, bills=bills, events=events, now=now)
+    view = build_view_state([cn_state, utc_state], events=events, bills=bills, now=now)
+    assert {(r.model, r.cost) for r in view.model_summaries} == {
+        ("qwen-cn", Decimal("3.00")),
+        ("gpt-utc", Decimal("4.50")),
+    }

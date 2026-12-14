@@ -91,6 +91,7 @@ def test_settings_alert_status_resize_and_metered_save_title():
     save_fn = _find_func(tree, "update_settings_save_button")
     save_src = ast.get_source_segment(src, save_fn) or ""
     assert '"保存按量设置"' in save_src
+    assert '"保存 Agent 配置" if self._ui.settings_page == "agents"' in save_src
 
 
 def test_notifications_deliver_legacy_closed_guard():

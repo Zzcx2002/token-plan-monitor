@@ -1206,3 +1206,204 @@ def test_switch_plan_view_coalesces_async_save_and_flushes_on_stop(tmp_path):
         assert len(reloaded3.accounts) == 3
     finally:
         storage.save_settings = orig_save
+
+
+class _FakeTimer:
+    """Deterministic stand-in for ``threading.Timer`` that never spawns threads."""
+
+    def __init__(self, delay: float, function: Any, *args: Any, **kwargs: Any) -> None:
+        self.delay = delay
+        self.function = function
+        self.args = args
+        self.kwargs = kwargs
+        self.daemon = False
+        self.cancelled = False
+        self.started = False
+
+    def cancel(self) -> None:
+        self.cancelled = True
+
+    def start(self) -> None:
+        self.started = True
+
+    def fire(self) -> None:
+        self.function(*self.args, **self.kwargs)
+
+
+def _install_fake_timer(monkeypatch: pytest.MonkeyPatch):
+    from token_plan_monitor.core import settings_saver
+
+    monkeypatch.setattr(settings_saver.threading, "Timer", _FakeTimer)
+    return settings_saver
+
+
+def test_debounced_settings_saver_retries_failure_then_clears(monkeypatch):
+    settings_saver = _install_fake_timer(monkeypatch)
+    saver = settings_saver.DebouncedSettingsSaver(0.05)
+    saver._has_pending = True
+    attempts: list[Any] = []
+    saved: list[Any] = []
+
+    def save_fn(settings: Any) -> None:
+        attempts.append(settings)
+        if len(attempts) == 1:
+            raise RuntimeError("disk full")
+        saved.append(settings)
+
+    saver.flush(threading.Lock(), threading.RLock(), Settings, save_fn)
+    assert len(attempts) == 1
+    # Failed flush restores pending and arms a bounded-backoff daemon timer.
+    assert saver._has_pending is True
+    retry = saver._retry_timer
+    assert isinstance(retry, _FakeTimer)
+    assert retry.delay == settings_saver._RETRY_BASE_DELAY_SECONDS
+    assert retry.daemon is True
+    assert retry.started is True
+
+    retry.fire()
+    assert len(attempts) == 2
+    assert len(saved) == 1
+    assert saver._has_pending is False
+    assert saver._retry_timer is None
+    assert saver._failure_count == 0
+
+
+def test_debounced_settings_saver_cancel_stops_pending_retry(monkeypatch):
+    settings_saver = _install_fake_timer(monkeypatch)
+    saver = settings_saver.DebouncedSettingsSaver(0.05)
+    saver._has_pending = True
+    calls: list[Any] = []
+
+    def save_fn(settings: Any) -> None:
+        calls.append(settings)
+        raise RuntimeError("disk full")
+
+    saver.flush(threading.Lock(), threading.RLock(), Settings, save_fn)
+    retry = saver._retry_timer
+    assert isinstance(retry, _FakeTimer)
+    assert retry.started is True
+
+    saver.cancel()
+    assert retry.cancelled is True
+    assert saver._retry_timer is None
+    assert saver._has_pending is False
+    # A cancelled saver must not write, even if flush is invoked again.
+    saver.flush(threading.Lock(), threading.RLock(), Settings, save_fn)
+    assert len(calls) == 1
+
+
+def test_debounced_settings_saver_schedule_supersedes_pending_retry(monkeypatch):
+    settings_saver = _install_fake_timer(monkeypatch)
+    saver = settings_saver.DebouncedSettingsSaver(0.05)
+    saver._has_pending = True
+
+    def save_fn(settings: Any) -> None:
+        raise RuntimeError("disk full")
+
+    saver.flush(threading.Lock(), threading.RLock(), Settings, save_fn)
+    retry = saver._retry_timer
+    assert isinstance(retry, _FakeTimer)
+
+    scheduled: list[bool] = []
+    saver.schedule(lambda: scheduled.append(True))
+    assert retry.cancelled is True
+    assert saver._retry_timer is None
+    assert saver._has_pending is True
+    saver.cancel()
+    assert scheduled == []
+
+
+def test_debounced_settings_saver_throttles_failure_logs_and_caps_backoff(monkeypatch, caplog):
+    import logging
+
+    settings_saver = _install_fake_timer(monkeypatch)
+    saver = settings_saver.DebouncedSettingsSaver(0.05)
+    saver._has_pending = True
+    # Simulate a very high consecutive-failure count: the shift must be capped
+    # instead of computing an enormous 2**failure.
+    saver._failure_count = 1000
+
+    def save_fn(settings: Any) -> None:
+        raise RuntimeError("disk full")
+
+    with caplog.at_level(logging.DEBUG, logger="token_plan_monitor.core.settings_saver"):
+        saver.flush(threading.Lock(), threading.RLock(), Settings, save_fn)
+        retry = saver._retry_timer
+        assert isinstance(retry, _FakeTimer)
+        assert retry.delay == settings_saver._RETRY_MAX_DELAY_SECONDS
+        retry.fire()
+        retry2 = saver._retry_timer
+        assert isinstance(retry2, _FakeTimer)
+        assert retry2.delay == settings_saver._RETRY_MAX_DELAY_SECONDS
+
+    errors = [record for record in caplog.records if record.levelno == logging.ERROR]
+    assert len(errors) == 1
+    debug_messages = [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelno == logging.DEBUG and "Failed to flush" in record.getMessage()
+    ]
+    assert debug_messages
+
+    saver.cancel()
+    assert retry2.cancelled is True
+
+
+def test_debounced_settings_saver_cancel_during_flush_does_not_rearm(monkeypatch):
+    settings_saver = _install_fake_timer(monkeypatch)
+    saver = settings_saver.DebouncedSettingsSaver(0.05)
+    saver._has_pending = True
+
+    def save_fn(settings: Any) -> None:
+        # Simulates the narrow race: cancel() lands after flush claimed the
+        # pending state but while save_fn is still executing.
+        saver.cancel()
+        raise RuntimeError("disk full")
+
+    saver.flush(threading.Lock(), threading.RLock(), Settings, save_fn)
+    assert saver._retry_timer is None
+    assert saver._has_pending is False
+    assert saver._failure_count == 0
+
+
+def test_debounced_settings_saver_schedule_during_flush_supersedes_retry(monkeypatch):
+    settings_saver = _install_fake_timer(monkeypatch)
+    saver = settings_saver.DebouncedSettingsSaver(0.05)
+    saver._has_pending = True
+
+    def save_fn(settings: Any) -> None:
+        # A newer edit schedules another debounced save mid-flush.
+        saver.schedule(lambda: None)
+        raise RuntimeError("disk full")
+
+    saver.flush(threading.Lock(), threading.RLock(), Settings, save_fn)
+    # The newer schedule owns persistence now: no retry chain is re-armed.
+    assert saver._retry_timer is None
+    assert saver._has_pending is True
+    assert isinstance(saver._timer, _FakeTimer)
+    saver.cancel()
+
+
+def test_monitor_stop_cancels_retry_when_final_flush_keeps_failing(tmp_path, monkeypatch):
+    _install_fake_timer(monkeypatch)
+    ring = FakeKeyring()
+    storage = Storage(tmp_path, ring)
+    storage.save_settings(Settings())
+    mon = UsageMonitor(storage)
+    mon._settings_saver.schedule(mon._flush_pending_settings_save)
+    assert isinstance(mon._settings_saver._timer, _FakeTimer)
+
+    attempts: list[int] = []
+
+    def failing_save(_settings: Any) -> None:
+        attempts.append(1)
+        raise CacheError("disk full")
+
+    monkeypatch.setattr(storage, "save_settings", failing_save)
+    mon.stop()
+
+    saver = mon._settings_saver
+    assert attempts  # the final flush was actually attempted
+    assert saver._has_pending is False
+    assert saver._retry_timer is None
+    assert saver._timer is None
