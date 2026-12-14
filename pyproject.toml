@@ -46,8 +46,9 @@ testpaths = ["tests"]
 # RUNNER_TEMP-based basetemp in the workflow.
 addopts = "-ra"
 # Thread-based watchdog: GUI smoke scripts run outside pytest and are unaffected.
+# pytest-timeout >=2.3 renamed the ini key from timeout_func to timeout_method.
 timeout = 120
-timeout_func = "thread"
+timeout_method = "thread"
 markers = [
     "live: opt-in tests that call the real Volcengine OpenAPI",
     "real_keyring: opt-in tests that bypass the in-memory keyring mock",
