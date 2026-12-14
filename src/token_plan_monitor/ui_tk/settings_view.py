@@ -109,6 +109,11 @@ class SettingsDialog:
         self.original_mode: str | None = None
         self._appearance_committed: bool = False
         self.provider: str = ""
+        self.hookup_target: str = "claude"
+        self.codex_provider: str = ""
+        self.codex_provider_var: tk.StringVar | None = None
+        self.codex_regions: dict[str, str] = {}
+        self.codex_panel: Any = None
         self.settings: Settings | None = None
         self.existing: Credentials | None = None
         self._general_error: ttk.Label | None = None
@@ -243,7 +248,7 @@ class SettingsDialog:
             ("metered", "按量"),
             ("preferences", "偏好"),
             ("agents", "Agent 监控"),
-            ("claude", "Claude Code"),
+            ("claude", "Agent接入"),
         )
         self.page_segment = SegmentedBar(
             self.tabs,
@@ -276,6 +281,7 @@ class SettingsDialog:
         self.card_plan_mode_var = tk.StringVar(window, getattr(app, "card_plan_mode", "single"))
         self.provider_var = tk.StringVar(window)
         self.claude_provider_var = tk.StringVar(window)
+        self.codex_provider_var = tk.StringVar(window)
         self._built_pages = set()
         self.show_page(page)
         if not embedded:
@@ -345,7 +351,7 @@ class SettingsDialog:
             self.body.canvas.yview_moveto(0)
             if not self._embedded or (self.container is not None and bool(self.container.winfo_manager())):
                 flush_view_layout(target)
-        if page == "claude":
+        if page == "claude" and self.hookup_target == "claude":
             self.app.maybe_auto_fetch(self.claude_provider)
 
     def _panel(self, page: str, title: str) -> tk.Frame:
@@ -403,15 +409,20 @@ class SettingsDialog:
         page = self._rebuild_pending
         if page is None or self.window is None:
             return
-        if self.app._applying_claude:
+        if self.app._applying_claude or getattr(self.app, "_applying_codex", False):
             self._rebuild_after = self.window.after(100, self._flush_rebuild)
             return
         self._rebuild_pending = None
         if page == "account":
             handle_account_provider_change(self)
+        elif page == "codex":
+            from .settings_codex_page import handle_codex_provider_change
+            handle_codex_provider_change(self)
         else:
-            provider = self._label_to_id[self.claude_provider_var.get()]
-            if provider == self.claude_provider:
+            if self.hookup_target != "claude":
+                return
+            provider = self._label_to_id.get(self.claude_provider_var.get())
+            if not provider or provider == self.claude_provider:
                 return
             self.app.stash_claude_draft(self.claude_provider)
             self.claude_regions[self.claude_provider] = self.entries["claude_region"].get()
@@ -490,7 +501,10 @@ class SettingsDialog:
             or not self.window.winfo_exists()
         ):
             return
-        entry = self.entries.get("secret_key" if self.existing else "access_key")
+        entry = (
+            self.entries.get("secret_key" if self.existing else "access_key")
+            or self.entries.get("secret_key")
+        )
         if entry is None or not entry.winfo_exists():
             return
         try:
@@ -506,6 +520,8 @@ class SettingsDialog:
             title = "保存并查询"
         elif self.page == "metered":
             title = "保存按量配置"
+        elif self.page == "agents":
+            title = "保存 Agent 配置"
         else:
             title = "保存偏好"
         self.save_button.configure(text=title, state="disabled" if busy else "normal")
@@ -668,6 +684,7 @@ class SettingsDialog:
         self._built_pages.clear()
         self.metered_panel = None
         self.claude_panel = None
+        self.codex_panel = None
         self._rebuild_after = None
         self._account_select_after = None
         self._plan_test_after = None

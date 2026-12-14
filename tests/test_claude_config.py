@@ -666,6 +666,9 @@ def test_request_repr_does_not_leak_the_inference_key():
     ("https://dashscope-intl.aliyuncs.com/compatible-mode/v1", "bailian"),
     ("https://ark.cn-beijing.volces.com/api/coding", "volcengine"),
     ("https://ark.cn-beijing.volces.com/api/plan", "volcengine"),
+    ("https://token-plan-cn.xiaomimimo.com/anthropic", "xiaomi_mimo"),
+    ("https://token-plan-sgp.xiaomimimo.com/v1", "xiaomi_mimo"),
+    ("https://token-plan-ams.xiaomimimo.com", "xiaomi_mimo"),
     ("https://proxy.example.com/anthropic", None),
 ])
 def test_provider_for_base_url_recognizes_official_hosts_and_proxies(url, expected):
@@ -677,6 +680,17 @@ def test_normalize_base_url_rejects_cross_provider_official_hosts():
         cc.normalize_base_url("https://coding.dashscope.aliyuncs.com/apps/anthropic", provider="volcengine")
     with pytest.raises(ConfigurationError):
         cc.normalize_base_url("https://ark.cn-beijing.volces.com/api/coding", provider="bailian")
+    with pytest.raises(ConfigurationError):
+        cc.normalize_base_url("https://token-plan-cn.xiaomimimo.com/anthropic", provider="bailian")
+    assert cc.normalize_base_url("https://token-plan-cn.xiaomimimo.com/anthropic", provider="xiaomi_mimo") == (
+        "https://token-plan-cn.xiaomimimo.com/anthropic", None
+    )
+    assert cc.normalize_base_url("https://token-plan-sgp.xiaomimimo.com/v1", provider="xiaomi_mimo") == (
+        "https://token-plan-sgp.xiaomimimo.com/anthropic", "https://token-plan-sgp.xiaomimimo.com/v1"
+    )
+    assert cc.normalize_base_url("https://token-plan-ams.xiaomimimo.com", provider="xiaomi_mimo") == (
+        "https://token-plan-ams.xiaomimimo.com/anthropic", "https://token-plan-ams.xiaomimimo.com"
+    )
     assert cc.normalize_base_url("https://proxy.example.com/apps/anthropic", provider="volcengine") == (
         "https://proxy.example.com/apps/anthropic", None
     )

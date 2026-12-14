@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import logging
 import math
 import re
@@ -24,32 +25,19 @@ from .plan_profiles import (
 )
 from .provider_constants import (
     CONTROL_CHARS as _CONTROL_CHARS,
-)
-from .provider_constants import (
     DEFAULT_PROVIDER as DEFAULT_PROVIDER,
-)
-from .provider_constants import (
     DEFAULT_REGION as DEFAULT_REGION,
-)
-from .provider_constants import (
+    KEYLESS_AUTH_MODES as KEYLESS_AUTH_MODES,
     PROVIDER_ANTIGRAVITY as PROVIDER_ANTIGRAVITY,
-)
-from .provider_constants import (
     PROVIDER_BAILIAN as PROVIDER_BAILIAN,
-)
-from .provider_constants import (
+    PROVIDER_CODEX as PROVIDER_CODEX,
+    PROVIDER_DEFAULT_REGIONS as PROVIDER_DEFAULT_REGIONS,
     PROVIDER_IDS as PROVIDER_IDS,
-)
-from .provider_constants import (
     PROVIDER_LABELS as PROVIDER_LABELS,
-)
-from .provider_constants import (
     PROVIDER_REGIONS as PROVIDER_REGIONS,
-)
-from .provider_constants import (
     PROVIDER_VOLCENGINE as PROVIDER_VOLCENGINE,
-)
-from .provider_constants import (
+    PROVIDER_XIAOMI_MIMO as PROVIDER_XIAOMI_MIMO,
+    is_keyless_auth_mode as is_keyless_auth_mode,
     validate_provider_region,
 )
 
@@ -59,7 +47,7 @@ SCHEMA_VERSION = 1
 APP_DISPLAY_TITLE = "Token Plan 用量监控"
 WINDOW_ORDER = ("five_hour", "weekly", "monthly")
 
-PLAN_TYPES = ("agent_plan", "coding_plan", "token_plan", "antigravity_plan")
+PLAN_TYPES = ("agent_plan", "coding_plan", "token_plan", "antigravity_plan", "codex_plan")
 
 #: A model id safe to write into Claude Code config: the character set the
 #: vendors actually use, bounded so a hostile server response cannot smuggle
@@ -306,7 +294,7 @@ class Settings:
         else:
             logger.warning("Invalid provider in config; falling back to %s", DEFAULT_PROVIDER)
             provider = DEFAULT_PROVIDER
-        default_region = "local" if provider == PROVIDER_ANTIGRAVITY else DEFAULT_REGION
+        default_region = PROVIDER_DEFAULT_REGIONS.get(provider, DEFAULT_REGION)
         region = value.get("region", default_region)
         try:
             region = validate_region(provider, region)
@@ -483,6 +471,15 @@ class Credentials:
             raise ConfigurationError("AccessKey ID 和 Secret AccessKey 均不能为空")
         object.__setattr__(self, "access_key_id", ak)
         object.__setattr__(self, "secret_access_key", sk)
+
+
+def api_key_credentials(api_key: str) -> Credentials:
+    """Wrap a single API key into ``Credentials`` without exposing it in ``repr`` or fingerprints."""
+    clean = (api_key or "").strip()
+    if not clean:
+        raise ConfigurationError("API Key 不能为空")
+    digest = hashlib.sha256(clean.encode("utf-8")).hexdigest()[:12]
+    return Credentials(access_key_id=f"key:{digest}", secret_access_key=clean)
 
 
 @dataclass(frozen=True)

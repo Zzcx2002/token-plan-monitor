@@ -47,6 +47,7 @@ from .tk_containers import ScrollableBody
 from .tk_surfaces import cached_font_families
 from .tk_widgets import RoundedPanel
 from .ui_claude import ClaudeUiController
+from .ui_codex import CodexUiController
 from .ui_lifecycle import open_history_window, open_settings_dialog, shutdown_monitor_ui
 from .ui_popup import PopupController
 from .ui_theme import ThemeController
@@ -72,7 +73,8 @@ class MonitorUI:
         self._closing = False
         self.theme_ctrl, self.popup_ctrl = ThemeController(self), PopupController(self)
         self.claude_ctrl, self.tray_ctrl = ClaudeUiController(self), TrayController(self)
-        self._controllers = (self.theme_ctrl, self.popup_ctrl, self.claude_ctrl, self.tray_ctrl)
+        self.codex_ctrl = CodexUiController(self)
+        self._controllers = (self.theme_ctrl, self.popup_ctrl, self.claude_ctrl, self.codex_ctrl, self.tray_ctrl)
         self.runtime = runtime if runtime is not None else AppRuntime(
             storage,
             monitor=monitor,
@@ -138,6 +140,12 @@ class MonitorUI:
         self._claude_drafts = self.runtime.claude_state.drafts
         self._claude_key_drafts = self.runtime.claude_state.key_drafts
         self._pending_claude_writes = self.runtime.claude_state.pending_writes
+        self._codex_drafts = self.runtime.codex_state.drafts
+        self._codex_key_drafts = self.runtime.codex_state.key_drafts
+        self._pending_codex_writes = self.runtime.codex_state.pending_writes
+        self.codex_path_override: Path | None = None
+        self.codex_inference_key: str | None = None
+        self._applying_codex = False
         self._catalog_events = self.runtime.claude_state.catalog_events
         self._catalog_inflight = self.runtime.claude_state.catalog_inflight
         self._catalog_status = self.runtime.claude_state.catalog_status
@@ -182,6 +190,7 @@ class MonitorUI:
                 ThemeController(self),
                 PopupController(self),
                 ClaudeUiController(self),
+                CodexUiController(self),
                 TrayController(self),
             )
             object.__setattr__(self, "_controllers", controllers)
@@ -465,6 +474,7 @@ class MonitorUI:
                 logger.exception("Failed to refresh display clock")
             try:
                 self._drain_model_catalog()
+                self.codex_ctrl._drain_codex_model_catalog()
             except Exception:
                 logger.exception("Failed to drain model catalog updates")
             if self._settings_dialog is not None and getattr(self._settings_dialog, "metered_panel", None) is not None:

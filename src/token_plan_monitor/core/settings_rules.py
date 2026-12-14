@@ -17,14 +17,28 @@ from .claude_code import (
     normalize_base_url,
     provider_for_base_url,
 )
+from .codex_cli import (
+    ARK_CODEX_PLAN_URLS,
+    BAILIAN_CODEX_PLAN_URLS,
+    ENV_KEY_PATTERN,
+    VALID_AUTH_STYLES,
+    VALID_REASONING_EFFORTS,
+    VALID_WIRE_APIS,
+    CodexApplyRequest,
+    codex_provider_for_base_url,
+    normalize_codex_base_url,
+)
 from .models import (
     HEAVY_ID_MARKS,
     MODEL_ID_PATTERN,
+    PROVIDER_XIAOMI_MIMO,
     AlertSettings,
     ConfigurationError,
     Credentials,
     MonitorViewState,
     Settings,
+    api_key_credentials,
+    is_keyless_auth_mode,
     validate_region,
 )
 from .plan_profiles import (
@@ -63,13 +77,32 @@ def _field_prompt(verb: str, field_label: str) -> str:
     return f"{verb}{' ' if field_label[:1].isascii() else ''}{field_label}"
 
 
+def _validate_api_key_credentials(
+    provider: str, spec: Any, sk: str, existing: Credentials | None
+) -> Credentials:
+    clean = sk.strip()
+    if not clean and existing is None:
+        raise FieldValidationError("sk", _field_prompt("首次连接请填写", spec.secret_key_label))
+    if clean:
+        if any(ch.isspace() for ch in clean) or not clean.isascii() or any(ord(ch) < 32 or ord(ch) == 127 for ch in clean):
+            raise FieldValidationError("sk", f"{spec.secret_key_label}只能包含可见 ASCII 字符且不能有空格")
+        if provider == PROVIDER_XIAOMI_MIMO and clean.lower().startswith("sk-"):
+            raise FieldValidationError(
+                "sk",
+                "请填写小米 MiMo Token Plan 专属 Key（tp-… / ttp-…），而非 sk-… 按量 Key",
+            )
+        return api_key_credentials(clean)
+    assert existing is not None
+    return existing
+
+
 def validate_configuration(provider: str, ak: str, sk: str, region: str, interval: str,
                            existing: Credentials | None,
                            alert_enabled: bool = True, alert_threshold: str = "10",
                            alert_reset: bool = False) -> tuple[Settings, Credentials | None]:
     spec = get_provider(provider)
     minutes, alerts = validate_preferences(interval, alert_enabled, alert_threshold, alert_reset)
-    if spec.auth_mode == "local_ls":
+    if is_keyless_auth_mode(spec.auth_mode):
         settings = Settings(
             provider=provider,
             region=spec.default_region,
@@ -77,6 +110,18 @@ def validate_configuration(provider: str, ak: str, sk: str, region: str, interva
             alert=alerts,
         )
         return settings, None
+    if spec.auth_mode == "api_key":
+        try:
+            settings = Settings(
+                provider=provider,
+                region=region.strip() or spec.default_region,
+                refresh_minutes=minutes,
+                alert=alerts,
+            )
+        except ConfigurationError as exc:
+            raise FieldValidationError("region", exc.message) from exc
+        credentials = _validate_api_key_credentials(provider, spec, sk, existing)
+        return settings, credentials
     if not ak.strip():
         raise FieldValidationError("ak", _field_prompt("请填写", spec.access_key_label))
     if not sk.strip() and existing is None:
@@ -124,7 +169,9 @@ def validate_plan_account_form(
         raise FieldValidationError("label", "账号备注不能超过 32 个字符")
 
     credentials: Credentials | None = None
-    if spec.auth_mode != "local_ls":
+    if spec.auth_mode == "api_key":
+        credentials = _validate_api_key_credentials(provider, spec, sk, existing_credentials)
+    elif not is_keyless_auth_mode(spec.auth_mode):
         if not ak.strip():
             raise FieldValidationError("ak", _field_prompt("请填写", spec.access_key_label))
         if not sk.strip() and existing_credentials is None:
@@ -238,7 +285,7 @@ def validate_claude_configuration(provider: str, region: str, popup_model: str,
 
     api_key = api_key_text.strip() or (existing_key.strip() if existing_key else "")
     if not api_key:
-        raise FieldValidationError("api_key", "请填写推理 API Key（百炼形如 sk-sp-…）")
+        raise FieldValidationError("api_key", f"请填写推理 API Key{spec.inference_key_hint}")
     if any(character.isspace() for character in api_key):
         raise FieldValidationError("api_key", "推理 API Key 不能包含空格")
 
@@ -314,3 +361,169 @@ def resolve_claude_seed(spec, draft, prefs, live_base_url="", live_model="",
     return {"claude_model": model, "claude_custom": custom, "claude_base_url": base_url,
             "claude_auto_model": auto, "claude_auto_custom": auto_custom,
             "claude_subagent_model": subagent, "claude_subagent_custom": subagent_custom}
+
+
+def validate_codex_configuration(
+    provider: str,
+    region: str,
+    popup_model: str,
+    custom_model: str,
+    base_url_text: str,
+    wire_api: str,
+    auth_style: str,
+    api_key_text: str,
+    existing_key: str | None,
+    env_key_text: str = "",
+    reasoning_effort: str = "",
+) -> CodexApplyRequest:
+    """Turn the Codex CLI section's raw inputs into a validated ``CodexApplyRequest``."""
+    spec = get_provider(provider)
+    if not spec.supports_codex_hookup:
+        raise FieldValidationError("provider", f"{spec.label} 不支持接入 Codex CLI")
+    model = custom_model.strip() or popup_model.strip()
+    if not model:
+        raise FieldValidationError("model", "请选择模型，或直接填写模型 ID")
+    if MODEL_ID_PATTERN.fullmatch(model) is None:
+        raise FieldValidationError("model", "模型 ID 只能包含字母、数字和 . _ : / + -")
+
+    try:
+        region_value = validate_region(provider, region.strip() or spec.default_region)
+    except ConfigurationError as exc:
+        raise FieldValidationError("region", exc.message) from exc
+
+    base_url = base_url_text.strip() or spec.default_codex_base_url(region_value)
+    if not base_url:
+        raise FieldValidationError(
+            "base_url", f"请选择{spec.label}套餐对应的接口地址，或填写兼容代理地址"
+        )
+    try:
+        normalized, rewritten_from = normalize_codex_base_url(base_url, provider)
+    except ConfigurationError as exc:
+        raise FieldValidationError("base_url", exc.message) from exc
+
+    clean_wire = (wire_api or spec.codex_wire_api or "responses").strip().lower()
+    if clean_wire not in VALID_WIRE_APIS:
+        raise FieldValidationError("wire_api", "wire_api 仅支持 responses 或 chat")
+
+    clean_auth = (auth_style or "bearer").strip().lower()
+    if clean_auth not in VALID_AUTH_STYLES:
+        raise FieldValidationError("auth_style", "认证方式仅支持直写 Token 或环境变量 env_key")
+
+    clean_effort = (reasoning_effort or "").strip().lower()
+    if clean_effort not in VALID_REASONING_EFFORTS:
+        raise FieldValidationError("reasoning_effort", "推理强度仅支持留空或 low / medium / high")
+
+    api_key = ""
+    env_key = ""
+    if clean_auth == "bearer":
+        api_key = api_key_text.strip() or (existing_key.strip() if existing_key else "")
+        if not api_key:
+            raise FieldValidationError("api_key", f"请填写推理 API Key{spec.inference_key_hint}")
+        if any(ch.isspace() for ch in api_key):
+            raise FieldValidationError("api_key", "推理 API Key 不能包含空格")
+    else:
+        env_key = (env_key_text or "").strip() or spec.codex_env_key
+        if not env_key or ENV_KEY_PATTERN.fullmatch(env_key) is None:
+            raise FieldValidationError("env_key", "环境变量名只能包含字母、数字和下划线，且不能以数字开头")
+
+    if provider == "volcengine":
+        verified = normalized in ARK_CODEX_PLAN_URLS.values()
+    elif provider == "bailian":
+        verified = normalized in (
+            spec.default_codex_base_url(region_value),
+            *BAILIAN_CODEX_PLAN_URLS.values(),
+        )
+    else:
+        verified = normalized == spec.default_codex_base_url(region_value)
+    return CodexApplyRequest(
+        provider=provider,
+        provider_id=spec.codex_provider_id or provider,
+        provider_name=spec.label,
+        base_url=normalized,
+        model=model,
+        wire_api=clean_wire,
+        auth_style=clean_auth,
+        api_key=api_key,
+        env_key=env_key,
+        reasoning_effort=clean_effort,
+        rewritten_from=rewritten_from,
+        base_url_verified=verified,
+    )
+
+
+def resolve_codex_seed(
+    spec: Any,
+    draft: Any,
+    prefs: Any,
+    *,
+    live_base_url: str = "",
+    live_model: str = "",
+    live_wire_api: str = "",
+    live_auth_style: str = "",
+    live_env_key: str = "",
+    live_reasoning_effort: str = "",
+    model_options: Any = None,
+) -> dict[str, str]:
+    """Initial Codex section values: draft -> live config.toml -> saved prefs -> provider default."""
+    layers = []
+    if draft is not None:
+        layers.append((
+            draft.model or "",
+            draft.custom_model or "",
+            draft.base_url or "",
+            draft.wire_api or "",
+            draft.auth_style or "",
+            draft.env_key or "",
+            draft.reasoning_effort or "",
+        ))
+    layers.append((
+        live_model or "",
+        "",
+        live_base_url or "",
+        live_wire_api or "",
+        live_auth_style or "",
+        live_env_key or "",
+        live_reasoning_effort or "",
+    ))
+    if prefs is not None:
+        layers.append((
+            prefs.model or "",
+            prefs.custom_model or "",
+            prefs.base_url or "",
+            prefs.wire_api or "",
+            prefs.auth_style or "",
+            prefs.env_key or "",
+            prefs.reasoning_effort or "",
+        ))
+
+    model = custom = base_url = wire_api = auth_style = env_key = effort = ""
+    has_draft_effort = draft is not None
+    for idx, (lm, lc, lb, lw, la, le, lre) in enumerate(layers):
+        if not model and not custom and (lm or lc):
+            model, custom = lm, lc
+        if not base_url and lb and codex_provider_for_base_url(lb) in (None, spec.id):
+            base_url = lb
+        if not wire_api and lw in VALID_WIRE_APIS:
+            wire_api = lw
+        if not auth_style and la in VALID_AUTH_STYLES:
+            auth_style = la
+        if not env_key and le:
+            env_key = le
+        if not effort and lre in VALID_REASONING_EFFORTS:
+            if idx > 0 and has_draft_effort and (draft.reasoning_effort or "") == "":
+                continue
+            effort = lre
+
+    known = [option.id for option in (model_options if model_options is not None else spec.codex_models)]
+    model, custom = _normalize_model_pair(model, custom, known)
+    if not model and not custom:
+        model = spec.codex_default_model
+    return {
+        "codex_model": model,
+        "codex_custom": custom,
+        "codex_base_url": base_url,
+        "codex_wire_api": wire_api or spec.codex_wire_api or "responses",
+        "codex_auth_style": auth_style or "bearer",
+        "codex_env_key": env_key or spec.codex_env_key,
+        "codex_reasoning_effort": effort,
+    }

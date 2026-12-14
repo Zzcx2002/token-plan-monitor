@@ -26,6 +26,7 @@ PLAN_LABELS = {
     "coding_plan": "Coding Plan",
     "token_plan": "Token Plan",
     "antigravity_plan": "Antigravity",
+    "codex_plan": "Codex",
 }
 
 

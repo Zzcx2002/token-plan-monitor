@@ -11,7 +11,14 @@ from typing import Any
 
 from ..providers.registry import get_provider, query_client_plans
 from .atomic_io import atomic_replace
-from .models import ConfigurationError, Credentials, QueryError, Settings, UsageSnapshot
+from .models import (
+    ConfigurationError,
+    Credentials,
+    QueryError,
+    Settings,
+    UsageSnapshot,
+    is_keyless_auth_mode,
+)
 from .plan_monitor_helper import (
     PollJob,
     account_client_key,
@@ -38,7 +45,7 @@ def run_test_plan_account(
     """Run a one-off live query against ``account`` without mutating monitor state."""
     spec = get_provider(account.provider)
     resolved_creds = credentials
-    if spec.auth_mode != "local_ls" and resolved_creds is None:
+    if not is_keyless_auth_mode(spec.auth_mode) and resolved_creds is None:
         resolved_creds = storage.load_credentials(account.provider, account_id=account.account_id)
         if resolved_creds is None:
             raise ConfigurationError("请先填写账号凭据")

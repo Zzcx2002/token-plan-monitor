@@ -10,7 +10,7 @@ from ..core.appearance import (
     OUTER_PADDING,
     RING_DETAIL_MAX_HEIGHT,
 )
-from ..core.models import MonitorViewState
+from ..core.models import MonitorViewState, is_keyless_auth_mode
 from ..core.plan_presentation import plan_aggregate_status_meta, plan_display_title, resolved_plan_status
 from ..core.presentation import (
     QuotaReading,
@@ -666,8 +666,10 @@ class PopupController(UiController):
         if state.status == "unconfigured":
             spec = get_provider(state.provider)
             title = "连接服务商账号"
-            if spec.auth_mode == "local_ls":
-                text = f"确保 {state.provider_label} 本地客户端已运行并登录，或点击下方「立即刷新」重新探测。"
+            if is_keyless_auth_mode(spec.auth_mode):
+                text = "确保 Codex CLI 已登录，或点击下方「立即刷新」重新探测。" if spec.auth_mode == "local_cli" else f"确保 {state.provider_label} 本地客户端已运行并登录，或点击下方「立即刷新」重新探测。"
+            elif spec.auth_mode == "api_key":
+                text = f"添加{state.provider_label}的 Token Plan API Key 后即可查看套餐余量。"
             else:
                 text = f"添加{state.provider_label}账号的 AK/SK 后即可查看套餐余量。"
         elif state.status == "error":
@@ -682,14 +684,7 @@ class PopupController(UiController):
         self._ui.empty_title_label.config(text=title)
         self._ui.empty_text_label.config(text=text)
 
-    def _render_window(
-        self,
-        widgets: dict[str, Any],
-        row: QuotaReading,
-        unit: str,
-        *,
-        is_lowest: bool = False,
-    ) -> None:
+    def _render_window(self, widgets: dict[str, Any], row: QuotaReading, unit: str, *, is_lowest: bool = False) -> None:
         render_quota_window(self._ui, widgets, row, unit, is_lowest=is_lowest)
 
     def _layout_ring_grid(self, width: int) -> None:

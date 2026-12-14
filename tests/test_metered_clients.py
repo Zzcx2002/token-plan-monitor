@@ -5,7 +5,7 @@ from decimal import Decimal
 
 import pytest
 
-from token_plan_monitor.core.models import AuthenticationError, ConfigurationError, Credentials
+from token_plan_monitor.core.models import AuthenticationError, ConfigurationError, Credentials, ParseError
 from token_plan_monitor.metered.clients import create_metered_client
 from token_plan_monitor.metered.models import MeteredAccountConfig
 from token_plan_monitor.metered.providers import validate_upstream_url
@@ -414,3 +414,109 @@ def test_mimo_pagination_cursor_loop_empty_rows_and_null_input_tokens(monkeypatc
     assert calls == 2
     assert len(bills) == 2
     assert client.last_bills_truncated is False
+
+
+def test_mimo_client_official_balance_infos_and_daily_bill_fields():
+    cfg = MeteredAccountConfig(account_id="mm-off", provider="xiaomi_mimo", label="MiMo Official", currency="CNY")
+
+    def handle(kw):
+        url = kw["url"]
+        if url.endswith("/balance"):
+            return _FakeResponse(
+                200,
+                {
+                    "object": "balance",
+                    "is_available": True,
+                    "balance_infos": [
+                        {
+                            "currency": "USD",
+                            "cash_balance": "10.00",
+                            "gift_balance": "0.00",
+                            "frozen_balance": "0.00",
+                            "credit_limit": "0.00",
+                            "credit_available": "0.00",
+                            "total_available": "10.00",
+                        },
+                        {
+                            "currency": "CNY",
+                            "cash_balance": "100.50",
+                            "gift_balance": "20.00",
+                            "frozen_balance": "5.00",
+                            "credit_limit": "500.00",
+                            "credit_available": "380.00",
+                            "total_available": "500.50",
+                        },
+                    ],
+                },
+            )
+        return _FakeResponse(
+            200,
+            {
+                "object": "list",
+                "data": [
+                    {
+                        "date": "2026-12-01",
+                        "currency": "CNY",
+                        "original_amount": "12.00",
+                        "discount_amount": "2.00",
+                        "gift_amount": "1.50",
+                        "final_paid_amount": "8.50",
+                    }
+                ],
+            },
+        )
+
+    client = create_metered_client(
+        cfg,
+        api_key="sk-mm",
+        session=_FakeSession(handle),
+        clock=lambda: datetime(2026, 12, 1, tzinfo=UTC),
+    )
+    bal = client.fetch_balance()
+    assert bal.currency == "CNY"
+    assert bal.total_available == Decimal("500.50")
+    assert bal.cash_balance == Decimal("100.50")
+    assert bal.granted_balance == Decimal("20.00")
+    assert bal.credit_balance == Decimal("380.00")
+    assert bal.frozen_balance == Decimal("5.00")
+    assert bal.is_available is True
+    assert any(p.label == "赠金余额" and p.remaining == Decimal("20.00") for p in bal.points)
+    assert any(p.label == "授信额度" and p.remaining == Decimal("380.00") for p in bal.points)
+    assert any(p.label == "USD 余额" and p.remaining == Decimal("10.00") for p in bal.points)
+
+    bills = client.fetch_daily_bills(date(2026, 12, 1), date(2026, 12, 1))
+    assert len(bills) == 1
+    assert bills[0].actual_cost == Decimal("8.50")
+    assert bills[0].original_cost == Decimal("12.00")
+    assert bills[0].discount_cost == Decimal("2.00")
+    assert bills[0].grant_offset == Decimal("1.50")
+
+
+def test_mimo_client_empty_balance_infos_raises_parse_error():
+    cfg = MeteredAccountConfig(account_id="mm-empty", provider="xiaomi_mimo", label="MiMo", currency="CNY")
+    client = create_metered_client(
+        cfg,
+        api_key="sk-mm",
+        session=_FakeSession(lambda _kw: _FakeResponse(200, {"object": "balance", "balance_infos": []})),
+    )
+    with pytest.raises(ParseError):
+        client.fetch_balance()
+
+    empty_client = create_metered_client(
+        cfg,
+        api_key="sk-mm",
+        session=_FakeSession(lambda _kw: _FakeResponse(200, {})),
+    )
+    with pytest.raises(ParseError):
+        empty_client.fetch_balance()
+
+    bad_num_client = create_metered_client(
+        cfg,
+        api_key="sk-mm",
+        session=_FakeSession(lambda _kw: _FakeResponse(200, {"balance_infos": [{"currency": "CNY", "total_available": "not-a-num"}]})),
+    )
+    with pytest.raises(ParseError):
+        bad_num_client.fetch_balance()
+
+    from token_plan_monitor.metered.clients.mimo import _mimo_next_page
+    assert _mimo_next_page({"next_cursor": "c2", "has_more": False}, 1) == ("", False)

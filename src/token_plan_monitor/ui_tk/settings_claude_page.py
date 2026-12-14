@@ -8,8 +8,10 @@ from ..core import claude_code
 from ..core.claude_code import ClaudeConfigError
 from ..core.models import QueryError
 from ..core.settings_rules import FieldValidationError, validate_claude_configuration
-from ..providers import CLAUDE_PROVIDERS, get_provider
+from ..providers import CLAUDE_PROVIDERS, CODEX_PROVIDERS, get_provider
 from .claude_panel import ClaudePanel
+from .settings_codex_page import build_codex_section
+from .tk_containers import SegmentedBar
 
 _CLAUDE_FIELD_TO_ENTRY = {
     "region": "claude_region",
@@ -25,6 +27,68 @@ def build_claude_page(dialog: Any, provider: str) -> None:
     app = dialog.app
     for child in dialog.pages["claude"].winfo_children():
         child.destroy()
+    dialog.claude_panel = None
+    dialog.codex_panel = None
+    for stale_key in (
+        "claude_region",
+        "base_url",
+        "api_key",
+        "claude_model",
+        "claude_auto_model",
+        "claude_subagent_model",
+        "codex_region",
+        "codex_base_url",
+        "codex_api_key",
+        "codex_env_key",
+        "codex_custom_model",
+    ):
+        dialog.entries.pop(stale_key, None)
+        dialog.errors.pop(stale_key, None)
+
+    switcher_wrap = dialog._panel("claude", "目标 CLI")
+    target = getattr(dialog, "hookup_target", "claude")
+    if target not in ("claude", "codex"):
+        target = "claude"
+    dialog.hookup_target = target
+
+    def _on_switch_target(new_target: str) -> None:
+        if new_target == getattr(dialog, "hookup_target", "claude"):
+            return
+        if getattr(dialog, "hookup_target", "claude") == "claude" and getattr(dialog, "claude_provider", ""):
+            app.stash_claude_draft(dialog.claude_provider)
+            if "claude_region" in dialog.entries:
+                dialog.claude_regions[dialog.claude_provider] = dialog.entries["claude_region"].get()
+        elif getattr(dialog, "hookup_target", "claude") == "codex" and getattr(dialog, "codex_provider", ""):
+            app.codex_ctrl.stash_codex_draft(dialog.codex_provider)
+            if "codex_region" in dialog.entries:
+                dialog.codex_regions[dialog.codex_provider] = dialog.entries["codex_region"].get()
+        dialog.hookup_target = new_target
+        next_prov = (
+            getattr(dialog, "codex_provider", "") or CODEX_PROVIDERS[0].id
+            if new_target == "codex"
+            else getattr(dialog, "claude_provider", "") or CLAUDE_PROVIDERS[0].id
+        )
+        if dialog.window is not None and dialog.window.winfo_exists():
+            dialog.window.after_idle(lambda p=next_prov: build_claude_page(dialog, p) if dialog.window is not None and dialog.window.winfo_exists() else None)
+
+    seg = SegmentedBar(
+        switcher_wrap,
+        app.colors,
+        app.font_family,
+        (("claude", "Claude Code"), ("codex", "Codex")),
+        selected_key=target,
+        on_select=_on_switch_target,
+        variant="compact",
+        bg_key="card",
+        proportional=True,
+    )
+    seg.grid(row=1, column=0, sticky="w", pady=(0, app.px(2)))
+
+    if target == "codex":
+        codex_prov = provider if get_provider(provider).supports_codex_hookup else (getattr(dialog, "codex_provider", "") or CODEX_PROVIDERS[0].id)
+        build_codex_section(dialog, codex_prov)
+        return
+
     spec = get_provider(provider)
     dialog.claude_provider = provider
     dialog.claude_provider_var.set(spec.label)

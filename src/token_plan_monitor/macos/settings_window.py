@@ -8,7 +8,7 @@ import AppKit as A
 import Foundation as F
 
 from ..core.appearance import CARD_PLAN_MODES, QUOTA_STYLES, THEME_MODES
-from ..core.models import QueryError
+from ..core.models import QueryError, is_keyless_auth_mode
 from ..core.settings_rules import account_query_result, validate_preferences
 from ..providers import CLAUDE_PROVIDERS, PROVIDERS, get_provider
 from . import motion as M
@@ -16,34 +16,16 @@ from . import theme as T
 from .controller_base import UiController
 from .layout import FieldValidationError
 from .settings_account_page import (
-    build_account_page,
-    delete_plan_account_action,
-    drain_plan_test_events,
-    invalidate_plan_test,
-    refresh_plan_account_popup,
-    save_plan_account_settings,
+    build_account_page, delete_plan_account_action, drain_plan_test_events,
+    invalidate_plan_test, refresh_plan_account_popup, save_plan_account_settings,
     test_plan_account_action,
 )
 from .settings_prefs_page import build_preferences_page
 from .widgets import (
-    SECONDARY,
-    SETTINGS_FOOTER_HEIGHT,
-    SETTINGS_HEADER_HEIGHT,
-    SETTINGS_MAX_HEIGHT,
-    SETTINGS_MIN_HEIGHT,
-    SETTINGS_PAGES,
-    SETTINGS_WIDTH,
-    TITLE,
-    FlippedView,
-    KeyboardSegments,
-    _stretch,
-    button,
-    disclosure_image,
-    popup_kv_row,
-    popup_row,
-    rect,
-    text_label,
-    window_scaffold,
+    SECONDARY, SETTINGS_FOOTER_HEIGHT, SETTINGS_HEADER_HEIGHT, SETTINGS_MAX_HEIGHT,
+    SETTINGS_MIN_HEIGHT, SETTINGS_PAGES, SETTINGS_WIDTH, TITLE, FlippedView,
+    KeyboardSegments, _stretch, button, disclosure_image, popup_kv_row, popup_row,
+    rect, text_label, window_scaffold,
 )
 
 
@@ -73,8 +55,9 @@ class SettingsWindowController(UiController):
         # AppKit installs its default key loop when a rebuilt window is shown.
         self.update_settings_key_order()
         if self._ui.settings_page == "account":
-            if "sk" in self._ui.fields:
-                getattr(self._ui, "focus_settings_field", self.focus_settings_field)("sk" if self._ui.existing else "ak")
+            target_f = "sk" if ("sk" in self._ui.fields and self._ui.existing) else ("ak" if "ak" in self._ui.fields else ("sk" if "sk" in self._ui.fields else None))
+            if target_f is not None:
+                getattr(self._ui, "focus_settings_field", self.focus_settings_field)(target_f)
 
     def close_settings(self):
         self._ui.dismiss_onboarding()
@@ -84,10 +67,9 @@ class SettingsWindowController(UiController):
         saved_theme = getattr(self._ui, "_saved_theme_mode", None)
         if saved_theme is not None and saved_theme != self._ui.theme_mode:
             self._ui.apply_appearance_theme(saved_theme)
-        self._ui._account_query = None
-        self._ui._account_query_id = None
+        self._ui._account_query = self._ui._account_query_id = None
         self._ui.account_drafts.clear()
-        for key in ("sk", "api_key", "m_sk", "m_api_key"):
+        for key in ("sk", "api_key", "codex_api_key", "m_sk", "m_api_key"):
             if key in self._ui.fields:
                 self._ui.fields[key].setStringValue_("")
         self._ui.settings.orderOut_(None)
@@ -110,7 +92,7 @@ class SettingsWindowController(UiController):
         # The confirm alert spins a nested modal loop, so the 0.1s tick keeps
         # firing while apply_claude_config still holds references to self.fields.
         # Rebuilding now would detach those views mid-write; keep the flag raised.
-        if self._ui._applying_claude:
+        if self._ui._applying_claude or getattr(self._ui, "_applying_codex", False):
             return
         page = self._ui._settings_dirty
         self._ui._settings_dirty = None
@@ -136,6 +118,10 @@ class SettingsWindowController(UiController):
                 if self._ui.settings_page == "account":
                     self.show_settings_page("account")
             return
+        if page in ("codex", "hookup-target"):
+            fn = self._ui.codex_ctrl.handle_codex_provider_change if page == "codex" else self._ui.codex_ctrl.handle_hookup_target_change
+            fn()
+            return
         providers = PROVIDERS if page == "account" else CLAUDE_PROVIDERS
         popup = self._ui.provider_popup if page == "account" else self._ui.claude_provider_popup
         index = popup.indexOfSelectedItem()
@@ -147,11 +133,18 @@ class SettingsWindowController(UiController):
             label_draft = str(self._ui.fields["plan_label"].stringValue()) if "plan_label" in self._ui.fields else None
             enabled_btn = getattr(self._ui, "plan_enabled_btn", None)
             enabled_draft = (enabled_btn.state() == A.NSControlStateValueOn) if enabled_btn is not None else None
-            if get_provider(self._ui.settings_provider).auth_mode != "local_ls" and all(
-                k in self._ui.fields for k in ("ak", "sk", "region")
+            prev_mode = get_provider(self._ui.settings_provider).auth_mode
+            if (
+                not is_keyless_auth_mode(prev_mode)
+                and "sk" in self._ui.fields
+                and "region" in self._ui.fields
+                and (prev_mode == "api_key" or "ak" in self._ui.fields)
             ):
                 self._ui.account_drafts[self._ui.settings_provider] = (
-                    *(str(self._ui.fields[key].stringValue()) for key in ("ak", "sk", "region")),
+                    *(
+                        str(self._ui.fields[key].stringValue()) if key in self._ui.fields else ""
+                        for key in ("ak", "sk", "region")
+                    ),
                     label_draft or "",
                 )
             self._ui.settings_messages.pop(page, None)
@@ -227,13 +220,16 @@ class SettingsWindowController(UiController):
         self._ui.settings_messages = {}
         self._ui.account_drafts = {}
         self._ui.claude_regions = {}
+        self._ui.codex_regions = {}
+        self._ui.hookup_target = "claude"
+        self._ui.codex_provider = ""
         self._ui.claude_advanced_expanded = False
         self._ui.fields, self._ui.field_wells = {}, {}
 
         tabs = KeyboardSegments.alloc().initWithFrame_(rect(round((width - 414) / 2), 10, 414, 32))
         tabs.setAutoresizingMask_(A.NSViewMinXMargin | A.NSViewMaxXMargin)
         tabs.setSegmentCount_(len(SETTINGS_PAGES))
-        for index, (title, seg_w) in enumerate((("套餐", 68), ("按量", 68), ("偏好", 68), ("Agent", 86), ("Claude Code", 112))):
+        for index, (title, seg_w) in enumerate((("套餐", 68), ("按量", 68), ("偏好", 68), ("Agent", 86), ("Agent接入", 112))):
             tabs.setLabel_forSegment_(title, index)
             tabs.setWidth_forSegment_(seg_w, index)
         tabs.setAccessibilityLabel_("设置页面")
@@ -403,14 +399,14 @@ class SettingsWindowController(UiController):
         self.update_settings_key_order()
         self._ui._last_focus_state = None
         self.refresh_field_focus()
-        if page == "claude":
+        if page == "claude" and getattr(self._ui, "hookup_target", "claude") == "claude":
             if hasattr(self._ui, "_refresh_claude_proxy_button"):
                 self._ui._refresh_claude_proxy_button()
             self._ui._maybe_auto_fetch(self._ui.claude_provider)
 
     def update_settings_key_order(self):
         order = [self._ui.settings_tabs, *self._ui.settings_key_order[self._ui.settings_page]]
-        if self._ui.settings_page == "claude":
+        if self._ui.settings_page == "claude" and getattr(self._ui, "hookup_target", "claude") == "claude":
             if self._ui.claude_advanced_expanded:
                 order.extend((self._ui.auto_popup, self._ui.fields["auto_model"],
                               self._ui.subagent_popup, self._ui.fields["subagent_model"]))
@@ -422,16 +418,17 @@ class SettingsWindowController(UiController):
 
     def update_settings_save_button(self):
         claude = self._ui.settings_page == "claude"
+        codex_target = claude and getattr(self._ui, "hookup_target", "claude") == "codex"
         account = self._ui.settings_page == "account"
         pending = account and self._ui._account_query is not None
         title = {
-            "claude": "写入 Claude 配置",
+            "claude": "写入 Codex 配置" if codex_target else "写入 Claude 配置",
             "account": "正在查询…" if pending else "保存并查询",
             "metered": "保存按量设置",
-        }.get(self._ui.settings_page, "保存偏好")
+        }.get(self._ui.settings_page, "保存 Agent 配置" if self._ui.settings_page == "agents" else "保存偏好")
         self._ui.save_button.setTitle_(title)
-        self._ui.save_button.setIdentifier_("apply-claude" if claude else "save")
-        self._ui.save_button.setAccessibilityLabel_("写入 Claude Code 配置" if claude else title)
+        self._ui.save_button.setIdentifier_("apply-codex" if codex_target else ("apply-claude" if claude else "save"))
+        self._ui.save_button.setAccessibilityLabel_(title)
         self._ui.save_button.setKeyEquivalent_("" if claude else "\r")
         self._ui.save_button.setEnabled_(not pending)
 
@@ -664,8 +661,10 @@ class SettingsWindowController(UiController):
         self._ui.settings_messages["account"] = (message, "error")
         if self._ui.settings_page == "account":
             self.render_settings_message()
-            if target_state.error_category in ("authentication", "configuration") and "ak" in self._ui.fields:
-                getattr(self._ui, "focus_settings_field", self.focus_settings_field)("ak")
+            if target_state.error_category in ("authentication", "configuration"):
+                target_field = "ak" if "ak" in self._ui.fields else ("sk" if "sk" in self._ui.fields else None)
+                if target_field is not None:
+                    getattr(self._ui, "focus_settings_field", self.focus_settings_field)(target_field)
             elif target_state.error_category == "no_active_plan" and "region" in self._ui.fields:
                 getattr(self._ui, "focus_settings_field", self.focus_settings_field)("region")
             else:

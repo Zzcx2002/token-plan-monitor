@@ -9,7 +9,7 @@ from dataclasses import replace
 import AppKit as A
 import Foundation as F
 
-from ..core.models import QueryError
+from ..core.models import QueryError, is_keyless_auth_mode
 from ..core.plan_profiles import (
     PLAN_SCOPE_LABELS,
     default_account_id,
@@ -149,7 +149,7 @@ def build_account_page(
     )
     shell.settings_provider = resolved_provider
     spec = get_provider(resolved_provider)
-    if spec.auth_mode == "local_ls" or creating_new:
+    if is_keyless_auth_mode(spec.auth_mode) or creating_new:
         shell.existing = None
     else:
         try:
@@ -266,7 +266,7 @@ def build_account_page(
     _stretch(T.surface(body, T.PAGE_INSET, y, field_width, T.SEAM_HEIGHT, fill="seam"))
     y += T.SEAM_HEIGHT + T.ROW_GAP
 
-    if spec.auth_mode == "local_ls":
+    if is_keyless_auth_mode(spec.auth_mode):
         y += stretch_label(body, spec.credential_note, y, field_width, role="detail", color=SECONDARY) + 2
         shell.help_expanded = False
         shell.help_button = button(body, "查看工作原理与边界", T.PAGE_INSET, y, 168,
@@ -297,19 +297,29 @@ def build_account_page(
         ak, secret, region = draft[0], draft[1], draft[2]
     else:
         secret = ""
-    sk_hint = "沿用原 AK 时可留空" if shell.existing else "必填"
-    for key, title, value, secure in (
-        ("ak", spec.access_key_label, ak, False),
-        ("sk", f"{spec.secret_key_label}（{sk_hint}）", secret, True),
-        ("region", "地域（Region）", region, False),
-    ):
+    if spec.auth_mode == "api_key":
+        sk_hint = "留空沿用已保存 Key" if shell.existing else "必填"
+        region_title = "地域（Region：cn / sgp / ams）" if resolved_provider == "xiaomi_mimo" else "地域（Region）"
+        cred_rows = (
+            ("sk", f"{spec.secret_key_label}（{sk_hint}）", secret, True),
+            ("region", region_title, region, False),
+        )
+    else:
+        sk_hint = "沿用原 AK 时可留空" if shell.existing else "必填"
+        cred_rows = (
+            ("ak", spec.access_key_label, ak, False),
+            ("sk", f"{spec.secret_key_label}（{sk_hint}）", secret, True),
+            ("region", "地域（Region）", region, False),
+        )
+    for key, title, value, secure in cred_rows:
         y, shell.fields[key], shell.field_wells[key] = form_row(body, title, value, secure, y, field_width)
         key_views.append(shell.fields[key])
         y += T.ROW_GAP
     y += stretch_label(body, spec.credential_note.format(store=shell.storage.credential_store_name),
                        y, field_width, role="detail", color=SECONDARY) + 2
     shell.help_expanded = False
-    shell.help_button = button(body, "如何获取 AK/SK", T.PAGE_INSET, y, 144,
+    help_title = "如何获取 AK/SK" if spec.auth_mode == "ak_sk" else "如何获取凭据"
+    shell.help_button = button(body, help_title, T.PAGE_INSET, y, 144,
                               shell.actions, "credential-help", bezel="recessed")
     shell.help_button.setImage_(disclosure_image(False))
     shell.help_button.setImagePosition_(A.NSImageLeft)
@@ -336,11 +346,11 @@ def collect_plan_account_from_form(
     """Validate and collect a PlanAccountConfig + optional Credentials from the form."""
     provider = shell.settings_provider
     spec = get_provider(provider)
-    ak = str(shell.fields["ak"].stringValue()) if (spec.auth_mode != "local_ls" and "ak" in shell.fields) else ""
-    sk = str(shell.fields["sk"].stringValue()) if (spec.auth_mode != "local_ls" and "sk" in shell.fields) else ""
+    ak = str(shell.fields["ak"].stringValue()) if (not is_keyless_auth_mode(spec.auth_mode) and "ak" in shell.fields) else ""
+    sk = str(shell.fields["sk"].stringValue()) if (not is_keyless_auth_mode(spec.auth_mode) and "sk" in shell.fields) else ""
     region = (
         str(shell.fields["region"].stringValue())
-        if (spec.auth_mode != "local_ls" and "region" in shell.fields)
+        if (not is_keyless_auth_mode(spec.auth_mode) and "region" in shell.fields)
         else spec.default_region
     )
     label_val = str(shell.fields["plan_label"].stringValue()) if "plan_label" in shell.fields else ""
@@ -380,8 +390,8 @@ def save_plan_account_settings(shell) -> None:
         alerts = current.alert
         spec = get_provider(shell.settings_provider)
         raw_vals = (
-            tuple(str(shell.fields[key].stringValue()) for key in ("ak", "sk", "region"))
-            if spec.auth_mode != "local_ls"
+            tuple(str(shell.fields[key].stringValue()) if key in shell.fields else "" for key in ("ak", "sk", "region"))
+            if not is_keyless_auth_mode(spec.auth_mode)
             else ("", "", spec.default_region)
         )
         settings, credentials = validate_configuration(

@@ -5,7 +5,14 @@ from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
-from ...core.models import ConfigurationError, ParseError
+from ...core.models import (
+    AuthenticationError,
+    ConfigurationError,
+    ParseError,
+    ProviderError,
+    classify_http_error,
+    safe_error,
+)
 from ..models import (
     MeteredAccountConfig,
     MeteredBalance,
@@ -50,24 +57,94 @@ class XiaomiMiMoClient(BaseHttpMeteredClient):
             ),
             "小米 MiMo 余额",
         )
-        data = raw.get("data") if isinstance(raw.get("data"), dict) else raw
-        currency = normalize_currency(data.get("currency"), "CNY")
-        total = optional_decimal(
-            data.get("total_available", data.get("available_balance", data.get("total_balance")))
+        raw_err = raw.get("error")
+        raw_code = raw.get("code")
+        data_obj = raw.get("data") if isinstance(raw.get("data"), dict) else None
+        has_balance_fields = any(
+            key in raw or (data_obj is not None and key in data_obj)
+            for key in ("balance_infos", "total_available", "available_balance", "total_balance", "cash_balance", "cash")
         )
-        cash = optional_decimal(data.get("cash_balance", data.get("cash")))
-        granted = optional_decimal(data.get("granted_balance", data.get("grant_balance", data.get("voucher_balance"))))
-        credit = optional_decimal(data.get("credit_balance", data.get("credit_limit")))
-        frozen = optional_decimal(data.get("frozen_balance", data.get("frozen")))
+        if raw_err or (raw_code not in (None, 0, "0", "", "OK", "ok") and not has_balance_fields):
+            err_src = raw_err if isinstance(raw_err, dict) else raw
+            code = str(err_src.get("code") or err_src.get("type") or "")
+            msg = raw_err if isinstance(raw_err, str) else str(err_src.get("message") or err_src.get("msg") or "")
+            detail = safe_error(code, msg)
+            if classify_http_error(200, code, auth_parts=("auth", "invalid_api_key", "invalid_key", "unauthorized")) is AuthenticationError:
+                raise AuthenticationError(f"小米 MiMo 余额鉴权失败：{detail}")
+            raise ProviderError(f"小米 MiMo 余额接口返回错误：{detail}")
+
+        preferred = normalize_currency(self.config.currency, "CNY")
+        raw_is_available = raw.get("is_available")
+
+        if raw.get("balance_infos") is not None or (data_obj is not None and data_obj.get("balance_infos") is not None):
+            infos = raw.get("balance_infos") if raw.get("balance_infos") is not None else data_obj.get("balance_infos")
+            if not isinstance(infos, list) or not infos:
+                raise ParseError("小米 MiMo 余额响应缺少 balance_infos")
+            chosen = next(
+                (
+                    item
+                    for item in infos
+                    if isinstance(item, dict) and normalize_currency(item.get("currency"), "") == preferred
+                ),
+                infos[0],
+            )
+            if not isinstance(chosen, dict):
+                raise ParseError("小米 MiMo balance_infos 条目格式无效")
+            other_infos = [item for item in infos if isinstance(item, dict) and item is not chosen]
+        else:
+            chosen = data_obj if data_obj is not None else raw
+            other_infos = []
+
+        currency = normalize_currency(chosen.get("currency"), preferred)
+        try:
+            total = optional_decimal(
+                _first_present(chosen, "total_available", "available_balance", "total_balance")
+            )
+            cash = optional_decimal(_first_present(chosen, "cash_balance", "cash", "topped_up_balance"))
+            granted = optional_decimal(
+                _first_present(chosen, "gift_balance", "granted_balance", "grant_balance", "voucher_balance")
+            )
+            credit = optional_decimal(
+                _first_present(chosen, "credit_available", "credit_balance", "credit_limit")
+            )
+            frozen = optional_decimal(_first_present(chosen, "frozen_balance", "frozen"))
+            raw_points = optional_decimal(_first_present(chosen, "points", "point_balance"))
+        except ValueError as exc:
+            raise ParseError("小米 MiMo 余额数值格式无效") from exc
+
+        if all(v is None for v in (total, cash, granted, credit, frozen, raw_points)):
+            raise ParseError("小米 MiMo 余额响应缺少有效金额字段")
 
         points: list[PointsBalance] = []
         if granted is not None and granted > Decimal("0"):
             points.append(PointsBalance(label="赠金余额", remaining=granted, unit=currency))
         if credit is not None and credit > Decimal("0"):
             points.append(PointsBalance(label="授信额度", remaining=credit, unit=currency))
-        raw_points = optional_decimal(data.get("points", data.get("point_balance")))
         if raw_points is not None and raw_points > Decimal("0"):
             points.append(PointsBalance(label="平台积分", remaining=raw_points, unit="积分"))
+        for item in other_infos:
+            other_curr = normalize_currency(item.get("currency"), "")
+            try:
+                other_total = optional_decimal(
+                    _first_present(item, "total_available", "available_balance", "total_balance")
+                )
+            except ValueError:
+                other_total = None
+            if other_curr and other_total is not None and other_total > Decimal("0"):
+                points.append(
+                    PointsBalance(label=f"{other_curr} 余额", remaining=other_total, unit=other_curr)
+                )
+
+        if isinstance(raw_is_available, bool):
+            is_available: bool | None = raw_is_available
+        elif data_obj is not None and isinstance(data_obj.get("is_available"), bool):
+            is_available = data_obj["is_available"]
+        elif isinstance(chosen.get("is_available"), bool):
+            is_available = chosen["is_available"]
+        else:
+            avail_parts = [v for v in (cash, granted, credit) if v is not None]
+            effective = total if total is not None else (sum(avail_parts, Decimal("0")) if avail_parts else None)
+            is_available = (effective > Decimal("0")) if effective is not None else None
 
         return MeteredBalance(
             currency=currency,
@@ -78,7 +155,7 @@ class XiaomiMiMoClient(BaseHttpMeteredClient):
             frozen_balance=frozen,
             points=tuple(points),
             queried_at=self.clock(),
-            is_available=(total > Decimal("0")) if total is not None else None,
+            is_available=is_available,
         )
 
     def fetch_daily_bills(self, start_date: date, end_date: date) -> tuple[OfficialDailyBill, ...]:
@@ -88,7 +165,7 @@ class XiaomiMiMoClient(BaseHttpMeteredClient):
         bills: list[OfficialDailyBill] = []
         start_str = start_date.isoformat()
         end_str = end_date.isoformat()
-        seen_fingerprints: set[tuple[str, str, str, str, int, int, int, int]] = set()
+        seen_fingerprints: set[tuple[Any, ...]] = set()
         cursor = start_date
         while cursor <= end_date:
             chunk_end = min(end_date, cursor + timedelta(days=MAX_DAILY_SPAN_DAYS - 1))
@@ -125,9 +202,14 @@ class XiaomiMiMoClient(BaseHttpMeteredClient):
                             row.model,
                             row.currency,
                             str(row.actual_cost),
+                            str(row.original_cost),
+                            str(row.discount_cost),
+                            str(row.grant_offset),
                             row.usage.input_tokens,
                             row.usage.output_tokens,
                             row.usage.cache_read_tokens,
+                            row.usage.cache_write_tokens,
+                            row.usage.reasoning_tokens,
                             row.usage.requests,
                         )
                         if fp in seen_fingerprints:
@@ -183,19 +265,30 @@ def _parse_mimo_daily_rows(body: dict[str, Any], account_id: str) -> list[Offici
         if not isinstance(item, dict):
             continue
         raw_date = str(item.get("date") or item.get("bill_date") or item.get("day") or "")[:10]
-        if len(raw_date) != 10:
+        try:
+            date.fromisoformat(raw_date)
+        except ValueError:
             continue
         model = str(item.get("model") or item.get("model_name") or item.get("product") or "all")
         currency = normalize_currency(item.get("currency"), "CNY")
         try:
             actual = optional_decimal(
-                item.get("actual_amount", item.get("payable_amount", item.get("real_amount", item.get("amount"))))
+                _first_present(
+                    item,
+                    "final_paid_amount",
+                    "actual_amount",
+                    "payable_amount",
+                    "real_amount",
+                    "amount",
+                )
             )
             if actual is None:
                 actual = Decimal("0")
-            original = optional_decimal(item.get("original_amount", item.get("total_amount")))
-            discount = optional_decimal(item.get("discount_amount", item.get("deduct_amount")))
-            grant = optional_decimal(item.get("grant_amount", item.get("voucher_amount", item.get("granted_amount"))))
+            original = optional_decimal(_first_present(item, "original_amount", "total_amount"))
+            discount = optional_decimal(_first_present(item, "discount_amount", "deduct_amount"))
+            grant = optional_decimal(
+                _first_present(item, "gift_amount", "grant_amount", "voucher_amount", "granted_amount")
+            )
 
             in_tok = _int_field(item, "input_tokens", "prompt_tokens")
             cache_read = _int_field(item, "cache_read_tokens", "cached_tokens", "cache_hit_tokens")
@@ -231,6 +324,8 @@ def _parse_mimo_daily_rows(body: dict[str, Any], account_id: str) -> list[Offici
 
 def _mimo_next_page(body: dict[str, Any], current_page: int) -> tuple[str, bool]:
     container = body.get("data") if isinstance(body.get("data"), dict) else body
+    if container.get("has_more") is False:
+        return "", False
     next_cursor = str(container.get("next_cursor") or "").strip()
     if next_cursor:
         return next_cursor, True
@@ -240,6 +335,13 @@ def _mimo_next_page(body: dict[str, Any], current_page: int) -> tuple[str, bool]
     if isinstance(total_pages, int) and not isinstance(total_pages, bool) and current_page < total_pages:
         return "", True
     return "", False
+
+
+def _first_present(mapping: dict[str, Any], *keys: str) -> Any:
+    for key in keys:
+        if key in mapping and mapping[key] is not None:
+            return mapping[key]
+    return None
 
 
 def _int_field(item: dict[str, Any], *keys: str) -> int:

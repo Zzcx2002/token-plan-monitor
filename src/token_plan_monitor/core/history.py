@@ -20,6 +20,7 @@ from datetime import datetime, timedelta
 from .models import (
     PLAN_TYPES,
     PROVIDER_ANTIGRAVITY,
+    PROVIDER_CODEX,
     PROVIDER_IDS,
     Credentials,
     QuotaWindow,
@@ -41,6 +42,11 @@ HISTORY_MIN_GAP_SECONDS = 15 * 60
 
 _ACCOUNT_PATTERN = re.compile(r"[0-9a-f]{12}")
 LOCAL_ANTIGRAVITY_ACCOUNT_SEED = "antigravity:local"
+LOCAL_CODEX_ACCOUNT_SEED = "codex:local"
+_LOCAL_ACCOUNT_SEEDS = {
+    PROVIDER_ANTIGRAVITY: LOCAL_ANTIGRAVITY_ACCOUNT_SEED,
+    PROVIDER_CODEX: LOCAL_CODEX_ACCOUNT_SEED,
+}
 
 
 def account_fingerprint(access_key_id: str) -> str:
@@ -64,11 +70,12 @@ class QuotaSource:
     @classmethod
     def for_credentials(cls, settings: Settings, credentials: Credentials | None) -> QuotaSource:
         if credentials is None:
-            if settings.provider == PROVIDER_ANTIGRAVITY:
+            seed = _LOCAL_ACCOUNT_SEEDS.get(settings.provider)
+            if seed is not None:
                 return cls(
                     settings.provider,
                     settings.region,
-                    account_fingerprint(LOCAL_ANTIGRAVITY_ACCOUNT_SEED),
+                    account_fingerprint(seed),
                 )
             raise ValueError("Credentials required for cloud quota provider")
         return cls(settings.provider, settings.region, account_fingerprint(credentials.access_key_id))

@@ -5,7 +5,7 @@ import queue
 import threading
 from typing import Any
 
-from ..core.models import Credentials, MonitorViewState
+from ..core.models import Credentials, MonitorViewState, is_keyless_auth_mode
 from ..core.plan_profiles import (
     MultiPlanViewState,
     PlanAccountConfig,
@@ -138,7 +138,9 @@ def _collect_account_form(
     label = dialog.entries["account_label"].get() if "account_label" in dialog.entries else ""
     enabled = bool(dialog.account_enabled_var.get()) if getattr(dialog, "account_enabled_var", None) is not None else True
     plan_scope = _selected_plan_scope(dialog, dialog.provider)
-    if spec.auth_mode != "local_ls":
+    if spec.auth_mode == "api_key":
+        ak, sk, region = "", dialog.entries["secret_key"].get(), dialog.entries["region"].get()
+    elif not is_keyless_auth_mode(spec.auth_mode):
         ak = dialog.entries["access_key"].get()
         sk = dialog.entries["secret_key"].get()
         region = dialog.entries["region"].get()
@@ -296,9 +298,15 @@ def update_account_query(dialog: Any, state_or_multi: MonitorViewState | MultiPl
     dialog.messages["account"] = (text, "error")
     if dialog.page == "account":
         dialog._render_message()
-        if state.error_category in ("authentication", "configuration") and "access_key" in dialog.entries:
-            dialog.entries["access_key"].focus_set()
-        elif state.error_category == "no_active_plan" and "region" in dialog.entries:
+        if state.error_category in ("authentication", "configuration"):
+            target_entry = dialog.entries.get("access_key") or dialog.entries.get("secret_key")
+            if target_entry is not None and target_entry.winfo_exists():
+                target_entry.focus_set()
+        elif (
+            state.error_category == "no_active_plan"
+            and "region" in dialog.entries
+            and dialog.entries["region"].winfo_exists()
+        ):
             dialog.entries["region"].focus_set()
         else:
             dialog.save_button.focus_set()

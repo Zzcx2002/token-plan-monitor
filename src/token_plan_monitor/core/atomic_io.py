@@ -258,6 +258,65 @@ def atomic_write_json(
     )
 
 
+BACKUP_KEEP_COUNT = 5
+
+
+def _backup_sort_key(path: Path) -> tuple[int, int] | None:
+    ts_part, sep, seq_part = path.name.rsplit(".bak.", 1)[-1].partition(".")
+    if ts_part.isdigit() and (not sep or seq_part.isdigit()):
+        return (int(ts_part), int(seq_part) if sep else 0)
+    return None
+
+
+def _tighten_legacy_backups(path: Path) -> None:
+    for stale in path.parent.glob(f"{path.name}.bak.*"):
+        if _backup_sort_key(stale) is None:
+            continue
+        try:
+            os.chmod(stale, 0o600)
+        except OSError:
+            pass
+
+
+def _prune_old_backups(path: Path, keep_count: int = BACKUP_KEEP_COUNT) -> None:
+    owned = sorted(
+        ((k, c) for c in path.parent.glob(f"{path.name}.bak.*") if (k := _backup_sort_key(c)) is not None),
+        key=lambda p: p[0],
+        reverse=True,
+    )
+    for _, stale in owned[keep_count:]:
+        try:
+            stale.unlink()
+        except OSError:
+            pass
+
+
+def backup_file(
+    path: Path,
+    now: float,
+    *,
+    content: bytes | None = None,
+    keep_count: int = BACKUP_KEEP_COUNT,
+) -> Path | None:
+    """Copy ``path`` aside at owner-only permissions, then tighten and prune older copies."""
+    if content is None:
+        if not path.exists():
+            return None
+        payload = path.read_bytes()
+    else:
+        payload = content
+    ts = int(now)
+    target = path.with_name(f"{path.name}.bak.{ts}")
+    if target.exists():
+        seq = max(1, int((now % 1.0) * 1000))
+        while (target := path.with_name(f"{path.name}.bak.{ts}.{seq}")).exists():
+            seq += 1
+    atomic_write_bytes(target, payload, mode=0o600, fsync=True)
+    _tighten_legacy_backups(path)
+    _prune_old_backups(path, keep_count=keep_count)
+    return target
+
+
 def backup_corrupt_json(path: Path) -> None:
     """Move a corrupt JSON file aside to ``<name>.bak`` on best effort."""
     if not path.is_file():

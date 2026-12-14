@@ -28,6 +28,7 @@ from .widgets import (
     SETTINGS_FEEDBACK_MAX_HEIGHT,
     SUBAGENT_MODEL_PLACEHOLDER,
     FlippedView,
+    KeyboardSegments,
     ModelPopup,
     _stretch,
     button,
@@ -103,8 +104,8 @@ class ClaudeSettingsController(UiController):
         values = ("", *claude_code.ARK_PLAN_URLS.values())
         self._ui.fields["base_url"].setStringValue_(values[index])
 
-    def _build_claude_connection(self, body, width, field_width, provider, spec, region, base_url):
-        card_start = group_title(body, "连接", T.GUTTER, field_width)
+    def _build_claude_connection(self, body, width, field_width, provider, spec, region, base_url, top_y=T.GUTTER):
+        card_start = group_title(body, "连接", top_y, field_width)
         row_top = card_start + T.CARD_PAD
         region_width = 132
         y, self._ui.claude_provider_popup = self._ui.settings_provider_popup(
@@ -339,6 +340,38 @@ class ClaudeSettingsController(UiController):
         advanced.setFrameSize_(F.NSMakeSize(width, end))
 
     def _build_claude_page(self, provider, current):
+        body, width, field_width = self._ui.settings_document("claude")
+        for stale in ("claude_region", "base_url", "api_key", "model", "auto_model", "subagent_model",
+                      "codex_region", "codex_base_url", "codex_api_key", "codex_env_key", "codex_model"):
+            self._ui.fields.pop(stale, None)
+            self._ui.field_wells.pop(stale, None)
+        if getattr(self._ui, "claude_feedback", None) is not None:
+            self._ui.claude_feedback.setStringValue_("")
+        target = getattr(self._ui, "hookup_target", "claude")
+        if target not in ("claude", "codex"):
+            target = "claude"
+        self._ui.hookup_target = target
+        switcher = KeyboardSegments.alloc().initWithFrame_(F.NSMakeRect(T.PAGE_INSET, 12, field_width, 28))
+        switcher.setSegmentCount_(2)
+        seg_w = round(field_width / 2)
+        switcher.setLabel_forSegment_("Claude Code", 0)
+        switcher.setWidth_forSegment_(seg_w, 0)
+        switcher.setLabel_forSegment_("Codex", 1)
+        switcher.setWidth_forSegment_(field_width - seg_w, 1)
+        switcher.setSelectedSegment_(1 if target == "codex" else 0)
+        switcher.setTarget_(self._ui.actions)
+        switcher.setAction_("menuAction:")
+        switcher.setIdentifier_("hookup-target")
+        _stretch(switcher)
+        body.addSubview_(switcher)
+        self._ui.hookup_target_segments = switcher
+        if target == "codex":
+            codex_prov = provider if get_provider(provider).supports_codex_hookup else (
+                getattr(self._ui, "codex_provider", "") or "volcengine"
+            )
+            self._ui.codex_ctrl._build_codex_page(codex_prov, current, body, width, field_width, 48)
+            return
+
         self._ui.claude_provider = provider
         spec = get_provider(provider)
         try:
@@ -346,12 +379,11 @@ class ClaudeSettingsController(UiController):
         except QueryError as exc:
             self._ui.inference_key = None
             self._ui.settings_messages["claude"] = (exc.message, "error")
-        body, width, field_width = self._ui.settings_document("claude")
         region = self._ui.claude_regions.get(provider, current.region if current.provider == provider else spec.default_region)
         seed = self.claude_seed(provider)
         self._ui._claude_options = self._effective_claude_options(provider)
         y, connection_views = self._build_claude_connection(
-            body, width, field_width, provider, spec, region, seed["claude_base_url"])
+            body, width, field_width, provider, spec, region, seed["claude_base_url"], top_y=48)
         conn_views_set = set(body.subviews())
         y = self._build_main_model(body, y, width, field_width, provider, seed)
         self._build_claude_advanced(body, y, width, field_width, seed)

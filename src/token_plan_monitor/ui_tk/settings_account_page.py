@@ -5,7 +5,7 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 from typing import Any
 
-from ..core.models import QueryError
+from ..core.models import QueryError, is_keyless_auth_mode
 from ..core.plan_profiles import (
     PLAN_SCOPE_LABELS,
     default_account_id,
@@ -124,7 +124,7 @@ def _build_account_page_inner(
     spec = get_provider(resolved_provider)
     dialog.provider_var.set(spec.label)
 
-    if spec.auth_mode == "local_ls":
+    if is_keyless_auth_mode(spec.auth_mode):
         dialog.existing = None
     else:
         try:
@@ -228,7 +228,7 @@ def _build_account_page_inner(
         dialog.plan_scope_combo = None
         dialog.plan_scope_var = tk.StringVar(dialog.window, PLAN_SCOPE_LABELS["all"])
 
-    if spec.auth_mode == "local_ls":
+    if is_keyless_auth_mode(spec.auth_mode):
         for k in ("access_key", "secret_key", "region"):
             dialog.entries.pop(k, None)
             dialog.errors.pop(k, None)
@@ -250,6 +250,21 @@ def _build_account_page_inner(
         region = dialog.settings.region
     else:
         region = spec.default_region
+    if spec.auth_mode == "api_key":
+        for k in ("access_key",):
+            dialog.entries.pop(k, None)
+            dialog.errors.pop(k, None)
+        if not creating_new:
+            _ak_draft, secret, region = dialog.account_drafts.get(resolved_provider, ("", "", region))
+        else:
+            secret = ""
+        hint = "留空沿用已保存 Key" if dialog.existing else "必填"
+        dialog._entry(
+            credentials, "secret_key", f"{spec.secret_key_label}（{hint}）", secret, 4, secret=True, style="Mono.TEntry",
+        )
+        region_label = "地域（Region：cn / sgp / ams）" if resolved_provider == "xiaomi_mimo" else "地域（Region）"
+        dialog._entry(credentials, "region", region_label, region, 7, style="Mono.TEntry")
+        return
     if not creating_new:
         ak, secret, region = dialog.account_drafts.get(resolved_provider, (ak, "", region))
     else:
@@ -281,13 +296,18 @@ def handle_account_provider_change(dialog: Any) -> None:
         if getattr(dialog, "account_enabled_var", None) is not None
         else None
     )
+    prev_mode = get_provider(dialog.provider).auth_mode
     if (
         not getattr(dialog, "_creating_new_account", False)
-        and get_provider(dialog.provider).auth_mode != "local_ls"
-        and all(k in dialog.entries for k in ("access_key", "secret_key", "region"))
+        and not is_keyless_auth_mode(prev_mode)
+        and "secret_key" in dialog.entries
+        and "region" in dialog.entries
+        and (prev_mode == "api_key" or "access_key" in dialog.entries)
     ):
-        dialog.account_drafts[dialog.provider] = tuple(
-            dialog.entries[key].get() for key in ("access_key", "secret_key", "region")
+        dialog.account_drafts[dialog.provider] = (
+            dialog.entries["access_key"].get() if "access_key" in dialog.entries else "",
+            dialog.entries["secret_key"].get(),
+            dialog.entries["region"].get(),
         )
     dialog.messages.pop("account", None)
     build_account_page(
@@ -324,9 +344,11 @@ def save_account_page(dialog: Any, app: Any) -> None:
             None if config.plan_scope == "all" else config.plan_scope,
         )
         try:
+            deleted_ids = (current.account_id,) if (current is not None and config.account_id != current.account_id) else ()
             receipt = app.monitor.save_accounts(
                 updated_accounts,
                 credentials_updates={config.account_id: credentials},
+                deleted_account_ids=deleted_ids,
                 active_target_id=target_id if config.enabled else None,
                 query_account_id=config.account_id if config.enabled else None,
             )
@@ -352,9 +374,13 @@ def save_account_page(dialog: Any, app: Any) -> None:
         alerts = current_settings.alert
         spec = get_provider(dialog.provider)
         raw_vals = (
-            tuple(dialog.entries[k].get() for k in ("access_key", "secret_key", "region"))
-            if spec.auth_mode != "local_ls"
-            else ("", "", spec.default_region)
+            ("", "", spec.default_region)
+            if is_keyless_auth_mode(spec.auth_mode)
+            else (
+                ("", dialog.entries["secret_key"].get(), dialog.entries["region"].get())
+                if spec.auth_mode == "api_key"
+                else tuple(dialog.entries[k].get() for k in ("access_key", "secret_key", "region"))
+            )
         )
         try:
             settings, legacy_creds = validate_configuration(

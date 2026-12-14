@@ -27,6 +27,7 @@ from .agent_island import AgentIslandController
 from .agent_settings import AgentSettingsController
 from .card_window import CardWindowController
 from .claude_settings import ClaudeSettingsController
+from .codex_settings import CodexSettingsController
 from .details_plans import build_status_menu, dispatch_macos_command
 from .details_window import DetailsWindowController
 from .history_window import HistoryWindowController
@@ -89,6 +90,7 @@ class MonitorUI:
         self.agent_settings_ctrl = AgentSettingsController(self)
         self.metered_settings_ctrl = MeteredSettingsController(self)
         self.claude_ctrl = ClaudeSettingsController(self)
+        self.codex_ctrl = CodexSettingsController(self)
         self._controllers = (
             self.island_ctrl,
             self.agent_details_ctrl,
@@ -99,6 +101,7 @@ class MonitorUI:
             self.agent_settings_ctrl,
             self.metered_settings_ctrl,
             self.claude_ctrl,
+            self.codex_ctrl,
         )
 
         self.notifier = MacNotifier(
@@ -227,6 +230,7 @@ class MonitorUI:
                 AgentSettingsController(self),
                 MeteredSettingsController(self),
                 ClaudeSettingsController(self),
+                CodexSettingsController(self),
             )
             object.__setattr__(self, "_controllers", controllers)
         for ctrl in controllers:
@@ -403,7 +407,10 @@ class MonitorUI:
     def check_credentials(self):
         self.open_settings("account")
         if self._account_query is None:
-            self.focus_settings_field("ak")
+            if "ak" in self.fields:
+                self.focus_settings_field("ak")
+            elif "sk" in self.fields:
+                self.focus_settings_field("sk")
 
     def _wrap_multi_state(self, state_or_multi) -> MultiPlanViewState:
         prev_multi = getattr(self, "multi_state", None)

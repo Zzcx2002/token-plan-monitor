@@ -21,8 +21,16 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import SplitResult, urlsplit, urlunsplit
 
-from .atomic_io import atomic_write_bytes, external_config_lock, guard_safe_config_path
-from .models import PROVIDER_BAILIAN, PROVIDER_VOLCENGINE, CacheError, ConfigurationError
+from .atomic_io import (
+    BACKUP_KEEP_COUNT,
+    atomic_write_bytes,
+    external_config_lock,
+    guard_safe_config_path,
+)
+from .atomic_io import (
+    backup_file as _atomic_backup_file,
+)
+from .models import PROVIDER_BAILIAN, PROVIDER_VOLCENGINE, PROVIDER_XIAOMI_MIMO, CacheError, ConfigurationError
 
 ENV_BASE_URL = "ANTHROPIC_BASE_URL"
 ENV_AUTH_TOKEN = "ANTHROPIC_AUTH_TOKEN"
@@ -48,6 +56,11 @@ ARK_PLAN_URLS = {
     "agent_plan": "https://ark.cn-beijing.volces.com/api/plan",
     "coding_plan": "https://ark.cn-beijing.volces.com/api/coding",
 }
+MIMO_TOKEN_PLAN_HOSTS = (
+    "token-plan-cn.xiaomimimo.com",
+    "token-plan-sgp.xiaomimimo.com",
+    "token-plan-ams.xiaomimimo.com",
+)
 #: Hosts whose root URL means "the Anthropic endpoint lives under /apps/anthropic".
 _REWRITABLE_HOSTS = ("dashscope", "maas.aliyuncs.com", "token-plan")
 
@@ -157,6 +170,8 @@ def provider_for_base_url(base_url: str) -> str | None:
         or ".maas." in host
     ):
         return PROVIDER_BAILIAN
+    if host in MIMO_TOKEN_PLAN_HOSTS:
+        return PROVIDER_XIAOMI_MIMO
     return None
 
 
@@ -204,6 +219,14 @@ def normalize_base_url(raw: str, provider: str = "bailian") -> tuple[str, str | 
 
     if provider == "volcengine" and trimmed in ARK_PLAN_URLS.values():
         return trimmed, None
+    if provider == PROVIDER_XIAOMI_MIMO:
+        if parsed.path.rstrip("/").endswith("/anthropic"):
+            return trimmed, None
+        if parsed.hostname in MIMO_TOKEN_PLAN_HOSTS and parsed.path in ("", "/", "/v1", "/v1/"):
+            return urlunsplit((parsed.scheme, parsed.netloc, "/anthropic", "", "")), raw.strip()
+        raise ConfigurationError(
+            f"Claude Code 需要 Anthropic 兼容地址，收到的是 {trimmed}；请使用以 /anthropic 结尾的地址"
+        )
     if ANTHROPIC_PATH in parsed.path:
         return trimmed, None
 
@@ -516,74 +539,12 @@ def read_document_version(path: Path) -> tuple[dict[str, Any] | None, bool, str]
     return doc, had_comments, digest
 
 
-#: Newest app-named backups to keep. Every backup after the first apply holds
-#: a plaintext inference key, so they must not accumulate forever (review P0-6).
-BACKUP_KEEP_COUNT = 5
-
-
 def backup_file(path: Path, now: float, *, content: bytes | None = None) -> Path | None:
     """Copy ``path`` aside at owner-only permissions, then tighten and prune older copies."""
-    if content is None:
-        if not path.exists():
-            return None
-        try:
-            payload = path.read_bytes()
-        except OSError as exc:
-            raise ClaudeConfigError(f"无法备份 {path.name}") from exc
-    else:
-        payload = content
-    ts = int(now)
-    target = path.with_name(f"{path.name}.bak.{ts}")
-    if target.exists():
-        seq = max(1, int((now % 1.0) * 1000))
-        while (target := path.with_name(f"{path.name}.bak.{ts}.{seq}")).exists():
-            seq += 1
     try:
-        atomic_write_bytes(target, payload, mode=0o600, fsync=True)
+        return _atomic_backup_file(path, now, content=content, keep_count=BACKUP_KEEP_COUNT)
     except OSError as exc:
         raise ClaudeConfigError(f"无法备份 {path.name}") from exc
-    _tighten_legacy_backups(path)
-    _prune_old_backups(path)
-    return target
-
-
-def _backup_sort_key(path: Path) -> tuple[int, int] | None:
-    ts_part, sep, seq_part = path.name.rsplit(".bak.", 1)[-1].partition(".")
-    return (int(ts_part), int(seq_part) if sep else 0) if ts_part.isdigit() and (not sep or seq_part.isdigit()) else None
-
-
-def _prune_old_backups(path: Path) -> None:
-    """Keep only the newest BACKUP_KEEP_COUNT app-named backups.
-
-    Ordered by the epoch in the name, not mtime, so the caller's injected
-    clock keeps the behavior deterministic. Same app-only naming filter as
-    `_tighten_legacy_backups`: a hand-made `settings.json.bak.20261110-160522`
-    is never ours to delete. Best effort -- a failed unlink must not fail the
-    write that just succeeded.
-    """
-    owned = sorted(((k, c) for c in path.parent.glob(f"{path.name}.bak.*") if (k := _backup_sort_key(c)) is not None), key=lambda p: p[0], reverse=True)
-    for _, stale in owned[BACKUP_KEEP_COUNT:]:
-        try:
-            stale.unlink()
-        except OSError:
-            pass
-
-
-def _tighten_legacy_backups(path: Path) -> None:
-    """chmod 0600 the backups this app itself created before the fix.
-
-    Matches only the app's own naming, `settings.json.bak.<digits>`: a hand-made
-    `settings.json.bak.20261110-160522` is not ours to reorder. Best effort --
-    failing to tighten someone else's file must never fail the write that just
-    succeeded.
-    """
-    for stale in path.parent.glob(f"{path.name}.bak.*"):
-        if _backup_sort_key(stale) is None:
-            continue
-        try:
-            os.chmod(stale, 0o600)
-        except OSError:
-            pass
 
 
 def write_document_atomic(path: Path, document: Mapping[str, Any]) -> str:

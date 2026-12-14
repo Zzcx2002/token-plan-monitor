@@ -68,6 +68,7 @@ class Actions(F.NSObject):
         self.owner.refresh_display_clock()
         self.owner.flush_settings_rebuild()
         self.owner.drain_model_catalog()
+        self.owner.drain_codex_model_catalog()
         self.owner.drain_metered_test()
         self.owner.drain_plan_test()
 

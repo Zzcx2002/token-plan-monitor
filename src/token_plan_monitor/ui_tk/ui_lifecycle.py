@@ -107,6 +107,12 @@ def shutdown_monitor_ui(app: Any) -> None:
     app._claude_key_drafts.clear()
     app._claude_drafts.clear()
     app._pending_claude_writes.clear()
+    if hasattr(app, "_codex_key_drafts"):
+        app._codex_key_drafts.clear()
+    if hasattr(app, "_codex_drafts"):
+        app._codex_drafts.clear()
+    if hasattr(app, "_pending_codex_writes"):
+        app._pending_codex_writes.clear()
     for handle_attr in ("_theme_poll_after", "_event_poll_after", "_startup_settings_after"):
         handle = getattr(app, handle_attr, None)
         if handle is not None:

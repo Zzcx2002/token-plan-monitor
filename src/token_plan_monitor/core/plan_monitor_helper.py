@@ -22,6 +22,7 @@ from .models import (
     QueryError,
     Settings,
     UsageSnapshot,
+    is_keyless_auth_mode,
 )
 from .plan_partial_helper import attach_partial_failure, build_success_items_impl
 from .plan_profiles import (
@@ -88,7 +89,7 @@ def account_is_configured(provider: str, credentials: Credentials | None) -> boo
     if credentials is not None:
         return True
     try:
-        return get_provider(provider).auth_mode == "local_ls"
+        return is_keyless_auth_mode(get_provider(provider).auth_mode)
     except ConfigurationError:
         return False
 

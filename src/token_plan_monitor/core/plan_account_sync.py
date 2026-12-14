@@ -21,6 +21,7 @@ from .models import (
     Settings,
     TransientProviderError,
     UsageSnapshot,
+    is_keyless_auth_mode,
 )
 from .plan_monitor_helper import (
     AccountSlot,
@@ -42,6 +43,7 @@ from .plan_profiles import (
     default_account_id,
     split_target_id,
 )
+from .settings_saver import DebouncedSettingsSaver as DebouncedSettingsSaver
 from .storage import Storage
 
 logger = logging.getLogger(__name__)
@@ -123,9 +125,9 @@ def prepare_saved_accounts(
     prior_creds: dict[tuple[str, str], tuple[str, Credentials | None]] = {}
     for acct_id, creds in updates.items():
         acct = new_by_id.get(acct_id)
-        if acct is not None and creds is not None and get_provider(acct.provider).auth_mode != "local_ls":
+        if acct is not None and creds is not None and not is_keyless_auth_mode(get_provider(acct.provider).auth_mode):
             prev_provider = old_by_id.get(acct_id, acct).provider
-            if get_provider(prev_provider).auth_mode == "local_ls":
+            if is_keyless_auth_mode(get_provider(prev_provider).auth_mode):
                 prior_creds[(acct_id, acct.provider)] = (prev_provider, None)
             else:
                 try:
@@ -142,7 +144,7 @@ def prepare_saved_accounts(
             acct = new_by_id.get(acct_id)
             if acct is not None and creds is not None:
                 storage.save_credentials(creds, acct.provider, account_id=acct_id)
-                if get_provider(acct.provider).auth_mode != "local_ls":
+                if not is_keyless_auth_mode(get_provider(acct.provider).auth_mode):
                     wrote_scoped.append((acct_id, acct.provider))
         storage.save_settings(new_settings)
     except Exception:
@@ -186,7 +188,7 @@ def prepare_saved_accounts(
         old_slot = old_slots.get(deleted_id)
         if old_slot is not None and old_slot.source is not None:
             deleted_sources.add(old_slot.source)
-        elif get_provider(provider).auth_mode == "local_ls":
+        elif is_keyless_auth_mode(get_provider(provider).auth_mode):
             deleted_sources.add(QuotaSource.for_credentials(account_settings_for(old_acct, old_settings), None))
         else:
             try:
@@ -197,7 +199,7 @@ def prepare_saved_accounts(
                 deleted_sources.add(
                     QuotaSource.for_credentials(account_settings_for(old_acct, old_settings), old_creds)
                 )
-        if get_provider(provider).auth_mode == "local_ls":
+        if is_keyless_auth_mode(get_provider(provider).auth_mode):
             continue
         include_legacy = deleted_id == default_account_id(provider) and not _other_uses_default(provider)
         storage.delete_credentials(provider, account_id=deleted_id, include_legacy=include_legacy)
@@ -207,7 +209,7 @@ def prepare_saved_accounts(
         old_acct = old_by_id.get(acct_id)
         if old_acct is None or old_acct.provider == new_acct.provider:
             continue
-        if get_provider(old_acct.provider).auth_mode == "local_ls":
+        if is_keyless_auth_mode(get_provider(old_acct.provider).auth_mode):
             continue
         include_legacy = (
             old_acct.account_id == default_account_id(old_acct.provider)
@@ -224,7 +226,7 @@ def prepare_saved_accounts(
     for acct in new_settings.effective_accounts():
         if not acct.enabled:
             continue
-        if get_provider(acct.provider).auth_mode == "local_ls":
+        if is_keyless_auth_mode(get_provider(acct.provider).auth_mode):
             creds: Credentials | None = None
             cred_error: str | None = None
         elif (override := updates.get(acct.account_id)) is not None:
@@ -476,58 +478,6 @@ def mark_due_slots_for_wake(
             slot.pending = True
             woke = True
     return woke
-
-
-class DebouncedSettingsSaver:
-    """Coalesce UI plan-view settings writes on a daemon timer without blocking Tk."""
-
-    def __init__(self, delay_seconds: float = 0.15) -> None:
-        self._delay = delay_seconds
-        self._lock = threading.Lock()
-        self._timer: threading.Timer | None = None
-        self._has_pending = False
-
-    def schedule(self, flush_fn: Callable[[], None]) -> None:
-        with self._lock:
-            self._has_pending = True
-            if self._timer is not None:
-                self._timer.cancel()
-            timer = threading.Timer(self._delay, flush_fn)
-            timer.daemon = True
-            self._timer = timer
-            timer.start()
-
-    def cancel(self) -> None:
-        with self._lock:
-            timer = self._timer
-            self._timer = None
-            self._has_pending = False
-        if timer is not None:
-            timer.cancel()
-
-    def flush(
-        self,
-        config_lock: threading.Lock,
-        state_lock: threading.RLock,
-        get_settings: Callable[[], Settings],
-        save_fn: Callable[[Settings], None],
-    ) -> None:
-        with config_lock:
-            with self._lock:
-                timer = self._timer
-                self._timer = None
-                pending = self._has_pending
-                self._has_pending = False
-            if timer is not None:
-                timer.cancel()
-            if not pending:
-                return
-            with state_lock:
-                latest = get_settings()
-            try:
-                save_fn(latest)
-            except Exception:
-                logger.exception("Failed to flush pending settings save")
 
 
 def resolve_plan_view_change(

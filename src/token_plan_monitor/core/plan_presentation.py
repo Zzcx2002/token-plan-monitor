@@ -12,7 +12,9 @@ from ..agent.presentation import agent_hover_line, agent_menu_lines
 from .models import (
     PROVIDER_ANTIGRAVITY,
     PROVIDER_BAILIAN,
+    PROVIDER_CODEX,
     PROVIDER_VOLCENGINE,
+    PROVIDER_XIAOMI_MIMO,
     MonitorViewState,
 )
 from .plan_profiles import MultiPlanViewState
@@ -30,6 +32,8 @@ _SHORT_PROVIDER_PREFIX = {
     PROVIDER_VOLCENGINE: "方舟",
     PROVIDER_BAILIAN: "百炼",
     PROVIDER_ANTIGRAVITY: "",
+    PROVIDER_XIAOMI_MIMO: "MiMo",
+    PROVIDER_CODEX: "",
 }
 
 

@@ -18,6 +18,7 @@ from ..metered.storage import KEYRING_SERVICE, MeteredStorageMixin
 from ..providers import get_provider
 from .appearance import AppearancePreferences
 from .atomic_io import atomic_replace, atomic_write_json, backup_corrupt_json
+from .codex_controller import CodexProviderPrefs
 from .history import (
     HISTORY_MAX_ROWS as HISTORY_MAX_ROWS,
 )
@@ -35,6 +36,7 @@ from .models import (
     Settings,
     UsageSnapshot,
     WidgetPreferences,
+    is_keyless_auth_mode,
 )
 from .paths import data_directory
 from .plan_profiles import default_account_id, validate_account_id
@@ -98,6 +100,7 @@ class Storage(HistoryStorageMixin, MeteredStorageMixin):
         self.geometry_path = self.data_dir / "window_geometry.json"
         self.appearance_path = self.data_dir / "appearance.json"
         self.claude_path = self.data_dir / "claude.json"
+        self.codex_path = self.data_dir / "codex.json"
         self.models_path = self.data_dir / "models.json"
         self.agents_path = self.data_dir / "agents.json"
         self.metered_path = self.data_dir / "metered.json"
@@ -405,7 +408,7 @@ class Storage(HistoryStorageMixin, MeteredStorageMixin):
     def load_credentials(
         self, provider: str = DEFAULT_PROVIDER, *, account_id: str | None = None
     ) -> Credentials | None:
-        if get_provider(provider).auth_mode == "local_ls":
+        if is_keyless_auth_mode(get_provider(provider).auth_mode):
             return None
         with self._lock_for("vault"):
             if account_id is not None:
@@ -425,7 +428,7 @@ class Storage(HistoryStorageMixin, MeteredStorageMixin):
         account_id: str | None = None,
     ) -> None:
         """Commit a macOS pair as one vault item, with read-only legacy fallback."""
-        if get_provider(provider).auth_mode == "local_ls" or credentials is None:
+        if is_keyless_auth_mode(get_provider(provider).auth_mode) or credentials is None:
             return
         with self._lock_for("vault"):
             if account_id is not None:
@@ -538,6 +541,34 @@ class Storage(HistoryStorageMixin, MeteredStorageMixin):
             providers[provider] = prefs.to_dict()
             self._write_json(
                 self.claude_path,
+                {"schema_version": SCHEMA_VERSION, "providers": providers},
+            )
+
+    def load_codex_prefs(self, provider: str) -> CodexProviderPrefs:
+        with self._lock_for("config"):
+            value = self._read_json(self.codex_path)
+        if value is None:
+            return CodexProviderPrefs()
+        try:
+            if value.get("schema_version") != SCHEMA_VERSION:
+                return CodexProviderPrefs()
+            providers = value.get("providers")
+            if not isinstance(providers, dict):
+                return CodexProviderPrefs()
+            entry = providers.get(provider, {})
+            return CodexProviderPrefs.from_dict(entry if entry is not None else {})
+        except (KeyError, TypeError, ValueError):
+            return CodexProviderPrefs()
+
+    def save_codex_prefs(self, prefs: CodexProviderPrefs, provider: str) -> None:
+        get_provider(provider)
+        with self._lock_for("config"):
+            stored = self._read_json(self.codex_path, strict=True, recover_corrupt=True) or {}
+            existing = stored.get("providers")
+            providers = dict(existing) if isinstance(existing, dict) else {}
+            providers[provider] = prefs.to_dict()
+            self._write_json(
+                self.codex_path,
                 {"schema_version": SCHEMA_VERSION, "providers": providers},
             )
 

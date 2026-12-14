@@ -11,11 +11,14 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..core.claude_code import ARK_PLAN_URLS
+from ..core.codex_cli import ARK_CODEX_PLAN_URLS, BAILIAN_CODEX_PLAN_URLS, BAILIAN_CODEX_WIRE_APIS
 from ..core.models import (
     PROVIDER_ANTIGRAVITY,
     PROVIDER_BAILIAN,
+    PROVIDER_CODEX,
     PROVIDER_LABELS,
     PROVIDER_VOLCENGINE,
+    PROVIDER_XIAOMI_MIMO,
     ConfigurationError,
     Credentials,
     Settings,
@@ -24,6 +27,8 @@ from ..core.models import (
 )
 from .antigravity import AntigravityClient
 from .bailian import BailianClient
+from .codex import CodexClient
+from .mimo import XiaomiMiMoTokenPlanClient
 from .volcengine import VolcengineClient
 
 
@@ -68,6 +73,15 @@ class ProviderSpec:
     auth_mode: str = "ak_sk"
     #: True when this provider can be written into Claude Code settings.
     supports_claude_hookup: bool = True
+    # --- Codex CLI hookup ---------------------------------------------------
+    supports_codex_hookup: bool = False
+    codex_provider_id: str = ""
+    codex_base_url_template: str = ""
+    codex_base_url_verified: bool = False
+    codex_wire_api: str = "responses"
+    codex_env_key: str = ""
+    codex_models: tuple[ClaudeModelOption, ...] = ()
+    codex_default_model: str = ""
 
     def default_claude_base_url(self, region: str, plan_type: str = "") -> str:
         if self.id == PROVIDER_VOLCENGINE:
@@ -85,6 +99,32 @@ class ProviderSpec:
             candidate = self.default_region
         return self.claude_base_url_template.format(region=candidate)
 
+    def default_codex_base_url(self, region: str, plan_type: str = "") -> str:
+        if self.id == PROVIDER_VOLCENGINE:
+            return ARK_CODEX_PLAN_URLS.get(plan_type, "")
+        if self.id == PROVIDER_BAILIAN and plan_type in BAILIAN_CODEX_PLAN_URLS:
+            if plan_type == "coding_plan":
+                return BAILIAN_CODEX_PLAN_URLS["coding_plan"]
+            candidate = (region or "").strip() or self.default_region
+            try:
+                candidate = validate_region(self.id, candidate)
+            except ConfigurationError:
+                candidate = self.default_region
+            return f"https://token-plan.{candidate}.maas.aliyuncs.com/compatible-mode/v1"
+        if not self.codex_base_url_template:
+            return ""
+        candidate = (region or "").strip() or self.default_region
+        try:
+            candidate = validate_region(self.id, candidate)
+        except ConfigurationError:
+            candidate = self.default_region
+        return self.codex_base_url_template.format(region=candidate)
+
+    def default_codex_wire_api(self, plan_type: str = "") -> str:
+        if self.id == PROVIDER_BAILIAN and plan_type in BAILIAN_CODEX_WIRE_APIS:
+            return BAILIAN_CODEX_WIRE_APIS[plan_type]
+        return self.codex_wire_api or "responses"
+
 
 #: Token Plan supported text/multimodal chat models, transcribed from the
 #: official 百炼 Token Plan 个人版 overview table. Image, video, speech and
@@ -101,6 +141,12 @@ BAILIAN_CLAUDE_MODELS = (
     ClaudeModelOption("deepseek-v4.1-flash", "deepseek-v4.1-flash · 推理/视觉理解", lightweight=True),
     ClaudeModelOption("glm-5.3", "glm-5.3 · 推理/文本"),
     ClaudeModelOption("glm-5.2", "glm-5.2 · 推理/文本"),
+)
+
+MIMO_CLAUDE_MODELS = (
+    ClaudeModelOption("mimo-v2.6-pro", "mimo-v2.6-pro · 旗舰推理/代码"),
+    ClaudeModelOption("mimo-v2-pro", "mimo-v2-pro · 推理/代码"),
+    ClaudeModelOption("mimo-v2-flash", "mimo-v2-flash · 轻量高速", lightweight=True),
 )
 
 PROVIDERS: tuple[ProviderSpec, ...] = (
@@ -129,6 +175,11 @@ PROVIDERS: tuple[ProviderSpec, ...] = (
         # No authoritative description of an Ark inference key's shape, so the
         # field is shown without a format hint rather than with a guessed one.
         inference_key_hint="",
+        supports_codex_hookup=True,
+        codex_provider_id="volcengine",
+        codex_base_url_verified=True,
+        codex_wire_api="responses",
+        codex_env_key="ARK_API_KEY",
     ),
     ProviderSpec(
         id=PROVIDER_BAILIAN,
@@ -159,6 +210,14 @@ PROVIDERS: tuple[ProviderSpec, ...] = (
         claude_models=BAILIAN_CLAUDE_MODELS,
         claude_default_model="auto",
         inference_key_hint="，百炼形如 sk-sp-…",
+        supports_codex_hookup=True,
+        codex_provider_id="bailian",
+        codex_base_url_template="https://token-plan.{region}.maas.aliyuncs.com/compatible-mode/v1",
+        codex_base_url_verified=True,
+        codex_wire_api="responses",
+        codex_env_key="DASHSCOPE_API_KEY",
+        codex_models=BAILIAN_CLAUDE_MODELS,
+        codex_default_model="auto",
     ),
     ProviderSpec(
         id=PROVIDER_ANTIGRAVITY,
@@ -188,10 +247,78 @@ PROVIDERS: tuple[ProviderSpec, ...] = (
         auth_mode="local_ls",
         supports_claude_hookup=False,
     ),
+    ProviderSpec(
+        id=PROVIDER_XIAOMI_MIMO,
+        label=PROVIDER_LABELS[PROVIDER_XIAOMI_MIMO],
+        client=XiaomiMiMoTokenPlanClient,
+        access_key_username="xiaomi_mimo_access_key_id",
+        secret_key_username="xiaomi_mimo_token_plan_api_key",
+        default_region="cn",
+        access_key_label="",
+        secret_key_label="Token Plan API Key",
+        unit_label="Credits",
+        credential_note=(
+            "使用小米 MiMo Token Plan 专属 Key（tp-… / ttp-…），不是 sk-… 按量 Key。凭据仅存储在{store}。"
+        ),
+        help_text=(
+            "在小米 MiMo 开放平台 Token Plan 控制台获取专属 Key（个人版 tp-… / 团队版 ttp-…），"
+            "它与按量 sk-… Key 不可混用。\n"
+            "地域请与套餐购买集群一致：cn（中国）、sgp（新加坡）或 ams（欧洲）。"
+            "刷新间隔支持 5–1440 分钟。"
+        ),
+        inference_key_username="xiaomi_mimo_inference_api_key",
+        claude_base_url_template="https://token-plan-{region}.xiaomimimo.com/anthropic",
+        claude_base_url_verified=True,
+        claude_models=MIMO_CLAUDE_MODELS,
+        claude_default_model="mimo-v2.6-pro",
+        inference_key_hint="，小米 MiMo 形如 tp-…",
+        auth_mode="api_key",
+        supports_claude_hookup=True,
+        supports_codex_hookup=True,
+        codex_provider_id="mimo",
+        codex_base_url_template="https://token-plan-{region}.xiaomimimo.com/v1",
+        codex_base_url_verified=True,
+        codex_wire_api="responses",
+        codex_env_key="MIMO_API_KEY",
+        codex_models=MIMO_CLAUDE_MODELS,
+        codex_default_model="mimo-v2.6-pro",
+    ),
+    ProviderSpec(
+        id=PROVIDER_CODEX,
+        label=PROVIDER_LABELS[PROVIDER_CODEX],
+        client=CodexClient,
+        access_key_username="",
+        secret_key_username="",
+        default_region="local",
+        access_key_label="",
+        secret_key_label="",
+        unit_label="",
+        credential_note=(
+            "本机探测：无需填写任何密钥，优先通过 codex app-server 实时查询，"
+            "离线时自动回退只读解析 ~/.codex/sessions/ 中的限流记录。绝不读取 auth.json OAuth 凭据。"
+        ),
+        help_text=(
+            "工作原理：优先调用本机 `codex app-server`（JSON-RPC account/rateLimits/read）"
+            "获取 5 小时与每周订阅剩余百分比；若未安装或超时，则只读扫描 ~/.codex/sessions/ 最新日志。\n"
+            "隐私边界：仅展示官方上报的百分比与重置时间，不伪造绝对额度，也不访问非公开云端接口。"
+        ),
+        inference_key_username="",
+        claude_base_url_template="",
+        claude_base_url_verified=False,
+        claude_models=(),
+        claude_default_model="",
+        inference_key_hint="",
+        auth_mode="local_cli",
+        supports_claude_hookup=False,
+        supports_codex_hookup=False,
+    ),
 )
 
 CLAUDE_PROVIDERS: tuple[ProviderSpec, ...] = tuple(
     spec for spec in PROVIDERS if spec.supports_claude_hookup
+)
+CODEX_PROVIDERS: tuple[ProviderSpec, ...] = tuple(
+    spec for spec in PROVIDERS if spec.supports_codex_hookup
 )
 
 _BY_ID = {spec.id: spec for spec in PROVIDERS}

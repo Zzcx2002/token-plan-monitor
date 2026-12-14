@@ -1,6 +1,7 @@
 """Provider registry and platform quota/API clients."""
 from .registry import (
     CLAUDE_PROVIDERS,
+    CODEX_PROVIDERS,
     PROVIDERS,
     ClaudeModelOption,
     ProviderSpec,
@@ -10,6 +11,7 @@ from .registry import (
 
 __all__ = [
     "CLAUDE_PROVIDERS",
+    "CODEX_PROVIDERS",
     "ClaudeModelOption",
     "PROVIDERS",
     "ProviderSpec",

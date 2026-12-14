@@ -26,7 +26,14 @@ import requests
 
 from ..providers import ClaudeModelOption
 from .claude_code import ANTHROPIC_PATH, url_transport_error
-from .models import HEAVY_ID_MARKS, MODEL_ID_PATTERN, PROVIDER_BAILIAN, PROVIDER_REGIONS, QueryError
+from .models import (
+    HEAVY_ID_MARKS,
+    MODEL_ID_PATTERN,
+    PROVIDER_BAILIAN,
+    PROVIDER_REGIONS,
+    PROVIDER_XIAOMI_MIMO,
+    QueryError,
+)
 
 #: OpenAI-compatible path that lists the models a plan's inference key can call.
 #: Verified live against both official Token Plan hosts (aliyuncs / qianwenaiapi).
@@ -68,6 +75,10 @@ def models_url_for(base_url: str) -> str:
     transport_error = url_transport_error(parsed)
     if transport_error is not None:
         raise ModelCatalogError(transport_error)
+    path_stripped = parsed.path.rstrip("/")
+    if not path_stripped.endswith(ANTHROPIC_PATH) and path_stripped.endswith("/anthropic"):
+        root_path = path_stripped[: -len("/anthropic")]
+        return f"{parsed.scheme}://{parsed.netloc}{root_path}/v1/models"
     index = parsed.path.find(ANTHROPIC_PATH)
     root_path = parsed.path[:index] if index >= 0 else parsed.path
     root = f"{parsed.scheme}://{parsed.netloc}{root_path}".rstrip("/")
@@ -78,8 +89,13 @@ def catalog_origin(base_url: str) -> str:
     """Return the actual origin shown before a manual catalogue request."""
     url = urlsplit(models_url_for(base_url))
     source = urlsplit(base_url.strip())
-    if (source.query or source.fragment or url.scheme not in ("http", "https")
-            or not source.path.rstrip("/").endswith(ANTHROPIC_PATH)):
+    source_path = source.path.rstrip("/")
+    if (
+        source.query
+        or source.fragment
+        or url.scheme not in ("http", "https")
+        or not (source_path.endswith(ANTHROPIC_PATH) or source_path.endswith("/anthropic"))
+    ):
         raise ModelCatalogError("该 Base URL 不支持在线获取模型")
     try:
         port = url.port
@@ -95,10 +111,14 @@ def catalog_origin(base_url: str) -> str:
 
 
 def official_catalog(provider: str, base_url: str, origin: str) -> bool:
-    if provider != PROVIDER_BAILIAN or urlsplit(base_url).path.rstrip("/") != ANTHROPIC_PATH:
-        return False
-    regions = PROVIDER_REGIONS[PROVIDER_BAILIAN]
-    return any(origin == f"https://token-plan.{region}.maas.aliyuncs.com" for region in regions)
+    path = urlsplit(base_url).path.rstrip("/")
+    if provider == PROVIDER_BAILIAN and path == ANTHROPIC_PATH:
+        regions = PROVIDER_REGIONS[PROVIDER_BAILIAN]
+        return any(origin == f"https://token-plan.{region}.maas.aliyuncs.com" for region in regions)
+    if provider == PROVIDER_XIAOMI_MIMO and path == "/anthropic":
+        regions = PROVIDER_REGIONS[PROVIDER_XIAOMI_MIMO]
+        return any(origin == f"https://token-plan-{region}.xiaomimimo.com" for region in regions)
+    return False
 
 
 def is_chat_model(model_id: str) -> bool:
@@ -137,19 +157,76 @@ def parse_model_ids(payload: Any) -> tuple[str, ...]:
     return tuple(ids)
 
 
-def fetch_model_ids(
-    base_url: str,
+def openai_models_url_for(base_url: str) -> str:
+    """Derive an OpenAI ``/models`` URL from a Codex-compatible ``base_url``."""
+    trimmed = (base_url or "").strip().rstrip("/")
+    if not trimmed:
+        raise ModelCatalogError("Base URL 不能为空")
+    try:
+        parsed = urlsplit(trimmed)
+    except ValueError as exc:
+        raise ModelCatalogError("Base URL 格式无效") from exc
+    if not parsed.netloc:
+        raise ModelCatalogError("Base URL 缺少主机名")
+    transport_error = url_transport_error(parsed)
+    if transport_error is not None:
+        raise ModelCatalogError(transport_error)
+    path = parsed.path.rstrip("/")
+    for suffix in ("/responses", "/chat/completions"):
+        if path.endswith(suffix):
+            path = path[: -len(suffix)]
+            break
+    if path.endswith("/apps/anthropic"):
+        path = path[: -len("/apps/anthropic")] + "/compatible-mode/v1"
+    elif path.endswith("/anthropic"):
+        path = path[: -len("/anthropic")] + "/v1"
+    if not path:
+        path = "/v1"
+    return f"{parsed.scheme}://{parsed.netloc}{path}/models"
+
+
+def openai_catalog_origin(base_url: str) -> str:
+    """Return the origin shown before a manual Codex-provider catalogue request."""
+    url = urlsplit(openai_models_url_for(base_url))
+    source = urlsplit(base_url.strip())
+    if source.query or source.fragment or url.scheme not in ("http", "https"):
+        raise ModelCatalogError("该 Base URL 不支持在线获取模型")
+    try:
+        port = url.port
+    except ValueError as exc:
+        raise ModelCatalogError("Base URL 端口无效") from exc
+    host = url.hostname
+    if not host:
+        raise ModelCatalogError("Base URL 缺少主机名")
+    if ":" in host:
+        host = f"[{host}]"
+    default_port = 443 if url.scheme == "https" else 80
+    return f"{url.scheme}://{host}" + (f":{port}" if port not in (None, default_port) else "")
+
+
+def official_openai_catalog(provider: str, base_url: str, origin: str) -> bool:
+    path = urlsplit(base_url).path.rstrip("/")
+    if provider == PROVIDER_BAILIAN:
+        regions = PROVIDER_REGIONS[PROVIDER_BAILIAN] or ()
+        if path == "/compatible-mode/v1":
+            return any(origin == f"https://token-plan.{region}.maas.aliyuncs.com" for region in regions)
+        if path == "/v1":
+            return origin == "https://coding.dashscope.aliyuncs.com"
+        return False
+    if provider == PROVIDER_XIAOMI_MIMO and path == "/v1":
+        regions = PROVIDER_REGIONS[PROVIDER_XIAOMI_MIMO] or ()
+        return any(origin == f"https://token-plan-{region}.xiaomimimo.com" for region in regions)
+    if provider == "volcengine":
+        return origin == "https://ark.cn-beijing.volces.com" and path in ("/api/plan/v3", "/api/coding/v3")
+    return False
+
+
+def _fetch_model_ids_at_url(
+    url: str,
     api_key: str,
     session: Any = None,
     timeout: float = 15,
 ) -> tuple[str, ...]:
-    """GET the live model list with the inference key; return chat-model ids.
-
-    The key is sent only to the host derived from `base_url`, as a Bearer token,
-    and is never logged. A non-200 status, a network error or an unparseable /
-    empty body all raise ModelCatalogError so the caller can fall back.
-    """
-    url = models_url_for(base_url)
     owned_session = session is None
     http = session if session is not None else requests.Session()
     response = None
@@ -198,6 +275,26 @@ def fetch_model_ids(
     if not ids:
         raise ModelCatalogError("模型列表为空")
     return ids
+
+
+def fetch_model_ids(
+    base_url: str,
+    api_key: str,
+    session: Any = None,
+    timeout: float = 15,
+) -> tuple[str, ...]:
+    """GET the live model list with the inference key; return chat-model ids."""
+    return _fetch_model_ids_at_url(models_url_for(base_url), api_key, session=session, timeout=timeout)
+
+
+def fetch_openai_model_ids(
+    base_url: str,
+    api_key: str,
+    session: Any = None,
+    timeout: float = 15,
+) -> tuple[str, ...]:
+    """GET the live OpenAI-compatible ``/models`` list for Codex CLI hookup."""
+    return _fetch_model_ids_at_url(openai_models_url_for(base_url), api_key, session=session, timeout=timeout)
 
 
 def _infer_lightweight(model_id: str) -> bool:

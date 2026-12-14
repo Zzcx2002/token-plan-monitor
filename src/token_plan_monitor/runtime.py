@@ -6,6 +6,7 @@ from typing import Any
 
 from .agent.monitor import AgentActivityMonitor
 from .core.claude_controller import ClaudeHookupState
+from .core.codex_controller import CodexHookupState
 from .core.model_catalog import fetch_model_ids
 from .core.monitor import UsageMonitor
 from .core.storage import Storage
@@ -30,6 +31,7 @@ class AppRuntime:
         on_metered: Callable[[Any], None] | None = None,
         on_metered_alert: Callable[[Any], None] | None = None,
         fetch_model_ids_fn: Callable[..., tuple[str, ...]] | None = None,
+        fetch_openai_model_ids_fn: Callable[..., tuple[str, ...]] | None = None,
     ) -> None:
         self.storage = storage
         self.monitor = monitor if monitor is not None else UsageMonitor(storage)
@@ -54,6 +56,10 @@ class AppRuntime:
             storage,
             fetch_model_ids_fn=fetch_model_ids_fn or fetch_model_ids,
         )
+        self.codex_state = CodexHookupState(
+            storage,
+            fetch_model_ids_fn=fetch_openai_model_ids_fn,
+        )
         self.view_mode: str = "plan"
         self.metered_expanded_accounts: set[str] = set()
         self.collapsed_agent_groups: set[str] = set()
@@ -67,6 +73,7 @@ class AppRuntime:
 
     def stop_all(self) -> None:
         self.claude_state.clear_secrets()
+        self.codex_state.clear_secrets()
         self.monitor.on_state = None
         if hasattr(self.monitor, "on_multi_state"):
             self.monitor.on_multi_state = None
