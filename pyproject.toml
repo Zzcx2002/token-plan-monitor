@@ -20,7 +20,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8,<10", "ruff>=0.8,<1", "mypy>=1.11,<2"]
+dev = ["pytest>=8,<10", "pytest-timeout>=2.3,<3", "ruff>=0.8,<1", "mypy>=1.11,<2"]
 macos-build = ["py2app==0.28.10", "setuptools<81"]
 windows-build = ["pyinstaller>=6,<7"]
 
@@ -41,7 +41,13 @@ where = ["src"]
 [tool.pytest.ini_options]
 pythonpath = ["src", "."]
 testpaths = ["tests"]
-addopts = "-ra --basetemp=.pytest-tmp"
+# No fixed --basetemp: pytest's per-run unique temp dir avoids collisions when
+# multiple sessions run against the same checkout; CI passes an explicit
+# RUNNER_TEMP-based basetemp in the workflow.
+addopts = "-ra"
+# Thread-based watchdog: GUI smoke scripts run outside pytest and are unaffected.
+timeout = 120
+timeout_func = "thread"
 markers = [
     "live: opt-in tests that call the real Volcengine OpenAPI",
     "real_keyring: opt-in tests that bypass the in-memory keyring mock",

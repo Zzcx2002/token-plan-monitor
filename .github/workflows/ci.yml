@@ -13,6 +13,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
       - name: Install dev dependencies
         run: python -m pip install --upgrade pip && pip install -e ".[dev]"
       - name: Ruff lint
@@ -35,10 +37,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
       - name: Install dev dependencies
         run: python -m pip install --upgrade pip && pip install -e ".[dev]"
       - name: Run Windows test suite
-        run: pytest -q --tb=short
+        shell: bash
+        run: pytest -q --tb=short --basetemp="$RUNNER_TEMP/pytest-${GITHUB_RUN_ID}-win"
       - name: Run Windows GUI smoke checks
         shell: cmd
         env:
@@ -56,10 +61,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
       - name: Install dev dependencies
         run: python -m pip install --upgrade pip && pip install -e ".[dev]"
       - name: Run macOS test suite
-        run: pytest -q --tb=short
+        run: pytest -q --tb=short --basetemp="$RUNNER_TEMP/pytest-${GITHUB_RUN_ID}-mac"
       - name: Run macOS preview smoke check
         timeout-minutes: 5
         run: python -m tests.macos_preview --smoke-test
