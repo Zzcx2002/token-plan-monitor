@@ -41,24 +41,6 @@ class IslandHeadlineInfo:
 
 
 @dataclass(frozen=True)
-class IslandRowViewModel:
-    """Typed, pre-formatted row view model for expanded Agent Island rows."""
-
-    kind: str  # "parent" | "sub" | "orphan"
-    group: AgentTreeGroup
-    session: AgentSession
-    has_next_sibling: bool
-    title: str
-    phase: str
-    phase_label: str
-    tone_role: str
-    detail: str
-    elapsed: str
-    started_at: datetime | None
-    is_subagent: bool
-
-
-@dataclass(frozen=True)
 class AgentChip:
     """View model for one compact agent chip or list row."""
 
@@ -506,51 +488,3 @@ def plan_island_rows(groups, max_rows: int = 6):
 
     total_sessions = sum((1 if g.parent is not None else 0) + len(g.subagents) for g in groups)
     return rows, max(0, total_sessions - len(rows))
-
-
-def plan_island_row_models(
-    groups,
-    max_rows: int = 6,
-    *,
-    now: datetime | None = None,
-) -> tuple[list[IslandRowViewModel], int]:
-    """Build typed ``IslandRowViewModel`` entries for expanded island rendering."""
-    raw_rows, hidden = plan_island_rows(groups, max_rows=max_rows)
-    models: list[IslandRowViewModel] = []
-    for kind, grp, session, has_next in raw_rows:
-        phase = session.phase
-        waiting_subs = (kind == "parent" and grp.parent_waiting_subagents)
-        phase_label = session_status_text(session, waiting_for_subagents=waiting_subs)
-        tone_role = PHASE_TONE_ROLES.get(phase, "muted")
-        detail = "" if waiting_subs else (session.detail or "")
-        if detail == phase_label:
-            detail = ""
-        is_sub = kind in ("sub", "orphan") or session.is_subagent
-        if kind == "sub":
-            title = subagent_display_role(session)
-        elif kind == "orphan":
-            title = f"{grp.parent_title(short=True)} · {subagent_display_role(session)}"
-        else:
-            title = grp.parent_title(short=True)
-        elapsed = (
-            format_elapsed(session.started_at, now)
-            if phase in ("running", "waiting_approval")
-            else ""
-        )
-        models.append(
-            IslandRowViewModel(
-                kind=kind,
-                group=grp,
-                session=session,
-                has_next_sibling=has_next,
-                title=title,
-                phase=phase,
-                phase_label=phase_label,
-                tone_role=tone_role,
-                detail=detail,
-                elapsed=elapsed,
-                started_at=session.started_at,
-                is_subagent=is_sub,
-            )
-        )
-    return models, hidden

@@ -510,11 +510,6 @@ def is_stacked_multi_mode(obj: Any) -> bool:
     return bool(view_mode == "plan" and multi is not None and multi.has_multiple and mode == "stacked")
 
 
-def is_any_stacked_mode(obj: Any) -> bool:
-    """True when either multi-plan stacked rows or multi-account metered rows are active."""
-    return is_stacked_multi_mode(obj) or is_stacked_metered_mode(obj)
-
-
 def stacked_layout_key(obj: Any) -> tuple[str, int] | None:
     """Return ``('plan' | 'metered', count)`` for active stacked layout, else None."""
     if is_stacked_metered_mode(obj):
