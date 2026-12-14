@@ -84,13 +84,66 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def build_application() -> Path:
+def _version_tuple(version: str) -> tuple[int, int, int, int]:
+    parts = [int(part) for part in re.findall(r"\d+", version)[:4]]
+    while len(parts) < 4:
+        parts.append(0)
+    return (parts[0], parts[1], parts[2], parts[3])
+
+
+def write_version_file(version: str, output_path: Path) -> Path:
+    """Write a PyInstaller Windows VSVersionInfo resource file for ``version``."""
+    v = _version_tuple(version)
+    ver_str = ".".join(str(part) for part in v)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    content = (
+        "VSVersionInfo(\n"
+        "  ffi=FixedFileInfo(\n"
+        f"    filevers={v},\n"
+        f"    prodvers={v},\n"
+        "    mask=0x3f,\n"
+        "    flags=0x0,\n"
+        "    OS=0x40004,\n"
+        "    fileType=0x1,\n"
+        "    subtype=0x0,\n"
+        "    date=(0, 0)\n"
+        "  ),\n"
+        "  kids=[\n"
+        "    StringFileInfo(\n"
+        "      [\n"
+        "        StringTable(\n"
+        "          '040904B0',\n"
+        "          [\n"
+        "            StringStruct('CompanyName', 'Zzcx2002'),\n"
+        "            StringStruct('FileDescription', 'Token Plan Monitor'),\n"
+        f"            StringStruct('FileVersion', '{ver_str}'),\n"
+        "            StringStruct('InternalName', 'TokenPlanMonitor'),\n"
+        "            StringStruct('LegalCopyright', 'Copyright (c) 2026 Zzcx2002'),\n"
+        "            StringStruct('OriginalFilename', 'TokenPlanMonitor.exe'),\n"
+        "            StringStruct('ProductName', 'Token Plan Monitor'),\n"
+        f"            StringStruct('ProductVersion', '{version}'),\n"
+        "          ]\n"
+        "        )\n"
+        "      ]\n"
+        "    ),\n"
+        "    VarFileInfo([VarStruct('Translation', [1033, 1200])])\n"
+        "  ]\n"
+        ")\n"
+    )
+    output_path.write_text(content, encoding="utf-8")
+    return output_path
+
+
+def build_application(version: str | None = None) -> Path:
+    if version is None:
+        from token_plan_monitor import __version__ as version
     work_app = ROOT / "dist" / APP_NAME
     for path in (ROOT / "build", work_app):
         if path.exists():
             remove_tree(path)
     if not MANIFEST.is_file():
         raise RuntimeError(f"Missing Windows manifest: {MANIFEST}")
+    version_file = write_version_file(version, ROOT / "build" / "file_version_info.txt")
     command = [
         sys.executable, "-m", "PyInstaller",
         "--noconfirm", "--clean",
@@ -98,6 +151,7 @@ def build_application() -> Path:
         "--name", APP_NAME,
         "--icon", str(ROOT / "assets" / "app.ico"),
         "--manifest", str(MANIFEST),
+        "--version-file", str(version_file),
         "--add-data", f"{ROOT / 'assets'}{os.pathsep}assets",
         # Keep the generated spec inside the gitignored build directory.
         "--specpath", str(ROOT / "build"),
@@ -139,10 +193,25 @@ _NON_SHIPPING_PINS = {
     "pytest",
     "setuptools",
 }
-_EXCLUDED_LICENSE_PREFIXES = ("PyObjC-", "Py2app-")
+_EXCLUDED_LICENSE_PREFIXES = (
+    "PyObjC-",
+    "Py2app-",
+    "Setuptools-",
+    "Pygments-",
+    "Pluggy-",
+)
+_EXCLUDED_LICENSE_NAMES = frozenset({
+    "Python-3.13.9.txt",
+    "OpenSSL-3.0.18.txt",
+    "ZlibNG-2.3.3.md",
+})
 
 
 def _is_windows_license(rel_path: Path) -> bool:
+    if "setuptools-vendored" in rel_path.parts:
+        return False
+    if rel_path.name in _EXCLUDED_LICENSE_NAMES:
+        return False
     return not rel_path.name.startswith(_EXCLUDED_LICENSE_PREFIXES)
 
 
@@ -232,42 +301,10 @@ def assert_clean_crt(work_app: Path) -> None:
     print("CRT guard: no bundled ucrtbase/api-ms-win binaries")
 
 
-def run_self_check(work_app: Path) -> None:
-    """Deterministic in-exe probe: backends, resources, storage, keyring."""
-    exe = work_app / f"{APP_NAME}.exe"
-    result = subprocess.run([str(exe), "--self-check"], cwd=work_app, timeout=90)
-    report = work_app / "self-check-result.txt"
-    if report.is_file():
-        print(report.read_text(encoding="utf-8").rstrip())
-    if result.returncode != 0:
-        raise RuntimeError(f"Frozen self-check failed (exit {result.returncode})")
-    report.unlink(missing_ok=True)
-
-
-def _check_instance_mutex_free() -> None:
-    """Fail fast if another TokenPlanMonitor process holds the single-instance mutex."""
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.OpenMutexW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
-    kernel32.OpenMutexW.restype = wintypes.HANDLE
-    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-    kernel32.CloseHandle.restype = wintypes.BOOL
-    synchronize = 0x00100000
-    handle = kernel32.OpenMutexW(synchronize, False, r"Local\TokenPlanMonitor.SingleInstance")
-    if handle:
-        kernel32.CloseHandle(handle)
-        raise RuntimeError(
-            "Another TokenPlanMonitor instance is running and holds Local\\TokenPlanMonitor.SingleInstance"
-        )
-
-
-def probe_tray_launch(work_app: Path) -> None:
-    """Launch the real app headless-style: it must stay alive and log cleanly."""
-    _check_instance_mutex_free()
-    for name in ("logs", "data"):
-        if (work_app / name).exists():
-            remove_tree(work_app / name)
-    exe = work_app / f"{APP_NAME}.exe"
+def _isolated_probe_env(work_app: Path) -> tuple[dict[str, str], Path]:
+    """Build an isolated subprocess environment so probes never touch host profiles."""
     probe_env = build_environment()
+    probe_env.pop("TOKEN_PLAN_MONITOR_DATA_DIR", None)
     probe_env["PYTHONNOUSERSITE"] = "1"
     probe_home = work_app / ".probe-env"
     probe_home.mkdir(exist_ok=True)
@@ -275,6 +312,63 @@ def probe_tray_launch(work_app: Path) -> None:
         sub = probe_home / key.lower()
         sub.mkdir(exist_ok=True)
         probe_env[key] = str(sub)
+    return probe_env, probe_home
+
+
+def run_self_check(work_app: Path) -> None:
+    """Deterministic in-exe probe: backends, resources, storage, keyring."""
+    exe = work_app / f"{APP_NAME}.exe"
+    probe_env, probe_home = _isolated_probe_env(work_app)
+    try:
+        result = subprocess.run(
+            [str(exe), "--self-check"],
+            cwd=work_app,
+            env=probe_env,
+            timeout=90,
+        )
+        report = work_app / "self-check-result.txt"
+        if report.is_file():
+            print(report.read_text(encoding="utf-8").rstrip())
+        if result.returncode != 0:
+            raise RuntimeError(f"Frozen self-check failed (exit {result.returncode})")
+        report.unlink(missing_ok=True)
+    finally:
+        if probe_home.exists():
+            remove_tree(probe_home)
+
+
+def _scoped_mutex_name(data_dir: Path | None = None) -> str:
+    target = data_dir if data_dir is not None else (ROOT / "dist" / APP_NAME / "data")
+    resolved = os.path.normcase(os.path.abspath(str(target.resolve())))
+    scope_hash = hashlib.sha256(resolved.encode("utf-8")).hexdigest()[:16]
+    return rf"Local\TokenPlanMonitor.SingleInstance.{scope_hash}"
+
+
+def _check_instance_mutex_free(data_dir: Path | None = None) -> None:
+    """Fail fast if another TokenPlanMonitor process holds the scoped single-instance mutex."""
+    mutex_name = _scoped_mutex_name(data_dir)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenMutexW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
+    kernel32.OpenMutexW.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    synchronize = 0x00100000
+    handle = kernel32.OpenMutexW(synchronize, False, mutex_name)
+    if handle:
+        kernel32.CloseHandle(handle)
+        raise RuntimeError(
+            f"Another TokenPlanMonitor instance is running and holds {mutex_name}"
+        )
+
+
+def probe_tray_launch(work_app: Path) -> None:
+    """Launch the real app headless-style: it must stay alive and log cleanly."""
+    _check_instance_mutex_free(work_app / "data")
+    for name in ("logs", "data"):
+        if (work_app / name).exists():
+            remove_tree(work_app / name)
+    exe = work_app / f"{APP_NAME}.exe"
+    probe_env, probe_home = _isolated_probe_env(work_app)
     process = subprocess.Popen([str(exe)], cwd=work_app, env=probe_env)
     try:
         deadline = time.monotonic() + 12
@@ -374,10 +468,10 @@ def main() -> None:
         raise SystemExit("Build the Windows package on Windows")
     if sys.version_info[:2] != (3, 13):
         raise SystemExit("Python 3.13 is required for the pinned runtime")
-    _check_instance_mutex_free()
+    _check_instance_mutex_free(ROOT / "dist" / APP_NAME / "data")
     from token_plan_monitor import __version__
 
-    work_app = build_application()
+    work_app = build_application(__version__)
     assert_clean_crt(work_app)
     bundle_notices(work_app)
     run_self_check(work_app)

@@ -215,7 +215,7 @@ def _build_windows_from_payload(
 
 def _is_third_party_group(group: dict[str, Any], buckets: list[Any]) -> bool:
     text = f"{group.get('displayName') or ''} {group.get('description') or ''}".lower()
-    if any(k in text for k in ("claude", "gpt", "sonnet", "opus", "haiku", "o3", "o4")):
+    if any(k in text for k in ("claude", "gpt", "sonnet", "opus", "haiku")) or _OPENAI_O_SERIES_RE.search(text):
         return True
     return any(
         isinstance(b, dict) and str(b.get("bucketId") or "").strip().lower().startswith("3p")

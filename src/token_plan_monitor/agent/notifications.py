@@ -11,11 +11,12 @@ from .models import (
     AgentSession,
 )
 
-
 _UUID_PREFIX_RE = re.compile(r"^[0-9a-fA-F-]{8,}$")
+_MAX_BACKWARD_CLOCK_SKEW = timedelta(seconds=5)
 
 
-def _id_matches(a: str, b: str) -> bool:
+def id_matches(a: str, b: str) -> bool:
+    """Return True if ``a`` and ``b`` are equal or share a matching >=8-char prefix."""
     if a == b:
         return True
     if len(a) < 8 or len(b) < 8:
@@ -23,7 +24,7 @@ def _id_matches(a: str, b: str) -> bool:
     short, long = (a, b) if len(a) <= len(b) else (b, a)
     if not long.startswith(short):
         return False
-    if not long[len(short)].isalnum():
+    if len(short) >= 12 or not long[len(short)].isalnum():
         return True
     return bool(_UUID_PREFIX_RE.fullmatch(short) and _UUID_PREFIX_RE.fullmatch(long))
 
@@ -49,7 +50,7 @@ def _find_correlated_previous(
         if prev.agent_id != session.agent_id:
             continue
         prev_suffix = prev.session_key.rsplit(":", 1)[-1]
-        if (prev.subagent_id and _id_matches(prev.subagent_id, target_id)) or _id_matches(
+        if (prev.subagent_id and id_matches(prev.subagent_id, target_id)) or id_matches(
             prev_suffix, target_id
         ):
             return prev
@@ -66,11 +67,11 @@ def evaluate_agent_notifications(
     """Return (events, updated cooldowns) without mutating ``cooldowns``."""
     now_utc = now.astimezone(UTC) if now.tzinfo else now.replace(tzinfo=UTC)
     cooldown_delta = timedelta(seconds=prefs.notify_cooldown_seconds)
-    next_cooldowns = {
-        key: ts
-        for key, ts in cooldowns.items()
-        if timedelta(0) <= (now_utc - ts) < cooldown_delta
-    }
+    next_cooldowns: dict[tuple[str, ...], datetime] = {}
+    for key, ts in cooldowns.items():
+        clamped = now_utc if timedelta(0) < (ts - now_utc) <= _MAX_BACKWARD_CLOCK_SKEW else ts
+        if timedelta(0) <= (now_utc - clamped) < cooldown_delta:
+            next_cooldowns[key] = clamped
     if not prefs.enabled:
         return [], next_cooldowns
 
@@ -108,7 +109,7 @@ def evaluate_agent_notifications(
                     len(c_key) == 3
                     and c_key[0] == session.agent_id
                     and c_key[2] == category
-                    and _id_matches(canonical_id, c_key[1])
+                    and id_matches(canonical_id, c_key[1])
                 ):
                     if last_sent is None or c_ts > last_sent:
                         last_sent = c_ts

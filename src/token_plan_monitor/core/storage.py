@@ -42,7 +42,13 @@ from .storage_history import HistoryStorageMixin
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_DATA_DIR = data_directory()
+DEFAULT_DATA_DIR: Path
+
+
+def __getattr__(name: str) -> Any:
+    if name == "DEFAULT_DATA_DIR":
+        return data_directory()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 class _UnavailableKeyring:
@@ -311,22 +317,23 @@ class Storage(HistoryStorageMixin, MeteredStorageMixin):
 
     def _load_scoped_credentials(self, safe_id: str) -> Credentials | None:
         with self._lock_for("vault"):
-            if sys.platform == "darwin":
+            if sys.platform in ("darwin", "win32"):
                 try:
                     pair = self._keyring.get_password(KEYRING_SERVICE, f"plan:{safe_id}:credentials")
                 except Exception as exc:
                     raise ConfigurationError(f"无法读取{self.credential_store_name}") from exc
-                if pair is None:
+                if pair is not None:
+                    try:
+                        record = json.loads(pair)
+                        ak = record["ak"]
+                        sk = record["sk"]
+                    except (json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+                        raise ConfigurationError(f"{self.credential_store_name}中的凭据格式已损坏") from exc
+                    if not ak or not sk:
+                        return None
+                    return Credentials(ak, sk)
+                if sys.platform == "darwin":
                     return None
-                try:
-                    record = json.loads(pair)
-                    ak = record["ak"]
-                    sk = record["sk"]
-                except (json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
-                    raise ConfigurationError(f"{self.credential_store_name}中的凭据格式已损坏") from exc
-                if not ak or not sk:
-                    return None
-                return Credentials(ak, sk)
             try:
                 ak = self._keyring.get_password(KEYRING_SERVICE, f"plan:{safe_id}:ak")
                 sk = self._keyring.get_password(KEYRING_SERVICE, f"plan:{safe_id}:sk")
@@ -339,7 +346,7 @@ class Storage(HistoryStorageMixin, MeteredStorageMixin):
     def _save_scoped_credentials(self, credentials: Credentials, safe_id: str) -> None:
         with self._lock_for("vault"):
             try:
-                if sys.platform == "darwin":
+                if sys.platform in ("darwin", "win32"):
                     pair = json.dumps({"ak": credentials.access_key_id, "sk": credentials.secret_access_key})
                     self._keyring.set_password(KEYRING_SERVICE, f"plan:{safe_id}:credentials", pair)
                     return
@@ -452,7 +459,7 @@ class Storage(HistoryStorageMixin, MeteredStorageMixin):
                 return
             usernames: list[str] = []
             if include_scoped:
-                if sys.platform == "darwin":
+                if sys.platform in ("darwin", "win32"):
                     usernames.append(f"plan:{safe_id}:credentials")
                 usernames.extend((f"plan:{safe_id}:ak", f"plan:{safe_id}:sk"))
             if include_legacy and safe_id == default_account_id(provider):

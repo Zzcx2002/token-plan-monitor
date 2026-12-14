@@ -140,11 +140,63 @@ def animate_color(layer, key_path: str, from_color, to_color,
     layer.addAnimation_forKey_(anim, key or f"motion.{key_path}")
 
 
+def _can_use_transform3d() -> bool:
+    return (
+        hasattr(Quartz, "CATransform3DScale")
+        and hasattr(Quartz, "CATransform3DMakeTranslation")
+        and hasattr(Quartz, "CATransform3DTranslate")
+        and hasattr(Quartz, "CATransform3DIdentity")
+        and hasattr(F, "NSValue")
+        and hasattr(F.NSValue, "valueWithCATransform3D_")
+    )
+
+
+def _anchored_scale_transform(
+    layer,
+    scale: float,
+    anchor: tuple[float, float],
+    dx: float = 0.0,
+    dy: float = 0.0,
+):
+    bounds = layer.bounds()
+    ap = layer.anchorPoint()
+    ax = (anchor[0] - ap.x) * bounds.size.width
+    ay = (anchor[1] - ap.y) * bounds.size.height
+    t = Quartz.CATransform3DMakeTranslation(ax + float(dx), ay + float(dy), 0.0)
+    t = Quartz.CATransform3DScale(t, float(scale), float(scale), 1.0)
+    return Quartz.CATransform3DTranslate(t, -ax, -ay, 0.0)
+
+
+def _anchored_rotation_transform(
+    layer,
+    angle: float,
+    anchor: tuple[float, float] = (0.5, 0.5),
+):
+    bounds = layer.bounds()
+    ap = layer.anchorPoint()
+    ax = (anchor[0] - ap.x) * bounds.size.width
+    ay = (anchor[1] - ap.y) * bounds.size.height
+    t = Quartz.CATransform3DMakeTranslation(ax, ay, 0.0)
+    t = Quartz.CATransform3DRotate(t, float(angle), 0.0, 0.0, 1.0)
+    return Quartz.CATransform3DTranslate(t, -ax, -ay, 0.0)
+
+
 def animate_scale_release(layer, from_scale: float = 0.97, duration: float = DUR_PRESS,
                           *, anchor: tuple[float, float] = (0.5, 0.5),
                           key: str = "motion.press") -> None:
     """Spring-like crisp release from ``from_scale`` back to 1.0."""
     if layer is None or prefers_reduced_motion():
+        return
+    if _can_use_transform3d():
+        anim = Quartz.CABasicAnimation.animationWithKeyPath_("transform")
+        anim.setFromValue_(F.NSValue.valueWithCATransform3D_(
+            _anchored_scale_transform(layer, from_scale, anchor)
+        ))
+        anim.setToValue_(F.NSValue.valueWithCATransform3D_(Quartz.CATransform3DIdentity))
+        anim.setDuration_(duration)
+        anim.setTimingFunction_(curve_press())
+        anim.setRemovedOnCompletion_(True)
+        layer.addAnimation_forKey_(anim, key)
         return
     set_anchor_preserving_frame(layer, anchor[0], anchor[1])
     animate_scalar(layer, "transform.scale", from_scale, 1.0,
@@ -160,22 +212,30 @@ def animate_entrance(layer, *, dx: float = 0.0, dy: float = 0.0,
     if layer is None or prefers_reduced_motion():
         return
     animations = []
-    if from_scale != 1.0:
-        set_anchor_preserving_frame(layer, anchor[0], anchor[1])
-        scale = Quartz.CABasicAnimation.animationWithKeyPath_("transform.scale")
-        scale.setFromValue_(float(from_scale))
-        scale.setToValue_(1.0)
-        animations.append(scale)
-    if dx:
-        tx = Quartz.CABasicAnimation.animationWithKeyPath_("transform.translation.x")
-        tx.setFromValue_(float(dx))
-        tx.setToValue_(0.0)
-        animations.append(tx)
-    if dy:
-        ty = Quartz.CABasicAnimation.animationWithKeyPath_("transform.translation.y")
-        ty.setFromValue_(float(dy))
-        ty.setToValue_(0.0)
-        animations.append(ty)
+    if from_scale != 1.0 and _can_use_transform3d():
+        t_anim = Quartz.CABasicAnimation.animationWithKeyPath_("transform")
+        t_anim.setFromValue_(F.NSValue.valueWithCATransform3D_(
+            _anchored_scale_transform(layer, from_scale, anchor, dx=dx, dy=dy)
+        ))
+        t_anim.setToValue_(F.NSValue.valueWithCATransform3D_(Quartz.CATransform3DIdentity))
+        animations.append(t_anim)
+    else:
+        if from_scale != 1.0:
+            set_anchor_preserving_frame(layer, anchor[0], anchor[1])
+            scale = Quartz.CABasicAnimation.animationWithKeyPath_("transform.scale")
+            scale.setFromValue_(float(from_scale))
+            scale.setToValue_(1.0)
+            animations.append(scale)
+        if dx:
+            tx = Quartz.CABasicAnimation.animationWithKeyPath_("transform.translation.x")
+            tx.setFromValue_(float(dx))
+            tx.setToValue_(0.0)
+            animations.append(tx)
+        if dy:
+            ty = Quartz.CABasicAnimation.animationWithKeyPath_("transform.translation.y")
+            ty.setFromValue_(float(dy))
+            ty.setToValue_(0.0)
+            animations.append(ty)
     if fade:
         op = Quartz.CABasicAnimation.animationWithKeyPath_("opacity")
         op.setFromValue_(0.0)
@@ -218,6 +278,8 @@ def set_spin_animation(layer, active: bool, *, period: float = 1.0,
         return
     if not active or prefers_reduced_motion():
         layer.removeAnimationForKey_(key)
+        if hasattr(layer, "delegate") and layer.delegate() is not None:
+            set_anchor_preserving_frame(layer, 0.0, 0.0)
         return
     if layer.animationForKey_(key) is not None:
         return
@@ -263,10 +325,17 @@ def animate_spring_scale(layer, from_scale: float = 0.94, *,
     """Critically damped CASpringAnimation scale settle (no cheap bounce)."""
     if layer is None or prefers_reduced_motion():
         return
-    set_anchor_preserving_frame(layer, anchor[0], anchor[1])
-    spring = Quartz.CASpringAnimation.animationWithKeyPath_("transform.scale")
-    spring.setFromValue_(float(from_scale))
-    spring.setToValue_(1.0)
+    if _can_use_transform3d():
+        spring = Quartz.CASpringAnimation.animationWithKeyPath_("transform")
+        spring.setFromValue_(F.NSValue.valueWithCATransform3D_(
+            _anchored_scale_transform(layer, from_scale, anchor)
+        ))
+        spring.setToValue_(F.NSValue.valueWithCATransform3D_(Quartz.CATransform3DIdentity))
+    else:
+        set_anchor_preserving_frame(layer, anchor[0], anchor[1])
+        spring = Quartz.CASpringAnimation.animationWithKeyPath_("transform.scale")
+        spring.setFromValue_(float(from_scale))
+        spring.setToValue_(1.0)
     spring.setMass_(1.0)
     spring.setStiffness_(float(stiffness))
     spring.setDamping_(float(damping))
@@ -415,10 +484,17 @@ def animate_badge_bump(layer, *, duration: float = DUR_STANDARD,
     """Crisp scale-in confirmation when subagent count badge updates."""
     if layer is None or prefers_reduced_motion():
         return
-    set_anchor_preserving_frame(layer, 0.5, 0.5)
-    scale = Quartz.CABasicAnimation.animationWithKeyPath_("transform.scale")
-    scale.setFromValue_(0.84)
-    scale.setToValue_(1.0)
+    if _can_use_transform3d():
+        scale = Quartz.CABasicAnimation.animationWithKeyPath_("transform")
+        scale.setFromValue_(F.NSValue.valueWithCATransform3D_(
+            _anchored_scale_transform(layer, 0.84, (0.5, 0.5))
+        ))
+        scale.setToValue_(F.NSValue.valueWithCATransform3D_(Quartz.CATransform3DIdentity))
+    else:
+        set_anchor_preserving_frame(layer, 0.5, 0.5)
+        scale = Quartz.CABasicAnimation.animationWithKeyPath_("transform.scale")
+        scale.setFromValue_(0.84)
+        scale.setToValue_(1.0)
     op = Quartz.CABasicAnimation.animationWithKeyPath_("opacity")
     op.setFromValue_(0.60)
     op.setToValue_(1.0)
@@ -464,11 +540,22 @@ def animate_chevron_rotate(layer, *, expanded: bool,
     """Asymmetric rotation settle for collapsible subagent disclosure indicators."""
     if layer is None or prefers_reduced_motion():
         return
-    set_anchor_preserving_frame(layer, 0.5, 0.5)
     sign = 1.0 if layer.isGeometryFlipped() else -1.0
     from_angle = -sign * (pi * 0.5) if expanded else sign * (pi * 0.5)
     duration = 0.20 if expanded else DUR_EXIT
     timing = curve_enter() if expanded else curve_exit()
+    if _can_use_transform3d() and hasattr(Quartz, "CATransform3DRotate"):
+        anim = Quartz.CABasicAnimation.animationWithKeyPath_("transform")
+        anim.setFromValue_(F.NSValue.valueWithCATransform3D_(
+            _anchored_rotation_transform(layer, from_angle, (0.5, 0.5))
+        ))
+        anim.setToValue_(F.NSValue.valueWithCATransform3D_(Quartz.CATransform3DIdentity))
+        anim.setDuration_(duration)
+        anim.setTimingFunction_(timing)
+        anim.setRemovedOnCompletion_(True)
+        layer.addAnimation_forKey_(anim, key)
+        return
+    set_anchor_preserving_frame(layer, 0.5, 0.5)
     animate_scalar(
         layer, "transform.rotation.z", from_angle, 0.0,
         duration, timing, key=key,

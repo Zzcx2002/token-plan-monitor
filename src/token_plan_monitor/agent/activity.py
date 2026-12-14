@@ -59,7 +59,10 @@ from .models import (
 from .models import (
     sanitize_detail as sanitize_detail,
 )
-from .notifications import evaluate_agent_notifications as evaluate_agent_notifications
+from .notifications import (
+    evaluate_agent_notifications as evaluate_agent_notifications,
+)
+from .notifications import id_matches as id_matches
 
 logger = logging.getLogger(__name__)
 
@@ -115,10 +118,6 @@ def _clone_session(
     )
 
 
-def _id_matches(a: str, b: str) -> bool:
-    return a == b or (len(a) >= 8 and len(b) >= 8 and (a.startswith(b) or b.startswith(a)))
-
-
 def _match_subagent_candidate(
     candidates: list[AgentSession],
     exact: dict[tuple[str, str], AgentSession],
@@ -130,7 +129,7 @@ def _match_subagent_candidate(
         return hit
     for cand in candidates:
         sub_id = cand.subagent_id or ""
-        if cand.agent_id == agent_id and _id_matches(sub_id, h_sid):
+        if cand.agent_id == agent_id and id_matches(sub_id, h_sid):
             return cand
     return None
 
@@ -145,7 +144,7 @@ def _matches_main_log(
         return True
     if len(h_sid) < 8:
         return False
-    return any(m_agent == agent_id and _id_matches(m_sid, h_sid) for m_agent, m_sid in log_mains)
+    return any(m_agent == agent_id and id_matches(m_sid, h_sid) for m_agent, m_sid in log_mains)
 
 
 def _promote_hook_subagents(
@@ -282,7 +281,7 @@ def _merge_log_sessions(
             matched_hook = hook_by_sid.get((session.agent_id, sid))
             if matched_hook is None and len(sid) >= 8:
                 for (h_agent, h_sid), h_sess in hook_by_sid.items():
-                    if h_agent == session.agent_id and _id_matches(sid, h_sid):
+                    if h_agent == session.agent_id and id_matches(sid, h_sid):
                         matched_hook = h_sess
                         break
             if matched_hook is not None:
@@ -343,7 +342,9 @@ def _merge_process_sessions(
         prev = prev_by_key.get(session.session_key)
         phase = session.phase
         detail = session.detail
+        source = session.source
         started_at = session.started_at
+        updated_at = session.updated_at
 
         if phase in ("running", "waiting_approval"):
             if prev is not None and prev.started_at is not None and prev.phase in ("running", "waiting_approval"):
@@ -351,33 +352,22 @@ def _merge_process_sessions(
             elif started_at is None:
                 started_at = now_utc
         elif phase == "idle" and prev is not None:
-            if prev.phase == "completed":
-                age = (now_utc - prev.updated_at).total_seconds()
-                if age < completed_dwell_seconds:
-                    merged[session.session_key] = _clone_session(
-                        session,
-                        phase="completed",
-                        source=prev.source,
-                        detail=prev.detail or "已完成",
-                        started_at=prev.started_at,
-                        updated_at=prev.updated_at,
-                    )
-                    continue
-            elif prev.phase == "running" and prev.started_at is not None:
-                active_duration = (now_utc - prev.started_at).total_seconds()
-                if active_duration >= 8.0:
-                    merged[session.session_key] = _clone_session(
-                        session,
-                        phase="completed",
-                        source="process_active",
-                        detail="运行已结束",
-                        started_at=prev.started_at,
-                        updated_at=now_utc,
-                    )
-                    continue
+            if prev.phase == "running" and prev.started_at is not None:
+                if (now_utc - prev.started_at).total_seconds() >= 8.0:
+                    phase = "completed"
+                    detail = "子代理已结束" if session.is_subagent else "任务已结束"
+                    source = "process_active"
+                    started_at = prev.started_at
+                    updated_at = now_utc
+            elif prev.phase == "completed" and (now_utc - prev.updated_at).total_seconds() < completed_dwell_seconds:
+                phase = "completed"
+                detail = prev.detail
+                source = prev.source
+                started_at = prev.started_at
+                updated_at = prev.updated_at
 
         merged[session.session_key] = _clone_session(
-            session, phase=phase, detail=detail, started_at=started_at,
+            session, phase=phase, detail=detail, source=source, started_at=started_at, updated_at=updated_at,
         )
 
 
@@ -413,7 +403,7 @@ def _carry_forward_vanished(
         if prev.source in ("hook", "state_file") and prev.is_subagent and prev.subagent_id:
             if (prev.agent_id, prev.subagent_id) in merged_main_sids or (
                 len(prev.subagent_id) >= 8
-                and any(aid == prev.agent_id and _id_matches(sid, prev.subagent_id) for aid, sid in merged_main_sids)
+                and any(aid == prev.agent_id and id_matches(sid, prev.subagent_id) for aid, sid in merged_main_sids)
             ):
                 continue
         if prev.source in ("hook", "state_file") and not prev.is_subagent:
@@ -423,7 +413,7 @@ def _carry_forward_vanished(
                 or (
                     len(prev_root) >= 8
                     and any(
-                        aid == prev.agent_id and _id_matches(sid, prev_root)
+                        aid == prev.agent_id and id_matches(sid, prev_root)
                         for aid, sid in merged_subagent_ids
                     )
                 )
@@ -438,7 +428,7 @@ def _carry_forward_vanished(
                     or (
                         len(prev_root) >= 8
                         and any(
-                            h_agent == prev.agent_id and _id_matches(prev_root, h_sid)
+                            h_agent == prev.agent_id and id_matches(prev_root, h_sid)
                             for h_agent, h_sid in hook_by_sid
                         )
                     )
@@ -446,7 +436,7 @@ def _carry_forward_vanished(
                     or (
                         len(prev_root) >= 8
                         and any(
-                            aid == prev.agent_id and _id_matches(sid, prev_root)
+                            aid == prev.agent_id and id_matches(sid, prev_root)
                             for aid, sid in merged_subagent_ids
                         )
                     )

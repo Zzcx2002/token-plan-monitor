@@ -11,8 +11,9 @@ export const en = {
   skipLink: 'Skip to main content',
   nav: {
     ariaLabel: 'Primary',
-    features: 'Features', history: 'History', privacy: 'Privacy', download: 'Download',
+    providers: 'Providers', features: 'Features', history: 'History', privacy: 'Privacy', download: 'Download',
     github: 'GitHub', language: '中文', languageLabel: '切换到中文',
+    mobileToggleLabel: 'Open navigation menu', mobileNavLabel: 'Mobile navigation',
   },
   hero: {
     eyebrow: 'Open source · Local first',
@@ -81,18 +82,18 @@ export const en = {
             { name: 'Local Log Parser', price: 'Read-only', quota: 'PLANNER_RESPONSE token counts' },
           ] },
           { plan: 'Agent Island', entries: [
-            { name: 'Main & Subagents', price: 'Live status', quota: 'Running state, tool progress & approval alerts' },
+            { name: '6 Built-in Agents + Custom Keywords', price: 'Process · Hook · Logs', quota: 'Claude Code, Codex, Antigravity, Cursor, OpenCode, Gemini CLI & custom process keywords' },
           ] },
         ],
       },
       {
-        mark: 'API', name: 'Metered APIs', plans: 'Local Proxy · Official Reconciliation', detail: 'Supports DeepSeek, Xiaomi MiMo, and custom OpenAI-compatible endpoints with dual-track local proxy and billing/log metering.',
+        mark: 'API', name: 'Metered APIs', plans: 'Local Proxy · Official Reconciliation', detail: 'Supports Volcengine Ark, Alibaba Cloud Model Studio, DeepSeek, Xiaomi MiMo, and OpenAI / Anthropic-compatible endpoints with dual-track local proxy and billing/log metering.',
         columns: { tier: 'Channel', price: 'Mode', quota: 'Capability' },
         tiers: [
           { plan: 'Dual-Track Metering', entries: [
             { name: 'Local Proxy', price: '127.0.0.1', quota: 'Exact request token & cost metering' },
-            { name: 'Official Billing / Usage', price: 'DeepSeek · MiMo', quota: 'Official HTTPS reconciliation & balance' },
-            { name: 'Custom Endpoints', price: 'OpenAI-compatible', quota: 'User-configured HTTPS Base URL' },
+            { name: 'Official Billing / Usage', price: 'Ark · Model Studio · DeepSeek · MiMo', quota: 'Official HTTPS reconciliation & balance' },
+            { name: 'Custom Endpoints', price: 'OpenAI / Anthropic-compatible', quota: 'User-configured HTTPS Base URL' },
           ] },
         ],
       },
@@ -104,8 +105,8 @@ export const en = {
     eyebrow: 'Core features', title: 'Less interruption. More certainty.',
     description: 'It stays out of your workflow until you need a clear view of capacity or what comes next.',
     items: [
-      { icon: 'gauge', title: 'Multi-plan & metered dual-track', description: 'Track Volcengine Ark, Model Studio, and Antigravity 2.0 plans together, plus metered APIs via local proxy metering and log/billing reconciliation.' },
-      { icon: 'bell', title: 'Agent Island & early alerts', description: 'Surface local AI Agent and subagent activity in real time, and get system notifications before a quota window runs out.' },
+      { icon: 'gauge', title: 'Multi-plan & metered dual-track', description: 'Track Volcengine Ark, Model Studio, and Antigravity 2.0 plans together, plus Volcengine Ark, Model Studio, DeepSeek, Xiaomi MiMo, and OpenAI / Anthropic-compatible metered APIs via local proxy and log/billing reconciliation.' },
+      { icon: 'bell', title: 'Agent Island & early alerts', description: 'Surface Claude Code, Codex, Antigravity, Cursor, OpenCode, Gemini CLI, and custom-keyword agent/subagent activity in real time, and get system notifications before a quota window runs out.' },
       { icon: 'code', title: 'A simpler Claude Code setup', description: 'Merge provider and model settings into your local config after an itemized confirmation, with a timestamped backup.' },
     ],
   },
@@ -118,19 +119,20 @@ export const en = {
   },
   privacy: {
     eyebrow: 'Privacy and honest data', title: 'Real data. Kept on your machine.',
-    description: 'Your usage does not need to become data in another cloud account. The app only contacts official HTTPS endpoints (Volcengine Ark, Alibaba Cloud Model Studio, DeepSeek, Xiaomi MiMo), user-configured OpenAI-compatible HTTPS endpoints, and local 127.0.0.1 loopback ports, never uploading usage data.',
+    description: 'Your usage does not need to become data in another cloud account. The app only contacts official HTTPS endpoints (Volcengine Ark, Alibaba Cloud Model Studio, DeepSeek, Xiaomi MiMo), user-configured OpenAI / Anthropic-compatible HTTPS endpoints, and local 127.0.0.1 loopback ports, never uploading usage data.',
     items: [
-      { icon: 'shield', title: 'No telemetry, strict boundaries', description: 'Only official HTTPS endpoints (Volcengine Ark, Model Studio, DeepSeek, Xiaomi MiMo, and user-configured OpenAI-compatible endpoints) and local 127.0.0.1 (Antigravity & metered proxy). Never reads Google OAuth credentials or calls cloudcode-pa.googleapis.com.' },
+      { icon: 'shield', title: 'No telemetry, strict boundaries', description: 'Only official HTTPS endpoints (Volcengine Ark, Model Studio, DeepSeek, Xiaomi MiMo, and user-configured OpenAI / Anthropic-compatible endpoints) and local 127.0.0.1 (Antigravity & metered proxy). Never reads Google OAuth credentials or calls cloudcode-pa.googleapis.com.' },
       { icon: 'key', title: 'OS credential storage', description: 'Control-plane credentials stay in macOS Keychain or Windows Credential Manager, never in usage history.' },
       { icon: 'database', title: 'No invented token counts', description: 'AFP and quota units are never converted into tokens; local log/proxy parsers read token counts only and never store prompts or code.' },
     ],
     honesty: 'History stays on your machine for up to 90 days by default. Every trend and exhaustion time is explicitly an estimate based on local records.',
-    caveat: 'One exception: the optional Claude Code hookup writes an inference key in plaintext to a local config file after itemized confirmation, protected by file permissions or ACLs.',
+    caveat: 'One exception: monitoring itself is read-only; external writes happen only when you explicitly enable Claude Code setup or Agent Hooks, merging into ~/.claude/settings.json (plaintext inference key or Claude Code Hook, protected by file permissions or ACLs) or ~/.gemini/config/hooks.json (Antigravity Hook) after itemized confirmation and backup.',
     caveatLink: 'Read the full security notes',
   },
   download: {
     eyebrow: 'Download', title: 'Keep capacity within reach.',
     description: 'Free, MIT licensed, and no registration. Public downloads are available for both macOS and Windows.',
+    comingSoonBadge: 'Coming soon',
     verified: 'Release information checked {date}',
     versionLag: 'Note: The Windows release ({windowsVersion}) currently trails macOS ({macVersion}); run from source if you need the latest features.',
     mac: {
@@ -157,6 +159,6 @@ export const en = {
   footer: {
     tagline: 'A quiet plan-quota utility for your menu bar and system tray.',
     product: 'Product', resources: 'Resources', legal: 'Open source & privacy', releases: 'Releases', issues: 'Issues', source: 'Source code', privacy: 'Privacy notes', license: 'MIT License',
-    copyright: '© 2026 Token Plan Monitor', affiliation: 'Not affiliated with Volcengine or Alibaba Cloud.',
+    copyright: '© 2026 Token Plan Monitor', affiliation: 'Not affiliated with Volcengine, Alibaba Cloud, DeepSeek, Xiaomi MiMo, or Antigravity.',
   },
 } satisfies LandingContent;

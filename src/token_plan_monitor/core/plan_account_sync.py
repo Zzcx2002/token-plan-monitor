@@ -14,6 +14,7 @@ from .alerts import AlertEvent
 from .history import HistoryEntry, QuotaSource
 from .models import (
     AuthenticationError,
+    CacheError,
     ConfigurationError,
     Credentials,
     NetworkError,
@@ -119,16 +120,21 @@ def prepare_saved_accounts(
             next_active = ""
             new_settings = replace(new_settings, active_target_id="")
 
-    prior_creds: dict[tuple[str, str], Credentials | None] = {}
+    prior_creds: dict[tuple[str, str], tuple[str, Credentials | None]] = {}
     for acct_id, creds in updates.items():
         acct = new_by_id.get(acct_id)
         if acct is not None and creds is not None and get_provider(acct.provider).auth_mode != "local_ls":
-            try:
-                prior_creds[(acct_id, acct.provider)] = storage.load_credentials(
-                    acct.provider, account_id=acct_id
-                )
-            except Exception:
-                prior_creds[(acct_id, acct.provider)] = None
+            prev_provider = old_by_id.get(acct_id, acct).provider
+            if get_provider(prev_provider).auth_mode == "local_ls":
+                prior_creds[(acct_id, acct.provider)] = (prev_provider, None)
+            else:
+                try:
+                    prior_creds[(acct_id, acct.provider)] = (
+                        prev_provider,
+                        storage.load_credentials(prev_provider, account_id=acct_id),
+                    )
+                except Exception:
+                    prior_creds[(acct_id, acct.provider)] = (prev_provider, None)
 
     wrote_scoped: list[tuple[str, str]] = []
     try:
@@ -141,10 +147,17 @@ def prepare_saved_accounts(
         storage.save_settings(new_settings)
     except Exception:
         for acct_id, provider in wrote_scoped:
-            prev = prior_creds.get((acct_id, provider))
+            prev_provider, prev = prior_creds.get((acct_id, provider), (provider, None))
             try:
                 if prev is not None:
-                    storage.save_credentials(prev, provider, account_id=acct_id)
+                    storage.save_credentials(prev, prev_provider, account_id=acct_id)
+                    if prev_provider != provider and acct_id == default_account_id(provider):
+                        storage.delete_credentials(
+                            provider,
+                            account_id=acct_id,
+                            include_legacy=True,
+                            include_scoped=False,
+                        )
                 else:
                     storage.delete_credentials(
                         provider,
@@ -162,6 +175,7 @@ def prepare_saved_accounts(
             for a in accounts_tuple
         )
 
+    deleted_sources: set[QuotaSource] = set()
     for deleted_id in deleted_account_ids:
         if deleted_id in new_by_id:
             continue
@@ -169,6 +183,20 @@ def prepare_saved_accounts(
         if old_acct is None:
             continue
         provider = old_acct.provider
+        old_slot = old_slots.get(deleted_id)
+        if old_slot is not None and old_slot.source is not None:
+            deleted_sources.add(old_slot.source)
+        elif get_provider(provider).auth_mode == "local_ls":
+            deleted_sources.add(QuotaSource.for_credentials(account_settings_for(old_acct, old_settings), None))
+        else:
+            try:
+                old_creds = storage.load_credentials(provider, account_id=deleted_id)
+            except ConfigurationError:
+                old_creds = None
+            if account_is_configured(provider, old_creds):
+                deleted_sources.add(
+                    QuotaSource.for_credentials(account_settings_for(old_acct, old_settings), old_creds)
+                )
         if get_provider(provider).auth_mode == "local_ls":
             continue
         include_legacy = deleted_id == default_account_id(provider) and not _other_uses_default(provider)
@@ -235,6 +263,13 @@ def prepare_saved_accounts(
                 credential_error=cred_error,
             )
             prepared.append((acct, built, False))
+    if deleted_sources:
+        surviving_sources = {slot.source for _, slot, _ in prepared if slot.source is not None}
+        for source in deleted_sources - surviving_sources:
+            try:
+                storage.clear_snapshot(source)
+            except CacheError:
+                logger.warning("Failed to clear snapshot cache for deleted account source %s", source)
     return new_settings, prepared, next_active
 
 
@@ -285,9 +320,9 @@ def apply_slot_outcomes(
         slot = slots.get(job.account.account_id)
         if slot is None:
             continue
-        slot.in_flight = False
         if slot.slot_revision != job.slot_revision or slot.source != job.source:
             continue
+        slot.in_flight = False
         slot.attempt_id += 1
         slot.last_attempt_at = now_dt
         if snapshots is not None:
@@ -431,7 +466,7 @@ def mark_due_slots_for_wake(
     for slot in slots.values():
         if not slot.configured or slot.in_flight or slot.pending:
             continue
-        if slot.consecutive_transient_failures > 0 or slot.consecutive_auth_failures > 0:
+        if slot.consecutive_auth_failures > 0 or slot.consecutive_transient_failures > 0:
             continue
         last = slot.last_attempt_at
         if last is None:

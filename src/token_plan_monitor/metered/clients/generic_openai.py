@@ -66,7 +66,7 @@ class GenericOpenAIMeteredClient(BaseHttpMeteredClient):
             body = self._request_json(
                 "GET",
                 "https://openrouter.ai/api/v1/credits",
-                headers=self._headers(),
+                headers=self._headers(anthropic=False),
                 auth_hint="OpenRouter API Key 无效",
             )
             data = body.get("data") if isinstance(body, dict) and isinstance(body.get("data"), dict) else {}

@@ -7,6 +7,7 @@ import threading
 import tkinter as tk
 from collections.abc import Callable
 from tkinter import messagebox, ttk
+from types import SimpleNamespace
 
 from ..core.models import Credentials, QueryError
 from ..core.plan_presentation import disambiguate_titles
@@ -16,6 +17,7 @@ from ..metered.models import (
     MeteredPreferences,
     decimal_to_str,
 )
+from ..metered.presentation import build_metered_proxy_url
 from ..metered.providers import METERED_PROVIDERS, get_metered_provider
 from ..metered.settings_rules import (
     MeteredAccountFormInput,
@@ -25,7 +27,12 @@ from ..metered.settings_rules import (
     save_metered_settings_form,
     validate_metered_account_form,
 )
-from .metered_settings_cards import build_fx_and_pricing_card, build_pipeline_card
+from .metered_settings_cards import (
+    build_fx_and_pricing_card,
+    build_pipeline_card,
+    delete_custom_price_rule,
+    render_pricing_overrides_list,
+)
 from .metered_views import CopyPillButton
 from .tk_select import FluentSelect
 from .tk_widgets import RoundedPanel
@@ -391,9 +398,10 @@ class MeteredSettingsPanel:
         ).grid(row=row, column=0, columnspan=2, sticky="w", pady=(0, px(6)))
         row += 1
 
-        base_norm = acct_base_val.rstrip("/")
-        proxy_suffix = "/v1" if base_norm.endswith("/v1") else ""
-        proxy_url = f"http://127.0.0.1:{prefs.proxy.port}/p/{acct_id_val}{proxy_suffix}"
+        proxy_url = build_metered_proxy_url(
+            prefs.proxy.port,
+            SimpleNamespace(account_id=acct_id_val, base_url=acct_base_val),
+        )
         CopyPillButton(frame, "复制本地代理地址", proxy_url, style="CardSecondary.TButton").grid(
             row=row, column=0, sticky="w", pady=(px(2), px(2)),
         )
@@ -577,12 +585,12 @@ class MeteredSettingsPanel:
                     self.test_button.configure(state="normal", text="测试连接")
             except tk.TclError:
                 pass
-        if (
-            self.dialog.window is not None
-            and self.dialog.window.winfo_exists()
-            and self.dialog.page == "metered"
-        ):
-            self.dialog.show_form_message(message, "ok" if ok else "error")
+        tone = "ok" if ok else "error"
+        if self.dialog.window is not None and self.dialog.window.winfo_exists():
+            if self.dialog.page == "metered":
+                self.dialog.show_form_message(message, tone)
+            elif hasattr(self.dialog, "messages"):
+                self.dialog.messages["metered"] = (message, tone)
 
     def _add_price(self) -> None:
         self.dialog._clear_errors(tuple(self.entries))
@@ -607,9 +615,23 @@ class MeteredSettingsPanel:
             prefs,
             pricing_overrides=updated,
         )
-        if self._override_count_label is not None and self._override_count_label.winfo_exists():
-            self._override_count_label.configure(text=f"已保存自定义单价：{len(updated)} 条")
+        render_pricing_overrides_list(self, updated)
         self.dialog.show_form_message(f"已保存 {rule.model_prefix} 单价覆盖", "ok")
+
+    def _delete_price(self, rule_id: str, prefix: str = "") -> None:
+        try:
+            updated = delete_custom_price_rule(self.app.storage, rule_id)
+            prefs = self.app.storage.load_metered_preferences()
+        except QueryError as exc:
+            self.dialog.show_form_message(exc.message)
+            return
+        self.app.metered_monitor.update_preferences(
+            prefs,
+            pricing_overrides=updated,
+        )
+        render_pricing_overrides_list(self, updated)
+        label = f" {prefix}" if prefix else ""
+        self.dialog.show_form_message(f"已删除{label}单价覆盖", "ok")
 
     def save(self) -> None:
         self.dialog._clear_errors(tuple(self.entries))
@@ -623,6 +645,7 @@ class MeteredSettingsPanel:
                 proxy_enabled=bool(self.proxy_enabled_var.get()),
                 proxy_port=self.entries["m_proxy_port"].get(),
                 inject_stream_usage=bool(self.stream_usage_var.get()),
+                proxy_respect_env_proxy=bool(self.proxy_respect_env_var.get()),
                 log_enabled=bool(self.log_enabled_var.get()),
                 log_claude=bool(self.log_claude_var.get()),
                 log_codex=bool(self.log_codex_var.get()),

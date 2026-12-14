@@ -15,6 +15,20 @@ from .controls import CardRefreshButton, FlippedView, _rect
 from .layout import resize_card_frame
 
 
+class AppearanceEffectView(A.NSVisualEffectView):
+    """NSVisualEffectView that re-applies materials when effective appearance changes."""
+
+    def viewDidChangeEffectiveAppearance(self):
+        super().viewDidChangeEffectiveAppearance()
+        cb = getattr(self, "_on_appearance_change", None)
+        if cb is None:
+            return
+        if F.NSThread.isMainThread():
+            cb()
+        else:
+            F.NSOperationQueue.mainQueue().addOperationWithBlock_(cb)
+
+
 class CardPanel(A.NSPanel):
     def canBecomeKeyWindow(self):
         return True
@@ -84,6 +98,12 @@ def cleanup_macos_windows_and_observers(ui) -> None:
     ):
         if obj is not None and hasattr(obj, "owner"):
             obj.owner = None
+    island_effect = getattr(ui, "island_effect", None)
+    if island_effect is not None and hasattr(island_effect, "_on_appearance_change"):
+        island_effect._on_appearance_change = None
+    for mat in getattr(ui, "materials", ()) or ():
+        if mat is not None and hasattr(mat, "_on_appearance_change"):
+            mat._on_appearance_change = None
     if ui.status_item:
         A.NSStatusBar.systemStatusBar().removeStatusItem_(ui.status_item)
         ui.status_item = None
@@ -164,8 +184,8 @@ def build_macos_main_menu(ui) -> None:
         ("视图", (
             ("立即刷新", "menuAction:", "r", "refresh"),
             None,
-            ("套餐历史", "menuAction:", "1", "show-history-plan"),
-            ("按量历史", "menuAction:", "2", "show-history-metered"),
+            ("切换到套餐视图", "menuAction:", "1", "show-history-plan"),
+            ("切换到按量视图", "menuAction:", "2", "show-history-metered"),
         )),
     ):
         top_item = A.NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(menu_title, None, "")
@@ -274,6 +294,13 @@ class CardView(FlippedView):
     def _mouse_location(self):
         return A.NSEvent.mouseLocation()
 
+    def _event_screen_location(self, event=None):
+        if event is not None and hasattr(event, "locationInWindow"):
+            win = (event.window() if hasattr(event, "window") else None) or self.window()
+            if win is not None and hasattr(win, "convertPointToScreen_"):
+                return win.convertPointToScreen_(event.locationInWindow())
+        return self._mouse_location()
+
     def resizeSubviewsWithOldSize_(self, old_size):
         super().resizeSubviewsWithOldSize_(old_size)
         owner = getattr(self, "owner", None)
@@ -316,7 +343,7 @@ class CardView(FlippedView):
         if self.context_click:
             self.rightMouseDown_(event)
             return
-        self.press = self._mouse_location()
+        self.press = self._event_screen_location(event)
         frame = self.window().frame()
         self.origin = frame.origin
         self.initial_frame = (frame.origin.x, frame.origin.y, frame.size.width, frame.size.height)
@@ -327,7 +354,7 @@ class CardView(FlippedView):
     def mouseDragged_(self, event):
         if getattr(self, "context_click", False):
             return
-        point = self._mouse_location()
+        point = self._event_screen_location(event)
         dx, dy = point.x - self.press.x, point.y - self.press.y
         if not self.dragged and dx * dx + dy * dy < 16:
             return

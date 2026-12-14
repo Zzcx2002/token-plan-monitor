@@ -9,8 +9,8 @@ from ..agent.presentation import visible_hud_sessions
 from ..core.appearance import stacked_card_min_height as _core_stacked_card_min_height
 from ..core.models import CARD_MIN_HEIGHT, CARD_MIN_WIDTH, WINDOW_ORDER
 from ..core.plan_presentation import (
-    aggregate_tray_tone,
     multi_plan_hover_summary,
+    plan_aggregate_status_meta,
     plan_display_title,
     plan_short_label,
     resolved_plan_status,
@@ -220,7 +220,7 @@ class StackedPlanRowView(T.SurfaceView):
             if press_pt is not None:
                 dx = point.x - press_pt.x
                 dy = point.y - press_pt.y
-                if dx * dx + dy * dy <= 25.0:
+                if dx * dx + dy * dy < 25.0:
                     return
             self._dragging = True
             if parent is not None:
@@ -249,7 +249,7 @@ class StackedPlanRowView(T.SurfaceView):
         if press_pt is not None:
             dx = point.x - press_pt.x
             dy = point.y - press_pt.y
-            if dx * dx + dy * dy > 25.0:
+            if dx * dx + dy * dy >= 25.0:
                 return
         if F.NSPointInRect(point, self.bounds()) and self._target_id:
             if getattr(self, "_is_active", False) and callable(getattr(self, "_on_open_details", None)):
@@ -478,16 +478,10 @@ def render_stacked_card(shell, had_values: bool) -> None:
     items = multi.items
     active_state = multi.active_state
     active_id = active_state.target_id if active_state is not None else multi.active_target_id
-    agg_tone = aggregate_tray_tone(multi)
 
     shell.card_title.setFont_(shell.card_default_fonts[0])
     shell.card_title.setStringValue_(f"多套餐监控（{len(items)}）")
-    status_map = {
-        "error": ("部分异常", "error"),
-        "warning": ("需关注", "warning"),
-        "ok": ("数据正常", "ok"),
-    }
-    pill_text, pill_role = ("正在刷新", "info") if multi.is_refreshing else status_map.get(agg_tone, ("未配置", "muted"))
+    pill_text, pill_role = plan_aggregate_status_meta(multi)
     shell.card_status_pill.set_status(pill_text, pill_role)
     show_pill = pill_role != "ok" or multi.is_refreshing
     shell._card_show_pill = show_pill

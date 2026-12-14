@@ -1,8 +1,6 @@
 """ttk style configuration helpers for buttons, checkbuttons, and comboboxes."""
 from __future__ import annotations
 
-import tkinter as tk
-from collections.abc import Mapping
 from tkinter import ttk
 
 from PIL import ImageTk
@@ -50,11 +48,6 @@ def configure_rounded_buttons(style: ttk.Style, theme: Theme = LIGHT) -> None:
             cache[element]=images
         style.layout(f"{name}.TButton",[(element,{"sticky":"nsew","children":[
             ("Button.padding",{"sticky":"nsew","children":[("Button.label",{"sticky":"nsew"})]})]})])
-    # No raster backing: its baked corners form a halo over acrylic surfaces.
-    style.layout("Toolbar.TButton",[("Button.padding",{"sticky":"nsew","children":[
-        ("Button.label",{"sticky":"nsew"})]})])
-    style.map("Toolbar.TButton", background=[("pressed",colors["pressed"]),
-              ("active",colors["hover"]), ("focus",colors["info_surface"])])
     entry=f"Mac{tag}.entry"
     if entry not in style.element_names():
         field_bg = colors.get("field", colors["hover"])
@@ -68,16 +61,6 @@ def configure_rounded_buttons(style: ttk.Style, theme: Theme = LIGHT) -> None:
         ("Entry.padding",{"sticky":"nsew","children":[("Entry.textarea",{"sticky":"nsew"})]})]})])
     style.layout("Mono.TEntry",[(entry,{"sticky":"nsew","children":[
         ("Entry.padding",{"sticky":"nsew","children":[("Entry.textarea",{"sticky":"nsew"})]})]})])
-    segment=f"Mac{tag}.segment"
-    if segment not in style.element_names():
-        images=[rounded_photo(px(90),px(34),radius=px(8),fill=colors[fill],outline=colors[border] if border=="focus" else None,
-                              background=colors["card"],master=style.master)
-                for fill,border in (("card","border"),("info_surface","accent"),("hover","border"),("card","focus"))]
-        style.element_create(segment,"image",images[0],("focus",images[3]),
-                             ("selected",images[1]),("active",images[2]),border=px(10),padding=0,sticky="nsew")
-        cache[segment]=images
-    style.layout("Theme.TRadiobutton",[(segment,{"sticky":"nsew","children":[
-        ("Radiobutton.padding",{"sticky":"nsew","children":[("Radiobutton.label",{"sticky":"nsew"})]})]})])
     style.master._mac_button_images=cache
 
 
@@ -145,26 +128,6 @@ def configure_checkbuttons(style: ttk.Style, theme: Theme = LIGHT) -> None:
     style.master._mac_button_images = cache
 
 
-def combobox_palette(theme: Theme) -> dict[str, str]:
-    """Pure colour derivation for themed ttk comboboxes and their popdown."""
-    colors = theme.colors
-    field = colors.get("field", colors["card"])
-    border = colors.get("border_subtle", colors["border"])
-    return {
-        "field": field,
-        "background": field,
-        "foreground": colors["text"],
-        "border": border,
-        "arrow": colors["text"],
-        "muted": colors["muted"],
-        "hover": colors["hover"],
-        "pressed": colors["pressed"],
-        "disabled_field": colors["trough"],
-        "select_background": colors["accent"],
-        "select_foreground": colors["button_text"],
-    }
-
-
 def configure_scrollbars(style: ttk.Style, theme: Theme = LIGHT) -> None:
     """Restyle fallback clam ttk.Scrollbars (e.g. Combobox popdowns) as arrowless flat capsules."""
     colors = theme.colors
@@ -207,121 +170,3 @@ def configure_scrollbars(style: ttk.Style, theme: Theme = LIGHT) -> None:
         width=max(10, round(10 * scale)),
     )
     style.master._mac_button_images = cache
-
-
-def configure_combobox(style: ttk.Style, theme: Theme = LIGHT) -> None:
-    """Restyle clam's TCombobox and its classic popdown Listbox per theme."""
-    palette = combobox_palette(theme)
-    colors = theme.colors
-    scale = dpi_scale(style.master)
-
-    def px(value: float) -> int:
-        return max(1, round(value * scale))
-
-    tag = f"{theme.name}{round(scale * 100)}"
-    cache = getattr(style.master, "_mac_button_images", {})
-    for style_name, elem_suffix, bg_key in (
-        ("TCombobox", "combobox", "card"),
-        ("Surface.TCombobox", "surfacecombobox", "surface"),
-    ):
-        combo_elem = f"Mac{tag}.{elem_suffix}"
-        if combo_elem not in style.element_names():
-            photos = [
-                rounded_photo(
-                    px(88), px(32), radius=px(7),
-                    fill=fill_c, outline=out_c, background=colors[bg_key],
-                    shadow=False, master=style.master,
-                )
-                for fill_c, out_c in (
-                    (palette["field"], palette["border"]),
-                    (palette["field"], palette["select_background"]),
-                    (palette["disabled_field"], palette["border"]),
-                )
-            ]
-            style.element_create(
-                combo_elem, "image", photos[0],
-                ("disabled", photos[2]), ("focus", photos[1]),
-                border=px(10), padding=0, sticky="nsew",
-            )
-            cache[combo_elem] = photos
-        style.layout(
-            style_name,
-            [
-                (
-                    combo_elem,
-                    {
-                        "sticky": "nsew",
-                        "children": [
-                            ("Combobox.downarrow", {"side": "right", "sticky": "ns"}),
-                            (
-                                "Combobox.padding",
-                                {
-                                    "expand": "1",
-                                    "sticky": "nsew",
-                                    "children": [("Combobox.textarea", {"sticky": "nsew"})],
-                                },
-                            ),
-                        ],
-                    },
-                )
-            ],
-        )
-        style.configure(
-            style_name,
-            fieldbackground=palette["field"],
-            background=palette["background"],
-            foreground=palette["foreground"],
-            bordercolor=palette["border"],
-            lightcolor=palette["border"],
-            darkcolor=palette["border"],
-            arrowcolor=palette["arrow"],
-            insertcolor=palette["foreground"],
-            selectbackground=palette["select_background"],
-            selectforeground=palette["select_foreground"],
-            relief="flat",
-            borderwidth=0,
-        )
-        style.map(
-            style_name,
-            fieldbackground=[
-                ("disabled", palette["disabled_field"]),
-                (("readonly", "focus"), palette["field"]),
-                ("readonly", palette["field"]),
-            ],
-            foreground=[
-                ("disabled", palette["muted"]),
-                (("readonly", "focus"), palette["foreground"]),
-                ("readonly", palette["foreground"]),
-            ],
-            background=[
-                ("disabled", palette["field"]),
-                ("pressed", palette["pressed"]),
-                ("active", palette["hover"]),
-            ],
-            bordercolor=[("focus", palette["select_background"])],
-            arrowcolor=[("disabled", palette["muted"])],
-        )
-    style.master._mac_button_images = cache
-    master = style.master
-    if master is not None:
-        master.option_add("*TCombobox*Listbox.background", palette["field"])
-        master.option_add("*TCombobox*Listbox.foreground", palette["foreground"])
-        master.option_add("*TCombobox*Listbox.selectBackground", palette["select_background"])
-        master.option_add("*TCombobox*Listbox.selectForeground", palette["select_foreground"])
-
-
-def recolor_combobox_popdown(combo: ttk.Combobox, palette: Mapping[str, str]) -> None:
-    """Re-theme a popdown Listbox that already exists."""
-    listbox_path = f"{combo}.popdown.f.l"
-    try:
-        if not combo.tk.call("winfo", "exists", listbox_path):
-            return
-        combo.tk.call(
-            listbox_path, "configure",
-            "-background", palette["field"],
-            "-foreground", palette["foreground"],
-            "-selectbackground", palette["select_background"],
-            "-selectforeground", palette["select_foreground"],
-        )
-    except tk.TclError:
-        pass

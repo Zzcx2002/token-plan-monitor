@@ -4,15 +4,20 @@ from __future__ import annotations
 import concurrent.futures
 import contextlib
 import http.server
+import ipaddress
 import socket
 import socketserver
 import sys
 import threading
+import time
+import urllib.request
 from collections.abc import Iterator
 from typing import Any
+from urllib.parse import urlsplit
 
 import requests
 import requests.adapters
+import requests.utils
 import urllib3.connection
 import urllib3.connectionpool
 import urllib3.poolmanager
@@ -20,8 +25,133 @@ import urllib3.poolmanager
 from .providers import validate_resolved_host
 
 MAX_CONCURRENT_REQUESTS = 64
+DNS_CACHE_TTL_SECONDS = 45.0
+DNS_CACHE_MAX_ENTRIES = 256
 
 _PINNED_DNS_STATE = threading.local()
+
+
+def _is_loopback_host(host: str) -> bool:
+    clean = (host or "").strip().lower().strip("[]")
+    if not clean:
+        return False
+    if clean in ("127.0.0.1", "localhost", "::1"):
+        return True
+    try:
+        return ipaddress.ip_address(clean).is_loopback
+    except ValueError:
+        return False
+
+
+def _is_loopback_proxy_url(proxy_url: str, listen_port: int | None) -> bool:
+    """Return True when ``proxy_url`` points to loopback on our own listening port."""
+    if not proxy_url or not listen_port or listen_port <= 0:
+        return False
+    raw = proxy_url.strip()
+    if not raw:
+        return False
+    if "://" not in raw:
+        raw = f"http://{raw}"
+    try:
+        parsed = urlsplit(raw)
+    except ValueError:
+        return False
+    if not _is_loopback_host(parsed.hostname or ""):
+        return False
+    try:
+        port = parsed.port
+    except ValueError:
+        return False
+    if port is None:
+        port = 443 if parsed.scheme.lower() == "https" else 80
+    return port == listen_port
+
+
+def resolve_safe_env_proxies(
+    target_url: str,
+    *,
+    listen_port: int | None,
+    respect_env_proxy: bool,
+) -> dict[str, str]:
+    """Read env proxies for non-loopback targets, stripping self-referential loopback URLs."""
+    if not respect_env_proxy:
+        return {}
+    try:
+        target_host = (urlsplit(target_url).hostname or "").strip()
+    except ValueError:
+        return {}
+    if not target_host or _is_loopback_host(target_host):
+        return {}
+    if urllib.request.proxy_bypass(target_host):
+        return {}
+    raw_proxies = urllib.request.getproxies()
+    safe: dict[str, str] = {}
+    for scheme, proxy_url in raw_proxies.items():
+        key = scheme.lower()
+        if key == "no" or not isinstance(proxy_url, str) or not proxy_url.strip():
+            continue
+        if _is_loopback_proxy_url(proxy_url, listen_port):
+            continue
+        safe[key] = proxy_url.strip()
+    return safe
+
+
+def has_applicable_proxy(target_url: str, proxies: dict[str, str]) -> bool:
+    """Return True if ``proxies`` contains a proxy entry matching ``target_url``."""
+    if not proxies:
+        return False
+    return bool(requests.utils.select_proxy(target_url, proxies))
+
+
+class _TTLDnsCache:
+    """Thread-safe bounded TTL cache for validated DNS IP lists."""
+
+    def __init__(
+        self,
+        *,
+        ttl_seconds: float = DNS_CACHE_TTL_SECONDS,
+        max_entries: int = DNS_CACHE_MAX_ENTRIES,
+    ) -> None:
+        self._ttl_seconds = ttl_seconds
+        self._max_entries = max(1, max_entries)
+        self._lock = threading.Lock()
+        self._entries: dict[str, tuple[float, list[str]]] = {}
+
+    def get(self, host: str) -> list[str] | None:
+        key = host.strip().lower()
+        if not key:
+            return None
+        now = time.monotonic()
+        with self._lock:
+            entry = self._entries.get(key)
+            if entry is None:
+                return None
+            expires_at, ips = entry
+            if now >= expires_at:
+                self._entries.pop(key, None)
+                return None
+            return list(ips)
+
+    def put(self, host: str, ips: list[str]) -> None:
+        key = host.strip().lower()
+        if not key or not ips:
+            return
+        now = time.monotonic()
+        expires_at = now + self._ttl_seconds
+        with self._lock:
+            if key not in self._entries and len(self._entries) >= self._max_entries:
+                expired = [k for k, (exp, _) in self._entries.items() if now >= exp]
+                for k in expired:
+                    self._entries.pop(k, None)
+                while len(self._entries) >= self._max_entries:
+                    oldest_key = next(iter(self._entries))
+                    self._entries.pop(oldest_key, None)
+            self._entries[key] = (expires_at, list(ips))
+
+    def invalidate(self, host: str) -> None:
+        key = host.strip().lower()
+        with self._lock:
+            self._entries.pop(key, None)
 
 
 def _get_pinned_ips(host: str) -> list[str] | None:

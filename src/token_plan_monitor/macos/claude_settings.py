@@ -46,22 +46,22 @@ logger = logging.getLogger(__name__)
 
 class ClaudeSettingsController(UiController):
     def _claude_ctrl(self) -> ClaudeHookupState:
-        runtime = getattr(self, "runtime", None)
+        runtime = getattr(self._ui, "runtime", None)
         if runtime is not None and getattr(runtime, "claude_state", None) is not None:
             ctrl = runtime.claude_state
         else:
-            ctrl = getattr(self, "_claude_controller", None)
+            ctrl = getattr(self._ui, "_claude_controller", None)
             if ctrl is None:
-                ctrl = ClaudeHookupState(self.storage, fetch_model_ids_fn=self._fetch_model_ids)
-                ctrl.drafts = self._claude_drafts
-                ctrl.key_drafts = self._claude_key_drafts
-                ctrl.pending_writes = self._pending_claude_writes
-                ctrl.catalog_events = self._catalog_events
-                ctrl.catalog_inflight = self._catalog_inflight
-                ctrl.catalog_status = self._catalog_status
-                self._claude_controller = ctrl
-        ctrl.fetch_model_ids_fn = self._fetch_model_ids
-        ctrl.paths_override = self.claude_paths_override
+                ctrl = ClaudeHookupState(self._ui.storage, fetch_model_ids_fn=self._ui._fetch_model_ids)
+                ctrl.drafts = self._ui._claude_drafts
+                ctrl.key_drafts = self._ui._claude_key_drafts
+                ctrl.pending_writes = self._ui._pending_claude_writes
+                ctrl.catalog_events = self._ui._catalog_events
+                ctrl.catalog_inflight = self._ui._catalog_inflight
+                ctrl.catalog_status = self._ui._catalog_status
+                self._ui._claude_controller = ctrl
+        ctrl.fetch_model_ids_fn = self._ui._fetch_model_ids
+        ctrl.paths_override = self._ui.claude_paths_override
         return ctrl
 
     def claude_seed(self, provider):
@@ -74,8 +74,8 @@ class ClaudeSettingsController(UiController):
 
     def stored_inference_key(self, provider):
         """Best-known inference key for "leave blank to keep" semantics."""
-        return self._claude_key_drafts.get(provider) or (
-            self.inference_key if provider == self.claude_provider else None)
+        return self._ui._claude_key_drafts.get(provider) or (
+            self._ui.inference_key if provider == self._ui.claude_provider else None)
 
     def stash_claude_draft(self, provider):
         """Remember this provider's Claude form so switching cannot lose it.
@@ -83,14 +83,14 @@ class ClaudeSettingsController(UiController):
         The three non-secret fields go to claude.json; the inference key stays
         in memory only, for as long as this process shows the dialog.
         """
-        if self.model_popup is None:
+        if self._ui.model_popup is None:
             return
         *_, key_text, prefs = self.claude_form_values()
-        self._claude_drafts[provider] = prefs
+        self._ui._claude_drafts[provider] = prefs
         if key_text.strip():
-            self._claude_key_drafts[provider] = key_text.strip()
+            self._ui._claude_key_drafts[provider] = key_text.strip()
         try:
-            self.storage.save_claude_prefs(prefs, provider)
+            self._ui.storage.save_claude_prefs(prefs, provider)
         except QueryError:
             pass
 
@@ -99,28 +99,28 @@ class ClaudeSettingsController(UiController):
         return self._claude_ctrl().resolve_claude_paths()
 
     def select_ark_plan(self):
-        index = self.ark_plan_popup.indexOfSelectedItem()
+        index = self._ui.ark_plan_popup.indexOfSelectedItem()
         values = ("", *claude_code.ARK_PLAN_URLS.values())
-        self.fields["base_url"].setStringValue_(values[index])
+        self._ui.fields["base_url"].setStringValue_(values[index])
 
     def _build_claude_connection(self, body, width, field_width, provider, spec, region, base_url):
         card_start = group_title(body, "连接", T.GUTTER, field_width)
         row_top = card_start + T.CARD_PAD
         region_width = 132
-        y, self.claude_provider_popup = self.settings_provider_popup(
+        y, self._ui.claude_provider_popup = self._ui.settings_provider_popup(
             body, field_width - region_width - T.GUTTER, provider, "服务商", "claude-provider", row_top,
             providers=CLAUDE_PROVIDERS)
-        region_bottom, self.fields["claude_region"], self.field_wells["claude_region"] = form_row(
+        region_bottom, self._ui.fields["claude_region"], self._ui.field_wells["claude_region"] = form_row(
             body, "地域（Region）", region, False, row_top, region_width,
             x=width - T.PAGE_INSET - region_width, autoresize=A.NSViewMinXMargin)
         y = max(y, region_bottom) + T.ROW_GAP
         _stretch(T.surface(body, T.PAGE_INSET, y, field_width, T.SEAM_HEIGHT, fill="seam"))
         y += T.SEAM_HEIGHT + T.ROW_GAP
-        key_views = [self.claude_provider_popup, self.fields["claude_region"]]
+        key_views = [self._ui.claude_provider_popup, self._ui.fields["claude_region"]]
         if provider == "volcengine":
             if not base_url:
-                multi = getattr(self, "multi_state", None)
-                candidates = (self.state, *(multi.items if multi is not None else ()))
+                multi = getattr(self._ui, "multi_state", None)
+                candidates = (self._ui.state, *(multi.items if multi is not None else ()))
                 volc_state = next(
                     (it for it in candidates if it is not None and it.provider == provider and it.snapshot),
                     None,
@@ -129,13 +129,13 @@ class ClaudeSettingsController(UiController):
                     base_url = spec.default_claude_base_url("", volc_state.snapshot.plan_type)
             urls = ("", *claude_code.ARK_PLAN_URLS.values())
             index = urls.index(base_url) if base_url in urls else 0
-            y, self.ark_plan_popup = popup_row(
+            y, self._ui.ark_plan_popup = popup_row(
                 body, "方舟套餐地址", y, field_width,
                 ("自定义或选择套餐…", "Agent Plan", "Coding Plan"), index)
-            self.ark_plan_popup.setTarget_(self.actions)
-            self.ark_plan_popup.setAction_("menuAction:")
-            self.ark_plan_popup.setIdentifier_("ark-plan")
-            key_views.append(self.ark_plan_popup)
+            self._ui.ark_plan_popup.setTarget_(self._ui.actions)
+            self._ui.ark_plan_popup.setAction_("menuAction:")
+            self._ui.ark_plan_popup.setIdentifier_("ark-plan")
+            key_views.append(self._ui.ark_plan_popup)
             y += T.ROW_GAP
         # A remembered key changes the label but is never echoed into the field.
         key_title = ("推理 API Key（已保存，留空保持不变）" if self.stored_inference_key(provider)
@@ -145,127 +145,192 @@ class ClaudeSettingsController(UiController):
                           "Anthropic Base URL（留空使用服务商默认地址）"), base_url, False),
             ("api_key", key_title, "", True),
         ):
-            y, self.fields[key], self.field_wells[key] = form_row(
+            y, self._ui.fields[key], self._ui.field_wells[key] = form_row(
                 body, title, value, secure, y, field_width)
             if key == "api_key":
-                self.claude_api_key_label = next(
+                self._ui.claude_api_key_label = next(
                     (
                         v for v in reversed(list(body.subviews()))
                         if isinstance(v, A.NSTextField)
-                        and v is not self.fields[key]
+                        and v is not self._ui.fields[key]
                         and str(v.stringValue()) == key_title
                     ),
                     None,
                 )
-            key_views.append(self.fields[key])
+            key_views.append(self._ui.fields[key])
             y += T.ROW_GAP
         if not spec.claude_base_url_verified:
             y += stretch_label(body,
                                "⚠ 该服务商的 Anthropic 兼容端点未经验证，请填写服务商提供的地址并自行确认。",
                                y, field_width, 12,
                                color=T.tone("warning")) + T.ROW_GAP
-        self.claude_proxy_btn = button(
+        self._ui._claude_proxy_visible = None
+        self._ui._claude_proxy_account_ids = []
+        self._ui.claude_proxy_btn = button(
             body, "通过本地计量代理路由", T.PAGE_INSET, y, 168,
-            self.actions, "use-metered-proxy-claude", bezel="recessed", height=24,
+            self._ui.actions, "use-metered-proxy-claude", bezel="recessed", height=24,
         )
-        self.claude_proxy_btn.setFont_(T.sized_font(11.5, "medium"))
-        key_views.append(self.claude_proxy_btn)
-        if self._refresh_claude_proxy_button():
+        self._ui.claude_proxy_btn.setFont_(T.sized_font(11.5, "medium"))
+        self._ui.claude_proxy_account_popup = A.NSPopUpButton.alloc().initWithFrame_pullsDown_(
+            rect(T.PAGE_INSET + 176, y, max(120, field_width - 176), 24), False,
+        )
+        self._ui.claude_proxy_account_popup.setFont_(T.sized_font(11.5, "regular"))
+        self._ui.claude_proxy_account_popup.setHidden_(True)
+        body.addSubview_(self._ui.claude_proxy_account_popup)
+        self._ui._claude_conn_key_views = list(key_views)
+        visible = self._refresh_claude_proxy_button()
+        self._ui._claude_proxy_visible = visible
+        if visible:
+            key_views.append(self._ui.claude_proxy_btn)
+            if not self._ui.claude_proxy_account_popup.isHidden():
+                key_views.append(self._ui.claude_proxy_account_popup)
             y += 28
-        return end_group(body, card_start, y, width), key_views
+        before = set(body.subviews())
+        next_y = end_group(body, card_start, y, width)
+        self._ui._claude_conn_card = next((v for v in body.subviews() if v not in before), None)
+        return next_y, key_views
 
     def _refresh_claude_proxy_button(self) -> bool:
-        btn = getattr(self, "claude_proxy_btn", None)
+        btn = getattr(self._ui, "claude_proxy_btn", None)
         if btn is None:
             return False
-        metered_state = getattr(self, "metered_state", None)
-        visible = bool(
-            metered_state is not None
-            and metered_state.proxy_running
-            and any(a.config.account_id not in LOCAL_LOG_ACCOUNT_IDS for a in metered_state.accounts)
+        metered_state = getattr(self._ui, "metered_state", None)
+        real_accounts = (
+            [
+                a for a in metered_state.accounts
+                if a.config.account_id not in LOCAL_LOG_ACCOUNT_IDS
+            ]
+            if metered_state is not None
+            else []
         )
+        visible = bool(metered_state is not None and metered_state.proxy_running and real_accounts)
         btn.setHidden_(not visible)
+        popup = getattr(self._ui, "claude_proxy_account_popup", None)
+        self._ui._claude_proxy_account_ids = [a.config.account_id for a in real_accounts]
+        if popup is not None:
+            if visible and len(real_accounts) > 1:
+                popup.removeAllItems()
+                for acct in real_accounts:
+                    popup.addItemWithTitle_(f"{acct.config.label} ({acct.config.provider})")
+                default_idx = next((i for i, a in enumerate(real_accounts) if a.config.enabled), 0)
+                popup.selectItemAtIndex_(default_idx)
+                popup.setHidden_(False)
+            else:
+                popup.setHidden_(True)
+        prev = getattr(self._ui, "_claude_proxy_visible", None)
+        if prev is not None and prev != visible:
+            delta = 28 if visible else -28
+            card = getattr(self._ui, "_claude_conn_card", None)
+            if card is not None:
+                f = card.frame()
+                card.setFrame_(rect(f.origin.x, f.origin.y, f.size.width, f.size.height + delta))
+            for v in getattr(self._ui, "_claude_post_conn_views", ()):
+                f = v.frame()
+                v.setFrameOrigin_(F.NSMakePoint(f.origin.x, f.origin.y + delta))
+            self._ui._claude_proxy_visible = visible
+            if hasattr(self._ui, "_claude_conn_key_views") and hasattr(self._ui, "_claude_tail_key_views"):
+                extra = [btn] if visible else []
+                if visible and popup is not None and not popup.isHidden():
+                    extra.append(popup)
+                self._ui.settings_key_order["claude"] = [
+                    *self._ui._claude_conn_key_views,
+                    *extra,
+                    *self._ui._claude_tail_key_views,
+                ]
+                if hasattr(self._ui, "update_settings_key_order"):
+                    self._ui.update_settings_key_order()
+            if hasattr(self, "_layout_claude_advanced"):
+                self._layout_claude_advanced()
         return visible
 
     def fill_claude_metered_proxy(self):
-        state = getattr(self, "metered_state", None)
-        if state is None or "base_url" not in self.fields:
+        state = getattr(self._ui, "metered_state", None)
+        if state is None or "base_url" not in self._ui.fields:
             return
         real_accounts = [
             a for a in state.accounts
             if a.config.account_id not in LOCAL_LOG_ACCOUNT_IDS
         ]
         if not real_accounts:
-            self.show_form_message("请先在「按量」设置页添加按量账号", "error")
+            self._ui.show_form_message("请先在「按量」设置页添加按量账号", "error")
             return
         if not state.proxy_running:
-            self.show_form_message("请先在「按量」设置页开启本地计量代理", "error")
+            self._ui.show_form_message("请先在「按量」设置页开启本地计量代理", "error")
             return
-        acct = next((a for a in real_accounts if a.config.enabled), real_accounts[0])
+        acct = None
+        popup = getattr(self._ui, "claude_proxy_account_popup", None)
+        picker_ids = getattr(self._ui, "_claude_proxy_account_ids", ())
+        if len(real_accounts) > 1 and popup is not None and not popup.isHidden():
+            idx = int(popup.indexOfSelectedItem())
+            if 0 <= idx < len(picker_ids):
+                target_id = picker_ids[idx]
+                acct = next((a for a in real_accounts if a.config.account_id == target_id), None)
+        if acct is None:
+            acct = next((a for a in real_accounts if a.config.enabled), real_accounts[0])
         url = claude_code.metered_proxy_anthropic_url(state.proxy_port, acct.config.account_id)
-        self.fields["base_url"].setStringValue_(url)
+        self._ui.fields["base_url"].setStringValue_(url)
         msg = f"已填入按量代理路由：{acct.config.label}"
-        if acct.config.proxy_inject_key and "api_key" in self.fields and hasattr(self, "metered_monitor"):
-            token = self.metered_monitor.get_proxy_token()
+        if acct.config.proxy_inject_key and "api_key" in self._ui.fields and getattr(self._ui, "metered_monitor", None) is not None:
+            token = self._ui.metered_monitor.get_proxy_token()
             if token:
-                self.fields["api_key"].setStringValue_(token)
+                self._ui.fields["api_key"].setStringValue_(token)
                 msg += "（已填入本地代理令牌）"
-        self.show_form_message(msg, "ok")
+        self._ui.show_form_message(msg, "ok")
 
     def _build_model_rows(self, body, y, width, key, title, custom_title,
                           model_id, custom, placeholder=""):
-        options = self._claude_options
+        options = self._ui._claude_options
         known = [option.id for option in options]
         offset = int(bool(placeholder))
         index = model_popup_index(known, model_id, custom if offset else "", offset,
                                   empty_index=0 if offset else len(known))
         y, popup = popup_row(body, title, y, width, ModelPopup.titles(options, placeholder), index)
-        self._model_popups[key] = ModelPopup(popup, key, offset, placeholder)
-        y, self.fields[key], self.field_wells[key] = form_row(
+        self._ui._model_popups[key] = ModelPopup(popup, key, offset, placeholder)
+        y, self._ui.fields[key], self._ui.field_wells[key] = form_row(
             body, custom_title, custom, False, y + T.ROW_GAP, width)
         return y + T.ROW_GAP, popup
 
     def _build_main_model(self, body, y, width, field_width, provider, seed):
         card_start = group_title(body, "主模型", y, field_width)
-        y, self.model_popup = self._build_model_rows(
+        y, self._ui.model_popup = self._build_model_rows(
             body, card_start + T.GUTTER, field_width, "model", "模型",
             "自定义模型 ID（填写后优先）", seed["claude_model"], seed["claude_custom"])
-        self.model_refresh_button = button(
+        self._ui.model_refresh_button = button(
             body, "刷新模型列表", T.PAGE_INSET, y, 106,
-            self.actions, "refresh-models", bezel="recessed")
-        self.model_refresh_button.setAccessibilityLabel_("在线刷新模型列表")
+            self._ui.actions, "refresh-models", bezel="recessed")
+        self._ui.model_refresh_button.setAccessibilityLabel_("在线刷新模型列表")
         status_text, status_tone = self._catalog_status_for(provider)
         status_color = SECONDARY if status_tone == "neutral" else T.tone(status_tone)
         status_x = 106 + T.GUTTER
-        self.model_status_label = _stretch(text_label(
+        self._ui.model_status_label = _stretch(text_label(
             body, status_text, T.PAGE_INSET + status_x, y + 4, field_width - status_x,
             role="detail", color=status_color))
-        self.model_status_label.setFrameSize_(F.NSMakeSize(field_width - status_x, T.BUTTON_HEIGHT))
-        self.model_status_label.setMaximumNumberOfLines_(2)
-        self.model_status_label.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
-        self.model_status_label.setToolTip_(status_text)
-        self.model_status_label.setAccessibilityLabel_("模型列表状态")
+        self._ui.model_status_label.setFrameSize_(F.NSMakeSize(field_width - status_x, T.BUTTON_HEIGHT))
+        self._ui.model_status_label.setMaximumNumberOfLines_(2)
+        self._ui.model_status_label.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
+        self._ui.model_status_label.setToolTip_(status_text)
+        self._ui.model_status_label.setAccessibilityLabel_("模型列表状态")
         return end_group(body, card_start, y + T.BUTTON_HEIGHT + T.ROW_GAP, width)
 
     def _build_claude_advanced(self, body, y, width, field_width, seed):
-        self.claude_advanced_button = button(
-            body, "高级选项", T.PAGE_INSET, y, 98, self.actions, "claude-advanced", bezel="recessed")
-        self.claude_advanced_button.setImagePosition_(A.NSImageLeft)
-        self.claude_advanced_button.setButtonType_(A.NSButtonTypeOnOff)
+        self._ui.claude_advanced_button = button(
+            body, "高级选项", T.PAGE_INSET, y, 98, self._ui.actions, "claude-advanced", bezel="recessed")
+        self._ui.claude_advanced_button.setImagePosition_(A.NSImageLeft)
+        self._ui.claude_advanced_button.setButtonType_(A.NSButtonTypeOnOff)
         text_label(body, "Auto mode 和 Subagent", T.PAGE_INSET + 106, y + 6,
                    field_width - 106, role="detail", color=SECONDARY)
         y += T.BUTTON_HEIGHT + T.LABEL_GAP
         advanced = _stretch(FlippedView.alloc().initWithFrame_(rect(0, y, width, 1)))
         body.addSubview_(advanced)
-        self.claude_advanced_body = advanced
-        bottom, self.auto_popup = self._build_model_rows(
+        self._ui.claude_advanced_body = advanced
+        bottom, self._ui.auto_popup = self._build_model_rows(
             advanced, T.GUTTER, field_width, "auto_model", "Auto mode 分类模型",
             "Auto mode 自定义模型 ID（填写后优先）", seed["claude_auto_model"],
             seed["claude_auto_custom"], AUTO_MODEL_PLACEHOLDER)
         bottom += stretch_label(
             advanced, "分类模型用于判断工具调用是否安全。选择轻量模型可减少判断超时。",
             bottom, field_width, role="detail", color=SECONDARY) + T.ROW_GAP
-        bottom, self.subagent_popup = self._build_model_rows(
+        bottom, self._ui.subagent_popup = self._build_model_rows(
             advanced, bottom, field_width, "subagent_model", "Subagent 模型",
             "Subagent 自定义模型 ID（填写后优先）", seed["claude_subagent_model"],
             seed["claude_subagent_custom"], SUBAGENT_MODEL_PLACEHOLDER)
@@ -274,31 +339,35 @@ class ClaudeSettingsController(UiController):
         advanced.setFrameSize_(F.NSMakeSize(width, end))
 
     def _build_claude_page(self, provider, current):
-        self.claude_provider = provider
+        self._ui.claude_provider = provider
         spec = get_provider(provider)
         try:
-            self.inference_key = self.storage.load_inference_key(provider)
+            self._ui.inference_key = self._ui.storage.load_inference_key(provider)
         except QueryError as exc:
-            self.inference_key = None
-            self.settings_messages["claude"] = (exc.message, "error")
-        body, width, field_width = self.settings_document("claude")
-        region = self.claude_regions.get(provider, current.region if current.provider == provider else spec.default_region)
+            self._ui.inference_key = None
+            self._ui.settings_messages["claude"] = (exc.message, "error")
+        body, width, field_width = self._ui.settings_document("claude")
+        region = self._ui.claude_regions.get(provider, current.region if current.provider == provider else spec.default_region)
         seed = self.claude_seed(provider)
-        self._claude_options = self._effective_claude_options(provider)
+        self._ui._claude_options = self._effective_claude_options(provider)
         y, connection_views = self._build_claude_connection(
             body, width, field_width, provider, spec, region, seed["claude_base_url"])
+        conn_views_set = set(body.subviews())
         y = self._build_main_model(body, y, width, field_width, provider, seed)
         self._build_claude_advanced(body, y, width, field_width, seed)
-        self.settings_key_order["claude"] = [
-            *connection_views, self.model_popup, self.fields["model"],
-            self.model_refresh_button, self.claude_advanced_button]
-        self.claude_feedback.setStringValue_("")
+        self._ui._claude_post_conn_views = [v for v in body.subviews() if v not in conn_views_set]
+        self._ui._claude_tail_key_views = [
+            self._ui.model_popup, self._ui.fields["model"],
+            self._ui.model_refresh_button, self._ui.claude_advanced_button,
+        ]
+        self._ui.settings_key_order["claude"] = [*connection_views, *self._ui._claude_tail_key_views]
+        self._ui.claude_feedback.setStringValue_("")
         self._layout_claude_advanced()
 
     def _layout_claude_advanced(self):
-        expanded = self.claude_advanced_expanded
-        advanced_button = self.claude_advanced_button
-        advanced = self.claude_advanced_body
+        expanded = self._ui.claude_advanced_expanded
+        advanced_button = self._ui.claude_advanced_button
+        advanced = self._ui.claude_advanced_body
         advanced_button.setState_(A.NSControlStateValueOn if expanded else A.NSControlStateValueOff)
         advanced_button.setImage_(disclosure_image(expanded))
         advanced_button.setAccessibilityExpanded_(expanded)
@@ -309,22 +378,22 @@ class ClaudeSettingsController(UiController):
         body.setFrameSize_(F.NSMakeSize(body.frame().size.width, bottom + T.GROUP_GAP))
 
     def toggle_claude_advanced(self):
-        self.settings.makeFirstResponder_(self.claude_advanced_button)
-        self.claude_advanced_expanded = not self.claude_advanced_expanded
+        self._ui.settings.makeFirstResponder_(self._ui.claude_advanced_button)
+        self._ui.claude_advanced_expanded = not self._ui.claude_advanced_expanded
         self._layout_claude_advanced()
-        self.update_settings_key_order()
-        if self.claude_advanced_expanded:
-            self.reveal_setting(self.auto_popup)
-            if self.settings is not None and self.settings.isVisible():
-                M.animate_entrance(M.ensure_layer(self.claude_advanced_body), dy=-6.0,
+        self._ui.update_settings_key_order()
+        if self._ui.claude_advanced_expanded:
+            self._ui.reveal_setting(self._ui.auto_popup)
+            if self._ui.settings is not None and self._ui.settings.isVisible():
+                M.animate_entrance(M.ensure_layer(self._ui.claude_advanced_body), dy=-6.0,
                                    fade=True, duration=M.DUR_STANDARD,
                                    key="motion.claude-advanced")
-        self.refresh_field_focus()
+        self._ui.refresh_field_focus()
 
     def _layout_claude_feedback(self, width):
-        scroll = self.claude_feedback_scroll
-        view = self.claude_feedback
-        show = self.settings_page == "claude" and bool(view.stringValue())
+        scroll = self._ui.claude_feedback_scroll
+        view = self._ui.claude_feedback
+        show = self._ui.settings_page == "claude" and bool(view.stringValue())
         scroll.setHidden_(not show)
         if not show:
             return 0
@@ -332,7 +401,7 @@ class ClaudeSettingsController(UiController):
         scroll.setFrame_(rect(T.PAGE_INSET, T.ROW_GAP, scroll_width, SETTINGS_FEEDBACK_MAX_HEIGHT))
         clip_width = scroll.contentView().bounds().size.width
         view.setFrameSize_(F.NSMakeSize(clip_width, view.frame().size.height))
-        height = self.settings_message_height(view)
+        height = self._ui.settings_message_height(view)
         view.setFrameSize_(F.NSMakeSize(clip_width, height))
         scroll.documentView().setFrameSize_(F.NSMakeSize(clip_width, height))
         visible = min(height, SETTINGS_FEEDBACK_MAX_HEIGHT)
@@ -344,17 +413,17 @@ class ClaudeSettingsController(UiController):
 
         prefs deliberately exclude the inference key — that is vault-only.
         """
-        known = [option.id for option in self._claude_options]
+        known = [option.id for option in self._ui._claude_options]
         # Placeholder and custom-marker selections read as ""; the custom text
         # field wins over the popup (see ClaudeProviderPrefs below).
-        popup = self._model_popups["model"].value(known)
-        custom = str(self.fields["model"].stringValue()).strip()
-        auto_popup = self._model_popups["auto_model"].value(known)
-        auto_custom = str(self.fields["auto_model"].stringValue()).strip()
-        subagent_popup = self._model_popups["subagent_model"].value(known)
-        subagent_custom = str(self.fields["subagent_model"].stringValue()).strip()
-        base_url = str(self.fields["base_url"].stringValue()).strip()
-        key = str(self.fields["api_key"].stringValue())
+        popup = self._ui._model_popups["model"].value(known)
+        custom = str(self._ui.fields["model"].stringValue()).strip()
+        auto_popup = self._ui._model_popups["auto_model"].value(known)
+        auto_custom = str(self._ui.fields["auto_model"].stringValue()).strip()
+        subagent_popup = self._ui._model_popups["subagent_model"].value(known)
+        subagent_custom = str(self._ui.fields["subagent_model"].stringValue()).strip()
+        base_url = str(self._ui.fields["base_url"].stringValue()).strip()
+        key = str(self._ui.fields["api_key"].stringValue())
         prefs = ClaudeProviderPrefs(
             model="" if custom else popup, custom_model=custom, base_url=base_url,
             auto_mode_model="" if auto_custom else auto_popup,
@@ -370,10 +439,10 @@ class ClaudeSettingsController(UiController):
     # on the network and never loses its model list.
 
     def _catalog_status_for(self, provider):
-        if provider in self._catalog_status:
-            return self._catalog_status[provider]
+        if provider in self._ui._catalog_status:
+            return self._ui._catalog_status[provider]
         try:
-            fetched = self.storage.load_model_catalog(provider)
+            fetched = self._ui.storage.load_model_catalog(provider)
         except QueryError:
             fetched = ()
         if fetched:
@@ -381,28 +450,28 @@ class ClaudeSettingsController(UiController):
         return ("使用内置模型清单，可在线刷新", "neutral")
 
     def _set_catalog_status(self, provider, text, tone):
-        self._catalog_status[provider] = (text, tone)
-        if (self.settings is not None and self.settings.isVisible()
-                and self.claude_provider == provider
-                and self.model_status_label is not None):
+        self._ui._catalog_status[provider] = (text, tone)
+        if (self._ui.settings is not None and self._ui.settings.isVisible()
+                and self._ui.claude_provider == provider
+                and self._ui.model_status_label is not None):
             color = SECONDARY if tone == "neutral" else T.tone(tone)
-            self.model_status_label.setTextColor_(color)
-            self.model_status_label.setStringValue_(text)
-            self.model_status_label.setToolTip_(text)
+            self._ui.model_status_label.setTextColor_(color)
+            self._ui.model_status_label.setStringValue_(text)
+            self._ui.model_status_label.setToolTip_(text)
 
     def _catalog_fetch_target(self, provider):
         """Resolve (base_url, key) for a fetch from the live form, then defaults."""
         spec = get_provider(provider)
         base_url = key = ""
-        on_this_provider = (self.settings is not None
-                            and self.claude_provider == provider)
-        if on_this_provider and "base_url" in self.fields:
-            base_url = str(self.fields["base_url"].stringValue()).strip()
-            key = str(self.fields["api_key"].stringValue()).strip()
+        on_this_provider = (self._ui.settings is not None
+                            and self._ui.claude_provider == provider)
+        if on_this_provider and "base_url" in self._ui.fields:
+            base_url = str(self._ui.fields["base_url"].stringValue()).strip()
+            key = str(self._ui.fields["api_key"].stringValue()).strip()
         if not base_url:
             region = ""
-            if on_this_provider and "claude_region" in self.fields:
-                region = str(self.fields["claude_region"].stringValue()).strip()
+            if on_this_provider and "claude_region" in self._ui.fields:
+                region = str(self._ui.fields["claude_region"].stringValue()).strip()
             base_url = spec.default_claude_base_url(region or spec.default_region)
         if not key:
             key = self.stored_inference_key(provider) or ""
@@ -410,7 +479,7 @@ class ClaudeSettingsController(UiController):
 
     def _maybe_auto_fetch(self, provider):
         """Auto-pull on open / provider switch, only when a key and URL exist."""
-        if provider in self._catalog_inflight:
+        if provider in self._ui._catalog_inflight:
             return
         base_url, key = self._catalog_fetch_target(provider)
         if not key:
@@ -424,8 +493,8 @@ class ClaudeSettingsController(UiController):
 
     def refresh_models(self):
         """Manual refresh button: force a re-pull with the current form values."""
-        provider = self.claude_provider
-        if provider in self._catalog_inflight:
+        provider = self._ui.claude_provider
+        if provider in self._ui._catalog_inflight:
             return
         base_url, key = self._catalog_fetch_target(provider)
         if not key:
@@ -463,9 +532,9 @@ class ClaudeSettingsController(UiController):
             assert ids is not None
             self._set_catalog_status(
                 provider, f"已在线更新模型列表（{len(ids)} 个）", "ok")
-            if (self.settings is not None and self.settings.isVisible()
-                    and self.claude_provider == provider
-                    and not self._applying_claude):
+            if (self._ui.settings is not None and self._ui.settings.isVisible()
+                    and self._ui.claude_provider == provider
+                    and not self._ui._applying_claude):
                 options = merge_model_options(get_provider(provider).claude_models, ids)
                 self._apply_catalog_options(options)
 
@@ -476,36 +545,36 @@ class ClaudeSettingsController(UiController):
         bounce focus, so only the popups are touched. A selected model the plan
         no longer offers is demoted to the custom field rather than lost.
         """
-        if (self.model_popup is None or self.auto_popup is None
-                or self.subagent_popup is None):
+        if (self._ui.model_popup is None or self._ui.auto_popup is None
+                or self._ui.subagent_popup is None):
             return
         popup, custom, _base, _key, prefs = self.claude_form_values()
         known = [option.id for option in options]
-        self._model_popups["model"].repopulate(options, known, popup, custom, self.fields)
-        self._model_popups["auto_model"].repopulate(
+        self._ui._model_popups["model"].repopulate(options, known, popup, custom, self._ui.fields)
+        self._ui._model_popups["auto_model"].repopulate(
             options, known,
             prefs.auto_mode_custom_model or prefs.auto_mode_model,
-            prefs.auto_mode_custom_model, self.fields)
-        self._model_popups["subagent_model"].repopulate(
+            prefs.auto_mode_custom_model, self._ui.fields)
+        self._ui._model_popups["subagent_model"].repopulate(
             options, known,
             prefs.subagent_custom_model or prefs.subagent_model,
-            prefs.subagent_custom_model, self.fields)
-        self._claude_options = options
+            prefs.subagent_custom_model, self._ui.fields)
+        self._ui._claude_options = options
 
     def show_claude_message(self, text, tone="error"):
-        view = self.claude_feedback
+        view = self._ui.claude_feedback
         view.setStringValue_(text)
         view.setTextColor_(SECONDARY if tone == "neutral" else T.tone(tone))
-        self.layout_settings()
+        self._ui.layout_settings()
         if text:
-            scroll = self.claude_feedback_scroll
+            scroll = self._ui.claude_feedback_scroll
             scroll.contentView().scrollToPoint_(F.NSMakePoint(0, 0))
             scroll.reflectScrolledClipView_(scroll.contentView())
-        self.update_settings_key_order()
+        self._ui.update_settings_key_order()
 
     def confirm_claude_write(self, lines):
-        if self._confirm_override is not None:
-            return bool(self._confirm_override)
+        if self._ui._confirm_override is not None:
+            return bool(self._ui._confirm_override)
         box = A.NSAlert.alloc().init()
         box.setMessageText_("写入 Claude Code 配置？")
         box.setInformativeText_("\n".join(lines))
@@ -516,15 +585,15 @@ class ClaudeSettingsController(UiController):
 
     def apply_claude_config(self):
         """Validate, confirm, then write the provider + model into Claude Code."""
-        if self._applying_claude:
+        if self._ui._applying_claude:
             return
-        self._applying_claude = True
+        self._ui._applying_claude = True
         try:
-            self.show_form_message("", "neutral")
+            self._ui.show_form_message("", "neutral")
             self.show_claude_message("", "neutral")
-            provider = self.claude_provider
+            provider = self._ui.claude_provider
             popup, custom, base_url, key_text, prefs = self.claude_form_values()
-            region = str(self.fields["claude_region"].stringValue())
+            region = str(self._ui.fields["claude_region"].stringValue())
             existing_key = self.stored_inference_key(provider)
             settings_path, onboarding_path = self.resolve_claude_paths()
             try:
@@ -533,8 +602,8 @@ class ClaudeSettingsController(UiController):
                     prefs.auto_mode_model, prefs.auto_mode_custom_model,
                     prefs.subagent_model, prefs.subagent_custom_model)
             except FieldValidationError as exc:
-                self.show_form_message(exc.message, "error")
-                self.focus_settings_field("claude_region" if exc.field == "region" else exc.field, shake=True)
+                self._ui.show_form_message(exc.message, "error")
+                self._ui.focus_settings_field("claude_region" if exc.field == "region" else exc.field, shake=True)
                 return
             except QueryError as exc:
                 self.show_claude_message(exc.message)
@@ -545,7 +614,7 @@ class ClaudeSettingsController(UiController):
                 self.show_claude_message(
                     f"{exc.message}；原始文件未被修改，请先修复后重试。", "error")
                 return
-            pending = self._pending_claude_writes.get(provider)
+            pending = self._ui._pending_claude_writes.get(provider)
             if (pending and pending[0] == request and pending[1].settings_path == settings_path
                     and pending[1].written_digest == digest):
                 result = pending[1]
@@ -560,27 +629,27 @@ class ClaudeSettingsController(UiController):
                 except QueryError as exc:
                     self.show_claude_message(f"配置文件写入失败。{exc.message}")
                     return
-                self._pending_claude_writes[provider] = (request, result)
+                self._ui._pending_claude_writes[provider] = (request, result)
 
             notes = [f"配置已就绪：{settings_path}"]
             if result.backup_path:
                 notes.append(f"原文件备份：{result.backup_path}")
             failures = []
             try:
-                if self.storage.load_inference_key(provider) != request.api_key:
-                    self.storage.save_inference_key(request.api_key, provider)
-                self.inference_key = request.api_key
-                self._claude_key_drafts.pop(provider, None)
-                self.fields["api_key"].setStringValue_("")
-                if getattr(self, "claude_api_key_label", None) is not None:
-                    self.claude_api_key_label.setStringValue_("推理 API Key（已保存，留空保持不变）")
+                if self._ui.storage.load_inference_key(provider) != request.api_key:
+                    self._ui.storage.save_inference_key(request.api_key, provider)
+                self._ui.inference_key = request.api_key
+                self._ui._claude_key_drafts.pop(provider, None)
+                self._ui.fields["api_key"].setStringValue_("")
+                if getattr(self._ui, "claude_api_key_label", None) is not None:
+                    self._ui.claude_api_key_label.setStringValue_("推理 API Key（已保存，留空保持不变）")
                 notes.append("钥匙串已保存")
             except QueryError as exc:
                 failures.append(f"钥匙串待保存：{exc.message}")
             try:
                 applied = replace(prefs, base_url=request.base_url)
-                if self.storage.load_claude_prefs(provider) != applied:
-                    self.storage.save_claude_prefs(applied, provider)
+                if self._ui.storage.load_claude_prefs(provider) != applied:
+                    self._ui.storage.save_claude_prefs(applied, provider)
                 notes.append("本地偏好已保存")
             except QueryError as exc:
                 failures.append(f"本地偏好待保存：{exc.message}")
@@ -591,8 +660,8 @@ class ClaudeSettingsController(UiController):
             if failures:
                 self.show_claude_message("\n".join(notes + failures + ["再次点击写入可重试未完成的步骤。"]), "warning")
             else:
-                self._pending_claude_writes.pop(provider, None)
-                self._claude_drafts.pop(provider, None)
+                self._ui._pending_claude_writes.pop(provider, None)
+                self._ui._claude_drafts.pop(provider, None)
                 self.show_claude_message("\n".join(notes + ["请重开 Claude Code 会话以确认生效"]), "ok")
         finally:
-            self._applying_claude = False
+            self._ui._applying_claude = False

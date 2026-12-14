@@ -206,8 +206,11 @@ class MonitorUI:
     def collapsed_agent_groups(self) -> set[str]:
         return self.runtime.collapsed_agent_groups
 
-    def px(self,value:int) -> int:
-        return round(value*dpi_scale(self.root))
+    def px(self, value: int) -> int:
+        scale = getattr(self, "_popup_scale", None)
+        if not isinstance(scale, (int, float)) or scale <= 0:
+            scale = dpi_scale(self.root)
+        return round(value * scale)
 
     def run(self) -> None:
         try:
@@ -252,7 +255,8 @@ class MonitorUI:
 
     def _should_auto_open_settings_on_startup(self) -> bool:
         storage = getattr(self, "storage", None)
-        widget_prefs = getattr(getattr(self, "widget", None), "preferences", None)
+        widget = getattr(self, "desktop_widget", None)
+        widget_prefs = getattr(widget, "preferences", None) or getattr(widget, "_preferences", None)
         if widget_prefs is None and storage is not None:
             widget_prefs = storage.load_widget_preferences()
         if widget_prefs is not None and widget_prefs.onboarding_dismissed:
@@ -270,12 +274,17 @@ class MonitorUI:
         return all_plans_unconfigured and not self._metered_state.accounts
 
     def dismiss_onboarding(self) -> None:
-        widget = getattr(self, "widget", None)
-        prefs = getattr(widget, "preferences", None) or self.storage.load_widget_preferences()
+        widget = getattr(self, "desktop_widget", None)
+        prefs = (
+            getattr(widget, "preferences", None)
+            or getattr(widget, "_preferences", None)
+            or self.storage.load_widget_preferences()
+        )
         if not prefs.onboarding_dismissed:
             updated = replace(prefs, onboarding_dismissed=True)
-            if widget is not None:
-                widget.preferences = updated
+            mark = getattr(widget, "mark_onboarding_dismissed", None)
+            if callable(mark):
+                mark()
             self.storage.save_widget_preferences(updated)
 
     def _create_agent_island(self) -> None:
@@ -313,6 +322,8 @@ class MonitorUI:
             self.root, self.storage,
             on_open=self.show_popup, on_refresh=self._request_refresh,
             on_settings=lambda: self.open_settings("account"), on_exit=self.shutdown,
+            on_metered_refresh=lambda: self.metered_monitor.request_refresh() if self.metered_monitor is not None else None,
+            on_metered_settings=lambda: self.open_settings("metered"),
             on_preferences_changed=self._on_widget_preferences_changed,
             on_mode_change=self.set_view_mode, on_select_plan=self.select_plan_target,
             on_cycle_plan=self.cycle_plan_target,
@@ -556,6 +567,14 @@ class MonitorUI:
             self.history.render_metered(state)
         if getattr(self, "view_mode", "plan") == "metered":
             self._render_popup()
+        elif (mode_pill := getattr(self, "popup_mode_pill", None)) is not None:
+            has_metered = bool(state and state.accounts)
+            if has_metered:
+                mode_pill.set_selected(0)
+                if not mode_pill.winfo_manager():
+                    mode_pill.pack(side="right", anchor="e", padx=(0, self.px(8)))
+            elif mode_pill.winfo_manager():
+                mode_pill.pack_forget()
 
     def select_plan_target(self, target_id: str, *, switch_overview_to_single: bool = False) -> None:
         select_plan_target_action(self, target_id, switch_overview_to_single=switch_overview_to_single)

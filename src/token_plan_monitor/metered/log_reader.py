@@ -22,10 +22,10 @@ from pathlib import Path
 from typing import Any
 
 from ..core.agent_log_common import (
+    MtimeDirCache,
     codex_date_prefixes,
     default_agent_log_roots,
     is_unsafe_path,
-    safe_walk_jsonl,
 )
 from ..core.atomic_io import atomic_write_json
 from ..core.models import datetime_from_iso
@@ -82,7 +82,10 @@ class MeteredLogReader:
         self._cursor_path = cursor_path
         self._cursors: OrderedDict[Path, _FileCursor] = OrderedDict()
         self._dir_cache: dict[tuple[str, Path], tuple[int, float, list[Path]]] = {}
+        self._mtime_dir_cache = MtimeDirCache()
         self._last_codex_full_scan: float = -1.0
+        self._codex_root_mtime_ns: int = -1
+        self._cursors_dirty: bool = False
         self._load_cursors()
 
     def _set_cursor(self, path: Path, cursor: _FileCursor) -> None:
@@ -160,7 +163,12 @@ class MeteredLogReader:
         except OSError:
             logger.warning("Could not persist log reader cursors")
 
-    def poll(self, config: MeteredLogReaderConfig) -> list[MeteredLedgerEvent]:
+    def poll(
+        self,
+        config: MeteredLogReaderConfig,
+        *,
+        commit: bool = True,
+    ) -> list[MeteredLedgerEvent]:
         if not config.enabled:
             return []
         overrides = self._pricing_overrides()
@@ -179,8 +187,25 @@ class MeteredLogReader:
             events.extend(evs)
             dirty = dirty or d3
         if dirty:
-            self._save_cursors()
+            self._cursors_dirty = True
+            if commit:
+                self.commit_cursors()
         return events
+
+    def commit_cursors(self) -> None:
+        """Persist updated cursors to disk when dirty."""
+        if self._cursors_dirty:
+            self._save_cursors()
+            self._cursors_dirty = False
+
+    def snapshot_cursors(self) -> OrderedDict[Path, _FileCursor]:
+        """Return a shallow copy of in-memory cursors for rollback on persist failure."""
+        return OrderedDict(self._cursors)
+
+    def restore_cursors(self, snapshot: OrderedDict[Path, _FileCursor]) -> None:
+        """Restore in-memory cursors after a failed downstream event persist."""
+        self._cursors = OrderedDict(snapshot)
+        self._cursors_dirty = False
 
     def _scan_antigravity_root(
         self,
@@ -196,14 +221,16 @@ class MeteredLogReader:
             now_mono = time.monotonic()
             cached = self._dir_cache.get(("antigravity", root))
             stat_pairs: list[tuple[Path, os.stat_result]] = []
-            if (
-                cached is not None
-                and cached[0] == root_st.st_mtime_ns
-                and (now_mono - cached[1]) < _DIR_CACHE_TTL_SECONDS
-            ):
+            if cached is not None and cached[0] == root_st.st_mtime_ns and (now_mono - cached[1]) < _DIR_CACHE_TTL_SECONDS:
                 for transcript in cached[2]:
                     try:
-                        if is_unsafe_path(transcript) or not transcript.is_file():
+                        if (
+                            is_unsafe_path(transcript.parent.parent.parent)
+                            or is_unsafe_path(transcript.parent.parent)
+                            or is_unsafe_path(transcript.parent)
+                            or is_unsafe_path(transcript)
+                            or not transcript.is_file()
+                        ):
                             continue
                         stat_pairs.append((transcript, transcript.stat()))
                     except OSError:
@@ -214,8 +241,15 @@ class MeteredLogReader:
                     try:
                         if is_unsafe_path(entry) or not entry.is_dir():
                             continue
-                        transcript = entry / ".system_generated" / "logs" / "transcript.jsonl"
-                        if is_unsafe_path(transcript) or not transcript.is_file():
+                        sys_gen = entry / ".system_generated"
+                        logs_dir = sys_gen / "logs"
+                        transcript = logs_dir / "transcript.jsonl"
+                        if (
+                            is_unsafe_path(sys_gen)
+                            or is_unsafe_path(logs_dir)
+                            or is_unsafe_path(transcript)
+                            or not transcript.is_file()
+                        ):
                             continue
                         cached_paths.append(transcript)
                         stat_pairs.append((transcript, transcript.stat()))
@@ -240,36 +274,20 @@ class MeteredLogReader:
                 return [], False
             root_st = root.stat()
             now_mono = time.monotonic()
-            cached = self._dir_cache.get((kind, root))
-            if (
-                cached is not None
-                and cached[0] == root_st.st_mtime_ns
-                and (now_mono - cached[1]) < _DIR_CACHE_TTL_SECONDS
-            ):
-                stat_pairs = []
-                for fp in cached[2]:
-                    if is_unsafe_path(fp):
-                        continue
-                    try:
-                        stat_pairs.append((fp, fp.stat()))
-                    except OSError:
-                        continue
-            else:
-                prefixes: tuple[str, ...] | None = None
-                if kind == "codex":
-                    if (
-                        self._last_codex_full_scan >= 0.0
-                        and (now_mono - self._last_codex_full_scan) < _FULL_CODEX_SCAN_SECONDS
-                    ):
-                        prefixes = codex_date_prefixes(datetime.now(UTC))
-                    else:
-                        self._last_codex_full_scan = now_mono
-                stat_pairs = list(safe_walk_jsonl(root, allowed_date_prefixes=prefixes))
-                self._dir_cache[(kind, root)] = (
-                    root_st.st_mtime_ns,
-                    now_mono,
-                    [fp for fp, _ in stat_pairs],
-                )
+            prefixes: tuple[str, ...] | None = None
+            if kind == "codex":
+                if (
+                    self._last_codex_full_scan >= 0.0
+                    and (
+                        self._codex_root_mtime_ns == root_st.st_mtime_ns
+                        or (now_mono - self._last_codex_full_scan) < _FULL_CODEX_SCAN_SECONDS
+                    )
+                ):
+                    prefixes = codex_date_prefixes(datetime.now(UTC))
+                else:
+                    self._last_codex_full_scan = now_mono
+                    self._codex_root_mtime_ns = root_st.st_mtime_ns
+            stat_pairs = self._mtime_dir_cache.walk_jsonl(root, allowed_date_prefixes=prefixes)
             stat_pairs.sort(key=lambda pair: pair[1].st_mtime_ns, reverse=True)
             candidates = stat_pairs[:MAX_FILES_PER_ROOT]
         except OSError:

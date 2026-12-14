@@ -18,6 +18,7 @@ export interface LandingContent {
   skipLink: string;
   nav: {
     ariaLabel: string;
+    providers: string;
     features: string;
     history: string;
     privacy: string;
@@ -25,6 +26,8 @@ export interface LandingContent {
     github: string;
     language: string;
     languageLabel: string;
+    mobileToggleLabel: string;
+    mobileNavLabel: string;
   };
   hero: {
     eyebrow: string;
@@ -87,6 +90,7 @@ export interface LandingContent {
     eyebrow: string;
     title: string;
     description: string;
+    comingSoonBadge: string;
     verified: string;
     versionLag: string;
     mac: {

@@ -311,7 +311,10 @@ _KERNEL32_HANDLE: Any = None
 def _get_iphlpapi_get_tcp_table() -> Any:
     global _IPHLPAPI_GET_TCP_TABLE
     if _IPHLPAPI_GET_TCP_TABLE is None:
-        iphlpapi = ctypes.WinDLL("iphlpapi", use_last_error=True)
+        win_dll = getattr(ctypes, "WinDLL", None)
+        if sys.platform != "win32" or win_dll is None:
+            raise RuntimeError("WinDLL is only available on Windows")
+        iphlpapi = win_dll("iphlpapi", use_last_error=True)
         get_tcp_table = iphlpapi.GetExtendedTcpTable
         get_tcp_table.argtypes = [
             ctypes.c_void_p,
@@ -329,7 +332,10 @@ def _get_iphlpapi_get_tcp_table() -> Any:
 def _get_kernel32() -> Any:
     global _KERNEL32_HANDLE
     if _KERNEL32_HANDLE is None:
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        win_dll = getattr(ctypes, "WinDLL", None)
+        if sys.platform != "win32" or win_dll is None:
+            raise RuntimeError("WinDLL is only available on Windows")
+        kernel32 = win_dll("kernel32", use_last_error=True)
         kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
         kernel32.OpenProcess.restype = wintypes.HANDLE
         kernel32.CloseHandle.argtypes = [wintypes.HANDLE]

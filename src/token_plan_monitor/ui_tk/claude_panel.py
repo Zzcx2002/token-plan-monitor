@@ -207,13 +207,36 @@ class ClaudePanel:
             if metered_state is not None
             else []
         )
+        self.proxy_account_select: FluentSelect | None = None
+        self._proxy_account_ids: list[str] = [a.config.account_id for a in routed_accounts]
         if metered_state is not None and metered_state.proxy_running and routed_accounts:
-            ttk.Button(
-                frame,
-                text="通过本地计量代理路由",
-                style="CardSecondary.TButton",
-                command=self._fill_metered_proxy,
-            ).grid(row=next_row, column=0, columnspan=2, sticky="w", pady=(px(6), 0))
+            if len(routed_accounts) > 1:
+                proxy_row = ttk.Frame(frame, style="Card.TFrame")
+                proxy_row.grid(row=next_row, column=0, columnspan=2, sticky="ew", pady=(px(6), 0))
+                ttk.Button(
+                    proxy_row,
+                    text="通过本地计量代理路由",
+                    style="CardSecondary.TButton",
+                    command=self._fill_metered_proxy,
+                ).pack(side="left")
+                self.proxy_account_select = FluentSelect(
+                    proxy_row,
+                    self.app.colors,
+                    self.app.font_family,
+                    state="readonly",
+                    values=tuple(f"{a.config.label} ({a.config.provider})" for a in routed_accounts),
+                    bg_key="card",
+                )
+                default_idx = next((i for i, a in enumerate(routed_accounts) if a.config.enabled), 0)
+                self.proxy_account_select.current(default_idx)
+                self.proxy_account_select.pack(side="left", fill="x", expand=True, padx=(px(8), 0))
+            else:
+                ttk.Button(
+                    frame,
+                    text="通过本地计量代理路由",
+                    style="CardSecondary.TButton",
+                    command=self._fill_metered_proxy,
+                ).grid(row=next_row, column=0, columnspan=2, sticky="w", pady=(px(6), 0))
             next_row += 1
 
         if not spec.claude_base_url_verified:
@@ -258,7 +281,16 @@ class ClaudePanel:
         if not state.proxy_running:
             self.dialog._claude_feedback("请先在「按量」设置页开启本地计量代理", "error")
             return
-        acct = candidates[0]
+        acct = None
+        picker = getattr(self, "proxy_account_select", None)
+        picker_ids = getattr(self, "_proxy_account_ids", ())
+        if len(candidates) > 1 and picker is not None:
+            idx = picker.current()
+            if 0 <= idx < len(picker_ids):
+                target_id = picker_ids[idx]
+                acct = next((a for a in candidates if a.config.account_id == target_id), None)
+        if acct is None:
+            acct = next((a for a in candidates if a.config.enabled), candidates[0])
         url = claude_code.metered_proxy_anthropic_url(state.proxy_port, acct.config.account_id)
         url_entry = self.entries.get("base_url")
         if url_entry is not None:

@@ -148,6 +148,7 @@ def render_metered_card(shell, had_values):
 
         shell._card_show_text = False
         shell._card_show_updated = bool(vm.updated_text)
+        shell.card_updated.setFont_(shell.card_default_fonts[2])
         shell.card_updated.setStringValue_(vm.updated_text)
         shell.card_updated.setHidden_(not vm.updated_text)
         is_refreshing = bool(getattr(shell.metered_state, "is_refreshing", False))

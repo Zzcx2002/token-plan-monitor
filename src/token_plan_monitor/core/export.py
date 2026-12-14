@@ -2,14 +2,19 @@
 from __future__ import annotations
 
 import csv
+import io
 import json
 import platform
 import sys
 from collections.abc import Iterable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from .. import __version__
+from .atomic_io import atomic_write_text
+from .history import HistoryEntry
+from .history_chart import RANGE_DELTAS, RANGE_KEYS
 from .models import datetime_to_iso
 from .paths import data_directory, log_directory
 
@@ -90,55 +95,116 @@ _CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 
 
 def _csv_cell(value: Any) -> Any:
-    if isinstance(value, str) and value.startswith(_CSV_FORMULA_PREFIXES):
-        return f"'{value}"
+    if isinstance(value, str):
+        stripped = value.lstrip()
+        if value.startswith(_CSV_FORMULA_PREFIXES) or (
+            stripped and stripped.startswith(_CSV_FORMULA_PREFIXES)
+        ):
+            return f"'{value}"
     return value
+
+
+def filter_plan_history_entries(
+    entries: Iterable[Any],
+    *,
+    range_key: str | None = "24h",
+    kind: str | None = None,
+    plan_type: str | None = None,
+    now: datetime | None = None,
+) -> list[Any]:
+    """Filter plan HistoryEntry items to the active range, plan_type, and window kind."""
+    start = end = None
+    if range_key is not None:
+        key = range_key if range_key in RANGE_DELTAS else RANGE_KEYS[0]
+        end = now or datetime.now(UTC)
+        start = end - RANGE_DELTAS[key]
+    filtered: list[Any] = []
+    for entry in entries:
+        if start is not None and end is not None and not (start <= entry.queried_at <= end):
+            continue
+        if plan_type and entry.plan_type != plan_type:
+            continue
+        if kind:
+            matched = tuple(w for w in entry.windows if w.kind == kind)
+            if not matched:
+                continue
+            filtered.append(
+                HistoryEntry(
+                    queried_at=entry.queried_at,
+                    account=entry.account,
+                    plan_type=entry.plan_type,
+                    windows=matched,
+                )
+            )
+        else:
+            filtered.append(entry)
+    return filtered
+
+
+def filter_metered_events(
+    events: Iterable[Any],
+    *,
+    range_key: str | None = "24h",
+    account_id: str | None = None,
+    now: datetime | None = None,
+) -> list[Any]:
+    """Filter MeteredLedgerEvent items to the active range and optional account_id."""
+    cutoff = None
+    if range_key is not None:
+        key = range_key if range_key in RANGE_DELTAS else RANGE_KEYS[0]
+        current_now = (now or datetime.now(UTC)).astimezone()
+        cutoff = current_now - RANGE_DELTAS[key]
+    return [
+        ev
+        for ev in events
+        if (account_id is None or ev.account_id == account_id)
+        and (cutoff is None or ev.timestamp.astimezone() >= cutoff)
+    ]
 
 
 def export_plan_history_csv(entries: Iterable[Any], path: str | Path) -> int:
     """Export plan HistoryEntry items to UTF-8-SIG CSV for Excel compatibility."""
     target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
     entry_list = list(entries)
-    with target.open("w", encoding="utf-8-sig", newline="") as fh:
-        writer = csv.writer(fh)
-        writer.writerow([
-            "queried_at",
-            "account",
-            "plan_type",
-            "window_kind",
-            "used_percent",
-            "remaining_percent",
-            "reset_at",
-            "used",
-            "quota",
-            "label",
-        ])
-        for entry in entry_list:
-            q_iso = datetime_to_iso(entry.queried_at)
-            for w in entry.windows:
-                writer.writerow([
-                    _csv_cell(c)
-                    for c in (
-                        q_iso,
-                        entry.account,
-                        entry.plan_type,
-                        w.kind,
-                        f"{w.used_percent:.2f}",
-                        f"{w.remaining_percent:.2f}",
-                        datetime_to_iso(w.reset_at) if w.reset_at is not None else "",
-                        "" if w.used is None else w.used,
-                        "" if w.quota is None else w.quota,
-                        w.label or "",
-                    )
-                ])
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow([
+        "queried_at",
+        "account",
+        "plan_type",
+        "window_kind",
+        "used_percent",
+        "remaining_percent",
+        "reset_at",
+        "used",
+        "quota",
+        "label",
+    ])
+    for entry in entry_list:
+        q_iso = datetime_to_iso(entry.queried_at)
+        for w in entry.windows:
+            writer.writerow([
+                _csv_cell(c)
+                for c in (
+                    q_iso,
+                    entry.account,
+                    entry.plan_type,
+                    w.kind,
+                    f"{w.used_percent:.2f}",
+                    f"{w.remaining_percent:.2f}",
+                    datetime_to_iso(w.reset_at) if w.reset_at is not None else "",
+                    "" if w.used is None else w.used,
+                    "" if w.quota is None else w.quota,
+                    w.label or "",
+                )
+            ])
+    atomic_write_text(target, "\ufeff" + buf.getvalue())
     return len(entry_list)
 
 
 def export_plan_history_json(entries: Iterable[Any], path: str | Path) -> int:
     """Export plan HistoryEntry items to formatted UTF-8 JSON."""
     target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
     entry_list = list(entries)
     payload = [
         {
@@ -149,7 +215,7 @@ def export_plan_history_json(entries: Iterable[Any], path: str | Path) -> int:
         }
         for entry in entry_list
     ]
-    target.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    atomic_write_text(target, json.dumps(payload, ensure_ascii=False, indent=2))
     return len(entry_list)
 
 
@@ -160,60 +226,59 @@ def _dec_str(value: Any) -> str:
 def export_metered_csv(events: Iterable[Any], path: str | Path) -> int:
     """Export MeteredLedgerEvent items to UTF-8-SIG CSV for Excel compatibility."""
     target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
     event_list = list(events)
-    with target.open("w", encoding="utf-8-sig", newline="") as fh:
-        writer = csv.writer(fh)
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow([
+        "timestamp",
+        "event_id",
+        "account_id",
+        "provider",
+        "model",
+        "input_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens",
+        "output_tokens",
+        "reasoning_tokens",
+        "total_tokens",
+        "estimated_cost",
+        "cache_saved_cost",
+        "currency",
+        "status_code",
+        "latency_ms",
+        "source",
+    ])
+    for ev in event_list:
+        u = ev.usage
         writer.writerow([
-            "timestamp",
-            "event_id",
-            "account_id",
-            "provider",
-            "model",
-            "input_tokens",
-            "cache_read_tokens",
-            "cache_write_tokens",
-            "output_tokens",
-            "reasoning_tokens",
-            "total_tokens",
-            "estimated_cost",
-            "cache_saved_cost",
-            "currency",
-            "status_code",
-            "latency_ms",
-            "source",
+            _csv_cell(c)
+            for c in (
+                datetime_to_iso(ev.timestamp),
+                ev.event_id,
+                ev.account_id,
+                ev.provider,
+                ev.model,
+                u.input_tokens,
+                u.cache_read_tokens,
+                u.cache_write_tokens,
+                u.output_tokens,
+                u.reasoning_tokens,
+                u.total_tokens,
+                _dec_str(ev.estimated_cost),
+                _dec_str(ev.cache_saved_cost),
+                ev.currency,
+                ev.status_code,
+                ev.latency_ms,
+                ev.source,
+            )
         ])
-        for ev in event_list:
-            u = ev.usage
-            writer.writerow([
-                _csv_cell(c)
-                for c in (
-                    datetime_to_iso(ev.timestamp),
-                    ev.event_id,
-                    ev.account_id,
-                    ev.provider,
-                    ev.model,
-                    u.input_tokens,
-                    u.cache_read_tokens,
-                    u.cache_write_tokens,
-                    u.output_tokens,
-                    u.reasoning_tokens,
-                    u.total_tokens,
-                    _dec_str(ev.estimated_cost),
-                    _dec_str(ev.cache_saved_cost),
-                    ev.currency,
-                    ev.status_code,
-                    ev.latency_ms,
-                    ev.source,
-                )
-            ])
+    atomic_write_text(target, "\ufeff" + buf.getvalue())
     return len(event_list)
 
 
 def export_metered_json(events: Iterable[Any], path: str | Path) -> int:
     """Export MeteredLedgerEvent items to formatted UTF-8 JSON."""
     target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
     event_list = list(events)
     payload = [
         {
@@ -232,5 +297,5 @@ def export_metered_json(events: Iterable[Any], path: str | Path) -> int:
         }
         for ev in event_list
     ]
-    target.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    atomic_write_text(target, json.dumps(payload, ensure_ascii=False, indent=2))
     return len(event_list)

@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import tkinter as tk
 import tkinter.font as tkfont
-from collections.abc import Mapping
+from collections import OrderedDict
+from collections.abc import Callable, Mapping
 
 from PIL import ImageTk
 
@@ -39,11 +40,7 @@ from .quota_card_plans import (
     draw_status_badge,
 )
 from .quota_card_render import draw_card_bars, draw_card_metered, draw_card_rings
-from .tk_icons import (
-    dot_image,
-    refresh_icon_image,
-    spinner_frame_image,
-)
+from .tk_icons import dot_image, refresh_icon_image, spinner_frame_image
 from .tk_surfaces import cached_font_families, fit_text, mix_color, pill_photo, rounded_photo
 from .win32_display import dpi_scale
 
@@ -106,6 +103,7 @@ class QuotaCard(tk.Canvas):
         self.phase=0
         self._surface_key=None
         self._surface=None
+        self._photo_cache: OrderedDict[tuple[object, ...], ImageTk.PhotoImage] = OrderedDict()
         self._progress_images=[]
         self._slot_images: list[ImageTk.PhotoImage] = []
         self._pill_images: list[ImageTk.PhotoImage] = []
@@ -132,6 +130,17 @@ class QuotaCard(tk.Canvas):
         self.bind("<Configure>", self._schedule_configure_draw)
         self.bind("<Destroy>", self._on_destroy, add=True)
 
+    def rescale(self, new_scale: float) -> None:
+        """Update pixel-sized ring fonts and reset cached surface/font keys for a new DPI scale."""
+        self.scale = new_scale
+        self._surface_key = self._ring_font_key = self._bar_font_key = None
+        for font, pt in (
+            (self.ring_title_font, RING_CARD_FONTS.title),
+            (self.ring_period_font, RING_CARD_FONTS.period),
+            (self.ring_caption_font, RING_CARD_FONTS.caption),
+        ):
+            font.configure(size=-round(pt * new_scale))
+
     def _on_destroy(self, event: tk.Event) -> None:
         if event.widget is self:
             self._cancel_scheduled_draw()
@@ -141,6 +150,9 @@ class QuotaCard(tk.Canvas):
                 except tk.TclError:
                     pass
                 self._configure_after = None
+            self._photo_cache.clear()
+            self._surface = None
+            self._surface_key = None
 
     def _schedule_configure_draw(self, _event: tk.Event) -> None:
         if self._configure_after is not None:
@@ -428,14 +440,39 @@ class QuotaCard(tk.Canvas):
             self._plan_row_hovered = target_id
             self.draw()
 
+    _PHOTO_CACHE_MAX = 192
+
+    def _theme_cache_id(self) -> tuple[str | None, ...]:
+        c = self.colors
+        return (c.get("surface"), c.get("card_top"), c.get("card_bottom"), c.get("accent"))
+
+    def cached_photo(
+        self, kind: str, width: int, height: int, visual_key: object, builder: Callable[[], ImageTk.PhotoImage],
+    ) -> ImageTk.PhotoImage:
+        """Return a bounded-LRU cached PhotoImage keyed by theme, size, scale, and visual key."""
+        key = (self._theme_cache_id(), width, height, round(self.scale, 3), kind, visual_key)
+        cache = getattr(self, "_photo_cache", None)
+        if cache is None:
+            cache = self._photo_cache = OrderedDict()
+        cached = cache.get(key)
+        if cached is not None:
+            cache.move_to_end(key)
+            return cached
+        img = builder()
+        cache[key] = img
+        while len(cache) > self._PHOTO_CACHE_MAX:
+            cache.popitem(last=False)
+        return img
+
     def _draw_bento_slot(self, x1: float, y1: float, x2: float, y2: float, *, active: bool = False) -> None:
         c, s = self.colors, self.scale
         w = max(4, round(x2 - x1))
         h = max(4, round(y2 - y1))
+        rad = round(12 * s)
         fill = c.get("hud_slot_active" if active else "hud_slot", c["card"])
-        img = pill_photo(
-            w, h, fill=fill, outline=None,
-            background=None, radius=round(12 * s), master=self,
+        img = self.cached_photo(
+            "slot", w, h, (fill, rad),
+            lambda: pill_photo(w, h, fill=fill, outline=None, background=None, radius=rad, master=self),
         )
         self._slot_images.append(img)
         self.create_image(x1, y1, image=img, anchor="nw")
@@ -481,7 +518,10 @@ class QuotaCard(tk.Canvas):
         if disc_t > 0.02:
             target_bg = mix_color(c["hover"], c["pressed"], q_press) if q_press > 0.01 else c["hover"]
             bg = mix_color(c["card_top"], target_bg, disc_t)
-            img = pill_photo(size, size, fill=bg, outline=None, background=None, master=self)
+            img = self.cached_photo(
+                "refresh-disc", size, size, bg,
+                lambda: pill_photo(size, size, fill=bg, outline=None, background=None, master=self),
+            )
             self._pill_images.append(img)
             self.create_image(x1, y1, image=img, anchor="nw")
         cx, cy = (x1 + right_x) / 2, header_y
@@ -489,13 +529,18 @@ class QuotaCard(tk.Canvas):
         self._refresh_center = (cx, cy)
         self._refresh_icon_size = icon_sz
         if card_is_refreshing(self):
-            icon_img = spinner_frame_image(icon_sz, c["accent"], c["trough"], self.phase)
+            self._refresh_photo = self.cached_photo(
+                "spinner", icon_sz, icon_sz, (c["accent"], c["trough"], self.phase),
+                lambda: ImageTk.PhotoImage(spinner_frame_image(icon_sz, c["accent"], c["trough"], self.phase), master=self),
+            )
         else:
             base_col = mix_color(c["muted"], c["text"], max(q_hover, q_press))
             icon_col = mix_color(c["card_top"], base_col, q_reveal)
             y_off = round(q_press * 1.0 * 2.0) / 2.0
-            icon_img = refresh_icon_image(icon_sz, icon_col, y_offset=y_off)
-        self._refresh_photo = ImageTk.PhotoImage(icon_img, master=self)
+            self._refresh_photo = self.cached_photo(
+                "refresh-icon", icon_sz, icon_sz, (icon_col, y_off),
+                lambda: ImageTk.PhotoImage(refresh_icon_image(icon_sz, icon_col, y_offset=y_off), master=self),
+            )
         self.create_image(cx, cy, image=self._refresh_photo, anchor="center", tags=("refresh-icon",))
         self._refresh_rect = (x1, y1, right_x, y1 + size)
         return x1 - 6 * s
@@ -505,9 +550,11 @@ class QuotaCard(tk.Canvas):
         if self._refresh_center is None or not self.find_withtag("refresh-icon"):
             self.draw()
             return
-        c = self.colors
-        icon_img = spinner_frame_image(self._refresh_icon_size, c["accent"], c["trough"], self.phase)
-        self._refresh_photo = ImageTk.PhotoImage(icon_img, master=self)
+        c, sz = self.colors, self._refresh_icon_size
+        self._refresh_photo = self.cached_photo(
+            "spinner", sz, sz, (c["accent"], c["trough"], self.phase),
+            lambda: ImageTk.PhotoImage(spinner_frame_image(sz, c["accent"], c["trough"], self.phase), master=self),
+        )
         self.itemconfigure("refresh-icon", image=self._refresh_photo)
 
     def _draw_mode_pill(self, right_x: float, header_y: float) -> float:
@@ -539,16 +586,21 @@ class QuotaCard(tk.Canvas):
     def draw(self) -> None:
         self._cancel_scheduled_draw()
         c,s=self.colors,self.scale
-        width,height=self.winfo_width(),self.winfo_height()
-        if min(width,height)<=1:
+        width = self.winfo_width() if self.winfo_width() > 1 else self.winfo_reqwidth()
+        height = self.winfo_height() if self.winfo_height() > 1 else self.winfo_reqheight()
+        if min(width, height) <= 1:
             return
         self.configure(background=c["surface"])
         edge_color = c.get("border_subtle", c["border"])
-        key = width, height, c["card_top"], c["card_bottom"], edge_color
+        rad = round(16 * s)
+        key = width, height, c["card_top"], c["card_bottom"], edge_color, round(s, 3)
         if key != self._surface_key:
-            self._surface = rounded_photo(
-                width, height, radius=round(16 * s), fill=c["card_top"],
-                end_fill=c["card_bottom"], outline=edge_color, master=self,
+            self._surface = self.cached_photo(
+                "card-bg", width, height, (c["card_top"], c["card_bottom"], edge_color, rad),
+                lambda: rounded_photo(
+                    width, height, radius=rad, fill=c["card_top"],
+                    end_fill=c["card_bottom"], outline=edge_color, master=self,
+                ),
             )
             self._surface_key = key
         self._slot_images = []
@@ -590,7 +642,10 @@ class QuotaCard(tk.Canvas):
                 dot_x = right_edge - 3 * s
                 d = max(5, round(6 * s))
                 dot_col = c.get(tone_map.get(pill_role, "muted"), c["muted"])
-                dot_img = ImageTk.PhotoImage(dot_image(d, dot_col), master=self)
+                dot_img = self.cached_photo(
+                    "dot", d, d, dot_col,
+                    lambda: ImageTk.PhotoImage(dot_image(d, dot_col), master=self),
+                )
                 self._pill_images.append(dot_img)
                 self.create_image(dot_x, header_y, image=dot_img, anchor="center")
                 right_edge = dot_x - 8 * s
@@ -598,7 +653,10 @@ class QuotaCard(tk.Canvas):
             dot_x = right_edge - 3 * s
             d = max(5, round(6 * s))
             dot_col = c.get(tone_map.get(pill_role, "success"), c["success"])
-            dot_img = ImageTk.PhotoImage(dot_image(d, dot_col), master=self)
+            dot_img = self.cached_photo(
+                "dot", d, d, dot_col,
+                lambda: ImageTk.PhotoImage(dot_image(d, dot_col), master=self),
+            )
             self._pill_images.append(dot_img)
             self.create_image(dot_x, header_y, image=dot_img, anchor="center")
             right_edge = dot_x - 8 * s

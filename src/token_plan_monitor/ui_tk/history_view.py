@@ -323,9 +323,7 @@ class HistoryWindow:
         container = getattr(self, "container", None)
         embedded = getattr(self, "_embedded", False)
         if window is not None and window.winfo_exists():
-            if self._resize_after is not None:
-                window.after_cancel(self._resize_after)
-                self._resize_after = None
+            self._cancel_resize_timer()
             if self._scroll_after is not None:
                 window.after_cancel(self._scroll_after)
                 self._scroll_after = None
@@ -373,13 +371,17 @@ class HistoryWindow:
         height = self.body.fit(min(work_area_limit, default_limit))
         window._geometry.fit((width, height + fixed))
 
+    def _cancel_resize_timer(self) -> None:
+        if self._resize_after is not None and self.window is not None:
+            self.window.after_cancel(self._resize_after)
+            self._resize_after = None
+
     def _on_canvas_resize(self, event: tk.Event) -> None:
         if not self._laid_out or self.window is None:
             return
         plot_width = self._plot_width()
         if plot_width != self._last_plot_width:
-            if self._resize_after is not None:
-                self.window.after_cancel(self._resize_after)
+            self._cancel_resize_timer()
             self._resize_after = self.window.after(80, self._resize_charts_in_place)
 
     def _resize_charts_in_place(self) -> None:
@@ -583,7 +585,7 @@ class HistoryWindow:
     def _rebuild_document(self, *, focus_disclosure: bool = False) -> None:
         if self.doc is None or self.window is None or not self._laid_out:
             return
-        self._resize_after = None
+        self._cancel_resize_timer()
         plot_width = self._plot_width()
         sig = self._render_signature(plot_width)
         if (

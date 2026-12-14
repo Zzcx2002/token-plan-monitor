@@ -11,7 +11,11 @@ from typing import Any
 from ..core.appearance import POPUP_BAR_HEIGHT
 from ..metered import presentation as metered_pres
 from ..metered.log_reader import LOCAL_LOG_ACCOUNT_IDS
-from ..metered.presentation import format_money, format_tokens, metered_details_view_model
+from ..metered.presentation import (
+    build_metered_proxy_url,
+    format_metered_model_row_meta,
+    metered_details_view_model,
+)
 from . import motion as motion_tk
 from .metered_views import CopyPillButton, StackedBreakdownBar
 from .tk_surfaces import pill_photo
@@ -137,8 +141,7 @@ def _render_proxy_banner(app: Any, frame: ttk.Frame, vm: Any, metered_state: Any
     ).pack(anchor="w", fill="x")
     banner_acct = _pick_proxy_banner_account(metered_state)
     if metered_state is not None and metered_state.proxy_running and banner_acct is not None:
-        acct_id = banner_acct.config.account_id
-        proxy_url = f"http://127.0.0.1:{metered_state.proxy_port}/p/{acct_id}"
+        proxy_url = build_metered_proxy_url(metered_state.proxy_port, banner_acct)
         ttk.Label(
             banner.content,
             text=proxy_url,
@@ -168,9 +171,12 @@ def _breakdown_bar_rows(model_rows: tuple[Any, ...]) -> list[Any]:
 
 
 def _format_model_cost(mrow: Any) -> str:
-    if float(mrow.cost or 0) > 0:
-        return format_money(mrow.cost, mrow.currency, precise=True)
-    return "未配置单价"
+    target = (
+        replace(mrow, has_unpriced=True)
+        if Decimal(mrow.cost or 0) <= 0 and mrow.usage.total_tokens > 0
+        else mrow
+    )
+    return format_metered_model_row_meta(target, precise=True).split(" · ", 1)[-1]
 
 
 def _render_account_breakdown(app: Any, acard: RoundedPanel, acct: Any, expanded: set[str]) -> dict[str, Any] | None:
@@ -201,7 +207,7 @@ def _render_account_breakdown(app: Any, acard: RoundedPanel, acct: Any, expanded
         m_row_f.pack(fill="x", pady=app.px(1))
         name_lbl = ttk.Label(m_row_f, text=mrow.model, style="Well.TLabel")
         name_lbl.pack(side="left")
-        m_right = f"{format_tokens(mrow.usage.total_tokens)} · {_format_model_cost(mrow)}"
+        m_right = format_metered_model_row_meta(mrow, precise=True)
         val_lbl = ttk.Label(m_row_f, text=m_right, style="WellMuted.TLabel")
         val_lbl.pack(side="right")
         row_lbls.append((name_lbl, val_lbl))
@@ -401,7 +407,7 @@ def _update_account_card(
             bd_refs["sbar"].set_rows(_breakdown_bar_rows(acct.model_rows))
             for (name_lbl, val_lbl), mrow in zip(bd_refs["rows"], acct.model_rows, strict=True):
                 name_lbl.configure(text=mrow.model)
-                val_lbl.configure(text=f"{format_tokens(mrow.usage.total_tokens)} · {_format_model_cost(mrow)}")
+                val_lbl.configure(text=format_metered_model_row_meta(mrow, precise=True))
         else:
             bd_refs["btn"].configure(text=f"▸ 按模型拆解 ({len(acct.model_rows)})")
 
@@ -444,10 +450,13 @@ def render_popup_metered_inner(app: Any, frame: ttk.Frame) -> bool:
     app.quota_frame.pack_forget()
     app.empty_frame.pack_forget()
     app.updated_label.configure(text="实时按量遥测" if vm.accounts else "尚未配置按量账号")
-    app.refresh_button.configure(
-        text="刷新中…" if is_refreshing else "立即刷新",
-        state="disabled" if is_refreshing else "normal",
-    )
+    if not vm.accounts:
+        app.refresh_button.configure(text="配置按量 API", state="normal")
+    else:
+        app.refresh_button.configure(
+            text="刷新中…" if is_refreshing else "立即刷新",
+            state="disabled" if is_refreshing else "normal",
+        )
 
     changed = sig != getattr(app, "_metered_render_sig", None) or not frame.winfo_children()
     if changed:

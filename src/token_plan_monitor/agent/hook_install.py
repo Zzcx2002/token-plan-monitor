@@ -1,9 +1,7 @@
 """Safe hook installation and configuration guides for Claude Code, Codex, and generic agents."""
 from __future__ import annotations
 
-import inspect
 import json
-import os
 import shlex
 import sys
 import time
@@ -13,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.agent_log_common import is_unsafe_path
-from ..core.atomic_io import advisory_lock
+from ..core.atomic_io import advisory_lock, external_config_lock, guard_safe_config_path
 from ..core.claude_code import (
     ClaudeConfigError,
     backup_file,
@@ -68,46 +66,22 @@ def inspect_antigravity_hooks(hooks_path: Path) -> bool:
     return isinstance(group, dict) and bool(group)
 
 
-_DARWIN_OS_ROOT_SYMLINKS = frozenset({"/var", "/tmp", "/etc"})
-
-
 def _guard_safe_config_path(path: Path) -> None:
-    abs_path = Path(os.path.abspath(path))
-    for candidate in (abs_path, *abs_path.parents):
-        if sys.platform == "darwin" and candidate.as_posix() in _DARWIN_OS_ROOT_SYMLINKS:
-            continue
-        if is_unsafe_path(candidate):
-            raise ClaudeConfigError(f"拒绝修改符号链接或不可信路径：{path}")
+    try:
+        guard_safe_config_path(path, unsafe_fn=is_unsafe_path)
+    except OSError as exc:
+        raise ClaudeConfigError(str(exc)) from exc
 
 
 @contextmanager
 def _config_lock(path: Path) -> Iterator[None]:
-    """Acquire advisory lock in ``data_directory() / 'locks'`` with fail-closed when supported."""
-    from ..core.paths import data_directory
-
-    params = inspect.signature(advisory_lock).parameters
-    kwargs: dict[str, Any] = {}
-    if "lock_dir" in params:
-        kwargs["lock_dir"] = data_directory() / "locks"
-    if "fail_closed" in params:
-        kwargs["fail_closed"] = True
-    cm = advisory_lock(path, **kwargs)
+    """Acquire shared fail-closed config lock in ``data_directory() / 'locks'``."""
     try:
-        cm.__enter__()
+        with external_config_lock(path, lock_fn=advisory_lock, unsafe_fn=is_unsafe_path):
+            yield
     except OSError as exc:
-        raise ClaudeConfigError(f"无法获取配置文件锁：{path}") from exc
-    exc_info: tuple[Any, Any, Any] = (None, None, None)
-    try:
-        yield
-    except BaseException:
-        exc_info = sys.exc_info()
-        raise
-    finally:
-        try:
-            cm.__exit__(*exc_info)
-        except OSError as exc:
-            if exc_info[0] is None:
-                raise ClaudeConfigError(f"无法释放配置文件锁：{path}") from exc
+        msg = str(exc) if "符号链接" in str(exc) else f"无法获取配置文件锁：{path}"
+        raise ClaudeConfigError(msg) from exc
 
 
 def _read_checked_document(

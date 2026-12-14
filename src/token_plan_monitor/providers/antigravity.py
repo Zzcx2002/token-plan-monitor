@@ -13,14 +13,17 @@ from __future__ import annotations
 import json
 import logging
 import ssl
+import threading
 import urllib.error
 import urllib.request
+import warnings
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
 import requests
 from requests.adapters import HTTPAdapter
+from urllib3.exceptions import InsecureRequestWarning
 
 from ..core.models import (
     AuthenticationError,
@@ -118,6 +121,9 @@ def _open_loopback_request(
     return urllib.request.build_opener(*handlers).open(req, timeout=timeout)
 
 
+_WARNINGS_LOCK = threading.Lock()
+
+
 def _call_connect_rpc_via_session(
     session: Any,
     endpoint: LocalServerEndpoint,
@@ -129,15 +135,19 @@ def _call_connect_rpc_via_session(
 ) -> tuple[int, bytes]:
     verify = False if endpoint.scheme == "https" else True
     try:
-        resp = session.post(
-            url,
-            data=body,
-            headers=headers,
-            timeout=timeout,
-            allow_redirects=False,
-            verify=verify,
-            stream=True,
-        )
+        with _WARNINGS_LOCK:
+            with warnings.catch_warnings():
+                if not verify:
+                    warnings.simplefilter("ignore", InsecureRequestWarning)
+                resp = session.post(
+                    url,
+                    data=body,
+                    headers=headers,
+                    timeout=timeout,
+                    allow_redirects=False,
+                    verify=verify,
+                    stream=True,
+                )
         try:
             status = int(getattr(resp, "status_code", 200))
             if hasattr(resp, "iter_content"):

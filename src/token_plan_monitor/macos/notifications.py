@@ -391,9 +391,13 @@ class MacNotifier:
             self._deliver_legacy(event)
 
     def _deliver_legacy(self, event: AlertEvent | AgentNotificationEvent) -> None:
+        if getattr(self, "_closed", False):
+            return
         title, body = self._event_copy(event)
 
         def deliver():
+            if getattr(self, "_closed", False):
+                return
             try:
                 center = self._legacy_center
                 if center is None:

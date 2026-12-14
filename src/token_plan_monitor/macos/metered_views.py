@@ -175,7 +175,9 @@ class StackedBreakdownBar(A.NSView):
         w = self.bounds().size.width
         h = self.bounds().size.height
         currencies = {r.currency for r in rows if r.cost > 0}
-        use_tokens = len(currencies) > 1
+        use_tokens = len(currencies) > 1 or (
+            not currencies and any(r.usage.total_tokens > 0 for r in rows)
+        )
         non_zero = [
             r for r in rows
             if (r.usage.total_tokens if use_tokens else r.cost) > 0

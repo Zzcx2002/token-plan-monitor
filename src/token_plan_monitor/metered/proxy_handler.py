@@ -16,12 +16,13 @@ import urllib3.response
 
 from ..core.models import ConfigurationError
 from .models import TokenUsageBreakdown
-from .providers import validate_resolved_host
+from .providers import _is_forbidden_host, validate_resolved_host
 from .proxy_parser import (
     ProxyAccountRoute,
     _extract_bearer_token,
     _extract_request_metadata,
     _is_allowed_loopback_host,
+    _is_anthropic_protocol,
     _maybe_inject_stream_usage,
     _ProxyHttpError,
     _read_chunked_body,
@@ -31,7 +32,11 @@ from .proxy_parser import (
     parse_proxy_route_path,
     resolve_target_url,
 )
-from .proxy_transport import pinned_dns_target
+from .proxy_transport import (
+    has_applicable_proxy,
+    pinned_dns_target,
+    resolve_safe_env_proxies,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -108,7 +113,7 @@ class _ProxyRequestHandler(http.server.BaseHTTPRequestHandler):
             resolved = self._resolve_and_authorize()
             if resolved is None:
                 return
-            route, rest_path, target_url, resolved_ips = resolved
+            route, rest_path, target_url, resolved_ips, safe_proxies = resolved
 
             body = self._read_request_body()
             if body is None:
@@ -125,12 +130,20 @@ class _ProxyRequestHandler(http.server.BaseHTTPRequestHandler):
 
             fwd_headers = self._build_upstream_headers(route, rest_path)
             self._forward_and_relay(
-                method, route, target_url, fwd_headers, body, req_model, is_stream, resolved_ips
+                method,
+                route,
+                target_url,
+                fwd_headers,
+                body,
+                req_model,
+                is_stream,
+                resolved_ips,
+                safe_proxies,
             )
         finally:
             sem.release()
 
-    def _resolve_and_authorize(self) -> tuple[ProxyAccountRoute, str, str, list[str]] | None:
+    def _resolve_and_authorize(self) -> tuple[ProxyAccountRoute, str, str, list[str], dict[str, str]] | None:
         if not _is_allowed_loopback_host(self.headers.get("Host")):
             self._send_json_error(403, "Forbidden Host header")
             return None
@@ -148,7 +161,7 @@ class _ProxyRequestHandler(http.server.BaseHTTPRequestHandler):
             self._send_json_error(404, f"Unknown or disabled metered account: {account_id}")
             return None
         try:
-            target_url = resolve_target_url(route, rest_path, query)
+            target_url = resolve_target_url(route, rest_path, query, headers=self.headers)
         except ConfigurationError as exc:
             self._send_json_error(400, exc.message)
             return None
@@ -182,19 +195,44 @@ class _ProxyRequestHandler(http.server.BaseHTTPRequestHandler):
             self._send_json_error(503, "Account API key not configured for proxy key injection")
             return None
 
+        respect_env = bool(getattr(self.proxy_owner, "respect_env_proxy", True))
+        listen_port = getattr(self.proxy_owner, "port", None)
+        safe_proxies = resolve_safe_env_proxies(
+            target_url,
+            listen_port=listen_port,
+            respect_env_proxy=respect_env,
+        )
+        use_env_proxy = has_applicable_proxy(target_url, safe_proxies)
+
         resolved_ips: list[str] = []
+        target_host = urlsplit(target_url).hostname or ""
         if self.proxy_owner._dns_resolver is not None or not self.proxy_owner._uses_custom_session:
             try:
-                resolved_ips = validate_resolved_host(
-                    urlsplit(target_url).hostname or "",
-                    resolver=self.proxy_owner._dns_resolver,
-                    respect_env_proxy=False,
-                )
+                if use_env_proxy and self.proxy_owner._dns_resolver is None:
+                    if _is_forbidden_host(target_host):
+                        raise ConfigurationError("上游域名解析指向本机或内网地址")
+                    resolved_ips = []
+                else:
+                    dns_cache = getattr(self.proxy_owner, "_dns_cache", None)
+                    cached_ips = dns_cache.get(target_host) if dns_cache is not None else None
+                    if cached_ips is not None:
+                        if _is_forbidden_host(target_host) or any(_is_forbidden_host(ip) for ip in cached_ips):
+                            dns_cache.invalidate(target_host)
+                            raise ConfigurationError("上游域名解析指向本机或内网地址")
+                        resolved_ips = cached_ips
+                    else:
+                        resolved_ips = validate_resolved_host(
+                            target_host,
+                            resolver=self.proxy_owner._dns_resolver,
+                            respect_env_proxy=False,
+                        )
+                        if dns_cache is not None and resolved_ips:
+                            dns_cache.put(target_host, resolved_ips)
             except ConfigurationError as exc:
                 self._send_json_error(403, exc.message)
                 return None
 
-        return route, rest_path, target_url, resolved_ips
+        return route, rest_path, target_url, resolved_ips, safe_proxies
 
     def _read_request_body(self) -> bytes | None:
         transfer_encoding = (self.headers.get("Transfer-Encoding") or "").lower()
@@ -231,15 +269,7 @@ class _ProxyRequestHandler(http.server.BaseHTTPRequestHandler):
 
     @staticmethod
     def _is_anthropic_protocol(rest_path: str, headers: dict[str, str]) -> bool:
-        clean = rest_path.lstrip("/").lower()
-        if (
-            clean == "anthropic"
-            or clean.startswith("anthropic/")
-            or clean in ("v1/messages", "messages", "v1/messages/count_tokens")
-            or clean.startswith(("v1/messages/", "messages/"))
-        ):
-            return True
-        return any(k.lower() == "anthropic-version" for k in headers)
+        return _is_anthropic_protocol(rest_path, headers)
 
     def _build_upstream_headers(self, route: ProxyAccountRoute, rest_path: str) -> dict[str, str]:
         conn_nominated = {
@@ -286,8 +316,8 @@ class _ProxyRequestHandler(http.server.BaseHTTPRequestHandler):
             if getattr(raw, "_decoder", None) is None and hasattr(raw, "_init_decoder"):
                 try:
                     raw._init_decoder()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Failed to initialize response decoder: %s", exc)
             if getattr(raw, "_decoder", None) is not None:
                 return True
         supported = frozenset(
@@ -325,6 +355,7 @@ class _ProxyRequestHandler(http.server.BaseHTTPRequestHandler):
         req_model: str | None,
         is_stream: bool,
         resolved_ips: list[str] | None = None,
+        safe_proxies: dict[str, str] | None = None,
     ) -> None:
         started = time.monotonic()
         session, gen = self.proxy_owner._acquire_session()
@@ -333,17 +364,20 @@ class _ProxyRequestHandler(http.server.BaseHTTPRequestHandler):
         try:
             try:
                 target_host = urlsplit(target_url).hostname or ""
+                req_kwargs: dict[str, Any] = {
+                    "method": method,
+                    "url": target_url,
+                    "headers": fwd_headers,
+                    "data": body if body else None,
+                    "stream": True,
+                    "verify": True,
+                    "allow_redirects": False,
+                    "timeout": (10.0, 300.0),
+                }
+                if safe_proxies:
+                    req_kwargs["proxies"] = safe_proxies
                 with pinned_dns_target(target_host, resolved_ips or []):
-                    resp = session.request(
-                        method=method,
-                        url=target_url,
-                        headers=fwd_headers,
-                        data=body if body else None,
-                        stream=True,
-                        verify=True,
-                        allow_redirects=False,
-                        timeout=(10.0, 300.0),
-                    )
+                    resp = session.request(**req_kwargs)
             except requests.RequestException as exc:
                 reusable = False
                 self._send_json_error(502, f"Upstream connection error: {type(exc).__name__}")
@@ -435,6 +469,9 @@ class _ProxyRequestHandler(http.server.BaseHTTPRequestHandler):
                     except OSError:
                         client_aborted = True
 
+            aborted = client_aborted or upstream_error
+            if aborted:
+                self.proxy_owner._inc_diag("aborted_stream")
             if client_aborted and not (sse_acc is not None and sse_acc.has_usage):
                 return
 
@@ -442,7 +479,7 @@ class _ProxyRequestHandler(http.server.BaseHTTPRequestHandler):
             final_model = req_model
             usage: TokenUsageBreakdown | None = None
             if sse_acc is not None:
-                final_model, usage = sse_acc.finish()
+                final_model, usage = sse_acc.finish(aborted=aborted)
             elif non_stream_buf and not non_stream_overflow:
                 try:
                     parsed_resp = json.loads(non_stream_buf.decode("utf-8"))
@@ -470,6 +507,7 @@ class _ProxyRequestHandler(http.server.BaseHTTPRequestHandler):
                 and not bodyless
                 and not unstripped_compressed
                 and not client_aborted
+                and not upstream_error
             ):
                 self.proxy_owner._inc_diag("parse_miss")
         except OSError:

@@ -57,6 +57,7 @@ class MeteredSettingsFormInput:
     selected_id: str | None
     has_entered_secret: bool
     reuse_checked: bool
+    proxy_respect_env_proxy: bool | None = None
 
 
 def validate_metered_account_form(
@@ -266,12 +267,18 @@ def save_metered_settings_form(
                 accounts.append(pending_acct)
         saved_id = pending_acct.account_id
 
+    respect_env_proxy = (
+        bool(form.proxy_respect_env_proxy)
+        if form.proxy_respect_env_proxy is not None
+        else prefs.proxy_respect_env_proxy
+    )
     next_prefs = MeteredPreferences(
         accounts=tuple(accounts),
         proxy=proxy_cfg,
         log_reader=log_cfg,
         fx=fx_cfg,
         alert_enabled=bool(form.alert_enabled),
+        proxy_respect_env_proxy=respect_env_proxy,
     )
 
     # Persist preferences first; if keyring write fails, roll back preferences when

@@ -76,23 +76,23 @@ class AgentDetailsController(UiController):
         )
 
     def stop_details_agent_animations(self):
-        for ind in getattr(self, "_details_agent_indicators", ()):
+        for ind in getattr(self._ui, "_details_agent_indicators", ()):
             ind.set_phase("none", visible=False)
-        if hasattr(self, "_details_agent_indicators"):
-            self._details_agent_indicators.clear()
-        if hasattr(self, "_details_agent_meta_bindings"):
-            self._details_agent_meta_bindings.clear()
-        if hasattr(self, "_details_agent_waiting_labels"):
-            self._details_agent_waiting_labels.clear()
+        if hasattr(self._ui, "_details_agent_indicators"):
+            self._ui._details_agent_indicators.clear()
+        if hasattr(self._ui, "_details_agent_meta_bindings"):
+            self._ui._details_agent_meta_bindings.clear()
+        if hasattr(self._ui, "_details_agent_waiting_labels"):
+            self._ui._details_agent_waiting_labels.clear()
 
     def refresh_agent_details_clock(self, now=None) -> None:
-        details = getattr(self, "details", None)
+        details = getattr(self._ui, "details", None)
         if details is None or not details.isVisible():
             return
-        bindings = getattr(self, "_details_agent_meta_bindings", None)
+        bindings = getattr(self._ui, "_details_agent_meta_bindings", None)
         if not bindings:
             return
-        waiting_ids = getattr(self, "_details_agent_waiting_labels", ())
+        waiting_ids = getattr(self._ui, "_details_agent_waiting_labels", ())
         for meta_lbl, session in bindings:
             if session.phase not in ("running", "waiting_approval"):
                 continue
@@ -106,12 +106,12 @@ class AgentDetailsController(UiController):
                 meta_lbl.setStringValue_(text)
 
     def _render_details_agents_section(self, content, y, content_width, width, *, visible=None):
-        is_visible = self.details.isVisible() if visible is None else bool(visible)
-        snapshot = getattr(self, "agent_snapshot", None)
-        if not hasattr(self, "_details_agent_indicators"):
-            self._details_agent_indicators = []
-        self._details_agent_meta_bindings = []
-        self._details_agent_waiting_labels = set()
+        is_visible = self._ui.details.isVisible() if visible is None else bool(visible)
+        snapshot = getattr(self._ui, "agent_snapshot", None)
+        if not hasattr(self._ui, "_details_agent_indicators"):
+            self._ui._details_agent_indicators = []
+        self._ui._details_agent_meta_bindings = []
+        self._ui._details_agent_waiting_labels = set()
         x = T.PAGE_INSET + T.GUTTER
         start_y = y
         y += T.GUTTER
@@ -124,24 +124,24 @@ class AgentDetailsController(UiController):
         pill.setFrameOrigin_(F.NSMakePoint(pill_x, y))
         content.addSubview_(pill)
         pill.set_pulsing(pill_role in ("info", "subagent", "warning") and is_visible)
-        if not hasattr(self, "_details_document_pills"):
-            self._details_document_pills = []
-        self._details_document_pills.append(pill)
+        if not hasattr(self._ui, "_details_document_pills"):
+            self._ui._details_document_pills = []
+        self._ui._details_document_pills.append(pill)
 
         config_btn = button(
             content, "配置…", x + width - 64, y - 2, 64,
-            self.actions, "open-agents-settings", bezel="recessed", height=24,
+            self._ui.actions, "open-agents-settings", bezel="recessed", height=24,
         )
         config_btn.setFont_(T.sized_font(11.5, "medium"))
         config_btn.setAccessibilityLabel_("配置 Agent 运行提示")
         y += max(24, header_lbl.frame().size.height) + 6
 
         groups = group_agent_sessions(snapshot, include_idle=True)
-        collapsed_groups = getattr(self, "collapsed_agent_groups", set())
-        just_toggled = getattr(self, "_just_toggled_agent_group", None)
-        if hasattr(self, "_just_toggled_agent_group"):
-            self._just_toggled_agent_group = None
-        is_live_details = bool(is_visible and getattr(self, "_live_ui", False))
+        collapsed_groups = getattr(self._ui, "collapsed_agent_groups", set())
+        just_toggled = getattr(self._ui, "_just_toggled_agent_group", None)
+        if hasattr(self._ui, "_just_toggled_agent_group"):
+            self._ui._just_toggled_agent_group = None
+        is_live_details = bool(is_visible and getattr(self._ui, "_live_ui", False))
 
         if not groups:
             y += label(
@@ -195,7 +195,7 @@ class AgentDetailsController(UiController):
         ind = PhaseIndicatorView.alloc().initWithFrame_(rect(x, y + 3, 14, 14))
         ind.set_phase(sub.phase, visible=visible, animate=False, is_subagent=True)
         content.addSubview_(ind)
-        self._details_agent_indicators.append(ind)
+        self._ui._details_agent_indicators.append(ind)
 
         name_lbl = text_label(content, group.parent_title(), x + 20, y + 1, 96, role="body", bold=True)
         name_lbl.setMaximumNumberOfLines_(1)
@@ -218,7 +218,7 @@ class AgentDetailsController(UiController):
             content, format_session_meta(sub, include_source=True),
             meta_x, y + 2, x + width - meta_x, _phase_color(sub.phase),
         )
-        self._details_agent_meta_bindings.append((meta_lbl, sub))
+        self._ui._details_agent_meta_bindings.append((meta_lbl, sub))
         return y + max(22, meta_lbl.frame().size.height) + 6
 
     def _render_agent_parent_row(
@@ -241,7 +241,7 @@ class AgentDetailsController(UiController):
             is_subagent=promoted_collapsed,
         )
         content.addSubview_(ind)
-        self._details_agent_indicators.append(ind)
+        self._ui._details_agent_indicators.append(ind)
 
         name_lbl = text_label(content, group.parent_title(), x + 20, y + 1, 128, role="body", bold=True)
         name_lbl.setMaximumNumberOfLines_(1)
@@ -256,7 +256,7 @@ class AgentDetailsController(UiController):
             bw = sub_badge.set_count(
                 len(group.subagents),
                 animate=False,
-                on_click=lambda gk=group.group_key: self.toggle_agent_group_collapse(gk),
+                on_click=lambda gk=group.group_key: self._ui.toggle_agent_group_collapse(gk),
                 collapsible=True,
                 expanded=is_expanded,
                 warning=any(s.phase == "waiting_approval" for s in group.subagents),
@@ -274,9 +274,9 @@ class AgentDetailsController(UiController):
             content, format_session_meta(session, include_source=True, waiting_for_subagents=group.parent_waiting_subagents),
             meta_start_x, y + 2, x + width - meta_start_x, _phase_color(session.phase),
         )
-        self._details_agent_meta_bindings.append((meta_lbl, session))
+        self._ui._details_agent_meta_bindings.append((meta_lbl, session))
         if group.parent_waiting_subagents:
-            self._details_agent_waiting_labels.add(id(meta_lbl))
+            self._ui._details_agent_waiting_labels.add(id(meta_lbl))
         return y + max(22, meta_lbl.frame().size.height) + 4
 
     def _render_agent_sub_rows(
@@ -305,7 +305,7 @@ class AgentDetailsController(UiController):
             sub_ind = PhaseIndicatorView.alloc().initWithFrame_(rect(6.0, 5.0, 12.0, 12.0))
             sub_ind.set_phase(sub.phase, visible=visible, animate=False, is_subagent=True)
             row_bg.addSubview_(sub_ind)
-            self._details_agent_indicators.append(sub_ind)
+            self._ui._details_agent_indicators.append(sub_ind)
 
             role_badge = SubagentBadgeView.alloc().initWithFrame_(rect(22.0, 2.5, 84.0, 17.0))
             rw = role_badge.set_role(
@@ -321,7 +321,7 @@ class AgentDetailsController(UiController):
                 row_bg, format_session_meta(sub, include_source=True),
                 sub_mx, 3.0, row_bg.frame().size.width - sub_mx - 8.0, _phase_color(sub.phase),
             )
-            self._details_agent_meta_bindings.append((meta_lbl, sub))
+            self._ui._details_agent_meta_bindings.append((meta_lbl, sub))
             sub_y += row_h
 
         if len(group.subagents) > 6:

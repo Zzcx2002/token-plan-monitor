@@ -34,6 +34,7 @@ setup(
             "token_plan_monitor.agent",
             "token_plan_monitor.metered",
             "token_plan_monitor.macos",
+            "PIL",
             "requests",
             "certifi",
             "keyring",

@@ -47,6 +47,12 @@ _CANDIDATE_WIN_EXES: frozenset[str] = frozenset(
     {name for entry in AGENT_CATALOG_BY_ID.values() for name in entry.process_names}
     | set(_INTERPRETER_NAMES)
 )
+_CANDIDATE_CMDLINE_MARKERS: frozenset[str] = frozenset(
+    token.lower()
+    for entry in AGENT_CATALOG_BY_ID.values()
+    for token in (*entry.process_names, *entry.arg_markers)
+    if token
+)
 
 
 def candidate_exes_for(prefs: AgentPreferences | None = None) -> frozenset[str]:
@@ -65,18 +71,40 @@ def candidate_exes_for(prefs: AgentPreferences | None = None) -> frozenset[str]:
     return _CANDIDATE_WIN_EXES | frozenset(extra) if extra else _CANDIDATE_WIN_EXES
 
 
+def candidate_markers_for(prefs: AgentPreferences | None = None) -> frozenset[str]:
+    """Return lowercase command-line markers including user custom agent patterns."""
+    if prefs is None or not prefs.custom_agents:
+        return _CANDIDATE_CMDLINE_MARKERS
+    extra = {
+        spec.pattern.strip().lower()
+        for spec in prefs.custom_agents
+        if (spec.pattern or "").strip()
+    }
+    return _CANDIDATE_CMDLINE_MARKERS | frozenset(extra) if extra else _CANDIDATE_CMDLINE_MARKERS
+
+
 def sample_processes_windows(
     candidate_exes: frozenset[str] | None = None,
+    *,
+    cmdline_markers: frozenset[str] | None = None,
 ) -> list[ProcessSample] | None:
-    return _raw_sample_processes_windows(candidate_exes=candidate_exes or _CANDIDATE_WIN_EXES)
+    return _raw_sample_processes_windows(
+        candidate_exes=candidate_exes or _CANDIDATE_WIN_EXES,
+        cmdline_markers=cmdline_markers if cmdline_markers is not None else _CANDIDATE_CMDLINE_MARKERS,
+    )
 
 
 def sample_processes(
     platform: str | None = None,
     *,
     candidate_exes: frozenset[str] | None = None,
+    cmdline_markers: frozenset[str] | None = None,
 ) -> list[ProcessSample] | None:
-    return _raw_sample_processes(platform, candidate_exes=candidate_exes or _CANDIDATE_WIN_EXES)
+    return _raw_sample_processes(
+        platform,
+        candidate_exes=candidate_exes or _CANDIDATE_WIN_EXES,
+        cmdline_markers=cmdline_markers if cmdline_markers is not None else _CANDIDATE_CMDLINE_MARKERS,
+    )
 _IGNORED_BINARIES = frozenset((
     "rg", "grep", "egrep", "fgrep", "ps", "top", "htop", "pgrep", "pkill",
     "git", "vim", "nvim", "vi", "nano", "less", "more", "cat", "tail", "head",
@@ -179,6 +207,42 @@ def _is_language_server(exe: str) -> bool:
     return exe == "language_server" or exe.startswith("language_server_")
 
 
+_CURSOR_EXCLUDED_TYPES = (
+    "--type=gpu-process",
+    "--type=renderer",
+    "--type=crashpad-handler",
+    "--type=zygote",
+    "--type=ppapi",
+    "--type=broker",
+)
+_CURSOR_WORKER_MARKERS = (
+    "--type=extensionhost",
+    "--type=extension-host",
+    "extensionhost",
+    "extension-host",
+    "ai-worker",
+    "cursor-agent",
+    "node.mojom.nodeservice",
+)
+
+
+def _is_cursor_worker(exe: str, args_lower: str) -> bool:
+    """Match Cursor extension-host / AI worker child processes, excluding GPU/renderer/crashpad."""
+    if "crashpad" in exe or "shipit" in exe or "gpu" in exe or "renderer" in exe:
+        return False
+    if any(excluded in args_lower for excluded in _CURSOR_EXCLUDED_TYPES):
+        return False
+    if "helper" in exe:
+        return "cursor" in exe and "(plugin)" in exe
+    if exe == "cursor":
+        if "--type=" not in args_lower:
+            return False
+        return any(marker in args_lower for marker in _CURSOR_WORKER_MARKERS)
+    if exe in _INTERPRETER_NAMES:
+        return "cursor" in args_lower and any(marker in args_lower for marker in _CURSOR_WORKER_MARKERS)
+    return False
+
+
 def _is_explicit_subagent_cli(agent_id: str, args_lower: str) -> bool:
     tokens = args_lower.split()
     if not tokens:
@@ -209,6 +273,8 @@ def _match_entry(
     args_lower: str,
     entry: AgentCatalogEntry,
 ) -> bool:
+    if entry.agent_id == "cursor" and _is_cursor_worker(exe, args_lower):
+        return True
     if "helper" in exe or "crashpad" in exe or "shipit" in exe:
         return False
     if entry.agent_id == "antigravity" and _is_language_server(exe):
@@ -257,7 +323,10 @@ def match_process(
         if _match_entry(sample, exe, args_lower, entry):
             threshold = (
                 4.0
-                if entry.agent_id == "antigravity" and _is_language_server(exe)
+                if (
+                    (entry.agent_id == "antigravity" and _is_language_server(exe))
+                    or (entry.agent_id == "cursor" and _is_cursor_worker(exe, args_lower))
+                )
                 else entry.cpu_active_threshold
             )
             return entry.agent_id, entry.label, threshold, entry.is_ide_host

@@ -17,6 +17,9 @@ jobs:
         run: python -m pip install --upgrade pip && pip install -e ".[dev]"
       - name: Ruff lint
         run: ruff check src tests scripts setup_macos.py
+      - name: Mypy type check
+        continue-on-error: true
+        run: mypy
       - name: Bytecode compile check
         run: python -m compileall -q src tests scripts
       - name: Architecture guard tests
@@ -57,6 +60,9 @@ jobs:
         run: python -m pip install --upgrade pip && pip install -e ".[dev]"
       - name: Run macOS test suite
         run: pytest -q --tb=short
+      - name: Run macOS preview smoke check
+        timeout-minutes: 5
+        run: python -m tests.macos_preview --smoke-test
 
   site-changes:
     runs-on: ubuntu-latest
@@ -70,6 +76,7 @@ jobs:
           filters: |
             site:
               - 'site/**'
+              - 'src/token_plan_monitor/__init__.py'
               - '.github/workflows/ci.yml'
 
   site:

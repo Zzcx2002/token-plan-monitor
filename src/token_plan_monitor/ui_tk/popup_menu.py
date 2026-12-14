@@ -41,7 +41,7 @@ from .popup_menu_render import (
     row_colors,
 )
 from .tk_icons import menu_icon_image, to_photo
-from .tk_surfaces import cached_font_families
+from .tk_surfaces import cached_font_families, shared_font
 from .win32_display import dpi_scale, native_handle, work_area_for_point
 from .win32_effects import apply_window_effects, hide_from_taskbar, install_window_effects, set_rounded_region
 
@@ -107,12 +107,12 @@ class FloatingMenu:
         self._header, self._min_width, self._max_width = header, min_width, max_width
         self._title, self._on_close, self._scale = title, on_close, dpi_scale(root)
         numeric = _resolve_latin_font(root, font_family)
-        self._title_font = tkfont.Font(root=root, family=font_family, size=10, weight="bold")
-        self._item_font = tkfont.Font(root=root, family=font_family, size=9)
-        self._bold_font = tkfont.Font(root=root, family=font_family, size=9, weight="bold")
-        self._meta_font = tkfont.Font(root=root, family=font_family, size=8)
-        self._badge_font = tkfont.Font(root=root, family=font_family, size=8, weight="bold")
-        self._value_font = tkfont.Font(root=root, family=numeric, size=9, weight="bold")
+        self._title_font = shared_font(root, font_family, 10, "bold")
+        self._item_font = shared_font(root, font_family, 9)
+        self._bold_font = shared_font(root, font_family, 9, "bold")
+        self._meta_font = shared_font(root, font_family, 8)
+        self._badge_font = shared_font(root, font_family, 8, "bold")
+        self._value_font = shared_font(root, numeric, 9, "bold")
         self._window: tk.Toplevel | None = None
         self._canvas: tk.Canvas | None = None
         self._hwnd, self._bounds = 0, (0, 0, 0, 0)

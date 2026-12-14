@@ -209,8 +209,15 @@ def disambiguate_titles(titles: Sequence[str], hints: Sequence[str] | None = Non
             out.append(title)
             continue
         dup_idx[title] += 1
-        cand = f"{title} ({h})" if (h and hint_counts[(title, h)] == 1) else f"{title} #{dup_idx[title]}"
-        n = dup_idx[title]
+        if h and hint_counts[(title, h)] == 1:
+            cand = f"{title} ({h})"
+        elif h or hints is not None:
+            cand = f"{title} #{dup_idx[title]}"
+        elif dup_idx[title] == 1:
+            cand = title
+        else:
+            cand = f"{title} #{dup_idx[title]}"
+        n = max(2, dup_idx[title])
         while cand in used:
             cand, n = f"{title} #{n}", n + 1
         used.add(cand)
@@ -237,6 +244,27 @@ def resolved_plan_status(state: MonitorViewState, display: Any = None) -> tuple[
         if role == "warning" and any(row.risk for row in display.readings):
             return "额度偏低", "warning"
     return display.status, role
+
+
+_AGGREGATE_STATUS_MAP: dict[str, tuple[str, str]] = {
+    "error": ("部分异常", "error"),
+    "warning": ("需关注", "warning"),
+    "ok": ("数据正常", "ok"),
+}
+
+
+def plan_aggregate_status_meta(
+    multi_state: MultiPlanViewState | None,
+    *,
+    now: datetime | None = None,
+) -> tuple[str, str]:
+    """Return ``(pill_text, pill_tone)`` summarizing a multi-plan state."""
+    if multi_state is None:
+        return "未配置", "muted"
+    if multi_state.is_refreshing:
+        return "正在刷新", "info"
+    agg_tone = aggregate_tray_tone(multi_state, now=now)
+    return _AGGREGATE_STATUS_MAP.get(agg_tone, ("未配置", "muted"))
 
 
 def plan_overview_header_meta(

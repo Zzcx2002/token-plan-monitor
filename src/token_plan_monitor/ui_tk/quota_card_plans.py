@@ -111,26 +111,39 @@ def draw_agent_strip(
             break
 
         dot_c, bg_c = _chip_colors(chip, c)
-        pill_img = pill_photo(
-            max(20, round(pill_w)), pill_h, fill=bg_c, outline=None, background=None, master=card,
+        pw = max(20, round(pill_w))
+        pill_img = card.cached_photo(
+            "pill", pw, pill_h, bg_c,
+            lambda pw=pw, bg_c=bg_c: pill_photo(pw, pill_h, fill=bg_c, outline=None, background=None, master=card),
         )
         card._pill_images.append(pill_img)
         card.create_image(x, cy - pill_h / 2.0, image=pill_img, anchor="nw")
 
         if chip.phase in ("waiting_approval", "completed"):
             ind_sz = max(9, round(10 * s))
-            ind_img = ImageTk.PhotoImage(phase_icon_image(chip.phase, ind_sz, dot_c), master=card)
+            ind_img = card.cached_photo(
+                "phase-icon", ind_sz, ind_sz, (chip.phase, dot_c),
+                lambda phase=chip.phase, ind_sz=ind_sz, dot_c=dot_c: ImageTk.PhotoImage(
+                    phase_icon_image(phase, ind_sz, dot_c), master=card
+                ),
+            )
             card._pill_images.append(ind_img)
             card.create_image(x + 9 * s, cy, image=ind_img, anchor="center")
         else:
-            dot_img = ImageTk.PhotoImage(dot_image(dot_sz, dot_c), master=card)
+            dot_img = card.cached_photo(
+                "dot", dot_sz, dot_sz, dot_c,
+                lambda dot_c=dot_c: ImageTk.PhotoImage(dot_image(dot_sz, dot_c), master=card),
+            )
             card._pill_images.append(dot_img)
             card.create_image(x + 9 * s, cy, image=dot_img, anchor="center")
 
         tx = x + 16 * s
         if leading_sub:
             b_col = c["warning"] if chip.phase == "waiting_approval" else c["subagent"]
-            b_img = ImageTk.PhotoImage(subagent_branch_image(icon_sz, b_col), master=card)
+            b_img = card.cached_photo(
+                "branch", icon_sz, icon_sz, b_col,
+                lambda b_col=b_col: ImageTk.PhotoImage(subagent_branch_image(icon_sz, b_col), master=card),
+            )
             card._pill_images.append(b_img)
             card.create_image(tx + icon_sz / 2.0, cy, image=b_img, anchor="center")
             tx += icon_sz + 4 * s
@@ -140,7 +153,10 @@ def draw_agent_strip(
         if trailing_sub:
             sub_col = c["warning"] if chip.subagent_waiting_count > 0 else c["subagent"]
             bx = tx + tw + round(5 * s)
-            b_img = ImageTk.PhotoImage(subagent_branch_image(icon_sz, sub_col), master=card)
+            b_img = card.cached_photo(
+                "branch", icon_sz, icon_sz, sub_col,
+                lambda sub_col=sub_col: ImageTk.PhotoImage(subagent_branch_image(icon_sz, sub_col), master=card),
+            )
             card._pill_images.append(b_img)
             card.create_image(bx + icon_sz / 2.0, cy, image=b_img, anchor="center")
             card.create_text(
@@ -179,7 +195,10 @@ def draw_plan_switcher_chip(
     y1 = header_y - pill_h / 2.0
 
     fill = c.get("hud_slot", c["trough"])
-    img = pill_photo(pill_w, pill_h, fill=fill, outline=c["border"], background=None, master=card)
+    img = card.cached_photo(
+        "switcher-pill", pill_w, pill_h, (fill, c["border"]),
+        lambda: pill_photo(pill_w, pill_h, fill=fill, outline=c["border"], background=None, master=card),
+    )
     card._pill_images.append(img)
     card.create_image(x1, y1, image=img, anchor="nw")
 
@@ -215,7 +234,11 @@ def _draw_stacked_row_pills(
         pw = max(round(28 * s), round(tw + 12 * s))
         ph = max(16, round(18 * s))
         px = row_right - pw
-        img = pill_photo(pw, ph, fill=c.get(f"status_{key}_tint", c["trough"]), background=None, master=card)
+        tint = c.get(f"status_{key}_tint", c["trough"])
+        img = card.cached_photo(
+            "pill", pw, ph, tint,
+            lambda: pill_photo(pw, ph, fill=tint, background=None, master=card),
+        )
         card._pill_images.append(img)
         card.create_image(px, cy - ph / 2.0, image=img, anchor="nw")
         card.create_text(px + pw / 2.0, cy, text=pill_text, font=font, fill=c.get(f"status_{key}_text", c["muted"]), anchor="center")
@@ -241,18 +264,32 @@ def _draw_stacked_row_pills(
             tint, fg = c.get("status_warning_tint", c["warning_surface"]), c.get("status_warning_text", c["warning"])
         else:
             tint, fg = mix_color(c["card"], c.get("well_inset", c["surface"]), 0.35), c["text"]
-        img = pill_photo(pw, ph, fill=tint, outline=None, background=None, radius=round(6 * s), master=card)
+        rad = round(6 * s)
+        img = card.cached_photo(
+            "stacked-pill", pw, ph, (tint, rad),
+            lambda pw=pw, tint=tint, rad=rad: pill_photo(
+                pw, ph, fill=tint, outline=None, background=None, radius=rad, master=card
+            ),
+        )
         card._pill_images.append(img)
         card.create_image(px, cy - ph / 2.0, image=img, anchor="nw")
         card.create_text(px + pw / 2.0, cy - 1.5 * s, text=label, font=font, fill=fg, anchor="center")
         mini_w = max(8, round(pw - 10 * s))
-        bar = progress_bar_image(
-            mini_w, bar_h, remaining, c["trough"], start_c, end_c,
-            threshold=None, show_ticks=False, show_tip=False,
-            depleted_trough=c.get("depleted_trough"),
-            threshold_color=headroom_threshold_color(c, remaining, threshold),
+        q_rem = round(remaining, 1)
+        depleted_trough = c.get("depleted_trough")
+        thresh_col = headroom_threshold_color(c, remaining, threshold)
+        bar_img = card.cached_photo(
+            "mini-bar", mini_w, bar_h, (q_rem, c["trough"], start_c, end_c, depleted_trough, thresh_col),
+            lambda mini_w=mini_w, q_rem=q_rem, start_c=start_c, end_c=end_c, dt=depleted_trough, tc=thresh_col: ImageTk.PhotoImage(
+                progress_bar_image(
+                    mini_w, bar_h, q_rem, c["trough"], start_c, end_c,
+                    threshold=None, show_ticks=False, show_tip=False,
+                    depleted_trough=dt,
+                    threshold_color=tc,
+                ),
+                master=card,
+            ),
         )
-        bar_img = ImageTk.PhotoImage(bar, master=card)
         card._progress_images.append(bar_img)
         card.create_image(px + 5 * s, cy + ph / 2.0 - bar_h - 1.5 * s, image=bar_img, anchor="nw")
         cursor = px - gap
@@ -286,7 +323,11 @@ def draw_stacked_plans(
     cw = max(round(30 * s), round(caption_font.measure(count_text) + 12 * s))
     ch = round(18 * s)
     cx1 = right_edge - cw
-    count_img = pill_photo(cw, ch, fill=c.get("status_info_tint", c["info_surface"]), background=None, master=card)
+    count_fill = c.get("status_info_tint", c["info_surface"])
+    count_img = card.cached_photo(
+        "pill", cw, ch, count_fill,
+        lambda: pill_photo(cw, ch, fill=count_fill, background=None, master=card),
+    )
     card._pill_images.append(count_img)
     card.create_image(cx1, header_y - ch / 2.0, image=count_img, anchor="nw")
     card.create_text(
@@ -339,7 +380,10 @@ def draw_stacked_plans(
         cy = y + row_h / 2.0
         tone_key = summary.tone if summary.tone in ("ok", "warning", "error", "info") else "muted"
         dot_col = c.get(f"status_{tone_key}_dot", c["muted"])
-        dot_img = ImageTk.PhotoImage(dot_image(dot_d, dot_col), master=card)
+        dot_img = card.cached_photo(
+            "dot", dot_d, dot_d, dot_col,
+            lambda dot_col=dot_col: ImageTk.PhotoImage(dot_image(dot_d, dot_col), master=card),
+        )
         card._pill_images.append(dot_img)
         card.create_image(x1 + 10 * s, cy, image=dot_img, anchor="center")
 
@@ -374,11 +418,17 @@ def draw_status_badge(
     pill_w = max(round(36 * s), round(8 * s + 6 * s + 5 * s + tw + 9 * s))
     pill_h = round(20 * s)
     x1, y1 = right_x - pill_w, header_y - pill_h / 2
-    img = pill_photo(pill_w, pill_h, fill=tint, background=None, master=card)
+    img = card.cached_photo(
+        "pill", pill_w, pill_h, tint,
+        lambda: pill_photo(pill_w, pill_h, fill=tint, background=None, master=card),
+    )
     card._pill_images.append(img)
     card.create_image(x1, y1, image=img, anchor="nw")
     d = max(5, round(6 * s))
-    dot_img = ImageTk.PhotoImage(dot_image(d, dot), master=card)
+    dot_img = card.cached_photo(
+        "dot", d, d, dot,
+        lambda: ImageTk.PhotoImage(dot_image(d, dot), master=card),
+    )
     card._pill_images.append(dot_img)
     card.create_image(x1 + 10 * s, header_y, image=dot_img, anchor="center")
     card.create_text(x1 + 17 * s, header_y, text=text, font=font, fill=fg, anchor="w")
@@ -393,7 +443,10 @@ def draw_mode_pill(card: Any, right_x: float, header_y: float) -> float:
     font = card.ring_caption_font if card.quota_style == "ring" else card.label_font
     pill_w, pill_h = round(74 * s), round(20 * s)
     x1, y1 = right_x - pill_w, header_y - pill_h / 2
-    trough_img = pill_photo(pill_w, pill_h, fill=c["trough"], outline=None, background=None, master=card)
+    trough_img = card.cached_photo(
+        "pill", pill_w, pill_h, c["trough"],
+        lambda: pill_photo(pill_w, pill_h, fill=c["trough"], outline=None, background=None, master=card),
+    )
     card._pill_images.append(trough_img)
     card.create_image(x1, y1, image=trough_img, anchor="nw")
     pad = round(2 * s)
@@ -402,16 +455,27 @@ def draw_mode_pill(card: Any, right_x: float, header_y: float) -> float:
     seg_w, seg_h = max(6, round(half)), max(6, pill_h - 2 * pad)
     if card._mode_pressed is not None and card._mode_pressed != card.view_mode:
         p_idx = 0 if card._mode_pressed == "plan" else 1
-        press_img = pill_photo(seg_w, seg_h, fill=mix_color(c["trough"], c["pressed"], 0.65), outline=None, background=None, master=card)
+        p_fill = mix_color(c["trough"], c["pressed"], 0.65)
+        press_img = card.cached_photo(
+            "pill", seg_w, seg_h, p_fill,
+            lambda: pill_photo(seg_w, seg_h, fill=p_fill, outline=None, background=None, master=card),
+        )
         card._pill_images.append(press_img)
         card.create_image(x1 + pad + p_idx * half, y1 + pad, image=press_img, anchor="nw")
     elif card._mode_hovered is not None and card._mode_hovered != card.view_mode:
         h_idx = 0 if card._mode_hovered == "plan" else 1
-        hov_img = pill_photo(seg_w, seg_h, fill=mix_color(c["trough"], c["hover"], 0.60), outline=None, background=None, master=card)
+        h_fill = mix_color(c["trough"], c["hover"], 0.60)
+        hov_img = card.cached_photo(
+            "pill", seg_w, seg_h, h_fill,
+            lambda: pill_photo(seg_w, seg_h, fill=h_fill, outline=None, background=None, master=card),
+        )
         card._pill_images.append(hov_img)
         card.create_image(x1 + pad + h_idx * half, y1 + pad, image=hov_img, anchor="nw")
     thumb_fill = mix_color(c["card"], c["pressed"], 0.45) if card._mode_pressed == card.view_mode else c["card"]
-    thumb_img = pill_photo(seg_w, seg_h, fill=thumb_fill, outline=None, background=None, master=card)
+    thumb_img = card.cached_photo(
+        "pill", seg_w, seg_h, thumb_fill,
+        lambda: pill_photo(seg_w, seg_h, fill=thumb_fill, outline=None, background=None, master=card),
+    )
     card._pill_images.append(thumb_img)
     card.create_image(x1 + pad + thumb_t * half, y1 + pad, image=thumb_img, anchor="nw")
     for idx, (mode, text) in enumerate((("plan", "套餐"), ("metered", "按量"))):

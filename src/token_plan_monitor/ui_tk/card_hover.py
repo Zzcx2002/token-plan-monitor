@@ -169,11 +169,26 @@ class CardHoverPreview:
         win.resizable(False, False)
         win.configure(background=surface)
         install_window_effects(win, surface, radius, glass=False)
+        win.bind("<Configure>", lambda e: self._sync_dpi_scale() if e.widget == win else None, add=True)
         canvas = tk.Canvas(win, background=surface, highlightthickness=0, borderwidth=0)
         canvas.pack(fill="both", expand=True)
-        self._win, self._canvas = win, canvas
-        self._surface = self._surface_key = None
+        self._win, self._canvas, self._surface, self._surface_key = win, canvas, None, None
         return win, canvas
+
+    def _sync_dpi_scale(self) -> bool:
+        win = self.window
+        new_scale = dpi_scale(win if win is not None else self.root)
+        if abs(new_scale - self.scale) < 1e-3:
+            return False
+        self.scale = new_scale
+        self._surface = self._surface_key = self._rendered_sig = None
+        if self.visible and self._last_payload is not None and win is not None and self._canvas is not None:
+            w, h = self._render(self._canvas, self._last_payload)
+            x, y = compute_hover_geometry(self._last_payload.anchor_rect, (w, h), self._last_payload.work_area)
+            win.geometry(f"{w}x{h}+{x}+{y}")
+            win.update_idletasks()
+            set_rounded_region(win, round(HOVER_CARD_RADIUS * new_scale), width=w, height=h)
+        return True
 
     def _show_payload(self, payload: _RenderPayload) -> None:
         if self._closed:
@@ -185,6 +200,7 @@ class CardHoverPreview:
         try:
             was_visible = self.visible
             win, canvas = self._ensure_window()
+            self._sync_dpi_scale()
             w, h = self._render(canvas, payload)
             self._rendered_sig = sig
             x, y = compute_hover_geometry(payload.anchor_rect, (w, h), payload.work_area)
@@ -662,25 +678,18 @@ def build_menu_summary_header(
             if overflow > 0:
                 parts.append(f"+{overflow}")
             agent_line = " · ".join(parts)
-            if lead.phase == "waiting_approval":
-                agent_tone = "warning"
-            elif (lead.is_subagent or lead.lead_is_subagent) and lead.phase == "running":
-                agent_tone = "subagent"
-            else:
-                agent_tone = lead.tone_role
+            agent_tone = (
+                "warning" if lead.phase == "waiting_approval"
+                else "subagent" if (lead.is_subagent or lead.lead_is_subagent) and lead.phase == "running"
+                else lead.tone_role
+            )
     status, status_tone = _resolved_plan_status(state, display)
     updated_text = display.updated
     if multi_state is not None and multi_state.has_multiple:
         tag = f"共 {len(multi_state.items)} 个套餐"
         updated_text = f"{tag} · {updated_text}" if updated_text else tag
     return MenuSummaryHeader(
-        title=card_title(state),
-        status=status,
-        status_tone=status_tone,
-        quotas=quotas,
-        metered_line=metered_line,
-        agent_line=agent_line,
-        agent_tone=agent_tone,
-        updated=updated_text,
-        on_click=on_click,
+        title=card_title(state), status=status, status_tone=status_tone,
+        quotas=quotas, metered_line=metered_line, agent_line=agent_line,
+        agent_tone=agent_tone, updated=updated_text, on_click=on_click,
     )

@@ -18,13 +18,13 @@
 版本号以 `src/token_plan_monitor/__init__.py` 中的 `__version__` 为唯一真源（`pyproject.toml`、`setup_macos.py` 与 `scripts/build_windows.py` 均从此派生）。
 
 - 顶层入口（`src/token_plan_monitor/`）：`__init__.py`、`__main__.py`（CLI 与双端入口）、`runtime.py`（`AppRuntime` 统一持有 `UsageMonitor`、`AgentActivityMonitor`、`MeteredMonitor`、`ClaudeHookupState` 与共享视图模式状态）。
-- `src/token_plan_monitor/core/`：数据契约与共享基础设施，包含 `models.py`、`paths.py`、`atomic_io.py`、`process_utils.py`、`agent_log_common.py`、`instance.py`、`assets.py`、`appearance.py`、`alerts.py`、`history.py`、`history_chart.py`、`trends.py`、`presentation.py`、`claude_code.py`、`claude_controller.py`、`model_catalog.py`、`settings_rules.py`、`macos_keychain.py`、`storage.py`、`monitor.py`。
-- `src/token_plan_monitor/providers/`：套餐服务商注册表与客户端，包含 `registry.py`（`__init__.py` 重导出）、`signing_common.py`、`volcengine_signer.py`、`aliyun_signer.py`、`volcengine.py`、`bailian.py`、`antigravity.py`、`antigravity_discovery.py`、`antigravity_parser.py`。
-- `src/token_plan_monitor/agent/`：本机 AI Agent 监控与 Hook 子系统（`models.py`、`activity.py`、`detector.py`、`hooks.py`、`hook_cli.py`、`hook_install.py`、`log_parsers.py`、`log_watcher.py`、`monitor.py`、`presentation.py`）。
-- `src/token_plan_monitor/metered/`：按量 API 监控、本地代理、对账与计费规则（`types.py`、`models.py`、`providers.py`、`pricing.py`、`alerts.py`、`chart.py`、`presentation.py`、`reconciler.py`、`storage.py`、`log_reader.py`、`proxy_parser.py`、`proxy.py`、`state_builder.py`、`monitor.py`、`settings_rules.py` 及 `clients/`）。
+- `src/token_plan_monitor/core/`：数据契约与共享基础设施，包含 `models.py`、`paths.py`、`atomic_io.py`、`process_utils.py`、`agent_log_common.py`、`instance.py`、`assets.py`、`appearance.py`、`alerts.py`、`history.py`、`history_chart.py`、`trends.py`、`presentation.py`、`export.py`、`island_snap.py`、`controller_base.py`、`claude_code.py`、`claude_controller.py`、`model_catalog.py`、`provider_constants.py`、`plan_profiles.py`、`plan_account_sync.py`、`plan_poll_runner.py`、`plan_monitor_helper.py`、`plan_partial_helper.py`、`plan_presentation.py`、`settings_rules.py`、`macos_keychain.py`、`storage.py`、`storage_history.py`、`monitor.py`。
+- `src/token_plan_monitor/providers/`：套餐服务商注册表与客户端，包含 `registry.py`（`__init__.py` 重导出）、`http_common.py`、`signing_common.py`、`volcengine_signer.py`、`aliyun_signer.py`、`volcengine.py`、`bailian.py`、`antigravity.py`、`antigravity_discovery.py`、`antigravity_parser.py`。
+- `src/token_plan_monitor/agent/`：本机 AI Agent 监控与 Hook 子系统（`models.py`、`activity.py`、`detector.py`、`grouping.py`、`hooks.py`、`hook_cli.py`、`hook_install.py`、`log_parsers.py`、`log_scanner.py`、`log_watcher.py`、`monitor.py`、`notifications.py`、`presentation.py`）。
+- `src/token_plan_monitor/metered/`：按量 API 监控、本地代理、对账与计费规则（`types.py`、`models.py`、`providers.py`、`pricing.py`、`alerts.py`、`chart.py`、`presentation.py`、`reconciler.py`、`storage.py`、`log_reader.py`、`proxy_parser.py`、`proxy_handler.py`、`proxy_transport.py`、`proxy.py`、`state_builder.py`、`monitor.py`、`settings_rules.py` 及 `clients/`）。
 - `src/token_plan_monitor/ui_tk/`：Windows Tk 壳（`ui.py` 与组合控制器 `ui_theme.py` / `ui_popup.py` / `ui_claude.py` / `ui_tray.py`，以及 `desktop_widget.py`、`agent_island.py`、`history_view.py`、`settings_view.py`、`win32_display.py`、`win32_effects.py`、`tk_*.py`）。
-- `src/token_plan_monitor/macos/`：macOS AppKit 壳（`ui.py`、`actions.py` 与组合控制器 `card_window.py`、`details_window.py`、`history_window.py`、`settings_window.py`、`agent_island.py` 等）。离线预览套件位于 `tests/macos_preview/`。
-- CI 与架构守卫：`.github/workflows/ci.yml` 运行 `ruff check src tests scripts setup_macos.py`、`compileall`、`tests/test_architecture.py`、Windows/macOS 全量 `pytest`（Python 3.12 & 3.13）以及路径过滤的 `site` 构建与 Playwright 测试（`ruff` 配置见 `pyproject.toml`）。
+- `src/token_plan_monitor/macos/`：macOS AppKit 壳（`ui.py`、`actions.py`、`controller_base.py` 与组合控制器 `card_window.py` / `card_layout.py` / `card_plans.py` / `card_metered.py`、`details_window.py` / `details_plans.py` / `details_metered.py` / `details_quota.py`、`history_window.py` / `history_metered.py`、`settings_window.py` / `settings_account_page.py` / `metered_settings*.py` / `agent_settings.py` / `claude_settings.py`、`agent_island*.py` / `agent_details.py` / `agent_widgets.py` 等）。离线预览套件位于 `tests/macos_preview/`。
+- CI 与架构守卫：`.github/workflows/ci.yml` 运行 `ruff check src tests scripts setup_macos.py`、`mypy`、`compileall`、`tests/test_architecture.py`、Windows/macOS 全量 `pytest`（Python 3.11 / 3.12 / 3.13）以及路径过滤的 `site` 构建与 Playwright 测试（`ruff` 与 `mypy` 配置见 `pyproject.toml`）。
 - 数据目录：macOS 用 `~/Library/Application Support/TokenPlanMonitor/` 与 `~/Library/Logs/TokenPlanMonitor/`；Windows 源码运行用项目内 `data/` 和 `logs/`，PyInstaller 便携版改用 **exe 旁边的 `data/` 和 `logs/`**（`core/paths.py` 的 `is_frozen()` 分支，两者都在 `.gitignore` 里）。
 - `artifacts/`、`build/`、`dist/` 同样被忽略，都是可随时重生的输出目录。
 
@@ -80,7 +80,7 @@ open dist/TokenPlanMonitor.app
 
 ## macOS：通知链路交互验证
 
-通知授权/投递/点击/拒绝降级无法离线断言，使用编排脚本对着**已构建的 bundle** 运行（通过 `open -W` 经 LaunchServices 拉起，裸 venv 无 bundle proxy 会报 unavailable）：
+通知授权/投递/点击/拒绝降级无法离线断言，使用编排脚本对着**已构建的 bundle** 运行（通过 `open -n -W` 经 LaunchServices 拉起，裸 venv 无 bundle proxy 会报 unavailable）：
 
 ```sh
 .venv/bin/python scripts/verify_macos_notifications.py
@@ -88,7 +88,7 @@ open dist/TokenPlanMonitor.app
 
 首跑按提示点「允许」再点通知横幅（exit 0 = 点击回环成立）；到系统设置→通知里拒绝后重跑，验证 legacy 降级横幅与点击（同样 exit 0）。exit 2 = 没收到点击，exit 1 = 环境不是 bundle。
 
-呈现层三个已取证的坑：同 identifier 重投被 UNC 当静默更新（故每次投递唯一标识）；专注/勿扰吞默认级通知（故 low_quota 设 timeSensitive）；覆盖安装版后授权身份漂移需 `lsregister -f` + 重拨开关。探针本身必须 `open -W` 启动并 `finishLaunching()`；PyObjC block 不接受 builtin method（如 `list.append`），bound method 可以。
+呈现层三个已取证的坑：同 identifier 重投被 UNC 当静默更新（故每次投递唯一标识）；专注/勿扰吞默认级通知（故 low_quota 设 timeSensitive）；覆盖安装版后授权身份漂移需 `lsregister -f` + 重拨开关。探针本身必须 `open -n -W` 启动并 `finishLaunching()`；PyObjC block 不接受 builtin method（如 `list.append`），bound method 可以。
 
 ## README 截图的再生成
 

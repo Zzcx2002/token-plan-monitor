@@ -4,8 +4,12 @@ from __future__ import annotations
 import AppKit as A
 import Foundation as F
 
-from ..metered.log_reader import LOCAL_LOG_ACCOUNT_IDS
-from ..metered.presentation import format_money, format_tokens, metered_details_view_model
+from ..metered.presentation import (
+    build_metered_proxy_url,
+    format_metered_model_row_meta,
+    metered_details_view_model,
+    select_primary_proxy_account,
+)
 from . import motion as M
 from . import theme as T
 from .agent_widgets import measure_label_size
@@ -52,16 +56,8 @@ def render_metered_details_document(
     banner_color = SECONDARY if vm.proxy_tone == "neutral" else T.tone(vm.proxy_tone)
     copy_right = T.PAGE_INSET + card_w - 8
     if ctrl.metered_state.proxy_running and ctrl.metered_state.proxy_port:
-        proxy_acct = next(
-            (
-                a
-                for a in ctrl.metered_state.accounts
-                if a.config.enabled and a.config.account_id not in LOCAL_LOG_ACCOUNT_IDS
-            ),
-            None,
-        )
-        acct_id = proxy_acct.config.account_id if proxy_acct is not None else "default"
-        proxy_url = f"http://127.0.0.1:{ctrl.metered_state.proxy_port}/p/{acct_id}"
+        proxy_acct = select_primary_proxy_account(ctrl.metered_state.accounts)
+        proxy_url = build_metered_proxy_url(ctrl.metered_state.proxy_port, proxy_acct)
         proxy_token = None
         if hasattr(ctrl, "metered_monitor") and ctrl.metered_monitor is not None:
             try:
@@ -217,10 +213,6 @@ def render_metered_details_document(
                 bar.set_rows(acct.model_rows)
                 box_y += 14
                 for m_row in acct.model_rows:
-                    m_cost = format_money(m_row.cost, m_row.currency, precise=True)
-                    if m_row.has_unpriced and m_row.cost == 0:
-                        m_cost = "未配置单价"
-                    m_tok = format_tokens(m_row.usage.total_tokens) if m_row.usage.total_tokens else "—"
                     row_lbl = text_label(
                         detail_box, f"{m_row.model}", 10, box_y, max(1, width - 160),
                         role="caption", color=TEXT,
@@ -228,7 +220,8 @@ def render_metered_details_document(
                     row_lbl.setMaximumNumberOfLines_(1)
                     row_lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
                     val_lbl = text_label(
-                        detail_box, f"{m_tok} · {m_cost}", max(10, width - 150), box_y, 140,
+                        detail_box, format_metered_model_row_meta(m_row, precise=True),
+                        max(10, width - 150), box_y, 140,
                         role="caption", color=SECONDARY, numeric=True,
                     )
                     val_lbl.setAlignment_(A.NSTextAlignmentRight)

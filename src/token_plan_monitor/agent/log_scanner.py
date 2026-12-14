@@ -6,11 +6,15 @@ import logging
 import os
 import re
 import threading
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from ..core.agent_log_common import is_unsafe_path, safe_walk_jsonl
+from ..core.agent_log_common import (
+    MtimeDirCache,
+    is_unsafe_path,
+)
+from ..core.agent_log_common import codex_date_prefixes as codex_date_prefixes
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +27,7 @@ _SCANNER_CACHE_LOCK = threading.Lock()
 _KNOWN_RECENT_PATHS: dict[Path, set[Path]] = {}
 _LAST_FULL_SCAN_TS: dict[Path, float] = {}
 _CLAUDE_PROJ_DIR_CACHE: dict[Path, tuple[int, float, list[Path]]] = {}
+_MTIME_DIR_CACHE = MtimeDirCache()
 _SCANNER_ERROR_COUNTS: dict[str, int] = {"os_error": 0, "json_decode_error": 0}
 _HEADER_SCALAR_RE = re.compile(
     r'"(type|timestamp|role|subtype|tool_name|name|status|sessionId|session_id|thread_id|id|agentId|cwd)"\s*:\s*"([^"\\]{0,256})"'
@@ -59,6 +64,7 @@ def clear_log_scanner_caches() -> None:
         _CLAUDE_PROJ_DIR_CACHE.clear()
         for k in _SCANNER_ERROR_COUNTS:
             _SCANNER_ERROR_COUNTS[k] = 0
+    _MTIME_DIR_CACHE.clear()
 
 
 def _decode_jsonl_bytes(chunk: bytes, *, skip_first_partial: bool) -> list[dict[str, Any]]:
@@ -265,20 +271,6 @@ def _read_raw_tail_bytes(path: Path, max_bytes: int = 65536) -> bytes:
         return b""
 
 
-def codex_date_prefixes(now_utc: datetime) -> tuple[str, ...]:
-    """Return ``YYYY/MM/DD`` prefixes for yesterday, today, and tomorrow (UTC + local)."""
-    now_local = now_utc.astimezone()
-    dates = {
-        (now_utc + timedelta(days=1)).date(),
-        now_utc.date(),
-        (now_utc - timedelta(days=1)).date(),
-        (now_local + timedelta(days=1)).date(),
-        now_local.date(),
-        (now_local - timedelta(days=1)).date(),
-    }
-    return tuple(sorted(d.strftime("%Y/%m/%d") for d in dates))
-
-
 def iter_recent_jsonl(
     root: Path,
     now_utc: datetime,
@@ -352,7 +344,7 @@ def iter_recent_jsonl(
                         seen_in_walk.add(recent_p)
                 continue
             proj_recent: list[Path] = []
-            for path, st in safe_walk_jsonl(ep):
+            for path, st in _MTIME_DIR_CACHE.walk_jsonl(ep):
                 if path.name.startswith("."):
                     continue
                 age = now_ts - (st.st_mtime_ns / 1_000_000_000.0)
@@ -365,7 +357,7 @@ def iter_recent_jsonl(
                     _CLAUDE_PROJ_DIR_CACHE.clear()
                 _CLAUDE_PROJ_DIR_CACHE[ep] = (proj_st.st_mtime_ns, now_ts, proj_recent)
     else:
-        for path, st in safe_walk_jsonl(root, allowed_date_prefixes=effective_prefixes):
+        for path, st in _MTIME_DIR_CACHE.walk_jsonl(root, allowed_date_prefixes=effective_prefixes):
             if path.name.startswith("."):
                 continue
             age = now_ts - (st.st_mtime_ns / 1_000_000_000.0)

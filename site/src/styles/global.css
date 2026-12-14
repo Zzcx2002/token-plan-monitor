@@ -198,6 +198,7 @@ html[lang="zh-CN"] .closing h2 { letter-spacing: -.015em; line-height: 1.4; }
   .button-primary:hover { background: #70b5ff; }
   .history-image-wrap { background: #23272e; border-color: rgba(255, 255, 255, .1); }
   .history-image-wrap img { border-color: rgba(255, 255, 255, .08); background: #1e2127; filter: brightness(.88) contrast(1.04); }
+  .closing { background: #1f242d; border: 1px solid rgba(255, 255, 255, .1); }
 }
 
 @media (max-width: 1000px) {

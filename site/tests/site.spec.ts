@@ -5,8 +5,10 @@ import AxeBuilder from '@axe-core/playwright';
 const release = JSON.parse(
   readFileSync(new URL('../src/data/release.json', import.meta.url), 'utf8'),
 );
-const macosAsset = release.platforms.macos.assetName;
-const windowsAsset = release.platforms.windows.assetName;
+const macosPlatform = release.platforms.macos;
+const windowsPlatform = release.platforms.windows;
+const macosAsset = macosPlatform.status === 'available' ? macosPlatform.assetName : null;
+const windowsAsset = windowsPlatform.status === 'available' ? windowsPlatform.assetName : null;
 
 const pages = [
   { path: '', lang: 'zh-CN', name: 'zh' },
@@ -21,8 +23,12 @@ for (const item of pages) {
     await expect(page.locator('html')).toHaveAttribute('lang', item.lang);
     await expect(page.locator('h1')).toBeVisible();
     await expect(page.locator('link[rel="canonical"]')).toHaveAttribute('href', new RegExp(`/token-plan-monitor/${item.path}$`));
-    await expect(page.locator('a[data-download="macos"]').first()).toHaveAttribute('href', new RegExp(`${macosAsset.replace(/\./g, '\\.')}$`));
-    await expect(page.locator('a[data-download="windows"]').first()).toHaveAttribute('href', new RegExp(`${windowsAsset.replace(/\./g, '\\.')}$`));
+    if (macosAsset) {
+      await expect(page.locator('a[data-download="macos"]').first()).toHaveAttribute('href', new RegExp(`${macosAsset.replace(/\./g, '\\.')}$`));
+    }
+    if (windowsAsset) {
+      await expect(page.locator('a[data-download="windows"]').first()).toHaveAttribute('href', new RegExp(`${windowsAsset.replace(/\./g, '\\.')}$`));
+    }
     await expect(page.locator('link[hreflang="x-default"]')).toHaveAttribute('href', 'https://zzcx2002.github.io/token-plan-monitor/');
     await page.locator('.language-link').click();
     await expect(page.locator('html')).toHaveAttribute('lang', item.lang === 'en' ? 'zh-CN' : 'en');
@@ -41,7 +47,9 @@ for (const item of pages) {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(item.path);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-    await expect(page.locator('a[data-download="macos"]').first()).toBeVisible();
+    if (macosAsset) {
+      await expect(page.locator('a[data-download="macos"]').first()).toBeVisible();
+    }
     await page.locator('.history-figure img').scrollIntoViewIfNeeded();
     await page.waitForFunction(() => { const image = document.querySelector('.history-figure img'); return image instanceof HTMLImageElement && image.complete && image.naturalWidth > 0; });
     await page.evaluate(() => window.scrollTo(0, 0));
@@ -84,9 +92,11 @@ test('mobile nav opens and closes on Escape, and launch-details toggles', async 
   await expect(mobileNav).not.toHaveAttribute('open', '');
 
   const launchDetails = page.locator('details.launch-details').first();
-  await launchDetails.locator('summary').click();
-  await expect(launchDetails).toHaveAttribute('open', '');
-  await expect(launchDetails.locator('p')).toBeVisible();
+  if (await launchDetails.count() > 0) {
+    await launchDetails.locator('summary').click();
+    await expect(launchDetails).toHaveAttribute('open', '');
+    await expect(launchDetails.locator('p')).toBeVisible();
+  }
 });
 
 for (const width of [320, 768, 1024]) {

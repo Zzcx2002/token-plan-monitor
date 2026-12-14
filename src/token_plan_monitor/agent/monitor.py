@@ -19,6 +19,7 @@ from .detector import (
     ProcessActivityTracker,
     ProcessSample,
     candidate_exes_for,
+    candidate_markers_for,
     sample_processes,
 )
 from .hooks import (
@@ -263,7 +264,10 @@ class AgentActivityMonitor:
         if need_process:
             sampled_at = self.clock()
             raw_samples = (
-                sample_processes(candidate_exes=candidate_exes_for(prefs))
+                sample_processes(
+                    candidate_exes=candidate_exes_for(prefs),
+                    cmdline_markers=candidate_markers_for(prefs),
+                )
                 if self.process_sampler is sample_processes
                 else self.process_sampler()
             )

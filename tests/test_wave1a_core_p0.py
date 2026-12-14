@@ -387,7 +387,7 @@ def test_inference_key_rejected_when_unsupported_and_delete_credentials_platform
     if sys.platform == "darwin":
         assert ring.deleted == ["plan:acct_1:credentials"]
     else:
-        assert ring.deleted == ["plan:acct_1:ak", "plan:acct_1:sk"]
+        assert ring.deleted == ["plan:acct_1:credentials", "plan:acct_1:ak", "plan:acct_1:sk"]
 
 
 def test_paths_env_var_and_dynamic_storage_dir(tmp_path, monkeypatch):

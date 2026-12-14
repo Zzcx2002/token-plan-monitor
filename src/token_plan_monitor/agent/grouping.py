@@ -11,6 +11,7 @@ from .activity import (
     AgentSession,
     agent_display_label,
 )
+from .notifications import id_matches
 
 PHASE_LABELS: dict[str, str] = {
     "waiting_approval": "等待审批",
@@ -230,9 +231,7 @@ def group_agent_sessions(
             if matched is None and len(parent_sid) >= 8:
                 for cand in mains_by_agent.get(sub.agent_id, ()):
                     cand_root = root_ids_by_main[cand.session_key]
-                    if len(cand_root) >= 8 and (
-                        cand_root.startswith(parent_sid) or parent_sid.startswith(cand_root)
-                    ):
+                    if id_matches(cand_root, parent_sid):
                         matched = cand
                         break
         if matched is not None:
@@ -431,9 +430,6 @@ def visible_hud_sessions(
             sub_pids = active_sub_parents.get(s.agent_id)
             if sub_pids:
                 root_id = _main_session_root_id(s)
-                if root_id in sub_pids or (
-                    len(root_id) >= 8
-                    and any(len(p) >= 8 and (p.startswith(root_id) or root_id.startswith(p)) for p in sub_pids)
-                ):
+                if root_id in sub_pids or any(id_matches(p, root_id) for p in sub_pids):
                     kept.append(s)
     return tuple(kept)

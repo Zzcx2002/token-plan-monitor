@@ -85,6 +85,7 @@ def create_quota_cards(app: Any, parent: ttk.Frame) -> None:
             app.px(POPUP_RING_STROKE),
             app.colors["hud_slot"],
             bg_key="hud_slot",
+            colors=app.colors,
         )
         ring_widget.pack(anchor="center", pady=(app.px(6), app.px(6)))
         ring_summary = tk.Label(

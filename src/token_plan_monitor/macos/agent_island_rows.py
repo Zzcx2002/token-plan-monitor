@@ -37,22 +37,22 @@ class AgentIslandRowsMixin:
     def _track_row_elapsed(self, lbl, prefix: str, session, *, started_at=None) -> None:
         ts = started_at if started_at is not None else session.started_at
         if session.phase in ("running", "waiting_approval") and ts is not None:
-            if not hasattr(self, "_island_row_elapsed_labels"):
-                self._island_row_elapsed_labels = []
-            self._island_row_elapsed_labels.append((lbl, prefix, ts))
+            if not hasattr(self._ui, "_island_row_elapsed_labels"):
+                self._ui._island_row_elapsed_labels = []
+            self._ui._island_row_elapsed_labels.append((lbl, prefix, ts))
 
     def _render_island_parent_row(self, ry: float, row_w: float, grp, session, *, visible: bool) -> float:
         phase_text, right_lbl_text, fg = self._island_row_meta(
             session, waiting_for_subagents=grp.parent_waiting_subagents,
         )
         row_card = T.surface(
-            self.island_rows_container, 0, ry, row_w, 28.0,
+            self._ui.island_rows_container, 0, ry, row_w, 28.0,
             fill="well-inset", corner=8, behind=False,
         )
         ind = PhaseIndicatorView.alloc().initWithFrame_(rect(8, 7, 14, 14))
         ind.set_phase(session.phase, visible=visible, animate=False)
         row_card.addSubview_(ind)
-        self._island_row_indicators.append(ind)
+        self._ui._island_row_indicators.append(ind)
 
         title_lbl = text_label(row_card, grp.parent_title(), 27, 5, 134, size=11.5, bold=True)
         title_lbl.setMaximumNumberOfLines_(1)
@@ -78,7 +78,7 @@ class AgentIslandRowsMixin:
         meta_lbl.setAlignment_(A.NSTextAlignmentRight)
         meta_lbl.setMaximumNumberOfLines_(1)
         self._track_row_elapsed(meta_lbl, phase_text, session)
-        self._island_rows_views.append(row_card)
+        self._ui._island_rows_views.append(row_card)
         return ry + 32.0
 
     def _render_island_subagent_row(
@@ -88,7 +88,7 @@ class AgentIslandRowsMixin:
         phase_text, right_lbl_text, _ = self._island_row_meta(session)
         row_wrap = FlippedView.alloc().initWithFrame_(rect(0, ry - 2.0, row_w, 26.0))
         row_wrap.setWantsLayer_(True)
-        self.island_rows_container.addSubview_(row_wrap)
+        self._ui.island_rows_container.addSubview_(row_wrap)
 
         rail = SubagentBranchRailView.alloc().initWithFrame_(rect(6.0, 0.0, 16.0, 26.0))
         rail.configure(has_more_siblings=has_more_siblings, elbow_y=13.0)
@@ -102,7 +102,7 @@ class AgentIslandRowsMixin:
         ind = PhaseIndicatorView.alloc().initWithFrame_(rect(6, 5, 12, 12))
         ind.set_phase(session.phase, visible=visible, animate=False, is_subagent=True)
         sub_card.addSubview_(ind)
-        self._island_row_indicators.append(ind)
+        self._ui._island_row_indicators.append(ind)
 
         role_badge = SubagentBadgeView.alloc().initWithFrame_(rect(21, 2.5, 80, 17))
         rw = role_badge.set_role(subagent_display_role(session), max_width=104.0)
@@ -126,20 +126,20 @@ class AgentIslandRowsMixin:
         if animate_delay is not None:
             M.animate_branch_row_enter(row_wrap.layer(), rail._rail_layer, delay=animate_delay)
 
-        self._island_rows_views.append(row_wrap)
+        self._ui._island_rows_views.append(row_wrap)
         return ry + 26.0
 
     def _render_island_orphan_row(self, ry: float, row_w: float, grp, session, *, visible: bool) -> float:
         phase_text, right_lbl_text, fg = self._island_row_meta(session)
         row_card = T.surface(
-            self.island_rows_container, 0, ry, row_w, 28.0,
+            self._ui.island_rows_container, 0, ry, row_w, 28.0,
             fill="subagent-tint" if session.phase != "waiting_approval" else "warning-tint",
             corner=8, behind=False,
         )
         ind = PhaseIndicatorView.alloc().initWithFrame_(rect(8, 7, 14, 14))
         ind.set_phase(session.phase, visible=visible, animate=False, is_subagent=True)
         row_card.addSubview_(ind)
-        self._island_row_indicators.append(ind)
+        self._ui._island_row_indicators.append(ind)
 
         title_lbl = text_label(
             row_card, f"{grp.parent_title()} ↳ {subagent_display_role(session)}",
@@ -158,5 +158,5 @@ class AgentIslandRowsMixin:
         meta_lbl.setAlignment_(A.NSTextAlignmentRight)
         meta_lbl.setMaximumNumberOfLines_(1)
         self._track_row_elapsed(meta_lbl, phase_text, session)
-        self._island_rows_views.append(row_card)
+        self._ui._island_rows_views.append(row_card)
         return ry + 32.0

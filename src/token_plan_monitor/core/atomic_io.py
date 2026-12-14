@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import logging
 import os
@@ -18,6 +19,54 @@ logger = logging.getLogger(__name__)
 
 _ADVISORY_LOCK_GUARD = threading.Lock()
 _ADVISORY_PATH_LOCKS: dict[Path, threading.Lock] = {}
+_DARWIN_OS_ROOT_SYMLINKS = frozenset({"/var", "/tmp", "/etc"})
+
+
+def guard_safe_config_path(
+    path: Path,
+    *,
+    unsafe_fn: Callable[[Path], bool] | None = None,
+) -> None:
+    """Reject symlinks, Windows junctions, or uninspectable ancestors on ``path``."""
+    if unsafe_fn is None:
+        from .agent_log_common import is_unsafe_path as unsafe_fn
+
+    abs_path = Path(os.path.abspath(path))
+    for candidate in (abs_path, *abs_path.parents):
+        if sys.platform == "darwin" and candidate.as_posix() in _DARWIN_OS_ROOT_SYMLINKS:
+            continue
+        if unsafe_fn(candidate):
+            raise PermissionError(f"拒绝修改符号链接或不可信路径：{path}")
+
+
+@contextmanager
+def external_config_lock(
+    path: Path,
+    *,
+    timeout: float = 10.0,
+    lock_fn: Callable[..., Any] | None = None,
+    unsafe_fn: Callable[[Path], bool] | None = None,
+) -> Iterator[None]:
+    """Validate ``path`` against symlinks/junctions and acquire a fail-closed lock."""
+    guard_safe_config_path(path, unsafe_fn=unsafe_fn)
+    from .paths import data_directory
+
+    lock_impl = advisory_lock if lock_fn is None else lock_fn
+    lock_kwargs: dict[str, Any] = {
+        "lock_dir": data_directory() / "locks",
+        "fail_closed": True,
+    }
+    if lock_fn is None:
+        lock_kwargs["timeout"] = timeout
+    else:
+        try:
+            params = inspect.signature(lock_impl).parameters
+        except (TypeError, ValueError):
+            params = {}
+        if "timeout" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+            lock_kwargs["timeout"] = timeout
+    with lock_impl(path, **lock_kwargs):
+        yield
 
 
 @contextmanager

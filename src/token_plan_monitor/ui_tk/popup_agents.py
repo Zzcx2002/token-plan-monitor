@@ -17,11 +17,11 @@ from ..agent.presentation import (
 )
 from . import motion as motion_tk
 from .popup_agents_rows import (
+    _attach_phase_pulse,
+    _bind_self_wrap,
     _BranchRailCanvas,
     _CardLinkButton,
     _ChevronToggleButton,
-    _attach_phase_pulse,
-    _bind_self_wrap,
     _create_pill_chip,
     _phase_color,
     _render_subagent_card,
@@ -282,7 +282,14 @@ def render_popup_agents(app: Any) -> None:
         agent_panel.pack_forget()
         return
     collapsed = getattr(app, "collapsed_agent_groups", set())
-    sig = (id(app.colors), snap.sessions, tuple(sorted(collapsed)), bool(prefs.enabled if prefs else True))
+    expanded_all = bool(getattr(app, "_agent_groups_expanded_all", False))
+    sig = (
+        id(app.colors),
+        snap.sessions,
+        tuple(sorted(collapsed)),
+        bool(prefs.enabled if prefs else True),
+        expanded_all,
+    )
     if (
         sig == getattr(app, "_agents_render_sig", None)
         and rows_frame is not None
@@ -339,7 +346,7 @@ def render_popup_agents(app: Any) -> None:
 
             next_widgets: dict[str, Any] = {}
             reordered = False
-            visible_groups = groups[:6]
+            visible_groups = groups if expanded_all else groups[:6]
             for g in visible_groups:
                 is_collapsed = g.group_key in collapsed
                 shape = _group_shape(app, g, is_collapsed)
@@ -393,11 +400,18 @@ def render_popup_agents(app: Any) -> None:
             app._agent_group_widgets = next_widgets
             app._agent_chevron_angles = next_angles
             if len(groups) > 6:
-                ttk.Label(
+                def _toggle_expand_all() -> None:
+                    app._agent_groups_expanded_all = not bool(
+                        getattr(app, "_agent_groups_expanded_all", False)
+                    )
+                    render_popup_agents(app)
+
+                ttk.Button(
                     rows_frame,
-                    text=f"另有 {len(groups) - 6} 组会话未展开",
-                    style="CardCaption.TLabel",
-                ).pack(anchor="w", pady=(app.px(3), 0))
+                    text="收起" if expanded_all else f"展开全部 (+{len(groups) - 6})",
+                    style="CardSecondary.TButton",
+                    command=_toggle_expand_all,
+                ).pack(anchor="w", pady=(app.px(4), 0))
     agent_panel.pack(fill="x", pady=(app.px(8), 0))
 
 

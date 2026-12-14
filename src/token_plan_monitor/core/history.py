@@ -167,10 +167,19 @@ def prune(
     max_age_days: int = HISTORY_MAX_AGE_DAYS,
     max_rows: int = HISTORY_MAX_ROWS,
 ) -> list[HistoryEntry]:
-    """Retention: drop rows older than the age cap, then keep the newest rows
-    up to the count cap. Input order is preserved for the surviving rows."""
+    """Retention: drop rows older than the age cap, then keep up to
+    ``max_rows`` newest rows per account. Input order is preserved."""
+    if max_rows <= 0:
+        return []
     cutoff = now - timedelta(days=max_age_days)
-    kept = [entry for entry in entries if entry.queried_at >= cutoff]
-    if len(kept) > max_rows:
-        kept = kept[-max_rows:]
-    return kept
+    counts: dict[str, int] = {}
+    surviving_rev: list[HistoryEntry] = []
+    for entry in reversed(entries):
+        if entry.queried_at < cutoff:
+            continue
+        count = counts.get(entry.account, 0)
+        if count < max_rows:
+            counts[entry.account] = count + 1
+            surviving_rev.append(entry)
+    surviving_rev.reverse()
+    return surviving_rev

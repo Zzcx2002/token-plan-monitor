@@ -33,6 +33,7 @@ class QuotaRing(tk.Canvas):
         bg_key: str = "card",
         value_font: tkfont.Font | None = None,
         unit_font: tkfont.Font | None = None,
+        colors: Mapping[str, str] | None = None,
     ):
         super().__init__(
             master,
@@ -44,6 +45,7 @@ class QuotaRing(tk.Canvas):
         )
         self.diameter, self.stroke = diameter, stroke
         self._bg_key = bg_key
+        self.colors: Mapping[str, str] | None = colors
         self._ring_image = None
         self._photo = None
         self._ring_item: int | None = None
@@ -205,6 +207,7 @@ class QuotaRing(tk.Canvas):
             self._animator.animate_to(target)
 
     def set_theme(self, colors: Mapping[str, str]) -> None:
+        self.colors = colors
         self.configure(background=colors.get(self._bg_key, colors["card"]))
 
 

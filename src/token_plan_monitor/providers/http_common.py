@@ -6,7 +6,9 @@ import http.client
 import logging
 import math
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any
@@ -26,6 +28,33 @@ from ..core.models import (
 
 DEFAULT_TIMEOUT: tuple[float, float] = (5.0, 10.0)
 DEFAULT_ABSENT_PLAN_TTL_SECONDS = 3600.0
+_PARTIAL_ERRORS_CTX: ContextVar[list[QueryError] | None] = ContextVar(
+    "query_two_plans_partial_errors", default=None
+)
+
+
+class PartialPlanSnapshots(list[UsageSnapshot]):
+    """List of surviving snapshots carrying any non-absent partial plan errors."""
+
+    def __init__(
+        self,
+        snapshots: list[UsageSnapshot],
+        *,
+        partial_errors: tuple[QueryError, ...] = (),
+    ) -> None:
+        super().__init__(snapshots)
+        self.partial_errors = partial_errors
+
+
+@contextmanager
+def collect_partial_plan_errors() -> Iterator[list[QueryError]]:
+    """Collect non-absent partial errors emitted by ``query_two_plans``."""
+    errors: list[QueryError] = []
+    token = _PARTIAL_ERRORS_CTX.set(errors)
+    try:
+        yield errors
+    finally:
+        _PARTIAL_ERRORS_CTX.reset(token)
 
 
 def parse_retry_after(headers: Mapping[str, Any] | None) -> float | None:
@@ -224,6 +253,7 @@ def query_two_plans(
     """Query two independent subscription plans symmetrically without masking partial success."""
     snapshots: list[UsageSnapshot] = []
     first_error: QueryError | None = None
+    partial_errors: list[QueryError] = []
     now_mono = now_fn()
 
     if not _is_cached_absent(absent_cache, plan1_label, absent_ttl, now_mono):
@@ -272,6 +302,7 @@ def query_two_plans(
                 absent_cache[plan2_label] = now_mono
             if snapshots:
                 if not _is_absent_error(exc, is_no_plan_fn):
+                    partial_errors.append(exc)
                     logger.warning(
                         "%s %s 查询失败（%s），仅保留已获取套餐", provider_label, plan2_label, exc.message
                     )
@@ -282,6 +313,7 @@ def query_two_plans(
                 raise
         except AuthenticationError as exc:
             if snapshots:
+                partial_errors.append(exc)
                 logger.warning(
                     "%s %s 查询失败（%s），仅保留已获取套餐", provider_label, plan2_label, exc.message
                 )
@@ -295,6 +327,7 @@ def query_two_plans(
                 raise
         except (TransientProviderError, NetworkError) as exc:
             if snapshots:
+                partial_errors.append(exc)
                 logger.warning(
                     "%s %s 查询失败（%s），仅保留已获取套餐", provider_label, plan2_label, exc.message
                 )
@@ -303,12 +336,18 @@ def query_two_plans(
 
     if snapshots:
         if first_error is not None and not _is_absent_error(first_error, is_no_plan_fn):
+            partial_errors.insert(0, first_error)
             logger.warning(
                 "%s %s 查询受限（%s），仅保留已获取套餐",
                 provider_label,
                 plan1_label,
                 first_error.message,
             )
+        if partial_errors:
+            ctx_errors = _PARTIAL_ERRORS_CTX.get()
+            if ctx_errors is not None:
+                ctx_errors.extend(partial_errors)
+            return PartialPlanSnapshots(snapshots, partial_errors=tuple(partial_errors))
         return snapshots
     if first_error is not None:
         raise first_error

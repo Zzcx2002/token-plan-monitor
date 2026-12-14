@@ -120,6 +120,7 @@ class AgentIslandWindow:
         )
         self.canvas.pack(fill="both", expand=True)
         install_window_effects(self.window, colors["surface"], init_rad)
+        self.window.bind("<Configure>", self._on_configure, add=True)
         for seq, cb in (
             ("<Enter>", self._on_enter), ("<Leave>", self._on_leave), ("<Motion>", self._on_motion),
             ("<ButtonPress-1>", self._on_press), ("<B1-Motion>", self._on_drag),
@@ -552,6 +553,24 @@ class AgentIslandWindow:
 
     def _draw_phase_indicator(self, *args: Any, **kwargs: Any) -> None:
         _r.draw_phase_indicator(self, *args, **kwargs)
+
+    def _on_configure(self, event: tk.Event) -> None:
+        if event.widget == self.window:
+            self._sync_dpi_scale()
+
+    def _sync_dpi_scale(self) -> bool:
+        if self._closed or not self.window.winfo_exists():
+            return False
+        new_scale = dpi_scale(self.window)
+        if abs(new_scale - self.scale) < 1e-3:
+            return False
+        self.scale = new_scale
+        self._last_state_sig = None
+        self.window._rounded_region_key = None
+        self._redraw()
+        radius = round((ISLAND_EXPANDED_RADIUS if self._expanded else ISLAND_COMPACT_RADIUS) * new_scale)
+        set_rounded_region(self.window, radius, width=self._current_size[0], height=self._current_size[1])
+        return True
 
     def _redraw(self) -> None:
         (_r.draw_expanded_island if self._expanded else _r.draw_collapsed_island)(self)

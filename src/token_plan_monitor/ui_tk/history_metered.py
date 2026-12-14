@@ -14,6 +14,9 @@ from ..metered.chart import (
     MeteredChartGeometry,
     build_metered_chart,
 )
+from ..metered.presentation import metered_history_columns, metered_history_subtitle
+from .history_export import update_export_buttons
+from .history_tree import _parse_sort_key, install_treeview_interactions
 from .metered_views import MeteredChartCanvas
 from .tk_scrollbar import FluentScrollbar
 from .tk_widgets import RoundedPanel
@@ -72,14 +75,10 @@ def render_metered_filters(win: Any) -> None:
 
 def build_metered_table(win: Any, parent: tk.Misc, geom: MeteredChartGeometry) -> None:
     px = getattr(win, "px", win.app.px)
-    columns = ("bucket", "source", "cost", "tokens", "cache")
-    headings = (
-        ("bucket", "时间", 74),
-        ("source", "口径", 72),
-        ("cost", "花费", 84),
-        ("tokens", "Tokens", 84),
-        ("cache", "缓存命中", 80),
-    )
+    col_defs = metered_history_columns()
+    columns = tuple(k for k, _ in col_defs)
+    widths = {"bucket": 74, "source": 72, "cost": 84, "tokens": 84, "cache": 80}
+    headings = tuple((k, label, widths.get(k, 80)) for k, label in col_defs)
     holder = ttk.Frame(parent, style="Card.TFrame")
     holder.pack(fill="x", pady=(px(8), 0))
     tree = ttk.Treeview(
@@ -93,13 +92,25 @@ def build_metered_table(win: Any, parent: tk.Misc, geom: MeteredChartGeometry) -
         anchor = "w" if key in ("bucket", "source") else "e"
         tree.heading(key, text=label, anchor=anchor)
         tree.column(key, width=px(width), anchor=anchor)
+    sort_keys: dict[str, dict[str, Any]] = {}
     for idx, row in enumerate(geom.rows):
+        iid = f"metered:{idx}:{row.bucket_label}:{row.source_label}"
         tree.insert(
             "",
             "end",
-            iid=f"metered:{idx}:{row.bucket_label}:{row.source_label}",
+            iid=iid,
             values=(row.bucket_label, row.source_label, row.cost_text, row.tokens_text, row.cache_text),
         )
+        cost_key = _parse_sort_key(row.cost_text)
+        tok_key = _parse_sort_key(row.tokens_text)
+        cache_key = _parse_sort_key(row.cache_text)
+        sort_keys[iid] = {
+            "bucket": idx,
+            "cost": cost_key[1] if cost_key[0] == 0 else None,
+            "tokens": tok_key[1] if tok_key[0] == 0 else None,
+            "cache": cache_key[1] if cache_key[0] == 0 else None,
+        }
+    install_treeview_interactions(tree, dict(col_defs), sort_keys=sort_keys)
     scrollbar = FluentScrollbar(
         holder,
         win.app.colors,
@@ -145,6 +156,7 @@ def build_metered_chart_geometry(win: Any, plot_width: float) -> tuple[MeteredCh
 
 
 def rebuild_metered_document(win: Any, *, focus_disclosure: bool = False) -> None:
+    update_export_buttons(win)
     app = win.app
     plot_width = win._plot_width()
     win._last_plot_width = plot_width
@@ -182,13 +194,7 @@ def rebuild_metered_document(win: Any, *, focus_disclosure: bool = False) -> Non
             command=lambda k=table_key: win._toggle_table(k),
         )
         win.disclosure.pack(side="right")
-    subtitle = (
-        "实心柱为官方账单，虚线框为实时估算"
-        if metric == "cost"
-        else "蓝=输入 · 绿=缓存命中 · 琥珀=输出 · 紫=推理"
-        if metric == "tokens"
-        else "提示词缓存命中占比"
-    )
+    subtitle = metered_history_subtitle(metric)
     ttk.Label(frame, text=subtitle, style="CardMuted.TLabel").pack(anchor="w", pady=(px(2), px(8)))
     chart = MeteredChartCanvas(frame, app.colors, app.font_family)
     chart.pack(fill="x")

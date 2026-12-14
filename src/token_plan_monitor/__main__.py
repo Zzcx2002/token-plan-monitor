@@ -3,22 +3,20 @@ from __future__ import annotations
 import sys
 
 
-def _is_antigravity_argv(argv: list[str]) -> bool:
-    for idx, arg in enumerate(argv):
-        if arg == "--agent" and idx + 1 < len(argv):
-            return argv[idx + 1].strip().lower() == "antigravity"
-        if arg.startswith("--agent="):
-            return arg.split("=", 1)[1].strip().lower() == "antigravity"
-    return False
-
-
 def _dispatch_agent_hook_fast(argv: list[str]) -> int:
     """Fast fail-safe hook dispatch before importing UI, storage, or keyring."""
     try:
-        from .agent.hook_cli import handle_hook_cli
-        return handle_hook_cli(argv)
+        from .agent.hook_cli import try_dispatch_cli_hook
+
+        code = try_dispatch_cli_hook(["agent-hook", *argv])
+        return 0 if code is None else code
     except Exception:
-        if _is_antigravity_argv(argv) and sys.stdout is not None:
+        is_agy = any(
+            (arg == "--agent" and idx + 1 < len(argv) and argv[idx + 1].strip().lower() == "antigravity")
+            or (arg.startswith("--agent=") and arg.split("=", 1)[1].strip().lower() == "antigravity")
+            for idx, arg in enumerate(argv)
+        )
+        if is_agy and sys.stdout is not None:
             try:
                 sys.stdout.write("{}\n")
                 sys.stdout.flush()
@@ -485,6 +483,7 @@ def main() -> None:
 
     logger = logging.getLogger(__name__)
     instance = None
+    logging_configured = False
     try:
         from . import __version__
         from .core.instance import SingleInstance
@@ -509,6 +508,7 @@ def main() -> None:
             return
 
         configure_logging()
+        logging_configured = True
         if sys.platform == "darwin":
             from .macos.ui import MonitorUI
         else:
@@ -529,6 +529,8 @@ def main() -> None:
         app.run()
         logger.info("Clean shutdown completed (pid=%d)", os.getpid())
     except Exception as exc:
+        if not logging_configured:
+            configure_logging()
         logger.exception("Startup failed")
         _show_startup_error(exc)
         raise

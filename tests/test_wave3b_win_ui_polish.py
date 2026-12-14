@@ -92,6 +92,7 @@ def test_window_chrome_propagates_wm_dpichanged(tk_root) -> None:
         on_dpi_change=lambda d: dpi_calls.append(d),
     )
     chrome._wndproc(0, 0x02E0, (192 << 16) | 192, 0)
+    win.update_idletasks()
     assert chrome._dpi == 192
     assert dpi_calls == [192]
     assert disp_calls == ["disp"]

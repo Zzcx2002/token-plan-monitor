@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 
 from .activity import (
     ACTIVE_PHASES,
@@ -12,10 +12,9 @@ from .activity import (
     agent_display_label,
     agent_sf_symbol,
 )
+from .activity import PHASE_PRIORITY as PHASE_PRIORITY
 from .grouping import (
     _GENERIC_APPROVAL_DETAILS,
-    PHASE_LABELS,
-    PHASE_PRIORITY,
     PHASE_TONE_ROLES,
     SOURCE_LABELS,
     AgentTreeGroup,
@@ -23,8 +22,8 @@ from .grouping import (
     group_agent_sessions,
     session_status_text,
     subagent_display_role,
-    visible_hud_sessions,
 )
+from .grouping import visible_hud_sessions as visible_hud_sessions
 
 
 @dataclass(frozen=True)
@@ -192,6 +191,30 @@ def _chip_for_group(
         subagent_summary="\n".join(sub_lines),
         lead_is_subagent=(lead is not parent),
     )
+
+
+def format_agent_chip_meta(chip: AgentChip) -> tuple[str, str]:
+    """Return ``(chip_text, tooltip_text)`` for a compact agent status chip."""
+    tip_head = f"{chip.label} · {chip.phase_label}" + (f"（{chip.detail}）" if chip.detail else "")
+    if chip.is_subagent:
+        text = f"{chip.short_label} ↳ {chip.subagent_type} {chip.phase_label}"
+        return text, tip_head
+    if chip.subagent_count > 0:
+        if chip.subagent_waiting_count > 0:
+            suffix = (
+                f"↳{chip.subagent_count} · 子待审批"
+                if chip.lead_is_subagent
+                else f"↳{chip.subagent_count}"
+            )
+            text = f"{chip.short_label} {chip.phase_label} · {suffix}"
+        elif chip.lead_is_subagent and chip.subagent_type:
+            extra = f" · ↳{chip.subagent_count}" if chip.subagent_count > 1 else ""
+            text = f"{chip.short_label} ↳ {chip.subagent_type} {chip.phase_label}{extra}"
+        else:
+            text = f"{chip.short_label} {chip.phase_label} · ↳{chip.subagent_count}"
+        tip = f"{tip_head}\n{chip.subagent_summary}" if chip.subagent_summary else tip_head
+        return text, tip
+    return f"{chip.short_label} {chip.phase_label}", tip_head
 
 
 def agent_chips(

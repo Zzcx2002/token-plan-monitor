@@ -6,7 +6,6 @@ import logging
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
-from concurrent.futures import as_completed
 from functools import partial
 from typing import Any
 
@@ -107,32 +106,6 @@ def harvest_completed_poll_futures(
     return outcomes
 
 
-def run_due_poll_jobs(
-    due_jobs: Sequence[Any],
-    stop_ev: threading.Event,
-    execute_job: Callable[[Any, threading.Event], tuple[Any, ...]],
-    finish_outcomes: Callable[[Sequence[tuple[Any, ...]], threading.Event], None],
-    ensure_pool: Callable[[threading.Event], Any],
-) -> None:
-    """Execute one or more due poll jobs and deliver outcomes."""
-    if len(due_jobs) == 1:
-        finish_outcomes([execute_job(due_jobs[0], stop_ev)], stop_ev)
-        return
-    pool = ensure_pool(stop_ev)
-    if pool is None:
-        return
-    try:
-        futures = [pool.submit(execute_job, job, stop_ev) for job in due_jobs]
-    except RuntimeError:
-        if stop_ev.is_set():
-            return
-        raise
-    for future in as_completed(futures):
-        if stop_ev.is_set():
-            break
-        finish_outcomes([future.result()], stop_ev)
-
-
 def pop_drainable_retired_clients(
     retired_clients: list[tuple[Any, Any]],
     active_futures: Mapping[Any, PollJob],
@@ -175,7 +148,7 @@ def commit_monitor_snapshot(
                 return False
         elif monitor._committed_revision != revision:
             return False
-    atomic_replace(temporary, path, retries=3)
+        atomic_replace(temporary, path, retries=3)
     return True
 
 
@@ -366,6 +339,8 @@ def hydrate_monitor_startup(
                 monitor._hydrated.set()
         return
     hydrated = False
+    if stop_event.is_set():
+        return
     with monitor._config_lock:
         with monitor._lock:
             if stop_event.is_set() or monitor._thread is not threading.current_thread():

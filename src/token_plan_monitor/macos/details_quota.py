@@ -161,13 +161,13 @@ def render_ring_grid(
             ring_y = ty + 10.0 + 16.0 + 6.0
             ring = QuotaRing.alloc().initWithFrame_(rect(ring_x, ring_y, diameter, diameter))
             ring.configure_style(stroke=stroke, show_ticks=False)
+            content.addSubview_(ring)
             ring.set_reading(
                 row,
                 threshold_percent=threshold,
                 animate=animate_rings and row.kind in prev_rings,
                 from_percent=prev_rings.get(row.kind),
             )
-            content.addSubview_(ring)
 
             tone = TEXT if row.tone == "neutral" else T.tone(row.tone)
             attr_val = _ring_attributed_value(row.value, tone, num_font, pct_font, align, tone_role=row.tone)
@@ -259,12 +259,12 @@ def render_bar_row(
 
     bar_y = cur_y + 2.0
     progress = QuotaBar.alloc().initWithFrame_(rect(x, bar_y, width, DETAIL_BAR_HEIGHT))
+    progress.setAccessibilityLabel_(f"{kind}剩余容量")
+    content.addSubview_(progress)
     progress.set_reading(
         row,
         threshold_percent=threshold,
         animate=animate_ring,
         from_percent=prev_ring_percent,
     )
-    progress.setAccessibilityLabel_(f"{kind}剩余容量")
-    content.addSubview_(progress)
     return bar_y + DETAIL_BAR_HEIGHT + 5.0

@@ -239,12 +239,14 @@ def test_monitor_ui_uses_composition_not_mixins() -> None:
 def test_ui_controller_delegation_semantics() -> None:
     from token_plan_monitor.ui_tk.controller_base import UiController
 
+    assert "__getattribute__" not in UiController.__dict__
+
     class AlphaController(UiController):
         def greet(self) -> str:
-            return f"hi:{self.name}"
+            return f"hi:{self._ui.name}"
 
         def call_helper(self) -> str:
-            return self._helper()
+            return self._ui._helper()
 
         def _helper(self) -> str:
             return "default"
@@ -262,15 +264,18 @@ def test_ui_controller_delegation_semantics() -> None:
             raise AttributeError(name)
 
     host = Host()
+    assert host.alpha.ui is host
     assert host.greet() == "hi:world"
     assert host.call_helper() == "default"
     host._helper = lambda: "patched"
     assert host.call_helper() == "patched"
     with pytest.raises(AttributeError):
+        _ = host.alpha.name
+    with pytest.raises(AttributeError):
         _ = host.nonexistent_member
 
     stub = SimpleNamespace(name="stub")
-    assert AlphaController.greet(stub) == "hi:stub"
+    assert AlphaController(stub).greet() == "hi:stub"
 
 
 def test_all_internal_imports_resolve() -> None:

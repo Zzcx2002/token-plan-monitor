@@ -20,6 +20,8 @@ from ..core.agent_log_common import is_unsafe_path as _is_unsafe_path
 from .log_parsers import (
     _LogTailState,
     _SessionLineage,
+    cap_recent_dict,
+    merge_recent_dict,
     parse_antigravity_head_meta,
     parse_antigravity_tail,
     parse_codex_head_meta,
@@ -54,6 +56,7 @@ from .models import (
     sanitize_detail,
     sanitize_id,
 )
+from .notifications import id_matches
 
 
 class AgentLogWatcher:
@@ -211,13 +214,13 @@ class AgentLogWatcher:
                 )
                 if chunk:
                     records, new_inv, new_links, new_mentioned = parse_antigravity_tail(
-                        chunk, skip_first_partial=False
+                        chunk, skip_first_partial=False, base_offset=c_offset
                     )
                     new_state = _classify_antigravity_tail(records)
                     final_state = new_state if new_state is not None else c_state
                     merged_inv = (c_inv + new_inv)[-64:]
-                    merged_links = {**c_links, **new_links} if new_links else c_links
-                    merged_mentioned = {**c_mentioned, **new_mentioned} if new_mentioned else c_mentioned
+                    merged_links = merge_recent_dict(c_links, new_links, 256)
+                    merged_mentioned = merge_recent_dict(c_mentioned, new_mentioned, 256)
                     self._agy_invoke_cache[path] = (
                         st.st_mtime_ns, new_offset, final_state, merged_inv, merged_links, merged_mentioned
                     )
@@ -228,17 +231,19 @@ class AgentLogWatcher:
                 return c_state, c_inv, c_links, c_mentioned
         raw_tail = _read_raw_tail_bytes(path, self.TAIL_READ_BYTES)
         records, inv_tuple, explicit_links, mentioned_convs = parse_antigravity_tail(
-            raw_tail, skip_first_partial=st.st_size > self.TAIL_READ_BYTES
+            raw_tail, skip_first_partial=st.st_size > self.TAIL_READ_BYTES, base_offset=max(0, st.st_size - len(raw_tail)),
         )
         state = _classify_antigravity_tail(records)
         if state is None and st.st_size > self.TAIL_READ_BYTES:
             raw_tail = _read_raw_tail_bytes(path, self.TAIL_READ_BYTES * 8)
             records, inv_tuple, explicit_links, mentioned_convs = parse_antigravity_tail(
-                raw_tail, skip_first_partial=st.st_size > self.TAIL_READ_BYTES * 8
+                raw_tail, skip_first_partial=st.st_size > self.TAIL_READ_BYTES * 8, base_offset=max(0, st.st_size - len(raw_tail)),
             )
             state = _classify_antigravity_tail(records)
         if state is None and cached is not None and cached[2] is not None:
             state = cached[2]
+        explicit_links = cap_recent_dict(explicit_links, 256)
+        mentioned_convs = cap_recent_dict(mentioned_convs, 256)
         self._agy_invoke_cache[path] = (
             st.st_mtime_ns, _aligned_tail_offset(st.st_size, raw_tail),
             state, inv_tuple, explicit_links, mentioned_convs,
@@ -286,12 +291,8 @@ class AgentLogWatcher:
         )
         return state
 
-    def _iter_recent_jsonl(
-        self, root: Path, now_utc: datetime, *, allowed_date_prefixes: tuple[str, ...] | None = None
-    ) -> list[tuple[Path, os.stat_result, float]]:
-        return iter_recent_jsonl(
-            root, now_utc, self.MAX_LOOKBACK_SECONDS, allowed_date_prefixes=allowed_date_prefixes
-        )
+    def _iter_recent_jsonl(self, root: Path, now_utc: datetime, *, allowed_date_prefixes: tuple[str, ...] | None = None) -> list[tuple[Path, os.stat_result, float]]:
+        return iter_recent_jsonl(root, now_utc, self.MAX_LOOKBACK_SECONDS, allowed_date_prefixes=allowed_date_prefixes)
 
     def _iter_recent_antigravity(self, now_utc: datetime) -> list[tuple[str, Path, os.stat_result, float]]:
         return self._agy_dir_cache.iter_recent(self.antigravity_root, now_utc, self.MAX_LOOKBACK_SECONDS)
@@ -397,7 +398,7 @@ class AgentLogWatcher:
             psid = (s.parent_session_id or "").strip()
             if not psid:
                 continue
-            if psid == conv_id or (len(psid) >= 8 and len(conv_id) >= 8 and (psid.startswith(conv_id) or conv_id.startswith(psid))):
+            if id_matches(psid, conv_id):
                 return True
         return False
 

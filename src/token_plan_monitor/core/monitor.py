@@ -160,36 +160,43 @@ class UsageMonitor:
             self._source_alerts.pop(key, None)
 
     def start(self) -> None:
-        with self._config_lock:
-            with self._lock:
-                thread = self._thread
-                stopping = self._stop.is_set()
-            if thread is not None and thread.is_alive():
-                if not stopping:
+        while True:
+            with self._config_lock:
+                with self._lock:
+                    thread = self._thread
+                    stopping = self._stop.is_set()
+                if thread is not None and thread.is_alive():
+                    if not stopping:
+                        return
+                else:
+                    if thread is not None:
+                        with self._lock:
+                            if self._thread is thread:
+                                self._thread = None
+                    settings = self.storage.load_settings()
+                    with self._lock:
+                        stop_event, wake_event = threading.Event(), threading.Event()
+                        self._stop, self._wake = stop_event, wake_event
+                        self._hydrated.clear()
+                        self._config_mutated = False
+                        self._accounts_mutated = False
+                        self._pending_refresh = False
+                        self._settings = settings
+                        self._requested_active_target_id = settings.active_target_id
+                        self._slots, self._revision = {}, 0
+                        self._sync_states_locked()
+                        self._thread = threading.Thread(
+                            target=self._run,
+                            args=(stop_event, wake_event, settings),
+                            name="quota-monitor",
+                            daemon=True,
+                        )
+                        self._thread.start()
                     return
-                if thread is not threading.current_thread():
-                    thread.join(timeout=0.5)
-                if thread.is_alive():
-                    return
-            settings = self.storage.load_settings()
-            with self._lock:
-                stop_event, wake_event = threading.Event(), threading.Event()
-                self._stop, self._wake = stop_event, wake_event
-                self._hydrated.clear()
-                self._config_mutated = False
-                self._accounts_mutated = False
-                self._pending_refresh = False
-                self._settings = settings
-                self._requested_active_target_id = settings.active_target_id
-                self._slots, self._revision = {}, 0
-                self._sync_states_locked()
-                self._thread = threading.Thread(
-                    target=self._run,
-                    args=(stop_event, wake_event, settings),
-                    name="quota-monitor",
-                    daemon=True,
-                )
-                self._thread.start()
+            if thread is not threading.current_thread():
+                thread.join(timeout=0.5)
+            if thread.is_alive():
+                return
 
     def get_multi_state(self) -> MultiPlanViewState:
         with self._lock:
@@ -539,12 +546,17 @@ class UsageMonitor:
                 thread = self._thread
                 pool = self._pool
                 self._pool = None
-            if pool is not None:
-                pool.shutdown(wait=False, cancel_futures=True)
-            if thread is not None and thread is not threading.current_thread():
-                thread.join(timeout=timeout)
+                if thread is None or not thread.is_alive():
+                    self._thread = None
+                    self._in_flight = False
+                    self._pending = False
+                    self._next_run = None
+        if pool is not None:
+            pool.shutdown(wait=False, cancel_futures=True)
+        if thread is not None and thread is not threading.current_thread() and thread.is_alive():
+            thread.join(timeout=timeout)
             with self._lock:
-                if self._thread is thread and (thread is None or not thread.is_alive()):
+                if self._thread is thread and not thread.is_alive():
                     self._thread = None
                     self._in_flight = False
                     self._pending = False

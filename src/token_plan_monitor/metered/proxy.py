@@ -11,7 +11,7 @@ import logging
 import queue
 import threading
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -54,6 +54,7 @@ from .proxy_transport import (
     PinnedDNSHTTPAdapter,
     _build_pooled_session,
     _ThreadedHTTPServer,
+    _TTLDnsCache,
 )
 
 logger = logging.getLogger(__name__)
@@ -91,19 +92,24 @@ class MeteredLocalProxy:
     def __init__(
         self,
         *,
-        on_event: Callable[[MeteredLedgerEvent], None],
+        on_event: Callable[[MeteredLedgerEvent], None] | None = None,
+        on_events_batch: Callable[[Sequence[MeteredLedgerEvent]], None] | None = None,
         pricing_overrides: Callable[[], tuple[ModelPriceRule, ...]] | None = None,
         clock: Callable[[], datetime] | None = None,
         session_factory: Callable[[], requests.Session] | None = None,
         proxy_token: str | None = None,
         dns_resolver: Callable[..., Any] | None = None,
+        respect_env_proxy: bool = True,
     ) -> None:
         self._on_event = on_event
+        self._on_events_batch = on_events_batch
         self._pricing_overrides = pricing_overrides or (lambda: ())
         self._clock = clock or (lambda: datetime.now(UTC))
         self._uses_custom_session = session_factory is not None
         self._session_factory = session_factory or requests.Session
         self._dns_resolver = dns_resolver
+        self._respect_env_proxy = bool(respect_env_proxy)
+        self._dns_cache = _TTLDnsCache()
 
         self._lock = threading.RLock()
         self._lifecycle_lock = threading.RLock()
@@ -127,6 +133,7 @@ class MeteredLocalProxy:
             "unstripped_encoding": 0,
             "parse_miss": 0,
             "dropped_events": 0,
+            "aborted_stream": 0,
         }
 
     def _inc_diag(self, key: str, delta: int = 1) -> None:
@@ -187,6 +194,15 @@ class MeteredLocalProxy:
     def set_proxy_token(self, token: str | None) -> None:
         with self._lock:
             self._proxy_token = (token or "").strip() or None
+
+    @property
+    def respect_env_proxy(self) -> bool:
+        with self._lock:
+            return self._respect_env_proxy
+
+    def set_respect_env_proxy(self, enabled: bool) -> None:
+        with self._lock:
+            self._respect_env_proxy = bool(enabled)
 
     @property
     def is_running(self) -> bool:
@@ -341,10 +357,25 @@ class MeteredLocalProxy:
                     pass
 
     def _deliver_event(self, event: MeteredLedgerEvent) -> None:
+        if self._on_event is None:
+            return
         try:
             self._on_event(event)
         except Exception:
             logger.exception("Failed delivering metered proxy event")
+
+    def _deliver_events_batch(self, batch: list[MeteredLedgerEvent]) -> None:
+        if not batch:
+            return
+        if self._on_events_batch is not None:
+            try:
+                self._on_events_batch(batch)
+                return
+            except Exception:
+                logger.exception("Failed delivering metered proxy events batch")
+                return
+        for ev in batch:
+            self._deliver_event(ev)
 
     def _event_writer_loop(
         self,
@@ -364,8 +395,7 @@ class MeteredLocalProxy:
                     batch.append(event_queue.get_nowait())
                 except queue.Empty:
                     break
-            for ev in batch:
-                self._deliver_event(ev)
+            self._deliver_events_batch(batch)
 
     def _emit_event(
         self,

@@ -5,7 +5,7 @@ import AppKit as A
 import Foundation as F
 import Quartz  # registers CGColor / CALayer bridge metadata
 
-from ..core.presentation import quota_display
+from ..core.plan_presentation import disambiguate_titles, status_tone_role
 from . import theme as T
 from .controls import (
     AccentButton,
@@ -39,22 +39,6 @@ DESKTOP_CARD_BEHAVIOR = (A.NSWindowCollectionBehaviorCanJoinAllSpaces
                          | A.NSWindowCollectionBehaviorIgnoresCycle
                          | A.NSWindowCollectionBehaviorFullScreenNone)
 FLOATING_CARD_BEHAVIOR = A.NSWindowCollectionBehaviorMoveToActiveSpace
-
-
-def status_tone_role(state, display=None):
-    """Return ``(text, role)`` where ``role`` is ok|warning|error|info|muted."""
-    display = display or quota_display(state)
-    if state.status == "error":
-        tone = "error"
-    elif state.status == "stale" or state.snapshot_from_cache or display.status == "周期待核验":
-        tone = "warning"
-    elif state.is_refreshing:
-        tone = "info"
-    elif state.status == "ok":
-        tone = "ok"
-    else:
-        tone = "muted"
-    return display.status, tone
 
 
 def status_presentation(state, display=None):
@@ -218,10 +202,11 @@ def disclosure_image(expanded, size=11):
 
 
 def card_surface(parent, y, width, height, x=T.CARD_INSET, *, border=None,
-                 corner=T.RADIUS_BENTO):
+                 corner=T.RADIUS_BENTO, border_width=None):
     """The raised rounded panel a card's content sits on, using tonal elevation without strokes."""
+    bw = (1.0 if border is not None else 0.0) if border_width is None else border_width
     return T.surface(parent, x, y, width, height, fill="card",
-                     corner=corner, border=border, border_width=0.0)
+                     corner=corner, border=border, border_width=bw)
 
 
 def group_title(parent, text, y, width):
@@ -239,34 +224,6 @@ def end_group(parent, card_start, y, width):
     _stretch(card_surface(parent, card_start, width - 2 * T.CARD_INSET,
                           y - T.ROW_GAP + T.GUTTER - card_start))
     return y - T.ROW_GAP + T.GUTTER + T.GROUP_GAP
-
-
-def disambiguate_titles(titles, hints=None) -> list[str]:
-    """Ensure duplicate popup titles are visually distinct while keeping 1:1 indices."""
-    raw = [str(t) for t in titles]
-    counts: dict[str, int] = {}
-    for title in raw:
-        counts[title] = counts.get(title, 0) + 1
-    hint_list = list(hints) if hints is not None else []
-    step1 = [
-        f"{title} ({hint_list[i]})" if counts[title] > 1 and i < len(hint_list) and hint_list[i] else title
-        for i, title in enumerate(raw)
-    ]
-    seen: dict[str, int] = {}
-    result: list[str] = []
-    for cand in step1:
-        n = seen.get(cand, 0) + 1
-        seen[cand] = n
-        if n == 1:
-            result.append(cand)
-        else:
-            out = f"{cand} #{n}"
-            while out in seen:
-                n += 1
-                out = f"{cand} #{n}"
-            seen[out] = 1
-            result.append(out)
-    return result
 
 
 def set_popup_titles(popup, titles) -> None:

@@ -32,10 +32,15 @@ def _open_directory(path: Path) -> None:
 
 def _copy_diagnostics(dialog: Any) -> None:
     app = dialog.app
+    metered_prefs = (
+        app.storage.load_metered_preferences()
+        if hasattr(app, "storage") and hasattr(app.storage, "load_metered_preferences")
+        else getattr(app, "metered_preferences", None)
+    )
     summary = build_redacted_diagnostics(
         app.storage,
         dialog.settings,
-        getattr(app, "metered_preferences", None),
+        metered_prefs,
         getattr(app, "agent_preferences", None),
     )
     dialog.window.clipboard_clear()

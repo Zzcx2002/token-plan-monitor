@@ -14,6 +14,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from .models import MeteredAccountState, MeteredLedgerEvent
+from .reconciler import billing_tz_for_provider
 
 SPIKE_WINDOW = timedelta(minutes=10)
 SPIKE_COOLDOWN = timedelta(minutes=30)
@@ -52,9 +53,6 @@ def evaluate_metered_alerts(
         return [], next_armed, next_cooldowns
 
     current_now = now or datetime.now(UTC)
-    local_now = current_now.astimezone()
-    day_marker = local_now.strftime("%Y-%m-%d")
-    month_marker = local_now.strftime("%Y-%m")
     spike_cutoff = current_now - SPIKE_WINDOW
 
     recent_spend_map: dict[tuple[str, str], Decimal] = defaultdict(lambda: ZERO)
@@ -92,6 +90,9 @@ def evaluate_metered_alerts(
                 next_armed.pop(bal_key, None)
 
         # 2. Daily & monthly budget 80% / 100% alerts
+        acct_now = current_now.astimezone(billing_tz_for_provider(cfg.provider))
+        day_marker = acct_now.strftime("%Y-%m-%d")
+        month_marker = acct_now.strftime("%Y-%m")
         spend_currency = acct.display_currency
         if spend_currency == cfg.currency:
             _check_budget_pair(

@@ -7,10 +7,12 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import Any, TypeVar
 
 from ..core.models import datetime_from_iso
 from .models import sanitize_detail, sanitize_id
+
+_V = TypeVar("_V")
 
 _CLAUDE_IGNORED_TYPES = frozenset((
     "ai-title",
@@ -466,10 +468,33 @@ _AGY_MENTION_ID_RE = re.compile(
 )
 
 
+def cap_recent_dict(mapping: dict[str, _V], limit: int = 256) -> dict[str, _V]:
+    """Retain at most the ``limit`` most recently inserted entries."""
+    if len(mapping) <= limit:
+        return mapping
+    return dict(list(mapping.items())[-limit:])
+
+
+def merge_recent_dict(
+    existing: dict[str, _V],
+    updates: dict[str, _V],
+    limit: int = 256,
+) -> dict[str, _V]:
+    """Merge ``updates`` into ``existing`` and retain at most ``limit`` most recent entries."""
+    if not updates:
+        return cap_recent_dict(existing, limit)
+    merged = dict(existing)
+    for key, val in updates.items():
+        merged.pop(key, None)
+        merged[key] = val
+    return cap_recent_dict(merged, limit)
+
+
 def parse_antigravity_tail(
     raw_tail: bytes,
     *,
     skip_first_partial: bool,
+    base_offset: int = 0,
 ) -> tuple[
     list[dict[str, Any]],
     tuple[tuple[int, str], ...],
@@ -484,7 +509,7 @@ def parse_antigravity_tail(
     if not raw_tail:
         return records, (), explicit_links, mentioned_convs
 
-    offset = 0
+    offset = max(0, base_offset)
     lines = raw_tail.splitlines(keepends=True)
     if skip_first_partial and len(lines) > 1:
         offset += len(lines[0])

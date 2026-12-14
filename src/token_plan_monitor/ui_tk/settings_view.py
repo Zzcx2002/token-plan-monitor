@@ -645,7 +645,7 @@ class SettingsDialog:
         if self.metered_panel is not None and hasattr(self.metered_panel, "_bump_metered_test_seq"):
             self.metered_panel._bump_metered_test_seq()
         if window is not None and window.winfo_exists():
-            for attr in ("_rebuild_after", "_account_select_after", "_metered_rebuild_after"):
+            for attr in ("_rebuild_after", "_account_select_after", "_metered_rebuild_after", "_plan_test_after"):
                 token = getattr(self, attr, None)
                 if token is not None:
                     try:
@@ -670,6 +670,7 @@ class SettingsDialog:
         self.claude_panel = None
         self._rebuild_after = None
         self._account_select_after = None
+        self._plan_test_after = None
         self._rebuild_pending = None
         if not appearance_committed and original is not None and not getattr(app, "_closing", False):
             app._set_theme(original)

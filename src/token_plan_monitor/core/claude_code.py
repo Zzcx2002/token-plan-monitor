@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import SplitResult, urlsplit, urlunsplit
 
-from .atomic_io import advisory_lock, atomic_write_bytes
+from .atomic_io import atomic_write_bytes, external_config_lock, guard_safe_config_path
 from .models import PROVIDER_BAILIAN, PROVIDER_VOLCENGINE, CacheError, ConfigurationError
 
 ENV_BASE_URL = "ANTHROPIC_BASE_URL"
@@ -609,29 +609,32 @@ def apply_request(
     expected_version: str | None = None,
 ) -> ApplyResult:
     """Read → validate → patch → backup → write. Aborts with zero writes on damage."""
-    with advisory_lock(settings_path):
-        document, had_comments, digest, raw_bytes = _read_document_bytes(settings_path)
-        if expected_version is not None and expected_version != digest:
-            raise ClaudeConfigError("配置已被其他程序修改，请重新查看并确认")
-        if document is not None and "env" in document and not isinstance(document["env"], dict):
-            # Overwriting a non-object env would discard data we cannot interpret.
-            raise ClaudeConfigError("settings.json 的 env 不是 JSON 对象")
-        patch = compute_env_patch(request, document)
-        created = document is None
-        merged = merge_settings(document or {}, patch)
-        backup_path = None
-        # A confirmed retry can recover after a restart without replacing an
-        # already-correct file or making a backup of the same key again.
-        unchanged = expected_version is not None and document == merged and not had_comments
-        if unchanged and os.name == "posix":
-            try:
-                unchanged = not (settings_path.stat().st_mode & 0o077)
-            except OSError as exc:
-                raise ClaudeConfigError(f"无法检查 {settings_path.name} 的权限") from exc
-        if not unchanged:
-            if raw_bytes is not None:
-                backup_path = backup_file(settings_path, clock(), content=raw_bytes)
-            digest = write_document_atomic(settings_path, merged)
+    try:
+        with external_config_lock(settings_path):
+            document, had_comments, digest, raw_bytes = _read_document_bytes(settings_path)
+            if expected_version is not None and expected_version != digest:
+                raise ClaudeConfigError("配置已被其他程序修改，请重新查看并确认")
+            if document is not None and "env" in document and not isinstance(document["env"], dict):
+                # Overwriting a non-object env would discard data we cannot interpret.
+                raise ClaudeConfigError("settings.json 的 env 不是 JSON 对象")
+            patch = compute_env_patch(request, document)
+            created = document is None
+            merged = merge_settings(document or {}, patch)
+            backup_path = None
+            # A confirmed retry can recover after a restart without replacing an
+            # already-correct file or making a backup of the same key again.
+            unchanged = expected_version is not None and document == merged and not had_comments
+            if unchanged and os.name == "posix":
+                try:
+                    unchanged = not (settings_path.stat().st_mode & 0o077)
+                except OSError as exc:
+                    raise ClaudeConfigError(f"无法检查 {settings_path.name} 的权限") from exc
+            if not unchanged:
+                if raw_bytes is not None:
+                    backup_path = backup_file(settings_path, clock(), content=raw_bytes)
+                digest = write_document_atomic(settings_path, merged)
+    except OSError as exc:
+        raise ClaudeConfigError(str(exc)) from exc
 
     env = merged["env"]
     preserved = len([key for key in env if key not in patch.touched_env_keys])
@@ -673,23 +676,20 @@ def mark_onboarding_completed(
     ``.claude.json`` carries project history, so a merge failure is reported as
     "skipped" rather than repaired by writing a fresh document.
     """
-    fast = _read_onboarding_doc(claude_json_path)
-    if fast is None:
-        return False
-    if fast[0].get("hasCompletedOnboarding") is True:
-        return True
-    with advisory_lock(claude_json_path):
-        loaded = _read_onboarding_doc(claude_json_path)
-        if loaded is None:
-            return False
-        document, raw_bytes = loaded
-        if document.get("hasCompletedOnboarding") is True:
-            return True
-        document["hasCompletedOnboarding"] = True
-        try:
+    try:
+        guard_safe_config_path(claude_json_path)
+        fast = _read_onboarding_doc(claude_json_path)
+        if fast is None or fast[0].get("hasCompletedOnboarding") is True:
+            return fast is not None
+        with external_config_lock(claude_json_path):
+            loaded = _read_onboarding_doc(claude_json_path)
+            if loaded is None or loaded[0].get("hasCompletedOnboarding") is True:
+                return loaded is not None
+            document, raw_bytes = loaded
+            document["hasCompletedOnboarding"] = True
             if raw_bytes is not None:
                 backup_file(claude_json_path, clock(), content=raw_bytes)
             write_document_atomic(claude_json_path, document)
-        except (CacheError, ClaudeConfigError):
-            return False
-        return True
+            return True
+    except (CacheError, ClaudeConfigError, OSError):
+        return False

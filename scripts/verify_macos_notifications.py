@@ -6,7 +6,7 @@ Defaults to dist/TokenPlanMonitor.app; pass /Applications/TokenPlanMonitor.app
 to verify the installed copy (notification authorization is per app identity,
 so the installed copy and a fresh dist build can hold different decisions).
 
-Uses `open -W` so the app launches through LaunchServices -- authorization
+Uses `open -n -W` so the app launches through LaunchServices -- authorization
 prompts and banner delivery do not work when the bundle interpreter is
 exec'd directly. The probe (--notify-probe, a dev entry like --preview)
 guides the chain on the system UI and writes its transcript to
@@ -30,6 +30,9 @@ APP = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "dist/TokenPlanMonitor.
 
 
 def main() -> int:
+    if sys.platform != "darwin":
+        print("macOS notification verification requires macOS (darwin)")
+        return 1
     if not APP.exists():
         print("build the bundle first: .venv-build/bin/python scripts/build_macos.py")
         return 1
@@ -39,7 +42,7 @@ def main() -> int:
     transcript = log_directory() / "notify-probe.txt"
     transcript.unlink(missing_ok=True)
     print("launching probe; follow the system prompts (Allow, then click the banner)", flush=True)
-    subprocess.run(["open", "-W", str(APP), "--args", "--notify-probe"], check=True)
+    subprocess.run(["open", "-n", "-W", str(APP), "--args", "--notify-probe"], check=True)
     if transcript.exists():
         content = transcript.read_text(encoding="utf-8")
         print(content, end="")
@@ -48,7 +51,13 @@ def main() -> int:
             print("empty transcript: probe wrote no exit status")
             return 2
         last = lines[-1]
-        return int(last.split("=", 1)[1]) if last.startswith("exit=") else 2
+        if not last.startswith("exit="):
+            return 2
+        try:
+            return int(last.split("=", 1)[1].strip())
+        except ValueError:
+            print(f"malformed exit status: {last!r}")
+            return 2
     print("no transcript: probe did not run (stale bundle without --notify-probe?)")
     return 2
 

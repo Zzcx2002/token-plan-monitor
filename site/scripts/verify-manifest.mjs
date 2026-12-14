@@ -1,12 +1,19 @@
 import { readFile } from 'node:fs/promises';
 
-const release = JSON.parse(await readFile(new URL('../src/data/release.json', import.meta.url), 'utf8'));
-const releaseOrigin = 'https://github.com/Zzcx2002/token-plan-monitor/releases/';
 const fail = (message) => { throw new Error(message); };
+const release = JSON.parse(await readFile(new URL('../src/data/release.json', import.meta.url), 'utf8'));
+const initPy = await readFile(new URL('../../src/token_plan_monitor/__init__.py', import.meta.url), 'utf8');
+const versionMatch = initPy.match(/__version__\s*=\s*["']([^"']+)["']/);
+if (!versionMatch) fail('Could not read __version__ from src/token_plan_monitor/__init__.py.');
+const expectedLatestTag = `v${versionMatch[1]}`;
+const releaseOrigin = 'https://github.com/Zzcx2002/token-plan-monitor/releases/';
 const validTag = (tag) => /^v\d+\.\d+\.\d+$/.test(tag);
 const validDate = (value) => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value);
 
 if (!validTag(release.latestTag)) fail('Latest tag must use vMAJOR.MINOR.PATCH.');
+if (release.latestTag !== expectedLatestTag) {
+  fail(`latestTag (${release.latestTag}) does not match __version__ (${expectedLatestTag}).`);
+}
 if (!validDate(release.verifiedAt)) fail('verifiedAt must use YYYY-MM-DD.');
 for (const requiredPlatform of ['macos', 'windows']) {
   if (!(requiredPlatform in (release.platforms ?? {}))) {

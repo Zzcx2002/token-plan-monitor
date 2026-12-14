@@ -41,7 +41,10 @@ class SingleInstance:
         self._file = None
 
     def _win_kernel32(self):
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        win_dll = getattr(ctypes, "WinDLL", None)
+        if sys.platform != "win32" or win_dll is None:
+            raise RuntimeError("WinDLL is only available on Windows")
+        kernel32 = win_dll("kernel32", use_last_error=True)
         kernel32.CreateMutexW.argtypes = [wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR]
         kernel32.CreateMutexW.restype = wintypes.HANDLE
         kernel32.CreateEventW.argtypes = [wintypes.LPVOID, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR]

@@ -1,13 +1,15 @@
 """Details window construction, layout, and quota row rendering for macOS."""
 from __future__ import annotations
 
+from dataclasses import replace
 from math import ceil
 
 import AppKit as A
 import Foundation as F
 
-from ..core.appearance import RING_DETAIL_FONTS, RING_DETAIL_MAX_HEIGHT
-from ..core.plan_presentation import plan_display_title
+from ..core.appearance import RING_DETAIL_FONTS, RING_DETAIL_MAX_HEIGHT, THEME_MODES
+from ..core.models import QueryError
+from ..core.plan_presentation import plan_display_title, resolved_plan_status
 from ..core.presentation import display_remaining, format_datetime
 from . import theme as T
 from .controller_base import UiController
@@ -32,285 +34,419 @@ from .widgets import (
     document_end,
     label,
     rect,
-    status_tone_role,
     text_label,
     window_scaffold,
 )
 
+_THEME_SYMBOLS = {
+    "light": ("sun.max", "浅", "浅色"),
+    "dark": ("moon", "深", "深色"),
+    "system": ("circle.lefthalf.filled", "自", "跟随系统"),
+}
+
+
+class _DetailsThemeTarget(F.NSObject):
+    """Objective-C action target for the Details header quick theme toggle."""
+
+    def initWithCallback_(self, callback):
+        self = self.init()
+        if self is None:
+            return None
+        self._callback = callback
+        return self
+
+    def toggleTheme_(self, sender):
+        if self._callback is not None:
+            self._callback()
+
 
 class DetailsWindowController(UiController):
     def show_details(self):
-        first_open = self.details is None
-        use_ring = self.quota_style == "ring"
+        first_open = self._ui.details is None
+        use_ring = self._ui.quota_style == "ring"
         if first_open:
             height = RING_DETAIL_MAX_HEIGHT if use_ring else 520
-            self.details = self.window(TITLE, 480, height, window_type=DetailsWindow, persist_key="details")
-            self.details.owner = getattr(self, "_ui", self)
+            self._ui.details = self._ui.window(TITLE, 480, height, window_type=DetailsWindow, persist_key="details")
+            self._ui.details.owner = getattr(self, "_ui", self)
         self.render_details(visible=True)
-        if first_open and self.storage.load_window_size("details") is None:
-            root_size = self.details_root.bounds().size
-            desired = (self.details_header.frame().size.height + self.details_footer.frame().size.height
-                       + self.details_scroll.documentView().frame().size.height)
+        if first_open and self._ui.storage.load_window_size("details") is None:
+            root_size = self._ui.details_root.bounds().size
+            desired = (self._ui.details_header.frame().size.height + self._ui.details_footer.frame().size.height
+                       + self._ui.details_scroll.documentView().frame().size.height)
             cap = RING_DETAIL_MAX_HEIGHT if use_ring else 560
             floor = 360 if use_ring else 300
             height = min(cap, max(floor, ceil(desired)))
-            screen = self.details.screen() or A.NSScreen.mainScreen()
+            screen = self._ui.details.screen() or A.NSScreen.mainScreen()
             if screen is not None:
-                chrome_height = self.details.frame().size.height - root_size.height
+                chrome_height = self._ui.details.frame().size.height - root_size.height
                 height = min(height, screen.visibleFrame().size.height - chrome_height)
-            self.details.setContentSize_(F.NSMakeSize(root_size.width, height))
-            self.details.center()
-        self.activate(self.details)
+            self._ui.details.setContentSize_(F.NSMakeSize(root_size.width, height))
+            self._ui.details.center()
+        self._ui.activate(self._ui.details)
 
     def create_details_shell(self):
-        self.details.setAutorecalculatesKeyViewLoop_(False)
-        root, header, scroll, footer = window_scaffold(self.details, 480, 62, 54)
-        self.details_root = root
-        self.details_header = header
-        self.details_scroll = scroll
-        self.details_footer = footer
-        self.header_seam = T.surface(self.details_header, 0, 61, 480, T.SEAM_HEIGHT, fill="seam")
-        self.header_seam.setAutoresizingMask_(A.NSViewWidthSizable)
-        self.header_title = text_label(self.details_header, "", T.PAGE_INSET, 11, 300,
+        self._ui.details.setAutorecalculatesKeyViewLoop_(False)
+        root, header, scroll, footer = window_scaffold(self._ui.details, 480, 62, 54)
+        self._ui.details_root = root
+        self._ui.details_header = header
+        self._ui.details_scroll = scroll
+        self._ui.details_footer = footer
+        self._ui.header_seam = T.surface(self._ui.details_header, 0, 61, 480, T.SEAM_HEIGHT, fill="seam")
+        self._ui.header_seam.setAutoresizingMask_(A.NSViewWidthSizable)
+        self._ui.header_title = text_label(self._ui.details_header, "", T.PAGE_INSET, 11, 300,
                                        role="title")
-        self.header_status_pill = StatusPill.alloc().initWithFrame_(rect(360, 13, 96, 20))
-        self.details_header.addSubview_(self.header_status_pill)
-        self.header_status = self.header_status_pill._label
-        self.details_mode_pill = SegmentedPillView.alloc().initWithFrame_(rect(210, 12, 136, 22))
-        self.details_mode_pill.configure(
+        self._ui.header_status_pill = StatusPill.alloc().initWithFrame_(rect(360, 13, 96, 20))
+        self._ui.details_header.addSubview_(self._ui.header_status_pill)
+        self._ui.header_status = self._ui.header_status_pill._label
+        self._ui.details_mode_pill = SegmentedPillView.alloc().initWithFrame_(rect(210, 12, 136, 22))
+        self._ui.details_mode_pill.configure(
             ("订阅套餐", "按量 API"), 0,
-            lambda idx: self.set_view_mode("metered" if idx == 1 else "plan"),
+            lambda idx: self._ui.set_view_mode("metered" if idx == 1 else "plan"),
         )
-        self.details_mode_pill.setHidden_(True)
-        self.details_header.addSubview_(self.details_mode_pill)
-        self.header_updated = text_label(self.details_header, "", T.PAGE_INSET, 38, 432,
+        self._ui.details_mode_pill.setHidden_(True)
+        self._ui.details_header.addSubview_(self._ui.details_mode_pill)
+        self._ui._details_theme_target = _DetailsThemeTarget.alloc().initWithCallback_(
+            self.cycle_appearance_theme,
+        )
+        self._ui.details_theme_button = A.NSButton.alloc().initWithFrame_(rect(176, 12, 26, 22))
+        self._ui.details_theme_button.setBezelStyle_(A.NSBezelStyleRounded)
+        self._ui.details_theme_button.setTarget_(self._ui._details_theme_target)
+        self._ui.details_theme_button.setAction_("toggleTheme:")
+        self._ui.details_header.addSubview_(self._ui.details_theme_button)
+        self._sync_details_theme_button()
+        self._ui.header_updated = text_label(self._ui.details_header, "", T.PAGE_INSET, 38, 432,
                                          role="caption", color=SECONDARY, numeric=True)
-        self.header_reason_banner = T.surface(
-            self.details_header, T.PAGE_INSET, 58, 432, 26,
+        self._ui.header_reason_banner = T.surface(
+            self._ui.details_header, T.PAGE_INSET, 58, 432, 26,
             fill="warning-tint", corner=6, behind=False)
-        self.header_reason_banner.setHidden_(True)
-        self.header_reason = text_label(self.header_reason_banner, "", 10, 4, 412,
+        self._ui.header_reason_banner.setHidden_(True)
+        self._ui.header_reason = text_label(self._ui.header_reason_banner, "", 10, 4, 412,
                                         role="detail")
-        for view in (self.header_title, self.header_status, self.header_updated, self.header_reason):
+        for view in (self._ui.header_title, self._ui.header_status, self._ui.header_updated, self._ui.header_reason):
             view.setMaximumNumberOfLines_(1)
             view.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
-        self.details_history_button = button(self.details_footer, "用量历史", T.PAGE_INSET, 11, 96,
-                                             self.actions, "history")
-        self.settings_button = button(self.details_footer, "设置…", T.PAGE_INSET + 104, 11, 82,
-                                      self.actions, "settings")
-        self.primary_button = button(self.details_footer, "立即刷新", 332, 11, 124,
-                                     self.actions, "refresh", key="\r", accent=True)
-        self.details_labels = (self.header_title, self.header_status, self.header_updated)
-        self.details_buttons = (self.details_history_button, self.settings_button, self.primary_button)
-        self.details_default_fonts = tuple(view.font() for view in (*self.details_labels, *self.details_buttons))
+        self._ui.details_history_button = button(self._ui.details_footer, "用量历史", T.PAGE_INSET, 11, 96,
+                                             self._ui.actions, "history")
+        self._ui.settings_button = button(self._ui.details_footer, "设置…", T.PAGE_INSET + 104, 11, 82,
+                                      self._ui.actions, "settings")
+        self._ui.primary_button = button(self._ui.details_footer, "立即刷新", 332, 11, 124,
+                                     self._ui.actions, "refresh", key="\r", accent=True)
+        self._ui.details_labels = (self._ui.header_title, self._ui.header_status, self._ui.header_updated)
+        self._ui.details_buttons = (self._ui.details_history_button, self._ui.settings_button, self._ui.primary_button)
+        self._ui.details_default_fonts = tuple(view.font() for view in (*self._ui.details_labels, *self._ui.details_buttons))
         self.layout_details()
 
     def layout_details(self):
-        if not hasattr(self, "details_root"):
+        if not hasattr(self._ui, "details_root"):
             return
-        size = self.details_root.bounds().size
-        has_reason = bool(self.header_reason.stringValue())
+        size = self._ui.details_root.bounds().size
+        has_reason = bool(self._ui.header_reason.stringValue())
         header_height = 62 + (32 if has_reason else 0)
         footer_height = 54
-        self.details_header.setFrame_(rect(0, 0, size.width, header_height))
-        self.header_seam.setFrame_(rect(0, header_height - T.SEAM_HEIGHT, size.width, T.SEAM_HEIGHT))
-        self.details_scroll.setFrame_(rect(0, header_height, size.width,
+        self._ui.details_header.setFrame_(rect(0, 0, size.width, header_height))
+        self._ui.header_seam.setFrame_(rect(0, header_height - T.SEAM_HEIGHT, size.width, T.SEAM_HEIGHT))
+        self._ui.details_scroll.setFrame_(rect(0, header_height, size.width,
                                            max(0, size.height - header_height - footer_height)))
-        self.details_footer.setFrame_(rect(0, size.height - footer_height, size.width, footer_height))
-        self.primary_button.setFrameOrigin_(F.NSMakePoint(
-            size.width - T.PAGE_INSET - self.primary_button.frame().size.width, 11))
-        pill_w = self.header_status_pill.frame().size.width
-        pill_h = self.header_status_pill.frame().size.height
+        self._ui.details_footer.setFrame_(rect(0, size.height - footer_height, size.width, footer_height))
+        self._ui.primary_button.setFrameOrigin_(F.NSMakePoint(
+            size.width - T.PAGE_INSET - self._ui.primary_button.frame().size.width, 11))
+        pill_w = self._ui.header_status_pill.frame().size.width
+        pill_h = self._ui.header_status_pill.frame().size.height
         pill_x = max(T.PAGE_INSET + 80, size.width - T.PAGE_INSET - pill_w)
-        self.header_status_pill.setFrame_(rect(pill_x, 13, pill_w, pill_h))
+        self._ui.header_status_pill.setFrame_(rect(pill_x, 13, pill_w, pill_h))
         right_edge = pill_x
-        if hasattr(self, "details_mode_pill") and not self.details_mode_pill.isHidden():
+        if hasattr(self._ui, "details_mode_pill") and not self._ui.details_mode_pill.isHidden():
             mode_w, mode_h = 136, 22
             mode_x = max(T.PAGE_INSET + 90, pill_x - T.GUTTER - mode_w)
-            self.details_mode_pill.setFrame_(rect(mode_x, 12, mode_w, mode_h))
+            self._ui.details_mode_pill.setFrame_(rect(mode_x, 12, mode_w, mode_h))
             right_edge = mode_x
-        self.header_title.setFrame_(rect(T.PAGE_INSET, 10, max(1, right_edge - T.GUTTER - T.PAGE_INSET),
-                                         self.header_title.frame().size.height))
-        self.header_updated.setFrame_(rect(T.PAGE_INSET, 37, max(1, size.width - 2 * T.PAGE_INSET),
-                                           self.header_updated.frame().size.height))
-        self.header_reason_banner.setHidden_(not has_reason)
+        if hasattr(self._ui, "details_theme_button"):
+            btn_w, btn_h = 26, 22
+            btn_x = max(T.PAGE_INSET + 64, right_edge - T.GUTTER - btn_w)
+            self._ui.details_theme_button.setFrame_(rect(btn_x, 12, btn_w, btn_h))
+            right_edge = btn_x
+        self._ui.header_title.setFrame_(rect(T.PAGE_INSET, 10, max(1, right_edge - T.GUTTER - T.PAGE_INSET),
+                                         self._ui.header_title.frame().size.height))
+        self._ui.header_updated.setFrame_(rect(T.PAGE_INSET, 37, max(1, size.width - 2 * T.PAGE_INSET),
+                                           self._ui.header_updated.frame().size.height))
+        self._ui.header_reason_banner.setHidden_(not has_reason)
         if has_reason:
             banner_w = max(1, size.width - 2 * T.PAGE_INSET)
-            self.header_reason_banner.setFrame_(rect(T.PAGE_INSET, 57, banner_w, 26))
-            self.header_reason.setFrame_(rect(10, 4, max(1, banner_w - 20),
-                                              self.header_reason.frame().size.height))
+            self._ui.header_reason_banner.setFrame_(rect(T.PAGE_INSET, 57, banner_w, 26))
+            self._ui.header_reason.setFrame_(rect(10, 4, max(1, banner_w - 20),
+                                              self._ui.header_reason.frame().size.height))
+
+    def _sync_details_theme_button(self):
+        ui = getattr(self, "_ui", self)
+        btn = getattr(ui, "details_theme_button", None)
+        if btn is None:
+            return
+        mode = getattr(ui, "theme_mode", "system")
+        sym_name, fallback_title, label_text = _THEME_SYMBOLS.get(mode, _THEME_SYMBOLS["system"])
+        img = None
+        if hasattr(A.NSImage, "imageWithSystemSymbolName_accessibilityDescription_"):
+            img = A.NSImage.imageWithSystemSymbolName_accessibilityDescription_(sym_name, label_text)
+        if img is not None:
+            btn.setImage_(img)
+            btn.setTitle_("")
+            btn.setImagePosition_(A.NSImageOnly)
+        else:
+            btn.setImage_(None)
+            btn.setTitle_(fallback_title)
+            btn.setFont_(T.sized_font(11, "medium"))
+        btn.setToolTip_(f"切换外观：浅色、深色或跟随系统（当前：{label_text}）")
+
+    def cycle_appearance_theme(self):
+        ui = getattr(self, "_ui", self)
+        current = getattr(ui, "theme_mode", "system")
+        next_mode = THEME_MODES[(THEME_MODES.index(current) + 1) % len(THEME_MODES)] if current in THEME_MODES else "light"
+        try:
+            appearance = replace(ui.storage.load_appearance(), theme=next_mode)
+            ui.storage.save_appearance(appearance)
+        except QueryError:
+            pass
+        ui._saved_theme_mode = next_mode
+        ui.apply_appearance_theme(next_mode)
+        self._sync_details_theme_button()
+        segs = getattr(ui, "theme_segments", None)
+        if segs is not None and next_mode in THEME_MODES:
+            segs.setSelectedSegment_(THEME_MODES.index(next_mode))
 
     def render_details(self, *, visible=None):
-        if not hasattr(self, "details_root"):
+        if not hasattr(self._ui, "details_root"):
             self.create_details_shell()
-        is_visible = self.details.isVisible() if visible is None else bool(visible)
-        fonts = self.details_default_fonts
-        if self.quota_style == "ring":
+        self._sync_details_theme_button()
+        is_visible = self._ui.details.isVisible() if visible is None else bool(visible)
+        fonts = self._ui.details_default_fonts
+        if self._ui.quota_style == "ring":
             sizes = RING_DETAIL_FONTS
             action_font = T.sized_font(sizes.action, "medium")
             fonts = (T.sized_font(sizes.title, "semibold"), T.sized_font(11, "semibold"),
                      T.metric_sized(sizes.caption, "regular"), action_font, action_font, action_font)
         else:
-            fonts = (self.details_default_fonts[0], T.sized_font(11, "semibold"),
-                     self.details_default_fonts[2], *self.details_default_fonts[3:])
-        for view, font in zip((*self.details_labels, *self.details_buttons), fonts):
+            fonts = (self._ui.details_default_fonts[0], T.sized_font(11, "semibold"),
+                     self._ui.details_default_fonts[2], *self._ui.details_default_fonts[3:])
+        for view, font in zip((*self._ui.details_labels, *self._ui.details_buttons), fonts):
             view.setFont_(font)
-        has_metered = bool(getattr(self, "metered_state", None) and self.metered_state.accounts)
-        is_metered = getattr(self, "view_mode", "plan") == "metered"
-        if hasattr(self, "details_mode_pill"):
-            self.details_mode_pill.setHidden_(not (has_metered or is_metered))
+        has_metered = bool(getattr(self._ui, "metered_state", None) and self._ui.metered_state.accounts)
+        is_metered = getattr(self._ui, "view_mode", "plan") == "metered"
+        if hasattr(self._ui, "details_mode_pill"):
+            self._ui.details_mode_pill.setHidden_(not (has_metered or is_metered))
             if has_metered or is_metered:
-                self.details_mode_pill.set_selected(1 if is_metered else 0, animate=False)
+                self._ui.details_mode_pill.set_selected(1 if is_metered else 0, animate=False)
 
         if is_metered:
-            self.details.setTitle_("API 按量监控")
-            self.header_title.setStringValue_("API 按量监控")
-            self.header_title.setToolTip_("API 按量监控")
-            m_state = self.metered_state
+            self._ui.details.setTitle_("API 按量监控")
+            self._ui.header_title.setStringValue_("API 按量监控")
+            self._ui.header_title.setToolTip_("API 按量监控")
+            m_state = self._ui.metered_state
             if m_state.proxy_error:
-                self.header_status_pill.set_status("代理异常", "error")
+                self._ui.header_status_pill.set_status("代理异常", "error")
             elif m_state.proxy_running:
-                self.header_status_pill.set_status("实时计量", "info")
+                self._ui.header_status_pill.set_status("实时计量", "info")
             elif m_state.accounts:
-                self.header_status_pill.set_status("按量正常", "ok")
+                self._ui.header_status_pill.set_status("按量正常", "ok")
             else:
-                self.header_status_pill.set_status("未配置", "muted")
+                self._ui.header_status_pill.set_status("未配置", "muted")
             updated_txt = m_state.updated_at.astimezone().strftime("更新于 %m-%d %H:%M") if m_state.updated_at else "等待首次同步"
-            self.header_updated.setStringValue_(updated_txt)
-            self.header_updated.setToolTip_(None)
-            self.header_reason.setStringValue_(m_state.proxy_error or "")
-            self.header_reason_banner.fill = "error-tint"
-            self.header_reason_banner.setNeedsDisplay_(True)
-            self.header_reason.setTextColor_(T.tone("error") if m_state.proxy_error else SECONDARY)
+            self._ui.header_updated.setStringValue_(updated_txt)
+            self._ui.header_updated.setToolTip_(None)
+            self._ui.header_reason.setStringValue_(m_state.proxy_error or "")
+            self._ui.header_reason_banner.fill = "error-tint"
+            self._ui.header_reason_banner.setNeedsDisplay_(True)
+            self._ui.header_reason.setTextColor_(T.tone("error") if m_state.proxy_error else SECONDARY)
             self.layout_details()
-            self.header_status_pill.set_pulsing(False)
+            self._ui.header_status_pill.set_pulsing(False)
             m_refreshing = bool(getattr(m_state, "is_refreshing", False))
-            self.primary_button.setTitle_("正在刷新…" if m_refreshing else "立即刷新")
-            self.primary_button.setIdentifier_("metered-refresh")
-            self.primary_button.setEnabled_(not m_refreshing)
+            self._ui.primary_button.setTitle_("正在刷新…" if m_refreshing else "立即刷新")
+            self._ui.primary_button.setIdentifier_("metered-refresh")
+            self._ui.primary_button.setEnabled_(not m_refreshing)
             self.render_details_document(animate_rings=False, visible=is_visible)
             return
 
-        self.details.setTitle_(self.app_title())
-        multi = getattr(self, "multi_state", None)
+        self._ui.details.setTitle_(self._ui.app_title())
+        multi = getattr(self._ui, "multi_state", None)
         if multi is not None and multi.has_multiple and multi.overview_mode == "all":
             title, pill_text, pill_tone, updated_txt, refresh_ok = plan_overview_header_meta(
-                multi, self.state,
+                multi, self._ui.state,
             )
-            self.header_title.setStringValue_(title)
-            self.header_title.setToolTip_(title)
-            self.header_status_pill.set_status(pill_text, pill_tone)
-            self.header_updated.setStringValue_(updated_txt)
-            self.header_updated.setToolTip_(None)
-            self.header_reason.setStringValue_("")
-            self.header_reason_banner.fill = "warning-tint"
-            self.header_reason_banner.setNeedsDisplay_(True)
-            self.header_reason.setTextColor_(SECONDARY)
-            self.header_reason.setToolTip_(None)
+            self._ui.header_title.setStringValue_(title)
+            self._ui.header_title.setToolTip_(title)
+            self._ui.header_status_pill.set_status(pill_text, pill_tone)
+            self._ui.header_updated.setStringValue_(updated_txt)
+            self._ui.header_updated.setToolTip_(None)
+            self._ui.header_reason.setStringValue_("")
+            self._ui.header_reason_banner.fill = "warning-tint"
+            self._ui.header_reason_banner.setNeedsDisplay_(True)
+            self._ui.header_reason.setTextColor_(SECONDARY)
+            self._ui.header_reason.setToolTip_(None)
             self.layout_details()
-            self.header_status_pill.set_pulsing(pill_tone == "info" and is_visible)
+            self._ui.header_status_pill.set_pulsing(pill_tone == "info" and is_visible)
             any_configured = any(item.status != "unconfigured" for item in multi.items)
-            self.primary_button.setTitle_(
+            self._ui.primary_button.setTitle_(
                 "正在刷新…" if multi.is_refreshing else ("立即刷新" if any_configured else "连接账号")
             )
-            self.primary_button.setIdentifier_(
+            self._ui.primary_button.setIdentifier_(
                 "refresh" if (multi.is_refreshing or any_configured) else "check-credentials"
             )
-            self.primary_button.setEnabled_(refresh_ok if (multi.is_refreshing or any_configured) else True)
+            self._ui.primary_button.setEnabled_(refresh_ok if (multi.is_refreshing or any_configured) else True)
             self.render_details_document(animate_rings=is_visible, visible=is_visible)
             return
 
-        title = plan_display_title(self.state)
-        self.header_title.setStringValue_(title)
-        self.header_title.setToolTip_(title)
-        display = self.display
-        text, tone_role = status_tone_role(self.state, display)
-        self.header_status_pill.set_status(text, tone_role)
-        snapshot = self.state.snapshot
-        self.header_updated.setStringValue_(display.updated)
-        self.header_updated.setToolTip_(format_datetime(snapshot.queried_at) if snapshot else None)
-        reason = self.state.error or ""
-        self.header_reason.setStringValue_(reason)
-        banner_role = "error" if self.state.status == "error" else "warning"
-        self.header_reason_banner.fill = f"{banner_role}-tint"
-        self.header_reason_banner.setNeedsDisplay_(True)
-        self.header_reason.setTextColor_(
-            T.tone("error") if self.state.status == "error"
+        title = plan_display_title(self._ui.state)
+        self._ui.header_title.setStringValue_(title)
+        self._ui.header_title.setToolTip_(title)
+        display = self._ui.display
+        text, tone_role = resolved_plan_status(self._ui.state, display)
+        self._ui.header_status_pill.set_status(text, tone_role)
+        snapshot = self._ui.state.snapshot
+        self._ui.header_updated.setStringValue_(display.updated)
+        self._ui.header_updated.setToolTip_(format_datetime(snapshot.queried_at) if snapshot else None)
+        reason = self._ui.state.error or ""
+        self._ui.header_reason.setStringValue_(reason)
+        banner_role = "error" if self._ui.state.status == "error" else "warning"
+        self._ui.header_reason_banner.fill = f"{banner_role}-tint"
+        self._ui.header_reason_banner.setNeedsDisplay_(True)
+        self._ui.header_reason.setTextColor_(
+            T.tone("error") if self._ui.state.status == "error"
             else T.tone("warning") if reason else SECONDARY)
-        self.header_reason.setToolTip_(reason or None)
+        self._ui.header_reason.setToolTip_(reason or None)
         self.layout_details()
-        self.header_status_pill.set_pulsing(tone_role == "info" and is_visible)
-        self.primary_button.setTitle_(display.action)
-        self.primary_button.setIdentifier_(display.command)
-        self.primary_button.setEnabled_(display.action_enabled)
+        self._ui.header_status_pill.set_pulsing(tone_role == "info" and is_visible)
+        self._ui.primary_button.setTitle_(display.action)
+        self._ui.primary_button.setIdentifier_(display.command)
+        self._ui.primary_button.setEnabled_(display.action_enabled)
         self.render_details_document(animate_rings=is_visible, visible=is_visible)
 
     def stop_details_pills(self):
-        for pill in getattr(self, "_details_document_pills", ()):
+        for pill in getattr(self._ui, "_details_document_pills", ()):
             pill.set_pulsing(False)
-        self._details_document_pills = []
+        self._ui._details_document_pills = []
 
     def render_details_document(self, focus=None, *, animate_rings=False, visible=None):
-        if not hasattr(self, "details_scroll"):
+        if not hasattr(self._ui, "details_scroll"):
             return
-        is_visible = self.details.isVisible() if visible is None else bool(visible)
-        self.stop_details_agent_animations()
+        is_visible = self._ui.details.isVisible() if visible is None else bool(visible)
+        view_mode = getattr(self._ui, "view_mode", "plan")
+        multi = getattr(self._ui, "multi_state", None)
+        agent_prefs = getattr(self._ui, "agent_preferences", None)
+        agent_enabled = bool(agent_prefs is not None and agent_prefs.enabled)
+        snap = getattr(self._ui, "agent_snapshot", None) if agent_enabled else None
+        reason = self._ui.header_reason.stringValue()
+        clip_w = round(float(self._ui.details_scroll.contentView().bounds().size.width), 1)
+        collapsed = getattr(self._ui, "collapsed_agent_groups", ())
+        agent_ctrl = getattr(self._ui, "agent_details_ctrl", None)
+        if snap is not None and agent_ctrl is not None and hasattr(agent_ctrl, "_agent_details_signature"):
+            agent_sig = agent_ctrl._agent_details_signature(snap, collapsed, enabled=agent_enabled)
+        elif snap is not None:
+            agent_sig = (
+                agent_enabled,
+                tuple(
+                    (
+                        s.session_key, s.agent_id, s.label, s.phase, s.is_subagent,
+                        s.parent_session_id, s.subagent_id, s.subagent_type,
+                        s.source, s.detail, s.started_at,
+                    )
+                    for s in snap.sessions
+                ),
+                tuple(sorted(collapsed)),
+            )
+        else:
+            agent_sig = None
+        sig = (
+            is_visible,
+            view_mode,
+            self._ui.quota_style,
+            getattr(self._ui, "theme_mode", None),
+            clip_w,
+            self._ui.provider_spec.id,
+            reason if (len(reason) > 60 or "\n" in reason) else "",
+            getattr(self._ui, "metered_state", None) if view_mode == "metered" else None,
+            tuple(sorted(getattr(self._ui, "metered_expanded_accounts", ()))),
+            tuple(sorted(collapsed)),
+            (
+                multi.active_target_id,
+                multi.overview_mode,
+                multi.is_refreshing,
+                tuple(
+                    (
+                        it.target_id, getattr(it, "display_name", it.account_label), it.provider, it.region,
+                        it.status, it.error, it.snapshot_from_cache,
+                        it.snapshot.windows if it.snapshot else (),
+                    )
+                    for it in multi.items
+                ),
+            ) if (multi is not None and multi.has_multiple) else None,
+            (
+                self._ui.state.status,
+                self._ui.state.is_refreshing,
+                self._ui.state.alert_threshold_percent,
+                tuple((r.kind, r.value, r.tone, r.risk, r.window) for r in self._ui.display.readings),
+            ),
+            agent_sig,
+        )
+        if (focus is None and not animate_rings
+                and self._ui.details_scroll.documentView() is not None
+                and getattr(self._ui, "_details_doc_sig", None) == sig):
+            return
+        self._ui._details_doc_sig = sig
+        self._ui.stop_details_agent_animations()
         self.stop_details_pills()
-        self.details_plan_switcher = None
-        content, origin, content_width, width = document_begin(self.details_scroll)
-        prev_rings = dict(getattr(self, "_details_ring_values", {}))
+        self._ui.details_plan_switcher = None
+        content, origin, content_width, width = document_begin(self._ui.details_scroll)
+        prev_rings = dict(getattr(self._ui, "_details_ring_values", {}))
         new_rings = {}
         y = 10
-        if getattr(self, "view_mode", "plan") == "metered":
-            y = render_metered_details_document(self, content, y, content_width, width, visible=is_visible)
-            agent_prefs = getattr(self, "agent_preferences", None)
+        if getattr(self._ui, "view_mode", "plan") == "metered":
+            y = render_metered_details_document(self._ui, content, y, content_width, width, visible=is_visible)
+            agent_prefs = getattr(self._ui, "agent_preferences", None)
             if agent_prefs is not None and agent_prefs.enabled:
-                y = self._render_details_agents_section(content, y, content_width, width, visible=is_visible)
-            document_end(self.details_scroll, content, content_width, y, origin)
-            key_order = [self.details_history_button, self.settings_button, self.primary_button]
+                y = self._ui._render_details_agents_section(content, y, content_width, width, visible=is_visible)
+            document_end(self._ui.details_scroll, content, content_width, y, origin)
+            key_order = [self._ui.details_history_button, self._ui.settings_button, self._ui.primary_button]
             for current, following in zip(key_order, key_order[1:] + key_order[:1]):
                 current.setNextKeyView_(following)
             return
-        multi = getattr(self, "multi_state", None)
+        multi = getattr(self._ui, "multi_state", None)
         if multi is not None and multi.has_multiple:
-            y = render_plan_switcher(self, content, y, max(1, content_width - T.PAGE_INSET), multi)
+            y = render_plan_switcher(self._ui, content, y, max(1, content_width - T.PAGE_INSET), multi)
             if multi.overview_mode == "all":
                 y = render_all_plans_document(
-                    self, content, content_width, width, y, multi,
+                    self._ui, content, content_width, width, y, multi,
                     prev_rings=prev_rings, new_rings=new_rings, animate_rings=animate_rings,
                 )
-                agent_prefs = getattr(self, "agent_preferences", None)
+                agent_prefs = getattr(self._ui, "agent_preferences", None)
                 if agent_prefs is not None and agent_prefs.enabled:
-                    y = self._render_details_agents_section(content, y, content_width, width, visible=is_visible)
-                self._details_ring_values = new_rings
-                document_end(self.details_scroll, content, content_width, y, origin)
+                    y = self._ui._render_details_agents_section(content, y, content_width, width, visible=is_visible)
+                self._ui._details_ring_values = new_rings
+                document_end(self._ui.details_scroll, content, content_width, y, origin)
                 key_order = [
                     v for v in (
-                        self.details_plan_switcher,
-                        self.details_history_button,
-                        self.settings_button,
-                        self.primary_button,
+                        self._ui.details_plan_switcher,
+                        self._ui.details_history_button,
+                        self._ui.settings_button,
+                        self._ui.primary_button,
                     )
                     if v is not None
                 ]
                 for current, following in zip(key_order, key_order[1:] + key_order[:1]):
                     current.setNextKeyView_(following)
                 return
-        reason = self.header_reason.stringValue()
-        lowest = lowest_windows(self.state)
-        if self.display.readings:
+        reason = self._ui.header_reason.stringValue()
+        lowest = lowest_windows(self._ui.state)
+        if self._ui.display.readings:
             start_y = y
-            if self.quota_style == "ring":
+            if self._ui.quota_style == "ring":
                 y += 10
                 y = render_ring_grid(
                     content,
                     T.PAGE_INSET + T.GUTTER,
                     y,
                     width,
-                    self.display.readings,
+                    self._ui.display.readings,
                     lowest=lowest,
-                    unit=self.provider_spec.unit_label,
-                    threshold=float(self.state.alert_threshold_percent),
+                    unit=self._ui.provider_spec.unit_label,
+                    threshold=float(self._ui.state.alert_threshold_percent),
                     animate_rings=animate_rings,
                     prev_rings=prev_rings,
                     new_rings=new_rings,
@@ -318,13 +454,13 @@ class DetailsWindowController(UiController):
                 y += 10
             else:
                 y += 6
-                for index, row in enumerate(self.display.readings):
+                for index, row in enumerate(self._ui.display.readings):
                     if index:
                         T.surface(content, T.PAGE_INSET + T.GUTTER, y, width, T.SEAM_HEIGHT, fill="seam")
                         y += T.SEAM_HEIGHT + 4
                     y = self.quota_row(
                         content, y, width, row,
-                        is_lowest=(row.kind in lowest and len(self.display.readings) > 1),
+                        is_lowest=(row.kind in lowest and len(self._ui.display.readings) > 1),
                         animate_ring=animate_rings and row.kind in prev_rings,
                         prev_ring_percent=prev_rings.get(row.kind),
                     )
@@ -335,8 +471,8 @@ class DetailsWindowController(UiController):
         else:
             start_y = y
             y += T.CARD_PAD
-            text = ("连接服务商账号后即可查看套餐余量。" if self.state.status == "unconfigured"
-                    else "正在查询套餐余量…" if self.state.is_refreshing else "尚未获取套餐余量。")
+            text = ("连接服务商账号后即可查看套餐余量。" if self._ui.state.status == "unconfigured"
+                    else "正在查询套餐余量…" if self._ui.state.is_refreshing else "尚未获取套餐余量。")
             y += label(content, text, T.PAGE_INSET + T.GUTTER, y, width,
                        role="body") + T.CARD_PAD
             card_surface(content, start_y, max(1, content_width - 24), y - start_y,
@@ -353,17 +489,17 @@ class DetailsWindowController(UiController):
             card_surface(content, start_y, max(1, content_width - 24),
                          y - start_y, x=T.PAGE_INSET)
             y += T.GROUP_GAP
-        agent_prefs = getattr(self, "agent_preferences", None)
+        agent_prefs = getattr(self._ui, "agent_preferences", None)
         if agent_prefs is not None and agent_prefs.enabled:
-            y = self._render_details_agents_section(content, y, content_width, width, visible=is_visible)
-        self._details_ring_values = new_rings
-        document_end(self.details_scroll, content, content_width, y, origin)
+            y = self._ui._render_details_agents_section(content, y, content_width, width, visible=is_visible)
+        self._ui._details_ring_values = new_rings
+        document_end(self._ui.details_scroll, content, content_width, y, origin)
         key_order = [
             v for v in (
-                getattr(self, "details_plan_switcher", None),
-                self.details_history_button,
-                self.settings_button,
-                self.primary_button,
+                getattr(self._ui, "details_plan_switcher", None),
+                self._ui.details_history_button,
+                self._ui.settings_button,
+                self._ui.primary_button,
             )
             if v is not None
         ]
@@ -371,13 +507,13 @@ class DetailsWindowController(UiController):
             current.setNextKeyView_(following)
 
     def handle_details_plan_switcher(self, sender=None):
-        ok, target_id = read_plan_switcher_selection(self, sender)
+        ok, target_id = read_plan_switcher_selection(self._ui, sender)
         if not ok:
             return
         if target_id is None:
-            self.set_overview_plan_mode("all")
+            self._ui.set_overview_plan_mode("all")
         else:
-            self.select_plan_target(target_id, switch_overview_to_single=True)
+            self._ui.select_plan_target(target_id, switch_overview_to_single=True)
 
     def quota_row(self, content, y, width, row, *, is_lowest=False,
                   animate_ring=False, prev_ring_percent=None):
@@ -388,8 +524,8 @@ class DetailsWindowController(UiController):
             width,
             row,
             is_lowest=is_lowest,
-            unit=self.provider_spec.unit_label,
-            threshold=float(self.state.alert_threshold_percent),
+            unit=self._ui.provider_spec.unit_label,
+            threshold=float(self._ui.state.alert_threshold_percent),
             animate_ring=animate_ring,
             prev_ring_percent=prev_ring_percent,
         )

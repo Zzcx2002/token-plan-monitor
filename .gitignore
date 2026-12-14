@@ -13,6 +13,7 @@ dist/
 data/
 logs/
 .ruff_cache/
+.mypy_cache/
 .claude/
 REVIEW-NOTES.md
 # Internal acceptance records live in the private token-plan-monitor-internal repo.

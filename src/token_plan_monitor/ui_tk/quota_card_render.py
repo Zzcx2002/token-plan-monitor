@@ -45,7 +45,10 @@ def draw_card_metered(
             tone_map = {"ok": "success", "warning": "warning", "error": "error", "info": "accent", "neutral": "muted"}
             colour = c.get(tone_map.get(vm.status_tone, "muted"), c["muted"])
             d = max(5, round(6 * s))
-            dot_img = ImageTk.PhotoImage(dot_image(d, colour), master=card)
+            dot_img = card.cached_photo(
+                "dot", d, d, colour,
+                lambda: ImageTk.PhotoImage(dot_image(d, colour), master=card),
+            )
             card._pill_images.append(dot_img)
             card.create_image(dot_x, header_y, image=dot_img, anchor="center")
             right_edge = dot_x - 8 * s
@@ -54,7 +57,10 @@ def draw_card_metered(
         tone_map = {"ok": "success", "warning": "warning", "error": "error", "info": "accent", "neutral": "muted"}
         colour = c.get(tone_map.get(vm.status_tone, "muted"), c["muted"])
         d = max(5, round(6 * s))
-        dot_img = ImageTk.PhotoImage(dot_image(d, colour), master=card)
+        dot_img = card.cached_photo(
+            "dot", d, d, colour,
+            lambda: ImageTk.PhotoImage(dot_image(d, colour), master=card),
+        )
         card._pill_images.append(dot_img)
         card.create_image(dot_x, header_y, image=dot_img, anchor="center")
         right_edge = dot_x - 8 * s
@@ -137,10 +143,14 @@ def draw_card_metered(
             key = f"{idx}:{col.title}"
             raw_pct = max(0.0, min(100.0, col.progress_ratio * 100.0))
             pct = card._metered_anim_values.get(key, raw_pct)
-            bar = progress_bar_image(
-                bar_w, bar_h, pct, c["trough"], c["metered_official"], c["accent"],
+            q_pct = round(pct, 1)
+            image = card.cached_photo(
+                "metered-bar", bar_w, bar_h, (q_pct, c["trough"], c["metered_official"], c["accent"]),
+                lambda bar_w=bar_w, q_pct=q_pct: ImageTk.PhotoImage(
+                    progress_bar_image(bar_w, bar_h, q_pct, c["trough"], c["metered_official"], c["accent"]),
+                    master=card,
+                ),
             )
-            image = ImageTk.PhotoImage(bar, master=card)
             card._progress_images.append(image)
             card.create_image(inner_x, bar_y, image=image, anchor="nw")
             if col_sub:
@@ -236,13 +246,23 @@ def draw_card_bars(card: Any, width: float, height: float, *, show_updated: bool
         card.create_text(inner_x, val_cy, text=shown_val, font=val_font, fill=value_color, anchor="w")
 
         thresh_color = headroom_threshold_color(c, remaining, state.alert_threshold_percent)
-        bar = progress_bar_image(
-            bar_width, bar_height, remaining, c["trough"], start, end,
-            threshold=float(state.alert_threshold_percent), show_ticks=True, show_tip=True,
-            depleted_trough=c.get("depleted_trough"), tick_color=c.get("headroom_tick"),
-            threshold_color=thresh_color,
+        q_rem = round(remaining, 1)
+        depleted_trough = c.get("depleted_trough")
+        tick_color = c.get("headroom_tick")
+        thresh_pct = float(state.alert_threshold_percent)
+        image = card.cached_photo(
+            "bar", bar_width, bar_height,
+            (q_rem, c["trough"], start, end, thresh_pct, depleted_trough, tick_color, thresh_color),
+            lambda q_rem=q_rem, start=start, end=end, tp=thresh_pct, dt=depleted_trough, tick=tick_color, tc=thresh_color: ImageTk.PhotoImage(
+                progress_bar_image(
+                    bar_width, bar_height, q_rem, c["trough"], start, end,
+                    threshold=tp, show_ticks=True, show_tip=True,
+                    depleted_trough=dt, tick_color=tick,
+                    threshold_color=tc,
+                ),
+                master=card,
+            ),
         )
-        image = ImageTk.PhotoImage(bar, master=card)
         card._progress_images.append(image)
         card.create_image(inner_x, bar_y, image=image, anchor="nw")
 
@@ -326,15 +346,23 @@ def draw_card_rings(
         headroom = headroom_for_reading(row, threshold)
         start, end = headroom_palette(colors, headroom)
         thresh_color = headroom_threshold_color(colors, remaining, threshold)
-        arc = quota_ring_image(
-            diameter, stroke, remaining,
-            colors["trough"], start, end_color=end, threshold=threshold,
-            show_ticks=False, show_tip=True,
-            depleted_track=colors.get("depleted_trough"),
-            tick_color=colors.get("headroom_tick"),
-            threshold_color=thresh_color,
+        depleted_track = colors.get("depleted_trough")
+        tick_color = colors.get("headroom_tick")
+        image = card.cached_photo(
+            "ring", diameter, diameter,
+            (stroke, remaining, colors["trough"], start, end, threshold, depleted_track, tick_color, thresh_color),
+            lambda rem=remaining, start=start, end=end, dt=depleted_track, tick=tick_color, tc=thresh_color: ImageTk.PhotoImage(
+                quota_ring_image(
+                    diameter, stroke, rem,
+                    colors["trough"], start, end_color=end, threshold=threshold,
+                    show_ticks=False, show_tip=True,
+                    depleted_track=dt,
+                    tick_color=tick,
+                    threshold_color=tc,
+                ),
+                master=card,
+            ),
         )
-        image = ImageTk.PhotoImage(arc, master=card)
         card._progress_images.append(image)
         card.create_image(cx, ring_top, image=image, anchor="n", tags=("quota-ring", row.kind))
 

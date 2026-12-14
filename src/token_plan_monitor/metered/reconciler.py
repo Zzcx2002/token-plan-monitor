@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone, tzinfo
 from decimal import Decimal
 
@@ -43,8 +44,11 @@ CN_BILLING_PROVIDERS = frozenset(
 )
 
 
-def _billing_tz_for_provider(provider: str) -> tzinfo | None:
+def billing_tz_for_provider(provider: str) -> tzinfo | None:
     return CN_BILLING_TZ if provider in CN_BILLING_PROVIDERS else None
+
+
+_billing_tz_for_provider = billing_tz_for_provider
 
 
 def deduplicate_events(events: Iterable[MeteredLedgerEvent]) -> tuple[MeteredLedgerEvent, ...]:
@@ -247,6 +251,59 @@ def build_model_breakdown(
     return tuple(result)
 
 
+def _summarize_account_buckets(
+    buckets: Sequence[DailyCostBucket],
+    *,
+    primary_currency: str,
+    today_str: str,
+    month_prefix: str,
+) -> tuple[Decimal, str, TokenUsageBreakdown, Decimal, str, TokenUsageBreakdown, Decimal, str]:
+    """Compute single-currency cost, status, and token usage summaries for an account."""
+    today_buckets = [b for b in buckets if b.date == today_str]
+    today_primary = [b for b in today_buckets if b.currency == primary_currency]
+    if not today_primary and today_buckets:
+        fallback_curr = today_buckets[0].currency
+        today_primary = [b for b in today_buckets if b.currency == fallback_curr]
+    today_cost = sum((b.primary_cost for b in today_primary), ZERO)
+    today_usage = TokenUsageBreakdown()
+    for b in today_buckets:
+        today_usage = today_usage + b.usage
+    today_status = "official" if any(b.status in ("official", "reconciled") for b in today_primary) else "estimated"
+
+    month_buckets = [b for b in buckets if b.date.startswith(month_prefix)]
+    month_primary = [b for b in month_buckets if b.currency == primary_currency]
+    if not month_primary and month_buckets:
+        fallback_curr = month_buckets[0].currency
+        month_primary = [b for b in month_buckets if b.currency == fallback_curr]
+    month_cost = sum((b.primary_cost for b in month_primary), ZERO)
+    month_usage = TokenUsageBreakdown()
+    cache_saved_month = ZERO
+    display_currency = (
+        month_primary[0].currency
+        if month_primary
+        else (today_primary[0].currency if today_primary else primary_currency)
+    )
+    for b in month_buckets:
+        month_usage = month_usage + b.usage
+        if b.currency == display_currency:
+            cache_saved_month += b.cache_saved_cost
+
+    if any(b.status in ("official", "reconciled") for b in month_primary):
+        month_status = "reconciled" if any(b.status == "estimated" for b in month_primary) else "official"
+    else:
+        month_status = "estimated"
+    return (
+        today_cost,
+        today_status,
+        today_usage,
+        month_cost,
+        month_status,
+        month_usage,
+        cache_saved_month,
+        display_currency,
+    )
+
+
 def reconcile_account(
     config: MeteredAccountConfig,
     *,
@@ -338,42 +395,21 @@ def reconcile_account(
 
     primary_currency = balance.currency if balance is not None else config.currency
 
-    today_buckets = [b for b in buckets if b.date == today_str]
-    today_primary = [b for b in today_buckets if b.currency == primary_currency]
-    if not today_primary and today_buckets:
-        fallback_curr = today_buckets[0].currency
-        today_primary = [b for b in today_buckets if b.currency == fallback_curr]
-    today_cost = sum((b.primary_cost for b in today_primary), ZERO)
-    today_usage = TokenUsageBreakdown()
-    for b in today_buckets:
-        today_usage = today_usage + b.usage
-    today_status = "official" if any(b.status in ("official", "reconciled") for b in today_primary) else "estimated"
-
-    month_buckets = [b for b in buckets if b.date.startswith(month_prefix)]
-    month_primary = [b for b in month_buckets if b.currency == primary_currency]
-    if not month_primary and month_buckets:
-        fallback_curr = month_buckets[0].currency
-        month_primary = [b for b in month_buckets if b.currency == fallback_curr]
-    month_cost = sum((b.primary_cost for b in month_primary), ZERO)
-    month_usage = TokenUsageBreakdown()
-    cache_saved_month = ZERO
-    display_currency = (
-        month_primary[0].currency
-        if month_primary
-        else (today_primary[0].currency if today_primary else primary_currency)
+    (
+        today_cost,
+        today_status,
+        today_usage,
+        month_cost,
+        month_status,
+        month_usage,
+        cache_saved_month,
+        display_currency,
+    ) = _summarize_account_buckets(
+        buckets,
+        primary_currency=primary_currency,
+        today_str=today_str,
+        month_prefix=month_prefix,
     )
-    for b in month_buckets:
-        month_usage = month_usage + b.usage
-        if b.currency == display_currency:
-            cache_saved_month += b.cache_saved_cost
-
-    if any(b.status in ("official", "reconciled") for b in month_primary):
-        if any(b.status == "estimated" for b in month_primary):
-            month_status = "reconciled"
-        else:
-            month_status = "official"
-    else:
-        month_status = "estimated"
 
     breakdown = build_model_breakdown(
         ev_list,
@@ -536,6 +572,61 @@ def build_view_state(
         if suppressed_log_triples
         else deduped
     )
+    adjusted_accounts: tuple[MeteredAccountState, ...]
+    if suppressed_acct_dates:
+        affected_ids = {aid for aid, _ in suppressed_acct_dates}
+        updated_accts: list[MeteredAccountState] = []
+        for acct in account_states:
+            aid = acct.config.account_id
+            if aid not in affected_ids:
+                updated_accts.append(acct)
+                continue
+            acct_buckets = tuple(b for b in all_buckets if b.account_id == aid)
+            acct_now = current_now.astimezone(tz_by_account.get(aid))
+            acct_today_str = acct_now.strftime("%Y-%m-%d")
+            acct_month_prefix = acct_now.strftime("%Y-%m")
+            primary_currency = acct.balance.currency if acct.balance is not None else acct.config.currency
+            (
+                acct_today_cost,
+                acct_today_status,
+                acct_today_usage,
+                acct_month_cost,
+                acct_month_status,
+                acct_month_usage,
+                acct_saved_month,
+                acct_display_currency,
+            ) = _summarize_account_buckets(
+                acct_buckets,
+                primary_currency=primary_currency,
+                today_str=acct_today_str,
+                month_prefix=acct_month_prefix,
+            )
+            acct_events = [ev for ev in reconciled_events if ev.account_id == aid]
+            acct_breakdown = build_model_breakdown(
+                acct_events,
+                (),
+                month_prefix=acct_month_prefix,
+                top_n=4,
+                tz_by_account=tz_by_account,
+            )
+            updated_accts.append(
+                replace(
+                    acct,
+                    today_cost=acct_today_cost,
+                    today_status=acct_today_status,
+                    month_cost=acct_month_cost,
+                    month_status=acct_month_status,
+                    today_usage=acct_today_usage,
+                    month_usage=acct_month_usage,
+                    cache_saved_month=acct_saved_month,
+                    display_currency=acct_display_currency,
+                    daily_buckets=acct_buckets,
+                    model_breakdown=acct_breakdown,
+                )
+            )
+        adjusted_accounts = tuple(updated_accts)
+    else:
+        adjusted_accounts = tuple(account_states)
     model_summaries = build_model_breakdown(
         reconciled_events,
         bill_list,
@@ -546,7 +637,7 @@ def build_view_state(
 
     return MeteredViewState(
         revision=revision,
-        accounts=tuple(account_states),
+        accounts=adjusted_accounts,
         daily_buckets=tuple(all_buckets),
         events=deduped,
         model_summaries=model_summaries,

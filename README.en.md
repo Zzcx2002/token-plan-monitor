@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <strong>2</strong> providers · <strong>3</strong> quota windows · <strong>0</strong> telemetry or usage uploads
+  <strong>2</strong> cloud plans · <strong>5</strong> metered APIs · <strong>6</strong> built-in agents · <strong>0</strong> telemetry or usage uploads
 </p>
 
 | Desktop card · light | Desktop card · dark |
@@ -31,7 +31,7 @@
 
 > **The app interface is currently Chinese-only.** There is no English localization yet, so the Chinese terms quoted throughout this document are exactly what you will see on screen. They are all collected in the [glossary](#glossary-of-on-screen-chinese) below. The English product site and this README do not change the in-app language.
 
-Two cloud plan providers today: **Volcengine Ark (火山方舟)** — Agent Plan / Coding Plan, and **Alibaba Cloud Model Studio (阿里云百炼)** — Token Plan (Individual) / Coding Plan, alongside **local Antigravity 2.0** quota tracking, **metered API dual-track monitoring** (local proxy metering + log/billing reconciliation), and **Agent Island** local AI Agent / subagent activity detection. Multi-plan setups are supported.
+Two cloud plan providers today: **Volcengine Ark (火山方舟)** — Agent Plan / Coding Plan, and **Alibaba Cloud Model Studio (阿里云百炼)** — Token Plan (Individual) / Coding Plan, alongside **local Antigravity 2.0** quota tracking, **5 metered API providers** (Volcengine Ark, Model Studio, DeepSeek, Xiaomi MiMo, and custom OpenAI / Anthropic-compatible endpoints with local proxy metering + log/billing reconciliation), and **Agent Island** local detection for 6 built-in AI Agents (Claude Code, Codex, Antigravity, Cursor, OpenCode, Gemini CLI) plus custom process keywords. Multi-plan setups are supported.
 
 ## Quick download
 
@@ -63,8 +63,8 @@ Full install steps, SHA-256 checksums and Gatekeeper / SmartScreen first-launch 
 
 **Does**:
 
-- **Multi-plan capacity & metered dual-track**: queries official APIs on a schedule (every 15 minutes by default, configurable 5–1440 minutes); supports multiple Volcengine Ark / Model Studio plans plus local Antigravity 2.0 quota tracking, and metered API tracking via local proxy metering and log/billing reconciliation. Hover for a summary and click for remaining percentages, progress bars, and reset times; keeps a draggable, resizable card on your desktop (with adaptive HUD rings and Bento grids on macOS).
-- **Agent Island & subagent visibility**: detects local AI Agent and subagent activity in real time and surfaces active sessions in a compact floating indicator.
+- **Multi-plan capacity & metered dual-track**: queries official APIs on a schedule (every 15 minutes by default, configurable 5–1440 minutes); supports multiple Volcengine Ark / Model Studio plans plus local Antigravity 2.0 quota tracking, and metered API tracking across Volcengine Ark, Model Studio, DeepSeek, Xiaomi MiMo, and custom OpenAI / Anthropic-compatible endpoints via local proxy metering and log/billing reconciliation. Hover for a summary and click for remaining percentages, progress bars, and reset times; keeps a draggable, resizable card on your desktop (with adaptive HUD rings and Bento grids on macOS).
+- **Agent Island & subagent visibility**: detects 6 built-in AI Agents (Claude Code, Codex, Antigravity, Cursor, OpenCode, Gemini CLI), custom process keywords, and subagent activity in real time, surfacing active sessions in a compact floating indicator.
 - **Local history and early alerts**: every successful query is appended to local history, which powers consumption-rate and exhaustion-time estimates; one system notification (macOS Notification Center / Windows tray toast) is sent when any window's remaining drops below a configurable threshold (default 10%), re-arming after a reset or recovery. A failed query keeps the last successful result and labels it as stale. Every trend and exhaustion time is explicitly an estimate based on local records.
 - **Optional Claude Code hookup**: pick a provider and model, review an itemized change list, then merge the settings into your local Claude Code config with a timestamped backup. The write leaves a plaintext inference key in that config — see [Claude Code hookup](#claude-code-hookup) for the full costs and file-permission details.
 
@@ -72,7 +72,7 @@ Full install steps, SHA-256 checksums and Gatekeeper / SmartScreen first-launch 
 
 - It never converts AFP or quota units into tokens, and never infers capacity from request logs. If the API only returns a percentage, you only get a percentage — no invented absolute numbers.
 - It does not read or modify the configuration or databases of CC Switch or the Model Studio CLI (the protocol implementations were studied from both, but nothing depends on them).
-- It uploads no usage data anywhere; there is no telemetry. The program only contacts official HTTPS endpoints (Volcengine Ark, Model Studio, DeepSeek, Xiaomi MiMo, and user-configured OpenAI-compatible HTTPS URLs) and local `127.0.0.1` (Antigravity and the metered local proxy), and accepts no custom scripts or arbitrary unconfigured URLs.
+- It uploads no usage data anywhere; there is no telemetry. The program only contacts official HTTPS endpoints (Volcengine Ark, Model Studio, DeepSeek, Xiaomi MiMo, and user-configured OpenAI / Anthropic-compatible HTTPS URLs) and local `127.0.0.1` (Antigravity and the metered local proxy), and accepts no custom scripts or arbitrary unconfigured URLs.
 - It does not register itself to launch at login.
 
 ## Support matrix
@@ -234,8 +234,8 @@ Windows uses a unified main window with three top navigation tabs: **概览 (Ove
 
 ### Multi-plan, metered APIs & Agent Island
 
-- **5-tab Settings**: macOS Settings is organized into 5 tabs — **套餐 (Plans)**, **按量 (Metered)**, **偏好 (Preferences)**, **Agent**, and **Claude Code**; the Windows unified window's **设置 (Settings)** tab is organized into **账号 (Accounts)**, **按量 (Metered)**, **偏好 (Preferences)**, **Agent 监控 (Agent Monitoring)**, and **Claude Code** — covering multiple cloud plans, metered accounts & local proxy, appearance/refresh/alerts, local Agent & hook integration, and one-click Claude Code setup.
-- **Agent Island**: Monitors local Claude Code sessions (with optional hook tracking for subagents) and active Antigravity 2.0 sessions in real time, displayed in the desktop card status bar or a floating Dynamic-Island-style capsule with completion and approval-wait alerts.
+- **5-tab Settings**: macOS Settings is organized into 5 tabs — **套餐 (Plans)**, **按量 (Metered)**, **偏好 (Preferences)**, **Agent**, and **Claude Code**; the Windows unified window's **设置 (Settings)** tab is organized into **账号 (Accounts)**, **按量 (Metered)**, **偏好 (Preferences)**, **Agent 监控 (Agent Monitoring)**, and **Claude Code** — covering multiple cloud plans, 5 metered API providers (Volcengine Ark, Model Studio, DeepSeek, Xiaomi MiMo, OpenAI / Anthropic-compatible) & local proxy, appearance/refresh/alerts, local Agents (6 built-in + custom process keywords) & hook integration, and one-click Claude Code setup.
+- **Agent Island**: Monitors 6 built-in local Agents (Claude Code, Codex, Antigravity, Cursor, OpenCode, Gemini CLI — including optional hook tracking for subagents) plus custom process keywords in real time, displayed in the desktop card status bar or a floating Dynamic-Island-style capsule with completion and approval-wait alerts.
 
 ### Usage history and low-quota alerts
 
@@ -283,7 +283,7 @@ Why touch a tier: in Claude Code `model: "opus"` is only an alias — what actua
 - Rewriting `settings.json` drops `//` and `/* */` comments and key order (values are unaffected); `~/.claude.json` is re-serialized wholesale with the same permission tightening, and created if absent.
 - Official docs only promise hot reload for permissions / hooks / apiKeyHelper edits, not for `env` or `model`, so **start a new Claude Code session** to confirm it took.
 
-**Base URL and models**: an empty Base URL uses the provider default, and the Region interpolated into that address is validated first — same format-and-supported-region rule as credential saving. URLs carrying credentials (`https://user:pass@host`) are refused outright: everything before the `@` is not the host, so a plausible-looking domain can silently become the machine your key is sent to. For Model Studio the default is the verified `https://token-plan.<region>.maas.aliyuncs.com/apps/anthropic`; pasting an OpenAI-compatible address (`/compatible-mode/v1`) is rewritten automatically, and a proxy host you own under a known domain is kept verbatim. Model Studio ships a model catalogue (default `auto`); custom model IDs may contain only letters, digits and `. _ : / + -`. On macOS, select the Ark Agent Plan endpoint `https://ark.cn-beijing.volces.com/api/plan` or the Coding Plan endpoint `https://ark.cn-beijing.volces.com/api/coding`, then enter the model ID.
+**Base URL and models**: an empty Base URL uses the provider default, and the Region interpolated into that address is validated first — same format-and-supported-region rule as credential saving. URLs carrying credentials (`https://user:pass@host`) are refused outright: everything before the `@` is not the host, so a plausible-looking domain can silently become the machine your key is sent to. For Model Studio the default is the verified `https://token-plan.<region>.maas.aliyuncs.com/apps/anthropic`; pasting an OpenAI-compatible address (`/compatible-mode/v1`) is rewritten automatically, and a proxy host you own under a known domain is kept verbatim. Model Studio ships a model catalogue (default `auto`); custom model IDs may contain only letters, digits and `. _ : / + -`. For Volcengine Ark, select the Ark Agent Plan endpoint `https://ark.cn-beijing.volces.com/api/plan` or the Coding Plan endpoint `https://ark.cn-beijing.volces.com/api/coding`, then enter the model ID.
 
 **Auto mode classifier model (optional)**: Claude Code's auto mode judges whether each command is safe using a small classifier model. The setting defaults to "不设置" (not set), in which case `CLAUDE_CODE_AUTO_MODE_MODEL` is never written or modified — a value you put in the file by hand is preserved as is. Once you pick a model it is updated with the same write, itemized in the confirmation list. **Pick a lightweight model** (e.g. `qwen3.6-flash`): a heavy classifier tends to time out its judgement, and auto mode then holds tool calls back and asks for a retry (verified against Claude Code 2.1.322; older versions may ignore the key, harmlessly).
 
@@ -365,7 +365,7 @@ Switching providers never reads or overwrites the other provider's credentials, 
 
 ## Privacy and security boundaries
 
-- Only fixed official HTTPS endpoints (Volcengine OpenAPI, Alibaba Cloud Model Studio and the Bailian console gateway, DeepSeek, Xiaomi MiMo) and user-configured OpenAI-compatible HTTPS endpoints are contacted. No custom scripts, no telemetry.
+- Only fixed official HTTPS endpoints (Volcengine OpenAPI, Alibaba Cloud Model Studio and the Bailian console gateway, DeepSeek, Xiaomi MiMo) and user-configured OpenAI / Anthropic-compatible HTTPS endpoints are contacted. No custom scripts, no telemetry.
 - **Local Antigravity monitoring**: queries only the local `127.0.0.1` loopback port of the running Antigravity Language Server or incrementally reads `PLANNER_RESPONSE` token counts from `~/.gemini/antigravity/brain`; it **never** reads Google OAuth credentials, **never** contacts `cloudcode-pa.googleapis.com`, and never reads or stores prompts or code.
 - **Local metered proxy**: the optional metered forwarding proxy binds only to `127.0.0.1` loopback, recording only request and token-count metadata without storing prompts or code.
 - Secrets go only into the OS credential store — never into config files, caches or logs. The Model Studio console access token is memory-only.

@@ -92,9 +92,9 @@ class Actions(F.NSObject):
         if self.owner.details is not None and self.owner.details.isVisible():
             _, tone_role = status_tone_role(self.owner.state, self.owner.display)
             if hasattr(self.owner, "header_status_pill"):
-                self.owner.header_status_pill.set_pulsing(tone_role == "info")
+                self.owner.header_status_pill.set_pulsing(tone_role in ("info", "subagent", "warning"))
             for pill in getattr(self.owner, "_details_document_pills", ()):
-                pill.set_pulsing(getattr(pill, "_tone", None) == "info")
+                pill.set_pulsing(getattr(pill, "_tone", None) in ("info", "subagent", "warning"))
             for ind in getattr(self.owner, "_details_agent_indicators", ()):
                 ind.set_phase(
                     getattr(ind, "_phase", "none"),

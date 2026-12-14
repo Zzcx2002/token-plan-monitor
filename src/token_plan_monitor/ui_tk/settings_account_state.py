@@ -191,6 +191,7 @@ def test_account_connection(dialog: Any, app: Any) -> None:
     dialog.show_form_message("正在测试账号连接…", "neutral")
 
     def _poll() -> None:
+        dialog._plan_test_after = None
         if (
             dialog.window is None
             or not dialog.window.winfo_exists()
@@ -201,7 +202,7 @@ def test_account_connection(dialog: Any, app: Any) -> None:
             msg, tone = test_queue.get_nowait()
         except queue.Empty:
             if getattr(dialog, "_plan_test_seq", 0) == seq and getattr(dialog, "_plan_test_inflight", False):
-                dialog.window.after(30, _poll)
+                dialog._plan_test_after = dialog.window.after(30, _poll)
             return
         if getattr(dialog, "_plan_test_seq", 0) != seq:
             return
@@ -229,7 +230,7 @@ def test_account_connection(dialog: Any, app: Any) -> None:
         test_queue.put((msg, tone))
 
     if dialog.window is not None and dialog.window.winfo_exists():
-        dialog.window.after(30, _poll)
+        dialog._plan_test_after = dialog.window.after(30, _poll)
     threading.Thread(target=_worker, name="plan-account-test", daemon=True).start()
 
 

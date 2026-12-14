@@ -8,6 +8,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
+from ..providers.http_common import collect_partial_plan_errors
 from ..providers.registry import get_provider, query_client_plans
 from .alerts import AlertEvent, evaluate
 from .history import HISTORY_MAX_ROWS, HistoryEntry, QuotaSource, entry_from_snapshot
@@ -22,6 +23,7 @@ from .models import (
     Settings,
     UsageSnapshot,
 )
+from .plan_partial_helper import attach_partial_failure, build_success_items_impl
 from .plan_profiles import (
     MultiPlanViewState,
     PlanAccountConfig,
@@ -308,12 +310,20 @@ def execute_poll_job(
                     adopted = True
             if stop_event is not None and stop_event.is_set():
                 return job, None, None, None, {}, ()
-        snapshots = query_client_plans(
-            client, plan_scope=job.account.plan_scope, force_refresh=job.force_refresh
-        )
+        with collect_partial_plan_errors() as partial_errors:
+            snapshots = query_client_plans(
+                client, plan_scope=job.account.plan_scope, force_refresh=job.force_refresh
+            )
+        extra_partial = getattr(snapshots, "partial_errors", ())
+        if extra_partial and not partial_errors:
+            partial_errors.extend(extra_partial)
         if not snapshots:
             snapshots = None
             error = QueryError("未获取到有效套餐用量")
+        elif partial_errors:
+            snapshots, error = attach_partial_failure(
+                snapshots, partial_errors, job.previous_by_plan, job.account.plan_scope
+            )
     except QueryError as exc:
         error = exc
     except Exception:
@@ -334,7 +344,7 @@ def execute_poll_job(
                 job.source,
                 commit_fn,
                 trends_fn=trends_fn,
-                merge=(job.account.plan_scope != "all"),
+                merge=(job.account.plan_scope != "all") or (error is not None),
             )
             return job, snapshots, error, cache_warning, trends_by_plan, history_rows
     return job, snapshots, error, None, {}, ()
@@ -495,29 +505,17 @@ def build_success_items(
     trends_by_plan: dict[str, tuple[Any, ...]],
     history_rows: tuple[HistoryEntry, ...],
 ) -> list[MonitorViewState]:
-    account = slot.account
-    return [
-        MonitorViewState(
-            status="ok",
-            snapshot=snap,
-            is_refreshing=False,
-            error=cache_warning,
-            last_attempt_at=now,
-            revision=revision,
-            attempt_id=attempt_id,
-            provider=account.provider,
-            region=account.region,
-            unassigned_history=slot.unassigned_history,
-            alert_threshold_percent=alert_threshold,
-            trends=trends_by_plan.get(snap.plan_type, ()),
-            history=history_rows,
-            account_id=account.account_id,
-            account_label=account.label,
-            target_id=target_id_for(account.account_id, snap.plan_type),
-            plan_type_filter=snap.plan_type,
-        )
-        for snap in ordered_snapshots(snapshots)
-    ]
+    return build_success_items_impl(
+        slot,
+        snapshots,
+        now=now,
+        revision=revision,
+        attempt_id=attempt_id,
+        cache_warning=cache_warning,
+        alert_threshold=alert_threshold,
+        trends_by_plan=trends_by_plan,
+        history_rows=history_rows,
+    )
 
 
 def build_failure_items(
@@ -589,6 +587,10 @@ def apply_legacy_history_to_slot(
     trends_fn: Callable[[Sequence[HistoryEntry], UsageSnapshot], tuple[Any, ...]],
 ) -> None:
     """Update a slot's cached history and trends after legacy assignment."""
+    if slot.in_flight:
+        # Any poll running for the prior revision will be ignored by apply_slot_outcomes.
+        slot.in_flight = False
+        slot.pending = True
     slot.slot_revision = revision
     slot.history = history
     slot.unassigned_history = unassigned_count
@@ -625,11 +627,7 @@ def has_stale_clients(
     """Return True if any cached HTTP client no longer matches an active configured slot."""
     if not clients:
         return False
-    active_keys = {
-        account_client_key(slot.account, slot.credentials)
-        for slot in slots.values()
-        if slot.configured
-    }
+    active_keys = {account_client_key(slot.account, slot.credentials) for slot in slots.values() if slot.configured}
     return any(key not in active_keys for key in clients)
 
 

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections import defaultdict
 from datetime import date
 from decimal import Decimal
@@ -164,7 +165,7 @@ class BailianMeteredClient(BaseHttpMeteredClient):
                         continue
                     if b_date < start_date.isoformat() or b_date > end_date.isoformat():
                         continue
-                    model = str(item.get("InstanceConfig") or item.get("ProductDetail") or item.get("ProductName") or "百炼按量")[:120]
+                    model = _normalize_bailian_model(item)
                     curr = normalize_currency(item.get("Currency"), "CNY")
                     key = (b_date, model, curr)
                     try:
@@ -219,3 +220,20 @@ def _is_bailian_bill_item(item: dict[str, Any]) -> bool:
         for k in ("ProductCode", "ProductName", "ProductDetail", "PipCode")
     ).lower()
     return any(kw in haystack for kw in BAILIAN_PRODUCT_KEYWORDS)
+
+
+def _normalize_bailian_model(item: dict[str, Any]) -> str:
+    raw = str(item.get("InstanceConfig") or item.get("ProductDetail") or item.get("ProductName") or "").strip()
+    if not raw:
+        return "百炼按量"
+    match = re.search(r"(?:^|[;\s,])(?:model|modelname|模型)\s*[:=]\s*([^;,\s]+)", raw, re.IGNORECASE)
+    if match:
+        candidate = match.group(1).strip()
+    else:
+        candidate = raw.split(";", 1)[0].strip()
+        candidate = re.sub(r"\s*[\(（][^\)）]*[\)）]\s*$", "", candidate).strip()
+        for prefix in ("百炼-", "dashscope-", "dashscope:", "bailian-", "bailian:"):
+            if candidate.lower().startswith(prefix):
+                candidate = candidate[len(prefix) :].strip()
+                break
+    return (candidate or raw).lower()[:120]

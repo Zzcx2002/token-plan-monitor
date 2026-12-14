@@ -39,7 +39,7 @@ def _make_ui(tmp_path):
     return MonitorUI(mon, storage)
 
 
-def test_details_metered_picks_enabled_proxy_account_and_syncs_refresh(fake_cocoa, tmp_path):
+def test_details_metered_picks_enabled_proxy_account_and_syncs_refresh(fake_cocoa, tmp_path):  # noqa: F811
     from token_plan_monitor.macos.widgets import StatusPill
     from token_plan_monitor.metered.log_reader import CLAUDE_LOG_ACCOUNT_ID
     from token_plan_monitor.metered.models import (
@@ -81,7 +81,7 @@ def test_details_metered_picks_enabled_proxy_account_and_syncs_refresh(fake_coco
     assert pills and all(p.frame().size.height == 20 for p in pills)
 
 
-def test_close_history_uses_perform_close(fake_cocoa, tmp_path):
+def test_close_history_uses_perform_close(fake_cocoa, tmp_path):  # noqa: F811
     from token_plan_monitor.macos.details_plans import dispatch_macos_command
 
     ui = _make_ui(tmp_path)
@@ -91,7 +91,7 @@ def test_close_history_uses_perform_close(fake_cocoa, tmp_path):
     assert closed == [None]
 
 
-def test_agent_details_clock_preserves_waiting_for_subagents_and_renders_multiple_orphans(fake_cocoa):
+def test_agent_details_clock_preserves_waiting_for_subagents_and_renders_multiple_orphans(fake_cocoa):  # noqa: F811
     from token_plan_monitor.agent.activity import AgentActivitySnapshot, AgentSession
     from token_plan_monitor.macos.agent_details import AgentDetailsController
 
@@ -159,7 +159,7 @@ def test_agent_details_clock_preserves_waiting_for_subagents_and_renders_multipl
     assert any("Hook" in t for t in texts)
 
 
-def test_agent_island_secondary_snap_persists_coords_and_ctrl_click(fake_cocoa):
+def test_agent_island_secondary_snap_persists_coords_and_ctrl_click(fake_cocoa):  # noqa: F811
     from token_plan_monitor.macos.agent_island_view import AgentIslandView, resolve_appkit_island_drop
 
     px, py, wx, wy = resolve_appkit_island_drop(
@@ -181,7 +181,7 @@ def test_agent_island_secondary_snap_persists_coords_and_ctrl_click(fake_cocoa):
     assert len(right_clicks) == 1
 
 
-def test_agent_widgets_drag_forwarding_and_window_views_none_owner(fake_cocoa):
+def test_agent_widgets_drag_forwarding_and_window_views_none_owner(fake_cocoa):  # noqa: F811
     from token_plan_monitor.macos.agent_widgets import AgentChipView, AgentStripView
     from token_plan_monitor.macos.window_views import CardPanel, CardView
 
@@ -216,7 +216,7 @@ def test_agent_widgets_drag_forwarding_and_window_views_none_owner(fake_cocoa):
     assert clicked == []
 
 
-def test_card_unexpanded_y_persistence_and_stacked_sliding_window(fake_cocoa, tmp_path):
+def test_card_unexpanded_y_persistence_and_stacked_sliding_window(fake_cocoa, tmp_path):  # noqa: F811
     from token_plan_monitor.agent.activity import AgentActivitySnapshot
     from token_plan_monitor.core.models import MonitorViewState
     from token_plan_monitor.core.plan_profiles import MultiPlanViewState, PlanAccountConfig
@@ -252,7 +252,7 @@ def test_card_unexpanded_y_persistence_and_stacked_sliding_window(fake_cocoa, tm
     assert len(shown_ids) == 4
 
 
-def test_settings_focus_dedup_theme_preview_and_notifier_close(fake_cocoa, tmp_path):
+def test_settings_focus_dedup_theme_preview_and_notifier_close(fake_cocoa, tmp_path):  # noqa: F811
     from token_plan_monitor.macos.notifications import MacNotifier
 
     ui = _make_ui(tmp_path)
@@ -284,7 +284,7 @@ def test_settings_focus_dedup_theme_preview_and_notifier_close(fake_cocoa, tmp_p
     assert clicks == []
 
 
-def test_metered_chart_y_bounds_and_history_refreshing(fake_cocoa, tmp_path):
+def test_metered_chart_y_bounds_and_history_refreshing(fake_cocoa, tmp_path):  # noqa: F811
     from token_plan_monitor.macos.metered_views import MeteredChartView, SegmentedPillView
     from token_plan_monitor.metered.models import MeteredViewState
 

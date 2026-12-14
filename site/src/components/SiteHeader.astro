@@ -16,6 +16,7 @@ const languageHref = content.locale === 'zh-CN' ? withBase('en/') : withBase();
       <span>{content.brandName}</span>
     </a>
     <nav class="nav-links" aria-label={content.nav.ariaLabel}>
+      <a href="#providers">{content.nav.providers}</a>
       <a href="#features">{content.nav.features}</a>
       <a href="#history">{content.nav.history}</a>
       <a href="#privacy">{content.nav.privacy}</a>
@@ -27,12 +28,13 @@ const languageHref = content.locale === 'zh-CN' ? withBase('en/') : withBase();
         <Icon name="github" size={19} /><span>{content.nav.github}</span>
       </a>
       <details class="mobile-nav">
-        <summary aria-label={content.nav.ariaLabel}>
+        <summary aria-label={content.nav.mobileToggleLabel}>
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
             <path d="M4 7h16M4 12h16M4 17h16" />
           </svg>
         </summary>
-        <nav class="mobile-nav-menu" aria-label={content.nav.ariaLabel}>
+        <nav class="mobile-nav-menu" aria-label={content.nav.mobileNavLabel}>
+          <a href="#providers">{content.nav.providers}</a>
           <a href="#features">{content.nav.features}</a>
           <a href="#history">{content.nav.history}</a>
           <a href="#privacy">{content.nav.privacy}</a>

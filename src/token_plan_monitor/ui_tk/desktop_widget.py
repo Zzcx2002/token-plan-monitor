@@ -83,6 +83,8 @@ class DesktopWidget:
         on_select_plan: Callable[[str], None] | None = None,
         on_cycle_plan: Callable[[int], None] | None = None,
         on_toggle_card_plan_mode: Callable[[], None] | None = None,
+        on_metered_refresh: Callable[[], None] | None = None,
+        on_metered_settings: Callable[[], None] | None = None,
         colors: Mapping[str, str],
         font_family: str,
         shadow_opacity: float = 0.14,
@@ -100,10 +102,13 @@ class DesktopWidget:
         self.on_select_plan = on_select_plan
         self.on_cycle_plan = on_cycle_plan
         self.on_toggle_card_plan_mode = on_toggle_card_plan_mode
+        self.on_metered_refresh = on_metered_refresh
+        self.on_metered_settings = on_metered_settings
         self.colors = colors
         self.font_family = font_family
         self._padding = 0
-        self.MIN_WIDTH = round(CARD_MIN_WIDTH*dpi_scale(root))
+        self._scale = dpi_scale(root)
+        self.MIN_WIDTH = round(CARD_MIN_WIDTH * self._scale)
         self._spinner_after = None
         self._state = MonitorViewState(status="unconfigured")
         self._display = quota_display(self._state)
@@ -166,6 +171,14 @@ class DesktopWidget:
     @property
     def topmost(self) -> bool:
         return self._preferences.topmost
+
+    @property
+    def preferences(self) -> WidgetPreferences:
+        return self._preferences
+
+    def mark_onboarding_dismissed(self) -> None:
+        if not self._preferences.onboarding_dismissed:
+            self._preferences = replace(self._preferences, onboarding_dismissed=True)
 
     def _create_card(self, quota_style: str) -> None:
         self.card = QuotaCard(self.window, self.colors, self.font_family, quota_style)
@@ -473,13 +486,31 @@ class DesktopWidget:
         )
         self._hover = preview.window
 
+    def _sync_dpi_scale(self) -> bool:
+        if self._closed or not self.window.winfo_exists():
+            return False
+        new_scale = dpi_scale(self.window)
+        if abs(new_scale - getattr(self, "_scale", self.card.scale)) < 1e-3:
+            self._scale = new_scale
+            return False
+        self._scale = new_scale
+        self.MIN_WIDTH = round(CARD_MIN_WIDTH * new_scale)
+        self.card.rescale(new_scale)
+        if hasattr(self, "geometry"):
+            self.geometry.set_minimum(self.min_size())
+        self._sync_min_height()
+        self.render(self._state, self._display)
+        set_rounded_region(self.window, round(16 * new_scale))
+        return True
+
     def _on_size(self,event:tk.Event) -> None:
         # Mapping can deliver a 1×1 placeholder event before the restored size.
         if event.widget != self.window or min(event.width, event.height) <= 1:
             return
+        self._sync_dpi_scale()
         if self._size != (event.width, event.height):
             self._size = (event.width, event.height)
-            set_rounded_region(self.window, round(16*dpi_scale(self.window)))
+            set_rounded_region(self.window, round(16*self._scale))
 
     def _edge(self,event:tk.Event) -> str:
         x,y=event.x_root-self.window.winfo_rootx(),event.y_root-self.window.winfo_rooty()
@@ -592,6 +623,16 @@ class DesktopWidget:
         return "break"
 
     def _quota_action(self) -> None:
+        if getattr(self, "_view_mode", "plan") == "metered":
+            m_state = getattr(self, "_metered_state", None)
+            has_accounts = bool(m_state is not None and getattr(m_state, "accounts", ()))
+            if not has_accounts:
+                cb = getattr(self, "on_metered_settings", None) or self.on_settings
+                cb()
+                return
+            cb = getattr(self, "on_metered_refresh", None) or self.on_refresh
+            cb()
+            return
         if self._display.command == "check-credentials":
             self.on_settings()
         else:

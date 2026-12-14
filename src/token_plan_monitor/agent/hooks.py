@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.agent_log_common import is_unsafe_path as _is_unsafe_path
-from ..core.atomic_io import atomic_write_bytes
+from ..core.atomic_io import advisory_lock, atomic_write_bytes
 from ..core.models import datetime_from_iso, datetime_to_iso
 from ..core.paths import data_directory
 from ..core.process_utils import windows_process_parent_map
@@ -189,6 +189,8 @@ def write_hook_event(
     subagent_type: str = "",
 ) -> Path | None:
     """Atomically write or remove a local agent-state JSON document."""
+    if not isinstance(agent_id, str) or not agent_id.strip():
+        raise ValueError("agent_id must not be empty")
     logical_agent = sanitize_id(agent_id, max_length=64)
     safe_agent = _safe_filename_part(logical_agent, "")
     if not logical_agent or not safe_agent:
@@ -218,57 +220,61 @@ def write_hook_event(
         logger.warning("Refusing to overwrite symlinked state file: %s", target)
         return None
 
-    if phase == "remove":
-        try:
-            target.unlink(missing_ok=True)
-        except OSError:
-            pass
-        if not is_sub:
-            _cleanup_child_subagent_files(state_dir, {logical_agent, safe_agent}, clean_sid)
-        return None
+    locks_dir = (data_dir or data_directory()) / "locks"
+    locks_dir.mkdir(parents=True, exist_ok=True)
+    lock_target = locks_dir / f"hook-{safe_agent}.lock"
+    with advisory_lock(lock_target, lock_dir=locks_dir):
+        if phase == "remove":
+            try:
+                target.unlink(missing_ok=True)
+            except OSError:
+                pass
+            if not is_sub:
+                _cleanup_child_subagent_files(state_dir, {logical_agent, safe_agent}, clean_sid)
+            return None
 
-    now_utc = now.astimezone(UTC) if now and now.tzinfo else (now.replace(tzinfo=UTC) if now else datetime.now(UTC))
-    started_at: datetime | None = None
-    if target.exists():
-        try:
-            if target.stat().st_size <= MAX_STATE_FILE_BYTES:
-                existing = json.loads(target.read_text(encoding="utf-8"))
-                if isinstance(existing, dict):
-                    if existing.get("phase") in ("running", "waiting_approval"):
-                        started_at = datetime_from_iso(existing.get("started_at"))
-                    if is_sub and not clean_sub_type and isinstance(existing.get("subagent_type"), str):
-                        clean_sub_type = sanitize_detail(existing["subagent_type"], max_length=28)
-        except Exception:
-            started_at = None
-    if started_at is None and phase in ("running", "waiting_approval"):
-        started_at = now_utc
+        now_utc = now.astimezone(UTC) if now and now.tzinfo else (now.replace(tzinfo=UTC) if now else datetime.now(UTC))
+        started_at: datetime | None = None
+        if target.exists():
+            try:
+                if target.stat().st_size <= MAX_STATE_FILE_BYTES:
+                    existing = json.loads(target.read_text(encoding="utf-8"))
+                    if isinstance(existing, dict):
+                        if existing.get("phase") in ("running", "waiting_approval"):
+                            started_at = datetime_from_iso(existing.get("started_at"))
+                        if is_sub and not clean_sub_type and isinstance(existing.get("subagent_type"), str):
+                            clean_sub_type = sanitize_detail(existing["subagent_type"], max_length=28)
+            except Exception:
+                started_at = None
+        if started_at is None and phase in ("running", "waiting_approval"):
+            started_at = now_utc
 
-    resolved_pid = (
-        pid
-        if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0
-        else _resolve_ancestor_pid()
-    )
-    payload: dict[str, Any] = {
-        "schema_version": HOOK_SCHEMA_VERSION,
-        "agent_id": logical_agent,
-        "session_id": clean_sid,
-        "phase": phase,
-        "source": source,
-        "detail": sanitize_detail(detail, max_length=60),
-        "pid": resolved_pid,
-        "started_at": datetime_to_iso(started_at),
-        "updated_at": datetime_to_iso(now_utc),
-    }
-    if is_sub:
-        payload["is_subagent"] = True
-        payload["parent_session_id"] = clean_parent_sid
-        if clean_sub_id:
-            payload["subagent_id"] = clean_sub_id
-        if clean_sub_type:
-            payload["subagent_type"] = clean_sub_type
-    raw = (json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
-    atomic_write_bytes(target, raw, mode=0o600, fsync=False)
-    return target
+        resolved_pid = (
+            pid
+            if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0
+            else _resolve_ancestor_pid()
+        )
+        payload: dict[str, Any] = {
+            "schema_version": HOOK_SCHEMA_VERSION,
+            "agent_id": logical_agent,
+            "session_id": clean_sid,
+            "phase": phase,
+            "source": source,
+            "detail": sanitize_detail(detail, max_length=60),
+            "pid": resolved_pid,
+            "started_at": datetime_to_iso(started_at),
+            "updated_at": datetime_to_iso(now_utc),
+        }
+        if is_sub:
+            payload["is_subagent"] = True
+            payload["parent_session_id"] = clean_parent_sid
+            if clean_sub_id:
+                payload["subagent_id"] = clean_sub_id
+            if clean_sub_type:
+                payload["subagent_type"] = clean_sub_type
+        raw = (json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+        atomic_write_bytes(target, raw, mode=0o600, fsync=False)
+        return target
 
 
 def hook_ttl_for_phase(phase: str) -> float:
@@ -328,10 +334,8 @@ def read_hook_sessions(
             stat = path.stat()
         except OSError:
             continue
-        if stat.st_size == 0:
+        if stat.st_size == 0 or stat.st_size > MAX_STATE_FILE_BYTES:
             _maybe_unlink_corrupt(path, stat.st_mtime_ns, now_utc)
-            continue
-        if stat.st_size > MAX_STATE_FILE_BYTES:
             continue
 
         with _HOOK_PARSE_CACHE_LOCK:
@@ -349,7 +353,7 @@ def read_hook_sessions(
                 continue
             agent_id = doc.get("agent_id")
             phase = doc.get("phase")
-            if not isinstance(agent_id, str) or phase not in AGENT_PHASES:
+            if not isinstance(agent_id, str) or not agent_id.strip() or phase not in AGENT_PHASES:
                 _maybe_unlink_corrupt(path, stat.st_mtime_ns, now_utc)
                 continue
             try:

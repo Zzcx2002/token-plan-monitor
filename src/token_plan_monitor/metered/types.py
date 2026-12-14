@@ -589,6 +589,7 @@ class MeteredPreferences:
     log_reader: MeteredLogReaderConfig = field(default_factory=MeteredLogReaderConfig)
     fx: FxConversionConfig = field(default_factory=FxConversionConfig)
     alert_enabled: bool = True
+    proxy_respect_env_proxy: bool = True
 
     def __post_init__(self) -> None:
         seen_ids: set[str] = set()
@@ -598,6 +599,8 @@ class MeteredPreferences:
             seen_ids.add(acct.account_id)
         if type(self.alert_enabled) is not bool:
             raise ConfigurationError("按量告警开关必须是布尔值")
+        if type(self.proxy_respect_env_proxy) is not bool:
+            raise ConfigurationError("环境变量代理开关必须是布尔值")
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -607,6 +610,7 @@ class MeteredPreferences:
             "log_reader": self.log_reader.to_dict(),
             "fx": self.fx.to_dict(),
             "alert_enabled": self.alert_enabled,
+            "proxy_respect_env_proxy": self.proxy_respect_env_proxy,
         }
 
     @classmethod
@@ -629,10 +633,14 @@ class MeteredPreferences:
         alert_enabled = value.get("alert_enabled", True)
         if type(alert_enabled) is not bool:
             alert_enabled = True
+        proxy_respect_env_proxy = value.get("proxy_respect_env_proxy", True)
+        if type(proxy_respect_env_proxy) is not bool:
+            proxy_respect_env_proxy = True
         return cls(
             accounts=tuple(accounts),
             proxy=MeteredProxyConfig.from_dict(value.get("proxy")),
             log_reader=MeteredLogReaderConfig.from_dict(value.get("log_reader")),
             fx=FxConversionConfig.from_dict(value.get("fx")),
             alert_enabled=alert_enabled,
+            proxy_respect_env_proxy=proxy_respect_env_proxy,
         )

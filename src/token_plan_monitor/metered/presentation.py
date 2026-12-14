@@ -226,6 +226,28 @@ def select_proxy_banner_account(
     return None
 
 
+def select_primary_proxy_account(
+    accounts: Sequence[MeteredAccountConfig | MeteredAccountState],
+) -> MeteredAccountConfig | None:
+    """Return the first enabled proxy-capable account config excluding local-log synthetic accounts."""
+    match = select_proxy_banner_account(accounts)
+    if match is None:
+        return None
+    return getattr(match, "config", match)
+
+
+def build_metered_proxy_url(
+    port: int,
+    account: MeteredAccountConfig | MeteredAccountState | None = None,
+) -> str:
+    """Build local metered proxy URL, preserving trailing ``/v1`` when upstream uses it."""
+    cfg = getattr(account, "config", account) if account is not None else None
+    acct_id = (getattr(cfg, "account_id", "") or "").strip() or "default"
+    base_norm = (getattr(cfg, "base_url", "") or "").strip().rstrip("/")
+    proxy_suffix = "/v1" if base_norm.endswith("/v1") else ""
+    return f"http://127.0.0.1:{port}/p/{acct_id}{proxy_suffix}"
+
+
 def format_metered_model_row_meta(row: ModelCostSummary, *, precise: bool = True) -> str:
     """Format token count and cost metadata for a model breakdown row."""
     tok = format_tokens(row.usage.total_tokens) if row.usage.total_tokens else "—"

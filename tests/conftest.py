@@ -306,3 +306,20 @@ def _mock_keyring_backend(request: pytest.FixtureRequest, monkeypatch: pytest.Mo
 
     backend = _InMemoryKeyring()
     monkeypatch.setattr(storage_mod, "_select_keyring_backend", lambda: (backend, "In-Memory Test Keyring"))
+
+
+@pytest.fixture(autouse=True)
+def _isolate_data_dir(
+    request: pytest.FixtureRequest,
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Redirect TOKEN_PLAN_MONITOR_DATA_DIR to an isolated temp dir unless testing path resolution."""
+    import os
+
+    if "TOKEN_PLAN_MONITOR_DATA_DIR" in os.environ:
+        return
+    if request.path.name == "test_paths.py" or request.node.name == "test_platform_paths":
+        return
+    data_dir = tmp_path_factory.mktemp("app_data")
+    monkeypatch.setenv("TOKEN_PLAN_MONITOR_DATA_DIR", str(data_dir))

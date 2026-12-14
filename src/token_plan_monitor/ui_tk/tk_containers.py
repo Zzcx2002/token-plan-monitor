@@ -44,8 +44,10 @@ class ScrollableBody(tk.Frame):
         self._wheel_accum = 0.0
         self._tree_wheel_accum: dict[int, float] = {}
         self._bound: weakref.WeakSet[tk.Misc] = weakref.WeakSet()
+        self._bound_leaves: weakref.WeakSet[tk.Misc] = weakref.WeakSet()
         self.bar.bind("<MouseWheel>", self._wheel, add=True)
         self._bound.add(self.bar)
+        self._bound_leaves.add(self.bar)
         self.content.bind("<Configure>", self._wrap_labels, add=True)
         self.bind("<Destroy>", self._cancel_wrap, add=True)
 
@@ -75,8 +77,14 @@ class ScrollableBody(tk.Frame):
         self._bind_children()
 
     def _wrap_labels(self, event: tk.Event) -> None:
-        if not self._wrapping and self._wrap_pending is None:
-            self._wrap_pending = self.after_idle(self._apply_wrap)
+        if self._wrapping:
+            return
+        if self._wrap_pending is not None:
+            try:
+                self.after_cancel(self._wrap_pending)
+            except tk.TclError:
+                pass
+        self._wrap_pending = self.after(16, self._apply_wrap)
 
     def _apply_wrap(self) -> None:
         self._wrap_pending = None
@@ -207,8 +215,15 @@ class ScrollableBody(tk.Frame):
                 self.bar.place_forget()
             self.canvas.yview_moveto(0)
 
+    def _on_child_destroy(self, widget: tk.Misc) -> None:
+        self._bound.discard(widget)
+        self._bound_leaves.discard(widget)
+        self._tree_wheel_accum.pop(id(widget), None)
+
     def _bind_children(self) -> None:
         def visit(widget: tk.Misc) -> None:
+            if widget in self._bound_leaves:
+                return
             if (
                 widget is not self
                 and widget is not self.canvas
@@ -222,8 +237,13 @@ class ScrollableBody(tk.Frame):
                 widget.bind("<MouseWheel>", self._wheel, add=True)
                 if widget not in (self, self.canvas, self.content, self.bar):
                     widget.bind("<FocusIn>", self._reveal_focus, add=True)
+                    widget.bind("<Destroy>", lambda _e, w=widget: self._on_child_destroy(w), add=True)
                 self._bound.add(widget)
-            for child in widget.winfo_children():
+            children = widget.winfo_children()
+            if not children and not isinstance(widget, (tk.Frame, ttk.Frame, ttk.LabelFrame, tk.Canvas)):
+                self._bound_leaves.add(widget)
+                return
+            for child in children:
                 visit(child)
         visit(self)
 

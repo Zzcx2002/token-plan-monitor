@@ -9,6 +9,8 @@ from ..core.export import (
     export_metered_json,
     export_plan_history_csv,
     export_plan_history_json,
+    filter_metered_events,
+    filter_plan_history_entries,
 )
 
 
@@ -29,6 +31,36 @@ def add_history_export_buttons(win: Any, footer: ttk.Frame) -> None:
         command=lambda: export_history_file(win, "json"),
     )
     win.export_json_button.pack(side="left", padx=(0, px(8)))
+    update_export_buttons(win)
+
+
+def filtered_export_items(win: Any) -> list[Any]:
+    """Return the active filtered dataset matching current mode, range, and filters."""
+    range_key = getattr(win, "range_key", None)
+    now = getattr(win, "chart_end", None)
+    if getattr(win, "view_mode", "plan") == "metered":
+        events = getattr(getattr(win, "metered_state", None), "events", ()) or ()
+        acct = getattr(win, "metered_account", None)
+        return filter_metered_events(events, range_key=range_key, account_id=acct, now=now)
+    entries = getattr(getattr(win, "state", None), "history", ()) or ()
+    return filter_plan_history_entries(
+        entries,
+        range_key=range_key,
+        kind=getattr(win, "kind", None),
+        plan_type=getattr(win, "plan", None),
+        now=now,
+    )
+
+
+def update_export_buttons(win: Any) -> bool:
+    """Enable export buttons only when the active filtered dataset is non-empty."""
+    has_items = bool(filtered_export_items(win))
+    state = "normal" if has_items else "disabled"
+    for attr in ("export_csv_button", "export_json_button"):
+        btn = getattr(win, attr, None)
+        if btn is not None:
+            btn.configure(state=state)
+    return has_items
 
 
 def bind_history_shortcuts(win: Any, window: Any) -> None:
@@ -42,6 +74,10 @@ def bind_history_shortcuts(win: Any, window: Any) -> None:
 
 def export_history_file(win: Any, fmt: str) -> None:
     """Prompt for destination path and export active history view as CSV or JSON."""
+    items = filtered_export_items(win)
+    if not items:
+        update_export_buttons(win)
+        return
     is_metered = getattr(win, "view_mode", "plan") == "metered"
     default_name = f"{'metered' if is_metered else 'plan'}-history.{fmt}"
     filetypes = (
@@ -60,17 +96,9 @@ def export_history_file(win: Any, fmt: str) -> None:
         return
     try:
         if is_metered:
-            events = list(getattr(win.metered_state, "events", ()) or ())
-            acct = getattr(win, "metered_account", None)
-            if acct:
-                events = [ev for ev in events if ev.account_id == acct]
-            count = export_metered_csv(events, path) if fmt == "csv" else export_metered_json(events, path)
+            count = export_metered_csv(items, path) if fmt == "csv" else export_metered_json(items, path)
         else:
-            entries = list(getattr(win.state, "history", ()) or ())
-            plan = getattr(win, "plan", None)
-            if plan:
-                entries = [e for e in entries if e.plan_type == plan]
-            count = export_plan_history_csv(entries, path) if fmt == "csv" else export_plan_history_json(entries, path)
+            count = export_plan_history_csv(items, path) if fmt == "csv" else export_plan_history_json(items, path)
     except OSError as exc:
         messagebox.showerror("导出失败", str(exc), parent=win.window)
         return

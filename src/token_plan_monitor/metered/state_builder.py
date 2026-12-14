@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import logging
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from datetime import date, datetime, timedelta
 from typing import Any
 
@@ -28,16 +29,102 @@ from .models import (
     OfficialDailyBill,
 )
 from .providers import MeteredProviderSpec, get_metered_provider
-from .reconciler import build_view_state, deduplicate_events, reconcile_account
+from .reconciler import DEDUP_WINDOW_SECONDS, build_view_state, deduplicate_events, reconcile_account
 
 logger = logging.getLogger(__name__)
+
+
+def merge_incremental_events(
+    base: tuple[MeteredLedgerEvent, ...],
+    pending: Sequence[MeteredLedgerEvent],
+    *,
+    retention_cutoff: datetime,
+    has_rank_upgrade: bool = False,
+) -> tuple[tuple[MeteredLedgerEvent, ...], tuple[MeteredLedgerEvent, ...]]:
+    """Incrementally prune expired head events and merge new events without O(N) re-sort."""
+    if base and base[0].timestamp < retention_cutoff:
+        cutoff_idx = bisect_left(base, retention_cutoff, key=lambda e: e.timestamp)
+        dropped = base[:cutoff_idx]
+        live_base = base[cutoff_idx:]
+    else:
+        dropped = ()
+        live_base = base
+
+    if not pending:
+        return live_base, dropped
+
+    expired_pending: list[MeteredLedgerEvent] = []
+    live_pending: list[MeteredLedgerEvent] = []
+    for ev in pending:
+        if ev.timestamp < retention_cutoff:
+            expired_pending.append(ev)
+        else:
+            live_pending.append(ev)
+    if expired_pending:
+        dropped = (*dropped, *expired_pending)
+    if not live_pending:
+        return live_base, dropped
+
+    if has_rank_upgrade or not live_base:
+        return deduplicate_events((*live_base, *live_pending)), dropped
+
+    min_ts = min(e.timestamp for e in live_pending)
+    max_ts = max(e.timestamp for e in live_pending)
+    window = timedelta(seconds=DEDUP_WINDOW_SECONDS)
+    lo = bisect_left(live_base, min_ts - window, key=lambda e: e.timestamp)
+    hi = bisect_right(live_base, max_ts + window, key=lambda e: e.timestamp)
+    mid = deduplicate_events((*live_base[lo:hi], *live_pending))
+    return live_base[:lo] + mid + live_base[hi:], dropped
+
+
+def run_incremental_rebuild(
+    *,
+    now_dt: datetime,
+    snap: dict[str, Any],
+    evaluate_alerts: bool,
+) -> tuple[
+    tuple[MeteredLedgerEvent, ...],
+    MeteredViewState,
+    list[MeteredAlertEvent],
+    dict[tuple[str, str], str],
+    dict[str, datetime],
+    tuple[MeteredLedgerEvent, ...],
+]:
+    """Merge incremental events and compute rebuilt state in one pass."""
+    cutoff = now_dt - timedelta(days=METERED_RETENTION_DAYS)
+    merged, dropped = merge_incremental_events(
+        snap["events"],
+        snap["pending_events"],
+        retention_cutoff=cutoff,
+        has_rank_upgrade=snap["has_rank_upgrade"],
+    )
+    deduped, new_state, alerts, next_armed, next_cd = compute_rebuilt_state(
+        now_dt=now_dt,
+        prefs=snap["prefs"],
+        events=merged,
+        bills_by_id=snap["bills_by_id"],
+        balances_by_id=snap["balances_by_id"],
+        errors_by_id=snap["errors_by_id"],
+        last_sync_by_id=snap["last_sync_by_id"],
+        truncated_by_id=snap["truncated_by_id"],
+        armed_alerts=snap["armed_alerts"],
+        spike_cooldowns=snap["spike_cooldowns"],
+        proxy_running=snap["proxy_running"],
+        proxy_port=snap["proxy_port"],
+        proxy_error=snap["proxy_error"],
+        is_refreshing=snap["is_refreshing"],
+        revision=snap["next_rev"],
+        evaluate_alerts=evaluate_alerts,
+        already_deduped=True,
+    )
+    return deduped, new_state, alerts, next_armed, next_cd, dropped
 
 
 def compute_rebuilt_state(
     *,
     now_dt: datetime,
     prefs: MeteredPreferences,
-    events: list[MeteredLedgerEvent],
+    events: Sequence[MeteredLedgerEvent],
     bills_by_id: dict[str, list[OfficialDailyBill]],
     balances_by_id: dict[str, MeteredBalance | None],
     errors_by_id: dict[str, tuple[str | None, str | None]],
@@ -51,6 +138,7 @@ def compute_rebuilt_state(
     is_refreshing: bool = False,
     revision: int,
     evaluate_alerts: bool,
+    already_deduped: bool = False,
 ) -> tuple[
     tuple[MeteredLedgerEvent, ...],
     MeteredViewState,
@@ -58,9 +146,12 @@ def compute_rebuilt_state(
     dict[tuple[str, str], str],
     dict[str, datetime],
 ]:
-    retention_cutoff = now_dt - timedelta(days=METERED_RETENTION_DAYS)
-    pruned_events = [e for e in events if e.timestamp >= retention_cutoff]
-    deduped = deduplicate_events(pruned_events)
+    if already_deduped:
+        deduped = tuple(events)
+    else:
+        retention_cutoff = now_dt - timedelta(days=METERED_RETENTION_DAYS)
+        pruned_events = [e for e in events if e.timestamp >= retention_cutoff]
+        deduped = deduplicate_events(pruned_events)
     events_by_account: dict[str, list[MeteredLedgerEvent]] = defaultdict(list)
     for ev in deduped:
         events_by_account[ev.account_id].append(ev)

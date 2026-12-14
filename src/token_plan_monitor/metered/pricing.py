@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -182,6 +182,8 @@ BUILTIN_PRICE_RULES: tuple[ModelPriceRule, ...] = (
     _rule("builtin.bailian.qwen-plus", METERED_PROVIDER_BAILIAN, "qwen-plus", "CNY", "0.8", "2.0", "0.16"),
     _rule("builtin.bailian.qwen-turbo", METERED_PROVIDER_BAILIAN, "qwen-turbo", "CNY", "0.3", "0.6", "0.06"),
     # --- CN Open-weight / Multi-provider (CNY reference rates) ---
+    _rule("builtin.global.deepseek-v3", "*", "deepseek-v3", "USD", "0.27", "1.10", "0.07"),
+    _rule("builtin.global.deepseek-r1", "*", "deepseek-r1", "USD", "0.55", "2.19", "0.14"),
     _rule("builtin.global.kimi-k2-thinking", "*", "kimi-k2-thinking", "CNY", "4.0", "16.0", "1.0"),
     _rule("builtin.global.kimi-k2.5", "*", "kimi-k2.5", "CNY", "4.0", "16.0", "1.0"),
     _rule("builtin.global.kimi-k2", "*", "kimi-k2", "CNY", "4.0", "16.0", "1.0"),
@@ -236,16 +238,29 @@ def _matches_prefix(candidate: str, prefix: str) -> bool:
     return candidate[len(prefix)] in _BOUNDARY_CHARS
 
 
+def _is_off_peak(off_peak_fn: str | None, timestamp: datetime) -> bool:
+    if off_peak_fn is None:
+        return True
+    if off_peak_fn == "deepseek_utc":
+        utc_dt = timestamp.astimezone(UTC) if timestamp.tzinfo is not None else timestamp.replace(tzinfo=UTC)
+        minute_of_day = utc_dt.hour * 60 + utc_dt.minute
+        return minute_of_day >= (16 * 60 + 30) or minute_of_day < 30
+    return False
+
+
 def match_price_rule(
     provider: str,
     model: str,
     overrides: Iterable[ModelPriceRule] = (),
+    *,
+    currency: str | None = None,
 ) -> ModelPriceRule | None:
     """Find the most specific matching rule (user overrides first, then built-in)."""
     normalized_model = (model or "").strip().lower()
     if not normalized_model:
         return None
     allow_cross = provider in _CROSS_PROVIDER_SOURCES
+    norm_currency = normalize_currency(currency) if currency else None
 
     def _pick(rules: Iterable[ModelPriceRule], candidate: str) -> ModelPriceRule | None:
         exact_provider: list[ModelPriceRule] = []
@@ -260,7 +275,17 @@ def match_price_rule(
                 wildcard.append(rule)
             elif allow_cross:
                 cross_provider.append(rule)
-        for bucket in (exact_provider, wildcard, cross_provider):
+        if norm_currency:
+            for bucket in (exact_provider, wildcard, cross_provider):
+                matched_curr = [r for r in bucket if r.currency == norm_currency]
+                if matched_curr:
+                    return max(matched_curr, key=lambda r: len(r.model_prefix))
+        buckets = (
+            (exact_provider, cross_provider, wildcard)
+            if allow_cross and norm_currency is None
+            else (exact_provider, wildcard, cross_provider)
+        )
+        for bucket in buckets:
             if bucket:
                 return max(bucket, key=lambda r: len(r.model_prefix))
         return None
@@ -284,18 +309,22 @@ def estimate_cost(
     fallback_currency: str = "CNY",
 ) -> PriceEstimate:
     """Estimate cost and cache savings using tiered rates + optional off-peak discount."""
-    rule = match_price_rule(provider, model, overrides)
+    norm_currency = normalize_currency(fallback_currency) if fallback_currency else "CNY"
+    rule = match_price_rule(provider, model, overrides, currency=norm_currency)
     if rule is None:
         return PriceEstimate(
             cost=None,
             cache_saved=None,
-            currency=normalize_currency(fallback_currency),
+            currency=norm_currency,
             rule_id=None,
             off_peak_applied=False,
         )
 
     multiplier = Decimal("1")
     off_peak_applied = False
+    if rule.off_peak_multiplier is not None and _is_off_peak(rule.off_peak_fn, timestamp):
+        multiplier = rule.off_peak_multiplier
+        off_peak_applied = True
 
     input_rate = rule.input_per_m * multiplier
     output_rate = rule.output_per_m * multiplier

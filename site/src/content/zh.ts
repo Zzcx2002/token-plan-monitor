@@ -11,8 +11,9 @@ export const zh = {
   skipLink: '跳到主要内容',
   nav: {
     ariaLabel: '主导航',
-    features: '功能', history: '历史', privacy: '隐私', download: '下载',
+    providers: '支持范围', features: '功能', history: '历史', privacy: '隐私', download: '下载',
     github: 'GitHub', language: 'English', languageLabel: 'Switch to English',
+    mobileToggleLabel: '打开导航菜单', mobileNavLabel: '移动端导航',
   },
   hero: {
     eyebrow: '开源 · 本地优先',
@@ -81,18 +82,18 @@ export const zh = {
             { name: '本地日志解析', price: '只读增量', quota: 'PLANNER_RESPONSE Token 计数' },
           ] },
           { plan: 'Agent Island', entries: [
-            { name: '主代理与子代理', price: '实时状态', quota: '运行状态、工具进度与审批提醒' },
+            { name: '6 个内置 Agent + 自定义关键词', price: '进程 · Hook · 日志', quota: 'Claude Code、Codex、Antigravity、Cursor、OpenCode、Gemini CLI 与自定义进程关键词' },
           ] },
         ],
       },
       {
-        mark: 'API', name: '按量计费 API', plans: '本地代理 · 官方对账', detail: '支持 DeepSeek、Xiaomi MiMo 与自定义 OpenAI 兼容端点，结合本地代理与账单/日志双轨计量。',
+        mark: 'API', name: '按量计费 API', plans: '本地代理 · 官方对账', detail: '支持火山方舟、阿里云百炼、DeepSeek、Xiaomi MiMo 与 OpenAI / Anthropic 兼容端点，结合本地代理与账单/日志双轨计量。',
         columns: { tier: '方式', price: '通道', quota: '能力' },
         tiers: [
           { plan: '双轨计量', entries: [
             { name: '本地代理', price: '127.0.0.1', quota: '精确统计请求 Token 与费用估算' },
-            { name: '官方账单 / 用量', price: 'DeepSeek · MiMo', quota: '官方 HTTPS 对账与余额查询' },
-            { name: '自定义端点', price: 'OpenAI 兼容', quota: '用户配置的 HTTPS Base URL' },
+            { name: '官方账单 / 用量', price: '火山 · 百炼 · DeepSeek · MiMo', quota: '官方 HTTPS 对账与余额查询' },
+            { name: '自定义端点', price: 'OpenAI / Anthropic 兼容', quota: '用户配置的 HTTPS Base URL' },
           ] },
         ],
       },
@@ -104,8 +105,8 @@ export const zh = {
     eyebrow: '核心能力', title: '少一点打扰，多一点确定。',
     description: '不接管你的工作流，只在需要的时候，把额度和趋势放到眼前。',
     items: [
-      { icon: 'gauge', title: '多套餐与按量双轨监控', description: '集中展示火山方舟、阿里云百炼与 Antigravity 2.0 多套餐余量；支持按量 API 本地代理精确计量与账单/日志对账。' },
-      { icon: 'bell', title: 'Agent Island 与耗尽预警', description: '实时识别本机 AI Agent 与子代理运行状态，根据本地历史估算消耗速率并在低于阈值时发送系统提醒。' },
+      { icon: 'gauge', title: '多套餐与按量双轨监控', description: '集中展示火山方舟、阿里云百炼与 Antigravity 2.0 多套餐余量；支持火山方舟、百炼、DeepSeek、Xiaomi MiMo 与 OpenAI / Anthropic 兼容端点的本地代理与账单/日志双轨计量。' },
+      { icon: 'bell', title: 'Agent Island 与耗尽预警', description: '实时识别 Claude Code、Codex、Antigravity、Cursor、OpenCode、Gemini CLI 及自定义进程关键词的运行状态与子代理进度，并在低于阈值时发送系统提醒。' },
       { icon: 'code', title: '顺手接入 Claude Code', description: '选择服务商和模型后合并写入本地配置，先列出变更并确认，同时保留时间戳备份。' },
     ],
   },
@@ -118,19 +119,20 @@ export const zh = {
   },
   privacy: {
     eyebrow: '隐私与真实数据', title: '只显示真实数据，也只留在本机。',
-    description: '你的用量不需要成为另一个云端账号的数据。应用只访问官方 HTTPS 地址（火山方舟、阿里云百炼、DeepSeek、Xiaomi MiMo）、用户配置的 OpenAI 兼容 HTTPS 端点与本机 127.0.0.1 回环端口，不上传任何用量到第三方。',
+    description: '你的用量不需要成为另一个云端账号的数据。应用只访问官方 HTTPS 地址（火山方舟、阿里云百炼、DeepSeek、Xiaomi MiMo）、用户配置的 OpenAI / Anthropic 兼容 HTTPS 端点与本机 127.0.0.1 回环端口，不上传任何用量到第三方。',
     items: [
-      { icon: 'shield', title: '无遥测，边界清晰', description: '只访问官方 HTTPS（火山方舟、百炼、DeepSeek、Xiaomi MiMo 及用户配置的 OpenAI 兼容端点）与本机 127.0.0.1（Antigravity 与按量本地代理）；绝不读取 Google OAuth 凭据或请求 cloudcode-pa.googleapis.com。' },
+      { icon: 'shield', title: '无遥测，边界清晰', description: '只访问官方 HTTPS（火山方舟、百炼、DeepSeek、Xiaomi MiMo 及用户配置的 OpenAI / Anthropic 兼容端点）与本机 127.0.0.1（Antigravity 与按量本地代理）；绝不读取 Google OAuth 凭据或请求 cloudcode-pa.googleapis.com。' },
       { icon: 'key', title: '系统级凭据存储', description: '控制面凭据保存在 macOS 钥匙串或 Windows 凭据管理器，不写进历史记录。' },
       { icon: 'database', title: '不虚构 token 数字', description: '不把 AFP 或额度换算成 token；只读解析本机日志或代理计数，绝不落盘对话正文与代码。' },
     ],
     honesty: '历史仅保存在本机，默认保留 90 天；所有趋势与耗尽时刻都是基于本地记录的估算。',
-    caveat: '例外说明：可选的 Claude Code 接入会在逐项确认后，将推理 Key 明文写入本地配置文件，并依靠文件权限或 ACL 保护。',
+    caveat: '例外说明：界面监控本身只读不写；仅在您主动启用 Claude Code 接入或 Agent Hook 时，才会在逐项确认并备份后写入 ~/.claude/settings.json（含明文推理 Key 或 Claude Code Hook，依靠文件权限或 ACL 保护）或 ~/.gemini/config/hooks.json（Antigravity Hook）。',
     caveatLink: '查看完整安全说明',
   },
   download: {
     eyebrow: '下载', title: '把额度，放在伸手可见的地方。',
     description: '免费、MIT 开源，不需要注册。macOS 与 Windows 均提供公开发行包。',
+    comingSoonBadge: '即将发布',
     verified: '发布信息核对日期：{date}',
     versionLag: '注：当前 Windows 发行包（{windowsVersion}）暂滞后于 macOS（{macVersion}）；如需最新功能可从源码运行。',
     mac: {
@@ -157,6 +159,6 @@ export const zh = {
   footer: {
     tagline: '安静驻留在菜单栏与托盘里的套餐用量工具。',
     product: '产品', resources: '资源', legal: '开源与隐私', releases: '版本发布', issues: '问题反馈', source: '源代码', privacy: '隐私说明', license: 'MIT 许可证',
-    copyright: '© 2026 Token Plan Monitor', affiliation: '非火山引擎或阿里云官方产品。',
+    copyright: '© 2026 Token Plan Monitor', affiliation: '非火山引擎、阿里云、DeepSeek、Xiaomi MiMo 或 Antigravity 官方产品。',
   },
 } satisfies LandingContent;

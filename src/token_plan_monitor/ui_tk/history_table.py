@@ -22,6 +22,8 @@ from ..core.presentation import (
     window_labels_for_state,
 )
 from .history_chart_view import HistoryChart
+from .history_export import update_export_buttons
+from .history_tree import install_treeview_interactions
 from .tk_scrollbar import FluentScrollbar
 from .tk_select import FluentSelect
 from .tk_widgets import RoundedPanel
@@ -120,17 +122,26 @@ def configure_treeview_style(win: Any) -> None:
         background=[("selected", colors["info_surface"])],
         foreground=[("selected", colors["text"])],
     )
-    doc = getattr(win, "doc", None)
-    if doc is not None and doc.winfo_exists():
-        slot_bg = colors.get("hud_slot", colors["surface"])
+    slot_bg = colors.get("hud_slot", colors["surface"])
+    kpi_labels = getattr(win, "_kpi_labels", None)
+    if kpi_labels is not None:
+        alive: list[ttk.Label] = []
+        for lbl in kpi_labels:
+            if lbl.winfo_exists():
+                lbl.configure(background=slot_bg)
+                alive.append(lbl)
+        win._kpi_labels = alive
+    else:
+        doc = getattr(win, "doc", None)
+        if doc is not None and doc.winfo_exists():
+            def _refresh_kpi_bg(node: tk.Misc) -> None:
+                for child in node.winfo_children():
+                    if getattr(child, "_is_history_kpi_label", False):
+                        child.configure(background=slot_bg)
+                    _refresh_kpi_bg(child)
 
-        def _refresh_kpi_bg(node: tk.Misc) -> None:
-            for child in node.winfo_children():
-                if getattr(child, "_is_history_kpi_label", False):
-                    child.configure(background=slot_bg)
-                _refresh_kpi_bg(child)
-
-        _refresh_kpi_bg(doc)
+            _refresh_kpi_bg(doc)
+    update_export_buttons(win)
 
 
 def build_plan_table(
@@ -175,13 +186,15 @@ def build_plan_table(
                 stretch=key == "time" and not geometry.has_absolute,
             )
     seen = {}
+    sort_keys: dict[str, dict[str, Any]] = {}
     for row in reversed(geometry.samples):
         stamp = row.queried_at.isoformat()
         count = seen.get(stamp, 0)
         seen[stamp] = count + 1
+        rem_pct = remaining_percent(row.used_percent)
         values = [
             history_table_time(row.queried_at),
-            f"{remaining_percent(row.used_percent):.1f}%",
+            f"{rem_pct:.1f}%",
             f"{row.used_percent:.1f}%",
         ]
         if "absolute" in columns:
@@ -191,7 +204,15 @@ def build_plan_table(
                 values.append(
                     f"{format_number(row.used)} / {format_number(row.quota)}"
                 )
-        table.insert("", "end", iid=f"{geometry.kind}:{stamp}:{count}", values=values)
+        iid = f"{geometry.kind}:{stamp}:{count}"
+        sort_keys[iid] = {
+            "time": row.queried_at.timestamp(),
+            "remaining": rem_pct,
+            "percent": row.used_percent,
+            "absolute": row.used,
+        }
+        table.insert("", "end", iid=iid, values=values)
+    install_treeview_interactions(table, {k: titles[k] for k in columns}, sort_keys=sort_keys)
     scrollbar = FluentScrollbar(
         holder,
         win.app.colors,
@@ -211,6 +232,7 @@ def build_history_kpi_row(
     summary: HistoryKpiSummary,
     colors: dict[str, str] | Any,
     px: Any,
+    kpi_labels: list[ttk.Label] | None = None,
 ) -> None:
     """Render the 3-card KPI summary row (remaining %, peak used %, reset count)."""
     row = ttk.Frame(parent, style="Card.TFrame")
@@ -234,15 +256,8 @@ def build_history_kpi_row(
         l2 = ttk.Label(panel.content, text=value, style=style_name, background=slot_bg)
         l2._is_history_kpi_label = True
         l2.pack(anchor="w", pady=(px(1), 0))
-        orig_set_theme = panel.set_theme
-
-        def _kpi_set_theme(cols, _orig=orig_set_theme, _l1=l1, _l2=l2) -> None:
-            _orig(cols)
-            bg = cols.get("hud_slot", cols["surface"])
-            _l1.configure(background=bg)
-            _l2.configure(background=bg)
-
-        panel.set_theme = _kpi_set_theme
+        if kpi_labels is not None:
+            kpi_labels.extend((l1, l2))
 
 
 def build_kind_panel(
@@ -268,9 +283,10 @@ def build_kind_panel(
     ttk.Label(content, text=note, style="CardMuted.TLabel").pack(anchor="w", pady=(0, win.px(8)))
     if geometry.empty_reason == "no_history":
         return
+    win._kpi_labels = []
     summary = history_kpi_summary(geometry)
     if summary is not None:
-        build_history_kpi_row(content, summary, app.colors, win.px)
+        build_history_kpi_row(content, summary, app.colors, win.px, kpi_labels=win._kpi_labels)
     chart = HistoryChart(content, app.colors, app.font_family)
     chart.pack(anchor="w", fill="x")
     chart.set_chart(geometry, unit_label)

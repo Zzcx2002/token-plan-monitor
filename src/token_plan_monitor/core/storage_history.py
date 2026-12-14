@@ -6,13 +6,14 @@ import logging
 import os
 import sys
 from collections.abc import Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from ..providers import get_provider
 from .atomic_io import atomic_write_bytes
 from .history import (
+    HISTORY_MAX_AGE_DAYS,
     HISTORY_MAX_ROWS,
     HistoryEntry,
     QuotaSource,
@@ -51,6 +52,11 @@ class HistoryStorageMixin:
         self._history_file_stat: dict[Path, tuple[int, int] | None] = {}
         self._history_append_counts: dict[Path, int] = {}
         self._history_last_prune_size: dict[Path, int] = {}
+        self._history_cache_gen: dict[Path, int] = {}
+        self._history_account_slice_cache: dict[tuple[Path, str, int], tuple[HistoryEntry, ...]] = {}
+        self._history_account_counts: dict[Path, dict[str, int]] = {}
+        self._history_needs_prune: dict[Path, bool] = {}
+        self._history_pruned_max_rows: dict[Path, int] = {}
         self._legacy_assignment_cache: dict[Path, tuple[tuple[int, int] | None, dict[str, Any] | None]] = {}
         self._legacy_rows_cache: dict[tuple[Path, str], tuple[tuple[int, int] | None, list[HistoryEntry]]] = {}
 
@@ -62,9 +68,21 @@ class HistoryStorageMixin:
         except FileNotFoundError:
             return None
 
+    def _bump_history_cache_gen(self, path: Path) -> int:
+        gen = self._history_cache_gen.get(path, 0) + 1
+        self._history_cache_gen[path] = gen
+        stale = [k for k in self._history_account_slice_cache if k[0] == path]
+        for k in stale:
+            self._history_account_slice_cache.pop(k, None)
+        return gen
+
     def _invalidate_history_cache(self, path: Path, provider: str, region: str) -> None:
         self._history_entries_cache.pop(path, None)
         self._history_file_stat.pop(path, None)
+        self._history_account_counts.pop(path, None)
+        self._history_needs_prune.pop(path, None)
+        self._history_pruned_max_rows.pop(path, None)
+        self._bump_history_cache_gen(path)
         for k in [k for k in self._history_tail_cache if k[0] == provider and k[1] == region]:
             self._history_tail_cache.pop(k, None)
 
@@ -137,8 +155,24 @@ class HistoryStorageMixin:
         for k in stale_keys:
             self._history_tail_cache.pop(k, None)
         self._history_entries_cache[path] = entries
+        counts: dict[str, int] = {}
         for item in entries:
             self._history_tail_cache[(provider, region, item.account, item.plan_type)] = item
+            counts[item.account] = counts.get(item.account, 0) + 1
+        self._history_account_counts[path] = counts
+        self._bump_history_cache_gen(path)
+
+    def _cached_account_slice(
+        self, path: Path, entries: Sequence[HistoryEntry], account: str
+    ) -> tuple[HistoryEntry, ...]:
+        gen = self._history_cache_gen.get(path, 0)
+        key = (path, account, gen)
+        cached = self._history_account_slice_cache.get(key)
+        if cached is not None:
+            return cached
+        sliced = tuple(entry for entry in entries if entry.account == account)
+        self._history_account_slice_cache[key] = sliced
+        return sliced
 
     @staticmethod
     def _append_rows_to_file(path: Path, rows: Sequence[HistoryEntry]) -> int:
@@ -189,6 +223,7 @@ class HistoryStorageMixin:
                     stat_key = self._history_stat_key(path)
                     self._history_file_stat[path] = stat_key
                     self._history_last_prune_size[path] = stat_key[1] if stat_key else 0
+                    self._history_needs_prune[path] = True
                 else:
                     entries = self._history_entries_cache[path]
 
@@ -206,48 +241,78 @@ class HistoryStorageMixin:
                     file_size = self._append_rows_to_file(path, to_write)
                     entries.extend(to_write)
                     self._history_tail_cache.update(pending_tail)
+                    acct_counts = self._history_account_counts.setdefault(path, {})
+                    for item in to_write:
+                        acct_counts[item.account] = acct_counts.get(item.account, 0) + 1
+                    self._bump_history_cache_gen(path)
+                    self._history_needs_prune[path] = True
                     self._history_file_stat[path] = self._history_stat_key(path)
                     self._history_append_counts[path] = (
                         self._history_append_counts.get(path, 0) + len(to_write)
                     )
 
                 max_ts = max(item.queried_at for item in items)
-                append_count = self._history_append_counts.get(path, 0)
-                growth = file_size - self._history_last_prune_size.get(path, 0)
-                should_prune = (
-                    cold_cache
-                    or append_count >= HISTORY_PRUNE_EVERY_APPENDS
-                    or growth >= HISTORY_PRUNE_GROWTH_BYTES
-                    or len(entries) > max_rows + HISTORY_PRUNE_EVERY_APPENDS
-                    or max_rows <= HISTORY_PRUNE_EVERY_APPENDS
-                )
-                if should_prune:
-                    kept = prune(entries, max_ts, max_rows=max_rows)
-                    if len(kept) != len(entries):
-                        self._write_history(path, kept)
-                        self._populate_tail_cache(path, provider, region, kept)
-                        stat_key = self._history_stat_key(path)
-                        self._history_file_stat[path] = stat_key
-                        self._history_last_prune_size[path] = stat_key[1] if stat_key else file_size
-                    else:
-                        self._history_append_counts[path] = 0
-                        stat_key = self._history_stat_key(path)
-                        self._history_file_stat[path] = stat_key
-                        self._history_last_prune_size[path] = stat_key[1] if stat_key else file_size
-                    view_entries = kept
+                cutoff = max_ts - timedelta(days=HISTORY_MAX_AGE_DAYS)
+                head_expired = bool(entries) and entries[0].queried_at < cutoff
+                if (
+                    not to_write
+                    and not cold_cache
+                    and not head_expired
+                    and not self._history_needs_prune.get(path, True)
+                    and self._history_pruned_max_rows.get(path) == max_rows
+                ):
+                    view_entries: Sequence[HistoryEntry] = entries
                 else:
-                    view_entries = prune(entries, max_ts, max_rows=max_rows)
+                    append_count = self._history_append_counts.get(path, 0)
+                    growth = file_size - self._history_last_prune_size.get(path, 0)
+                    max_acct_rows = max(
+                        self._history_account_counts.get(path, {}).values(), default=0
+                    )
+                    should_prune = (
+                        cold_cache
+                        or append_count >= HISTORY_PRUNE_EVERY_APPENDS
+                        or growth >= HISTORY_PRUNE_GROWTH_BYTES
+                        or max_acct_rows > max_rows + HISTORY_PRUNE_EVERY_APPENDS
+                        or max_rows <= HISTORY_PRUNE_EVERY_APPENDS
+                    )
+                    if should_prune:
+                        kept = prune(entries, max_ts, max_rows=max_rows)
+                        if len(kept) != len(entries):
+                            self._write_history(path, kept)
+                            self._populate_tail_cache(path, provider, region, kept)
+                            stat_key = self._history_stat_key(path)
+                            self._history_file_stat[path] = stat_key
+                            self._history_last_prune_size[path] = (
+                                stat_key[1] if stat_key else file_size
+                            )
+                        else:
+                            self._history_append_counts[path] = 0
+                            stat_key = self._history_stat_key(path)
+                            self._history_file_stat[path] = stat_key
+                            self._history_last_prune_size[path] = (
+                                stat_key[1] if stat_key else file_size
+                            )
+                        self._history_needs_prune[path] = False
+                        self._history_pruned_max_rows[path] = max_rows
+                        view_entries = kept
+                    else:
+                        view_entries = prune(entries, max_ts, max_rows=max_rows)
+                        if len(view_entries) == len(entries):
+                            self._history_needs_prune[path] = False
+                            self._history_pruned_max_rows[path] = max_rows
 
-                return self._include_legacy(
-                    list(view_entries), QuotaSource(provider, region, items[-1].account)
-                )
+                source = QuotaSource(provider, region, items[-1].account)
+                assignment = self._cached_assignment(source) or {}
+                if assignment.get("region") != source.region:
+                    return list(view_entries)
+                return self._include_legacy(list(view_entries), source)
             except OSError as exc:
                 self._invalidate_history_cache(path, provider, region)
                 raise CacheError(f"无法写入用量历史：{path.name}") from exc
 
     def _load_cached_history(
         self, path: Path, provider: str, region: str, account: str | None = None
-    ) -> list[HistoryEntry]:
+    ) -> Sequence[HistoryEntry]:
         current_stat = self._history_stat_key(path)
         if (
             path in self._history_entries_cache
@@ -259,9 +324,10 @@ class HistoryStorageMixin:
             self._populate_tail_cache(path, provider, region, entries)
             self._history_file_stat[path] = current_stat
             self._history_last_prune_size[path] = current_stat[1] if current_stat else 0
+            self._history_needs_prune[path] = True
         if account is None:
             return list(entries)
-        return [entry for entry in entries if entry.account == account]
+        return self._cached_account_slice(path, entries, account)
 
     def load_history(
         self,
@@ -279,8 +345,11 @@ class HistoryStorageMixin:
             except OSError as exc:
                 raise CacheError(f"无法读取用量历史：{path.name}") from exc
             if account:
-                entries = self._include_legacy(entries, QuotaSource(provider, region, account))
-            return entries[-limit:] if limit > 0 else []
+                source = QuotaSource(provider, region, account)
+                assignment = self._cached_assignment(source) or {}
+                if assignment.get("region") == source.region:
+                    entries = self._include_legacy(list(entries), source)
+            return list(entries[-limit:]) if limit > 0 else []
 
     def load_history_with_unassigned(
         self,
@@ -306,7 +375,7 @@ class HistoryStorageMixin:
                     entries = sorted(combined, key=lambda row: row.queried_at)
             else:
                 unassigned = len(self._cached_legacy_rows(source))
-            return (entries[-limit:] if limit > 0 else []), unassigned
+            return (list(entries[-limit:]) if limit > 0 else []), unassigned
 
     def _read_history(self, path: Path, account: str | None = None) -> list[HistoryEntry]:
         try:
@@ -327,6 +396,10 @@ class HistoryStorageMixin:
             payload = "".join(entry.to_line() + "\n" for entry in entries).encode("utf-8")
             atomic_write_bytes(path, payload, fsync=True)
             self._history_entries_cache.pop(path, None)
+            self._history_account_counts.pop(path, None)
+            self._history_needs_prune.pop(path, None)
+            self._history_pruned_max_rows.pop(path, None)
+            self._bump_history_cache_gen(path)
             self._history_append_counts[path] = 0
             try:
                 self._history_last_prune_size[path] = path.stat().st_size

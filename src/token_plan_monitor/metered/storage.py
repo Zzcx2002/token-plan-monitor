@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 from collections import defaultdict
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
@@ -10,6 +11,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+from ..core.agent_log_common import is_unsafe_path
 from ..core.atomic_io import atomic_write_text, backup_corrupt_json
 from ..core.models import CacheError, ConfigurationError
 from .models import (
@@ -109,10 +111,17 @@ class MeteredStorageMixin:
         with self._lock_for("metered"):
             for path, lines in by_path.items():
                 try:
+                    if is_unsafe_path(events_dir) or is_unsafe_path(path.parent) or is_unsafe_path(path):
+                        raise CacheError(f"拒绝写入不安全路径：{path.name}")
                     path.parent.mkdir(parents=True, exist_ok=True)
-                    with path.open("a", encoding="utf-8", newline="\n") as handle:
+                    if is_unsafe_path(path):
+                        raise CacheError(f"拒绝写入不安全路径：{path.name}")
+                    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+                    with os.fdopen(fd, "a", encoding="utf-8", newline="\n") as handle:
                         handle.write("\n".join(lines) + "\n")
                         handle.flush()
+                except CacheError:
+                    raise
                 except OSError as exc:
                     raise CacheError(f"无法写入按量计量事件：{path.name}") from exc
                 self._metered_append_counts[path] = (
@@ -193,7 +202,7 @@ class MeteredStorageMixin:
             prev = deduped_raw.get(ev.event_id)
             if prev is None or event_rank(ev) > event_rank(prev):
                 deduped_raw[ev.event_id] = ev
-        raw_events = list(deduped_raw.values())
+        raw_events = sorted(deduped_raw.values(), key=lambda ev: ev.timestamp)
         removed_or_deduped = (len(valid) < len(lines)) or (
             len(existing_rollups) + len(raw_events) < len(valid)
         )
@@ -381,10 +390,11 @@ def event_rank(ev: MeteredLedgerEvent) -> tuple[int, int, int]:
 def _rollup_metered_events(events: list[MeteredLedgerEvent]) -> list[MeteredLedgerEvent]:
     """Aggregate evicted events into daily summary records preserving spend and tokens."""
     from .models import TokenUsageBreakdown
+    from .reconciler import billing_tz_for_provider
 
     groups: dict[tuple[str, str, str, str, str, str], list[MeteredLedgerEvent]] = defaultdict(list)
     for ev in events:
-        local_date = ev.timestamp.astimezone().strftime("%Y-%m-%d")
+        local_date = ev.timestamp.astimezone(billing_tz_for_provider(ev.provider)).strftime("%Y-%m-%d")
         key = (local_date, ev.account_id, ev.provider, ev.model, ev.currency, ev.source)
         groups[key].append(ev)
 

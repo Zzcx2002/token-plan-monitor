@@ -5,6 +5,7 @@ import ctypes
 import logging
 import tkinter as tk
 from collections.abc import Callable, Mapping
+from contextlib import suppress
 from ctypes import wintypes as wt
 
 from .chrome_buttons import ChromeButton, ThemeIconButton
@@ -86,6 +87,7 @@ class WindowChrome:
         self.old_proc = 0
         self._subclassed_hwnd = 0
         self.pending: str | None = None
+        self._dpi_pending: str | None = None
         self.last_region: tuple[int, int, bool, int] | None = None
         self._bg_brush: int = 0
         self._subclass_cb = SUBCLASSPROC(self._subclass_proc)  # Retain until HWND is destroyed.
@@ -256,19 +258,28 @@ class WindowChrome:
                 return resize_hit(x - rect.left, y - rect.top, rect.right - rect.left,
                                   rect.bottom - rect.top, self._resize_edge)
             if message == 0x02E0:  # WM_DPICHANGED
-                dpi = (wparam >> 16) & 0xFFFF
-                if dpi > 0:
-                    self._dpi = dpi
-                    self._resize_edge = max(4, round(6 * dpi / 96))
-                    self._corner_radius = round(20 * dpi / 96)
+                new_dpi = (wparam & 0xFFFF) or ((wparam >> 16) & 0xFFFF)
+                if new_dpi > 0:
+                    self._dpi = new_dpi
+                    self._resize_edge = max(4, round(6 * new_dpi / 96))
+                    self._corner_radius = round(20 * new_dpi / 96)
+                    if lparam and self.user is not None:
+                        suggested = ctypes.cast(lparam, ctypes.POINTER(wt.RECT)).contents
+                        w = suggested.right - suggested.left
+                        h = suggested.bottom - suggested.top
+                        if w > 0 and h > 0:
+                            self.user.SetWindowPos(
+                                hwnd, None, suggested.left, suggested.top, w, h, 0x0014
+                            )  # SWP_NOZORDER | SWP_NOACTIVATE
                     self.sync_region(redraw=False)
                     self._schedule()
                     dpi_cb = getattr(self, "_on_dpi_change", None)
                     if dpi_cb is not None:
-                        dpi_cb(dpi)
+                        self._schedule_dpi_change(dpi_cb, new_dpi)
                     disp_cb = getattr(self, "_on_display_change", None)
                     if disp_cb is not None:
                         disp_cb()
+                return 0
             if message == 0x0005:  # WM_SIZE: keep rounded region in sync without waiting for idle
                 result = self._previous(hwnd, message, wparam, lparam)
                 forwarded = True
@@ -384,6 +395,20 @@ class WindowChrome:
     def _schedule(self) -> None:
         if self.pending is None:
             self.pending = self.window.after_idle(self._region)
+
+    def _schedule_dpi_change(self, dpi_cb: Callable[[int], None], new_dpi: int) -> None:
+        pending = getattr(self, "_dpi_pending", None)
+        if pending is not None:
+            with suppress(tk.TclError):
+                self.window.after_cancel(pending)
+            self._dpi_pending = None
+
+        def _run() -> None:
+            self._dpi_pending = None
+            dpi_cb(new_dpi)
+
+        with suppress(tk.TclError):
+            self._dpi_pending = self.window.after_idle(_run)
 
     def sync_region(self, *, redraw: bool = False) -> None:
         if not self.hwnd or self.user is None or self.gdi is None or self.user.IsIconic(self.hwnd):

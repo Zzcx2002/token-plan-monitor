@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+from tests.test_macos import fake_cocoa  # noqa: F401
 
 from token_plan_monitor import __version__
 from token_plan_monitor.agent.models import AgentPreferences
@@ -39,8 +40,6 @@ from token_plan_monitor.metered.models import (
     MeteredProxyConfig,
     TokenUsageBreakdown,
 )
-
-from tests.test_macos import fake_cocoa  # noqa: F401
 
 
 def test_redacted_diagnostics_contains_summary_and_zero_secrets(tmp_path: Path) -> None:
@@ -166,7 +165,7 @@ def test_single_instance_scoped_by_data_dir_and_raise_signal(tmp_path: Path) -> 
         first.release()
 
 
-def test_macos_main_menu_and_extra_commands(tmp_path: Path, fake_cocoa) -> None:
+def test_macos_main_menu_and_extra_commands(tmp_path: Path, fake_cocoa) -> None:  # noqa: F811
     from token_plan_monitor.macos.window_views import build_macos_main_menu, handle_macos_extra_command
 
     added: list[tuple[str, str | None, str]] = []

@@ -6,11 +6,12 @@ from datetime import UTC, datetime
 import AppKit as A
 
 from ..core.plan_presentation import (
-    aggregate_tray_tone,
     multi_plan_menu_lines,
+    plan_aggregate_status_meta,
     plan_display_title,
     plan_short_label,
     primary_quota_menu_action,
+    resolved_plan_status,
 )
 from ..core.presentation import display_remaining, format_datetime, lowest_windows, menu_lines, quota_display
 from ..metered.presentation import metered_menu_lines
@@ -28,7 +29,6 @@ from .widgets import (
     label,
     rect,
     set_popup_titles,
-    status_tone_role,
     text_label,
 )
 
@@ -39,17 +39,7 @@ def plan_overview_header_meta(multi_state, active_state, now: datetime | None = 
     """Return ``(title, pill_text, pill_tone, updated_text, refresh_enabled)``."""
     now = now or datetime.now(UTC)
     title = f"多套餐总览（{multi_state.item_count}）"
-    agg_tone = aggregate_tray_tone(multi_state, now=now)
-    if multi_state.is_refreshing:
-        pill_text, pill_tone = "正在刷新", "info"
-    elif agg_tone == "error":
-        pill_text, pill_tone = "部分异常", "error"
-    elif agg_tone == "warning":
-        pill_text, pill_tone = "需关注", "warning"
-    elif agg_tone == "ok":
-        pill_text, pill_tone = "数据正常", "ok"
-    else:
-        pill_text, pill_tone = "未配置", "muted"
+    pill_text, pill_tone = plan_aggregate_status_meta(multi_state, now=now)
     focus_label = plan_short_label(active_state) if active_state is not None else "—"
     updated_text = f"共监控 {multi_state.item_count} 个套餐 · 当前聚焦：{focus_label}"
     has_configured = any(item.status != "unconfigured" for item in multi_state.items)
@@ -150,7 +140,7 @@ def render_all_plans_document(
         item_display = quota_display(item, now=now)
         is_active = bool(item.target_id and item.target_id == active_id)
         title = plan_display_title(item)
-        status_text, status_role = status_tone_role(item, item_display)
+        status_text, status_role = resolved_plan_status(item, item_display)
 
         focus_w = 54.0
         focus_x = x + width - focus_w
@@ -367,7 +357,7 @@ def dispatch_macos_command(ui, command: str) -> None:
         "open-metered-settings": lambda: ui.open_settings("metered"),
         "mode-plan": lambda: ui.set_view_mode("plan"),
         "mode-metered": lambda: ui.set_view_mode("metered"),
-        "metered-refresh": ui.metered_monitor.request_refresh,
+        "metered-refresh": lambda: ui.metered_monitor.request_refresh() if getattr(ui, "metered_monitor", None) is not None else None,
         "metered-new-account": ui.metered_new_account_action,
         "metered-delete-account": ui.metered_delete_account_action,
         "metered-test-account": ui.metered_test_account_action,

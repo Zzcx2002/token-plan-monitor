@@ -1,0 +1,219 @@
+"""Pipeline, FX, and custom-pricing card builders for macOS MeteredSettingsController."""
+from __future__ import annotations
+
+from typing import Any
+
+import AppKit as A
+import Foundation as F
+
+from ..metered.models import MeteredPreferences, decimal_to_str, parse_decimal
+from . import theme as T
+from .metered_views import CopyPillButton
+from .widgets import (
+    SECONDARY,
+    _stretch,
+    button,
+    checkbox,
+    end_group,
+    form_row,
+    group_title,
+    kv_numeric_row,
+    rect,
+    text_label,
+)
+
+
+class _MeteredPriceDeleteTarget(F.NSObject):
+    """Objective-C action target for deleting a saved custom pricing override."""
+
+    def initWithCallback_ruleId_prefix_(self, callback, rule_id: str, prefix: str):
+        self = self.init()
+        if self is None:
+            return None
+        self._callback = callback
+        self._rule_id = rule_id
+        self._prefix = prefix
+        return self
+
+    def deletePrice_(self, sender):
+        if self._callback is not None:
+            self._callback(self._rule_id, self._prefix)
+
+
+def delete_custom_price_rule(storage: Any, rule_id: str) -> tuple[Any, ...]:
+    """Delete a custom price rule by ``rule_id`` and return the updated tuple."""
+    existing = [r for r in storage.load_pricing_overrides() if r.rule_id != rule_id]
+    updated = tuple(existing)
+    storage.save_pricing_overrides(updated)
+    return updated
+
+
+def build_metered_pipeline_card(
+    ctrl: Any,
+    body: Any,
+    width: float,
+    field_width: float,
+    y: float,
+    prefs: MeteredPreferences,
+    key_views: list | None = None,
+) -> float:
+    """Build the local proxy and passive log-reader pipeline settings card."""
+    p_start = group_title(body, "实时计量通道（默认全关，仅本机）", y, field_width)
+    y = p_start + T.CARD_PAD
+    ctrl.metered_proxy_enabled_btn, y = checkbox(
+        body,
+        "开启本地回环计量代理（127.0.0.1，零正文落盘）",
+        prefs.proxy.enabled,
+        y,
+        field_width,
+    )
+    y += 4
+    y, ctrl.fields["m_proxy_port"], ctrl.field_wells["m_proxy_port"] = kv_numeric_row(
+        body, "代理监听端口（1024–65535）", str(prefs.proxy.port), y, field_width,
+    )
+    y += T.ROW_GAP
+    ctrl.metered_stream_usage_btn, y = checkbox(
+        body, "流式请求自动附带 include_usage", prefs.proxy.inject_stream_usage, y, field_width,
+    )
+    y += 4
+    ctrl.metered_proxy_respect_env_btn, y = checkbox(
+        body, "遵守系统 HTTPS_PROXY（尊重环境变量代理）", prefs.proxy_respect_env_proxy, y, field_width,
+    )
+    y += 4
+    proxy_token = None
+    if hasattr(ctrl, "metered_monitor") and ctrl.metered_monitor is not None:
+        try:
+            proxy_token = ctrl.metered_monitor.get_proxy_token()
+        except Exception:
+            proxy_token = None
+    tok_btn = CopyPillButton.alloc().initWithFrame_(rect(T.PAGE_INSET, y, 168, 26))
+    tok_btn.setBezelStyle_(A.NSBezelStyleRounded)
+    tok_btn.setFont_(T.sized_font(12, "medium"))
+    tok_btn.configure("复制本地代理令牌", proxy_token or "")
+    tok_btn.setEnabled_(bool(proxy_token))
+    body.addSubview_(tok_btn)
+    ctrl.metered_copy_token_btn = tok_btn
+    tok_hint = "启用 Key 注入时，客户端需携带此本地令牌" if proxy_token else "本地代理令牌暂不可用"
+    _stretch(text_label(
+        body, tok_hint, T.PAGE_INSET + 178, y + 4, field_width - 180,
+        role="caption", color=SECONDARY,
+    ))
+    y += 30
+    y += T.ROW_GAP
+    ctrl.metered_log_enabled_btn, y = checkbox(
+        body, "开启免代理本机 Agent 日志被动计量", prefs.log_reader.enabled, y, field_width,
+        subtitle="只读增量解析本机 Claude Code / Codex 会话 JSONL Token 用量",
+    )
+    y += 4
+    ctrl.metered_log_claude_btn, y = checkbox(
+        body, "解析 Claude Code 日志", prefs.log_reader.claude_enabled, y, field_width,
+    )
+    ctrl.metered_log_codex_btn, y = checkbox(
+        body, "解析 Codex 日志", prefs.log_reader.codex_enabled, y, field_width,
+    )
+    ctrl.metered_log_antigravity_btn, y = checkbox(
+        body, "解析 Antigravity 日志", prefs.log_reader.antigravity_enabled, y, field_width,
+    )
+    if key_views is not None:
+        key_views.extend((
+            ctrl.metered_proxy_enabled_btn,
+            ctrl.fields["m_proxy_port"],
+            ctrl.metered_stream_usage_btn,
+            ctrl.metered_proxy_respect_env_btn,
+            ctrl.metered_copy_token_btn,
+            ctrl.metered_log_enabled_btn,
+            ctrl.metered_log_claude_btn,
+            ctrl.metered_log_codex_btn,
+            ctrl.metered_log_antigravity_btn,
+        ))
+    return end_group(body, p_start, y + 4, width)
+
+
+def build_metered_fx_and_pricing_card(
+    ctrl: Any,
+    body: Any,
+    width: float,
+    field_width: float,
+    y: float,
+    prefs: MeteredPreferences,
+    acct_curr_val: str,
+    key_views: list | None = None,
+) -> float:
+    """Build the FX reference rate and custom model-pricing card with override CRUD."""
+    f_start = group_title(body, "多币种参考汇率与自定义单价", y, field_width)
+    y = f_start + T.CARD_PAD
+    ctrl.metered_alert_enabled_btn, y = checkbox(
+        body, "启用按量余额 / 预算 / 突增系统通知", prefs.alert_enabled, y, field_width,
+    )
+    y += 4
+    ctrl.metered_fx_enabled_btn, y = checkbox(
+        body, "开启参考汇率汇总折算（结果带 ≈ 前缀）", prefs.fx.enabled, y, field_width,
+    )
+    y += 4
+    usd_rate = prefs.fx.rate_map().get("USD", parse_decimal("7.25"))
+    y, ctrl.fields["m_fx_usd"], ctrl.field_wells["m_fx_usd"] = kv_numeric_row(
+        body, "1 USD 折算 CNY 参考汇率", decimal_to_str(usd_rate) or "7.25", y, field_width, unit="CNY",
+    )
+    y += T.ROW_GAP
+    _stretch(T.surface(body, T.PAGE_INSET, y, field_width, T.SEAM_HEIGHT, fill="seam"))
+    y += T.SEAM_HEIGHT + T.ROW_GAP
+
+    y, ctrl.fields["m_price_prefix"], ctrl.field_wells["m_price_prefix"] = form_row(
+        body, "补充/覆盖模型单价 · 模型前缀（如 deepseek-chat）", "", False, y, field_width,
+    )
+    y += T.ROW_GAP
+    y, ctrl.fields["m_price_in"], ctrl.field_wells["m_price_in"] = kv_numeric_row(
+        body, "输入单价（每百万 Token）", "", y, field_width, unit=acct_curr_val,
+    )
+    y += T.ROW_GAP
+    y, ctrl.fields["m_price_out"], ctrl.field_wells["m_price_out"] = kv_numeric_row(
+        body, "输出单价（每百万 Token）", "", y, field_width, unit=acct_curr_val,
+    )
+    y += T.ROW_GAP
+    add_price_btn = button(
+        body, "保存单价覆盖", T.PAGE_INSET, y, 118, ctrl.actions, "metered-add-price",
+        bezel="recessed", height=26,
+    )
+    if key_views is not None:
+        key_views.extend((
+            ctrl.metered_alert_enabled_btn,
+            ctrl.metered_fx_enabled_btn,
+            ctrl.fields["m_fx_usd"],
+            ctrl.fields["m_price_prefix"],
+            ctrl.fields["m_price_in"],
+            ctrl.fields["m_price_out"],
+            add_price_btn,
+        ))
+    overrides = ctrl.storage.load_pricing_overrides()
+    ctrl.metered_price_count_label = _stretch(text_label(
+        body, f"已保存自定义单价：{len(overrides)} 条", T.PAGE_INSET + 128, y + 4,
+        field_width - 130, role="caption", color=SECONDARY,
+    ))
+    y += 32
+
+    ctrl._metered_price_delete_targets = []
+    for rule in overrides:
+        in_str = decimal_to_str(rule.input_per_m) or "0"
+        out_str = decimal_to_str(rule.output_per_m) or "0"
+        summary = f"{rule.provider} · {rule.model_prefix}（{rule.currency} 入 {in_str} / 出 {out_str} /M）"
+        lbl = _stretch(text_label(
+            body, summary, T.PAGE_INSET, y + 3, max(80, field_width - 64),
+            role="caption", color=SECONDARY,
+        ))
+        lbl.setMaximumNumberOfLines_(1)
+        lbl.setToolTip_(summary)
+        target = _MeteredPriceDeleteTarget.alloc().initWithCallback_ruleId_prefix_(
+            ctrl.metered_delete_price_action, rule.rule_id, rule.model_prefix,
+        )
+        ctrl._metered_price_delete_targets.append(target)
+        del_btn = A.NSButton.alloc().initWithFrame_(rect(T.PAGE_INSET + field_width - 54, y, 54, 22))
+        del_btn.setTitle_("删除")
+        del_btn.setBezelStyle_(A.NSBezelStyleRounded)
+        del_btn.setFont_(T.sized_font(11.5, "medium"))
+        del_btn.setTarget_(target)
+        del_btn.setAction_("deletePrice:")
+        body.addSubview_(del_btn)
+        if key_views is not None:
+            key_views.append(del_btn)
+        y += 26
+    return end_group(body, f_start, y, width)

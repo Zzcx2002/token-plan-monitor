@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <strong>2</strong> 家服务商 · <strong>3</strong> 个额度窗口 · <strong>0</strong> 遥测与用量上传
+  <strong>2</strong> 家云端套餐 · <strong>5</strong> 类按量 API · <strong>6</strong> 个内置 Agent · <strong>0</strong> 遥测与用量上传
 </p>
 
 | 桌面卡片 · 浅色 | 桌面卡片 · 深色 |
@@ -29,7 +29,7 @@
 
 > 截图来自离线界面预览，数值是假数据；渲染不含窗口外阴影与桌面背景模糊，实际观感以真机为准。
 
-当前支持两个云端套餐服务商——**火山方舟**（Agent Plan / Coding Plan）与**阿里云百炼**（Token Plan 个人版 / Coding Plan），同时支持 **Antigravity 2.0** 本地配额监测、**按量计费 API 双轨监控**（本地代理计量 + 日志/账单对账）以及 **Agent Island** 本机 AI Agent / 子代理活动识别。支持多套餐配置与统一展示。
+当前支持两个云端套餐服务商——**火山方舟**（Agent Plan / Coding Plan）与**阿里云百炼**（Token Plan 个人版 / Coding Plan），同时支持 **Antigravity 2.0** 本地配额监测、**5 类按量计费 API 双轨监控**（火山方舟、阿里云百炼、DeepSeek、Xiaomi MiMo 及自定义 OpenAI / Anthropic 兼容端点）以及 **Agent Island** 本机 6 个内置 AI Agent（Claude Code、Codex、Antigravity、Cursor、OpenCode、Gemini CLI）与自定义进程关键词识别。支持多套餐配置与统一展示。
 
 ## 快速下载
 
@@ -60,8 +60,8 @@
 
 **做**：
 
-- **多套餐余量与按量双轨监控**：后台按间隔（默认 15 分钟，可设 5–1440 分钟）查询官方接口；支持火山方舟、阿里云百炼多套餐与 Antigravity 2.0 本地配额同时监控，以及按量 API 的本地代理精确计量与账单/日志对账。菜单栏 / 托盘悬停看摘要，点开看剩余百分比、进度条和重置时间；桌面上放一张可拖动、可调整大小的常驻卡片（macOS 含自适应环形卡片与 Bento 网格）。
-- **Agent Island 与本机子代理识别**：实时探测本机运行的 AI Agent 与子代理（subagent）会话状态，在悬浮浮岛/指示器中呈现当前活跃情况。
+- **多套餐余量与按量双轨监控**：后台按间隔（默认 15 分钟，可设 5–1440 分钟）查询官方接口；支持火山方舟、阿里云百炼多套餐与 Antigravity 2.0 本地配额同时监控，以及火山方舟、百炼、DeepSeek、Xiaomi MiMo 和自定义 OpenAI / Anthropic 兼容端点的本地代理精确计量与账单/日志对账。菜单栏 / 托盘悬停看摘要，点开看剩余百分比、进度条和重置时间；桌面上放一张可拖动、可调整大小的常驻卡片（macOS 含自适应环形卡片与 Bento 网格）。
+- **Agent Island 与本机子代理识别**：实时探测本机运行的 6 个内置 AI Agent（Claude Code、Codex、Antigravity、Cursor、OpenCode、Gemini CLI）、自定义进程关键词与子代理（subagent）会话状态，在悬浮浮岛/指示器中呈现当前活跃情况。
 - **本地历史与提前提醒**：每次成功查询追加进本机历史，据此估算消耗速率与预计耗尽时刻；任一窗口剩余低于可配置阈值（默认 10%）时发一次系统通知（macOS 通知中心 / Windows 托盘提示），窗口重置或剩余回升后自动重新启用。查询失败时保留上次成功数据并明确标记过期。所有趋势与耗尽时刻都是基于本地记录的估算。
 - **可选接入 Claude Code**：选好服务商和模型后，逐项确认再合并写入本地配置，并保留时间戳备份。写入会在本地配置中留下明文推理 Key，完整代价与权限说明见[接入 Claude Code](#接入-claude-code)。
 
@@ -69,7 +69,7 @@
 
 - 不把 AFP 或额度换算成 token，也不根据请求日志猜测容量。接口只返回百分比时，就只显示百分比，不虚构绝对数字。
 - 不读取、不修改 CC Switch 或百炼 CLI 的配置和数据库（协议实现参考二者，但不依赖它们）。
-- 不上传任何用量数据到第三方，无遥测。程序只访问官方 HTTPS（火山方舟、百炼、DeepSeek、Xiaomi MiMo 及用户配置的 OpenAI 兼容端点）与本机 127.0.0.1（Antigravity 与按量本地代理），不允许自定义脚本或任意非配置地址。
+- 不上传任何用量数据到第三方，无遥测。程序只访问官方 HTTPS（火山方舟、百炼、DeepSeek、Xiaomi MiMo 及用户配置的 OpenAI / Anthropic 兼容端点）与本机 127.0.0.1（Antigravity 与按量本地代理），不允许自定义脚本或任意非配置地址。
 - 不设置开机自启。
 
 ## 支持范围
@@ -231,8 +231,8 @@ Windows 版采用统一主窗口，顶部提供「概览」「用量历史」「
 
 ### 多套餐、按量 API 与 Agent Island
 
-- **5 页签设置**：macOS 设置窗口分为「套餐」「按量」「偏好」「Agent」「Claude Code」5 个页签；Windows 统一窗口的「设置」标签内分为「账号」「按量」「偏好」「Agent 监控」「Claude Code」5 个页签，分别管理多套云端套餐（火山方舟 / 百炼）、按量计费账号与本地代理、外观/刷新/告警、本机 Agent 与 Hook 接入，以及 Claude Code 一键配置。
-- **Agent Island**：实时监测本机 Claude Code（含 Hook 精确追踪与子代理状态）及 Antigravity 2.0 活跃会话，在桌面卡片状态条或独立悬浮胶囊（灵动岛样式）中展示，支持任务完成与等待审批提醒。
+- **5 页签设置**：macOS 设置窗口分为「套餐」「按量」「偏好」「Agent」「Claude Code」5 个页签；Windows 统一窗口的「设置」标签内分为「账号」「按量」「偏好」「Agent 监控」「Claude Code」5 个页签，分别管理多套云端套餐（火山方舟 / 百炼）、5 类按量计费账号（火山方舟 / 百炼 / DeepSeek / Xiaomi MiMo / OpenAI 兼容或 Anthropic 兼容端点）与本地代理、外观/刷新/告警、本机 Agent（6 个内置 + 自定义进程关键词）与 Hook 接入，以及 Claude Code 一键配置。
+- **Agent Island**：实时监测本机 6 个内置 Agent（Claude Code、Codex、Antigravity、Cursor、OpenCode、Gemini CLI，含 Hook 精确追踪与子代理状态）及自定义进程关键词的活跃会话，在桌面卡片状态条或独立悬浮胶囊（灵动岛样式）中展示，支持任务完成与等待审批提醒。
 
 ### 用量历史与低额度告警
 
@@ -280,7 +280,7 @@ Windows 版采用统一主窗口，顶部提供「概览」「用量历史」「
 - 重写 `settings.json` 会丢掉 `//`、`/* */` 注释和键的顺序（值不受影响）；`~/.claude.json` 会被整体重新格式化并同样收紧权限，不存在时会被创建。
 - 官方只承诺 permissions / hooks / apiKeyHelper 一类编辑会热重载，没点名 `env` 和 `model`，所以**请重开一个 Claude Code 会话**确认生效。
 
-**Base URL 与模型**：留空时用服务商默认地址，而拼进这个地址的 Region 会先按「格式 + 该服务商支持的地域」校验，与保存凭据用的是同一条规则。带账号密码的地址（`https://user:pass@host`）一律拒绝：`@` 之前的部分不是主机名，看起来正规的域名可能被悄悄替换成别的主机，而密钥正要发往那里。百炼默认是已验证的 `https://token-plan.<region>.maas.aliyuncs.com/apps/anthropic`，粘贴 OpenAI 兼容地址（`/compatible-mode/v1`）会被自动改写，填你自己域名下的代理地址可以原样保留；百炼提供一份模型清单（默认 `auto`），自定义模型 ID 只能包含字母、数字和 `. _ : / + -`。火山方舟在 macOS 设置中可选择 [Agent Plan](https://docs.volcengine.com/docs/ark/agent-plan-personal-claude-code?lang=zh) 或 [Coding Plan](https://console.volcengine.com/ark/region%3Acn-beijing/docs/coding-plan-personal-ai-other-tools)。两个官方地址分别为 `https://ark.cn-beijing.volces.com/api/plan` 和 `https://ark.cn-beijing.volces.com/api/coding`，模型 ID 可自行填写。
+**Base URL 与模型**：留空时用服务商默认地址，而拼进这个地址的 Region 会先按「格式 + 该服务商支持的地域」校验，与保存凭据用的是同一条规则。带账号密码的地址（`https://user:pass@host`）一律拒绝：`@` 之前的部分不是主机名，看起来正规的域名可能被悄悄替换成别的主机，而密钥正要发往那里。百炼默认是已验证的 `https://token-plan.<region>.maas.aliyuncs.com/apps/anthropic`，粘贴 OpenAI 兼容地址（`/compatible-mode/v1`）会被自动改写，填你自己域名下的代理地址可以原样保留；百炼提供一份模型清单（默认 `auto`），自定义模型 ID 只能包含字母、数字和 `. _ : / + -`。火山方舟可在设置中选择 [Agent Plan](https://docs.volcengine.com/docs/ark/agent-plan-personal-claude-code?lang=zh) 或 [Coding Plan](https://console.volcengine.com/ark/region%3Acn-beijing/docs/coding-plan-personal-ai-other-tools)。两个官方地址分别为 `https://ark.cn-beijing.volces.com/api/plan` 和 `https://ark.cn-beijing.volces.com/api/coding`，模型 ID 可自行填写。
 
 **Auto mode 分类模型（可选）**：Claude Code 的 auto mode 用一个轻量模型（分类器）判断每条命令是否安全。设置里默认是「不设置」，此时 `CLAUDE_CODE_AUTO_MODE_MODEL` 完全不写入、也不改动（你在文件里手写的值原样保留）。选择后会随一次写入一并更新，确认清单会逐条说明。**建议选轻量模型**（如 `qwen3.6-flash`）：分类模型偏重时判断容易超时，auto mode 会因此拦下工具调用、要求重试（实测该键在 Claude Code 2.1.322 生效；更早版本可能忽略它，忽略时不影响其他配置）。
 
@@ -362,7 +362,7 @@ AK/SK 与 API Key 只存 Windows 凭据管理器，service 为 `TokenPlanMonitor
 
 ## 隐私与安全边界
 
-- 只访问固定的官方 HTTPS 地址（火山引擎 OpenAPI、阿里云 Model Studio 与百炼控制台网关、DeepSeek、Xiaomi MiMo）以及用户显式配置的 OpenAI 兼容 HTTPS 端点，不允许自定义脚本，无遥测。
+- 只访问固定的官方 HTTPS 地址（火山引擎 OpenAPI、阿里云 Model Studio 与百炼控制台网关、DeepSeek、Xiaomi MiMo）以及用户显式配置的 OpenAI / Anthropic 兼容 HTTPS 端点，不允许自定义脚本，无遥测。
 - **Antigravity 本地监测**：仅通过本机 `127.0.0.1` 回环端口向运行中的 Antigravity Language Server 查询配额，或只读增量解析 `~/.gemini/antigravity/brain` 中的 `PLANNER_RESPONSE` Token 计数；**绝不**读取 Google OAuth 凭据，**绝不**请求 `cloudcode-pa.googleapis.com`，也不读取或落盘对话正文与代码。
 - **按量计费本地代理**：可选的本地转发代理仅监听 `127.0.0.1` 回环地址，仅统计请求与 token 用量元数据，不记录或落盘对话正文与代码。
 - Secret 只进系统凭据库，不进配置文件、缓存或日志；百炼的控制台访问令牌只在内存中持有。

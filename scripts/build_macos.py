@@ -83,10 +83,30 @@ _NON_SHIPPING_PINS = {
     "pytest",
     "setuptools",
 }
-_EXCLUDED_LICENSE_PREFIXES = ("Pystray-", "PyInstaller-", "PyWin32-", "Six-", "Tcl-", "Tk-")
+_EXCLUDED_LICENSE_PREFIXES = (
+    "Pystray-",
+    "PyInstaller-",
+    "PyWin32-",
+    "Six-",
+    "Tcl-",
+    "Tk-",
+    "Setuptools-",
+    "Pygments-",
+    "Pluggy-",
+)
+_EXCLUDED_LICENSE_NAMES = frozenset({
+    "Python-3.13.13.txt",
+    "OpenSSL-3.0.19.txt",
+    "Zlib-1.3.1.txt",
+    "LibFFI-3.4.6.txt",
+})
 
 
 def _is_macos_license(rel_path: Path) -> bool:
+    if "setuptools-vendored" in rel_path.parts:
+        return False
+    if rel_path.name in _EXCLUDED_LICENSE_NAMES:
+        return False
     return not rel_path.name.startswith(_EXCLUDED_LICENSE_PREFIXES)
 
 
@@ -98,6 +118,11 @@ def prune_platform_licenses(app: Path) -> None:
     for path in list(bundled.rglob("*")):
         if path.is_file() and not _is_macos_license(path.relative_to(bundled)):
             path.unlink()
+    for path in sorted((p for p in bundled.rglob("*") if p.is_dir()), reverse=True):
+        try:
+            path.rmdir()
+        except OSError:
+            pass
 
 
 def verify_resources(app):

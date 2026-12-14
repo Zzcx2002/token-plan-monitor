@@ -12,7 +12,12 @@ import Quartz
 from objc import python_method, super
 
 from ..agent.activity import AgentActivitySnapshot
-from ..agent.presentation import PHASE_TONE_ROLES, agent_accessibility_summary, agent_chips
+from ..agent.presentation import (
+    PHASE_TONE_ROLES,
+    agent_accessibility_summary,
+    agent_chips,
+    format_agent_chip_meta,
+)
 from . import motion as M
 from . import theme as T
 from .widgets import SECONDARY, rect
@@ -441,7 +446,7 @@ def _drag_mouse_dragged(view, event) -> bool:
     if not getattr(view, "_dragging", False):
         pt = view.convertPoint_fromView_(event.locationInWindow(), None)
         ppt = getattr(view, "_press_point", None)
-        if ppt is not None and (pt.x - ppt.x) ** 2 + (pt.y - ppt.y) ** 2 <= 25.0:
+        if ppt is not None and (pt.x - ppt.x) ** 2 + (pt.y - ppt.y) ** 2 < 25.0:
             return True
         view._dragging = True
         if parent is not None:
@@ -462,7 +467,7 @@ def _drag_mouse_up(view, event, on_click) -> bool:
             parent.mouseUp_(event)
         return True
     pt = view.convertPoint_fromView_(event.locationInWindow(), None)
-    if (ppt is None or (pt.x - ppt.x) ** 2 + (pt.y - ppt.y) ** 2 <= 25.0) and F.NSPointInRect(pt, view.bounds()) and callable(on_click):
+    if (ppt is None or (pt.x - ppt.x) ** 2 + (pt.y - ppt.y) ** 2 < 25.0) and F.NSPointInRect(pt, view.bounds()) and callable(on_click):
         on_click()
     return True
 
@@ -654,23 +659,7 @@ class AgentStripView(A.NSView):
                 chip_view.setHidden_(True)
                 continue
             chip = chips[idx]
-            if chip.is_subagent:
-                text = f"{chip.short_label} ↳ {chip.subagent_type} {chip.phase_label}"
-                tip = f"{chip.label} · {chip.phase_label}" + (f"（{chip.detail}）" if chip.detail else "")
-            elif chip.subagent_count > 0:
-                if chip.subagent_waiting_count > 0:
-                    suffix = f"↳{chip.subagent_count} · 子待审批" if chip.lead_is_subagent else f"↳{chip.subagent_count}"
-                    text = f"{chip.short_label} {chip.phase_label} · {suffix}"
-                elif chip.lead_is_subagent and chip.subagent_type:
-                    extra = f" · ↳{chip.subagent_count}" if chip.subagent_count > 1 else ""
-                    text = f"{chip.short_label} ↳ {chip.subagent_type} {chip.phase_label}{extra}"
-                else:
-                    text = f"{chip.short_label} {chip.phase_label} · ↳{chip.subagent_count}"
-                tip_head = f"{chip.label} · {chip.phase_label}" + (f"（{chip.detail}）" if chip.detail else "")
-                tip = f"{tip_head}\n{chip.subagent_summary}" if chip.subagent_summary else tip_head
-            else:
-                text = f"{chip.short_label} {chip.phase_label}"
-                tip = f"{chip.label} · {chip.phase_label}" + (f"（{chip.detail}）" if chip.detail else "")
+            text, tip = format_agent_chip_meta(chip)
             width = chip_view.set_chip(
                 text, chip.phase, visible=visible, animate=animate, on_click=on_click, tool_tip=tip,
                 is_subagent=chip.is_subagent, lead_is_subagent=chip.lead_is_subagent,

@@ -11,34 +11,32 @@ import tkinter as tk
 from collections.abc import Callable
 from math import cos, pi
 
-from .motion_core import (
-    _FRAME_MS as _FRAME_MS,
-    DUR_DATA as DUR_DATA,
-    DUR_EXIT as DUR_EXIT,
-    DUR_FAST as DUR_FAST,
-    DUR_HOVER as DUR_HOVER,
-    DUR_HOVER_EXIT as DUR_HOVER_EXIT,
-    DUR_MOVE as DUR_MOVE,
-    DUR_PRESS as DUR_PRESS,
-    DUR_PULSE as DUR_PULSE,
-    DUR_STANDARD as DUR_STANDARD,
-    DUR_TOOLTIP as DUR_TOOLTIP,
-    ValueAnimator as ValueAnimator,
-    _os_or_override_reduced_motion as _os_or_override_reduced_motion,
-    _user32_dll as _user32_dll,
-    cubic_bezier as cubic_bezier,
-    ease_enter as ease_enter,
-    ease_exit as ease_exit,
-    ease_in_out as ease_in_out,
-    ease_move as ease_move,
-    ease_press as ease_press,
-    ease_snap as ease_snap,
-    invalidate_reduced_motion_cache as invalidate_reduced_motion_cache,
-    is_transitions_suppressed as is_transitions_suppressed,
-    prefers_reduced_motion as prefers_reduced_motion,
-    set_reduced_motion_override as set_reduced_motion_override,
-    suppress_transitions as suppress_transitions,
-)
+from .motion_core import _FRAME_MS as _FRAME_MS
+from .motion_core import DUR_DATA as DUR_DATA
+from .motion_core import DUR_EXIT as DUR_EXIT
+from .motion_core import DUR_FAST as DUR_FAST
+from .motion_core import DUR_HOVER as DUR_HOVER
+from .motion_core import DUR_HOVER_EXIT as DUR_HOVER_EXIT
+from .motion_core import DUR_MOVE as DUR_MOVE
+from .motion_core import DUR_PRESS as DUR_PRESS
+from .motion_core import DUR_PULSE as DUR_PULSE
+from .motion_core import DUR_STANDARD as DUR_STANDARD
+from .motion_core import DUR_TOOLTIP as DUR_TOOLTIP
+from .motion_core import ValueAnimator as ValueAnimator
+from .motion_core import _os_or_override_reduced_motion as _os_or_override_reduced_motion
+from .motion_core import _user32_dll as _user32_dll
+from .motion_core import cubic_bezier as cubic_bezier
+from .motion_core import ease_enter as ease_enter
+from .motion_core import ease_exit as ease_exit
+from .motion_core import ease_in_out as ease_in_out
+from .motion_core import ease_move as ease_move
+from .motion_core import ease_press as ease_press
+from .motion_core import ease_snap as ease_snap
+from .motion_core import invalidate_reduced_motion_cache as invalidate_reduced_motion_cache
+from .motion_core import is_transitions_suppressed as is_transitions_suppressed
+from .motion_core import prefers_reduced_motion as prefers_reduced_motion
+from .motion_core import set_reduced_motion_override as set_reduced_motion_override
+from .motion_core import suppress_transitions as suppress_transitions
 
 _PULSE_FRAME_MS = 33
 _PULSE_HIDDEN_POLL_MS = 500

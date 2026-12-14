@@ -86,6 +86,9 @@ class XiaomiMiMoClient(BaseHttpMeteredClient):
         if end_date < start_date:
             return ()
         bills: list[OfficialDailyBill] = []
+        start_str = start_date.isoformat()
+        end_str = end_date.isoformat()
+        seen_fingerprints: set[tuple[str, str, str, str, int, int, int, int]] = set()
         cursor = start_date
         while cursor <= end_date:
             chunk_end = min(end_date, cursor + timedelta(days=MAX_DAILY_SPAN_DAYS - 1))
@@ -114,7 +117,31 @@ class XiaomiMiMoClient(BaseHttpMeteredClient):
                 page_rows = _parse_mimo_daily_rows(raw, self.config.account_id)
                 if not page_rows:
                     break
-                bills.extend(page_rows)
+                if not next_cursor:
+                    new_on_page = 0
+                    for row in page_rows:
+                        fp = (
+                            row.date,
+                            row.model,
+                            row.currency,
+                            str(row.actual_cost),
+                            row.usage.input_tokens,
+                            row.usage.output_tokens,
+                            row.usage.cache_read_tokens,
+                            row.usage.requests,
+                        )
+                        if fp in seen_fingerprints:
+                            continue
+                        seen_fingerprints.add(fp)
+                        new_on_page += 1
+                        if start_str <= row.date <= end_str:
+                            bills.append(row)
+                    if new_on_page == 0:
+                        break
+                else:
+                    for row in page_rows:
+                        if start_str <= row.date <= end_str:
+                            bills.append(row)
                 next_cursor, has_more = _mimo_next_page(raw, page)
                 if not has_more:
                     break

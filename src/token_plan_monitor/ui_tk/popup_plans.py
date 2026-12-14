@@ -5,7 +5,6 @@ import logging
 import tkinter as tk
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import UTC, datetime
 from tkinter import ttk
 from typing import Any
 
@@ -23,14 +22,11 @@ from ..core.presentation import (
     PLAN_LABELS,
     history_plans,
     history_windows,
-    quota_display,
     window_labels_for_state,
 )
 from .popup_menu import MenuAction, MenuEntry, MenuSeparator
-from .popup_plans_overview import (
-    clear_all_plans_overview as clear_all_plans_overview,
-    render_all_plans_overview as render_all_plans_overview,
-)
+from .popup_plans_overview import clear_all_plans_overview as clear_all_plans_overview
+from .popup_plans_overview import render_all_plans_overview as render_all_plans_overview
 from .tk_containers import SegmentedBar
 from .tk_select import FluentSelect
 from .win32_effects import freeze_widget_redraw
@@ -150,11 +146,21 @@ def build_desktop_widget_menu_items(widget: Any) -> list[MenuEntry]:
         target = "plan" if getattr(widget, "_view_mode", "plan") == "metered" else "metered"
         label = "切换到套餐卡片" if target == "plan" else "切换到按量卡片"
         items.append(MenuAction(label, lambda m=target: widget.on_mode_change(m), icon="switch"))
-    display = widget._display
     multi = getattr(widget, "_multi_state", None)
     card_mode = getattr(widget, "_card_plan_mode", "single")
-    action_label, action_icon, action_enabled = primary_quota_menu_action(display, multi, card_plan_mode=card_mode)
-    action_cb = widget.on_refresh if (action_icon == "refresh" and display.command == "check-credentials") else widget._quota_action
+    if getattr(widget, "_view_mode", "plan") == "metered":
+        has_accounts = bool(metered_state is not None and getattr(metered_state, "accounts", ()))
+        if not has_accounts:
+            action_label, action_icon, action_enabled = ("配置按量 API", "settings", True)
+        elif bool(getattr(metered_state, "is_refreshing", False)):
+            action_label, action_icon, action_enabled = ("刷新中…", "refresh", False)
+        else:
+            action_label, action_icon, action_enabled = ("刷新按量数据", "refresh", True)
+        action_cb = widget._quota_action
+    else:
+        display = widget._display
+        action_label, action_icon, action_enabled = primary_quota_menu_action(display, multi, card_plan_mode=card_mode)
+        action_cb = widget.on_refresh if (action_icon == "refresh" and display.command == "check-credentials") else widget._quota_action
     items.append(MenuAction(action_label, action_cb, icon=action_icon, enabled=action_enabled))
     items.extend(
         build_plan_menu_items(
@@ -377,6 +383,7 @@ def sync_history_plan_filters(win: Any, state: MonitorViewState) -> str | None:
     has_acct_sel = sync_history_plan_account_selector(win, getattr(win, "multi_state", None))
     win.plan_choices = history_plans(state)
     plan = win.plan if win.plan in win.plan_choices else win.plan_choices[0] if win.plan_choices else None
+    win.plan = plan
     win.kind_choices = history_windows(state, plan)
     if win.kind not in win.kind_choices:
         win.kind = win.kind_choices[0] if win.kind_choices else None
