@@ -263,11 +263,16 @@ def merge_official_bills(
     start_s = start_d.isoformat()
     end_s = end_d.isoformat()
     cutoff_s = cutoff_d.isoformat()
+    existing_list = list(existing)
+    fetched_list = list(fetched)
     kept = [
-        b for b in existing
+        b for b in existing_list
         if b.date >= cutoff_s and (b.date < start_s or b.date > end_s)
     ]
-    merged = [*kept, *fetched]
+    # An empty upstream response must not erase cached bills for the requested
+    # window (that would silently downgrade the UI to estimates); keep them.
+    source = fetched_list or [b for b in existing_list if start_s <= b.date <= end_s]
+    merged = [*kept, *source]
     merged.sort(key=lambda b: (b.date, b.model, b.currency))
     return merged
 

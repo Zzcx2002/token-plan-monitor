@@ -412,8 +412,110 @@ def test_mimo_pagination_cursor_loop_empty_rows_and_null_input_tokens(monkeypatc
     monkeypatch.setattr(client, "_request_json", fake_req)
     bills = client.fetch_daily_bills(date(2026, 12, 1), date(2026, 12, 1))
     assert calls == 2
-    assert len(bills) == 2
+    # The repeated cursor returns the same row twice, but it is deduped by the
+    # bill fingerprint now instead of being double-counted.
+    assert len(bills) == 1
     assert client.last_bills_truncated is False
+
+
+def test_mimo_cursor_overlapping_page_keeps_later_new_rows(monkeypatch):
+    from datetime import date
+
+    from token_plan_monitor.metered.clients.mimo import XiaomiMiMoClient
+
+    client = XiaomiMiMoClient(
+        MeteredAccountConfig(account_id="m1", provider="xiaomi_mimo", label="MiMo"),
+        "sk-test",
+    )
+    row_a = {"date": "2026-12-01", "model": "mimo-a", "actual_amount": "0.1"}
+    row_b = {"date": "2026-12-02", "model": "mimo-b", "actual_amount": "0.2"}
+    calls = 0
+
+    def fake_req(_method, _url, **kw):
+        nonlocal calls
+        calls += 1
+        cursor = (kw.get("params") or {}).get("cursor")
+        if cursor is None:
+            return {"data": {"items": [row_a], "next_cursor": "c2", "has_more": True}}
+        if cursor == "c2":
+            # Whole page repeats page 1 but advertises a fresh cursor.
+            return {"data": {"items": [row_a], "next_cursor": "c3", "has_more": True}}
+        # Page 3 repeats page 1 again and adds a genuinely new row.
+        return {"data": {"items": [row_a, row_b], "has_more": False}}
+
+    monkeypatch.setattr(client, "_request_json", fake_req)
+    bills = client.fetch_daily_bills(date(2026, 12, 1), date(2026, 12, 2))
+    assert calls == 3
+    assert [b.date for b in bills] == ["2026-12-01", "2026-12-02"]
+    assert [str(b.actual_cost) for b in bills] == ["0.1", "0.2"]
+    assert client.last_bills_truncated is False
+
+
+def test_mimo_cursor_rollback_terminates_without_double_billing(monkeypatch):
+    from datetime import date
+
+    from token_plan_monitor.metered.clients.mimo import XiaomiMiMoClient
+
+    client = XiaomiMiMoClient(
+        MeteredAccountConfig(account_id="m1", provider="xiaomi_mimo", label="MiMo"),
+        "sk-test",
+    )
+    row = {"date": "2026-12-01", "model": "mimo-a", "actual_amount": "0.1"}
+    calls = 0
+
+    def fake_req(_method, _url, **kw):
+        nonlocal calls
+        calls += 1
+        # Both pages point at the same cursor, and page 2 repeats page 1.
+        return {"data": {"items": [row], "next_cursor": "c1", "has_more": True}}
+
+    monkeypatch.setattr(client, "_request_json", fake_req)
+    bills = client.fetch_daily_bills(date(2026, 12, 1), date(2026, 12, 1))
+    assert calls == 2
+    assert len(bills) == 1
+    assert str(bills[0].actual_cost) == "0.1"
+    assert client.last_bills_truncated is False
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        ({"items": [42]}, "第 1 行结构无效"),
+        ({"items": [{"date": "not-a-date"}]}, "第 1 行日期无效"),
+        ({"items": [{"date": "2026-12-01", "actual_amount": "not-a-num"}]}, "第 1 行数值无效"),
+        ({"items": [{"date": "2026-12-01"}, {"date": "2026-12-02", "original_amount": "bad"}]}, "第 2 行数值无效"),
+    ],
+)
+def test_parse_mimo_daily_rows_fails_closed_on_bad_rows(body, message):
+    from token_plan_monitor.metered.clients.mimo import _parse_mimo_daily_rows
+
+    with pytest.raises(ParseError, match=message):
+        _parse_mimo_daily_rows(body, "m1")
+
+
+def test_parse_mimo_daily_rows_accepts_null_optional_fields():
+    from token_plan_monitor.metered.clients.mimo import _parse_mimo_daily_rows
+
+    rows = _parse_mimo_daily_rows(
+        {
+            "items": [
+                {
+                    "date": "2026-12-01",
+                    "actual_amount": "0.5",
+                    "original_amount": None,
+                    "discount_amount": None,
+                    "gift_amount": None,
+                    "input_tokens": None,
+                    "output_tokens": None,
+                }
+            ]
+        },
+        "m1",
+    )
+    assert len(rows) == 1
+    assert rows[0].actual_cost == Decimal("0.5")
+    assert rows[0].original_cost is None
+    assert rows[0].usage.input_tokens == 0
 
 
 def test_mimo_client_official_balance_infos_and_daily_bill_fields():
