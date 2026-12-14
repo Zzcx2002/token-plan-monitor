@@ -32,7 +32,12 @@ from ..metered.presentation import metered_alert_notification, metered_menu_line
 from .card_hover import build_menu_summary_header
 from .controller_base import UiController
 from .popup_menu import FloatingMenu, MenuAction, MenuEntry, MenuSeparator
-from .popup_plans import build_metered_card_menu_items, build_plan_menu_items, primary_quota_menu_action, wrap_multi_state
+from .popup_plans import (
+    build_metered_card_menu_items,
+    build_plan_menu_items,
+    primary_quota_menu_action,
+    wrap_multi_state,
+)
 
 logger = logging.getLogger(__name__)
 _WM_RBUTTONUP = 0x0205

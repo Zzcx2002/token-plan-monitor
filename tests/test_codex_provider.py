@@ -1,10 +1,8 @@
 from __future__ import annotations
 
 import json
-import os
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -13,7 +11,6 @@ from token_plan_monitor.core.models import (
     PROVIDER_CODEX,
     AuthenticationError,
     NetworkError,
-    NoActivePlanError,
     ParseError,
     ProviderError,
     Settings,
