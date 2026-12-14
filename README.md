@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <strong>2</strong> 家云端套餐 · <strong>5</strong> 类按量 API · <strong>6</strong> 个内置 Agent · <strong>0</strong> 遥测与用量上传
+  <strong>3</strong> 家云端套餐 · <strong>2</strong> 项本机配额探测 · <strong>5</strong> 类按量 API · <strong>6</strong> 个内置 Agent · <strong>0</strong> 遥测与用量上传
 </p>
 
 | 桌面卡片 · 浅色 | 桌面卡片 · 深色 |
@@ -29,7 +29,7 @@
 
 > 截图来自离线界面预览，数值是假数据；渲染不含窗口外阴影与桌面背景模糊，实际观感以真机为准。
 
-当前支持两个云端套餐服务商——**火山方舟**（Agent Plan / Coding Plan）与**阿里云百炼**（Token Plan 个人版 / Coding Plan），同时支持 **Antigravity 2.0** 本地配额监测、**5 类按量计费 API 双轨监控**（火山方舟、阿里云百炼、DeepSeek、Xiaomi MiMo 及自定义 OpenAI / Anthropic 兼容端点）以及 **Agent Island** 本机 6 个内置 AI Agent（Claude Code、Codex、Antigravity、Cursor、OpenCode、Gemini CLI）与自定义进程关键词识别。支持多套餐配置与统一展示。
+当前支持三个云端套餐服务商——**火山方舟**（Agent Plan / Coding Plan）、**阿里云百炼**（Token Plan 个人版 / Coding Plan）与**小米 MiMo Token Plan**（个人版 / 团队版），并通过本机回环支持 **Antigravity 2.0** 与 **Codex CLI** 两项免密钥配额探测；同时支持 **5 类按量计费 API 双轨监控**（火山方舟、阿里云百炼、DeepSeek、Xiaomi MiMo 及自定义 OpenAI / Anthropic 兼容端点）以及 **Agent Island** 本机 6 个内置 AI Agent（Claude Code、Codex、Antigravity、Cursor、OpenCode、Gemini CLI）与自定义进程关键词识别。支持多套餐配置与统一展示。
 
 ## 快速下载
 
@@ -50,6 +50,7 @@
 - [开始使用](#开始使用)
 - [外观](#外观)
 - [接入 Claude Code](#接入-claude-code)
+- [接入 Codex CLI](#接入-codex-cli)
 - [文件和凭据在哪里，怎么彻底删除](#文件和凭据在哪里怎么彻底删除)
 - [隐私与安全边界](#隐私与安全边界)
 - [常见问题](#常见问题)
@@ -60,7 +61,7 @@
 
 **做**：
 
-- **多套餐余量与按量双轨监控**：后台按间隔（默认 15 分钟，可设 5–1440 分钟）查询官方接口；支持火山方舟、阿里云百炼多套餐与 Antigravity 2.0 本地配额同时监控，以及火山方舟、百炼、DeepSeek、Xiaomi MiMo 和自定义 OpenAI / Anthropic 兼容端点的本地代理精确计量与账单/日志对账。菜单栏 / 托盘悬停看摘要，点开看剩余百分比、进度条和重置时间；桌面上放一张可拖动、可调整大小的常驻卡片（macOS 含自适应环形卡片与 Bento 网格）。
+- **多套餐余量与按量双轨监控**：后台按间隔（默认 15 分钟，可设 5–1440 分钟）查询官方接口；支持火山方舟、阿里云百炼、小米 MiMo Token Plan 多套餐与 Antigravity 2.0、Codex CLI 本机配额同时监控，以及火山方舟、百炼、DeepSeek、Xiaomi MiMo 和自定义 OpenAI / Anthropic 兼容端点的本地代理精确计量与账单/日志对账。菜单栏 / 托盘悬停看摘要，点开看剩余百分比、进度条和重置时间；桌面上放一张可拖动、可调整大小的常驻卡片（macOS 含自适应环形卡片与 Bento 网格）。
 - **Agent Island 与本机子代理识别**：实时探测本机运行的 6 个内置 AI Agent（Claude Code、Codex、Antigravity、Cursor、OpenCode、Gemini CLI）、自定义进程关键词与子代理（subagent）会话状态，在悬浮浮岛/指示器中呈现当前活跃情况。
 - **本地历史与提前提醒**：每次成功查询追加进本机历史，据此估算消耗速率与预计耗尽时刻；任一窗口剩余低于可配置阈值（默认 10%）时发一次系统通知（macOS 通知中心 / Windows 托盘提示），窗口重置或剩余回升后自动重新启用。查询失败时保留上次成功数据并明确标记过期。所有趋势与耗尽时刻都是基于本地记录的估算。
 - **可选接入 Claude Code**：选好服务商和模型后，逐项确认再合并写入本地配置，并保留时间戳备份。写入会在本地配置中留下明文推理 Key，完整代价与权限说明见[接入 Claude Code](#接入-claude-code)。
@@ -78,9 +79,9 @@
 | --- | --- | --- |
 | 获取方式 | GitHub Release 的 DMG（最新 v0.4.0，说明见下） | GitHub Release 的便携 zip（v0.3.0 起），也可源码运行 |
 | 系统要求 | macOS 14 及以上，仅 Apple Silicon（arm64） | Windows 10 / 11 64 位（exe）；源码运行需 Python 3.11+ |
-| 服务商 | 火山方舟 + 阿里云百炼 + Antigravity 2.0 + 按量计费 API，支持多套餐与多账号 | 相同 |
+| 服务商 | 火山方舟 + 阿里云百炼 + 小米 MiMo Token Plan + Antigravity / Codex 本机探测 + 按量计费 API，支持多套餐与多账号 | 相同 |
 | 桌面卡片 | 三列（5 小时 / 每周 / 每月），可切换悬浮卡片或桌面组件 | 三列（5 小时 / 每周 / 每月），可拖动、缩放、置顶或隐藏 |
-| 接入 Claude Code | 有（「设置 → Claude Code」页签） | 有（「设置 → Claude Code」页签） |
+| 接入 Claude Code / Codex CLI | 有（「设置 → Agent接入」页签） | 有（「设置 → Agent接入」页签） |
 | 低额度告警 | 系统通知中心，阈值可配置，点击通知打开详情 | 托盘气泡提示，阈值可配置；气泡点击受限（见告警一节） |
 | 用量历史与趋势 | 有（详情窗趋势行 + 用量历史窗口） | 有（详情窗趋势行 + 用量历史窗口） |
 | 外观 | 浅色 / 深色 / 跟随系统，应用内可切换 | 浅色 / 深色 / 跟随系统，应用内可切换 |
@@ -173,16 +174,18 @@ powershell -NoProfile -File .\scripts\New-AppShortcuts.ps1
 
 ## 首次配置：需要哪套凭据
 
-首次启动会自动打开设置窗口。**两个服务商都要控制面凭据，不是推理接口的 Key**：
+首次启动会自动打开设置窗口。**云端套餐服务商要控制面凭据，不是推理接口的 Key**；Antigravity 与 Codex 是本机探测，无需任何密钥：
 
 | 服务商 | 需要 | 从哪拿 |
 | --- | --- | --- |
 | 火山方舟 | AccessKey ID + Secret AccessKey | 火山引擎控制台的用户级 AK/SK，用于签名调用 `open.volcengineapi.com` |
 | 阿里云百炼 | AccessKey ID + Secret AccessKey | 阿里云账号的 AK/SK；RAM 子账号需授予 `AliyunTokenPlanReadOnlyAccess` 与 `AliyunBSSReadOnlyAccess` 只读策略 |
+| 小米 MiMo Token Plan | Token Plan API Key（`tp-…` / `ttp-…`） | 小米 MiMo 开放平台 Token Plan 控制台的专属 Key，与按量 `sk-…` Key 不可混用 |
+| Antigravity / Codex | 无需密钥 | 仅通过本机回环端口或只读扫描本地会话日志获取配额 |
 
 容易踩的坑：
 
-- `sk-...`（百炼还有 `sk-sp-...` 套餐 Key）是**推理 API Key**，不能当 AK/SK 用。只有要用「接入 Claude Code」时才需要额外填推理 Key。
+- `sk-...`（百炼还有 `sk-sp-...` 套餐 Key）是**推理 API Key**，不能当 AK/SK 用。只有要用「Agent接入」页签的 Claude Code / Codex CLI 接入时才需要额外填推理 Key。
 - Region：火山方舟默认 `cn-beijing`；百炼只接受 `cn-beijing` 或 `ap-southeast-1`，且 Token Plan 个人版目前仅在华北2（北京）提供。
 - 本机系统时间要准确，签名依赖它。
 - Secret 输入框留空表示保留已保存的值，界面上不会回显原 Secret。
@@ -231,7 +234,7 @@ Windows 版采用统一主窗口，顶部提供「概览」「用量历史」「
 
 ### 多套餐、按量 API 与 Agent Island
 
-- **5 页签设置**：macOS 设置窗口分为「套餐」「按量」「偏好」「Agent」「Claude Code」5 个页签；Windows 统一窗口的「设置」标签内分为「账号」「按量」「偏好」「Agent 监控」「Claude Code」5 个页签，分别管理多套云端套餐（火山方舟 / 百炼）、5 类按量计费账号（火山方舟 / 百炼 / DeepSeek / Xiaomi MiMo / OpenAI 兼容或 Anthropic 兼容端点）与本地代理、外观/刷新/告警、本机 Agent（6 个内置 + 自定义进程关键词）与 Hook 接入，以及 Claude Code 一键配置。
+- **5 页签设置**：macOS 设置窗口分为「套餐」「按量」「偏好」「Agent」「Agent接入」5 个页签；Windows 统一窗口的「设置」标签内分为「账号」「按量」「偏好」「Agent 监控」「Agent接入」5 个页签，分别管理多套云端套餐（火山方舟 / 百炼 / 小米 MiMo）、5 类按量计费账号（火山方舟 / 百炼 / DeepSeek / Xiaomi MiMo / OpenAI 兼容或 Anthropic 兼容端点）与本地代理、外观/刷新/告警、本机 Agent（6 个内置 + 自定义进程关键词）与 Hook 接入，以及 Claude Code / Codex CLI 一键配置。
 - **Agent Island**：实时监测本机 6 个内置 Agent（Claude Code、Codex、Antigravity、Cursor、OpenCode、Gemini CLI，含 Hook 精确追踪与子代理状态）及自定义进程关键词的活跃会话，在桌面卡片状态条或独立悬浮胶囊（灵动岛样式）中展示，支持任务完成与等待审批提醒。
 
 ### 用量历史与低额度告警
@@ -252,7 +255,7 @@ Windows 版采用统一主窗口，顶部提供「概览」「用量历史」「
 
 ## 接入 Claude Code
 
-选好服务商后可以顺带选模型，一键把接入信息写进 Claude Code 的本地配置，省掉手抄 Base URL、手贴 Key、手改模型名。入口在「设置 → Claude Code」页签，桌面卡片上没有。macOS 与 Windows 的设置项、写入规则和确认流程完全一致。
+选好服务商后可以顺带选模型，一键把接入信息写进 Claude Code 的本地配置，省掉手抄 Base URL、手贴 Key、手改模型名。入口在「设置 → Agent接入」页签的 Claude Code 接入区，桌面卡片上没有。macOS 与 Windows 的设置项、写入规则和确认流程完全一致。
 
 <img src="docs/images/settings-claude-code.png" width="330" alt="设置窗口：顶部服务商下拉与底部 Claude Code 接入区">
 
@@ -286,7 +289,19 @@ Windows 版采用统一主窗口，顶部提供「概览」「用量历史」「
 
 **Subagent 模型（可选）**：`CLAUDE_CODE_SUBAGENT_MODEL` 决定子代理（subagent）默认用哪个模型。设置里默认是「默认」，沿用既有规则：文件里已有值原样保留、原本为空则回填所选主模型。显式选择某个模型（或填自定义 ID）后，切换/写入时会把它写进该键、覆盖已有值；确认清单会单独列出一行。想让它跟随主模型就保持「默认」。
 
-两个服务商之间来回切换时，各自填的模型与 Base URL 会被记住；推理 Key 只在本次运行的内存里留草稿、不回显，但字段标题会提示「已保存，留空保持不变」。取值优先级是：本次填写 → 磁盘上的真实配置 → 该服务商上次保存的偏好 → 服务商默认。把磁盘配置排在已存偏好之前，是为了你手工改过的接入地址不会被下一次写入悄悄还原成旧值。
+在支持接入的服务商之间来回切换时，各自填的模型与 Base URL 会被记住；推理 Key 只在本次运行的内存里留草稿、不回显，但字段标题会提示「已保存，留空保持不变」。取值优先级是：本次填写 → 磁盘上的真实配置 → 该服务商上次保存的偏好 → 服务商默认。把磁盘配置排在已存偏好之前，是为了你手工改过的接入地址不会被下一次写入悄悄还原成旧值。
+
+## 接入 Codex CLI
+
+「设置 → Agent接入」页签里还有一个 Codex CLI 接入区，支持把火山方舟、阿里云百炼、小米 MiMo 三家兼容 Codex 的服务商一键写入本机 Codex CLI 配置，免掉手抄 Base URL、模型名与鉴权方式。
+
+**写到哪里**：`$CODEX_HOME/config.toml`；未设置 `CODEX_HOME` 时是 `~/.codex/config.toml`（Windows 上为 `%USERPROFILE%\.codex\config.toml`）。确认弹窗会显示解析后的绝对路径。
+
+**安全边界**：
+
+- 只有主动点击「写入 Codex 配置」并在逐条变更清单上确认后才会写；写入前先把原文件备份为带时间戳的副本，再以 `0600` 权限原子替换，写入后的文档会经 `tomllib` 重新解析校验。
+- **绝不读取或修改 `~/.codex/auth.json`**，ChatGPT 登录态保持不变；配置里的注释与无关小节（如 `notify`、`[mcp_servers.*]`）原样保留，只合并不重建。
+- 鉴权方式二选一：直写 Token（文件 `0o600`）或写入环境变量名（`env_key`，Token 仍只存系统凭据库）。服务商、模型、Base URL 等非密选择记在数据目录的 `codex.json`，不含任何 Key。
 
 ## 文件和凭据在哪里，怎么彻底删除
 
@@ -296,6 +311,7 @@ Windows 版采用统一主窗口，顶部提供「概览」「用量历史」「
 ~/Library/Application Support/TokenPlanMonitor/
   config.json                 服务商、多套餐账号、Region、刷新间隔和告警设置
   claude.json                 Claude Code 接入选择（模型 / Base URL，不含 Key）
+  codex.json                  Codex CLI 接入选择（模型 / Base URL / 鉴权方式，不含 Key）
   models.json                 服务商模型清单缓存
   agents.json                 Agent Island 与 Hook 偏好配置
   metered.json                按量计费账号与本地代理配置
@@ -322,7 +338,7 @@ AK/SK 与 API Key 只存 macOS 登录钥匙串，service 为 `TokenPlanMonitor`�
 
 切换服务商不会读取或覆盖另一家的凭据，控制面 AK/SK 与推理 Key 互不复用。拒绝钥匙串访问会直接报错，**不会**降级成明文文件。
 
-彻底清除：在「钥匙串访问」里删除 service 为 `TokenPlanMonitor` 的上述条目，删掉上面的数据目录和日志目录，并清理外部写入——`~/.claude/settings.json` 里的明文 Key 与每一份 `settings.json.bak.*` 备份，以及如接入过 Antigravity Hook 则从 `~/.gemini/config/hooks.json` 移除本工具写入的 Hook 项（或先在设置中点击移除）。切换服务商、地域或账号时只读取对应来源的快照（历史记录按服务商保留，可手动删 `history/` 下对应文件），不会自动迁移 Windows 的配置。
+彻底清除：在「钥匙串访问」里删除 service 为 `TokenPlanMonitor` 的上述条目，删掉上面的数据目录和日志目录，并清理外部写入——`~/.claude/settings.json` 里的明文 Key 与每一份 `settings.json.bak.*` 备份，如接入过 Codex CLI 则从 `~/.codex/config.toml`（或 `$CODEX_HOME/config.toml`）移除本工具写入的配置段及其时间戳备份（`auth.json` 本工具从不触碰，无需处理），以及如接入过 Antigravity Hook 则从 `~/.gemini/config/hooks.json` 移除本工具写入的 Hook 项（或先在设置中点击移除）。切换服务商、地域或账号时只读取对应来源的快照（历史记录按服务商保留，可手动删 `history/` 下对应文件），不会自动迁移 Windows 的配置。
 
 ### Windows
 
@@ -332,6 +348,7 @@ AK/SK 与 API Key 只存 macOS 登录钥匙串，service 为 `TokenPlanMonitor`�
 <根目录>\
   data\config.json              服务商、多套餐账号、Region、刷新间隔、告警设置等非敏感配置
   data\claude.json              Claude Code 接入选择（模型 / Base URL，不含 Key）
+  data\codex.json               Codex CLI 接入选择（模型 / Base URL / 鉴权方式，不含 Key）
   data\models.json              服务商模型清单缓存
   data\agents.json              Agent Island 与 Hook 偏好配置
   data\metered.json             按量计费账号与本地代理配置
@@ -358,16 +375,18 @@ AK/SK 与 API Key 只存 Windows 凭据管理器，service 为 `TokenPlanMonitor
 | 按量计费 API 与代理令牌 | `metered:<account_id>:api_key`、`metered:<account_id>:access_key_id`、`metered:<account_id>:secret_access_key`、`metered:__proxy__:token` |
 | 接入 Claude Code 的推理 Key | `volcengine_inference_api_key` / `bailian_inference_api_key` |
 
-切换服务商不会读取或覆盖另一家的凭据，控制面 AK/SK 与推理 Key 互不复用。程序不会自动删除它们；不想保留时到「凭据管理器 → Windows 凭据」手动删除 service 为 `TokenPlanMonitor` 的上述条目，清理 `%USERPROFILE%\.claude\settings.json`（及 `settings.json.bak.*`）和 `%USERPROFILE%\.gemini\config\hooks.json` 中的对应写入（如曾接入），再删掉便携文件夹（或项目目录）。配置或缓存损坏时会用安全默认值或空状态，不会导致启动崩溃。
+切换服务商不会读取或覆盖另一家的凭据，控制面 AK/SK 与推理 Key 互不复用。程序不会自动删除它们；不想保留时到「凭据管理器 → Windows 凭据」手动删除 service 为 `TokenPlanMonitor` 的上述条目，清理 `%USERPROFILE%\.claude\settings.json`（及 `settings.json.bak.*`）、`%USERPROFILE%\.codex\config.toml` 中本工具写入的配置段（如曾接入 Codex CLI；`auth.json` 无需处理）和 `%USERPROFILE%\.gemini\config\hooks.json` 中的对应写入（如曾接入），再删掉便携文件夹（或项目目录）。配置或缓存损坏时会用安全默认值或空状态，不会导致启动崩溃。
 
 ## 隐私与安全边界
 
 - 只访问固定的官方 HTTPS 地址（火山引擎 OpenAPI、阿里云 Model Studio 与百炼控制台网关、DeepSeek、Xiaomi MiMo）以及用户显式配置的 OpenAI / Anthropic 兼容 HTTPS 端点，不允许自定义脚本，无遥测。
 - **Antigravity 本地监测**：仅通过本机 `127.0.0.1` 回环端口向运行中的 Antigravity Language Server 查询配额，或只读增量解析 `~/.gemini/antigravity/brain` 中的 `PLANNER_RESPONSE` Token 计数；**绝不**读取 Google OAuth 凭据，**绝不**请求 `cloudcode-pa.googleapis.com`，也不读取或落盘对话正文与代码。
+- **Codex 本机监测**：优先经本机 `codex app-server` 的 JSON-RPC 接口查询订阅剩余百分比，未安装或超时时只读扫描 `~/.codex/sessions/` 的限流记录；**绝不**读取或修改 `~/.codex/auth.json` 中的 ChatGPT OAuth 登录态，也不访问非公开云端接口。
 - **按量计费本地代理**：可选的本地转发代理仅监听 `127.0.0.1` 回环地址，仅统计请求与 token 用量元数据，不记录或落盘对话正文与代码。
 - Secret 只进系统凭据库，不进配置文件、缓存或日志；百炼的控制台访问令牌只在内存中持有。
 - 用量数据只在本机显示和缓存，不上传任何第三方。历史文件只含接口已报告的百分比/额度数字与 AccessKey ID 的单向指纹（sha256 前 12 位），不含 Secret、推理 Key 或任何可还原凭据的内容。
 - 界面监控本身只做本地读取，不修改外部工具配置；仅在你主动点击「写入 Claude 配置」或「配置 Antigravity Hook / Claude Code Hook」时，才会分别合并写入 `~/.claude/settings.json`（及 `~/.claude.json`）或 `~/.gemini/config/hooks.json`（均带备份与逐条确认）。
+- 点击「写入 Codex 配置」时才合并写入 `$CODEX_HOME/config.toml`（默认 `~/.codex/config.toml`）：先显示逐条变更清单，确认后带时间戳备份、`0600` 原子写并重新解析校验；保留注释与 `notify`、`[mcp_servers.*]` 等无关小节，**绝不触碰 `~/.codex/auth.json`**。
 
 ## 常见问题
 
