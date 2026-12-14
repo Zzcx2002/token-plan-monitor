@@ -91,6 +91,53 @@ def test_plan_aggregate_status_meta_and_core_plan_helpers():
     assert disambiguate_titles(["火山", "火山"], ["a1", "a2"]) == ["火山 (a1)", "火山 (a2)"]
 
 
+def test_latest_plan_updated_text_uses_freshest_snapshot_across_all_plans():
+    from token_plan_monitor.core.plan_presentation import latest_plan_updated_text
+
+    older = datetime(2026, 12, 10, 8, 0, tzinfo=UTC)
+    newer = datetime(2026, 12, 10, 9, 30, tzinfo=UTC)
+
+    def state_with_snapshot(target_id: str, queried_at: datetime) -> MonitorViewState:
+        return MonitorViewState(
+            target_id=target_id,
+            account_id=target_id,
+            status="ok",
+            snapshot=UsageSnapshot(
+                plan_type="agent_plan",
+                plan_name="Agent Plan Large",
+                queried_at=queried_at,
+                windows=(QuotaWindow(kind="five_hour", used_percent=20.0),),
+            ),
+        )
+
+    # The active plan carries the older timestamp; the inactive plan is fresher.
+    multi = MultiPlanViewState(
+        items=(state_with_snapshot("t1", older), state_with_snapshot("t2", newer)),
+        active_target_id="t1",
+    )
+    expected = f"最近更新 {newer.astimezone().strftime('%H:%M')}"
+    assert latest_plan_updated_text(multi) == expected
+
+    # Items without snapshots (error/unconfigured) do not break the aggregation.
+    mixed = MultiPlanViewState(
+        items=(
+            state_with_snapshot("t1", older),
+            MonitorViewState(target_id="t2", account_id="t2", status="error", snapshot=None),
+        ),
+        active_target_id="t2",
+    )
+    assert latest_plan_updated_text(mixed) == f"最近更新 {older.astimezone().strftime('%H:%M')}"
+
+    # No data anywhere -> empty string instead of a fabricated timestamp.
+    empty = MultiPlanViewState(
+        items=(
+            MonitorViewState(target_id="t1", account_id="t1", status="unconfigured"),
+            MonitorViewState(target_id="t2", account_id="t2", status="empty"),
+        )
+    )
+    assert latest_plan_updated_text(empty) == ""
+
+
 def test_plan_overview_header_three_way_health_counts():
     mixed = MultiPlanViewState(
         items=(

@@ -306,6 +306,24 @@ def plan_aggregate_status_meta(
     return _AGGREGATE_STATUS_MAP.get(agg_tone, ("未配置", "muted"))
 
 
+def latest_plan_updated_text(multi_state: MultiPlanViewState) -> str:
+    """Return ``最近更新 HH:MM`` for the freshest plan snapshot, or ``""``.
+
+    Reads each item's ``snapshot.queried_at`` directly rather than re-parsing
+    formatted display strings, so the popup header reflects the latest refresh
+    across every plan instead of the active plan's possibly older timestamp.
+    """
+    latest: datetime | None = None
+    for item in multi_state.items:
+        snapshot = getattr(item, "snapshot", None)
+        queried_at = getattr(snapshot, "queried_at", None)
+        if isinstance(queried_at, datetime) and (latest is None or queried_at > latest):
+            latest = queried_at
+    if latest is None:
+        return ""
+    return f"最近更新 {latest.astimezone().strftime('%H:%M')}"
+
+
 def plan_overview_header_meta(
     multi_state: MultiPlanViewState | None,
     *,
