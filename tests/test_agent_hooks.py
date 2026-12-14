@@ -82,6 +82,46 @@ def test_write_and_read_hook_sessions_with_dead_pid_and_ttl(tmp_path):
     assert not written.exists()
 
 
+def test_write_hook_event_lock_contention_fails_fast(tmp_path):
+    import threading
+    import time
+
+    import pytest
+
+    from token_plan_monitor.agent.hooks import HOOK_LOCK_TIMEOUT_SECONDS
+    from token_plan_monitor.core.atomic_io import advisory_lock
+
+    locks_dir = tmp_path / "locks"
+    locks_dir.mkdir(parents=True)
+    lock_target = locks_dir / "hook-claude_code.lock"
+    held = threading.Event()
+    release = threading.Event()
+
+    def hold_lock() -> None:
+        with advisory_lock(lock_target, lock_dir=locks_dir, timeout=5):
+            held.set()
+            release.wait(timeout=10)
+
+    holder = threading.Thread(target=hold_lock)
+    holder.start()
+    try:
+        assert held.wait(timeout=5)
+        started = time.monotonic()
+        with pytest.raises(OSError):
+            write_hook_event(
+                tmp_path,
+                agent_id="claude_code",
+                phase="running",
+                session_id="s-lock",
+            )
+        elapsed = time.monotonic() - started
+        # Give up at the short configured timeout, never as late as the host's 5s kill.
+        assert HOOK_LOCK_TIMEOUT_SECONDS - 0.25 <= elapsed < 5.0
+    finally:
+        release.set()
+        holder.join(timeout=5)
+
+
 def test_write_hook_event_rejects_symlinks(tmp_path):
     state_dir = agent_state_dir(tmp_path)
     state_dir.mkdir(parents=True)
