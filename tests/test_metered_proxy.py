@@ -965,6 +965,50 @@ def test_server_backpressure_503_and_cancel_cleanup(monkeypatch):
     assert all(req.closed for _f, req in fake_futs)
 
 
+def test_threaded_http_server_retries_bind_and_eventually_raises(monkeypatch):
+    import errno
+    import socket
+
+    from token_plan_monitor.metered import proxy_transport as pt
+
+    holder = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    holder.bind(("127.0.0.1", 0))
+    holder.listen(1)
+    port = holder.getsockname()[1]
+    sleeps: list[float] = []
+    monkeypatch.setattr(pt.time, "sleep", sleeps.append)
+    try:
+        with pytest.raises(OSError) as exc_info:
+            pt._ThreadedHTTPServer(("127.0.0.1", port), pt.http.server.BaseHTTPRequestHandler)
+        assert exc_info.value.errno == errno.EADDRINUSE
+        # Three bind attempts with one short sleep between each pair.
+        assert len(sleeps) == pt.PROXY_BIND_ATTEMPTS - 1
+        assert all(delay == pt.PROXY_BIND_RETRY_DELAY_SECONDS for delay in sleeps)
+    finally:
+        holder.close()
+
+
+def test_threaded_http_server_bind_retry_recovers_after_port_released(monkeypatch):
+    import socket
+
+    from token_plan_monitor.metered import proxy_transport as pt
+
+    holder = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    holder.bind(("127.0.0.1", 0))
+    holder.listen(1)
+    port = holder.getsockname()[1]
+
+    def release_on_sleep(_delay: float) -> None:
+        holder.close()
+
+    monkeypatch.setattr(pt.time, "sleep", release_on_sleep)
+    srv = pt._ThreadedHTTPServer(("127.0.0.1", port), pt.http.server.BaseHTTPRequestHandler)
+    try:
+        assert srv.server_address[1] == port
+    finally:
+        srv.server_close()
+
+
 def test_should_strip_content_encoding_requires_all_compound_tokens(monkeypatch):
     import urllib3.response
 
