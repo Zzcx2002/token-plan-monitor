@@ -107,6 +107,39 @@ def test_parse_token_plan_snapshot_monthly_and_long_cycle():
     assert long_snap.windows[0].used_percent == pytest.approx(15.0)
 
 
+def test_parse_token_plan_snapshot_clamps_used_percent_to_full_scale():
+    now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+    over_quota = parse_token_plan_snapshot(
+        {
+            "object": "token_plan",
+            "plan_code": "lite",
+            "quota": {
+                "total_credits": 1000,
+                "used_credits": 1500,
+                "remaining_credits": 0,
+            },
+        },
+        now,
+    )
+    # Upstream over-use must never render as more than 100% in the UI.
+    assert over_quota.windows[0].used_percent == 100.0
+
+    in_range = parse_token_plan_snapshot(
+        {
+            "object": "token_plan",
+            "plan_code": "lite",
+            "quota": {
+                "total_credits": 1000,
+                "used_credits": 250,
+                "remaining_credits": 750,
+            },
+        },
+        now,
+    )
+    # The clamp must not distort ordinary in-range percentages.
+    assert in_range.windows[0].used_percent == pytest.approx(25.0)
+
+
 @pytest.mark.parametrize(
     ("region", "expected_host"),
     [
