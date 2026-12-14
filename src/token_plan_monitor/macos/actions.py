@@ -38,6 +38,9 @@ class Actions(F.NSObject):
     def toggleCardPlanMode_(self, sender):
         self.owner.toggle_card_plan_mode()
 
+    def toggleCardMeteredMode_(self, sender):
+        self.owner.toggle_card_metered_mode()
+
     def planSegmentChanged_(self, sender):
         self.owner.handle_details_plan_switcher(sender)
 

@@ -645,3 +645,49 @@ def test_antigravity_rejects_3xx_and_explicit_null_fraction(monkeypatch):
     assert st == 302
     assert body == {}
     assert valid is False
+
+
+def test_retrieve_user_quota_summary_enriches_tier_from_get_user_status():
+    ep = LocalServerEndpoint(pid=303, host="127.0.0.1", port=45125, csrf_token="tok_tier", scheme="https")
+    calls: list[str] = []
+
+    def fake_rpc(_ep, method_path, _body):
+        calls.append(method_path)
+        if method_path.endswith("RetrieveUserQuotaSummary"):
+            return 200, {
+                "groups": [
+                    {
+                        "displayName": "Gemini",
+                        "buckets": [{"window": "5h", "remainingFraction": 0.8}],
+                    }
+                ]
+            }
+        if method_path.endswith("GetUserStatus"):
+            return 200, {"userStatus": {"userTier": {"name": "Google AI Ultra"}}}
+        raise AssertionError(f"Unexpected method: {method_path}")
+
+    client = AntigravityClient(_settings(), discover_fn=lambda: [ep], rpc_fn=fake_rpc)
+    snap1 = client.query()
+    assert snap1.plan_name == "Google AI Ultra"
+    # Second query uses cached tier name without calling GetUserStatus again.
+    snap2 = client.query()
+    assert snap2.plan_name == "Google AI Ultra"
+    assert calls.count("/exa.language_server_pb.LanguageServerService/GetUserStatus") == 1
+
+    # Failure in GetUserStatus never breaks quota query.
+    ep_err = LocalServerEndpoint(pid=304, host="127.0.0.1", port=45126, csrf_token="tok_err", scheme="https")
+
+    def fake_rpc_err(_ep, method_path, _body):
+        if method_path.endswith("RetrieveUserQuotaSummary"):
+            return 200, {
+                "groups": [
+                    {
+                        "displayName": "Gemini",
+                        "buckets": [{"window": "5h", "remainingFraction": 0.7}],
+                    }
+                ]
+            }
+        raise TransientProviderError("timeout")
+
+    client_err = AntigravityClient(_settings(), discover_fn=lambda: [ep_err], rpc_fn=fake_rpc_err)
+    assert client_err.query().plan_name == "Antigravity"

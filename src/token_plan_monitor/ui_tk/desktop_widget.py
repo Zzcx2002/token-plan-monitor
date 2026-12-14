@@ -38,8 +38,8 @@ from .quota_card import QuotaCard
 from .quota_card_plans import (
     card_is_refreshing,
     is_stacked_multi_mode,
-    stacked_card_min_height,
     sync_widget_min_height,
+    widget_min_size,
 )
 from .win32_display import RECT, dpi_scale, load_win32_dll, work_area_for_point
 from .win32_effects import (
@@ -83,6 +83,7 @@ class DesktopWidget:
         on_select_plan: Callable[[str], None] | None = None,
         on_cycle_plan: Callable[[int], None] | None = None,
         on_toggle_card_plan_mode: Callable[[], None] | None = None,
+        on_toggle_card_metered_mode: Callable[[], None] | None = None,
         on_metered_refresh: Callable[[], None] | None = None,
         on_metered_settings: Callable[[], None] | None = None,
         colors: Mapping[str, str],
@@ -90,6 +91,7 @@ class DesktopWidget:
         shadow_opacity: float = 0.14,
         quota_style: str = "default",
         card_plan_mode: str = "single",
+        card_metered_mode: str = "stacked",
     ):
         self.root = root
         self.storage = storage
@@ -102,6 +104,7 @@ class DesktopWidget:
         self.on_select_plan = on_select_plan
         self.on_cycle_plan = on_cycle_plan
         self.on_toggle_card_plan_mode = on_toggle_card_plan_mode
+        self.on_toggle_card_metered_mode = on_toggle_card_metered_mode
         self.on_metered_refresh = on_metered_refresh
         self.on_metered_settings = on_metered_settings
         self.colors = colors
@@ -114,6 +117,7 @@ class DesktopWidget:
         self._display = quota_display(self._state)
         self._multi_state: MultiPlanViewState | None = None
         self._card_plan_mode = card_plan_mode
+        self._card_metered_mode = card_metered_mode
         self._metered_state = MeteredViewState()
         self._view_mode = "plan"
         self._mode_press: str | None = None
@@ -183,13 +187,12 @@ class DesktopWidget:
     def _create_card(self, quota_style: str) -> None:
         self.card = QuotaCard(self.window, self.colors, self.font_family, quota_style)
         self.card.card_plan_mode = self._card_plan_mode
+        self.card.card_metered_mode = self._card_metered_mode
         self.card.pack(fill="both", expand=True, padx=self._padding, pady=self._padding)
         self.action_button = ttk.Button(self.card, text="连接账号", style="Primary.TButton", command=self._quota_action)
 
     def min_size(self) -> tuple[int, int]:
-        if is_stacked_multi_mode(self):
-            return (CARD_MIN_WIDTH, stacked_card_min_height(self._multi_state, show_agent_strip=getattr(self.card, "has_agent_strip", False)))
-        return (CARD_MIN_WIDTH, RING_CARD_MIN_HEIGHT if self.card.quota_style == "ring" else BAR_CARD_MIN_HEIGHT)
+        return widget_min_size(self, bar_min_height=BAR_CARD_MIN_HEIGHT)
 
     def _sync_min_height(self) -> None:
         sync_widget_min_height(self)
@@ -210,6 +213,15 @@ class DesktopWidget:
 
     def set_card_plan_mode(self, mode: str) -> None:
         self.set_multi_plan_state(self._multi_state, mode, redraw=True)
+
+    def set_card_metered_mode(self, mode: str) -> None:
+        if self._closed:
+            return
+        self._card_metered_mode = mode
+        if hasattr(self.card, "card_metered_mode"):
+            self.card.card_metered_mode = mode
+        self._sync_min_height()
+        self.render(self._state, self._display)
 
     def set_quota_style(self, style: str) -> None:
         self._stop_glide()
@@ -436,7 +448,7 @@ class DesktopWidget:
         self._mode_press = None
         self._plan_nav_press = 0
         self._plan_row_press = None
-        for setter, arg in (("set_refresh_pressed", False), ("set_refresh_hovered", False), ("set_mode_pressed", None), ("set_mode_hovered", None), ("set_plan_nav_hovered", 0), ("set_plan_row_hovered", None)):
+        for setter, arg in (("set_refresh_pressed", False), ("set_refresh_hovered", False), ("set_mode_pressed", None), ("set_mode_hovered", None), ("set_plan_nav_hovered", 0), ("set_plan_row_hovered", None), ("set_metered_row_hovered", None)):
             if hasattr(self.card, setter):
                 getattr(self.card, setter)(arg)
         if hasattr(self.card, "set_card_hovered"):
@@ -582,8 +594,7 @@ class DesktopWidget:
             self._context_menu = None
 
     def _on_menu_closed(self) -> None:
-        self._menu_open = False
-        self._context_menu = None
+        self._menu_open, self._context_menu = False, None
 
     def _show_menu(self, event: tk.Event) -> str:
         if self._closed or getattr(self, "_menu_opening", False):
@@ -593,22 +604,13 @@ class DesktopWidget:
         metered_state = getattr(self, "_metered_state", None)
         agent_snap = getattr(self, "_agent_snapshot", None) if getattr(self, "_show_agents", True) else None
         header = build_menu_summary_header(
-            self._state,
-            self._display,
-            metered_state=metered_state,
-            agent_snapshot=agent_snap,
-            multi_state=getattr(self, "_multi_state", None),
-            on_click=self.on_open,
+            self._state, self._display, metered_state=metered_state,
+            agent_snapshot=agent_snap, multi_state=getattr(self, "_multi_state", None), on_click=self.on_open,
         )
         items = build_desktop_widget_menu_items(self)
         menu = FloatingMenu(
-            self.root,
-            colors=self.colors,
-            font_family=self.font_family,
-            items=items,
-            header=header,
-            min_width=244,
-            on_close=self._on_menu_closed,
+            self.root, colors=self.colors, font_family=self.font_family,
+            items=items, header=header, min_width=244, on_close=self._on_menu_closed,
         )
         self._context_menu = menu
         self._menu_open = True
@@ -667,12 +669,9 @@ class DesktopWidget:
             self.root.winfo_screenheight() - height - 80,
         )
 
-    def _clamp_position(
-        self, x: int, y: int, width: int, height: int
-    ) -> tuple[int, int]:
+    def _clamp_position(self, x: int, y: int, width: int, height: int) -> tuple[int, int]:
         left, top, right, bottom = self._work_area(x, y, width, height)
-        max_x = max(left, right - width)
-        max_y = max(top, bottom - height)
+        max_x, max_y = max(left, right - width), max(top, bottom - height)
         return min(max(x, left), max_x), min(max(y, top), max_y)
 
     def _work_area(self, x: int, y: int, width: int, height: int) -> tuple[int, int, int, int]:

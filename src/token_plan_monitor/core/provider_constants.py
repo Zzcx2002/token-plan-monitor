@@ -24,9 +24,9 @@ PROVIDER_IDS = (
 PROVIDER_LABELS: dict[str, str] = {
     PROVIDER_VOLCENGINE: "火山方舟",
     PROVIDER_BAILIAN: "阿里云百炼",
-    PROVIDER_ANTIGRAVITY: "Antigravity（本地）",
+    PROVIDER_ANTIGRAVITY: "Antigravity",
     PROVIDER_XIAOMI_MIMO: "小米 MiMo",
-    PROVIDER_CODEX: "Codex（本地）",
+    PROVIDER_CODEX: "Codex",
 }
 
 DEFAULT_PROVIDER = PROVIDER_VOLCENGINE

@@ -8,10 +8,17 @@ from typing import Any
 from PIL import ImageTk
 
 from ..agent.presentation import AgentChip, agent_chips
-from ..core.appearance import headroom_palette, headroom_threshold_color
+from ..core.appearance import (
+    RING_CARD_MIN_HEIGHT,
+    headroom_palette,
+    headroom_threshold_color,
+)
+from ..core.models import CARD_MIN_WIDTH
 from ..core.plan_presentation import disambiguate_titles, multi_plan_summary_rows, plan_short_label
 from ..core.plan_profiles import MultiPlanViewState
 from ..core.presentation import display_remaining, headroom_for_reading, quota_display, window_label
+from ..metered.presentation import enabled_metered_accounts
+from .quota_card_metered import is_stacked_metered_mode, stacked_metered_card_min_height
 from .tk_icons import dot_image, phase_icon_image, subagent_branch_image
 from .tk_surfaces import mix_color, pill_photo, progress_bar_image
 from .win32_display import dpi_scale
@@ -503,6 +510,49 @@ def is_stacked_multi_mode(obj: Any) -> bool:
     return bool(view_mode == "plan" and multi is not None and multi.has_multiple and mode == "stacked")
 
 
+def is_any_stacked_mode(obj: Any) -> bool:
+    """True when either multi-plan stacked rows or multi-account metered rows are active."""
+    return is_stacked_multi_mode(obj) or is_stacked_metered_mode(obj)
+
+
+def stacked_layout_key(obj: Any) -> tuple[str, int] | None:
+    """Return ``('plan' | 'metered', count)`` for active stacked layout, else None."""
+    if is_stacked_metered_mode(obj):
+        metered = getattr(obj, "metered_state", None)
+        if metered is None:
+            metered = getattr(obj, "_metered_state", None)
+        return ("metered", len(enabled_metered_accounts(metered)))
+    if is_stacked_multi_mode(obj):
+        multi = getattr(obj, "multi_state", None)
+        if multi is None:
+            multi = getattr(obj, "_multi_state", None)
+        return ("plan", len(multi.items) if multi is not None else 0)
+    return None
+
+
+def widget_min_size(widget: Any, *, bar_min_height: int = 124) -> tuple[int, int]:
+    """Return ``(min_width, min_height)`` for ``DesktopWidget`` across all card modes."""
+    show_agents = getattr(widget.card, "has_agent_strip", False)
+    if is_stacked_metered_mode(widget):
+        return (
+            CARD_MIN_WIDTH,
+            stacked_metered_card_min_height(
+                getattr(widget, "_metered_state", None), show_agent_strip=show_agents,
+            ),
+        )
+    if is_stacked_multi_mode(widget):
+        return (
+            CARD_MIN_WIDTH,
+            stacked_card_min_height(
+                getattr(widget, "_multi_state", None), show_agent_strip=show_agents,
+            ),
+        )
+    return (
+        CARD_MIN_WIDTH,
+        RING_CARD_MIN_HEIGHT if widget.card.quota_style == "ring" else bar_min_height,
+    )
+
+
 def card_is_refreshing(obj: Any) -> bool:
     """True when the active card surface (plan, stacked multi-plan, or metered) is refreshing."""
     view_mode = getattr(obj, "view_mode", None) or getattr(obj, "_view_mode", "plan")
@@ -526,7 +576,9 @@ def sync_widget_min_height(widget: Any) -> None:
     width, height = widget._size
     target_h = round(min_h * dpi_scale(widget.window))
     was_stacked = bool(getattr(widget, "_in_stacked_layout", False))
-    now_stacked = is_stacked_multi_mode(widget)
+    prev_key = getattr(widget, "_stacked_layout_key", None)
+    next_key = stacked_layout_key(widget)
+    now_stacked = next_key is not None
     desired_h: int | None = None
     if now_stacked and not was_stacked:
         if height > 1:
@@ -541,8 +593,11 @@ def sync_widget_min_height(widget: Any) -> None:
         candidate = max(target_h, saved_h) if (saved_h is not None and saved_h > 1) else target_h
         if height != candidate:
             desired_h = candidate
+    elif now_stacked and prev_key != next_key and height != target_h:
+        desired_h = target_h
     elif height < target_h:
         desired_h = target_h
+    widget._stacked_layout_key = next_key
     if desired_h is not None:
         if widget.window.winfo_viewable():
             x, y = widget.window.winfo_x(), widget.window.winfo_y()

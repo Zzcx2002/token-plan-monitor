@@ -1,13 +1,16 @@
 """Multi-plan compact switcher and stacked-row card mode for macOS desktop card."""
 from __future__ import annotations
 
+from dataclasses import replace
+
 import AppKit as A
 import Foundation as F
 from objc import python_method, super
 
 from ..agent.presentation import visible_hud_sessions
+from ..core.appearance import CARD_PLAN_MODES
 from ..core.appearance import stacked_card_min_height as _core_stacked_card_min_height
-from ..core.models import CARD_MIN_HEIGHT, CARD_MIN_WIDTH, WINDOW_ORDER
+from ..core.models import CARD_MIN_HEIGHT, CARD_MIN_WIDTH, WINDOW_ORDER, QueryError
 from ..core.plan_presentation import (
     multi_plan_hover_summary,
     plan_aggregate_status_meta,
@@ -17,13 +20,16 @@ from ..core.plan_presentation import (
 )
 from ..core.plan_profiles import active_plan_index
 from ..core.presentation import hover_summary, quota_display, window_label
+from ..metered.presentation import enabled_metered_accounts
 from . import motion as M
 from . import theme as T
+from .card_metered import is_stacked_metered_card_active, stacked_metered_card_min_height
 from .quota_bar import QuotaBar
 from .widgets import (
     SECONDARY,
     TEXT,
     FocusButton,
+    alert,
     button,
     rect,
     text_label,
@@ -394,20 +400,50 @@ def is_stacked_plan_card_active(shell) -> bool:
     )
 
 
+def is_any_stacked_card_active(shell) -> bool:
+    return is_stacked_plan_card_active(shell) or is_stacked_metered_card_active(shell)
+
+
+def apply_card_plan_mode(shell, mode: str, *, persist: bool = True, alert_fn=None) -> None:
+    if mode not in CARD_PLAN_MODES or mode == shell.card_plan_mode:
+        return
+    if persist:
+        try:
+            appearance = replace(shell.storage.load_appearance(), card_plan_mode=mode)
+            shell.storage.save_appearance(appearance)
+        except QueryError as exc:
+            (alert_fn or alert)(exc.message)
+            return
+    shell.card_plan_mode = mode
+    if shell.card is not None:
+        shell.card.setContentMinSize_(F.NSMakeSize(CARD_MIN_WIDTH, shell.card_min_height))
+        shell.render_card() if shell.card.isVisible() else shell.position_card()
+
+
 def resolve_card_base_height(shell, current_height: float, prev_extra: float) -> tuple[float, bool, bool]:
     """Save single-mode card height before stacked growth and restore it on stacked->single."""
-    stacked = is_stacked_plan_card_active(shell)
+    stacked_plan = is_stacked_plan_card_active(shell)
+    stacked_metered = is_stacked_metered_card_active(shell)
+    stacked = stacked_plan or stacked_metered
     was_stacked = bool(getattr(shell, "_card_was_stacked", False))
     base_h = current_height - prev_extra
     if stacked:
-        cur_count = shell.multi_state.item_count
+        if stacked_metered:
+            cur_kind, cur_count = "metered", len(enabled_metered_accounts(getattr(shell, "metered_state", None)))
+            min_h_fn = stacked_metered_card_min_height
+        else:
+            cur_kind, cur_count = "plan", shell.multi_state.item_count
+            min_h_fn = stacked_card_min_height
+        prev_kind = getattr(shell, "_card_stacked_kind", None)
         prev_count = getattr(shell, "_card_stacked_count", None)
         if not was_stacked:
             shell._single_card_height = base_h
-        elif prev_count is not None and cur_count < prev_count:
-            base_h = float(stacked_card_min_height(cur_count))
+        elif prev_kind != cur_kind or (prev_count is not None and cur_count < prev_count):
+            base_h = float(min_h_fn(cur_count))
+        shell._card_stacked_kind = cur_kind
         shell._card_stacked_count = cur_count
     else:
+        shell._card_stacked_kind = None
         shell._card_stacked_count = None
         if was_stacked:
             saved = getattr(shell, "_single_card_height", None)

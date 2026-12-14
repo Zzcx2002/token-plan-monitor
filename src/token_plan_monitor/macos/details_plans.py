@@ -14,7 +14,7 @@ from ..core.plan_presentation import (
     resolved_plan_status,
 )
 from ..core.presentation import display_remaining, format_datetime, lowest_windows, menu_lines, quota_display
-from ..metered.presentation import metered_menu_lines
+from ..metered.presentation import has_multiple_metered_accounts, metered_menu_lines
 from ..providers import get_provider
 from . import theme as T
 from .details_quota import render_bar_row, render_ring_grid
@@ -264,6 +264,7 @@ def build_status_menu(ui, *, include_details: bool = True):
         item.setEnabled_(False)
     menu.addItem_(A.NSMenuItem.separatorItem())
     add_multi_plan_menu_items(menu, ui)
+    add_multi_metered_menu_items(menu, ui)
     primary_label, primary_icon, primary_enabled = primary_quota_menu_action(
         ui.display, ui.multi_state, card_plan_mode=getattr(ui, "card_plan_mode", "single"),
     )
@@ -348,6 +349,23 @@ def add_multi_plan_menu_items(menu, ui) -> None:
     )
 
 
+def add_multi_metered_menu_items(menu, ui) -> None:
+    """Append native stacked-metered toggle when two or more metered accounts are enabled."""
+    metered = getattr(ui, "metered_state", None)
+    if not has_multiple_metered_accounts(metered):
+        return
+    stacked_item = menu.addItemWithTitle_action_keyEquivalent_(
+        "按量卡：多余额同屏", "toggleCardMeteredMode:", "",
+    )
+    stacked_item.setTarget_(ui.actions)
+    stacked_item.setRepresentedObject_("toggle-card-metered-mode")
+    stacked_item.setState_(
+        A.NSControlStateValueOn
+        if getattr(ui, "card_metered_mode", "stacked") == "stacked"
+        else A.NSControlStateValueOff
+    )
+
+
 def dispatch_macos_command(ui, command: str) -> None:
     """Dispatch a macOS menu/button action command string to ``ui``."""
     handlers = {
@@ -411,6 +429,7 @@ def dispatch_macos_command(ui, command: str) -> None:
         "plan-prev": lambda: ui.cycle_plan_target(-1),
         "plan-next": lambda: ui.cycle_plan_target(1),
         "toggle-card-plan-mode": ui.toggle_card_plan_mode,
+        "toggle-card-metered-mode": ui.toggle_card_metered_mode,
         "plan-overview-all": lambda: ui.set_overview_plan_mode("all"),
         "plan-switcher": ui.handle_details_plan_switcher,
         "plan-account-popup": lambda: ui.provider_changed("account-select"),

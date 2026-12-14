@@ -24,7 +24,7 @@ from ..core.presentation import (
     window_label,
 )
 from ..metered.models import MeteredAccountState, MeteredViewState
-from ..metered.presentation import format_currency_pairs, format_money, metered_card_view_model
+from ..metered.presentation import format_currency_pairs, format_money, format_points_chip, metered_card_view_model
 from . import motion as motion_tk
 from .popup_menu import MenuSummaryHeader, MenuSummaryQuota
 from .tk_icons import dot_image, phase_icon_image, subagent_branch_image
@@ -95,11 +95,14 @@ def _empty_state_copy(state: MonitorViewState) -> tuple[str, str, str]:
 def _metered_account_row_info(acct: MeteredAccountState, colors: Mapping[str, str]) -> tuple[str, str, str]:
     avail = acct.balance.effective_available if acct.balance is not None else None
     thresh = acct.config.balance_alert_threshold
-    low = avail is not None and thresh is not None and avail < thresh
+    low = avail is not None and acct.balance is not None and thresh is not None and acct.balance.currency == acct.config.currency and avail < thresh
+    pts = acct.balance.points if acct.balance is not None else ()
     if acct.status == "error" or (avail is not None and avail <= 0):
         dot_col = colors["status_error_dot"]
     elif acct.status == "stale" or low:
         dot_col = colors["status_warning_dot"]
+    elif avail is None and pts:
+        dot_col = colors["status_info_dot"]
     elif acct.status == "ok" or avail is not None:
         dot_col = colors["status_ok_dot"]
     else:
@@ -108,6 +111,8 @@ def _metered_account_row_info(acct: MeteredAccountState, colors: Mapping[str, st
     if avail is not None and acct.balance is not None:
         right = f"余 {format_money(avail, acct.balance.currency)}"
         r_col = colors["error"] if avail <= 0 else (colors["warning"] if low else colors["text"])
+    elif pts:
+        right, r_col = format_points_chip(pts[0]), colors["accent"]
     elif acct.today_cost > 0:
         right, r_col = f"今日 {format_money(acct.today_cost, acct.display_currency)}", colors["text"]
     else:
@@ -454,7 +459,8 @@ class CardHoverPreview:
         if not metered_state.accounts:
             slot_h = float(2 * round(12 * s) + self._lh(self._label_font, 18))
             return slot_h, slot_h, [], 0, 0, 0
-        source = [a for a in metered_state.accounts if a.config.enabled] or list(metered_state.accounts)
+        enabled = [a for a in metered_state.accounts if a.config.enabled]
+        source = sorted(enabled, key=lambda a: 0 if (a.balance and (a.balance.effective_available is not None or a.balance.points)) else 1)
         shown, extra = source[:HOVER_MAX_METERED_ACCOUNTS], max(0, len(source) - HOVER_MAX_METERED_ACCOUNTS)
         label_lh = self._meta_font.metrics("linespace")
         kpi_h, acct_row_h = label_lh + round(2 * s) + self._value_font.metrics("linespace"), self._lh(self._label_font, 19, 3)
@@ -643,20 +649,16 @@ def build_menu_summary_header(
     """Build a structured telemetry header for tray and desktop-card menus."""
     quotas = tuple(
         MenuSummaryQuota(
-            label=window_label(row),
-            value=row.value,
-            remaining=display_remaining(row.window),
+            label=window_label(row), value=row.value, remaining=display_remaining(row.window),
             headroom=headroom_for_reading(row, state.alert_threshold_percent),
-            tone=row.tone,
-            risk=row.risk,
-            threshold=float(state.alert_threshold_percent),
+            tone=row.tone, risk=row.risk, threshold=float(state.alert_threshold_percent),
         )
         for row in display.readings
     )
     metered_line = ""
     if metered_state is not None and metered_state.accounts:
-        today_val, today_approx = format_currency_pairs(metered_state.totals_today)
-        month_val, month_approx = format_currency_pairs(metered_state.totals_month)
+        today_val, today_approx = format_currency_pairs(metered_state.totals_today, approx=metered_state.approx_today)
+        month_val, month_approx = format_currency_pairs(metered_state.totals_month, approx=metered_state.approx_month)
         today_text = f"≈{today_val}" if today_approx else today_val
         month_text = f"≈{month_val}" if month_approx else month_val
         metered_line = f"按量 · 今日 {today_text} · 本月 {month_text}"

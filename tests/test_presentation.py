@@ -322,6 +322,42 @@ def test_card_title_names_provider_and_plan_with_fallbacks():
     assert card_title(bare) == "阿里云百炼"
 
 
+def test_provider_labels_and_card_title_deduplication():
+    from token_plan_monitor.core.models import PROVIDER_LABELS
+
+    assert PROVIDER_LABELS["antigravity"] == "Antigravity"
+    assert PROVIDER_LABELS["codex"] == "Codex"
+    ag = MonitorViewState(
+        status="ok",
+        provider="antigravity",
+        snapshot=replace(sample_state().snapshot, plan_type="antigravity_plan", plan_name="Antigravity"),
+    )
+    assert card_title(ag) == "Antigravity"
+    ag_pro = replace(ag, snapshot=replace(ag.snapshot, plan_name="Google AI Pro"))
+    assert card_title(ag_pro) == "Antigravity · Google AI Pro"
+    codex = MonitorViewState(
+        status="ok",
+        provider="codex",
+        snapshot=replace(sample_state().snapshot, plan_type="codex_plan", plan_name="Codex Plus"),
+    )
+    assert card_title(codex) == "Codex Plus"
+
+    from token_plan_monitor.core.plan_presentation import plan_short_label
+
+    assert plan_short_label(replace(ag, snapshot=replace(ag.snapshot, plan_name="Google AI Ultra"))) == "Antigravity Ultra"
+    assert plan_short_label(replace(ag, snapshot=replace(ag.snapshot, plan_name="Google AI Pro"))) == "Antigravity Pro"
+    assert plan_short_label(replace(ag, snapshot=replace(ag.snapshot, plan_name="Google AI Plus"))) == "Antigravity Plus"
+    assert plan_short_label(codex) == "Codex Plus"
+    assert plan_short_label(replace(codex, snapshot=replace(codex.snapshot, plan_name="Codex Ultra"))) == "Codex Ultra"
+    assert plan_short_label(replace(codex, account_label="Codex", snapshot=replace(codex.snapshot, plan_name="Codex Pro"))) == "Codex Pro"
+    mimo = MonitorViewState(
+        status="ok",
+        provider="xiaomi_mimo",
+        snapshot=replace(sample_state().snapshot, plan_type="token_plan", plan_name="Token Plan Pro"),
+    )
+    assert plan_short_label(mimo) == "MiMo Token Plan Pro"
+
+
 def test_headroom_level_classifies_remaining_bands_and_threshold():
     assert headroom_level(QuotaWindow("five_hour", 0.0), "neutral", "", 10) == "abundant"
     assert headroom_level(QuotaWindow("five_hour", 40.0), "neutral", "", 10) == "abundant"

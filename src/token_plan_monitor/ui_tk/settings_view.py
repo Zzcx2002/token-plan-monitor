@@ -12,26 +12,19 @@ widget is never destroyed while its own event is still being dispatched.
 from __future__ import annotations
 
 import tkinter as tk
-from dataclasses import replace
 from tkinter import ttk
 from typing import Any
 
 from ..core.appearance import (
     OUTER_PADDING,
     SECTION_GAP,
-    AppearancePreferences,
 )
 from ..core.models import (
     Credentials,
     MonitorViewState,
-    QueryError,
     Settings,
 )
 from ..core.plan_profiles import MultiPlanViewState
-from ..core.settings_rules import (
-    FieldValidationError,
-    validate_preferences,
-)
 from ..providers import CLAUDE_PROVIDERS, PROVIDERS, get_provider
 from . import motion as motion_tk
 from .claude_panel import CUSTOM_MARKER as CUSTOM_MARKER
@@ -103,6 +96,7 @@ class SettingsDialog:
         self.theme_var: tk.StringVar | None = None
         self.quota_style_var: tk.StringVar | None = None
         self.card_plan_mode_var: tk.StringVar | None = None
+        self.card_metered_mode_var: tk.StringVar | None = None
         self.provider_var: tk.StringVar | None = None
         self.alert_enabled: tk.BooleanVar | None = None
         self.alert_reset: tk.BooleanVar | None = None
@@ -279,6 +273,7 @@ class SettingsDialog:
         self.theme_var = tk.StringVar(window, app.theme_mode)
         self.quota_style_var = tk.StringVar(window, app.quota_style)
         self.card_plan_mode_var = tk.StringVar(window, getattr(app, "card_plan_mode", "single"))
+        self.card_metered_mode_var = tk.StringVar(window, getattr(app, "card_metered_mode", "stacked"))
         self.provider_var = tk.StringVar(window)
         self.claude_provider_var = tk.StringVar(window)
         self.codex_provider_var = tk.StringVar(window)
@@ -563,36 +558,8 @@ class SettingsDialog:
         _update_account_query(self, state)
 
     def _save_preferences(self) -> None:
-        app = self.app
-        self._clear_errors(("refresh", "alert_threshold"))
-        try:
-            interval, alerts = validate_preferences(
-                self.entries["refresh"].get(), self.alert_enabled.get(),
-                self.entries["alert_threshold"].get(), self.alert_reset.get())
-            base = self.settings if self.settings is not None else Settings()
-            self.settings = replace(base, refresh_minutes=interval, alert=alerts)
-            app.monitor.update_preferences(self.settings)
-            card_mode = (
-                self.card_plan_mode_var.get()
-                if self.card_plan_mode_var is not None
-                else getattr(app, "card_plan_mode", "single")
-            )
-            appearance = AppearancePreferences(app.theme_mode, self.quota_style_var.get(), card_mode)
-            prev_appearance = (self.original_mode, app.quota_style, getattr(app, "card_plan_mode", "single"))
-            if (appearance.theme, appearance.quota_style, appearance.card_plan_mode) != prev_appearance:
-                app.storage.save_appearance(appearance)
-                self._appearance_committed = True
-            self.original_mode = app.theme_mode
-            app._set_quota_style(appearance.quota_style)
-            if hasattr(app, "set_card_plan_mode"):
-                app.set_card_plan_mode(appearance.card_plan_mode, persist=False)
-        except FieldValidationError as exc:
-            self._show_validation_error(exc.message, _FIELD_TO_ENTRY[exc.field])
-            return
-        except QueryError as exc:
-            self.show_form_message(exc.message)
-            return
-        self.show_form_message("偏好已保存", "ok")
+        from .settings_prefs_page import save_preferences_page
+        save_preferences_page(self)
 
     def _save_agents(self) -> None:
         from .settings_agents_page import save_agents_page

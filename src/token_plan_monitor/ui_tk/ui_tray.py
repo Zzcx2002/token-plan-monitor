@@ -32,7 +32,7 @@ from ..metered.presentation import metered_alert_notification, metered_menu_line
 from .card_hover import build_menu_summary_header
 from .controller_base import UiController
 from .popup_menu import FloatingMenu, MenuAction, MenuEntry, MenuSeparator
-from .popup_plans import build_plan_menu_items, primary_quota_menu_action, wrap_multi_state
+from .popup_plans import build_metered_card_menu_items, build_plan_menu_items, primary_quota_menu_action, wrap_multi_state
 
 logger = logging.getLogger(__name__)
 _WM_RBUTTONUP = 0x0205
@@ -194,6 +194,20 @@ class TrayController(UiController):
                 ),
             )
         )
+        metered_mode = getattr(self._ui, "card_metered_mode", "stacked")
+        metered_menu = build_metered_card_menu_items(
+            getattr(self._ui, "_metered_state", None),
+            card_metered_mode=metered_mode,
+            on_toggle_card_metered_mode=(
+                (lambda: self._ui.set_card_metered_mode("summary" if metered_mode == "stacked" else "stacked"))
+                if hasattr(self._ui, "set_card_metered_mode")
+                else None
+            ),
+        )
+        if metered_menu:
+            if not (multi_state is not None and multi_state.has_multiple):
+                items.append(MenuSeparator())
+            items.extend(metered_menu)
         items.extend([
             MenuSeparator(),
             MenuAction(

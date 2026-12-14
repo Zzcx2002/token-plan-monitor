@@ -6,6 +6,21 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from .alerts import MeteredAlertEvent
+from .card_presentation import (
+    METERED_CARD_MAX_VISIBLE as METERED_CARD_MAX_VISIBLE,
+)
+from .card_presentation import (
+    MeteredCardAccountRow as MeteredCardAccountRow,
+)
+from .card_presentation import (
+    enabled_metered_accounts as enabled_metered_accounts,
+)
+from .card_presentation import (
+    has_multiple_metered_accounts as has_multiple_metered_accounts,
+)
+from .card_presentation import (
+    metered_card_account_rows as _build_account_rows,
+)
 from .log_reader import LOCAL_LOG_ACCOUNT_IDS
 from .models import (
     CURRENCY_SYMBOLS,
@@ -102,6 +117,22 @@ class MeteredCardViewModel:
     columns: tuple[MeteredCardColumn, ...]
     live_rate_pill: str
     updated_text: str
+    account_rows: tuple[MeteredCardAccountRow, ...] = ()
+    summary_strip: str = ""
+    summary_meta: str = ""
+    summary_meta_tone: str = "neutral"
+
+
+def metered_card_account_rows(
+    accounts: Sequence[MeteredAccountState],
+) -> tuple[MeteredCardAccountRow, ...]:
+    """Order enabled metered accounts (balance/points first) and build card rows."""
+    return _build_account_rows(
+        accounts,
+        format_money=format_money,
+        format_points_chip=format_points_chip,
+        format_tokens=format_tokens,
+    )
 
 
 @dataclass(frozen=True)
@@ -350,6 +381,18 @@ def metered_card_view_model(state: MeteredViewState) -> MeteredCardViewModel:
 
     rate_pill = f"{format_tokens(state.live_tokens_per_min)} tok/m" if state.live_tokens_per_min > 0 else ""
     updated = state.updated_at.astimezone().strftime("更新于 %H:%M") if state.updated_at else ""
+    account_rows = metered_card_account_rows(enabled_accounts)
+    today_extra = f" +{' +'.join(extra_today)}" if extra_today else ""
+    month_extra = f" +{' +'.join(extra_month)}" if extra_month else ""
+    today_all = f"{today_primary}{today_extra}"
+    month_all = f"{month_primary}{month_extra}"
+    summary_strip = f"今日 {today_all} · 本月 {month_all}" if enabled_accounts else ""
+    if budget_label:
+        summary_meta = budget_label
+        summary_meta_tone = "warning" if (budget_ratio is not None and budget_ratio >= 0.8) else "neutral"
+    else:
+        summary_meta = today_sub if enabled_accounts else ""
+        summary_meta_tone = "neutral"
     return MeteredCardViewModel(
         title="API 按量监控",
         status_badge=badge,
@@ -357,6 +400,10 @@ def metered_card_view_model(state: MeteredViewState) -> MeteredCardViewModel:
         columns=(col1, col2, col3),
         live_rate_pill=rate_pill,
         updated_text=updated,
+        account_rows=account_rows,
+        summary_strip=summary_strip,
+        summary_meta=summary_meta,
+        summary_meta_tone=summary_meta_tone,
     )
 
 

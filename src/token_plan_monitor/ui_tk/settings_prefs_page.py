@@ -5,20 +5,26 @@ import os
 import subprocess
 import sys
 import tkinter as tk
+from dataclasses import replace
 from pathlib import Path
 from tkinter import ttk
 from typing import Any
 
 from .. import __version__
 from ..core.appearance import (
+    CARD_METERED_MODE_LABEL,
+    CARD_METERED_MODE_LABELS,
     CARD_PLAN_MODE_LABEL,
     CARD_PLAN_MODE_LABELS,
     QUOTA_STYLE_LABEL,
     QUOTA_STYLE_LABELS,
     THEME_LABELS,
+    AppearancePreferences,
 )
 from ..core.export import build_redacted_diagnostics
+from ..core.models import QueryError, Settings
 from ..core.paths import data_directory, log_directory
+from ..core.settings_rules import FieldValidationError, validate_preferences
 from .tk_containers import SegmentedBar
 
 
@@ -93,6 +99,20 @@ def build_preferences_page(dialog: Any) -> None:
             bg_key="card",
             variable=dialog.card_plan_mode_var,
         ).grid(row=7, column=0, sticky="w")
+    if getattr(dialog, "card_metered_mode_var", None) is not None:
+        ttk.Label(appearance, text=CARD_METERED_MODE_LABEL, style="Card.TLabel").grid(
+            row=8, column=0, sticky="w", pady=(app.px(12), app.px(4))
+        )
+        SegmentedBar(
+            appearance,
+            app.colors,
+            app.font_family,
+            tuple(CARD_METERED_MODE_LABELS.items()),
+            selected_key=dialog.card_metered_mode_var.get(),
+            variant="compact",
+            bg_key="card",
+            variable=dialog.card_metered_mode_var,
+        ).grid(row=9, column=0, sticky="w")
     dialog._entry(
         dialog._panel("preferences", "自动刷新"),
         "refresh",
@@ -147,3 +167,51 @@ def build_preferences_page(dialog: Any) -> None:
         style="CardSecondary.TButton",
         command=lambda: _copy_diagnostics(dialog),
     ).pack(side="left")
+
+
+_PREF_FIELD_TO_ENTRY = {"refresh_minutes": "refresh", "threshold_percent": "alert_threshold"}
+
+
+def save_preferences_page(dialog: Any) -> None:
+    app = dialog.app
+    dialog._clear_errors(("refresh", "alert_threshold"))
+    try:
+        interval, alerts = validate_preferences(
+            dialog.entries["refresh"].get(),
+            dialog.alert_enabled.get(),
+            dialog.entries["alert_threshold"].get(),
+            dialog.alert_reset.get(),
+        )
+        base = dialog.settings if dialog.settings is not None else Settings()
+        dialog.settings = replace(base, refresh_minutes=interval, alert=alerts)
+        app.monitor.update_preferences(dialog.settings)
+        plan_var = getattr(dialog, "card_plan_mode_var", None)
+        metered_var = getattr(dialog, "card_metered_mode_var", None)
+        card_mode = plan_var.get() if plan_var is not None else getattr(app, "card_plan_mode", "single")
+        metered_mode = metered_var.get() if metered_var is not None else getattr(app, "card_metered_mode", "stacked")
+        appearance = AppearancePreferences(app.theme_mode, dialog.quota_style_var.get(), card_mode, metered_mode)
+        prev_appearance = (
+            dialog.original_mode,
+            app.quota_style,
+            getattr(app, "card_plan_mode", "single"),
+            getattr(app, "card_metered_mode", "stacked"),
+        )
+        cur_appearance = (
+            appearance.theme, appearance.quota_style, appearance.card_plan_mode, appearance.card_metered_mode,
+        )
+        if cur_appearance != prev_appearance:
+            app.storage.save_appearance(appearance)
+            dialog._appearance_committed = True
+        dialog.original_mode = app.theme_mode
+        app._set_quota_style(appearance.quota_style)
+        if hasattr(app, "set_card_plan_mode"):
+            app.set_card_plan_mode(appearance.card_plan_mode, persist=False)
+        if hasattr(app, "set_card_metered_mode"):
+            app.set_card_metered_mode(appearance.card_metered_mode, persist=False)
+    except FieldValidationError as exc:
+        dialog._show_validation_error(exc.message, _PREF_FIELD_TO_ENTRY[exc.field])
+        return
+    except QueryError as exc:
+        dialog.show_form_message(exc.message)
+        return
+    dialog.show_form_message("偏好已保存", "ok")

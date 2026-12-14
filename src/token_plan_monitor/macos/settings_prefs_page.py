@@ -1,11 +1,16 @@
 """Preferences tab builder for macOS SettingsWindow."""
 from __future__ import annotations
 
+from dataclasses import replace
+
 import AppKit as A
 import Foundation as F
 
 from .. import __version__
 from ..core.appearance import (
+    CARD_METERED_MODE_LABEL,
+    CARD_METERED_MODE_LABELS,
+    CARD_METERED_MODES,
     CARD_PLAN_MODE_LABEL,
     CARD_PLAN_MODE_LABELS,
     CARD_PLAN_MODES,
@@ -150,6 +155,23 @@ def build_preferences_page(shell, current):
     )
     shell.card_plan_mode_segments.setAccessibilityLabel_(CARD_PLAN_MODE_LABEL)
     body.addSubview_(shell.card_plan_mode_segments)
+    y += 32 + T.ROW_GAP
+    _stretch(T.surface(body, T.PAGE_INSET, y, field_width, T.SEAM_HEIGHT, fill="seam"))
+    y += T.SEAM_HEIGHT + T.ROW_GAP
+    cmm_label = text_label(body, CARD_METERED_MODE_LABEL, T.PAGE_INSET, y + 6, max(1, field_width - 220), role="body")
+    cmm_label.setAutoresizingMask_(A.NSViewWidthSizable)
+    shell.card_metered_mode_segments = _pin_right(KeyboardSegments.alloc().initWithFrame_(
+        rect(T.PAGE_INSET + field_width - 210, y, 210, 28)))
+    shell.card_metered_mode_segments.setSegmentCount_(len(CARD_METERED_MODES))
+    for idx, mode in enumerate(CARD_METERED_MODES):
+        shell.card_metered_mode_segments.setLabel_forSegment_(CARD_METERED_MODE_LABELS[mode], idx)
+        shell.card_metered_mode_segments.setWidth_forSegment_(103, idx)
+    cur_cmm = getattr(shell, "card_metered_mode", "stacked")
+    shell.card_metered_mode_segments.setSelectedSegment_(
+        CARD_METERED_MODES.index(cur_cmm) if cur_cmm in CARD_METERED_MODES else 1
+    )
+    shell.card_metered_mode_segments.setAccessibilityLabel_(CARD_METERED_MODE_LABEL)
+    body.addSubview_(shell.card_metered_mode_segments)
     y = end_group(body, start, y + 32 + T.ROW_GAP, width)
 
     y = group_title(body, "自动刷新", y, field_width)
@@ -178,8 +200,49 @@ def build_preferences_page(shell, current):
     y = end_group(body, start, y + T.BUTTON_HEIGHT + T.ROW_GAP, width)
     body.setFrameSize_(F.NSMakeSize(width, y))
     shell.settings_key_order["preferences"] = [
-        shell.quota_style_popup, shell.theme_segments, shell.card_plan_mode_segments,
+        shell.quota_style_popup, shell.theme_segments,
+        shell.card_plan_mode_segments, shell.card_metered_mode_segments,
         shell.fields["interval"], shell.alert_enabled_button,
         shell.fields["alert_threshold"], shell.alert_reset_button,
         shell.open_logs_button, shell.open_data_button, shell.copy_diagnostics_button,
     ]
+
+
+def save_preferences_appearance(ui) -> None:
+    """Persist and apply appearance preferences from the macOS Preferences tab."""
+    idx = ui.quota_style_popup.indexOfSelectedItem()
+    quota_style = QUOTA_STYLES[idx] if 0 <= idx < len(QUOTA_STYLES) else ui.quota_style
+    theme_idx = ui.theme_segments.selectedSegment()
+    theme_mode = THEME_MODES[theme_idx] if 0 <= theme_idx < len(THEME_MODES) else ui.theme_mode
+    cpm_seg = getattr(ui, "card_plan_mode_segments", None)
+    cpm_idx = cpm_seg.selectedSegment() if cpm_seg is not None else -1
+    cur_cpm = getattr(ui, "card_plan_mode", "single")
+    card_plan_mode = CARD_PLAN_MODES[cpm_idx] if 0 <= cpm_idx < len(CARD_PLAN_MODES) else cur_cpm
+    cmm_seg = getattr(ui, "card_metered_mode_segments", None)
+    cmm_idx = cmm_seg.selectedSegment() if cmm_seg is not None else -1
+    cur_cmm = getattr(ui, "card_metered_mode", "stacked")
+    card_metered_mode = CARD_METERED_MODES[cmm_idx] if 0 <= cmm_idx < len(CARD_METERED_MODES) else cur_cmm
+    saved_theme = getattr(ui, "_saved_theme_mode", ui.theme_mode)
+    if (
+        quota_style != ui.quota_style
+        or theme_mode != saved_theme
+        or card_plan_mode != cur_cpm
+        or card_metered_mode != cur_cmm
+    ):
+        appearance = replace(
+            ui.storage.load_appearance(),
+            theme=theme_mode,
+            quota_style=quota_style,
+            card_plan_mode=card_plan_mode,
+            card_metered_mode=card_metered_mode,
+        )
+        ui.storage.save_appearance(appearance)
+        ui._saved_theme_mode = theme_mode
+        if theme_mode != ui.theme_mode:
+            ui.apply_appearance_theme(theme_mode)
+        if quota_style != ui.quota_style:
+            ui._set_quota_style(quota_style)
+        if card_plan_mode != cur_cpm:
+            ui.set_card_plan_mode(card_plan_mode, persist=False)
+        if card_metered_mode != cur_cmm and hasattr(ui, "set_card_metered_mode"):
+            ui.set_card_metered_mode(card_metered_mode, persist=False)

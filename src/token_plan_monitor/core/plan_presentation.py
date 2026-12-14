@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -35,6 +36,32 @@ _SHORT_PROVIDER_PREFIX = {
     PROVIDER_XIAOMI_MIMO: "MiMo",
     PROVIDER_CODEX: "",
 }
+_COMPACT_TIER_PROVIDERS = frozenset((PROVIDER_ANTIGRAVITY, PROVIDER_CODEX, PROVIDER_XIAOMI_MIMO))
+_TIER_KEYWORDS = {
+    "ultra": "Ultra",
+    "max": "Max",
+    "plus": "Plus",
+    "pro": "Pro",
+    "enterprise": "Enterprise",
+    "business": "Business",
+    "teams": "Teams",
+    "team": "Team",
+    "edu": "Edu",
+    "lite": "Lite",
+    "go": "Go",
+    "free": "Free",
+}
+_TIER_RE = re.compile(r"[A-Za-z0-9]+")
+
+
+def _extract_compact_tier(plan_name: str | None) -> str:
+    if not plan_name:
+        return ""
+    for token in _TIER_RE.findall(plan_name):
+        mapped = _TIER_KEYWORDS.get(token.casefold())
+        if mapped:
+            return mapped
+    return ""
 
 
 @dataclass(frozen=True)
@@ -62,9 +89,17 @@ def plan_display_title(state: MonitorViewState, *, compact: bool = False) -> str
         return card_title(state)
     plan_key = state.snapshot.plan_type if state.snapshot else (state.plan_type_filter or "")
     plan_part = PLAN_LABELS.get(plan_key, plan_key) if plan_key else ""
+    if state.provider in _COMPACT_TIER_PROVIDERS and state.snapshot is not None:
+        tier = _extract_compact_tier(state.snapshot.plan_name)
+        if tier and plan_part and tier.casefold() not in plan_part.casefold():
+            plan_part = f"{plan_part} {tier}"
     label = (state.account_label or "").strip()
     if label:
-        if plan_part and plan_part.casefold() not in label.casefold():
+        if plan_part:
+            if plan_part.casefold() in label.casefold():
+                return label
+            if label.casefold() in plan_part.casefold():
+                return plan_part
             return f"{label} · {plan_part}"
         return label
     if plan_part:

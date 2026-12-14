@@ -243,7 +243,11 @@ def card_title(state: MonitorViewState) -> str:
     if account_label:
         if plan.casefold() in account_label.casefold():
             return account_label
+        if account_label.casefold() in plan.casefold():
+            return plan
         return f"{account_label} · {plan}"
+    if state.provider_label.casefold() in plan.casefold():
+        return plan
     return f"{state.provider_label} · {plan}"
 
 

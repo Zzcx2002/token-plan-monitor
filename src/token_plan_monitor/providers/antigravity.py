@@ -18,6 +18,7 @@ import urllib.error
 import urllib.request
 import warnings
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -43,6 +44,7 @@ from .antigravity_discovery import (
     parse_csrf_and_ports_from_args,  # noqa: F401
 )
 from .antigravity_parser import (
+    extract_antigravity_plan_name,
     parse_antigravity_model_configs,
     parse_antigravity_quota_summary,
     parse_antigravity_user_status,
@@ -276,9 +278,11 @@ class AntigravityClient:
         self._clock = clock or (lambda: datetime.now(UTC))
         self._session = session if session is not None else (_create_loopback_session() if rpc_fn is None else None)
         self._cached_endpoint: LocalServerEndpoint | None = None
+        self._cached_plan_names: dict[tuple[int, int], str] = {}
 
     def close(self) -> None:
         self._cached_endpoint = None
+        self._cached_plan_names.clear()
         close = getattr(self._session, "close", None)
         if callable(close):
             close()
@@ -305,6 +309,36 @@ class AntigravityClient:
             parser = _PARSERS[method_path]
             snapshot = parser(payload, self._clock())
             if snapshot is not None:
+                summary_obj = (
+                    payload.get("response")
+                    if isinstance(payload.get("response"), dict)
+                    else (payload.get("quotaSummary") if isinstance(payload.get("quotaSummary"), dict) else payload)
+                )
+                has_groups = isinstance(summary_obj, dict) and isinstance(summary_obj.get("groups"), list)
+                if (
+                    method_path.endswith("RetrieveUserQuotaSummary")
+                    and has_groups
+                    and (not snapshot.plan_name or snapshot.plan_name.strip().casefold() == "antigravity")
+                ):
+                    ep_key = (endpoint.pid, endpoint.port)
+                    tier_name = self._cached_plan_names.get(ep_key)
+                    if tier_name is None:
+                        try:
+                            st_method, st_body = _RPC_METHODS[1]
+                            if self._rpc is not None:
+                                st_code, st_payload = self._rpc(endpoint, st_method, st_body)
+                            else:
+                                st_code, st_payload, _ = _call_connect_rpc_checked(
+                                    endpoint, st_method, st_body, session=self._session
+                                )
+                            if 200 <= st_code < 300:
+                                tier_name = extract_antigravity_plan_name(st_payload)
+                                if tier_name:
+                                    self._cached_plan_names[ep_key] = tier_name
+                        except Exception:
+                            tier_name = None
+                    if tier_name:
+                        snapshot = replace(snapshot, plan_name=tier_name)
                 return snapshot, status, saw_valid_json
         return None, last_status, saw_valid_json
 

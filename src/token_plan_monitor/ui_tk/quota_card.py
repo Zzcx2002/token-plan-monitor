@@ -81,14 +81,17 @@ class QuotaCard(tk.Canvas):
         self.metered_state = MeteredViewState()
         self.multi_state: MultiPlanViewState | None = None
         self.card_plan_mode: str = "single"
+        self.card_metered_mode: str = "stacked"
         self.view_mode = "plan"
         self._mode_rects: dict[str, tuple[float, float, float, float]] = {}
         self._refresh_rect: tuple[float, float, float, float] | None = None
         self._plan_prev_rect: tuple[float, float, float, float] | None = None
         self._plan_next_rect: tuple[float, float, float, float] | None = None
         self._plan_row_rects: list[tuple[tuple[float, float, float, float], str]] = []
+        self._metered_row_rects: list[tuple[tuple[float, float, float, float], str]] = []
         self._plan_nav_hovered: int = 0
         self._plan_row_hovered: str | None = None
+        self._metered_row_hovered: str | None = None
         self._card_hovered = False
         self._refresh_hovered = False
         self._refresh_pressed = False
@@ -98,28 +101,15 @@ class QuotaCard(tk.Canvas):
         self._refresh_hover_t = 0.0
         self._refresh_press_t = 0.0
         self._refresh_reveal_t = 0.0
-        self.agent_snapshot = AgentActivitySnapshot()
-        self.show_agents = True
-        self.phase=0
-        self._surface_key=None
-        self._surface=None
+        self.agent_snapshot, self.show_agents, self.phase = AgentActivitySnapshot(), True, 0
+        self._surface_key = self._surface = None
         self._photo_cache: OrderedDict[tuple[object, ...], ImageTk.PhotoImage] = OrderedDict()
-        self._progress_images=[]
-        self._slot_images: list[ImageTk.PhotoImage] = []
-        self._pill_images: list[ImageTk.PhotoImage] = []
-        self._refresh_photo: ImageTk.PhotoImage | None = None
-        self._refresh_center: tuple[float, float] | None = None
-        self._refresh_icon_size: int = 12
-        self._ring_font_key: tuple[int, int] | None = None
-        self._bar_font_key: tuple[tuple[str, ...], int, int] | None = None
-        self._animated_values: dict[str, float] = {}
-        self._animators: dict[str, motion_tk.ValueAnimator] = {}
-        self._metered_anim_values: dict[str, float] = {}
-        self._metered_animators: dict[str, motion_tk.ValueAnimator] = {}
-        self._draw_scheduled = False
-        self._draw_after_id: str | None = None
-        self._configure_after: str | None = None
-        self._in_render = False
+        self._progress_images, self._slot_images, self._pill_images = [], [], []
+        self._refresh_photo, self._refresh_center, self._refresh_icon_size = None, None, 12
+        self._ring_font_key = self._bar_font_key = None
+        self._animated_values, self._animators = {}, {}
+        self._metered_anim_values, self._metered_animators = {}, {}
+        self._draw_scheduled, self._draw_after_id, self._configure_after, self._in_render = False, None, None, False
         self._mode_anim = motion_tk.ValueAnimator(
             self, self._on_mode_thumb_frame, duration_ms=motion_tk.DUR_FAST, easing=motion_tk.ease_enter, initial=0.0,
         )
@@ -326,14 +316,9 @@ class QuotaCard(tk.Canvas):
                 anim.snap(target)
 
     def render(
-        self,
-        state: MonitorViewState,
-        display: QuotaDisplay,
-        *,
-        agent_snapshot: AgentActivitySnapshot | None = None,
-        show_agents: bool | None = None,
-        multi_state: MultiPlanViewState | None = None,
-        card_plan_mode: str | None = None,
+        self, state: MonitorViewState, display: QuotaDisplay, *,
+        agent_snapshot: AgentActivitySnapshot | None = None, show_agents: bool | None = None,
+        multi_state: MultiPlanViewState | None = None, card_plan_mode: str | None = None,
     ) -> None:
         self.state=state
         self.display=display
@@ -430,6 +415,12 @@ class QuotaCard(tk.Canvas):
                 return target_id
         return None
 
+    def metered_row_hit(self, x: float, y: float) -> str | None:
+        for (x1, y1, x2, y2), account_id in self._metered_row_rects:
+            if x1 <= x <= x2 and y1 <= y <= y2:
+                return account_id
+        return None
+
     def set_plan_nav_hovered(self, direction: int) -> None:
         if direction != self._plan_nav_hovered:
             self._plan_nav_hovered = direction
@@ -438,6 +429,11 @@ class QuotaCard(tk.Canvas):
     def set_plan_row_hovered(self, target_id: str | None) -> None:
         if target_id != self._plan_row_hovered:
             self._plan_row_hovered = target_id
+            self.draw()
+
+    def set_metered_row_hovered(self, account_id: str | None) -> None:
+        if account_id != self._metered_row_hovered:
+            self._metered_row_hovered = account_id
             self.draw()
 
     _PHOTO_CACHE_MAX = 192
@@ -609,6 +605,7 @@ class QuotaCard(tk.Canvas):
         self._plan_prev_rect = None
         self._plan_next_rect = None
         self._plan_row_rects = []
+        self._metered_row_rects = []
         self.delete("all")
         self.create_image(0,0,image=self._surface,anchor="nw")
         extra=max(0,height-BAR_CARD_MIN_HEIGHT*s)
@@ -688,12 +685,5 @@ class QuotaCard(tk.Canvas):
     def _draw_agent_strip(self, width: float, height: float, inset: float, *, show_updated: bool) -> None:
         draw_agent_strip(self, width, height, inset, show_updated=show_updated)
 
-    def _draw_rings(
-        self,
-        width: float,
-        height: float,
-        *,
-        show_updated: bool = True,
-        agent_reserve: float = 0.0,
-    ) -> None:
+    def _draw_rings(self, width: float, height: float, *, show_updated: bool = True, agent_reserve: float = 0.0) -> None:
         draw_card_rings(self, width, height, show_updated=show_updated, agent_reserve=agent_reserve)

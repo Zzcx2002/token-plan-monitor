@@ -21,6 +21,7 @@ def handle_widget_resize_cursor(widget: Any, event: tk.Event) -> None:
             ("set_mode_hovered", None),
             ("set_plan_nav_hovered", 0),
             ("set_plan_row_hovered", None),
+            ("set_metered_row_hovered", None),
         ):
             if hasattr(widget.card, setter):
                 getattr(widget.card, setter)(arg)
@@ -39,6 +40,11 @@ def handle_widget_resize_cursor(widget: Any, event: tk.Event) -> None:
             if (ref_hit or hit_mode is not None or nav_hit != 0 or not hasattr(widget.card, "plan_row_hit"))
             else widget.card.plan_row_hit(event.x, event.y)
         )
+        m_row_hit = (
+            None
+            if (ref_hit or hit_mode is not None or nav_hit != 0 or row_hit is not None or not hasattr(widget.card, "metered_row_hit"))
+            else widget.card.metered_row_hit(event.x, event.y)
+        )
         if hasattr(widget.card, "set_refresh_hovered"):
             widget.card.set_refresh_hovered(ref_hit)
         elif ref_hit != widget.card._refresh_hovered:
@@ -50,8 +56,10 @@ def handle_widget_resize_cursor(widget: Any, event: tk.Event) -> None:
             widget.card.set_plan_nav_hovered(nav_hit)
         if hasattr(widget.card, "set_plan_row_hovered"):
             widget.card.set_plan_row_hovered(row_hit)
+        if hasattr(widget.card, "set_metered_row_hovered"):
+            widget.card.set_metered_row_hovered(m_row_hit)
         event.widget.configure(
-            cursor="hand2" if (ref_hit or hit_mode is not None or nav_hit != 0 or row_hit is not None) else ""
+            cursor="hand2" if (ref_hit or hit_mode is not None or nav_hit != 0 or row_hit is not None or m_row_hit is not None) else ""
         )
         return
     event.widget.configure(cursor="")
@@ -153,7 +161,11 @@ def handle_widget_release(widget: Any, event: tk.Event) -> None:
         hit = getattr(event, "widget", None) is widget.card and widget.card.refresh_hit(event.x, event.y)
         widget._sync_button_hover(event)
         if hit:
-            widget.on_refresh()
+            if getattr(widget, "_view_mode", "plan") == "metered":
+                cb = getattr(widget, "on_metered_refresh", None) or widget.on_refresh
+                cb()
+            else:
+                widget.on_refresh()
         return
     if widget._mode_press is not None:
         mode = widget._mode_press
@@ -240,6 +252,7 @@ def sync_button_hover(widget: Any, event: tk.Event) -> None:
         ("set_mode_hovered", hit_mode),
         ("set_plan_nav_hovered", 0),
         ("set_plan_row_hovered", None),
+        ("set_metered_row_hovered", None),
     ):
         if hasattr(widget.card, setter):
             getattr(widget.card, setter)(arg)

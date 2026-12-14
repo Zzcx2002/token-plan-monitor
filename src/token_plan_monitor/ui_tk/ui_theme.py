@@ -246,7 +246,12 @@ class ThemeController(UiController):
         )
 
     def _set_theme(self, mode: str, *, persist: bool = False) -> None:
-        preferences = AppearancePreferences(mode, self._ui.quota_style, getattr(self._ui, "card_plan_mode", "single"))
+        preferences = AppearancePreferences(
+            mode,
+            self._ui.quota_style,
+            getattr(self._ui, "card_plan_mode", "single"),
+            getattr(self._ui, "card_metered_mode", "stacked"),
+        )
         if persist:
             self._ui.storage.save_appearance(preferences)
             if self._ui._settings_dialog is not None:

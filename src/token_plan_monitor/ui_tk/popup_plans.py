@@ -24,6 +24,7 @@ from ..core.presentation import (
     history_windows,
     window_labels_for_state,
 )
+from ..metered.presentation import has_multiple_metered_accounts
 from .popup_menu import MenuAction, MenuEntry, MenuSeparator
 from .popup_plans_overview import clear_all_plans_overview as clear_all_plans_overview
 from .popup_plans_overview import render_all_plans_overview as render_all_plans_overview
@@ -136,6 +137,26 @@ def build_plan_menu_items(
     return items
 
 
+def build_metered_card_menu_items(
+    metered_state: Any,
+    *,
+    card_metered_mode: str,
+    on_toggle_card_metered_mode: Callable[[], None] | None,
+) -> list[MenuEntry]:
+    """Build stacked vs compact toggle item when multiple metered accounts are enabled."""
+    if not has_multiple_metered_accounts(metered_state) or on_toggle_card_metered_mode is None:
+        return []
+    is_stacked = card_metered_mode == "stacked"
+    return [
+        MenuAction(
+            "按量卡：多余额同屏" if is_stacked else "按量卡：紧凑汇总",
+            on_toggle_card_metered_mode,
+            icon="card",
+            checked=is_stacked,
+        )
+    ]
+
+
 def build_desktop_widget_menu_items(widget: Any) -> list[MenuEntry]:
     """Build Fluent context-menu entries for ``DesktopWidget``."""
     metered_state = getattr(widget, "_metered_state", None)
@@ -170,6 +191,15 @@ def build_desktop_widget_menu_items(widget: Any) -> list[MenuEntry]:
             on_toggle_card_mode=getattr(widget, "on_toggle_card_plan_mode", None),
         )
     )
+    metered_items = build_metered_card_menu_items(
+        metered_state,
+        card_metered_mode=getattr(widget, "_card_metered_mode", "stacked"),
+        on_toggle_card_metered_mode=getattr(widget, "on_toggle_card_metered_mode", None),
+    )
+    if metered_items:
+        if not (multi is not None and multi.has_multiple):
+            items.append(MenuSeparator())
+        items.extend(metered_items)
     items.extend([
         MenuSeparator(),
         MenuAction("置顶显示", widget.toggle_topmost, icon="pin", checked=widget.topmost),
@@ -479,7 +509,11 @@ def set_card_plan_mode_action(app: Any, mode: str, *, persist: bool = True) -> N
         return
     if persist:
         try:
-            app.storage.save_appearance(AppearancePreferences(app.theme_mode, app.quota_style, mode))
+            app.storage.save_appearance(
+                AppearancePreferences(
+                    app.theme_mode, app.quota_style, mode, getattr(app, "card_metered_mode", "stacked"),
+                )
+            )
         except QueryError as exc:
             logger.warning("Failed to persist card plan mode: %s", exc.message)
             show_msg = getattr(app, "show_form_message", None) or getattr(
@@ -498,4 +532,36 @@ def set_card_plan_mode_action(app: Any, mode: str, *, persist: bool = True) -> N
             pass
     if app.desktop_widget is not None and hasattr(app.desktop_widget, "set_card_plan_mode"):
         app.desktop_widget.set_card_plan_mode(mode)
+    app._update_tray_menu()
+
+
+def set_card_metered_mode_action(app: Any, mode: str, *, persist: bool = True) -> None:
+    """Update floating card metered display mode (``summary`` vs ``stacked``) and persist."""
+    if mode == getattr(app, "card_metered_mode", "stacked") and not persist:
+        return
+    if persist:
+        try:
+            app.storage.save_appearance(
+                AppearancePreferences(
+                    app.theme_mode, app.quota_style, getattr(app, "card_plan_mode", "single"), mode,
+                )
+            )
+        except QueryError as exc:
+            logger.warning("Failed to persist card metered mode: %s", exc.message)
+            show_msg = getattr(app, "show_form_message", None) or getattr(
+                getattr(app, "_settings_dialog", None), "show_form_message", None,
+            )
+            if callable(show_msg):
+                show_msg(exc.message)
+            return
+    app.card_metered_mode = mode
+    dialog = getattr(app, "_settings_dialog", None)
+    var = getattr(dialog, "card_metered_mode_var", None) if dialog is not None else None
+    if var is not None:
+        try:
+            var.set(mode)
+        except tk.TclError:
+            pass
+    if app.desktop_widget is not None and hasattr(app.desktop_widget, "set_card_metered_mode"):
+        app.desktop_widget.set_card_metered_mode(mode)
     app._update_tray_menu()

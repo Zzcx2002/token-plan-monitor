@@ -9,11 +9,10 @@ import AppKit as A
 import Foundation as F
 
 from ..agent.activity import AgentActivitySnapshot
-from ..core.appearance import CARD_PLAN_MODES
 from ..core.assets import make_tray_icon
 from ..core.history_chart import RANGE_KEYS
 from ..core.model_catalog import fetch_model_ids
-from ..core.models import CARD_MIN_WIDTH, DEFAULT_PROVIDER, MonitorViewState, QueryError
+from ..core.models import DEFAULT_PROVIDER, MonitorViewState, QueryError
 from ..core.plan_presentation import aggregate_tray_tone, multi_plan_hover_summary
 from ..core.plan_profiles import OVERVIEW_MODES, MultiPlanViewState, next_plan_target_id, wrap_multi_state
 from ..core.presentation import hover_summary, quota_display
@@ -25,6 +24,8 @@ from .actions import Actions
 from .agent_details import AgentDetailsController
 from .agent_island import AgentIslandController
 from .agent_settings import AgentSettingsController
+from .card_metered import apply_card_metered_mode
+from .card_plans import apply_card_plan_mode
 from .card_window import CardWindowController
 from .claude_settings import ClaudeSettingsController
 from .codex_settings import CodexSettingsController
@@ -168,6 +169,7 @@ class MonitorUI:
         self.theme_mode = appearance.theme
         self.quota_style = appearance.quota_style
         self.card_plan_mode = appearance.card_plan_mode
+        self.card_metered_mode = appearance.card_metered_mode
         self.status_item = None
         self.details = None
         self._details_ring_values = {}
@@ -464,25 +466,16 @@ class MonitorUI:
             self.render_details()
 
     def set_card_plan_mode(self, mode: str, *, persist: bool = True):
-        if mode not in CARD_PLAN_MODES or mode == self.card_plan_mode:
-            return
-        if persist:
-            try:
-                appearance = replace(self.storage.load_appearance(), card_plan_mode=mode)
-                self.storage.save_appearance(appearance)
-            except QueryError as exc:
-                alert(exc.message)
-                return
-        self.card_plan_mode = mode
-        if self.card is not None:
-            self.card.setContentMinSize_(F.NSMakeSize(CARD_MIN_WIDTH, self.card_min_height))
-            if self.card.isVisible():
-                self.render_card()
-            else:
-                self.position_card()
+        apply_card_plan_mode(self, mode, persist=persist, alert_fn=alert)
 
     def toggle_card_plan_mode(self):
         self.set_card_plan_mode("single" if self.card_plan_mode == "stacked" else "stacked")
+
+    def set_card_metered_mode(self, mode: str, *, persist: bool = True):
+        apply_card_metered_mode(self, mode, persist=persist, alert_fn=alert)
+
+    def toggle_card_metered_mode(self):
+        self.set_card_metered_mode("summary" if self.card_metered_mode == "stacked" else "stacked")
 
     @staticmethod
     def _drain_latest(q):

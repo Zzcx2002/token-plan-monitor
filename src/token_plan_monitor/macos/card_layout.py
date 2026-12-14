@@ -17,6 +17,7 @@ from . import motion as M
 from . import theme as T
 from .card_metered import layout_metered_card
 from .card_plans import (
+    is_any_stacked_card_active,
     is_stacked_plan_card_active,
     layout_stacked_card,
     resolve_card_base_height,
@@ -335,7 +336,7 @@ class CardLayoutMixin:
         ui = getattr(self, "_ui", self)
         frame = ui.card.frame()
         extra_h = getattr(ui, "_card_agent_extra_height", 0)
-        stacked = is_stacked_plan_card_active(ui)
+        stacked = is_any_stacked_card_active(ui)
         new_height = (
             ui.preferences.height
             if stacked

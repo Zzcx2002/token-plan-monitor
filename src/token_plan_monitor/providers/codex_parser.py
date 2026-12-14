@@ -12,10 +12,14 @@ from .http_common import optional_number
 _PLAN_TYPE_LABELS: dict[str, str] = {
     "plus": "Codex Plus",
     "pro": "Codex Pro",
+    "ultra": "Codex Ultra",
+    "max": "Codex Max",
     "team": "Codex Team",
     "business": "Codex Business",
     "enterprise": "Codex Enterprise",
     "edu": "Codex Edu",
+    "lite": "Codex Lite",
+    "go": "Codex Go",
     "free": "Codex Free",
 }
 
@@ -126,6 +130,12 @@ def parse_codex_rate_limits(raw: Mapping[str, Any], queried_at: datetime) -> Usa
     if not windows:
         raise ParseError("Codex 配额响应缺少有效的限流窗口")
     plan_type = rl.get("plan_type") if "plan_type" in rl else rl.get("planType")
+    if plan_type is None:
+        for container in (raw, raw.get("result"), raw.get("payload"), raw.get("rateLimits"), raw.get("rate_limits")):
+            if isinstance(container, Mapping):
+                plan_type = container.get("plan_type") if "plan_type" in container else container.get("planType")
+                if plan_type is not None:
+                    break
     return UsageSnapshot(
         plan_type="codex_plan",
         plan_name=_format_codex_plan_name(plan_type),

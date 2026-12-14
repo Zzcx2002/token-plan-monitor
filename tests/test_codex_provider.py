@@ -323,6 +323,23 @@ def test_codex_tier2_falls_back_past_empty_today_and_malformed_lines(tmp_path: P
     ).query().windows[0].used_percent == 33.0
 
 
+def test_codex_parser_ultra_and_top_level_plan_type():
+    from token_plan_monitor.providers.codex_parser import parse_codex_rate_limits
+
+    now = datetime(2026, 12, 14, 10, 0, tzinfo=UTC)
+    snap_ultra = parse_codex_rate_limits(
+        {"rateLimits": {"plan_type": "ultra", "primary": {"used_percent": 15, "window_minutes": 300}}},
+        now,
+    )
+    assert snap_ultra.plan_name == "Codex Ultra"
+
+    snap_top = parse_codex_rate_limits(
+        {"planType": "pro", "rateLimits": {"primary": {"usedPercent": 25, "windowDurationMins": 300}}},
+        now,
+    )
+    assert snap_top.plan_name == "Codex Pro"
+
+
 def test_rpc_once_terminates_hung_child_without_deadlock(monkeypatch):
     import time as _time
 

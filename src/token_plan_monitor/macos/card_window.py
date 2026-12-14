@@ -16,11 +16,19 @@ from ..core.appearance import (
 from ..core.models import CARD_MIN_HEIGHT, CARD_MIN_WIDTH, WINDOW_ORDER, QueryError
 from ..core.plan_presentation import resolved_plan_status
 from ..core.presentation import WINDOW_LABELS, card_shows_updated, card_title, window_label
+from ..metered.presentation import enabled_metered_accounts
 from . import motion as M
 from . import theme as T
 from .agent_widgets import AgentStripView
 from .card_layout import CardLayoutMixin
-from .card_metered import ensure_metered_card_subviews, layout_metered_card, render_metered_card, sync_card_mode
+from .card_metered import (
+    ensure_metered_card_subviews,
+    is_stacked_metered_card_active,
+    layout_metered_card,
+    render_metered_card,
+    stacked_metered_card_min_height,
+    sync_card_mode,
+)
 from .card_plans import (
     card_tooltip_text,
     ensure_plan_card_subviews,
@@ -66,6 +74,8 @@ class CardWindowController(UiController, CardLayoutMixin):
     @property
     def card_min_height(self):
         if getattr(self._ui, "view_mode", "plan") == "metered":
+            if is_stacked_metered_card_active(self._ui):
+                return stacked_metered_card_min_height(len(enabled_metered_accounts(self._ui.metered_state)))
             return CARD_MIN_HEIGHT
         if is_stacked_plan_card_active(self._ui):
             return stacked_card_min_height(self._ui.multi_state.item_count)

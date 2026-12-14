@@ -16,6 +16,7 @@ from ..core.presentation import (
     window_label,
 )
 from ..metered.presentation import metered_card_view_model
+from .quota_card_metered import draw_stacked_metered, is_stacked_metered_mode
 from .tk_icons import dot_image
 from .tk_surfaces import mix_color, progress_bar_image, quota_ring_image
 
@@ -30,6 +31,9 @@ def draw_card_metered(
     """Render the metered-usage bento columns onto ``card``."""
     c, s = card.colors, card.scale
     vm = metered_card_view_model(card.metered_state)
+    if is_stacked_metered_mode(card):
+        draw_stacked_metered(card, width, height, inset, header_y, vm)
+        return
     use_rings = card.quota_style == "ring"
     title_font = card.ring_title_font if use_rings else card.title_font
     caption_font = card.ring_caption_font if use_rings else card.label_font

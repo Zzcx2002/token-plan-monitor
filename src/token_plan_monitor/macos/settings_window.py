@@ -7,7 +7,7 @@ from math import ceil
 import AppKit as A
 import Foundation as F
 
-from ..core.appearance import CARD_PLAN_MODES, QUOTA_STYLES, THEME_MODES
+from ..core.appearance import QUOTA_STYLES, THEME_MODES
 from ..core.models import QueryError, is_keyless_auth_mode
 from ..core.settings_rules import account_query_result, validate_preferences
 from ..providers import CLAUDE_PROVIDERS, PROVIDERS, get_provider
@@ -16,16 +16,34 @@ from . import theme as T
 from .controller_base import UiController
 from .layout import FieldValidationError
 from .settings_account_page import (
-    build_account_page, delete_plan_account_action, drain_plan_test_events,
-    invalidate_plan_test, refresh_plan_account_popup, save_plan_account_settings,
+    build_account_page,
+    delete_plan_account_action,
+    drain_plan_test_events,
+    invalidate_plan_test,
+    refresh_plan_account_popup,
+    save_plan_account_settings,
     test_plan_account_action,
 )
 from .settings_prefs_page import build_preferences_page
 from .widgets import (
-    SECONDARY, SETTINGS_FOOTER_HEIGHT, SETTINGS_HEADER_HEIGHT, SETTINGS_MAX_HEIGHT,
-    SETTINGS_MIN_HEIGHT, SETTINGS_PAGES, SETTINGS_WIDTH, TITLE, FlippedView,
-    KeyboardSegments, _stretch, button, disclosure_image, popup_kv_row, popup_row,
-    rect, text_label, window_scaffold,
+    SECONDARY,
+    SETTINGS_FOOTER_HEIGHT,
+    SETTINGS_HEADER_HEIGHT,
+    SETTINGS_MAX_HEIGHT,
+    SETTINGS_MIN_HEIGHT,
+    SETTINGS_PAGES,
+    SETTINGS_WIDTH,
+    TITLE,
+    FlippedView,
+    KeyboardSegments,
+    _stretch,
+    button,
+    disclosure_image,
+    popup_kv_row,
+    popup_row,
+    rect,
+    text_label,
+    window_scaffold,
 )
 
 
@@ -571,30 +589,8 @@ class SettingsWindowController(UiController):
                 self._ui.monitor.update_preferences(settings)
                 if settings.alert.enabled:
                     self._ui.notifier.request_authorization()
-            idx = self._ui.quota_style_popup.indexOfSelectedItem()
-            quota_style = QUOTA_STYLES[idx] if 0 <= idx < len(QUOTA_STYLES) else self._ui.quota_style
-            theme_idx = self._ui.theme_segments.selectedSegment()
-            theme_mode = THEME_MODES[theme_idx] if 0 <= theme_idx < len(THEME_MODES) else self._ui.theme_mode
-            cpm_seg = getattr(self._ui, "card_plan_mode_segments", None)
-            cpm_idx = cpm_seg.selectedSegment() if cpm_seg is not None else -1
-            cur_cpm = getattr(self._ui, "card_plan_mode", "single")
-            card_plan_mode = CARD_PLAN_MODES[cpm_idx] if 0 <= cpm_idx < len(CARD_PLAN_MODES) else cur_cpm
-            saved_theme = getattr(self._ui, "_saved_theme_mode", self._ui.theme_mode)
-            if quota_style != self._ui.quota_style or theme_mode != saved_theme or card_plan_mode != cur_cpm:
-                appearance = replace(
-                    self._ui.storage.load_appearance(),
-                    theme=theme_mode,
-                    quota_style=quota_style,
-                    card_plan_mode=card_plan_mode,
-                )
-                self._ui.storage.save_appearance(appearance)
-                self._ui._saved_theme_mode = theme_mode
-                if theme_mode != self._ui.theme_mode:
-                    self._ui.apply_appearance_theme(theme_mode)
-                if quota_style != self._ui.quota_style:
-                    self._ui._set_quota_style(quota_style)
-                if card_plan_mode != cur_cpm:
-                    self._ui.set_card_plan_mode(card_plan_mode, persist=False)
+            from .settings_prefs_page import save_preferences_appearance
+            save_preferences_appearance(self._ui)
         except FieldValidationError as exc:
             self.show_form_message(exc.message)
             getattr(self._ui, "focus_settings_field", self.focus_settings_field)(exc.field, shake=True)

@@ -109,6 +109,24 @@ def _extract_plan_name(
     return "Antigravity"
 
 
+def extract_antigravity_plan_name(payload: dict[str, Any]) -> str | None:
+    """Return a non-generic Antigravity tier/plan name from ``GetUserStatus``/summary payload."""
+    if not isinstance(payload, dict):
+        return None
+    root = payload.get("userStatus") if isinstance(payload.get("userStatus"), dict) else payload
+    plan_status = root.get("planStatus") if isinstance(root.get("planStatus"), dict) else None
+    plan_info = (
+        plan_status.get("planInfo")
+        if isinstance(plan_status, dict) and isinstance(plan_status.get("planInfo"), dict)
+        else (root.get("planInfo") if isinstance(root.get("planInfo"), dict) else None)
+    )
+    user_tier = root.get("userTier") if isinstance(root.get("userTier"), dict) else None
+    name = _extract_plan_name(plan_info, user_tier)
+    if not name or name.casefold() == "antigravity":
+        return None
+    return name
+
+
 def _has_google_one_credits(user_tier: dict[str, Any] | None) -> bool:
     if not isinstance(user_tier, dict):
         return False

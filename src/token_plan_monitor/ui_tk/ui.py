@@ -37,6 +37,7 @@ from .popup_plans import (
     multi_state_render_sig,
     next_plan_target_id,
     select_plan_target_action,
+    set_card_metered_mode_action,
     set_card_plan_mode_action,
     set_overview_plan_mode_action,
     sync_multi_state_with_single,
@@ -125,6 +126,7 @@ class MonitorUI:
         self.theme_mode = appearance.theme
         self.quota_style = appearance.quota_style
         self.card_plan_mode = appearance.card_plan_mode
+        self.card_metered_mode = appearance.card_metered_mode
         self.theme = resolve_theme(self.theme_mode)
         self.colors = dict(self.theme.colors)
         self._settings_dialog: SettingsDialog | None = None
@@ -337,9 +339,10 @@ class MonitorUI:
             on_mode_change=self.set_view_mode, on_select_plan=self.select_plan_target,
             on_cycle_plan=self.cycle_plan_target,
             on_toggle_card_plan_mode=lambda: self.set_card_plan_mode("single" if self.card_plan_mode == "stacked" else "stacked"),
+            on_toggle_card_metered_mode=lambda: self.set_card_metered_mode("summary" if self.card_metered_mode == "stacked" else "stacked"),
             colors=self.colors, font_family=self.font_family,
             shadow_opacity=self.theme.shadow_opacity, quota_style=self.quota_style,
-            card_plan_mode=self.card_plan_mode,
+            card_plan_mode=self.card_plan_mode, card_metered_mode=self.card_metered_mode,
         )
 
     def _on_widget_preferences_changed(self) -> None:
@@ -598,6 +601,9 @@ class MonitorUI:
 
     def set_card_plan_mode(self, mode: str, *, persist: bool = True) -> None:
         set_card_plan_mode_action(self, mode, persist=persist)
+
+    def set_card_metered_mode(self, mode: str, *, persist: bool = True) -> None:
+        set_card_metered_mode_action(self, mode, persist=persist)
 
     _multi_state_render_sig = staticmethod(multi_state_render_sig)
 
