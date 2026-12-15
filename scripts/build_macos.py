@@ -171,18 +171,22 @@ def probe_bundle(app: Path) -> None:
 
         bundle_python = app / "Contents/MacOS/python"
         if bundle_python.is_file():
+            res_dir = app / "Contents/Resources"
+            ver = f"{sys.version_info.major}.{sys.version_info.minor}"
+            py_zip = res_dir / "lib" / f"python{sys.version_info.major}{sys.version_info.minor}.zip"
+            py_lib = res_dir / "lib" / f"python{ver}"
+            py_dyn = py_lib / "lib-dynload"
+            import_code = (
+                "import sys, importlib.util; "
+                f"sys.path[:] = [{str(py_zip)!r}, {str(py_lib)!r}, {str(py_dyn)!r}]; "
+                "import certifi, keyring.backends.macOS, PIL.Image, "
+                "token_plan_monitor, token_plan_monitor.__main__, token_plan_monitor.runtime, "
+                "token_plan_monitor.agent.hook_cli; "
+                "assert importlib.util.find_spec('token_plan_monitor.ui_tk') is None; "
+                "assert importlib.util.find_spec('tests') is None"
+            )
             import_check = subprocess.run(
-                [
-                    str(bundle_python),
-                    "-c",
-                    (
-                        "import importlib.util, certifi, keyring.backends.macOS, PIL.Image, "
-                        "token_plan_monitor, token_plan_monitor.__main__, token_plan_monitor.runtime, "
-                        "token_plan_monitor.agent.hook_cli; "
-                        "assert importlib.util.find_spec('token_plan_monitor.ui_tk') is None; "
-                        "assert importlib.util.find_spec('tests') is None"
-                    ),
-                ],
+                [str(bundle_python), "-I", "-c", import_code],
                 text=True,
                 capture_output=True,
                 env=probe_env,
