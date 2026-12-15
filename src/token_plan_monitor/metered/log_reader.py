@@ -29,6 +29,7 @@ from ..core.agent_log_common import (
 )
 from ..core.atomic_io import atomic_write_json
 from ..core.models import datetime_from_iso
+from .log_scan_state import CursorLRU, content_fingerprint, merge_cursor_entries
 from .models import (
     METERED_PROVIDER_OPENAI_COMPAT,
     MeteredLedgerEvent,
@@ -50,6 +51,7 @@ LOCAL_LOG_ACCOUNT_IDS = frozenset((
 MAX_FILES_PER_ROOT = 200
 MAX_READ_BYTES_PER_FILE = 1024 * 1024
 MAX_PERSISTED_CURSORS = 1000
+MAX_TRACKED_CURSORS = MAX_PERSISTED_CURSORS
 _DIR_CACHE_TTL_SECONDS = 15.0
 _FULL_CODEX_SCAN_SECONDS = 60.0
 
@@ -80,7 +82,7 @@ class MeteredLogReader:
         self.antigravity_root = antigravity_root or default_antigravity
         self._pricing_overrides = pricing_overrides or (lambda: ())
         self._cursor_path = cursor_path
-        self._cursors: OrderedDict[Path, _FileCursor] = OrderedDict()
+        self._cursors: CursorLRU[_FileCursor] = CursorLRU(MAX_TRACKED_CURSORS)
         self._dir_cache: dict[tuple[str, Path], tuple[int, float, list[Path]]] = {}
         self._mtime_dir_cache = MtimeDirCache()
         self._last_codex_full_scan: float = -1.0
@@ -89,11 +91,7 @@ class MeteredLogReader:
         self._load_cursors()
 
     def _set_cursor(self, path: Path, cursor: _FileCursor) -> None:
-        if path in self._cursors:
-            self._cursors.move_to_end(path)
-        self._cursors[path] = cursor
-        while len(self._cursors) > MAX_PERSISTED_CURSORS:
-            self._cursors.popitem(last=False)
+        self._cursors.touch(path, cursor)
 
     def _load_cursors(self) -> None:
         if self._cursor_path is None:
@@ -107,7 +105,9 @@ class MeteredLogReader:
         entries = raw.get("cursors")
         if not isinstance(entries, dict):
             return
-        for raw_path, info in entries.items():
+        # Persisted payload is newest-mtime first; insert oldest first so LRU
+        # eviction (if the disk cap exceeds MAX_TRACKED_CURSORS) drops oldest.
+        for raw_path, info in reversed(list(entries.items())):
             if not isinstance(raw_path, str) or not isinstance(info, dict):
                 continue
             mtime_ns = info.get("mtime_ns")
@@ -135,22 +135,18 @@ class MeteredLogReader:
     def _save_cursors(self) -> None:
         if self._cursor_path is None:
             return
-        items = sorted(
-            self._cursors.items(),
-            key=lambda kv: kv[1].mtime_ns,
-            reverse=True,
-        )[:MAX_PERSISTED_CURSORS]
+        current = {
+            str(p): {
+                "mtime_ns": cur.mtime_ns,
+                "offset": cur.offset,
+                "last_model": cur.last_model,
+                "last_total_tokens": cur.last_total_tokens,
+            }
+            for p, cur in self._cursors.items()
+        }
         payload = {
             "v": 1,
-            "cursors": {
-                str(p): {
-                    "mtime_ns": cur.mtime_ns,
-                    "offset": cur.offset,
-                    "last_model": cur.last_model,
-                    "last_total_tokens": cur.last_total_tokens,
-                }
-                for p, cur in items
-            },
+            "cursors": merge_cursor_entries(self._cursor_path, current, MAX_PERSISTED_CURSORS),
         }
         try:
             atomic_write_json(
@@ -200,11 +196,11 @@ class MeteredLogReader:
 
     def snapshot_cursors(self) -> OrderedDict[Path, _FileCursor]:
         """Return a shallow copy of in-memory cursors for rollback on persist failure."""
-        return OrderedDict(self._cursors)
+        return self._cursors.snapshot()
 
     def restore_cursors(self, snapshot: OrderedDict[Path, _FileCursor]) -> None:
         """Restore in-memory cursors after a failed downstream event persist."""
-        self._cursors = OrderedDict(snapshot)
+        self._cursors.restore(snapshot)
         self._cursors_dirty = False
 
     def _scan_antigravity_root(
@@ -437,7 +433,7 @@ def _parse_claude_line(
     model = str(message.get("model") or "claude").strip()
     ts = _parse_log_timestamp(obj.get("timestamp"), fallback_ts=fallback_ts)
     explicit_id = obj.get("requestId") or obj.get("uuid")
-    raw_id = explicit_id or f"{path.name}:{offset_hint}"
+    raw_id = explicit_id or f"{path.name}:{content_fingerprint(line)}"
     event_id = "cl-" + hashlib.sha256(str(raw_id).encode("utf-8")).hexdigest()[:16]
     # Association keys on the RAW upstream request id: the proxy stores the
     # response header value verbatim, so hashing here would break the match.
@@ -547,7 +543,7 @@ def _parse_codex_line_with_state(
     # Codex rollouts carry an explicit response id; synthesized offsets/totals do not.
     explicit_id = obj.get("id") or payload.get("id")
     raw_id = explicit_id or (
-        f"{path.name}:tot:{cur_total}" if cur_total >= 0 else f"{path.name}:{offset_hint}"
+        f"{path.name}:tot:{cur_total}" if cur_total >= 0 else f"{path.name}:{content_fingerprint(line)}"
     )
     event_id = "cx-" + hashlib.sha256(str(raw_id).encode("utf-8")).hexdigest()[:16]
     request_id = str(explicit_id) if explicit_id else None
@@ -631,7 +627,7 @@ def _parse_antigravity_line(
     if isinstance(step_idx, int) and not isinstance(step_idx, bool):
         raw_id = f"antigravity:{conv_id}:{step_idx}"
     else:
-        raw_id = f"antigravity:{path}:{offset_hint}"
+        raw_id = f"antigravity:{path}:{content_fingerprint(line)}"
     event_id = "agy_" + hashlib.sha256(raw_id.encode("utf-8")).hexdigest()[:24]
     usage = TokenUsageBreakdown(
         input_tokens=in_tok,
