@@ -8,12 +8,14 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 from ..core.history_chart import PLOT_HEIGHT, RANGE_DELTAS, RANGE_KEYS
 from .models import DailyCostBucket, MeteredLedgerEvent, TokenUsageBreakdown
 from .presentation import format_money, format_tokens
+from .reconciler import CN_BILLING_TZ
+from .token_stats import normalize_breakdown
 
 METERED_METRIC_KEYS = ("cost", "tokens", "cache_rate")
 METERED_METRIC_LABELS = {
@@ -221,7 +223,7 @@ def build_metered_chart(
         )
 
     if metric_key == "tokens":
-        max_tok = max((s["usage"].total_tokens for s in slots), default=0)
+        max_tok = max((normalize_breakdown(s["usage"]).total_tokens for s in slots), default=0)
         top_tok = _nice_int_ceiling(max_tok)
         y_ticks = (
             ("0", height),
@@ -231,15 +233,15 @@ def build_metered_chart(
         token_bars: list[TokenStackBarGeometry] = []
         for i, s in enumerate(slots):
             u: TokenUsageBreakdown = s["usage"]
+            dim = normalize_breakdown(u)
             cx = i * step + step * 0.5
             x = cx - bar_w * 0.5
-            total = u.total_tokens
-            # Separate pure output from reasoning inside output when reasoning <= output
-            reasoning = min(u.reasoning_tokens, u.output_tokens)
-            pure_output = max(0, u.output_tokens - reasoning)
+            total = dim.total_tokens
+            reasoning = dim.reasoning_tokens
+            pure_output = dim.pure_output_tokens
             layers = (
-                ("input", u.input_tokens + u.cache_write_tokens),
-                ("cache_read", u.cache_read_tokens),
+                ("input", dim.input_tokens + dim.cache_write_tokens),
+                ("cache_read", dim.cache_read_tokens),
                 ("output", pure_output),
                 ("reasoning", reasoning),
             )
@@ -253,7 +255,7 @@ def build_metered_chart(
                 segs.append((layer_key, cursor_y, seg_h))
             token_tips = (
                 f"{s['label']} · {format_tokens(total)}",
-                f"输入 {format_tokens(u.input_tokens)} · 缓存 {format_tokens(u.cache_read_tokens)}",
+                f"输入 {format_tokens(dim.input_tokens)} · 缓存 {format_tokens(dim.cache_read_tokens)}",
                 f"输出 {format_tokens(pure_output)} · 推理 {format_tokens(reasoning)}",
             )
             token_bars.append(
@@ -357,6 +359,8 @@ def _build_daily_slots(
     cost_currency: str | None = None,
 ) -> list[dict]:
     today = local_now.date()
+    cn_today = local_now.astimezone(CN_BILLING_TZ).date()
+    latest_bucket_date: date | None = None
     cost_map: dict[str, Decimal] = defaultdict(lambda: ZERO)
     usage_map: dict[str, TokenUsageBreakdown] = defaultdict(TokenUsageBreakdown)
     status_map: dict[str, set[str]] = defaultdict(set)
@@ -365,14 +369,24 @@ def _build_daily_slots(
     for b in buckets:
         if currency is not None and b.currency != currency:
             continue
+        try:
+            b_date = date.fromisoformat(b.date)
+        except ValueError:
+            b_date = None
+        if b_date is not None and (latest_bucket_date is None or b_date > latest_bucket_date):
+            latest_bucket_date = b_date
         if scoped_cost_currency is None or b.currency == scoped_cost_currency:
             cost_map[b.date] += b.primary_cost
         usage_map[b.date] = usage_map[b.date] + b.usage
         status_map[b.date].add(b.status)
 
+    end_date = today
+    if latest_bucket_date is not None:
+        end_date = min(max(today, latest_bucket_date), max(today, cn_today))
+
     slots: list[dict] = []
     for offset in range(days - 1, -1, -1):
-        d = today - timedelta(days=offset)
+        d = end_date - timedelta(days=offset)
         d_str = d.isoformat()
         statuses = status_map[d_str]
         if "official" in statuses and "estimated" in statuses or "reconciled" in statuses:

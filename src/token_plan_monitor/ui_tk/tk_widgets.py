@@ -246,6 +246,7 @@ class RoundedPanel(tk.Frame):
         self._content_pad_y = (outer_top, outer_bot)
         self.content.pack(fill="both", expand=True, padx=outer_x, pady=(outer_top, outer_bot))
         self.bind("<Configure>", self._schedule_redraw)
+        self.bind("<Map>", self._schedule_redraw)
         self.bind("<Destroy>", self._on_destroy)
 
     def _cancel_redraw(self) -> None:

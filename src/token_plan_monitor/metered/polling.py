@@ -161,12 +161,13 @@ def poll_due_accounts(mon: Any) -> None:
 def _poll_accounts_parallel(mon: Any, accounts: list[MeteredAccountConfig]) -> None:
     errors: list[Exception] = []
     threads: list[threading.Thread] = []
+    timed_out = threading.Event()
     for acct in accounts:
         if mon._stop.is_set():
             break
         thread = threading.Thread(
             target=_poll_account_thread,
-            args=(mon, acct, errors),
+            args=(mon, acct, errors, timed_out),
             name=f"metered-poll-{acct.account_id}",
             daemon=True,
         )
@@ -174,6 +175,8 @@ def _poll_accounts_parallel(mon: Any, accounts: list[MeteredAccountConfig]) -> N
         thread.start()
 
     fully_joined = _join_poll_threads(mon, threads)
+    if not fully_joined:
+        timed_out.set()
     if mon._stop.is_set():
         return
     if not fully_joined:
@@ -203,12 +206,15 @@ def _poll_accounts_parallel(mon: Any, accounts: list[MeteredAccountConfig]) -> N
 
 
 def _poll_account_thread(
-    mon: Any, acct: MeteredAccountConfig, errors: list[Exception]
+    mon: Any,
+    acct: MeteredAccountConfig,
+    errors: list[Exception],
+    timed_out: threading.Event | None = None,
 ) -> None:
     if mon._stop.is_set():
         return
     try:
-        _poll_account_work(mon, acct)
+        _poll_account_work(mon, acct, timed_out=timed_out)
     except Exception as exc:  # surfaced by _poll_accounts_parallel after joining
         errors.append(exc)
 
@@ -240,7 +246,12 @@ def poll_one_account(mon: Any, acct: MeteredAccountConfig) -> None:
     mon._emit_alerts(alerts)
 
 
-def _poll_account_work(mon: Any, acct: MeteredAccountConfig) -> None:
+def _poll_account_work(
+    mon: Any,
+    acct: MeteredAccountConfig,
+    *,
+    timed_out: threading.Event | None = None,
+) -> None:
     """Per-account fetch and bookkeeping without the rebuild/publish tail.
 
     Only per-account keys plus shared dicts guarded by ``mon._lock`` are touched,
@@ -352,8 +363,16 @@ def _poll_account_work(mon: Any, acct: MeteredAccountConfig) -> None:
             except Exception:
                 logger.exception("Failed saving official bills cache for %s", acct.account_id)
     finally:
+        wake = False
         with mon._lock:
             mon._refreshing_accounts.discard(acct.account_id)
+            if timed_out is not None and timed_out.is_set():
+                mon._mutation_gen += 1
+                mon._dirty_reconcile = True
+                mon._dirty_deadline = time.monotonic()
+                wake = True
+        if wake:
+            mon._wake.set()
 
 
 def poll_local_logs(mon: Any) -> None:

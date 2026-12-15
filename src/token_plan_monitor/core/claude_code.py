@@ -185,27 +185,35 @@ def metered_proxy_anthropic_url(port: int, account_id: str) -> str:
     return f"http://127.0.0.1:{port}/p/{clean}/anthropic"
 
 
+def parse_validated_base_url(raw: str) -> tuple[str, SplitResult]:
+    """Validate and split an HTTPS (or localhost HTTP) Base URL."""
+    trimmed = (raw or "").strip().rstrip("/")
+    if not trimmed:
+        raise ConfigurationError("Base URL 不能为空")
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in trimmed):
+        raise ConfigurationError("Base URL 不能包含空格或控制字符")
+    try:
+        parsed = urlsplit(trimmed)
+        _ = parsed.port
+    except ValueError as exc:
+        raise ConfigurationError("Base URL 格式或端口无效") from exc
+    transport_error = url_transport_error(parsed)
+    if transport_error is not None:
+        raise ConfigurationError(transport_error)
+    if parsed.query or parsed.fragment or "?" in trimmed or "#" in trimmed:
+        raise ConfigurationError("Base URL 不能包含查询参数或锚点")
+    if not parsed.hostname:
+        raise ConfigurationError("Base URL 缺少主机名")
+    return trimmed, parsed
+
+
 def normalize_base_url(raw: str, provider: str = "bailian") -> tuple[str, str | None]:
     """Return (anthropic base URL, value it was rewritten from).
 
     Claude Code speaks Anthropic Messages only, so an OpenAI compatible-mode URL
     has to be rewritten rather than written out broken.
     """
-    trimmed = (raw or "").strip().rstrip("/")
-    if not trimmed:
-        raise ConfigurationError("Base URL 不能为空")
-    try:
-        parsed = urlsplit(trimmed)
-    except ValueError as exc:
-        raise ConfigurationError("Base URL 格式无效") from exc
-
-    transport_error = url_transport_error(parsed)
-    if transport_error is not None:
-        raise ConfigurationError(transport_error)
-    if parsed.query or parsed.fragment or "?" in trimmed or "#" in trimmed:
-        raise ConfigurationError("Base URL 不能包含查询参数或锚点")
-    if not parsed.netloc:
-        raise ConfigurationError("Base URL 缺少主机名")
+    trimmed, parsed = parse_validated_base_url(raw)
     recognized = provider_for_base_url(trimmed)
     if recognized is not None and recognized != provider:
         raise ConfigurationError("Base URL 与所选服务商不匹配")
@@ -420,7 +428,14 @@ def parse_settings_document(text: str, *, stripped: bool = False) -> dict[str, A
 def resolve_settings_path(environ: Mapping[str, str], home: Path) -> Path:
     """Claude Code honours CLAUDE_CONFIG_DIR for its settings location."""
     config_dir = (environ.get("CLAUDE_CONFIG_DIR") or "").strip()
-    base = Path(config_dir) if config_dir else home / ".claude"
+    if not config_dir:
+        base = home / ".claude"
+    elif config_dir == "~":
+        base = home
+    elif config_dir.startswith(("~/", "~\\")):
+        base = home / config_dir[2:]
+    else:
+        base = Path(config_dir)
     return base / "settings.json"
 
 

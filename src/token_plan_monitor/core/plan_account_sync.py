@@ -36,6 +36,7 @@ from .plan_monitor_helper import (
     load_source_history,
     resolve_requested_target,
 )
+from .plan_partial_helper import filter_regressive_snapshots
 from .plan_profiles import (
     OVERVIEW_MODES,
     PlanAccountConfig,
@@ -47,6 +48,7 @@ from .settings_saver import DebouncedSettingsSaver as DebouncedSettingsSaver
 from .storage import Storage
 
 logger = logging.getLogger(__name__)
+_UNKNOWN_PRIOR = object()
 
 
 def transient_retry_delay(consecutive_failures: int, retry_after: float | None) -> float:
@@ -122,7 +124,7 @@ def prepare_saved_accounts(
             next_active = ""
             new_settings = replace(new_settings, active_target_id="")
 
-    prior_creds: dict[tuple[str, str], tuple[str, Credentials | None]] = {}
+    prior_creds: dict[tuple[str, str], tuple[str, Any]] = {}
     for acct_id, updated_creds in updates.items():
         acct = new_by_id.get(acct_id)
         if acct is not None and updated_creds is not None and not is_keyless_auth_mode(get_provider(acct.provider).auth_mode):
@@ -136,21 +138,23 @@ def prepare_saved_accounts(
                         storage.load_credentials(prev_provider, account_id=acct_id),
                     )
                 except Exception:
-                    prior_creds[(acct_id, acct.provider)] = (prev_provider, None)
+                    prior_creds[(acct_id, acct.provider)] = (prev_provider, _UNKNOWN_PRIOR)
 
     wrote_scoped: list[tuple[str, str]] = []
     try:
         for acct_id, updated_creds in updates.items():
             acct = new_by_id.get(acct_id)
             if acct is not None and updated_creds is not None:
-                storage.save_credentials(updated_creds, acct.provider, account_id=acct_id)
                 if not is_keyless_auth_mode(get_provider(acct.provider).auth_mode):
                     wrote_scoped.append((acct_id, acct.provider))
+                storage.save_credentials(updated_creds, acct.provider, account_id=acct_id)
         storage.save_settings(new_settings)
     except Exception:
         for acct_id, provider in wrote_scoped:
-            prev_provider, prev_cred = prior_creds.get((acct_id, provider), (provider, None))
+            prev_provider, prev_cred = prior_creds.get((acct_id, provider), (provider, _UNKNOWN_PRIOR))
             try:
+                if prev_cred is _UNKNOWN_PRIOR:
+                    continue
                 if prev_cred is not None:
                     storage.save_credentials(prev_cred, prev_provider, account_id=acct_id)
                     if prev_provider != provider and acct_id == default_account_id(provider):
@@ -328,9 +332,18 @@ def apply_slot_outcomes(
         slot.attempt_id += 1
         slot.last_attempt_at = now_dt
         if snapshots is not None:
-            slot.consecutive_transient_failures = 0
-            slot.consecutive_auth_failures = 0
-            slot.history = history_rows
+            prev_by_plan = dict(job.previous_by_plan)
+            for item in slot.items:
+                if item.snapshot is not None:
+                    existing = prev_by_plan.get(item.snapshot.plan_type)
+                    if existing is None or item.snapshot.queried_at > existing.queried_at:
+                        prev_by_plan[item.snapshot.plan_type] = item.snapshot
+            snapshots, error = filter_regressive_snapshots(
+                snapshots, prev_by_plan, error=error
+            )
+        if snapshots is not None:
+            effective_history = slot.history if history_rows is None else history_rows
+            slot.history = effective_history
             slot.items = build_success_items(
                 slot,
                 snapshots,
@@ -340,11 +353,12 @@ def apply_slot_outcomes(
                 cache_warning=cache_warning,
                 alert_threshold=settings.alert.threshold_percent,
                 trends_by_plan=trends_by_plan,
-                history_rows=history_rows,
+                history_rows=effective_history,
+                partial_error=error,
             )
             events.extend(
                 evaluate_plan_alerts(
-                    job.previous_by_plan,
+                    prev_by_plan,
                     snapshots,
                     settings.alert,
                     job.source,
@@ -355,7 +369,17 @@ def apply_slot_outcomes(
                     trends_by_plan=trends_by_plan,
                 )
             )
-            slot.next_run = now_mono + settings.refresh_minutes * 60
+            if error is not None and isinstance(error, (TransientProviderError, NetworkError)):
+                slot.consecutive_auth_failures = 0
+                slot.consecutive_transient_failures += 1
+                slot.next_run = now_mono + min(
+                    settings.refresh_minutes * 60,
+                    transient_retry_delay(slot.consecutive_transient_failures, error.retry_after),
+                )
+            else:
+                slot.consecutive_transient_failures = 0
+                slot.consecutive_auth_failures = 0
+                slot.next_run = now_mono + settings.refresh_minutes * 60
         else:
             assert error is not None
             slot.items = build_failure_items(

@@ -385,7 +385,7 @@ class AgentIslandController(UiController, AgentIslandRowsMixin, AgentIslandSnapM
             return
         self._animate_island_frame(target, animate=animate)
 
-    def render_agent_island(self, *, animate: bool = True, redock: bool = False):
+    def render_agent_island(self, *, animate: bool = True, redock: bool = False, reposition: bool = False):
         if not hasattr(self._ui, "agent_island") or self._ui.agent_island is None:
             return
         sessions = self._island_sessions()
@@ -418,6 +418,7 @@ class AgentIslandController(UiController, AgentIslandRowsMixin, AgentIslandSnapM
             bool(self._ui._island_expanded),
             bool(self._ui.agent_preferences.island_show_idle),
             getattr(self._ui, "theme_mode", None),
+            M.prefers_reduced_motion(),
             round(width, 1),
             round(height, 1),
             sessions_sig,
@@ -430,6 +431,8 @@ class AgentIslandController(UiController, AgentIslandRowsMixin, AgentIslandSnapM
         sess_start = getattr(rt, "session_started_at", None) if rt is not None else None
         is_tok_live = bool(summary.is_live or summary.recent_delta > 0)
         if not redock and getattr(self._ui, "_island_render_sig", None) == sig:
+            if reposition and was_visible:
+                self._position_agent_island(width, height, animate=animate, redock=redock)
             self.refresh_agent_island_clock()
             return
         only_tokens_changed = (

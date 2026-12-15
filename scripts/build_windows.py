@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ctypes
 import hashlib
+import importlib.metadata
 import os
 import re
 import shutil
@@ -178,6 +179,8 @@ def build_application(version: str | None = None) -> Path:
         "--exclude-module", "tests.macos_preview",
         "--exclude-module", "pygments",
         "--exclude-module", "pluggy",
+        "--exclude-module", "iniconfig",
+        "--exclude-module", "colorama",
         "--exclude-module", "pytest",
         "--exclude-module", "setuptools",
         "--exclude-module", "pkg_resources",
@@ -391,8 +394,9 @@ def probe_tray_launch(work_app: Path) -> None:
             remove_tree(work_app / name)
     exe = work_app / f"{APP_NAME}.exe"
     probe_env, probe_home = _isolated_probe_env(work_app)
-    process = subprocess.Popen([str(exe)], cwd=work_app, env=probe_env)
+    process: subprocess.Popen[bytes] | None = None
     try:
+        process = subprocess.Popen([str(exe)], cwd=work_app, env=probe_env)
         deadline = time.monotonic() + 12
         while time.monotonic() < deadline:
             time.sleep(1)
@@ -411,14 +415,16 @@ def probe_tray_launch(work_app: Path) -> None:
             raise RuntimeError(f"Traceback in tray log:\n{log_text}")
         print("Tray launch probe: process alive for 12s, log clean")
     finally:
-        subprocess.run(
-            ["taskkill", "/PID", str(process.pid), "/T", "/F"],
-            check=False, capture_output=True,
-        )
-        deadline = time.monotonic() + 5
-        while process.poll() is None and time.monotonic() < deadline:
-            time.sleep(0.2)
-        remove_tree(probe_home)
+        if process is not None:
+            subprocess.run(
+                ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                check=False, capture_output=True,
+            )
+            deadline = time.monotonic() + 5
+            while process.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.2)
+        if probe_home.exists():
+            remove_tree(probe_home)
 
 
 def package(work_app: Path, version: str) -> tuple[Path, Path]:
@@ -485,11 +491,36 @@ def package(work_app: Path, version: str) -> tuple[Path, Path]:
     return zip_path, checksum_path
 
 
+def verify_installed_pins(requirements_path: Path | None = None) -> None:
+    """Verify installed package versions match requirements-windows-build.txt."""
+    lockfile = requirements_path or (ROOT / "requirements-windows-build.txt")
+    mismatches: list[str] = []
+    for line in lockfile.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "==" not in line:
+            continue
+        package, expected = (part.strip() for part in line.split("==", 1))
+        try:
+            actual = importlib.metadata.version(package)
+        except importlib.metadata.PackageNotFoundError:
+            mismatches.append(f"{package}=={expected} (not installed)")
+            continue
+        if actual != expected:
+            mismatches.append(f"{package}=={expected} (installed {actual})")
+    if mismatches:
+        raise RuntimeError(
+            "Installed packages do not match requirements-windows-build.txt: "
+            + ", ".join(mismatches)
+        )
+    print(f"Verified installed pins against {lockfile.name}")
+
+
 def main() -> None:
     if sys.platform != "win32":
         raise SystemExit("Build the Windows package on Windows")
     if sys.version_info[:2] != (3, 13):
         raise SystemExit("Python 3.13 is required for the pinned runtime")
+    verify_installed_pins()
     _check_instance_mutex_free(ROOT / "dist" / APP_NAME / "data")
     from token_plan_monitor import __version__
 

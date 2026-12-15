@@ -29,11 +29,7 @@ setup(
         "iconfile": "build/assets/app.icns",
         "resources": ["LICENSE", "THIRD_PARTY_NOTICES.md", "licenses"],
         "packages": [
-            "token_plan_monitor.core",
-            "token_plan_monitor.providers",
-            "token_plan_monitor.agent",
-            "token_plan_monitor.metered",
-            "token_plan_monitor.macos",
+            "token_plan_monitor",
             "PIL",
             "requests",
             "certifi",
@@ -55,7 +51,7 @@ setup(
         # backends via importlib.metadata (its dist-info ships independently).
         # "test" is the stdlib test package -- 374 dead entries in the zip.
         # The Windows Tk shell lives in token_plan_monitor.ui_tk and is
-        # excluded cleanly since only the 5 non-Tk subpackages are listed above.
+        # excluded cleanly via "excludes" below.
         "excludes": ["token_plan_monitor.ui_tk", "tkinter", "_tkinter", "pystray", "winreg", "pytest",
                      "tests", "tests.macos_preview", "pygments", "pluggy", "iniconfig",
                      "setuptools", "pkg_resources", "_distutils_hack", "test"],

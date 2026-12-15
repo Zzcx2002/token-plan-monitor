@@ -480,6 +480,8 @@ def save_plan_account_settings(shell) -> None:
     shell.account_drafts.clear()
     shell._plan_selected_id = acct.account_id
     shell._plan_creating_new = False
+    refreshed = shell.storage.load_settings()
+    shell._settings_current = refreshed
     if creds is not None:
         shell.existing = creds
         cached_cred_set(shell, ("plan_creds", acct.provider, acct.account_id), creds)
@@ -492,7 +494,7 @@ def save_plan_account_settings(shell) -> None:
     if acct.enabled:
         shell._account_query = receipt
         shell._account_query_id = acct.account_id
-        refresh_plan_account_popup(shell, current=current, accounts=updated_accounts)
+        refresh_plan_account_popup(shell, current=refreshed, accounts=updated_accounts)
         shell.set_account_editable(False)
         shell.show_form_message("已保存，正在查询套餐余量…", "neutral")
     else:
@@ -537,7 +539,9 @@ def delete_plan_account_action(shell) -> None:
     cached_cred_invalidate(shell, key=("plan_creds", target.provider, None))
     shell.account_drafts.clear()
     shell._plan_selected_id = None
-    shell._build_account_page(None, shell.storage.load_settings())
+    refreshed = shell.storage.load_settings()
+    shell._settings_current = refreshed
+    shell._build_account_page(None, refreshed)
     shell.show_settings_page("account")
     shell.show_form_message("已删除套餐账号", "ok")
 

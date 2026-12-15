@@ -463,6 +463,8 @@ class SettingsWindowController(UiController):
             self._ui.claude_advanced_expanded = True
             self._ui._layout_claude_advanced()
             self.update_settings_key_order()
+        if key not in self._ui.field_wells or key not in self._ui.fields:
+            return
         self.reveal_setting(self._ui.field_wells[key])
         self._ui.settings.makeFirstResponder_(self._ui.fields[key])
         self.refresh_field_focus()

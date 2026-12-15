@@ -6,10 +6,7 @@ from datetime import UTC, datetime
 from tkinter import ttk
 from typing import Any
 
-from ..core.appearance import (
-    OUTER_PADDING,
-    RING_DETAIL_MAX_HEIGHT,
-)
+from ..core.appearance import OUTER_PADDING, RING_DETAIL_MAX_HEIGHT
 from ..core.models import MonitorViewState, is_keyless_auth_mode
 from ..core.plan_presentation import (
     latest_plan_updated_text,
@@ -17,16 +14,12 @@ from ..core.plan_presentation import (
     plan_display_title,
     resolved_plan_status,
 )
-from ..core.presentation import (
-    QuotaReading,
-    display_remaining,
-)
+from ..core.presentation import QuotaReading, display_remaining
 from ..providers import get_provider
 from . import motion as motion_tk
 from .controller_base import UiController
 from .metered_views import SegmentedPill
 from .popup_agents import _stop_popup_agent_timers, create_agent_panel, render_popup_agents
-from .popup_dpi import apply_popup_dpi_change
 from .popup_metered import render_popup_metered_inner
 from .popup_plans import clear_all_plans_overview, render_all_plans_overview, render_plan_switcher
 from .popup_quota import create_quota_cards, layout_ring_grid, render_quota_window
@@ -82,7 +75,7 @@ class PopupController(UiController):
             self._ui.font_family,
             self._hide_main_window,
             on_display_change=lambda: self._ui._events.put(("display_change", None)),
-            on_dpi_change=lambda dpi: apply_popup_dpi_change(self._ui, dpi),
+            on_dpi_change=lambda dpi: self._ui._events.put(("dpi_change", dpi)),
         )
         self._ui._active_view = "overview"
         self._ui._overview_saved_size: tuple[int, int] | None = None
@@ -346,6 +339,7 @@ class PopupController(UiController):
                     self._ensure_popup_positioned()
                     self._ui.popup.deiconify()
                     self._ui.popup.update_idletasks()
+                    self._ui._clamp_toplevel_to_work_area(self._ui.popup)
                     apply_window_effects(self._ui.popup, self._ui.colors["surface"], glass=False)
                     self._ui.popup._chrome.sync_region(redraw=False)
                     self._ui.popup.lift()
@@ -355,6 +349,7 @@ class PopupController(UiController):
                 elif activate:
                     if self._ui.popup.state() == "iconic":
                         self._ui.popup.deiconify()
+                        self._ui._clamp_toplevel_to_work_area(self._ui.popup)
                     self._ui.popup.lift()
                     self._ui.popup.focus_force()
         except Exception:

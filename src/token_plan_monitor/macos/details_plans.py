@@ -124,11 +124,13 @@ def render_all_plans_document(
     prev_rings: dict | None = None,
     new_rings: dict | None = None,
     animate_rings: bool = False,
+    visible: bool | None = None,
 ) -> float:
     """Stack one Bento card section per monitored plan target."""
     now = now or datetime.now(UTC)
     prev_rings = prev_rings or {}
     new_rings = new_rings if new_rings is not None else {}
+    is_visible = bool(ctrl.details.isVisible() if visible is None else visible)
     card_w = max(1, content_width - T.PAGE_INSET)
     active_state = multi_state.active_state
     active_id = active_state.target_id if active_state is not None else multi_state.active_target_id
@@ -157,7 +159,7 @@ def render_all_plans_document(
         pill_x = max(x + 90.0, focus_x - pill_w - 6.0)
         pill.setFrame_(rect(pill_x, y, pill_w, 20))
         content.addSubview_(pill)
-        pill.set_pulsing(status_role == "info" and ctrl.details.isVisible())
+        pill.set_pulsing(status_role == "info" and is_visible)
         if not hasattr(ctrl, "_details_document_pills"):
             ctrl._details_document_pills = []
         ctrl._details_document_pills.append(pill)

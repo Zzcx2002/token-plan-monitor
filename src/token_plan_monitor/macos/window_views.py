@@ -14,6 +14,7 @@ from ..core.paths import data_directory, log_directory
 from ..metered.log_reader import LOCAL_LOG_ACCOUNT_IDS
 from .controls import CardRefreshButton, FlippedView, _rect
 from .layout import resize_card_frame
+from .metered_views import CopyPillButton
 
 
 class AppearanceEffectView(A.NSVisualEffectView):
@@ -87,19 +88,46 @@ def persist_window_geometry(storage, window, mapping: tuple[tuple[str, object], 
             return
 
 
+def _invalidate_copy_btn_timer(btn) -> None:
+    timer = getattr(btn, "_timer", None) if btn is not None else None
+    if timer is not None:
+        timer.invalidate()
+        btn._timer = None
+
+
 def cleanup_macos_windows_and_observers(ui) -> None:
     """Remove notification observers, clear delegates/owner cycles, and hide windows."""
     if hasattr(ui, "stop_token_stats_animations"):
         ui.stop_token_stats_animations()
     ts_ctrl = getattr(ui, "token_stats_ctrl", None)
     if ts_ctrl is not None:
-        copy_btn = getattr(ts_ctrl, "_copy_btn", None)
-        if copy_btn is not None and getattr(copy_btn, "_timer", None) is not None:
-            copy_btn._timer.invalidate()
-            copy_btn._timer = None
+        _invalidate_copy_btn_timer(getattr(ts_ctrl, "_copy_btn", None))
         target = getattr(ts_ctrl, "_target", None)
         if target is not None and hasattr(target, "_ctrl"):
             target._ctrl = None
+    for attr in ("metered_copy_proxy_btn", "metered_copy_token_btn", "agent_copy_hook_btn"):
+        _invalidate_copy_btn_timer(getattr(ui, attr, None))
+    details_scroll = getattr(ui, "details_scroll", None)
+    doc_view = details_scroll.documentView() if details_scroll is not None and hasattr(details_scroll, "documentView") else None
+    if doc_view is not None and hasattr(doc_view, "subviews"):
+        stack = list(doc_view.subviews())
+        while stack:
+            sub = stack.pop()
+            if isinstance(sub, CopyPillButton) or getattr(sub, "_timer", None) is not None:
+                _invalidate_copy_btn_timer(sub)
+            if hasattr(sub, "subviews"):
+                stack.extend(sub.subviews())
+    theme_target = getattr(ui, "_details_theme_target", None)
+    if theme_target is not None and hasattr(theme_target, "_ctrl"):
+        theme_target._ctrl = None
+    for target in getattr(ui, "_metered_price_delete_targets", ()) or ():
+        if hasattr(target, "_callback"):
+            target._callback = None
+    if hasattr(ui, "_metered_price_delete_targets"):
+        ui._metered_price_delete_targets.clear()
+    app = getattr(ui, "app", None)
+    if app is not None and hasattr(app, "setDelegate_"):
+        app.setDelegate_(None)
     F.NSNotificationCenter.defaultCenter().removeObserver_(ui.actions)
     A.NSWorkspace.sharedWorkspace().notificationCenter().removeObserver_(ui.actions)
     A.NSDistributedNotificationCenter.defaultCenter().removeObserver_(ui.actions)
@@ -393,8 +421,9 @@ class CardView(FlippedView):
             if native_screen is not None:
                 visible = native_screen.visibleFrame()
                 screen = (visible.origin.x, visible.origin.y, visible.size.width, visible.size.height)
+            min_h = self.owner.card_min_height + (26 if getattr(self.owner, "_card_show_agents", False) else 0)
             frame = resize_card_frame(self.initial_frame, dx, dy, self.resize_edges, screen,
-                                      min_height=self.owner.card_min_height)
+                                      min_height=min_h)
             self.window().setFrame_display_(_rect(*frame), True)
         else:
             self.window().setFrameOrigin_(F.NSMakePoint(self.origin.x + dx, self.origin.y + dy))

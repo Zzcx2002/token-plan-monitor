@@ -407,21 +407,25 @@ def _carry_forward_vanished(
             ):
                 continue
         if prev.source in ("hook", "state_file") and not prev.is_subagent:
-            prev_root = prev.session_key.split(":", 2)[-1]
-            if prev_root and prev_root != "default" and (
-                (prev.agent_id, prev_root) in merged_subagent_ids
-                or (
-                    len(prev_root) >= 8
-                    and any(
-                        aid == prev.agent_id and id_matches(sid, prev_root)
-                        for aid, sid in merged_subagent_ids
+            prev_root = prev.session_key.rsplit(":", 1)[-1]
+            prev_full = prev.session_key.split(":", 2)[-1]
+            roots = (prev_root,) if prev_full == prev_root else (prev_root, prev_full)
+            if any(
+                r and r != "default" and (
+                    (prev.agent_id, r) in merged_subagent_ids
+                    or (
+                        len(r) >= 8
+                        and any(aid == prev.agent_id and id_matches(sid, r) for aid, sid in merged_subagent_ids)
                     )
                 )
+                for r in roots
             ):
                 continue
         if prev.source == "session_log":
             if not prev.is_subagent:
-                prev_root = prev.session_key.split(":", 2)[-1]
+                prev_root = prev.session_key.rsplit(":", 1)[-1]
+                prev_full = prev.session_key.split(":", 2)[-1]
+                roots = (prev_root,) if prev_full == prev_root else (prev_root, prev_full)
                 if (
                     prev.agent_id in hook_has_default_sid
                     or (prev.agent_id, prev_root) in hook_by_sid
@@ -432,13 +436,15 @@ def _carry_forward_vanished(
                             for h_agent, h_sid in hook_by_sid
                         )
                     )
-                    or (prev.agent_id, prev_root) in merged_subagent_ids
-                    or (
-                        len(prev_root) >= 8
-                        and any(
-                            aid == prev.agent_id and id_matches(sid, prev_root)
-                            for aid, sid in merged_subagent_ids
+                    or any(
+                        r and (
+                            (prev.agent_id, r) in merged_subagent_ids
+                            or (
+                                len(r) >= 8
+                                and any(aid == prev.agent_id and id_matches(sid, r) for aid, sid in merged_subagent_ids)
+                            )
                         )
+                        for r in roots
                     )
                 ):
                     continue

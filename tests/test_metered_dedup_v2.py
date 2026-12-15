@@ -86,7 +86,7 @@ def test_equal_request_id_outside_window_keeps_both():
     proxy = _ev("px-rid", T0, source="local_proxy", request_id="req-shared-2")
     log = _ev(
         "cl-rid",
-        T0 + timedelta(seconds=121),
+        T0 + timedelta(seconds=601),
         request_id="req-shared-2",
     )
     deduped = deduplicate_events([proxy, log])

@@ -6,7 +6,7 @@ import tkinter.font as tkfont
 from dataclasses import replace
 from decimal import Decimal
 from tkinter import ttk
-from typing import Any
+from typing import Any, Literal
 
 from ..core.appearance import POPUP_BAR_HEIGHT
 from ..metered import presentation as metered_pres
@@ -174,6 +174,12 @@ def _breakdown_bar_rows(model_rows: tuple[Any, ...]) -> list[Any]:
     return list(model_rows)
 
 
+def _breakdown_bar_mode(model_rows: tuple[Any, ...]) -> Literal["cost", "tokens"]:
+    if all(float(r.cost or 0) <= 0 for r in model_rows) and any(r.usage.total_tokens > 0 for r in model_rows):
+        return "tokens"
+    return "cost"
+
+
 def _format_model_cost(mrow: Any) -> str:
     target = (
         replace(mrow, has_unpriced=True)
@@ -204,7 +210,7 @@ def _render_account_breakdown(app: Any, acard: RoundedPanel, acct: Any, expanded
     well.pack(fill="x", pady=(app.px(4), 0))
     sbar = StackedBreakdownBar(well.content, app.colors, app.font_family)
     sbar.pack(fill="x", pady=(0, app.px(6)))
-    sbar.set_rows(_breakdown_bar_rows(acct.model_rows))
+    sbar.set_rows(acct.model_rows, value_mode=_breakdown_bar_mode(acct.model_rows))
     row_lbls: list[tuple[ttk.Label, ttk.Label]] = []
     for mrow in acct.model_rows:
         m_row_f = ttk.Frame(well.content, style="Well.TFrame")
@@ -408,7 +414,7 @@ def _update_account_card(
     if bd_refs is not None and acct.model_rows:
         if bd_refs["sbar"] is not None:
             bd_refs["btn"].configure(text=f"▾ 收起模型拆解 ({len(acct.model_rows)})")
-            bd_refs["sbar"].set_rows(_breakdown_bar_rows(acct.model_rows))
+            bd_refs["sbar"].set_rows(acct.model_rows, value_mode=_breakdown_bar_mode(acct.model_rows))
             for (name_lbl, val_lbl), mrow in zip(bd_refs["rows"], acct.model_rows, strict=True):
                 name_lbl.configure(text=mrow.model)
                 val_lbl.configure(text=format_metered_model_row_meta(mrow, precise=True))

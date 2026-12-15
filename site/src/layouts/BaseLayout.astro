@@ -48,6 +48,8 @@ const schema = {
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta id="theme-color-light" name="theme-color" media="(prefers-color-scheme: light)" content="#f5f6f7" />
+    <meta id="theme-color-dark" name="theme-color" media="(prefers-color-scheme: dark)" content="#18191d" />
     <script is:inline>
       (function () {
         try {
@@ -72,8 +74,6 @@ const schema = {
     <link rel="alternate" hreflang="x-default" href={chinese} />
     <link rel="icon" type="image/png" sizes="32x32" href={withBase('favicon-32.png')} />
     <link rel="apple-touch-icon" href={withBase('apple-touch-icon.png')} />
-    <meta id="theme-color-light" name="theme-color" media="(prefers-color-scheme: light)" content="#f5f6f7" />
-    <meta id="theme-color-dark" name="theme-color" media="(prefers-color-scheme: dark)" content="#18191d" />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="Token Plan Monitor" />
     <meta property="og:title" content={content.meta.title} />

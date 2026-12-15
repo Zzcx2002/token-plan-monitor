@@ -1,6 +1,7 @@
 """Shared controller base for composed Windows Tk and macOS AppKit UI controllers."""
 from __future__ import annotations
 
+import inspect
 from typing import Any
 
 
@@ -17,3 +18,14 @@ class UiController:
 
 
 _UiController = UiController
+
+
+def call_scoped_catalog(fn: Any, *args: Any, scope: str) -> Any:
+    """Invoke a model-catalog storage method with ``scope=`` when accepted."""
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return fn(*args)
+    if "scope" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return fn(*args, scope=scope)
+    return fn(*args)

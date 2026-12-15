@@ -36,11 +36,17 @@ jobs:
       - name: Install dependencies
         run: npm ci
         working-directory: site
+      - name: Install Playwright browsers
+        run: npx playwright install --with-deps chromium
+        working-directory: site
       - name: Check content and types
         run: npm run check
         working-directory: site
       - name: Build static site
         run: npm run build
+        working-directory: site
+      - name: Run Playwright tests
+        run: npm test
         working-directory: site
       - name: Configure Pages
         uses: actions/configure-pages@v5

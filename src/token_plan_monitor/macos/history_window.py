@@ -564,6 +564,7 @@ class HistoryWindowController(UiController, HistoryMeteredMixin, HistoryTableMix
                 rows = sources[0]._rows
                 if index < len(rows):
                     selected_at = rows[index].queried_at
+            old_table.setDataSource_(None)
         if focus is None and isinstance(responder, A.NSView):
             focus = responder.identifier()
         y = 12

@@ -18,7 +18,7 @@ from .models import (
     OfficialDailyBill,
     TokenUsageBreakdown,
 )
-from .reconciler import billing_tz_for_provider
+from .reconciler import _normalize_model_for_dedup, billing_tz_for_provider
 
 TOKEN_RANGE_KEYS = ("session", "today", "7d", "30d", "90d")
 TOKEN_RANGE_LABELS: dict[str, str] = {
@@ -241,7 +241,7 @@ class _NormalizedEntry:
 
 
 def _local_tz() -> Any:
-    return datetime.now().astimezone().tzinfo
+    return None
 
 
 def _collect_entries(
@@ -272,20 +272,24 @@ def _collect_entries(
                 needed_bill_tzs.append(btz)
 
     entries: list[_NormalizedEntry] = []
+    proxy_acct_dates: set[tuple[str, str]] = set()
     proxy_triples: set[tuple[str, str, str]] = set()
     log_date_models_by_tz: dict[Any, set[tuple[str, str]]] = {t: set() for t in needed_bill_tzs}
 
     for ev in ev_slice:
         src = classify_event_source(ev)
         mkey = canonical_model_key(ev.model)
+        dedup_key = _normalize_model_for_dedup(ev.model)
         local_dt = ev.timestamp.astimezone(tz)
         local_d = local_dt.date()
         if ev.source == "local_proxy":
             ev_btz = billing_tz_for_provider(ev.provider) or tz
-            proxy_triples.add((ev.timestamp.astimezone(ev_btz).date().isoformat(), ev.account_id, mkey))
+            ev_bdate = ev.timestamp.astimezone(ev_btz).date().isoformat()
+            proxy_acct_dates.add((ev_bdate, ev.account_id))
+            proxy_triples.add((ev_bdate, ev.account_id, dedup_key))
         else:
             for btz in needed_bill_tzs:
-                log_date_models_by_tz[btz].add((ev.timestamp.astimezone(btz).date().isoformat(), mkey))
+                log_date_models_by_tz[btz].add((ev.timestamp.astimezone(btz).date().isoformat(), dedup_key))
         entries.append(
             _NormalizedEntry(
                 model=ev.model,
@@ -302,10 +306,13 @@ def _collect_entries(
         if not isinstance(bill, OfficialDailyBill) or bill.usage.total_tokens <= 0:
             continue
         mkey = canonical_model_key(bill.model)
+        dedup_mkey = _normalize_model_for_dedup(bill.model)
         btz = billing_tz_for_provider(acct_provider.get(bill.account_id, "")) or tz
-        if (bill.date, bill.account_id, mkey) in proxy_triples:
+        if bill.model.strip().lower() == "all" and (bill.date, bill.account_id) in proxy_acct_dates:
             continue
-        if (bill.date, mkey) in log_date_models_by_tz.get(btz, ()):
+        if (bill.date, bill.account_id, dedup_mkey) in proxy_triples:
+            continue
+        if (bill.date, dedup_mkey) in log_date_models_by_tz.get(btz, ()):
             continue
         bill_d = date.fromisoformat(bill.date)
         bill_today_in_tz = now.astimezone(btz).date()
@@ -318,6 +325,8 @@ def _collect_entries(
             0,
             tzinfo=tz,
         )
+        if tz is None:
+            local_noon = local_noon.astimezone()
         if effective_local_d == local_today:
             now_in_tz = now.astimezone(tz)
             if local_noon > now_in_tz:
@@ -429,17 +438,30 @@ def _build_buckets(
 ) -> tuple[TokenActivityBucket, ...]:
     specs: list[tuple[str, datetime, datetime, bool]] = []
     if range_key == "session":
-        end_min = now_local.replace(second=0, microsecond=0)
-        start_min = end_min - timedelta(minutes=29)
+        end_utc = now_local.astimezone(UTC).replace(second=0, microsecond=0)
+        start_utc = end_utc - timedelta(minutes=29)
         for i in range(30):
-            s = start_min + timedelta(minutes=i)
-            e = s + timedelta(minutes=1)
+            s_utc = start_utc + timedelta(minutes=i)
+            s = s_utc.astimezone(tz)
+            e = (s_utc + timedelta(minutes=1)).astimezone(tz)
             specs.append((s.strftime("%H:%M"), s, e, i == 29))
+        start_bound, end_bound = specs[0][1], specs[-1][2]
     elif range_key == "today":
-        day_start = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
+        today_d = now_local.date()
+        if tz is None:
+            start_bound = datetime(today_d.year, today_d.month, today_d.day, 0, 0).astimezone()
+            next_d = today_d + timedelta(days=1)
+            end_bound = datetime(next_d.year, next_d.month, next_d.day, 0, 0).astimezone()
+        else:
+            start_bound = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
+            end_bound = start_bound + timedelta(days=1)
         for h in range(24):
-            s = day_start + timedelta(hours=h)
-            e = s + timedelta(hours=1)
+            if tz is None:
+                s = datetime(today_d.year, today_d.month, today_d.day, h, 0).astimezone()
+                e = s + timedelta(hours=1)
+            else:
+                s = start_bound + timedelta(hours=h)
+                e = s + timedelta(hours=1)
             specs.append((f"{h:02d}:00", s, e, h == now_local.hour))
     else:
         days = {"7d": 7, "30d": 30, "90d": 90}.get(range_key, 7)
@@ -449,12 +471,11 @@ def _build_buckets(
             s = first_day + timedelta(days=i)
             e = s + timedelta(days=1)
             specs.append((s.strftime("%m-%d"), s, e, i == days - 1))
+        start_bound, end_bound = specs[0][1], specs[-1][2]
 
     bucket_totals = [TokenDimensionCounts() for _ in specs]
     bucket_models: list[dict[str, TokenDimensionCounts]] = [{} for _ in specs]
 
-    start_bound = specs[0][1]
-    end_bound = specs[-1][2]
     start_date = start_bound.date()
     for entry in entries:
         if range_key in ("session", "today"):

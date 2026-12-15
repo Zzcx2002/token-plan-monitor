@@ -68,6 +68,10 @@ class AgentIslandSnapMixin:
             panel.setHidesOnDeactivate_(False)
             panel.setIgnoresMouseEvents_(True)
             panel.setLevel_(A.NSFloatingWindowLevel + 1)
+            panel.setCollectionBehavior_(
+                A.NSWindowCollectionBehaviorMoveToActiveSpace
+                | A.NSWindowCollectionBehaviorFullScreenAuxiliary
+            )
             pill = T.SurfaceView.alloc().initWithFrame_(rect(0.0, 0.0, bar_w, bar_h))
             pill.fill = "info-dot"
             pill.corner = "pill"

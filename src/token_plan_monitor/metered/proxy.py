@@ -275,7 +275,7 @@ class MeteredLocalProxy:
                     and self._server is not None
                     and self._thread is not None
                     and self._thread.is_alive()
-                    and self._config.port == bind_port
+                    and self._bound_port == bind_port
                 ):
                     self._config = cfg
                     return self.port
@@ -368,26 +368,40 @@ class MeteredLocalProxy:
                 except Exception:
                     pass
 
-    def _deliver_event(self, event: MeteredLedgerEvent) -> None:
+    def _deliver_event(self, event: MeteredLedgerEvent) -> bool:
         if self._on_event is None:
-            return
+            return True
         try:
             self._on_event(event)
+            return True
         except Exception:
             logger.exception("Failed delivering metered proxy event")
+            return False
 
-    def _deliver_events_batch(self, batch: list[MeteredLedgerEvent]) -> None:
+    def _deliver_events_batch(self, batch: list[MeteredLedgerEvent]) -> bool:
         if not batch:
-            return
+            return True
         if self._on_events_batch is not None:
             try:
                 self._on_events_batch(batch)
-                return
+                return True
             except Exception:
                 logger.exception("Failed delivering metered proxy events batch")
-                return
+                return False
+        all_ok = True
         for ev in batch:
-            self._deliver_event(ev)
+            if not self._deliver_event(ev):
+                all_ok = False
+        return all_ok
+
+    def _has_spooled_files(self) -> bool:
+        spool_dir = self._spool_dir
+        if spool_dir is None:
+            return False
+        return (
+            (spool_dir / SPOOL_ROTATED_FILE_NAME).exists()
+            or (spool_dir / SPOOL_FILE_NAME).exists()
+        )
 
     def _event_writer_loop(
         self,
@@ -407,7 +421,12 @@ class MeteredLocalProxy:
                     batch.append(event_queue.get_nowait())
                 except queue.Empty:
                     break
-            self._deliver_events_batch(batch)
+            if self._deliver_events_batch(batch):
+                if event_queue.empty() and self._has_spooled_files():
+                    self._replay_spooled_events()
+            else:
+                for ev in batch:
+                    self._spool_event(ev)
 
     def _spool_event(self, event: MeteredLedgerEvent) -> None:
         spool_dir = self._spool_dir
@@ -436,6 +455,7 @@ class MeteredLocalProxy:
         spool_dir = self._spool_dir
         if spool_dir is None:
             return
+        replayed_count = 0
         with self._spool_lock:
             pending = [
                 path
@@ -444,44 +464,37 @@ class MeteredLocalProxy:
             ]
             if not pending:
                 return
-            parsed: list[MeteredLedgerEvent] = []
-            try:
-                for path in pending:
-                    with path.open("r", encoding="utf-8", errors="replace") as handle:
-                        for line in handle:
-                            ev = MeteredLedgerEvent.from_line(line.strip())
-                            if ev is not None:
-                                parsed.append(ev)
-            except OSError:
-                logger.warning("Could not replay spooled metered proxy events")
-                return
             # The spool lock stays held across dispatch and unlink so a concurrent
             # spill cannot append lines that this replay would then delete.
             # Replay is crash-safe to repeat: the monitor dedups by (event_id,
             # rank) and every proxy event carries a unique ``px-`` id, so a
             # partial replay can never double-count.
-            with self._lock:
-                writer_active = self._event_thread is not None and self._event_thread.is_alive()
-                event_queue = self._event_queue
-            if writer_active:
-                overflow: list[MeteredLedgerEvent] = []
-                for ev in parsed:
-                    try:
-                        event_queue.put_nowait(ev)
-                    except queue.Full:
-                        overflow.append(ev)
-                if overflow:
-                    self._deliver_events_batch(overflow)
-            else:
-                self._deliver_events_batch(parsed)
             for path in pending:
+                file_events: list[MeteredLedgerEvent] = []
+                try:
+                    with path.open("r", encoding="utf-8", errors="replace") as handle:
+                        for line in handle:
+                            ev = MeteredLedgerEvent.from_line(line.strip())
+                            if ev is not None:
+                                file_events.append(ev)
+                except OSError:
+                    logger.warning("Could not replay spooled metered proxy events")
+                    break
+                all_delivered = True
+                for i in range(0, len(file_events), 64):
+                    if not self._deliver_events_batch(file_events[i : i + 64]):
+                        all_delivered = False
+                        break
+                if not all_delivered:
+                    break
                 try:
                     path.unlink()
                 except OSError:
                     logger.warning("Could not remove replayed metered proxy spool file")
-                    return
-        if parsed:
-            self._inc_diag("replayed_events", len(parsed))
+                    break
+                replayed_count += len(file_events)
+        if replayed_count:
+            self._inc_diag("replayed_events", replayed_count)
 
     def _emit_event(
         self,
@@ -532,4 +545,5 @@ class MeteredLocalProxy:
                     self._inc_diag("dropped_events")
                     logger.warning("Metered proxy event queue full (%d); dropping event", MAX_EVENT_QUEUE_SIZE)
         else:
-            self._deliver_event(event)
+            if not self._deliver_events_batch([event]):
+                self._spool_event(event)

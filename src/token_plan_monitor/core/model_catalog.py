@@ -264,6 +264,8 @@ def _fetch_model_ids_at_url(
                     payload = response.json()
                 except ValueError as exc:
                     raise ModelCatalogError("模型列表响应不是有效 JSON") from exc
+        except UnicodeEncodeError as exc:
+            raise ModelCatalogError("推理 API Key 包含非 ASCII 字符，请检查后重试") from exc
         except requests.RequestException as exc:
             raise ModelCatalogError("无法连接模型列表接口") from exc
     finally:

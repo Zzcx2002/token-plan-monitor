@@ -33,12 +33,14 @@ from .widgets import (
     ModelPopup,
     _stretch,
     button,
+    disambiguate_titles,
     disclosure_image,
     end_group,
     form_row,
     group_title,
     popup_row,
     rect,
+    set_popup_titles,
     stretch_label,
     text_label,
 )
@@ -211,11 +213,12 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
         self._ui._claude_proxy_account_ids = [a.config.account_id for a in real_accounts]
         if popup is not None:
             if visible and len(real_accounts) > 1:
-                popup.removeAllItems()
-                for acct in real_accounts:
-                    popup.addItemWithTitle_(f"{acct.config.label} ({acct.config.provider})")
+                titles = disambiguate_titles(
+                    [f"{acct.config.label} ({acct.config.provider})" for acct in real_accounts],
+                    [acct.config.account_id for acct in real_accounts],
+                )
                 default_idx = next((i for i, a in enumerate(real_accounts) if a.config.enabled), 0)
-                popup.selectItemAtIndex_(default_idx)
+                set_popup_titles(popup, titles, default_idx)
                 popup.setHidden_(False)
             else:
                 popup.setHidden_(True)
@@ -367,6 +370,7 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
         body.addSubview_(switcher)
         self._ui.hookup_target_segments = switcher
         if target == "codex":
+            self._ui.model_popup = self._ui.auto_popup = self._ui.subagent_popup = self._ui.model_status_label = None
             codex_prov = provider if get_provider(provider).supports_codex_hookup else (
                 getattr(self._ui, "codex_provider", "") or "volcengine"
             )

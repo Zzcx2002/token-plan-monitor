@@ -6,6 +6,7 @@ import logging
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from functools import partial
 from typing import Any
 
@@ -230,14 +231,18 @@ def run_monitor_poll_loop(
         due_jobs: list[PollJob] = []
         with monitor._lock:
             active_keys = {
-                account_client_key(slot.account, slot.credentials)
+                account_client_key(slot.account, slot.credentials, slot.slot_revision)
                 for slot in monitor._slots.values()
                 if slot.configured
             }
             to_close.extend(monitor._retire_clients_locked(active_keys))
             to_close.extend(monitor._pop_drainable_retired_clients_locked())
             due_jobs = collect_due_jobs(
-                monitor._slots, monitor._clients, monitor._settings, time.monotonic()
+                monitor._slots,
+                monitor._clients,
+                monitor._settings,
+                time.monotonic(),
+                in_flight_keys={job.client_key for job in pending_futures.values()},
             )
             if due_jobs:
                 monitor._sync_states_locked()
@@ -267,7 +272,9 @@ def run_monitor_poll_loop(
                         slot = monitor._slots.get(job.account.account_id)
                         if slot is not None and slot.slot_revision == job.slot_revision:
                             slot.in_flight = False
+                            slot.items = [replace(item, is_refreshing=False) for item in slot.items]
                     monitor._sync_states_locked()
+                monitor._publish()
 
         if stop_ev.is_set():
             return

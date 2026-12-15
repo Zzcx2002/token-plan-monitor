@@ -30,4 +30,4 @@ Edit `src/data/release.json`, then run `npm run verify:release`. Download button
 
 Localized copy lives in `src/content/zh.ts` and `src/content/en.ts`, both checked against the same `LandingContent` type. Keep the Chinese-only app UI disclosure and sample-data captions accurate.
 
-Run `node scripts/make-icons-and-og.mjs` after changing the brand icon or OG copy. The site has no analytics or external fonts, and uses minimal vanilla JavaScript only to dismiss the mobile navigation menu.
+Run `node scripts/make-icons-and-og.mjs` after changing the brand icon or OG copy. The site has no analytics or external fonts, and uses lightweight vanilla JavaScript only for the Hero showcase tabs, provider category filter, theme switcher, and mobile navigation menu dismissal.

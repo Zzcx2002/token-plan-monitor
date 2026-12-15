@@ -39,6 +39,7 @@ from .monitor_log_poll import (
 )
 from .pricing import ModelPriceRule
 from .proxy import MeteredLocalProxy
+from .reconcile_cache import ReconcileCache
 from .reconciler import deduplicate_events
 from .state_builder import (
     client_accepts_respect_env_proxy,
@@ -120,6 +121,7 @@ class MeteredMonitor:
         self._armed_alerts: dict[tuple[str, str], str] = {}
         self._spike_cooldowns: dict[str, datetime] = {}
         self._prior_bucket_cache: dict[str, tuple[tuple[Any, ...], tuple[DailyCostBucket, ...]]] = {}
+        self._reconcile_cache = ReconcileCache()
 
         self._log_reader = log_reader or MeteredLogReader(
             pricing_overrides=self._get_pricing_overrides,
@@ -151,6 +153,10 @@ class MeteredMonitor:
                 self._pricing_overrides = loaded_overrides
             prefs = self._prefs
             self._prior_bucket_cache.clear()
+            if self._hydrated_invalidated:
+                loaded_events = tuple(
+                    e for e in loaded_events if e.account_id not in self._hydrated_invalidated
+                )
             if self._pending_events:
                 self._events = deduplicate_events((*loaded_events, *self._pending_events))
                 self._pending_events.clear()
@@ -421,6 +427,7 @@ class MeteredMonitor:
             self.storage.append_metered_events_batch(events)
         except Exception:
             logger.exception("Failed persisting metered events")
+            raise
         with self._lock:
             new_items_added = False
             for event in events:
@@ -543,6 +550,7 @@ class MeteredMonitor:
     def _run_rebuild(self, snap: dict[str, Any], *, evaluate_alerts: bool):
         deduped, new_state, alerts, next_armed, next_cd, dropped, next_prior_cache = run_incremental_rebuild(
             now_dt=self.clock(), snap=snap, evaluate_alerts=evaluate_alerts,
+            reconcile_cache=self._reconcile_cache,
             prior_bucket_cache=snap.get("prior_bucket_cache"),
         )
         self._rebuild_tls.dropped, self._rebuild_tls.next_prior_cache = dropped, next_prior_cache

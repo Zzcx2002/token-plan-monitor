@@ -4,12 +4,14 @@ from __future__ import annotations
 import logging
 import queue
 import tkinter as tk
+from contextlib import suppress
 from datetime import UTC, datetime
 from typing import Any
 
 from ..core.presentation import quota_display
 from .controller_base import UiController
 from .popup_agents import tick_popup_agent_clocks
+from .popup_dpi import apply_popup_dpi_change
 from .ui_lifecycle import dispatch_ui_command, sync_token_views
 
 logger = logging.getLogger(__name__)
@@ -48,6 +50,9 @@ class EventsController(UiController):
                 elif command == "tray_menu":
                     commands = [item for item in commands if item[0] != "tray_menu"]
                     commands.append((command, payload))
+                elif command == "dpi_change":
+                    commands = [item for item in commands if item[0] != "dpi_change"]
+                    commands.append((command, payload))
                 else:
                     commands.append((command, payload))
             ui._defer_hidden_popup = True
@@ -81,7 +86,14 @@ class EventsController(UiController):
                 ui._defer_hidden_popup = False
             for command, payload in commands:
                 try:
-                    dispatch_ui_command(ui, command, payload)
+                    if command == "dpi_change":
+                        popup = getattr(ui, "popup", None)
+                        chrome = getattr(popup, "_chrome", None) if popup is not None else None
+                        if chrome is not None:
+                            chrome.sync_region(redraw=False)
+                        apply_popup_dpi_change(ui, int(payload))
+                    else:
+                        dispatch_ui_command(ui, command, payload)
                 except Exception:
                     logger.exception("Failed to process tray command: %s", command)
             try:
@@ -127,10 +139,14 @@ class EventsController(UiController):
                 except Exception:
                     logger.exception("Failed to drain metered test updates")
         finally:
-            if getattr(ui, "_instance", None) is not None and ui._instance.poll_raise_signal():
-                ui.show_popup()
+            try:
+                if getattr(ui, "_instance", None) is not None and ui._instance.poll_raise_signal():
+                    ui.show_popup()
+            except Exception:
+                logger.exception("Failed to handle raise signal")
             if not ui._closing:
-                ui._event_poll_after = ui.root.after(100, ui._process_events)
+                with suppress(tk.TclError):
+                    ui._event_poll_after = ui.root.after(100, ui._process_events)
 
     def _popup_overview_visible(self) -> bool:
         ui = self._ui

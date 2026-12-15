@@ -83,6 +83,11 @@ def advisory_lock(
     """Serialize read-modify-write on ``path`` across threads and processes."""
     if lock_dir is not None:
         target_abs = os.path.normcase(os.path.abspath(os.fspath(path)))
+        if sys.platform == "darwin":
+            for prefix in _DARWIN_OS_ROOT_SYMLINKS:
+                if target_abs == prefix or target_abs.startswith(prefix + "/"):
+                    target_abs = "/private" + target_abs
+                    break
         digest = hashlib.sha256(target_abs.encode("utf-8")).hexdigest()[:16]
         lock_file = lock_dir / f".{path.name.lstrip('.')}.{digest}.lock"
         lock_key = Path(os.path.normcase(os.path.abspath(os.fspath(lock_file))))

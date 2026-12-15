@@ -77,6 +77,14 @@ def _field_prompt(verb: str, field_label: str) -> str:
     return f"{verb}{' ' if field_label[:1].isascii() else ''}{field_label}"
 
 
+def _is_visible_ascii_token(value: str) -> bool:
+    return (
+        bool(value)
+        and value.isascii()
+        and not any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in value)
+    )
+
+
 def _validate_api_key_credentials(
     provider: str, spec: Any, sk: str, existing: Credentials | None
 ) -> Credentials:
@@ -84,7 +92,7 @@ def _validate_api_key_credentials(
     if not clean and existing is None:
         raise FieldValidationError("sk", _field_prompt("首次连接请填写", spec.secret_key_label))
     if clean:
-        if any(ch.isspace() for ch in clean) or not clean.isascii() or any(ord(ch) < 32 or ord(ch) == 127 for ch in clean):
+        if not _is_visible_ascii_token(clean):
             raise FieldValidationError("sk", f"{spec.secret_key_label}只能包含可见 ASCII 字符且不能有空格")
         if provider == PROVIDER_XIAOMI_MIMO and clean.lower().startswith("sk-"):
             raise FieldValidationError(
@@ -94,6 +102,32 @@ def _validate_api_key_credentials(
         return api_key_credentials(clean)
     assert existing is not None
     return existing
+
+
+def _validate_ak_sk_credentials(
+    spec: Any, ak: str, sk: str, existing: Credentials | None
+) -> Credentials:
+    ak_clean = ak.strip()
+    if not ak_clean:
+        raise FieldValidationError("ak", _field_prompt("请填写", spec.access_key_label))
+    if not _is_visible_ascii_token(ak_clean):
+        raise FieldValidationError("ak", f"{spec.access_key_label}只能包含可见 ASCII 字符且不能有空格")
+    sk_clean = sk.strip()
+    if not sk_clean and existing is None:
+        raise FieldValidationError(
+            "sk", _field_prompt("首次连接请填写", spec.secret_key_label)
+        )
+    if (
+        not sk_clean
+        and existing is not None
+        and ak_clean != existing.access_key_id
+    ):
+        raise FieldValidationError(
+            "sk", _field_prompt("更换 AccessKey ID 后请填写", spec.secret_key_label)
+        )
+    if sk_clean and not _is_visible_ascii_token(sk_clean):
+        raise FieldValidationError("sk", f"{spec.secret_key_label}只能包含可见 ASCII 字符且不能有空格")
+    return Credentials(ak_clean, sk_clean or (existing.secret_access_key if existing else ""))
 
 
 def validate_configuration(provider: str, ak: str, sk: str, region: str, interval: str,
@@ -122,21 +156,13 @@ def validate_configuration(provider: str, ak: str, sk: str, region: str, interva
             raise FieldValidationError("region", exc.message) from exc
         credentials = _validate_api_key_credentials(provider, spec, sk, existing)
         return settings, credentials
-    if not ak.strip():
-        raise FieldValidationError("ak", _field_prompt("请填写", spec.access_key_label))
-    if not sk.strip() and existing is None:
-        raise FieldValidationError(
-            "sk", _field_prompt("首次连接请填写", spec.secret_key_label)
-        )
-    if not sk.strip() and existing is not None and ak.strip() != existing.access_key_id:
-        raise FieldValidationError("sk", _field_prompt("更换 AccessKey ID 后请填写", spec.secret_key_label))
     try:
         # An empty region falls back to the provider default rather than failing.
         settings = Settings(provider=provider, region=region.strip() or spec.default_region,
                             refresh_minutes=minutes, alert=alerts)
     except ConfigurationError as exc:
         raise FieldValidationError("region", exc.message) from exc
-    credentials = Credentials(ak, sk.strip() or (existing.secret_access_key if existing else ""))
+    credentials = _validate_ak_sk_credentials(spec, ak, sk, existing)
     return settings, credentials
 
 
@@ -172,23 +198,7 @@ def validate_plan_account_form(
     if spec.auth_mode == "api_key":
         credentials = _validate_api_key_credentials(provider, spec, sk, existing_credentials)
     elif not is_keyless_auth_mode(spec.auth_mode):
-        if not ak.strip():
-            raise FieldValidationError("ak", _field_prompt("请填写", spec.access_key_label))
-        if not sk.strip() and existing_credentials is None:
-            raise FieldValidationError(
-                "sk", _field_prompt("首次连接请填写", spec.secret_key_label)
-            )
-        if (
-            not sk.strip()
-            and existing_credentials is not None
-            and ak.strip() != existing_credentials.access_key_id
-        ):
-            raise FieldValidationError(
-                "sk", _field_prompt("更换 AccessKey ID 后请填写", spec.secret_key_label)
-            )
-        credentials = Credentials(
-            ak, sk.strip() or (existing_credentials.secret_access_key if existing_credentials else "")
-        )
+        credentials = _validate_ak_sk_credentials(spec, ak, sk, existing_credentials)
 
     resolved_id = (
         account_id.strip()
@@ -258,6 +268,8 @@ def validate_claude_configuration(provider: str, region: str, popup_model: str,
     vault, and an empty base URL falls back to the provider default.
     """
     spec = get_provider(provider)
+    if not spec.supports_claude_hookup:
+        raise FieldValidationError("provider", f"{spec.label} 不支持接入 Claude Code")
     model = (custom_model.strip() or popup_model.strip())
     if not model:
         raise FieldValidationError("model", "请选择模型，或直接填写模型 ID")
@@ -286,8 +298,8 @@ def validate_claude_configuration(provider: str, region: str, popup_model: str,
     api_key = api_key_text.strip() or (existing_key.strip() if existing_key else "")
     if not api_key:
         raise FieldValidationError("api_key", f"请填写推理 API Key{spec.inference_key_hint}")
-    if any(character.isspace() for character in api_key):
-        raise FieldValidationError("api_key", "推理 API Key 不能包含空格")
+    if not _is_visible_ascii_token(api_key):
+        raise FieldValidationError("api_key", "推理 API Key 只能包含可见 ASCII 字符且不能有空格")
 
     # Optional: nothing selected => the key is never touched. Custom beats popup,
     # exactly like the main model pair above.
@@ -421,8 +433,8 @@ def validate_codex_configuration(
         api_key = api_key_text.strip() or (existing_key.strip() if existing_key else "")
         if not api_key:
             raise FieldValidationError("api_key", f"请填写推理 API Key{spec.inference_key_hint}")
-        if any(ch.isspace() for ch in api_key):
-            raise FieldValidationError("api_key", "推理 API Key 不能包含空格")
+        if not _is_visible_ascii_token(api_key):
+            raise FieldValidationError("api_key", "推理 API Key 只能包含可见 ASCII 字符且不能有空格")
     else:
         env_key = (env_key_text or "").strip() or spec.codex_env_key
         if not env_key or ENV_KEY_PATTERN.fullmatch(env_key) is None:

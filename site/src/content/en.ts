@@ -51,7 +51,6 @@ export const en = {
     tablistLabel: 'Product view showcase tabs',
     bento: {
       tabLabel: 'Bento Rings',
-      panelLabel: 'Multi-Plan Bento Rings preview',
       title: 'Multi-Plan Bento Rings',
       status: 'Data OK',
       updated: 'Updated 23:12',
@@ -67,7 +66,6 @@ export const en = {
     },
     metered: {
       tabLabel: 'Metered Card',
-      panelLabel: 'Metered Multi-Balance Desktop Card preview',
       title: 'Metered Multi-Balance Card',
       status: 'Dual-track active',
       updated: '4 accounts online',
@@ -81,7 +79,6 @@ export const en = {
     },
     island: {
       tabLabel: 'Agent Island',
-      panelLabel: 'Agent Island and subagents preview',
       title: 'Agent Island Live Pill',
       status: '3 active',
       updated: 'Hook + Process',
@@ -95,7 +92,6 @@ export const en = {
     },
     tokens: {
       tabLabel: 'Token Stats',
-      panelLabel: 'Per-Model Token Usage Statistics preview',
       title: 'Per-Model Token Stats',
       status: 'Today',
       updated: 'Live Island +Δ',
@@ -332,7 +328,7 @@ export const en = {
     ],
     honesty: 'History stays on your machine for up to 90 days by default. Every trend and exhaustion time is explicitly an estimate based on local records.',
     caveat:
-      'One exception: monitoring and ~/.codex/sessions/ scanning are read-only; external writes happen only when you explicitly enable Agent setup or Hooks, merging into ~/.claude/settings.json (plaintext inference key or Hook), ~/.claude.json (onboarding flag), ~/.codex/config.toml (only direct-token metered proxy setup writes a token; auth.json is never touched), or ~/.gemini/config/hooks.json after itemized confirmation and backup.',
+      'One exception: monitoring and ~/.codex/sessions/ scanning are read-only; external writes happen only when you explicitly enable Agent setup or Hooks, merging into ~/.claude/settings.json (plaintext inference key or Hook), ~/.claude.json (onboarding flag), ~/.codex/config.toml (default direct-token / bearer mode writes a plaintext token for standard plans as well as metered proxy setup; optional env_key mode writes no token; auth.json is never touched), or ~/.gemini/config/hooks.json after itemized confirmation and backup.',
     caveatLink: 'Read the full security notes',
   },
   download: {

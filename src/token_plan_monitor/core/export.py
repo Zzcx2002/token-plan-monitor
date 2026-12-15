@@ -6,7 +6,6 @@ import io
 import json
 import platform
 import sys
-from bisect import bisect_left
 from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -158,19 +157,9 @@ def filter_metered_events(
         key = range_key if range_key in RANGE_DELTAS else RANGE_KEYS[0]
         current_now = (now or datetime.now(UTC)).astimezone()
         cutoff = current_now - RANGE_DELTAS[key]
-    if (
-        cutoff is not None
-        and isinstance(events, Sequence)
-        and len(events) >= 2
-        and events[0].timestamp <= events[len(events) // 2].timestamp <= events[-1].timestamp
-    ):
-        idx = bisect_left(events, cutoff, key=lambda ev: ev.timestamp)
-        candidate_events: Iterable[Any] = events[idx:]
-    else:
-        candidate_events = events
     return [
         ev
-        for ev in candidate_events
+        for ev in events
         if (account_id is None or ev.account_id == account_id)
         and (cutoff is None or ev.timestamp.astimezone() >= cutoff)
     ]

@@ -491,7 +491,7 @@ def test_window_chrome_wndproc_never_reenters_tcl(monkeypatch):
         ),
         raising=False,
     )
-    pos = wc_mod._WINDOWPOS(hwnd=100, after=0, x=0, y=0, cx=800, cy=600, flags=0x3)
+    pos = wc_mod._WINDOWPOS(hwnd=100, after=0, x=0, y=0, cx=800, cy=600, flags=0x1)
     chrome._wndproc(100, 0x46, 0, ctypes.addressof(pos))
     assert (pos.x, pos.y, pos.cx, pos.cy) == (0, 24, 1920, 1016)
     assert (pos.flags & 0x3) == 0

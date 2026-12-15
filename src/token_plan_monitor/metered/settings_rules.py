@@ -95,7 +95,10 @@ def validate_metered_account_form(
         if not raw:
             return None
         try:
-            return optional_decimal(raw, field_name=key)
+            val = optional_decimal(raw, field_name=key)
+            if val is not None and val < 0:
+                raise ValueError("negative amount")
+            return val
         except ValueError as exc:
             raise FieldValidationError(key, "请输入合法的非负金额数字") from exc
 
@@ -106,7 +109,7 @@ def validate_metered_account_form(
 
     reuse = bool(form.reuse_plan_credentials)
     existing_acct = next((a for a in existing_accounts if a.account_id == acct_id), None)
-    preserve_region = existing_acct.region if existing_acct is not None else "cn-beijing"
+    preserve_region = existing_acct.region if existing_acct is not None else spec.default_region
     preserve_refresh = existing_acct.refresh_minutes if existing_acct is not None else 15
     inject_key = False if spec.auth_kind == "ak_sk" else bool(form.proxy_inject_key)
     if form.allow_unauthenticated_passthrough is not None:
@@ -281,8 +284,8 @@ def save_metered_settings_form(
         proxy_respect_env_proxy=respect_env_proxy,
     )
 
-    # Persist preferences first; if keyring write fails, roll back preferences when
-    # creating a brand-new account so no orphan secret or half-saved account remains.
+    # Persist preferences first; if keyring write fails, roll back preferences
+    # so no orphan secret or half-saved account remains.
     storage.save_metered_preferences(next_prefs)
     if pending_acct is not None:
         try:
@@ -290,12 +293,23 @@ def save_metered_settings_form(
                 storage.save_metered_secret(pending_acct.account_id, "api_key", pending_api_key)
             if pending_creds is not None:
                 storage.save_metered_secret(pending_acct.account_id, "access_key_id", pending_creds.access_key_id)
-                storage.save_metered_secret(pending_acct.account_id, "secret_access_key", pending_creds.secret_access_key)
-        except Exception:
-            if form.creating_new:
                 try:
-                    storage.save_metered_preferences(prefs)
+                    storage.save_metered_secret(
+                        pending_acct.account_id, "secret_access_key", pending_creds.secret_access_key
+                    )
                 except Exception:
-                    pass
+                    if form.creating_new:
+                        del_secrets = getattr(storage, "delete_metered_secrets", None)
+                        if callable(del_secrets):
+                            try:
+                                del_secrets(pending_acct.account_id)
+                            except Exception:
+                                pass
+                    raise
+        except Exception:
+            try:
+                storage.save_metered_preferences(prefs)
+            except Exception:
+                pass
             raise
     return next_prefs, saved_id

@@ -13,7 +13,6 @@ export interface HeroShowcase {
   tablistLabel: string;
   bento: {
     tabLabel: string;
-    panelLabel: string;
     title: string;
     status: string;
     updated: string;
@@ -29,7 +28,6 @@ export interface HeroShowcase {
   };
   metered: {
     tabLabel: string;
-    panelLabel: string;
     title: string;
     status: string;
     updated: string;
@@ -44,7 +42,6 @@ export interface HeroShowcase {
   };
   island: {
     tabLabel: string;
-    panelLabel: string;
     title: string;
     status: string;
     updated: string;
@@ -61,7 +58,6 @@ export interface HeroShowcase {
   };
   tokens: {
     tabLabel: string;
-    panelLabel: string;
     title: string;
     status: string;
     updated: string;

@@ -397,7 +397,13 @@ class CodexSettingsController(UiController):
             tone = "error" if error is not None or ids is None else "ok"
             text = (error or "模型列表获取失败") if tone == "error" else f"已获取 {len(ids)} 个在线模型"
             ctrl.catalog_status[provider] = (text, tone)
-            if getattr(self._ui, "codex_provider", "") != provider:
+            if not (
+                self._ui.settings is not None
+                and self._ui.settings.isVisible()
+                and getattr(self._ui, "hookup_target", "claude") == "codex"
+                and getattr(self._ui, "codex_provider", "") == provider
+                and not getattr(self._ui, "_applying_codex", False)
+            ):
                 continue
             label = getattr(self._ui, "codex_status_label", None)
             if label is not None:

@@ -23,7 +23,7 @@ from .atomic_io import (
     external_config_lock,
     guard_safe_config_path,
 )
-from .claude_code import url_transport_error
+from .claude_code import parse_validated_base_url
 from .models import (
     PROVIDER_BAILIAN,
     PROVIDER_VOLCENGINE,
@@ -133,24 +133,7 @@ def codex_provider_for_base_url(base_url: str) -> str | None:
 
 def normalize_codex_base_url(raw: str, provider: str) -> tuple[str, str | None]:
     """Validate and normalize an OpenAI/Responses base URL for Codex CLI."""
-    trimmed = (raw or "").strip().rstrip("/")
-    if not trimmed:
-        raise ConfigurationError("Base URL 不能为空")
-    if any(ch.isspace() for ch in trimmed):
-        raise ConfigurationError("Base URL 不能包含空格")
-    try:
-        parsed = urlsplit(trimmed)
-        _ = parsed.port
-    except ValueError as exc:
-        raise ConfigurationError("Base URL 格式或端口无效") from exc
-
-    transport_error = url_transport_error(parsed)
-    if transport_error is not None:
-        raise ConfigurationError(transport_error)
-    if parsed.query or parsed.fragment or "?" in trimmed or "#" in trimmed:
-        raise ConfigurationError("Base URL 不能包含查询参数或锚点")
-    if not parsed.netloc:
-        raise ConfigurationError("Base URL 缺少主机名")
+    trimmed, parsed = parse_validated_base_url(raw)
 
     recognized = codex_provider_for_base_url(trimmed)
     if recognized is not None and recognized != provider:
@@ -240,8 +223,13 @@ def _advance_toml_scan_state(
         ch = line[i]
         if triple_quote is not None:
             if line.startswith(triple_quote, i):
-                triple_quote = None
+                qch = triple_quote[0]
                 i += 3
+                extra = 0
+                while extra < 2 and i < n and line[i] == qch:
+                    i += 1
+                    extra += 1
+                triple_quote = None
                 continue
             if triple_quote == '"""' and ch == "\\":
                 i += 2
@@ -330,7 +318,7 @@ def _parse_assignment_key(line: str) -> str | None:
         parsed = tomllib.loads(f"{lhs} = 0\n")
     except tomllib.TOMLDecodeError:
         return None
-    if len(parsed) == 1:
+    if len(parsed) == 1 and not isinstance(next(iter(parsed.values())), dict):
         return next(iter(parsed))
     return None
 
@@ -667,7 +655,7 @@ def restore_codex_openai_default(
                 config_path=config_path,
                 backup_path=backup_path,
                 provider_id="openai",
-                model=str(doc.get("model") or ""),
+                model="" if doc.get("model_provider") in _MANAGED_PROVIDER_IDS else str(doc.get("model") or ""),
                 wire_api="responses",
                 auth_style="openai",
                 created=False,

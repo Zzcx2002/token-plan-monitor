@@ -616,7 +616,6 @@ class SettingsDialog:
         if callable(dismiss):
             dismiss()
         original = self.original_mode
-        appearance_committed = self._appearance_committed
         self.original_mode = None
         self._appearance_committed = False
         app = self.app
@@ -663,7 +662,7 @@ class SettingsDialog:
         self._account_select_after = None
         self._plan_test_after = None
         self._rebuild_pending = None
-        if not appearance_committed and original is not None and not getattr(app, "_closing", False):
+        if original is not None and app.theme_mode != original and not getattr(app, "_closing", False):
             app._set_theme(original)
         if embedded:
             if return_to_overview and getattr(app, "_active_view", None) == "settings":

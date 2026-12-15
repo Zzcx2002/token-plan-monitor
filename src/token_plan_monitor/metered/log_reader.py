@@ -71,6 +71,7 @@ class _FileCursor:
     offset: int
     last_model: str = ""
     last_total_tokens: int = -1
+    inode: int = 0
 
 
 class MeteredLogReader:
@@ -129,6 +130,7 @@ class MeteredLogReader:
             ):
                 last_model = info.get("last_model")
                 last_total = info.get("last_total_tokens")
+                inode = info.get("inode")
                 self._set_cursor(
                     Path(raw_path),
                     _FileCursor(
@@ -139,6 +141,11 @@ class MeteredLogReader:
                             last_total
                             if isinstance(last_total, int) and not isinstance(last_total, bool)
                             else -1
+                        ),
+                        inode=(
+                            inode
+                            if isinstance(inode, int) and not isinstance(inode, bool) and inode >= 0
+                            else 0
                         ),
                     ),
                 )
@@ -152,6 +159,7 @@ class MeteredLogReader:
                 "offset": cur.offset,
                 "last_model": cur.last_model,
                 "last_total_tokens": cur.last_total_tokens,
+                "inode": cur.inode,
             }
             for p, cur in self._cursors.items()
         }
@@ -240,7 +248,7 @@ class MeteredLogReader:
                         ):
                             continue
                         cold_entry = self._cold_agy_stats.get(transcript)
-                        if cold_entry is not None and (now_wall - cold_entry[1]) < _FULL_CODEX_SCAN_SECONDS:
+                        if cold_entry is not None and (now_mono - cold_entry[1]) < _FULL_CODEX_SCAN_SECONDS:
                             stat_pairs.append((transcript, cold_entry[0]))
                             continue
                         if not transcript.is_file():
@@ -248,7 +256,7 @@ class MeteredLogReader:
                             continue
                         tr_st = transcript.stat()
                         if (now_wall - (tr_st.st_mtime_ns / 1_000_000_000.0)) > MtimeDirCache.COLD_AGE_SECONDS:
-                            self._cold_agy_stats[transcript] = (tr_st, now_wall)
+                            self._cold_agy_stats[transcript] = (tr_st, now_mono)
                         else:
                             self._cold_agy_stats.pop(transcript, None)
                         stat_pairs.append((transcript, tr_st))
@@ -271,7 +279,7 @@ class MeteredLogReader:
                             continue
                         cached_paths.append(transcript)
                         cold_entry = self._cold_agy_stats.get(transcript)
-                        if cold_entry is not None and (now_wall - cold_entry[1]) < _FULL_CODEX_SCAN_SECONDS:
+                        if cold_entry is not None and (now_mono - cold_entry[1]) < _FULL_CODEX_SCAN_SECONDS:
                             stat_pairs.append((transcript, cold_entry[0]))
                             continue
                         if not transcript.is_file():
@@ -279,12 +287,15 @@ class MeteredLogReader:
                             continue
                         tr_st = transcript.stat()
                         if (now_wall - (tr_st.st_mtime_ns / 1_000_000_000.0)) > MtimeDirCache.COLD_AGE_SECONDS:
-                            self._cold_agy_stats[transcript] = (tr_st, now_wall)
+                            self._cold_agy_stats[transcript] = (tr_st, now_mono)
                         else:
                             self._cold_agy_stats.pop(transcript, None)
                         stat_pairs.append((transcript, tr_st))
                     except OSError:
                         continue
+                live_paths = set(cached_paths)
+                for stale_path in [p for p in self._cold_agy_stats if p not in live_paths]:
+                    self._cold_agy_stats.pop(stale_path, None)
                 self._dir_cache[("antigravity", root)] = (root_st.st_mtime_ns, now_mono, cached_paths)
             stat_pairs.sort(key=lambda pair: pair[1].st_mtime_ns, reverse=True)
             candidates = stat_pairs[:MAX_FILES_PER_ROOT]
@@ -336,12 +347,20 @@ class MeteredLogReader:
         dirty = False
         for path, st in candidates:
             cursor = self._cursors.get(path)
-            if cursor is not None and cursor.mtime_ns == st.st_mtime_ns and cursor.offset >= st.st_size:
+            inode_unchanged = not (
+                cursor is not None and cursor.inode and st.st_ino and cursor.inode != st.st_ino
+            )
+            if (
+                cursor is not None
+                and inode_unchanged
+                and cursor.mtime_ns == st.st_mtime_ns
+                and cursor.offset >= st.st_size
+            ):
                 continue
             start_offset = 0
             last_model = ""
             last_total = -1
-            if cursor is not None and cursor.offset <= st.st_size:
+            if cursor is not None and inode_unchanged and cursor.offset <= st.st_size:
                 start_offset = cursor.offset
                 last_model = cursor.last_model
                 last_total = cursor.last_total_tokens
@@ -352,6 +371,19 @@ class MeteredLogReader:
                     new_offset = handle.tell()
                     last_nl = chunk.rfind(b"\n")
                     if last_nl < 0:
+                        if len(chunk) == 0 and start_offset == st.st_size:
+                            self._set_cursor(
+                                path,
+                                _FileCursor(
+                                    mtime_ns=st.st_mtime_ns,
+                                    offset=start_offset,
+                                    last_model=last_model,
+                                    last_total_tokens=last_total,
+                                    inode=st.st_ino,
+                                ),
+                            )
+                            dirty = True
+                            continue
                         if len(chunk) < MAX_READ_BYTES_PER_FILE:
                             continue
                         skipped_to = start_offset + len(chunk)
@@ -376,6 +408,7 @@ class MeteredLogReader:
                                 offset=skipped_to,
                                 last_model=last_model,
                                 last_total_tokens=last_total,
+                                inode=st.st_ino,
                             ),
                         )
                         dirty = True
@@ -430,6 +463,7 @@ class MeteredLogReader:
                     offset=min(consumed_offset, new_offset),
                     last_model=last_model,
                     last_total_tokens=last_total,
+                    inode=st.st_ino,
                 ),
             )
             dirty = True

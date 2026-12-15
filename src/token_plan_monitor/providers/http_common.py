@@ -17,6 +17,7 @@ import requests
 
 from ..core.models import (
     AuthenticationError,
+    ConfigurationError,
     NetworkError,
     NoActivePlanError,
     ParseError,
@@ -203,6 +204,8 @@ def request_with_keepalive_retry(
                 verify=True,
                 allow_redirects=False,
             )
+        except UnicodeEncodeError as exc:
+            raise ConfigurationError("凭据或请求头包含无效字符，请检查配置后重试") from exc
         except requests.exceptions.SSLError as exc:
             raise NetworkError(error_message) from exc
         except requests.exceptions.ConnectionError as exc:

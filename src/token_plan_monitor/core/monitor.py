@@ -36,6 +36,7 @@ from .plan_account_sync import (
 )
 from .plan_monitor_helper import (
     AccountSlot,
+    ClientKey,
     PollJob,
     account_is_configured,
     apply_preferences_to_slots,
@@ -114,9 +115,9 @@ class UsageMonitor:
             overview_mode=self._settings.overview_mode,
         )
         self._state: MonitorViewState = self._multi_state.active_state
-        self._clients: dict[tuple[str, str, str, Credentials | None], Any] = {}
+        self._clients: dict[ClientKey, Any] = {}
         self._active_futures: dict[Any, PollJob] = {}
-        self._retired_clients: list[tuple[tuple[str, str, str, Credentials | None], Any]] = []
+        self._retired_clients: list[tuple[ClientKey, Any]] = []
         self._slot_revisions: dict[str, int] = {}
         self._committed_revision = 0
         self._pool: ThreadPoolExecutor | None = None
@@ -183,7 +184,8 @@ class UsageMonitor:
                         self._pending_refresh = False
                         self._settings = settings
                         self._requested_active_target_id = settings.active_target_id
-                        self._slots, self._revision = {}, 0
+                        self._slots = {}
+                        self._revision += 1
                         self._sync_states_locked()
                         self._thread = threading.Thread(
                             target=self._run,
@@ -574,7 +576,7 @@ class UsageMonitor:
         return has_stale_clients(self._clients, self._slots)
 
     def _retire_clients_locked(
-        self, keep_keys: set[tuple[str, str, str, Credentials | None]] | None = None
+        self, keep_keys: set[ClientKey] | None = None
     ) -> list[Any]:
         in_flight_keys = {job.client_key for job in self._active_futures.values()}
         return retire_clients(

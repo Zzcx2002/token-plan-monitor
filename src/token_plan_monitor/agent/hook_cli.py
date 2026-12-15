@@ -13,7 +13,7 @@ import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 from ..core.paths import data_directory, is_frozen
 from .hooks import (
@@ -527,11 +527,23 @@ def _emit_antigravity_ok() -> None:
             pass
 
 
+class _QuietArgumentParser(argparse.ArgumentParser):
+    def error(self, message: str) -> NoReturn:
+        raise SystemExit(2)
+
+    def exit(self, status: int = 0, message: str | None = None) -> NoReturn:
+        raise SystemExit(status)
+
+
 def try_dispatch_cli_hook(argv: Sequence[str] | None = None) -> int | None:
     """Dispatch ``agent-hook`` CLI invocations fast, returning exit code or ``None``."""
     args = sys.argv[1:] if argv is None else argv
     if not args or args[0] != "agent-hook":
         return None
+    for log_name in ("token_plan_monitor", ""):
+        target_log = logging.getLogger(log_name)
+        if not target_log.handlers:
+            target_log.addHandler(logging.NullHandler())
     hook_argv = list(args[1:])
     try:
         return handle_hook_cli(hook_argv)
@@ -548,7 +560,7 @@ def handle_hook_cli(
     data_dir: Path | None = None,
 ) -> int:
     """Fast-path CLI handler: ``token-plan-monitor agent-hook ...``."""
-    parser = argparse.ArgumentParser(prog="token-plan-monitor agent-hook", add_help=False)
+    parser = _QuietArgumentParser(prog="token-plan-monitor agent-hook", add_help=False)
     parser.add_argument("--agent", default="claude_code")
     parser.add_argument("--event", default="")
     parser.add_argument("--phase", default="")
@@ -569,14 +581,6 @@ def handle_hook_cli(
         except SystemExit:
             return 0
 
-        raw_stdin = stdin_text
-        stream_truncated = False
-        if raw_stdin is None:
-            try:
-                raw_stdin, stream_truncated = _read_hook_stdin()
-            except (OSError, AttributeError, ValueError):
-                raw_stdin = ""
-
         target_dir = Path(ns.data_dir) if ns.data_dir else (data_dir or data_directory())
         agent_id = sanitize_id(ns.agent, max_length=64) or "claude_code"
         if not _safe_filename_part(agent_id, ""):
@@ -591,6 +595,14 @@ def handle_hook_cli(
         subagent_id: str | None = (ns.session.strip() or "subagent") if is_subagent else None
         subagent_type = ns.subagent_type.strip()
 
+        raw_stdin = stdin_text or ""
+        stream_truncated = False
+        if not phase and stdin_text is None and not (agent_id == "codex" and ns.extra):
+            try:
+                raw_stdin, stream_truncated = _read_hook_stdin()
+            except (OSError, AttributeError, ValueError):
+                raw_stdin = ""
+
         sid_missing_from_truncation = stream_truncated
         if not phase:
             if agent_id == "codex":
@@ -604,9 +616,7 @@ def handle_hook_cli(
                     if is_antigravity
                     else parse_claude_hook_event(raw_stdin, event_override=ns.event or None)
                 )
-                phase = parsed_ev.phase
-                parsed_detail = parsed_ev.detail
-                parsed_sid = parsed_ev.session_id
+                phase, parsed_detail, parsed_sid = parsed_ev.phase, parsed_ev.detail, parsed_ev.session_id
                 sid_missing_from_truncation = sid_missing_from_truncation or parsed_ev.session_id_missing
                 if parsed_ev.is_subagent:
                     is_subagent = True
@@ -629,17 +639,9 @@ def handle_hook_cli(
 
         try:
             write_hook_event(
-                target_dir,
-                agent_id=agent_id,
-                phase=phase,
-                session_id=session_id,
-                detail=detail,
-                pid=ns.pid if ns.pid > 0 else None,
-                source=ns.source,
-                is_subagent=is_subagent,
-                parent_session_id=parent_session_id,
-                subagent_id=subagent_id,
-                subagent_type=subagent_type,
+                target_dir, agent_id=agent_id, phase=phase, session_id=session_id, detail=detail,
+                pid=ns.pid if ns.pid > 0 else None, source=ns.source, is_subagent=is_subagent,
+                parent_session_id=parent_session_id, subagent_id=subagent_id, subagent_type=subagent_type,
             )
         except Exception:
             logger.exception("Failed to write agent hook state")

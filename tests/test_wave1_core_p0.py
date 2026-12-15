@@ -314,8 +314,37 @@ def test_storage_default_data_dir_is_lazy(monkeypatch: pytest.MonkeyPatch) -> No
 def test_antigravity_suppresses_loopback_insecure_request_warning() -> None:
     from urllib3.exceptions import InsecureRequestWarning
 
-    from token_plan_monitor.providers.antigravity import _call_connect_rpc_via_session
+    from token_plan_monitor.providers.antigravity import (
+        _call_connect_rpc_via_session,
+        _create_loopback_session,
+    )
     from token_plan_monitor.providers.antigravity_discovery import LocalServerEndpoint
+
+    class _FakeConn:
+        is_closed = False
+        is_verified = False
+        proxy_is_verified = False
+        host = "127.0.0.1"
+
+    session = _create_loopback_session()
+    pool = session.get_adapter("https://127.0.0.1:12345").poolmanager.connection_from_url(
+        "https://127.0.0.1:12345"
+    )
+    # Must NOT mutate urllib3's global pool_classes_by_scheme for other Sessions.
+    import requests as req_mod
+    from urllib3.connectionpool import HTTPSConnectionPool
+
+    normal_pool = req_mod.Session().get_adapter("https://example.com").poolmanager.connection_from_url(
+        "https://example.com"
+    )
+    assert type(normal_pool) is HTTPSConnectionPool
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        pool._validate_conn(_FakeConn())
+        assert not [w for w in caught if issubclass(w.category, InsecureRequestWarning)]
+
+    # Verify _call_connect_rpc_via_session does not mutate global warnings.filters during I/O.
+    filters_snapshot = list(warnings.filters)
 
     class _FakeResp:
         status_code = 200
@@ -326,23 +355,16 @@ def test_antigravity_suppresses_loopback_insecure_request_warning() -> None:
 
     class _FakeSession:
         def post(self, *args, **kwargs):
-            warnings.warn("unverified loopback", InsecureRequestWarning, stacklevel=2)
+            assert list(warnings.filters) == filters_snapshot
             return _FakeResp()
 
     endpoint = LocalServerEndpoint(
         host="127.0.0.1", scheme="https", port=12345, csrf_token="tok", pid=1
     )
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        status, raw = _call_connect_rpc_via_session(
-            _FakeSession(), endpoint, "https://127.0.0.1:12345/rpc", b"{}", {}, timeout=1.0
-        )
-        assert status == 200 and raw == b"{}"
-        assert not [w for w in caught if issubclass(w.category, InsecureRequestWarning)]
-
-        # Filter must not leak outside _call_connect_rpc_via_session.
-        warnings.warn("outside", InsecureRequestWarning, stacklevel=2)
-        assert any(issubclass(w.category, InsecureRequestWarning) for w in caught)
+    status, raw = _call_connect_rpc_via_session(
+        _FakeSession(), endpoint, "https://127.0.0.1:12345/rpc", b"{}", {}, timeout=1.0
+    )
+    assert status == 200 and raw == b"{}"
 
 
 def test_main_logs_single_instance_acquire_failure(monkeypatch: pytest.MonkeyPatch) -> None:

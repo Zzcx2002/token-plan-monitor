@@ -232,6 +232,8 @@ class HistoryStorageMixin:
                 for item in items:
                     key = (provider, region, item.account, item.plan_type)
                     last = pending_tail.get(key) or self._history_tail_cache.get(key)
+                    if last is not None and item.queried_at < last.queried_at:
+                        continue
                     if should_append(last, item):
                         to_write.append(item)
                         pending_tail[key] = item
@@ -252,6 +254,8 @@ class HistoryStorageMixin:
                     )
 
                 max_ts = max(item.queried_at for item in items)
+                if entries:
+                    max_ts = max(max_ts, entries[-1].queried_at)
                 cutoff = max_ts - timedelta(days=HISTORY_MAX_AGE_DAYS)
                 head_expired = bool(entries) and entries[0].queried_at < cutoff
                 if (

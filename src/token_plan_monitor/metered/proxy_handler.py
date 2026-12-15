@@ -251,9 +251,29 @@ class _ProxyRequestHandler(http.server.BaseHTTPRequestHandler):
         return route, rest_path, target_url, resolved_ips, safe_proxies
 
     def _read_request_body(self) -> bytes | None:
-        transfer_encoding = (self.headers.get("Transfer-Encoding") or "").lower()
-        raw_len = self.headers.get("Content-Length")
-        if "chunked" in transfer_encoding:
+        get_all = getattr(self.headers, "get_all", None)
+        if callable(get_all):
+            te_headers = get_all("Transfer-Encoding", ())
+            cl_headers = get_all("Content-Length", ())
+        else:
+            te_raw = self.headers.get("Transfer-Encoding")
+            cl_raw = self.headers.get("Content-Length")
+            te_headers = (te_raw,) if te_raw is not None else ()
+            cl_headers = (cl_raw,) if cl_raw is not None else ()
+
+        te_tokens = [
+            tok.strip().lower()
+            for hdr in te_headers
+            for tok in hdr.split(",")
+            if tok.strip()
+        ]
+        if te_tokens:
+            if cl_headers:
+                self._send_json_error(400, "Conflicting Content-Length and Transfer-Encoding")
+                return None
+            if te_tokens != ["chunked"]:
+                self._send_json_error(501, "Unsupported Transfer-Encoding")
+                return None
             try:
                 return _read_chunked_body(self.rfile, MAX_REQUEST_BODY_BYTES)
             except _ProxyHttpError as exc:
@@ -262,13 +282,21 @@ class _ProxyRequestHandler(http.server.BaseHTTPRequestHandler):
             except OSError:
                 self.close_connection = True
                 return None
-        if raw_len is not None:
-            try:
-                content_len = int(raw_len)
-            except ValueError:
-                self._send_json_error(400, "Invalid Content-Length")
+
+        if cl_headers:
+            parsed_lens: set[int] = set()
+            for hdr in cl_headers:
+                for part in hdr.split(","):
+                    text = part.strip()
+                    if not text or not text.isdigit():
+                        self._send_json_error(400, "Invalid Content-Length")
+                        return None
+                    parsed_lens.add(int(text))
+            if len(parsed_lens) != 1:
+                self._send_json_error(400, "Conflicting Content-Length")
                 return None
-            if content_len < 0 or content_len > MAX_REQUEST_BODY_BYTES:
+            content_len = next(iter(parsed_lens))
+            if content_len > MAX_REQUEST_BODY_BYTES:
                 self._send_json_error(413, "Request body too large")
                 return None
             if content_len > 0:
@@ -327,7 +355,25 @@ class _ProxyRequestHandler(http.server.BaseHTTPRequestHandler):
         ce = (resp.headers.get("Content-Encoding") or "").strip().lower()
         if not ce or ce == "identity":
             return False
+        supported = frozenset(
+            tok.lower()
+            for tok in getattr(urllib3.response.HTTPResponse, "CONTENT_DECODERS", ())
+        ) | _DECODED_BY_URLLIB3
+        tokens = [tok.strip() for tok in ce.split(",") if tok.strip() and tok.strip() != "identity"]
+        if not tokens:
+            return False
         raw = getattr(resp, "raw", None)
+        # Only strip compound headers when every encoding token is decodable by urllib3;
+        # a partially supported compound header would otherwise leave raw compressed bytes.
+        if not all(tok in supported for tok in tokens):
+            if len(tokens) == 1 and raw is not None:
+                if getattr(raw, "_decoder", None) is None and hasattr(raw, "_init_decoder"):
+                    try:
+                        raw._init_decoder()
+                    except Exception as exc:
+                        logger.debug("Failed to initialize response decoder: %s", exc)
+                return getattr(raw, "_decoder", None) is not None
+            return False
         if raw is not None:
             if getattr(raw, "_decoder", None) is None and hasattr(raw, "_init_decoder"):
                 try:
@@ -336,14 +382,7 @@ class _ProxyRequestHandler(http.server.BaseHTTPRequestHandler):
                     logger.debug("Failed to initialize response decoder: %s", exc)
             if getattr(raw, "_decoder", None) is not None:
                 return True
-        supported = frozenset(
-            tok.lower()
-            for tok in getattr(urllib3.response.HTTPResponse, "CONTENT_DECODERS", ())
-        ) | _DECODED_BY_URLLIB3
-        tokens = [tok.strip() for tok in ce.split(",") if tok.strip() and tok.strip() != "identity"]
-        # Only strip when every encoding token is decodable by urllib3; a partially
-        # supported compound header would otherwise leave raw compressed bytes.
-        return bool(tokens) and all(tok in supported for tok in tokens)
+        return True
 
     @staticmethod
     def _iter_response_chunks(resp: requests.Response, *, sse_mode: bool) -> Iterator[bytes]:
@@ -403,7 +442,7 @@ class _ProxyRequestHandler(http.server.BaseHTTPRequestHandler):
 
             request_id = _extract_response_request_id(resp.headers)
             content_type = (resp.headers.get("Content-Type") or "").lower()
-            sse_mode = is_stream or "text/event-stream" in content_type
+            sse_mode = "text/event-stream" in content_type or (is_stream and "json" not in content_type)
             bodyless = method == "HEAD" or resp.status_code in (204, 304) or (100 <= resp.status_code < 200)
 
             resp_conn_nominated = {

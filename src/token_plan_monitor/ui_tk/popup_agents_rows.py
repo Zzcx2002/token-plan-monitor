@@ -16,8 +16,45 @@ from .tk_surfaces import mix_color, pill_photo, shared_font
 from .tk_widgets import RoundedPanel
 from .win32_display import dpi_scale
 
-_PHASE_PHOTO_CACHE: OrderedDict[tuple[Any, ...], ImageTk.PhotoImage] = OrderedDict()
+_PHASE_PHOTO_CACHE: dict[Any, OrderedDict[tuple[Any, ...], ImageTk.PhotoImage]] = {}
 _MAX_PHASE_PHOTOS = 256
+
+
+def _toplevel_phase_cache(master: tk.Misc) -> OrderedDict[tuple[Any, ...], ImageTk.PhotoImage]:
+    try:
+        host: Any = master.winfo_toplevel()
+    except tk.TclError:
+        host = master
+    cache = _PHASE_PHOTO_CACHE.get(host)
+    if cache is None:
+        cache = OrderedDict()
+        _PHASE_PHOTO_CACHE[host] = cache
+        if hasattr(host, "bind"):
+            try:
+                host.bind(
+                    "<Destroy>",
+                    lambda e, h=host: _cleanup_toplevel_phase_cache(h, getattr(e, "widget", None)),
+                    add=True,
+                )
+            except tk.TclError:
+                pass
+    try:
+        host._phase_photo_cache = cache
+    except AttributeError:
+        pass
+    return cache
+
+
+def _cleanup_toplevel_phase_cache(host: Any, widget: Any) -> None:
+    if widget is None or widget is host:
+        cache = _PHASE_PHOTO_CACHE.pop(host, None)
+        if cache is not None:
+            cache.clear()
+        if getattr(host, "_phase_photo_cache", None) is not None:
+            try:
+                host._phase_photo_cache = None
+            except AttributeError:
+                pass
 
 
 def cached_phase_photo(
@@ -28,22 +65,19 @@ def cached_phase_photo(
     background: str,
 ) -> ImageTk.PhotoImage:
     """Return a shared PhotoImage for a quantized phase icon."""
-    try:
-        root_key = str(master.winfo_toplevel())
-    except tk.TclError:
-        root_key = str(id(master))
-    key = (root_key, phase, dot_sz, color, background)
-    cached = _PHASE_PHOTO_CACHE.get(key)
+    cache = _toplevel_phase_cache(master)
+    key = (phase, dot_sz, color, background)
+    cached = cache.get(key)
     if cached is not None:
-        _PHASE_PHOTO_CACHE.move_to_end(key)
+        cache.move_to_end(key)
         return cached
     photo = ImageTk.PhotoImage(
         phase_icon_image(phase, dot_sz, color, background=background),
         master=master,
     )
-    _PHASE_PHOTO_CACHE[key] = photo
-    while len(_PHASE_PHOTO_CACHE) > _MAX_PHASE_PHOTOS:
-        _PHASE_PHOTO_CACHE.popitem(last=False)
+    cache[key] = photo
+    while len(cache) > _MAX_PHASE_PHOTOS:
+        cache.popitem(last=False)
     return photo
 
 

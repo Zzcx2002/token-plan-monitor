@@ -83,6 +83,7 @@ class AgentDetailsController(UiController):
             self._ui._details_agent_meta_bindings.clear()
         if hasattr(self._ui, "_details_agent_waiting_labels"):
             self._ui._details_agent_waiting_labels.clear()
+        self._ui._details_doc_sig = None
 
     def refresh_agent_details_clock(self, now=None) -> None:
         details = getattr(self._ui, "details", None)

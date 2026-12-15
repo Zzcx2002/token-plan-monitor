@@ -559,7 +559,7 @@ class AgentChipView(T.SurfaceView):
         if (animate and self._tone != tone_role
                 and self.window() is not None and not M.prefers_reduced_motion()):
             self._pending_bg = self.layer().backgroundColor()
-        chip_key = (text, phase, bool(visible), promoted_sub, subagent_waiting_count, tool_tip)
+        chip_key = (text, phase, bool(visible), promoted_sub, subagent_waiting_count, tool_tip, M.prefers_reduced_motion())
         if chip_key == getattr(self, "_last_chip_key", None):
             return float(getattr(self, "_last_chip_width", self.frame().size.width))
         self._last_chip_key = chip_key

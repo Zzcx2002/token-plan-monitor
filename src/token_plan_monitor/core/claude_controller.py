@@ -12,6 +12,7 @@ from typing import Any
 from ..providers import get_provider
 from . import claude_code
 from .claude_code import ClaudeConfigError
+from .controller_base import call_scoped_catalog
 from .model_catalog import catalog_origin, fetch_model_ids, merge_model_options, official_catalog
 from .models import ClaudeProviderPrefs, QueryError
 from .settings_rules import resolve_claude_seed
@@ -55,7 +56,7 @@ class ClaudeHookupState:
     def effective_claude_options(self, provider: str):
         spec = get_provider(provider)
         try:
-            fetched = self.storage.load_model_catalog(provider)
+            fetched = call_scoped_catalog(self.storage.load_model_catalog, provider, scope="claude")
         except QueryError:
             fetched = ()
         if fetched:
@@ -94,7 +95,7 @@ class ClaudeHookupState:
         if provider in self.catalog_status:
             return self.catalog_status[provider]
         try:
-            fetched = self.storage.load_model_catalog(provider)
+            fetched = call_scoped_catalog(self.storage.load_model_catalog, provider, scope="claude")
         except QueryError:
             fetched = ()
         if fetched:
@@ -133,7 +134,7 @@ class ClaudeHookupState:
             self.catalog_inflight.discard(provider)
             if error is None and ids is not None:
                 try:
-                    self.storage.save_model_catalog(provider, ids)
+                    call_scoped_catalog(self.storage.save_model_catalog, provider, ids, scope="claude")
                 except QueryError:
                     pass
             results.append((provider, ids, error))

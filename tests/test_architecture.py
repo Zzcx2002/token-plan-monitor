@@ -191,7 +191,7 @@ def test_file_line_count_cap() -> None:
 
 
 def test_clean_package_layout_and_no_cross_subpackage_private_imports() -> None:
-    top_files = sorted(p.name for p in SRC_ROOT.iterdir() if p.is_file())
+    top_files = sorted(p.name for p in SRC_ROOT.iterdir() if p.is_file() and p.suffix == ".py")
     assert top_files == ["__init__.py", "__main__.py", "runtime.py"]
 
     top_dirs = sorted(p.name for p in SRC_ROOT.iterdir() if p.is_dir() and p.name != "__pycache__")

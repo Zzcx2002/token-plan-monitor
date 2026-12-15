@@ -32,6 +32,9 @@ from ..core.process_utils import (
 from ..core.process_utils import (
     sample_processes_windows as _raw_sample_processes_windows,
 )
+from ..core.process_utils import (
+    split_cmdline_tokens as _split_cmdline_tokens,
+)
 from .models import (
     AGENT_CATALOG_BY_ID,
     AgentCatalogEntry,
@@ -64,7 +67,8 @@ def candidate_exes_for(prefs: AgentPreferences | None = None) -> frozenset[str]:
         pat = (spec.pattern or "").strip().lower()
         if not pat:
             continue
-        first_tok = pat.split(None, 1)[0]
+        tokens = _split_cmdline_tokens(pat)
+        first_tok = tokens[0] if tokens else ""
         norm = _normalize_exe_name(first_tok)
         if norm:
             extra.add(norm)
@@ -76,9 +80,9 @@ def candidate_markers_for(prefs: AgentPreferences | None = None) -> frozenset[st
     if prefs is None or not prefs.custom_agents:
         return _CANDIDATE_CMDLINE_MARKERS
     extra = {
-        spec.pattern.strip().lower()
+        m
         for spec in prefs.custom_agents
-        if (spec.pattern or "").strip()
+        if (m := (spec.pattern or "").strip().strip("\"'").lower().replace("\\", "/").removesuffix(".exe"))
     }
     return _CANDIDATE_CMDLINE_MARKERS | frozenset(extra) if extra else _CANDIDATE_CMDLINE_MARKERS
 
@@ -123,29 +127,19 @@ def _has_self_tag(token: str) -> bool:
 def _is_self_process(exe: str, args_lower: str) -> bool:
     if _has_self_tag(exe):
         return True
-    stripped = args_lower.lstrip()
-    if not stripped:
+    tokens = _split_cmdline_tokens(args_lower)
+    if not tokens:
         return False
-    if stripped[0] in ('"', "'"):
-        end_quote = stripped.find(stripped[0], 1)
-        if end_quote != -1:
-            first_tok = stripped[1:end_quote]
-            rest_tokens = stripped[end_quote + 1 :].split()
-        else:
-            tokens = stripped.split()
-            first_tok, rest_tokens = tokens[0], tokens[1:]
-    else:
-        tokens = stripped.split()
-        first_tok, rest_tokens = tokens[0], tokens[1:]
-        if exe in _INTERPRETER_NAMES and _normalize_exe_name(first_tok) != exe:
-            for idx, tok in enumerate(rest_tokens):
-                if _has_self_tag(tok) or _has_self_tag(_normalize_exe_name(tok)):
-                    return True
-                if _normalize_exe_name(tok) == exe:
-                    rest_tokens = rest_tokens[idx + 1 :]
-                    break
-                if tok.startswith("-"):
-                    break
+    first_tok, rest_tokens = tokens[0], tokens[1:]
+    if exe in _INTERPRETER_NAMES and _normalize_exe_name(first_tok) != exe:
+        for idx, tok in enumerate(rest_tokens):
+            if _has_self_tag(tok) or _has_self_tag(_normalize_exe_name(tok)):
+                return True
+            if _normalize_exe_name(tok) == exe:
+                rest_tokens = rest_tokens[idx + 1 :]
+                break
+            if tok.startswith("-"):
+                break
     if _has_self_tag(first_tok) or _has_self_tag(_normalize_exe_name(first_tok)):
         return True
     if exe in _INTERPRETER_NAMES:
@@ -183,7 +177,7 @@ def _strip_script_ext(name: str) -> str:
 
 
 def _is_codex_daemon(args_lower: str) -> bool:
-    tokens = args_lower.split()
+    tokens = _split_cmdline_tokens(args_lower)
     if not tokens:
         return False
     i = 1
@@ -244,7 +238,7 @@ def _is_cursor_worker(exe: str, args_lower: str) -> bool:
 
 
 def _is_explicit_subagent_cli(agent_id: str, args_lower: str) -> bool:
-    tokens = args_lower.split()
+    tokens = _split_cmdline_tokens(args_lower)
     if not tokens:
         return False
     if agent_id == "claude_code":
@@ -286,20 +280,23 @@ def _match_entry(
             return False
         return True
     if exe in _INTERPRETER_NAMES:
-        tokens = [t for t in args_lower.split()[1:] if not t.startswith("-")][:5]
+        tokens = [t for t in _split_cmdline_tokens(args_lower)[1:] if not t.startswith("-")][:5]
         for token in tokens:
-            token_base = _normalize_exe_name(token)
+            tok_norm = token.replace("\\", "/")
+            token_base = _normalize_exe_name(tok_norm)
             if token_base in entry.process_names or _strip_script_ext(token_base) in entry.process_names:
                 if entry.agent_id == "codex" and _is_codex_daemon(args_lower):
                     return False
                 return True
             for marker in entry.arg_markers:
-                if token == marker or token.endswith(marker) or f"{marker}/" in token:
+                m_norm = marker.replace("\\", "/")
+                if tok_norm == m_norm or tok_norm.endswith(m_norm) or f"{m_norm}/" in tok_norm:
                     if entry.agent_id == "codex" and _is_codex_daemon(args_lower):
                         return False
                     return True
     if entry.is_ide_host and "--type=" not in args_lower and any(
-        marker in args_lower for marker in entry.arg_markers if ".app" in marker
+        marker.replace("\\", "/") in args_lower.replace("\\", "/")
+        for marker in entry.arg_markers if ".app" in marker
     ):
         if exe == entry.agent_id or exe in entry.process_names:
             return True
@@ -332,17 +329,21 @@ def match_process(
             return entry.agent_id, entry.label, threshold, entry.is_ide_host
 
     for spec in custom_specs:
-        pat = spec.pattern.lower()
+        pat = (spec.pattern or "").strip().strip("\"'").lower().replace("\\", "/").removesuffix(".exe")
+        if not pat:
+            continue
         if exe == pat or exe.startswith(pat + "-"):
             return spec.agent_id, spec.label, 3.5, False
         if exe in _INTERPRETER_NAMES:
-            tokens = [t for t in args_lower.split()[1:] if not t.startswith("-")][:5]
+            tokens = [t for t in _split_cmdline_tokens(args_lower)[1:] if not t.startswith("-")][:5]
             for token in tokens:
-                token_base = _normalize_exe_name(token)
+                tok_norm = token.replace("\\", "/")
+                token_base = _normalize_exe_name(tok_norm)
                 if (
                     token_base == pat
                     or _strip_script_ext(token_base) == pat
                     or token_base.startswith(pat + "-")
+                    or ("/" in pat and (tok_norm == pat or tok_norm.endswith(f"/{pat}") or f"/{pat}/" in tok_norm))
                 ):
                     return spec.agent_id, spec.label, 3.5, False
     return None

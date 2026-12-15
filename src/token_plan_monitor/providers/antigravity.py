@@ -13,7 +13,6 @@ from __future__ import annotations
 import json
 import logging
 import ssl
-import threading
 import urllib.error
 import urllib.request
 import warnings
@@ -24,6 +23,7 @@ from typing import Any, cast
 
 import requests
 from requests.adapters import HTTPAdapter
+from urllib3.connectionpool import HTTPSConnectionPool
 from urllib3.exceptions import InsecureRequestWarning
 
 from ..core.models import (
@@ -51,6 +51,15 @@ from .antigravity_parser import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Antigravity Language Server binds loopback-only with a self-signed cert.
+# Register a narrow loopback-scoped filter once so concurrent RPCs need no global warnings lock.
+warnings.filterwarnings(
+    "ignore",
+    message=r"Unverified HTTPS request is being made to host '(127\.0\.0\.1|localhost|::1|\[::1\])'\.",
+    category=InsecureRequestWarning,
+    module=r"urllib3(\..*)?$",
+)
 
 _RPC_METHODS: tuple[tuple[str, dict[str, Any]], ...] = (
     ("/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary", {}),
@@ -84,6 +93,15 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
         return None
 
 
+class _LoopbackHTTPSConnectionPool(HTTPSConnectionPool):
+    """Skip urllib3's unverified-HTTPS warning for local loopback self-signed RPCs."""
+
+    def _validate_conn(self, conn: Any) -> None:
+        super(HTTPSConnectionPool, self)._validate_conn(conn)
+        if conn.is_closed:
+            conn.connect()
+
+
 class _LoopbackHTTPSAdapter(HTTPAdapter):
     """Mount an explicit loopback SSLContext without global warnings mutation."""
 
@@ -100,6 +118,10 @@ class _LoopbackHTTPSAdapter(HTTPAdapter):
     ) -> None:
         pool_kwargs["ssl_context"] = self._ssl_context
         super().init_poolmanager(connections, maxsize, block=block, **pool_kwargs)
+        self.poolmanager.pool_classes_by_scheme = {
+            **self.poolmanager.pool_classes_by_scheme,
+            "https": _LoopbackHTTPSConnectionPool,
+        }
 
 
 def _create_loopback_session() -> requests.Session:
@@ -124,9 +146,6 @@ def _open_loopback_request(
     return urllib.request.build_opener(*handlers).open(req, timeout=timeout)
 
 
-_WARNINGS_LOCK = threading.Lock()
-
-
 def _call_connect_rpc_via_session(
     session: Any,
     endpoint: LocalServerEndpoint,
@@ -138,19 +157,15 @@ def _call_connect_rpc_via_session(
 ) -> tuple[int, bytes]:
     verify = False if endpoint.scheme == "https" else True
     try:
-        with _WARNINGS_LOCK:
-            with warnings.catch_warnings():
-                if not verify:
-                    warnings.simplefilter("ignore", InsecureRequestWarning)
-                resp = session.post(
-                    url,
-                    data=body,
-                    headers=headers,
-                    timeout=timeout,
-                    allow_redirects=False,
-                    verify=verify,
-                    stream=True,
-                )
+        resp = session.post(
+            url,
+            data=body,
+            headers=headers,
+            timeout=timeout,
+            allow_redirects=False,
+            verify=verify,
+            stream=True,
+        )
         try:
             status = int(getattr(resp, "status_code", 200))
             if hasattr(resp, "iter_content"):

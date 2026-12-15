@@ -31,6 +31,7 @@ if __name__ == "__main__" and len(sys.argv) >= 2 and sys.argv[1] == "agent-hook"
 SELF_CHECK_REPORT = "self-check-result.txt"
 SELF_CHECK_SERVICE = "TokenPlanMonitor.SelfCheck"
 _FATAL_LOG_HANDLE = None
+_ORIG_STDERR_FD: int | None = None
 _ORIG_EXCEPTHOOK = sys.excepthook
 _ORIG_THREAD_EXCEPTHOOK = None
 
@@ -60,20 +61,31 @@ def _log_uncaught_thread_exception(args) -> None:
         _ORIG_THREAD_EXCEPTHOOK(args)
 
 
-def _redirect_native_stderr(handle) -> None:
+def _set_win32_std_error_handle() -> None:
     import ctypes
     import ctypes.wintypes as wintypes
     import msvcrt
-    import os
 
-    fd = handle.fileno()
-    os.dup2(fd, 2)
     osf = msvcrt.get_osfhandle(2)
     if osf not in (0, -1):
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel32.SetStdHandle.argtypes = [wintypes.DWORD, wintypes.HANDLE]
         kernel32.SetStdHandle.restype = wintypes.BOOL
         kernel32.SetStdHandle(wintypes.DWORD(-12 & 0xFFFFFFFF), osf)
+
+
+def _redirect_native_stderr(handle) -> None:
+    global _ORIG_STDERR_FD
+    import os
+
+    if _ORIG_STDERR_FD is None:
+        try:
+            _ORIG_STDERR_FD = os.dup(2)
+        except OSError:
+            _ORIG_STDERR_FD = -1
+    fd = handle.fileno()
+    os.dup2(fd, 2)
+    _set_win32_std_error_handle()
     if sys.stderr is None:
         sys.stderr = handle
 
@@ -92,15 +104,18 @@ def _release_previous_fatal_handle(prev_handle) -> None:
         sys.stderr = sys.__stderr__
     if sys.platform == "win32":
         try:
-            orig_err = sys.__stderr__
-            if orig_err is not None and hasattr(orig_err, "fileno"):
-                os.dup2(orig_err.fileno(), 2)
+            if _ORIG_STDERR_FD is not None and _ORIG_STDERR_FD >= 0:
+                os.dup2(_ORIG_STDERR_FD, 2)
             else:
                 devnull_fd = os.open(os.devnull, os.O_WRONLY)
                 try:
                     os.dup2(devnull_fd, 2)
                 finally:
                     os.close(devnull_fd)
+            try:
+                _set_win32_std_error_handle()
+            except (ImportError, OSError):
+                pass
         except OSError:
             pass
     try:

@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import gc
 import sys
+from collections.abc import Callable
+from pathlib import Path
 
 import pytest
 
@@ -95,7 +97,7 @@ def _mock_external_dns(request: pytest.FixtureRequest, monkeypatch: pytest.Monke
         else:
             resolved_port = 443
         sock_type = type or socket.SOCK_STREAM
-        return [(socket.AF_INET, sock_type, 6, "", ("93.184.216.34", resolved_port))]
+        return [(socket.AF_INET, sock_type, 6, "", ("192.0.2.1", resolved_port))]
 
     monkeypatch.setattr(socket, "getaddrinfo", _fake_getaddrinfo)
 
@@ -149,15 +151,21 @@ class _PipeChannel:
 
 
 class _MemoryRawReader:
-    def __init__(self, ch: _PipeChannel) -> None:
+    def __init__(
+        self,
+        ch: _PipeChannel,
+        timeout_getter: Callable[[], float | None] | None = None,
+    ) -> None:
         self._ch = ch
+        self._timeout_getter = timeout_getter
         self.closed = False
 
     def readable(self) -> bool:
         return True
 
     def readinto(self, b: bytearray | memoryview) -> int:
-        data = self._ch.read(len(b))
+        timeout = self._timeout_getter() if self._timeout_getter is not None else None
+        data = self._ch.read(len(b), timeout=timeout)
         n = len(data)
         b[:n] = data
         return n
@@ -217,7 +225,7 @@ class _MemorySocket:
         import io
 
         if "r" in mode:
-            raw = _MemoryRawReader(self._rx)
+            raw = _MemoryRawReader(self._rx, timeout_getter=lambda: self._timeout)
             return io.BufferedReader(raw) if buffering != 0 else raw
         raw_w = _MemoryRawWriter(self._tx)
         return io.BufferedWriter(raw_w) if buffering > 0 else raw_w
@@ -311,24 +319,46 @@ def _mock_keyring_backend(request: pytest.FixtureRequest, monkeypatch: pytest.Mo
 @pytest.fixture(autouse=True)
 def _isolate_data_dir(
     request: pytest.FixtureRequest,
-    tmp_path_factory: pytest.TempPathFactory,
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Redirect TOKEN_PLAN_MONITOR_DATA_DIR to an isolated temp dir unless testing path resolution."""
-    import os
-
-    if "TOKEN_PLAN_MONITOR_DATA_DIR" in os.environ:
+    if request.node.get_closest_marker("live") is not None:
         return
     if request.path.name == "test_paths.py" or request.node.name == "test_platform_paths":
+        monkeypatch.delenv("TOKEN_PLAN_MONITOR_DATA_DIR", raising=False)
         return
-    data_dir = tmp_path_factory.mktemp("app_data")
+    data_dir = tmp_path.parent / f"{tmp_path.name}_appdata"
+    data_dir.mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("TOKEN_PLAN_MONITOR_DATA_DIR", str(data_dir))
+
+
+@pytest.fixture(scope="session")
+def _isolated_agent_log_root(tmp_path_factory: pytest.TempPathFactory):
+    """Single session-scoped empty read-only directory for isolated default agent log roots."""
+    import os
+
+    isolated = tmp_path_factory.mktemp("agent_logs_isolated")
+    subdirs = tuple(isolated / name for name in ("claude", "codex", "antigravity"))
+    for subdir in subdirs:
+        subdir.mkdir(exist_ok=True)
+        if os.name != "nt":
+            subdir.chmod(0o555)
+    if os.name != "nt":
+        isolated.chmod(0o555)
+    try:
+        yield isolated
+    finally:
+        if os.name != "nt":
+            isolated.chmod(0o755)
+            for subdir in subdirs:
+                subdir.chmod(0o755)
 
 
 @pytest.fixture(autouse=True)
 def _isolate_default_agent_log_roots(
     request: pytest.FixtureRequest,
-    tmp_path_factory: pytest.TempPathFactory,
+    _isolated_agent_log_root: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Prevent unit tests from scanning the developer's real ~/.claude / ~/.codex / ~/.gemini logs."""
@@ -336,7 +366,6 @@ def _isolate_default_agent_log_roots(
         return
     if request.path.name == "test_paths.py":
         return
-    isolated = tmp_path_factory.mktemp("agent_logs_isolated")
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(isolated / "claude"))
-    monkeypatch.setenv("CODEX_HOME", str(isolated / "codex"))
-    monkeypatch.setenv("ANTIGRAVITY_BRAIN_DIR", str(isolated / "antigravity"))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(_isolated_agent_log_root / "claude"))
+    monkeypatch.setenv("CODEX_HOME", str(_isolated_agent_log_root / "codex"))
+    monkeypatch.setenv("ANTIGRAVITY_BRAIN_DIR", str(_isolated_agent_log_root / "antigravity"))

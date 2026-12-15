@@ -141,6 +141,7 @@ class AgentActivityMonitor:
 
         self._prefs = AgentPreferences()
         self._snapshot = AgentActivitySnapshot()
+        self._snapshot_seq = 0
         self._tracker = ProcessActivityTracker()
         self._cooldowns: dict[tuple[str, ...], datetime] = {}
         self._last_process_at: datetime | None = None
@@ -167,6 +168,7 @@ class AgentActivityMonitor:
                 logger.exception("Could not load agent preferences; using defaults")
                 self._prefs = AgentPreferences()
             self._snapshot = AgentActivitySnapshot()
+            self._snapshot_seq += 1
             self._published_once = False
             self._thread = threading.Thread(
                 target=self._run,
@@ -212,6 +214,7 @@ class AgentActivityMonitor:
 
     def update_preferences(self, prefs: AgentPreferences) -> None:
         snapshot_to_publish: AgentActivitySnapshot | None = None
+        publish_seq = 0
         with self._lock:
             self._prefs = prefs
             self._prefs_gen += 1
@@ -223,12 +226,14 @@ class AgentActivityMonitor:
             self._last_dir_sig = None
             if not prefs.enabled:
                 self._snapshot = AgentActivitySnapshot(sessions=(), observed_at=self.clock())
+                self._snapshot_seq += 1
                 snapshot_to_publish = self._snapshot
+                publish_seq = self._snapshot_seq
         if not prefs.enabled:
             clear_hook_parse_cache()
         self._wake.set()
         if snapshot_to_publish is not None:
-            self._publish(snapshot_to_publish, [])
+            self._publish(snapshot_to_publish, [], publish_seq)
 
     def poll_once(self) -> AgentActivitySnapshot:
         """Execute one deterministic poll cycle (useful for tests and initial seeding)."""
@@ -250,9 +255,11 @@ class AgentActivityMonitor:
                     return self._snapshot
                 changed = (not self._published_once) or empty.structural_key() != self._snapshot.structural_key()
                 self._snapshot = empty
+                self._snapshot_seq += 1
+                publish_seq = self._snapshot_seq
                 self._published_once = True
             if changed:
-                self._publish(empty, [])
+                self._publish(empty, [], publish_seq)
             return empty
 
         if previous.has_live_activity:
@@ -376,26 +383,35 @@ class AgentActivityMonitor:
                 or merged.structural_key() != self._snapshot.structural_key()
             )
             self._snapshot = merged
+            self._snapshot_seq += 1
+            publish_seq = self._snapshot_seq
             self._published_once = True
 
         if changed or events:
-            self._publish(merged, events)
+            self._publish(merged, events, publish_seq)
         return merged
 
     def _publish(
         self,
         snapshot: AgentActivitySnapshot,
         events: list[AgentNotificationEvent],
+        seq: int,
     ) -> None:
         with self._publish_lock:
-            on_snapshot = self.on_snapshot
-            on_notify = self.on_notify
+            with self._lock:
+                if seq != self._snapshot_seq:
+                    return
+                on_snapshot = self.on_snapshot
+                on_notify = self.on_notify
             if on_snapshot is not None:
                 try:
                     on_snapshot(snapshot)
                 except Exception:
                     logger.exception("Agent snapshot callback failed")
-        if on_notify is not None:
+        if on_notify is not None and events:
+            with self._lock:
+                if seq != self._snapshot_seq or not self._prefs.enabled:
+                    return
             for event in events:
                 try:
                     on_notify(event)

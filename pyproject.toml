@@ -71,6 +71,7 @@ files = [
     "src/token_plan_monitor/agent",
     "src/token_plan_monitor/metered",
     "src/token_plan_monitor/runtime.py",
+    "src/token_plan_monitor/__main__.py",
 ]
 ignore_missing_imports = true
 warn_unused_ignores = true

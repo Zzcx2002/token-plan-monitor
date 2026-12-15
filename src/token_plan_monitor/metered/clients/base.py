@@ -17,6 +17,7 @@ from ...core.models import (
     decode_json,
     safe_error,
 )
+from ...providers.http_common import parse_retry_after
 from ..models import MeteredAccountConfig
 
 AUTH_ERROR_PARTS = (
@@ -45,9 +46,16 @@ class BaseHttpMeteredClient:
         session: Any = None,
         timeout: float = 15.0,
         clock: Callable[[], datetime] | None = None,
+        respect_env_proxy: bool = True,
     ) -> None:
         self.config = config
-        self.session = session or requests.Session()
+        self._respect_env_proxy = bool(respect_env_proxy)
+        if session is None:
+            sess = requests.Session()
+            sess.trust_env = self._respect_env_proxy
+            self.session = sess
+        else:
+            self.session = session
         self.timeout = timeout
         self.clock = clock or (lambda: datetime.now(UTC))
 
@@ -85,11 +93,13 @@ class BaseHttpMeteredClient:
             raise NetworkError(f"无法连接{self.service_name}，请检查网络或代理") from exc
 
         status = response.status_code
+        retry_after = parse_retry_after(getattr(response, "headers", None))
         body = decode_json(
             response,
             service=self.service_name,
             what=self.service_name,
             auth_hint=auth_hint,
+            retry_after=retry_after,
         )
         if not 200 <= status < 300:
             code, msg = extract_generic_error(body)
@@ -98,7 +108,10 @@ class BaseHttpMeteredClient:
             if category is AuthenticationError:
                 raise AuthenticationError(f"{auth_hint}（{detail}）" if detail else auth_hint)
             if category is TransientProviderError:
-                raise TransientProviderError(f"{self.service_name}暂时不可用（{detail or status}）")
+                raise TransientProviderError(
+                    f"{self.service_name}暂时不可用（{detail or status}）",
+                    retry_after=retry_after,
+                )
             raise ProviderError(f"{self.service_name}错误：{detail or f'HTTP {status}'}")
         return body
 

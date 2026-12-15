@@ -668,7 +668,12 @@ class TokenStatsWindowController(UiController):
             self._sparkline.set_snapshot(self._last_snapshot, mode=self._sparkline_mode)
         y += gh + 14.0
 
-        keys = ordered_keys if ordered_keys is not None else list(self._model_cards.keys())
+        if ordered_keys is not None:
+            keys = ordered_keys
+        elif self._last_vm is not None:
+            keys = [m.model_key for m in self._last_vm.models]
+        else:
+            keys = list(self._model_cards.keys())
         if keys:
             self._models_header.setFrame_(rect(T.PAGE_INSET, y, content_w, 18.0))
             y += 24.0

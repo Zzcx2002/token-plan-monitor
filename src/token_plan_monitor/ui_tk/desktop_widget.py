@@ -496,7 +496,9 @@ class DesktopWidget:
             self.geometry.set_minimum(self.min_size())
         self._sync_min_height()
         self.render(self._state, self._display)
-        set_rounded_region(self.window, round(16 * new_scale))
+        radius = round(16 * new_scale)
+        self.window._rounded_radius = radius
+        set_rounded_region(self.window, radius)
         return True
 
     def _on_size(self,event:tk.Event) -> None:

@@ -31,11 +31,37 @@ class ProcessSample:
 
 
 def normalize_exe_name(comm: str) -> str:
-    raw = (comm or "").strip().replace("\\", "/")
+    raw = (comm or "").strip().strip("\"'").strip().replace("\\", "/")
     base = Path(raw).name.lower() if raw else ""
-    if base.endswith(".exe"):
-        base = base[:-4]
-    return base
+    return base[:-4] if base.endswith(".exe") else base
+
+
+def split_cmdline_tokens(cmdline: str) -> list[str]:
+    """Split a command line into tokens, handling quoted paths with spaces."""
+    tokens: list[str] = []
+    buf: list[str] = []
+    quote: str | None = None
+    in_token = False
+    for ch in cmdline or "":
+        if quote is not None:
+            if ch == quote:
+                quote = None
+            else:
+                buf.append(ch)
+        elif ch in ('"', "'"):
+            quote = ch
+            in_token = True
+        elif ch.isspace():
+            if in_token:
+                tokens.append("".join(buf))
+                buf.clear()
+                in_token = False
+        else:
+            buf.append(ch)
+            in_token = True
+    if in_token:
+        tokens.append("".join(buf))
+    return tokens
 
 
 def extract_comm_from_args(args: str) -> str:
@@ -50,8 +76,12 @@ def extract_comm_from_args(args: str) -> str:
             after = idx + len(marker)
             tail = args[after:]
             cuts = [pos for pos in (tail.find(" -"), tail.find(" /")) if pos != -1]
-            exe_part = tail[: min(cuts)] if cuts else tail
-            return exe_part.strip() or args[:after].strip()
+            exe_part = (tail[: min(cuts)] if cuts else tail).strip()
+            if exe_part:
+                if " helper" not in exe_part.lower() and " (" not in exe_part:
+                    exe_part = exe_part.split(None, 1)[0]
+                return exe_part
+            return args[:after].strip()
         cuts = [pos for pos in (args.find(" -"), args.find(" /", 1)) if pos != -1]
         candidate = (args[: min(cuts)] if cuts else args).strip()
         cand_lower = candidate.lower()
@@ -116,14 +146,7 @@ class WindowsCpuEstimator:
         self._lock = threading.Lock()
         self._prev: dict[int, tuple[int, int, float]] = {}
 
-    def update(
-        self,
-        pid: int,
-        total_100ns: int,
-        now_mono: float,
-        *,
-        creation_time_100ns: int = 0,
-    ) -> float:
+    def update(self, pid: int, total_100ns: int, now_mono: float, *, creation_time_100ns: int = 0) -> float:
         with self._lock:
             prev = self._prev.get(pid)
             self._prev[pid] = (creation_time_100ns, total_100ns, now_mono)
@@ -219,11 +242,8 @@ def _get_win32_process_apis() -> tuple[Any, Any]:
         kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
         kernel32.OpenProcess.restype = wintypes.HANDLE
         kernel32.GetProcessTimes.argtypes = [
-            wintypes.HANDLE,
-            ctypes.POINTER(wintypes.FILETIME),
-            ctypes.POINTER(wintypes.FILETIME),
-            ctypes.POINTER(wintypes.FILETIME),
-            ctypes.POINTER(wintypes.FILETIME),
+            wintypes.HANDLE, ctypes.POINTER(wintypes.FILETIME), ctypes.POINTER(wintypes.FILETIME),
+            ctypes.POINTER(wintypes.FILETIME), ctypes.POINTER(wintypes.FILETIME),
         ]
         kernel32.GetProcessTimes.restype = wintypes.BOOL
         kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
@@ -236,11 +256,7 @@ def _get_win32_process_apis() -> tuple[Any, Any]:
         if ntdll is not None:
             try:
                 ntdll.NtQueryInformationProcess.argtypes = [
-                    wintypes.HANDLE,
-                    wintypes.ULONG,
-                    ctypes.c_void_p,
-                    wintypes.ULONG,
-                    ctypes.POINTER(wintypes.ULONG),
+                    wintypes.HANDLE, wintypes.ULONG, ctypes.c_void_p, wintypes.ULONG, ctypes.POINTER(wintypes.ULONG),
                 ]
                 ntdll.NtQueryInformationProcess.restype = wintypes.LONG
             except Exception:
@@ -249,6 +265,7 @@ def _get_win32_process_apis() -> tuple[Any, Any]:
         return _WIN32_APIS
 
 
+_WIN_IDE_HOST_EXES = frozenset(("cursor", "antigravity", "agy"))
 _EXCLUDED_ELECTRON_HELPER_TYPES = (
     "--type=gpu-process", "--type=renderer", "--type=crashpad-handler",
     "--type=zygote", "--type=ppapi", "--type=broker",
@@ -286,14 +303,12 @@ def _prune_windows_cmdline_cache(alive_pids: set[int], *, now_mono: float | None
                 _WIN_SKIPPED_PIDS.pop(pid, None)
 
 
-def _matches_cmdline_markers(
-    norm_exe: str, cmdline: str | None, markers: frozenset[str]
-) -> bool:
+def _matches_cmdline_markers(norm_exe: str, cmdline: str | None, markers: frozenset[str]) -> bool:
     if norm_exe not in _INTERPRETER_NAMES:
         return True
     if not cmdline:
         return False
-    lower = cmdline.lower()
+    lower = cmdline.lower().replace("\\", "/")
     return any(marker in lower for marker in markers)
 
 
@@ -408,6 +423,9 @@ def sample_processes_windows(
     alive_pids: set[int] = set()
     samples: list[ProcessSample] = []
     candidate_pids: set[int] = set()
+    skipped_pids: set[int] = set()
+    norm_by_pid: dict[int, str] = {}
+    no_cmdline_ide: list[tuple[int, int, str, str]] = []
     children_by_ppid: dict[int, list[int]] = {}
     idx_by_pid: dict[int, int] = {}
     try:
@@ -421,6 +439,7 @@ def sample_processes_windows(
                 ppid = int(entry.th32ParentProcessID)
                 exe = str(entry.szExeFile)
                 norm = normalize_exe_name(exe)
+                norm_by_pid[pid] = norm
                 cpu_pct = 0.0
                 args = exe
                 is_candidate = (
@@ -438,12 +457,17 @@ def sample_processes_windows(
                             and skipped_entry[1] == norm
                             and (now_mono - skipped_entry[2]) < _WIN_SKIPPED_TTL_SECONDS
                         )
-                    if not already_skipped:
+                    if already_skipped:
+                        skipped_pids.add(pid)
+                        args = f"{exe} --type=helper"
+                    else:
                         cpu_pct, cmdline, skipped_non_agent = _read_windows_process_details(
                             kernel32, ntdll, pid, fetch_cmdline=True,
                             now_mono=now_mono, sample_cpu=sample_cpu, skip_non_agent=True,
                         )
                         if skipped_non_agent:
+                            skipped_pids.add(pid)
+                            args = cmdline if cmdline else f"{exe} --type=helper"
                             with _WIN_CMDLINE_LOCK:
                                 if len(_WIN_SKIPPED_PIDS) >= _MAX_WIN_NON_AGENT_CACHE and pid not in _WIN_SKIPPED_PIDS:
                                     _WIN_SKIPPED_PIDS.pop(next(iter(_WIN_SKIPPED_PIDS)), None)
@@ -451,6 +475,8 @@ def sample_processes_windows(
                         else:
                             if cmdline:
                                 args = cmdline
+                            elif norm in _WIN_IDE_HOST_EXES:
+                                no_cmdline_ide.append((pid, ppid, exe, norm))
                             if cmdline_markers is None or _matches_cmdline_markers(norm, cmdline, cmdline_markers):
                                 candidate_pids.add(pid)
                 idx_by_pid[pid] = len(samples)
@@ -460,12 +486,25 @@ def sample_processes_windows(
     finally:
         kernel32.CloseHandle(handle)
 
+    for pid, ppid, exe, norm in no_cmdline_ide:
+        if norm_by_pid.get(ppid) == norm:
+            samples[idx_by_pid[pid]] = replace(samples[idx_by_pid[pid]], args=f"{exe} --type=helper")
+            candidate_pids.discard(pid)
+            skipped_pids.add(pid)
+
     # Targeted 2nd-pass GetProcessTimes on descendants of matched candidate PIDs
     # so _subtree_cpu works accurately on Windows without querying all OS processes.
-    if sample_cpu and candidate_exes is not None and candidate_pids:
+    with _WIN_CMDLINE_LOCK:
+        skipped_pids.update(_WIN_SKIPPED_PIDS)
+    bfs_roots = [
+        pid for pid in candidate_pids
+        if norm_by_pid.get(pid, "") not in _WIN_IDE_HOST_EXES
+        and not norm_by_pid.get(pid, "").startswith("language_server")
+    ]
+    if sample_cpu and candidate_exes is not None and bfs_roots:
         descendant_pids: list[int] = []
-        visited = set(candidate_pids)
-        queue: list[tuple[int, int]] = [(pid, 0) for pid in candidate_pids]
+        visited = set(candidate_pids) | skipped_pids
+        queue: list[tuple[int, int]] = [(pid, 0) for pid in bfs_roots]
         while queue:
             cur_pid, depth = queue.pop()
             if depth >= 6:
@@ -477,9 +516,7 @@ def sample_processes_windows(
                 descendant_pids.append(child_pid)
                 queue.append((child_pid, depth + 1))
         for desc_pid in descendant_pids:
-            desc_cpu, _, _ = _read_windows_process_details(
-                kernel32, ntdll, desc_pid, fetch_cmdline=False, now_mono=now_mono, sample_cpu=True,
-            )
+            desc_cpu, _, _ = _read_windows_process_details(kernel32, ntdll, desc_pid, fetch_cmdline=False, now_mono=now_mono, sample_cpu=True)
             idx = idx_by_pid.get(desc_pid)
             if idx is not None:
                 samples[idx] = replace(samples[idx], cpu_percent=desc_cpu)
@@ -515,10 +552,7 @@ def windows_process_parent_map() -> dict[int, tuple[int, str]] | None:
         while ok:
             pid = int(entry.th32ProcessID)
             if pid > 0:
-                parent_map[pid] = (
-                    int(entry.th32ParentProcessID),
-                    Path(str(entry.szExeFile)).name.lower(),
-                )
+                parent_map[pid] = (int(entry.th32ParentProcessID), Path(str(entry.szExeFile)).name.lower())
             ok = kernel32.Process32NextW(handle, ctypes.byref(entry))
     except (AttributeError, OSError) as exc:
         logger.debug("windows_process_parent_map iteration failed: %s", exc)
@@ -532,22 +566,13 @@ def read_windows_process_command_lines(pids: Iterable[int]) -> dict[int, str]:
     """Read command lines for specific Windows PIDs without mutating CPU baselines."""
     if sys.platform != "win32":
         return {}
-    clean_pids = list(dict.fromkeys(
-        int(p) for p in pids if not isinstance(p, bool) and isinstance(p, int) and p > 0
-    ))
+    clean_pids = list(dict.fromkeys(int(p) for p in pids if not isinstance(p, bool) and isinstance(p, int) and p > 0))
     if not clean_pids:
         return {}
     kernel32, ntdll = _get_win32_process_apis()
     result: dict[int, str] = {}
     for pid in clean_pids:
-        _, cmdline, _ = _read_windows_process_details(
-            kernel32,
-            ntdll,
-            pid,
-            fetch_cmdline=True,
-            now_mono=0.0,
-            sample_cpu=False,
-        )
+        _, cmdline, _ = _read_windows_process_details(kernel32, ntdll, pid, fetch_cmdline=True, now_mono=0.0, sample_cpu=False)
         if cmdline and cmdline.strip():
             result[pid] = cmdline.strip()
     return result
@@ -569,13 +594,7 @@ def _get_linux_clk_tck() -> int:
     return 100
 
 
-def _sample_linux_cpu_percent(
-    pid: int,
-    starttime: int,
-    total_ticks: int,
-    now_mono: float,
-    clk_tck: int,
-) -> float:
+def _sample_linux_cpu_percent(pid: int, starttime: int, total_ticks: int, now_mono: float, clk_tck: int) -> float:
     key = (pid, starttime)
     with _LINUX_CPU_LOCK:
         prev = _LINUX_CPU_CACHE.get(key)
@@ -646,14 +665,9 @@ def sample_processes_linux(proc_root: Path | None = None) -> list[ProcessSample]
                 pass
             else:
                 active_keys.add((pid, starttime))
-                cpu_percent = _sample_linux_cpu_percent(
-                    pid,
-                    starttime,
-                    utime + stime,
-                    now_mono,
-                    clk_tck,
-                )
+                cpu_percent = _sample_linux_cpu_percent(pid, starttime, utime + stime, now_mono, clk_tck)
         args = ""
+        parts: list[str] = []
         try:
             raw_cmd = (ep / "cmdline").read_bytes()
             if raw_cmd:
@@ -661,7 +675,7 @@ def sample_processes_linux(proc_root: Path | None = None) -> list[ProcessSample]
                 args = " ".join(parts).strip()
         except OSError:
             pass
-        comm = extract_comm_from_args(args) if args else stat_comm
+        comm = parts[0] if parts else stat_comm
         if not args:
             args = stat_comm
         samples.append(ProcessSample(pid=pid, ppid=ppid, cpu_percent=cpu_percent, comm=comm, args=args))
@@ -670,10 +684,7 @@ def sample_processes_linux(proc_root: Path | None = None) -> list[ProcessSample]
 
 
 def sample_processes(
-    platform: str | None = None,
-    *,
-    candidate_exes: frozenset[str] | None = None,
-    cmdline_markers: frozenset[str] | None = None,
+    platform: str | None = None, *, candidate_exes: frozenset[str] | None = None, cmdline_markers: frozenset[str] | None = None,
 ) -> list[ProcessSample] | None:
     target = platform or sys.platform
     if target == "darwin":

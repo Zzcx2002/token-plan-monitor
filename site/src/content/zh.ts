@@ -51,7 +51,6 @@ export const zh = {
     tablistLabel: '产品视图预览切换',
     bento: {
       tabLabel: '多套餐环形',
-      panelLabel: '多套餐 Bento 环形余量预览',
       title: '多套餐 Bento 环形',
       status: '数据正常',
       updated: '更新于 23:12',
@@ -67,7 +66,6 @@ export const zh = {
     },
     metered: {
       tabLabel: '按量多余额',
-      panelLabel: '按量计费多账户余额卡片预览',
       title: '按量多余额桌面卡片',
       status: '双轨运行中',
       updated: '4 账户在线',
@@ -81,7 +79,6 @@ export const zh = {
     },
     island: {
       tabLabel: 'Agent 浮岛',
-      panelLabel: 'Agent Island 与子代理活动预览',
       title: 'Agent Island 实时浮岛',
       status: '3 活跃会话',
       updated: 'Hook + 进程',
@@ -95,7 +92,6 @@ export const zh = {
     },
     tokens: {
       tabLabel: 'Token 统计',
-      panelLabel: '分模型 Token 用量统计预览',
       title: '分模型 Token 统计',
       status: '今日视图',
       updated: '联动浮岛 +Δ',
@@ -332,7 +328,7 @@ export const zh = {
     ],
     honesty: '历史仅保存在本机，默认保留 90 天；所有趋势与耗尽时刻都是基于本地记录的估算。',
     caveat:
-      '例外说明：界面监控与 ~/.codex/sessions/ 日志扫描均为只读；仅在您主动启用「Agent接入」或 Agent Hook 时，才会在逐项确认并备份后写入 ~/.claude/settings.json（含明文推理 Key 或 Hook）、~/.claude.json（跳过引导标志）、~/.codex/config.toml（仅按量直连代理会写入配置 token，不触碰 auth.json）或 ~/.gemini/config/hooks.json（Antigravity Hook），并收紧文件权限或依赖目录 ACL。',
+      '例外说明：界面监控与 ~/.codex/sessions/ 日志扫描均为只读；仅在您主动启用「Agent接入」或 Agent Hook 时，才会在逐项确认并备份后写入 ~/.claude/settings.json（含明文推理 Key 或 Hook）、~/.claude.json（跳过引导标志）、~/.codex/config.toml（默认直写 Token / bearer 模式会为标准套餐及按量配置写入明文 token，可选 env_key 模式不写 token；绝不触碰 auth.json）或 ~/.gemini/config/hooks.json（Antigravity Hook），并收紧文件权限或依赖目录 ACL。',
     caveatLink: '查看完整安全说明',
   },
   download: {

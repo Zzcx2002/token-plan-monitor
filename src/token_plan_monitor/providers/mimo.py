@@ -225,12 +225,13 @@ class XiaomiMiMoTokenPlanClient:
             else (None, 0, "0", "", "OK", "ok")
         )
         has_nonzero_top_code = raw_top_code not in ok_codes and not has_quota
-        if response.status_code >= 400 or err_obj or isinstance(raw_err, str) or has_nonzero_top_code:
+        has_str_err = isinstance(raw_err, str) and bool(raw_err.strip())
+        if response.status_code >= 400 or err_obj or has_str_err or has_nonzero_top_code:
             src = err_obj or body
             raw_code = src.get("code") or src.get("type") or ""
             raw_msg = (
                 raw_err
-                if isinstance(raw_err, str)
+                if has_str_err
                 else (src.get("message") or src.get("msg") or "")
             )
             code = str(raw_code).strip()

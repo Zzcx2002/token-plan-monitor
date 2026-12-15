@@ -57,6 +57,9 @@ def apply_popup_dpi_change(controller: Any, new_dpi: int) -> None:
                     layout_ring_grid(getattr(controller, "_ui", controller), grid_w)
 
     ui = getattr(controller, "_ui", controller)
+    ui._agents_render_sig = None
+    ui._metered_render_sig = None
+    ui._all_plans_sig = None
 
     for method_name in ("_render_popup", "_render_popup_agents"):
         fn = getattr(controller, method_name, None)

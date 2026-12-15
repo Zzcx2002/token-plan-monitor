@@ -64,10 +64,9 @@ def test_window_chrome_wm_dpichanged_parses_rect_sets_pos_and_invokes_callback()
     chrome.user.SetWindowPos.assert_called_once_with(
         1001, None, 120, 80, 600, 500, 0x0014
     )
-    assert seen_dpi == []
-    assert seen_disp == [True]
-    chrome._idle_callbacks[-1]()
     assert seen_dpi == [144]
+    assert seen_disp == [True]
+    chrome.window.after_idle.assert_not_called()
 
 
 def test_window_chrome_wm_dpichanged_uses_loword_dpi_when_hiword_differs() -> None:
@@ -81,9 +80,8 @@ def test_window_chrome_wm_dpichanged_uses_loword_dpi_when_hiword_differs() -> No
     assert chrome._dpi == 192
     assert chrome._resize_edge == max(4, round(6 * 192 / 96))
     assert chrome._corner_radius == round(20 * 192 / 96)
-    assert seen_dpi == []
-    chrome._idle_callbacks[-1]()
     assert seen_dpi == [192]
+    chrome.window.after_idle.assert_not_called()
 
 
 def test_window_chrome_wm_dpichanged_cancels_prior_pending_callback() -> None:
@@ -94,9 +92,10 @@ def test_window_chrome_wm_dpichanged_cancels_prior_pending_callback() -> None:
     chrome._wndproc(1001, 0x02E0, 144, ctypes.addressof(suggested))
     chrome._wndproc(1001, 0x02E0, 192, ctypes.addressof(suggested))
 
-    chrome.window.after_cancel.assert_called_once_with("idle-2")
-    chrome._idle_callbacks[-1]()
-    assert seen_dpi == [192]
+    # WNDPROC never re-enters Tcl (no after_idle / after_cancel); events coalesce on main pump.
+    chrome.window.after_idle.assert_not_called()
+    chrome.window.after_cancel.assert_not_called()
+    assert seen_dpi == [144, 192]
 
 
 def test_apply_popup_dpi_change_refreshes_scale_fonts_and_renders() -> None:

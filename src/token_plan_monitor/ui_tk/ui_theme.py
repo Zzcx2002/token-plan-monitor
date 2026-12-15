@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import tkinter as tk
+from contextlib import suppress
 from tkinter import messagebox, ttk
 
 from ..core.appearance import (
@@ -41,9 +42,10 @@ class ThemeController(UiController):
             style.theme_use("clam")
         self._configure_base_styles(style)
         self._configure_button_styles(style)
-        configure_rounded_buttons(style, self._ui.theme)
-        configure_checkbuttons(style, self._ui.theme)
-        configure_scrollbars(style, self._ui.theme)
+        scale = getattr(self._ui, "_popup_scale", None)
+        configure_rounded_buttons(style, self._ui.theme, scale=scale)
+        configure_checkbuttons(style, self._ui.theme, scale=scale)
+        configure_scrollbars(style, self._ui.theme, scale=scale)
         self._configure_ring_styles(style)
         self._configure_input_styles(style)
 
@@ -345,7 +347,8 @@ class ThemeController(UiController):
             logger.exception("Theme poll failed")
         finally:
             if not self._ui._closing:
-                self._ui._theme_poll_after = self._ui.root.after(2000, self._poll_theme)
+                with suppress(tk.TclError):
+                    self._ui._theme_poll_after = self._ui.root.after(2000, self._poll_theme)
 
     def _show_theme_menu(self) -> None:
         prev = getattr(self._ui, "_theme_menu", None)

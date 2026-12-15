@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
@@ -24,7 +24,16 @@ from .models import (
     UsageSnapshot,
     is_keyless_auth_mode,
 )
-from .plan_partial_helper import attach_partial_failure, build_success_items_impl
+from .plan_partial_helper import (
+    attach_partial_failure,
+    filter_regressive_snapshots,
+)
+from .plan_partial_helper import (
+    build_failure_items as build_failure_items,
+)
+from .plan_partial_helper import (
+    build_success_items as build_success_items,
+)
 from .plan_profiles import (
     MultiPlanViewState,
     PlanAccountConfig,
@@ -37,6 +46,7 @@ from .storage import Storage
 logger = logging.getLogger(__name__)
 
 _PLAN_ORDER = {plan_type: index for index, plan_type in enumerate(PLAN_TYPES)}
+ClientKey = tuple[str, str, str, Credentials | None, int]
 
 
 @dataclass
@@ -70,7 +80,7 @@ class PollJob:
     source: QuotaSource
     slot_revision: int
     previous_by_plan: dict[str, UsageSnapshot]
-    client_key: tuple[str, str, str, Credentials | None]
+    client_key: ClientKey
     reuse_client: Any
     settings: Settings
     force_refresh: bool = False
@@ -104,9 +114,11 @@ def account_settings_for(account: PlanAccountConfig, settings: Settings) -> Sett
 
 
 def account_client_key(
-    account: PlanAccountConfig, credentials: Credentials | None
-) -> tuple[str, str, str, Credentials | None]:
-    return (account.account_id, account.provider, account.region, credentials)
+    account: PlanAccountConfig,
+    credentials: Credentials | None,
+    slot_revision: int = 0,
+) -> ClientKey:
+    return (account.account_id, account.provider, account.region, credentials, slot_revision)
 
 
 def ordered_snapshots(snapshots: Sequence[UsageSnapshot]) -> list[UsageSnapshot]:
@@ -239,9 +251,11 @@ def build_slot_for_account(
 
 def collect_due_jobs(
     slots: Mapping[str, AccountSlot],
-    clients: Mapping[tuple[str, str, str, Credentials | None], Any],
+    clients: Mapping[ClientKey, Any],
     settings: Settings,
     now_mono: float,
+    *,
+    in_flight_keys: Collection[ClientKey] = (),
 ) -> list[PollJob]:
     due_jobs: list[PollJob] = []
     for slot in slots.values():
@@ -255,7 +269,7 @@ def collect_due_jobs(
         slot.force_refresh = False
         slot.in_flight = True
         slot.items = [replace(item, is_refreshing=True) for item in slot.items]
-        key = account_client_key(slot.account, slot.credentials)
+        key = account_client_key(slot.account, slot.credentials, slot.slot_revision)
         prev_by_plan = {
             item.snapshot.plan_type: item.snapshot
             for item in slot.items
@@ -269,7 +283,7 @@ def collect_due_jobs(
                 slot_revision=slot.slot_revision,
                 previous_by_plan=prev_by_plan,
                 client_key=key,
-                reuse_client=clients.get(key),
+                reuse_client=None if key in in_flight_keys else clients.get(key),
                 settings=account_settings_for(slot.account, settings),
                 force_refresh=force_refresh,
             )
@@ -283,19 +297,19 @@ def execute_poll_job(
     client_factory: Callable[..., Any],
     lock: Any,
     slots: Mapping[str, AccountSlot],
-    clients: dict[tuple[str, str, str, Credentials | None], Any],
+    clients: dict[ClientKey, Any],
     storage: Storage,
     commit_fn: Callable[..., Any],
     trends_fn: Callable[[Sequence[HistoryEntry], UsageSnapshot], tuple[Any, ...]],
     stop_event: Any = None,
-) -> tuple[PollJob, list[UsageSnapshot] | None, QueryError | None, str | None, dict[str, tuple[Any, ...]], tuple[HistoryEntry, ...]]:
+) -> tuple[PollJob, list[UsageSnapshot] | None, QueryError | None, str | None, dict[str, tuple[Any, ...]], tuple[HistoryEntry, ...] | None]:
     client = job.reuse_client
     adopted = job.reuse_client is not None
     snapshots: list[UsageSnapshot] | None = None
     error: QueryError | None = None
     try:
         if stop_event is not None and stop_event.is_set():
-            return job, None, None, None, {}, ()
+            return job, None, None, None, {}, None
         if client is None:
             client = client_factory(job.settings, job.credentials)
             with lock:
@@ -304,13 +318,13 @@ def execute_poll_job(
                     (stop_event is None or not stop_event.is_set())
                     and live is not None
                     and live.slot_revision == job.slot_revision
-                    and account_client_key(live.account, live.credentials) == job.client_key
+                    and account_client_key(live.account, live.credentials, live.slot_revision) == job.client_key
                     and job.client_key not in clients
                 ):
                     clients[job.client_key] = client
                     adopted = True
             if stop_event is not None and stop_event.is_set():
-                return job, None, None, None, {}, ()
+                return job, None, None, None, {}, None
         with collect_partial_plan_errors() as partial_errors:
             snapshots = query_client_plans(
                 client, plan_scope=job.account.plan_scope, force_refresh=job.force_refresh
@@ -335,9 +349,18 @@ def execute_poll_job(
             close_client_safely(client, "transient quota client")
 
     if snapshots is not None:
+        snapshots, error = filter_regressive_snapshots(
+            snapshots, job.previous_by_plan, error=error
+        )
+    if snapshots is not None:
         with lock:
             live = slots.get(job.account.account_id)
-            still_valid = live is not None and live.slot_revision == job.slot_revision
+            still_valid = (
+                (stop_event is None or not stop_event.is_set())
+                and live is not None
+                and live.slot_revision == job.slot_revision
+                and live.source == job.source
+            )
         if still_valid:
             cache_warning, trends_by_plan, history_rows = persist_account_snapshots(
                 storage,
@@ -348,7 +371,7 @@ def execute_poll_job(
                 merge=(job.account.plan_scope != "all") or (error is not None),
             )
             return job, snapshots, error, cache_warning, trends_by_plan, history_rows
-    return job, snapshots, error, None, {}, ()
+    return job, snapshots, error, None, {}, None
 
 
 def build_multi_view_state(
@@ -393,11 +416,11 @@ def persist_account_snapshots(
     *,
     trends_fn: Callable[[Sequence[HistoryEntry], UsageSnapshot], tuple[Any, ...]],
     merge: bool = False,
-) -> tuple[str | None, dict[str, tuple[Any, ...]], tuple[HistoryEntry, ...]]:
+) -> tuple[str | None, dict[str, tuple[Any, ...]], tuple[HistoryEntry, ...] | None]:
     ordered = ordered_snapshots(snapshots)
     cache_warning: str | None = None
     trends_by_plan: dict[str, tuple[Any, ...]] = {}
-    history_rows: tuple[HistoryEntry, ...] = ()
+    history_rows: tuple[HistoryEntry, ...] | None = None
     try:
         try:
             if merge or len(ordered) > 1:
@@ -494,67 +517,6 @@ def evaluate_plan_alerts(
     return collected
 
 
-def build_success_items(
-    slot: AccountSlot,
-    snapshots: Sequence[UsageSnapshot],
-    *,
-    now: datetime,
-    revision: int,
-    attempt_id: int,
-    cache_warning: str | None,
-    alert_threshold: int,
-    trends_by_plan: dict[str, tuple[Any, ...]],
-    history_rows: tuple[HistoryEntry, ...],
-) -> list[MonitorViewState]:
-    return build_success_items_impl(
-        slot,
-        snapshots,
-        now=now,
-        revision=revision,
-        attempt_id=attempt_id,
-        cache_warning=cache_warning,
-        alert_threshold=alert_threshold,
-        trends_by_plan=trends_by_plan,
-        history_rows=history_rows,
-    )
-
-
-def build_failure_items(
-    slot: AccountSlot,
-    error: QueryError,
-    *,
-    now: datetime,
-    revision: int,
-    attempt_id: int,
-    alert_threshold: int,
-) -> list[MonitorViewState]:
-    account = slot.account
-    return [
-        MonitorViewState(
-            status="stale" if item.snapshot is not None else "error",
-            snapshot=item.snapshot,
-            is_refreshing=False,
-            error=error.message,
-            error_category=error.category,
-            last_attempt_at=now,
-            revision=revision,
-            attempt_id=attempt_id,
-            snapshot_from_cache=item.snapshot_from_cache,
-            provider=account.provider,
-            region=account.region,
-            unassigned_history=slot.unassigned_history,
-            alert_threshold_percent=alert_threshold,
-            trends=item.trends,
-            history=item.history,
-            account_id=account.account_id,
-            account_label=account.label,
-            target_id=item.target_id,
-            plan_type_filter=item.plan_type_filter,
-        )
-        for item in slot.items
-    ]
-
-
 def resolve_requested_target(
     slots: Mapping[str, AccountSlot],
     active_target_id: str,
@@ -622,22 +584,26 @@ def cleanup_stopped_slots(slots: Mapping[str, AccountSlot], stop_set: bool) -> b
 
 
 def has_stale_clients(
-    clients: Mapping[tuple[str, str, str, Credentials | None], Any],
+    clients: Mapping[ClientKey, Any],
     slots: Mapping[str, AccountSlot],
 ) -> bool:
     """Return True if any cached HTTP client no longer matches an active configured slot."""
     if not clients:
         return False
-    active_keys = {account_client_key(slot.account, slot.credentials) for slot in slots.values() if slot.configured}
+    active_keys = {
+        account_client_key(slot.account, slot.credentials, slot.slot_revision)
+        for slot in slots.values()
+        if slot.configured
+    }
     return any(key not in active_keys for key in clients)
 
 
 def retire_clients(
-    clients: dict[tuple[str, str, str, Credentials | None], Any],
-    keep_keys: set[tuple[str, str, str, Credentials | None]] | None = None,
+    clients: dict[ClientKey, Any],
+    keep_keys: set[ClientKey] | None = None,
     *,
-    in_flight_keys: set[tuple[str, str, str, Credentials | None]] | None = None,
-    retired_clients: list[tuple[tuple[str, str, str, Credentials | None], Any]] | None = None,
+    in_flight_keys: set[ClientKey] | None = None,
+    retired_clients: list[tuple[ClientKey, Any]] | None = None,
 ) -> list[Any]:
     """Remove cached HTTP clients not in ``keep_keys``; defer closing any still in flight."""
     keep = keep_keys or set()
@@ -687,7 +653,14 @@ def apply_preferences_to_slots(
     """Update slot deadlines and alert thresholds after preference changes; return True to wake."""
     woke = False
     for slot in slots.values():
-        if interval_changed and slot.last_attempt_at is not None and not slot.in_flight:
+        if (
+            interval_changed
+            and slot.configured
+            and slot.consecutive_transient_failures == 0
+            and slot.consecutive_auth_failures == 0
+            and slot.last_attempt_at is not None
+            and not slot.in_flight
+        ):
             elapsed = max(0.0, (now_dt - slot.last_attempt_at).total_seconds())
             slot.next_run = now_mono + max(0.0, settings.refresh_minutes * 60 - elapsed)
             woke = True

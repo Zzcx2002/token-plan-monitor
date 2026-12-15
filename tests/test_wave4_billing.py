@@ -14,7 +14,7 @@ from token_plan_monitor.metered import reconciler as reconciler_mod
 from token_plan_monitor.metered.alerts import evaluate_metered_alerts
 from token_plan_monitor.metered.clients.bailian_metered import BailianMeteredClient
 from token_plan_monitor.metered.clients.generic_openai import GenericOpenAIMeteredClient
-from token_plan_monitor.metered.clients.mimo import MAX_BILL_PAGES, XiaomiMiMoClient
+from token_plan_monitor.metered.clients.mimo import XiaomiMiMoClient
 from token_plan_monitor.metered.clients.volcengine_metered import VolcengineMeteredClient
 from token_plan_monitor.metered.log_reader import CLAUDE_LOG_ACCOUNT_ID, MeteredLogReader
 from token_plan_monitor.metered.models import (
@@ -341,10 +341,10 @@ def test_clients_wave4b_fixes(monkeypatch):
 
     monkeypatch.setattr(mimo, "_request_json", fake_mimo_req)
     m_bills = mimo.fetch_daily_bills(date(2026, 12, 1), date(2026, 12, 2))
-    # Page-number paging (no cursor) keeps probing after a fully duplicated page
-    # so a later page can still contribute new rows; MAX_BILL_PAGES caps the loop.
-    assert call_idx == MAX_BILL_PAGES
-    assert mimo.last_bills_truncated is True
+    # Page-number paging (no cursor) stops immediately once a page contributes zero
+    # new rows instead of looping MAX_BILL_PAGES times and misreporting truncation.
+    assert call_idx == 2
+    assert mimo.last_bills_truncated is False
     assert len(m_bills) == 1
     assert m_bills[0].date == "2026-12-01"
     assert m_bills[0].actual_cost == Decimal("1.20")

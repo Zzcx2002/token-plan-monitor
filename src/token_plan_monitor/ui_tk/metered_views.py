@@ -5,12 +5,12 @@ import tkinter as tk
 import tkinter.font as tkfont
 from collections.abc import Callable, Mapping, Sequence
 from tkinter import ttk
-from typing import Any
+from typing import Any, Literal
 
 from PIL import Image, ImageDraw, ImageTk
 
 from ..metered.models import ModelCostSummary
-from ..metered.presentation import format_money
+from ..metered.presentation import format_money, format_tokens
 from . import motion as motion_tk
 from .metered_chart_view import MeteredChartCanvas
 from .overlay_utils import HoverTooltip
@@ -231,6 +231,7 @@ class StackedBreakdownBar(tk.Canvas):
         self.font_family = font_family
         self._logical_height = height
         self._rows: tuple[ModelCostSummary, ...] = ()
+        self._value_mode: Literal["cost", "tokens"] = "cost"
         self._segments: list[tuple[float, float, str]] = []
         self._tip_font = tkfont.Font(root=master, family=font_family, size=8)
         self._hover_tip = HoverTooltip(self)
@@ -273,8 +274,9 @@ class StackedBreakdownBar(tk.Canvas):
         if self.winfo_exists():
             self._draw()
 
-    def set_rows(self, rows: Sequence[ModelCostSummary]) -> None:
+    def set_rows(self, rows: Sequence[ModelCostSummary], *, value_mode: Literal["cost", "tokens"] = "cost") -> None:
         self._rows = tuple(rows)
+        self._value_mode = value_mode
         self._draw()
 
     def set_theme(self, colors: Mapping[str, str]) -> None:
@@ -298,11 +300,12 @@ class StackedBreakdownBar(tk.Canvas):
         canvas_img = Image.new("RGBA", (sw, sh), c["trough"])
         draw = ImageDraw.Draw(canvas_img)
 
-        total = sum(float(r.cost) for r in self._rows if float(r.cost) > 0)
+        is_tokens = self._value_mode == "tokens"
+        values = [float(max(0, r.usage.total_tokens)) if is_tokens else float(r.cost) for r in self._rows]
+        total = sum(v for v in values if v > 0)
         if total > 0:
             x = 0.0
-            for idx, row in enumerate(self._rows):
-                val = float(row.cost)
+            for idx, (row, val) in enumerate(zip(self._rows, values, strict=True)):
                 if val <= 0:
                     continue
                 seg_w = max(2.0 * s, w * (val / total))
@@ -310,7 +313,8 @@ class StackedBreakdownBar(tk.Canvas):
                 color = c[_MODEL_COLOR_KEYS[idx % len(_MODEL_COLOR_KEYS)]]
                 draw.rectangle((round(x * ss), 0, round(x2 * ss), sh - 1), fill=color)
                 pct = (val / total) * 100.0
-                tip = f"{row.model} · {format_money(row.cost, row.currency)} ({pct:.0f}%)"
+                val_text = format_tokens(row.usage.total_tokens) if is_tokens else format_money(row.cost, row.currency)
+                tip = f"{row.model} · {val_text} ({pct:.0f}%)"
                 self._segments.append((x, x2, tip))
                 x = x2
 

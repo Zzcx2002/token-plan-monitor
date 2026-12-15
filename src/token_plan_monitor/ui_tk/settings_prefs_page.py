@@ -169,7 +169,7 @@ def build_preferences_page(dialog: Any) -> None:
     ).pack(side="left")
 
 
-_PREF_FIELD_TO_ENTRY = {"refresh_minutes": "refresh", "threshold_percent": "alert_threshold"}
+_PREF_FIELD_TO_ENTRY = {"interval": "refresh", "alert_threshold": "alert_threshold"}
 
 
 def save_preferences_page(dialog: Any) -> None:
@@ -209,7 +209,7 @@ def save_preferences_page(dialog: Any) -> None:
         if hasattr(app, "set_card_metered_mode"):
             app.set_card_metered_mode(appearance.card_metered_mode, persist=False)
     except FieldValidationError as exc:
-        dialog._show_validation_error(exc.message, _PREF_FIELD_TO_ENTRY[exc.field])
+        dialog._show_validation_error(exc.message, _PREF_FIELD_TO_ENTRY.get(exc.field))
         return
     except QueryError as exc:
         dialog.show_form_message(exc.message)

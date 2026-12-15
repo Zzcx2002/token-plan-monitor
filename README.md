@@ -168,7 +168,7 @@ py -3.13 -m venv .venv
 装好依赖后执行一次快捷方式脚本，桌面和当前用户开始菜单会各出现一个「Token Plan Monitor」，之后双击即可启动，不会闪控制台窗口。移动项目或重建 `.venv` 后要重新执行：
 
 ```bat
-powershell -NoProfile -File .\scripts\New-AppShortcuts.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\New-AppShortcuts.ps1
 ```
 
 源码运行时数据写在 `<项目目录>\data\`（与便携版的 exe 旁目录规则相同，见下文）。
@@ -364,7 +364,6 @@ AK/SK 与 API Key 只存 macOS 登录钥匙串，service 为 `TokenPlanMonitor`�
   data\metered_pricing.json     按量计费单价配置
   data\metered\                 按量账单缓存（bills\*.json）与事件日志（events\*.jsonl）
   data\snapshots\<服务商>\<地域>\<账号指纹>.json   多套餐用量缓存
-  data\snapshot.json            最近一次成功用量缓存（兼容单套餐）
   data\history\<服务商>.<地域>.jsonl   追加式用量历史（百分比/额度 + AK 指纹，90 天 / 1 万行轮转）
   data\agent-state\             本机 Agent Hook 运行状态文件（*.json）
   data\widget.json              卡片位置、可见性和置顶状态
@@ -410,7 +409,7 @@ AK/SK 与 API Key 只存 Windows 凭据管理器，service 为 `TokenPlanMonitor
 
 ## 许可与致谢
 
-MIT 许可，见 [LICENSE](LICENSE)。签名与响应解析参考 [CC Switch](https://github.com/farion1231/cc-switch)（`src-tauri/src/services/coding_plan.rs`，调研固定 revision `ef7b77dee255e2c3b9a594de454eae21476ca687`）与 [阿里云百炼 CLI](https://github.com/modelstudioai/cli)（`packages/core/src/client/acs.ts`、`packages/core/src/console/gateway.ts`、`packages/core/src/console/models.ts`、`packages/usage/`，调研固定 revision `fa8330c27862635f7d769c5488c33a06a47063d5`），但不依赖二者。两者的版权与许可文本（MIT / Apache-2.0）以及随应用打包的第三方运行时许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+MIT 许可，见 [LICENSE](LICENSE)。签名与响应解析参考 [CC Switch](https://github.com/farion1231/cc-switch)（`src-tauri/src/services/coding_plan.rs`，调研固定 revision `ef7b77dee255e2c3b9a594de454eae21476ca687`）与 [阿里云百炼 CLI](https://github.com/modelstudioai/cli)（`packages/core/src/client/acs.ts`、`packages/core/src/console/gateway.ts`、`packages/core/src/console/models.ts`、`packages/commands/src/commands/usage/`，调研固定 revision `fa8330c27862635f7d769c5488c33a06a47063d5`），但不依赖二者。两者的版权与许可文本（MIT / Apache-2.0）以及随应用打包的第三方运行时许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 ## 开发者
 

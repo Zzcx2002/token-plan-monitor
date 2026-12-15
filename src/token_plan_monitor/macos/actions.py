@@ -91,7 +91,7 @@ class Actions(F.NSObject):
         self.owner.position_card()
         prefs = getattr(self.owner, "agent_preferences", None)
         redock = prefs is not None and prefs.island_x is None
-        self.owner.render_agent_island(animate=False, redock=redock)
+        self.owner.render_agent_island(animate=False, redock=redock, reposition=True)
 
     def accessibilityChanged_(self, notification):
         self.owner.apply_materials()
@@ -147,6 +147,7 @@ class Actions(F.NSObject):
                     self.owner.stop_details_pills()
                 if hasattr(self.owner, "stop_details_agent_animations"):
                     self.owner.stop_details_agent_animations()
+                self.owner._details_doc_sig = None
             elif window == getattr(self.owner, "token_stats_window", None):
                 if hasattr(self.owner, "stop_token_stats_animations"):
                     self.owner.stop_token_stats_animations()

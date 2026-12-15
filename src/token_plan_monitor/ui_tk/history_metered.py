@@ -255,6 +255,12 @@ def build_history_render_signature(
     tail_entry = state.history[-1] if state.history else None
     history_tail = (tail_entry.queried_at, tail_entry.plan_type, tail_entry.windows) if tail_entry else None
     snap_plan = state.snapshot.plan_type if state.snapshot is not None else None
+    multi_state = getattr(win, "multi_state", None)
+    multi_sig = (
+        tuple((it.target_id, it.provider, it.region, it.account_label) for it in multi_state.items)
+        if multi_state is not None
+        else None
+    )
     metered_sig = (
         getattr(metered_state, "revision", None),
         len(getattr(metered_state, "accounts", ())),
@@ -290,4 +296,5 @@ def build_history_render_signature(
         round(plot_width),
         theme_name,
         tuple(sorted(win.table_expanded)),
+        multi_sig,
     )

@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 import hashlib
-import json
+import importlib.metadata
 import os
 import platform
+import plistlib
 import re
 import shutil
 import subprocess
@@ -141,6 +142,17 @@ def prune_excluded_code(app: Path) -> None:
         ]
         if remaining:
             raise RuntimeError(f"Excluded directories remain in bundle: {', '.join(remaining)}")
+        dotted_dirs = sorted(
+            str(p)
+            for py_dir in lib_root.glob("python*")
+            if py_dir.is_dir()
+            for p in py_dir.rglob("token_plan_monitor.*")
+            if p.is_dir() and not p.name.endswith((".dist-info", ".egg-info"))
+        )
+        if dotted_dirs:
+            raise RuntimeError(
+                f"Unexpected dotted token_plan_monitor directories in bundle: {', '.join(dotted_dirs)}"
+            )
 
 
 def probe_bundle(app: Path) -> None:
@@ -150,8 +162,17 @@ def probe_bundle(app: Path) -> None:
         probe_env = dict(os.environ, HOME=tmp, PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1")
         probe_env.pop("TOKEN_PLAN_MONITOR_DATA_DIR", None)
         proc = subprocess.run(
-            [str(bundle_exe), "agent-hook", "--agent", "antigravity"],
-            input="{}\n",
+            [
+                str(bundle_exe),
+                "agent-hook",
+                "--agent",
+                "antigravity",
+                "--event",
+                "PreToolUse",
+                "--data-dir",
+                tmp,
+            ],
+            input='{"session_id":"probe-s1","tool_name":"Bash"}\n',
             text=True,
             capture_output=True,
             env=probe_env,
@@ -162,41 +183,42 @@ def probe_bundle(app: Path) -> None:
             raise RuntimeError(
                 f"Frozen agent-hook probe failed (exit {proc.returncode}): {proc.stderr.strip()}"
             )
-        try:
-            payload = json.loads(proc.stdout.strip() or "{}")
-        except json.JSONDecodeError as exc:
-            raise RuntimeError(f"Frozen agent-hook emitted invalid JSON: {proc.stdout!r}") from exc
-        if not isinstance(payload, dict):
-            raise RuntimeError(f"Frozen agent-hook JSON must be an object: {payload!r}")
+        if proc.stdout.strip() != "{}":
+            raise RuntimeError(f"Frozen agent-hook stdout must be '{{}}', got: {proc.stdout!r}")
+        state_files = list((Path(tmp) / "agent-state").glob("*.json"))
+        if not state_files:
+            raise RuntimeError("Frozen agent-hook probe persisted no state file under agent-state/")
 
         bundle_python = app / "Contents/MacOS/python"
-        if bundle_python.is_file():
-            res_dir = app / "Contents/Resources"
-            ver = f"{sys.version_info.major}.{sys.version_info.minor}"
-            py_zip = res_dir / "lib" / f"python{sys.version_info.major}{sys.version_info.minor}.zip"
-            py_lib = res_dir / "lib" / f"python{ver}"
-            py_dyn = py_lib / "lib-dynload"
-            import_code = (
-                "import sys, importlib.util; "
-                f"sys.path[:] = [{str(py_zip)!r}, {str(py_lib)!r}, {str(py_dyn)!r}]; "
-                "import certifi, keyring.backends.macOS, PIL.Image, "
-                "token_plan_monitor, token_plan_monitor.__main__, token_plan_monitor.runtime, "
-                "token_plan_monitor.agent.hook_cli; "
-                "assert importlib.util.find_spec('token_plan_monitor.ui_tk') is None; "
-                "assert importlib.util.find_spec('tests') is None"
+        if not bundle_python.is_file():
+            raise RuntimeError(f"Missing frozen Python interpreter: {bundle_python}")
+        res_dir = app / "Contents/Resources"
+        ver = f"{sys.version_info.major}.{sys.version_info.minor}"
+        py_zip = res_dir / "lib" / f"python{sys.version_info.major}{sys.version_info.minor}.zip"
+        py_lib = res_dir / "lib" / f"python{ver}"
+        py_dyn = py_lib / "lib-dynload"
+        import_code = (
+            "import sys, importlib.util; "
+            f"sys.path[:] = [{str(py_zip)!r}, {str(py_lib)!r}, {str(py_dyn)!r}]; "
+            "import certifi, keyring.backends.macOS, PIL.Image, "
+            "AppKit, Foundation, Quartz, UserNotifications, "
+            "token_plan_monitor, token_plan_monitor.__main__, token_plan_monitor.runtime, "
+            "token_plan_monitor.agent.hook_cli, token_plan_monitor.macos.ui; "
+            "assert importlib.util.find_spec('token_plan_monitor.ui_tk') is None; "
+            "assert importlib.util.find_spec('tests') is None"
+        )
+        import_check = subprocess.run(
+            [str(bundle_python), "-I", "-B", "-c", import_code],
+            text=True,
+            capture_output=True,
+            env=probe_env,
+            timeout=30,
+            check=False,
+        )
+        if import_check.returncode != 0:
+            raise RuntimeError(
+                f"Frozen bundle import probe failed: {import_check.stderr.strip()}"
             )
-            import_check = subprocess.run(
-                [str(bundle_python), "-I", "-B", "-c", import_code],
-                text=True,
-                capture_output=True,
-                env=probe_env,
-                timeout=30,
-                check=False,
-            )
-            if import_check.returncode != 0:
-                raise RuntimeError(
-                    f"Frozen bundle import probe failed: {import_check.stderr.strip()}"
-                )
     print("Frozen macOS bundle smoke probe passed")
 
 
@@ -322,11 +344,50 @@ def build_disk_image(stage: Path, image: Path) -> None:
     print(f"Built {checksum}")
 
 
+def verify_installed_pins(requirements_path: Path | None = None) -> None:
+    """Verify installed package versions match requirements-macos-build.txt."""
+    lockfile = requirements_path or (ROOT / "requirements-macos-build.txt")
+    mismatches: list[str] = []
+    for line in lockfile.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "==" not in line:
+            continue
+        package, expected = (part.strip() for part in line.split("==", 1))
+        try:
+            actual = importlib.metadata.version(package)
+        except importlib.metadata.PackageNotFoundError:
+            mismatches.append(f"{package}=={expected} (not installed)")
+            continue
+        if actual != expected:
+            mismatches.append(f"{package}=={expected} (installed {actual})")
+    if mismatches:
+        raise RuntimeError(
+            "Installed packages do not match requirements-macos-build.txt: "
+            + ", ".join(mismatches)
+        )
+    print(f"Verified installed pins against {lockfile.name}")
+
+
+def strip_bundle_plist_paths(app: Path) -> None:
+    """Remove build-host filesystem paths from Contents/Info.plist before signing."""
+    info_plist = app / "Contents/Info.plist"
+    if not info_plist.is_file():
+        raise RuntimeError(f"Missing Info.plist: {info_plist}")
+    with info_plist.open("rb") as handle:
+        plist_data = plistlib.load(handle)
+    python_info = plist_data.get("PythonInfoDict")
+    if isinstance(python_info, dict) and "PythonExecutable" in python_info:
+        python_info.pop("PythonExecutable", None)
+        with info_plist.open("wb") as handle:
+            plistlib.dump(plist_data, handle)
+
+
 def main():
     if sys.platform != "darwin" or platform.machine() != "arm64" or sys.version_info[:2] != (3, 13):
         raise SystemExit("Use Python 3.13 on an Apple Silicon Mac")
     if not sysconfig.get_config_var("PYTHONFRAMEWORK"):
         raise SystemExit("py2app requires a framework Python: use the official python.org Python 3.13 installer, not uv's standalone Python")
+    verify_installed_pins()
     # Only generated directories owned by this script are replaced.
     for path in (ROOT / "build", APP, ROOT / "dist/dmg-stage"):
         if path.exists():
@@ -349,6 +410,7 @@ def main():
     verify_binaries(APP)
     prune_platform_licenses(APP)
     verify_resources(APP)
+    strip_bundle_plist_paths(APP)
     run("codesign", "--force", "--deep", "--sign", "-", APP)
     probe_bundle(APP)
     run("codesign", "--verify", "--deep", "--strict", APP)

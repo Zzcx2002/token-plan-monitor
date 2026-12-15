@@ -16,6 +16,7 @@ from .log_reader import (
     ANTIGRAVITY_LOG_ACCOUNT_ID,
     CLAUDE_LOG_ACCOUNT_ID,
     CODEX_LOG_ACCOUNT_ID,
+    LOCAL_LOG_ACCOUNT_IDS,
 )
 from .models import (
     METERED_PROVIDER_OPENAI_COMPAT,
@@ -34,6 +35,7 @@ from .providers import MeteredProviderSpec, get_metered_provider
 from .reconcile_cache import ReconcileCache
 from .reconciler import (
     DEDUP_WINDOW_SECONDS,
+    REQUEST_ID_DEDUP_WINDOW_SECONDS,
     billing_tz_for_provider,
     build_view_state,
     deduplicate_events,
@@ -83,7 +85,12 @@ def merge_incremental_events(
 
     min_ts = min(e.timestamp for e in live_pending)
     max_ts = max(e.timestamp for e in live_pending)
-    window = timedelta(seconds=DEDUP_WINDOW_SECONDS)
+    window_sec = (
+        REQUEST_ID_DEDUP_WINDOW_SECONDS
+        if any(e.request_id for e in live_pending)
+        else DEDUP_WINDOW_SECONDS
+    )
+    window = timedelta(seconds=window_sec)
     lo = bisect_left(live_base, min_ts - window, key=lambda e: e.timestamp)
     hi = bisect_right(live_base, max_ts + window, key=lambda e: e.timestamp)
     if has_rank_upgrade:
@@ -137,15 +144,37 @@ def run_incremental_rebuild(
         has_rank_upgrade=snap["has_rank_upgrade"],
     )
     working_cache = dict(prior_bucket_cache) if prior_bucket_cache is not None else {}
-    if working_cache:
+    if working_cache and (snap["pending_events"] or dropped):
         acct_providers = {a.account_id: a.provider for a in snap["prefs"].accounts}
+        today_by_aid: dict[str, str] = {}
+
+        def _is_prior(ev: MeteredLedgerEvent) -> bool:
+            aid = ev.account_id
+            btz = billing_tz_for_provider(acct_providers.get(aid, ev.provider))
+            t_str = today_by_aid.get(aid)
+            if t_str is None:
+                t_str = now_dt.astimezone(btz).strftime("%Y-%m-%d")
+                today_by_aid[aid] = t_str
+            return ev.timestamp.astimezone(btz).strftime("%Y-%m-%d") < t_str
+
         for ev in (*snap["pending_events"], *dropped):
-            if ev.account_id in working_cache:
-                btz = billing_tz_for_provider(acct_providers.get(ev.account_id, ev.provider))
-                ev_date = ev.timestamp.astimezone(btz).strftime("%Y-%m-%d")
-                today_str = now_dt.astimezone(btz).strftime("%Y-%m-%d")
-                if ev_date < today_str:
-                    working_cache.pop(ev.account_id, None)
+            if _is_prior(ev):
+                working_cache.pop(ev.account_id, None)
+                if ev.source == "local_proxy":
+                    for log_aid in LOCAL_LOG_ACCOUNT_IDS:
+                        working_cache.pop(log_aid, None)
+        if working_cache:
+            before_prior: dict[str, list[MeteredLedgerEvent]] = {aid: [] for aid in working_cache}
+            after_prior: dict[str, list[MeteredLedgerEvent]] = {aid: [] for aid in working_cache}
+            for ev in snap["events"]:
+                if ev.account_id in before_prior and _is_prior(ev):
+                    before_prior[ev.account_id].append(ev)
+            for ev in merged:
+                if ev.account_id in after_prior and _is_prior(ev):
+                    after_prior[ev.account_id].append(ev)
+            for aid, prev_evs in before_prior.items():
+                if prev_evs != after_prior[aid]:
+                    working_cache.pop(aid, None)
     deduped, new_state, alerts, next_armed, next_cd = compute_rebuilt_state(
         now_dt=now_dt,
         prefs=snap["prefs"],

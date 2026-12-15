@@ -272,10 +272,9 @@ class WindowChrome:
                                 hwnd, None, suggested.left, suggested.top, w, h, 0x0014
                             )  # SWP_NOZORDER | SWP_NOACTIVATE
                     self.sync_region(redraw=False)
-                    self._schedule()
                     dpi_cb = getattr(self, "_on_dpi_change", None)
                     if dpi_cb is not None:
-                        self._schedule_dpi_change(dpi_cb, new_dpi)
+                        dpi_cb(new_dpi)
                     disp_cb = getattr(self, "_on_display_change", None)
                     if disp_cb is not None:
                         disp_cb()
@@ -296,9 +295,11 @@ class WindowChrome:
                 forwarded = True
                 # Tk adds its cached native frame margins after GETMINMAXINFO.
                 # The frameless client must stop at the work area, not beyond it.
+                pos = ctypes.cast(lparam, ctypes.POINTER(_WINDOWPOS)).contents
+                if (pos.flags & 0x0080) or (pos.flags & 0x3) == 0x3:
+                    return result
                 area = work_area_for_hwnd(hwnd)
                 if area is not None:
-                    pos = ctypes.cast(lparam, ctypes.POINTER(_WINDOWPOS)).contents
                     left, top, right, bottom = area
                     pos.x, pos.y, pos.cx, pos.cy = left, top, right - left, bottom - top
                     pos.flags &= ~0x3  # Apply both size and position.
@@ -394,7 +395,8 @@ class WindowChrome:
 
     def _schedule(self) -> None:
         if self.pending is None:
-            self.pending = self.window.after_idle(self._region)
+            with suppress(tk.TclError):
+                self.pending = self.window.after_idle(self._region)
 
     def _schedule_dpi_change(self, dpi_cb: Callable[[int], None], new_dpi: int) -> None:
         pending = getattr(self, "_dpi_pending", None)
@@ -411,21 +413,26 @@ class WindowChrome:
             self._dpi_pending = self.window.after_idle(_run)
 
     def sync_region(self, *, redraw: bool = False) -> None:
-        if not self.hwnd or self.user is None or self.gdi is None or self.user.IsIconic(self.hwnd):
+        user = getattr(self, "user", None)
+        gdi = getattr(self, "gdi", None)
+        if not self.hwnd or user is None or gdi is None or user.IsIconic(self.hwnd):
             return
         rect = wt.RECT()
-        if not self.user.GetWindowRect(self.hwnd, ctypes.byref(rect)):
+        if not user.GetWindowRect(self.hwnd, ctypes.byref(rect)):
             return
         width, height = rect.right - rect.left, rect.bottom - rect.top
-        zoomed = bool(self.user.IsZoomed(self.hwnd))
+        zoomed = bool(user.IsZoomed(self.hwnd))
         radius = self._corner_radius
         key = (width, height, zoomed, radius)
         if key == self.last_region or min(width, height) <= 1:
             return
-        self.last_region = key
-        region = None if zoomed else self.gdi.CreateRoundRectRgn(0, 0, width + 1, height + 1, radius * 2, radius * 2)
-        if not self.user.SetWindowRgn(self.hwnd, region, bool(redraw)) and region:
-            self.gdi.DeleteObject(region)
+        region = None if zoomed else gdi.CreateRoundRectRgn(0, 0, width + 1, height + 1, radius * 2, radius * 2)
+        if not zoomed and not region:
+            return
+        if user.SetWindowRgn(self.hwnd, region, bool(redraw)) or zoomed:
+            self.last_region = key
+        elif region:
+            gdi.DeleteObject(region)
 
     def _region(self) -> None:
         self.pending = None

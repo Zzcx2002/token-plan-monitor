@@ -21,6 +21,7 @@ import requests.adapters
 import requests.utils
 import urllib3.connection
 import urllib3.connectionpool
+import urllib3.exceptions
 import urllib3.poolmanager
 
 from .providers import validate_resolved_host
@@ -207,13 +208,13 @@ class _PinnedConnectionMixin:
         if not pinned_ips:
             raise OSError(f"Refusing unvalidated connection to {self.host}: no validated IP addresses")  # type: ignore[attr-defined]
         orig_dns_host = self._dns_host
-        last_exc: OSError | None = None
+        last_exc: Exception | None = None
         try:
             for ip in pinned_ips:
                 self._dns_host = ip
                 try:
                     return super()._new_conn()  # type: ignore[misc]
-                except OSError as exc:
+                except (OSError, urllib3.exceptions.HTTPError) as exc:
                     last_exc = exc
         finally:
             self._dns_host = orig_dns_host

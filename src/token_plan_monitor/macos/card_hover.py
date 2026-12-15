@@ -198,10 +198,20 @@ class CardHoverPreviewPanel:
         title_lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
         if data.badge:
             pill = StatusPill.alloc().initWithFrame_(rect(pw - pad - 82.0, y - 1.0, 82.0, 18.0))
-            pill_w = pill.set_status(data.badge, data.badge_tone)
-            pill.setFrame_(rect(pw - pad - pill_w, y - 1.0, pill_w, 18.0))
+            pill_w = min(pill.set_status(data.badge, data.badge_tone), pw - 2 * pad - 80.0)
+            pill_x = max(pad + 46.0, pw - pad - pill_w)
+            pill.setFrame_(rect(pill_x, y - 1.0, pill_w, 18.0))
+            lbl = getattr(pill, "_label", None)
+            if lbl is not None:
+                lbl_frame = lbl.frame()
+                max_lbl_w = max(12.0, pill_w - 28.0)
+                if lbl_frame.size.width > max_lbl_w:
+                    lbl.setFrameSize_(F.NSMakeSize(max_lbl_w, lbl_frame.size.height))
+                    lbl.setMaximumNumberOfLines_(1)
+                    lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
+                pill.setToolTip_(data.badge)
             self._content.addSubview_(pill)
-            title_lbl.setFrameSize_(F.NSMakeSize(max(40.0, pw - 2 * pad - pill_w - 6.0), title_lbl.frame().size.height))
+            title_lbl.setFrameSize_(F.NSMakeSize(max(40.0, pill_x - pad - 6.0), title_lbl.frame().size.height))
         y += 22.0
 
         for label_txt, val_txt, meta_txt in data.rows:
@@ -236,6 +246,8 @@ class CardHoverPreviewPanel:
         fx, fy, fw, fh = compute_hover_preview_frame(card_rect, (pw, ph), vis_rect)
         self._panel.setFrame_display_(rect(fx, fy, fw, fh), True)
         self._panel.setLevel_(card.level() + 1 if hasattr(card, "level") else A.NSFloatingWindowLevel)
+        if hasattr(card, "collectionBehavior") and hasattr(self._panel, "setCollectionBehavior_"):
+            self._panel.setCollectionBehavior_(card.collectionBehavior())
         self.apply_materials()
         self._panel.setAlphaValue_(1.0)
         self._panel.orderFrontRegardless()

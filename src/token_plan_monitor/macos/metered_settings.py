@@ -339,6 +339,60 @@ class MeteredSettingsController(UiController):
         key_views.append(self._ui.fields["m_api_key"])
         return y + T.ROW_GAP
 
+    def _snapshot_metered_draft(
+        self,
+        *,
+        include_account: bool,
+        include_price_inputs: bool = False,
+    ) -> tuple[dict[str, str], dict[str, int]]:
+        field_keys: list[str] = ["m_proxy_port", "m_fx_usd"]
+        switch_attrs: list[str] = [
+            "metered_proxy_enabled_btn",
+            "metered_stream_usage_btn",
+            "metered_proxy_respect_env_btn",
+            "metered_log_enabled_btn",
+            "metered_log_claude_btn",
+            "metered_log_codex_btn",
+            "metered_log_antigravity_btn",
+            "metered_alert_enabled_btn",
+            "metered_fx_enabled_btn",
+        ]
+        if include_account:
+            field_keys.extend((
+                "m_id", "m_label", "m_ak", "m_sk", "m_api_key", "m_base_url", "m_currency",
+                "m_daily_budget", "m_monthly_budget", "m_balance_thresh", "m_spike_thresh",
+            ))
+            switch_attrs.extend((
+                "metered_enabled_btn", "metered_reuse_btn",
+                "metered_inject_key_btn", "metered_passthrough_btn",
+            ))
+        if include_price_inputs:
+            field_keys.extend(("m_price_prefix", "m_price_in", "m_price_out"))
+        field_vals: dict[str, str] = {}
+        for key in field_keys:
+            field = self._ui.fields.get(key)
+            if field is not None and (key != "m_id" or not hasattr(field, "isEnabled") or field.isEnabled()):
+                field_vals[key] = str(field.stringValue())
+        switch_vals: dict[str, int] = {}
+        for attr in switch_attrs:
+            btn = getattr(self._ui, attr, None)
+            if btn is not None:
+                switch_vals[attr] = btn.state()
+        return field_vals, switch_vals
+
+    def _restore_metered_draft(self, draft: tuple[dict[str, str], dict[str, int]]) -> None:
+        field_vals, switch_vals = draft
+        for key, val in field_vals.items():
+            field = self._ui.fields.get(key)
+            if field is not None and (key != "m_id" or not hasattr(field, "isEnabled") or field.isEnabled()):
+                field.setStringValue_(val)
+        for attr, state in switch_vals.items():
+            btn = getattr(self._ui, attr, None)
+            if btn is not None and (attr != "metered_inject_key_btn" or not hasattr(btn, "isEnabled") or btn.isEnabled()):
+                btn.setState_(state)
+        if "metered_reuse_btn" in switch_vals and getattr(self._ui, "metered_reuse_btn", None) is not None:
+            self.metered_reuse_toggled()
+
     def _handle_metered_popup_rebuild(self, reason: str):
         self.invalidate_metered_test()
         if reason == "metered-select" and getattr(self._ui, "metered_account_popup", None) is not None:
@@ -348,21 +402,25 @@ class MeteredSettingsController(UiController):
                 acct_ids = [a.account_id for a in prefs.accounts]
             idx = self._ui.metered_account_popup.indexOfSelectedItem()
             if 0 <= idx < len(acct_ids):
+                draft = self._snapshot_metered_draft(include_account=False, include_price_inputs=True)
                 sel_id = acct_ids[idx]
                 if sel_id is None:
                     self._build_metered_page(creating_new=True)
                 else:
                     self._build_metered_page(selected_id=sel_id)
+                self._restore_metered_draft(draft)
                 self._ui.show_settings_page("metered")
         elif reason == "metered-provider" and getattr(self._ui, "metered_provider_popup", None) is not None:
             idx = self._ui.metered_provider_popup.indexOfSelectedItem()
             if 0 <= idx < len(METERED_PROVIDERS):
+                draft = self._snapshot_metered_draft(include_account=False, include_price_inputs=True)
                 provider = METERED_PROVIDERS[idx].id
                 self._build_metered_page(
                     selected_id=getattr(self._ui, "_metered_selected_id", None),
                     override_provider=provider,
                     creating_new=bool(getattr(self._ui, "_metered_creating_new", False)),
                 )
+                self._restore_metered_draft(draft)
                 self._ui.show_settings_page("metered")
 
     def metered_reuse_toggled(self):
@@ -546,11 +604,13 @@ class MeteredSettingsController(UiController):
             return
         if getattr(self._ui, "metered_monitor", None) is not None:
             self._ui.metered_monitor.update_preferences(prefs, pricing_overrides=updated)
+        draft = self._snapshot_metered_draft(include_account=True, include_price_inputs=False)
         self._build_metered_page(
             selected_id=getattr(self._ui, "_metered_selected_id", None),
             creating_new=bool(getattr(self._ui, "_metered_creating_new", False)),
             override_provider=getattr(self._ui, "_metered_form_provider", None),
         )
+        self._restore_metered_draft(draft)
         self._ui.show_settings_page("metered")
         self._ui.show_form_message(f"已保存 {rule.model_prefix} 单价覆盖", "ok")
 
@@ -563,11 +623,13 @@ class MeteredSettingsController(UiController):
             return
         if getattr(self._ui, "metered_monitor", None) is not None:
             self._ui.metered_monitor.update_preferences(prefs, pricing_overrides=updated)
+        draft = self._snapshot_metered_draft(include_account=True, include_price_inputs=True)
         self._build_metered_page(
             selected_id=getattr(self._ui, "_metered_selected_id", None),
             creating_new=bool(getattr(self._ui, "_metered_creating_new", False)),
             override_provider=getattr(self._ui, "_metered_form_provider", None),
         )
+        self._restore_metered_draft(draft)
         self._ui.show_settings_page("metered")
         label = f" {prefix}" if prefix else ""
         self._ui.show_form_message(f"已删除{label}单价覆盖", "ok")

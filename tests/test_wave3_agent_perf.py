@@ -165,24 +165,27 @@ def test_log_scanner_and_metered_reader_skip_ttl_rescans_when_mtime_unchanged(tm
     found1 = log_scanner.iter_recent_jsonl(claude_root, now, 300.0)
     assert len(found1) == 1
 
-    # Within _DIR_RESCAN_TTL_SECONDS (8s); proj mtime_ns unchanged -> no MtimeDirCache walk
-    orig_walk = log_scanner._MTIME_DIR_CACHE.walk_jsonl
-    monkeypatch.setattr(
-        log_scanner._MTIME_DIR_CACHE,
-        "walk_jsonl",
-        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("unexpected rescan")),
-    )
+    # Within _DIR_RESCAN_TTL_SECONDS (8s); mtime_ns unchanged -> no os.scandir rescans
+    scandir_calls: list[Path] = []
+    orig_scandir = os.scandir
+
+    def spy_claude_scandir(p):
+        scandir_calls.append(Path(p))
+        return orig_scandir(p)
+
+    monkeypatch.setattr(agent_log_common.os, "scandir", spy_claude_scandir)
     found2 = log_scanner.iter_recent_jsonl(claude_root, now + timedelta(seconds=4), 300.0)
     assert len(found2) == 1
+    assert scandir_calls == []
 
-    # Past _DIR_RESCAN_TTL_SECONDS (8s): rescan discovers new nested subagents/*.jsonl even if proj mtime_ns unchanged
-    monkeypatch.setattr(log_scanner._MTIME_DIR_CACHE, "walk_jsonl", orig_walk)
+    # New nested subagents/*.jsonl is discovered immediately without 8s blind spot
     prev_sub_st = sub_dir.stat()
-    _write_jsonl(sub_dir / "agent-1.jsonl", [{"type": "user"}], mtime=now + timedelta(seconds=18))
+    _write_jsonl(sub_dir / "agent-1.jsonl", [{"type": "user"}], mtime=now + timedelta(seconds=5))
     if sub_dir.stat().st_mtime_ns == prev_sub_st.st_mtime_ns:
         os.utime(sub_dir, ns=(prev_sub_st.st_atime_ns, prev_sub_st.st_mtime_ns + 1_000_000))
-    found3 = log_scanner.iter_recent_jsonl(claude_root, now + timedelta(seconds=20), 300.0)
+    found3 = log_scanner.iter_recent_jsonl(claude_root, now + timedelta(seconds=6), 300.0)
     assert len(found3) == 2
+    monkeypatch.setattr(agent_log_common.os, "scandir", orig_scandir)
 
     # MeteredLogReader: past 15s and 60s, unchanged mtime_ns does not trigger scandir/iterdir
     codex_root = tmp_path / "codex"

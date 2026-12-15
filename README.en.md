@@ -171,7 +171,7 @@ py -3.13 -m venv .venv
 After installing dependencies, run the shortcut script once. It creates one "Token Plan Monitor" shortcut on the Desktop and one in the current user's Start Menu, so you can launch by double-clicking without a console window flashing. Re-run it if you move the project or recreate `.venv`:
 
 ```bat
-powershell -NoProfile -File .\scripts\New-AppShortcuts.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\New-AppShortcuts.ps1
 ```
 
 Source runs keep their data under `<project dir>\data\` (the same exe-side folder rule as the portable build, see below).
@@ -367,7 +367,6 @@ The portable build writes everything next to the exe; source runs use the projec
   data\metered_pricing.json     metered API pricing table
   data\metered\                 metered bill caches (bills\*.json) and event logs (events\*.jsonl)
   data\snapshots\<provider>\<region>\<account>.json   multi-plan usage caches
-  data\snapshot.json            last successful usage cache (legacy single-plan)
   data\history\<provider>.<region>.jsonl   append-only usage history (percentages/amounts + AK fingerprint, 90-day / 10k-row rotation)
   data\agent-state\             local Agent hook state files (*.json)
   data\widget.json              card position, visibility, top-most state

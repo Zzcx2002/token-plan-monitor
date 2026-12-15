@@ -10,9 +10,9 @@ from .tk_surfaces import checkbox_indicator_image, mix_color, rounded_photo
 from .win32_display import dpi_scale
 
 
-def configure_rounded_buttons(style: ttk.Style, theme: Theme = LIGHT) -> None:
+def configure_rounded_buttons(style: ttk.Style, theme: Theme = LIGHT, scale: float | None = None) -> None:
     colors=theme.colors
-    scale=dpi_scale(style.master)
+    scale=dpi_scale(style.master) if scale is None else scale
     def px(value):
         return max(1, round(value * scale))
     tag=f"{theme.name}{round(scale*100)}"
@@ -64,10 +64,10 @@ def configure_rounded_buttons(style: ttk.Style, theme: Theme = LIGHT) -> None:
     style.master._mac_button_images=cache
 
 
-def configure_checkbuttons(style: ttk.Style, theme: Theme = LIGHT) -> None:
+def configure_checkbuttons(style: ttk.Style, theme: Theme = LIGHT, scale: float | None = None) -> None:
     """Replace clam's 'x' Checkbutton indicator with 3x supersampled theme sprites."""
     colors = theme.colors
-    scale = dpi_scale(style.master)
+    scale = dpi_scale(style.master) if scale is None else scale
     tag = f"{theme.name}{round(scale * 100)}"
     cache = getattr(style.master, "_mac_button_images", {})
     state_specs: tuple[tuple[str, ...], ...] = (
@@ -128,10 +128,10 @@ def configure_checkbuttons(style: ttk.Style, theme: Theme = LIGHT) -> None:
     style.master._mac_button_images = cache
 
 
-def configure_scrollbars(style: ttk.Style, theme: Theme = LIGHT) -> None:
+def configure_scrollbars(style: ttk.Style, theme: Theme = LIGHT, scale: float | None = None) -> None:
     """Restyle fallback clam ttk.Scrollbars (e.g. Combobox popdowns) as arrowless flat capsules."""
     colors = theme.colors
-    scale = dpi_scale(style.master)
+    scale = dpi_scale(style.master) if scale is None else scale
     tag = f"{theme.name}{round(scale * 100)}"
     cache = getattr(style.master, "_mac_button_images", {})
     trough = colors.get("field", colors["card"])

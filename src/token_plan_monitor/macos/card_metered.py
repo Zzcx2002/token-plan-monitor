@@ -368,6 +368,8 @@ def _layout_metered_footer_and_header_pills(shell, size, margin: float, updated_
                 tw = min(max(36.0, intrinsic_w + 2.0), avail - cw - 6.0)
                 shell.card_title.setFrame_(rect(title_frame.origin.x, title_frame.origin.y, tw, title_frame.size.height))
                 count_pill.setFrame_(rect(title_frame.origin.x + tw + 6.0, 10.0, cw, 18.0))
+            else:
+                count_pill.setHidden_(True)
         rate_pill = getattr(shell, "card_metered_live_rate_pill", None)
         if rate_pill is not None and not rate_pill.isHidden():
             rw = float(rate_pill.frame().size.width)

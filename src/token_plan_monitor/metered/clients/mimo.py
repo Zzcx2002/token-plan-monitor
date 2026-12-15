@@ -68,7 +68,7 @@ class XiaomiMiMoClient(BaseHttpMeteredClient):
             if has_payload
             else (None, 0, "0", "", "OK", "ok")
         )
-        if raw_err or (raw_code not in ok_codes and not has_payload):
+        if raw_err or raw_code not in ok_codes:
             err_src = raw_err if isinstance(raw_err, dict) else raw
             code = str(err_src.get("code") or err_src.get("type") or "")
             msg = raw_err if isinstance(raw_err, str) else str(err_src.get("message") or err_src.get("msg") or "")
@@ -237,7 +237,7 @@ class XiaomiMiMoClient(BaseHttpMeteredClient):
                     if start_str <= row.date <= end_str:
                         bills.append(row)
                 next_cursor, has_more = _mimo_next_page(raw, page)
-                if new_on_page == 0 and (not has_more or next_cursor in seen_cursors):
+                if new_on_page == 0 and (not has_more or not next_cursor or next_cursor in seen_cursors):
                     break
                 if not has_more:
                     break

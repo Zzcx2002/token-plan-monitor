@@ -126,7 +126,9 @@ def _extract_oversized_line_header(path: Path, file_size: int) -> dict[str, Any]
     return fields or None
 
 
-def _read_tail_dicts(path: Path, max_bytes: int) -> list[dict[str, Any]]:
+def _read_tail_dicts(
+    path: Path, max_bytes: int, *, fallback_header: bool = True
+) -> list[dict[str, Any]]:
     """Read up to ``max_bytes`` from the end of a JSONL file and decode dicts."""
     try:
         with path.open("rb") as handle:
@@ -143,7 +145,7 @@ def _read_tail_dicts(path: Path, max_bytes: int) -> list[dict[str, Any]]:
         _record_scanner_error("os_error", "Failed to read tail of JSONL file", path, exc)
         return []
     records = _decode_jsonl_bytes(chunk, skip_first_partial=size > max_bytes)
-    if not records and size > max_bytes:
+    if not records and size > max_bytes and fallback_header:
         header = _extract_oversized_line_header(path, size)
         if header is not None:
             return [header]
@@ -253,22 +255,22 @@ def _tail_newline_offset(path: Path, file_size: int, max_bytes: int) -> int:
     return _aligned_tail_offset(file_size, tail)
 
 
-def _read_raw_tail_bytes(path: Path, max_bytes: int = 65536) -> bytes:
-    """Read up to ``max_bytes`` from the end of a file for structural ID matching."""
+def _read_raw_tail_bytes(path: Path, max_bytes: int = 65536) -> tuple[bytes, int]:
+    """Read up to ``max_bytes`` from the end of a file and return ``(chunk, file_size)``."""
     try:
         with path.open("rb") as handle:
             handle.seek(0, os.SEEK_END)
             size = handle.tell()
             if size <= 0:
-                return b""
+                return b"", 0
             if size > max_bytes:
                 handle.seek(size - max_bytes)
             else:
                 handle.seek(0)
-            return handle.read(max_bytes)
+            return handle.read(max_bytes), size
     except OSError as exc:
         _record_scanner_error("os_error", "Failed raw JSONL tail read", path, exc)
-        return b""
+        return b"", 0
 
 
 def iter_recent_jsonl(
@@ -294,78 +296,17 @@ def iter_recent_jsonl(
                     _LAST_FULL_SCAN_TS.clear()
                     _KNOWN_RECENT_PATHS.clear()
                 _LAST_FULL_SCAN_TS[root] = now_ts
-            elif (now_ts - last_full) >= _FULL_SCAN_INTERVAL_SECONDS:
+            elif not (0.0 <= (now_ts - last_full) < _FULL_SCAN_INTERVAL_SECONDS):
                 effective_prefixes = None
                 _LAST_FULL_SCAN_TS[root] = now_ts
 
-    if allowed_date_prefixes is None and root.is_dir() and not is_unsafe_path(root):
-        try:
-            with os.scandir(root) as it:
-                top_entries = list(it)
-        except OSError as exc:
-            _record_scanner_error("os_error", "Failed to scandir log root", root, exc, warn=True)
-            top_entries = []
-        for entry in top_entries:
-            if entry.name.startswith("."):
-                continue
-            ep = Path(entry.path)
-            if entry.is_symlink() or is_unsafe_path(ep):
-                continue
-            try:
-                if entry.is_file(follow_symlinks=False) and entry.name.endswith(".jsonl"):
-                    st = entry.stat(follow_symlinks=False)
-                    age = now_ts - (st.st_mtime_ns / 1_000_000_000.0)
-                    if -5.0 <= age <= max_lookback_seconds:
-                        found.append((ep, st, max(0.0, age)))
-                        seen_in_walk.add(ep)
-                    continue
-                if not entry.is_dir(follow_symlinks=False):
-                    continue
-                proj_st = entry.stat(follow_symlinks=False)
-            except OSError as exc:
-                _record_scanner_error("os_error", "Failed to stat log entry", ep, exc)
-                continue
-            with _SCANNER_CACHE_LOCK:
-                cached_proj = _CLAUDE_PROJ_DIR_CACHE.get(ep)
-            if (
-                cached_proj is not None
-                and cached_proj[0] == proj_st.st_mtime_ns
-                and (now_ts - cached_proj[1]) < _DIR_RESCAN_TTL_SECONDS
-            ):
-                for recent_p in cached_proj[2]:
-                    if is_unsafe_path(recent_p):
-                        continue
-                    try:
-                        st = recent_p.stat()
-                    except OSError as exc:
-                        _record_scanner_error("os_error", "Failed to stat cached log path", recent_p, exc)
-                        continue
-                    age = now_ts - (st.st_mtime_ns / 1_000_000_000.0)
-                    if -5.0 <= age <= max_lookback_seconds:
-                        found.append((recent_p, st, max(0.0, age)))
-                        seen_in_walk.add(recent_p)
-                continue
-            proj_recent: list[Path] = []
-            for path, st in active_cache.walk_jsonl(ep, now_ts=now_ts):
-                if path.name.startswith("."):
-                    continue
-                age = now_ts - (st.st_mtime_ns / 1_000_000_000.0)
-                if -5.0 <= age <= max_lookback_seconds:
-                    found.append((path, st, max(0.0, age)))
-                    seen_in_walk.add(path)
-                    proj_recent.append(path)
-            with _SCANNER_CACHE_LOCK:
-                if len(_CLAUDE_PROJ_DIR_CACHE) >= _MAX_TRACKED_DIRS and ep not in _CLAUDE_PROJ_DIR_CACHE:
-                    _CLAUDE_PROJ_DIR_CACHE.clear()
-                _CLAUDE_PROJ_DIR_CACHE[ep] = (proj_st.st_mtime_ns, now_ts, proj_recent)
-    else:
-        for path, st in active_cache.walk_jsonl(root, allowed_date_prefixes=effective_prefixes, now_ts=now_ts):
-            if path.name.startswith("."):
-                continue
-            age = now_ts - (st.st_mtime_ns / 1_000_000_000.0)
-            if -5.0 <= age <= max_lookback_seconds:
-                found.append((path, st, max(0.0, age)))
-                seen_in_walk.add(path)
+    for path, st in active_cache.walk_jsonl(root, allowed_date_prefixes=effective_prefixes, now_ts=now_ts):
+        if path.name.startswith("."):
+            continue
+        age = now_ts - (st.st_mtime_ns / 1_000_000_000.0)
+        if -5.0 <= age <= max_lookback_seconds:
+            found.append((path, st, max(0.0, age)))
+            seen_in_walk.add(path)
 
     with _SCANNER_CACHE_LOCK:
         known = list(_KNOWN_RECENT_PATHS.get(root, ())) if allowed_date_prefixes is not None else []
@@ -445,7 +386,7 @@ class AntigravityDirCache:
         need_rescan = (
             root_changed
             or self._last_scan_ts < 0.0
-            or (now_ts - self._last_scan_ts) >= self._rescan_ttl
+            or not (0.0 <= (now_ts - self._last_scan_ts) < self._rescan_ttl)
         )
         if need_rescan:
             conv_dirs: list[tuple[str, Path]] = []
@@ -481,7 +422,7 @@ class AntigravityDirCache:
             if not need_rescan and conv_name in self._cold_convs:
                 continue
             cold_checked = self._very_cold_checked.get(conv_name)
-            if cold_checked is not None and (now_ts - cold_checked) < self._COLD_SWEEP_SECONDS:
+            if cold_checked is not None and 0.0 <= (now_ts - cold_checked) < self._COLD_SWEEP_SECONDS:
                 self._cold_convs.add(conv_name)
                 continue
             sys_gen = conv_dir / ".system_generated"
@@ -493,7 +434,12 @@ class AntigravityDirCache:
             try:
                 st = transcript.stat()
             except OSError:
-                self._cold_convs.add(conv_name)
+                try:
+                    conv_st = conv_dir.stat()
+                    if (now_ts - (conv_st.st_mtime_ns / 1_000_000_000.0)) > max_lookback_seconds:
+                        self._cold_convs.add(conv_name)
+                except OSError:
+                    self._cold_convs.add(conv_name)
                 continue
             age = now_ts - (st.st_mtime_ns / 1_000_000_000.0)
             if -5.0 <= age <= max_lookback_seconds:

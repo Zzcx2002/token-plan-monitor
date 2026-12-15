@@ -13,6 +13,7 @@ from typing import Any
 from ..providers import get_provider
 from . import codex_cli
 from .codex_cli import CodexConfigError
+from .controller_base import call_scoped_catalog
 from .model_catalog import (
     merge_model_options,
     official_openai_catalog,
@@ -109,7 +110,7 @@ class CodexHookupState:
     def effective_codex_options(self, provider: str):
         spec = get_provider(provider)
         try:
-            fetched = self.storage.load_model_catalog(provider)
+            fetched = call_scoped_catalog(self.storage.load_model_catalog, provider, scope="codex")
         except QueryError:
             fetched = ()
         if fetched:
@@ -158,7 +159,7 @@ class CodexHookupState:
         if provider in self.catalog_status:
             return self.catalog_status[provider]
         try:
-            fetched = self.storage.load_model_catalog(provider)
+            fetched = call_scoped_catalog(self.storage.load_model_catalog, provider, scope="codex")
         except QueryError:
             fetched = ()
         if fetched:
@@ -196,7 +197,7 @@ class CodexHookupState:
             self.catalog_inflight.discard(provider)
             if error is None and ids is not None:
                 try:
-                    self.storage.save_model_catalog(provider, ids)
+                    call_scoped_catalog(self.storage.save_model_catalog, provider, ids, scope="codex")
                 except QueryError:
                     pass
             results.append((provider, ids, error))

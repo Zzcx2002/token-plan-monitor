@@ -141,6 +141,7 @@ class BailianMeteredClient(BaseHttpMeteredClient):
 
         for cycle in cycles:
             next_token = ""
+            seen_tokens: set[str] = set()
             for page_idx in range(MAX_BILL_PAGES):  # Bounded pagination guard
                 params: dict[str, str] = {
                     "BillingCycle": cycle,
@@ -184,6 +185,14 @@ class BailianMeteredClient(BaseHttpMeteredClient):
                 next_token = str(data.get("NextToken") or "").strip()
                 if not next_token:
                     break
+                if next_token in seen_tokens:
+                    self.last_bills_truncated = True
+                    logger.warning(
+                        "Bailian instance bill repeated NextToken for cycle %s",
+                        cycle,
+                    )
+                    break
+                seen_tokens.add(next_token)
                 if page_idx == MAX_BILL_PAGES - 1:
                     self.last_bills_truncated = True
                     logger.warning(

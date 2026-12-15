@@ -207,7 +207,7 @@ class MtimeDirCache:
             if cached is not None:
                 for idx, (fp, prev_st, checked_ts) in enumerate(files_snapshot):
                     file_cold = _is_cold(prev_st)
-                    if file_cold and (now - checked_ts) < self._cold_sweep_seconds:
+                    if file_cold and 0.0 <= (now - checked_ts) < self._cold_sweep_seconds:
                         results.append((fp, prev_st))
                         continue
                     if is_unsafe_path(fp):
@@ -277,7 +277,7 @@ class MtimeDirCache:
                     if (
                         cold_sub is not None
                         and not cold_sub[1]
-                        and (now - cold_sub[0]) < self._cold_sweep_seconds
+                        and 0.0 <= (now - cold_sub[0]) < self._cold_sweep_seconds
                     ):
                         results.extend(cold_sub[2])
                         continue

@@ -242,7 +242,7 @@ def _scan_candidates_for_rate_limits(
     seen_paths: set[Path],
     max_files: int,
 ) -> tuple[dict[str, Any], datetime | None] | None:
-    for path, st in candidates:
+    for path, _st in candidates:
         if len(seen_paths) >= max_files:
             return None
         if path in seen_paths:
@@ -250,12 +250,11 @@ def _scan_candidates_for_rate_limits(
         seen_paths.add(path)
         if is_unsafe_path(path):
             continue
-        size = st.st_size
         try:
             with path.open("rb") as fh:
-                start = max(0, size - MAX_TAIL_BYTES)
-                if start > 0:
-                    fh.seek(start)
+                actual_size = fh.seek(0, os.SEEK_END)
+                start = max(0, actual_size - MAX_TAIL_BYTES)
+                fh.seek(start, os.SEEK_SET)
                 raw = fh.read(MAX_TAIL_BYTES)
         except OSError:
             continue
@@ -313,6 +312,7 @@ class CodexClient:
         self.clock = clock or (lambda: datetime.now(UTC))
         self.timeout = timeout
         self._dir_cache = MtimeDirCache()
+        self._last_live_queried_at: datetime | None = None
 
     def close(self) -> None:
         return None
@@ -331,7 +331,9 @@ class CodexClient:
                 if self._app_server_fn is not None
                 else query_codex_app_server(timeout=self.timeout)
             )
-            return parse_codex_rate_limits(raw, now)
+            snap = parse_codex_rate_limits(raw, now)
+            self._last_live_queried_at = snap.queried_at
+            return snap
         except QueryError as exc:
             tier1_err = exc
 
@@ -347,7 +349,15 @@ class CodexClient:
             rl, _ts = hit
             observed_at = _ts or now
             snap = parse_codex_rate_limits(rl, observed_at)
-            if not (snap.windows and all(w.reset_at is not None and w.reset_at <= now for w in snap.windows)):
+            regressed = (
+                self._last_live_queried_at is not None
+                and snap.queried_at < self._last_live_queried_at
+            )
+            expired = bool(
+                snap.windows
+                and all(w.reset_at is not None and w.reset_at <= now for w in snap.windows)
+            )
+            if not regressed and not expired:
                 return snap
 
         raise tier1_err

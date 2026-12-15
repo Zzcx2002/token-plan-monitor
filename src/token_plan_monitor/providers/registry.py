@@ -354,6 +354,7 @@ def query_client_plans(
             clear_cache()
     query_all = getattr(client, "query_all", None)
     if callable(query_all):
-        return list(query_all(plan_scope=plan_scope))
+        result = query_all(plan_scope=plan_scope)
+        return result if isinstance(result, list) else list(result)
     snapshot = client.query()
     return [snapshot] if snapshot is not None else []

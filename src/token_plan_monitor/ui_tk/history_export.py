@@ -97,6 +97,19 @@ def bind_history_shortcuts(win: Any, window: Any) -> None:
     window.bind("<Control-comma>", lambda _e: app.open_settings())
 
 
+def _resolve_export_currency(win: Any) -> str:
+    metered_state = getattr(win, "metered_state", None)
+    accounts = getattr(metered_state, "accounts", ()) or ()
+    sel_acct = getattr(win, "metered_account", None)
+    acct_obj = next((a for a in accounts if a.config.account_id == sel_acct), None)
+    if acct_obj is not None and acct_obj.config.currency:
+        return acct_obj.config.currency
+    if getattr(win, "metered_currency", None):
+        return win.metered_currency
+    first = next((a.config.currency for a in accounts if a.config.enabled and a.config.currency), None)
+    return first or "CNY"
+
+
 def export_history_file(win: Any, fmt: str) -> None:
     """Prompt for destination path and export active history view as CSV or JSON."""
     is_metered = getattr(win, "view_mode", "plan") == "metered"
@@ -126,7 +139,7 @@ def export_history_file(win: Any, fmt: str) -> None:
     try:
         if is_metered:
             if metered_kind == "daily_buckets":
-                currency_code = getattr(win, "metered_currency", None) or "USD"
+                currency_code = _resolve_export_currency(win)
                 range_days = _range_days_for(getattr(win, "range_key", None))
                 if fmt == "csv":
                     exp_csv = getattr(core_export, "export_metered_daily_buckets_csv")

@@ -15,14 +15,7 @@ from ..core.appearance import headroom_palette, headroom_threshold_color, instal
 from ..core.models import APP_DISPLAY_TITLE, MonitorViewState
 from ..core.plan_presentation import PlanSummaryRow, multi_plan_summary_rows, resolved_plan_status
 from ..core.plan_profiles import MultiPlanViewState
-from ..core.presentation import (
-    QuotaDisplay,
-    QuotaReading,
-    card_title,
-    display_remaining,
-    headroom_for_reading,
-    window_label,
-)
+from ..core.presentation import QuotaDisplay, QuotaReading, card_title, display_remaining, headroom_for_reading, window_label
 from ..metered.models import MeteredAccountState, MeteredViewState
 from ..metered.presentation import format_currency_pairs, format_money, format_points_chip, metered_card_view_model
 from . import motion as motion_tk
@@ -189,12 +182,15 @@ class CardHoverPreview:
             return False
         self.scale = new_scale
         self._surface = self._surface_key = self._rendered_sig = None
+        radius = round(HOVER_CARD_RADIUS * new_scale)
+        if win is not None:
+            win._rounded_radius = radius
         if self.visible and self._last_payload is not None and win is not None and self._canvas is not None:
             w, h = self._render(self._canvas, self._last_payload)
             x, y = compute_hover_geometry(self._last_payload.anchor_rect, (w, h), self._last_payload.work_area)
             win.geometry(f"{w}x{h}+{x}+{y}")
             win.update_idletasks()
-            set_rounded_region(win, round(HOVER_CARD_RADIUS * new_scale), width=w, height=h)
+            set_rounded_region(win, radius, width=w, height=h)
         return True
 
     def _show_payload(self, payload: _RenderPayload) -> None:

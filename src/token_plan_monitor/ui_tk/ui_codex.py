@@ -173,6 +173,14 @@ class CodexUiController(UiController):
                 self._ui.runtime.metered_monitor, "get_proxy_token", lambda: None
             )()
             if tok:
+                panel = dialog.codex_panel
+                if getattr(panel, "auth_seg", None) is not None and hasattr(panel.auth_seg, "set_selected"):
+                    panel.auth_seg.set_selected("bearer", animate=False)
+                elif getattr(panel, "auth_style_var", None) is not None:
+                    panel.auth_style_var.set("bearer")
+                sync_fn = getattr(panel, "_sync_auth_fields", None)
+                if callable(sync_fn):
+                    sync_fn("bearer")
                 dialog.entries["codex_api_key"].delete(0, "end")
                 dialog.entries["codex_api_key"].insert(0, tok)
         show_codex_feedback(dialog, f"已填入本地代理：{url}", "ok")

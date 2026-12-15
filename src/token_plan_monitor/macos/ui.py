@@ -416,6 +416,8 @@ class MonitorUI:
         self.app.setAppearance_(appearance)
         self.apply_materials()
         self.apply_island_materials()
+        if hasattr(self, "_sync_details_theme_button"):
+            self._sync_details_theme_button()
 
     def check_credentials(self):
         self.open_settings("account")
@@ -496,14 +498,17 @@ class MonitorUI:
 
     def open_metered_details(self, account_id: str | None = None):
         if account_id:
-            self.metered_expanded_accounts.add(account_id)
-            self._just_expanded_metered_account = account_id
+            if account_id not in self.metered_expanded_accounts:
+                self.metered_expanded_accounts.add(account_id)
+                self._just_expanded_metered_account = account_id
             self._focus_metered_account_id = account_id
         prev_mode = self.view_mode
         self.set_view_mode("metered", animate=False)
         self.show_details()
         if account_id and prev_mode == "metered" and self.details is not None and self.details.isVisible():
             self.render_details_document(animate_rings=False)
+        self._just_expanded_metered_account = None
+        self._focus_metered_account_id = None
 
     def toggle_metered_account_expand(self, account_id: str):
         self.runtime.toggle_metered_account_expand(account_id)
@@ -511,6 +516,7 @@ class MonitorUI:
             self._just_expanded_metered_account = account_id
         if self.details is not None and self.details.isVisible():
             self.render_details_document(animate_rings=False)
+        self._just_expanded_metered_account = None
 
     def toggle_agent_group_collapse(self, group_key: str):
         expanded = not self.runtime.toggle_agent_group_collapse(group_key)

@@ -11,6 +11,7 @@
 - [Windows：依赖与测试](#windows依赖与测试)
 - [Windows：离线界面预览与交互检查](#windows离线界面预览与交互检查)
 - [Windows：打包便携版](#windows打包便携版)
+- [CI 发布（打 tag 触发）](#ci-发布打-tag-触发)
 - [显式实时验证](#显式实时验证)
 - [验收记录](#验收记录)
 
@@ -22,10 +23,10 @@
 - `src/token_plan_monitor/core/`：数据契约与共享基础设施，包含 `models.py`、`paths.py`、`atomic_io.py`、`process_utils.py`、`agent_log_common.py`、`instance.py`、`assets.py`、`appearance.py`、`alerts.py`、`history.py`、`history_chart.py`、`trends.py`、`presentation.py`、`export.py`、`island_snap.py`、`controller_base.py`、`claude_code.py`、`claude_controller.py`、`codex_cli.py`（Codex CLI `config.toml` 合并写入：纯函数、路径显式、备份 + `0600` 原子写，不碰 `auth.json`）、`codex_controller.py`（`CodexHookupState` 与 `CodexProviderPrefs`，非密选择落 `codex.json`）、`model_catalog.py`、`provider_constants.py`、`plan_profiles.py`、`plan_account_sync.py`、`plan_poll_runner.py`、`plan_monitor_helper.py`、`plan_partial_helper.py`、`plan_presentation.py`、`secrets_keys.py`、`settings_rules.py`、`settings_saver.py`、`macos_keychain.py`、`storage.py`、`storage_history.py`、`monitor.py`。
 - `src/token_plan_monitor/providers/`：套餐服务商注册表与客户端，包含 `registry.py`（`__init__.py` 重导出；5 个 ProviderSpec：volcengine、bailian、antigravity、xiaomi_mimo、codex）、`http_common.py`、`signing_common.py`、`volcengine_signer.py`、`aliyun_signer.py`、`volcengine.py`、`bailian.py`、`mimo.py`（小米 MiMo Token Plan）、`antigravity.py`、`antigravity_discovery.py`、`antigravity_parser.py`、`codex.py`（本机 `codex app-server` JSON-RPC，离线回退会话日志）、`codex_parser.py`（`~/.codex/sessions/` 限流记录只读解析）。
 - `src/token_plan_monitor/agent/`：本机 AI Agent 监控与 Hook 子系统（`models.py`、`activity.py`、`detector.py`、`grouping.py`、`hooks.py`、`hook_cli.py`、`hook_install.py`、`log_parsers.py`、`log_scanner.py`、`log_watcher.py`、`monitor.py`、`notifications.py`、`presentation.py`）。
-- `src/token_plan_monitor/metered/`：按量 API 监控、本地代理、对账与分模型 Token 统计（`types.py`、`models.py`、`providers.py`、`pricing.py`、`alerts.py`、`chart.py`、`presentation.py`、`card_presentation.py`、`token_stats.py`、`token_presentation.py`、`polling.py`、`log_scan_state.py`、`reconcile_cache.py`、`reconciler.py`、`storage.py`、`log_reader.py`、`log_line_parsers.py`、`proxy_parser.py`、`proxy_handler.py`、`proxy_transport.py`、`proxy.py`、`state_builder.py`、`monitor.py`、`monitor_log_poll.py`、`settings_rules.py` 及 `clients/`：`base.py`、`volcengine_metered.py`、`bailian_metered.py`、`deepseek.py`、`mimo.py`、`generic_openai.py`）。
+- `src/token_plan_monitor/metered/`：按量 API 监控、本地代理、对账与分模型 Token 统计（`types.py`、`models.py`、`providers.py`、`pricing.py`、`alerts.py`、`chart.py`、`presentation.py`、`card_presentation.py`、`token_stats.py`、`token_presentation.py`、`polling.py`、`log_scan_state.py`、`reconcile_cache.py`、`reconciler.py`、`storage.py`、`log_reader.py`、`log_line_parsers.py`、`proxy_parser.py`、`proxy_handler.py`、`proxy_transport.py`、`proxy.py`、`state_builder.py`、`monitor.py`、`monitor_log_poll.py`、`settings_rules.py` 及 `metered/clients/`：`__init__.py`（`create_metered_client`）、`base.py`、`volcengine_metered.py`、`bailian_metered.py`、`deepseek.py`、`mimo.py`、`generic_openai.py`）。
 - `src/token_plan_monitor/ui_tk/`：Windows Tk 壳（`ui.py` 与组合控制器 `ui_theme.py` / `ui_popup.py` / `ui_claude.py` / `ui_codex.py` / `ui_tray.py` / `ui_events.py` / `ui_lifecycle.py`，以及 `desktop_widget.py`、`desktop_widget_input.py`、`quota_card*.py`、`agent_island*.py`、`token_stats_*.py`、`history_*.py`、`settings_*.py`、`claude_panel.py`、`codex_panel.py`、`metered_*.py`、`popup_*.py`、`win32_display.py`、`win32_effects.py`、`tk_*.py`）。
 - `src/token_plan_monitor/macos/`：macOS AppKit 壳（`ui.py`、`ui_lifecycle.py`、`actions.py`、`controller_base.py`、`controls.py`、`motion.py`、`theme.py`、`widgets.py`、`window_views.py` 与组合控制器 `card_window.py` / `card_layout.py` / `card_plans.py` / `card_metered.py` / `card_hover.py`、`details_window.py` / `details_plans.py` / `details_metered.py` / `details_quota.py`、`history_window.py` / `history_metered.py` / `history_signature.py` / `history_table.py`、`token_stats_window.py` / `token_stats_views.py` / `token_stats_card.py`、`settings_window.py` / `settings_account_page.py` / `settings_prefs_page.py` / `settings_cache.py` / `metered_settings*.py` / `agent_settings.py` / `claude_settings.py` / `claude_catalog.py` / `codex_settings.py`、`agent_island*.py` / `agent_details.py` / `agent_widgets.py`、`notify_probe.py` 等）。离线预览套件位于 `tests/macos_preview/`。
-- CI 与架构守卫：`.github/workflows/ci.yml` 运行 `ruff check src tests scripts setup_macos.py`、`mypy`（阻断门禁）、`compileall`、`tests/test_architecture.py`、Windows/macOS 全量 `pytest`（Python 3.11 / 3.12 / 3.13）以及路径过滤的 `site` 构建与 Playwright 测试（`ruff` 与 `mypy` 配置见 `pyproject.toml`）。`[tool.mypy].files` 覆盖 `core/`、`providers/`、`agent/`、`metered/` 与 `runtime.py`，`ui_tk/`、`macos/` 两个 UI 包尚未纳入。
+- CI 与架构守卫：`.github/workflows/ci.yml` 运行 `ruff check src tests scripts setup_macos.py`、`mypy`（阻断门禁）、`compileall`、`tests/test_architecture.py`、Windows/macOS 全量 `pytest`（Python 3.11 / 3.12 / 3.13）以及路径过滤的 `site` 构建与 Playwright 测试（`ruff` 与 `mypy` 配置见 `pyproject.toml`）。`[tool.mypy].files` 覆盖 `core/`、`providers/`、`agent/`、`metered/`、`runtime.py` 与 `__main__.py`，`ui_tk/`、`macos/` 两个 UI 包尚未纳入。
 - 数据目录：macOS 用 `~/Library/Application Support/TokenPlanMonitor/` 与 `~/Library/Logs/TokenPlanMonitor/`；Windows 源码运行用项目内 `data/` 和 `logs/`，PyInstaller 便携版改用 **exe 旁边的 `data/` 和 `logs/`**（`core/paths.py` 的 `is_frozen()` 分支，两者都在 `.gitignore` 里）。
 - `artifacts/`、`build/`、`dist/` 同样被忽略，都是可随时重生的输出目录。
 
@@ -35,8 +36,7 @@
 
 ```sh
 python3.13 -m venv .venv
-.venv/bin/python -m pip install -r requirements-macos-build.txt
-.venv/bin/python -m pip install --no-build-isolation --no-deps -e .
+.venv/bin/python -m pip install -e ".[dev]"
 .venv/bin/python -m token_plan_monitor
 ```
 
@@ -155,7 +155,7 @@ py -3.13 -m venv .venv
 
 GUI smoke 依赖 Tk 事件循环，曾观察到偶发的 Tk GIL 致命错误（与改动无关的环境抖动）；改动 Windows 壳后每个相关 smoke 至少连跑两遍，单跑一次通过不能作为绿灯依据。
 
-截图保存在 `artifacts\theme-*.png`，其中 `theme-light/dark-popup-collapsed/expanded.png`、`theme-light/dark-widget.png`、`theme-light/dark-settings.png` 是两套主题的代表截图。需要重新生成多尺寸应用图标 `assets\app.ico` 和 README 使用的 `assets\app.png` 时，运行 `.venv\Scripts\python.exe scripts\generate_app_icon.py`，再重新执行快捷方式脚本。
+截图保存在 `artifacts\theme-*.png`，其中 `theme-light-popup.png`、`theme-dark-popup.png`、`theme-light-widget.png`、`theme-dark-widget.png`、`theme-light-settings.png`、`theme-dark-settings.png` 是两套主题的代表截图（另按 DPI 与场景输出 `theme-popup-<mode>-<scale>-<scenario>.png`）。需要重新生成多尺寸应用图标 `assets\app.ico` 和 README 使用的 `assets\app.png` 时，运行 `.venv\Scripts\python.exe scripts\generate_app_icon.py`，再重新执行快捷方式脚本。
 
 ## Windows：打包便携版
 
@@ -163,6 +163,7 @@ GUI smoke 依赖 Tk 事件循环，曾观察到偶发的 Tk GIL 致命错误（�
 
 ```bat
 .venv\Scripts\python.exe -m pip install -r requirements-windows-build.txt
+.venv\Scripts\python.exe -m pip install --no-build-isolation --no-deps -e .
 .venv\Scripts\python.exe scripts\build_windows.py
 ```
 
@@ -188,7 +189,7 @@ exe 未购买代码签名证书，首次运行的 SmartScreen 拦截是预期行
 
 ## CI 发布（打 tag 触发）
 
-推送 `v*` tag 会触发 `.github/workflows/release.yml`：gate 作业（ruff + compileall + 架构守卫）通过后，Windows / macOS 两个 runner 分别跑 `scripts/build_windows.py` 与 `scripts/build_macos.py`；verify 作业复核 `.sha256`、解包运行 `TokenPlanMonitor.exe --self-check` 并断言 `SELF-CHECK OK`（macOS 侧挂载 DMG 校验 ad-hoc 签名与 `.app` 结构），最后 release 作业先断言 **tag 名与 `token_plan_monitor.__version__` 一致**（防止版本号忘 bump 产出错标 artifact），再发布 GitHub Release 并附全部 zip/dmg 与校验文件。手动重跑可用 `workflow_dispatch`。
+推送 `v*` tag 会触发 `.github/workflows/release.yml`：gate 作业（ruff + mypy + compileall + 架构守卫与构建不变式测试）通过后，Windows / macOS 两个 runner 分别跑 `scripts/build_windows.py` 与 `scripts/build_macos.py`；verify 作业复核 `.sha256`、解包运行 `TokenPlanMonitor.exe --self-check` 并断言 `SELF-CHECK OK`（macOS 侧挂载 DMG 校验 ad-hoc 签名、`.app` 结构与冻结 `agent-hook` 探针），最后 release 作业先断言 **tag 名与 `token_plan_monitor.__version__` 一致**（防止版本号忘 bump 产出错标 artifact），再发布 GitHub Release 并附全部 zip/dmg 与校验文件。手动重跑可用 `workflow_dispatch`（只构建和校验，不发布 Release）。
 
 ## 显式实时验证
 

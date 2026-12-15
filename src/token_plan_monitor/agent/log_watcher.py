@@ -96,13 +96,13 @@ class AgentLogWatcher:
             else default_antigravity
         )
         self._dir_cache = dir_cache
-        self._cache: dict[Path, tuple[int, int, _LogTailState | None]] = {}
+        self._cache: dict[Path, tuple[int, int, int, int, _LogTailState | None]] = {}
         self._head_cache: dict[Path, tuple[int, int, int, int, _SessionLineage]] = {}
         self._meta_cache: dict[Path, tuple[int, int, str]] = {}
         self._agy_dir_cache = AntigravityDirCache()
         self._agy_invoke_cache: dict[
             Path,
-            tuple[int, int, _LogTailState | None, tuple[tuple[int, str], ...], dict[str, str], dict[str, int]],
+            tuple[int, int, int, int, _LogTailState | None, tuple[tuple[int, str], ...], dict[str, str], dict[str, int]],
         ] = {}
         self._agy_subagent_links: dict[str, tuple[str, str]] = {}
         self._agy_link_seen_at: dict[str, datetime] = {}
@@ -203,52 +203,48 @@ class AgentLogWatcher:
         self, path: Path, st: os.stat_result
     ) -> tuple[_LogTailState | None, tuple[tuple[int, str], ...], dict[str, str], dict[str, int]]:
         cached = self._agy_invoke_cache.get(path)
-        if cached is not None:
-            c_mtime_ns, c_offset, c_state, c_inv, c_links, c_mentioned = cached
+        same_inode = cached is not None and (st.st_dev, st.st_ino) == (cached[0], cached[1])
+        if same_inode:
+            assert cached is not None
+            _c_dev, _c_ino, c_mtime_ns, c_offset, c_state, c_inv, c_links, c_mentioned = cached
             if c_mtime_ns == st.st_mtime_ns and c_offset == st.st_size:
                 return c_state, c_inv, c_links, c_mentioned
-            if (
-                st.st_size > c_offset
-                and st.st_mtime_ns >= c_mtime_ns
-                and (st.st_size - c_offset) < self.TAIL_READ_BYTES
-            ):
-                chunk, new_offset = read_tail_incremental_bytes(
-                    path, c_offset, self.TAIL_READ_BYTES
-                )
+            if st.st_size > c_offset and st.st_mtime_ns >= c_mtime_ns and (st.st_size - c_offset) < self.TAIL_READ_BYTES:
+                chunk, new_offset = read_tail_incremental_bytes(path, c_offset, self.TAIL_READ_BYTES)
                 if chunk:
                     records, new_inv, new_links, new_mentioned = parse_antigravity_tail(
                         chunk, skip_first_partial=False, base_offset=c_offset
                     )
-                    new_state = _classify_antigravity_tail(records)
-                    final_state = merge_incremental_tail_state(c_state, new_state)
+                    final_state = merge_incremental_tail_state(c_state, _classify_antigravity_tail(records))
                     merged_inv = (c_inv + new_inv)[-64:]
                     merged_links = merge_recent_dict(c_links, new_links, 256)
                     merged_mentioned = merge_recent_dict(c_mentioned, new_mentioned, 256)
                     self._agy_invoke_cache[path] = (
-                        st.st_mtime_ns, new_offset, final_state, merged_inv, merged_links, merged_mentioned
+                        st.st_dev, st.st_ino, st.st_mtime_ns, new_offset,
+                        final_state, merged_inv, merged_links, merged_mentioned,
                     )
                     return final_state, merged_inv, merged_links, merged_mentioned
                 self._agy_invoke_cache[path] = (
-                    st.st_mtime_ns, c_offset, c_state, c_inv, c_links, c_mentioned
+                    st.st_dev, st.st_ino, st.st_mtime_ns, c_offset, c_state, c_inv, c_links, c_mentioned
                 )
                 return c_state, c_inv, c_links, c_mentioned
-        raw_tail = _read_raw_tail_bytes(path, self.TAIL_READ_BYTES)
+        raw_tail, actual_size = _read_raw_tail_bytes(path, self.TAIL_READ_BYTES)
         records, inv_tuple, explicit_links, mentioned_convs = parse_antigravity_tail(
-            raw_tail, skip_first_partial=st.st_size > self.TAIL_READ_BYTES, base_offset=max(0, st.st_size - len(raw_tail)),
+            raw_tail, skip_first_partial=actual_size > self.TAIL_READ_BYTES, base_offset=max(0, actual_size - len(raw_tail)),
         )
         state = _classify_antigravity_tail(records)
-        if state is None and st.st_size > self.TAIL_READ_BYTES:
-            raw_tail = _read_raw_tail_bytes(path, self.TAIL_READ_BYTES * 8)
+        if state is None and actual_size > self.TAIL_READ_BYTES:
+            raw_tail, actual_size = _read_raw_tail_bytes(path, self.TAIL_READ_BYTES * 8)
             records, inv_tuple, explicit_links, mentioned_convs = parse_antigravity_tail(
-                raw_tail, skip_first_partial=st.st_size > self.TAIL_READ_BYTES * 8, base_offset=max(0, st.st_size - len(raw_tail)),
+                raw_tail, skip_first_partial=actual_size > self.TAIL_READ_BYTES * 8, base_offset=max(0, actual_size - len(raw_tail)),
             )
             state = _classify_antigravity_tail(records)
-        if state is None and cached is not None and cached[2] is not None:
-            state = cached[2]
+        if state is None and same_inode and cached is not None and cached[4] is not None:
+            state = cached[4]
         explicit_links = cap_recent_dict(explicit_links, 256)
         mentioned_convs = cap_recent_dict(mentioned_convs, 256)
         self._agy_invoke_cache[path] = (
-            st.st_mtime_ns, _aligned_tail_offset(st.st_size, raw_tail),
+            st.st_dev, st.st_ino, st.st_mtime_ns, _aligned_tail_offset(actual_size, raw_tail),
             state, inv_tuple, explicit_links, mentioned_convs,
         )
         return state, inv_tuple, explicit_links, mentioned_convs
@@ -260,37 +256,33 @@ class AgentLogWatcher:
         classifier: Callable[[list[dict[str, Any]]], _LogTailState | None],
     ) -> _LogTailState | None:
         cached = self._cache.get(path)
-        if cached is not None:
-            c_mtime_ns, c_offset, c_state = cached
+        same_inode = cached is not None and (st.st_dev, st.st_ino) == (cached[0], cached[1])
+        if same_inode:
+            assert cached is not None
+            _c_dev, _c_ino, c_mtime_ns, c_offset, c_state = cached
             if c_mtime_ns == st.st_mtime_ns and c_offset == st.st_size:
                 return c_state
-            if (
-                st.st_size > c_offset
-                and st.st_mtime_ns >= c_mtime_ns
-                and (st.st_size - c_offset) < self.TAIL_READ_BYTES
-            ):
-                chunk, new_offset = read_tail_incremental_bytes(
-                    path, c_offset, self.TAIL_READ_BYTES
-                )
+            if st.st_size > c_offset and st.st_mtime_ns >= c_mtime_ns and (st.st_size - c_offset) < self.TAIL_READ_BYTES:
+                chunk, new_offset = read_tail_incremental_bytes(path, c_offset, self.TAIL_READ_BYTES)
                 if chunk:
                     records = _decode_jsonl_bytes(chunk, skip_first_partial=False)
                     new_state = classifier(records) if records else None
                     final_state = merge_incremental_tail_state(c_state, new_state)
-                    self._cache[path] = (st.st_mtime_ns, new_offset, final_state)
+                    self._cache[path] = (st.st_dev, st.st_ino, st.st_mtime_ns, new_offset, final_state)
                     return final_state
-                self._cache[path] = (st.st_mtime_ns, c_offset, c_state)
+                self._cache[path] = (st.st_dev, st.st_ino, st.st_mtime_ns, c_offset, c_state)
                 return c_state
-        records = _read_tail_dicts(path, self.TAIL_READ_BYTES)
+        records = _read_tail_dicts(path, self.TAIL_READ_BYTES, fallback_header=False)
         state = classifier(records)
         read_limit = self.TAIL_READ_BYTES
         if state is None and st.st_size > self.TAIL_READ_BYTES:
             read_limit = self.TAIL_READ_BYTES * 8
-            records = _read_tail_dicts(path, read_limit)
+            records = _read_tail_dicts(path, read_limit, fallback_header=True)
             state = classifier(records)
-        if state is None and cached is not None and cached[2] is not None:
-            state = cached[2]
+        if state is None and same_inode and cached is not None and cached[4] is not None:
+            state = cached[4]
         self._cache[path] = (
-            st.st_mtime_ns, _tail_newline_offset(path, st.st_size, read_limit), state
+            st.st_dev, st.st_ino, st.st_mtime_ns, _tail_newline_offset(path, st.st_size, read_limit), state
         )
         return state
 
@@ -365,7 +357,9 @@ class AgentLogWatcher:
                 if not has_valid_start or conv_start > candidate_start:
                     candidate_start = conv_start
             existing_start = self._started_at.get(session_key)
-            if existing_start is None or (has_valid_start and candidate_start > existing_start):
+            if existing_start is None or (
+                state.has_turn_boundary and has_valid_start and candidate_start > existing_start
+            ):
                 self._started_at[session_key] = candidate_start
             started_at: datetime | None = self._started_at[session_key]
             if agent_id == "antigravity":
@@ -593,7 +587,7 @@ class AgentLogWatcher:
                     subagent_id=lineage.subagent_id or conv_id,
                     subagent_type=lineage.subagent_type or role_hint,
                 )
-            elif lineage.is_subagent and not lineage.subagent_type and lineage.parent_session_id:
+            if lineage.is_subagent and not lineage.subagent_type and lineage.parent_session_id:
                 parent_invs = invocations_by_conv.get(lineage.parent_session_id)
                 if parent_invs:
                     role_hint = next((r for _, r in reversed(parent_invs) if r), "")

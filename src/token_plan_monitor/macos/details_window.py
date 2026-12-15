@@ -10,7 +10,7 @@ import Foundation as F
 from ..core.appearance import RING_DETAIL_FONTS, RING_DETAIL_MAX_HEIGHT, THEME_MODES
 from ..core.models import QueryError
 from ..core.plan_presentation import plan_display_title, resolved_plan_status
-from ..core.presentation import display_remaining, format_datetime
+from ..core.presentation import display_remaining, format_datetime, quota_display
 from ..metered.presentation import metered_details_view_model
 from . import theme as T
 from .controller_base import UiController
@@ -358,6 +358,7 @@ class DetailsWindowController(UiController):
         for pill in getattr(self._ui, "_details_document_pills", ()):
             pill.set_pulsing(False)
         self._ui._details_document_pills = []
+        self._ui._details_doc_sig = None
 
     def render_details_document(self, focus=None, *, animate_rings=False, visible=None):
         if not hasattr(self._ui, "details_scroll"):
@@ -422,8 +423,19 @@ class DetailsWindowController(UiController):
                         it.snapshot.queried_at if it.snapshot else None,
                         it.snapshot.windows if it.snapshot else (),
                         it.trends,
+                        (
+                            (
+                                it.is_refreshing,
+                                it.alert_threshold_percent,
+                                d.updated,
+                                tuple((r.kind, r.value, r.reset, r.risk) for r in d.readings),
+                            )
+                            if d is not None
+                            else None
+                        ),
                     )
                     for it in multi.items
+                    for d in (quota_display(it) if multi.overview_mode == "all" else None,)
                 ),
             ) if (multi is not None and multi.has_multiple) else None,
             (
@@ -445,9 +457,9 @@ class DetailsWindowController(UiController):
                 and self._ui.details_scroll.documentView() is not None
                 and getattr(self._ui, "_details_doc_sig", None) == sig):
             return
-        self._ui._details_doc_sig = sig
         self._ui.stop_details_agent_animations()
         self.stop_details_pills()
+        self._ui._details_doc_sig = sig
         self._ui.details_plan_switcher = None
         content, origin, content_width, width = document_begin(self._ui.details_scroll)
         prev_rings = dict(getattr(self._ui, "_details_ring_values", {}))
@@ -474,6 +486,7 @@ class DetailsWindowController(UiController):
                 y = render_all_plans_document(
                     self._ui, content, content_width, width, y, multi,
                     prev_rings=prev_rings, new_rings=new_rings, animate_rings=animate_rings,
+                    visible=is_visible,
                 )
                 agent_prefs = getattr(self._ui, "agent_preferences", None)
                 if agent_prefs is not None and agent_prefs.enabled:

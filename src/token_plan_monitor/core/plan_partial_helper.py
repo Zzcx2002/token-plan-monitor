@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from datetime import datetime
 from typing import Any
 
@@ -105,6 +106,45 @@ def sort_plan_items(items: list[MonitorViewState]) -> list[MonitorViewState]:
     return items
 
 
+def filter_regressive_snapshots(
+    snapshots: Sequence[UsageSnapshot],
+    previous_by_plan: Mapping[str, UsageSnapshot],
+    *,
+    error: QueryError | None = None,
+) -> tuple[list[UsageSnapshot] | None, QueryError | None]:
+    """Reject fallback snapshots older than the prior snapshot for the same plan."""
+    fresh: list[UsageSnapshot] = []
+    regressed: list[UsageSnapshot] = []
+    for snap in snapshots:
+        prev = previous_by_plan.get(snap.plan_type)
+        if prev is not None and snap.queried_at < prev.queried_at:
+            regressed.append(prev)
+        else:
+            fresh.append(snap)
+    if not regressed:
+        return (snapshots if isinstance(snapshots, list) else list(snapshots)), error
+    resolved_error = (
+        error
+        or getattr(snapshots, "partial_error", None)
+        or QueryError("刷新未获取到更新的配额数据")
+    )
+    if not fresh:
+        return None, resolved_error
+    stale_by_plan: dict[str, UsageSnapshot] = {
+        s.plan_type: s for s in getattr(snapshots, "stale_snapshots", ())
+    }
+    for prev in regressed:
+        stale_by_plan.setdefault(prev.plan_type, prev)
+    return (
+        PartialPollSnapshots(
+            fresh,
+            partial_error=resolved_error,
+            stale_snapshots=tuple(stale_by_plan.values()),
+        ),
+        resolved_error,
+    )
+
+
 def build_success_items_impl(
     slot: Any,
     snapshots: Sequence[UsageSnapshot],
@@ -116,6 +156,7 @@ def build_success_items_impl(
     alert_threshold: int,
     trends_by_plan: dict[str, tuple[Any, ...]],
     history_rows: tuple[HistoryEntry, ...],
+    partial_error: QueryError | None = None,
 ) -> list[MonitorViewState]:
     """Build ``ok`` items for fresh snapshots and ``stale`` items for partial failures."""
     account = slot.account
@@ -157,6 +198,7 @@ def build_success_items_impl(
         alert_threshold=alert_threshold,
         trends_by_plan=trends_by_plan,
         history_rows=history_rows,
+        partial_error=partial_error,
     )
 
 
@@ -173,17 +215,28 @@ def build_success_items_with_partial(
     alert_threshold: int,
     trends_by_plan: dict[str, tuple[Any, ...]],
     history_rows: tuple[HistoryEntry, ...],
+    partial_error: QueryError | None = None,
 ) -> list[MonitorViewState]:
     """Append ``status="stale"`` items for any cached plans that failed transiently."""
     stale_snapshots = getattr(snapshots, "stale_snapshots", ())
-    partial_error = getattr(snapshots, "partial_error", None)
-    if not stale_snapshots or partial_error is None:
+    resolved_partial = partial_error or getattr(snapshots, "partial_error", None)
+    if resolved_partial is None:
         return fresh_items
+    if not stale_snapshots:
+        warning = resolved_partial.message
+        return [
+            replace(
+                item,
+                error=f"{item.error}；{warning}" if item.error else warning,
+                error_category=item.error_category or resolved_partial.category,
+            )
+            for item in fresh_items
+        ]
     stale_items = build_partial_stale_items(
         account,
         existing_items,
         stale_snapshots,
-        partial_error,
+        resolved_partial,
         now=now,
         revision=revision,
         attempt_id=attempt_id,
@@ -193,3 +246,43 @@ def build_success_items_with_partial(
         history_rows=history_rows,
     )
     return sort_plan_items([*fresh_items, *stale_items])
+
+
+build_success_items = build_success_items_impl
+
+
+def build_failure_items(
+    slot: Any,
+    error: QueryError,
+    *,
+    now: datetime,
+    revision: int,
+    attempt_id: int,
+    alert_threshold: int,
+) -> list[MonitorViewState]:
+    """Build ``stale`` or ``error`` items when all queried plans fail."""
+    account = slot.account
+    return [
+        MonitorViewState(
+            status="stale" if item.snapshot is not None else "error",
+            snapshot=item.snapshot,
+            is_refreshing=False,
+            error=error.message,
+            error_category=error.category,
+            last_attempt_at=now,
+            revision=revision,
+            attempt_id=attempt_id,
+            snapshot_from_cache=item.snapshot_from_cache,
+            provider=account.provider,
+            region=account.region,
+            unassigned_history=slot.unassigned_history,
+            alert_threshold_percent=alert_threshold,
+            trends=item.trends,
+            history=item.history,
+            account_id=account.account_id,
+            account_label=account.label,
+            target_id=item.target_id,
+            plan_type_filter=item.plan_type_filter,
+        )
+        for item in slot.items
+    ]

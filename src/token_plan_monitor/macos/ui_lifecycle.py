@@ -284,6 +284,12 @@ def shutdown_ui(ui) -> None:
     ui._claude_key_drafts.clear()
     ui._claude_drafts.clear()
     ui._pending_claude_writes.clear()
+    codex_ctrl = getattr(ui, "codex_ctrl", None)
+    if codex_ctrl is not None and hasattr(codex_ctrl, "_codex_ctrl"):
+        cstate = codex_ctrl._codex_ctrl()
+        cstate.key_drafts.clear()
+        cstate.drafts.clear()
+        cstate.pending_writes.clear()
     if ui.timer:
         ui.timer.invalidate()
         ui.timer = None

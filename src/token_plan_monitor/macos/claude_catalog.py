@@ -32,7 +32,9 @@ class ClaudeCatalogMixin:
     def _set_catalog_status(self, provider, text, tone):
         self._ui._catalog_status[provider] = (text, tone)
         if (self._ui.settings is not None and self._ui.settings.isVisible()
+                and getattr(self._ui, "hookup_target", "claude") == "claude"
                 and self._ui.claude_provider == provider
+                and "model" in self._ui.fields
                 and self._ui.model_status_label is not None):
             color = SECONDARY if tone == "neutral" else T.tone(tone)
             self._ui.model_status_label.setTextColor_(color)
@@ -113,7 +115,9 @@ class ClaudeCatalogMixin:
             self._set_catalog_status(
                 provider, f"已在线更新模型列表（{len(ids)} 个）", "ok")
             if (self._ui.settings is not None and self._ui.settings.isVisible()
+                    and getattr(self._ui, "hookup_target", "claude") == "claude"
                     and self._ui.claude_provider == provider
+                    and "model" in self._ui.fields
                     and not self._ui._applying_claude):
                 options = merge_model_options(get_provider(provider).claude_models, ids)
                 self._apply_catalog_options(options)
