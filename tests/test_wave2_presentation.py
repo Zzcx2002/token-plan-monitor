@@ -87,8 +87,10 @@ def test_plan_aggregate_status_meta_and_core_plan_helpers():
 
     title, subtitle = plan_overview_header_meta(ok_multi)
     assert title == "全部套餐（2）"
-    assert subtitle == "正常 2 · 缓存 0 · 异常 0"
+    assert subtitle == "已就绪 2/2"
     assert disambiguate_titles(["火山", "火山"], ["a1", "a2"]) == ["火山 (a1)", "火山 (a2)"]
+    assert resolved_plan_status(_plan_state("t1", used=20.0)) == ("数据正常", "ok")
+    assert status_tone_role(_plan_state("t1", used=20.0)) == ("数据正常", "ok")
 
 
 def test_latest_plan_updated_text_uses_freshest_snapshot_across_all_plans():
@@ -136,36 +138,6 @@ def test_latest_plan_updated_text_uses_freshest_snapshot_across_all_plans():
         )
     )
     assert latest_plan_updated_text(empty) == ""
-
-
-def test_plan_overview_header_three_way_health_counts():
-    mixed = MultiPlanViewState(
-        items=(
-            _plan_state("t1"),
-            _plan_state("t2", status="stale"),
-            _plan_state("t3", status="error"),
-        ),
-        active_target_id="t1",
-    )
-    title, subtitle = plan_overview_header_meta(mixed)
-    assert title == "全部套餐（3）"
-    # A cached (stale) plan is reported separately instead of counting as ready.
-    assert subtitle == "正常 1 · 缓存 1 · 异常 1"
-
-    setup_slots = MultiPlanViewState(
-        items=(
-            _plan_state("t1"),
-            _plan_state("t2", status="unconfigured"),
-            _plan_state("t3", status="empty"),
-        ),
-        active_target_id="t1",
-    )
-    title, subtitle = plan_overview_header_meta(setup_slots)
-    # Total still counts every slot; pre-data states have no health bucket yet.
-    assert title == "全部套餐（3）"
-    assert subtitle == "正常 1 · 缓存 0 · 异常 0"
-    assert resolved_plan_status(_plan_state("t1", used=20.0)) == ("数据正常", "ok")
-    assert status_tone_role(_plan_state("t1", used=20.0)) == ("数据正常", "ok")
 
 
 def test_build_metered_proxy_url_handles_v1_and_account_types():

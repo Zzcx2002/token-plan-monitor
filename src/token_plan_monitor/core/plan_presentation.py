@@ -332,14 +332,8 @@ def plan_overview_header_meta(
     """Return ``(title, subtitle)`` for the multi-plan overview header."""
     if multi_state is not None and multi_state.has_multiple:
         total = len(multi_state.items)
-        # Three-way health summary: stale means serving cache after a failed
-        # refresh, so it must not count as ready. empty/unconfigured slots have
-        # no data yet and stay out of the health counts; the title keeps total.
-        normal_count = sum(1 for it in multi_state.items if it.status == "ok")
-        cached_count = sum(1 for it in multi_state.items if it.status == "stale")
-        error_count = sum(1 for it in multi_state.items if it.status == "error")
-        subtitle = f"正常 {normal_count} · 缓存 {cached_count} · 异常 {error_count}"
-        return f"全部套餐（{total}）", subtitle
+        ok_count = sum(1 for it in multi_state.items if it.status in ("ok", "stale"))
+        return f"全部套餐（{total}）", f"已就绪 {ok_count}/{total}"
     active = multi_state.active_state if multi_state is not None else fallback_state
     if active is not None:
         return card_title(active), active.provider_label
