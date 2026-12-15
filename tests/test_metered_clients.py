@@ -5,15 +5,23 @@ from decimal import Decimal
 
 import pytest
 
-from token_plan_monitor.core.models import AuthenticationError, ConfigurationError, Credentials, ParseError
+from token_plan_monitor.core.models import (
+    AuthenticationError,
+    ConfigurationError,
+    Credentials,
+    ParseError,
+    ProviderError,
+    TransientProviderError,
+)
 from token_plan_monitor.metered.clients import create_metered_client
 from token_plan_monitor.metered.models import MeteredAccountConfig
 from token_plan_monitor.metered.providers import validate_upstream_url
 
 
 class _FakeResponse:
-    def __init__(self, status_code: int, payload: object) -> None:
+    def __init__(self, status_code: int, payload: object, headers: dict | None = None) -> None:
         self.status_code = status_code
+        self.headers = headers or {}
         self._payload = payload
 
     def json(self):
@@ -260,6 +268,151 @@ def test_bailian_and_volcengine_pagination_truncation_flag(monkeypatch):
     v_client = create_metered_client(v_cfg, credentials=creds, session=v_sess)
     v_client.fetch_daily_bills(date(2026, 12, 1), date(2026, 12, 1))
     assert v_client.last_bills_truncated is True
+
+
+def _volcengine_client(handler):
+    from token_plan_monitor.metered.clients.volcengine_metered import VolcengineMeteredClient
+
+    cfg = MeteredAccountConfig(account_id="vc", provider="volcengine_metered", label="火山", currency="CNY")
+    return VolcengineMeteredClient(
+        cfg,
+        Credentials("AK123", "SK456"),
+        session=_FakeSession(handler),
+        clock=lambda: datetime(2026, 12, 1, tzinfo=UTC),
+    )
+
+
+def _volcengine_error_body(code: str, *, retry_after=None) -> dict:
+    err: dict = {"Code": code, "Message": "business failure"}
+    if retry_after is not None:
+        err["RetryAfter"] = retry_after
+    return {"ResponseMetadata": {"Error": err}}
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "headers", "body_retry", "expected_retry"),
+    [
+        (200, "Throttling", {"Retry-After": "7"}, None, 7.0),
+        (200, "Throttling.User", None, "3", 3.0),
+        (200, "InternalError", None, 5, 5.0),
+        (200, "ServiceUnavailable.Api", {"Retry-After": "4"}, None, 4.0),
+        (429, "Throttling", {"Retry-After": "12"}, None, 12.0),
+        (503, "InternalError", None, None, None),
+    ],
+)
+def test_volcengine_allowlisted_transient_errors_carry_retry_after(
+    status, code, headers, body_retry, expected_retry
+):
+    body = _volcengine_error_body(code, retry_after=body_retry)
+    client = _volcengine_client(lambda _kw: _FakeResponse(status, body, headers=headers))
+    with pytest.raises(TransientProviderError) as exc:
+        client.fetch_balance()
+    assert exc.value.retry_after == expected_retry
+    assert code in exc.value.message
+
+
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [
+        (200, "InvalidParameter"),
+        (200, "InvalidParameter.Action"),
+        (200, "InvalidAccessKeyId.NotFound"),
+        (200, "SomeBrandNewCode"),
+        # A non-allowlisted business code fails closed even when the HTTP
+        # status itself is on the transient allowlist.
+        (500, "InvalidParameter"),
+        (503, "SomeBrandNewCode"),
+    ],
+)
+def test_volcengine_non_allowlisted_business_errors_fail_closed(status, code):
+    body = _volcengine_error_body(code)
+    client = _volcengine_client(lambda _kw: _FakeResponse(status, body))
+    with pytest.raises(ProviderError) as exc:
+        client.fetch_balance()
+    assert not isinstance(exc.value, TransientProviderError)
+    assert code in exc.value.message
+
+
+@pytest.mark.parametrize("code", ["AuthFailure", "AccessDenied", "SignatureFailure", "Forbidden"])
+def test_volcengine_existing_auth_codes_stay_authentication_errors(code):
+    body = _volcengine_error_body(code)
+    client = _volcengine_client(lambda _kw: _FakeResponse(200, body))
+    with pytest.raises(AuthenticationError) as exc:
+        client.fetch_balance()
+    assert code in exc.value.message
+
+
+def test_volcengine_http_status_allowlist_fails_closed():
+    ok_body = {"ResponseMetadata": {"RequestId": "req-1"}}
+
+    transient = _volcengine_client(lambda _kw: _FakeResponse(503, ok_body, headers={"Retry-After": "9"}))
+    with pytest.raises(TransientProviderError) as exc:
+        transient.fetch_balance()
+    assert exc.value.retry_after == 9.0
+
+    # 501 is >= 500 but not on the allowlist and carries no retryable code:
+    # it must stay a permanent ProviderError instead of triggering retries.
+    permanent = _volcengine_client(lambda _kw: _FakeResponse(501, ok_body))
+    with pytest.raises(ProviderError) as exc:
+        permanent.fetch_balance()
+    assert not isinstance(exc.value, TransientProviderError)
+    assert "501" in exc.value.message
+
+
+def test_volcengine_mid_sequence_empty_page_continues_until_total_page():
+    import json
+
+    pages = {
+        0: [
+            {
+                "Product": "方舟大模型",
+                "ExpenseDate": "2026-12-01",
+                "ModelName": "doubao-a",
+                "PayableAmount": "1.00",
+                "Currency": "CNY",
+            }
+        ],
+        100: [],
+        200: [
+            {
+                "Product": "方舟大模型",
+                "ExpenseDate": "2026-12-02",
+                "ModelName": "doubao-b",
+                "PayableAmount": "2.00",
+                "Currency": "CNY",
+            }
+        ],
+    }
+    seen_offsets: list[int] = []
+
+    def handler(kw):
+        payload = json.loads(kw["data"].decode("utf-8"))
+        offset = payload["Offset"]
+        seen_offsets.append(offset)
+        return _FakeResponse(200, {"Result": {"List": pages.get(offset, []), "TotalPage": 3}})
+
+    client = _volcengine_client(handler)
+    bills = client.fetch_daily_bills(date(2026, 12, 1), date(2026, 12, 2))
+
+    assert seen_offsets == [0, 100, 200]
+    assert client.last_bills_truncated is False
+    assert [(bill.date, str(bill.actual_cost)) for bill in bills] == [
+        ("2026-12-01", "1.00"),
+        ("2026-12-02", "2.00"),
+    ]
+
+
+def test_volcengine_pagination_metadata_prefers_explicit_signals():
+    from token_plan_monitor.metered.clients.volcengine_metered import _result_has_more
+
+    assert _result_has_more({"HasNext": True}, 0, 0, 100) is True
+    assert _result_has_more({"HasNext": False}, 0, 100, 100) is False
+    assert _result_has_more({"TotalPage": 3}, 100, 0, 100) is True
+    assert _result_has_more({"TotalPage": 2}, 100, 0, 100) is False
+    assert _result_has_more({"TotalCount": 250}, 100, 0, 100) is True
+    assert _result_has_more({"TotalCount": 250}, 200, 50, 100) is False
+    assert _result_has_more({}, 0, 100, 100) is True
+    assert _result_has_more({}, 0, 1, 100) is False
 
 
 def test_generic_openai_test_connection_ssrf_dns_and_no_proxy(monkeypatch):
