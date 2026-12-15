@@ -271,7 +271,12 @@ def merge_official_bills(
     ]
     # An empty upstream response must not erase cached bills for the requested
     # window (that would silently downgrade the UI to estimates); keep them.
-    source = fetched_list or [b for b in existing_list if start_s <= b.date <= end_s]
+    # The retention cutoff applies here too, even though today's callers always
+    # pass start_d >= cutoff_d — a future caller must not resurrect stale bills
+    # by widening the range past the cutoff.
+    source = fetched_list or [
+        b for b in existing_list if max(start_s, cutoff_s) <= b.date <= end_s
+    ]
     merged = [*kept, *source]
     merged.sort(key=lambda b: (b.date, b.model, b.currency))
     return merged

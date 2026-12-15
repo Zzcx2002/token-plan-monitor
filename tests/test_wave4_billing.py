@@ -607,3 +607,22 @@ def test_merge_official_bills_empty_fetch_keeps_month_start_cache():
         date(2026, 9, 1),
     )
     assert [b.date for b in merged] == ["2026-11-30", "2026-12-01"]
+
+
+def test_merge_official_bills_empty_fetch_respects_retention_cutoff():
+    from token_plan_monitor.metered.state_builder import merge_official_bills
+
+    # Contract: the retention cutoff governs the kept window even on the empty
+    # fallback path and even if a caller ever passes start_d < cutoff_d.
+    existing = [
+        _official_bill("2026-08-15"),  # inside [start, cutoff) -> must stay dropped
+        _official_bill("2026-09-02"),  # inside [cutoff, end] -> survives empty fetch
+    ]
+    merged = merge_official_bills(
+        existing,
+        [],
+        date(2026, 8, 1),
+        date(2026, 12, 5),
+        date(2026, 9, 1),
+    )
+    assert [b.date for b in merged] == ["2026-09-02"]
