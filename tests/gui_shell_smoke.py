@@ -16,6 +16,7 @@ from PIL import ImageGrab
 
 import gui_smoke
 from token_plan_monitor.core.models import APP_DISPLAY_TITLE
+from token_plan_monitor.ui_tk.card_hover import HOVER_WINDOW_TITLE
 from token_plan_monitor.ui_tk.win32_display import monitor_info_for_point
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -484,7 +485,7 @@ def main() -> None:
             hover = wait_for(
                 lambda: (
                     hwnd
-                    if (hwnd := window_handle(APP_DISPLAY_TITLE))
+                    if (hwnd := window_handle(HOVER_WINDOW_TITLE))
                     and user32.IsWindowVisible(hwnd)
                     else 0
                 ),
