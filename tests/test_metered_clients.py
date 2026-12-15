@@ -451,6 +451,57 @@ def test_mimo_cursor_overlapping_page_keeps_later_new_rows(monkeypatch):
     assert client.last_bills_truncated is False
 
 
+def test_mimo_fingerprint_dedupes_decimal_representation_variants(monkeypatch):
+    from datetime import date
+
+    from token_plan_monitor.metered.clients.mimo import XiaomiMiMoClient
+
+    client = XiaomiMiMoClient(
+        MeteredAccountConfig(account_id="m1", provider="xiaomi_mimo", label="MiMo"),
+        "sk-test",
+    )
+    calls = 0
+
+    def fake_req(_method, _url, **_kw):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return {
+                "data": {
+                    "items": [
+                        {
+                            "date": "2026-12-01",
+                            "model": "mimo-a",
+                            "actual_amount": "0.5",
+                            "original_amount": "1.0",
+                        }
+                    ],
+                    "next_cursor": "c2",
+                    "has_more": True,
+                }
+            }
+        # Same logical bill on the next page, but with different trailing
+        # zeros in the serialized amounts (0.50 vs 0.5, 1.00 vs 1.0).
+        return {
+            "data": {
+                "items": [
+                    {
+                        "date": "2026-12-01",
+                        "model": "mimo-a",
+                        "actual_amount": "0.50",
+                        "original_amount": "1.00",
+                    }
+                ],
+                "has_more": False,
+            }
+        }
+
+    monkeypatch.setattr(client, "_request_json", fake_req)
+    bills = client.fetch_daily_bills(date(2026, 12, 1), date(2026, 12, 1))
+    assert len(bills) == 1
+    assert client.last_bills_truncated is False
+
+
 def test_mimo_cursor_rollback_terminates_without_double_billing(monkeypatch):
     from datetime import date
 

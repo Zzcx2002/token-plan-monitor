@@ -224,16 +224,27 @@ class XiaomiMiMoClient(BaseHttpMeteredClient):
         return f"连接正常 · 可用余额 {bal.currency} {avail if avail is not None else '—'}"
 
 
+def _decimal_key(value: Decimal | None) -> str:
+    """Exponent-insensitive numeric key: Decimal(\"1.0\") and Decimal(\"1.00\") collide.
+
+    Upstream may serialize the same amount with varying trailing zeros across
+    pages; str() would give them distinct fingerprints and double-count.
+    """
+    if value is None:
+        return ""
+    return format(value.normalize(), "f")
+
+
 def _bill_fingerprint(row: OfficialDailyBill) -> tuple[Any, ...]:
     """Stable identity for one official daily bill row (used to dedupe pages)."""
     return (
         row.date,
         row.model,
         row.currency,
-        str(row.actual_cost),
-        str(row.original_cost),
-        str(row.discount_cost),
-        str(row.grant_offset),
+        _decimal_key(row.actual_cost),
+        _decimal_key(row.original_cost),
+        _decimal_key(row.discount_cost),
+        _decimal_key(row.grant_offset),
         row.usage.input_tokens,
         row.usage.output_tokens,
         row.usage.cache_read_tokens,
