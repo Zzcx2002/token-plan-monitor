@@ -581,22 +581,24 @@ def _account_status_badge(acct: MeteredAccountState) -> tuple[str, str]:
 
 
 def metered_hover_line(state: MeteredViewState) -> str:
-    if not state.accounts:
+    real_accounts = [a for a in state.accounts if a.config.account_id not in LOCAL_LOG_ACCOUNT_IDS]
+    if not real_accounts:
         return ""
-    empty_money = _fallback_empty_money(state.accounts)
+    empty_money = _fallback_empty_money(real_accounts)
     today_val, _ = format_currency_pairs(state.totals_today, empty=empty_money)
     month_val, _ = format_currency_pairs(state.totals_month, empty=empty_money)
     return f"按量 API：今日 {today_val} · 本月 {month_val}"
 
 
 def metered_menu_lines(state: MeteredViewState) -> list[str]:
-    if not state.accounts:
+    real_accounts = [a for a in state.accounts if a.config.account_id not in LOCAL_LOG_ACCOUNT_IDS]
+    if not real_accounts:
         return []
-    empty_money = _fallback_empty_money(state.accounts)
+    empty_money = _fallback_empty_money(real_accounts)
     today_val, _ = format_currency_pairs(state.totals_today, empty=empty_money)
     month_val, _ = format_currency_pairs(state.totals_month, empty=empty_money)
     lines = [f"按量 API · 今日 {today_val} / 本月 {month_val}"]
-    for acct in state.accounts[:3]:
+    for acct in real_accounts[:3]:
         if acct.balance and acct.balance.effective_available is not None:
             bal_txt = format_money(acct.balance.effective_available, acct.balance.currency)
             lines.append(f"  {acct.config.label} · 余额 {bal_txt}")

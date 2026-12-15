@@ -9,7 +9,6 @@ agent files, and strips all message/prompt text immediately during parsing.
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import os
@@ -19,7 +18,6 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
 
 from ..core.agent_log_common import (
     MtimeDirCache,
@@ -28,25 +26,36 @@ from ..core.agent_log_common import (
     is_unsafe_path,
 )
 from ..core.atomic_io import atomic_write_json
-from ..core.models import datetime_from_iso
+from .log_line_parsers import (
+    ANTIGRAVITY_LOG_ACCOUNT_ID as ANTIGRAVITY_LOG_ACCOUNT_ID,
+)
+from .log_line_parsers import (
+    CLAUDE_LOG_ACCOUNT_ID as CLAUDE_LOG_ACCOUNT_ID,
+)
+from .log_line_parsers import (
+    CODEX_LOG_ACCOUNT_ID as CODEX_LOG_ACCOUNT_ID,
+)
+from .log_line_parsers import (
+    LOCAL_LOG_ACCOUNT_IDS as LOCAL_LOG_ACCOUNT_IDS,
+)
+from .log_line_parsers import (
+    parse_antigravity_line,
+    parse_claude_line,
+    parse_codex_line,
+    parse_codex_line_with_state,
+)
 from .models import (
-    METERED_PROVIDER_OPENAI_COMPAT,
     MeteredLedgerEvent,
     MeteredLogReaderConfig,
-    TokenUsageBreakdown,
 )
-from .pricing import ModelPriceRule, estimate_cost
+from .pricing import ModelPriceRule
+
+_parse_claude_line = parse_claude_line
+_parse_codex_line = parse_codex_line
+_parse_codex_line_with_state = parse_codex_line_with_state
+_parse_antigravity_line = parse_antigravity_line
 
 logger = logging.getLogger(__name__)
-
-CLAUDE_LOG_ACCOUNT_ID = "local_claude_log"
-CODEX_LOG_ACCOUNT_ID = "local_codex_log"
-ANTIGRAVITY_LOG_ACCOUNT_ID = "local_antigravity_log"
-LOCAL_LOG_ACCOUNT_IDS = frozenset((
-    CLAUDE_LOG_ACCOUNT_ID,
-    CODEX_LOG_ACCOUNT_ID,
-    ANTIGRAVITY_LOG_ACCOUNT_ID,
-))
 MAX_FILES_PER_ROOT = 200
 MAX_READ_BYTES_PER_FILE = 1024 * 1024
 MAX_PERSISTED_CURSORS = 1000
@@ -363,7 +372,7 @@ class MeteredLogReader:
                 raw_line = raw_bytes.decode("utf-8", errors="replace").rstrip("\r")
                 if raw_line.strip():
                     if kind == "claude":
-                        ev = _parse_claude_line(
+                        ev = parse_claude_line(
                             raw_line,
                             path=path,
                             offset_hint=line_offset,
@@ -372,7 +381,7 @@ class MeteredLogReader:
                         )
                     elif kind == "antigravity":
                         conv_id = path.parent.parent.parent.name
-                        ev = _parse_antigravity_line(
+                        ev = parse_antigravity_line(
                             raw_line,
                             path=path,
                             conv_id=conv_id,
@@ -381,7 +390,7 @@ class MeteredLogReader:
                             fallback_ts=fallback_ts,
                         )
                     else:
-                        ev, last_model, last_total = _parse_codex_line_with_state(
+                        ev, last_model, last_total = parse_codex_line_with_state(
                             raw_line,
                             path=path,
                             offset_hint=line_offset,
@@ -404,280 +413,3 @@ class MeteredLogReader:
             )
             dirty = True
         return events, dirty
-
-
-def _parse_claude_line(
-    line: str,
-    *,
-    path: Path,
-    offset_hint: int,
-    overrides: tuple[ModelPriceRule, ...],
-    fallback_ts: datetime | None = None,
-) -> MeteredLedgerEvent | None:
-    try:
-        obj = json.loads(line)
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(obj, dict):
-        return None
-    message = obj.get("message")
-    if not isinstance(message, dict):
-        return None
-    usage_obj = message.get("usage")
-    if not isinstance(usage_obj, dict):
-        return None
-
-    in_tok = _non_neg(usage_obj.get("input_tokens", 0))
-    out_tok = _non_neg(usage_obj.get("output_tokens", 0))
-    cache_read = _non_neg(usage_obj.get("cache_read_input_tokens", 0))
-    cache_write = _non_neg(usage_obj.get("cache_creation_input_tokens", 0))
-    if in_tok + out_tok + cache_read + cache_write == 0:
-        return None
-
-    model = str(message.get("model") or "claude").strip()
-    ts = _parse_log_timestamp(obj.get("timestamp"), fallback_ts=fallback_ts)
-    raw_id = obj.get("requestId") or obj.get("uuid") or f"{path.name}:{offset_hint}"
-    event_id = "cl-" + hashlib.sha256(str(raw_id).encode("utf-8")).hexdigest()[:16]
-    usage = TokenUsageBreakdown(
-        input_tokens=in_tok,
-        output_tokens=out_tok,
-        cache_read_tokens=cache_read,
-        cache_write_tokens=cache_write,
-        requests=1,
-        reasoning_included_in_output=False,
-    )
-    est = estimate_cost(
-        METERED_PROVIDER_OPENAI_COMPAT,
-        model,
-        usage,
-        ts,
-        overrides=overrides,
-        fallback_currency="USD",
-    )
-    return MeteredLedgerEvent(
-        event_id=event_id,
-        timestamp=ts,
-        account_id=CLAUDE_LOG_ACCOUNT_ID,
-        provider=METERED_PROVIDER_OPENAI_COMPAT,
-        model=model,
-        usage=usage,
-        estimated_cost=est.cost,
-        cache_saved_cost=est.cache_saved,
-        currency=est.currency,
-        pricing_rule_id=est.rule_id,
-        status_code=200,
-        latency_ms=0,
-        source="local_log",
-    )
-
-
-def _parse_codex_line_with_state(
-    line: str,
-    *,
-    path: Path,
-    offset_hint: int,
-    overrides: tuple[ModelPriceRule, ...],
-    fallback_model: str = "",
-    last_total_tokens: int = -1,
-    fallback_ts: datetime | None = None,
-) -> tuple[MeteredLedgerEvent | None, str, int]:
-    try:
-        obj = json.loads(line)
-    except json.JSONDecodeError:
-        return None, fallback_model, last_total_tokens
-    if not isinstance(obj, dict):
-        return None, fallback_model, last_total_tokens
-
-    payload = obj.get("payload") if isinstance(obj.get("payload"), dict) else obj
-    raw_model = payload.get("model") or obj.get("model")
-    if isinstance(raw_model, str) and raw_model.strip():
-        updated_model = raw_model.strip()
-    else:
-        updated_model = fallback_model
-
-    usage_obj: dict[str, Any] | None = None
-    info_obj = payload.get("info")
-    if isinstance(info_obj, dict) and isinstance(info_obj.get("last_token_usage"), dict):
-        usage_obj = info_obj["last_token_usage"]
-    elif isinstance(payload.get("usage"), dict):
-        usage_obj = payload["usage"]
-    elif obj.get("type") == "token_count" and isinstance(obj.get("usage"), dict):
-        usage_obj = obj["usage"]
-
-    if not isinstance(usage_obj, dict):
-        return None, updated_model, last_total_tokens
-
-    cur_total = -1
-    if isinstance(info_obj, dict) and isinstance(info_obj.get("total_token_usage"), dict):
-        tot_u = info_obj["total_token_usage"]
-        tot_val = _non_neg(tot_u.get("total_tokens", 0))
-        if tot_val == 0:
-            tot_val = (
-                _non_neg(tot_u.get("input_tokens", 0))
-                + _non_neg(tot_u.get("output_tokens", 0))
-                + _non_neg(tot_u.get("reasoning_output_tokens", 0))
-            )
-        if tot_val > 0:
-            if tot_val == last_total_tokens:
-                return None, updated_model, last_total_tokens
-            cur_total = tot_val
-
-    in_tok = _non_neg(usage_obj.get("input_tokens", usage_obj.get("prompt_tokens", 0)))
-    cached = _non_neg(usage_obj.get("cached_input_tokens", usage_obj.get("cache_read_input_tokens", 0)))
-    for details_key in ("input_tokens_details", "prompt_tokens_details"):
-        details = usage_obj.get(details_key)
-        if isinstance(details, dict):
-            cached = max(cached, _non_neg(details.get("cached_tokens", 0)))
-    if cached > 0 and cached <= in_tok:
-        in_tok -= cached
-    out_tok = _non_neg(usage_obj.get("output_tokens", usage_obj.get("completion_tokens", 0)))
-    reasoning = _non_neg(usage_obj.get("reasoning_output_tokens", usage_obj.get("reasoning_tokens", 0)))
-    if in_tok + out_tok + cached + reasoning == 0:
-        return None, updated_model, (cur_total if cur_total >= 0 else last_total_tokens)
-
-    model = updated_model or "unknown"
-    ts = _parse_log_timestamp(obj.get("timestamp") or payload.get("timestamp"), fallback_ts=fallback_ts)
-    next_total = cur_total if cur_total >= 0 else last_total_tokens
-    raw_id = (
-        obj.get("id")
-        or payload.get("id")
-        or (f"{path.name}:tot:{cur_total}" if cur_total >= 0 else f"{path.name}:{offset_hint}")
-    )
-    event_id = "cx-" + hashlib.sha256(str(raw_id).encode("utf-8")).hexdigest()[:16]
-    usage = TokenUsageBreakdown(
-        input_tokens=in_tok,
-        output_tokens=out_tok,
-        cache_read_tokens=cached,
-        reasoning_tokens=reasoning,
-        requests=1,
-        reasoning_included_in_output=True,
-    )
-    est = estimate_cost(
-        METERED_PROVIDER_OPENAI_COMPAT,
-        model,
-        usage,
-        ts,
-        overrides=overrides,
-        fallback_currency="USD",
-    )
-    ev = MeteredLedgerEvent(
-        event_id=event_id,
-        timestamp=ts,
-        account_id=CODEX_LOG_ACCOUNT_ID,
-        provider=METERED_PROVIDER_OPENAI_COMPAT,
-        model=model,
-        usage=usage,
-        estimated_cost=est.cost,
-        cache_saved_cost=est.cache_saved,
-        currency=est.currency,
-        pricing_rule_id=est.rule_id,
-        status_code=200,
-        latency_ms=0,
-        source="local_log",
-    )
-    return ev, updated_model, next_total
-
-
-def _parse_codex_line(
-    line: str,
-    *,
-    path: Path,
-    offset_hint: int,
-    overrides: tuple[ModelPriceRule, ...],
-) -> MeteredLedgerEvent | None:
-    ev, _, _ = _parse_codex_line_with_state(
-        line, path=path, offset_hint=offset_hint, overrides=overrides
-    )
-    return ev
-
-
-def _parse_antigravity_line(
-    line: str,
-    *,
-    path: Path,
-    conv_id: str,
-    offset_hint: int,
-    overrides: tuple[ModelPriceRule, ...],
-    fallback_ts: datetime | None = None,
-) -> MeteredLedgerEvent | None:
-    try:
-        obj = json.loads(line)
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(obj, dict):
-        return None
-    if obj.get("type") != "PLANNER_RESPONSE":
-        return None
-    if str(obj.get("status") or "").strip().upper() != "DONE":
-        return None
-
-    in_tok = _non_neg(obj.get("input_tokens", 0))
-    out_tok = _non_neg(obj.get("output_tokens", 0))
-    cache_read = _non_neg(obj.get("cache_read_tokens", 0))
-    if in_tok + out_tok + cache_read == 0:
-        return None
-
-    model = str(obj.get("model") or "").strip() or "antigravity"
-    ts = _parse_log_timestamp(obj.get("created_at"), fallback_ts=fallback_ts)
-    step_idx = obj.get("step_index")
-    if isinstance(step_idx, int) and not isinstance(step_idx, bool):
-        raw_id = f"antigravity:{conv_id}:{step_idx}"
-    else:
-        raw_id = f"antigravity:{path}:{offset_hint}"
-    event_id = "agy_" + hashlib.sha256(raw_id.encode("utf-8")).hexdigest()[:24]
-    usage = TokenUsageBreakdown(
-        input_tokens=in_tok,
-        output_tokens=out_tok,
-        cache_read_tokens=cache_read,
-        requests=1,
-        reasoning_included_in_output=False,
-    )
-    est = estimate_cost(
-        METERED_PROVIDER_OPENAI_COMPAT,
-        model,
-        usage,
-        ts,
-        overrides=overrides,
-        fallback_currency="USD",
-    )
-    return MeteredLedgerEvent(
-        event_id=event_id,
-        timestamp=ts,
-        account_id=ANTIGRAVITY_LOG_ACCOUNT_ID,
-        provider=METERED_PROVIDER_OPENAI_COMPAT,
-        model=model,
-        usage=usage,
-        estimated_cost=est.cost,
-        cache_saved_cost=est.cache_saved,
-        currency=est.currency,
-        pricing_rule_id=est.rule_id,
-        status_code=200,
-        latency_ms=0,
-        source="local_log",
-    )
-
-
-def _parse_log_timestamp(raw: Any, *, fallback_ts: datetime | None = None) -> datetime:
-    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
-        val = float(raw)
-        if val > 1e12:
-            val /= 1000.0
-        if val > 0:
-            try:
-                return datetime.fromtimestamp(val, tz=UTC)
-            except (OverflowError, OSError, ValueError):
-                pass
-    elif isinstance(raw, str) and raw.strip():
-        try:
-            parsed = datetime_from_iso(raw)
-            if parsed is not None:
-                return parsed
-        except ValueError:
-            pass
-    return fallback_ts if fallback_ts is not None else datetime.now(UTC)
-
-
-def _non_neg(value: Any) -> int:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        return 0
-    return value

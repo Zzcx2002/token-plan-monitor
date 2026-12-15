@@ -125,14 +125,21 @@ class DetailsWindowController(UiController):
         for view in (self._ui.header_title, self._ui.header_status, self._ui.header_updated, self._ui.header_reason):
             view.setMaximumNumberOfLines_(1)
             view.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
-        self._ui.details_history_button = button(self._ui.details_footer, "用量历史", T.PAGE_INSET, 11, 96,
+        self._ui.details_history_button = button(self._ui.details_footer, "用量历史", T.PAGE_INSET, 11, 86,
                                              self._ui.actions, "history")
-        self._ui.settings_button = button(self._ui.details_footer, "设置…", T.PAGE_INSET + 104, 11, 82,
+        self._ui.details_tokens_button = button(self._ui.details_footer, "Token 统计", T.PAGE_INSET + 92, 11, 96,
+                                            self._ui.actions, "token-stats")
+        self._ui.settings_button = button(self._ui.details_footer, "设置…", T.PAGE_INSET + 194, 11, 74,
                                       self._ui.actions, "settings")
         self._ui.primary_button = button(self._ui.details_footer, "立即刷新", 332, 11, 124,
                                      self._ui.actions, "refresh", key="\r", accent=True)
         self._ui.details_labels = (self._ui.header_title, self._ui.header_status, self._ui.header_updated)
-        self._ui.details_buttons = (self._ui.details_history_button, self._ui.settings_button, self._ui.primary_button)
+        self._ui.details_buttons = (
+            self._ui.details_history_button,
+            self._ui.details_tokens_button,
+            self._ui.settings_button,
+            self._ui.primary_button,
+        )
         self._ui.details_default_fonts = tuple(view.font() for view in (*self._ui.details_labels, *self._ui.details_buttons))
         self.layout_details()
 
@@ -222,7 +229,7 @@ class DetailsWindowController(UiController):
             sizes = RING_DETAIL_FONTS
             action_font = T.sized_font(sizes.action, "medium")
             fonts = (T.sized_font(sizes.title, "semibold"), T.sized_font(11, "semibold"),
-                     T.metric_sized(sizes.caption, "regular"), action_font, action_font, action_font)
+                     T.metric_sized(sizes.caption, "regular"), action_font, action_font, action_font, action_font)
         else:
             fonts = (self._ui.details_default_fonts[0], T.sized_font(11, "semibold"),
                      self._ui.details_default_fonts[2], *self._ui.details_default_fonts[3:])
@@ -403,7 +410,8 @@ class DetailsWindowController(UiController):
             if agent_prefs is not None and agent_prefs.enabled:
                 y = self._ui._render_details_agents_section(content, y, content_width, width, visible=is_visible)
             document_end(self._ui.details_scroll, content, content_width, y, origin)
-            key_order = [self._ui.details_history_button, self._ui.settings_button, self._ui.primary_button]
+            key_order = [v for v in (self._ui.details_history_button, getattr(self._ui, "details_tokens_button", None),
+                         self._ui.settings_button, self._ui.primary_button) if v is not None]
             for current, following in zip(key_order, key_order[1:] + key_order[:1]):
                 current.setNextKeyView_(following)
             return
@@ -424,6 +432,7 @@ class DetailsWindowController(UiController):
                     v for v in (
                         self._ui.details_plan_switcher,
                         self._ui.details_history_button,
+                        getattr(self._ui, "details_tokens_button", None),
                         self._ui.settings_button,
                         self._ui.primary_button,
                     )
@@ -498,6 +507,7 @@ class DetailsWindowController(UiController):
             v for v in (
                 getattr(self._ui, "details_plan_switcher", None),
                 self._ui.details_history_button,
+                getattr(self._ui, "details_tokens_button", None),
                 self._ui.settings_button,
                 self._ui.primary_button,
             )

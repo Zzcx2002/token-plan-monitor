@@ -272,6 +272,7 @@ def build_status_menu(ui, *, include_details: bool = True):
     entries = (
         (primary_label, primary_cmd),
         ("按量监控", "open-metered-details"),
+        ("Token 统计", "token-stats"),
         ("按量设置…", "open-metered-settings"),
         ("桌面卡片", "card"),
         ("Agent 悬浮胶囊", "agent-island"),
@@ -388,6 +389,8 @@ def dispatch_macos_command(ui, command: str) -> None:
         "metered-history-currency": ui.select_metered_history_currency,
         "island-snap-top-center": ui.snap_island_to_top_center,
         "island-open-details": ui.open_details_from_island,
+        "island-open-tokens": lambda: (ui.toggle_agent_island_expanded(False), ui.show_token_stats()),
+        "token-stats": ui.show_token_stats,
         "use-metered-proxy-claude": ui.fill_claude_metered_proxy,
         "card": ui.toggle_card,
         "topmost": ui.toggle_topmost,
@@ -449,6 +452,9 @@ def dispatch_macos_command(ui, command: str) -> None:
         ui.select_plan_target(command.split(":", 1)[1])
     elif command.startswith("focus-plan:"):
         ui.select_plan_target(command.split(":", 1)[1], switch_overview_to_single=True)
+    elif command.startswith("island-open-token-model:"):
+        ui.toggle_agent_island_expanded(False)
+        ui.show_token_stats(model_filter=command.split(":", 1)[1])
     else:
         handler = handlers.get(command)
         if handler is not None:

@@ -65,6 +65,8 @@ class Actions(F.NSObject):
             self.owner.layout_history()
             if not live:
                 self.owner.render_history_document()
+        elif notification.object() == getattr(self.owner, "token_stats_window", None):
+            self.owner.layout_token_stats()
 
     def tick_(self, timer):
         self.owner.drain_events()
@@ -106,6 +108,9 @@ class Actions(F.NSObject):
                     animate=False,
                     is_subagent=getattr(ind, "_is_subagent", False),
                 )
+        ts_win = getattr(self.owner, "token_stats_window", None)
+        if ts_win is not None and ts_win.isVisible() and hasattr(self.owner, "token_stats_ctrl"):
+            self.owner.token_stats_ctrl.sync_accessibility_animations()
         self.owner.render_agent_island(animate=False)
 
     def focusChanged_(self, notification):
@@ -139,5 +144,8 @@ class Actions(F.NSObject):
                     self.owner.stop_details_pills()
                 if hasattr(self.owner, "stop_details_agent_animations"):
                     self.owner.stop_details_agent_animations()
+            elif window == getattr(self.owner, "token_stats_window", None):
+                if hasattr(self.owner, "stop_token_stats_animations"):
+                    self.owner.stop_token_stats_animations()
             window.orderOut_(None)
         return False

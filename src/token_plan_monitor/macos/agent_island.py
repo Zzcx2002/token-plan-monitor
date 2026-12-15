@@ -23,10 +23,9 @@ from ..agent.presentation import (
     island_headline_info,
     visible_hud_sessions,
 )
-from ..agent.presentation import (
-    plan_island_rows as _plan_island_rows,
-)
+from ..agent.presentation import plan_island_rows as _plan_island_rows
 from ..core.island_snap import clamp_island_position
+from . import agent_island_tokens as IT
 from . import motion as M
 from . import theme as T
 from .agent_island_rows import AgentIslandRowsMixin
@@ -140,6 +139,7 @@ class AgentIslandController(UiController, AgentIslandRowsMixin):
         for btn in (self._ui.island_details_btn, self._ui.island_hide_btn):
             btn.setFont_(T.sized_font(11, "medium"))
             btn.setHidden_(True)
+        IT.ensure_token_views(self._ui)
 
         self.apply_island_materials()
         self.sync_agent_island_visibility(animate=False)
@@ -148,9 +148,7 @@ class AgentIslandController(UiController, AgentIslandRowsMixin):
         if not hasattr(self._ui, "island_effect") or self._ui.island_effect is None:
             return
         reduced = A.NSWorkspace.sharedWorkspace().accessibilityDisplayShouldReduceTransparency()
-        self._ui.island_effect.setState_(
-            A.NSVisualEffectStateInactive if reduced else A.NSVisualEffectStateActive
-        )
+        self._ui.island_effect.setState_(A.NSVisualEffectStateInactive if reduced else A.NSVisualEffectStateActive)
         engaged = bool(getattr(self._ui, "_island_snap_engaged", False))
         captured = []
 
@@ -179,7 +177,7 @@ class AgentIslandController(UiController, AgentIslandRowsMixin):
             include_idle=prefs.island_show_idle,
         )
 
-    def _compute_island_geometry(self, sessions):
+    def _compute_island_geometry(self, sessions, *, summary=None):
         snap = getattr(self._ui, "agent_snapshot", None)
         include_idle = self._ui.agent_preferences.island_show_idle
         if not self._ui._island_expanded:
@@ -199,6 +197,7 @@ class AgentIslandController(UiController, AgentIslandRowsMixin):
             if info.subagent_count > 0:
                 bw = self._ui.island_subagent_badge.set_count(info.subagent_count, animate=False)
                 right_consumed += bw + 6.0
+            right_consumed += IT.compact_token_extra_width(self._ui, summary=summary)
             width = 30.0 + head_w + right_consumed + 12.0
             width = max(ISLAND_COMPACT_MIN_WIDTH, min(ISLAND_COMPACT_MAX_WIDTH, width))
             self._ui._last_compact_width = width
@@ -209,7 +208,7 @@ class AgentIslandController(UiController, AgentIslandRowsMixin):
         if not rows_h:
             rows_h = 32.0
         extra_h = 18.0 if omitted > 0 else 0.0
-        height = 38.0 + rows_h + extra_h + 32.0
+        height = 38.0 + rows_h + extra_h + IT.expanded_token_height(self._ui, summary=summary) + 32.0
         expanded_w = max(ISLAND_EXPANDED_WIDTH, getattr(self._ui, "_last_compact_width", 0.0) + 24.0)
         return expanded_w, height
 
@@ -221,11 +220,13 @@ class AgentIslandController(UiController, AgentIslandRowsMixin):
         if hasattr(self._ui, "_island_row_elapsed_labels"):
             self._ui._island_row_elapsed_labels.clear()
         for view in getattr(self._ui, "_island_rows_views", ()):
-            view.removeFromSuperview()
+            if hasattr(view, "removeFromSuperview"):
+                view.removeFromSuperview()
         if hasattr(self._ui, "_island_rows_views"):
             self._ui._island_rows_views.clear()
+        IT.clear_token_views(self._ui)
 
-    def _layout_island_header(self, width: float, info, *, visible: bool):
+    def _layout_island_header(self, width: float, info, *, visible: bool, summary=None):
         self._ui.island_indicator.set_phase(
             info.phase, visible=visible, animate=True, is_subagent=info.lead_is_subagent,
         )
@@ -267,17 +268,19 @@ class AgentIslandController(UiController, AgentIslandRowsMixin):
             if not self._ui._island_expanded:
                 self._ui._last_island_subagent_count = 0
 
+        if not self._ui._island_expanded:
+            right_edge = IT.layout_compact_token(self._ui, right_edge, summary=summary)
         head_x = 30.0
         self._ui.island_headline.setFrame_(rect(head_x, 7.5, max(20.0, right_edge - head_x), 17.0))
 
-    def _layout_island_contents(self, width: float, height: float, sessions, *, visible: bool | None = None):
+    def _layout_island_contents(self, width: float, height: float, sessions, *, visible: bool | None = None, summary=None):
         snap = getattr(self._ui, "agent_snapshot", None)
         include_idle = self._ui.agent_preferences.island_show_idle
         info = island_headline_info(snap, include_idle=include_idle)
         if visible is None:
             visible = self._ui.agent_island is not None and self._ui.agent_island.isVisible()
 
-        self._layout_island_header(width, info, visible=visible)
+        self._layout_island_header(width, info, visible=visible, summary=summary)
         self._clear_island_rows()
 
         if not self._ui._island_expanded:
@@ -334,6 +337,7 @@ class AgentIslandController(UiController, AgentIslandRowsMixin):
         self._ui.island_hide_btn.setFrame_(rect(width - 88.0, btn_y, 76.0, 22.0))
         self._ui.island_details_btn.setHidden_(False)
         self._ui.island_hide_btn.setHidden_(False)
+        IT.layout_token_section(self._ui, width, height, expanded=True, summary=summary)
 
     def _animate_island_frame(self, target, *, animate: bool):
         if (animate and self._ui.agent_island.isVisible()
@@ -391,12 +395,19 @@ class AgentIslandController(UiController, AgentIslandRowsMixin):
         sessions = self._island_sessions()
         if not sessions:
             self._ui._island_render_sig = None
+            self._ui._island_token_sig = None
+            self._ui._island_token_live = False
             self._ui._island_expanded = False
             self.sync_agent_island_visibility(animate=animate)
             return
 
         was_visible = self._ui.agent_island.isVisible()
-        width, height = self._compute_island_geometry(sessions)
+        summary = IT.current_island_token_summary(self._ui)
+        try:
+            width, height = self._compute_island_geometry(sessions, summary=summary)
+        except TypeError:
+            width, height = self._compute_island_geometry(sessions)
+        tok_sig = IT.token_signature(self._ui, summary=summary)
         sig = (
             was_visible,
             bool(self._ui._island_expanded),
@@ -404,28 +415,22 @@ class AgentIslandController(UiController, AgentIslandRowsMixin):
             getattr(self._ui, "theme_mode", None),
             round(width, 1),
             round(height, 1),
-            tuple(
-                (
-                    s.session_key,
-                    s.agent_id,
-                    s.label,
-                    s.phase,
-                    s.detail,
-                    getattr(s, "is_subagent", False),
-                    getattr(s, "subagent_type", ""),
-                    getattr(s, "parent_session_id", None),
-                    getattr(s, "subagent_id", None),
-                    getattr(s, "source", ""),
-                    getattr(s, "started_at", None),
-                )
-                for s in sessions
-            ),
+            tuple((s.session_key, s.agent_id, s.label, s.phase, s.detail,
+                   getattr(s, "is_subagent", False), getattr(s, "subagent_type", ""),
+                   getattr(s, "parent_session_id", None), getattr(s, "subagent_id", None),
+                   getattr(s, "source", ""), getattr(s, "started_at", None)) for s in sessions),
+            tok_sig,
         )
         if not redock and getattr(self._ui, "_island_render_sig", None) == sig:
             self.refresh_agent_island_clock()
             return
         self._ui._island_render_sig = sig
-        self._layout_island_contents(width, height, sessions, visible=True)
+        self._ui._island_token_sig = tok_sig
+        self._ui._island_token_live = bool(summary.is_live or summary.recent_delta > 0)
+        try:
+            self._layout_island_contents(width, height, sessions, visible=True, summary=summary)
+        except TypeError:
+            self._layout_island_contents(width, height, sessions, visible=True)
         self._ui.island_view.setAccessibilityLabel_(agent_accessibility_summary(self._ui.agent_snapshot))
         self.apply_island_materials()
         if was_visible:
@@ -433,13 +438,18 @@ class AgentIslandController(UiController, AgentIslandRowsMixin):
         self.sync_agent_island_visibility(animate=animate, geometry=(width, height))
 
     def refresh_agent_island_clock(self):
-        if (getattr(self._ui, "agent_island", None) is None
-                or not self._ui.agent_island.isVisible()):
+        if getattr(self._ui, "agent_island", None) is None or not self._ui.agent_island.isVisible():
             return
         sessions = self._island_sessions()
         if not sessions:
             return
         now = datetime.now(UTC)
+        was_tok_live = getattr(self._ui, "_island_token_live", False)
+        summary = IT.current_island_token_summary(self._ui, now=now)
+        is_tok_live = bool(summary.is_live or summary.recent_delta > 0)
+        if (is_tok_live or was_tok_live) and IT.token_signature(self._ui, summary=summary) != getattr(self._ui, "_island_token_sig", None):
+            self.render_agent_island(animate=False)
+            return
         info = island_headline_info(
             self._ui.agent_snapshot, include_idle=self._ui.agent_preferences.island_show_idle, now=now,
         )
@@ -658,11 +668,7 @@ class AgentIslandController(UiController, AgentIslandRowsMixin):
         else:
             pref_x = round(frame.origin.x)
             pref_y = round(frame.origin.y)
-        self._ui.agent_preferences = replace(
-            self._ui.agent_preferences,
-            island_x=pref_x,
-            island_y=pref_y,
-        )
+        self._ui.agent_preferences = replace(self._ui.agent_preferences, island_x=pref_x, island_y=pref_y)
         try:
             self._ui.storage.save_agent_preferences(self._ui.agent_preferences)
         except Exception:

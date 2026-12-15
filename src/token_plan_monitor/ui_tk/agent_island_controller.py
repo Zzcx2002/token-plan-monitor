@@ -197,6 +197,11 @@ def on_release(island: Any, event: tk.Event) -> None:
             defer_action(island, island.on_open)()
         elif action == "settings" and island.on_open_settings is not None:
             defer_action(island, island.on_open_settings)()
+        elif action == "tokens" and getattr(island, "on_open_tokens", None) is not None:
+            defer_action(island, island.on_open_tokens)()
+        elif isinstance(action, str) and action.startswith("token_model:") and getattr(island, "on_open_tokens", None) is not None:
+            model_name = action.split(":", 1)[1]
+            defer_action(island, lambda m=model_name: island.on_open_tokens(model_filter=m))()
     else:
         island._pinned = True
         island._set_expanded(True)

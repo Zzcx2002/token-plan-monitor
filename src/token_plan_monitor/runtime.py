@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
+from datetime import UTC, datetime
 from typing import Any
 
 from .agent.monitor import AgentActivityMonitor
@@ -42,16 +43,19 @@ class AppRuntime:
         if on_quota_alert is not None and getattr(self.monitor, "notifier", None) is None:
             self.monitor.notifier = on_quota_alert
 
-        self.agent_monitor = (
-            agent_monitor
-            if agent_monitor is not None
-            else AgentActivityMonitor(storage, on_snapshot=on_agent, on_notify=on_agent_notify)
-        )
         self.metered_monitor = (
             metered_monitor
             if metered_monitor is not None
             else MeteredMonitor(storage, on_state=on_metered, on_alert=on_metered_alert)
         )
+
+        self.agent_monitor = (
+            agent_monitor
+            if agent_monitor is not None
+            else AgentActivityMonitor(storage, on_notify=on_agent_notify)
+        )
+        if self.agent_monitor is not None:
+            self.bind_agent_callbacks(on_agent, on_agent_notify)
         self.claude_state = ClaudeHookupState(
             storage,
             fetch_model_ids_fn=fetch_model_ids_fn or fetch_model_ids,
@@ -60,9 +64,35 @@ class AppRuntime:
             storage,
             fetch_model_ids_fn=fetch_openai_model_ids_fn,
         )
+        self.session_started_at: datetime = datetime.now(UTC)
         self.view_mode: str = "plan"
         self.metered_expanded_accounts: set[str] = set()
         self.collapsed_agent_groups: set[str] = set()
+
+    def bind_agent_callbacks(
+        self,
+        on_agent: Callable[[Any], None] | None,
+        on_notify: Callable[[Any], None] | None = None,
+    ) -> None:
+        """Bind agent snapshot/notify callbacks while preserving live-boost wiring."""
+        if self.agent_monitor is None:
+            return
+
+        def _handle_agent_snapshot(snapshot: Any) -> None:
+            boost = getattr(self.metered_monitor, "set_live_boost", None)
+            if callable(boost):
+                boost(bool(getattr(snapshot, "has_live_activity", False)))
+            if on_agent is not None:
+                on_agent(snapshot)
+
+        self.agent_monitor.on_snapshot = _handle_agent_snapshot
+        if on_notify is not None:
+            self.agent_monitor.on_notify = on_notify
+
+    def reset_token_session(self) -> datetime:
+        """Reset the in-memory token statistics session start timestamp."""
+        self.session_started_at = datetime.now(UTC)
+        return self.session_started_at
 
     def start_all(self) -> None:
         self.monitor.start()

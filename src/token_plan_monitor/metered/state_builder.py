@@ -272,6 +272,34 @@ def merge_official_bills(
     return merged
 
 
+def compute_account_poll_start(
+    *,
+    billing_today: date,
+    is_manual_full: bool,
+    last_sync_dt: datetime | None,
+    has_cached_bills: bool,
+    existing_dates: set[str],
+    billing_tz: Any,
+) -> date:
+    """Compute the inclusive start date for polling an account's official bills."""
+    month_start = date(billing_today.year, billing_today.month, 1)
+    if is_manual_full or last_sync_dt is None or not has_cached_bills:
+        start_d = month_start
+        if billing_today.day <= 3:
+            yesterday_str = (billing_today - timedelta(days=1)).isoformat()
+            prev_month_end_str = (month_start - timedelta(days=1)).isoformat()
+            if yesterday_str not in existing_dates or prev_month_end_str not in existing_dates:
+                start_d = billing_today - timedelta(days=7)
+        return start_d
+    last_sync_date = (
+        last_sync_dt.astimezone(billing_tz) if billing_tz else last_sync_dt.astimezone()
+    ).date()
+    return max(
+        month_start,
+        min(billing_today - timedelta(days=2), last_sync_date - timedelta(days=1)),
+    )
+
+
 def resolve_account_secrets(
     storage: Any,
     config: MeteredAccountConfig,

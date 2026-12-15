@@ -16,6 +16,7 @@ from ..core.models import DEFAULT_PROVIDER, MonitorViewState, QueryError
 from ..core.plan_presentation import aggregate_tray_tone, multi_plan_hover_summary
 from ..core.plan_profiles import OVERVIEW_MODES, MultiPlanViewState, next_plan_target_id, wrap_multi_state
 from ..core.presentation import hover_summary, quota_display
+from ..metered.log_reader import LOCAL_LOG_ACCOUNT_IDS
 from ..metered.models import MeteredViewState
 from ..metered.presentation import metered_hover_line
 from ..providers import get_provider
@@ -35,6 +36,7 @@ from .history_window import HistoryWindowController
 from .metered_settings import MeteredSettingsController
 from .notifications import MacNotifier
 from .settings_window import SettingsWindowController
+from .token_stats_window import TokenStatsWindowController
 from .widgets import (
     DESKTOP_CARD_BEHAVIOR,
     DESKTOP_CARD_LEVEL,
@@ -92,6 +94,7 @@ class MonitorUI:
         self.metered_settings_ctrl = MeteredSettingsController(self)
         self.claude_ctrl = ClaudeSettingsController(self)
         self.codex_ctrl = CodexSettingsController(self)
+        self.token_stats_ctrl = TokenStatsWindowController(self)
         self._controllers = (
             self.island_ctrl,
             self.agent_details_ctrl,
@@ -103,6 +106,7 @@ class MonitorUI:
             self.metered_settings_ctrl,
             self.claude_ctrl,
             self.codex_ctrl,
+            self.token_stats_ctrl,
         )
 
         self.notifier = MacNotifier(
@@ -132,8 +136,7 @@ class MonitorUI:
             if getattr(self.monitor, "notifier", None) is None:
                 self.monitor.notifier = self.notifier.notify
             if self.runtime.agent_monitor is not None:
-                self.runtime.agent_monitor.on_snapshot = self.agent_events.put
-                self.runtime.agent_monitor.on_notify = self.notifier.notify_agent
+                self.runtime.bind_agent_callbacks(self.agent_events.put, self.notifier.notify_agent)
             if self.runtime.metered_monitor is not None:
                 self.runtime.metered_monitor.on_state = self.metered_events.put
                 self.runtime.metered_monitor.on_alert = self.notifier.notify_metered
@@ -233,6 +236,7 @@ class MonitorUI:
                 MeteredSettingsController(self),
                 ClaudeSettingsController(self),
                 CodexSettingsController(self),
+                TokenStatsWindowController(self),
             )
             object.__setattr__(self, "_controllers", controllers)
         for ctrl in controllers:
@@ -331,7 +335,7 @@ class MonitorUI:
         if agents_path is not None and agents_path.exists() and self.agent_preferences.enabled:
             return
         all_plans_unconfigured = all(item.status == "unconfigured" for item in items)
-        has_metered = bool(getattr(self.metered_state, "accounts", ()))
+        has_metered = any(getattr(getattr(a, "config", None), "account_id", None) not in LOCAL_LOG_ACCOUNT_IDS for a in (getattr(self.metered_state, "accounts", ()) or ()))
         if all_plans_unconfigured and not has_metered:
             self.open_settings()
 
@@ -364,7 +368,7 @@ class MonitorUI:
     def save_window_geometry(self, window) -> None:
         persist_window_geometry(
             self.storage, window,
-            (("details", self.details), ("history", self.history), ("settings", self.settings)),
+            (("details", self.details), ("history", self.history), ("settings", self.settings), ("token_stats", getattr(self, "token_stats_window", None))),
         )
 
     def activate(self, window):
@@ -536,6 +540,8 @@ class MonitorUI:
         prev_has_metered = bool(getattr(self, "metered_state", None) and self.metered_state.accounts)
         self.metered_state = state
         self._update_status_item()
+        self.token_stats_ctrl.refresh_if_visible(animate=True)
+        self.render_agent_island(animate=True)
         has_metered = bool(state and state.accounts)
         if self.view_mode != "metered":
             if has_metered != prev_has_metered:
@@ -610,6 +616,7 @@ class MonitorUI:
                         self.render_details()
         self.refresh_agent_island_clock()
         self.agent_details_ctrl.refresh_agent_details_clock(now)
+        self.token_stats_ctrl.refresh_token_stats_clock(now)
 
     def _update_status_item(self):
         if self.status_item is None:

@@ -10,8 +10,6 @@ from pathlib import Path
 from tkinter import ttk
 from typing import Any
 
-import pystray
-
 from ..agent.activity import AgentActivitySnapshot
 from ..agent.monitor import AgentActivityMonitor
 from ..core.appearance import (
@@ -26,9 +24,11 @@ from ..core.monitor import UsageMonitor
 from ..core.plan_profiles import MultiPlanViewState
 from ..core.presentation import quota_display
 from ..core.storage import Storage
+from ..metered.log_reader import LOCAL_LOG_ACCOUNT_IDS
 from ..metered.models import MeteredViewState
 from ..metered.monitor import MeteredMonitor
 from ..runtime import AppRuntime
+from . import ui_lifecycle as _lifecycle
 from .agent_island import AgentIslandWindow
 from .desktop_widget import DesktopWidget
 from .history_view import HistoryWindow
@@ -46,10 +46,9 @@ from .popup_plans import (
 from .settings_view import SettingsDialog
 from .tk_containers import ScrollableBody
 from .tk_surfaces import cached_font_families
-from .tk_widgets import RoundedPanel
+from .token_stats_view import TokenStatsView
 from .ui_claude import ClaudeUiController
 from .ui_codex import CodexUiController
-from .ui_lifecycle import open_history_window, open_settings_dialog, shutdown_monitor_ui
 from .ui_popup import PopupController
 from .ui_theme import ThemeController
 from .ui_tray import TrayController
@@ -99,8 +98,10 @@ class MonitorUI:
             if getattr(self.monitor, "notifier", None) is None:
                 self.monitor.notifier = self._notify_alert
             if self.runtime.agent_monitor is not None:
-                self.runtime.agent_monitor.on_snapshot = lambda snap: self._events.put(("agent", snap))
-                self.runtime.agent_monitor.on_notify = self._notify_agent
+                self.runtime.bind_agent_callbacks(
+                    lambda snap: self._events.put(("agent", snap)),
+                    self._notify_agent,
+                )
             if self.runtime.metered_monitor is not None:
                 self.runtime.metered_monitor.on_state = lambda state: self._events.put(("metered", state))
                 self.runtime.metered_monitor.on_alert = self._notify_metered
@@ -178,10 +179,11 @@ class MonitorUI:
         self.settings_window: tk.Toplevel | None = None
         self.settings_body: ScrollableBody | None = None
         self.history: HistoryWindow | None = None
+        self.token_stats_view: TokenStatsView | None = None
         self.desktop_widget: DesktopWidget | None = None
         self.agent_island: AgentIslandWindow | None = None
-        self.agent_panel: RoundedPanel | None = None
-        self.icon: pystray.Icon | None = None
+        self.agent_panel: Any = None
+        self.icon: Any = None
         self._theme_poll_after = self.root.after(2000, self._poll_theme)
 
     def __getattr__(self, name: str) -> Any:
@@ -282,7 +284,13 @@ class MonitorUI:
             if items
             else self._state.status == "unconfigured"
         )
-        return all_plans_unconfigured and not self._metered_state.accounts
+        metered_state = getattr(self, "_metered_state", None)
+        metered_accounts = getattr(metered_state, "accounts", ()) or ()
+        has_real_metered = any(
+            getattr(getattr(a, "config", None), "account_id", None) not in LOCAL_LOG_ACCOUNT_IDS
+            for a in metered_accounts
+        )
+        return all_plans_unconfigured and not has_real_metered
 
     def dismiss_onboarding(self) -> None:
         widget = getattr(self, "desktop_widget", None)
@@ -300,10 +308,9 @@ class MonitorUI:
 
     def _create_agent_island(self) -> None:
         self.agent_island = AgentIslandWindow(
-            self.root, colors=self.colors, font_family=self.font_family,
-            on_open=self.show_popup, on_save_position=self._save_agent_island_position,
-            initial_pos=(self.agent_preferences.island_x, self.agent_preferences.island_y),
-            on_open_settings=lambda: self.open_settings("agents"), on_hide=self._toggle_agent_island,
+            self.root, colors=self.colors, font_family=self.font_family, on_open=self.show_popup,
+            on_save_position=self._save_agent_island_position, initial_pos=(self.agent_preferences.island_x, self.agent_preferences.island_y),
+            on_open_settings=lambda: self.open_settings("agents"), on_hide=self._toggle_agent_island, on_open_tokens=self.open_token_stats,
         )
 
     def _save_agent_island_position(self, x: int | None, y: int | None) -> None:
@@ -410,38 +417,7 @@ class MonitorUI:
                 self._defer_hidden_popup = False
             for command, payload in commands:
                 try:
-                    if command == "show":
-                        self.show_popup()
-                    elif command == "tray_menu":
-                        self.tray_ctrl._show_tray_menu(payload)
-                    elif command == "metered_details":
-                        self.open_metered_details()
-                    elif command == "history":
-                        self.open_history()
-                    elif command == "refresh":
-                        self._request_refresh()
-                    elif command == "quota-action":
-                        self._quota_action()
-                    elif command == "metered_settings":
-                        self.open_settings("metered")
-                    elif command == "settings":
-                        self.open_settings()
-                    elif command == "toggle_widget" and self.desktop_widget is not None:
-                        self.desktop_widget.set_visible(not self.desktop_widget.visible)
-                    elif command == "toggle_topmost" and self.desktop_widget is not None:
-                        self.desktop_widget.toggle_topmost()
-                    elif command == "toggle_agent_island":
-                        self._toggle_agent_island()
-                    elif command == "display_change":
-                        self._reclamp_visible_windows()
-                    elif command == "notify":
-                        if self.icon is not None and getattr(self, "_tray_ready", True):
-                            self._flush_pending_alerts()
-                    elif command == "tray_ready":
-                        if self.icon is not None and not self._closing:
-                            self._tray_ready = True
-                            self._update_tray_icon()
-                            self._flush_pending_alerts()
+                    _lifecycle.dispatch_ui_command(self, command, payload)
                 except Exception:
                     logger.exception("Failed to process tray command: %s", command)
             try:
@@ -469,6 +445,7 @@ class MonitorUI:
                             self._defer_hidden_popup = False
                     if getattr(self, "agent_island", None) is not None:
                         self.agent_island.tick_clock(now)
+                    _lifecycle.sync_token_views(self, now=now, tick=True)
                     if self._popup_overview_visible():
                         tick_popup_agent_clocks(self, now)
                     elif getattr(self, "_agent_snapshot", None) and getattr(self._agent_snapshot, "sessions", ()):
@@ -572,12 +549,9 @@ class MonitorUI:
         if self.desktop_widget is not None:
             self.desktop_widget.set_metered_state(state, self.view_mode)
         self._update_tray_menu()
-        if (
-            self.history is not None
-            and self.history.window is not None
-            and (not getattr(self.history, "_embedded", False) or getattr(self, "_active_view", None) == "history")
-        ):
+        if self.history is not None and self.history.window is not None and (not getattr(self.history, "_embedded", False) or getattr(self, "_active_view", None) == "history"):
             self.history.render_metered(state)
+        _lifecycle.sync_token_views(self)
         if getattr(self, "view_mode", "plan") == "metered":
             self._render_popup()
         elif (mode_pill := getattr(self, "popup_mode_pill", None)) is not None:
@@ -656,16 +630,17 @@ class MonitorUI:
         self._update_tray_icon()
         self._render_popup_agents()
 
-    def _report_callback_exception(
-        self, exc: type[BaseException], val: BaseException, tb: Any
-    ) -> None:
+    def _report_callback_exception(self, exc: type[BaseException], val: BaseException, tb: Any) -> None:
         logger.error("Tkinter callback failed", exc_info=(exc, val, tb))
 
     def open_settings(self, page: str | None = None, *, activate: bool = True) -> None:
-        open_settings_dialog(self, SettingsDialog, page, activate=activate)
+        _lifecycle.open_settings_dialog(self, SettingsDialog, page, activate=activate)
 
     def open_history(self, *, activate: bool = True) -> None:
-        open_history_window(self, HistoryWindow, activate=activate)
+        _lifecycle.open_history_window(self, HistoryWindow, activate=activate)
+
+    def open_token_stats(self, model_filter: str | None = None, *, activate: bool = True) -> None:
+        _lifecycle.open_token_stats_view(self, TokenStatsView, activate=activate, model_filter=model_filter)
 
     def _close_settings(self,window:tk.Toplevel|None=None,*,commit:bool=False) -> None:
         # App-level entry point kept for existing callers; SettingsDialog owns
@@ -695,4 +670,4 @@ class MonitorUI:
         return self._settings_dialog.theme_var if self._settings_dialog is not None else None
 
     def shutdown(self) -> None:
-        shutdown_monitor_ui(self)
+        _lifecycle.shutdown_monitor_ui(self)

@@ -323,3 +323,20 @@ def _isolate_data_dir(
         return
     data_dir = tmp_path_factory.mktemp("app_data")
     monkeypatch.setenv("TOKEN_PLAN_MONITOR_DATA_DIR", str(data_dir))
+
+
+@pytest.fixture(autouse=True)
+def _isolate_default_agent_log_roots(
+    request: pytest.FixtureRequest,
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Prevent unit tests from scanning the developer's real ~/.claude / ~/.codex / ~/.gemini logs."""
+    if request.node.get_closest_marker("live") is not None:
+        return
+    if request.path.name == "test_paths.py":
+        return
+    isolated = tmp_path_factory.mktemp("agent_logs_isolated")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(isolated / "claude"))
+    monkeypatch.setenv("CODEX_HOME", str(isolated / "codex"))
+    monkeypatch.setenv("ANTIGRAVITY_BRAIN_DIR", str(isolated / "antigravity"))

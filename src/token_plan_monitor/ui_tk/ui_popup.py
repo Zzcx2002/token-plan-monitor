@@ -28,6 +28,7 @@ from .popup_plans import clear_all_plans_overview, render_all_plans_overview, re
 from .popup_quota import create_quota_cards, layout_ring_grid, render_quota_window
 from .tk_containers import ScrollableBody, SegmentedBar, Tooltip
 from .tk_widgets import RoundedPanel, StatusPill
+from .ui_lifecycle import MAIN_VIEW_MINIMUMS, main_view_titles
 from .win32_display import dpi_scale, window_work_area
 from .win32_effects import (
     apply_window_effects,
@@ -58,6 +59,7 @@ class PopupController(UiController):
         popup.bind("<Control-comma>", lambda event: self._ui.open_settings())
         popup.bind("<Control-1>", lambda event: self._ui.set_view_mode("plan"))
         popup.bind("<Control-2>", lambda event: self._ui.set_view_mode("metered"))
+        popup.bind("<Control-3>", lambda event: self._ui.open_token_stats())
         self._ui._apply_icon(popup)
         install_window_effects(popup, self._ui.colors["surface"], glass=False)
         self._ui.popup = popup
@@ -81,7 +83,7 @@ class PopupController(UiController):
             padding=(self._ui.px(OUTER_PADDING), self._ui.px(6), self._ui.px(OUTER_PADDING), self._ui.px(6)),
         )
         self._ui.nav_bar.pack(fill="x")
-        nav_items = (("overview", "概览"), ("history", "用量历史"), ("settings", "设置"))
+        nav_items = (("overview", "概览"), ("tokens", "Token 统计"), ("history", "用量历史"), ("settings", "设置"))
         self._ui.nav_segment = SegmentedBar(
             self._ui.nav_bar,
             self._ui.colors,
@@ -92,14 +94,16 @@ class PopupController(UiController):
             variant="nav",
             bg_key="surface",
             variable=self._ui._nav_var,
+            proportional=True,
         )
-        self._ui.nav_segment.pack(anchor="w")
+        self._ui.nav_segment.pack(fill="x")
 
         self._ui._view_stack = ttk.Frame(popup)
         self._ui._view_stack.pack(fill="both", expand=True)
         self._ui._view_stack.grid_rowconfigure(0, weight=1)
         self._ui._view_stack.grid_columnconfigure(0, weight=1)
         self._ui._overview_frame = ttk.Frame(self._ui._view_stack)
+        self._ui._tokens_frame = ttk.Frame(self._ui._view_stack)
         self._ui._history_frame = ttk.Frame(self._ui._view_stack)
         self._ui._settings_frame = ttk.Frame(self._ui._view_stack)
         self._ui._overview_frame.grid(row=0, column=0, sticky="nsew")
@@ -128,14 +132,9 @@ class PopupController(UiController):
         )
         self._ui.header_status_label = ttk.Label(container, text="", style="Muted.TLabel")
         self._ui.status_banner = RoundedPanel(
-            container,
-            radius=8,
-            fill=self._ui.colors.get("status_warning_tint", self._ui.colors["warning_surface"]),
-            background=self._ui.colors["surface"],
-            padding=(10, 6),
-            fill_key="status_warning_tint",
-            bg_key="surface",
-            shadow=False,
+            container, radius=8, fill=self._ui.colors.get("status_warning_tint", self._ui.colors["warning_surface"]),
+            background=self._ui.colors["surface"], padding=(10, 6),
+            fill_key="status_warning_tint", bg_key="surface", shadow=False,
         )
         self._ui.status_label = ttk.Label(
             self._ui.status_banner.content,
@@ -195,11 +194,8 @@ class PopupController(UiController):
         )
         self._ui.empty_title_label.pack(anchor="w")
         self._ui.empty_text_label = ttk.Label(
-            frame,
-            text="",
-            style="CardMuted.TLabel",
-            wraplength=self._ui.px(POPUP_WIDTH - 112),
-            justify="left",
+            frame, text="", style="CardMuted.TLabel",
+            wraplength=self._ui.px(POPUP_WIDTH - 112), justify="left",
         )
         self._ui.empty_text_label.pack(anchor="w", fill="x", pady=(self._ui.px(7), self._ui.px(14)))
 
@@ -232,7 +228,9 @@ class PopupController(UiController):
             self._ui._request_refresh()
 
     def _navigate_main_view(self, view: str) -> None:
-        if view == "history":
+        if view == "tokens":
+            self._ui.open_token_stats(activate=False)
+        elif view == "history":
             self._ui.open_history(activate=False)
         elif view == "settings":
             self._ui.open_settings(activate=False)
@@ -242,8 +240,7 @@ class PopupController(UiController):
     def _apply_view_size(self, view: str, *, previous: str | None = None) -> None:
         if self._ui.popup is None or not self._ui.popup_geometry.initialized:
             return
-        minimums = {"overview": (360, 340), "history": (480, 420), "settings": (600, 340)}
-        min_size = minimums.get(view, (360, 340))
+        min_size = MAIN_VIEW_MINIMUMS.get(view, (360, 340))
         self._ui.popup_geometry.set_minimum(min_size)
         self._ui.popup_geometry.suspend_save = False
         chrome = getattr(self._ui.popup, "_chrome", None)
@@ -307,15 +304,11 @@ class PopupController(UiController):
         previous = getattr(self._ui, "_active_view", "overview")
         frames = {
             "overview": self._ui._overview_frame,
+            "tokens": self._ui._tokens_frame,
             "history": self._ui._history_frame,
             "settings": self._ui._settings_frame,
         }
-        history_title = (
-            "按量用量历史"
-            if getattr(self._ui, "view_mode", "plan") == "metered"
-            else f"{self._ui._state.provider_label} · 用量历史"
-        )
-        titles = {"overview": "订阅用量", "history": history_title, "settings": "设置"}
+        titles = main_view_titles(self._ui)
         try:
             with freeze_widget_redraw(self._ui._view_stack if was_visible else None):
                 self._ui._active_view = view
@@ -380,7 +373,7 @@ class PopupController(UiController):
         if active == "settings" and self._ui._settings_dialog is not None:
             self._ui._settings_dialog.close(commit=False)
             return
-        if active == "history":
+        if active in ("history", "tokens"):
             self._show_main_view("overview")
             return
         self._hide_main_window()

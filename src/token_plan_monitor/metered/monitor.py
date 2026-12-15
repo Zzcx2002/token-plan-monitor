@@ -4,11 +4,10 @@ and passive local agent log reader into a unified ``MeteredViewState``.
 from __future__ import annotations
 
 import logging
-import secrets
 import threading
 import time
 from collections.abc import Callable, Sequence
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from ..core.models import (
@@ -32,12 +31,25 @@ from .models import (
     MeteredViewState,
     OfficialDailyBill,
 )
+from .monitor_log_poll import (
+    collect_proxy_secrets,
+    compute_live_rate_and_decay_wait,
+    compute_monitor_wait_timeout,
+    compute_poll_delay_seconds,
+    get_or_create_proxy_token,
+    poll_and_persist_local_logs,
+)
 from .pricing import ModelPriceRule
 from .providers import get_metered_provider
 from .proxy import MeteredLocalProxy
 from .reconciler import CN_BILLING_PROVIDERS, CN_BILLING_TZ, deduplicate_events
+from .state_builder import (
+    compute_account_poll_start,
+    poll_account_client,
+    resolve_account_secrets,
+    run_incremental_rebuild,
+)
 from .state_builder import merge_official_bills as _merge_official_bills
-from .state_builder import poll_account_client, resolve_account_secrets, run_incremental_rebuild
 from .storage import event_rank
 
 logger = logging.getLogger(__name__)
@@ -48,7 +60,11 @@ TRANSIENT_ERROR_CATEGORIES = frozenset(("network", "rate_limit", "provider", "tr
 class MeteredMonitor:
     """Thread-safe coordinator for pay-as-you-go API accounts, local proxy, and log reader."""
 
-    LOG_POLL_SECONDS = 3.0
+    LOG_POLL_ACTIVE_SECONDS = 1.0
+    LOG_POLL_IDLE_SECONDS = 2.5
+    LOG_POLL_SECONDS = 1.0
+    LIVE_BOOST_HOLD_SECONDS = 30.0
+    LIVE_RATE_DECAY_SECONDS = 60.0
     EVENT_COALESCE_SECONDS = 0.25
 
     def __init__(
@@ -96,6 +112,9 @@ class MeteredMonitor:
         self._next_maintenance_at: float = 0.0
         self._dirty_reconcile = False
         self._dirty_deadline: float | None = None
+        self._live_boost_external = False
+        self._live_boost_gen = 0
+        self._last_live_event_mono: float = -1e9
         self._revision = 0
         self._mutation_gen = 0
 
@@ -186,6 +205,35 @@ class MeteredMonitor:
         with self._lock:
             return self._state
 
+    def set_live_boost(self, active: bool) -> None:
+        """Hint whether local agents are actively working to tighten log polling."""
+        with self._lock:
+            flag = bool(active)
+            if flag == self._live_boost_external:
+                return
+            self._live_boost_external = flag
+            if flag:
+                self._live_boost_gen += 1
+                self._next_log_poll = 0.0
+                self._wake.set()
+
+    def _live_log_poll_interval_locked(self, now_mono: float) -> float:
+        if self._live_boost_external or (now_mono - self._last_live_event_mono) < self.LIVE_BOOST_HOLD_SECONDS:
+            return self.LOG_POLL_ACTIVE_SECONDS
+        return self.LOG_POLL_IDLE_SECONDS
+
+    def _decay_live_rate_if_needed(self) -> None:
+        with self._lock:
+            if self._state.live_tokens_per_min <= 0 or self._dirty_reconcile:
+                return
+            live_now, _ = compute_live_rate_and_decay_wait(
+                self._events, self.clock(), self.LIVE_RATE_DECAY_SECONDS
+            )
+            if live_now == self._state.live_tokens_per_min:
+                return
+        self._rebuild_state(evaluate_alerts=False)
+        self._publish()
+
     def request_refresh(self, account_id: str | None = None) -> None:
         with self._lock:
             if self._stop.is_set():
@@ -225,20 +273,18 @@ class MeteredMonitor:
             new_ids = {a.account_id for a in prefs.accounts}
             removed_ids = old_ids - new_ids
             for removed in removed_ids:
-                self._balances.pop(removed, None)
-                self._bills.pop(removed, None)
-                self._bills_truncated.pop(removed, None)
-                self._errors.pop(removed, None)
-                self._consecutive_errors.pop(removed, None)
-                self._last_sync.pop(removed, None)
-                self._next_poll.pop(removed, None)
+                for store in (
+                    self._balances, self._bills, self._bills_truncated,
+                    self._errors, self._consecutive_errors, self._last_sync,
+                    self._next_poll, self._spike_cooldowns,
+                ):
+                    store.pop(removed, None)
                 self._pending_accounts.discard(removed)
                 self._refreshing_accounts.discard(removed)
-                self._spike_cooldowns.pop(removed, None)
                 for key in [k for k in self._armed_alerts if k[0] == removed]:
                     self._armed_alerts.pop(key, None)
             if removed_ids:
-                self._events = [e for e in self._events if e.account_id not in removed_ids]
+                self._events = tuple(e for e in self._events if e.account_id not in removed_ids)
                 self._known_event_ids = {e.event_id for e in self._events}
                 self._known_ranks = {e.event_id: event_rank(e) for e in self._events}
 
@@ -309,38 +355,15 @@ class MeteredMonitor:
 
     def get_proxy_token(self) -> str | None:
         with self._proxy_sync_lock:
-            if self._proxy_token:
-                return self._proxy_token
-            try:
-                existing = self.storage.load_metered_proxy_token()
-            except ConfigurationError:
-                return None
-            if existing:
-                self._proxy_token = existing
-                return existing
-            token = f"tpm_local_{secrets.token_hex(16)}"
-            try:
-                self.storage.save_metered_proxy_token(token)
-            except ConfigurationError:
-                return None
-            self._proxy_token = token
-            return token
+            if not self._proxy_token:
+                self._proxy_token = get_or_create_proxy_token(self.storage)
+            return self._proxy_token
 
     def _sync_proxy(self, _prefs: MeteredPreferences | None = None) -> None:
         with self._proxy_sync_lock:
             with self._lock:
                 prefs = self._prefs
-            secrets_map: dict[str, str | None] = {}
-            needs_proxy_token = any(
-                acct.enabled and (acct.proxy_inject_key or not acct.allow_unauthenticated_passthrough)
-                for acct in prefs.accounts
-            )
-            for acct in prefs.accounts:
-                if acct.enabled and acct.proxy_inject_key:
-                    try:
-                        secrets_map[acct.account_id] = self.storage.load_metered_secret(acct.account_id, "api_key")
-                    except ConfigurationError:
-                        secrets_map[acct.account_id] = None
+            secrets_map, needs_proxy_token = collect_proxy_secrets(self.storage, prefs)
             proxy_token = self.get_proxy_token() if (prefs.proxy.enabled and needs_proxy_token) else None
             self._proxy.set_proxy_token(proxy_token)
             self._proxy.set_respect_env_proxy(prefs.proxy_respect_env_proxy)
@@ -368,6 +391,7 @@ class MeteredMonitor:
         except Exception:
             logger.exception("Failed persisting metered events")
         with self._lock:
+            new_items_added = False
             for event in events:
                 rank = event_rank(event)
                 prev_rank = self._known_ranks.get(event.event_id)
@@ -378,6 +402,9 @@ class MeteredMonitor:
                     self._known_ranks[event.event_id] = rank
                     self._pending_events.append(event)
                     self._mutation_gen += 1
+                    new_items_added = True
+            if new_items_added:
+                self._last_live_event_mono = time.monotonic()
             self._dirty_reconcile = True
             if self._dirty_deadline is None:
                 self._dirty_deadline = time.monotonic() + self.EVENT_COALESCE_SECONDS
@@ -396,6 +423,7 @@ class MeteredMonitor:
                     self._poll_due_accounts()
                     self._poll_local_logs()
                     self._flush_dirty_reconcile()
+                    self._decay_live_rate_if_needed()
                     now_mono = time.monotonic()
                     if now_mono >= self._next_maintenance_at:
                         self._next_maintenance_at = now_mono + 300.0
@@ -408,18 +436,20 @@ class MeteredMonitor:
 
     def _next_wait_timeout(self) -> float:
         with self._lock:
-            now_mono = time.monotonic()
-            candidates: list[float] = []
-            if self._pending_accounts:
-                return 0.0
-            if self._dirty_reconcile and self._dirty_deadline is not None:
-                candidates.append(max(0.0, self._dirty_deadline - now_mono))
-            if self._prefs.log_reader.enabled:
-                candidates.append(max(0.0, self._next_log_poll - now_mono))
-            for acct in self._prefs.accounts:
-                if acct.enabled:
-                    candidates.append(max(0.0, self._next_poll.get(acct.account_id, now_mono + 60.0) - now_mono))
-            return min(candidates) if candidates else 5.0
+            return compute_monitor_wait_timeout(
+                pending_accounts=bool(self._pending_accounts),
+                dirty_reconcile=self._dirty_reconcile,
+                dirty_deadline=self._dirty_deadline,
+                log_enabled=self._prefs.log_reader.enabled,
+                next_log_poll=self._next_log_poll,
+                live_tokens_per_min=self._state.live_tokens_per_min,
+                events=self._events,
+                now_dt=self.clock(),
+                decay_window_seconds=self.LIVE_RATE_DECAY_SECONDS,
+                accounts=self._prefs.accounts,
+                next_poll=self._next_poll,
+                now_mono=time.monotonic(),
+            )
 
     def _poll_due_accounts(self) -> None:
         with self._lock:
@@ -444,28 +474,20 @@ class MeteredMonitor:
         now_dt = self.clock()
         billing_tz = CN_BILLING_TZ if acct.provider in CN_BILLING_PROVIDERS else None
         billing_today = (now_dt.astimezone(billing_tz) if billing_tz else now_dt.astimezone()).date()
-        month_start = date(billing_today.year, billing_today.month, 1)
         with self._lock:
             is_manual_full = acct.account_id in self._full_bill_refresh_accounts
             self._full_bill_refresh_accounts.discard(acct.account_id)
             has_cached_bills = bool(self._bills.get(acct.account_id))
             last_sync_dt = self._last_sync.get(acct.account_id)
             existing_dates = {b.date for b in self._bills.get(acct.account_id, ())}
-        if is_manual_full or last_sync_dt is None or not has_cached_bills:
-            start_d = month_start
-            if billing_today.day <= 3:
-                yesterday_str = (billing_today - timedelta(days=1)).isoformat()
-                prev_month_end_str = (month_start - timedelta(days=1)).isoformat()
-                if yesterday_str not in existing_dates or prev_month_end_str not in existing_dates:
-                    start_d = billing_today - timedelta(days=7)
-        else:
-            last_sync_date = (
-                last_sync_dt.astimezone(billing_tz) if billing_tz else last_sync_dt.astimezone()
-            ).date()
-            start_d = max(
-                month_start,
-                min(billing_today - timedelta(days=2), last_sync_date - timedelta(days=1)),
-            )
+        start_d = compute_account_poll_start(
+            billing_today=billing_today,
+            is_manual_full=is_manual_full,
+            last_sync_dt=last_sync_dt,
+            has_cached_bills=has_cached_bills,
+            existing_dates=existing_dates,
+            billing_tz=billing_tz,
+        )
 
         with self._lock:
             self._refreshing_accounts.add(acct.account_id)
@@ -507,13 +529,13 @@ class MeteredMonitor:
                     self._errors.pop(acct.account_id, None)
                     self._last_sync[acct.account_id] = now_dt
                 else:
-                    if err_cat in TRANSIENT_ERROR_CATEGORIES:
-                        failures = self._consecutive_errors.get(acct.account_id, 0) + 1
-                        self._consecutive_errors[acct.account_id] = failures
-                        delay_s = float(min(acct.refresh_minutes * 60, 15 * (2 ** min(failures - 1, 5))))
-                    else:
-                        self._consecutive_errors.pop(acct.account_id, None)
-                        delay_s = float(acct.refresh_minutes * 60)
+                    delay_s = compute_poll_delay_seconds(
+                        err_cat=err_cat,
+                        consecutive_errors=self._consecutive_errors,
+                        account_id=acct.account_id,
+                        refresh_minutes=acct.refresh_minutes,
+                        transient_categories=TRANSIENT_ERROR_CATEGORIES,
+                    )
                     self._errors[acct.account_id] = (err_msg, err_cat)
                 self._next_poll[acct.account_id] = time.monotonic() + delay_s
 
@@ -552,58 +574,39 @@ class MeteredMonitor:
     def _poll_local_logs(self) -> None:
         with self._lock:
             cfg = self._prefs.log_reader
-            if not cfg.enabled or time.monotonic() < self._next_log_poll:
+            now_mono = time.monotonic()
+            if not cfg.enabled or now_mono < self._next_log_poll:
                 return
-            self._next_log_poll = time.monotonic() + self.LOG_POLL_SECONDS
+            boost_gen = self._live_boost_gen
 
-        cursor_snap = self._log_reader.snapshot_cursors()
-        try:
-            new_events = self._log_reader.poll(cfg, commit=False)
-        except TypeError as exc:
-            if "commit" not in str(exc):
-                raise
-            new_events = self._log_reader.poll(cfg)
-        if not new_events:
-            self._log_reader.commit_cursors()
-            return
+        def _on_rank_upgrade() -> None:
+            self._has_rank_upgrade = True
 
-        deduped_batch: dict[str, MeteredLedgerEvent] = {}
-        for ev in new_events:
-            prev_ev = deduped_batch.get(ev.event_id)
-            if prev_ev is None or event_rank(ev) > event_rank(prev_ev):
-                deduped_batch[ev.event_id] = ev
-
-        with self._lock:
-            unseen: list[MeteredLedgerEvent] = []
-            for ev in deduped_batch.values():
-                rank = event_rank(ev)
-                prev_rank = self._known_ranks.get(ev.event_id)
-                if prev_rank is None or rank > prev_rank:
-                    unseen.append(ev)
-        if not unseen:
-            self._log_reader.commit_cursors()
-            return
-        try:
-            self.storage.append_metered_events_batch(unseen)
-        except Exception:
-            logger.exception("Failed persisting log-reader events batch")
-            self._log_reader.restore_cursors(cursor_snap)
-            return
-        self._log_reader.commit_cursors()
-        with self._lock:
-            for ev in unseen:
-                rank = event_rank(ev)
-                prev_rank = self._known_ranks.get(ev.event_id)
-                if prev_rank is None or rank > prev_rank:
-                    self._known_ranks[ev.event_id] = rank
-                    if ev.event_id in self._known_event_ids:
-                        self._has_rank_upgrade = True
-                    self._pending_events.append(ev)
-                    self._known_event_ids.add(ev.event_id)
+        def _on_mutation(applied: list[MeteredLedgerEvent]) -> None:
             self._mutation_gen += 1
-        alerts = self._rebuild_state(evaluate_alerts=True)
-        self._publish()
-        self._emit_alerts(alerts)
+            live_cutoff = self.clock() - timedelta(seconds=self.LIVE_BOOST_HOLD_SECONDS)
+            if any(ev.timestamp >= live_cutoff for ev in applied):
+                self._last_live_event_mono = time.monotonic()
+
+        unseen = poll_and_persist_local_logs(
+            log_reader=self._log_reader,
+            cfg=cfg,
+            storage=self.storage,
+            lock=self._lock,
+            known_ranks=self._known_ranks,
+            known_event_ids=self._known_event_ids,
+            pending_events=self._pending_events,
+            on_rank_upgrade=_on_rank_upgrade,
+            on_mutation=_on_mutation,
+        )
+        with self._lock:
+            if self._live_boost_gen == boost_gen:
+                done_mono = time.monotonic()
+                self._next_log_poll = done_mono + self._live_log_poll_interval_locked(done_mono)
+        if unseen:
+            alerts = self._rebuild_state(evaluate_alerts=True)
+            self._publish()
+            self._emit_alerts(alerts)
 
     def _flush_dirty_reconcile(self) -> None:
         with self._lock:
@@ -619,20 +622,13 @@ class MeteredMonitor:
 
     def _snapshot_rebuild_inputs_locked(self) -> dict[str, Any]:
         return {
-            "gen": self._mutation_gen,
-            "prefs": self._prefs,
-            "events": self._events,
-            "pending_events": list(self._pending_events),
-            "has_rank_upgrade": self._has_rank_upgrade,
+            "gen": self._mutation_gen, "prefs": self._prefs, "events": self._events,
+            "pending_events": list(self._pending_events), "has_rank_upgrade": self._has_rank_upgrade,
             "bills_by_id": {k: list(v) for k, v in self._bills.items()},
-            "balances_by_id": dict(self._balances),
-            "errors_by_id": dict(self._errors),
-            "last_sync_by_id": dict(self._last_sync),
-            "truncated_by_id": dict(self._bills_truncated),
-            "armed_alerts": dict(self._armed_alerts),
-            "spike_cooldowns": dict(self._spike_cooldowns),
-            "proxy_running": self._proxy.is_running,
-            "proxy_port": self._proxy.port,
+            "balances_by_id": dict(self._balances), "errors_by_id": dict(self._errors),
+            "last_sync_by_id": dict(self._last_sync), "truncated_by_id": dict(self._bills_truncated),
+            "armed_alerts": dict(self._armed_alerts), "spike_cooldowns": dict(self._spike_cooldowns),
+            "proxy_running": self._proxy.is_running, "proxy_port": self._proxy.port,
             "proxy_error": self._proxy_error,
             "is_refreshing": bool(self._pending_accounts or self._refreshing_accounts),
             "next_rev": self._revision + 1,

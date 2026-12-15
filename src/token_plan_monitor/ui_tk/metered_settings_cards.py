@@ -12,7 +12,7 @@ from .metered_views import CopyPillButton
 def build_pipeline_card(panel: Any, prefs: MeteredPreferences) -> None:
     """Build the local proxy and passive log-reader pipeline settings card."""
     px = panel.app.px
-    frame = panel._panel("实时计量通道（默认全关，仅本机）")
+    frame = panel._panel("实时计量通道（本地日志默认开启，代理默认关闭，均仅本机）")
     panel.proxy_enabled_var = tk.BooleanVar(panel.dialog.window, prefs.proxy.enabled)
     ttk.Checkbutton(
         frame,

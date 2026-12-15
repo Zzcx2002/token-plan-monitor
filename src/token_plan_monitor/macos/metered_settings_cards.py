@@ -58,7 +58,7 @@ def build_metered_pipeline_card(
     key_views: list | None = None,
 ) -> float:
     """Build the local proxy and passive log-reader pipeline settings card."""
-    p_start = group_title(body, "实时计量通道（默认全关，仅本机）", y, field_width)
+    p_start = group_title(body, "实时计量通道（本地日志默认开启，代理默认关闭，均仅本机）", y, field_width)
     y = p_start + T.CARD_PAD
     ctrl.metered_proxy_enabled_btn, y = checkbox(
         body,
@@ -102,7 +102,7 @@ def build_metered_pipeline_card(
     y += T.ROW_GAP
     ctrl.metered_log_enabled_btn, y = checkbox(
         body, "开启免代理本机 Agent 日志被动计量", prefs.log_reader.enabled, y, field_width,
-        subtitle="只读增量解析本机 Claude Code / Codex 会话 JSONL Token 用量",
+        subtitle="只读增量解析本机日志（默认开启，均仅本机）",
     )
     y += 4
     ctrl.metered_log_claude_btn, y = checkbox(

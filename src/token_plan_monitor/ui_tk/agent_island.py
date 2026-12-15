@@ -4,7 +4,7 @@ from __future__ import annotations
 import tkinter as tk
 import tkinter.font as tkfont
 from collections.abc import Callable, Mapping
-from datetime import datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 from PIL import ImageTk
@@ -12,6 +12,7 @@ from PIL import ImageTk
 from ..agent.activity import AgentActivitySnapshot
 from ..agent.presentation import island_headline_info, visible_hud_sessions
 from ..agent.presentation import plan_island_rows as _plan_island_rows  # noqa: F401
+from ..metered.token_stats import TokenIslandSummary
 from . import agent_island_controller as _ctrl
 from . import agent_island_renderer as _r
 from . import motion as motion_tk
@@ -57,23 +58,27 @@ class AgentIslandWindow:
         initial_pos: tuple[int | None, int | None] = (None, None),
         on_open_settings: Callable[[], None] | None = None,
         on_hide: Callable[[], None] | None = None,
+        on_open_tokens: Callable[..., None] | None = None,
     ) -> None:
         self.root, self.colors, self.font_family = root, colors, font_family
         self.on_open, self.on_save_position = on_open, on_save_position
         self.on_open_settings, self.on_hide = on_open_settings, on_hide
+        self.on_open_tokens = on_open_tokens
         self.scale = dpi_scale(root)
         self._bold_font = tkfont.Font(root=root, family=font_family, size=9, weight="bold")
         self._meta_font = tkfont.Font(root=root, family=font_family, size=9)
         self._badge_font = tkfont.Font(root=root, family=font_family, size=8, weight="bold")
         self._pos = initial_pos
         self._drag_press: tuple[int, int, int, int] | None = None
-        self._dragged = self._visible = self._closed = self._menu_open = False
+        self._dragged = self._dirty_during_drag = self._visible = self._closed = self._menu_open = False
         self._expanded = self._pinned = self._show_idle = self._snap_engaged = False
         self._show_enabled = True
         self._context_menu: FloatingMenu | None = None
         self._hover_enter_after = self._hover_leave_after = self._region_after = None
         self._action_rects: dict[str, tuple[float, float, float, float]] = {}
         self._footer_action_meta: dict[str, tuple[Any, ...]] = {}
+        self._token_row_meta: dict[str, tuple[Any, ...]] = {}
+        self._token_row_hover_photos: list[ImageTk.PhotoImage] = []
         self._hover_action: str | None = None
         self._press_action: str | None = None
         self._footer_last_action: str | None = None
@@ -85,6 +90,8 @@ class AgentIslandWindow:
         self._icon_images: list[ImageTk.PhotoImage] = []
         self._last_snapshot = AgentActivitySnapshot()
         self._last_state_sig: tuple[Any, ...] | None = None
+        self._token_summary: TokenIslandSummary | None = None
+        self._token_summary_date: date | None = None
         init_w, init_h = round(210 * self.scale), round(ISLAND_COMPACT_H * self.scale)
         init_rad = round(ISLAND_COMPACT_RADIUS * self.scale)
         self._current_size = self._last_compact_size = (init_w, init_h)
@@ -171,6 +178,56 @@ class AgentIslandWindow:
             apply_window_effects(self.window, colors["surface"])
             set_rounded_region(self.window, radius, width=self._current_size[0], height=self._current_size[1])
 
+    def needs_token_clock_tick(self, now: datetime | None = None) -> bool:
+        summary = getattr(self, "_token_summary", None)
+        if summary is None:
+            return True
+        if (now or datetime.now(UTC)).astimezone().date() != getattr(self, "_token_summary_date", None):
+            return True
+        return bool(summary.is_live or summary.recent_delta > 0)
+
+    def _sync_pulse(self) -> None:
+        if self._closed or not self._visible:
+            self._pulse.set_active(False)
+            return
+        sessions = visible_hud_sessions(self._last_snapshot, include_idle=self._show_idle) if self._show_enabled else ()
+        has_active_agent = any(s.phase in ("running", "waiting_approval") for s in sessions)
+        summary = getattr(self, "_token_summary", None)
+        token_live = bool(self._expanded and summary is not None and summary.is_live)
+        self._pulse.set_active(has_active_agent or token_live)
+
+    def _refresh_visible_geometry(self) -> bool:
+        target = _r.compute_target_geometry(self)
+        if target is not None:
+            target_size = (target[0], target[1])
+            if target_size != self._current_size and (
+                not self._morph_anim.is_running or self._morph_target_size != target_size
+            ):
+                self._begin_morph(target_size, animate=True)
+                return True
+            if (
+                target_size == self._current_size
+                and self._morph_anim.is_running
+                and self._morph_target_size != target_size
+            ):
+                self._morph_anim.stop()
+                self._morph_from_size = self._morph_target_size = None
+                if not self._expanded and self._pos == (None, None):
+                    self._anchor_cx = self._anchor_top = None
+        return False
+
+    def update_token_summary(self, summary: TokenIslandSummary | None) -> None:
+        self._token_summary_date = datetime.now().astimezone().date()
+        if self._closed or summary == self._token_summary:
+            return
+        self._token_summary = summary
+        if self._visible and self._dragged:
+            self._dirty_during_drag = True
+        elif self._visible and not self._dragged:
+            if not self._refresh_visible_geometry():
+                self._redraw()
+        self._sync_pulse()
+
     def update_state(self, snapshot: AgentActivitySnapshot, *, enabled: bool, show_idle: bool) -> None:
         if self._closed:
             return
@@ -191,26 +248,12 @@ class AgentIslandWindow:
         if prev_visible and info.subagent_count != prev_sub and info.subagent_count > 0:
             self._trigger_badge_flash()
 
-        has_active = any(s.phase in ("running", "waiting_approval") for s in sessions)
-        if prev_visible and not self._dragged:
-            target = _r.compute_target_geometry(self)
-            if target is not None:
-                target_size = (target[0], target[1])
-                if target_size != self._current_size and (
-                    not self._morph_anim.is_running or self._morph_target_size != target_size
-                ):
-                    self._begin_morph(target_size, animate=True)
-                    self._pulse.set_active(has_active)
-                    return
-                if (
-                    target_size == self._current_size
-                    and self._morph_anim.is_running
-                    and self._morph_target_size != target_size
-                ):
-                    self._morph_anim.stop()
-                    self._morph_from_size = self._morph_target_size = None
-                    if not self._expanded and self._pos == (None, None):
-                        self._anchor_cx = self._anchor_top = None
+        if prev_visible and self._dragged:
+            self._dirty_during_drag = True
+        elif prev_visible and not self._dragged:
+            if self._refresh_visible_geometry():
+                self._sync_pulse()
+                return
 
         self._redraw()
         if not prev_visible:
@@ -227,7 +270,7 @@ class AgentIslandWindow:
             else:
                 self.window.deiconify()
                 self.window.attributes("-topmost", True)
-        self._pulse.set_active(has_active)
+        self._sync_pulse()
 
     def _trigger_badge_flash(self) -> None:
         if motion_tk.prefers_reduced_motion():
@@ -318,6 +361,8 @@ class AgentIslandWindow:
             x, y = round(fx + (tx - fx) * progress), round(fy + (ty - fy) * progress)
         self._current_pos = (x, y)
         self._set_window_geometry(f"+{x}+{y}")
+        if not self._snap_anim.is_running and getattr(self, "_dirty_during_drag", False):
+            self._sync_after_drag()
 
     def _glide_to(self, target_x: int, target_y: int) -> None:
         start = self._current_pos
@@ -383,6 +428,7 @@ class AgentIslandWindow:
             pass
         target = _r.compute_target_geometry(self)
         self._begin_morph((target[0], target[1]) if target is not None else None, animate=self._visible)
+        self._sync_pulse()
 
     def _interpolate_morph(self, target_w: int, target_h: int, target_radius: int) -> tuple[int, int, int]:
         if self._morph_from_size is None:
@@ -609,8 +655,18 @@ class AgentIslandWindow:
     def _on_drag(self, event: tk.Event) -> None:
         _ctrl.on_drag(self, event)
 
+    def _sync_after_drag(self) -> None:
+        if getattr(self, "_dirty_during_drag", False) and not self._snap_anim.is_running:
+            self._dirty_during_drag = False
+            if not self._refresh_visible_geometry():
+                self._redraw()
+        self._sync_pulse()
+
     def _on_release(self, event: tk.Event) -> None:
+        was_dragged = self._dragged
         _ctrl.on_release(self, event)
+        if was_dragged and self._visible and not self._closed:
+            self._sync_after_drag()
 
     def _destroy_context_menu(self) -> None:
         if self._context_menu is not None:

@@ -7,6 +7,7 @@ from typing import Any
 
 from ..core.appearance import OUTER_PADDING
 from .popup_quota import layout_ring_grid
+from .ui_lifecycle import MAIN_VIEW_MINIMUMS
 
 
 def apply_popup_dpi_change(controller: Any, new_dpi: int) -> None:
@@ -29,12 +30,11 @@ def apply_popup_dpi_change(controller: Any, new_dpi: int) -> None:
         with suppress(tk.TclError):
             configure_style()
 
-    minimums = {"overview": (360, 340), "history": (480, 420), "settings": (600, 340)}
     active_view = getattr(controller, "_active_view", "overview")
     geom = getattr(controller, "popup_geometry", None)
     if geom is not None:
         with suppress(tk.TclError):
-            geom.set_minimum(minimums.get(active_view, (360, 340)))
+            geom.set_minimum(MAIN_VIEW_MINIMUMS.get(active_view, (360, 340)))
 
     plan_label = getattr(controller, "plan_label", None)
     if plan_label is not None:

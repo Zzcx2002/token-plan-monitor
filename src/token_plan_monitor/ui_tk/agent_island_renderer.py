@@ -17,6 +17,12 @@ from ..agent.presentation import (
     session_status_text,
     subagent_display_role,
 )
+from .agent_island_tokens import (
+    collapsed_token_suffix,
+    draw_expanded_token_section,
+    expanded_token_section_height,
+    update_token_row_hover,
+)
 from .tk_icons import phase_icon_image, subagent_branch_image
 from .tk_surfaces import fit_text, mix_color, pill_photo, rounded_photo
 from .win32_display import window_work_area
@@ -24,6 +30,7 @@ from .win32_display import window_work_area
 ISLAND_MAX_ROWS = 6
 ISLAND_COMPACT_MIN_W = 168
 ISLAND_COMPACT_MAX_W = 300
+ISLAND_COMPACT_TOKEN_MAX_W = 340
 ISLAND_COMPACT_H = 32
 ISLAND_EXPANDED_MIN_W = 344
 ISLAND_EXPANDED_EXTRA_W = 36
@@ -197,16 +204,18 @@ def _work_area_for_expanded(win: Any) -> tuple[int, int, int, int]:
 
 def measure_collapsed_size(win: Any, info: Any) -> tuple[int, int]:
     s = win.scale
-    text = info.headline + (f" +{info.overflow}" if info.overflow > 0 else "")
+    tok_suffix = collapsed_token_suffix(win, info)
+    text = info.headline + (f" +{info.overflow}" if info.overflow > 0 else "") + (f" · {tok_suffix}" if tok_suffix else "")
     sub_tag = f"{info.subagent_count}" if info.subagent_count > 0 else ""
     branch_sz = max(9, round(10 * s))
     elapsed_w = (win._meta_font.measure(info.elapsed) + 10 * s) if info.elapsed else 0
     pill_w = max(round(28 * s), win._badge_font.measure(sub_tag) + branch_sz + round(14 * s)) if sub_tag else 0
     sub_extra = (pill_w + 6 * s) if sub_tag else 0
+    max_compact_w = ISLAND_COMPACT_TOKEN_MAX_W if tok_suffix else ISLAND_COMPACT_MAX_W
     target_w = max(
         round(ISLAND_COMPACT_MIN_W * s),
         min(
-            round(ISLAND_COMPACT_MAX_W * s),
+            round(max_compact_w * s),
             round(26 * s + win._bold_font.measure(text) + 8 * s + sub_extra + elapsed_w + 10 * s),
         ),
     )
@@ -226,7 +235,8 @@ def measure_expanded_size(win: Any, rows: list[Any], overflow: int) -> tuple[int
         for kind, _grp, _sess, _has_next in rows
     ]
     overflow_h = round(18 * s) if overflow > 0 else 0
-    target_h = round(ISLAND_COMPACT_H * s) + round(6 * s) + sum(row_heights) + overflow_h + round(28 * s) + round(6 * s)
+    token_h = expanded_token_section_height(win)
+    target_h = round(ISLAND_COMPACT_H * s) + round(6 * s) + sum(row_heights) + overflow_h + token_h + round(28 * s) + round(6 * s)
     return target_w, target_h, row_heights
 
 
@@ -249,11 +259,14 @@ def draw_collapsed_island(win: Any) -> None:
     s, c = win.scale, win.colors
     win._action_rects.clear()
     win._footer_action_meta = {}
+    win._token_row_meta = {}
+    win._token_row_hover_photos = []
     win._hover_pill_photo = None
     info = island_headline_info(win._last_snapshot, include_idle=win._show_idle)
     if not info.headline:
         return
-    text = info.headline + (f" +{info.overflow}" if info.overflow > 0 else "")
+    tok_suffix = collapsed_token_suffix(win, info)
+    head_text = info.headline + (f" +{info.overflow}" if info.overflow > 0 else "")
     sub_tag = f"{info.subagent_count}" if info.subagent_count > 0 else ""
     branch_sz = max(9, round(10 * s))
     elapsed_w = (win._meta_font.measure(info.elapsed) + 10 * s) if info.elapsed else 0
@@ -287,7 +300,16 @@ def draw_collapsed_island(win: Any) -> None:
         )
         right_edge = px1 - 6 * s
 
-    shown = fit_text(text, win._bold_font, max(40 * s, right_edge - (ox + 26 * s) - 4 * s))
+    avail = max(40 * s, right_edge - (ox + 26 * s) - 4 * s)
+    if tok_suffix:
+        suffix_str = f" · {tok_suffix}"
+        suffix_w = win._bold_font.measure(suffix_str)
+        if avail - suffix_w >= 24 * s:
+            shown = fit_text(head_text, win._bold_font, avail - suffix_w) + suffix_str
+        else:
+            shown = fit_text(head_text + suffix_str, win._bold_font, avail)
+    else:
+        shown = fit_text(head_text, win._bold_font, avail)
     win.canvas.create_text(
         ox + 26 * s, cy, text=shown, font=win._bold_font, fill=_headline_text_fill(c, info), anchor="w",
     )
@@ -560,12 +582,15 @@ def update_footer_hover(win: Any) -> None:
                 win.canvas.tag_lower(bg_id, text_id)
         except tk.TclError:
             continue
+    update_token_row_hover(win)
 
 
 def draw_expanded_island(win: Any) -> None:
     s, c = win.scale, win.colors
     win._action_rects.clear()
     win._footer_action_meta = {}
+    win._token_row_meta = {}
+    win._token_row_hover_photos = []
     win._hover_pill_photo = None
     groups = group_agent_sessions(win._last_snapshot, include_idle=win._show_idle)
     if not groups:
@@ -589,7 +614,9 @@ def draw_expanded_island(win: Any) -> None:
 
     ry = float(header_h + top_gap)
     overflow_y = ry + sum(row_heights)
-    footer_y = overflow_y + overflow_h
+    token_y = overflow_y + overflow_h
+    token_h = expanded_token_section_height(win)
+    footer_y = token_y + token_h
     card_w = max(40, round(target_w - 2 * pad_x))
     for (kind, grp, session, has_next), rh in zip(rows, row_heights):
         if ry + rh > h - 4:
@@ -609,6 +636,8 @@ def draw_expanded_island(win: Any) -> None:
             ox + pad_x + 2 * s, overflow_y + overflow_h / 2, text=f"另有 {overflow} 个会话未展开",
             font=win._badge_font, fill=c["muted"], anchor="w",
         )
+    if token_h > 0 and token_y + token_h <= h:
+        draw_expanded_token_section(win, ox, target_w, pad_x, token_y, surface)
     if footer_y + footer_h <= h:
         _draw_expanded_footer(win, ox, target_w, pad_x, footer_y, footer_h, h, surface)
     win._ensure_positioned(w, h, radius)

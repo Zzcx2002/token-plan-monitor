@@ -4,9 +4,33 @@ from __future__ import annotations
 import gc
 import logging
 import tkinter as tk
+from datetime import datetime
 from typing import Any
 
+from ..metered.token_stats import build_token_island_summary
+
 logger = logging.getLogger(__name__)
+
+MAIN_VIEW_MINIMUMS: dict[str, tuple[int, int]] = {
+    "overview": (360, 340),
+    "tokens": (520, 440),
+    "history": (480, 420),
+    "settings": (600, 340),
+}
+
+
+def main_view_titles(app: Any) -> dict[str, str]:
+    history_title = (
+        "按量用量历史"
+        if getattr(app, "view_mode", "plan") == "metered"
+        else f"{app._state.provider_label} · 用量历史"
+    )
+    return {
+        "overview": "订阅用量",
+        "tokens": "Token 用量统计",
+        "history": history_title,
+        "settings": "设置",
+    }
 
 
 def open_settings_dialog(
@@ -100,6 +124,118 @@ def open_history_window(app: Any, history_cls: type[Any], *, activate: bool = Tr
         window.open(app._state)
 
 
+def open_token_stats_view(
+    app: Any,
+    view_cls: type[Any],
+    *,
+    activate: bool = True,
+    model_filter: str | None = None,
+) -> None:
+    popup = getattr(app, "popup", None)
+    embedded_host = (
+        popup is not None
+        and getattr(app, "_tokens_frame", None) is not None
+        and popup.winfo_exists()
+    )
+    if not embedded_host:
+        return
+    view = getattr(app, "token_stats_view", None)
+    if view is not None and view.winfo_exists():
+        if model_filter is not None:
+            view.focus_model(model_filter, toggle=False)
+        else:
+            view.update_state(app._metered_state)
+        app._show_main_view(
+            "tokens",
+            show_window=(activate or not popup.winfo_viewable()),
+            activate=activate,
+        )
+        return
+    view = view_cls(app)
+    app.token_stats_view = view
+    app._fit_popup()
+    view.open(
+        app._metered_state,
+        container=app._tokens_frame,
+        host_window=app.popup,
+        defer_render=True,
+        model_filter=model_filter,
+    )
+    app._show_main_view(
+        "tokens",
+        show_window=(activate or not popup.winfo_viewable()),
+        activate=activate,
+        before_flush=lambda: view.update_state(app._metered_state),
+    )
+
+
+def sync_token_views(app: Any, *, now: datetime | None = None, tick: bool = False) -> None:
+    """Push latest metered state or 1s clock ticks to TokenStatsView and Agent Island."""
+    view = getattr(app, "token_stats_view", None)
+    if view is not None and view.winfo_exists() and getattr(app, "_active_view", None) == "tokens":
+        if not tick:
+            view.update_state(app._metered_state, now=now)
+        else:
+            popup = getattr(app, "popup", None)
+            popup_visible = False
+            if popup is not None:
+                try:
+                    popup_visible = bool(popup.winfo_exists() and popup.winfo_viewable())
+                except tk.TclError:
+                    popup_visible = False
+            if popup_visible and view.needs_clock_tick(now):
+                view.tick_clock(now)
+    island = getattr(app, "agent_island", None)
+    if island is not None and hasattr(island, "update_token_summary"):
+        if tick:
+            if not getattr(island, "_visible", False):
+                return
+            if hasattr(island, "needs_token_clock_tick") and not island.needs_token_clock_tick(now):
+                return
+        sess_at = getattr(getattr(app, "runtime", None), "session_started_at", None)
+        island.update_token_summary(
+            build_token_island_summary(app._metered_state, now=now, session_started_at=sess_at)
+        )
+
+
+def dispatch_ui_command(app: Any, command: str, payload: Any) -> None:
+    """Dispatch a single queued UI command from MonitorUI._process_events."""
+    if command == "show":
+        app.show_popup()
+    elif command == "tray_menu":
+        app.tray_ctrl._show_tray_menu(payload)
+    elif command == "metered_details":
+        app.open_metered_details()
+    elif command == "history":
+        app.open_history()
+    elif command == "token_stats":
+        app.open_token_stats(model_filter=payload)
+    elif command == "refresh":
+        app._request_refresh()
+    elif command == "quota-action":
+        app._quota_action()
+    elif command == "metered_settings":
+        app.open_settings("metered")
+    elif command == "settings":
+        app.open_settings()
+    elif command == "toggle_widget" and app.desktop_widget is not None:
+        app.desktop_widget.set_visible(not app.desktop_widget.visible)
+    elif command == "toggle_topmost" and app.desktop_widget is not None:
+        app.desktop_widget.toggle_topmost()
+    elif command == "toggle_agent_island":
+        app._toggle_agent_island()
+    elif command == "display_change":
+        app._reclamp_visible_windows()
+    elif command == "notify":
+        if app.icon is not None and getattr(app, "_tray_ready", True):
+            app._flush_pending_alerts()
+    elif command == "tray_ready":
+        if app.icon is not None and not app._closing:
+            app._tray_ready = True
+            app._update_tray_icon()
+            app._flush_pending_alerts()
+
+
 def shutdown_monitor_ui(app: Any) -> None:
     if app._closing:
         return
@@ -147,6 +283,9 @@ def shutdown_monitor_ui(app: Any) -> None:
         app._settings_dialog.close(commit=False, return_to_overview=False)
     if app.history is not None:
         app.history.close(return_to_overview=False)
+    if getattr(app, "token_stats_view", None) is not None:
+        app.token_stats_view.close(return_to_overview=False)
+        app.token_stats_view = None
     if app.desktop_widget is not None:
         app.desktop_widget.close()
     if app.agent_island is not None:

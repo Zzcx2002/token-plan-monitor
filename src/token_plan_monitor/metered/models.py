@@ -296,6 +296,7 @@ class MeteredViewState:
     accounts: tuple[MeteredAccountState, ...] = ()
     daily_buckets: tuple[DailyCostBucket, ...] = ()
     events: tuple[MeteredLedgerEvent, ...] = ()
+    official_token_bills: tuple[OfficialDailyBill, ...] = ()
     model_summaries: tuple[ModelCostSummary, ...] = ()
     totals_today: tuple[tuple[str, Decimal], ...] = ()
     totals_month: tuple[tuple[str, Decimal], ...] = ()

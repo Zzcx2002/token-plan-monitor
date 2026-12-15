@@ -286,7 +286,7 @@ class TokenUsageBreakdown:
     @property
     def total_tokens(self) -> int:
         if self.reasoning_included_in_output is True:
-            extra_reasoning = 0
+            extra_reasoning = max(0, self.reasoning_tokens - self.output_tokens)
         elif self.reasoning_included_in_output is False:
             extra_reasoning = self.reasoning_tokens
         else:
@@ -482,7 +482,7 @@ class MeteredProxyConfig:
 class MeteredLogReaderConfig:
     """Passive read-only local agent session log parsing preferences."""
 
-    enabled: bool = False
+    enabled: bool = True
     claude_enabled: bool = True
     codex_enabled: bool = True
     antigravity_enabled: bool = True
@@ -507,15 +507,16 @@ class MeteredLogReaderConfig:
         if not isinstance(value, dict):
             return cls()
         return cls(
-            enabled=value.get("enabled") if type(value.get("enabled")) is bool else False,
-            claude_enabled=value.get("claude_enabled") if type(value.get("claude_enabled")) is bool else True,
-            codex_enabled=value.get("codex_enabled") if type(value.get("codex_enabled")) is bool else True,
-            antigravity_enabled=(
-                value.get("antigravity_enabled")
-                if type(value.get("antigravity_enabled")) is bool
-                else True
-            ),
+            enabled=_bool_field(value, "enabled", True),
+            claude_enabled=_bool_field(value, "claude_enabled", True),
+            codex_enabled=_bool_field(value, "codex_enabled", True),
+            antigravity_enabled=_bool_field(value, "antigravity_enabled", True),
         )
+
+
+def _bool_field(value: dict[str, Any], key: str, default: bool) -> bool:
+    raw = value.get(key)
+    return raw if isinstance(raw, bool) else default
 
 
 @dataclass(frozen=True)
@@ -560,7 +561,7 @@ class FxConversionConfig:
     def from_dict(cls, value: Any) -> FxConversionConfig:
         if not isinstance(value, dict):
             return cls()
-        enabled = value.get("enabled") if type(value.get("enabled")) is bool else False
+        enabled = _bool_field(value, "enabled", False)
         target = normalize_currency(value.get("target_currency"), "CNY")
         raw_rates = value.get("rates")
         pairs: list[tuple[str, Decimal]] = []

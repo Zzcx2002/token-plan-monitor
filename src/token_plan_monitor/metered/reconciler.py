@@ -646,11 +646,14 @@ def build_view_state(
         month_prefix_by_account=month_prefix_by_account,
     )
 
+    official_token_bills = tuple(b for b in bill_list if b.usage.total_tokens > 0)
+
     return MeteredViewState(
         revision=revision,
         accounts=adjusted_accounts,
         daily_buckets=tuple(all_buckets),
         events=deduped,
+        official_token_bills=official_token_bills,
         model_summaries=model_summaries,
         totals_today=totals_today,
         totals_month=totals_month,

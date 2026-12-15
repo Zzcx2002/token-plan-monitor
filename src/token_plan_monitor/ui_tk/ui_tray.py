@@ -32,7 +32,12 @@ from ..metered.presentation import metered_alert_notification, metered_menu_line
 from .card_hover import build_menu_summary_header
 from .controller_base import UiController
 from .popup_menu import FloatingMenu, MenuAction, MenuEntry, MenuSeparator
-from .popup_plans import build_metered_card_menu_items, build_plan_menu_items, primary_quota_menu_action, wrap_multi_state
+from .popup_plans import (
+    build_metered_card_menu_items,
+    build_plan_menu_items,
+    primary_quota_menu_action,
+    wrap_multi_state,
+)
 
 logger = logging.getLogger(__name__)
 _WM_RBUTTONUP = 0x0205
@@ -175,6 +180,7 @@ class TrayController(UiController):
             MenuAction("打开详细用量", self._ui.show_popup, icon="details", primary=True),
             MenuAction("按量监控", self._ui.open_metered_details, icon="metered"),
             MenuAction("用量历史", self._ui.open_history, icon="history"),
+            MenuAction("Token 统计", getattr(self._ui, "open_token_stats", lambda: None), icon="metered"),
             MenuAction(
                 action_label,
                 self._ui._quota_action,

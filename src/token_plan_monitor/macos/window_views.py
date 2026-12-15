@@ -11,6 +11,7 @@ from objc import super
 
 from ..core.export import build_redacted_diagnostics
 from ..core.paths import data_directory, log_directory
+from ..metered.log_reader import LOCAL_LOG_ACCOUNT_IDS
 from .controls import CardRefreshButton, FlippedView, _rect
 from .layout import resize_card_frame
 
@@ -85,16 +86,27 @@ def persist_window_geometry(storage, window, mapping: tuple[tuple[str, object], 
 
 def cleanup_macos_windows_and_observers(ui) -> None:
     """Remove notification observers, clear delegates/owner cycles, and hide windows."""
+    if hasattr(ui, "stop_token_stats_animations"):
+        ui.stop_token_stats_animations()
+    ts_ctrl = getattr(ui, "token_stats_ctrl", None)
+    if ts_ctrl is not None:
+        copy_btn = getattr(ts_ctrl, "_copy_btn", None)
+        if copy_btn is not None and getattr(copy_btn, "_timer", None) is not None:
+            copy_btn._timer.invalidate()
+            copy_btn._timer = None
+        target = getattr(ts_ctrl, "_target", None)
+        if target is not None and hasattr(target, "_ctrl"):
+            target._ctrl = None
     F.NSNotificationCenter.defaultCenter().removeObserver_(ui.actions)
     A.NSWorkspace.sharedWorkspace().notificationCenter().removeObserver_(ui.actions)
     A.NSDistributedNotificationCenter.defaultCenter().removeObserver_(ui.actions)
-    for window in (ui.details, ui.settings, ui.card, ui.history, ui.agent_island):
+    for window in (ui.details, ui.settings, ui.card, ui.history, ui.agent_island, getattr(ui, "token_stats_window", None)):
         if window:
             window.setDelegate_(None)
             window.orderOut_(None)
     for obj in (
         ui.actions, ui.card, getattr(ui, "card_view", None),
-        ui.details, ui.history, getattr(ui, "island_view", None),
+        ui.details, ui.history, getattr(ui, "island_view", None), getattr(ui, "token_stats_window", None),
     ):
         if obj is not None and hasattr(obj, "owner"):
             obj.owner = None
@@ -183,6 +195,7 @@ def build_macos_main_menu(ui) -> None:
         )),
         ("视图", (
             ("立即刷新", "menuAction:", "r", "refresh"),
+            ("Token 统计", "menuAction:", "t", "token-stats"),
             None,
             ("切换到套餐视图", "menuAction:", "1", "show-history-plan"),
             ("切换到按量视图", "menuAction:", "2", "show-history-metered"),
@@ -379,8 +392,9 @@ class CardView(FlippedView):
         elif getattr(self, "owner", None) is not None:
             point = self.convertPoint_fromView_(event.locationInWindow(), None)
             if F.NSPointInRect(point, self.bounds()):
-                has_metered = bool(
-                    getattr(self.owner, "metered_state", None) and self.owner.metered_state.accounts
+                has_metered = any(
+                    getattr(getattr(a, "config", None), "account_id", None) not in LOCAL_LOG_ACCOUNT_IDS
+                    for a in (getattr(getattr(self.owner, "metered_state", None), "accounts", ()) or ())
                 )
                 if (
                     getattr(self.owner, "view_mode", "plan") != "metered"
