@@ -147,7 +147,7 @@ def probe_bundle(app: Path) -> None:
     """Verify frozen bundle hook CLI execution and core imports in an isolated HOME."""
     bundle_exe = app / "Contents/MacOS/TokenPlanMonitor"
     with tempfile.TemporaryDirectory(prefix="tpm-mac-probe-") as tmp:
-        probe_env = dict(os.environ, HOME=tmp, PYTHONNOUSERSITE="1")
+        probe_env = dict(os.environ, HOME=tmp, PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1")
         probe_env.pop("TOKEN_PLAN_MONITOR_DATA_DIR", None)
         proc = subprocess.run(
             [str(bundle_exe), "agent-hook", "--agent", "antigravity"],
@@ -186,7 +186,7 @@ def probe_bundle(app: Path) -> None:
                 "assert importlib.util.find_spec('tests') is None"
             )
             import_check = subprocess.run(
-                [str(bundle_python), "-I", "-c", import_code],
+                [str(bundle_python), "-I", "-B", "-c", import_code],
                 text=True,
                 capture_output=True,
                 env=probe_env,
@@ -350,8 +350,8 @@ def main():
     prune_platform_licenses(APP)
     verify_resources(APP)
     run("codesign", "--force", "--deep", "--sign", "-", APP)
-    run("codesign", "--verify", "--deep", "--strict", APP)
     probe_bundle(APP)
+    run("codesign", "--verify", "--deep", "--strict", APP)
     stage = ROOT / "dist/dmg-stage"
     stage.mkdir()
     shutil.copytree(APP, stage / APP.name, symlinks=True)
