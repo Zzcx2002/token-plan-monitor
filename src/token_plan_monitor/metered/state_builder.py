@@ -342,8 +342,14 @@ def poll_account_client(
     clock: Callable[[], datetime],
     start_d: date,
     billing_today: date,
+    error_details: dict[str, Any] | None = None,
 ) -> tuple[MeteredBalance | None, list[OfficialDailyBill] | None, bool, str | None, str | None]:
-    """Fetch balance and daily bills in isolated try/except blocks so bill failure preserves balance."""
+    """Fetch balance and daily bills in isolated try/except blocks so bill failure preserves balance.
+
+    ``error_details`` is an optional out-sink: when the recorded error came from
+    a ``QueryError``, ``"retry_after"`` receives its provider-supplied hint so
+    the caller can honour it without changing this function's return arity.
+    """
     balance: MeteredBalance | None = None
     bills: list[OfficialDailyBill] | None = None
     truncated = False
@@ -362,6 +368,8 @@ def poll_account_client(
                 balance = client.fetch_balance()
             except QueryError as exc:
                 err_msg, err_cat = exc.message, exc.category
+                if error_details is not None:
+                    error_details["retry_after"] = exc.retry_after
             except Exception as exc:
                 logger.exception("Unexpected error fetching balance for %s", acct.account_id)
                 err_msg, err_cat = str(exc) or "未知错误", "provider"
@@ -373,6 +381,8 @@ def poll_account_client(
             except QueryError as exc:
                 if err_msg is None:
                     err_msg, err_cat = exc.message, exc.category
+                    if error_details is not None:
+                        error_details["retry_after"] = exc.retry_after
             except Exception as exc:
                 logger.exception("Unexpected error fetching bills for %s", acct.account_id)
                 if err_msg is None:

@@ -65,9 +65,10 @@ class QueryError(Exception):
 
     category = "query"
 
-    def __init__(self, message: str):
+    def __init__(self, message: str, *, retry_after: float | None = None):
         super().__init__(message)
         self.message = message
+        self.retry_after = retry_after
 
 
 class ConfigurationError(QueryError):
@@ -84,10 +85,6 @@ class NetworkError(QueryError):
 
 class TransientProviderError(QueryError):
     category = "transient_provider"
-
-    def __init__(self, message: str, *, retry_after: float | None = None):
-        super().__init__(message)
-        self.retry_after = retry_after
 
 
 class ProviderError(QueryError):

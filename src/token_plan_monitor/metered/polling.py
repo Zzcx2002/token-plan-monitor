@@ -4,6 +4,10 @@ Pure code-motion split from ``monitor.py`` (kept under the 700-line cap); the
 functions take the monitor instance duck-typed as ``mon`` and are bound back
 as thin methods on ``MeteredMonitor``. No import edge back to ``monitor`` —
 the architecture cycle guard counts TYPE_CHECKING imports too.
+
+Transient provider failures back off exponentially and may now be retried
+*slower* than the account's normal refresh cadence (up to a one-hour cap), so
+a persistently failing account stops being hammered at the healthy rate.
 """
 from __future__ import annotations
 
@@ -29,6 +33,24 @@ from .storage import event_rank
 logger = logging.getLogger(__name__)
 
 TRANSIENT_ERROR_CATEGORIES = frozenset(("network", "rate_limit", "provider", "transient_provider"))
+
+
+def transient_poll_delay(
+    refresh_seconds: float, failures: int, retry_after: float | None
+) -> float:
+    """Delay until the next poll after ``failures`` consecutive transient failures.
+
+    The exponential component is capped at one hour, which deliberately lets it
+    exceed the normal refresh cadence: retrying a struggling account as fast as a
+    healthy one is what kept it throttled. A provider Retry-After hint outranks
+    even that one-hour cap (an explicit 7200s hint is honoured in full) because
+    ignoring the server's own instruction only earns more throttling.
+    """
+    # Once the cap is reached the exponent clamp is behaviourally identical
+    # (15 * 2^8 = 3840 >= 3600) and keeps huge failure counts from overflowing.
+    backoff_s = min(15.0 * (2.0 ** min(failures - 1, 8)), 3600.0)
+    retry_after_s = max(0.0, float(retry_after)) if retry_after is not None else 0.0
+    return max(float(refresh_seconds), backoff_s, retry_after_s)
 
 
 def next_wait_timeout(mon: Any) -> float:
@@ -102,6 +124,7 @@ def poll_one_account(mon: Any, acct: MeteredAccountConfig) -> None:
     truncated = False
     err_msg: str | None = None
     err_cat: str | None = None
+    error_details: dict[str, Any] = {}
 
     try:
         try:
@@ -119,9 +142,11 @@ def poll_one_account(mon: Any, acct: MeteredAccountConfig) -> None:
                 clock=mon.clock,
                 start_d=start_d,
                 billing_today=billing_today,
+                error_details=error_details,
             )
         except QueryError as exc:
             err_msg, err_cat = exc.message, exc.category
+            error_details["retry_after"] = exc.retry_after
         except Exception as exc:
             logger.exception("Unexpected error preparing metered client %s", acct.account_id)
             err_msg, err_cat = str(exc) or "未知错误", "provider"
@@ -137,7 +162,11 @@ def poll_one_account(mon: Any, acct: MeteredAccountConfig) -> None:
                 if err_cat in TRANSIENT_ERROR_CATEGORIES:
                     failures = mon._consecutive_errors.get(acct.account_id, 0) + 1
                     mon._consecutive_errors[acct.account_id] = failures
-                    delay_s = float(min(acct.refresh_minutes * 60, 15 * (2 ** min(failures - 1, 5))))
+                    delay_s = transient_poll_delay(
+                        acct.refresh_minutes * 60,
+                        failures,
+                        error_details.get("retry_after"),
+                    )
                 else:
                     mon._consecutive_errors.pop(acct.account_id, None)
                     delay_s = float(acct.refresh_minutes * 60)
