@@ -1,0 +1,234 @@
+"""Account polling and local-log polling workers for ``MeteredMonitor``.
+
+Pure code-motion split from ``monitor.py`` (kept under the 700-line cap); the
+functions take the monitor instance duck-typed as ``mon`` and are bound back
+as thin methods on ``MeteredMonitor``. No import edge back to ``monitor`` —
+the architecture cycle guard counts TYPE_CHECKING imports too.
+"""
+from __future__ import annotations
+
+import logging
+import time
+from datetime import date, timedelta
+from typing import Any
+
+from ..core.models import ConfigurationError, QueryError
+from .models import (
+    METERED_RETENTION_DAYS,
+    MeteredAccountConfig,
+    MeteredBalance,
+    MeteredLedgerEvent,
+    OfficialDailyBill,
+)
+from .providers import get_metered_provider
+from .reconciler import CN_BILLING_PROVIDERS, CN_BILLING_TZ
+from .state_builder import merge_official_bills as _merge_official_bills
+from .state_builder import poll_account_client
+from .storage import event_rank
+
+logger = logging.getLogger(__name__)
+
+TRANSIENT_ERROR_CATEGORIES = frozenset(("network", "rate_limit", "provider", "transient_provider"))
+
+
+def next_wait_timeout(mon: Any) -> float:
+    with mon._lock:
+        now_mono = time.monotonic()
+        candidates: list[float] = []
+        if mon._pending_accounts:
+            return 0.0
+        if mon._dirty_reconcile and mon._dirty_deadline is not None:
+            candidates.append(max(0.0, mon._dirty_deadline - now_mono))
+        if mon._prefs.log_reader.enabled:
+            candidates.append(max(0.0, mon._next_log_poll - now_mono))
+        for acct in mon._prefs.accounts:
+            if acct.enabled:
+                candidates.append(max(0.0, mon._next_poll.get(acct.account_id, now_mono + 60.0) - now_mono))
+        return min(candidates) if candidates else 5.0
+
+
+def poll_due_accounts(mon: Any) -> None:
+    with mon._lock:
+        now_mono = time.monotonic()
+        due_ids = set(mon._pending_accounts)
+        for acct in mon._prefs.accounts:
+            if acct.enabled and now_mono >= mon._next_poll.get(acct.account_id, 0.0):
+                due_ids.add(acct.account_id)
+        mon._pending_accounts.clear()
+        accounts_to_poll = [a for a in mon._prefs.accounts if a.enabled and a.account_id in due_ids]
+
+    if not accounts_to_poll:
+        return
+
+    for acct in accounts_to_poll:
+        if mon._stop.is_set():
+            return
+        poll_one_account(mon, acct)
+
+
+def poll_one_account(mon: Any, acct: MeteredAccountConfig) -> None:
+    spec = get_metered_provider(acct.provider)
+    now_dt = mon.clock()
+    billing_tz = CN_BILLING_TZ if acct.provider in CN_BILLING_PROVIDERS else None
+    billing_today = (now_dt.astimezone(billing_tz) if billing_tz else now_dt.astimezone()).date()
+    month_start = date(billing_today.year, billing_today.month, 1)
+    with mon._lock:
+        is_manual_full = acct.account_id in mon._full_bill_refresh_accounts
+        mon._full_bill_refresh_accounts.discard(acct.account_id)
+        has_cached_bills = bool(mon._bills.get(acct.account_id))
+        last_sync_dt = mon._last_sync.get(acct.account_id)
+        existing_dates = {b.date for b in mon._bills.get(acct.account_id, ())}
+    if is_manual_full or last_sync_dt is None or not has_cached_bills:
+        start_d = month_start
+        if billing_today.day <= 3:
+            yesterday_str = (billing_today - timedelta(days=1)).isoformat()
+            prev_month_end_str = (month_start - timedelta(days=1)).isoformat()
+            if yesterday_str not in existing_dates or prev_month_end_str not in existing_dates:
+                start_d = billing_today - timedelta(days=7)
+    else:
+        last_sync_date = (
+            last_sync_dt.astimezone(billing_tz) if billing_tz else last_sync_dt.astimezone()
+        ).date()
+        start_d = max(
+            month_start,
+            min(billing_today - timedelta(days=2), last_sync_date - timedelta(days=1)),
+        )
+
+    with mon._lock:
+        mon._refreshing_accounts.add(acct.account_id)
+
+    balance: MeteredBalance | None = None
+    bills: list[OfficialDailyBill] | None = None
+    truncated = False
+    err_msg: str | None = None
+    err_cat: str | None = None
+
+    try:
+        try:
+            api_key, creds = mon._resolve_secrets(acct)
+            if spec.auth_kind == "ak_sk" and creds is None:
+                raise ConfigurationError("AK/SK 未配置")
+            if spec.auth_kind == "api_key" and not api_key:
+                raise ConfigurationError("API Key 未配置")
+            balance, bills, truncated, err_msg, err_cat = poll_account_client(
+                acct=acct,
+                spec=spec,
+                api_key=api_key,
+                creds=creds,
+                client_factory=mon.client_factory,
+                clock=mon.clock,
+                start_d=start_d,
+                billing_today=billing_today,
+            )
+        except QueryError as exc:
+            err_msg, err_cat = exc.message, exc.category
+        except Exception as exc:
+            logger.exception("Unexpected error preparing metered client %s", acct.account_id)
+            err_msg, err_cat = str(exc) or "未知错误", "provider"
+
+        cutoff_d = billing_today - timedelta(days=METERED_RETENTION_DAYS)
+        with mon._lock:
+            if err_msg is None:
+                mon._consecutive_errors.pop(acct.account_id, None)
+                delay_s = float(acct.refresh_minutes * 60)
+                mon._errors.pop(acct.account_id, None)
+                mon._last_sync[acct.account_id] = now_dt
+            else:
+                if err_cat in TRANSIENT_ERROR_CATEGORIES:
+                    failures = mon._consecutive_errors.get(acct.account_id, 0) + 1
+                    mon._consecutive_errors[acct.account_id] = failures
+                    delay_s = float(min(acct.refresh_minutes * 60, 15 * (2 ** min(failures - 1, 5))))
+                else:
+                    mon._consecutive_errors.pop(acct.account_id, None)
+                    delay_s = float(acct.refresh_minutes * 60)
+                mon._errors[acct.account_id] = (err_msg, err_cat)
+            mon._next_poll[acct.account_id] = time.monotonic() + delay_s
+
+            if balance is not None:
+                mon._balances[acct.account_id] = balance
+            if bills is not None:
+                mon._bills[acct.account_id] = _merge_official_bills(
+                    mon._bills.get(acct.account_id, ()),
+                    bills,
+                    start_d,
+                    billing_today,
+                    cutoff_d,
+                )
+                mon._bills_truncated[acct.account_id] = truncated
+            saved_bills = (
+                mon._bills.get(acct.account_id, [])
+                if (balance is not None or bills is not None)
+                else None
+            )
+            saved_bal = mon._balances.get(acct.account_id)
+            mon._mutation_gen += 1
+
+        if saved_bills is not None:
+            try:
+                mon.storage.save_official_bills(acct.account_id, saved_bills, balance=saved_bal)
+            except Exception:
+                logger.exception("Failed saving official bills cache for %s", acct.account_id)
+    finally:
+        with mon._lock:
+            mon._refreshing_accounts.discard(acct.account_id)
+
+    alerts = mon._rebuild_state(evaluate_alerts=True)
+    mon._publish()
+    mon._emit_alerts(alerts)
+
+
+def poll_local_logs(mon: Any) -> None:
+    with mon._lock:
+        cfg = mon._prefs.log_reader
+        if not cfg.enabled or time.monotonic() < mon._next_log_poll:
+            return
+        mon._next_log_poll = time.monotonic() + mon.LOG_POLL_SECONDS
+
+    cursor_snap = mon._log_reader.snapshot_cursors()
+    try:
+        new_events = mon._log_reader.poll(cfg, commit=False)
+    except TypeError as exc:
+        if "commit" not in str(exc):
+            raise
+        new_events = mon._log_reader.poll(cfg)
+    if not new_events:
+        mon._log_reader.commit_cursors()
+        return
+
+    deduped_batch: dict[str, MeteredLedgerEvent] = {}
+    for ev in new_events:
+        prev_ev = deduped_batch.get(ev.event_id)
+        if prev_ev is None or event_rank(ev) > event_rank(prev_ev):
+            deduped_batch[ev.event_id] = ev
+
+    with mon._lock:
+        unseen: list[MeteredLedgerEvent] = []
+        for ev in deduped_batch.values():
+            rank = event_rank(ev)
+            prev_rank = mon._known_ranks.get(ev.event_id)
+            if prev_rank is None or rank > prev_rank:
+                unseen.append(ev)
+    if not unseen:
+        mon._log_reader.commit_cursors()
+        return
+    try:
+        mon.storage.append_metered_events_batch(unseen)
+    except Exception:
+        logger.exception("Failed persisting log-reader events batch")
+        mon._log_reader.restore_cursors(cursor_snap)
+        return
+    mon._log_reader.commit_cursors()
+    with mon._lock:
+        for ev in unseen:
+            rank = event_rank(ev)
+            prev_rank = mon._known_ranks.get(ev.event_id)
+            if prev_rank is None or rank > prev_rank:
+                mon._known_ranks[ev.event_id] = rank
+                if ev.event_id in mon._known_event_ids:
+                    mon._has_rank_upgrade = True
+                mon._pending_events.append(ev)
+                mon._known_event_ids.add(ev.event_id)
+        mon._mutation_gen += 1
+    alerts = mon._rebuild_state(evaluate_alerts=True)
+    mon._publish()
+    mon._emit_alerts(alerts)

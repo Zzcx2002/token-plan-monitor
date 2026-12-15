@@ -9,7 +9,7 @@ import pytest
 
 from token_plan_monitor.core.models import CacheError, Credentials
 from token_plan_monitor.core.storage import Storage
-from token_plan_monitor.metered import monitor as monitor_mod
+from token_plan_monitor.metered import polling as polling_mod
 from token_plan_monitor.metered import reconciler as reconciler_mod
 from token_plan_monitor.metered.alerts import evaluate_metered_alerts
 from token_plan_monitor.metered.clients.bailian_metered import BailianMeteredClient
@@ -43,8 +43,10 @@ from token_plan_monitor.metered.storage import _rollup_metered_events
 
 
 def test_cn_billing_constants_deduplicated():
-    assert monitor_mod.CN_BILLING_TZ is reconciler_mod.CN_BILLING_TZ
-    assert monitor_mod.CN_BILLING_PROVIDERS is reconciler_mod.CN_BILLING_PROVIDERS
+    # polling.py is the consumer after the monitor split; the constants must
+    # still be defined once in reconciler and imported, not re-created.
+    assert polling_mod.CN_BILLING_TZ is reconciler_mod.CN_BILLING_TZ
+    assert polling_mod.CN_BILLING_PROVIDERS is reconciler_mod.CN_BILLING_PROVIDERS
     assert CN_BILLING_TZ.utcoffset(None) == timedelta(hours=8)
     assert METERED_PROVIDER_VOLCENGINE in CN_BILLING_PROVIDERS
 
