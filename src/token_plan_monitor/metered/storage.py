@@ -28,7 +28,9 @@ from .pricing import ModelPriceRule
 
 logger = logging.getLogger(__name__)
 
-KEYRING_SERVICE = "TokenPlanMonitor"
+# Canonical definition lives in core (see core/secrets_keys.py); metered must
+# not be the provider of core-facing constants (D6 dependency direction).
+from ..core.secrets_keys import KEYRING_SERVICE  # noqa: E402
 
 
 class MeteredStorageMixin:
