@@ -251,7 +251,7 @@ def build_metered_chart(
                 seg_h = max(1.0, (count / top_tok) * height)
                 cursor_y = max(0.0, cursor_y - seg_h)
                 segs.append((layer_key, cursor_y, seg_h))
-            tips = (
+            token_tips = (
                 f"{s['label']} · {format_tokens(total)}",
                 f"输入 {format_tokens(u.input_tokens)} · 缓存 {format_tokens(u.cache_read_tokens)}",
                 f"输出 {format_tokens(pure_output)} · 推理 {format_tokens(reasoning)}",
@@ -263,7 +263,7 @@ def build_metered_chart(
                     label=s["label"],
                     segments=tuple(segs),
                     total_tokens=total,
-                    tooltip_lines=tips,
+                    tooltip_lines=token_tips,
                 )
             )
         return MeteredChartGeometry(

@@ -13,7 +13,7 @@ import os
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from ..core.agent_log_common import default_agent_log_roots
 from ..core.agent_log_common import is_unsafe_path as _is_unsafe_path
@@ -346,11 +346,11 @@ class AgentLogWatcher:
 
         if phase == "running":
             active_keys.add(session_key)
-            has_valid_start = (
-                state.started_at is not None
-                and (mtime_utc - timedelta(hours=2)) <= state.started_at <= (mtime_utc + timedelta(seconds=5))
+            state_started = state.started_at
+            has_valid_start = state_started is not None and (
+                (mtime_utc - timedelta(hours=2)) <= state_started <= (mtime_utc + timedelta(seconds=5))
             )
-            candidate_start = state.started_at if has_valid_start else mtime_utc
+            candidate_start = state_started if state_started is not None and has_valid_start else mtime_utc
             if agent_id == "antigravity" and session_id in self._started_at_by_conv:
                 conv_start = self._started_at_by_conv[session_id]
                 if not has_valid_start or conv_start > candidate_start:
@@ -358,15 +358,15 @@ class AgentLogWatcher:
             existing_start = self._started_at.get(session_key)
             if existing_start is None or (has_valid_start and candidate_start > existing_start):
                 self._started_at[session_key] = candidate_start
-            started_at = self._started_at[session_key]
+            started_at: datetime | None = self._started_at[session_key]
             if agent_id == "antigravity":
-                self._started_at_by_conv[session_id] = started_at
+                self._started_at_by_conv[session_id] = cast(datetime, started_at)
         else:
-            started_at = self._started_at.pop(session_key, None)
+            started_at = self._started_at.pop(session_key) if session_key in self._started_at else None
             if agent_id == "antigravity":
-                conv_start = self._started_at_by_conv.pop(session_id, None)
+                conv_start_removed = self._started_at_by_conv.pop(session_id) if session_id in self._started_at_by_conv else None
                 if started_at is None:
-                    started_at = conv_start
+                    started_at = conv_start_removed
 
         return AgentSession(
             agent_id=agent_id,

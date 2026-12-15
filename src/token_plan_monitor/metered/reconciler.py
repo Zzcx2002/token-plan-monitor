@@ -124,14 +124,14 @@ def deduplicate_events(events: Iterable[MeteredLedgerEvent]) -> tuple[MeteredLed
     for ev in surviving_logs:
         usage = ev.usage
         model = ev.model.lower()
-        candidates: list[tuple[datetime, int]] = []
+        tolerant: list[tuple[datetime, int]] = []
         for d_in, d_out, d_read, d_write in _TOLERANCE_STEPS:
             bucket = proxy_buckets.get(
                 (model, usage.input_tokens + d_in, usage.output_tokens + d_out, usage.cache_read_tokens + d_read, usage.cache_write_tokens + d_write)
             )
             if bucket:
-                candidates.extend(bucket)
-        best_idx = _closest_candidate(candidates, ev.timestamp, consumed_proxy) if candidates else None
+                tolerant.extend(bucket)
+        best_idx = _closest_candidate(tolerant, ev.timestamp, consumed_proxy) if tolerant else None
         if best_idx is not None:
             consumed_proxy.add(best_idx)
             continue

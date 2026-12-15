@@ -298,8 +298,10 @@ def _response_error(body: dict[str, Any]) -> tuple[str, str] | None:
         error = body.get("Error")
     if not isinstance(error, dict):
         return None
-    code = error.get("Code") if isinstance(error.get("Code"), str) else ""
-    message = error.get("Message") if isinstance(error.get("Message"), str) else ""
+    raw_code = error.get("Code")
+    code = raw_code if isinstance(raw_code, str) else ""
+    raw_message = error.get("Message")
+    message = raw_message if isinstance(raw_message, str) else ""
     if not code and not message:
         return None
     return code, message

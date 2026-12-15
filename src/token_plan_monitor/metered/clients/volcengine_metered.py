@@ -154,7 +154,8 @@ class VolcengineMeteredClient(BaseHttpMeteredClient):
 
     def fetch_balance(self) -> MeteredBalance:
         body = self._call_billing("QueryBalanceAcct")
-        result = body.get("Result") if isinstance(body.get("Result"), dict) else body
+        raw_result = body.get("Result")
+        result: dict[str, Any] = raw_result if isinstance(raw_result, dict) else body
         currency = normalize_currency(result.get("Currency"), "CNY")
         available = optional_decimal(result.get("AvailableBalance"))
         cash = optional_decimal(result.get("CashBalance"))
@@ -211,7 +212,8 @@ class VolcengineMeteredClient(BaseHttpMeteredClient):
                 if start_date == end_date:
                     req_payload["ExpenseDate"] = start_date.isoformat()
                 body = self._call_billing("ListSplitBillDetail", req_payload)
-                result = body.get("Result") if isinstance(body.get("Result"), dict) else {}
+                raw_result = body.get("Result")
+                result: dict[str, Any] = raw_result if isinstance(raw_result, dict) else {}
                 items = _result_items(result)
                 has_more = _result_has_more(result, offset, len(items), limit)
                 for item in items:

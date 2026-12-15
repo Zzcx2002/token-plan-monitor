@@ -9,7 +9,7 @@ from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ..core.agent_log_common import is_unsafe_path
 from ..core.atomic_io import atomic_write_text, backup_corrupt_json
@@ -32,6 +32,33 @@ KEYRING_SERVICE = "TokenPlanMonitor"
 
 
 class MeteredStorageMixin:
+    # The owning ``Storage`` class (core/storage.py) provides these paths,
+    # secrets backend and shared IO helpers; declaring them here lets mypy
+    # type-check this mixin without importing core.storage (which imports it).
+    metered_path: Path
+    metered_pricing_path: Path
+    metered_dir: Path
+    credential_store_name: str
+    _keyring: Any
+    _metered_append_counts: dict[Path, int]
+    _metered_last_prune_size: dict[Path, int]
+
+    if TYPE_CHECKING:
+        def _lock_for(self, domain: str) -> Any: ...
+
+        def _read_json(
+            self, path: Path, *, strict: bool = False, recover_corrupt: bool = False
+        ) -> dict[str, Any] | None: ...
+
+        def _write_json(
+            self,
+            path: Path,
+            value: dict[str, Any],
+            *,
+            fsync: bool = True,
+            commit: Any = None,
+        ) -> None: ...
+
     def load_metered_preferences(self) -> MeteredPreferences:
         with self._lock_for("metered"):
             try:

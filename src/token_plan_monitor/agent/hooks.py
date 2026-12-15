@@ -105,7 +105,7 @@ def _resolve_ancestor_pid() -> int | None:
         return None
     if proc.returncode != 0:
         return None
-    parent_map: dict[int, tuple[int, str]] = {}
+    parent_map_ps: dict[int, tuple[int, str]] = {}
     for line in proc.stdout.splitlines():
         parts = line.strip().split(None, 2)
         if len(parts) < 3:
@@ -116,13 +116,13 @@ def _resolve_ancestor_pid() -> int | None:
         except ValueError:
             continue
         comm_base = Path(parts[2].strip()).name.lower()
-        parent_map[pid_val] = (ppid_val, comm_base)
+        parent_map_ps[pid_val] = (ppid_val, comm_base)
 
     cur = os.getppid()
     for _ in range(8):
         if cur <= 1:
             return None
-        info = parent_map.get(cur)
+        info = parent_map_ps.get(cur)
         if info is None:
             return None
         ppid_val, comm_base = info

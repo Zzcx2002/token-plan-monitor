@@ -6,7 +6,7 @@ import math
 import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 from .plan_profiles import (
     OVERVIEW_MODES as OVERVIEW_MODES,
@@ -572,7 +572,9 @@ class UsageSnapshot:
         return cls(
             plan_type=value["plan_type"],
             plan_name=value.get("plan_name"),
-            queried_at=datetime_from_iso(value["queried_at"]),
+            # A missing timestamp is rejected by ``__post_init__``; the None
+            # branch of datetime_from_iso exists only for optional fields.
+            queried_at=cast(datetime, datetime_from_iso(value["queried_at"])),
             windows=tuple(QuotaWindow.from_dict(item) for item in windows),
         )
 

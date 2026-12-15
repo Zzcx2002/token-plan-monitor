@@ -79,7 +79,7 @@ class MeteredMonitor:
         self._balances: dict[str, MeteredBalance | None] = {}
         self._bills: dict[str, list[OfficialDailyBill]] = {}
         self._bills_truncated: dict[str, bool] = {}
-        self._events: tuple[MeteredLedgerEvent, ...] = ()
+        self._events: Sequence[MeteredLedgerEvent] = ()
         self._pending_events: list[MeteredLedgerEvent] = []
         self._has_rank_upgrade = False
         self._known_event_ids: set[str] = set()

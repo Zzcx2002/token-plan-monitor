@@ -16,6 +16,7 @@ import json
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from typing import cast
 
 from .models import (
     PLAN_TYPES,
@@ -132,7 +133,9 @@ def parse_line(line: str) -> HistoryEntry | None:
         if not isinstance(windows_raw, dict) or not windows_raw:
             return None
         return HistoryEntry(
-            queried_at=datetime_from_iso(value["t"]),
+            # A missing ``t`` is rejected by ``HistoryEntry.__post_init__``;
+            # datetime_from_iso's None branch is only for optional fields.
+            queried_at=cast(datetime, datetime_from_iso(value["t"])),
             account=value["account"],
             plan_type=value["plan_type"],
             windows=tuple(QuotaWindow.from_dict(item) for item in windows_raw.values()),

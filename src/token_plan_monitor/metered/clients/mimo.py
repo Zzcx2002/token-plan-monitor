@@ -77,7 +77,13 @@ class XiaomiMiMoClient(BaseHttpMeteredClient):
         raw_is_available = raw.get("is_available")
 
         if raw.get("balance_infos") is not None or (data_obj is not None and data_obj.get("balance_infos") is not None):
-            infos = raw.get("balance_infos") if raw.get("balance_infos") is not None else data_obj.get("balance_infos")
+            raw_infos = raw.get("balance_infos")
+            if raw_infos is not None:
+                infos = raw_infos
+            elif data_obj is not None:
+                infos = data_obj.get("balance_infos")
+            else:
+                infos = None
             if not isinstance(infos, list) or not infos:
                 raise ParseError("小米 MiMo 余额响应缺少 balance_infos")
             chosen = next(
@@ -334,7 +340,8 @@ def _parse_mimo_daily_rows(body: dict[str, Any], account_id: str) -> list[Offici
 
 
 def _mimo_next_page(body: dict[str, Any], current_page: int) -> tuple[str, bool]:
-    container = body.get("data") if isinstance(body.get("data"), dict) else body
+    raw_container = body.get("data")
+    container: dict[str, Any] = raw_container if isinstance(raw_container, dict) else body
     if container.get("has_more") is False:
         return "", False
     next_cursor = str(container.get("next_cursor") or "").strip()

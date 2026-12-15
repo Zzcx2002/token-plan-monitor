@@ -197,23 +197,26 @@ def pinned_dns_target(host: str, ips: list[str]) -> Iterator[None]:
 class _PinnedConnectionMixin:
     """Mixin that connects to pre-validated IPs while preserving TLS SNI & Host."""
 
+    # Set by urllib3 on the connection; used to override SNI during connects.
+    _dns_host: str
+
     def _new_conn(self) -> socket.socket:
         pinned_ips = _get_pinned_ips(self.host)  # type: ignore[attr-defined]
         if not pinned_ips:
             pinned_ips = validate_resolved_host(self.host, respect_env_proxy=False)  # type: ignore[attr-defined]
         if not pinned_ips:
             raise OSError(f"Refusing unvalidated connection to {self.host}: no validated IP addresses")  # type: ignore[attr-defined]
-        orig_dns_host = self._dns_host  # type: ignore[attr-defined]
+        orig_dns_host = self._dns_host
         last_exc: OSError | None = None
         try:
             for ip in pinned_ips:
-                self._dns_host = ip  # type: ignore[attr-defined]
+                self._dns_host = ip
                 try:
                     return super()._new_conn()  # type: ignore[misc]
                 except OSError as exc:
                     last_exc = exc
         finally:
-            self._dns_host = orig_dns_host  # type: ignore[attr-defined]
+            self._dns_host = orig_dns_host
         assert last_exc is not None
         raise last_exc
 

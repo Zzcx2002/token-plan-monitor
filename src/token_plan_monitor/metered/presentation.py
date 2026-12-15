@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import Decimal
+from typing import cast
 
 from .alerts import MeteredAlertEvent
 from .card_presentation import (
@@ -271,7 +272,9 @@ def select_proxy_banner_account(
 ) -> MeteredAccountState | MeteredAccountConfig | None:
     """Return the first enabled proxy-capable account excluding local-log synthetic accounts."""
     for item in accounts:
-        cfg = getattr(item, "config", item)
+        # ``getattr(item, "config", item)`` is the account config whether a
+        # state wrapper or the config itself was passed.
+        cfg = cast(MeteredAccountConfig, getattr(item, "config", item))
         if not getattr(cfg, "enabled", True):
             continue
         if cfg.account_id in LOCAL_LOG_ACCOUNT_IDS:
@@ -289,7 +292,7 @@ def select_primary_proxy_account(
     match = select_proxy_banner_account(accounts)
     if match is None:
         return None
-    return getattr(match, "config", match)
+    return cast(MeteredAccountConfig | None, getattr(match, "config", match))
 
 
 def build_metered_proxy_url(

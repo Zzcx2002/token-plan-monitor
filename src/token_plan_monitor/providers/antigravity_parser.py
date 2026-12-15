@@ -113,14 +113,18 @@ def extract_antigravity_plan_name(payload: dict[str, Any]) -> str | None:
     """Return a non-generic Antigravity tier/plan name from ``GetUserStatus``/summary payload."""
     if not isinstance(payload, dict):
         return None
-    root = payload.get("userStatus") if isinstance(payload.get("userStatus"), dict) else payload
-    plan_status = root.get("planStatus") if isinstance(root.get("planStatus"), dict) else None
-    plan_info = (
-        plan_status.get("planInfo")
-        if isinstance(plan_status, dict) and isinstance(plan_status.get("planInfo"), dict)
-        else (root.get("planInfo") if isinstance(root.get("planInfo"), dict) else None)
-    )
-    user_tier = root.get("userTier") if isinstance(root.get("userTier"), dict) else None
+    raw_user_status = payload.get("userStatus")
+    root: dict[str, Any] = raw_user_status if isinstance(raw_user_status, dict) else payload
+    raw_plan_status = root.get("planStatus")
+    plan_status: dict[str, Any] | None = raw_plan_status if isinstance(raw_plan_status, dict) else None
+    raw_plan_info = plan_status.get("planInfo") if plan_status is not None else None
+    if not isinstance(raw_plan_info, dict):
+        raw_root_plan_info = root.get("planInfo")
+        plan_info: dict[str, Any] | None = raw_root_plan_info if isinstance(raw_root_plan_info, dict) else None
+    else:
+        plan_info = raw_plan_info
+    raw_user_tier = root.get("userTier")
+    user_tier: dict[str, Any] | None = raw_user_tier if isinstance(raw_user_tier, dict) else None
     name = _extract_plan_name(plan_info, user_tier)
     if not name or name.casefold() == "antigravity":
         return None
@@ -255,7 +259,7 @@ def _pick_tighter(
     current: tuple[float, datetime | None] | None,
     candidate: tuple[float, datetime | None],
 ) -> tuple[float, datetime | None]:
-    return candidate if _is_tighter(candidate, current) else current
+    return candidate if current is None or _is_tighter(candidate, current) else current
 
 
 def _collect_group_buckets(groups: list[Any]) -> dict[str, Any]:
@@ -407,16 +411,22 @@ def parse_antigravity_quota_summary(payload: dict[str, Any], queried_at: datetim
 def parse_antigravity_user_status(payload: dict[str, Any], queried_at: datetime) -> UsageSnapshot | None:
     if not isinstance(payload, dict):
         return None
-    user_status = payload.get("userStatus") if isinstance(payload.get("userStatus"), dict) else payload
+    raw_user_status = payload.get("userStatus")
+    user_status: dict[str, Any] = raw_user_status if isinstance(raw_user_status, dict) else payload
     cascade = user_status.get("cascadeModelConfigData")
     configs = cascade.get("clientModelConfigs") if isinstance(cascade, dict) else []
     if not isinstance(configs, list):
         configs = []
-    plan_status = user_status.get("planStatus") if isinstance(user_status.get("planStatus"), dict) else None
-    plan_info = plan_status.get("planInfo") if isinstance(plan_status, dict) and isinstance(plan_status.get("planInfo"), dict) else None
-    if plan_info is None and isinstance(user_status.get("planInfo"), dict):
-        plan_info = user_status.get("planInfo")
-    user_tier = user_status.get("userTier") if isinstance(user_status.get("userTier"), dict) else None
+    raw_plan_status = user_status.get("planStatus")
+    plan_status: dict[str, Any] | None = raw_plan_status if isinstance(raw_plan_status, dict) else None
+    raw_plan_info = plan_status.get("planInfo") if plan_status is not None else None
+    plan_info: dict[str, Any] | None = raw_plan_info if isinstance(raw_plan_info, dict) else None
+    if plan_info is None:
+        raw_root_plan_info = user_status.get("planInfo")
+        if isinstance(raw_root_plan_info, dict):
+            plan_info = raw_root_plan_info
+    raw_user_tier = user_status.get("userTier")
+    user_tier: dict[str, Any] | None = raw_user_tier if isinstance(raw_user_tier, dict) else None
     return _build_windows_from_payload(
         configs=configs,
         plan_status=plan_status,

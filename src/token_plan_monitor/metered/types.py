@@ -506,15 +506,17 @@ class MeteredLogReaderConfig:
     def from_dict(cls, value: Any) -> MeteredLogReaderConfig:
         if not isinstance(value, dict):
             return cls()
+        raw_enabled = value.get("enabled")
+        raw_claude = value.get("claude_enabled")
+        raw_codex = value.get("codex_enabled")
+        raw_antigravity = value.get("antigravity_enabled")
+        # isinstance(_, bool) is equivalent to ``type(_) is bool`` here: bool
+        # cannot be subclassed, and it lets mypy narrow away non-bool JSON.
         return cls(
-            enabled=value.get("enabled") if type(value.get("enabled")) is bool else False,
-            claude_enabled=value.get("claude_enabled") if type(value.get("claude_enabled")) is bool else True,
-            codex_enabled=value.get("codex_enabled") if type(value.get("codex_enabled")) is bool else True,
-            antigravity_enabled=(
-                value.get("antigravity_enabled")
-                if type(value.get("antigravity_enabled")) is bool
-                else True
-            ),
+            enabled=raw_enabled if isinstance(raw_enabled, bool) else False,
+            claude_enabled=raw_claude if isinstance(raw_claude, bool) else True,
+            codex_enabled=raw_codex if isinstance(raw_codex, bool) else True,
+            antigravity_enabled=raw_antigravity if isinstance(raw_antigravity, bool) else True,
         )
 
 
@@ -560,7 +562,8 @@ class FxConversionConfig:
     def from_dict(cls, value: Any) -> FxConversionConfig:
         if not isinstance(value, dict):
             return cls()
-        enabled = value.get("enabled") if type(value.get("enabled")) is bool else False
+        raw_enabled = value.get("enabled")
+        enabled = raw_enabled if isinstance(raw_enabled, bool) else False
         target = normalize_currency(value.get("target_currency"), "CNY")
         raw_rates = value.get("rates")
         pairs: list[tuple[str, Decimal]] = []

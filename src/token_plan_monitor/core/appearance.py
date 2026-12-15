@@ -1,15 +1,18 @@
 """Application appearance is independent of account and quota configuration."""
 from __future__ import annotations
 
-try:
-    import winreg
-except ModuleNotFoundError:
-    winreg = None
-
 from collections.abc import Mapping
 from dataclasses import dataclass
-from types import MappingProxyType
+from types import MappingProxyType, ModuleType
 from typing import Any
+
+_winreg: ModuleType | None
+try:
+    import winreg as _winreg
+except ModuleNotFoundError:
+    _winreg = None
+
+winreg = _winreg
 
 THEME_MODES = ("light", "dark", "system")
 THEME_LABELS = {"light": "浅色", "dark": "深色", "system": "跟随系统"}

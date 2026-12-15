@@ -356,8 +356,10 @@ def resolve_claude_seed(spec, draft, prefs, live_base_url="", live_model="",
     model, custom = _normalize_model_pair(model, custom, known)
     if not model and not custom:
         model = spec.claude_default_model
-    auto, auto_custom = _normalize_model_pair(*(auto_pair or ("", "")), known)
-    subagent, subagent_custom = _normalize_model_pair(*(subagent_pair or ("", "")), known)
+    auto_model, auto_custom_model = auto_pair or ("", "")
+    auto, auto_custom = _normalize_model_pair(auto_model, auto_custom_model, known)
+    subagent_model, subagent_custom_model = subagent_pair or ("", "")
+    subagent, subagent_custom = _normalize_model_pair(subagent_model, subagent_custom_model, known)
     return {"claude_model": model, "claude_custom": custom, "claude_base_url": base_url,
             "claude_auto_model": auto, "claude_auto_custom": auto_custom,
             "claude_subagent_model": subagent, "claude_subagent_custom": subagent_custom}

@@ -7,7 +7,7 @@ import json
 import logging
 import time
 from collections.abc import Iterator
-from typing import Any
+from typing import Any, cast
 from urllib.parse import urlsplit
 
 import requests
@@ -171,7 +171,11 @@ class _ProxyRequestHandler(http.server.BaseHTTPRequestHandler):
             self._send_json_error(404, f"Unknown or disabled metered account: {account_id}")
             return None
         try:
-            target_url = resolve_target_url(route, rest_path, query, headers=self.headers)
+            # HTTPMessage exposes the Mapping protocol (``get``/iteration);
+            # typeshed just doesn't declare it as a Mapping subclass.
+            target_url = resolve_target_url(
+                route, rest_path, query, headers=cast(Any, self.headers)
+            )
         except ConfigurationError as exc:
             self._send_json_error(400, exc.message)
             return None
@@ -226,6 +230,8 @@ class _ProxyRequestHandler(http.server.BaseHTTPRequestHandler):
                     dns_cache = getattr(self.proxy_owner, "_dns_cache", None)
                     cached_ips = dns_cache.get(target_host) if dns_cache is not None else None
                     if cached_ips is not None:
+                        # cached_ips comes from dns_cache, so it exists here.
+                        assert dns_cache is not None
                         if _is_forbidden_host(target_host) or any(_is_forbidden_host(ip) for ip in cached_ips):
                             dns_cache.invalidate(target_host)
                             raise ConfigurationError("上游域名解析指向本机或内网地址")

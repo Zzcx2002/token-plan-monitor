@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import date
 from decimal import Decimal
+from typing import Any
 from urllib.parse import urlsplit
 
 from ...core.models import QueryError
@@ -69,7 +70,8 @@ class GenericOpenAIMeteredClient(BaseHttpMeteredClient):
                 headers=self._headers(anthropic=False),
                 auth_hint="OpenRouter API Key 无效",
             )
-            data = body.get("data") if isinstance(body, dict) and isinstance(body.get("data"), dict) else {}
+            raw_data = body.get("data") if isinstance(body, dict) else None
+            data: dict[str, Any] = raw_data if isinstance(raw_data, dict) else {}
             total_credits = optional_decimal(data.get("total_credits"))
             total_usage = optional_decimal(data.get("total_usage"))
             if total_credits is not None and total_usage is not None:

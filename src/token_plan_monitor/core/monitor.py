@@ -224,7 +224,10 @@ class UsageMonitor:
     ) -> tuple[MultiPlanViewState, Settings, bool]:
         next_settings, next_requested, changed = resolve_plan_view_change(
             self._settings, self._slots, self._active_target_id, self._requested_active_target_id,
-            target_id=target_id, overview_mode=overview_mode, hydrated=self._hydrated.is_set(), revision=revision,
+            target_id=target_id, overview_mode=overview_mode, hydrated=self._hydrated.is_set(),
+            # None means "no revision to stamp yet" on the synchronous path;
+            # resolve_plan_view_change takes 0 as the neutral revision.
+            revision=revision if revision is not None else 0,
         )
         if not changed and not force_publish:
             return self._multi_state, self._settings, False

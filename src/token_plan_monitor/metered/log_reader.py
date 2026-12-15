@@ -490,7 +490,8 @@ def _parse_codex_line_with_state(
     if not isinstance(obj, dict):
         return None, fallback_model, last_total_tokens
 
-    payload = obj.get("payload") if isinstance(obj.get("payload"), dict) else obj
+    raw_payload = obj.get("payload")
+    payload: dict[str, Any] = raw_payload if isinstance(raw_payload, dict) else obj
     raw_model = payload.get("model") or obj.get("model")
     if isinstance(raw_model, str) and raw_model.strip():
         updated_model = raw_model.strip()
