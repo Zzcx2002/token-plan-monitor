@@ -10,7 +10,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -29,7 +29,9 @@ def guard_safe_config_path(
 ) -> None:
     """Reject symlinks, Windows junctions, or uninspectable ancestors on ``path``."""
     if unsafe_fn is None:
-        from .agent_log_common import is_unsafe_path as unsafe_fn
+        from .agent_log_common import is_unsafe_path
+
+        unsafe_fn = is_unsafe_path
 
     abs_path = Path(os.path.abspath(path))
     for candidate in (abs_path, *abs_path.parents):
@@ -59,6 +61,7 @@ def external_config_lock(
     if lock_fn is None:
         lock_kwargs["timeout"] = timeout
     else:
+        params: Mapping[str, inspect.Parameter]
         try:
             params = inspect.signature(lock_impl).parameters
         except (TypeError, ValueError):

@@ -9,12 +9,12 @@ import pytest
 
 from token_plan_monitor.core.models import CacheError, Credentials
 from token_plan_monitor.core.storage import Storage
-from token_plan_monitor.metered import monitor as monitor_mod
+from token_plan_monitor.metered import polling as polling_mod
 from token_plan_monitor.metered import reconciler as reconciler_mod
 from token_plan_monitor.metered.alerts import evaluate_metered_alerts
 from token_plan_monitor.metered.clients.bailian_metered import BailianMeteredClient
 from token_plan_monitor.metered.clients.generic_openai import GenericOpenAIMeteredClient
-from token_plan_monitor.metered.clients.mimo import XiaomiMiMoClient
+from token_plan_monitor.metered.clients.mimo import MAX_BILL_PAGES, XiaomiMiMoClient
 from token_plan_monitor.metered.clients.volcengine_metered import VolcengineMeteredClient
 from token_plan_monitor.metered.log_reader import CLAUDE_LOG_ACCOUNT_ID, MeteredLogReader
 from token_plan_monitor.metered.models import (
@@ -43,8 +43,10 @@ from token_plan_monitor.metered.storage import _rollup_metered_events
 
 
 def test_cn_billing_constants_deduplicated():
-    assert monitor_mod.CN_BILLING_TZ is reconciler_mod.CN_BILLING_TZ
-    assert monitor_mod.CN_BILLING_PROVIDERS is reconciler_mod.CN_BILLING_PROVIDERS
+    # polling.py is the consumer after the monitor split; the constants must
+    # still be defined once in reconciler and imported, not re-created.
+    assert polling_mod.CN_BILLING_TZ is reconciler_mod.CN_BILLING_TZ
+    assert polling_mod.CN_BILLING_PROVIDERS is reconciler_mod.CN_BILLING_PROVIDERS
     assert CN_BILLING_TZ.utcoffset(None) == timedelta(hours=8)
     assert METERED_PROVIDER_VOLCENGINE in CN_BILLING_PROVIDERS
 
@@ -339,7 +341,10 @@ def test_clients_wave4b_fixes(monkeypatch):
 
     monkeypatch.setattr(mimo, "_request_json", fake_mimo_req)
     m_bills = mimo.fetch_daily_bills(date(2026, 12, 1), date(2026, 12, 2))
-    assert call_idx == 2
+    # Page-number paging (no cursor) keeps probing after a fully duplicated page
+    # so a later page can still contribute new rows; MAX_BILL_PAGES caps the loop.
+    assert call_idx == MAX_BILL_PAGES
+    assert mimo.last_bills_truncated is True
     assert len(m_bills) == 1
     assert m_bills[0].date == "2026-12-01"
     assert m_bills[0].actual_cost == Decimal("1.20")
@@ -535,3 +540,91 @@ def test_r1_suppressed_acct_dates_single_currency_and_pending_retention():
     merged, dropped = merge_incremental_events((live_ev,), [old_ev], retention_cutoff=cutoff)
     assert merged == (live_ev,)
     assert dropped == (old_ev,)
+
+
+def _official_bill(day: str, model: str = "mimo-a", cost: str = "1.00") -> OfficialDailyBill:
+    return OfficialDailyBill(
+        date=day,
+        account_id="mm",
+        model=model,
+        usage=TokenUsageBreakdown(),
+        actual_cost=Decimal(cost),
+        currency="CNY",
+        source="mimo_daily_bill",
+    )
+
+
+def test_merge_official_bills_empty_fetch_preserves_range_cache():
+    from token_plan_monitor.metered.state_builder import merge_official_bills
+
+    existing = [
+        _official_bill("2026-08-01"),  # before retention cutoff -> dropped
+        _official_bill("2026-11-20"),  # before range, inside retention -> kept
+        _official_bill("2026-12-01"),  # inside range -> must survive empty fetch
+        _official_bill("2026-12-03"),  # inside range -> must survive empty fetch
+    ]
+    merged = merge_official_bills(
+        existing,
+        [],
+        date(2026, 12, 1),
+        date(2026, 12, 5),
+        date(2026, 9, 1),
+    )
+    assert [b.date for b in merged] == ["2026-11-20", "2026-12-01", "2026-12-03"]
+
+
+def test_merge_official_bills_nonempty_fetch_still_replaces_range():
+    from token_plan_monitor.metered.state_builder import merge_official_bills
+
+    existing = [
+        _official_bill("2026-11-20"),
+        _official_bill("2026-12-01", cost="1.00"),
+    ]
+    fetched = [_official_bill("2026-12-02", cost="2.00")]
+    merged = merge_official_bills(
+        existing,
+        fetched,
+        date(2026, 12, 1),
+        date(2026, 12, 5),
+        date(2026, 9, 1),
+    )
+    assert [b.date for b in merged] == ["2026-11-20", "2026-12-02"]
+    assert [str(b.actual_cost) for b in merged] == ["1.00", "2.00"]
+
+
+def test_merge_official_bills_empty_fetch_keeps_month_start_cache():
+    from token_plan_monitor.metered.state_builder import merge_official_bills
+
+    # Month start: upstream returns an empty list (billing window not settled),
+    # but yesterday's cached bill must remain visible.
+    existing = [
+        _official_bill("2026-11-30"),
+        _official_bill("2026-12-01"),
+    ]
+    merged = merge_official_bills(
+        existing,
+        [],
+        date(2026, 12, 1),
+        date(2026, 12, 1),
+        date(2026, 9, 1),
+    )
+    assert [b.date for b in merged] == ["2026-11-30", "2026-12-01"]
+
+
+def test_merge_official_bills_empty_fetch_respects_retention_cutoff():
+    from token_plan_monitor.metered.state_builder import merge_official_bills
+
+    # Contract: the retention cutoff governs the kept window even on the empty
+    # fallback path and even if a caller ever passes start_d < cutoff_d.
+    existing = [
+        _official_bill("2026-08-15"),  # inside [start, cutoff) -> must stay dropped
+        _official_bill("2026-09-02"),  # inside [cutoff, end] -> survives empty fetch
+    ]
+    merged = merge_official_bills(
+        existing,
+        [],
+        date(2026, 8, 1),
+        date(2026, 12, 5),
+        date(2026, 9, 1),
+    )
+    assert [b.date for b in merged] == ["2026-09-02"]

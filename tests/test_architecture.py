@@ -131,6 +131,39 @@ def test_strict_layer_boundaries() -> None:
     assert violations == [], f"Layer violations: {violations}"
 
 
+def test_core_to_metered_dependency_contract() -> None:
+    """core is the lower layer: exactly ONE core -> metered edge may exist.
+
+    D6: MeteredStorageMixin composition in core/storage.py is the sanctioned
+    seam (Storage composes metered behavior; every other metered need reaches
+    core, never the reverse). KEYRING_SERVICE moved to core/secrets_keys.py so
+    this edge carries the mixin alone. Any NEW core -> metered import must
+    either be eliminated or explicitly approved by widening the allowlist
+    below with a comment justifying it.
+    """
+    allowed = {("token_plan_monitor.core.storage", "token_plan_monitor.metered.storage")}
+    edges: set[tuple[str, str]] = set()
+    for path in _all_source_files():
+        mod = _module_name(path)
+        if _subpackage(mod) != "core":
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            targets: list[str] = []
+            if isinstance(node, ast.ImportFrom):
+                resolved = _resolve_import_from(mod, path, node)
+                if resolved:
+                    targets.append(resolved)
+            elif isinstance(node, ast.Import):
+                targets.extend(alias.name for alias in node.names)
+            for target in targets:
+                if target.startswith("token_plan_monitor.metered"):
+                    edges.add((mod, target))
+    assert edges <= allowed, (
+        f"core -> metered imports outside the sanctioned seam: {sorted(edges - allowed)}"
+    )
+
+
 def test_stdlib_only_low_level_core_modules() -> None:
     stdlib = sys.stdlib_module_names
     for rel in ("core/process_utils.py", "core/agent_log_common.py"):

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import contextlib
+import errno
 import http.server
 import ipaddress
 import socket
@@ -27,6 +28,10 @@ from .providers import validate_resolved_host
 MAX_CONCURRENT_REQUESTS = 64
 DNS_CACHE_TTL_SECONDS = 45.0
 DNS_CACHE_MAX_ENTRIES = 256
+#: Short bind retries cover the Windows TIME_WAIT window without enabling
+#: SO_REUSEADDR, which would let another process hijack the loopback port.
+PROXY_BIND_ATTEMPTS = 3
+PROXY_BIND_RETRY_DELAY_SECONDS = 0.2
 
 _PINNED_DNS_STATE = threading.local()
 
@@ -192,23 +197,26 @@ def pinned_dns_target(host: str, ips: list[str]) -> Iterator[None]:
 class _PinnedConnectionMixin:
     """Mixin that connects to pre-validated IPs while preserving TLS SNI & Host."""
 
+    # Set by urllib3 on the connection; used to override SNI during connects.
+    _dns_host: str
+
     def _new_conn(self) -> socket.socket:
         pinned_ips = _get_pinned_ips(self.host)  # type: ignore[attr-defined]
         if not pinned_ips:
             pinned_ips = validate_resolved_host(self.host, respect_env_proxy=False)  # type: ignore[attr-defined]
         if not pinned_ips:
             raise OSError(f"Refusing unvalidated connection to {self.host}: no validated IP addresses")  # type: ignore[attr-defined]
-        orig_dns_host = self._dns_host  # type: ignore[attr-defined]
+        orig_dns_host = self._dns_host
         last_exc: OSError | None = None
         try:
             for ip in pinned_ips:
-                self._dns_host = ip  # type: ignore[attr-defined]
+                self._dns_host = ip
                 try:
                     return super()._new_conn()  # type: ignore[misc]
                 except OSError as exc:
                     last_exc = exc
         finally:
-            self._dns_host = orig_dns_host  # type: ignore[attr-defined]
+            self._dns_host = orig_dns_host
         assert last_exc is not None
         raise last_exc
 
@@ -295,6 +303,19 @@ class _ThreadedHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
             thread_name_prefix="metered-proxy-worker",
         )
         super().__init__(server_address, RequestHandlerClass)
+
+    def server_bind(self) -> None:
+        # allow_reuse_address stays False on Windows to prevent port hijacking;
+        # retry briefly instead so a socket lingering in TIME_WAIT does not kill
+        # the proxy startup outright. Only EADDRINUSE is worth retrying.
+        for attempt in range(PROXY_BIND_ATTEMPTS):
+            try:
+                super().server_bind()
+                return
+            except OSError as exc:
+                if exc.errno != errno.EADDRINUSE or attempt == PROXY_BIND_ATTEMPTS - 1:
+                    raise
+                time.sleep(PROXY_BIND_RETRY_DELAY_SECONDS)
 
     def _on_future_done(self, fut: concurrent.futures.Future[Any]) -> None:
         with self._pending_lock:

@@ -41,6 +41,7 @@ from . import theme as T
 from .chart import ChartView, HistoryTableDataSource
 from .controller_base import UiController
 from .history_metered import HistoryMeteredMixin
+from .history_signature import history_document_signature
 from .metered_views import SegmentedPillView
 from .widgets import (
     HISTORY_FOOTER_HEIGHT,
@@ -99,6 +100,7 @@ class HistoryWindowController(UiController, HistoryMeteredMixin):
         root, header, scroll, footer = window_scaffold(
             self._ui.history, HISTORY_WIDTH, HISTORY_HEADER_HEIGHT, HISTORY_FOOTER_HEIGHT)
         self._ui.history_root = root
+        self._ui._history_document_sig = None
         self._ui.history_header = header
         self._ui.history_scroll = scroll
         self._ui.history_footer = footer
@@ -454,9 +456,41 @@ class HistoryWindowController(UiController, HistoryMeteredMixin):
             animate_table=(kind in self._ui.history_table_expanded),
         )
 
+    def _history_document_signature(self, width):
+        ui = self._ui
+        target = self._history_target_state()
+        tail = target.history[-1] if target.history else None
+        is_metered = getattr(ui, "view_mode", "plan") == "metered"
+        metered = getattr(ui, "metered_state", None)
+        metered_key = (
+            getattr(metered, "revision", None), len(getattr(metered, "accounts", ())),
+            len(getattr(metered, "daily_buckets", ())), len(getattr(metered, "events", ())),
+            getattr(ui, "metered_history_account", None),
+            getattr(ui, "metered_history_metric", "cost"),
+            getattr(ui, "metered_history_currency", None)) if is_metered else ()
+        return history_document_signature(
+            view_mode=getattr(ui, "view_mode", "plan"),
+            target=(target.target_id, target.provider, target.region, target.revision),
+            status=target.status, error=target.error,
+            snapshot_plan=target.snapshot.plan_type if target.snapshot is not None else None,
+            history_tail=(tail.queried_at, tail.plan_type, tail.windows) if tail else None,
+            history_length=len(target.history), alert_threshold=target.alert_threshold_percent,
+            range_key=getattr(ui, "history_range", RANGE_KEYS[0]),
+            plan=getattr(ui, "history_plan", None), kind=getattr(ui, "history_kind", None),
+            table_expanded=tuple(sorted(getattr(ui, "history_table_expanded", ()))),
+            metered=metered_key, width=round(width), theme=getattr(ui, "theme_mode", ""),
+            day=datetime.now(UTC).astimezone().date(),
+        )
+
     def render_history_document(self, focus=None, *, animate_chart=False, animate_table=False):
         if not hasattr(self._ui, "history_scroll"):
             return
+        width = round(max(1.0, self._ui.history_scroll.contentView().bounds().size.width - T.PAGE_INSET - 48.0))
+        self._ui.history_end = datetime.now(UTC)
+        sig = self._history_document_signature(width)
+        if sig == getattr(self._ui, "_history_document_sig", None):
+            return
+        self._ui._history_document_sig = sig
         content, origin, content_width, width = document_begin(self._ui.history_scroll)
         old_table = getattr(self._ui, "history_data_table", None)
         responder = self._ui.history.firstResponder()

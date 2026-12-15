@@ -1,11 +1,13 @@
 """Update a macOS generic password without removing its previous value first."""
+from typing import Any
+
 import objc
 from Foundation import NSBundle, NSData
 from keyring.backends.macOS import Keyring
 from keyring.errors import PasswordSetError
 
 _security = NSBundle.bundleWithPath_("/System/Library/Frameworks/Security.framework")
-_symbols = {}
+_symbols: dict[str, Any] = {}
 objc.loadBundleVariables(_security, _symbols, [(name, b"@") for name in (
     "kSecClass", "kSecClassGenericPassword", "kSecAttrService", "kSecAttrAccount", "kSecValueData",
 )])

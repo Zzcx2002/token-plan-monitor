@@ -46,6 +46,9 @@ HOOK_WAITING_TTL_SECONDS = 600.0
 HOOK_ALIVE_PID_MAX_TTL_SECONDS = 7200.0
 CORRUPT_FILE_UNLINK_AGE_SECONDS = 60.0
 CLAUDE_HOOK_MARKER = "token-plan-monitor-agent-hook"
+#: Installed hook wrappers kill the process after 5s, so the write lock must
+#: give up well before that: contention fails fast and the CLI logs and exits 0.
+HOOK_LOCK_TIMEOUT_SECONDS = 2.5
 
 _SAFE_TOKEN = re.compile(r"[^A-Za-z0-9._-]+")
 _SHELL_WRAPPERS = frozenset({
@@ -102,7 +105,7 @@ def _resolve_ancestor_pid() -> int | None:
         return None
     if proc.returncode != 0:
         return None
-    parent_map: dict[int, tuple[int, str]] = {}
+    parent_map_ps: dict[int, tuple[int, str]] = {}
     for line in proc.stdout.splitlines():
         parts = line.strip().split(None, 2)
         if len(parts) < 3:
@@ -113,13 +116,13 @@ def _resolve_ancestor_pid() -> int | None:
         except ValueError:
             continue
         comm_base = Path(parts[2].strip()).name.lower()
-        parent_map[pid_val] = (ppid_val, comm_base)
+        parent_map_ps[pid_val] = (ppid_val, comm_base)
 
     cur = os.getppid()
     for _ in range(8):
         if cur <= 1:
             return None
-        info = parent_map.get(cur)
+        info = parent_map_ps.get(cur)
         if info is None:
             return None
         ppid_val, comm_base = info
@@ -223,7 +226,11 @@ def write_hook_event(
     locks_dir = (data_dir or data_directory()) / "locks"
     locks_dir.mkdir(parents=True, exist_ok=True)
     lock_target = locks_dir / f"hook-{safe_agent}.lock"
-    with advisory_lock(lock_target, lock_dir=locks_dir):
+    with advisory_lock(
+        lock_target,
+        lock_dir=locks_dir,
+        timeout=HOOK_LOCK_TIMEOUT_SECONDS,
+    ):
         if phase == "remove":
             try:
                 target.unlink(missing_ok=True)

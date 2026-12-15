@@ -12,11 +12,10 @@ from typing import Any
 
 from ..core.models import (
     CacheError,
-    ConfigurationError,
     Credentials,
-    QueryError,
 )
 from ..core.storage import Storage
+from . import polling
 from .alerts import MeteredAlertEvent
 from .clients import create_metered_client
 from .log_reader import (
@@ -34,27 +33,15 @@ from .models import (
 from .monitor_log_poll import (
     collect_proxy_secrets,
     compute_live_rate_and_decay_wait,
-    compute_monitor_wait_timeout,
-    compute_poll_delay_seconds,
     get_or_create_proxy_token,
-    poll_and_persist_local_logs,
 )
 from .pricing import ModelPriceRule
-from .providers import get_metered_provider
 from .proxy import MeteredLocalProxy
-from .reconciler import CN_BILLING_PROVIDERS, CN_BILLING_TZ, deduplicate_events
-from .state_builder import (
-    compute_account_poll_start,
-    poll_account_client,
-    resolve_account_secrets,
-    run_incremental_rebuild,
-)
-from .state_builder import merge_official_bills as _merge_official_bills
+from .reconciler import deduplicate_events
+from .state_builder import resolve_account_secrets, run_incremental_rebuild
 from .storage import event_rank
 
 logger = logging.getLogger(__name__)
-
-TRANSIENT_ERROR_CATEGORIES = frozenset(("network", "rate_limit", "provider", "transient_provider"))
 
 
 class MeteredMonitor:
@@ -65,7 +52,10 @@ class MeteredMonitor:
     LOG_POLL_SECONDS = 1.0
     LIVE_BOOST_HOLD_SECONDS = 30.0
     LIVE_RATE_DECAY_SECONDS = 60.0
-    EVENT_COALESCE_SECONDS = 0.25
+    # Live proxy/log events reconcile at most once per second: each rebuild
+    # re-runs every account's reconciliation, so bursting events into 250ms
+    # batches burned CPU without any UI-visible difference (C1a debounce).
+    EVENT_COALESCE_SECONDS = 1.0
 
     def __init__(
         self,
@@ -96,7 +86,7 @@ class MeteredMonitor:
         self._balances: dict[str, MeteredBalance | None] = {}
         self._bills: dict[str, list[OfficialDailyBill]] = {}
         self._bills_truncated: dict[str, bool] = {}
-        self._events: tuple[MeteredLedgerEvent, ...] = ()
+        self._events: Sequence[MeteredLedgerEvent] = ()
         self._pending_events: list[MeteredLedgerEvent] = []
         self._has_rank_upgrade = False
         self._known_event_ids: set[str] = set()
@@ -129,6 +119,9 @@ class MeteredMonitor:
             pricing_overrides=self._get_pricing_overrides,
             clock=self.clock,
             respect_env_proxy=self._prefs.proxy_respect_env_proxy,
+            # Queue-full events spill to disk here and replay on next proxy
+            # start, instead of being dropped outright (A7).
+            spool_dir=self.storage.metered_dir / "proxy_spool",
         )
         self._proxy_error: str | None = None
         self._state = MeteredViewState()
@@ -301,6 +294,17 @@ class MeteredMonitor:
                     or prev_acct.reuse_plan_credentials != acct.reuse_plan_credentials
                     or prev_acct.enabled != acct.enabled
                 )
+                if config_changed:
+                    # A changed provider/base_url/region keeps the same account_id
+                    # but serves different data; drop the in-memory caches so the
+                    # forced re-poll below cannot merge stale bills/balance into
+                    # the new provider's results. Disk caches are overwritten by
+                    # the next successful save_official_bills.
+                    self._bills.pop(acct.account_id, None)
+                    self._bills_truncated.pop(acct.account_id, None)
+                    self._balances.pop(acct.account_id, None)
+                    self._consecutive_errors.pop(acct.account_id, None)
+                    self._last_sync.pop(acct.account_id, None)
                 if acct.enabled and (
                     acct.account_id not in self._last_sync
                     or config_changed
@@ -434,179 +438,19 @@ class MeteredMonitor:
         finally:
             self._proxy.stop()
 
+    # Polling workers live in polling.py (split for the 700-line cap); these
+    # thin wrappers preserve the method names the tests and _run() call.
     def _next_wait_timeout(self) -> float:
-        with self._lock:
-            return compute_monitor_wait_timeout(
-                pending_accounts=bool(self._pending_accounts),
-                dirty_reconcile=self._dirty_reconcile,
-                dirty_deadline=self._dirty_deadline,
-                log_enabled=self._prefs.log_reader.enabled,
-                next_log_poll=self._next_log_poll,
-                live_tokens_per_min=self._state.live_tokens_per_min,
-                events=self._events,
-                now_dt=self.clock(),
-                decay_window_seconds=self.LIVE_RATE_DECAY_SECONDS,
-                accounts=self._prefs.accounts,
-                next_poll=self._next_poll,
-                now_mono=time.monotonic(),
-            )
+        return polling.next_wait_timeout(self)
 
     def _poll_due_accounts(self) -> None:
-        with self._lock:
-            now_mono = time.monotonic()
-            due_ids = set(self._pending_accounts)
-            for acct in self._prefs.accounts:
-                if acct.enabled and now_mono >= self._next_poll.get(acct.account_id, 0.0):
-                    due_ids.add(acct.account_id)
-            self._pending_accounts.clear()
-            accounts_to_poll = [a for a in self._prefs.accounts if a.enabled and a.account_id in due_ids]
-
-        if not accounts_to_poll:
-            return
-
-        for acct in accounts_to_poll:
-            if self._stop.is_set():
-                return
-            self._poll_one_account(acct)
+        polling.poll_due_accounts(self)
 
     def _poll_one_account(self, acct: MeteredAccountConfig) -> None:
-        spec = get_metered_provider(acct.provider)
-        now_dt = self.clock()
-        billing_tz = CN_BILLING_TZ if acct.provider in CN_BILLING_PROVIDERS else None
-        billing_today = (now_dt.astimezone(billing_tz) if billing_tz else now_dt.astimezone()).date()
-        with self._lock:
-            is_manual_full = acct.account_id in self._full_bill_refresh_accounts
-            self._full_bill_refresh_accounts.discard(acct.account_id)
-            has_cached_bills = bool(self._bills.get(acct.account_id))
-            last_sync_dt = self._last_sync.get(acct.account_id)
-            existing_dates = {b.date for b in self._bills.get(acct.account_id, ())}
-        start_d = compute_account_poll_start(
-            billing_today=billing_today,
-            is_manual_full=is_manual_full,
-            last_sync_dt=last_sync_dt,
-            has_cached_bills=has_cached_bills,
-            existing_dates=existing_dates,
-            billing_tz=billing_tz,
-        )
-
-        with self._lock:
-            self._refreshing_accounts.add(acct.account_id)
-
-        balance: MeteredBalance | None = None
-        bills: list[OfficialDailyBill] | None = None
-        truncated = False
-        err_msg: str | None = None
-        err_cat: str | None = None
-
-        try:
-            try:
-                api_key, creds = self._resolve_secrets(acct)
-                if spec.auth_kind == "ak_sk" and creds is None:
-                    raise ConfigurationError("AK/SK 未配置")
-                if spec.auth_kind == "api_key" and not api_key:
-                    raise ConfigurationError("API Key 未配置")
-                balance, bills, truncated, err_msg, err_cat = poll_account_client(
-                    acct=acct,
-                    spec=spec,
-                    api_key=api_key,
-                    creds=creds,
-                    client_factory=self.client_factory,
-                    clock=self.clock,
-                    start_d=start_d,
-                    billing_today=billing_today,
-                )
-            except QueryError as exc:
-                err_msg, err_cat = exc.message, exc.category
-            except Exception as exc:
-                logger.exception("Unexpected error preparing metered client %s", acct.account_id)
-                err_msg, err_cat = str(exc) or "未知错误", "provider"
-
-            cutoff_d = billing_today - timedelta(days=METERED_RETENTION_DAYS)
-            with self._lock:
-                if err_msg is None:
-                    self._consecutive_errors.pop(acct.account_id, None)
-                    delay_s = float(acct.refresh_minutes * 60)
-                    self._errors.pop(acct.account_id, None)
-                    self._last_sync[acct.account_id] = now_dt
-                else:
-                    delay_s = compute_poll_delay_seconds(
-                        err_cat=err_cat,
-                        consecutive_errors=self._consecutive_errors,
-                        account_id=acct.account_id,
-                        refresh_minutes=acct.refresh_minutes,
-                        transient_categories=TRANSIENT_ERROR_CATEGORIES,
-                    )
-                    self._errors[acct.account_id] = (err_msg, err_cat)
-                self._next_poll[acct.account_id] = time.monotonic() + delay_s
-
-                if balance is not None:
-                    self._balances[acct.account_id] = balance
-                if bills is not None:
-                    self._bills[acct.account_id] = _merge_official_bills(
-                        self._bills.get(acct.account_id, ()),
-                        bills,
-                        start_d,
-                        billing_today,
-                        cutoff_d,
-                    )
-                    self._bills_truncated[acct.account_id] = truncated
-                saved_bills = (
-                    self._bills.get(acct.account_id, [])
-                    if (balance is not None or bills is not None)
-                    else None
-                )
-                saved_bal = self._balances.get(acct.account_id)
-                self._mutation_gen += 1
-
-            if saved_bills is not None:
-                try:
-                    self.storage.save_official_bills(acct.account_id, saved_bills, balance=saved_bal)
-                except Exception:
-                    logger.exception("Failed saving official bills cache for %s", acct.account_id)
-        finally:
-            with self._lock:
-                self._refreshing_accounts.discard(acct.account_id)
-
-        alerts = self._rebuild_state(evaluate_alerts=True)
-        self._publish()
-        self._emit_alerts(alerts)
+        polling.poll_one_account(self, acct)
 
     def _poll_local_logs(self) -> None:
-        with self._lock:
-            cfg = self._prefs.log_reader
-            now_mono = time.monotonic()
-            if not cfg.enabled or now_mono < self._next_log_poll:
-                return
-            boost_gen = self._live_boost_gen
-
-        def _on_rank_upgrade() -> None:
-            self._has_rank_upgrade = True
-
-        def _on_mutation(applied: list[MeteredLedgerEvent]) -> None:
-            self._mutation_gen += 1
-            live_cutoff = self.clock() - timedelta(seconds=self.LIVE_BOOST_HOLD_SECONDS)
-            if any(ev.timestamp >= live_cutoff for ev in applied):
-                self._last_live_event_mono = time.monotonic()
-
-        unseen = poll_and_persist_local_logs(
-            log_reader=self._log_reader,
-            cfg=cfg,
-            storage=self.storage,
-            lock=self._lock,
-            known_ranks=self._known_ranks,
-            known_event_ids=self._known_event_ids,
-            pending_events=self._pending_events,
-            on_rank_upgrade=_on_rank_upgrade,
-            on_mutation=_on_mutation,
-        )
-        with self._lock:
-            if self._live_boost_gen == boost_gen:
-                done_mono = time.monotonic()
-                self._next_log_poll = done_mono + self._live_log_poll_interval_locked(done_mono)
-        if unseen:
-            alerts = self._rebuild_state(evaluate_alerts=True)
-            self._publish()
-            self._emit_alerts(alerts)
+        polling.poll_local_logs(self)
 
     def _flush_dirty_reconcile(self) -> None:
         with self._lock:

@@ -77,7 +77,13 @@ class XiaomiMiMoClient(BaseHttpMeteredClient):
         raw_is_available = raw.get("is_available")
 
         if raw.get("balance_infos") is not None or (data_obj is not None and data_obj.get("balance_infos") is not None):
-            infos = raw.get("balance_infos") if raw.get("balance_infos") is not None else data_obj.get("balance_infos")
+            raw_infos = raw.get("balance_infos")
+            if raw_infos is not None:
+                infos = raw_infos
+            elif data_obj is not None:
+                infos = data_obj.get("balance_infos")
+            else:
+                infos = None
             if not isinstance(infos, list) or not infos:
                 raise ParseError("小米 MiMo 余额响应缺少 balance_infos")
             chosen = next(
@@ -194,37 +200,18 @@ class XiaomiMiMoClient(BaseHttpMeteredClient):
                 page_rows = _parse_mimo_daily_rows(raw, self.config.account_id)
                 if not page_rows:
                     break
-                if not next_cursor:
-                    new_on_page = 0
-                    for row in page_rows:
-                        fp = (
-                            row.date,
-                            row.model,
-                            row.currency,
-                            str(row.actual_cost),
-                            str(row.original_cost),
-                            str(row.discount_cost),
-                            str(row.grant_offset),
-                            row.usage.input_tokens,
-                            row.usage.output_tokens,
-                            row.usage.cache_read_tokens,
-                            row.usage.cache_write_tokens,
-                            row.usage.reasoning_tokens,
-                            row.usage.requests,
-                        )
-                        if fp in seen_fingerprints:
-                            continue
-                        seen_fingerprints.add(fp)
-                        new_on_page += 1
-                        if start_str <= row.date <= end_str:
-                            bills.append(row)
-                    if new_on_page == 0:
-                        break
-                else:
-                    for row in page_rows:
-                        if start_str <= row.date <= end_str:
-                            bills.append(row)
+                new_on_page = 0
+                for row in page_rows:
+                    fingerprint = _bill_fingerprint(row)
+                    if fingerprint in seen_fingerprints:
+                        continue
+                    seen_fingerprints.add(fingerprint)
+                    new_on_page += 1
+                    if start_str <= row.date <= end_str:
+                        bills.append(row)
                 next_cursor, has_more = _mimo_next_page(raw, page)
+                if new_on_page == 0 and (not has_more or next_cursor in seen_cursors):
+                    break
                 if not has_more:
                     break
                 if next_cursor:
@@ -241,6 +228,36 @@ class XiaomiMiMoClient(BaseHttpMeteredClient):
         bal = self.fetch_balance()
         avail = bal.effective_available
         return f"连接正常 · 可用余额 {bal.currency} {avail if avail is not None else '—'}"
+
+
+def _decimal_key(value: Decimal | None) -> str:
+    """Exponent-insensitive numeric key: Decimal(\"1.0\") and Decimal(\"1.00\") collide.
+
+    Upstream may serialize the same amount with varying trailing zeros across
+    pages; str() would give them distinct fingerprints and double-count.
+    """
+    if value is None:
+        return ""
+    return format(value.normalize(), "f")
+
+
+def _bill_fingerprint(row: OfficialDailyBill) -> tuple[Any, ...]:
+    """Stable identity for one official daily bill row (used to dedupe pages)."""
+    return (
+        row.date,
+        row.model,
+        row.currency,
+        _decimal_key(row.actual_cost),
+        _decimal_key(row.original_cost),
+        _decimal_key(row.discount_cost),
+        _decimal_key(row.grant_offset),
+        row.usage.input_tokens,
+        row.usage.output_tokens,
+        row.usage.cache_read_tokens,
+        row.usage.cache_write_tokens,
+        row.usage.reasoning_tokens,
+        row.usage.requests,
+    )
 
 
 def _parse_mimo_daily_rows(body: dict[str, Any], account_id: str) -> list[OfficialDailyBill]:
@@ -261,14 +278,14 @@ def _parse_mimo_daily_rows(body: dict[str, Any], account_id: str) -> list[Offici
         raise ParseError("小米 MiMo 日账单列表必须是数组")
 
     rows: list[OfficialDailyBill] = []
-    for item in items:
+    for line_no, item in enumerate(items, start=1):
         if not isinstance(item, dict):
-            continue
+            raise ParseError(f"小米 MiMo 日账单第 {line_no} 行结构无效")
         raw_date = str(item.get("date") or item.get("bill_date") or item.get("day") or "")[:10]
         try:
             date.fromisoformat(raw_date)
-        except ValueError:
-            continue
+        except (ValueError, TypeError) as exc:
+            raise ParseError(f"小米 MiMo 日账单第 {line_no} 行日期无效") from exc
         model = str(item.get("model") or item.get("model_name") or item.get("product") or "all")
         currency = normalize_currency(item.get("currency"), "CNY")
         try:
@@ -317,13 +334,14 @@ def _parse_mimo_daily_rows(body: dict[str, Any], account_id: str) -> list[Offici
                     source="mimo_daily_bill",
                 )
             )
-        except (ValueError, TypeError, KeyError):
-            continue
+        except (ValueError, TypeError, KeyError) as exc:
+            raise ParseError(f"小米 MiMo 日账单第 {line_no} 行数值无效") from exc
     return rows
 
 
 def _mimo_next_page(body: dict[str, Any], current_page: int) -> tuple[str, bool]:
-    container = body.get("data") if isinstance(body.get("data"), dict) else body
+    raw_container = body.get("data")
+    container: dict[str, Any] = raw_container if isinstance(raw_container, dict) else body
     if container.get("has_more") is False:
         return "", False
     next_cursor = str(container.get("next_cursor") or "").strip()

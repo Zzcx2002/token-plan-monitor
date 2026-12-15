@@ -86,9 +86,12 @@ class HistoryMeteredMixin:
         self._ui.history_metered_account_control.setHidden_(False)
         self._ui.history_metered_metric_control.setHidden_(False)
 
-        acct_choices = [None] + [a.config.account_id for a in self._ui.metered_state.accounts]
+        # Match the Windows selector and the enabled-only published data (A5):
+        # a disabled account would chart empty even though its data is retained.
+        enabled_accts = [a for a in self._ui.metered_state.accounts if a.config.enabled]
+        acct_choices = [None] + [a.config.account_id for a in enabled_accts]
         acct_titles = disambiguate_titles(
-            ["全部按量账号"] + [a.config.label for a in self._ui.metered_state.accounts], acct_choices,
+            ["全部按量账号"] + [a.config.label for a in enabled_accts], acct_choices,
         )
         if (acct_choices, acct_titles) != getattr(self._ui, "_metered_history_account_state", None):
             set_popup_titles(self._ui.history_metered_account_control, acct_titles)

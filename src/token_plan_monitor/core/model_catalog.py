@@ -113,10 +113,10 @@ def catalog_origin(base_url: str) -> str:
 def official_catalog(provider: str, base_url: str, origin: str) -> bool:
     path = urlsplit(base_url).path.rstrip("/")
     if provider == PROVIDER_BAILIAN and path == ANTHROPIC_PATH:
-        regions = PROVIDER_REGIONS[PROVIDER_BAILIAN]
+        regions = PROVIDER_REGIONS[PROVIDER_BAILIAN] or ()
         return any(origin == f"https://token-plan.{region}.maas.aliyuncs.com" for region in regions)
     if provider == PROVIDER_XIAOMI_MIMO and path == "/anthropic":
-        regions = PROVIDER_REGIONS[PROVIDER_XIAOMI_MIMO]
+        regions = PROVIDER_REGIONS[PROVIDER_XIAOMI_MIMO] or ()
         return any(origin == f"https://token-plan-{region}.xiaomimimo.com" for region in regions)
     return False
 

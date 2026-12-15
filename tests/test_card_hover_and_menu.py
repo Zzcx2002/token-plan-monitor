@@ -28,6 +28,7 @@ from token_plan_monitor.metered.models import (
     MeteredViewState,
 )
 from token_plan_monitor.ui_tk.card_hover import (
+    HOVER_WINDOW_TITLE,
     CardHoverPreview,
     build_menu_summary_header,
     compute_hover_geometry,
@@ -246,7 +247,7 @@ def test_card_hover_preview_all_modes_themes_and_toolwindow(tk_root: tk.Tk):
         root.update()
         assert preview.visible
         assert preview.window is not None
-        assert preview.window.title() == "火山方舟容量摘要"
+        assert preview.window.title() == HOVER_WINDOW_TITLE
         _assert_toolwindow(preview.window)
 
         # Theme switch while visible keeps valid geometry and dark palette

@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <strong>2</strong> cloud plans · <strong>5</strong> metered APIs · <strong>6</strong> built-in agents · <strong>0</strong> telemetry or usage uploads
+  <strong>3</strong> cloud plans · <strong>2</strong> local quota probes · <strong>5</strong> metered APIs · <strong>6</strong> built-in agents · <strong>0</strong> telemetry or usage uploads
 </p>
 
 | Desktop card · light | Desktop card · dark |
@@ -31,7 +31,7 @@
 
 > **The app interface is currently Chinese-only.** There is no English localization yet, so the Chinese terms quoted throughout this document are exactly what you will see on screen. They are all collected in the [glossary](#glossary-of-on-screen-chinese) below. The English product site and this README do not change the in-app language.
 
-Two cloud plan providers today: **Volcengine Ark (火山方舟)** — Agent Plan / Coding Plan, and **Alibaba Cloud Model Studio (阿里云百炼)** — Token Plan (Individual) / Coding Plan, alongside **local Antigravity 2.0** quota tracking, **5 metered API providers** (Volcengine Ark, Model Studio, DeepSeek, Xiaomi MiMo, and custom OpenAI / Anthropic-compatible endpoints with local proxy metering + log/billing reconciliation), and **Agent Island** local detection for 6 built-in AI Agents (Claude Code, Codex, Antigravity, Cursor, OpenCode, Gemini CLI) plus custom process keywords. Multi-plan setups are supported.
+Three cloud plan providers today: **Volcengine Ark (火山方舟)** — Agent Plan / Coding Plan, **Alibaba Cloud Model Studio (阿里云百炼)** — Token Plan (Individual) / Coding Plan, and **Xiaomi MiMo Token Plan (小米 MiMo)** — Individual / Team editions, plus two keyless local quota probes: **Antigravity 2.0** (local loopback port) and **Codex CLI** (a local `codex app-server` subprocess). Also included: **5 metered API providers** (Volcengine Ark, Model Studio, DeepSeek, Xiaomi MiMo, and custom OpenAI / Anthropic-compatible endpoints with local proxy metering + log/billing reconciliation), and **Agent Island** local detection for 6 built-in AI Agents (Claude Code, Codex, Antigravity, Cursor, OpenCode, Gemini CLI) plus custom process keywords. Multi-plan setups are supported.
 
 ## Quick download
 
@@ -52,6 +52,7 @@ Full install steps, SHA-256 checksums and Gatekeeper / SmartScreen first-launch 
 - [Using it](#using-it)
 - [Appearance](#appearance)
 - [Claude Code hookup](#claude-code-hookup)
+- [Codex CLI hookup](#codex-cli-hookup)
 - [Where files and credentials live, and how to remove them](#where-files-and-credentials-live-and-how-to-remove-them)
 - [Privacy and security boundaries](#privacy-and-security-boundaries)
 - [FAQ](#faq)
@@ -63,7 +64,7 @@ Full install steps, SHA-256 checksums and Gatekeeper / SmartScreen first-launch 
 
 **Does**:
 
-- **Multi-plan capacity & metered dual-track**: queries official APIs on a schedule (every 15 minutes by default, configurable 5–1440 minutes); supports multiple Volcengine Ark / Model Studio plans plus local Antigravity 2.0 quota tracking, and metered API tracking across Volcengine Ark, Model Studio, DeepSeek, Xiaomi MiMo, and custom OpenAI / Anthropic-compatible endpoints via local proxy metering and log/billing reconciliation. Hover for a summary and click for remaining percentages, progress bars, and reset times; keeps a draggable, resizable card on your desktop (with adaptive HUD rings and Bento grids on macOS).
+- **Multi-plan capacity & metered dual-track**: queries official APIs on a schedule (every 15 minutes by default, configurable 5–1440 minutes); supports multiple Volcengine Ark / Model Studio / Xiaomi MiMo Token Plan accounts plus local Antigravity 2.0 and Codex CLI quota probes, and metered API tracking across Volcengine Ark, Model Studio, DeepSeek, Xiaomi MiMo, and custom OpenAI / Anthropic-compatible endpoints via local proxy metering and log/billing reconciliation. Hover for a summary and click for remaining percentages, progress bars, and reset times; keeps a draggable, resizable card on your desktop (with adaptive HUD rings and Bento grids on macOS).
 - **Agent Island & subagent visibility**: detects 6 built-in AI Agents (Claude Code, Codex, Antigravity, Cursor, OpenCode, Gemini CLI), custom process keywords, and subagent activity in real time, surfacing active sessions in a compact floating indicator.
 - **Local history and early alerts**: every successful query is appended to local history, which powers consumption-rate and exhaustion-time estimates; one system notification (macOS Notification Center / Windows tray toast) is sent when any window's remaining drops below a configurable threshold (default 10%), re-arming after a reset or recovery. A failed query keeps the last successful result and labels it as stale. Every trend and exhaustion time is explicitly an estimate based on local records.
 - **Optional Claude Code hookup**: pick a provider and model, review an itemized change list, then merge the settings into your local Claude Code config with a timestamped backup. The write leaves a plaintext inference key in that config — see [Claude Code hookup](#claude-code-hookup) for the full costs and file-permission details.
@@ -81,9 +82,9 @@ Full install steps, SHA-256 checksums and Gatekeeper / SmartScreen first-launch 
 | --- | --- | --- |
 | Distribution | DMG on GitHub Releases (latest is v0.4.0, see note below) | portable zip on GitHub Releases (from v0.3.0), or run from source |
 | Requirements | macOS 14 or later, Apple Silicon (arm64) only | Windows 10 / 11 64-bit (exe); Python 3.11+ for source runs |
-| Providers | Volcengine Ark + Model Studio + Antigravity 2.0 + Metered APIs (multi-plan & multi-account) | same |
+| Providers | Volcengine Ark + Model Studio + Xiaomi MiMo Token Plan + local Antigravity / Codex probes + Metered APIs (multi-plan & multi-account) | same |
 | Desktop card | three columns (5-hour / weekly / monthly), floating card or desktop component | three columns (5-hour / weekly / monthly), draggable, resizable, pinnable or hideable |
-| Claude Code hookup | yes (Settings → Claude Code tab) | yes (Settings → Claude Code tab) |
+| Claude Code / Codex CLI hookup | yes (Settings → Agent接入 tab) | yes (Settings → Agent接入 tab) |
 | Low-quota alerts | Notification Center, configurable threshold, click opens details | tray balloon toast, configurable threshold; toast clicks are limited (see Alerts) |
 | Usage history & trends | yes (trend line in the details window + usage-history window) | yes (trend line in the details window + usage-history window) |
 | Appearance | light / dark / system, switchable in-app | light / dark / system, switchable in-app |
@@ -176,16 +177,18 @@ Source runs keep their data under `<project dir>\data\` (the same exe-side folde
 
 ## First setup: which credentials you need
 
-The Settings window opens automatically on first launch. **Both providers need control-plane credentials, not inference API keys**:
+The Settings window opens automatically on first launch. **Cloud plan providers need control-plane credentials, not inference API keys**; the Antigravity and Codex probes are fully local and need no key at all:
 
 | Provider | Required | Where to get it |
 | --- | --- | --- |
 | Volcengine Ark | AccessKey ID + Secret AccessKey | account-level AK/SK from the Volcengine console, used to sign requests to `open.volcengineapi.com` |
 | Alibaba Cloud Model Studio | AccessKey ID + Secret AccessKey | AK/SK from your Alibaba Cloud account; a RAM sub-account needs the read-only policies `AliyunTokenPlanReadOnlyAccess` and `AliyunBSSReadOnlyAccess` |
+| Xiaomi MiMo Token Plan | Token Plan API key (`tp-…` / `ttp-…`) | dedicated key from the MiMo open platform's Token Plan console; it is not interchangeable with the metered `sk-…` key |
+| Antigravity / Codex | no key | Antigravity is queried over a local loopback port; Codex talks to a local `codex app-server` subprocess, falling back to read-only scans of local session logs |
 
 Common traps:
 
-- `sk-...` keys (Model Studio also issues `sk-sp-...` plan keys) are **inference API keys**. They cannot be used as AK/SK. You only need an inference key in addition if you use the Claude Code hookup.
+- `sk-...` keys (Model Studio also issues `sk-sp-...` plan keys) are **inference API keys**. They cannot be used as AK/SK. You only need an inference key in addition if you use the Claude Code / Codex CLI hookup under the Agent接入 tab.
 - Region: Volcengine Ark defaults to `cn-beijing`. Model Studio accepts only `cn-beijing` or `ap-southeast-1`, and Token Plan (Individual) is currently offered only in China North 2 (Beijing).
 - Your system clock must be accurate — request signing depends on it.
 - Leaving the Secret field empty keeps the stored secret; the UI never echoes the original secret back.
@@ -234,7 +237,7 @@ Windows uses a unified main window with three top navigation tabs: **概览 (Ove
 
 ### Multi-plan, metered APIs & Agent Island
 
-- **5-tab Settings**: macOS Settings is organized into 5 tabs — **套餐 (Plans)**, **按量 (Metered)**, **偏好 (Preferences)**, **Agent**, and **Claude Code**; the Windows unified window's **设置 (Settings)** tab is organized into **账号 (Accounts)**, **按量 (Metered)**, **偏好 (Preferences)**, **Agent 监控 (Agent Monitoring)**, and **Claude Code** — covering multiple cloud plans, 5 metered API providers (Volcengine Ark, Model Studio, DeepSeek, Xiaomi MiMo, OpenAI / Anthropic-compatible) & local proxy, appearance/refresh/alerts, local Agents (6 built-in + custom process keywords) & hook integration, and one-click Claude Code setup.
+- **5-tab Settings**: macOS Settings is organized into 5 tabs — **套餐 (Plans)**, **按量 (Metered)**, **偏好 (Preferences)**, **Agent**, and **Agent接入 (Agent hookup)**; the Windows unified window's **设置 (Settings)** tab is organized into **账号 (Accounts)**, **按量 (Metered)**, **偏好 (Preferences)**, **Agent 监控 (Agent Monitoring)**, and **Agent接入 (Agent hookup)** — covering multiple cloud plans (Volcengine Ark / Model Studio / Xiaomi MiMo), 5 metered API providers (Volcengine Ark, Model Studio, DeepSeek, Xiaomi MiMo, OpenAI / Anthropic-compatible) & local proxy, appearance/refresh/alerts, local Agents (6 built-in + custom process keywords) & hook integration, and one-click Claude Code / Codex CLI setup.
 - **Agent Island**: Monitors 6 built-in local Agents (Claude Code, Codex, Antigravity, Cursor, OpenCode, Gemini CLI — including optional hook tracking for subagents) plus custom process keywords in real time, displayed in the desktop card status bar or a floating Dynamic-Island-style capsule with completion and approval-wait alerts.
 
 ### Usage history and low-quota alerts
@@ -255,7 +258,7 @@ The Settings body scrolls; Tab, Enter to save, Esc to cancel, and native text-ed
 
 ## Claude Code hookup
 
-After picking a provider you can also pick a model and write the connection details into Claude Code's local config in one click — no hand-copying Base URLs, pasting keys or editing model names. The entry point is the **Claude Code** tab in Settings; the desktop card has none. The settings, write rules and confirmation flow are identical on macOS and Windows.
+After picking a provider you can also pick a model and write the connection details into Claude Code's local config in one click — no hand-copying Base URLs, pasting keys or editing model names. The entry point is the Claude Code section of the **Agent接入 (Agent hookup)** tab in Settings; the desktop card has none. The settings, write rules and confirmation flow are identical on macOS and Windows.
 
 <img src="docs/images/settings-claude-code.png" width="330" alt="Settings window: provider pop-up at the top, Claude Code hookup section at the bottom">
 
@@ -291,6 +294,18 @@ Why touch a tier: in Claude Code `model: "opus"` is only an alias — what actua
 
 Switching back and forth between providers remembers each one's model and Base URL; the inference key is kept only as an in-memory draft for this run and is never echoed back, though the field label notes "已保存，留空保持不变" (saved — leave empty to keep). Precedence is: what you typed this session → the real on-disk config → that provider's saved preferences → provider defaults. Ranking the on-disk config above saved preferences is deliberate: an endpoint you edited by hand must never be silently reverted by the next write.
 
+## Codex CLI hookup
+
+The **Agent接入 (Agent hookup)** tab also contains a Codex CLI section that can write the three Codex-compatible providers — Volcengine Ark, Model Studio and Xiaomi MiMo — into your local Codex CLI configuration in one click, so you no longer hand-copy Base URLs, model names or auth styles.
+
+**Where it writes**: `$CODEX_HOME/config.toml`, falling back to `~/.codex/config.toml` when `CODEX_HOME` is unset (`%USERPROFILE%\.codex\config.toml` on Windows). The confirmation dialog shows the resolved absolute path.
+
+**Security boundaries**:
+
+- Nothing is written until you click 写入 Codex 配置 (Write Codex config) and confirm an itemized change list. The original file is backed up with a timestamp first, then atomically replaced with mode `0600`, and the patched document is re-parsed via `tomllib` for verification.
+- It **never reads or modifies `~/.codex/auth.json`**, so ChatGPT login state stays intact. Comments and unrelated sections such as `notify` and `[mcp_servers.*]` are preserved — the file is merged, never rebuilt.
+- Two auth styles: a direct token, written into `config.toml` in plaintext with mode `0o600` (on Windows chmod only toggles the read-only attribute — effective access control comes from the NTFS ACL of the `~/.codex` folder, so keep it out of world-writable locations); or an environment-variable name (`env_key`), in which mode the app does not store the token at all — you export the variable in your own shell. Non-secret choices (provider, model, Base URL, auth style) are stored in `codex.json` in the app data directory and contain no keys.
+
 ## Where files and credentials live, and how to remove them
 
 ### macOS
@@ -299,6 +314,7 @@ Switching back and forth between providers remembers each one's model and Base U
 ~/Library/Application Support/TokenPlanMonitor/
   config.json                 provider, multi-plan accounts, region, refresh interval, alert settings
   claude.json                 Claude Code choices (model / base URL, never the key)
+  codex.json                  Codex CLI choices (model / base URL / auth style, never the key)
   models.json                 cached provider model catalogue
   agents.json                 Agent Island and hook preferences
   metered.json                metered API accounts and local proxy config
@@ -325,7 +341,7 @@ AK/SK and API keys go only into the macOS login keychain under service `TokenPla
 
 Switching providers never reads or overwrites the other provider's credentials, and control-plane AK/SK are never reused as inference keys. Denying keychain access surfaces an error — it does **not** fall back to a plaintext file.
 
-To remove everything: delete all `TokenPlanMonitor` service entries listed above in Keychain Access, delete the data and log directories above, and clean up external hookups — `~/.claude/settings.json` with its plaintext key and every `settings.json.bak.*` copy of it, plus any hook entry added to `~/.gemini/config/hooks.json` if you enabled the Antigravity Hook (or remove it from Settings first). Changing provider, region or credentials selects that source’s snapshot (history is kept per provider; delete the matching file under `history/` to remove it); nothing is migrated automatically from Windows.
+To remove everything: delete all `TokenPlanMonitor` service entries listed above in Keychain Access, delete the data and log directories above, and clean up external hookups — `~/.claude/settings.json` with its plaintext key and every `settings.json.bak.*` copy of it, the sections this tool wrote into `~/.codex/config.toml` (or `$CODEX_HOME/config.toml`) plus their timestamped backups if you used the Codex CLI hookup (`auth.json` was never touched and needs no action), plus any hook entry added to `~/.gemini/config/hooks.json` if you enabled the Antigravity Hook (or remove it from Settings first). Changing provider, region or credentials selects that source’s snapshot (history is kept per provider; delete the matching file under `history/` to remove it); nothing is migrated automatically from Windows.
 
 ### Windows
 
@@ -335,6 +351,7 @@ The portable build writes everything next to the exe; source runs use the projec
 <root>\
   data\config.json              provider, multi-plan accounts, region, refresh interval, alert settings
   data\claude.json              Claude Code choices (model / base URL, never the key)
+  data\codex.json               Codex CLI choices (model / base URL / auth style, never the key)
   data\models.json              cached provider model catalogue
   data\agents.json              Agent Island and hook preferences
   data\metered.json             metered API accounts and local proxy config
@@ -361,16 +378,18 @@ AK/SK and API keys go only into Windows Credential Manager under service `TokenP
 | Metered API & local proxy token | `metered:<account_id>:api_key`, `metered:<account_id>:access_key_id`, `metered:<account_id>:secret_access_key`, `metered:__proxy__:token` |
 | Inference key for Claude Code | `volcengine_inference_api_key` / `bailian_inference_api_key` |
 
-Switching providers never reads or overwrites the other provider's credentials, and control-plane AK/SK are never reused as inference keys. The program never deletes them on its own; to get rid of them, delete the `TokenPlanMonitor` entries above under Credential Manager → Windows Credentials, clean up `%USERPROFILE%\.claude\settings.json` (and `settings.json.bak.*`) plus `%USERPROFILE%\.gemini\config\hooks.json` if you enabled hooks, then delete the portable folder (or the project directory). Corrupt config or cache files fall back to safe defaults or an empty state rather than crashing at startup.
+Switching providers never reads or overwrites the other provider's credentials, and control-plane AK/SK are never reused as inference keys. The program never deletes them on its own; to get rid of them, delete the `TokenPlanMonitor` entries above under Credential Manager → Windows Credentials, clean up `%USERPROFILE%\.claude\settings.json` (and `settings.json.bak.*`), the sections this tool wrote into `%USERPROFILE%\.codex\config.toml` if you used the Codex CLI hookup (no `auth.json` action needed), plus `%USERPROFILE%\.gemini\config\hooks.json` if you enabled hooks, then delete the portable folder (or the project directory). Corrupt config or cache files fall back to safe defaults or an empty state rather than crashing at startup.
 
 ## Privacy and security boundaries
 
 - Only fixed official HTTPS endpoints (Volcengine OpenAPI, Alibaba Cloud Model Studio and the Bailian console gateway, DeepSeek, Xiaomi MiMo) and user-configured OpenAI / Anthropic-compatible HTTPS endpoints are contacted. No custom scripts, no telemetry.
 - **Local Antigravity monitoring**: queries only the local `127.0.0.1` loopback port of the running Antigravity Language Server or incrementally reads `PLANNER_RESPONSE` token counts from `~/.gemini/antigravity/brain`; it **never** reads Google OAuth credentials, **never** contacts `cloudcode-pa.googleapis.com`, and never reads or stores prompts or code.
+- **Local Codex monitoring**: first queries subscription percentages through the local `codex app-server` JSON-RPC interface, and when it is unavailable or times out, only read-only scans the rate-limit records under `~/.codex/sessions/`; it **never** reads or modifies the ChatGPT OAuth login state in `~/.codex/auth.json` and contacts no non-public cloud endpoints.
 - **Local metered proxy**: the optional metered forwarding proxy binds only to `127.0.0.1` loopback, recording only request and token-count metadata without storing prompts or code.
-- Secrets go only into the OS credential store — never into config files, caches or logs. The Model Studio console access token is memory-only.
+- Control-plane secrets go only into the OS credential store, never into config files, caches or logs; the only two exceptions are the plaintext writes you explicitly confirm item by item — `~/.claude/settings.json` for the Claude Code hookup and `config.toml` for a Codex direct token (both backed up and permission-tightened, see the sections above). The Model Studio console access token is memory-only.
 - Usage data is displayed and cached locally only; nothing is uploaded to any third party. History files contain only the percentages/amounts the API reported and a one-way fingerprint of the AccessKey ID (first 12 hex chars of sha256) — no Secret, no inference key, nothing credential-recoverable.
-- Reading usage requires no write access to external tools; external writes only happen on explicit user action: clicking "Write Claude config" (merges `~/.claude/settings.json` and `~/.claude.json`) or "Configure Antigravity Hook / Claude Code Hook" (merges `~/.gemini/config/hooks.json` or `~/.claude/settings.json`), both with backups and itemized confirmation.
+- Reading usage requires no write access to external tools; external writes only happen on explicit user action: clicking "Write Claude config" (merges `~/.claude/settings.json` and `~/.claude.json`), "Write Codex config" (merges `$CODEX_HOME/config.toml`) or "Configure Antigravity Hook / Claude Code Hook" (merges `~/.gemini/config/hooks.json` or `~/.claude/settings.json`), all with backups and itemized confirmation.
+- Clicking 写入 Codex 配置 (Write Codex config) merges into `$CODEX_HOME/config.toml` (default `~/.codex/config.toml`): an itemized change list is shown first, and after confirmation the file is backed up with a timestamp, atomically rewritten with mode `0600` and re-parsed for verification. Comments and unrelated sections such as `notify` and `[mcp_servers.*]` are preserved, and `~/.codex/auth.json` is **never** touched.
 
 ## FAQ
 
@@ -420,7 +439,9 @@ Switching providers never reads or overwrites the other provider's credentials, 
 | 刷新间隔（分钟，5–1440） | Refresh interval (minutes, 5–1440) |
 | 凭据说明 | Credential help |
 | 检查凭据 / 重试 / 连接账号 | Check credentials / Retry / Connect account |
+| Agent接入 | Agent hookup (settings tab containing the Claude Code / Codex CLI sections) |
 | Claude Code 接入 / 写入 Claude 配置 / 确认写入 | Claude Code hookup / Write Claude config / Confirm write |
+| Codex CLI 接入 / 写入 Codex 配置 | Codex CLI hookup / Write Codex config |
 
 ## License and acknowledgements
 

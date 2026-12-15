@@ -103,6 +103,9 @@ class MeteredLedgerEvent:
     status_code: int = 200
     latency_ms: int = 0
     source: str = "local_proxy"
+    # Upstream request identifier used to associate proxy- and log-observed calls.
+    # Optional so cached ledger lines written before this field keep loading.
+    request_id: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.event_id, str) or not self.event_id.strip():
@@ -115,6 +118,12 @@ class MeteredLedgerEvent:
         object.__setattr__(self, "estimated_cost", optional_decimal(self.estimated_cost))
         object.__setattr__(self, "cache_saved_cost", optional_decimal(self.cache_saved_cost))
         object.__setattr__(self, "model", (self.model or "unknown").strip()[:120])
+        request_id = self.request_id
+        if isinstance(request_id, str):
+            request_id = request_id.strip()[:128] or None
+        else:
+            request_id = None
+        object.__setattr__(self, "request_id", request_id)
 
     def to_line(self) -> str:
         import json
@@ -135,6 +144,7 @@ class MeteredLedgerEvent:
                 "status_code": self.status_code,
                 "latency_ms": self.latency_ms,
                 "source": self.source,
+                "rid": self.request_id,
             },
             ensure_ascii=False,
             separators=(",", ":"),
@@ -165,6 +175,7 @@ class MeteredLedgerEvent:
                 status_code=int(raw.get("status_code", 200)),
                 latency_ms=max(0, int(raw.get("latency_ms", 0))),
                 source=str(raw.get("source") or "local_proxy"),
+                request_id=raw.get("rid"),
             )
         except (KeyError, TypeError, ValueError):
             return None

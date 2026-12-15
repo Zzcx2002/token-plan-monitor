@@ -93,6 +93,73 @@ def test_plan_aggregate_status_meta_and_core_plan_helpers():
     assert status_tone_role(_plan_state("t1", used=20.0)) == ("数据正常", "ok")
 
 
+def test_latest_plan_updated_text_uses_freshest_snapshot_across_all_plans():
+    from token_plan_monitor.core.plan_presentation import latest_plan_updated_text
+
+    older = datetime(2026, 12, 10, 8, 0, tzinfo=UTC)
+    newer = datetime(2026, 12, 10, 9, 30, tzinfo=UTC)
+
+    def state_with_snapshot(target_id: str, queried_at: datetime) -> MonitorViewState:
+        return MonitorViewState(
+            target_id=target_id,
+            account_id=target_id,
+            status="ok",
+            snapshot=UsageSnapshot(
+                plan_type="agent_plan",
+                plan_name="Agent Plan Large",
+                queried_at=queried_at,
+                windows=(QuotaWindow(kind="five_hour", used_percent=20.0),),
+            ),
+        )
+
+    # The active plan carries the older timestamp; the inactive plan is fresher.
+    multi = MultiPlanViewState(
+        items=(state_with_snapshot("t1", older), state_with_snapshot("t2", newer)),
+        active_target_id="t1",
+    )
+    expected = f"更新于 {newer.astimezone().strftime('%m-%d %H:%M')}"
+    assert latest_plan_updated_text(multi) == expected
+
+    # Items without snapshots (error/unconfigured) do not break the aggregation.
+    mixed = MultiPlanViewState(
+        items=(
+            state_with_snapshot("t1", older),
+            MonitorViewState(target_id="t2", account_id="t2", status="error", snapshot=None),
+        ),
+        active_target_id="t2",
+    )
+    assert latest_plan_updated_text(mixed) == f"更新于 {older.astimezone().strftime('%m-%d %H:%M')}"
+
+    # The freshest snapshot is a stale one: label it 上次记录, not 更新于.
+    stale_fresh = MonitorViewState(
+        target_id="t2",
+        account_id="t2",
+        status="stale",
+        snapshot=UsageSnapshot(
+            plan_type="agent_plan",
+            plan_name="Agent Plan Large",
+            queried_at=newer,
+            windows=(QuotaWindow(kind="five_hour", used_percent=20.0),),
+        ),
+    )
+    stale_multi = MultiPlanViewState(
+        items=(state_with_snapshot("t1", older), stale_fresh),
+        active_target_id="t2",
+    )
+    assert latest_plan_updated_text(stale_multi) == (
+        f"上次记录 {newer.astimezone().strftime('%m-%d %H:%M')}"
+    )
+
+    # No data anywhere -> empty string instead of a fabricated timestamp.
+    empty = MultiPlanViewState(
+        items=(
+            MonitorViewState(target_id="t1", account_id="t1", status="unconfigured"),
+            MonitorViewState(target_id="t2", account_id="t2", status="empty"),
+        )
+    )
+    assert latest_plan_updated_text(empty) == ""
+
+
 def test_build_metered_proxy_url_handles_v1_and_account_types():
     v1_cfg = MeteredAccountConfig(
         account_id="acct-v1",

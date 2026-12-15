@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import datetime, timedelta
+from typing import cast
 
 from .history import HistoryEntry
 from .models import UsageSnapshot, WindowTrend
@@ -153,7 +154,9 @@ def compute_trend(
     absolute_rate: float | None = None
     if all(quota is not None and used is not None for _, _, quota, used in samples):
         absolute_points = [
-            ((queried_at - origin).total_seconds(), used)
+            # ``all()`` above guarantees ``used`` is set here; mypy can't carry
+            # that narrowing through the comprehension.
+            ((queried_at - origin).total_seconds(), cast(float, used))
             for queried_at, _, _, used in samples
         ]
         absolute_rate = _slope_per_hour(absolute_points)

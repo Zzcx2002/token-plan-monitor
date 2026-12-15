@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.models import datetime_from_iso
+from .log_scan_state import content_fingerprint
 from .models import (
     METERED_PROVIDER_OPENAI_COMPAT,
     MeteredLedgerEvent,
@@ -58,8 +59,13 @@ def parse_claude_line(
 
     model = str(message.get("model") or "claude").strip() or "claude"
     ts = parse_log_timestamp(obj.get("timestamp"), fallback_ts=fallback_ts)
-    raw_id = obj.get("requestId") or obj.get("uuid") or f"{path.name}:{offset_hint}"
+    explicit_id = obj.get("requestId") or obj.get("uuid")
+    raw_id = explicit_id or f"{path.name}:{content_fingerprint(line)}"
     event_id = "cl-" + hashlib.sha256(str(raw_id).encode("utf-8")).hexdigest()[:16]
+    # Association keys on the RAW upstream request id: the proxy stores the
+    # response header value verbatim, so hashing here would break the match.
+    # The deterministic offset fallback is not a real request id.
+    request_id = str(explicit_id).strip() or None if explicit_id else None
     usage = TokenUsageBreakdown(
         input_tokens=in_tok,
         output_tokens=out_tok,
@@ -90,6 +96,7 @@ def parse_claude_line(
         status_code=200,
         latency_ms=0,
         source="local_log",
+        request_id=request_id,
     )
 
 
@@ -181,12 +188,13 @@ def parse_codex_line_with_state(
     model = updated_model or "unknown"
     ts = parse_log_timestamp(obj.get("timestamp") or payload.get("timestamp"), fallback_ts=fallback_ts)
     next_total = cur_total if cur_total >= 0 else last_total_tokens
-    raw_id = (
-        obj.get("id")
-        or payload.get("id")
-        or (f"{path.name}:tot:{cur_total}" if cur_total >= 0 else f"{path.name}:{offset_hint}")
+    # Codex rollouts carry an explicit response id; synthesized offsets/totals do not.
+    explicit_id = obj.get("id") or payload.get("id")
+    raw_id = explicit_id or (
+        f"{path.name}:tot:{cur_total}" if cur_total >= 0 else f"{path.name}:{content_fingerprint(line)}"
     )
     event_id = "cx-" + hashlib.sha256(str(raw_id).encode("utf-8")).hexdigest()[:16]
+    request_id = str(explicit_id) if explicit_id else None
     usage = TokenUsageBreakdown(
         input_tokens=in_tok,
         output_tokens=out_tok,
@@ -217,6 +225,7 @@ def parse_codex_line_with_state(
         status_code=200,
         latency_ms=0,
         source="local_log",
+        request_id=request_id,
     )
     return ev, updated_model, next_total
 
@@ -276,7 +285,7 @@ def parse_antigravity_line(
     if isinstance(step_idx, int) and not isinstance(step_idx, bool):
         raw_id = f"antigravity:{conv_id}:{step_idx}"
     else:
-        raw_id = f"antigravity:{path}:{offset_hint}"
+        raw_id = f"antigravity:{path}:{content_fingerprint(line)}"
     event_id = "agy_" + hashlib.sha256(raw_id.encode("utf-8")).hexdigest()[:24]
     usage = TokenUsageBreakdown(
         input_tokens=in_tok,

@@ -57,8 +57,7 @@ from .win32_effects import (
 from .window_chrome import WindowChrome
 from .window_geometry import WindowGeometry
 
-#: RoundedPanel(radius=14, padding=(12, 10)) reserves shadow margin 7px +
-#: padding 12dp on each side, so a panel eats 38 logical px of width.
+#: RoundedPanel(radius=14, padding=(12, 10)) reserves a 7px shadow margin plus 12dp padding per side.
 _PANEL_CHROME_X = 2 * (7 + 12)
 #: Fallback plot width before the first geometry pass has measured the doc.
 _FALLBACK_PLOT_WIDTH = 360
@@ -457,6 +456,8 @@ class HistoryWindow:
     def _sync_filters_and_render(self) -> None:
         if not self._laid_out or self.window is None:
             return
+        if self._render_is_current():
+            return
         if self.view_mode == "metered":
             self.chart_end = datetime.now(UTC)
             self.render_metered_filters()
@@ -502,6 +503,9 @@ class HistoryWindow:
         app = getattr(self, "app", None)
         if not self._laid_out or self.window is None:
             return
+        self.chart_end = datetime.now(UTC)
+        if self._render_is_current():
+            return
         if getattr(self, "view_mode", "plan") == "metered":
             self.render_metered_filters()
             self._rebuild_document()
@@ -519,7 +523,6 @@ class HistoryWindow:
                 self.window._chrome.set_title(title_text)
         else:
             self.window.title(title_text)
-        self.chart_end = datetime.now(UTC)
         plan = sync_history_plan_filters(self, state)
         if self.context_label is not None:
             self.context_label.configure(text=history_context_line(state, plan))
@@ -548,11 +551,8 @@ class HistoryWindow:
         theme = getattr(self.app, "theme", None)
         theme_name = getattr(theme, "name", "")
         tail_entry = state.history[-1] if state.history else None
-        history_tail = (tail_entry.queried_at, tail_entry.plan_type, tail_entry.windows) if tail_entry else None
-        snap_plan = state.snapshot.plan_type if state.snapshot is not None else None
         metered_sig = (
-            getattr(metered_state, "revision", None),
-            len(getattr(metered_state, "accounts", ())),
+            getattr(metered_state, "revision", None), len(getattr(metered_state, "accounts", ())),
             len(getattr(metered_state, "daily_buckets", ())),
             len(getattr(metered_state, "events", ())),
             bool(getattr(metered_state, "is_refreshing", False)),
@@ -564,11 +564,12 @@ class HistoryWindow:
             state.target_id,
             state.provider,
             state.region,
-            state.revision,
+            state.revision, state.is_refreshing, state.last_attempt_at, state.unassigned_history,
+            state.account_label, datetime.now(UTC).astimezone().date(),
             state.status,
             state.error,
-            snap_plan,
-            history_tail,
+            state.snapshot.plan_type if state.snapshot is not None else None,
+            (tail_entry.queried_at, tail_entry.plan_type, tail_entry.windows) if tail_entry else None,
             len(state.history),
             state.alert_threshold_percent,
             self.range_key,
@@ -582,19 +583,18 @@ class HistoryWindow:
             tuple(sorted(self.table_expanded)),
         )
 
+    def _render_is_current(self) -> bool:
+        return getattr(self, "doc", None) is not None and bool(self.doc.winfo_children()) and getattr(
+            self, "_last_render_signature", None) is not None and self._render_signature(
+            self._plot_width()) == self._last_render_signature
+
     def _rebuild_document(self, *, focus_disclosure: bool = False) -> None:
         if self.doc is None or self.window is None or not self._laid_out:
             return
         self._cancel_resize_timer()
-        plot_width = self._plot_width()
-        sig = self._render_signature(plot_width)
-        if (
-            not focus_disclosure
-            and sig == self._last_render_signature
-            and self.doc.winfo_children()
-        ):
+        if not focus_disclosure and self._render_is_current():
             return
-        self._last_render_signature = sig
+        self._last_render_signature = self._render_signature(self._plot_width())
         freeze_target = self.body if self.window.winfo_viewable() else None
         with freeze_widget_redraw(freeze_target):
             self._rebuild_document_inner(focus_disclosure=focus_disclosure)

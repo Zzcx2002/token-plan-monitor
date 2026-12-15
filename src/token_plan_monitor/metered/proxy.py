@@ -13,6 +13,7 @@ import threading
 import uuid
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import requests
@@ -61,6 +62,11 @@ logger = logging.getLogger(__name__)
 
 MAX_SESSION_POOL_SIZE = 16
 MAX_EVENT_QUEUE_SIZE = 4096
+SPOOL_FILE_NAME = "events.log"
+SPOOL_ROTATED_FILE_NAME = "events.log.1"
+# Size-only rotation: once events.log exceeds this size it is renamed to
+# events.log.1 (overwriting the previous generation) before the next append.
+MAX_SPOOL_BYTES = 10 * 1024 * 1024
 
 __all__ = [
     "CLIENT_SOCKET_TIMEOUT",
@@ -100,6 +106,7 @@ class MeteredLocalProxy:
         proxy_token: str | None = None,
         dns_resolver: Callable[..., Any] | None = None,
         respect_env_proxy: bool = True,
+        spool_dir: Path | None = None,
     ) -> None:
         self._on_event = on_event
         self._on_events_batch = on_events_batch
@@ -110,6 +117,8 @@ class MeteredLocalProxy:
         self._dns_resolver = dns_resolver
         self._respect_env_proxy = bool(respect_env_proxy)
         self._dns_cache = _TTLDnsCache()
+        self._spool_dir: Path | None = Path(spool_dir) if spool_dir is not None else None
+        self._spool_lock = threading.RLock()
 
         self._lock = threading.RLock()
         self._lifecycle_lock = threading.RLock()
@@ -133,6 +142,8 @@ class MeteredLocalProxy:
             "unstripped_encoding": 0,
             "parse_miss": 0,
             "dropped_events": 0,
+            "spooled_events": 0,
+            "replayed_events": 0,
             "aborted_stream": 0,
         }
 
@@ -296,6 +307,7 @@ class MeteredLocalProxy:
                 self._event_thread = event_thread
             try:
                 event_thread.start()
+                self._replay_spooled_events()
                 thread.start()
             except Exception:
                 event_stop.set()
@@ -397,6 +409,80 @@ class MeteredLocalProxy:
                     break
             self._deliver_events_batch(batch)
 
+    def _spool_event(self, event: MeteredLedgerEvent) -> None:
+        spool_dir = self._spool_dir
+        if spool_dir is None:
+            return
+        line = event.to_line()
+        with self._spool_lock:
+            try:
+                spool_dir.mkdir(parents=True, exist_ok=True)
+                path = spool_dir / SPOOL_FILE_NAME
+                try:
+                    rotate = path.exists() and path.stat().st_size > MAX_SPOOL_BYTES
+                except OSError:
+                    rotate = False
+                if rotate:
+                    path.replace(spool_dir / SPOOL_ROTATED_FILE_NAME)
+                with path.open("a", encoding="utf-8") as handle:
+                    handle.write(line + "\n")
+            except OSError:
+                self._inc_diag("dropped_events")
+                logger.warning("Could not spool metered proxy event to disk")
+                return
+        self._inc_diag("spooled_events")
+
+    def _replay_spooled_events(self) -> None:
+        spool_dir = self._spool_dir
+        if spool_dir is None:
+            return
+        with self._spool_lock:
+            pending = [
+                path
+                for path in (spool_dir / SPOOL_ROTATED_FILE_NAME, spool_dir / SPOOL_FILE_NAME)
+                if path.exists()
+            ]
+            if not pending:
+                return
+            parsed: list[MeteredLedgerEvent] = []
+            try:
+                for path in pending:
+                    with path.open("r", encoding="utf-8", errors="replace") as handle:
+                        for line in handle:
+                            ev = MeteredLedgerEvent.from_line(line.strip())
+                            if ev is not None:
+                                parsed.append(ev)
+            except OSError:
+                logger.warning("Could not replay spooled metered proxy events")
+                return
+            # The spool lock stays held across dispatch and unlink so a concurrent
+            # spill cannot append lines that this replay would then delete.
+            # Replay is crash-safe to repeat: the monitor dedups by (event_id,
+            # rank) and every proxy event carries a unique ``px-`` id, so a
+            # partial replay can never double-count.
+            with self._lock:
+                writer_active = self._event_thread is not None and self._event_thread.is_alive()
+                event_queue = self._event_queue
+            if writer_active:
+                overflow: list[MeteredLedgerEvent] = []
+                for ev in parsed:
+                    try:
+                        event_queue.put_nowait(ev)
+                    except queue.Full:
+                        overflow.append(ev)
+                if overflow:
+                    self._deliver_events_batch(overflow)
+            else:
+                self._deliver_events_batch(parsed)
+            for path in pending:
+                try:
+                    path.unlink()
+                except OSError:
+                    logger.warning("Could not remove replayed metered proxy spool file")
+                    return
+        if parsed:
+            self._inc_diag("replayed_events", len(parsed))
+
     def _emit_event(
         self,
         *,
@@ -405,6 +491,7 @@ class MeteredLocalProxy:
         usage: TokenUsageBreakdown,
         status_code: int,
         latency_ms: int,
+        request_id: str | None = None,
     ) -> None:
         now = self._clock()
         overrides = self._pricing_overrides()
@@ -430,6 +517,7 @@ class MeteredLocalProxy:
             status_code=status_code,
             latency_ms=latency_ms,
             source="local_proxy",
+            request_id=request_id,
         )
         with self._lock:
             writer_active = self._event_thread is not None and self._event_thread.is_alive()
@@ -438,7 +526,10 @@ class MeteredLocalProxy:
             try:
                 event_queue.put_nowait(event)
             except queue.Full:
-                self._inc_diag("dropped_events")
-                logger.warning("Metered proxy event queue full (%d); dropping event", MAX_EVENT_QUEUE_SIZE)
+                if self._spool_dir is not None:
+                    self._spool_event(event)
+                else:
+                    self._inc_diag("dropped_events")
+                    logger.warning("Metered proxy event queue full (%d); dropping event", MAX_EVENT_QUEUE_SIZE)
         else:
             self._deliver_event(event)

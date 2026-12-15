@@ -7,7 +7,7 @@ import json
 import logging
 import time
 from collections.abc import Iterator
-from typing import Any
+from typing import Any, cast
 from urllib.parse import urlsplit
 
 import requests
@@ -64,6 +64,16 @@ _BASE_HOP_BY_HOP_HEADERS = frozenset(
 _REQ_HOP_BY_HOP_HEADERS = _BASE_HOP_BY_HOP_HEADERS
 _RESP_HOP_BY_HOP_HEADERS = _BASE_HOP_BY_HOP_HEADERS
 _HOP_BY_HOP_HEADERS = _RESP_HOP_BY_HOP_HEADERS | frozenset({"content-encoding"})
+_RESPONSE_REQUEST_ID_HEADERS = ("x-request-id", "request-id")
+
+
+def _extract_response_request_id(headers: Any) -> str | None:
+    """Return the upstream request id from response headers, case-insensitively."""
+    for name in _RESPONSE_REQUEST_ID_HEADERS:
+        for key, value in headers.items():
+            if key.lower() == name and isinstance(value, str) and value.strip():
+                return value.strip()
+    return None
 
 
 class _ProxyRequestHandler(http.server.BaseHTTPRequestHandler):
@@ -161,7 +171,11 @@ class _ProxyRequestHandler(http.server.BaseHTTPRequestHandler):
             self._send_json_error(404, f"Unknown or disabled metered account: {account_id}")
             return None
         try:
-            target_url = resolve_target_url(route, rest_path, query, headers=self.headers)
+            # HTTPMessage exposes the Mapping protocol (``get``/iteration);
+            # typeshed just doesn't declare it as a Mapping subclass.
+            target_url = resolve_target_url(
+                route, rest_path, query, headers=cast(Any, self.headers)
+            )
         except ConfigurationError as exc:
             self._send_json_error(400, exc.message)
             return None
@@ -216,6 +230,8 @@ class _ProxyRequestHandler(http.server.BaseHTTPRequestHandler):
                     dns_cache = getattr(self.proxy_owner, "_dns_cache", None)
                     cached_ips = dns_cache.get(target_host) if dns_cache is not None else None
                     if cached_ips is not None:
+                        # cached_ips comes from dns_cache, so it exists here.
+                        assert dns_cache is not None
                         if _is_forbidden_host(target_host) or any(_is_forbidden_host(ip) for ip in cached_ips):
                             dns_cache.invalidate(target_host)
                             raise ConfigurationError("上游域名解析指向本机或内网地址")
@@ -385,6 +401,7 @@ class _ProxyRequestHandler(http.server.BaseHTTPRequestHandler):
                 self._send_json_error(502, f"Upstream connection error: {type(exc).__name__}")
                 return
 
+            request_id = _extract_response_request_id(resp.headers)
             content_type = (resp.headers.get("Content-Type") or "").lower()
             sse_mode = is_stream or "text/event-stream" in content_type
             bodyless = method == "HEAD" or resp.status_code in (204, 304) or (100 <= resp.status_code < 200)
@@ -502,6 +519,7 @@ class _ProxyRequestHandler(http.server.BaseHTTPRequestHandler):
                     usage=usage,
                     status_code=resp.status_code,
                     latency_ms=latency_ms,
+                    request_id=request_id,
                 )
             elif (
                 usage is None

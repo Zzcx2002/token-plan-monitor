@@ -172,10 +172,11 @@ def quota_display(state: MonitorViewState, now: datetime | None = None) -> Quota
         trend = trends.get(kind) if not historical and not reset_pending and state.status == "ok" else None
         forecast = ""
         if trend and trend.exhausted_at:
-            if trend.exhausted_at <= now:
+            exhausted_at = trend.exhausted_at
+            if exhausted_at <= now:
                 trend = replace(trend, exhausted_at=None, resets_before_exhaustion=None)
             elif trend.resets_before_exhaustion is False:
-                forecast = f"预计 {_short_time(trend.exhausted_at, now)} 耗尽"
+                forecast = f"预计 {_short_time(exhausted_at, now)} 耗尽"
         headroom = headroom_level(window, tone, risk, state.alert_threshold_percent)
         readings.append(QuotaReading(window, value, risk, tone, reset, forecast, trend, headroom))
 

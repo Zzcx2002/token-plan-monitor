@@ -6,6 +6,7 @@ import hashlib
 import sys
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any, TextIO, cast
 
 from .paths import data_directory
 
@@ -38,7 +39,7 @@ class SingleInstance:
         self._raise_handle = None
         self._owned = False
         self._lock_dir = lock_dir
-        self._file = None
+        self._file: TextIO | None = None
 
     def _win_kernel32(self):
         win_dll = getattr(ctypes, "WinDLL", None)
@@ -126,8 +127,10 @@ class SingleInstance:
         directory.mkdir(parents=True, exist_ok=True)
         digest = hashlib.sha256(self.name.encode()).hexdigest()[:16]
         handle = (directory / f"instance-{digest}.lock").open("a+")
+        # typeshed omits ``fcntl`` symbols on Windows; this branch never runs there.
+        fcntl_any = cast(Any, fcntl)
         try:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl_any.flock(handle, fcntl_any.LOCK_EX | fcntl_any.LOCK_NB)
         except BlockingIOError:
             handle.close()
             return False

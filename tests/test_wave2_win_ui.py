@@ -224,6 +224,9 @@ def test_popup_return_forwards_to_embedded_settings_and_overview_uses_shared_hea
 
     ctrl.plan_label.config.assert_called_with(text="全部套餐余量")
     ctrl.header_status_pill.set_status.assert_called_with("部分异常", "error")
+    # No item carries a snapshot yet: the aggregated update text must be empty,
+    # never the active plan's stale display string.
+    ctrl.updated_label.config.assert_called_with(text="")
 
 
 def test_desktop_widget_metered_menu_items_and_quota_action() -> None:

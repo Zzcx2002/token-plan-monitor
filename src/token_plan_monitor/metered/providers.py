@@ -8,7 +8,7 @@ import socket
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 from urllib.parse import urlsplit, urlunsplit
 
 from ..core.models import ConfigurationError
@@ -223,7 +223,9 @@ def validate_resolved_host(
         respect_env_proxy
         and resolver is None
         and any(os.environ.get(var) for var in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"))
-        and not urllib.request.proxy_bypass_environment(clean)
+        # typeshed omits urllib.request.proxy_bypass_environment; cast only
+        # widens the module for mypy and changes nothing at runtime.
+        and not cast(Any, urllib.request).proxy_bypass_environment(clean)
     ):
         return []
     try:

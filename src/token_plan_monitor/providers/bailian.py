@@ -562,8 +562,10 @@ def _raise_for_pop_status(
     """Map an Alibaba POP error envelope onto this app's error categories."""
     if body.get("Success") is not False and 200 <= status < 300:
         return
-    code = body.get("Code") if isinstance(body.get("Code"), str) else ""
-    message = body.get("Message") if isinstance(body.get("Message"), str) else ""
+    raw_code = body.get("Code")
+    code = raw_code if isinstance(raw_code, str) else ""
+    raw_message = body.get("Message")
+    message = raw_message if isinstance(raw_message, str) else ""
     detail = safe_error(code, message)
     category = classify_http_error(status, code, auth_parts=AUTH_ERROR_PARTS)
     if category is AuthenticationError:

@@ -20,7 +20,7 @@ import warnings
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -106,7 +106,8 @@ def _create_loopback_session() -> requests.Session:
     """Create a proxy-free, redirect-free session for local loopback RPCs."""
     session = requests.Session()
     session.trust_env = False
-    session.proxies.update({"http": None, "https": None})
+    # requests accepts None to disable a proxy scheme; typeshed types the map as str.
+    session.proxies.update(cast(dict[str, str], {"http": None, "https": None}))
     session.mount("https://", _LoopbackHTTPSAdapter(_LOOPBACK_SSL_CONTEXT))
     return session
 

@@ -29,9 +29,15 @@ from .models import (
     OfficialDailyBill,
 )
 from .providers import MeteredProviderSpec, get_metered_provider
-from .reconciler import DEDUP_WINDOW_SECONDS, build_view_state, deduplicate_events, reconcile_account
+from .reconcile_cache import ReconcileCache
+from .reconciler import DEDUP_WINDOW_SECONDS, build_view_state, deduplicate_events
 
 logger = logging.getLogger(__name__)
+
+# Production rebuilds arrive through monitor.py, which holds no cache handle.
+# One process-wide bounded cache (one slot per account id) keeps repeated
+# rebuilds cheap; tests and callers may inject their own instance instead.
+_DEFAULT_RECONCILE_CACHE = ReconcileCache()
 
 
 def merge_incremental_events(
@@ -82,6 +88,7 @@ def run_incremental_rebuild(
     now_dt: datetime,
     snap: dict[str, Any],
     evaluate_alerts: bool,
+    reconcile_cache: ReconcileCache | None = None,
 ) -> tuple[
     tuple[MeteredLedgerEvent, ...],
     MeteredViewState,
@@ -116,6 +123,7 @@ def run_incremental_rebuild(
         revision=snap["next_rev"],
         evaluate_alerts=evaluate_alerts,
         already_deduped=True,
+        reconcile_cache=reconcile_cache,
     )
     return deduped, new_state, alerts, next_armed, next_cd, dropped
 
@@ -139,6 +147,7 @@ def compute_rebuilt_state(
     revision: int,
     evaluate_alerts: bool,
     already_deduped: bool = False,
+    reconcile_cache: ReconcileCache | None = None,
 ) -> tuple[
     tuple[MeteredLedgerEvent, ...],
     MeteredViewState,
@@ -152,6 +161,7 @@ def compute_rebuilt_state(
         retention_cutoff = now_dt - timedelta(days=METERED_RETENTION_DAYS)
         pruned_events = [e for e in events if e.timestamp >= retention_cutoff]
         deduped = deduplicate_events(pruned_events)
+    cache = _DEFAULT_RECONCILE_CACHE if reconcile_cache is None else reconcile_cache
     events_by_account: dict[str, list[MeteredLedgerEvent]] = defaultdict(list)
     for ev in deduped:
         events_by_account[ev.account_id].append(ev)
@@ -180,7 +190,7 @@ def compute_rebuilt_state(
             st = "empty"
 
         account_states.append(
-            reconcile_account(
+            cache.reconcile(
                 acct,
                 balance=bal,
                 bills=bills,
@@ -212,7 +222,7 @@ def compute_rebuilt_state(
                     currency="USD",
                 )
                 account_states.append(
-                    reconcile_account(
+                    cache.reconcile(
                         synth_cfg,
                         balance=None,
                         bills=(),
@@ -263,11 +273,21 @@ def merge_official_bills(
     start_s = start_d.isoformat()
     end_s = end_d.isoformat()
     cutoff_s = cutoff_d.isoformat()
+    existing_list = list(existing)
+    fetched_list = list(fetched)
     kept = [
-        b for b in existing
+        b for b in existing_list
         if b.date >= cutoff_s and (b.date < start_s or b.date > end_s)
     ]
-    merged = [*kept, *fetched]
+    # An empty upstream response must not erase cached bills for the requested
+    # window (that would silently downgrade the UI to estimates); keep them.
+    # The retention cutoff applies here too, even though today's callers always
+    # pass start_d >= cutoff_d — a future caller must not resurrect stale bills
+    # by widening the range past the cutoff.
+    source = fetched_list or [
+        b for b in existing_list if max(start_s, cutoff_s) <= b.date <= end_s
+    ]
+    merged = [*kept, *source]
     merged.sort(key=lambda b: (b.date, b.model, b.currency))
     return merged
 
@@ -360,8 +380,14 @@ def poll_account_client(
     clock: Callable[[], datetime],
     start_d: date,
     billing_today: date,
+    error_details: dict[str, Any] | None = None,
 ) -> tuple[MeteredBalance | None, list[OfficialDailyBill] | None, bool, str | None, str | None]:
-    """Fetch balance and daily bills in isolated try/except blocks so bill failure preserves balance."""
+    """Fetch balance and daily bills in isolated try/except blocks so bill failure preserves balance.
+
+    ``error_details`` is an optional out-sink: when the recorded error came from
+    a ``QueryError``, ``"retry_after"`` receives its provider-supplied hint so
+    the caller can honour it without changing this function's return arity.
+    """
     balance: MeteredBalance | None = None
     bills: list[OfficialDailyBill] | None = None
     truncated = False
@@ -380,6 +406,8 @@ def poll_account_client(
                 balance = client.fetch_balance()
             except QueryError as exc:
                 err_msg, err_cat = exc.message, exc.category
+                if error_details is not None:
+                    error_details["retry_after"] = exc.retry_after
             except Exception as exc:
                 logger.exception("Unexpected error fetching balance for %s", acct.account_id)
                 err_msg, err_cat = str(exc) or "未知错误", "provider"
@@ -391,6 +419,8 @@ def poll_account_client(
             except QueryError as exc:
                 if err_msg is None:
                     err_msg, err_cat = exc.message, exc.category
+                    if error_details is not None:
+                        error_details["retry_after"] = exc.retry_after
             except Exception as exc:
                 logger.exception("Unexpected error fetching bills for %s", acct.account_id)
                 if err_msg is None:

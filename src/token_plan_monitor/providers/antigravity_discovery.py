@@ -9,7 +9,7 @@ import re
 import socket
 import subprocess
 import sys
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -156,7 +156,9 @@ def _discover_daemon_file_servers(
     live_processes: dict[int, tuple[str, str]],
     *,
     daemon_dirs: Iterable[Path] | None = None,
-    port_lookup: Callable[[set[int]], dict[int, list[int]]] | None = None,
+    port_lookup: (
+        Callable[[set[int]], Mapping[int, Sequence[int | tuple[str, int]]]] | None
+    ) = None,
 ) -> list[LocalServerEndpoint]:
     """Discover local Antigravity servers from ``~/.gemini/antigravity*/daemon/*.json``."""
     if not live_processes:

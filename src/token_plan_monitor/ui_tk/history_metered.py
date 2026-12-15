@@ -27,7 +27,10 @@ def render_metered_filters(win: Any) -> None:
         return
     win.plan_selector.pack_forget()
     win.kind_selector.pack_forget()
-    accts = list(win.metered_state.accounts)
+    # History reads the enabled-only published buckets/events (A5), so a
+    # disabled account would render an empty chart/export; keep it out of the
+    # selector. Its per-account data is retained and reappears when re-enabled.
+    accts = [a for a in win.metered_state.accounts if a.config.enabled]
     win.metered_account_choices = [None, *(a.config.account_id for a in accts)]
     acct_titles = disambiguate_titles(
         [a.config.label for a in accts],

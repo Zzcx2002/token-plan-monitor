@@ -88,7 +88,8 @@ def _format_plan_name(plan_code: Any) -> str:
 
 def parse_token_plan_snapshot(body: dict[str, Any], queried_at: datetime) -> UsageSnapshot:
     """Parse Xiaomi MiMo ``/v1/platform/token_plan`` payload into a ``UsageSnapshot``."""
-    payload = body.get("data") if isinstance(body.get("data"), dict) else body
+    raw_data = body.get("data")
+    payload: dict[str, Any] = raw_data if isinstance(raw_data, dict) else body
     plan_code = payload.get("plan_code")
     quota_obj = payload.get("quota")
     if quota_obj is None:
@@ -116,7 +117,8 @@ def parse_token_plan_snapshot(body: dict[str, Any], queried_at: datetime) -> Usa
     else:
         used_percent = (used / total) * 100.0
 
-    period = payload.get("period") if isinstance(payload.get("period"), dict) else {}
+    raw_period = payload.get("period")
+    period: dict[str, Any] = raw_period if isinstance(raw_period, dict) else {}
     try:
         start_at = parse_reset_time(period.get("start_at"))
     except ParseError:

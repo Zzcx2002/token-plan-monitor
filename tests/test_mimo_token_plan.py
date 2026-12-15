@@ -107,6 +107,31 @@ def test_parse_token_plan_snapshot_monthly_and_long_cycle():
     assert long_snap.windows[0].used_percent == pytest.approx(15.0)
 
 
+def test_parse_token_plan_snapshot_keeps_raw_over_quota_percent():
+    # Model invariant (see core/presentation.display_remaining): the model keeps
+    # the reported value raw; only drawing/text surfaces clamp. Over-quota usage
+    # must NOT be clamped here — history_chart.split_cycles reads raw values and
+    # would see a fake reset cycle at the first clamped sample after upgrade.
+    now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+    over_quota = parse_token_plan_snapshot(
+        {
+            "object": "token_plan",
+            "plan_code": "lite",
+            "quota": {
+                "total_credits": 1000,
+                "used_credits": 1500,
+                "remaining_credits": 0,
+            },
+        },
+        now,
+    )
+    assert over_quota.windows[0].used_percent == pytest.approx(150.0)
+    # Display-side clamping is what the UI consumes.
+    from token_plan_monitor.core.presentation import remaining_percent
+
+    assert remaining_percent(over_quota.windows[0].used_percent) == 0.0
+
+
 @pytest.mark.parametrize(
     ("region", "expected_host"),
     [

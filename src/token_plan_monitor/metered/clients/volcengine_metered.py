@@ -3,19 +3,25 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from collections import defaultdict
 from datetime import date
 from decimal import Decimal
 from typing import Any
 
+import requests
+
 from ...core.models import (
     AuthenticationError,
     Credentials,
+    NetworkError,
+    ParseError,
     ProviderError,
     TransientProviderError,
-    classify_http_error,
+    is_auth_error,
     safe_error,
 )
+from ...providers.http_common import parse_retry_after
 from ...providers.volcengine_signer import OPENAPI_HOST, sign_request
 from ..models import (
     MeteredAccountConfig,
@@ -34,6 +40,33 @@ BILLING_SERVICE = "billing"
 BILLING_VERSION = "2022-01-01"
 ARK_PRODUCT_KEYWORDS = ("ark", "方舟", "doubao", "豆包", "maas")
 MAX_BILL_PAGES = 50
+
+BILLING_AUTH_HINT = "火山引擎 AK/SK 鉴权失败，请检查凭据与计费只读权限"
+# Kept verbatim from the previous classification so existing auth codes keep
+# their category (AuthFailure/AccessDenied/SignatureFailure/Forbidden).
+BILLING_AUTH_ERROR_PARTS = ("auth", "denied", "signature", "forbidden")
+
+# Fail-closed retry allowlists. Only these HTTP statuses and business error
+# codes may surface as TransientProviderError. Any other business error,
+# including a code this client has never seen, is a permanent ProviderError:
+# classifying unknown permanent failures (InvalidParameter, AuthFailure,
+# InvalidAccessKeyId.NotFound, ...) as transient would cause retry storms.
+TRANSIENT_HTTP_STATUSES = frozenset({429, 500, 502, 503, 504})
+TRANSIENT_BILLING_ERROR_CODES = frozenset(
+    {
+        "throttling",
+        "throttling.api",
+        "throttling.user",
+        "throttling.resource",
+        "requestlimitexceeded",
+        "internalerror",
+        "internalerror.api",
+        "serviceunavailable",
+        "serviceunavailable.api",
+        "serverbusy",
+    }
+)
+RETRY_AFTER_BODY_KEYS = ("RetryAfter", "RetryAfterSeconds", "retry_after", "retry_after_seconds")
 
 
 class VolcengineMeteredClient(BaseHttpMeteredClient):
@@ -58,33 +91,71 @@ class VolcengineMeteredClient(BaseHttpMeteredClient):
         )
         if not signed.url.startswith(f"https://{OPENAPI_HOST}/"):
             raise ProviderError("拒绝访问非官方火山引擎地址")
-        body = require_dict(
-            self._request_json(
-                signed.method,
-                signed.url,
+        # The response object itself is needed here: the business-error ladder
+        # below must see both the HTTP status and Retry-After headers, which the
+        # generic `_request_json` helper does not expose.
+        try:
+            response = self.session.request(
+                method=signed.method,
+                url=signed.url,
                 headers=signed.headers,
                 data=signed.body,
-                auth_hint="火山引擎 AK/SK 鉴权失败，请检查凭据与计费只读权限",
-            ),
-            f"火山引擎 {action}",
-        )
+                timeout=self.timeout,
+                verify=True,
+                allow_redirects=False,
+            )
+        except requests.RequestException as exc:
+            raise NetworkError(f"无法连接{self.service_name}，请检查网络或代理") from exc
+
+        status = response.status_code
+        retry_after = parse_retry_after(getattr(response, "headers", None))
+        try:
+            raw_body = response.json()
+        except ValueError as exc:
+            if status in (401, 403):
+                raise AuthenticationError(BILLING_AUTH_HINT) from exc
+            if status in TRANSIENT_HTTP_STATUSES:
+                raise TransientProviderError(
+                    f"{self.service_name}暂时不可用（HTTP {status}）", retry_after=retry_after
+                ) from exc
+            if not 200 <= status < 300:
+                raise ProviderError(f"火山引擎 {action} 返回非 JSON 响应（HTTP {status}）") from exc
+            raise ParseError(f"火山引擎 {action} 成功响应不是有效 JSON") from exc
+
+        body = require_dict(raw_body, f"火山引擎 {action}")
         metadata = body.get("ResponseMetadata")
         err = metadata.get("Error") if isinstance(metadata, dict) else None
         if isinstance(err, dict):
             code = str(err.get("Code") or "")
             msg = str(err.get("Message") or "")
             detail = safe_error(code, msg)
-            cat = classify_http_error(400, code, auth_parts=("auth", "denied", "signature", "forbidden"))
-            if cat is AuthenticationError:
+            if status in (401, 403) or is_auth_error(code, BILLING_AUTH_ERROR_PARTS):
                 raise AuthenticationError(f"AK/SK 鉴权失败：{detail}")
-            if cat is TransientProviderError:
-                raise TransientProviderError(f"火山引擎计费暂时不可用：{detail}")
+            # With a business code present, only the code allowlist may make it
+            # transient; an unknown code fails closed even on a 5xx status. The
+            # status allowlist only covers bodies that carry no code at all.
+            if _is_transient_billing_code(code) or (not code and status in TRANSIENT_HTTP_STATUSES):
+                body_retry_after = _numeric_retry_after(err, metadata, body)
+                effective_retry_after = retry_after if retry_after is not None else body_retry_after
+                raise TransientProviderError(
+                    f"火山引擎计费暂时不可用：{detail}", retry_after=effective_retry_after
+                )
             raise ProviderError(f"火山引擎计费错误：{detail}")
+
+        if status in (401, 403):
+            raise AuthenticationError(BILLING_AUTH_HINT)
+        if status in TRANSIENT_HTTP_STATUSES:
+            raise TransientProviderError(
+                f"{self.service_name}暂时不可用（HTTP {status}）", retry_after=retry_after
+            )
+        if not 200 <= status < 300:
+            raise ProviderError(f"火山引擎计费错误（HTTP {status}）")
         return body
 
     def fetch_balance(self) -> MeteredBalance:
         body = self._call_billing("QueryBalanceAcct")
-        result = body.get("Result") if isinstance(body.get("Result"), dict) else body
+        raw_result = body.get("Result")
+        result: dict[str, Any] = raw_result if isinstance(raw_result, dict) else body
         currency = normalize_currency(result.get("Currency"), "CNY")
         available = optional_decimal(result.get("AvailableBalance"))
         cash = optional_decimal(result.get("CashBalance"))
@@ -131,7 +202,8 @@ class VolcengineMeteredClient(BaseHttpMeteredClient):
         for period in periods:
             offset = 0
             limit = 100
-            for page_idx in range(MAX_BILL_PAGES):
+            page_idx = 0
+            while page_idx < MAX_BILL_PAGES:
                 req_payload: dict[str, Any] = {
                     "BillPeriod": period,
                     "Limit": limit,
@@ -140,10 +212,10 @@ class VolcengineMeteredClient(BaseHttpMeteredClient):
                 if start_date == end_date:
                     req_payload["ExpenseDate"] = start_date.isoformat()
                 body = self._call_billing("ListSplitBillDetail", req_payload)
-                result = body.get("Result") if isinstance(body.get("Result"), dict) else {}
-                items = result.get("List") or result.get("Items") or []
-                if not isinstance(items, list) or not items:
-                    break
+                raw_result = body.get("Result")
+                result: dict[str, Any] = raw_result if isinstance(raw_result, dict) else {}
+                items = _result_items(result)
+                has_more = _result_has_more(result, offset, len(items), limit)
                 for item in items:
                     if not isinstance(item, dict):
                         continue
@@ -168,7 +240,7 @@ class VolcengineMeteredClient(BaseHttpMeteredClient):
                     grouped_orig[key] += orig_val
                     grouped_disc[key] += disc_val
                     grouped_grant[key] += grant_val
-                if len(items) < limit:
+                if not has_more:
                     break
                 if page_idx == MAX_BILL_PAGES - 1:
                     self.last_bills_truncated = True
@@ -177,7 +249,9 @@ class VolcengineMeteredClient(BaseHttpMeteredClient):
                         MAX_BILL_PAGES,
                         period,
                     )
+                    break
                 offset += limit
+                page_idx += 1
 
         bills: list[OfficialDailyBill] = []
         for (d_str, model, curr), cost in sorted(grouped_cost.items()):
@@ -201,6 +275,77 @@ class VolcengineMeteredClient(BaseHttpMeteredClient):
         bal = self.fetch_balance()
         avail = bal.effective_available
         return f"计费中心连接正常 · 可用余额 {bal.currency} {avail if avail is not None else '—'}"
+
+
+def _is_transient_billing_code(code: str) -> bool:
+    """True only for the explicit allowlist of retryable business codes."""
+    return code.strip().lower() in TRANSIENT_BILLING_ERROR_CODES
+
+
+def _numeric_retry_after(*sources: Any) -> float | None:
+    """First finite, non-negative retry delay advertised by the error body."""
+    for source in sources:
+        if not isinstance(source, dict):
+            continue
+        for key in RETRY_AFTER_BODY_KEYS:
+            if key not in source:
+                continue
+            value = source[key]
+            if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+                continue
+            try:
+                seconds = float(value)
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(seconds) and seconds >= 0:
+                return seconds
+    return None
+
+
+def _result_items(result: dict[str, Any]) -> list[Any]:
+    items = result.get("List") or result.get("Items") or []
+    return items if isinstance(items, list) else []
+
+
+def _result_int(result: dict[str, Any], *keys: str) -> int | None:
+    for key in keys:
+        value = result.get(key)
+        if isinstance(value, bool):
+            continue
+        if isinstance(value, int) and value >= 0:
+            return value
+        if isinstance(value, str) and value.strip().isdigit():
+            return int(value.strip())
+    return None
+
+
+def _result_bool(result: dict[str, Any], *keys: str) -> bool | None:
+    for key in keys:
+        value = result.get(key)
+        if isinstance(value, bool):
+            return value
+    return None
+
+
+def _result_has_more(result: dict[str, Any], offset: int, item_count: int, limit: int) -> bool:
+    """Continue based on the API's explicit page/total metadata.
+
+    An empty page is not an end-of-data signal: split-bill rows can have
+    settlement gaps, and breaking there would drop every later page while the
+    metadata still reports more. Item length is only a fallback for responses
+    that carry no page metadata at all (the historical behaviour).
+    """
+    has_next = _result_bool(result, "HasNext", "HasMore")
+    if has_next is not None:
+        return has_next
+    total_pages = _result_int(result, "TotalPage", "TotalPages", "PageCount")
+    if total_pages is not None:
+        current_page = (offset // limit) + 1 if limit > 0 else 1
+        return current_page < total_pages
+    total_count = _result_int(result, "TotalCount", "Total")
+    if total_count is not None:
+        return offset + item_count < total_count
+    return item_count >= limit
 
 
 def _is_ark_bill_item(item: dict[str, Any]) -> bool:

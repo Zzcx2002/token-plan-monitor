@@ -14,7 +14,12 @@ from typing import Any
 import keyring
 
 from ..agent.activity import AgentPreferences
-from ..metered.storage import KEYRING_SERVICE, MeteredStorageMixin
+
+# D6 sanctioned seam: the ONLY core -> metered import edge, pinned by
+# tests/test_architecture.py::test_core_to_metered_dependency_contract. The
+# mixin composes metered storage behavior into Storage; every other metered
+# need reaches core, never the reverse.
+from ..metered.storage import MeteredStorageMixin
 from ..providers import get_provider
 from .appearance import AppearancePreferences
 from .atomic_io import atomic_replace, atomic_write_json, backup_corrupt_json
@@ -40,6 +45,7 @@ from .models import (
 )
 from .paths import data_directory
 from .plan_profiles import default_account_id, validate_account_id
+from .secrets_keys import KEYRING_SERVICE
 from .storage_history import HistoryStorageMixin
 
 logger = logging.getLogger(__name__)

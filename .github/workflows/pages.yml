@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'site/**'
+      - 'src/token_plan_monitor/__init__.py'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
 

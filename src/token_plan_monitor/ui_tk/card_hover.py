@@ -12,7 +12,7 @@ from PIL import Image, ImageTk
 from ..agent.activity import AgentActivitySnapshot
 from ..agent.presentation import AgentChip, agent_chips
 from ..core.appearance import headroom_palette, headroom_threshold_color, installed_numeric_font
-from ..core.models import MonitorViewState
+from ..core.models import APP_DISPLAY_TITLE, MonitorViewState
 from ..core.plan_presentation import PlanSummaryRow, multi_plan_summary_rows, resolved_plan_status
 from ..core.plan_profiles import MultiPlanViewState
 from ..core.presentation import (
@@ -35,7 +35,9 @@ from .win32_effects import apply_window_effects, install_window_effects, set_rou
 
 __all__ = ["CardHoverPreview", "build_menu_summary_header", "compute_hover_geometry"]
 
-HOVER_WINDOW_TITLE = "火山方舟容量摘要"
+# Keep distinct from the widget title: FindWindowW(title) matches hidden windows newest-first,
+# so a shared title would hijack gui_shell_smoke's widget lookups after the first hover.
+HOVER_WINDOW_TITLE = f"{APP_DISPLAY_TITLE} · 摘要"
 HOVER_CARD_WIDTH = 304
 HOVER_CARD_RADIUS = 14
 HOVER_SLOT_RADIUS = 10

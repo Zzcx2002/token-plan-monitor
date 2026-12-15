@@ -1,11 +1,8 @@
 from __future__ import annotations
 
-import logging
 import queue
 import threading
 import tkinter as tk
-from dataclasses import replace
-from datetime import UTC, datetime
 from pathlib import Path
 from tkinter import ttk
 from typing import Any
@@ -24,7 +21,6 @@ from ..core.monitor import UsageMonitor
 from ..core.plan_profiles import MultiPlanViewState
 from ..core.presentation import quota_display
 from ..core.storage import Storage
-from ..metered.log_reader import LOCAL_LOG_ACCOUNT_IDS
 from ..metered.models import MeteredViewState
 from ..metered.monitor import MeteredMonitor
 from ..runtime import AppRuntime
@@ -32,7 +28,6 @@ from . import ui_lifecycle as _lifecycle
 from .agent_island import AgentIslandWindow
 from .desktop_widget import DesktopWidget
 from .history_view import HistoryWindow
-from .popup_agents import tick_popup_agent_clocks
 from .popup_plans import (
     multi_state_render_sig,
     next_plan_target_id,
@@ -49,12 +44,28 @@ from .tk_surfaces import cached_font_families
 from .token_stats_view import TokenStatsView
 from .ui_claude import ClaudeUiController
 from .ui_codex import CodexUiController
+from .ui_events import EventsController
+from .ui_lifecycle import (
+    LifecycleController,
+    dismiss_onboarding,
+    maybe_open_first_run_settings,
+    should_auto_open_settings_on_startup,
+)
 from .ui_popup import PopupController
 from .ui_theme import ThemeController
 from .ui_tray import TrayController
 from .win32_display import dpi_scale
 
-logger = logging.getLogger(__name__)
+# Explicit controller registry: order decides which implementation __getattr__ resolves.
+_CONTROLLER_TYPES = (
+    ThemeController,
+    PopupController,
+    ClaudeUiController,
+    CodexUiController,
+    TrayController,
+    EventsController,
+    LifecycleController,
+)
 
 
 class MonitorUI:
@@ -74,7 +85,11 @@ class MonitorUI:
         self.theme_ctrl, self.popup_ctrl = ThemeController(self), PopupController(self)
         self.claude_ctrl, self.tray_ctrl = ClaudeUiController(self), TrayController(self)
         self.codex_ctrl = CodexUiController(self)
-        self._controllers = (self.theme_ctrl, self.popup_ctrl, self.claude_ctrl, self.codex_ctrl, self.tray_ctrl)
+        self.events_ctrl, self.lifecycle_ctrl = EventsController(self), LifecycleController(self)
+        self._controllers = (
+            self.theme_ctrl, self.popup_ctrl, self.claude_ctrl, self.codex_ctrl,
+            self.tray_ctrl, self.events_ctrl, self.lifecycle_ctrl,
+        )
         self.runtime = runtime if runtime is not None else AppRuntime(
             storage,
             monitor=monitor,
@@ -190,13 +205,7 @@ class MonitorUI:
         try:
             controllers = object.__getattribute__(self, "_controllers")
         except AttributeError:
-            controllers = (
-                ThemeController(self),
-                PopupController(self),
-                ClaudeUiController(self),
-                CodexUiController(self),
-                TrayController(self),
-            )
+            controllers = tuple(cls(self) for cls in _CONTROLLER_TYPES)
             object.__setattr__(self, "_controllers", controllers)
         for ctrl in controllers:
             if hasattr(type(ctrl), name):
@@ -225,257 +234,16 @@ class MonitorUI:
             scale = dpi_scale(self.root)
         return round(value * scale)
 
-    def run(self) -> None:
-        try:
-            self.runtime.start_all()
-            self._state = self.monitor.get_state()
-            self._multi_state = wrap_multi_state(self.monitor, self._state)
-            self._overview_mode = self._multi_state.overview_mode
-            self._state = self._multi_state.active_state or self._state
-            self._agent_snapshot = self.agent_monitor.get_snapshot()
-            self._metered_state = self.metered_monitor.get_state()
-            self._create_popup()
-            self._create_desktop_widget()
-            self._create_agent_island()
-            self._render_multi_state(self._multi_state)
-            self._render_agents(self._agent_snapshot)
-            self._render_metered(self._metered_state)
-            self._tray_ready = False
-            icon = self.tray_ctrl._build_tray_icon()
-            with self._alert_lock:
-                self.icon = icon
-            self._icon_key = ("unconfigured", "none")
-            self._start_tray_icon(icon)
-            self._event_poll_after = self.root.after(100, self._process_events)
-            self._maybe_open_first_run_settings(delay_ms=200)
-            self.root.mainloop()
-        finally:
-            self.shutdown()
-
+    # Startup/settings helpers stay available as MonitorUI methods because smoke
+    # scripts and tests call them unbound on lightweight namespace hosts.
     def _maybe_open_first_run_settings(self, *, delay_ms: int = 0) -> None:
-        """Open Settings once after initial hydration if no plans or metered accounts are configured."""
-        if getattr(self, "_first_run_checked", False):
-            return
-        items = self._multi_state.items if self._multi_state is not None else ()
-        if not items or not any(item.status != "empty" for item in items):
-            return
-        self._first_run_checked = True
-        if self._should_auto_open_settings_on_startup():
-            if delay_ms > 0 and getattr(self, "root", None) is not None:
-                self._startup_settings_after = self.root.after(delay_ms, self.open_settings)
-            else:
-                self.open_settings()
+        maybe_open_first_run_settings(self, delay_ms=delay_ms)
 
     def _should_auto_open_settings_on_startup(self) -> bool:
-        storage = getattr(self, "storage", None)
-        widget = getattr(self, "desktop_widget", None)
-        widget_prefs = getattr(widget, "preferences", None) or getattr(widget, "_preferences", None)
-        if widget_prefs is None and storage is not None:
-            widget_prefs = storage.load_widget_preferences()
-        if widget_prefs is not None and widget_prefs.onboarding_dismissed:
-            return False
-        agent_prefs = getattr(self, "agent_preferences", None)
-        agents_path = getattr(storage, "agents_path", None) if storage is not None else None
-        if agents_path is not None and agents_path.exists() and agent_prefs is not None and agent_prefs.enabled:
-            return False
-        items = self._multi_state.items if self._multi_state is not None else ()
-        all_plans_unconfigured = (
-            all(item.status == "unconfigured" for item in items)
-            if items
-            else self._state.status == "unconfigured"
-        )
-        metered_state = getattr(self, "_metered_state", None)
-        metered_accounts = getattr(metered_state, "accounts", ()) or ()
-        has_real_metered = any(
-            getattr(getattr(a, "config", None), "account_id", None) not in LOCAL_LOG_ACCOUNT_IDS
-            for a in metered_accounts
-        )
-        return all_plans_unconfigured and not has_real_metered
+        return should_auto_open_settings_on_startup(self)
 
     def dismiss_onboarding(self) -> None:
-        widget = getattr(self, "desktop_widget", None)
-        prefs = (
-            getattr(widget, "preferences", None)
-            or getattr(widget, "_preferences", None)
-            or self.storage.load_widget_preferences()
-        )
-        if not prefs.onboarding_dismissed:
-            updated = replace(prefs, onboarding_dismissed=True)
-            mark = getattr(widget, "mark_onboarding_dismissed", None)
-            if callable(mark):
-                mark()
-            self.storage.save_widget_preferences(updated)
-
-    def _create_agent_island(self) -> None:
-        self.agent_island = AgentIslandWindow(
-            self.root, colors=self.colors, font_family=self.font_family, on_open=self.show_popup,
-            on_save_position=self._save_agent_island_position, initial_pos=(self.agent_preferences.island_x, self.agent_preferences.island_y),
-            on_open_settings=lambda: self.open_settings("agents"), on_hide=self._toggle_agent_island, on_open_tokens=self.open_token_stats,
-        )
-
-    def _save_agent_island_position(self, x: int | None, y: int | None) -> None:
-        self.agent_preferences = replace(self.agent_preferences, island_x=x, island_y=y)
-        try:
-            self.storage.save_agent_preferences(self.agent_preferences)
-        except Exception:
-            pass
-
-    def _toggle_agent_island(self) -> None:
-        want_show = not self.agent_preferences.show_floating_island
-        want_enabled = True if (want_show and not self.agent_preferences.enabled) else self.agent_preferences.enabled
-        self.agent_preferences = replace(
-            self.agent_preferences,
-            enabled=want_enabled,
-            show_floating_island=want_show,
-        )
-        try:
-            self.storage.save_agent_preferences(self.agent_preferences)
-        except Exception:
-            pass
-        self.agent_monitor.update_preferences(self.agent_preferences)
-        self._render_agents(self._agent_snapshot)
-
-    def _create_desktop_widget(self) -> None:
-        self.desktop_widget = DesktopWidget(
-            self.root, self.storage,
-            on_open=self.show_popup, on_refresh=self._request_refresh,
-            on_settings=lambda: self.open_settings("account"), on_exit=self.shutdown,
-            on_metered_refresh=lambda: self.metered_monitor.request_refresh() if self.metered_monitor is not None else None,
-            on_metered_settings=lambda: self.open_settings("metered"),
-            on_preferences_changed=self._on_widget_preferences_changed,
-            on_mode_change=self.set_view_mode, on_select_plan=self.select_plan_target,
-            on_cycle_plan=self.cycle_plan_target,
-            on_toggle_card_plan_mode=lambda: self.set_card_plan_mode("single" if self.card_plan_mode == "stacked" else "stacked"),
-            on_toggle_card_metered_mode=lambda: self.set_card_metered_mode("summary" if self.card_metered_mode == "stacked" else "stacked"),
-            colors=self.colors, font_family=self.font_family,
-            shadow_opacity=self.theme.shadow_opacity, quota_style=self.quota_style,
-            card_plan_mode=self.card_plan_mode, card_metered_mode=self.card_metered_mode,
-        )
-
-    def _on_widget_preferences_changed(self) -> None:
-        self.tray_ctrl._on_widget_preferences_changed()
-
-    def _process_events(self) -> None:
-        self._event_poll_after = None
-        if self._closing:
-            return
-        try:
-            latest_state = latest_multi = latest_agent = latest_metered = None
-            commands: list[tuple[str, Any]] = []
-            while True:
-                try:
-                    command, payload = self._events.get_nowait()
-                except queue.Empty:
-                    break
-                if command == "exit":
-                    self.shutdown()
-                    return
-                if command == "multi_state":
-                    latest_multi = payload
-                elif command == "state":
-                    latest_state = payload
-                elif command == "agent":
-                    latest_agent = payload
-                elif command == "metered":
-                    latest_metered = payload
-                elif command in {"display_change", "notify", "tray_ready"}:
-                    if not any(item[0] == command for item in commands):
-                        commands.append((command, payload))
-                elif command == "tray_menu":
-                    commands = [item for item in commands if item[0] != "tray_menu"]
-                    commands.append((command, payload))
-                else:
-                    commands.append((command, payload))
-            self._defer_hidden_popup = True
-            try:
-                if latest_multi is not None:
-                    try:
-                        if self._multi_state_render_sig(latest_multi) != self._last_rendered_multi_sig:
-                            self._render_multi_state(latest_multi)
-                        if self._settings_dialog is not None:
-                            self._settings_dialog.update_account_query(latest_multi)
-                    except Exception:
-                        logger.exception("Failed to render latest multi-plan state")
-                elif latest_state is not None:
-                    try:
-                        self._render_state(latest_state)
-                        if self._settings_dialog is not None:
-                            self._settings_dialog.update_account_query(latest_state)
-                    except Exception:
-                        logger.exception("Failed to render latest monitor state")
-                if latest_agent is not None:
-                    try:
-                        self._render_agents(latest_agent)
-                    except Exception:
-                        logger.exception("Failed to render latest agent activity")
-                if latest_metered is not None:
-                    try:
-                        self._render_metered(latest_metered)
-                    except Exception:
-                        logger.exception("Failed to render latest metered state")
-            finally:
-                self._defer_hidden_popup = False
-            for command, payload in commands:
-                try:
-                    _lifecycle.dispatch_ui_command(self, command, payload)
-                except Exception:
-                    logger.exception("Failed to process tray command: %s", command)
-            try:
-                now = datetime.now(UTC)
-                second = int(now.timestamp())
-                if second != self._display_second:
-                    self._display_second = second
-                    display = quota_display(self._state, now)
-                    multi = getattr(self, "_multi_state", None)
-                    multi_changed = False
-                    if (
-                        multi is not None
-                        and multi.has_multiple
-                        and (getattr(self, "_overview_mode", "single") == "all" or getattr(self, "card_plan_mode", "single") == "stacked")
-                    ):
-                        multi_displays = tuple(quota_display(it, now) for it in multi.items)
-                        if multi_displays != getattr(self, "_multi_displays", None):
-                            self._multi_displays = multi_displays
-                            multi_changed = True
-                    if display != self._display or multi_changed:
-                        self._defer_hidden_popup = True
-                        try:
-                            self._render_state(self._state, multi_state=multi)
-                        finally:
-                            self._defer_hidden_popup = False
-                    if getattr(self, "agent_island", None) is not None:
-                        self.agent_island.tick_clock(now)
-                    _lifecycle.sync_token_views(self, now=now, tick=True)
-                    if self._popup_overview_visible():
-                        tick_popup_agent_clocks(self, now)
-                    elif getattr(self, "_agent_snapshot", None) and getattr(self._agent_snapshot, "sessions", ()):
-                        self._popup_dirty = True
-            except Exception:
-                logger.exception("Failed to refresh display clock")
-            try:
-                self._drain_model_catalog()
-                self.codex_ctrl._drain_codex_model_catalog()
-            except Exception:
-                logger.exception("Failed to drain model catalog updates")
-            if self._settings_dialog is not None and getattr(self._settings_dialog, "metered_panel", None) is not None:
-                try:
-                    self._settings_dialog.metered_panel.drain_test_events()
-                except Exception:
-                    logger.exception("Failed to drain metered test updates")
-        finally:
-            if getattr(self, "_instance", None) is not None and self._instance.poll_raise_signal():
-                self.show_popup()
-            if not self._closing:
-                self._event_poll_after = self.root.after(100, self._process_events)
-
-    def _popup_overview_visible(self) -> bool:
-        popup = getattr(self, "popup", None)
-        if popup is None:
-            return False
-        try:
-            return bool(popup.winfo_exists() and popup.winfo_viewable()) and getattr(self, "_active_view", "overview") == "overview"
-        except tk.TclError:
-            return False
+        dismiss_onboarding(self)
 
     def _create_popup(self) -> None:
         self.popup_ctrl._create_popup()
@@ -588,9 +356,10 @@ class MonitorUI:
         self._multi_state = multi
         self._overview_mode = multi.overview_mode
         self._last_rendered_multi_sig = multi_state_render_sig(multi)
-        self._render_state(multi.active_state or self._state, multi_state=multi)
+        self.refresh_views(multi.active_state or self._state, multi_state=multi)
 
-    def _render_state(self, state: MonitorViewState, *, multi_state: MultiPlanViewState | None = None) -> None:
+    def refresh_views(self, state: MonitorViewState, *, multi_state: MultiPlanViewState | None = None) -> None:
+        """The single state fan-out: desktop widget, tray, history, popup, first-run."""
         self._multi_state = (
             multi_state if multi_state is not None
             else sync_multi_state_with_single(getattr(self, "_multi_state", None), state)
@@ -614,6 +383,10 @@ class MonitorUI:
             self._render_popup()
         self._maybe_open_first_run_settings()
 
+    def _render_state(self, state: MonitorViewState, *, multi_state: MultiPlanViewState | None = None) -> None:
+        """Compatibility alias kept for smoke scripts and tests."""
+        self.refresh_views(state, multi_state=multi_state)
+
     def _render_agents(self, snapshot: AgentActivitySnapshot) -> None:
         self._agent_snapshot = snapshot
         if self.desktop_widget is not None:
@@ -629,9 +402,6 @@ class MonitorUI:
             )
         self._update_tray_icon()
         self._render_popup_agents()
-
-    def _report_callback_exception(self, exc: type[BaseException], val: BaseException, tb: Any) -> None:
-        logger.error("Tkinter callback failed", exc_info=(exc, val, tb))
 
     def open_settings(self, page: str | None = None, *, activate: bool = True) -> None:
         _lifecycle.open_settings_dialog(self, SettingsDialog, page, activate=activate)
@@ -668,6 +438,3 @@ class MonitorUI:
     @property
     def _settings_theme_var(self) -> tk.StringVar | None:
         return self._settings_dialog.theme_var if self._settings_dialog is not None else None
-
-    def shutdown(self) -> None:
-        _lifecycle.shutdown_monitor_ui(self)

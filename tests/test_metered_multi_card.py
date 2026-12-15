@@ -291,6 +291,72 @@ def test_windows_monitor_ui_and_settings_card_metered_mode_persistence(tk_root: 
     assert storage.load_appearance().card_metered_mode == "stacked"
 
 
+def test_lowest_balance_never_compares_raw_amounts_across_currencies() -> None:
+    # JPY 1000 must not lose to USD 5 merely because 5 < 1000. With a 1:1 count tie and
+    # no CNY candidate the alphabetically-first currency (JPY) is the dominant group.
+    jpy = _make_acct("a_jpy", currency="JPY", label="日元账号", avail=Decimal("1000"))
+    usd = _make_acct("a_usd", currency="USD", label="美元账号", avail=Decimal("5"))
+    lowest = metered_card_view_model(_make_view_state((jpy, usd))).columns[2]
+    assert lowest.title == "最低余额"
+    assert lowest.value == "¥1000.00"
+    assert lowest.subtitle == "日元账号 · JPY"
+
+
+def test_lowest_balance_dominant_currency_majority_then_cny_tie() -> None:
+    jpy_hi = _make_acct("a_jpy_hi", currency="JPY", label="日元高", avail=Decimal("1000"))
+    jpy_lo = _make_acct("a_jpy_lo", currency="JPY", label="日元低", avail=Decimal("150"))
+    usd = _make_acct("a_usd", currency="USD", label="美元账号", avail=Decimal("5"))
+    # JPY has two candidates vs one USD candidate -> rank the lower JPY only.
+    lowest = metered_card_view_model(_make_view_state((jpy_hi, jpy_lo, usd))).columns[2]
+    assert lowest.value == "¥150.00"
+    assert lowest.subtitle == "日元低 · JPY"
+
+    # Equal single-candidate counts: CNY wins the tie even though USD 2 is numerically lower.
+    cny = _make_acct("a_cny", currency="CNY", label="人民币账号", avail=Decimal("100"))
+    lowest_cny = metered_card_view_model(_make_view_state((cny, usd))).columns[2]
+    assert lowest_cny.value == "¥100.00"
+    assert lowest_cny.subtitle == "人民币账号 · CNY"
+
+
+def test_lowest_balance_cross_currency_error_tone_still_surfaces() -> None:
+    # Tone priority is cross-currency: a $0 (error) USD account must not vanish
+    # from the card just because CNY holds more candidates (dominance rule).
+    cny_hi = _make_acct("a_cny_hi", currency="CNY", label="人民币高", avail=Decimal("100"))
+    cny_lo = _make_acct("a_cny_lo", currency="CNY", label="人民币低", avail=Decimal("50"))
+    usd_empty = _make_acct("a_usd_empty", currency="USD", label="美元空", avail=Decimal("0"))
+    lowest = metered_card_view_model(_make_view_state((cny_hi, cny_lo, usd_empty))).columns[2]
+    # Value still comes from the dominant currency (CNY's lowest)…
+    assert lowest.value == "¥50.00"
+    assert lowest.subtitle == "人民币低 · CNY · 美元空 余额异常"
+    # …but the badge tone reflects the cross-currency worst (error), not "ok".
+    assert lowest.tone == "error"
+
+    # Same-shape guard: all-ok multi-currency keeps the plain dominant pick.
+    usd_ok = _make_acct("a_usd_ok", currency="USD", label="美元账号", avail=Decimal("5"))
+    calm = metered_card_view_model(_make_view_state((cny_hi, cny_lo, usd_ok))).columns[2]
+    assert calm.tone == "ok"
+    assert calm.subtitle == "人民币低 · CNY"
+
+
+def test_empty_money_fallback_placeholder_currency_scope() -> None:
+    # No enabled accounts -> explicit placeholder, never a hard-coded "¥0.00".
+    empty_vm = metered_card_view_model(MeteredViewState())
+    assert empty_vm.columns[0].value == "—"
+    assert empty_vm.columns[1].value == "—"
+
+    # A single enabled currency keeps the existing formatted zero.
+    cny = _make_acct("a_cny", currency="CNY", label="人民币")
+    single_vm = metered_card_view_model(MeteredViewState(accounts=(cny,)))
+    assert single_vm.columns[0].value == "¥0.00"
+    assert single_vm.columns[1].value == "¥0.00"
+
+    # Multiple enabled currencies with no totals -> ambiguous, so show "—".
+    usd = _make_acct("a_usd", currency="USD", label="美元")
+    multi_vm = metered_card_view_model(MeteredViewState(accounts=(cny, usd)))
+    assert multi_vm.columns[0].value == "—"
+    assert multi_vm.columns[1].value == "—"
+
+
 def test_build_metered_card_menu_items_requires_multiple_accounts() -> None:
     a1 = _make_acct("ds", avail=Decimal("10"))
     a2 = _make_acct("mimo", provider="xiaomi_mimo", avail=Decimal("5"))

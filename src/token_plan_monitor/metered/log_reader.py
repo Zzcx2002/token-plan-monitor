@@ -44,6 +44,7 @@ from .log_line_parsers import (
     parse_codex_line,
     parse_codex_line_with_state,
 )
+from .log_scan_state import CursorLRU, merge_cursor_entries
 from .models import (
     MeteredLedgerEvent,
     MeteredLogReaderConfig,
@@ -59,6 +60,7 @@ logger = logging.getLogger(__name__)
 MAX_FILES_PER_ROOT = 200
 MAX_READ_BYTES_PER_FILE = 1024 * 1024
 MAX_PERSISTED_CURSORS = 1000
+MAX_TRACKED_CURSORS = MAX_PERSISTED_CURSORS
 _DIR_CACHE_TTL_SECONDS = 15.0
 _FULL_CODEX_SCAN_SECONDS = 60.0
 
@@ -89,7 +91,7 @@ class MeteredLogReader:
         self.antigravity_root = antigravity_root or default_antigravity
         self._pricing_overrides = pricing_overrides or (lambda: ())
         self._cursor_path = cursor_path
-        self._cursors: OrderedDict[Path, _FileCursor] = OrderedDict()
+        self._cursors: CursorLRU[_FileCursor] = CursorLRU(MAX_TRACKED_CURSORS)
         self._dir_cache: dict[tuple[str, Path], tuple[int, float, list[Path]]] = {}
         self._mtime_dir_cache = MtimeDirCache()
         self._last_codex_full_scan: float = -1.0
@@ -98,11 +100,7 @@ class MeteredLogReader:
         self._load_cursors()
 
     def _set_cursor(self, path: Path, cursor: _FileCursor) -> None:
-        if path in self._cursors:
-            self._cursors.move_to_end(path)
-        self._cursors[path] = cursor
-        while len(self._cursors) > MAX_PERSISTED_CURSORS:
-            self._cursors.popitem(last=False)
+        self._cursors.touch(path, cursor)
 
     def _load_cursors(self) -> None:
         if self._cursor_path is None:
@@ -116,7 +114,9 @@ class MeteredLogReader:
         entries = raw.get("cursors")
         if not isinstance(entries, dict):
             return
-        for raw_path, info in entries.items():
+        # Persisted payload is newest-mtime first; insert oldest first so LRU
+        # eviction (if the disk cap exceeds MAX_TRACKED_CURSORS) drops oldest.
+        for raw_path, info in reversed(list(entries.items())):
             if not isinstance(raw_path, str) or not isinstance(info, dict):
                 continue
             mtime_ns = info.get("mtime_ns")
@@ -144,22 +144,18 @@ class MeteredLogReader:
     def _save_cursors(self) -> None:
         if self._cursor_path is None:
             return
-        items = sorted(
-            self._cursors.items(),
-            key=lambda kv: kv[1].mtime_ns,
-            reverse=True,
-        )[:MAX_PERSISTED_CURSORS]
+        current = {
+            str(p): {
+                "mtime_ns": cur.mtime_ns,
+                "offset": cur.offset,
+                "last_model": cur.last_model,
+                "last_total_tokens": cur.last_total_tokens,
+            }
+            for p, cur in self._cursors.items()
+        }
         payload = {
             "v": 1,
-            "cursors": {
-                str(p): {
-                    "mtime_ns": cur.mtime_ns,
-                    "offset": cur.offset,
-                    "last_model": cur.last_model,
-                    "last_total_tokens": cur.last_total_tokens,
-                }
-                for p, cur in items
-            },
+            "cursors": merge_cursor_entries(self._cursor_path, current, MAX_PERSISTED_CURSORS),
         }
         try:
             atomic_write_json(
@@ -209,11 +205,11 @@ class MeteredLogReader:
 
     def snapshot_cursors(self) -> OrderedDict[Path, _FileCursor]:
         """Return a shallow copy of in-memory cursors for rollback on persist failure."""
-        return OrderedDict(self._cursors)
+        return self._cursors.snapshot()
 
     def restore_cursors(self, snapshot: OrderedDict[Path, _FileCursor]) -> None:
         """Restore in-memory cursors after a failed downstream event persist."""
-        self._cursors = OrderedDict(snapshot)
+        self._cursors.restore(snapshot)
         self._cursors_dirty = False
 
     def _scan_antigravity_root(
@@ -372,7 +368,7 @@ class MeteredLogReader:
                 raw_line = raw_bytes.decode("utf-8", errors="replace").rstrip("\r")
                 if raw_line.strip():
                     if kind == "claude":
-                        ev = parse_claude_line(
+                        ev = _parse_claude_line(
                             raw_line,
                             path=path,
                             offset_hint=line_offset,
@@ -381,7 +377,7 @@ class MeteredLogReader:
                         )
                     elif kind == "antigravity":
                         conv_id = path.parent.parent.parent.name
-                        ev = parse_antigravity_line(
+                        ev = _parse_antigravity_line(
                             raw_line,
                             path=path,
                             conv_id=conv_id,
@@ -390,7 +386,7 @@ class MeteredLogReader:
                             fallback_ts=fallback_ts,
                         )
                     else:
-                        ev, last_model, last_total = parse_codex_line_with_state(
+                        ev, last_model, last_total = _parse_codex_line_with_state(
                             raw_line,
                             path=path,
                             offset_hint=line_offset,

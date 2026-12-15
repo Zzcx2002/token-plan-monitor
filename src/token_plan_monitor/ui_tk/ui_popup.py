@@ -11,11 +11,15 @@ from ..core.appearance import (
     RING_DETAIL_MAX_HEIGHT,
 )
 from ..core.models import MonitorViewState, is_keyless_auth_mode
-from ..core.plan_presentation import plan_aggregate_status_meta, plan_display_title, resolved_plan_status
+from ..core.plan_presentation import (
+    latest_plan_updated_text,
+    plan_aggregate_status_meta,
+    plan_display_title,
+    resolved_plan_status,
+)
 from ..core.presentation import (
     QuotaReading,
     display_remaining,
-    quota_display,
 )
 from ..providers import get_provider
 from . import motion as motion_tk
@@ -541,11 +545,8 @@ class PopupController(UiController):
                 self._ui.header_status_pill.set_status(pill_text, pill_tone)
                 self._ui.header_status_pill.set_pulsing(pill_tone == "info")
             self._ui.header_status_label.pack_forget()
-            updated = display.updated or next(
-                (quota_display(it, now=now).updated for it in multi_state.items if quota_display(it, now=now).updated),
-                "",
-            )
-            self._ui.updated_label.config(text=updated)
+            # One pass over all plans; never reuse the active plan's older timestamp.
+            self._ui.updated_label.config(text=latest_plan_updated_text(multi_state))
             any_cfg = any(it.status != "unconfigured" for it in multi_state.items)
             self._ui.refresh_button.config(
                 text="刷新中…" if multi_state.is_refreshing else ("立即刷新" if any_cfg else "连接账号"),

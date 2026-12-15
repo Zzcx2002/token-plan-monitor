@@ -123,9 +123,9 @@ def prepare_saved_accounts(
             new_settings = replace(new_settings, active_target_id="")
 
     prior_creds: dict[tuple[str, str], tuple[str, Credentials | None]] = {}
-    for acct_id, creds in updates.items():
+    for acct_id, updated_creds in updates.items():
         acct = new_by_id.get(acct_id)
-        if acct is not None and creds is not None and not is_keyless_auth_mode(get_provider(acct.provider).auth_mode):
+        if acct is not None and updated_creds is not None and not is_keyless_auth_mode(get_provider(acct.provider).auth_mode):
             prev_provider = old_by_id.get(acct_id, acct).provider
             if is_keyless_auth_mode(get_provider(prev_provider).auth_mode):
                 prior_creds[(acct_id, acct.provider)] = (prev_provider, None)
@@ -140,19 +140,19 @@ def prepare_saved_accounts(
 
     wrote_scoped: list[tuple[str, str]] = []
     try:
-        for acct_id, creds in updates.items():
+        for acct_id, updated_creds in updates.items():
             acct = new_by_id.get(acct_id)
-            if acct is not None and creds is not None:
-                storage.save_credentials(creds, acct.provider, account_id=acct_id)
+            if acct is not None and updated_creds is not None:
+                storage.save_credentials(updated_creds, acct.provider, account_id=acct_id)
                 if not is_keyless_auth_mode(get_provider(acct.provider).auth_mode):
                     wrote_scoped.append((acct_id, acct.provider))
         storage.save_settings(new_settings)
     except Exception:
         for acct_id, provider in wrote_scoped:
-            prev_provider, prev = prior_creds.get((acct_id, provider), (provider, None))
+            prev_provider, prev_cred = prior_creds.get((acct_id, provider), (provider, None))
             try:
-                if prev is not None:
-                    storage.save_credentials(prev, prev_provider, account_id=acct_id)
+                if prev_cred is not None:
+                    storage.save_credentials(prev_cred, prev_provider, account_id=acct_id)
                     if prev_provider != provider and acct_id == default_account_id(provider):
                         storage.delete_credentials(
                             provider,
@@ -544,7 +544,13 @@ def merge_concurrent_view_settings(
         merged = replace(merged, overview_mode=current_settings.overview_mode)
     if explicit_active_target is None and current_settings.active_target_id != old_settings.active_target_id:
         kept_target = resolve_requested_target(
-            slots, new_settings.active_target_id, current_settings.active_target_id,
+            slots,
+            new_settings.active_target_id,
+            current_settings.active_target_id,
+            # Concurrent settings merges run after startup hydration, so the
+            # pre-hydration leniency does not apply. (This keyword was missing
+            # and made this branch raise TypeError; found by mypy.)
+            pre_hydration=False,
         )
         merged = replace(merged, active_target_id=kept_target)
     return merged, kept_target, merged != new_settings

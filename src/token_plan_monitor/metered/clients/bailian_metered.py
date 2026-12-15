@@ -98,7 +98,8 @@ class BailianMeteredClient(BaseHttpMeteredClient):
 
     def fetch_balance(self) -> MeteredBalance:
         body = self._call_bss("QueryAccountBalance")
-        data = body.get("Data") if isinstance(body.get("Data"), dict) else body
+        raw_data = body.get("Data")
+        data: dict[str, Any] = raw_data if isinstance(raw_data, dict) else body
         currency = normalize_currency(data.get("Currency"), "CNY")
         available = _parse_bss_amount(data.get("AvailableAmount"))
         cash = _parse_bss_amount(data.get("AvailableCashAmount"))
@@ -151,7 +152,8 @@ class BailianMeteredClient(BaseHttpMeteredClient):
                 if next_token:
                     params["NextToken"] = next_token
                 body = self._call_bss("DescribeInstanceBill", params)
-                data = body.get("Data") if isinstance(body.get("Data"), dict) else {}
+                raw_data = body.get("Data")
+                data: dict[str, Any] = raw_data if isinstance(raw_data, dict) else {}
                 items = data.get("Items")
                 if not isinstance(items, list):
                     break

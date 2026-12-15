@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import UTC, date, datetime
-from typing import Any, Protocol
+from datetime import UTC, datetime
+from typing import Any
 
 import requests
 
@@ -17,7 +17,7 @@ from ...core.models import (
     decode_json,
     safe_error,
 )
-from ..models import MeteredAccountConfig, MeteredBalance, OfficialDailyBill
+from ..models import MeteredAccountConfig
 
 AUTH_ERROR_PARTS = (
     "auth",
@@ -31,16 +31,6 @@ AUTH_ERROR_PARTS = (
     "apikey",
     "api_key",
 )
-
-
-class MeteredClient(Protocol):
-    def fetch_balance(self) -> MeteredBalance | None: ...
-
-    def fetch_daily_bills(self, start_date: date, end_date: date) -> tuple[OfficialDailyBill, ...]: ...
-
-    def test_connection(self) -> str: ...
-
-    def close(self) -> None: ...
 
 
 class BaseHttpMeteredClient:

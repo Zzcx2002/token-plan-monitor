@@ -6,7 +6,7 @@ import math
 import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 from .plan_profiles import (
     OVERVIEW_MODES as OVERVIEW_MODES,
@@ -23,23 +23,21 @@ from .plan_profiles import (
 from .plan_profiles import (
     parse_accounts_list as parse_accounts_list,
 )
-from .provider_constants import (
-    CONTROL_CHARS as _CONTROL_CHARS,
-    DEFAULT_PROVIDER as DEFAULT_PROVIDER,
-    DEFAULT_REGION as DEFAULT_REGION,
-    KEYLESS_AUTH_MODES as KEYLESS_AUTH_MODES,
-    PROVIDER_ANTIGRAVITY as PROVIDER_ANTIGRAVITY,
-    PROVIDER_BAILIAN as PROVIDER_BAILIAN,
-    PROVIDER_CODEX as PROVIDER_CODEX,
-    PROVIDER_DEFAULT_REGIONS as PROVIDER_DEFAULT_REGIONS,
-    PROVIDER_IDS as PROVIDER_IDS,
-    PROVIDER_LABELS as PROVIDER_LABELS,
-    PROVIDER_REGIONS as PROVIDER_REGIONS,
-    PROVIDER_VOLCENGINE as PROVIDER_VOLCENGINE,
-    PROVIDER_XIAOMI_MIMO as PROVIDER_XIAOMI_MIMO,
-    is_keyless_auth_mode as is_keyless_auth_mode,
-    validate_provider_region,
-)
+from .provider_constants import CONTROL_CHARS as _CONTROL_CHARS
+from .provider_constants import DEFAULT_PROVIDER as DEFAULT_PROVIDER
+from .provider_constants import DEFAULT_REGION as DEFAULT_REGION
+from .provider_constants import KEYLESS_AUTH_MODES as KEYLESS_AUTH_MODES
+from .provider_constants import PROVIDER_ANTIGRAVITY as PROVIDER_ANTIGRAVITY
+from .provider_constants import PROVIDER_BAILIAN as PROVIDER_BAILIAN
+from .provider_constants import PROVIDER_CODEX as PROVIDER_CODEX
+from .provider_constants import PROVIDER_DEFAULT_REGIONS as PROVIDER_DEFAULT_REGIONS
+from .provider_constants import PROVIDER_IDS as PROVIDER_IDS
+from .provider_constants import PROVIDER_LABELS as PROVIDER_LABELS
+from .provider_constants import PROVIDER_REGIONS as PROVIDER_REGIONS
+from .provider_constants import PROVIDER_VOLCENGINE as PROVIDER_VOLCENGINE
+from .provider_constants import PROVIDER_XIAOMI_MIMO as PROVIDER_XIAOMI_MIMO
+from .provider_constants import is_keyless_auth_mode as is_keyless_auth_mode
+from .provider_constants import validate_provider_region
 
 logger = logging.getLogger(__name__)
 
@@ -67,9 +65,10 @@ class QueryError(Exception):
 
     category = "query"
 
-    def __init__(self, message: str):
+    def __init__(self, message: str, *, retry_after: float | None = None):
         super().__init__(message)
         self.message = message
+        self.retry_after = retry_after
 
 
 class ConfigurationError(QueryError):
@@ -86,10 +85,6 @@ class NetworkError(QueryError):
 
 class TransientProviderError(QueryError):
     category = "transient_provider"
-
-    def __init__(self, message: str, *, retry_after: float | None = None):
-        super().__init__(message)
-        self.retry_after = retry_after
 
 
 class ProviderError(QueryError):
@@ -577,7 +572,9 @@ class UsageSnapshot:
         return cls(
             plan_type=value["plan_type"],
             plan_name=value.get("plan_name"),
-            queried_at=datetime_from_iso(value["queried_at"]),
+            # A missing timestamp is rejected by ``__post_init__``; the None
+            # branch of datetime_from_iso exists only for optional fields.
+            queried_at=cast(datetime, datetime_from_iso(value["queried_at"])),
             windows=tuple(QuotaWindow.from_dict(item) for item in windows),
         )
 
