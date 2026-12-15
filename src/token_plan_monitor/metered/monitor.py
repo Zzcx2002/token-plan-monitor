@@ -45,7 +45,10 @@ class MeteredMonitor:
     """Thread-safe coordinator for pay-as-you-go API accounts, local proxy, and log reader."""
 
     LOG_POLL_SECONDS = 3.0
-    EVENT_COALESCE_SECONDS = 0.25
+    # Live proxy/log events reconcile at most once per second: each rebuild
+    # re-runs every account's reconciliation, so bursting events into 250ms
+    # batches burned CPU without any UI-visible difference (C1a debounce).
+    EVENT_COALESCE_SECONDS = 1.0
 
     def __init__(
         self,
