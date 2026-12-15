@@ -617,8 +617,8 @@ def assign_legacy_history_for_monitor(
             ):
                 raise ConfigurationError("当前账号已切换，请重新选择")
             next_rev = bump_revision()
+            was_in_flight = slot.in_flight
             apply_legacy_history_to_slot(slot, history, count, next_rev, trends_fn)
-            if slot.in_flight:
-                slot.pending = True
+            if was_in_flight or slot.pending:
                 wake_event.set()
             sync_states_locked()

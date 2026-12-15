@@ -15,12 +15,13 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
-from ..core.agent_log_common import default_agent_log_roots
+from ..core.agent_log_common import MtimeDirCache, default_agent_log_roots
 from ..core.agent_log_common import is_unsafe_path as _is_unsafe_path
 from .log_parsers import (
     _LogTailState,
     _SessionLineage,
     cap_recent_dict,
+    merge_incremental_tail_state,
     merge_recent_dict,
     parse_antigravity_head_meta,
     parse_antigravity_tail,
@@ -84,6 +85,7 @@ class AgentLogWatcher:
         claude_root: Path | None = None,
         codex_root: Path | None = None,
         antigravity_root: Path | None = None,
+        dir_cache: MtimeDirCache | None = None,
     ) -> None:
         default_claude, default_codex, default_antigravity = default_agent_log_roots()
         self.claude_root = claude_root if claude_root is not None else default_claude
@@ -93,6 +95,7 @@ class AgentLogWatcher:
             if antigravity_root is not None
             else default_antigravity
         )
+        self._dir_cache = dir_cache
         self._cache: dict[Path, tuple[int, int, _LogTailState | None]] = {}
         self._head_cache: dict[Path, tuple[int, int, int, int, _SessionLineage]] = {}
         self._meta_cache: dict[Path, tuple[int, int, str]] = {}
@@ -217,7 +220,7 @@ class AgentLogWatcher:
                         chunk, skip_first_partial=False, base_offset=c_offset
                     )
                     new_state = _classify_antigravity_tail(records)
-                    final_state = new_state if new_state is not None else c_state
+                    final_state = merge_incremental_tail_state(c_state, new_state)
                     merged_inv = (c_inv + new_inv)[-64:]
                     merged_links = merge_recent_dict(c_links, new_links, 256)
                     merged_mentioned = merge_recent_dict(c_mentioned, new_mentioned, 256)
@@ -272,7 +275,7 @@ class AgentLogWatcher:
                 if chunk:
                     records = _decode_jsonl_bytes(chunk, skip_first_partial=False)
                     new_state = classifier(records) if records else None
-                    final_state = new_state if new_state is not None else c_state
+                    final_state = merge_incremental_tail_state(c_state, new_state)
                     self._cache[path] = (st.st_mtime_ns, new_offset, final_state)
                     return final_state
                 self._cache[path] = (st.st_mtime_ns, c_offset, c_state)
@@ -292,7 +295,13 @@ class AgentLogWatcher:
         return state
 
     def _iter_recent_jsonl(self, root: Path, now_utc: datetime, *, allowed_date_prefixes: tuple[str, ...] | None = None) -> list[tuple[Path, os.stat_result, float]]:
-        return iter_recent_jsonl(root, now_utc, self.MAX_LOOKBACK_SECONDS, allowed_date_prefixes=allowed_date_prefixes)
+        return iter_recent_jsonl(
+            root,
+            now_utc,
+            self.MAX_LOOKBACK_SECONDS,
+            allowed_date_prefixes=allowed_date_prefixes,
+            dir_cache=self._dir_cache,
+        )
 
     def _iter_recent_antigravity(self, now_utc: datetime) -> list[tuple[str, Path, os.stat_result, float]]:
         return self._agy_dir_cache.iter_recent(self.antigravity_root, now_utc, self.MAX_LOOKBACK_SECONDS)
@@ -507,19 +516,7 @@ class AgentLogWatcher:
         seen_agy_convs: set[str],
     ) -> list[AgentSession]:
         agy_entries = self._iter_recent_antigravity(now_utc)
-        agy_items: list[
-            tuple[
-                str,
-                Path,
-                os.stat_result,
-                float,
-                _LogTailState | None,
-                _SessionLineage,
-                tuple[tuple[int, str], ...],
-                dict[str, str],
-                dict[str, int],
-            ]
-        ] = []
+        agy_items: list[tuple[Any, ...]] = []
         for conv_id, path, st, age in agy_entries:
             seen_paths.add(path)
             seen_agy_convs.add(conv_id)

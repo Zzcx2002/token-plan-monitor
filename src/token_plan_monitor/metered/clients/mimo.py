@@ -47,6 +47,37 @@ class XiaomiMiMoClient(BaseHttpMeteredClient):
             "Accept": "application/json",
         }
 
+    def _check_error_envelope(
+        self,
+        raw: dict[str, Any],
+        *,
+        context: str,
+        payload_keys: tuple[str, ...],
+        allow_list_data: bool = False,
+    ) -> dict[str, Any] | None:
+        raw_err = raw.get("error")
+        raw_code = raw.get("code")
+        raw_data = raw.get("data")
+        data_obj = raw_data if isinstance(raw_data, dict) else None
+        has_payload = (allow_list_data and isinstance(raw_data, list)) or any(
+            key in raw or (data_obj is not None and key in data_obj)
+            for key in payload_keys
+        )
+        ok_codes: tuple[Any, ...] = (
+            (None, 0, "0", "", "OK", "ok", 200, "200")
+            if has_payload
+            else (None, 0, "0", "", "OK", "ok")
+        )
+        if raw_err or (raw_code not in ok_codes and not has_payload):
+            err_src = raw_err if isinstance(raw_err, dict) else raw
+            code = str(err_src.get("code") or err_src.get("type") or "")
+            msg = raw_err if isinstance(raw_err, str) else str(err_src.get("message") or err_src.get("msg") or "")
+            detail = safe_error(code, msg)
+            if classify_http_error(200, code, auth_parts=("auth", "invalid_api_key", "invalid_key", "unauthorized")) is AuthenticationError:
+                raise AuthenticationError(f"小米 MiMo {context}鉴权失败：{detail}")
+            raise ProviderError(f"小米 MiMo {context}接口返回错误：{detail}")
+        return data_obj
+
     def fetch_balance(self) -> MeteredBalance:
         raw = require_dict(
             self._request_json(
@@ -57,21 +88,11 @@ class XiaomiMiMoClient(BaseHttpMeteredClient):
             ),
             "小米 MiMo 余额",
         )
-        raw_err = raw.get("error")
-        raw_code = raw.get("code")
-        data_obj = raw.get("data") if isinstance(raw.get("data"), dict) else None
-        has_balance_fields = any(
-            key in raw or (data_obj is not None and key in data_obj)
-            for key in ("balance_infos", "total_available", "available_balance", "total_balance", "cash_balance", "cash")
+        data_obj = self._check_error_envelope(
+            raw,
+            context="余额",
+            payload_keys=("balance_infos", "total_available", "available_balance", "total_balance", "cash_balance", "cash"),
         )
-        if raw_err or (raw_code not in (None, 0, "0", "", "OK", "ok") and not has_balance_fields):
-            err_src = raw_err if isinstance(raw_err, dict) else raw
-            code = str(err_src.get("code") or err_src.get("type") or "")
-            msg = raw_err if isinstance(raw_err, str) else str(err_src.get("message") or err_src.get("msg") or "")
-            detail = safe_error(code, msg)
-            if classify_http_error(200, code, auth_parts=("auth", "invalid_api_key", "invalid_key", "unauthorized")) is AuthenticationError:
-                raise AuthenticationError(f"小米 MiMo 余额鉴权失败：{detail}")
-            raise ProviderError(f"小米 MiMo 余额接口返回错误：{detail}")
 
         preferred = normalize_currency(self.config.currency, "CNY")
         raw_is_available = raw.get("is_available")
@@ -196,6 +217,12 @@ class XiaomiMiMoClient(BaseHttpMeteredClient):
                         auth_hint="小米 MiMo 日账单查询鉴权失败",
                     ),
                     "小米 MiMo 日账单",
+                )
+                self._check_error_envelope(
+                    raw,
+                    context="日账单",
+                    payload_keys=("items", "records", "list", "daily_bills"),
+                    allow_list_data=True,
                 )
                 page_rows = _parse_mimo_daily_rows(raw, self.config.account_id)
                 if not page_rows:

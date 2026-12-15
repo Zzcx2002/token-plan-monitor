@@ -103,7 +103,7 @@ class HistoryMeteredMixin:
             self._ui.metered_history_account = None
         self._ui.history_metered_account_control.selectItemAtIndex_(acct_choices.index(sel_id))
 
-        currencies = metered_history_currencies(self._ui.metered_state.accounts)
+        currencies = metered_history_currencies(enabled_accts)
         self._ui._metered_history_currencies = currencies
         show_curr = sel_id is None and len(currencies) > 1
         curr_ctrl = getattr(self._ui, "history_metered_currency_control", None)
@@ -166,7 +166,8 @@ class HistoryMeteredMixin:
             (a for a in self._ui.metered_state.accounts if a.config.account_id == sel_acct),
             None,
         )
-        currencies = metered_history_currencies(self._ui.metered_state.accounts)
+        enabled_accts = [a for a in self._ui.metered_state.accounts if a.config.enabled]
+        currencies = metered_history_currencies(enabled_accts)
         if acct_obj is not None:
             currency = acct_obj.config.currency
         elif len(currencies) > 1:

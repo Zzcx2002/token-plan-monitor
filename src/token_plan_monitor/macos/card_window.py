@@ -20,6 +20,7 @@ from ..metered.presentation import enabled_metered_accounts
 from . import motion as M
 from . import theme as T
 from .agent_widgets import AgentStripView
+from .card_hover import HOVER_DELAY_SEC, CardHoverPreviewPanel
 from .card_layout import CardLayoutMixin
 from .card_metered import (
     ensure_metered_card_subviews,
@@ -375,9 +376,49 @@ class CardWindowController(UiController, CardLayoutMixin):
     def _render_metered_card(self, had_values):
         render_metered_card(self._ui, had_values)
 
+    def _cancel_card_hover_timer(self) -> None:
+        timer = getattr(self._ui, "_card_hover_timer", None)
+        if timer is not None:
+            timer.invalidate()
+            self._ui._card_hover_timer = None
+
+    def hide_hover_preview(self, *, animate: bool = False) -> None:
+        self._cancel_card_hover_timer()
+        panel = getattr(self._ui, "_card_hover_panel", None)
+        if panel is not None:
+            panel.hide(animate=animate)
+
+    def _show_hover_preview_if_hovered(self) -> None:
+        self._ui._card_hover_timer = None
+        if not getattr(self._ui, "_card_hovered", False):
+            return
+        if getattr(self._ui, "_card_live_resizing", False) or getattr(self._ui, "card", None) is None:
+            return
+        if not self._ui.card.isVisible():
+            return
+        panel = getattr(self._ui, "_card_hover_panel", None)
+        if panel is None:
+            panel = CardHoverPreviewPanel()
+            self._ui._card_hover_panel = panel
+        panel.show_for_card(self._ui)
+
     def set_card_hovered(self, hovered: bool) -> None:
         self._ui._card_hovered = bool(hovered)
         self.update_refresh_visibility(animate=True)
+        if hovered:
+            self._cancel_card_hover_timer()
+            if (
+                getattr(self._ui, "_live_ui", False)
+                and self._ui.card is not None
+                and self._ui.card.isVisible()
+            ):
+                timer = F.NSTimer.scheduledTimerWithTimeInterval_repeats_block_(
+                    HOVER_DELAY_SEC, False, lambda _t: self._show_hover_preview_if_hovered(),
+                )
+                F.NSRunLoop.mainRunLoop().addTimer_forMode_(timer, F.NSRunLoopCommonModes)
+                self._ui._card_hover_timer = timer
+        else:
+            self.hide_hover_preview(animate=True)
 
     def update_refresh_visibility(self, *, animate: bool = True) -> None:
         if not hasattr(self._ui, "card_refresh_button") or self._ui.card is None:
@@ -441,6 +482,7 @@ class CardWindowController(UiController, CardLayoutMixin):
                     key="motion.card-show",
                 )
         else:
+            self.hide_hover_preview(animate=False)
             if hasattr(self._ui, "card_refresh_button"):
                 self._ui.card_refresh_button.set_refreshing(False, visible=False)
                 self._ui.card_status_pill.set_pulsing(False)

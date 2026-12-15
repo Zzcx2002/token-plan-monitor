@@ -1,7 +1,9 @@
 ---
+import { getImage } from 'astro:assets';
 import type { LandingContent } from '../content/types';
+import { historyImage } from '../data/media';
 import { release } from '../data/release';
-import { absoluteUrl, links, withBase } from '../data/site';
+import { SITE_ORIGIN, absoluteUrl, links, withBase } from '../data/site';
 import '../styles/tokens.css';
 import '../styles/global.css';
 
@@ -12,6 +14,8 @@ const canonical = absoluteUrl(isEnglish ? 'en/' : '');
 const chinese = absoluteUrl('');
 const english = absoluteUrl('en/');
 const ogImage = absoluteUrl(`og/og-${isEnglish ? 'en' : 'zh'}.png`);
+const historyShot = await getImage({ src: historyImage, width: 1200, format: 'webp', quality: 88 });
+const screenshotUrl = new URL(historyShot.src, SITE_ORIGIN).href;
 const mac = release.platforms.macos;
 const win = release.platforms.windows;
 const macVer = mac.status === 'available' ? mac.version : '';
@@ -29,6 +33,9 @@ const schema = {
   applicationCategory: 'UtilitiesApplication',
   operatingSystem: 'macOS 14 or later (Apple Silicon); Windows 10/11 64-bit',
   softwareVersion,
+  dateModified: release.verifiedAt,
+  screenshot: screenshotUrl,
+  featureList: content.meta.featureList,
   isAccessibleForFree: true,
   offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
   license: links.license,
@@ -41,6 +48,22 @@ const schema = {
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <script is:inline>
+      (function () {
+        try {
+          var theme = localStorage.getItem('tpm-theme');
+          if (theme === 'light' || theme === 'dark') {
+            document.documentElement.setAttribute('data-theme', theme);
+            var lightMeta = document.getElementById('theme-color-light');
+            var darkMeta = document.getElementById('theme-color-dark');
+            if (lightMeta && darkMeta) {
+              lightMeta.setAttribute('media', theme === 'light' ? 'all' : 'not all');
+              darkMeta.setAttribute('media', theme === 'dark' ? 'all' : 'not all');
+            }
+          }
+        } catch (_) {}
+      })();
+    </script>
     <title>{content.meta.title}</title>
     <meta name="description" content={content.meta.description} />
     <link rel="canonical" href={canonical} />
@@ -49,8 +72,8 @@ const schema = {
     <link rel="alternate" hreflang="x-default" href={chinese} />
     <link rel="icon" type="image/png" sizes="32x32" href={withBase('favicon-32.png')} />
     <link rel="apple-touch-icon" href={withBase('apple-touch-icon.png')} />
-    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f5f6f7" />
-    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#18191d" />
+    <meta id="theme-color-light" name="theme-color" media="(prefers-color-scheme: light)" content="#f5f6f7" />
+    <meta id="theme-color-dark" name="theme-color" media="(prefers-color-scheme: dark)" content="#18191d" />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="Token Plan Monitor" />
     <meta property="og:title" content={content.meta.title} />
@@ -66,6 +89,7 @@ const schema = {
     <meta name="twitter:title" content={content.meta.title} />
     <meta name="twitter:description" content={content.meta.description} />
     <meta name="twitter:image" content={ogImage} />
+    <meta name="twitter:image:alt" content={content.meta.ogAlt} />
     <script is:inline type="application/ld+json" set:html={JSON.stringify(schema)} />
   </head>
   <body id="top">

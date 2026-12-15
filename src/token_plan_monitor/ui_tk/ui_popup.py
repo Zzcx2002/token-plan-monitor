@@ -32,7 +32,13 @@ from .popup_plans import clear_all_plans_overview, render_all_plans_overview, re
 from .popup_quota import create_quota_cards, layout_ring_grid, render_quota_window
 from .tk_containers import ScrollableBody, SegmentedBar, Tooltip
 from .tk_widgets import RoundedPanel, StatusPill
-from .ui_lifecycle import MAIN_VIEW_MINIMUMS, main_view_titles
+from .ui_lifecycle import (
+    MAIN_VIEW_MINIMUMS,
+    main_view_titles,
+    pause_token_stats_pulses,
+    prepare_focus_metered_account,
+    sync_popup_view_switch,
+)
 from .win32_display import dpi_scale, window_work_area
 from .win32_effects import (
     apply_window_effects,
@@ -330,7 +336,10 @@ class PopupController(UiController):
                     self._ui._settings_dialog.close(commit=False, return_to_overview=False)
                 if before_flush is not None:
                     target_frame.update_idletasks()
-                    before_flush()
+                sync_popup_view_switch(
+                    self._ui, previous, view, before_flush=before_flush,
+                    was_visible=was_visible, show_window=show_window,
+                )
                 flush_view_layout(target_frame)
             if show_window:
                 if not was_visible:
@@ -359,6 +368,7 @@ class PopupController(UiController):
     def _hide_main_window(self) -> None:
         if self._ui.popup is None or not self._ui.popup.winfo_exists():
             return
+        pause_token_stats_pulses(self._ui)
         motion_tk.cancel_window_fade(self._ui.popup)
         self._ui.popup_geometry.flush()
         self._ui.popup.withdraw()
@@ -405,11 +415,14 @@ class PopupController(UiController):
         self._ui.popup.geometry(f"{width}x{height}+{x}+{y}")
         self._ui._popup_positioned = True
 
-    def show_popup(self) -> None:
+    def show_popup(self, *, focus_account_id: str | None = None) -> None:
         if self._ui.popup is None:
             return
+        prepare_focus_metered_account(self._ui, focus_account_id)
         self._fit_popup()
         self._show_main_view("overview", show_window=True)
+        if focus_account_id is not None:
+            self._render_popup()
 
     def _fit_popup(self) -> None:
         if self._ui.popup is None or self._ui.popup_geometry.initialized:

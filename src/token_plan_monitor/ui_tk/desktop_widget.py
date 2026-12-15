@@ -26,6 +26,8 @@ from ..metered.models import MeteredViewState
 from . import motion as motion_tk
 from .card_hover import CardHoverPreview, build_menu_summary_header
 from .desktop_widget_input import (
+    apply_widget_agent_activity,
+    apply_widget_metered_state,
     handle_widget_drag,
     handle_widget_press,
     handle_widget_release,
@@ -210,6 +212,8 @@ class DesktopWidget:
         self._sync_min_height()
         if redraw:
             self.render(self._state, self._display)
+        elif not self.visible:
+            self._dirty_render = True
 
     def set_card_plan_mode(self, mode: str) -> None:
         self.set_multi_plan_state(self._multi_state, mode, redraw=True)
@@ -286,30 +290,10 @@ class DesktopWidget:
         self._cancel_after("_spinner_after")
 
     def set_agent_activity(self, snapshot: AgentActivitySnapshot, *, show_on_card: bool) -> None:
-        if self._closed:
-            return
-        self._agent_snapshot = snapshot
-        self._show_agents = show_on_card
-        if hasattr(self.card, "agent_snapshot"):
-            self.card.agent_snapshot = snapshot
-        if hasattr(self.card, "show_agents"):
-            self.card.show_agents = show_on_card
-        self._sync_min_height()
-        self.render(self._state, self._display)
+        apply_widget_agent_activity(self, snapshot, show_on_card=show_on_card)
 
     def set_metered_state(self, state: MeteredViewState, view_mode: str) -> None:
-        if self._closed:
-            return
-        self._metered_state = state
-        self._view_mode = view_mode
-        if hasattr(self.card, "metered_state"):
-            self.card.metered_state = state
-        if hasattr(self.card, "set_view_mode"):
-            self.card.set_view_mode(view_mode)
-        elif hasattr(self.card, "view_mode"):
-            self.card.view_mode = view_mode
-        self._sync_min_height()
-        self.render(self._state, self._display)
+        apply_widget_metered_state(self, state, view_mode)
 
     def render(self, state: MonitorViewState, display: QuotaDisplay | None = None) -> None:
         if self._closed:

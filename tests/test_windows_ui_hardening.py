@@ -2,13 +2,12 @@
 from __future__ import annotations
 
 import ctypes
-import importlib.util
 import logging
 import queue
 import sys
 import threading
 from ctypes import wintypes as wt
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
 
 import pytest
 from PIL import Image
@@ -44,14 +43,6 @@ ug_mod = SimpleNamespace(
 def _import_windows_modules():
     """Import Windows-only UI modules on non-Windows hosts without leaking stubs."""
     added_windll = not hasattr(ctypes, "windll")
-    _missing = object()
-    prev_pystray = sys.modules.get("pystray", _missing)
-    need_pystray_stub = prev_pystray is None
-    if prev_pystray is _missing:
-        try:
-            need_pystray_stub = importlib.util.find_spec("pystray") is None
-        except ValueError:
-            need_pystray_stub = True
     if added_windll:
         ctypes.windll = SimpleNamespace(
             user32=SimpleNamespace(
@@ -60,10 +51,6 @@ def _import_windows_modules():
                 SystemParametersInfoW=SimpleNamespace(),
             )
         )
-    if need_pystray_stub:
-        stub = ModuleType("pystray")
-        stub.Icon = type("Icon", (), {})
-        sys.modules["pystray"] = stub
     try:
         import token_plan_monitor.ui_tk.desktop_widget as desktop_widget
         import token_plan_monitor.ui_tk.ui as ui
@@ -71,11 +58,6 @@ def _import_windows_modules():
     finally:
         if added_windll and hasattr(ctypes, "windll"):
             delattr(ctypes, "windll")
-        if need_pystray_stub:
-            if prev_pystray is _missing:
-                sys.modules.pop("pystray", None)
-            else:
-                sys.modules["pystray"] = prev_pystray
 
 
 dw_mod, ui_mod = _import_windows_modules()

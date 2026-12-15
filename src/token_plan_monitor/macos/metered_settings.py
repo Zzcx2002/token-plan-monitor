@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import queue
 import threading
+from dataclasses import replace
 from types import SimpleNamespace
 
 import AppKit as A
@@ -34,6 +35,7 @@ from .metered_settings_cards import (
     delete_custom_price_rule,
 )
 from .metered_views import CopyPillButton
+from .settings_cache import cached_cred_get, cached_cred_invalidate
 from .widgets import (
     alert,
     button,
@@ -299,12 +301,19 @@ class MeteredSettingsController(UiController):
 
         return end_group(body, card_start, y, width), acct_curr_val
 
+    def _load_metered_secret_cached(self, account_id: str, key_name: str):
+        return cached_cred_get(
+            self._ui,
+            ("metered_secret", account_id, key_name),
+            lambda: self._ui.storage.load_metered_secret(account_id, key_name),
+        )
+
     def _build_metered_auth_fields(self, body, y, field_width, current_acct, spec, key_views):
         if spec.auth_kind == "ak_sk":
             existing_ak = ""
             if current_acct is not None:
                 try:
-                    existing_ak = self._ui.storage.load_metered_secret(current_acct.account_id, "access_key_id") or ""
+                    existing_ak = self._load_metered_secret_cached(current_acct.account_id, "access_key_id") or ""
                 except QueryError:
                     existing_ak = ""
             y, self._ui.fields["m_ak"], self._ui.field_wells["m_ak"] = form_row(
@@ -321,7 +330,7 @@ class MeteredSettingsController(UiController):
         has_key = False
         if current_acct is not None:
             try:
-                has_key = bool(self._ui.storage.load_metered_secret(current_acct.account_id, "api_key"))
+                has_key = bool(self._load_metered_secret_cached(current_acct.account_id, "api_key"))
             except QueryError:
                 has_key = False
         key_title = "API Key（已保存，留空保持不变）" if has_key else f"API Key（{spec.key_hint}）"
@@ -397,15 +406,10 @@ class MeteredSettingsController(UiController):
             remaining = tuple(a for a in prefs.accounts if a.account_id != sel_id)
             if len(remaining) == len(prefs.accounts):
                 return
-            next_prefs = MeteredPreferences(
-                accounts=remaining,
-                proxy=prefs.proxy,
-                log_reader=prefs.log_reader,
-                fx=prefs.fx,
-                alert_enabled=prefs.alert_enabled,
-            )
+            next_prefs = replace(prefs, accounts=remaining)
             self._ui.storage.save_metered_preferences(next_prefs)
             self._ui.storage.delete_metered_secrets(sel_id)
+            cached_cred_invalidate(self._ui, prefix=("metered_secret", sel_id))
             self._ui.storage.delete_metered_account_data(sel_id)
         except QueryError as exc:
             alert(str(exc), title="删除按量账号失败")
@@ -459,7 +463,7 @@ class MeteredSettingsController(UiController):
             existing_accounts=existing,
             creating_new=bool(getattr(self._ui, "_metered_creating_new", False)),
             selected_id=getattr(self._ui, "_metered_selected_id", None),
-            load_secret=self._ui.storage.load_metered_secret,
+            load_secret=self._load_metered_secret_cached,
         )
 
     def metered_test_account_action(self):
@@ -599,6 +603,7 @@ class MeteredSettingsController(UiController):
                 reuse_checked=reuse_checked,
             )
             next_prefs, saved_id = save_metered_settings_form(form, storage=self._ui.storage)
+            cached_cred_invalidate(self._ui, prefix=("metered_secret",))
             self.invalidate_metered_test()
             if getattr(self._ui, "metered_monitor", None) is not None:
                 self._ui.metered_monitor.update_preferences(next_prefs, force_refresh=True)

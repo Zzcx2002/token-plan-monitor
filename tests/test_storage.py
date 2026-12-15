@@ -751,7 +751,8 @@ def test_atomic_replace_retries_windows_permission_error(tmp_path, monkeypatch):
         atomic_io.atomic_replace(src2, dst, retries=3)
 
 
-def test_save_plan_snapshots_merge_and_delete_credentials_logging(tmp_path, caplog):
+def test_save_plan_snapshots_merge_and_delete_credentials_logging(tmp_path, caplog, monkeypatch):
+    import sys
     import keyring.errors
 
     ring = FakeKeyring()
@@ -779,17 +780,30 @@ def test_save_plan_snapshots_merge_and_delete_credentials_logging(tmp_path, capl
     # delete_credentials suppresses PasswordDeleteError silently, warns on unexpected errors.
     class FlakyDeleteKeyring(FakeKeyring):
         def delete_password(self, service, username):
-            if username.endswith(":ak"):
+            if username.endswith(":ak") or username == "plan:acct_err:credentials":
                 raise keyring.errors.PasswordDeleteError("missing")
-            if username.endswith(":sk"):
+            if username.endswith(":sk") or username == "plan:acct_warn:credentials":
                 raise RuntimeError("keychain locked")
 
     storage_err = Storage(tmp_path / "err", FlakyDeleteKeyring())
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    caplog.clear()
     with caplog.at_level("WARNING"):
         storage_err.delete_credentials("volcengine", account_id="acct_1")
-    warnings = [r.message for r in caplog.records if r.levelname == "WARNING"]
-    assert any("plan:acct_1:sk" in msg and "RuntimeError" in msg for msg in warnings)
-    assert not any("plan:acct_1:ak" in msg for msg in warnings)
+    warnings_win = [r.message for r in caplog.records if r.levelname == "WARNING"]
+    assert any("plan:acct_1:sk" in msg and "RuntimeError" in msg for msg in warnings_win)
+    assert not any("plan:acct_1:ak" in msg for msg in warnings_win)
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    caplog.clear()
+    with caplog.at_level("WARNING"):
+        storage_err.delete_credentials("volcengine", account_id="acct_err")
+        storage_err.delete_credentials("volcengine", account_id="acct_warn")
+    warnings_mac = [r.message for r in caplog.records if r.levelname == "WARNING"]
+    assert any("plan:acct_warn:credentials" in msg and "RuntimeError" in msg for msg in warnings_mac)
+    assert not any("plan:acct_err:credentials" in msg for msg in warnings_mac)
+    assert not any(msg for msg in warnings_mac if ":ak" in msg or ":sk" in msg)
 
 
 def test_read_modify_write_paths_recover_corrupt_json_and_backup(tmp_path):

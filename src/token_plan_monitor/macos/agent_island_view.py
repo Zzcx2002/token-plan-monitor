@@ -177,6 +177,12 @@ class AgentIslandView(A.NSView):
             )
             snap_item.setTarget_(owner.actions)
             snap_item.setRepresentedObject_("island-snap-top-center")
+            cfg_item = A.NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(
+                "Agent 监控设置…", "menuAction:", "",
+            )
+            cfg_item.setTarget_(owner.actions)
+            cfg_item.setRepresentedObject_("open-agents-settings")
             menu.insertItem_atIndex_(A.NSMenuItem.separatorItem(), 0)
+            menu.insertItem_atIndex_(cfg_item, 0)
             menu.insertItem_atIndex_(snap_item, 0)
             A.NSMenu.popUpContextMenu_withEvent_forView_(menu, event, self)

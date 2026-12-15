@@ -193,7 +193,7 @@ class _StubShell:
 
 def _lit(shell):
     from token_plan_monitor.macos.settings_window import SettingsWindowController
-    SettingsWindowController.refresh_field_focus(shell)
+    SettingsWindowController(shell).refresh_field_focus()
     return sorted(name for name, well in shell.field_wells.items() if well.focused)
 
 
@@ -207,10 +207,10 @@ def test_ring_moves_with_focus_and_leaves_nothing_lit_behind():
     from token_plan_monitor.macos.settings_window import SettingsWindowController
     first, second = object(), object()
     shell = _StubShell(True, first, {"ak": first, "sk": second})
-    SettingsWindowController.refresh_field_focus(shell)
+    SettingsWindowController(shell).refresh_field_focus()
     assert shell.field_wells["ak"].focused and not shell.field_wells["sk"].focused
     shell.settings = _StubWindow(True, second)
-    SettingsWindowController.refresh_field_focus(shell)
+    SettingsWindowController(shell).refresh_field_focus()
     assert _lit(shell) == ["sk"], "the previous row must be cleared"
 
 

@@ -1,11 +1,92 @@
 """Pointer hit-testing, drag, resize, and release handlers for DesktopWidget."""
 from __future__ import annotations
 
+import inspect
 import tkinter as tk
 from dataclasses import replace
 from typing import Any
 
+from ..agent.presentation import agent_chips
 from .win32_display import dpi_scale
+
+
+def apply_widget_agent_activity(widget: Any, snapshot: Any, *, show_on_card: bool) -> None:
+    if widget._closed:
+        return
+    prev_show = getattr(widget, "_show_agents", True)
+    prev_sig = getattr(widget, "_agent_chip_sig", None)
+    if show_on_card:
+        chips, overflow = agent_chips(snapshot, max_visible=2, include_idle=False)
+        new_sig: tuple[Any, ...] = (
+            tuple(
+                (
+                    c.agent_id, c.short_label, c.phase, c.phase_label, c.tone_role,
+                    c.is_subagent, c.subagent_count, c.subagent_waiting_count,
+                    c.subagent_type, c.lead_is_subagent,
+                )
+                for c in chips
+            ),
+            overflow,
+        )
+    else:
+        new_sig = ((), 0)
+    widget._agent_snapshot = snapshot
+    widget._show_agents = show_on_card
+    widget._agent_chip_sig = new_sig
+    if hasattr(widget.card, "agent_snapshot"):
+        widget.card.agent_snapshot = snapshot
+    if hasattr(widget.card, "show_agents"):
+        widget.card.show_agents = show_on_card
+    if not show_on_card and not prev_show:
+        return
+    if show_on_card and prev_show and prev_sig == new_sig:
+        return
+    widget._sync_min_height()
+    widget.render(widget._state, widget._display)
+
+
+def apply_widget_metered_state(widget: Any, state: Any, view_mode: str) -> None:
+    if widget._closed:
+        return
+    prev_state = getattr(widget, "_metered_state", None)
+    prev_mode = getattr(widget, "_view_mode", "plan")
+    widget._metered_state = state
+    widget._view_mode = view_mode
+    if hasattr(widget.card, "metered_state"):
+        widget.card.metered_state = state
+    if hasattr(widget.card, "set_view_mode"):
+        widget.card.set_view_mode(view_mode)
+    elif hasattr(widget.card, "view_mode"):
+        widget.card.view_mode = view_mode
+    if (
+        prev_mode == "plan"
+        and view_mode == "plan"
+        and bool(prev_state is not None and prev_state.accounts) == bool(state and state.accounts)
+    ):
+        return
+    widget._sync_min_height()
+    widget.render(widget._state, widget._display)
+
+
+def _set_cursor(target: Any, cursor: str) -> None:
+    if getattr(target, "_last_cursor", None) == cursor:
+        return
+    target._last_cursor = cursor
+    target.configure(cursor=cursor)
+
+
+def _invoke_open(on_open: Any, account_id: str | None = None) -> None:
+    if account_id is not None:
+        try:
+            sig = inspect.signature(on_open)
+            if "account_id" in sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            ):
+                on_open(account_id=account_id)
+                return
+        except (TypeError, ValueError):
+            pass
+    on_open()
 
 
 def handle_widget_resize_cursor(widget: Any, event: tk.Event) -> None:
@@ -25,7 +106,7 @@ def handle_widget_resize_cursor(widget: Any, event: tk.Event) -> None:
         ):
             if hasattr(widget.card, setter):
                 getattr(widget.card, setter)(arg)
-        event.widget.configure(cursor=cursors[edge])
+        _set_cursor(event.widget, cursors[edge])
         return
     if getattr(event, "widget", None) is widget.card:
         ref_hit = widget.card.refresh_hit(event.x, event.y)
@@ -58,11 +139,12 @@ def handle_widget_resize_cursor(widget: Any, event: tk.Event) -> None:
             widget.card.set_plan_row_hovered(row_hit)
         if hasattr(widget.card, "set_metered_row_hovered"):
             widget.card.set_metered_row_hovered(m_row_hit)
-        event.widget.configure(
-            cursor="hand2" if (ref_hit or hit_mode is not None or nav_hit != 0 or row_hit is not None or m_row_hit is not None) else ""
+        _set_cursor(
+            event.widget,
+            "hand2" if (ref_hit or hit_mode is not None or nav_hit != 0 or row_hit is not None or m_row_hit is not None) else "",
         )
         return
-    event.widget.configure(cursor="")
+    _set_cursor(event.widget, "")
 
 
 def handle_widget_press(widget: Any, event: tk.Event) -> None:
@@ -86,8 +168,14 @@ def handle_widget_press(widget: Any, event: tk.Event) -> None:
             widget._plan_nav_press = nav_hit
             return
         widget._plan_row_press = widget.card.plan_row_hit(event.x, event.y) if hasattr(widget.card, "plan_row_hit") else None
+        widget._metered_row_press = (
+            widget.card.metered_row_hit(event.x, event.y)
+            if widget._plan_row_press is None and hasattr(widget.card, "metered_row_hit")
+            else None
+        )
     else:
         widget._plan_row_press = None
+        widget._metered_row_press = None
     widget._refresh_press = False
     widget._mode_press = None
     widget._plan_nav_press = 0
@@ -112,7 +200,7 @@ def handle_widget_drag(widget: Any, event: tk.Event) -> None:
             widget.card.set_refresh_hovered(inside)
         if hasattr(widget.card, "configure"):
             try:
-                widget.card.configure(cursor="hand2" if inside else "")
+                _set_cursor(widget.card, "hand2" if inside else "")
             except tk.TclError:
                 pass
         return
@@ -125,7 +213,7 @@ def handle_widget_drag(widget: Any, event: tk.Event) -> None:
             widget.card.set_mode_hovered(target)
         if hasattr(widget.card, "configure"):
             try:
-                widget.card.configure(cursor="hand2" if inside else "")
+                _set_cursor(widget.card, "hand2" if inside else "")
             except tk.TclError:
                 pass
         return
@@ -198,9 +286,11 @@ def handle_widget_release(widget: Any, event: tk.Event) -> None:
         return
     dragged = widget._dragged
     row_press = getattr(widget, "_plan_row_press", None)
+    m_row_press = getattr(widget, "_metered_row_press", None)
     widget._press = None
     widget._dragged = False
     widget._plan_row_press = None
+    widget._metered_row_press = None
     if dragged:
         cur_x, cur_y = widget.window.winfo_x(), widget.window.winfo_y()
         x, y = widget._clamp_position(cur_x, cur_y, widget.window.winfo_width(), widget.window.winfo_height())
@@ -218,11 +308,18 @@ def handle_widget_release(widget: Any, event: tk.Event) -> None:
         if row_press != active_id and widget.on_select_plan is not None:
             widget.on_select_plan(row_press)
         else:
-            widget.on_open()
+            _invoke_open(widget.on_open)
+    elif (
+        m_row_press is not None
+        and getattr(event, "widget", None) is widget.card
+        and hasattr(widget.card, "metered_row_hit")
+        and widget.card.metered_row_hit(event.x, event.y) == m_row_press
+    ):
+        _invoke_open(widget.on_open, account_id=m_row_press)
     elif getattr(widget, "_view_mode", "plan") == "plan" and widget._state.status == "unconfigured":
         widget.on_settings()
     else:
-        widget.on_open()
+        _invoke_open(widget.on_open)
 
 
 def sync_button_hover(widget: Any, event: tk.Event) -> None:

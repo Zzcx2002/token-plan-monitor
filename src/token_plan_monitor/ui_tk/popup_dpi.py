@@ -56,11 +56,29 @@ def apply_popup_dpi_change(controller: Any, new_dpi: int) -> None:
                 if grid_w > 1:
                     layout_ring_grid(getattr(controller, "_ui", controller), grid_w)
 
+    ui = getattr(controller, "_ui", controller)
+
     for method_name in ("_render_popup", "_render_popup_agents"):
         fn = getattr(controller, method_name, None)
         if callable(fn):
             with suppress(tk.TclError):
                 fn()
+
+    tsv = getattr(ui, "token_stats_view", None)
+    if tsv is not None:
+        with suppress(tk.TclError):
+            if tsv.winfo_exists() and hasattr(tsv, "rescale"):
+                tsv.rescale(scale)
+
+    history = getattr(ui, "history", None)
+    if history is not None and getattr(history, "window", None) is not None:
+        with suppress(tk.TclError):
+            if history.window.winfo_exists() and getattr(history, "_laid_out", False):
+                history._last_render_signature = None
+                if getattr(history, "view_mode", "plan") == "metered":
+                    history._sync_filters_and_render()
+                else:
+                    history.render(history.state)
 
     chrome = getattr(popup, "_chrome", None)
     if chrome is not None:

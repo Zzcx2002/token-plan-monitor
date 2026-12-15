@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from .models import (
+    DailyCostBucket,
     MeteredAccountConfig,
     MeteredAccountState,
     MeteredBalance,
@@ -86,6 +87,7 @@ class ReconcileCache:
         error_category: str | None = None,
         bills_truncated: bool = False,
         already_deduped: bool = False,
+        cached_prior_buckets: tuple[DailyCostBucket, ...] | None = None,
         now: datetime | None = None,
     ) -> MeteredAccountState:
         """Return the reconciled account state, reusing the last identical snapshot."""
@@ -125,6 +127,7 @@ class ReconcileCache:
             error_category=error_category,
             bills_truncated=bills_truncated,
             already_deduped=already_deduped,
+            cached_prior_buckets=cached_prior_buckets,
             now=current_now,
         )
         if self.enabled:

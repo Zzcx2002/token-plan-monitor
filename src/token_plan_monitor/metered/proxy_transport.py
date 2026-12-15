@@ -339,6 +339,7 @@ class _ThreadedHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
             self.shutdown_request(request)
 
     def process_request(self, request: Any, client_address: Any) -> None:
+        fut: concurrent.futures.Future[Any] | None = None
         with self._pending_lock:
             if self._closed:
                 closed = True
@@ -355,8 +356,9 @@ class _ThreadedHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
                     closed = True
                 else:
                     self._pending_futures[fut] = request
-                    fut.add_done_callback(self._on_future_done)
-                    return
+        if fut is not None:
+            fut.add_done_callback(self._on_future_done)
+            return
         if overloaded:
             self._send_overloaded_503(request)
         elif closed:

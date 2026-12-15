@@ -1,9 +1,12 @@
 """CSV/JSON export buttons and save-dialog helpers for Windows HistoryWindow."""
 from __future__ import annotations
 
+from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from typing import Any
 
+from ..core import export as core_export
+from ..core.atomic_io import atomic_write_text
 from ..core.export import (
     export_metered_csv,
     export_metered_json,
@@ -12,6 +15,29 @@ from ..core.export import (
     filter_metered_events,
     filter_plan_history_entries,
 )
+
+
+def _range_days_for(range_key: str | None) -> int:
+    return {"24h": 1, "7d": 7, "30d": 30, "90d": 90}.get(range_key or "24h", 1)
+
+
+def _filtered_metered_dataset(win: Any) -> tuple[str, list[Any]]:
+    """Return ('events', [...]) or fallback ('daily_buckets', [...])."""
+    range_key = getattr(win, "range_key", None)
+    now = getattr(win, "chart_end", None)
+    m_state = getattr(win, "metered_state", None)
+    acct = getattr(win, "metered_account", None)
+    events = getattr(m_state, "events", ()) or ()
+    filtered_events = filter_metered_events(events, range_key=range_key, account_id=acct, now=now)
+    if filtered_events:
+        return "events", filtered_events
+    filter_buckets = getattr(core_export, "filter_metered_daily_buckets", None)
+    buckets = getattr(m_state, "daily_buckets", ()) or ()
+    if callable(filter_buckets) and buckets:
+        filtered_buckets = list(filter_buckets(buckets, _range_days_for(range_key), account_id=acct, now=now))
+        if filtered_buckets:
+            return "daily_buckets", filtered_buckets
+    return "events", []
 
 
 def add_history_export_buttons(win: Any, footer: ttk.Frame) -> None:
@@ -39,9 +65,8 @@ def filtered_export_items(win: Any) -> list[Any]:
     range_key = getattr(win, "range_key", None)
     now = getattr(win, "chart_end", None)
     if getattr(win, "view_mode", "plan") == "metered":
-        events = getattr(getattr(win, "metered_state", None), "events", ()) or ()
-        acct = getattr(win, "metered_account", None)
-        return filter_metered_events(events, range_key=range_key, account_id=acct, now=now)
+        _kind, items = _filtered_metered_dataset(win)
+        return items
     entries = getattr(getattr(win, "state", None), "history", ()) or ()
     return filter_plan_history_entries(
         entries,
@@ -74,11 +99,15 @@ def bind_history_shortcuts(win: Any, window: Any) -> None:
 
 def export_history_file(win: Any, fmt: str) -> None:
     """Prompt for destination path and export active history view as CSV or JSON."""
-    items = filtered_export_items(win)
+    is_metered = getattr(win, "view_mode", "plan") == "metered"
+    metered_kind = "events"
+    if is_metered:
+        metered_kind, items = _filtered_metered_dataset(win)
+    else:
+        items = filtered_export_items(win)
     if not items:
         update_export_buttons(win)
         return
-    is_metered = getattr(win, "view_mode", "plan") == "metered"
     default_name = f"{'metered' if is_metered else 'plan'}-history.{fmt}"
     filetypes = (
         [("CSV 文件", "*.csv"), ("所有文件", "*.*")]
@@ -96,7 +125,25 @@ def export_history_file(win: Any, fmt: str) -> None:
         return
     try:
         if is_metered:
-            count = export_metered_csv(items, path) if fmt == "csv" else export_metered_json(items, path)
+            if metered_kind == "daily_buckets":
+                currency_code = getattr(win, "metered_currency", None) or "USD"
+                range_days = _range_days_for(getattr(win, "range_key", None))
+                if fmt == "csv":
+                    exp_csv = getattr(core_export, "export_metered_daily_buckets_csv")
+                    text = exp_csv(items, currency_code=currency_code)
+                    atomic_write_text(Path(path), text if text.startswith("\ufeff") else ("\ufeff" + text))
+                else:
+                    exp_json = getattr(core_export, "export_metered_daily_buckets_json")
+                    text = exp_json(
+                        items,
+                        range_days=range_days,
+                        currency_code=currency_code,
+                        exported_at=getattr(win, "chart_end", None),
+                    )
+                    atomic_write_text(Path(path), text)
+                count = len(items)
+            else:
+                count = export_metered_csv(items, path) if fmt == "csv" else export_metered_json(items, path)
         else:
             count = export_plan_history_csv(items, path) if fmt == "csv" else export_plan_history_json(items, path)
     except OSError as exc:

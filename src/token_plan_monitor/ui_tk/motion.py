@@ -57,6 +57,7 @@ class PulseDriver:
         self.period_ms = max(200, int(period_ms))
         self.active = False
         self._after_id: str | None = None
+        self._run_token = 0
         self._started_at = 0.0
         self._destroyed = False
         self._unmapped = False
@@ -72,6 +73,7 @@ class PulseDriver:
         if event.widget is not self.widget:
             return
         self._unmapped = True
+        self._run_token += 1
         if self._after_id is not None and self.widget is not None:
             try:
                 self.widget.after_cancel(self._after_id)
@@ -87,12 +89,14 @@ class PulseDriver:
             return
         self._unmapped = False
         if self.active and self._after_id is None and not self._destroyed and self.widget is not None:
+            self._run_token += 1
             self._started_at = time.perf_counter()
             self._tick()
 
     def _on_destroy(self, event: tk.Event) -> None:
         if event.widget is self.widget:
             self._destroyed = True
+            self._run_token += 1
             self.set_active(False)
             self.widget = None
             self.on_phase = None
@@ -102,6 +106,7 @@ class PulseDriver:
         if want == self.active:
             return
         self.active = want
+        self._run_token += 1
         if self._after_id is not None:
             if self.widget is not None:
                 try:
@@ -124,6 +129,7 @@ class PulseDriver:
         self._tick()
 
     def _tick(self) -> None:
+        token = self._run_token
         if not self.active or self._destroyed or self.widget is None or self.on_phase is None:
             self._after_id = None
             return
@@ -150,6 +156,8 @@ class PulseDriver:
                 self._last_emitted_phase = 0.0
                 self.on_phase(0.0)
             delay_ms = _PULSE_FRAME_MS if (is_transitions_suppressed() and viewable) else _PULSE_HIDDEN_POLL_MS
+        if self._run_token != token:
+            return
         if not self.active or self._destroyed or self._unmapped or self.widget is None:
             self._after_id = None
             return

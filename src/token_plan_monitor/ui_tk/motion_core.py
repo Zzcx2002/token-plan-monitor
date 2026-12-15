@@ -185,6 +185,8 @@ class ValueAnimator:
         self._start = self.current
         self._started_at = 0.0
         self._after_id: str | None = None
+        self._in_frame = False
+        self._run_token = 0
         self._destroyed = False
         self._bound = False
         try:
@@ -202,9 +204,11 @@ class ValueAnimator:
 
     @property
     def is_running(self) -> bool:
-        return self._after_id is not None
+        return self._after_id is not None or self._in_frame
 
     def stop(self) -> None:
+        self._run_token += 1
+        self._in_frame = False
         if self._after_id is not None:
             if self.widget is not None:
                 try:
@@ -273,8 +277,18 @@ class ValueAnimator:
             self.on_frame(self.current)
             return
         self.current = self._start + (self.target - self._start) * eased
+        self._after_id = None
+        token = self._run_token
+        self._in_frame = True
         try:
+            self.on_frame(self.current)
+        finally:
+            self._in_frame = False
+        if self._destroyed or self.widget is None or self.on_frame is None or self._run_token != token:
+            return
+        try:
+            if not self.widget.winfo_exists():
+                return
             self._after_id = self.widget.after(_FRAME_MS, lambda: self._tick(dur_ms))
         except tk.TclError:
             self._after_id = None
-        self.on_frame(self.current)

@@ -138,7 +138,13 @@ class CardLayoutMixin:
         strip_w = max(1, size.width - 2 * margin)
         prev_w = self._ui.card_agent_strip.frame().size.width
         self._ui.card_agent_strip.setFrame_(rect(margin, strip_y, strip_w, 24))
-        if abs(prev_w - strip_w) > 0.5 and getattr(self._ui, "agent_snapshot", None) is not None:
+        if getattr(self._ui, "agent_snapshot", None) is None:
+            return
+        live = bool(getattr(self._ui, "_card_live_resizing", False))
+        bucket = round(strip_w / 8.0) if live else round(strip_w, 1)
+        prev_bucket = getattr(self._ui, "_card_strip_width_bucket", None)
+        if abs(prev_w - strip_w) > 0.5 and (not live or bucket != prev_bucket):
+            self._ui._card_strip_width_bucket = bucket
             self._ui.card_agent_strip.update(
                 self._ui.agent_snapshot, visible=self._ui.card.isVisible(),
                 include_idle=False, animate=False, on_click=self._ui.show_details,

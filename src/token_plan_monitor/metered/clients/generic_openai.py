@@ -15,7 +15,7 @@ from ..models import (
     optional_decimal,
 )
 from ..providers import validate_resolved_host, validate_upstream_url
-from ..proxy_transport import _build_pooled_session, pinned_dns_target
+from ..proxy_transport import _build_pooled_session, pinned_dns_target, resolve_safe_env_proxies
 from .base import BaseHttpMeteredClient
 
 _ANTHROPIC_VERSION = "2023-06-01"
@@ -24,7 +24,14 @@ _ANTHROPIC_VERSION = "2023-06-01"
 class GenericOpenAIMeteredClient(BaseHttpMeteredClient):
     service_name = "兼容推理网关"
 
-    def __init__(self, config: MeteredAccountConfig, api_key: str = "", **kwargs) -> None:
+    def __init__(
+        self,
+        config: MeteredAccountConfig,
+        api_key: str = "",
+        *,
+        respect_env_proxy: bool = False,
+        **kwargs,
+    ) -> None:
         custom_session = kwargs.get("session")
         super().__init__(config, **kwargs)
         if custom_session is None:
@@ -35,6 +42,7 @@ class GenericOpenAIMeteredClient(BaseHttpMeteredClient):
             self.session = _build_pooled_session()
         self._upstream_url = validate_upstream_url(config.base_url)
         self._api_key = (api_key or "").strip()
+        self._respect_env_proxy = bool(respect_env_proxy)
 
     def _is_anthropic_upstream(self) -> bool:
         parsed = urlsplit(self._upstream_url)
@@ -64,10 +72,17 @@ class GenericOpenAIMeteredClient(BaseHttpMeteredClient):
     def fetch_balance(self) -> MeteredBalance | None:
         host = (urlsplit(self._upstream_url).hostname or "").lower()
         if host == "openrouter.ai" and self._api_key:
+            credits_url = "https://openrouter.ai/api/v1/credits"
+            proxies = resolve_safe_env_proxies(
+                credits_url,
+                listen_port=None,
+                respect_env_proxy=self._respect_env_proxy,
+            )
             body = self._request_json(
                 "GET",
-                "https://openrouter.ai/api/v1/credits",
+                credits_url,
                 headers=self._headers(anthropic=False),
+                proxies=proxies or None,
                 auth_hint="OpenRouter API Key 无效",
             )
             raw_data = body.get("data") if isinstance(body, dict) else None
@@ -97,19 +112,25 @@ class GenericOpenAIMeteredClient(BaseHttpMeteredClient):
 
     def test_connection(self) -> str:
         host = urlsplit(self._upstream_url).hostname or ""
-        resolved_ips = validate_resolved_host(host, respect_env_proxy=False)
+        resolved_ips = validate_resolved_host(host, respect_env_proxy=self._respect_env_proxy)
         is_anthropic = self._is_anthropic_upstream()
         if is_anthropic:
             base = self._upstream_url.rstrip("/")
             url = f"{base}/models" if base.endswith("/v1") else f"{base}/v1/models"
         else:
             url = f"{self._upstream_url}/models"
+        proxies = resolve_safe_env_proxies(
+            url,
+            listen_port=None,
+            respect_env_proxy=self._respect_env_proxy,
+        )
         try:
             with pinned_dns_target(host, resolved_ips):
                 self._request_json(
                     "GET",
                     url,
                     headers=self._headers(anthropic=is_anthropic),
+                    proxies=proxies or None,
                     auth_hint="上游 API Key 鉴权失败",
                 )
             return "上游网关连通正常（已校验 Anthropic /v1/models）" if is_anthropic else "上游网关连通正常（已校验 /models）"

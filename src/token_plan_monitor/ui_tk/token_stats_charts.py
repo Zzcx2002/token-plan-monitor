@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import tkinter as tk
 from collections.abc import Callable, Mapping, Sequence
+from math import sqrt
 
 from PIL import Image, ImageDraw, ImageTk
 
@@ -83,6 +84,86 @@ def render_pill_segments_photo(
     return ImageTk.PhotoImage(resized, master=master)
 
 
+def _capsule_y_bounds(x: float, w: float, h: float, r: float) -> tuple[float, float]:
+    """Return exact (y_top, y_bot) of a horizontal capsule [0, w] x [0, h] at x."""
+    if x < r:
+        dx = r - x
+        dy = sqrt(max(0.0, r * r - dx * dx))
+        return r - dy, r + dy
+    if x > w - r:
+        dx = x - (w - r)
+        dy = sqrt(max(0.0, r * r - dx * dx))
+        return r - dy, r + dy
+    return 0.0, float(h)
+
+
+def _draw_capsule_slice(
+    canvas: tk.Canvas,
+    x0: float,
+    x1: float,
+    w: float,
+    h: float,
+    r: float,
+    fill: str,
+) -> None:
+    """Draw a slice [x0, x1] clipped strictly to the capsule boundary."""
+    if x0 >= r and x1 <= w - r:
+        canvas.create_rectangle(x0, 0.0, x1, float(h), fill=fill, outline="")
+        return
+    xs: list[float] = [x0]
+    if x0 < r:
+        end_left = min(x1, r)
+        steps = max(2, int(round(end_left - x0)))
+        for i in range(1, steps):
+            xs.append(x0 + (end_left - x0) * (i / steps))
+        xs.append(end_left)
+    if x1 > r and x0 < w - r:
+        mid_end = min(x1, w - r)
+        if mid_end > xs[-1] + 1e-6:
+            xs.append(mid_end)
+    if x1 > w - r:
+        start_right = max(x0, w - r)
+        steps = max(2, int(round(x1 - start_right)))
+        for i in range(1, steps):
+            xs.append(start_right + (x1 - start_right) * (i / steps))
+        if x1 > xs[-1] + 1e-6:
+            xs.append(x1)
+    top_pts: list[float] = []
+    bot_pts: list[float] = []
+    for px in xs:
+        yt, yb = _capsule_y_bounds(px, w, h, r)
+        top_pts.extend((px, yt))
+        bot_pts.append(yb)
+        bot_pts.append(px)
+    bot_pts.reverse()
+    canvas.create_polygon(*(top_pts + bot_pts), fill=fill, outline="")
+
+
+def _draw_native_pill_segments(
+    canvas: tk.Canvas,
+    w: int,
+    h: int,
+    trough: str,
+    segments: Sequence[tuple[float, float, str]],
+) -> None:
+    """Draw a rounded-pill segmented bar directly with native Canvas primitives."""
+    if w <= h:
+        canvas.create_oval(0, 0, w, h, fill=trough, outline="")
+        for x0, x1, fill in segments:
+            if x1 > x0:
+                canvas.create_oval(0, 0, w, h, fill=fill, outline="")
+        return
+    r = h / 2.0
+    canvas.create_oval(0, 0, h, h, fill=trough, outline="")
+    canvas.create_oval(w - h, 0, w, h, fill=trough, outline="")
+    canvas.create_rectangle(r, 0, w - r, h, fill=trough, outline="")
+    for x0, x1, fill in segments:
+        sx0 = max(0.0, float(x0))
+        sx1 = min(float(w), float(x1))
+        if sx1 > sx0 + 1e-6:
+            _draw_capsule_slice(canvas, sx0, sx1, float(w), float(h), r, fill)
+
+
 class FourSegmentTokenBar(tk.Canvas):
     """Rounded stacked segment bar with smooth 260ms width transitions and tooltips."""
 
@@ -113,7 +194,6 @@ class FourSegmentTokenBar(tk.Canvas):
         self._to_ratios: dict[str, float] = {}
         self._t = 1.0
         self._rects: list[tuple[float, float, TokenSegmentSpec]] = []
-        self._pill_img: ImageTk.PhotoImage | None = None
         self._hover_idx: int | None = None
         self._tip = HoverTooltip(self)
 
@@ -169,21 +249,26 @@ class FourSegmentTokenBar(tk.Canvas):
         raw_w = self.winfo_width()
         w = max(12, raw_w if raw_w > 1 else round(240 * self.scale))
         h = max(4, self.winfo_height() if self.winfo_height() > 1 else round(self._logical_h * self.scale))
-        bg = self.colors.get(self._bg_key, self.colors["card"])
         trough = self.colors["trough"]
         self.delete("all")
         self._rects.clear()
 
         draw_segs: list[tuple[float, float, str]] = []
         if self._segments:
-            total_r = sum(max(0.0, self._interp_ratio(s.key)) for s in self._segments)
+            active = [
+                (seg, raw)
+                for seg in self._segments
+                if (raw := max(0.0, self._interp_ratio(seg.key))) > 1e-6
+            ]
+            total_r = sum(raw for _, raw in active)
             if total_r > 0.0:
                 x = 0.0
-                for idx, seg in enumerate(self._segments):
+                last_idx = len(active) - 1
+                for idx, (seg, raw) in enumerate(active):
                     if x >= w:
                         break
-                    r = max(0.0, self._interp_ratio(seg.key)) / total_r
-                    seg_w = (w - x) if idx == len(self._segments) - 1 else max(2.0, w * r)
+                    r = raw / total_r
+                    seg_w = (w - x) if idx == last_idx else max(2.0, min(w - x, w * r))
                     if seg_w <= 0.5:
                         continue
                     x1 = min(float(w), x + seg_w)
@@ -192,8 +277,7 @@ class FourSegmentTokenBar(tk.Canvas):
                     self._rects.append((x, x1, seg))
                     x = x1
 
-        self._pill_img = render_pill_segments_photo(self, w, h, trough, bg, draw_segs)
-        self.create_image(0, 0, image=self._pill_img, anchor="nw")
+        _draw_native_pill_segments(self, w, h, trough, draw_segs)
 
     def _on_motion(self, event: tk.Event) -> None:
         for idx, (x0, x1, seg) in enumerate(self._rects):
@@ -428,6 +512,7 @@ class LiveTokenSparkline(tk.Canvas):
         self._rise = 1.0
         self._hover_idx: int | None = None
         self._crosshair_x = 0.0
+        self._last_crosshair_x: float | None = None
         self._crosshair_alpha = 0.0
         self._axis_font = shared_font(master, font_family, 8)
         self._tip = HoverTooltip(self)
@@ -447,6 +532,7 @@ class LiveTokenSparkline(tk.Canvas):
     def _on_destroy(self, event: tk.Event) -> None:
         if event.widget is self:
             self._hover_idx = None
+            self._last_crosshair_x = None
             self._tip.hide()
 
     def set_mode(self, mode: str) -> None:
@@ -542,12 +628,18 @@ class LiveTokenSparkline(tk.Canvas):
     def _draw_crosshair(self) -> None:
         self.delete("crosshair")
         geom = self._geom
-        if geom is None or self._hover_idx is None or self._crosshair_alpha <= 0.02:
+        if self._crosshair_alpha <= 0.02:
+            if self._hover_anim.target <= 0.02:
+                self._hover_idx = None
+                self._last_crosshair_x = None
+            return
+        x = self._last_crosshair_x if self._last_crosshair_x is not None else self._crosshair_x
+        if geom is None or (self._hover_idx is None and self._last_crosshair_x is None):
             return
         bg = self.colors.get(self._bg_key, self.colors["card"])
         line_c = mix_color(bg, self.colors["accent"], 0.65 * self._crosshair_alpha)
         self.create_line(
-            self._crosshair_x, geom.plot_top, self._crosshair_x, geom.plot_bottom,
+            x, geom.plot_top, x, geom.plot_bottom,
             fill=line_c, width=1, tags=("crosshair",),
         )
 
@@ -566,6 +658,7 @@ class LiveTokenSparkline(tk.Canvas):
             return
         self._hover_idx = bar.index
         self._crosshair_x = (bar.x0 + bar.x1) / 2.0
+        self._last_crosshair_x = self._crosshair_x
         if motion_tk.prefers_reduced_motion():
             self._hover_anim.snap(1.0)
         else:
@@ -576,7 +669,6 @@ class LiveTokenSparkline(tk.Canvas):
         )
 
     def _on_leave(self, _event: tk.Event | None = None) -> None:
-        self._hover_idx = None
         self._tip.hide()
         if motion_tk.prefers_reduced_motion():
             self._hover_anim.snap(0.0)
@@ -586,6 +678,9 @@ class LiveTokenSparkline(tk.Canvas):
     def set_theme(self, colors: Mapping[str, str]) -> None:
         self.colors = dict(colors)
         self._hover_idx = None
+        self._last_crosshair_x = None
+        self._crosshair_alpha = 0.0
+        self._hover_anim.stop()
         self._tip.hide()
         self.configure(bg=colors.get(self._bg_key, colors["card"]))
         self._draw()

@@ -14,6 +14,8 @@ with the view's effective appearance current.
 """
 from __future__ import annotations
 
+import re
+
 import AppKit as A
 import Foundation as F
 import Quartz
@@ -460,6 +462,30 @@ class ChartView(A.NSView):
         return list(self.layer().sublayers() or [])
 
 
+_NUMERIC_SORT_RE = re.compile(
+    r"^\s*([+-]?(?:\d+(?:,\d{3})*(?:\.\d+)?|\.\d+))\s*([kmbKMB%])?\s*$"
+)
+_UNIT_MULTIPLIERS = {"k": 1_000.0, "m": 1_000_000.0, "b": 1_000_000_000.0}
+_CURRENCY_PREFIX_RE = re.compile(r"^\s*(?:CNY|USD|EUR|GBP|[¥$€£])\s*", re.IGNORECASE)
+
+
+def parse_sort_key(text: str) -> tuple[int, float, str]:
+    """Parse table cell display text into a comparable (kind, numeric, text) key."""
+    raw = str(text or "").strip()
+    if not raw or raw in ("—", "-"):
+        return (2, 0.0, "")
+    candidate = raw.split(" / ", 1)[0]
+    candidate = _CURRENCY_PREFIX_RE.sub("", candidate).strip()
+    m = _NUMERIC_SORT_RE.match(candidate)
+    if m:
+        num = float(m.group(1).replace(",", ""))
+        suffix = (m.group(2) or "").lower()
+        if suffix in _UNIT_MULTIPLIERS:
+            num *= _UNIT_MULTIPLIERS[suffix]
+        return (0, num, "")
+    return (1, 0.0, raw.casefold())
+
+
 class HistoryTableDataSource(F.NSObject):
     """Cell-based NSTableView source for the 数据列表 disclosure: the chart's
     table twin, so no value is reachable only through a tooltip."""
@@ -468,18 +494,14 @@ class HistoryTableDataSource(F.NSObject):
         self = super(HistoryTableDataSource, self).init()
         if self is None:
             return None
-        self._rows = rows
+        self._rows = list(rows)
         self._columns = tuple(columns)
         return self
 
     def numberOfRowsInTableView_(self, table):
         return len(self._rows)
 
-    def tableView_objectValueForTableColumn_row_(self, table, column, row):
-        if row < 0 or row >= len(self._rows):
-            return ""
-        entry = self._rows[row]
-        key = str(column.identifier())
+    def _cell_value(self, entry, key: str) -> str:
         if key == "time":
             return history_table_time(entry.queried_at)
         if key == "remaining":
@@ -491,3 +513,26 @@ class HistoryTableDataSource(F.NSObject):
                 return "—"
             return f"{format_number(entry.used)} / {format_number(entry.quota)}"
         return ""
+
+    def tableView_objectValueForTableColumn_row_(self, table, column, row):
+        if row < 0 or row >= len(self._rows):
+            return ""
+        entry = self._rows[row]
+        key = str(column.identifier())
+        return self._cell_value(entry, key)
+
+    def tableView_sortDescriptorsDidChange_(self, table, old_descriptors):
+        descs = list(table.sortDescriptors() or ())
+        if not descs:
+            return
+        desc = descs[0]
+        key = str(desc.key())
+        ascending = bool(desc.ascending())
+        if key == "time":
+            self._rows.sort(key=lambda e: e.queried_at, reverse=not ascending)
+        else:
+            self._rows.sort(
+                key=lambda e: parse_sort_key(self._cell_value(e, key)),
+                reverse=not ascending,
+            )
+        table.reloadData()

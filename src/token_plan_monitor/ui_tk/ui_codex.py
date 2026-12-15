@@ -169,7 +169,9 @@ class CodexUiController(UiController):
             and "codex_api_key" in dialog.entries
             and dialog.entries["codex_api_key"].winfo_exists()
         ):
-            tok = getattr(self._ui.runtime.metered_monitor, "get_proxy_token", lambda: None)()
+            tok = getattr(getattr(self._ui, "_metered_state", None), "proxy_token", None) or getattr(
+                self._ui.runtime.metered_monitor, "get_proxy_token", lambda: None
+            )()
             if tok:
                 dialog.entries["codex_api_key"].delete(0, "end")
                 dialog.entries["codex_api_key"].insert(0, tok)

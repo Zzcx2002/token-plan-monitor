@@ -245,6 +245,9 @@ class MonitorUI:
     def dismiss_onboarding(self) -> None:
         dismiss_onboarding(self)
 
+    def _popup_view_visible(self, view: str) -> bool:
+        return _lifecycle.popup_view_visible(self, view)
+
     def _create_popup(self) -> None:
         self.popup_ctrl._create_popup()
         if self.popup is not None and self.popup.winfo_exists():
@@ -254,7 +257,13 @@ class MonitorUI:
             overview.bind("<Map>", self._on_popup_map, add=True)
 
     def _on_popup_map(self, _event: tk.Event | None = None) -> None:
-        self._flush_popup_dirty()
+        _lifecycle.on_popup_map(self)
+
+    def _flush_history_dirty(self) -> None:
+        _lifecycle.flush_history_dirty(self)
+
+    def _flush_tokens_dirty(self) -> None:
+        _lifecycle.flush_tokens_dirty(self)
 
     def _flush_popup_dirty(self, *, force: bool = False) -> None:
         if not getattr(self, "_popup_dirty", False):
@@ -265,9 +274,15 @@ class MonitorUI:
         self.popup_ctrl._render_popup()
         self.popup_ctrl._render_popup_agents(force=force)
 
-    def show_popup(self) -> None:
+    def show_popup(self, *, account_id: str | None = None) -> None:
+        if account_id is not None:
+            self.set_view_mode("metered")
+            if hasattr(self, "runtime") and self.runtime is not None:
+                self.runtime.metered_expanded_accounts.add(account_id)
+            self._focus_metered_account_id = account_id
+            self._popup_dirty = True
         self._flush_popup_dirty(force=True)
-        self.popup_ctrl.show_popup()
+        self.popup_ctrl.show_popup(focus_account_id=account_id)
         self._flush_popup_dirty(force=True)
 
     def _render_popup(self) -> None:
@@ -298,7 +313,11 @@ class MonitorUI:
             self.desktop_widget.set_metered_state(self._metered_state, self.view_mode)
         self._render_popup()
         if self.history is not None and self.history.window is not None:
-            self.history.set_view_mode(self.view_mode)
+            if not getattr(self.history, "_embedded", False) or self._popup_view_visible("history"):
+                self._history_dirty = False
+                self.history.set_view_mode(self.view_mode)
+            else:
+                self._history_dirty = True
 
     def open_metered_details(self) -> None:
         self.set_view_mode("metered")
@@ -317,8 +336,12 @@ class MonitorUI:
         if self.desktop_widget is not None:
             self.desktop_widget.set_metered_state(state, self.view_mode)
         self._update_tray_menu()
-        if self.history is not None and self.history.window is not None and (not getattr(self.history, "_embedded", False) or getattr(self, "_active_view", None) == "history"):
-            self.history.render_metered(state)
+        if self.history is not None and self.history.window is not None:
+            if not getattr(self.history, "_embedded", False) or self._popup_view_visible("history"):
+                self._history_dirty = False
+                self.history.render_metered(state)
+            else:
+                self._history_dirty = True
         _lifecycle.sync_token_views(self)
         if getattr(self, "view_mode", "plan") == "metered":
             self._render_popup()
@@ -371,14 +394,14 @@ class MonitorUI:
                 self.desktop_widget.set_multi_plan_state(self._multi_state, getattr(self, "card_plan_mode", "single"))
             self.desktop_widget.render(state, display)
         self._update_tray_icon()
-        if (
-            self.history is not None
-            and self.history.window is not None
-            and (not getattr(self.history, "_embedded", False) or getattr(self, "_active_view", None) == "history")
-        ):
-            if hasattr(self.history, "set_multi_state"):
-                self.history.set_multi_state(self._multi_state)
-            self.history.render(state)
+        if self.history is not None and self.history.window is not None:
+            if not getattr(self.history, "_embedded", False) or self._popup_view_visible("history"):
+                self._history_dirty = False
+                if hasattr(self.history, "set_multi_state"):
+                    self.history.set_multi_state(self._multi_state)
+                self.history.render(state)
+            else:
+                self._history_dirty = True
         if getattr(self, "view_mode", "plan") == "plan":
             self._render_popup()
         self._maybe_open_first_run_settings()
@@ -400,6 +423,8 @@ class MonitorUI:
                 enabled=self.agent_preferences.enabled and self.agent_preferences.show_floating_island,
                 show_idle=self.agent_preferences.island_show_idle,
             )
+            if getattr(self, "_island_tokens_dirty", False) and getattr(self.agent_island, "_visible", False):
+                _lifecycle.sync_token_views(self)
         self._update_tray_icon()
         self._render_popup_agents()
 

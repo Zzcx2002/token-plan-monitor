@@ -27,6 +27,7 @@ def create_metered_client(
     session: Any = None,
     timeout: float = 15.0,
     clock: Any = None,
+    respect_env_proxy: bool = False,
 ):
     kwargs: dict[str, Any] = {"timeout": timeout}
     if session is not None:
@@ -47,5 +48,10 @@ def create_metered_client(
             raise ConfigurationError("阿里云百炼按量监控需要 AK/SK 凭据（或启用复用套餐凭据）")
         return BailianMeteredClient(config, credentials, **kwargs)
     if config.provider == METERED_PROVIDER_OPENAI_COMPAT:
-        return GenericOpenAIMeteredClient(config, api_key or "", **kwargs)
+        return GenericOpenAIMeteredClient(
+            config,
+            api_key or "",
+            respect_env_proxy=respect_env_proxy,
+            **kwargs,
+        )
     raise ConfigurationError(f"未知的按量服务商：{config.provider}")

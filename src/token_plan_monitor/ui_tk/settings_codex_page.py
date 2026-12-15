@@ -10,6 +10,7 @@ from ..core.models import QueryError
 from ..core.settings_rules import FieldValidationError, validate_codex_configuration
 from ..providers import CODEX_PROVIDERS, get_provider
 from .codex_panel import CodexPanel
+from .settings_account_state import load_inference_key_cached, set_inference_key_cached
 
 _CODEX_FIELD_TO_ENTRY = {
     "region": "codex_region",
@@ -28,7 +29,7 @@ def build_codex_section(dialog: Any, provider: str) -> None:
     dialog.codex_provider = provider
     dialog.codex_provider_var.set(spec.label)
     try:
-        app.codex_inference_key = app.storage.load_inference_key(provider)
+        app.codex_inference_key = load_inference_key_cached(dialog, app.storage, provider)
     except QueryError as exc:
         app.codex_inference_key = None
         dialog.messages["claude"] = (exc.message, "error")
@@ -136,8 +137,9 @@ def apply_codex_config(dialog: Any, app: Any, provider: str) -> None:
         saved_prefs = replace(prefs, base_url=request.base_url)
         try:
             if request.auth_style == "bearer" and request.api_key:
-                if app.storage.load_inference_key(provider) != request.api_key:
+                if load_inference_key_cached(dialog, app.storage, provider) != request.api_key:
                     app.storage.save_inference_key(request.api_key, provider)
+                set_inference_key_cached(dialog, provider, request.api_key)
                 app.codex_inference_key = request.api_key
                 app._codex_key_drafts.pop(provider, None)
             app.storage.save_codex_prefs(saved_prefs, provider)

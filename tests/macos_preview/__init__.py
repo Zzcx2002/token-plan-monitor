@@ -76,7 +76,7 @@ def main(argv=None):
             A.NSApplication.sharedApplication().setAppearance_(A.NSAppearance.appearanceNamed_(
                 A.NSAppearanceNameAqua if args.appearance == "light"
                 else A.NSAppearanceNameDarkAqua))
-        ui = MonitorUI(FakeMonitor(states()[args.state]), storage, agent_monitor=FakeAgentMonitor())
+        ui = MonitorUI(FakeMonitor(states()[args.state], storage), storage, agent_monitor=FakeAgentMonitor())
         ui.notifier = SimpleNamespace(
             authorization_status=lambda: "unavailable",
             request_authorization=lambda: None,

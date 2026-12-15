@@ -17,12 +17,32 @@ arms once per threshold crossing, so a dropped alert is lost forever.
 from __future__ import annotations
 
 import logging
+import sys
 import threading
 import time
 
 import AppKit as A
 import Foundation as F
 import objc
+
+if sys.platform == "darwin":
+    try:
+        import UserNotifications as _UN_MODULE
+    except Exception:
+        _UN_MODULE = None
+else:
+    _UN_MODULE = None
+
+try:
+    _UN_PROTOCOL = (
+        objc.protocolNamed("UNUserNotificationCenterDelegate")
+        if _UN_MODULE is not None and hasattr(objc, "protocolNamed")
+        else None
+    )
+except Exception:
+    _UN_PROTOCOL = None
+
+_DELEGATE_CLASS_KWARGS = {"protocols": [_UN_PROTOCOL]} if _UN_PROTOCOL is not None else {}
 
 from ..agent.activity import AgentNotificationEvent
 from ..agent.presentation import agent_notification_copy
@@ -53,7 +73,7 @@ def delivery_path(center, legacy_center, status: str) -> str:
     return "silent"
 
 
-class _NotificationDelegate(A.NSObject):
+class _NotificationDelegate(A.NSObject, **_DELEGATE_CLASS_KWARGS):
     """Routes notification clicks back to the owner on the main thread."""
 
     def initWithOwner_(self, owner):

@@ -64,19 +64,23 @@ class BaseHttpMeteredClient:
         headers: dict[str, str] | None = None,
         params: dict[str, str] | None = None,
         data: bytes | None = None,
+        proxies: dict[str, str] | None = None,
         auth_hint: str = "鉴权失败，请检查 API Key 或 AK/SK",
     ) -> Any:
         try:
-            response = self.session.request(
-                method=method,
-                url=url,
-                headers=headers,
-                params=params,
-                data=data,
-                timeout=self.timeout,
-                verify=True,
-                allow_redirects=False,
-            )
+            req_kwargs: dict[str, Any] = {
+                "method": method,
+                "url": url,
+                "headers": headers,
+                "params": params,
+                "data": data,
+                "timeout": self.timeout,
+                "verify": True,
+                "allow_redirects": False,
+            }
+            if proxies is not None:
+                req_kwargs["proxies"] = proxies
+            response = self.session.request(**req_kwargs)
         except requests.RequestException as exc:
             raise NetworkError(f"无法连接{self.service_name}，请检查网络或代理") from exc
 

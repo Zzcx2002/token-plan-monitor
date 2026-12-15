@@ -18,109 +18,31 @@ from objc import python_method, super
 from ..metered.presentation import format_tokens
 from ..metered.token_presentation import (
     ModelShareSegmentSpec,
-    TokenModelCardModel,
-    TokenSegmentSpec,
     build_token_sparkline_geometry,
-    format_exact_tokens,
 )
 from ..metered.token_stats import TokenStatsSnapshot
 from . import motion as M
 from . import theme as T
-from .controls import StatusPill
+from .token_stats_card import (
+    FourSegmentTokenBarView as FourSegmentTokenBarView,
+    TokenModelCardView as TokenModelCardView,
+    TokenStatsViewHelper as TokenStatsViewHelper,
+    _hide_floating_tooltip,
+    _install_tracking_area,
+    _show_floating_tooltip,
+    format_token_card_summary as format_token_card_summary,
+)
 from .widgets import SECONDARY, rect, text_label
 
-
-class FourSegmentTokenBarView(A.NSView):
-    """Layer-backed rounded horizontal stacked bar for 4/5 token dimensions."""
-
-    def initWithFrame_(self, frame):
-        self = super().initWithFrame_(frame)
-        if self is None:
-            return None
-        self.setWantsLayer_(True)
-        root = self.layer()
-        root.setMasksToBounds_(True)
-        root.setCornerRadius_(max(2.0, frame.size.height / 2.0))
-        root.setCornerCurve_(T.CORNER_CURVE)
-        self._segments: tuple[TokenSegmentSpec, ...] = ()
-        self._seg_layers: dict[str, tuple[object, str, float]] = {}
-        return self
-
-    def isFlipped(self):
-        return True
-
-    def wantsUpdateLayer(self):
-        return True
-
-    @python_method
-    def set_segments(self, segments: tuple[TokenSegmentSpec, ...], *, animate: bool = False) -> None:
-        self._segments = tuple(segments)
-        w = max(1.0, float(self.bounds().size.width))
-        h = max(2.0, float(self.bounds().size.height))
-        non_zero = [s for s in self._segments if s.count > 0]
-        active_keys = {s.key for s in non_zero}
-
-        for key in list(self._seg_layers.keys()):
-            if key not in active_keys:
-                layer, _, _ = self._seg_layers.pop(key)
-                layer.removeFromSuperlayer()
-
-        gap = 1.5 if len(non_zero) > 1 else 0.0
-        avail_w = max(1.0, w - gap * max(0, len(non_zero) - 1))
-        x = 0.0
-        do_anim = bool(animate and self.window() is not None and not M.prefers_reduced_motion())
-
-        Quartz.CATransaction.begin()
-        Quartz.CATransaction.setDisableActions_(True)
-        try:
-            for idx, spec in enumerate(non_zero):
-                seg_w = max(2.5, avail_w * spec.ratio)
-                if idx == len(non_zero) - 1:
-                    seg_w = max(2.0, w - x)
-                entry = self._seg_layers.get(spec.key)
-                if entry is None:
-                    layer = Quartz.CALayer.layer()
-                    self.layer().addSublayer_(layer)
-                    old_w = 0.0
-                else:
-                    layer, _, old_w = entry
-                layer.setAnchorPoint_(F.NSMakePoint(0.0, 0.5))
-                layer.setFrame_(rect(x, 0.0, seg_w, h))
-                self._seg_layers[spec.key] = (layer, spec.mac_color_key, seg_w)
-                if do_anim and abs(seg_w - old_w) > 0.5:
-                    M.animate_scalar(
-                        layer, "bounds.size.width", old_w, seg_w,
-                        M.DUR_DATA, key=f"motion.seg-w.{spec.key}",
-                    )
-                x += seg_w + gap
-        finally:
-            Quartz.CATransaction.commit()
-
-        if non_zero:
-            tip = " · ".join(f"{s.label} {format_exact_tokens(s.count)}" for s in non_zero)
-        else:
-            tip = "暂无 Token 明细"
-        self.setToolTip_(tip)
-        self.setNeedsDisplay_(True)
-
-    def setFrameSize_(self, size):
-        super().setFrameSize_(size)
-        if hasattr(self, "_segments") and self._segments:
-            self.set_segments(self._segments, animate=False)
-
-    def updateLayer(self):
-        Quartz.CATransaction.begin()
-        Quartz.CATransaction.setDisableActions_(True)
-        try:
-            self.layer().setBackgroundColor_(T.RING_TRACK.CGColor())
-            for layer, color_key, _ in self._seg_layers.values():
-                layer.setBackgroundColor_(T.metered_tone(color_key).CGColor())
-        finally:
-            Quartz.CATransaction.commit()
-
-    def viewDidChangeEffectiveAppearance(self):
-        self.setNeedsDisplay_(True)
-        super().viewDidChangeEffectiveAppearance()
+__all__ = [
+    "CacheHitRingView",
+    "FourSegmentTokenBarView",
+    "ModelShareBarView",
+    "TokenModelCardView",
+    "TokenSparklineView",
+    "TokenStatsViewHelper",
+    "format_token_card_summary",
+]
 
 
 class ModelShareBarView(A.NSView):
@@ -142,6 +64,10 @@ class ModelShareBarView(A.NSView):
         self._legend_views: list[object] = []
         self._legend_dots: list[tuple[object, str]] = []
         self._legend_rects: list[tuple[str, float, float, float, float]] = []
+        self._last_render_key = None
+        self._tracking_area = None
+        self._hover_tooltip = None
+        self._hover_tooltip_text = None
         return self
 
     def isFlipped(self):
@@ -152,8 +78,13 @@ class ModelShareBarView(A.NSView):
 
     @python_method
     def set_segments(self, segments: tuple[ModelShareSegmentSpec, ...], *, on_select=None) -> None:
-        self._segments = tuple(segments)
         self._on_select = on_select
+        w = max(40.0, float(self.bounds().size.width))
+        render_key = (tuple(segments), round(w))
+        if getattr(self, "_last_render_key", None) == render_key:
+            return
+        self._last_render_key = render_key
+        self._segments = tuple(segments)
         for layer, _, _, _ in self._seg_layers:
             layer.removeFromSuperlayer()
         self._seg_layers = []
@@ -227,6 +158,41 @@ class ModelShareBarView(A.NSView):
         )
         self.setNeedsDisplay_(True)
 
+    def updateTrackingAreas(self):
+        super().updateTrackingAreas()
+        _install_tracking_area(self)
+
+    def mouseMoved_(self, event):
+        pt = self.convertPoint_fromView_(event.locationInWindow(), None)
+        seg_hit = None
+        anchor_x = float(pt.x)
+        if pt.y <= 14.0:
+            for _, seg, x0, x1 in self._seg_layers:
+                if x0 <= pt.x <= x1:
+                    seg_hit = seg
+                    anchor_x = (x0 + x1) / 2.0
+                    break
+        else:
+            by_key = {s.model_key: s for s in self._segments}
+            for model_key, x0, y0, x1, y1 in self._legend_rects:
+                if x0 <= pt.x <= x1 and y0 <= pt.y <= y1:
+                    seg_hit = by_key.get(model_key)
+                    anchor_x = (x0 + x1) / 2.0
+                    break
+        if seg_hit is None:
+            _hide_floating_tooltip(self)
+            return
+        text = f"{seg_hit.short_label}  {format_tokens(seg_hit.total_tokens)} ({seg_hit.ratio * 100:.1f}%)"
+        _show_floating_tooltip(self, text, anchor_x, 0.0)
+
+    def mouseExited_(self, event):
+        _hide_floating_tooltip(self)
+
+    def viewWillMoveToWindow_(self, new_window):
+        if new_window is None:
+            _hide_floating_tooltip(self)
+        super().viewWillMoveToWindow_(new_window)
+
     def mouseDown_(self, event):
         if not self._on_select:
             return
@@ -273,6 +239,9 @@ class TokenSparklineView(A.NSView):
         self._slice_layers: list[tuple[object, str]] = []
         self._axis_labels: list[object] = []
         self._tracking_area = None
+        self._hover_tooltip = None
+        self._hover_tooltip_text = None
+        self._last_render_key = None
         self._baseline = Quartz.CALayer.layer()
         self.layer().addSublayer_(self._baseline)
         self._crosshair = Quartz.CALayer.layer()
@@ -289,8 +258,15 @@ class TokenSparklineView(A.NSView):
 
     @python_method
     def set_snapshot(self, snap: TokenStatsSnapshot, *, mode: str = "dimension") -> None:
+        norm_mode = "model" if mode == "model" else "dimension"
+        w = max(80.0, float(self.bounds().size.width))
+        h = max(48.0, float(self.bounds().size.height))
+        render_key = (snap, norm_mode, round(w), round(h))
+        if getattr(self, "_last_render_key", None) == render_key:
+            return
+        self._last_render_key = render_key
         self._snapshot = snap
-        self._mode = "model" if mode == "model" else "dimension"
+        self._mode = norm_mode
         for layer, _ in self._slice_layers:
             layer.removeFromSuperlayer()
         self._slice_layers = []
@@ -370,10 +346,15 @@ class TokenSparklineView(A.NSView):
             self._crosshair.setHidden_(False)
         finally:
             Quartz.CATransaction.commit()
-        self.setToolTip_(bar.tooltip_text)
+        _show_floating_tooltip(self, bar.tooltip_text, cx, geom.plot_top, min_x=geom.plot_left + 4.0)
 
     def mouseExited_(self, event):
         self._hide_hover()
+
+    def viewWillMoveToWindow_(self, new_window):
+        if new_window is None:
+            self._hide_hover()
+        super().viewWillMoveToWindow_(new_window)
 
     @python_method
     def _hide_hover(self) -> None:
@@ -383,6 +364,7 @@ class TokenSparklineView(A.NSView):
             self._crosshair.setHidden_(True)
         finally:
             Quartz.CATransaction.commit()
+        _hide_floating_tooltip(self)
 
     def updateLayer(self):
         Quartz.CATransaction.begin()
@@ -471,152 +453,3 @@ class CacheHitRingView(A.NSView):
     def viewDidChangeEffectiveAppearance(self):
         self.setNeedsDisplay_(True)
         super().viewDidChangeEffectiveAppearance()
-
-
-class TokenModelCardView(T.SurfaceView):
-    """Per-model Bento card with active dot, total, +Δ pill, 4-segment bar, and 4 columns."""
-
-    def initWithFrame_(self, frame):
-        self = super().initWithFrame_(frame)
-        if self is None:
-            return None
-        self.setWantsLayer_(True)
-        self.fill = "slot"
-        self.corner = T.RADIUS_BENTO
-        self._model_key = ""
-        self._on_select = None
-        self._prev_total = 0
-        self._is_active = False
-        self._has_delta = False
-        self._last_width = float(frame.size.width)
-        self._segments: tuple[TokenSegmentSpec, ...] = ()
-
-        self._active_dot = T.surface(self, 12.0, 15.0, 7.0, 7.0, fill="ok-dot", corner="pill", behind=False)
-        self._active_dot.setHidden_(True)
-
-        self._name_lbl = text_label(self, "", 12.0, 10.0, 220.0, size=13, bold=True)
-        self._src_lbl = text_label(self, "", 12.0, 28.0, 240.0, size=10.5, color=SECONDARY)
-        self._delta_pill = StatusPill.alloc().initWithFrame_(rect(260.0, 10.0, 56.0, 20.0))
-        self._delta_pill.setHidden_(True)
-        self.addSubview_(self._delta_pill)
-
-        self._total_lbl = text_label(self, "", 320.0, 8.0, 120.0, size=15, bold=True, numeric=True)
-        self._total_lbl.setFont_(T.metric_sized(15, "semibold"))
-        self._total_lbl.setAlignment_(A.NSTextAlignmentRight)
-
-        self._share_lbl = text_label(self, "", 320.0, 28.0, 120.0, size=10.5, color=SECONDARY, numeric=True)
-        self._share_lbl.setAlignment_(A.NSTextAlignmentRight)
-        for lbl in (self._name_lbl, self._src_lbl, self._total_lbl, self._share_lbl):
-            lbl.setMaximumNumberOfLines_(1)
-            lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
-
-        self._bar = FourSegmentTokenBarView.alloc().initWithFrame_(rect(12.0, 48.0, max(60.0, frame.size.width - 24.0), 7.0))
-        self.addSubview_(self._bar)
-
-        self._cols: list[tuple[object, object, object]] = []
-        titles = ("输入", "输出", "缓存读", "缓存写")
-        for title in titles:
-            t_lbl = text_label(self, title, 12.0, 62.0, 90.0, size=10.0, color=SECONDARY)
-            v_lbl = text_label(self, "0", 12.0, 76.0, 90.0, size=12.0, bold=True, numeric=True)
-            v_lbl.setFont_(T.metric_sized(12, "medium"))
-            n_lbl = text_label(self, "", 12.0, 93.0, 90.0, size=9.5, color=SECONDARY, numeric=True)
-            for lbl in (t_lbl, v_lbl, n_lbl):
-                lbl.setMaximumNumberOfLines_(1)
-                lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
-            self._cols.append((t_lbl, v_lbl, n_lbl))
-        return self
-
-    @python_method
-    def layout_for_width(self, width: float) -> None:
-        w = max(200.0, float(width))
-        self._last_width = w
-        name_x = 24.0 if self._is_active else 12.0
-        reserve = (float(self._delta_pill.frame().size.width) + 12.0) if self._has_delta else 6.0
-        if self._has_delta:
-            pw = float(self._delta_pill.frame().size.width)
-            self._delta_pill.setFrame_(rect(max(name_x + 60.0, w - 132.0 - pw - 6.0), 10.0, pw, 20.0))
-        self._name_lbl.setFrame_(rect(name_x, 10.0, max(56.0, w - name_x - 132.0 - reserve), 18.0))
-        self._src_lbl.setFrame_(rect(name_x, 28.0, max(60.0, w - name_x - 138.0), 14.0))
-        self._total_lbl.setFrame_(rect(w - 132.0, 8.0, 120.0, 20.0))
-        self._share_lbl.setFrame_(rect(w - 132.0, 28.0, 120.0, 14.0))
-        self._bar.setFrame_(rect(12.0, 48.0, max(60.0, w - 24.0), 7.0))
-        col_w = max(50.0, (w - 24.0) / 4.0)
-        for idx, (t_lbl, v_lbl, n_lbl) in enumerate(self._cols):
-            cx = 12.0 + idx * col_w
-            t_lbl.setFrame_(rect(cx, 62.0, col_w - 6.0, 13.0))
-            v_lbl.setFrame_(rect(cx, 76.0, col_w - 6.0, 16.0))
-            n_lbl.setFrame_(rect(cx, 93.0, col_w - 6.0, 13.0))
-
-    def setFrameSize_(self, size):
-        super().setFrameSize_(size)
-        w = float(size.width)
-        if hasattr(self, "_last_width") and abs(w - self._last_width) > 0.5:
-            self.layout_for_width(w)
-            if getattr(self, "_segments", None):
-                self._bar.set_segments(self._segments, animate=False)
-
-    @python_method
-    def update_model(
-        self,
-        card: TokenModelCardModel,
-        *,
-        width: float,
-        on_select=None,
-        animate: bool = False,
-    ) -> None:
-        self._model_key = card.model_key
-        self._on_select = on_select
-        self._is_active = bool(card.is_active)
-        self._segments = card.segments
-        self.fill = "slot-active" if card.is_focused else "slot"
-
-        self._active_dot.setHidden_(not card.is_active)
-        M.set_pulse_animation(self._active_dot.layer(), bool(card.is_active))
-        self._name_lbl.setStringValue_(card.model)
-        self._src_lbl.setStringValue_(f"{card.sources_text} · {card.requests_text}" if card.sources_text else card.requests_text)
-
-        self._total_lbl.setStringValue_(card.total_text)
-        if animate and card.total_tokens > self._prev_total and self._prev_total > 0:
-            M.animate_number_tick(M.ensure_layer(self._total_lbl), 1)
-        self._prev_total = card.total_tokens
-
-        self._share_lbl.setStringValue_(card.share_text)
-
-        self._has_delta = bool(card.delta_text)
-        if card.delta_text:
-            self._delta_pill.set_status(card.delta_text, "ok")
-            self._delta_pill.setHidden_(False)
-        else:
-            self._delta_pill.setHidden_(True)
-
-        col_data = (
-            (card.input_text, ""),
-            (card.output_text, card.reasoning_note),
-            (card.cache_read_text, card.cache_hit_text),
-            (card.cache_write_text, ""),
-        )
-        for (_t_lbl, v_lbl, n_lbl), (val_txt, note_txt) in zip(self._cols, col_data):
-            v_lbl.setStringValue_(val_txt)
-            n_lbl.setStringValue_(note_txt)
-            n_lbl.setHidden_(not bool(note_txt))
-
-        self.layout_for_width(width)
-        self._bar.set_segments(card.segments, animate=animate)
-
-        self.setToolTip_("点击聚焦此模型" if not card.is_focused else "点击取消模型聚焦")
-        self.setNeedsDisplay_(True)
-
-    def mouseDown_(self, event):
-        if self._on_select and self._model_key:
-            self._on_select(self._model_key)
-
-
-class TokenStatsViewHelper:
-    """Namespace marker for view helper constants."""
-
-    CARD_HEIGHT = 114.0
-
-
-def format_token_card_summary(card: TokenModelCardModel) -> str:
-    """Return single-line accessibility summary for a model card."""
-    return f"{card.model}: {format_tokens(card.total_tokens)} ({card.share_text})"

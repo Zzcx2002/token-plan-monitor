@@ -6,6 +6,8 @@ No IO, no platform imports.
 """
 from __future__ import annotations
 
+import re
+from bisect import bisect_left
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
@@ -36,8 +38,10 @@ DEDUP_WINDOW_SECONDS = 120.0
 SYNTHETIC_LOG_ACCOUNT_IDS = LOCAL_LOG_ACCOUNT_IDS
 CN_BILLING_TZ = timezone(timedelta(hours=8))
 CN_BILLING_PROVIDERS = frozenset((
-    METERED_PROVIDER_VOLCENGINE, METERED_PROVIDER_BAILIAN,
-    METERED_PROVIDER_DEEPSEEK, METERED_PROVIDER_XIAOMI_MIMO,
+    METERED_PROVIDER_VOLCENGINE,
+    METERED_PROVIDER_BAILIAN,
+    METERED_PROVIDER_DEEPSEEK,
+    METERED_PROVIDER_XIAOMI_MIMO,
 ))
 
 
@@ -49,6 +53,19 @@ _billing_tz_for_provider = billing_tz_for_provider
 
 
 _TOLERANCE_STEPS = tuple(product((-1, 0, 1), repeat=4))
+_DEDUP_DATE_SUFFIX_RE = re.compile(r"-(?:\d{8}|\d{4}-\d{2}-\d{2})$")
+
+
+def _normalize_model_for_dedup(model: str) -> str:
+    """Normalize model IDs across proxy and local-log sources for dedup matching."""
+    raw = (model or "").strip().lower()
+    text = raw
+    if "/" in text:
+        text = text.rsplit("/", 1)[-1]
+    if ":" in text:
+        text = text.split(":", 1)[0]
+    text = _DEDUP_DATE_SUFFIX_RE.sub("", text)
+    return text or raw
 
 
 def _closest_candidate(candidates: list[tuple[datetime, int]], ts: datetime, consumed: set[int]) -> int | None:
@@ -67,11 +84,10 @@ def _closest_candidate(candidates: list[tuple[datetime, int]], ts: datetime, con
 def deduplicate_events(events: Iterable[MeteredLedgerEvent]) -> tuple[MeteredLedgerEvent, ...]:
     """Deduplicate with precedence ``event_id`` > ``request_id`` > tolerant signature.
 
-    Exact ``event_id`` duplicates collapse first (``local_proxy`` beats a ``local_log`` copy; same-source
-    duplicates keep the higher-token record). Next, proxy/log events with an equal ``request_id`` within ±120
-    seconds pair one-to-one and the log copy is dropped. Finally, remaining pairs match on the same model and
-    input/output/cache tokens within ±1 per field inside the window, again one-to-one with ``local_proxy``
-    winning. ``reasoning_tokens`` and ``requests`` never participate in signature matching.
+    Exact ``event_id`` duplicates collapse first (``local_proxy`` beats ``local_log``; same-source
+    keeps the higher-token record). Next, proxy/log events with equal ``request_id`` within ±120s
+    pair one-to-one and the log copy is dropped. Finally, remaining pairs match on normalized model
+    and input/output/cache tokens within ±1 per field inside ±120s with ``local_proxy`` winning.
     """
     by_id: dict[str, MeteredLedgerEvent] = {}
     for ev in events:
@@ -114,12 +130,12 @@ def deduplicate_events(events: Iterable[MeteredLedgerEvent]) -> tuple[MeteredLed
     proxy_buckets: dict[tuple[str, int, int, int, int], list[tuple[datetime, int]]] = defaultdict(list)
     for idx, ev in enumerate(proxy_events):
         usage = ev.usage
-        key = (ev.model.lower(), usage.input_tokens, usage.output_tokens, usage.cache_read_tokens, usage.cache_write_tokens)
+        key = (_normalize_model_for_dedup(ev.model), usage.input_tokens, usage.output_tokens, usage.cache_read_tokens, usage.cache_write_tokens)
         proxy_buckets[key].append((ev.timestamp, idx))
     kept: list[MeteredLedgerEvent] = list(proxy_events)
     for ev in surviving_logs:
         usage = ev.usage
-        model = ev.model.lower()
+        model = _normalize_model_for_dedup(ev.model)
         tolerant: list[tuple[datetime, int]] = []
         for d_in, d_out, d_read, d_write in _TOLERANCE_STEPS:
             bucket = proxy_buckets.get(
@@ -337,6 +353,7 @@ def reconcile_account(
     error_category: str | None = None,
     bills_truncated: bool = False,
     already_deduped: bool = False,
+    cached_prior_buckets: tuple[DailyCostBucket, ...] | None = None,
     now: datetime | None = None,
 ) -> MeteredAccountState:
     """Fuse Track A official bills & balance with Track B real-time events for one account."""
@@ -349,11 +366,28 @@ def reconcile_account(
     source_events = events if already_deduped else deduplicate_events(events)
     ev_list = [e for e in source_events if e.account_id == config.account_id]
 
+    if cached_prior_buckets is not None:
+        today_start_utc = current_now.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(UTC) - timedelta(days=1)
+        month_start_utc = current_now.replace(day=1, hour=0, minute=0, second=0, microsecond=0).astimezone(UTC) - timedelta(days=1)
+        if ev_list and ev_list[0].timestamp <= ev_list[-1].timestamp:
+            today_idx = bisect_left(ev_list, today_start_utc, key=lambda e: e.timestamp)
+            bucket_ev_iter: Iterable[MeteredLedgerEvent] = ev_list[today_idx:]
+            month_idx = bisect_left(ev_list, month_start_utc, key=lambda e: e.timestamp)
+            month_ev_list: Iterable[MeteredLedgerEvent] = ev_list[month_idx:]
+        else:
+            bucket_ev_iter = [e for e in ev_list if e.timestamp >= today_start_utc]
+            month_ev_list = [e for e in ev_list if e.timestamp >= month_start_utc]
+        active_bills = [b for b in bill_list if b.date >= today_str]
+    else:
+        bucket_ev_iter = ev_list
+        month_ev_list = ev_list
+        active_bills = bill_list
+
     # Group official bills by (date, currency)
     bill_cost_map: dict[tuple[str, str], Decimal] = defaultdict(lambda: ZERO)
     bill_usage_map: dict[tuple[str, str], TokenUsageBreakdown] = defaultdict(TokenUsageBreakdown)
     official_dates: set[str] = set()
-    for bill in bill_list:
+    for bill in active_bills:
         key = (bill.date, bill.currency)
         bill_cost_map[key] += bill.actual_cost
         bill_usage_map[key] = bill_usage_map[key] + bill.usage
@@ -364,8 +398,10 @@ def reconcile_account(
     ev_has_priced: set[tuple[str, str]] = set()
     ev_saved_map: dict[tuple[str, str], Decimal] = defaultdict(lambda: ZERO)
     ev_usage_map: dict[tuple[str, str], TokenUsageBreakdown] = defaultdict(TokenUsageBreakdown)
-    for ev in ev_list:
+    for ev in bucket_ev_iter:
         d_str = ev.timestamp.astimezone(billing_tz).strftime("%Y-%m-%d")
+        if cached_prior_buckets is not None and d_str < today_str:
+            continue
         key = (d_str, ev.currency)
         if ev.estimated_cost is not None:
             ev_cost_map[key] += ev.estimated_cost
@@ -375,7 +411,7 @@ def reconcile_account(
         ev_usage_map[key] = ev_usage_map[key] + ev.usage
 
     all_keys = sorted(set(bill_cost_map) | set(ev_usage_map))
-    buckets: list[DailyCostBucket] = []
+    buckets: list[DailyCostBucket] = list(cached_prior_buckets) if cached_prior_buckets is not None else []
     for d_str, currency in all_keys:
         has_bill = (d_str, currency) in bill_cost_map
         if not has_bill and d_str in official_dates:
@@ -400,19 +436,12 @@ def reconcile_account(
             primary = estimated_c if estimated_c is not None else ZERO
             usage = ev_usage_map[(d_str, currency)]
 
-        buckets.append(
-            DailyCostBucket(
-                date=d_str,
-                account_id=config.account_id,
-                currency=currency,
-                official_cost=official_c,
-                estimated_cost=estimated_c,
-                primary_cost=primary,
-                cache_saved_cost=ev_saved_map[(d_str, currency)],
-                status=bucket_status,
-                usage=usage,
-            )
-        )
+        buckets.append(DailyCostBucket(
+            date=d_str, account_id=config.account_id, currency=currency,
+            official_cost=official_c, estimated_cost=estimated_c,
+            primary_cost=primary, cache_saved_cost=ev_saved_map[(d_str, currency)],
+            status=bucket_status, usage=usage,
+        ))
 
     primary_currency = balance.currency if balance is not None else config.currency
 
@@ -433,7 +462,7 @@ def reconcile_account(
     )
 
     breakdown = build_model_breakdown(
-        ev_list,
+        month_ev_list,
         bill_list,
         month_prefix=month_prefix,
         top_n=4,
@@ -441,23 +470,14 @@ def reconcile_account(
     )
 
     return MeteredAccountState(
-        config=config,
-        status=status,
-        balance=balance,
-        today_cost=today_cost,
-        today_status=today_status,
-        month_cost=month_cost,
-        month_status=month_status,
-        month_usage=month_usage,
-        today_usage=today_usage,
-        cache_saved_month=cache_saved_month,
-        model_breakdown=breakdown,
-        daily_buckets=tuple(buckets),
-        last_synced_at=last_synced_at,
-        error=error,
-        error_category=error_category,
-        bills_truncated=bills_truncated,
-        display_currency=display_currency,
+        config=config, status=status, balance=balance,
+        today_cost=today_cost, today_status=today_status,
+        month_cost=month_cost, month_status=month_status,
+        month_usage=month_usage, today_usage=today_usage,
+        cache_saved_month=cache_saved_month, model_breakdown=breakdown,
+        daily_buckets=tuple(buckets), last_synced_at=last_synced_at,
+        error=error, error_category=error_category,
+        bills_truncated=bills_truncated, display_currency=display_currency,
     )
 
 
@@ -470,6 +490,7 @@ def build_view_state(
     proxy_running: bool = False,
     proxy_port: int = 18765,
     proxy_error: str | None = None,
+    proxy_token: str | None = None,
     log_reader_active: bool = False,
     is_refreshing: bool = False,
     revision: int = 0,
@@ -482,6 +503,7 @@ def build_view_state(
     current_now = now or datetime.now(UTC)
     local_now = current_now.astimezone()
     month_prefix = local_now.strftime("%Y-%m")
+    default_today_str = local_now.strftime("%Y-%m-%d")
 
     deduped = tuple(events) if already_deduped else deduplicate_events(events)
     bill_list = list(bills)
@@ -494,6 +516,12 @@ def build_view_state(
     disabled_ids = {acct.config.account_id for acct in account_states if not acct.config.enabled}
     enabled_ids = {acct.config.account_id for acct in account_states if acct.config.enabled}
     enabled_event_ids = enabled_ids | (LOCAL_LOG_ACCOUNT_IDS - disabled_ids)
+    today_by_account: dict[str, str] = {}
+    month_prefix_by_account: dict[str, str] = {}
+    for account_id, tz in tz_by_account.items():
+        acct_now = current_now.astimezone(tz)
+        today_by_account[account_id] = acct_now.strftime("%Y-%m-%d")
+        month_prefix_by_account[account_id] = acct_now.strftime("%Y-%m")
 
     def _event_date(ev: MeteredLedgerEvent) -> str:
         ev_tz = (
@@ -503,19 +531,27 @@ def build_view_state(
         )
         return ev.timestamp.astimezone(ev_tz).strftime("%Y-%m-%d")
 
-    official_models_by_date: dict[str, set[str]] = defaultdict(set)
+    official_models_by_date: dict[tuple[tzinfo | None, str], set[str]] = defaultdict(set)
+    needed_bill_tzs: list[tzinfo | None] = []
     for bill in bill_list:
-        official_models_by_date[bill.date].add(bill.model.strip().lower())
+        bill_tz = tz_by_account.get(bill.account_id)
+        official_models_by_date[(bill_tz, bill.date)].add(bill.model.strip().lower())
+        if bill_tz not in needed_bill_tzs:
+            needed_bill_tzs.append(bill_tz)
 
-    suppressed_log_triples: set[tuple[str, str, str]] = set()
+    suppressed_event_ids: set[str] = set()
     suppressed_acct_dates: set[tuple[str, str]] = set()
-    for ev in deduped:
-        if ev.account_id in LOCAL_LOG_ACCOUNT_IDS and ev.account_id in tz_by_account:
-            ev_date = _event_date(ev)
-            m_lower = ev.model.strip().lower()
-            if m_lower in official_models_by_date.get(ev_date, set()):
-                suppressed_log_triples.add((ev.account_id, ev_date, m_lower))
-                suppressed_acct_dates.add((ev.account_id, ev_date))
+    if official_models_by_date:
+        for ev in deduped:
+            if ev.account_id in LOCAL_LOG_ACCOUNT_IDS and ev.account_id in tz_by_account:
+                m_lower = ev.model.strip().lower()
+                for bill_tz in needed_bill_tzs:
+                    bill_date = ev.timestamp.astimezone(bill_tz).strftime("%Y-%m-%d")
+                    if m_lower in official_models_by_date.get((bill_tz, bill_date), ()):
+                        ev_local_date = _event_date(ev)
+                        suppressed_event_ids.add(ev.event_id)
+                        suppressed_acct_dates.add((ev.account_id, ev_local_date))
+                        break
 
     all_buckets: list[DailyCostBucket] = []
     for acct in account_states:
@@ -532,12 +568,10 @@ def build_view_state(
         surv_saved: dict[tuple[str, str, str], Decimal] = defaultdict(lambda: ZERO)
         surv_usage: dict[tuple[str, str, str], TokenUsageBreakdown] = defaultdict(TokenUsageBreakdown)
         for ev in deduped:
-            if ev.account_id not in tz_by_account:
+            if ev.account_id not in tz_by_account or ev.event_id in suppressed_event_ids:
                 continue
             ev_date = _event_date(ev)
             if (ev.account_id, ev_date) not in suppressed_acct_dates:
-                continue
-            if (ev.account_id, ev_date, ev.model.strip().lower()) in suppressed_log_triples:
                 continue
             k = (ev.account_id, ev_date, ev.currency)
             if ev.estimated_cost is not None:
@@ -548,19 +582,13 @@ def build_view_state(
             surv_usage[k] = surv_usage[k] + ev.usage
         for (acct_id, d_str, currency), usage in surv_usage.items():
             est_c = surv_cost[(acct_id, d_str, currency)] if (acct_id, d_str, currency) in surv_has_priced else None
-            all_buckets.append(
-                DailyCostBucket(
-                    date=d_str,
-                    account_id=acct_id,
-                    currency=currency,
-                    official_cost=None,
-                    estimated_cost=est_c,
-                    primary_cost=est_c if est_c is not None else ZERO,
-                    cache_saved_cost=surv_saved[(acct_id, d_str, currency)],
-                    status="estimated",
-                    usage=usage,
-                )
-            )
+            all_buckets.append(DailyCostBucket(
+                date=d_str, account_id=acct_id, currency=currency,
+                official_cost=None, estimated_cost=est_c,
+                primary_cost=est_c if est_c is not None else ZERO,
+                cache_saved_cost=surv_saved[(acct_id, d_str, currency)],
+                status="estimated", usage=usage,
+            ))
     all_buckets.sort(key=lambda b: (b.date, b.account_id, b.currency))
     # Keep ``all_buckets`` intact for per-account re-summarization, but aggregate only
     # enabled accounts so headers and account rows share one accounting scope.
@@ -572,9 +600,8 @@ def build_view_state(
     total_tokens_month = 0
 
     for b in agg_buckets:
-        acct_now = current_now.astimezone(tz_by_account.get(b.account_id))
-        acct_today_str = acct_now.strftime("%Y-%m-%d")
-        acct_month_prefix = acct_now.strftime("%Y-%m")
+        acct_today_str = today_by_account.get(b.account_id, default_today_str)
+        acct_month_prefix = month_prefix_by_account.get(b.account_id, month_prefix)
         if b.date == acct_today_str:
             totals_today_map[b.currency] += b.primary_cost
         if b.date.startswith(acct_month_prefix):
@@ -588,19 +615,19 @@ def build_view_state(
     cache_saved_month = tuple(sorted(saved_month_map.items()))
 
     one_min_ago = current_now - timedelta(seconds=60)
-    live_tokens = sum(
-        ev.usage.total_tokens
-        for ev in deduped
-        if ev.timestamp >= one_min_ago and ev.account_id in enabled_event_ids
-    )
+    if deduped:
+        live_idx = bisect_left(deduped, one_min_ago, key=lambda ev: ev.timestamp)
+        live_tokens = sum(
+            ev.usage.total_tokens
+            for ev in deduped[live_idx:]
+            if ev.account_id in enabled_event_ids
+        )
+    else:
+        live_tokens = 0
 
     reconciled_events = (
-        tuple(
-            ev
-            for ev in deduped
-            if (ev.account_id, _event_date(ev), ev.model.strip().lower()) not in suppressed_log_triples
-        )
-        if suppressed_log_triples
+        tuple(ev for ev in deduped if ev.event_id not in suppressed_event_ids)
+        if suppressed_event_ids
         else deduped
     )
     adjusted_accounts: tuple[MeteredAccountState, ...]
@@ -613,59 +640,41 @@ def build_view_state(
                 updated_accts.append(acct)
                 continue
             acct_buckets = tuple(b for b in all_buckets if b.account_id == aid)
-            acct_now = current_now.astimezone(tz_by_account.get(aid))
-            acct_today_str = acct_now.strftime("%Y-%m-%d")
-            acct_month_prefix = acct_now.strftime("%Y-%m")
+            acct_today_str = today_by_account[aid]
+            acct_month_prefix = month_prefix_by_account[aid]
             primary_currency = acct.balance.currency if acct.balance is not None else acct.config.currency
             (
-                acct_today_cost,
-                acct_today_status,
-                acct_today_usage,
-                acct_month_cost,
-                acct_month_status,
-                acct_month_usage,
-                acct_saved_month,
-                acct_display_currency,
+                acct_today_cost, acct_today_status, acct_today_usage,
+                acct_month_cost, acct_month_status, acct_month_usage,
+                acct_saved_month, acct_display_currency,
             ) = _summarize_account_buckets(
-                acct_buckets,
-                primary_currency=primary_currency,
-                today_str=acct_today_str,
-                month_prefix=acct_month_prefix,
+                acct_buckets, primary_currency=primary_currency,
+                today_str=acct_today_str, month_prefix=acct_month_prefix,
             )
             acct_events = [ev for ev in reconciled_events if ev.account_id == aid]
             acct_breakdown = build_model_breakdown(
-                acct_events,
-                (),
-                month_prefix=acct_month_prefix,
-                top_n=4,
-                tz_by_account=tz_by_account,
+                acct_events, (), month_prefix=acct_month_prefix, top_n=4, tz_by_account=tz_by_account,
             )
-            updated_accts.append(
-                replace(
-                    acct,
-                    today_cost=acct_today_cost,
-                    today_status=acct_today_status,
-                    month_cost=acct_month_cost,
-                    month_status=acct_month_status,
-                    today_usage=acct_today_usage,
-                    month_usage=acct_month_usage,
-                    cache_saved_month=acct_saved_month,
-                    display_currency=acct_display_currency,
-                    daily_buckets=acct_buckets,
-                    model_breakdown=acct_breakdown,
-                )
-            )
+            updated_accts.append(replace(
+                acct, today_cost=acct_today_cost, today_status=acct_today_status,
+                month_cost=acct_month_cost, month_status=acct_month_status,
+                today_usage=acct_today_usage, month_usage=acct_month_usage,
+                cache_saved_month=acct_saved_month, display_currency=acct_display_currency,
+                daily_buckets=acct_buckets, model_breakdown=acct_breakdown,
+            ))
         adjusted_accounts = tuple(updated_accts)
     else:
         adjusted_accounts = tuple(account_states)
-    month_prefix_by_account = {
-        account_id: current_now.astimezone(tz).strftime("%Y-%m")
-        for account_id, tz in tz_by_account.items()
-    }
     enabled_events = tuple(ev for ev in reconciled_events if ev.account_id in enabled_event_ids)
     enabled_bills = [b for b in bill_list if b.account_id in enabled_ids]
+    if enabled_events:
+        month_cutoff = local_now.replace(day=1, hour=0, minute=0, second=0, microsecond=0).astimezone(UTC) - timedelta(days=1)
+        m_idx = bisect_left(enabled_events, month_cutoff, key=lambda ev: ev.timestamp)
+        month_enabled_events: Iterable[MeteredLedgerEvent] = enabled_events[m_idx:]
+    else:
+        month_enabled_events = ()
     model_summaries = build_model_breakdown(
-        enabled_events,
+        month_enabled_events,
         enabled_bills,
         month_prefix=month_prefix,
         top_n=6,
@@ -674,24 +683,15 @@ def build_view_state(
     )
 
     return MeteredViewState(
-        revision=revision,
-        accounts=adjusted_accounts,
-        daily_buckets=tuple(agg_buckets),
-        events=enabled_events,
+        revision=revision, accounts=adjusted_accounts,
+        daily_buckets=tuple(agg_buckets), events=enabled_events,
         official_token_bills=tuple(b for b in enabled_bills if b.usage.total_tokens > 0),
-        model_summaries=model_summaries,
-        totals_today=totals_today,
-        totals_month=totals_month,
-        approx_today=approx_converted(totals_today, fx_config),
+        model_summaries=model_summaries, totals_today=totals_today,
+        totals_month=totals_month, approx_today=approx_converted(totals_today, fx_config),
         approx_month=approx_converted(totals_month, fx_config),
-        cache_saved_month=cache_saved_month,
-        total_tokens_month=total_tokens_month,
-        proxy_running=proxy_running,
-        proxy_port=proxy_port,
-        proxy_error=proxy_error,
-        log_reader_active=log_reader_active,
-        is_refreshing=is_refreshing,
-        live_tokens_per_min=live_tokens,
-        updated_at=current_now,
-        fx_config=fx_config,
+        cache_saved_month=cache_saved_month, total_tokens_month=total_tokens_month,
+        proxy_running=proxy_running, proxy_port=proxy_port, proxy_error=proxy_error,
+        log_reader_active=log_reader_active, is_refreshing=is_refreshing,
+        live_tokens_per_min=live_tokens, updated_at=current_now,
+        fx_config=fx_config, proxy_token=proxy_token,
     )

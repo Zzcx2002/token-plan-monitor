@@ -6,38 +6,290 @@ import Icon from './Icon.astro';
 
 interface Props { content: LandingContent }
 const { content } = Astro.props;
-const preview = content.quotaPreview;
+const showcase = content.heroShowcase;
+const tabs = [
+  { id: 'bento', label: showcase.bento.tabLabel },
+  { id: 'metered', label: showcase.metered.tabLabel },
+  { id: 'island', label: showcase.island.tabLabel },
+  { id: 'tokens', label: showcase.tokens.tabLabel },
+] as const;
+
+const ringRadius = 17;
+const ringCircumference = Number((2 * Math.PI * ringRadius).toFixed(2));
+const cacheRadius = 15;
+const cacheCircumference = Number((2 * Math.PI * cacheRadius).toFixed(2));
+const cacheDashOffset = Number((cacheCircumference * (1 - showcase.tokens.cacheRate / 100)).toFixed(2));
 ---
 <div class="preview-wrap">
   <div class="product-stage" role="group" aria-label={content.hero.previewAria}>
     <div class="menu-bar" aria-hidden="true">
       <span class="menu-bar-app"><Image src={appIcon} alt="" width={15} height={15} densities={[1, 2]} format="webp" />Token Plan</span>
+      <span class="menu-bar-pill">
+        <span class="pill-dot"></span>
+        <span>{showcase.island.pillHeadline}</span>
+      </span>
       <span class="menu-bar-status"><span></span></span>
     </div>
-    <div class="quota-card" lang={content.locale === 'en' ? 'zh-CN' : undefined}>
-      <div class="quota-header">
-        <strong>{preview.provider}</strong>
-        <span class="quota-status"><span aria-hidden="true"></span>{preview.status}</span>
-      </div>
-      <div class="quota-grid">
-        {preview.windows.map((item) => (
-          <div class="quota-item">
-            <div class="quota-label">
-              <span>{item.label}</span>
-              {item.lowest && <small>{preview.lowest}</small>}
+
+    <div class="showcase-tabs" role="tablist" aria-label={showcase.tablistLabel} data-hero-tablist>
+      {tabs.map((tab, index) => (
+        <button
+          type="button"
+          role="tab"
+          id={`hero-tab-${tab.id}`}
+          class="showcase-tab"
+          aria-selected={index === 0 ? 'true' : 'false'}
+          aria-controls={`hero-panel-${tab.id}`}
+          tabindex={index === 0 ? 0 : -1}
+          data-tab-target={tab.id}
+        >
+          {tab.label}
+        </button>
+      ))}
+    </div>
+
+    <div class="quota-card">
+      <!-- Panel 1: Multi-Plan Bento Rings -->
+      <section
+        id="hero-panel-bento"
+        class="showcase-panel is-active"
+        role="tabpanel"
+        aria-labelledby="hero-tab-bento"
+        aria-label={showcase.bento.panelLabel}
+        data-tab-panel="bento"
+      >
+        <div class="quota-header">
+          <strong>{showcase.bento.title}</strong>
+          <span class="quota-status"><span aria-hidden="true"></span>{showcase.bento.status}</span>
+        </div>
+        <div class="bento-grid">
+          {showcase.bento.items.map((item) => {
+            const offset = Number((ringCircumference * (1 - item.remaining / 100)).toFixed(2));
+            return (
+              <div class={`bento-cell tone-${item.tone}`}>
+                <div class="bento-ring-wrap">
+                  <svg class="bento-ring" width="44" height="44" viewBox="0 0 44 44" aria-hidden="true">
+                    <circle class="ring-track" cx="22" cy="22" r={ringRadius} />
+                    <circle
+                      class="ring-fill"
+                      cx="22"
+                      cy="22"
+                      r={ringRadius}
+                      stroke-dasharray={ringCircumference}
+                      stroke-dashoffset={offset}
+                    />
+                  </svg>
+                  <span class="bento-pct">{item.remaining}%</span>
+                </div>
+                <div class="bento-meta">
+                  <div class="bento-name">
+                    <span>{item.provider}</span>
+                    {item.lowest && <small>{showcase.bento.lowestLabel}</small>}
+                  </div>
+                  <div class="bento-sub">{item.window} · {item.detail}</div>
+                </div>
+                <span
+                  class="visually-hidden"
+                  role="progressbar"
+                  aria-label={`${item.provider} ${item.window}`}
+                  aria-valuenow={item.remaining}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                />
+              </div>
+            );
+          })}
+        </div>
+        <div class="quota-footer">
+          <span>{showcase.bento.updated}</span>
+          <span class="refresh-mark" aria-hidden="true"><Icon name="refresh" size={16} /></span>
+        </div>
+      </section>
+
+      <!-- Panel 2: Metered Multi-Balance Card -->
+      <section
+        id="hero-panel-metered"
+        class="showcase-panel"
+        role="tabpanel"
+        aria-labelledby="hero-tab-metered"
+        aria-label={showcase.metered.panelLabel}
+        data-tab-panel="metered"
+        hidden
+      >
+        <div class="quota-header">
+          <strong>{showcase.metered.title}</strong>
+          <span class="quota-status"><span aria-hidden="true"></span>{showcase.metered.status}</span>
+        </div>
+        <div class="metered-stack">
+          {showcase.metered.accounts.map((account) => (
+            <div class={`metered-row tone-${account.tone}`}>
+              <div class="metered-row-main">
+                <span class="metered-dot" aria-hidden="true"></span>
+                <div>
+                  <div class="metered-name">{account.name}</div>
+                  <div class="metered-track">{account.track}</div>
+                </div>
+              </div>
+              <div class="metered-row-nums">
+                <strong>{account.balance}</strong>
+                <span>{account.today}</span>
+              </div>
             </div>
-            <div class="quota-value">{item.value.toFixed(1)}<span>%</span></div>
-            <div class="quota-meter" role="progressbar" aria-label={item.label} aria-valuetext={`${item.value}%`} aria-valuenow={item.value} aria-valuemin={0} aria-valuemax={100}>
-              <span style={`width: ${item.value}%`}></span>
+          ))}
+        </div>
+        <div class="quota-footer">
+          <span>{showcase.metered.summary}</span>
+          <span>{showcase.metered.updated}</span>
+        </div>
+      </section>
+
+      <!-- Panel 3: Agent Island + Subagents -->
+      <section
+        id="hero-panel-island"
+        class="showcase-panel"
+        role="tabpanel"
+        aria-labelledby="hero-tab-island"
+        aria-label={showcase.island.panelLabel}
+        data-tab-panel="island"
+        hidden
+      >
+        <div class="quota-header">
+          <strong>{showcase.island.title}</strong>
+          <span class="quota-status"><span aria-hidden="true"></span>{showcase.island.status}</span>
+        </div>
+        <div class="island-capsule-demo">
+          <span class="island-pulse" aria-hidden="true"></span>
+          <span class="island-capsule-title">{showcase.island.pillHeadline}</span>
+          <span class="island-capsule-meta">{showcase.island.pillMeta}</span>
+        </div>
+        <div class="island-list">
+          {showcase.island.sessions.map((session) => (
+            <div class={`island-row tone-${session.tone}`}>
+              <div class="island-row-info">
+                <div class="island-row-head">
+                  <strong>{session.agent}</strong>
+                  {session.subagents && <span class="subagent-chip">{session.subagents}</span>}
+                </div>
+                <p>{session.detail}</p>
+              </div>
+              <div class="island-row-right">
+                <span class="island-state">{session.state}</span>
+                <span class="island-elapsed">{session.elapsed}</span>
+              </div>
+            </div>
+          ))}
+        </div>
+        <div class="quota-footer">
+          <span>{showcase.island.updated}</span>
+          <span class="refresh-mark" aria-hidden="true"><Icon name="bell" size={15} /></span>
+        </div>
+      </section>
+
+      <!-- Panel 4: Per-Model Token Stats -->
+      <section
+        id="hero-panel-tokens"
+        class="showcase-panel"
+        role="tabpanel"
+        aria-labelledby="hero-tab-tokens"
+        aria-label={showcase.tokens.panelLabel}
+        data-tab-panel="tokens"
+        hidden
+      >
+        <div class="quota-header">
+          <strong>{showcase.tokens.title}</strong>
+          <span class="quota-status"><span aria-hidden="true"></span>{showcase.tokens.status}</span>
+        </div>
+        <div class="tokens-kpi-row">
+          <div class="tokens-kpi">
+            <span>{showcase.tokens.totalLabel}</span>
+            <strong>{showcase.tokens.totalValue}</strong>
+          </div>
+          <div class="tokens-cache">
+            <svg class="bento-ring" width="38" height="38" viewBox="0 0 38 38" aria-hidden="true">
+              <circle class="ring-track" cx="19" cy="19" r={cacheRadius} />
+              <circle
+                class="ring-fill tone-success"
+                cx="19"
+                cy="19"
+                r={cacheRadius}
+                stroke-dasharray={cacheCircumference}
+                stroke-dashoffset={cacheDashOffset}
+              />
+            </svg>
+            <div>
+              <span>{showcase.tokens.cacheLabel}</span>
+              <strong>{showcase.tokens.cacheRate}%</strong>
             </div>
           </div>
-        ))}
-      </div>
-      <div class="quota-footer">
-        <span>{preview.updated}</span>
-        <span class="refresh-mark" aria-hidden="true"><Icon name="refresh" size={16} /></span>
-      </div>
+        </div>
+        <div class="tokens-bar" aria-hidden="true">
+          {showcase.tokens.dimensions.map((dim) => (
+            <span class={`tone-${dim.tone}`} style={`width: ${dim.share}%`}></span>
+          ))}
+        </div>
+        <div class="tokens-legend">
+          {showcase.tokens.dimensions.map((dim) => (
+            <span class={`tone-${dim.tone}`}><i></i>{dim.label} {dim.share}%</span>
+          ))}
+        </div>
+        <div class="tokens-models">
+          {showcase.tokens.models.map((model) => (
+            <div class="tokens-model-row">
+              <code>{model.name}</code>
+              <span>{model.cache}</span>
+              <strong>{model.tokens}</strong>
+            </div>
+          ))}
+        </div>
+        <div class="quota-footer">
+          <span>{showcase.tokens.updated}</span>
+          <span class="refresh-mark" aria-hidden="true"><Icon name="chart" size={15} /></span>
+        </div>
+      </section>
     </div>
   </div>
   <p class="preview-caption">{content.hero.previewCaption}</p>
 </div>
+<script>
+  const tablist = document.querySelector('[data-hero-tablist]');
+  if (tablist instanceof HTMLElement) {
+    const tabs = Array.from(tablist.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+    const stage = tablist.closest('.product-stage');
+    const panels = stage ? Array.from(stage.querySelectorAll<HTMLElement>('[role="tabpanel"]')) : [];
+
+    const activateTab = (targetId: string, focusTab = false) => {
+      for (const tab of tabs) {
+        const isMatch = tab.dataset.tabTarget === targetId;
+        tab.setAttribute('aria-selected', String(isMatch));
+        tab.tabIndex = isMatch ? 0 : -1;
+        if (isMatch && focusTab) tab.focus();
+      }
+      for (const panel of panels) {
+        const isMatch = panel.dataset.tabPanel === targetId;
+        panel.hidden = !isMatch;
+        panel.classList.toggle('is-active', isMatch);
+      }
+    };
+
+    for (const tab of tabs) {
+      tab.addEventListener('click', () => {
+        const targetId = tab.dataset.tabTarget;
+        if (targetId) activateTab(targetId);
+      });
+      tab.addEventListener('keydown', (event) => {
+        const idx = tabs.indexOf(tab);
+        if (idx === -1) return;
+        let nextIdx = -1;
+        if (event.key === 'ArrowRight') nextIdx = (idx + 1) % tabs.length;
+        else if (event.key === 'ArrowLeft') nextIdx = (idx - 1 + tabs.length) % tabs.length;
+        else if (event.key === 'Home') nextIdx = 0;
+        else if (event.key === 'End') nextIdx = tabs.length - 1;
+        if (nextIdx !== -1) {
+          event.preventDefault();
+          const nextId = tabs[nextIdx]?.dataset.tabTarget;
+          if (nextId) activateTab(nextId, true);
+        }
+      });
+    }
+  }
+</script>

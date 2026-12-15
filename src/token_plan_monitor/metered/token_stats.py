@@ -310,7 +310,19 @@ def _collect_entries(
         bill_d = date.fromisoformat(bill.date)
         bill_today_in_tz = now.astimezone(btz).date()
         effective_local_d = min(bill_d, local_today) if bill_d == bill_today_in_tz else bill_d
-        bill_dt = datetime(bill_d.year, bill_d.month, bill_d.day, 12, 0, tzinfo=btz).astimezone(UTC)
+        local_noon = datetime(
+            effective_local_d.year,
+            effective_local_d.month,
+            effective_local_d.day,
+            12,
+            0,
+            tzinfo=tz,
+        )
+        if effective_local_d == local_today:
+            now_in_tz = now.astimezone(tz)
+            if local_noon > now_in_tz:
+                local_noon = now_in_tz
+        bill_dt = local_noon.astimezone(UTC)
         entries.append(
             _NormalizedEntry(
                 model=bill.model,
@@ -443,16 +455,18 @@ def _build_buckets(
 
     start_bound = specs[0][1]
     end_bound = specs[-1][2]
+    start_date = start_bound.date()
     for entry in entries:
-        ts_loc = entry.timestamp.astimezone(tz)
-        if ts_loc < start_bound or ts_loc >= end_bound:
-            continue
-        if range_key == "session":
-            idx = int((ts_loc - start_bound).total_seconds() // 60)
-        elif range_key == "today":
-            idx = ts_loc.hour
+        if range_key in ("session", "today"):
+            ts_loc = entry.timestamp.astimezone(tz)
+            if ts_loc < start_bound or ts_loc >= end_bound:
+                continue
+            if range_key == "session":
+                idx = int((ts_loc - start_bound).total_seconds() // 60)
+            else:
+                idx = ts_loc.hour
         else:
-            idx = (ts_loc.date() - start_bound.date()).days
+            idx = (entry.local_date - start_date).days
         if 0 <= idx < len(specs):
             bucket_totals[idx] = bucket_totals[idx] + entry.usage
             bm = bucket_models[idx]
@@ -551,7 +565,13 @@ def build_token_stats(
     one_min_ago = current_now - timedelta(seconds=LIVE_RATE_WINDOW_SECONDS)
     active_cutoff = current_now - timedelta(seconds=LIVE_ACTIVE_WINDOW_SECONDS)
     recent_cutoff = current_now - timedelta(seconds=recent_window_sec)
-    live_entries = [e for e in focused_entries if e.is_live_stream]
+    live_entries = [
+        e
+        for e in all_entries
+        if e.is_live_stream
+        and (sf == "all" or e.source == sf)
+        and (mf is None or e.model_key == mf)
+    ]
     live_tokens_per_min = sum(e.usage.total_tokens for e in live_entries if e.timestamp >= one_min_ago)
     recent_delta = sum(e.usage.total_tokens for e in live_entries if e.timestamp >= recent_cutoff)
 
@@ -615,7 +635,7 @@ def build_token_island_summary(
     one_min_ago = current_now - timedelta(seconds=LIVE_RATE_WINDOW_SECONDS)
     active_cutoff = current_now - timedelta(seconds=LIVE_ACTIVE_WINDOW_SECONDS)
     recent_cutoff = current_now - timedelta(seconds=15.0)
-    live_entries = [e for e in today_entries if e.is_live_stream]
+    live_entries = [e for e in entries if e.is_live_stream]
     live_tpm = sum(e.usage.total_tokens for e in live_entries if e.timestamp >= one_min_ago)
     recent_delta = sum(e.usage.total_tokens for e in live_entries if e.timestamp >= recent_cutoff)
     latest_live: _NormalizedEntry | None = max(live_entries, key=lambda e: e.timestamp, default=None)

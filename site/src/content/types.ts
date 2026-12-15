@@ -1,10 +1,77 @@
 export type Locale = 'zh-CN' | 'en';
-export type IconName = 'gauge' | 'bell' | 'code' | 'shield' | 'database' | 'key';
+export type IconName = 'gauge' | 'bell' | 'code' | 'shield' | 'database' | 'key' | 'chart';
+export type ProviderCategory = 'all' | 'cloud' | 'local' | 'metered';
+export type SemanticTone = 'accent' | 'success' | 'warning' | 'danger';
 
 export interface FeatureItem {
   icon: IconName;
   title: string;
   description: string;
+}
+
+export interface HeroShowcase {
+  tablistLabel: string;
+  bento: {
+    tabLabel: string;
+    panelLabel: string;
+    title: string;
+    status: string;
+    updated: string;
+    lowestLabel: string;
+    items: Array<{
+      provider: string;
+      window: string;
+      remaining: number;
+      detail: string;
+      tone: SemanticTone;
+      lowest?: boolean;
+    }>;
+  };
+  metered: {
+    tabLabel: string;
+    panelLabel: string;
+    title: string;
+    status: string;
+    updated: string;
+    summary: string;
+    accounts: Array<{
+      name: string;
+      track: string;
+      balance: string;
+      today: string;
+      tone: SemanticTone;
+    }>;
+  };
+  island: {
+    tabLabel: string;
+    panelLabel: string;
+    title: string;
+    status: string;
+    updated: string;
+    pillHeadline: string;
+    pillMeta: string;
+    sessions: Array<{
+      agent: string;
+      detail: string;
+      state: string;
+      elapsed: string;
+      tone: SemanticTone;
+      subagents?: string;
+    }>;
+  };
+  tokens: {
+    tabLabel: string;
+    panelLabel: string;
+    title: string;
+    status: string;
+    updated: string;
+    totalLabel: string;
+    totalValue: string;
+    cacheLabel: string;
+    cacheRate: number;
+    dimensions: Array<{ label: string; share: number; tone: SemanticTone }>;
+    models: Array<{ name: string; tokens: string; cache: string }>;
+  };
 }
 
 export interface LandingContent {
@@ -13,6 +80,7 @@ export interface LandingContent {
     title: string;
     description: string;
     ogAlt: string;
+    featureList: string[];
   };
   brandName: string;
   skipLink: string;
@@ -28,6 +96,12 @@ export interface LandingContent {
     languageLabel: string;
     mobileToggleLabel: string;
     mobileNavLabel: string;
+    themeLabel: string;
+    themeModes: {
+      system: string;
+      light: string;
+      dark: string;
+    };
   };
   hero: {
     eyebrow: string;
@@ -40,19 +114,16 @@ export interface LandingContent {
     previewCaption: string;
     previewAria: string;
   };
-  quotaPreview: {
-    provider: string;
-    status: string;
-    windows: Array<{ label: string; value: number; lowest?: boolean }>;
-    lowest: string;
-    updated: string;
-  };
+  heroShowcase: HeroShowcase;
   facts: Array<{ value: string; label: string }>;
   providers: {
     eyebrow: string;
     title: string;
     description: string;
+    filterLabel: string;
+    filters: Array<{ id: ProviderCategory; label: string }>;
     items: Array<{
+      category: Exclude<ProviderCategory, 'all'>;
       mark: string;
       name: string;
       plans: string;

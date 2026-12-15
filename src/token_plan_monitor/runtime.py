@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from .agent.monitor import AgentActivityMonitor
+from .core.agent_log_common import MtimeDirCache
 from .core.claude_controller import ClaudeHookupState
 from .core.codex_controller import CodexHookupState
 from .core.model_catalog import fetch_model_ids
@@ -43,16 +44,26 @@ class AppRuntime:
         if on_quota_alert is not None and getattr(self.monitor, "notifier", None) is None:
             self.monitor.notifier = on_quota_alert
 
+        shared_dir_cache = MtimeDirCache()
         self.metered_monitor = (
             metered_monitor
             if metered_monitor is not None
-            else MeteredMonitor(storage, on_state=on_metered, on_alert=on_metered_alert)
+            else MeteredMonitor(
+                storage,
+                on_state=on_metered,
+                on_alert=on_metered_alert,
+                dir_cache=shared_dir_cache,
+            )
         )
 
         self.agent_monitor = (
             agent_monitor
             if agent_monitor is not None
-            else AgentActivityMonitor(storage, on_notify=on_agent_notify)
+            else AgentActivityMonitor(
+                storage,
+                on_notify=on_agent_notify,
+                dir_cache=shared_dir_cache,
+            )
         )
         if self.agent_monitor is not None:
             self.bind_agent_callbacks(on_agent, on_agent_notify)
@@ -99,7 +110,10 @@ class AppRuntime:
         if self.agent_monitor is not None:
             self.agent_monitor.start()
         if self.metered_monitor is not None:
-            self.metered_monitor.start()
+            try:
+                self.metered_monitor.start(async_hydrate=True)
+            except TypeError:
+                self.metered_monitor.start()
 
     def stop_all(self) -> None:
         self.claude_state.clear_secrets()

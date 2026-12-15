@@ -1,6 +1,7 @@
 """Pure state-reconciliation and official-bill merge helpers for MeteredMonitor."""
 from __future__ import annotations
 
+import inspect
 import logging
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
@@ -20,6 +21,7 @@ from .models import (
     METERED_PROVIDER_OPENAI_COMPAT,
     METERED_PROVIDER_VOLCENGINE,
     METERED_RETENTION_DAYS,
+    DailyCostBucket,
     MeteredAccountConfig,
     MeteredAccountState,
     MeteredBalance,
@@ -30,7 +32,12 @@ from .models import (
 )
 from .providers import MeteredProviderSpec, get_metered_provider
 from .reconcile_cache import ReconcileCache
-from .reconciler import DEDUP_WINDOW_SECONDS, build_view_state, deduplicate_events
+from .reconciler import (
+    DEDUP_WINDOW_SECONDS,
+    billing_tz_for_provider,
+    build_view_state,
+    deduplicate_events,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -71,14 +78,36 @@ def merge_incremental_events(
     if not live_pending:
         return live_base, dropped
 
-    if has_rank_upgrade or not live_base:
-        return deduplicate_events((*live_base, *live_pending)), dropped
+    if not live_base:
+        return deduplicate_events(live_pending), dropped
 
     min_ts = min(e.timestamp for e in live_pending)
     max_ts = max(e.timestamp for e in live_pending)
     window = timedelta(seconds=DEDUP_WINDOW_SECONDS)
     lo = bisect_left(live_base, min_ts - window, key=lambda e: e.timestamp)
     hi = bisect_right(live_base, max_ts + window, key=lambda e: e.timestamp)
+    if has_rank_upgrade:
+        pending_ids = {e.event_id for e in live_pending}
+        outer_matches: list[MeteredLedgerEvent] = []
+        head_list: list[MeteredLedgerEvent] = []
+        for e in live_base[:lo]:
+            if e.event_id in pending_ids:
+                outer_matches.append(e)
+            else:
+                head_list.append(e)
+        tail_list: list[MeteredLedgerEvent] = []
+        for e in live_base[hi:]:
+            if e.event_id in pending_ids:
+                outer_matches.append(e)
+            else:
+                tail_list.append(e)
+        mid = deduplicate_events((*live_base[lo:hi], *outer_matches, *live_pending))
+        if outer_matches and (
+            (head_list and mid and mid[0].timestamp < head_list[-1].timestamp)
+            or (tail_list and mid and mid[-1].timestamp > tail_list[0].timestamp)
+        ):
+            return deduplicate_events((*head_list, *mid, *tail_list)), dropped
+        return (*head_list, *mid, *tail_list), dropped
     mid = deduplicate_events((*live_base[lo:hi], *live_pending))
     return live_base[:lo] + mid + live_base[hi:], dropped
 
@@ -89,6 +118,7 @@ def run_incremental_rebuild(
     snap: dict[str, Any],
     evaluate_alerts: bool,
     reconcile_cache: ReconcileCache | None = None,
+    prior_bucket_cache: dict[str, tuple[tuple[Any, ...], tuple[DailyCostBucket, ...]]] | None = None,
 ) -> tuple[
     tuple[MeteredLedgerEvent, ...],
     MeteredViewState,
@@ -96,6 +126,7 @@ def run_incremental_rebuild(
     dict[tuple[str, str], str],
     dict[str, datetime],
     tuple[MeteredLedgerEvent, ...],
+    dict[str, tuple[tuple[Any, ...], tuple[DailyCostBucket, ...]]],
 ]:
     """Merge incremental events and compute rebuilt state in one pass."""
     cutoff = now_dt - timedelta(days=METERED_RETENTION_DAYS)
@@ -105,6 +136,16 @@ def run_incremental_rebuild(
         retention_cutoff=cutoff,
         has_rank_upgrade=snap["has_rank_upgrade"],
     )
+    working_cache = dict(prior_bucket_cache) if prior_bucket_cache is not None else {}
+    if working_cache:
+        acct_providers = {a.account_id: a.provider for a in snap["prefs"].accounts}
+        for ev in (*snap["pending_events"], *dropped):
+            if ev.account_id in working_cache:
+                btz = billing_tz_for_provider(acct_providers.get(ev.account_id, ev.provider))
+                ev_date = ev.timestamp.astimezone(btz).strftime("%Y-%m-%d")
+                today_str = now_dt.astimezone(btz).strftime("%Y-%m-%d")
+                if ev_date < today_str:
+                    working_cache.pop(ev.account_id, None)
     deduped, new_state, alerts, next_armed, next_cd = compute_rebuilt_state(
         now_dt=now_dt,
         prefs=snap["prefs"],
@@ -119,13 +160,15 @@ def run_incremental_rebuild(
         proxy_running=snap["proxy_running"],
         proxy_port=snap["proxy_port"],
         proxy_error=snap["proxy_error"],
+        proxy_token=snap.get("proxy_token"),
         is_refreshing=snap["is_refreshing"],
         revision=snap["next_rev"],
         evaluate_alerts=evaluate_alerts,
         already_deduped=True,
         reconcile_cache=reconcile_cache,
+        prior_bucket_cache=working_cache,
     )
-    return deduped, new_state, alerts, next_armed, next_cd, dropped
+    return deduped, new_state, alerts, next_armed, next_cd, dropped, working_cache
 
 
 def compute_rebuilt_state(
@@ -143,11 +186,13 @@ def compute_rebuilt_state(
     proxy_running: bool,
     proxy_port: int,
     proxy_error: str | None,
+    proxy_token: str | None = None,
     is_refreshing: bool = False,
     revision: int,
     evaluate_alerts: bool,
     already_deduped: bool = False,
     reconcile_cache: ReconcileCache | None = None,
+    prior_bucket_cache: dict[str, tuple[tuple[Any, ...], tuple[DailyCostBucket, ...]]] | None = None,
 ) -> tuple[
     tuple[MeteredLedgerEvent, ...],
     MeteredViewState,
@@ -170,6 +215,44 @@ def compute_rebuilt_state(
     all_bills: list[OfficialDailyBill] = []
     configured_ids = {a.account_id for a in prefs.accounts}
 
+    def _reconcile_with_prior_cache(
+        cfg: MeteredAccountConfig,
+        *,
+        bal: MeteredBalance | None,
+        bills: Sequence[OfficialDailyBill],
+        acct_events: Sequence[MeteredLedgerEvent],
+        status: str,
+        last_synced_at: datetime | None,
+        error: str | None = None,
+        error_category: str | None = None,
+        bills_truncated: bool = False,
+    ) -> MeteredAccountState:
+        btz = billing_tz_for_provider(cfg.provider)
+        today_str = now_dt.astimezone(btz).strftime("%Y-%m-%d")
+        cache_key = (cfg.provider, today_str)
+        cached_entry = prior_bucket_cache.get(cfg.account_id) if prior_bucket_cache is not None else None
+        cached_prior = cached_entry[1] if (cached_entry is not None and cached_entry[0] == cache_key) else None
+        acct_state = cache.reconcile(
+            cfg,
+            balance=bal,
+            bills=bills,
+            events=acct_events,
+            status=status,
+            last_synced_at=last_synced_at,
+            error=error,
+            error_category=error_category,
+            bills_truncated=bills_truncated,
+            already_deduped=True,
+            cached_prior_buckets=cached_prior,
+            now=now_dt,
+        )
+        if prior_bucket_cache is not None and cached_prior is None:
+            prior_bucket_cache[cfg.account_id] = (
+                cache_key,
+                tuple(b for b in acct_state.daily_buckets if b.date < today_str),
+            )
+        return acct_state
+
     for acct in prefs.accounts:
         bills = bills_by_id.get(acct.account_id, [])
         all_bills.extend(bills)
@@ -190,18 +273,16 @@ def compute_rebuilt_state(
             st = "empty"
 
         account_states.append(
-            cache.reconcile(
+            _reconcile_with_prior_cache(
                 acct,
-                balance=bal,
+                bal=bal,
                 bills=bills,
-                events=acct_events,
+                acct_events=acct_events,
                 status=st,
                 last_synced_at=synced_at,
                 error=err_msg,
                 error_category=err_cat,
                 bills_truncated=truncated_by_id.get(acct.account_id, False),
-                already_deduped=True,
-                now=now_dt,
             )
         )
 
@@ -222,15 +303,13 @@ def compute_rebuilt_state(
                     currency="USD",
                 )
                 account_states.append(
-                    cache.reconcile(
+                    _reconcile_with_prior_cache(
                         synth_cfg,
-                        balance=None,
+                        bal=None,
                         bills=(),
-                        events=acct_events,
+                        acct_events=acct_events,
                         status="ok",
                         last_synced_at=now_dt,
-                        already_deduped=True,
-                        now=now_dt,
                     )
                 )
 
@@ -242,6 +321,7 @@ def compute_rebuilt_state(
         proxy_running=proxy_running,
         proxy_port=proxy_port,
         proxy_error=proxy_error,
+        proxy_token=proxy_token,
         log_reader_active=prefs.log_reader.enabled,
         is_refreshing=is_refreshing,
         revision=revision,
@@ -370,6 +450,17 @@ def resolve_account_secrets(
     return key, None
 
 
+def client_accepts_respect_env_proxy(client_factory: Callable[..., Any]) -> bool:
+    """Return True if ``client_factory`` accepts ``respect_env_proxy`` or ``**kwargs``."""
+    try:
+        params = inspect.signature(client_factory).parameters
+    except (TypeError, ValueError):
+        return False
+    return "respect_env_proxy" in params or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
+
+
 def poll_account_client(
     *,
     acct: MeteredAccountConfig,
@@ -381,6 +472,7 @@ def poll_account_client(
     start_d: date,
     billing_today: date,
     error_details: dict[str, Any] | None = None,
+    respect_env_proxy: bool = False,
 ) -> tuple[MeteredBalance | None, list[OfficialDailyBill] | None, bool, str | None, str | None]:
     """Fetch balance and daily bills in isolated try/except blocks so bill failure preserves balance.
 
@@ -394,12 +486,14 @@ def poll_account_client(
     err_msg: str | None = None
     err_cat: str | None = None
 
-    client = client_factory(
-        acct,
-        api_key=api_key,
-        credentials=creds,
-        clock=clock,
-    )
+    factory_kwargs: dict[str, Any] = {
+        "api_key": api_key,
+        "credentials": creds,
+        "clock": clock,
+    }
+    if client_accepts_respect_env_proxy(client_factory):
+        factory_kwargs["respect_env_proxy"] = respect_env_proxy
+    client = client_factory(acct, **factory_kwargs)
     try:
         if spec.supports_balance or acct.provider == METERED_PROVIDER_OPENAI_COMPAT:
             try:

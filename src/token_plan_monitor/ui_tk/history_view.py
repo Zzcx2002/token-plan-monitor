@@ -16,6 +16,7 @@ Honesty rules inherited from the chart backend:
 """
 from __future__ import annotations
 
+import time
 import tkinter as tk
 from datetime import UTC, datetime
 from tkinter import ttk
@@ -42,7 +43,13 @@ from ..providers import get_provider
 from . import motion as motion_tk
 from .history_chart_view import HistoryChart
 from .history_export import add_history_export_buttons, bind_history_shortcuts
-from .history_metered import build_metered_table, rebuild_metered_document, render_metered_filters
+from .history_metered import (
+    build_history_render_signature,
+    build_metered_table,
+    rebuild_metered_document,
+    render_metered_filters,
+    schedule_metered_render,
+)
 from .metered_views import MeteredChartCanvas, SegmentedPill
 from .popup_plans import handle_history_plan_account_select, resolve_history_plan_state, sync_history_plan_filters
 from .tk_containers import ScrollableBody, SegmentedBar
@@ -112,6 +119,8 @@ class HistoryWindow:
         self._last_render_signature: tuple | None = None
         self._resize_after: str | None = None
         self._scroll_after: str | None = None
+        self._metered_debounce_after: str | None = None
+        self._last_metered_rebuild_at: float = 0.0
         self._scroll_fraction = 0.0
 
     def px(self, value: int) -> int:
@@ -323,6 +332,7 @@ class HistoryWindow:
         embedded = getattr(self, "_embedded", False)
         if window is not None and window.winfo_exists():
             self._cancel_resize_timer()
+            self._cancel_metered_debounce()
             if self._scroll_after is not None:
                 window.after_cancel(self._scroll_after)
                 self._scroll_after = None
@@ -374,6 +384,15 @@ class HistoryWindow:
         if self._resize_after is not None and self.window is not None:
             self.window.after_cancel(self._resize_after)
             self._resize_after = None
+
+    def _cancel_metered_debounce(self) -> None:
+        token = getattr(self, "_metered_debounce_after", None)
+        if token is not None and self.window is not None:
+            try:
+                self.window.after_cancel(token)
+            except tk.TclError:
+                pass
+            self._metered_debounce_after = None
 
     def _on_canvas_resize(self, event: tk.Event) -> None:
         if not self._laid_out or self.window is None:
@@ -434,6 +453,7 @@ class HistoryWindow:
         mode = "metered" if mode == "metered" else "plan"
         if self.view_mode == mode:
             return
+        self._cancel_metered_debounce()
         self.view_mode = mode
         if self.mode_pill is not None:
             self.mode_pill.set_selected(1 if mode == "metered" else 0)
@@ -442,16 +462,13 @@ class HistoryWindow:
         self._sync_filters_and_render()
 
     def render_metered(self, state: MeteredViewState) -> None:
-        self.metered_state = state
-        self.chart_end = datetime.now(UTC)
-        if self.mode_pill is not None and self.window is not None and self.window.winfo_exists():
-            if state.accounts or self.view_mode == "metered":
-                if not self.mode_pill.winfo_manager():
-                    self.mode_pill.pack(side="right")
-            elif self.mode_pill.winfo_manager():
-                self.mode_pill.pack_forget()
-        if self.view_mode == "metered":
-            self._sync_filters_and_render()
+        schedule_metered_render(self, state)
+
+    def _flush_metered_debounce(self) -> None:
+        self._metered_debounce_after = None
+        if self.window is None or not self._laid_out or self.view_mode != "metered":
+            return
+        self._sync_filters_and_render()
 
     def _sync_filters_and_render(self) -> None:
         if not self._laid_out or self.window is None:
@@ -459,6 +476,7 @@ class HistoryWindow:
         if self._render_is_current():
             return
         if self.view_mode == "metered":
+            self._last_metered_rebuild_at = time.monotonic()
             self.chart_end = datetime.now(UTC)
             self.render_metered_filters()
             self._rebuild_document()
@@ -546,41 +564,8 @@ class HistoryWindow:
         return assign_legacy_region(self, plan_type)
 
     def _render_signature(self, plot_width: float) -> tuple:
-        state = self.state
-        metered_state = self.metered_state
-        theme = getattr(self.app, "theme", None)
-        theme_name = getattr(theme, "name", "")
-        tail_entry = state.history[-1] if state.history else None
-        metered_sig = (
-            getattr(metered_state, "revision", None), len(getattr(metered_state, "accounts", ())),
-            len(getattr(metered_state, "daily_buckets", ())),
-            len(getattr(metered_state, "events", ())),
-            bool(getattr(metered_state, "is_refreshing", False)),
-            getattr(metered_state, "proxy_error", None),
-            self.metered_currency,
-        )
-        return (
-            getattr(self, "view_mode", "plan"),
-            state.target_id,
-            state.provider,
-            state.region,
-            state.revision, state.is_refreshing, state.last_attempt_at, state.unassigned_history,
-            state.account_label, datetime.now(UTC).astimezone().date(),
-            state.status,
-            state.error,
-            state.snapshot.plan_type if state.snapshot is not None else None,
-            (tail_entry.queried_at, tail_entry.plan_type, tail_entry.windows) if tail_entry else None,
-            len(state.history),
-            state.alert_threshold_percent,
-            self.range_key,
-            self.plan,
-            self.kind,
-            self.metered_account,
-            self.metered_metric,
-            metered_sig,
-            round(plot_width),
-            theme_name,
-            tuple(sorted(self.table_expanded)),
+        return build_history_render_signature(
+            self, plot_width, local_date=datetime.now(UTC).astimezone().date(),
         )
 
     def _render_is_current(self) -> bool:

@@ -106,10 +106,14 @@ def check_metered_ui(ui, storage, artifacts):
     ui.render_metered(m_state)
     ui.set_view_mode("metered", animate=False)
 
-    # 1. Card in metered mode & CardView hitTest_ reaches card_mode_pill
+    # 1. Card in metered mode (stacked multi-balance + summary fallback) & CardView hitTest_ reaches card_mode_pill
     import Foundation as F
     assert not ui.card_mode_pill.isHidden()
+    assert not ui.card_metered_summary_bar.isHidden()
+    assert any(not r.isHidden() for r in ui.card_metered_stacked_rows)
+    ui.set_card_metered_mode("summary")
     assert not ui.card_metered_slots[0].isHidden()
+    ui.set_card_metered_mode("stacked")
     pill_frame = ui.card_mode_pill.frame()
     pill_local = F.NSMakePoint(pill_frame.origin.x + pill_frame.size.width * 0.25, pill_frame.origin.y + pill_frame.size.height * 0.5)
     pill_super = ui.card_view.convertPoint_toView_(pill_local, ui.card_view.superview())

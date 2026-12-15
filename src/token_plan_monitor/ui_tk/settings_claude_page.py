@@ -10,6 +10,7 @@ from ..core.models import QueryError
 from ..core.settings_rules import FieldValidationError, validate_claude_configuration
 from ..providers import CLAUDE_PROVIDERS, CODEX_PROVIDERS, get_provider
 from .claude_panel import ClaudePanel
+from .settings_account_state import load_inference_key_cached, set_inference_key_cached
 from .settings_codex_page import build_codex_section
 from .tk_containers import SegmentedBar
 
@@ -93,7 +94,7 @@ def build_claude_page(dialog: Any, provider: str) -> None:
     dialog.claude_provider = provider
     dialog.claude_provider_var.set(spec.label)
     try:
-        app.inference_key = app.storage.load_inference_key(provider)
+        app.inference_key = load_inference_key_cached(dialog, app.storage, provider)
     except QueryError as exc:
         app.inference_key = None
         dialog.messages["claude"] = (exc.message, "error")
@@ -205,8 +206,9 @@ def apply_claude_config(dialog: Any) -> None:
             notes.append(f"原文件已备份为 {result.backup_path.name}")
         failures = []
         try:
-            if app.storage.load_inference_key(provider) != request.api_key:
+            if load_inference_key_cached(dialog, app.storage, provider) != request.api_key:
                 app.storage.save_inference_key(request.api_key, provider)
+            set_inference_key_cached(dialog, provider, request.api_key)
             app.inference_key = request.api_key
             app._claude_key_drafts.pop(provider, None)
             panel.entries["api_key"].delete(0, "end")

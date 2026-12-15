@@ -15,7 +15,7 @@ const privacyLink = content.locale === 'zh-CN' ? links.privacyZh : links.privacy
       <a class="brand" href="#top"><Image src={appIcon} alt="" width={34} height={34} densities={[1, 2]} format="webp" /><span>{content.brandName}</span></a>
       <p>{copy.tagline}</p>
     </div>
-    <div class="footer-column"><h3>{copy.product}</h3><a href="#features">{content.nav.features}</a><a href="#history">{content.nav.history}</a><a href="#download">{content.nav.download}</a></div>
+    <div class="footer-column"><h3>{copy.product}</h3><a href="#providers">{content.nav.providers}</a><a href="#features">{content.nav.features}</a><a href="#history">{content.nav.history}</a><a href="#download">{content.nav.download}</a></div>
     <div class="footer-column"><h3>{copy.resources}</h3><a href={links.repository} target="_blank" rel="noreferrer">{copy.source}</a><a href={links.releases} target="_blank" rel="noreferrer">{copy.releases}</a><a href={links.issues} target="_blank" rel="noreferrer">{copy.issues}</a></div>
     <div class="footer-column"><h3>{copy.legal}</h3><a href={privacyLink} target="_blank" rel="noreferrer">{copy.privacy}</a><a href={links.license} target="_blank" rel="noreferrer">{copy.license}</a></div>
   </div>

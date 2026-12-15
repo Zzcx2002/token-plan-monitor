@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 import AppKit as A
+from objc import super
 
 from ..metered.models import MeteredViewState
 from ..metered.token_presentation import (
@@ -12,13 +13,53 @@ from ..metered.token_presentation import (
     format_island_token_header,
 )
 from ..metered.token_stats import TokenIslandSummary, build_token_island_summary
+from . import motion as M
 from . import theme as T
 from .agent_widgets import measure_label_size
-from .widgets import SECONDARY, rect, text_label
+from .widgets import SECONDARY, TEXT, rect, text_label
 
 _HEADER_ROW_H = 22.0
-_MODEL_ROW_H = 20.0
+_MODEL_ROW_H = 24.0
+_MODEL_ROW_GAP = 3.0
 _SECTION_PAD = 6.0
+
+
+class AgentIslandTokenRowButton(A.NSButton):
+    """Transparent NSButton overlay that drives Bento slot hover highlight."""
+
+    def initWithFrame_(self, frame):
+        self = super().initWithFrame_(frame)
+        if self is None:
+            return None
+        self._bento_slot = None
+        self._tracking_area = None
+        return self
+
+    def updateTrackingAreas(self):
+        if getattr(self, "_tracking_area", None) is not None:
+            self.removeTrackingArea_(self._tracking_area)
+        opts = (
+            A.NSTrackingMouseEnteredAndExited
+            | A.NSTrackingActiveAlways
+            | A.NSTrackingInVisibleRect
+        )
+        self._tracking_area = A.NSTrackingArea.alloc().initWithRect_options_owner_userInfo_(
+            self.bounds(), opts, self, None,
+        )
+        self.addTrackingArea_(self._tracking_area)
+        super().updateTrackingAreas()
+
+    def mouseEntered_(self, event):
+        slot = getattr(self, "_bento_slot", None)
+        if slot is not None:
+            slot.fill = "slot-active"
+            slot.setNeedsDisplay_(True)
+
+    def mouseExited_(self, event):
+        slot = getattr(self, "_bento_slot", None)
+        if slot is not None:
+            slot.fill = "slot"
+            slot.setNeedsDisplay_(True)
 
 
 def current_island_token_summary(ui, *, now: datetime | None = None) -> TokenIslandSummary:
@@ -88,18 +129,42 @@ def ensure_token_views(ui) -> None:
     ui.island_token_header_btn = hdr
 
     row_btns = []
+    row_slots = []
     for _ in range(3):
-        btn = A.NSButton.alloc().initWithFrame_(rect(12.0, 0.0, 320.0, _MODEL_ROW_H))
+        slot = T.surface(
+            view, 12.0, 0.0, 320.0, _MODEL_ROW_H,
+            fill="slot", corner=7.0, border="hairline", border_width=0.5, behind=False,
+        )
+        slot.setHidden_(True)
+        dot = T.surface(slot, 8.0, 9.0, 6.0, 6.0, fill="ok-dot", corner="pill", behind=False)
+        dot.setHidden_(True)
+        m_lbl = text_label(slot, "", 18.0, 4.0, 120.0, size=10.5, bold=False, color=TEXT)
+        m_lbl.setMaximumNumberOfLines_(1)
+        m_lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
+        tot_lbl = text_label(slot, "", 140.0, 4.0, 68.0, size=10.5, bold=True, color=TEXT, numeric=True)
+        tot_lbl.setAlignment_(A.NSTextAlignmentRight)
+        tot_lbl.setMaximumNumberOfLines_(1)
+        det_lbl = text_label(slot, "", 212.0, 4.5, 98.0, size=9.5, color=SECONDARY, numeric=True)
+        det_lbl.setAlignment_(A.NSTextAlignmentRight)
+        det_lbl.setMaximumNumberOfLines_(1)
+        det_lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
+        row_slots.append((slot, dot, m_lbl, tot_lbl, det_lbl))
+
+        btn = AgentIslandTokenRowButton.alloc().initWithFrame_(rect(12.0, 0.0, 320.0, _MODEL_ROW_H))
+        btn._bento_slot = slot
         btn.setBordered_(False)
         btn.setTitle_("")
         btn.setAlignment_(A.NSTextAlignmentLeft)
         btn.setFont_(T.sized_font(10.5, "regular"))
+        if hasattr(btn, "setTransparent_"):
+            btn.setTransparent_(True)
         btn.setTarget_(ui.actions)
         btn.setAction_("menuAction:")
         btn.setHidden_(True)
         _enable_truncation(btn)
         view.addSubview_(btn)
         row_btns.append(btn)
+    ui.island_token_row_slots = row_slots
     ui.island_token_row_btns = row_btns
 
 
@@ -109,6 +174,9 @@ def clear_token_views(ui) -> None:
         v = getattr(ui, attr, None)
         if v is not None:
             v.setHidden_(True)
+    for slot, dot, *_ in getattr(ui, "island_token_row_slots", ()) or ():
+        M.set_pulse_animation(dot.layer(), False)
+        slot.setHidden_(True)
     for btn in getattr(ui, "island_token_row_btns", ()) or ():
         btn.setHidden_(True)
 
@@ -133,7 +201,8 @@ def expanded_token_height(ui, *, summary: TokenIslandSummary | None = None) -> f
     if not summary.has_data and not getattr(getattr(ui, "metered_state", None), "accounts", ()):
         return 0.0
     rows = format_island_model_rows(summary)
-    return _SECTION_PAD + 1.0 + 4.0 + _HEADER_ROW_H + len(rows) * _MODEL_ROW_H + 4.0
+    rows_h = len(rows) * _MODEL_ROW_H + max(0, len(rows) - 1) * _MODEL_ROW_GAP
+    return _SECTION_PAD + 1.0 + 4.0 + _HEADER_ROW_H + rows_h + 6.0
 
 
 def layout_compact_token(ui, right_edge: float, *, summary: TokenIslandSummary | None = None) -> float:
@@ -194,7 +263,9 @@ def layout_token_section(
     y += _HEADER_ROW_H
 
     rows = format_island_model_rows(summary)
+    row_slots = getattr(ui, "island_token_row_slots", ()) or ()
     for idx, btn in enumerate(row_btns):
+        slot_tuple = row_slots[idx] if idx < len(row_slots) else None
         if idx < len(rows):
             model, label, total_txt, detail_txt, is_active = rows[idx]
             dot = "● " if is_active else ""
@@ -202,6 +273,30 @@ def layout_token_section(
             btn.setIdentifier_(f"island-open-token-model:{model}")
             btn.setFrame_(rect(12.0, y, inner_w, _MODEL_ROW_H))
             btn.setHidden_(False)
-            y += _MODEL_ROW_H
+            if slot_tuple is not None:
+                slot, dot_view, m_lbl, tot_lbl, det_lbl = slot_tuple
+                slot.fill = "slot"
+                slot.setFrame_(rect(12.0, y, inner_w, _MODEL_ROW_H))
+                slot.setHidden_(False)
+                dot_view.setHidden_(not is_active)
+                M.set_pulse_animation(dot_view.layer(), bool(is_active))
+                name_x = 18.0 if is_active else 9.0
+                det_w = min(98.0, max(56.0, inner_w * 0.30))
+                tot_w = min(64.0, max(44.0, inner_w * 0.20))
+                det_x = inner_w - 8.0 - det_w
+                tot_x = det_x - 4.0 - tot_w
+                m_lbl.setStringValue_(label)
+                m_lbl.setFont_(T.sized_font(10.5, "semibold" if is_active else "regular"))
+                m_lbl.setFrame_(rect(name_x, 4.5, max(40.0, tot_x - name_x - 6.0), 15.0))
+                tot_lbl.setStringValue_(total_txt)
+                tot_lbl.setFrame_(rect(tot_x, 4.5, tot_w, 15.0))
+                det_lbl.setStringValue_(detail_txt)
+                det_lbl.setFrame_(rect(det_x, 5.0, det_w, 14.0))
+                slot.setNeedsDisplay_(True)
+            y += _MODEL_ROW_H + _MODEL_ROW_GAP
         else:
             btn.setHidden_(True)
+            if slot_tuple is not None:
+                slot, dot_view, *_ = slot_tuple
+                M.set_pulse_animation(dot_view.layer(), False)
+                slot.setHidden_(True)

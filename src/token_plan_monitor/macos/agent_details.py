@@ -67,7 +67,6 @@ class AgentDetailsController(UiController):
                     s.subagent_id,
                     s.subagent_type,
                     s.source,
-                    s.detail,
                     s.started_at,
                 )
                 for s in snapshot.sessions
@@ -93,11 +92,16 @@ class AgentDetailsController(UiController):
         if not bindings:
             return
         waiting_ids = getattr(self._ui, "_details_agent_waiting_labels", ())
-        for meta_lbl, session in bindings:
-            if session.phase not in ("running", "waiting_approval"):
+        snap = getattr(self._ui, "agent_snapshot", None)
+        by_key = {s.session_key: s for s in (getattr(snap, "sessions", ()) or ())}
+        for idx, (meta_lbl, session) in enumerate(bindings):
+            latest = by_key.get(session.session_key, session)
+            if latest is not session:
+                bindings[idx] = (meta_lbl, latest)
+            elif latest.phase not in ("running", "waiting_approval"):
                 continue
             text = format_session_meta(
-                session,
+                latest,
                 include_source=True,
                 waiting_for_subagents=(id(meta_lbl) in waiting_ids),
                 now=now,
@@ -251,7 +255,13 @@ class AgentDetailsController(UiController):
         if group.subagents:
             name_w = min(132.0, max(44.0, measure_label_size(name_lbl, pad_x=4.0)[0]))
             name_lbl.setFrameSize_(F.NSMakeSize(name_w, name_lbl.frame().size.height))
-            toggle_x = x + 20 + name_w + 6.0
+            main_x = x + 20 + name_w + 6.0
+            main_w = 22.0
+            main_pill = T.surface(content, main_x, y + 1.5, main_w, 17.0, fill="info-tint", corner="pill", behind=False)
+            main_lbl = text_label(main_pill, "主", 0.0, 1.5, main_w, size=10.0, bold=True, color=T.tone("info"))
+            main_lbl.setAlignment_(A.NSTextAlignmentCenter)
+            main_lbl.setMaximumNumberOfLines_(1)
+            toggle_x = main_x + main_w + 5.0
             sub_badge = SubagentBadgeView.alloc().initWithFrame_(rect(toggle_x, y + 1.5, 58, 18))
             bw = sub_badge.set_count(
                 len(group.subagents),

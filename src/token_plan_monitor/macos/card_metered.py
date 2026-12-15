@@ -19,7 +19,7 @@ from ..metered.presentation import (
 )
 from . import motion as M
 from . import theme as T
-from .widgets import SECONDARY, TEXT, alert, rect, text_label
+from .widgets import SECONDARY, TEXT, StatusPill, alert, rect, text_label
 
 MAX_STACKED_METERED = METERED_CARD_MAX_VISIBLE
 METERED_STACKED_ROW_HEIGHT = 32.0
@@ -312,6 +312,14 @@ def ensure_metered_card_subviews(shell):
         overflow.setMaximumNumberOfLines_(1)
         overflow.setHidden_(True)
         shell.card_metered_overflow = overflow
+        live_pill = StatusPill.alloc().initWithFrame_(rect(220, 108, 72, 18))
+        live_pill.setHidden_(True)
+        shell.card_view.addSubview_(live_pill)
+        shell.card_metered_live_rate_pill = live_pill
+        count_pill = StatusPill.alloc().initWithFrame_(rect(120, 10, 44, 18))
+        count_pill.setHidden_(True)
+        shell.card_view.addSubview_(count_pill)
+        shell.card_metered_count_pill = count_pill
 
 
 def _hide_metered_stacked_subviews(shell):
@@ -321,6 +329,8 @@ def _hide_metered_stacked_subviews(shell):
             row.setHidden_(True)
         if hasattr(shell, "card_metered_overflow"):
             shell.card_metered_overflow.setHidden_(True)
+        if hasattr(shell, "card_metered_count_pill"):
+            shell.card_metered_count_pill.setHidden_(True)
 
 
 def sync_card_mode(shell, had_values):
@@ -341,8 +351,32 @@ def sync_card_mode(shell, had_values):
             shell.card_metered_values[idx].setHidden_(True)
             shell.card_metered_subs[idx].setHidden_(True)
             shell.card_metered_bars[idx].setHidden_(True)
+        if hasattr(shell, "card_metered_live_rate_pill"):
+            shell.card_metered_live_rate_pill.setHidden_(True)
         _hide_metered_stacked_subviews(shell)
         return False
+
+
+def _layout_metered_footer_and_header_pills(shell, size, margin: float, updated_height: float) -> None:
+        count_pill = getattr(shell, "card_metered_count_pill", None)
+        if count_pill is not None and not count_pill.isHidden():
+            title_frame = shell.card_title.frame()
+            cw = float(count_pill.frame().size.width)
+            avail = float(title_frame.size.width)
+            if avail >= cw + 48.0:
+                intrinsic_w = float(shell.card_title.intrinsicContentSize().width)
+                tw = min(max(36.0, intrinsic_w + 2.0), avail - cw - 6.0)
+                shell.card_title.setFrame_(rect(title_frame.origin.x, title_frame.origin.y, tw, title_frame.size.height))
+                count_pill.setFrame_(rect(title_frame.origin.x + tw + 6.0, 10.0, cw, 18.0))
+        rate_pill = getattr(shell, "card_metered_live_rate_pill", None)
+        if rate_pill is not None and not rate_pill.isHidden():
+            rw = float(rate_pill.frame().size.width)
+            rx = max(margin + 60.0, size.width - margin - rw)
+            rate_pill.setFrame_(rect(rx, size.height - 30.0, rw, 18.0))
+            upd_w = max(1.0, rx - margin - 6.0)
+        else:
+            upd_w = max(1.0, size.width - 2 * margin)
+        shell.card_updated.setFrame_(rect(margin, size.height - 29, upd_w, updated_height))
 
 
 def layout_metered_card(shell, size):
@@ -373,7 +407,7 @@ def layout_metered_card(shell, size):
             if show_agents and hasattr(shell, "card_agent_strip"):
                 strip_y = size.height - (64 if has_footer else 34)
                 shell._layout_card_agent_strip(size, margin, strip_y)
-            shell.card_updated.setFrame_(rect(margin, size.height - 29, max(1.0, size.width - 2 * margin), updated_height))
+            _layout_metered_footer_and_header_pills(shell, size, margin, updated_height)
             return
         count = 3
         column_width = max(1, (size.width - margin * 2 - gutter * (count - 1)) / count)
@@ -398,7 +432,7 @@ def layout_metered_card(shell, size):
         if show_agents and hasattr(shell, "card_agent_strip"):
             strip_y = size.height - (64 if has_footer else 34)
             shell._layout_card_agent_strip(size, margin, strip_y)
-        shell.card_updated.setFrame_(rect(margin, size.height - 29, max(1, size.width - 2 * margin), updated_height))
+        _layout_metered_footer_and_header_pills(shell, size, margin, updated_height)
 
 
 def render_metered_card(shell, had_values):
@@ -435,13 +469,25 @@ def render_metered_card(shell, had_values):
                 T.tone(vm.summary_meta_tone) if vm.summary_meta_tone == "warning" else SECONDARY
             )
             shell.card_metered_summary_right.setHidden_(not vm.summary_meta)
+            if hasattr(shell, "card_metered_count_pill"):
+                cpw = shell.card_metered_count_pill.set_status(f"{len(vm.account_rows)} 个", "info")
+                shell.card_metered_count_pill.setFrameSize_(F.NSMakeSize(cpw, 18.0))
+                shell.card_metered_count_pill.setHidden_(False)
             visible_rows = vm.account_rows[:MAX_STACKED_METERED]
             for idx, row_view in enumerate(shell.card_metered_stacked_rows):
                 if idx >= len(visible_rows):
                     row_view.setHidden_(True)
                     continue
                 row_view.setHidden_(False)
-                row_view.configure_account(visible_rows[idx], on_open_details=shell.open_metered_details)
+                acct_id = visible_rows[idx].account_id
+
+                def _open_acct(aid=acct_id):
+                    try:
+                        shell.open_metered_details(account_id=aid)
+                    except TypeError:
+                        shell.open_metered_details()
+
+                row_view.configure_account(visible_rows[idx], on_open_details=_open_acct)
             extra_count = max(0, len(vm.account_rows) - MAX_STACKED_METERED)
             shell.card_metered_overflow.setHidden_(extra_count == 0)
             if extra_count > 0:
@@ -476,8 +522,16 @@ def render_metered_card(shell, had_values):
                     bar._fill.fill = "warning-dot" if col.progress_ratio >= 0.8 else "metered-cost_official"
                     bar._fill.setNeedsDisplay_(True)
 
+        rate_pill = getattr(shell, "card_metered_live_rate_pill", None)
+        if rate_pill is not None:
+            if vm.live_rate_pill:
+                rw = rate_pill.set_status(vm.live_rate_pill, "ok")
+                rate_pill.setFrameSize_(F.NSMakeSize(rw, 18.0))
+                rate_pill.setHidden_(False)
+            else:
+                rate_pill.setHidden_(True)
         shell._card_show_text = False
-        shell._card_show_updated = bool(vm.updated_text)
+        shell._card_show_updated = bool(vm.updated_text or vm.live_rate_pill)
         shell.card_updated.setFont_(shell.card_default_fonts[2])
         shell.card_updated.setStringValue_(vm.updated_text)
         shell.card_updated.setHidden_(not vm.updated_text)

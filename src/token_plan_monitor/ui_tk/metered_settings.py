@@ -6,6 +6,7 @@ import queue
 import threading
 import tkinter as tk
 from collections.abc import Callable
+from dataclasses import replace
 from tkinter import messagebox, ttk
 from types import SimpleNamespace
 
@@ -64,6 +65,34 @@ class MeteredSettingsPanel:
     def _bump_metered_test_seq(self) -> None:
         self.app._metered_test_seq = getattr(self.app, "_metered_test_seq", 0) + 1
         self.app._metered_test_inflight = False
+
+    def _secret_cache(self) -> dict[tuple[str, str], str | None]:
+        owner = self.dialog if self.dialog is not None else self
+        cache = getattr(owner, "_metered_secret_cache", None)
+        if cache is None:
+            cache = {}
+            setattr(owner, "_metered_secret_cache", cache)
+        return cache
+
+    def _load_metered_secret_cached(self, account_id: str, field: str) -> str | None:
+        cache = self._secret_cache()
+        key = (account_id, field)
+        if key in cache:
+            return cache[key]
+        val = self.app.storage.load_metered_secret(account_id, field)
+        cache[key] = val
+        return val
+
+    def _invalidate_metered_secret_cache(self, account_id: str | None = None) -> None:
+        owner = self.dialog if self.dialog is not None else self
+        cache = getattr(owner, "_metered_secret_cache", None)
+        if not cache:
+            return
+        if account_id is None:
+            cache.clear()
+            return
+        for k in [k for k in cache if k[0] == account_id]:
+            cache.pop(k, None)
 
     def _schedule_rebuild(self, callback: Callable[[], None]) -> None:
         win = self.dialog.window
@@ -333,7 +362,7 @@ class MeteredSettingsPanel:
             existing_ak = ""
             if current is not None:
                 try:
-                    existing_ak = self.app.storage.load_metered_secret(current.account_id, "access_key_id") or ""
+                    existing_ak = self._load_metered_secret_cached(current.account_id, "access_key_id") or ""
                 except QueryError:
                     existing_ak = ""
             self._entry(frame, "m_ak", "AccessKey ID", existing_ak, row, style="Mono.TEntry")
@@ -348,7 +377,7 @@ class MeteredSettingsPanel:
             has_key = False
             if current is not None:
                 try:
-                    has_key = bool(self.app.storage.load_metered_secret(current.account_id, "api_key"))
+                    has_key = bool(self._load_metered_secret_cached(current.account_id, "api_key"))
                 except QueryError:
                     has_key = False
             key_title = "API Key（已保存，留空保持不变）" if has_key else f"API Key（{spec.key_hint}）"
@@ -474,16 +503,11 @@ class MeteredSettingsPanel:
             remaining = tuple(a for a in prefs.accounts if a.account_id != sel_id)
             if len(remaining) == len(prefs.accounts):
                 return
-            next_prefs = MeteredPreferences(
-                accounts=remaining,
-                proxy=prefs.proxy,
-                log_reader=prefs.log_reader,
-                fx=prefs.fx,
-                alert_enabled=prefs.alert_enabled,
-            )
+            next_prefs = replace(prefs, accounts=remaining)
             self.app.storage.save_metered_preferences(next_prefs)
             self.app.storage.delete_metered_secrets(sel_id)
             self.app.storage.delete_metered_account_data(sel_id)
+            self._invalidate_metered_secret_cache(sel_id)
         except QueryError as exc:
             self.dialog.show_form_message(exc.message)
             return
@@ -527,7 +551,7 @@ class MeteredSettingsPanel:
             existing_accounts=existing,
             creating_new=self._creating_new,
             selected_id=self._selected_id,
-            load_secret=self.app.storage.load_metered_secret,
+            load_secret=self._load_metered_secret_cached,
         )
 
     def _test_account(self) -> None:
@@ -660,6 +684,9 @@ class MeteredSettingsPanel:
                 reuse_checked=reuse_checked,
             )
             next_prefs, saved_id = save_metered_settings_form(form, storage=self.app.storage)
+            self._invalidate_metered_secret_cache(saved_id)
+            if self._selected_id and self._selected_id != saved_id:
+                self._invalidate_metered_secret_cache(self._selected_id)
             self.app.metered_monitor.update_preferences(next_prefs, force_refresh=True)
             self.build(selected_id=saved_id)
             self.dialog.show_form_message("按量配置已保存", "ok")

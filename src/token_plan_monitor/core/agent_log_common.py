@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import stat
 import threading
+import time
 from collections.abc import Iterator
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -131,20 +132,45 @@ def safe_walk_jsonl(
 class MtimeDirCache:
     """Thread-safe per-directory ``st_mtime_ns`` cache for ``*.jsonl`` tree walks."""
 
-    def __init__(self, max_dirs: int = 2048) -> None:
+    COLD_AGE_SECONDS = 3600.0
+    COLD_SWEEP_SECONDS = 60.0
+
+    def __init__(
+        self,
+        max_dirs: int = 2048,
+        *,
+        cold_age_seconds: float = COLD_AGE_SECONDS,
+        cold_sweep_seconds: float = COLD_SWEEP_SECONDS,
+    ) -> None:
         self._max_dirs = max_dirs
+        self._cold_age_seconds = cold_age_seconds
+        self._cold_sweep_seconds = cold_sweep_seconds
         self._lock = threading.Lock()
-        self._dirs: dict[Path, tuple[int, tuple[tuple[str, Path], ...], tuple[Path, ...]]] = {}
+        # dir -> (mtime_ns, subdirs: tuple[(name, path, sub_mtime_ns, checked_ts)], files: tuple[(path, last_st, checked_ts)], subtree_cache)
+        self._dirs: dict[
+            Path,
+            tuple[
+                int,
+                tuple[tuple[str, Path, int, float], ...],
+                list[tuple[Path, os.stat_result, float]],
+            ],
+        ] = {}
+        self._cold_subtrees: dict[
+            tuple[Path, tuple[str, ...] | None],
+            tuple[float, bool, tuple[tuple[Path, os.stat_result], ...]],
+        ] = {}
 
     def clear(self) -> None:
         with self._lock:
             self._dirs.clear()
+            self._cold_subtrees.clear()
 
     def walk_jsonl(
         self,
         root: Path,
         *,
         allowed_date_prefixes: tuple[str, ...] | None = None,
+        now_ts: float | None = None,
     ) -> list[tuple[Path, os.stat_result]]:
         if is_unsafe_path(root):
             return []
@@ -155,64 +181,106 @@ class MtimeDirCache:
         if _is_unsafe_stat(root_st) or not stat.S_ISDIR(root_st.st_mode):
             return []
 
+        now = now_ts if now_ts is not None else time.time()
         results: list[tuple[Path, os.stat_result]] = []
+
+        def _is_cold(st_obj: os.stat_result) -> bool:
+            return (now - (st_obj.st_mtime_ns / 1_000_000_000.0)) > self._cold_age_seconds
 
         def _walk(
             directory: Path,
             dir_st: os.stat_result,
             depth: int,
             rel_parts: tuple[str, ...],
-        ) -> None:
+        ) -> bool:
+            """Walk ``directory`` and return True if any file/dir inside is warm."""
             with self._lock:
                 cached = self._dirs.get(directory)
-            if cached is not None and cached[0] == dir_st.st_mtime_ns:
-                _, subdirs, jsonl_files = cached
-                for fp in jsonl_files:
+                if cached is not None and cached[0] == dir_st.st_mtime_ns:
+                    subdirs = cached[1]
+                    files_snapshot = tuple(cached[2])
+                else:
+                    cached = None
+                    subdirs = ()
+                    files_snapshot = ()
+            any_warm = not _is_cold(dir_st)
+            if cached is not None:
+                for idx, (fp, prev_st, checked_ts) in enumerate(files_snapshot):
+                    file_cold = _is_cold(prev_st)
+                    if file_cold and (now - checked_ts) < self._cold_sweep_seconds:
+                        results.append((fp, prev_st))
+                        continue
+                    if is_unsafe_path(fp):
+                        continue
                     try:
                         st = fp.stat(follow_symlinks=False)
                     except OSError:
                         continue
                     if not _is_unsafe_stat(st) and stat.S_ISREG(st.st_mode):
+                        with self._lock:
+                            cur = self._dirs.get(directory)
+                            if cur is not None and cur[0] == dir_st.st_mtime_ns:
+                                cur_files = cur[2]
+                                if idx < len(cur_files) and cur_files[idx][0] == fp:
+                                    cur_files[idx] = (fp, st, now)
+                        if not _is_cold(st):
+                            any_warm = True
                         results.append((fp, st))
-                subdir_stats: list[tuple[str, Path, os.stat_result | None]] = [
-                    (name, sp, None) for name, sp in subdirs
+                subdir_stats: list[tuple[str, Path, os.stat_result | None, float]] = [
+                    (name, sp, None, sub_checked_ts)
+                    for name, sp, _sub_mtime_ns, sub_checked_ts in subdirs
                 ]
             else:
                 try:
                     with os.scandir(directory) as it:
                         entries = list(it)
                 except OSError:
-                    return
-                new_subdirs: list[tuple[str, Path]] = []
-                new_files: list[Path] = []
+                    return any_warm
+                new_subdirs: list[tuple[str, Path, int, float]] = []
+                new_files: list[tuple[Path, os.stat_result, float]] = []
                 subdir_stats = []
                 for entry in entries:
                     try:
                         if entry.is_symlink():
+                            continue
+                        ep = Path(entry.path)
+                        if is_unsafe_path(ep):
                             continue
                         st = entry.stat(follow_symlinks=False)
                     except OSError:
                         continue
                     if _is_unsafe_stat(st):
                         continue
-                    ep = Path(entry.path)
                     if stat.S_ISDIR(st.st_mode):
-                        new_subdirs.append((entry.name, ep))
-                        subdir_stats.append((entry.name, ep, st))
+                        new_subdirs.append((entry.name, ep, st.st_mtime_ns, now))
+                        subdir_stats.append((entry.name, ep, st, now))
                     elif stat.S_ISREG(st.st_mode) and entry.name.endswith(".jsonl"):
-                        new_files.append(ep)
+                        new_files.append((ep, st, now))
+                        if not _is_cold(st):
+                            any_warm = True
                         results.append((ep, st))
                 with self._lock:
                     if len(self._dirs) >= self._max_dirs and directory not in self._dirs:
                         self._dirs.clear()
-                    self._dirs[directory] = (dir_st.st_mtime_ns, tuple(new_subdirs), tuple(new_files))
+                        self._cold_subtrees.clear()
+                    self._dirs[directory] = (dir_st.st_mtime_ns, tuple(new_subdirs), new_files)
 
-            for name, sp, st_opt in subdir_stats:
+            for name, sp, st_opt, _sub_checked_ts in subdir_stats:
                 if allowed_date_prefixes is not None and not _date_prefix_allowed(
                     name, depth, rel_parts, allowed_date_prefixes
                 ):
                     continue
+                cache_sub_key = (sp, None if depth >= 2 else allowed_date_prefixes)
                 if st_opt is None:
+                    with self._lock:
+                        cold_sub = self._cold_subtrees.get(cache_sub_key)
+                    if (
+                        cold_sub is not None
+                        and not cold_sub[1]
+                        and (now - cold_sub[0]) < self._cold_sweep_seconds
+                    ):
+                        results.extend(cold_sub[2])
+                        continue
                     if is_unsafe_path(sp):
                         continue
                     try:
@@ -221,7 +289,17 @@ class MtimeDirCache:
                         continue
                     if _is_unsafe_stat(st_opt) or not stat.S_ISDIR(st_opt.st_mode):
                         continue
-                _walk(sp, st_opt, depth + 1, (*rel_parts, name))
+                before_len = len(results)
+                sub_warm = _walk(sp, st_opt, depth + 1, (*rel_parts, name))
+                if sub_warm:
+                    any_warm = True
+                if allowed_date_prefixes is None or depth >= 2:
+                    sub_items = tuple(results[before_len:])
+                    with self._lock:
+                        if len(self._cold_subtrees) >= self._max_dirs and cache_sub_key not in self._cold_subtrees:
+                            self._cold_subtrees.clear()
+                        self._cold_subtrees[cache_sub_key] = (now, sub_warm or not _is_cold(st_opt), sub_items)
+            return any_warm
 
         _walk(root, root_st, 0, ())
         return results

@@ -24,34 +24,30 @@ from ..agent.presentation import (
     visible_hud_sessions,
 )
 from ..agent.presentation import plan_island_rows as _plan_island_rows
-from ..core.island_snap import clamp_island_position
 from . import agent_island_tokens as IT
 from . import motion as M
 from . import theme as T
 from .agent_island_rows import AgentIslandRowsMixin
-from .agent_island_view import (
-    AgentIslandPanel,
-    AgentIslandView,
-    appkit_to_top_left_work_area,
-    evaluate_appkit_island_drag,
-    resolve_appkit_island_drop,
+from .agent_island_snap import (
+    ISLAND_COMPACT_HEIGHT,
+    ISLAND_COMPACT_MAX_WIDTH,
+    ISLAND_COMPACT_MIN_WIDTH,
+    ISLAND_EXPANDED_WIDTH,
+    ISLAND_TOP_OFFSET,
+    AgentIslandSnapMixin,
 )
+from .agent_island_view import AgentIslandPanel, AgentIslandView
 from .agent_widgets import PhaseIndicatorView, SubagentBadgeView, measure_label_size
 from .controller_base import UiController
 from .layout import clamp_card
 from .widgets import SECONDARY, FlippedView, button, rect, text_label
 from .window_views import AppearanceEffectView
 
-ISLAND_COMPACT_HEIGHT = 32.0
-ISLAND_COMPACT_MIN_WIDTH = 168.0
-ISLAND_COMPACT_MAX_WIDTH = 332.0
-ISLAND_EXPANDED_WIDTH = 344.0
-ISLAND_TOP_OFFSET = 8.0
 ISLAND_MAX_ROWS = 6
 ISLAND_LEAVE_GRACE_SEC = 0.26
 
 
-class AgentIslandController(UiController, AgentIslandRowsMixin):
+class AgentIslandController(UiController, AgentIslandRowsMixin, AgentIslandSnapMixin):
     def create_agent_island(self):
         self._ui._island_expanded = False
         self._ui._island_hovered = False
@@ -177,11 +173,11 @@ class AgentIslandController(UiController, AgentIslandRowsMixin):
             include_idle=prefs.island_show_idle,
         )
 
-    def _compute_island_geometry(self, sessions, *, summary=None):
+    def _compute_island_geometry(self, sessions, *, summary=None, now=None):
         snap = getattr(self._ui, "agent_snapshot", None)
         include_idle = self._ui.agent_preferences.island_show_idle
         if not self._ui._island_expanded:
-            info = island_headline_info(snap, include_idle=include_idle)
+            info = island_headline_info(snap, include_idle=include_idle, now=now)
             self._ui.island_headline.setStringValue_(info.headline or "Agent 运行中")
             head_cell_w = self._ui.island_headline.cell().cellSizeForBounds_(rect(0, 0, 10000, 10000)).width
             head_w = min(220.0, max(64.0, self._ui.island_headline.intrinsicContentSize().width, head_cell_w) + 4.0)
@@ -273,10 +269,10 @@ class AgentIslandController(UiController, AgentIslandRowsMixin):
         head_x = 30.0
         self._ui.island_headline.setFrame_(rect(head_x, 7.5, max(20.0, right_edge - head_x), 17.0))
 
-    def _layout_island_contents(self, width: float, height: float, sessions, *, visible: bool | None = None, summary=None):
+    def _layout_island_contents(self, width: float, height: float, sessions, *, visible: bool | None = None, summary=None, now=None):
         snap = getattr(self._ui, "agent_snapshot", None)
         include_idle = self._ui.agent_preferences.island_show_idle
-        info = island_headline_info(snap, include_idle=include_idle)
+        info = island_headline_info(snap, include_idle=include_idle, now=now)
         if visible is None:
             visible = self._ui.agent_island is not None and self._ui.agent_island.isVisible()
 
@@ -402,37 +398,63 @@ class AgentIslandController(UiController, AgentIslandRowsMixin):
             return
 
         was_visible = self._ui.agent_island.isVisible()
-        summary = IT.current_island_token_summary(self._ui)
+        now_utc = datetime.now(UTC)
+        local_date = datetime.now().date()
+        summary = IT.current_island_token_summary(self._ui, now=now_utc)
         try:
-            width, height = self._compute_island_geometry(sessions, summary=summary)
+            width, height = self._compute_island_geometry(sessions, summary=summary, now=now_utc)
         except TypeError:
             width, height = self._compute_island_geometry(sessions)
         tok_sig = IT.token_signature(self._ui, summary=summary)
-        sig = (
+        sessions_sig = tuple(
+            (s.session_key, s.agent_id, s.label, s.phase, s.detail,
+             getattr(s, "is_subagent", False), getattr(s, "subagent_type", ""),
+             getattr(s, "parent_session_id", None), getattr(s, "subagent_id", None),
+             getattr(s, "source", ""), getattr(s, "started_at", None))
+            for s in sessions
+        )
+        rows_sig = (
             was_visible,
             bool(self._ui._island_expanded),
             bool(self._ui.agent_preferences.island_show_idle),
             getattr(self._ui, "theme_mode", None),
             round(width, 1),
             round(height, 1),
-            tuple((s.session_key, s.agent_id, s.label, s.phase, s.detail,
-                   getattr(s, "is_subagent", False), getattr(s, "subagent_type", ""),
-                   getattr(s, "parent_session_id", None), getattr(s, "subagent_id", None),
-                   getattr(s, "source", ""), getattr(s, "started_at", None)) for s in sessions),
-            tok_sig,
+            sessions_sig,
+            local_date,
         )
+        sig = (*rows_sig, tok_sig)
+        m_state = getattr(self._ui, "metered_state", None)
+        m_rev = getattr(m_state, "revision", None)
+        rt = getattr(self._ui, "runtime", None)
+        sess_start = getattr(rt, "session_started_at", None) if rt is not None else None
+        is_tok_live = bool(summary.is_live or summary.recent_delta > 0)
         if not redock and getattr(self._ui, "_island_render_sig", None) == sig:
             self.refresh_agent_island_clock()
             return
+        only_tokens_changed = (
+            not redock
+            and was_visible
+            and getattr(self._ui, "_island_rows_sig", None) == rows_sig
+        )
         self._ui._island_render_sig = sig
+        self._ui._island_rows_sig = rows_sig
         self._ui._island_token_sig = tok_sig
-        self._ui._island_token_live = bool(summary.is_live or summary.recent_delta > 0)
-        try:
-            self._layout_island_contents(width, height, sessions, visible=True, summary=summary)
-        except TypeError:
-            self._layout_island_contents(width, height, sessions, visible=True)
-        self._ui.island_view.setAccessibilityLabel_(agent_accessibility_summary(self._ui.agent_snapshot))
-        self.apply_island_materials()
+        self._ui._island_token_live = is_tok_live
+        self._ui._island_tok_clock_key = (m_rev, sess_start, local_date, is_tok_live)
+        if only_tokens_changed:
+            include_idle = self._ui.agent_preferences.island_show_idle
+            info = island_headline_info(getattr(self._ui, "agent_snapshot", None), include_idle=include_idle, now=now_utc)
+            self._layout_island_header(width, info, visible=True, summary=summary)
+            if self._ui._island_expanded:
+                IT.layout_token_section(self._ui, width, height, expanded=True, summary=summary)
+        else:
+            try:
+                self._layout_island_contents(width, height, sessions, visible=True, summary=summary, now=now_utc)
+            except TypeError:
+                self._layout_island_contents(width, height, sessions, visible=True)
+            self._ui.island_view.setAccessibilityLabel_(agent_accessibility_summary(self._ui.agent_snapshot))
+            self.apply_island_materials()
         if was_visible:
             self._position_agent_island(width, height, animate=animate, redock=redock)
         self.sync_agent_island_visibility(animate=animate, geometry=(width, height))
@@ -444,12 +466,21 @@ class AgentIslandController(UiController, AgentIslandRowsMixin):
         if not sessions:
             return
         now = datetime.now(UTC)
+        local_date = datetime.now().date()
+        m_state = getattr(self._ui, "metered_state", None)
+        m_rev = getattr(m_state, "revision", None)
+        rt = getattr(self._ui, "runtime", None)
+        sess_start = getattr(rt, "session_started_at", None) if rt is not None else None
         was_tok_live = getattr(self._ui, "_island_token_live", False)
-        summary = IT.current_island_token_summary(self._ui, now=now)
-        is_tok_live = bool(summary.is_live or summary.recent_delta > 0)
-        if (is_tok_live or was_tok_live) and IT.token_signature(self._ui, summary=summary) != getattr(self._ui, "_island_token_sig", None):
-            self.render_agent_island(animate=False)
-            return
+        tok_clock_key = (m_rev, sess_start, local_date, was_tok_live)
+        if was_tok_live or tok_clock_key != getattr(self._ui, "_island_tok_clock_key", None):
+            summary = IT.current_island_token_summary(self._ui, now=now)
+            is_tok_live = bool(summary.is_live or summary.recent_delta > 0)
+            self._ui._island_tok_clock_key = (m_rev, sess_start, local_date, is_tok_live)
+            new_tok_sig = IT.token_signature(self._ui, summary=summary)
+            if new_tok_sig != getattr(self._ui, "_island_token_sig", None) or is_tok_live != was_tok_live:
+                self.render_agent_island(animate=False)
+                return
         info = island_headline_info(
             self._ui.agent_snapshot, include_idle=self._ui.agent_preferences.island_show_idle, now=now,
         )
@@ -492,6 +523,7 @@ class AgentIslandController(UiController, AgentIslandRowsMixin):
             if hasattr(self._ui, "island_indicator"):
                 self._ui.island_indicator.set_phase("none", visible=False)
             if was_visible:
+                self._hide_snap_indicator(animate=False)
                 if animate and getattr(self._ui, "_live_ui", False) and not M.prefers_reduced_motion():
                     token = self._ui._island_fade_token + 1
                     self._ui._island_fade_token = token
@@ -504,9 +536,11 @@ class AgentIslandController(UiController, AgentIslandRowsMixin):
                     M.fade_out_window(self._ui.agent_island, duration=M.DUR_EXIT, on_complete=_done)
                 else:
                     M.cancel_window_fade(self._ui.agent_island)
+                    self._hide_snap_indicator(animate=False)
                     self._ui.agent_island.orderOut_(None)
                     self._clear_island_rows()
             else:
+                self._hide_snap_indicator(animate=False)
                 self._clear_island_rows()
 
     def toggle_agent_island_expanded(self, expanded: bool | None = None, *, from_click: bool = False):
@@ -574,105 +608,6 @@ class AgentIslandController(UiController, AgentIslandRowsMixin):
             if timer is not None:
                 timer.invalidate()
                 setattr(self._ui, attr, None)
-
-    def _island_screen_metrics(self, center_point: tuple[float, float] | None = None):
-        screens = list(A.NSScreen.screens())
-        if not screens:
-            return None, 0.0, True
-        primary = screens[0].frame()
-        primary_top = float(primary.origin.y + primary.size.height)
-        target_screen = None
-        if center_point is not None:
-            pt = F.NSMakePoint(center_point[0], center_point[1])
-            for s in screens:
-                if F.NSPointInRect(pt, s.frame()):
-                    target_screen = s
-                    break
-        if target_screen is None:
-            win_screen = self._ui.agent_island.screen() if self._ui.agent_island is not None else None
-            target_screen = win_screen or A.NSScreen.mainScreen() or screens[0]
-        is_primary = target_screen == screens[0]
-        vis = target_screen.visibleFrame()
-        return (float(vis.origin.x), float(vis.origin.y), float(vis.size.width), float(vis.size.height)), primary_top, is_primary
-
-    def _on_island_drag(self, raw_x: float, raw_appkit_y: float):
-        if self._ui.agent_island is None:
-            return
-        frame = self._ui.agent_island.frame()
-        center = (raw_x + frame.size.width / 2.0, raw_appkit_y + frame.size.height / 2.0)
-        vis_rect, primary_top, is_primary = self._island_screen_metrics(center_point=center)
-        if vis_rect is None:
-            self._ui.agent_island.setFrameOrigin_(F.NSMakePoint(raw_x, raw_appkit_y))
-            return
-        compact_w = getattr(self._ui, "_last_compact_width", ISLAND_COMPACT_MIN_WIDTH)
-        prev_engaged = bool(getattr(self._ui, "_island_snap_engaged", False))
-        ev, dx, dy = evaluate_appkit_island_drag(
-            raw_x, raw_appkit_y, frame.size.width, frame.size.height, compact_w,
-            vis_rect, primary_top, was_engaged=prev_engaged, is_primary=is_primary,
-        )
-        self._ui._island_snap_engaged = ev.engaged
-        if ev.engaged != prev_engaged:
-            self.apply_island_materials()
-        self._ui.agent_island.setFrameOrigin_(F.NSMakePoint(dx, dy))
-
-    def snap_island_to_top_center(self):
-        was_engaged = bool(getattr(self._ui, "_island_snap_engaged", False))
-        self._ui._island_snap_engaged = False
-        if was_engaged:
-            self.apply_island_materials()
-        self._ui.agent_preferences = replace(self._ui.agent_preferences, island_x=None, island_y=None)
-        try:
-            self._ui.storage.save_agent_preferences(self._ui.agent_preferences)
-        except Exception:
-            pass
-        if self._ui.agent_island is not None:
-            screens = list(A.NSScreen.screens())
-            if screens:
-                primary = screens[0].frame()
-                primary_top = float(primary.origin.y + primary.size.height)
-                pvis = screens[0].visibleFrame()
-                vis_rect = (float(pvis.origin.x), float(pvis.origin.y), float(pvis.size.width), float(pvis.size.height))
-                frame = self._ui.agent_island.frame()
-                work_area = appkit_to_top_left_work_area(*vis_rect, primary_top)
-                dock_x, dock_top_y = clamp_island_position(
-                    round(vis_rect[0] + (vis_rect[2] - frame.size.width) / 2.0),
-                    work_area[1] + round(ISLAND_TOP_OFFSET),
-                    round(frame.size.width), round(frame.size.height), work_area,
-                )
-                target = rect(dock_x, round(primary_top - dock_top_y - frame.size.height),
-                              frame.size.width, frame.size.height)
-                self._animate_island_frame(target, animate=True)
-
-    def save_island_position(self):
-        if self._ui.agent_island is None:
-            return
-        frame = self._ui.agent_island.frame()
-        compact_w = getattr(self._ui, "_last_compact_width", ISLAND_COMPACT_MIN_WIDTH)
-        centered = bool(getattr(self._ui, "_island_expanded", False) or frame.size.height > ISLAND_COMPACT_HEIGHT + 1.0)
-        engaged = bool(getattr(self._ui, "_island_snap_engaged", False))
-        self._ui._island_snap_engaged = False
-        if engaged:
-            self.apply_island_materials()
-        center = (frame.origin.x + frame.size.width / 2.0, frame.origin.y + frame.size.height / 2.0)
-        vis_rect, primary_top, is_primary = self._island_screen_metrics(center_point=center)
-        if vis_rect is not None:
-            pref_x, pref_y, win_x, win_y = resolve_appkit_island_drop(
-                frame.origin.x, frame.origin.y, frame.size.width, frame.size.height,
-                compact_w, ISLAND_COMPACT_HEIGHT, vis_rect, primary_top,
-                engaged=engaged, centered_anchor=centered, is_primary=is_primary,
-            )
-            self._ui.agent_island.setFrameOrigin_(F.NSMakePoint(win_x, win_y))
-        elif centered:
-            pref_x = round(frame.origin.x + (frame.size.width - compact_w) / 2.0)
-            pref_y = round(frame.origin.y + frame.size.height - ISLAND_COMPACT_HEIGHT)
-        else:
-            pref_x = round(frame.origin.x)
-            pref_y = round(frame.origin.y)
-        self._ui.agent_preferences = replace(self._ui.agent_preferences, island_x=pref_x, island_y=pref_y)
-        try:
-            self._ui.storage.save_agent_preferences(self._ui.agent_preferences)
-        except Exception:
-            pass
 
     def toggle_agent_island_pref(self):
         next_show = not self._ui.agent_preferences.show_floating_island

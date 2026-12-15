@@ -22,6 +22,4 @@ export const links = {
   privacyEn: `${REPOSITORY}/blob/main/README.en.md#privacy-and-security-boundaries`,
   windowsZh: `${REPOSITORY}/blob/main/README.md#从源码运行`,
   windowsEn: `${REPOSITORY}/blob/main/README.en.md#run-from-source`,
-  claudeZh: `${REPOSITORY}/blob/main/README.md#接入-claude-code`,
-  claudeEn: `${REPOSITORY}/blob/main/README.en.md#claude-code-hookup`,
 };

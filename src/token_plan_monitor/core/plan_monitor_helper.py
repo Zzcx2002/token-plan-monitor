@@ -560,7 +560,7 @@ def resolve_requested_target(
     active_target_id: str,
     requested: str,
     *,
-    pre_hydration: bool,
+    pre_hydration: bool = False,
 ) -> str:
     """Resolve and normalize the target id to persist on ``set_active_target``."""
     req_acct, req_plan = split_target_id(requested)

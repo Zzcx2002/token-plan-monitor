@@ -66,7 +66,10 @@ class Actions(F.NSObject):
             if not live:
                 self.owner.render_history_document()
         elif notification.object() == getattr(self.owner, "token_stats_window", None):
-            self.owner.layout_token_stats()
+            try:
+                self.owner.layout_token_stats(rebuild_charts=not live)
+            except TypeError:
+                self.owner.layout_token_stats()
 
     def tick_(self, timer):
         self.owner.drain_events()

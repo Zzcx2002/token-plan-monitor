@@ -1,7 +1,9 @@
 """Metered history filter bar, chart sections, and table builder for HistoryWindow."""
 from __future__ import annotations
 
+import time
 import tkinter as tk
+from datetime import UTC, datetime
 from tkinter import ttk
 from typing import Any
 
@@ -136,7 +138,9 @@ def build_metered_chart_geometry(win: Any, plot_width: float) -> tuple[MeteredCh
         (a for a in win.metered_state.accounts if a.config.account_id == sel_acct),
         None,
     )
-    currencies = list(dict.fromkeys(a.config.currency for a in win.metered_state.accounts if a.config.currency))
+    currencies = list(dict.fromkeys(
+        a.config.currency for a in win.metered_state.accounts if a.config.enabled and a.config.currency
+    ))
     if acct_obj is not None:
         currency = acct_obj.config.currency
     elif len(currencies) > 1 and getattr(win, "metered_currency", None) in currencies:
@@ -207,3 +211,83 @@ def rebuild_metered_document(win: Any, *, focus_disclosure: bool = False) -> Non
         win._build_metered_table(frame, geom)
     if focus_disclosure and win.disclosure is not None:
         win.disclosure.focus_set()
+
+
+def schedule_metered_render(win: Any, state: Any) -> None:
+    """Update metered state and debounce streaming rebuilds by >= 2.0s."""
+    prev = getattr(win, "metered_state", None)
+    win.metered_state = state
+    win.chart_end = datetime.now(UTC)
+    if win.mode_pill is not None and win.window is not None and win.window.winfo_exists():
+        if state.accounts or win.view_mode == "metered":
+            if not win.mode_pill.winfo_manager():
+                win.mode_pill.pack(side="right")
+        elif win.mode_pill.winfo_manager():
+            win.mode_pill.pack_forget()
+    if win.view_mode != "metered" or not win._laid_out or win.window is None:
+        return
+    structural = (
+        win.doc is None
+        or not win.doc.winfo_children()
+        or prev is None
+        or len(getattr(prev, "accounts", ())) != len(getattr(state, "accounts", ()))
+        or getattr(prev, "proxy_error", None) != getattr(state, "proxy_error", None)
+        or bool(getattr(prev, "is_refreshing", False)) != bool(getattr(state, "is_refreshing", False))
+    )
+    now_mono = time.monotonic()
+    elapsed = now_mono - getattr(win, "_last_metered_rebuild_at", 0.0)
+    if structural or elapsed >= 2.0:
+        win._cancel_metered_debounce()
+        win._sync_filters_and_render()
+        return
+    if getattr(win, "_metered_debounce_after", None) is None:
+        delay_ms = max(100, round((2.0 - elapsed) * 1000))
+        win._metered_debounce_after = win.window.after(delay_ms, win._flush_metered_debounce)
+
+
+def build_history_render_signature(
+    win: Any, plot_width: float, *, local_date: object = None,
+) -> tuple:
+    state = win.state
+    metered_state = win.metered_state
+    theme = getattr(win.app, "theme", None)
+    theme_name = getattr(theme, "name", "")
+    tail_entry = state.history[-1] if state.history else None
+    history_tail = (tail_entry.queried_at, tail_entry.plan_type, tail_entry.windows) if tail_entry else None
+    snap_plan = state.snapshot.plan_type if state.snapshot is not None else None
+    metered_sig = (
+        getattr(metered_state, "revision", None),
+        len(getattr(metered_state, "accounts", ())),
+        len(getattr(metered_state, "daily_buckets", ())),
+        len(getattr(metered_state, "events", ())),
+        bool(getattr(metered_state, "is_refreshing", False)),
+        getattr(metered_state, "proxy_error", None),
+        win.metered_currency,
+    )
+    return (
+        getattr(win, "view_mode", "plan"),
+        state.target_id,
+        state.provider,
+        state.region,
+        state.revision,
+        state.is_refreshing,
+        state.last_attempt_at,
+        state.unassigned_history,
+        state.account_label,
+        local_date,
+        state.status,
+        state.error,
+        snap_plan,
+        history_tail,
+        len(state.history),
+        state.alert_threshold_percent,
+        win.range_key,
+        win.plan,
+        win.kind,
+        win.metered_account,
+        win.metered_metric,
+        metered_sig,
+        round(plot_width),
+        theme_name,
+        tuple(sorted(win.table_expanded)),
+    )

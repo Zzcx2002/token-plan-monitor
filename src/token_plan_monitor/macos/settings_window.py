@@ -24,6 +24,7 @@ from .settings_account_page import (
     save_plan_account_settings,
     test_plan_account_action,
 )
+from .settings_cache import clear_settings_cred_cache, init_settings_cred_cache
 from .settings_prefs_page import build_preferences_page
 from .widgets import (
     SECONDARY,
@@ -55,6 +56,7 @@ class SettingsWindowController(UiController):
             self._ui.activate(self._ui.settings)
             self.update_settings_key_order()
             return
+        init_settings_cred_cache(self._ui)
         current = self._ui.storage.load_settings()
         if self._ui.settings is None:
             self._ui.settings = self._ui.window("设置 · " + TITLE, 500, 490, persist_key="settings")
@@ -90,6 +92,7 @@ class SettingsWindowController(UiController):
         for key in ("sk", "api_key", "codex_api_key", "m_sk", "m_api_key"):
             if key in self._ui.fields:
                 self._ui.fields[key].setStringValue_("")
+        clear_settings_cred_cache(self._ui)
         self._ui.settings.orderOut_(None)
 
     def provider_changed(self, page="account"):
@@ -582,11 +585,11 @@ class SettingsWindowController(UiController):
                 self._ui.alert_enabled_button.state() == A.NSControlStateValueOn,
                 str(self._ui.fields["alert_threshold"].stringValue()),
                 self._ui.alert_reset_button.state() == A.NSControlStateValueOn)
-            current = self._ui.storage.load_settings()
+            current = getattr(self._ui, "_settings_current", None) or self._ui.storage.load_settings()
             settings = replace(current, refresh_minutes=interval, alert=alerts)
             if settings != current:
-                self._ui.storage.save_settings(settings)
                 self._ui.monitor.update_preferences(settings)
+                self._ui._settings_current = settings
                 if settings.alert.enabled:
                     self._ui.notifier.request_authorization()
             from .settings_prefs_page import save_preferences_appearance

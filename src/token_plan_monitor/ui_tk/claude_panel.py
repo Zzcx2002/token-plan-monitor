@@ -302,7 +302,11 @@ class ClaudePanel:
         has_entered_key = bool(key_entry is not None and key_entry.get().strip())
         has_stored_key = bool(self.app.stored_inference_key(self.dialog.claude_provider))
         if acct.config.proxy_inject_key:
-            token = self.app.metered_monitor.get_proxy_token() if hasattr(self.app, "metered_monitor") else None
+            token = getattr(getattr(self.app, "_metered_state", None), "proxy_token", None) or (
+                self.app.metered_monitor.get_proxy_token()
+                if hasattr(self.app, "metered_monitor") and self.app.metered_monitor is not None
+                else None
+            )
             if token and key_entry is not None:
                 key_entry.delete(0, "end")
                 key_entry.insert(0, token)

@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from ..core.agent_log_common import MtimeDirCache
 from .activity import merge_agent_signals
 from .detector import (
     ProcessActivityTracker,
@@ -117,6 +118,7 @@ class AgentActivityMonitor:
         process_sampler: Callable[[], Iterable[ProcessSample]] | None = None,
         state_dir: Path | None = None,
         log_watcher: AgentLogWatcher | None = None,
+        dir_cache: MtimeDirCache | None = None,
     ) -> None:
         self.storage = storage
         self.on_snapshot = on_snapshot
@@ -127,7 +129,7 @@ class AgentActivityMonitor:
         if log_watcher is not None:
             self.log_watcher: AgentLogWatcher | None = log_watcher
         elif process_sampler is None:
-            self.log_watcher = AgentLogWatcher()
+            self.log_watcher = AgentLogWatcher(dir_cache=dir_cache)
         else:
             self.log_watcher = None
 

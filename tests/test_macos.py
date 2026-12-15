@@ -586,11 +586,20 @@ def test_partial_apply_retries_only_pending_steps_and_reconfirms_external_change
     from unittest.mock import Mock
 
     from token_plan_monitor.core import claude_code
+    from token_plan_monitor.macos.claude_settings import ClaudeSettingsController
     from token_plan_monitor.macos.ui import MonitorUI
 
     ui = Mock()
     ui._applying_claude = False
+    ui._confirm_override = None
     ui._pending_claude_writes, ui._claude_key_drafts, ui._claude_drafts = {}, {}, {}
+    ui.storage.load_inference_key.return_value = None
+    ctrl = ClaudeSettingsController(ui)
+    ctrl.resolve_claude_paths = ui.resolve_claude_paths
+    ctrl.claude_form_values = ui.claude_form_values
+    ctrl.confirm_claude_write = ui.confirm_claude_write
+    ctrl.show_claude_message = ui.show_claude_message
+    ui.claude_ctrl = ctrl
     settings, onboarding = tmp_path / "settings.json", tmp_path / "onboarding.json"
     settings.write_text('{"other": 1}')
     ui.resolve_claude_paths.return_value = (settings, onboarding)

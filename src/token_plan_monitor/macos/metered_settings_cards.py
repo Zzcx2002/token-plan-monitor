@@ -207,6 +207,7 @@ def build_metered_fx_and_pricing_card(
         )
         ctrl._metered_price_delete_targets.append(target)
         del_btn = A.NSButton.alloc().initWithFrame_(rect(T.PAGE_INSET + field_width - 54, y, 54, 22))
+        del_btn.setAutoresizingMask_(A.NSViewMinXMargin)
         del_btn.setTitle_("删除")
         del_btn.setBezelStyle_(A.NSBezelStyleRounded)
         del_btn.setFont_(T.sized_font(11.5, "medium"))

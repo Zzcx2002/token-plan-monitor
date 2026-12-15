@@ -29,11 +29,10 @@ from ..metered.token_stats import (
     build_token_stats,
     canonical_model_key,
 )
-from . import motion as motion_tk
 from .metered_views import CopyPillButton, SegmentedPill
 from .tk_containers import ScrollableBody, SegmentedBar
 from .tk_select import FluentSelect
-from .tk_surfaces import mix_color, shared_font
+from .tk_surfaces import shared_font
 from .tk_widgets import RoundedPanel, StatusPill
 from .token_stats_widgets import (
     AnimatedTokenCounter,
@@ -41,6 +40,7 @@ from .token_stats_widgets import (
     FourSegmentTokenBar,
     LiveTokenSparkline,
     ModelShareBar,
+    _ModelCardRow,
 )
 from .win32_display import dpi_scale
 
@@ -51,146 +51,6 @@ _DIM_LEGEND_ITEMS: tuple[tuple[str, str], ...] = (
     ("pure_output", "输出"),
     ("reasoning", "思考"),
 )
-
-
-class _ModelCardRow:
-    """Pooled per-model card updated in-place to preserve scroll and hover stability."""
-
-    def __init__(
-        self,
-        parent: tk.Misc,
-        colors: Mapping[str, str],
-        font_family: str,
-        model_key: str,
-        on_toggle: Any,
-        px_fn: Any,
-    ) -> None:
-        self.model_key = model_key
-        self._on_toggle = on_toggle
-        self._colors = dict(colors)
-        self._is_active = False
-        self._is_focused = False
-        self._pulse_phase = 0.0
-
-        self.panel = RoundedPanel(
-            parent, radius=12, fill=colors["card"], background=colors["surface"],
-            outline=colors["border_subtle"], padding=(12, 10), fill_key="card", bg_key="surface", shadow=False,
-        )
-        inner = self.panel.content
-        inner.configure(cursor="hand2")
-        hdr = tk.Frame(inner, bg=colors["card"], cursor="hand2")
-        hdr.pack(fill="x")
-        dot_sz = max(8, px_fn(10))
-        self.dot_canvas = tk.Canvas(hdr, width=dot_sz, height=dot_sz, bg=colors["card"], highlightthickness=0)
-        self.dot_canvas.pack(side="left", padx=(0, px_fn(6)))
-        self._dot_id = self.dot_canvas.create_oval(1, 1, dot_sz - 1, dot_sz - 1, fill=colors["muted"], outline="")
-        self._pulse = motion_tk.PulseDriver(self.dot_canvas, self._on_pulse)
-        self.counter = AnimatedTokenCounter(inner, colors, font_family, size=11, bg_key="card")
-        self.counter.pack(in_=hdr, side="right", padx=(px_fn(6), 0))
-
-        self.name_lbl = tk.Label(hdr, text="", font=shared_font(inner, font_family, 10, "bold"), bg=colors["card"], fg=colors["text"], anchor="w", cursor="hand2")
-        self.name_lbl.pack(side="left")
-        self.source_lbl = tk.Label(
-            hdr, text="", font=shared_font(inner, font_family, 8),
-            bg=colors.get("status_muted_tint", colors["field"]), fg=colors.get("status_muted_text", colors["muted"]),
-            padx=px_fn(5), pady=1, cursor="hand2",
-        )
-        self.source_lbl.pack(side="left", padx=(px_fn(6), 0))
-        self.share_lbl = tk.Label(hdr, text="", font=shared_font(inner, font_family, 8), bg=colors["card"], fg=colors["muted"], cursor="hand2")
-        self.share_lbl.pack(side="left", padx=(px_fn(6), 0))
-
-        self.seg_bar = FourSegmentTokenBar(inner, colors, height=6, bg_key="card", font_family=font_family)
-        self.seg_bar.pack(fill="x", pady=(px_fn(6), px_fn(6)))
-
-        grid = tk.Frame(inner, bg=colors["card"])
-        grid.pack(fill="x")
-        for col in range(4):
-            grid.columnconfigure(col, weight=1, uniform="mcol")
-
-        self._cols: list[tuple[tk.Frame, tk.Label, tk.Label]] = []
-        for col, title in enumerate(("输入", "输出", "缓存读", "缓存写")):
-            cell = tk.Frame(grid, bg=colors["card"])
-            cell.grid(row=0, column=col, sticky="w", padx=(0, px_fn(4)))
-            k_lbl = tk.Label(cell, text=title, font=shared_font(inner, font_family, 8), bg=colors["card"], fg=colors["muted"], anchor="w")
-            k_lbl.pack(anchor="w")
-            v_lbl = tk.Label(cell, text="0", font=shared_font(inner, font_family, 9, "bold"), bg=colors["card"], fg=colors["text"], anchor="w")
-            v_lbl.pack(anchor="w")
-            self._cols.append((cell, k_lbl, v_lbl))
-
-        self._hdr, self._grid = hdr, grid
-        for w in (
-            self.panel, self.panel._background, inner, hdr, self.dot_canvas, self.name_lbl,
-            self.source_lbl, self.share_lbl, self.counter, self.counter.value_label,
-            self.counter.delta_label, grid, *(col_w for col in self._cols for col_w in col),
-        ):
-            w.bind("<Button-1>", lambda _e, mk=model_key: self._on_toggle(mk))
-
-    def _on_pulse(self, phase: float) -> None:
-        self._pulse_phase = phase
-        self._paint_dot()
-
-    def _paint_dot(self) -> None:
-        if not self.dot_canvas.winfo_exists():
-            return
-        if self._is_active:
-            base = self._colors.get("status_ok_dot", self._colors["success"])
-            fill = mix_color(base, self._colors["card"], 0.45 * self._pulse_phase) if self._pulse_phase > 0 else base
-        else:
-            fill = self._colors["muted"]
-        with suppress(tk.TclError):
-            self.dot_canvas.itemconfigure(self._dot_id, fill=fill)
-
-    def _apply_panel_outline(self, colors: Mapping[str, str]) -> None:
-        want = colors["accent"] if self._is_focused else colors["border_subtle"]
-        self.panel._explicit_outline = want
-        if self.panel.outline != want:
-            self.panel.outline = want
-            self.panel._image_size = (0, 0)
-            self.panel.flush_redraw()
-
-    def update(self, model: TokenModelCardModel, colors: Mapping[str, str]) -> None:
-        self._colors = dict(colors)
-        self._is_active = model.is_active
-        self._is_focused = model.is_focused
-        self._apply_panel_outline(colors)
-
-        self.name_lbl.configure(text=model.model)
-        self.source_lbl.configure(text=model.sources_text or "本地日志")
-        self.share_lbl.configure(text=f"{model.share_text} · {model.requests_text}")
-        self.counter.set_value(model.total_tokens, display_text=model.total_text, delta_text=model.delta_text)
-        self.seg_bar.set_segments(model.segments)
-
-        out_title = f"输出 · {model.reasoning_note}" if model.reasoning_note else "输出"
-        cache_r_title = f"缓存读 · {model.cache_hit_text.removeprefix('命中 ')}"
-        self._cols[1][1].configure(text=out_title)
-        self._cols[2][1].configure(text=cache_r_title)
-        for (_cell, _k_lbl, v_lbl), txt in zip(
-            self._cols, (model.input_text, model.output_text, model.cache_read_text, model.cache_write_text),
-        ):
-            v_lbl.configure(text=txt)
-
-        self._pulse.set_active(model.is_active)
-        self._paint_dot()
-
-    def set_theme(self, colors: Mapping[str, str], *, recursive: bool = True) -> None:
-        self._colors = dict(colors)
-        bg = colors["card"]
-        if recursive:
-            self.panel.set_theme(colors)
-        self._apply_panel_outline(colors)
-        for w in (self._hdr, self._grid, self.dot_canvas):
-            w.configure(bg=bg)
-        self.name_lbl.configure(bg=bg, fg=colors["text"])
-        self.share_lbl.configure(bg=bg, fg=colors["muted"])
-        self.source_lbl.configure(bg=colors.get("status_muted_tint", colors["field"]), fg=colors.get("status_muted_text", colors["muted"]))
-        for cell, k_lbl, v_lbl in self._cols:
-            cell.configure(bg=bg)
-            k_lbl.configure(bg=bg, fg=colors["muted"])
-            v_lbl.configure(bg=bg, fg=colors["text"])
-        if recursive:
-            self.counter.set_theme(colors)
-            self.seg_bar.set_theme(colors)
-        self._paint_dot()
 
 
 class TokenStatsView:
@@ -250,15 +110,21 @@ class TokenStatsView:
             self.model_filter = canonical_model_key(model_filter)
         embedded = container is not None and host_window is not None
         self._embedded = embedded
+        self._reset_ui_state()
         if embedded:
             self.window, self.container = host_window, container
             for child in list(container.winfo_children()):  # type: ignore[union-attr]
                 child.destroy()
             host: tk.Misc = container  # type: ignore[assignment]
         else:
+            if self.window is not None:
+                with suppress(tk.TclError):
+                    if self.window.winfo_exists():
+                        self.window.destroy()
             win = tk.Toplevel(self.app.root)
             win.title("Token 用量统计")
             win.configure(background=self.app.colors["surface"])
+            win.protocol("WM_DELETE_WINDOW", self.close)
             self.window = self.container = host = win
 
         self.body = ScrollableBody(host, self.app.colors)
@@ -271,6 +137,57 @@ class TokenStatsView:
         if not defer_render:
             self.update_state(metered_state)
         return self.window  # type: ignore[return-value]
+
+    def _reset_ui_state(self) -> None:
+        if hasattr(self, "_live_pill"):
+            self._live_pill.set_pulsing(False)
+        for card in self._model_pool.values():
+            card._pulse.set_active(False)
+        self._hide_tooltips()
+        self._model_pool.clear()
+        self._packed_order = ()
+        self._kpi_cards.clear()
+        self._kpi_widgets.clear()
+        self._legend_dots.clear()
+        self._last_cols_mode = 0
+        self._last_snap = None
+        self._last_vm = None
+
+    def pause_pulses(self) -> None:
+        self._on_unmap(None)
+
+    def resume_pulses(self) -> None:
+        self._on_map(None)
+
+    def rescale(self, scale: float) -> None:
+        if not self.winfo_exists():
+            return
+        s = max(0.75, float(scale))
+        for chart in (self._sparkline, self._global_seg_bar, self._share_bar):
+            chart.scale = s
+        self._sparkline.configure(height=max(72, round(104 * s)))
+        self._global_seg_bar.configure(height=max(4, round(8 * s)))
+        self._share_bar.bar.configure(height=max(8, round(10 * s)))
+        self._sparkline._rebuild_and_draw(animate=False)
+        self._global_seg_bar._redraw()
+        self._share_bar._redraw_bar()
+        for w_map in self._kpi_widgets:
+            if w_map["counter"] is not None:
+                w_map["counter"].scale = s
+            ring = w_map["ring"]
+            if ring is not None:
+                ring.scale = s
+                ring._px_size = max(28, round(36 * s))
+                ring._stroke = max(2, round(4 * s))
+                ring._last_key = None
+                ring.configure(width=ring._px_size, height=ring._px_size)
+                ring._draw(ring._ratio)
+        for card in self._model_pool.values():
+            card.counter.scale = s
+            card.seg_bar.scale = s
+            card.seg_bar.configure(height=max(4, round(6 * s)))
+            card.seg_bar._redraw()
+            card._refit_name()
 
     def _on_body_theme(self, colors: Mapping[str, str]) -> None:
         ScrollableBody.set_theme(self.body, colors)  # type: ignore[arg-type]
@@ -532,6 +449,7 @@ class TokenStatsView:
             session_started_at=self._current_session_started_at(),
         )
         self.model_filter = snap.model_filter
+        self.source_filter = snap.source_filter
         vm = build_token_stats_view_model(snap, delta_tracker=self._delta_tracker, now_mono=time.monotonic())
         self._last_snap, self._last_vm = snap, vm
         self._render_view_model(snap, vm)
@@ -565,8 +483,13 @@ class TokenStatsView:
             elif not show and btn.winfo_manager():
                 btn.pack_forget()
 
-        self._export_btn.configure(state="normal" if snap.models else "disabled")
-        self._copy_btn.configure_copy("复制摘要", format_token_stats_clipboard(snap))
+        has_models = bool(snap.models)
+        self._export_btn.configure(state="normal" if has_models else "disabled")
+        self._copy_btn.configure(state="normal" if has_models else "disabled")
+        self._copy_btn.configure_copy(
+            "复制摘要",
+            (lambda s=snap: format_token_stats_clipboard(s)) if has_models else "",
+        )
 
         for kpi, w_map in zip(vm.kpis, self._kpi_widgets):
             w_map["title"].configure(text=kpi.title)

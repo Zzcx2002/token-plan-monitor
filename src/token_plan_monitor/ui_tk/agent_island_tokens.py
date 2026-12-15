@@ -173,18 +173,30 @@ def update_token_row_hover(win: Any) -> None:
         getattr(win, "_footer_last_action", None) if max(hover_t, press_t) > 0.01 else None
     )
     c = win.colors
+    cache = getattr(win, "_hover_step_photos", None)
+    if cache is None:
+        cache = {}
+        win._hover_step_photos = cache
     hover_photos: list[Any] = []
     for key, (img_id, normal_photo, rw, rh, rad, row_bg, outline, surface) in meta.items():
         is_hot = key == active_action
         t = max(hover_t, press_t) if is_hot else 0.0
         try:
             if is_hot and t > 0.01:
-                hover_fill = mix_color(row_bg, token_hover_mix(row_bg, c["accent"]), t)
-                photo = rounded_photo(
-                    rw, rh, radius=rad, fill=hover_fill,
-                    outline=c["accent"] if t > 0.5 else outline,
-                    background=surface, master=win.canvas,
-                )
+                tq = round(t * 16.0) / 16.0
+                hover_fill = mix_color(row_bg, token_hover_mix(row_bg, c["accent"]), tq)
+                row_outline = c["accent"] if tq > 0.5 else outline
+                cache_key = (rw, rh, rad, hover_fill, row_outline, surface)
+                photo = cache.get(cache_key)
+                if photo is None:
+                    photo = rounded_photo(
+                        rw, rh, radius=rad, fill=hover_fill,
+                        outline=row_outline,
+                        background=surface, master=win.canvas, cache=False,
+                    )
+                    if len(cache) >= 96:
+                        cache.clear()
+                    cache[cache_key] = photo
                 hover_photos.append(photo)
                 win.canvas.itemconfigure(img_id, image=photo)
             else:

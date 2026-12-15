@@ -215,10 +215,16 @@ class XiaomiMiMoTokenPlanClient:
         raw_err = body.get("error")
         err_obj = raw_err if isinstance(raw_err, dict) else None
         raw_top_code = body.get("code")
-        has_nonzero_top_code = (
-            raw_top_code not in (None, 0, "0", "", "OK", "ok")
-            and body.get("quota") is None
+        data_obj = body.get("data") if isinstance(body.get("data"), dict) else None
+        has_quota = body.get("quota") is not None or (
+            data_obj is not None and data_obj.get("quota") is not None
         )
+        ok_codes: tuple[Any, ...] = (
+            (None, 0, "0", "", "OK", "ok", 200, "200")
+            if data_obj is not None
+            else (None, 0, "0", "", "OK", "ok")
+        )
+        has_nonzero_top_code = raw_top_code not in ok_codes and not has_quota
         if response.status_code >= 400 or err_obj or isinstance(raw_err, str) or has_nonzero_top_code:
             src = err_obj or body
             raw_code = src.get("code") or src.get("type") or ""

@@ -323,3 +323,4 @@ class MeteredViewState:
     updated_at: datetime | None = None
     fx_config: FxConversionConfig = field(default_factory=FxConversionConfig)
     is_refreshing: bool = False
+    proxy_token: str | None = field(default=None, repr=False)

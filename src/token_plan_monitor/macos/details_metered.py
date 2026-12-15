@@ -18,10 +18,13 @@ from .widgets import SECONDARY, TEXT, StatusPill, button, card_surface, label, r
 
 
 def render_metered_details_document(
-    ctrl, content, y: float, content_width: float, width: float, *, visible: bool | None = None,
+    ctrl, content, y: float, content_width: float, width: float, *,
+    visible: bool | None = None,
+    focus_account_id: str | None = None,
+    vm=None,
 ) -> float:
     """Render the API metered billing document into ``content`` and return the new ``y``."""
-    vm = metered_details_view_model(ctrl.metered_state)
+    vm = vm if vm is not None else metered_details_view_model(ctrl.metered_state)
     card_w = max(1, content_width - T.PAGE_INSET)
     is_visible = ctrl.details.isVisible() if visible is None else bool(visible)
 
@@ -58,12 +61,15 @@ def render_metered_details_document(
     if ctrl.metered_state.proxy_running and ctrl.metered_state.proxy_port:
         proxy_acct = select_primary_proxy_account(ctrl.metered_state.accounts)
         proxy_url = build_metered_proxy_url(ctrl.metered_state.proxy_port, proxy_acct)
-        proxy_token = None
-        if hasattr(ctrl, "metered_monitor") and ctrl.metered_monitor is not None:
-            try:
-                proxy_token = ctrl.metered_monitor.get_proxy_token()
-            except Exception:
-                proxy_token = None
+        proxy_token = getattr(ctrl.metered_state, "proxy_token", None)
+        if proxy_token is None and hasattr(ctrl, "metered_monitor") and ctrl.metered_monitor is not None:
+            mon = ctrl.metered_monitor
+            proxy_token = getattr(mon, "_proxy_token", None)
+            if proxy_token is None and not hasattr(mon, "_proxy_sync_lock") and hasattr(mon, "get_proxy_token"):
+                try:
+                    proxy_token = mon.get_proxy_token()
+                except Exception:
+                    proxy_token = None
         if proxy_token:
             tok_btn = CopyPillButton.alloc().initWithFrame_(rect(copy_right - 72, y + 4, 72, 20))
             tok_btn.setBezelStyle_(A.NSBezelStyleRounded)
@@ -100,6 +106,16 @@ def render_metered_details_document(
         return y + T.GROUP_GAP
 
     expanded = getattr(ctrl, "metered_expanded_accounts", set())
+    pending_focus = focus_account_id or getattr(ctrl, "_focus_metered_account_id", None)
+    if hasattr(ctrl, "_focus_metered_account_id"):
+        ctrl._focus_metered_account_id = None
+    if pending_focus:
+        if isinstance(expanded, set):
+            expanded.add(pending_focus)
+        else:
+            expanded = set(expanded) | {pending_focus}
+        if not getattr(ctrl, "_just_expanded_metered_account", None):
+            ctrl._just_expanded_metered_account = pending_focus
     just_expanded = getattr(ctrl, "_just_expanded_metered_account", None)
     ctrl._just_expanded_metered_account = None
     for acct in vm.accounts:

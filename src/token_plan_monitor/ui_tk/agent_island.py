@@ -168,6 +168,8 @@ class AgentIslandWindow:
         self.window._material_surface = colors["surface"]
         self.window._rounded_region_key = None
         self._last_state_sig = None
+        if hasattr(self, "_hover_step_photos"):
+            self._hover_step_photos.clear()
         self._reset_footer_driver(
             1.0 if self._hover_action else 0.0,
             1.0 if getattr(self, "_press_action", None) else 0.0,
@@ -560,6 +562,8 @@ class AgentIslandWindow:
         self._closed = True
         self._stop_runtime()
         self._morph_anim.stop()
+        if hasattr(self, "_hover_step_photos"):
+            self._hover_step_photos.clear()
         self._destroy_context_menu()
         try:
             self.window.destroy()

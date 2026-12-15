@@ -189,15 +189,24 @@ def rounded_image(width: int, height: int, radius: int, fill: str,
 def rounded_photo(width: int, height: int, *, radius: int, fill: str,
                   outline: str | None = None, background: str | None = None,
                   end_fill: str | None = None, shadow: bool = False,
-                  master: tk.Misc | None = None) -> ImageTk.PhotoImage:
+                  master: tk.Misc | None = None, cache: bool = True) -> ImageTk.PhotoImage:
     w, h = max(1, width), max(1, height)
     if background is not None and (end_fill is None or end_fill == fill):
         spec = _rounded_tile_spec(w, h, radius, shadow)
         if spec is not None:
             tile_w, tile_h, lx, rx, ty, by = spec
-            tile = _rounded_tile_rgb(tile_w, tile_h, radius, fill, outline, shadow, background)
+            if cache:
+                tile = _rounded_tile_rgb(tile_w, tile_h, radius, fill, outline, shadow, background)
+            else:
+                raw_tile = _render_rounded_direct(tile_w, tile_h, radius, fill, None, outline, shadow)
+                backing = Image.new("RGBA", raw_tile.size, background)
+                backing.alpha_composite(raw_tile)
+                tile = backing.convert("RGB")
             return ImageTk.PhotoImage(_assemble_9slice(tile, w, h, lx, rx, ty, by, fill), master=master)
-    image = rounded_image(w, h, radius, fill, end_fill, outline, shadow)
+    if cache:
+        image = rounded_image(w, h, radius, fill, end_fill, outline, shadow)
+    else:
+        image = _render_rounded_direct(w, h, radius, fill, end_fill, outline, shadow)
     if background is not None:
         backing = Image.new("RGBA", image.size, background)
         backing.alpha_composite(image)
@@ -208,12 +217,12 @@ def rounded_photo(width: int, height: int, *, radius: int, fill: str,
 def pill_photo(width: int, height: int, *, fill: str,
                outline: str | None = None, background: str | None = None,
                radius: int | None = None, shadow: bool = False,
-               master: tk.Misc | None = None) -> ImageTk.PhotoImage:
+               master: tk.Misc | None = None, cache: bool = True) -> ImageTk.PhotoImage:
     """Render a 3x supersampled anti-aliased capsule/pill PhotoImage."""
     r = max(1, height // 2) if radius is None else max(1, radius)
     return rounded_photo(
         max(1, width), max(1, height), radius=r, fill=fill,
-        outline=outline, background=background, shadow=shadow, master=master,
+        outline=outline, background=background, shadow=shadow, master=master, cache=cache,
     )
 
 

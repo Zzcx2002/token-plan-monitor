@@ -93,7 +93,7 @@ def next_wait_timeout(mon: Any) -> float:
     with mon._lock:
         now_mono = time.monotonic()
         candidates: list[float] = []
-        if mon._pending_accounts:
+        if mon._pending_accounts or getattr(mon, "_prefs_dirty", False) or getattr(mon, "_pending_hydrate", False):
             mon._idle_streak = 0
             return 0.0
         if mon._dirty_reconcile and mon._dirty_deadline is not None:
@@ -101,14 +101,17 @@ def next_wait_timeout(mon: Any) -> float:
         if mon._prefs.log_reader.enabled:
             candidates.append(max(0.0, mon._next_log_poll - now_mono))
         if mon._state.live_tokens_per_min > 0:
+            next_decay_at = getattr(mon, "_next_decay_at", 0.0)
             live_now, decay_wait = compute_live_rate_and_decay_wait(
                 mon._events, mon.clock(), mon.LIVE_RATE_DECAY_SECONDS
             )
             if live_now != mon._state.live_tokens_per_min:
-                mon._idle_streak = 0
-                return 0.0
-            if decay_wait is not None:
-                candidates.append(decay_wait)
+                if now_mono >= next_decay_at:
+                    mon._idle_streak = 0
+                    return 0.0
+                candidates.append(max(0.0, next_decay_at - now_mono))
+            elif decay_wait is not None:
+                candidates.append(max(decay_wait, max(0.0, next_decay_at - now_mono)))
         for acct in mon._prefs.accounts:
             if acct.enabled:
                 candidates.append(max(0.0, mon._next_poll.get(acct.account_id, now_mono + 60.0) - now_mono))
@@ -280,6 +283,8 @@ def _poll_account_work(mon: Any, acct: MeteredAccountConfig) -> None:
                 raise ConfigurationError("AK/SK 未配置")
             if spec.auth_kind == "api_key" and not api_key:
                 raise ConfigurationError("API Key 未配置")
+            with mon._lock:
+                respect_env_proxy = mon._prefs.proxy_respect_env_proxy
             balance, bills, truncated, err_msg, err_cat = poll_account_client(
                 acct=acct,
                 spec=spec,
@@ -290,6 +295,7 @@ def _poll_account_work(mon: Any, acct: MeteredAccountConfig) -> None:
                 start_d=start_d,
                 billing_today=billing_today,
                 error_details=error_details,
+                respect_env_proxy=respect_env_proxy,
             )
         except QueryError as exc:
             err_msg, err_cat = exc.message, exc.category
@@ -331,6 +337,7 @@ def _poll_account_work(mon: Any, acct: MeteredAccountConfig) -> None:
                     cutoff_d,
                 )
                 mon._bills_truncated[acct.account_id] = truncated
+                mon._prior_bucket_cache.pop(acct.account_id, None)
             saved_bills = (
                 mon._bills.get(acct.account_id, [])
                 if (balance is not None or bills is not None)

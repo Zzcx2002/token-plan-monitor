@@ -277,8 +277,10 @@ def iter_recent_jsonl(
     max_lookback_seconds: float,
     *,
     allowed_date_prefixes: tuple[str, ...] | None = None,
+    dir_cache: MtimeDirCache | None = None,
 ) -> list[tuple[Path, os.stat_result, float]]:
-    """Walk ``root`` safely via ``safe_walk_jsonl`` and return recent ``*.jsonl`` files."""
+    """Walk ``root`` safely via ``MtimeDirCache`` and return recent ``*.jsonl`` files."""
+    active_cache = dir_cache if dir_cache is not None else _MTIME_DIR_CACHE
     found: list[tuple[Path, os.stat_result, float]] = []
     seen_in_walk: set[Path] = set()
     now_ts = now_utc.timestamp()
@@ -344,7 +346,7 @@ def iter_recent_jsonl(
                         seen_in_walk.add(recent_p)
                 continue
             proj_recent: list[Path] = []
-            for path, st in _MTIME_DIR_CACHE.walk_jsonl(ep):
+            for path, st in active_cache.walk_jsonl(ep, now_ts=now_ts):
                 if path.name.startswith("."):
                     continue
                 age = now_ts - (st.st_mtime_ns / 1_000_000_000.0)
@@ -357,7 +359,7 @@ def iter_recent_jsonl(
                     _CLAUDE_PROJ_DIR_CACHE.clear()
                 _CLAUDE_PROJ_DIR_CACHE[ep] = (proj_st.st_mtime_ns, now_ts, proj_recent)
     else:
-        for path, st in _MTIME_DIR_CACHE.walk_jsonl(root, allowed_date_prefixes=effective_prefixes):
+        for path, st in active_cache.walk_jsonl(root, allowed_date_prefixes=effective_prefixes, now_ts=now_ts):
             if path.name.startswith("."):
                 continue
             age = now_ts - (st.st_mtime_ns / 1_000_000_000.0)
@@ -404,6 +406,9 @@ def iter_recent_jsonl(
 class AntigravityDirCache:
     """Caches Antigravity conversation subdirectories by root ``mtime_ns`` with periodic TTL."""
 
+    _COLD_AGE_SECONDS = 3600.0
+    _COLD_SWEEP_SECONDS = 60.0
+
     def __init__(self, rescan_ttl: float = _DIR_RESCAN_TTL_SECONDS) -> None:
         self._root: Path | None = None
         self._mtime_ns: int = -1
@@ -411,6 +416,7 @@ class AntigravityDirCache:
         self._rescan_ttl = rescan_ttl
         self._conv_dirs: list[tuple[str, Path]] = []
         self._cold_convs: set[str] = set()
+        self._very_cold_checked: dict[str, float] = {}
 
     def clear(self) -> None:
         self._root = None
@@ -418,6 +424,7 @@ class AntigravityDirCache:
         self._last_scan_ts = -1.0
         self._conv_dirs = []
         self._cold_convs.clear()
+        self._very_cold_checked.clear()
 
     def iter_recent(
         self,
@@ -434,9 +441,9 @@ class AntigravityDirCache:
             return []
 
         now_ts = now_utc.timestamp()
+        root_changed = self._root != root or self._mtime_ns != root_st.st_mtime_ns
         need_rescan = (
-            self._root != root
-            or self._mtime_ns != root_st.st_mtime_ns
+            root_changed
             or self._last_scan_ts < 0.0
             or (now_ts - self._last_scan_ts) >= self._rescan_ttl
         )
@@ -462,13 +469,25 @@ class AntigravityDirCache:
             self._last_scan_ts = now_ts
             self._conv_dirs = conv_dirs
             self._cold_convs.clear()
+            if root_changed:
+                self._very_cold_checked.clear()
+            else:
+                active_names = {name for name, _ in conv_dirs}
+                for stale_name in [k for k in self._very_cold_checked if k not in active_names]:
+                    self._very_cold_checked.pop(stale_name, None)
 
         found: list[tuple[str, Path, os.stat_result, float]] = []
         for conv_name, conv_dir in self._conv_dirs:
             if not need_rescan and conv_name in self._cold_convs:
                 continue
-            transcript = conv_dir / ".system_generated" / "logs" / "transcript.jsonl"
-            if is_unsafe_path(transcript):
+            cold_checked = self._very_cold_checked.get(conv_name)
+            if cold_checked is not None and (now_ts - cold_checked) < self._COLD_SWEEP_SECONDS:
+                self._cold_convs.add(conv_name)
+                continue
+            sys_gen = conv_dir / ".system_generated"
+            logs_dir = sys_gen / "logs"
+            transcript = logs_dir / "transcript.jsonl"
+            if is_unsafe_path(sys_gen) or is_unsafe_path(logs_dir) or is_unsafe_path(transcript):
                 self._cold_convs.add(conv_name)
                 continue
             try:
@@ -478,8 +497,13 @@ class AntigravityDirCache:
                 continue
             age = now_ts - (st.st_mtime_ns / 1_000_000_000.0)
             if -5.0 <= age <= max_lookback_seconds:
+                self._very_cold_checked.pop(conv_name, None)
                 found.append((conv_name, transcript, st, max(0.0, age)))
             else:
                 self._cold_convs.add(conv_name)
+                if age > self._COLD_AGE_SECONDS:
+                    self._very_cold_checked[conv_name] = now_ts
+                else:
+                    self._very_cold_checked.pop(conv_name, None)
         found.sort(key=lambda item: item[3])
         return found

@@ -7,22 +7,19 @@ import logging
 import threading
 import time
 from collections.abc import Callable, Sequence
-from datetime import UTC, datetime, timedelta
+from dataclasses import replace
+from datetime import UTC, datetime
 from typing import Any
 
-from ..core.models import (
-    CacheError,
-    Credentials,
-)
+from ..core.agent_log_common import MtimeDirCache
+from ..core.models import Credentials
 from ..core.storage import Storage
 from . import polling
 from .alerts import MeteredAlertEvent
 from .clients import create_metered_client
-from .log_reader import (
-    MeteredLogReader,
-)
+from .log_reader import MeteredLogReader
 from .models import (
-    METERED_RETENTION_DAYS,
+    DailyCostBucket,
     MeteredAccountConfig,
     MeteredBalance,
     MeteredLedgerEvent,
@@ -34,11 +31,20 @@ from .monitor_log_poll import (
     collect_proxy_secrets,
     compute_live_rate_and_decay_wait,
     get_or_create_proxy_token,
+    load_account_bills_and_balances,
+    load_initial_metered_cache,
+    mark_changed_accounts_pending,
+    prune_removed_accounts_from_stores,
+    rebuild_known_event_maps,
 )
 from .pricing import ModelPriceRule
 from .proxy import MeteredLocalProxy
 from .reconciler import deduplicate_events
-from .state_builder import resolve_account_secrets, run_incremental_rebuild
+from .state_builder import (
+    client_accepts_respect_env_proxy,
+    resolve_account_secrets,
+    run_incremental_rebuild,
+)
 from .storage import event_rank
 
 logger = logging.getLogger(__name__)
@@ -58,14 +64,11 @@ class MeteredMonitor:
     EVENT_COALESCE_SECONDS = 1.0
 
     def __init__(
-        self,
-        storage: Storage,
-        *,
-        on_state: Callable[[MeteredViewState], None] | None = None,
+        self, storage: Storage, *, on_state: Callable[[MeteredViewState], None] | None = None,
         on_alert: Callable[[MeteredAlertEvent], None] | None = None,
         client_factory: Callable[..., Any] = create_metered_client,
         clock: Callable[[], datetime] | None = None,
-        log_reader: MeteredLogReader | None = None,
+        log_reader: MeteredLogReader | None = None, dir_cache: MtimeDirCache | None = None,
     ) -> None:
         self.storage = storage
         self.on_state = on_state
@@ -100,8 +103,14 @@ class MeteredMonitor:
         self._refreshing_accounts: set[str] = set()
         self._next_log_poll: float = 0.0
         self._next_maintenance_at: float = 0.0
+        self._next_decay_at: float = 0.0
         self._dirty_reconcile = False
         self._dirty_deadline: float | None = None
+        self._prefs_dirty = False
+        self._pending_hydrate = False
+        self._prefs_overridden = False
+        self._overrides_overridden = False
+        self._hydrated_invalidated: set[str] = set()
         self._live_boost_external = False
         self._live_boost_gen = 0
         self._last_live_event_mono: float = -1e9
@@ -110,14 +119,17 @@ class MeteredMonitor:
 
         self._armed_alerts: dict[tuple[str, str], str] = {}
         self._spike_cooldowns: dict[str, datetime] = {}
+        self._prior_bucket_cache: dict[str, tuple[tuple[Any, ...], tuple[DailyCostBucket, ...]]] = {}
 
-        self._log_reader = log_reader or MeteredLogReader(pricing_overrides=self._get_pricing_overrides, cursor_path=self.storage.metered_dir / "log_cursors.json")
+        self._log_reader = log_reader or MeteredLogReader(
+            pricing_overrides=self._get_pricing_overrides,
+            cursor_path=self.storage.metered_dir / "log_cursors.json",
+            dir_cache=dir_cache,
+        )
         self._proxy_token: str | None = None
         self._proxy = MeteredLocalProxy(
-            on_event=self._handle_live_event,
-            on_events_batch=self._handle_live_events_batch,
-            pricing_overrides=self._get_pricing_overrides,
-            clock=self.clock,
+            on_event=self._handle_live_event, on_events_batch=self._handle_live_events_batch,
+            pricing_overrides=self._get_pricing_overrides, clock=self.clock,
             respect_env_proxy=self._prefs.proxy_respect_env_proxy,
             # Queue-full events spill to disk here and replay on next proxy
             # start, instead of being dropped outright (A7).
@@ -130,55 +142,63 @@ class MeteredMonitor:
         with self._lock:
             return self._pricing_overrides
 
-    def start(self) -> None:
+    def _hydrate_initial_state(self) -> None:
+        loaded_prefs, loaded_overrides, loaded_events = load_initial_metered_cache(self.storage, self.clock())
+        with self._lock:
+            if not self._prefs_overridden:
+                self._prefs = loaded_prefs
+            if not self._overrides_overridden:
+                self._pricing_overrides = loaded_overrides
+            prefs = self._prefs
+            self._prior_bucket_cache.clear()
+            if self._pending_events:
+                self._events = deduplicate_events((*loaded_events, *self._pending_events))
+                self._pending_events.clear()
+            else:
+                self._events = loaded_events
+            self._has_rank_upgrade = False
+            self._known_event_ids, self._known_ranks = rebuild_known_event_maps(self._events, ())
+            self._mutation_gen += 1
+
+        bills_loaded, bals_loaded = load_account_bills_and_balances(self.storage, prefs.accounts)
+        with self._lock:
+            for acct in self._prefs.accounts:
+                if acct.account_id in self._hydrated_invalidated:
+                    continue
+                if acct.account_id in bills_loaded and acct.account_id not in self._bills:
+                    self._bills[acct.account_id] = bills_loaded[acct.account_id]
+                if acct.account_id in bals_loaded and acct.account_id not in self._balances:
+                    self._balances[acct.account_id] = bals_loaded[acct.account_id]
+                if acct.enabled:
+                    self._pending_accounts.add(acct.account_id)
+            prefs = self._prefs
+
+        self._sync_proxy(prefs)
+        self._rebuild_state(evaluate_alerts=False)
+
+    def start(self, *, async_hydrate: bool = False) -> None:
         with self._lock:
             if self._thread is not None and self._thread.is_alive():
                 return
             self._stop.clear()
             self._wake.clear()
-            self._prefs = self.storage.load_metered_preferences()
-            self._pricing_overrides = self.storage.load_pricing_overrides()
-            now_dt = self.clock()
-            try:
-                self.storage.prune_expired_metered_events(now_dt)
-            except (CacheError, OSError) as exc:
-                logger.warning("Could not prune expired metered events: %s", exc)
-            since = now_dt - timedelta(days=METERED_RETENTION_DAYS)
-            try:
-                self._events = deduplicate_events(self.storage.load_metered_events(since=since))
-            except CacheError as exc:
-                logger.warning("Could not read metered events cache: %s", exc.message)
-                self._events = ()
-            self._pending_events.clear()
-            self._has_rank_upgrade = False
-            self._known_event_ids = {e.event_id for e in self._events}
-            self._known_ranks = {e.event_id: event_rank(e) for e in self._events}
-            self._mutation_gen += 1
+            self._prefs_overridden = False
+            self._overrides_overridden = False
+            self._hydrated_invalidated.clear()
+            self._prefs_dirty = False
+            self._pending_hydrate = bool(async_hydrate)
+            if async_hydrate:
+                self._thread = threading.Thread(target=self._run, name="metered-monitor", daemon=True)
+                self._thread.start()
+                self._wake.set()
+                return
 
-            for acct in self._prefs.accounts:
-                try:
-                    bills, bal = self.storage.load_official_bills(acct.account_id)
-                except CacheError as exc:
-                    logger.warning("Could not read official bills cache for %s: %s", acct.account_id, exc.message)
-                    bills, bal = [], None
-                self._bills[acct.account_id] = bills
-                if bal is not None:
-                    self._balances[acct.account_id] = bal
-                if acct.enabled:
-                    self._pending_accounts.add(acct.account_id)
-
-            prefs = self._prefs
-
-        self._sync_proxy(prefs)
-
-        self._rebuild_state(evaluate_alerts=False)
+        self._hydrate_initial_state()
         with self._lock:
+            if self._stop.is_set():
+                return
             if self._thread is None or not self._thread.is_alive():
-                self._thread = threading.Thread(
-                    target=self._run,
-                    name="metered-monitor",
-                    daemon=True,
-                )
+                self._thread = threading.Thread(target=self._run, name="metered-monitor", daemon=True)
                 self._thread.start()
             self._wake.set()
         self._publish()
@@ -216,15 +236,24 @@ class MeteredMonitor:
         return self.LOG_POLL_IDLE_SECONDS
 
     def _decay_live_rate_if_needed(self) -> None:
+        now_mono = time.monotonic()
         with self._lock:
             if self._state.live_tokens_per_min <= 0 or self._dirty_reconcile:
+                return
+            if now_mono < self._next_decay_at:
                 return
             live_now, _ = compute_live_rate_and_decay_wait(
                 self._events, self.clock(), self.LIVE_RATE_DECAY_SECONDS
             )
             if live_now == self._state.live_tokens_per_min:
                 return
-        self._rebuild_state(evaluate_alerts=False)
+            self._revision += 1
+            self._state = replace(
+                self._state,
+                revision=self._revision,
+                live_tokens_per_min=live_now,
+            )
+            self._next_decay_at = now_mono + 1.0 if live_now > 0 else 0.0
         self._publish()
 
     def request_refresh(self, account_id: str | None = None) -> None:
@@ -259,59 +288,56 @@ class MeteredMonitor:
         *,
         pricing_overrides: tuple[ModelPriceRule, ...] | None = None,
         force_refresh: bool = False,
+        sync: bool = False,
     ) -> None:
+        save_prefs = getattr(self.storage, "save_metered_preferences", None)
+        if callable(save_prefs):
+            save_prefs(prefs)
         with self._lock:
             old_by_id = {a.account_id: a for a in self._prefs.accounts}
             old_ids = set(old_by_id)
             new_ids = {a.account_id for a in prefs.accounts}
             removed_ids = old_ids - new_ids
-            for removed in removed_ids:
-                for store in (
-                    self._balances, self._bills, self._bills_truncated,
-                    self._errors, self._consecutive_errors, self._last_sync,
-                    self._next_poll, self._spike_cooldowns,
-                ):
-                    store.pop(removed, None)
-                self._pending_accounts.discard(removed)
-                self._refreshing_accounts.discard(removed)
-                for key in [k for k in self._armed_alerts if k[0] == removed]:
-                    self._armed_alerts.pop(key, None)
             if removed_ids:
+                self._hydrated_invalidated.update(removed_ids)
+                prune_removed_accounts_from_stores(
+                    removed_ids,
+                    stores=(
+                        self._balances, self._bills, self._bills_truncated, self._errors,
+                        self._consecutive_errors, self._last_sync, self._next_poll, self._spike_cooldowns,
+                    ),
+                    pending_accounts=self._pending_accounts, refreshing_accounts=self._refreshing_accounts,
+                    armed_alerts=self._armed_alerts,
+                )
                 self._events = tuple(e for e in self._events if e.account_id not in removed_ids)
-                self._known_event_ids = {e.event_id for e in self._events}
-                self._known_ranks = {e.event_id: event_rank(e) for e in self._events}
+                self._pending_events = [e for e in self._pending_events if e.account_id not in removed_ids]
+                self._known_event_ids, self._known_ranks = rebuild_known_event_maps(
+                    self._events, self._pending_events,
+                )
 
+            self._prior_bucket_cache.clear()
             self._prefs = prefs
+            self._prefs_overridden = True
             self._mutation_gen += 1
             if pricing_overrides is not None:
                 self._pricing_overrides = pricing_overrides
-            for acct in prefs.accounts:
-                prev_acct = old_by_id.get(acct.account_id)
-                config_changed = prev_acct is not None and (
-                    prev_acct.provider != acct.provider
-                    or prev_acct.base_url != acct.base_url
-                    or prev_acct.region != acct.region
-                    or prev_acct.reuse_plan_credentials != acct.reuse_plan_credentials
-                    or prev_acct.enabled != acct.enabled
-                )
-                if config_changed:
-                    # A changed provider/base_url/region keeps the same account_id
-                    # but serves different data; drop the in-memory caches so the
-                    # forced re-poll below cannot merge stale bills/balance into
-                    # the new provider's results. Disk caches are overwritten by
-                    # the next successful save_official_bills.
-                    self._bills.pop(acct.account_id, None)
-                    self._bills_truncated.pop(acct.account_id, None)
-                    self._balances.pop(acct.account_id, None)
-                    self._consecutive_errors.pop(acct.account_id, None)
-                    self._last_sync.pop(acct.account_id, None)
-                if acct.enabled and (
-                    acct.account_id not in self._last_sync
-                    or config_changed
-                    or force_refresh
-                ):
-                    self._pending_accounts.add(acct.account_id)
-                    self._next_poll.pop(acct.account_id, None)
+                self._overrides_overridden = True
+            changed_ids = mark_changed_accounts_pending(
+                prefs.accounts, old_by_id, last_sync=self._last_sync,
+                pending_accounts=self._pending_accounts, next_poll=self._next_poll,
+                force_refresh=force_refresh,
+                bills=self._bills, bills_truncated=self._bills_truncated,
+                balances=self._balances, consecutive_errors=self._consecutive_errors,
+            )
+            if changed_ids:
+                self._hydrated_invalidated.update(changed_ids)
+
+            thread_alive = self._thread is not None and self._thread.is_alive()
+            if thread_alive and not sync:
+                self._prefs_dirty = True
+                self._wake.set()
+                return
+            self._prefs_dirty = False
 
         self._sync_proxy(prefs)
 
@@ -321,21 +347,14 @@ class MeteredMonitor:
         self._publish()
 
     def test_account(
-        self,
-        config: MeteredAccountConfig,
-        *,
-        api_key: str | None = None,
-        credentials: Credentials | None = None,
+        self, config: MeteredAccountConfig, *, api_key: str | None = None, credentials: Credentials | None = None,
     ) -> str:
-        resolved_key, resolved_creds = self._resolve_secrets(
-            config, override_key=api_key, override_creds=credentials
-        )
-        client = self.client_factory(
-            config,
-            api_key=resolved_key,
-            credentials=resolved_creds,
-            clock=self.clock,
-        )
+        resolved_key, resolved_creds = self._resolve_secrets(config, override_key=api_key, override_creds=credentials)
+        factory_kwargs: dict[str, Any] = {"api_key": resolved_key, "credentials": resolved_creds, "clock": self.clock}
+        if client_accepts_respect_env_proxy(self.client_factory):
+            with self._lock:
+                factory_kwargs["respect_env_proxy"] = self._prefs.proxy_respect_env_proxy
+        client = self.client_factory(config, **factory_kwargs)
         try:
             return client.test_connection()
         finally:
@@ -359,16 +378,24 @@ class MeteredMonitor:
 
     def get_proxy_token(self) -> str | None:
         with self._proxy_sync_lock:
-            if not self._proxy_token:
-                self._proxy_token = get_or_create_proxy_token(self.storage)
-            return self._proxy_token
+            with self._lock:
+                tok = self._proxy_token
+            if not tok:
+                tok = get_or_create_proxy_token(self.storage)
+                with self._lock:
+                    self._proxy_token = tok
+            return tok
 
     def _sync_proxy(self, _prefs: MeteredPreferences | None = None) -> None:
         with self._proxy_sync_lock:
             with self._lock:
                 prefs = self._prefs
             secrets_map, needs_proxy_token = collect_proxy_secrets(self.storage, prefs)
-            proxy_token = self.get_proxy_token() if (prefs.proxy.enabled and needs_proxy_token) else None
+            cached_token = self.get_proxy_token() if prefs.proxy.enabled else None
+            if not prefs.proxy.enabled:
+                with self._lock:
+                    self._proxy_token = None
+            proxy_token = cached_token if (prefs.proxy.enabled and needs_proxy_token) else None
             self._proxy.set_proxy_token(proxy_token)
             self._proxy.set_respect_env_proxy(prefs.proxy_respect_env_proxy)
             self._proxy.update_routes(prefs.accounts, secrets_map)
@@ -416,6 +443,17 @@ class MeteredMonitor:
 
     def _run(self) -> None:
         try:
+            with self._lock:
+                need_hydrate = self._pending_hydrate
+                self._pending_hydrate = False
+            if need_hydrate and not self._stop.is_set():
+                try:
+                    self._hydrate_initial_state()
+                    if not self._stop.is_set():
+                        self._publish()
+                except Exception:
+                    logger.exception("Metered monitor async hydration failed")
+
             while not self._stop.is_set():
                 timeout = self._next_wait_timeout()
                 self._wake.wait(timeout)
@@ -424,6 +462,15 @@ class MeteredMonitor:
                     return
 
                 try:
+                    with self._lock:
+                        prefs_dirty = self._prefs_dirty
+                        if prefs_dirty:
+                            self._prefs_dirty = False
+                            prefs_snap = self._prefs
+                    if prefs_dirty:
+                        self._sync_proxy(prefs_snap)
+                        self._rebuild_state(evaluate_alerts=False)
+                        self._publish()
                     self._poll_due_accounts()
                     self._poll_local_logs()
                     self._flush_dirty_reconcile()
@@ -474,44 +521,45 @@ class MeteredMonitor:
             "armed_alerts": dict(self._armed_alerts), "spike_cooldowns": dict(self._spike_cooldowns),
             "proxy_running": self._proxy.is_running, "proxy_port": self._proxy.port,
             "proxy_error": self._proxy_error,
-            "is_refreshing": bool(self._pending_accounts or self._refreshing_accounts),
-            "next_rev": self._revision + 1,
+            "proxy_token": self._proxy_token if self._prefs.proxy.enabled else None,
+            "prior_bucket_cache": dict(self._prior_bucket_cache),
+            "is_refreshing": bool(self._pending_accounts or self._refreshing_accounts), "next_rev": self._revision + 1,
         }
 
     def _apply_rebuilt_state_locked(
-        self,
-        deduped: tuple[MeteredLedgerEvent, ...],
-        new_state: MeteredViewState,
-        next_armed: dict[tuple[str, str], str],
-        next_cd: dict[str, datetime],
-        next_rev: int,
-        dropped: tuple[MeteredLedgerEvent, ...],
+        self, deduped: tuple[MeteredLedgerEvent, ...], new_state: MeteredViewState,
+        next_armed: dict[tuple[str, str], str], next_cd: dict[str, datetime],
+        next_rev: int, dropped: tuple[MeteredLedgerEvent, ...],
+        next_prior_cache: dict[str, tuple[tuple[Any, ...], tuple[DailyCostBucket, ...]]],
     ) -> None:
-        self._events = deduped
+        self._events, self._has_rank_upgrade = deduped, False
         self._pending_events.clear()
-        self._has_rank_upgrade = False
         for ev in dropped:
             self._known_event_ids.discard(ev.event_id)
             self._known_ranks.pop(ev.event_id, None)
-        self._revision = next_rev
-        self._state = new_state
-        self._armed_alerts = next_armed
-        self._spike_cooldowns = next_cd
+        self._revision, self._state = next_rev, new_state
+        self._armed_alerts, self._spike_cooldowns, self._prior_bucket_cache = next_armed, next_cd, next_prior_cache
 
     def _run_rebuild(self, snap: dict[str, Any], *, evaluate_alerts: bool):
-        deduped, new_state, alerts, next_armed, next_cd, dropped = run_incremental_rebuild(now_dt=self.clock(), snap=snap, evaluate_alerts=evaluate_alerts)
-        self._rebuild_tls.dropped = dropped
+        deduped, new_state, alerts, next_armed, next_cd, dropped, next_prior_cache = run_incremental_rebuild(
+            now_dt=self.clock(), snap=snap, evaluate_alerts=evaluate_alerts,
+            prior_bucket_cache=snap.get("prior_bucket_cache"),
+        )
+        self._rebuild_tls.dropped, self._rebuild_tls.next_prior_cache = dropped, next_prior_cache
         return deduped, new_state, alerts, next_armed, next_cd
 
     def _rebuild_state(self, *, evaluate_alerts: bool) -> list[MeteredAlertEvent]:
         for _attempt in range(4):
             with self._lock:
                 snap = self._snapshot_rebuild_inputs_locked()
-            self._rebuild_tls.dropped = ()
+            self._rebuild_tls.dropped, self._rebuild_tls.next_prior_cache = (), {}
             deduped, new_state, alerts, next_armed, next_cd = self._run_rebuild(snap, evaluate_alerts=evaluate_alerts)
             with self._lock:
                 if self._mutation_gen == snap["gen"]:
-                    self._apply_rebuilt_state_locked(deduped, new_state, next_armed, next_cd, snap["next_rev"], getattr(self._rebuild_tls, "dropped", ()))
+                    self._apply_rebuilt_state_locked(
+                        deduped, new_state, next_armed, next_cd, snap["next_rev"],
+                        getattr(self._rebuild_tls, "dropped", ()), getattr(self._rebuild_tls, "next_prior_cache", {}),
+                    )
                     return alerts
         with self._lock:
             self._dirty_reconcile = True

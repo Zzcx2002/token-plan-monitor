@@ -40,7 +40,12 @@ class ScrollableBody(tk.Frame):
         self.canvas.bind("<Configure>", self._resize)
         self.content.bind("<Configure>", self._content_changed)
         self._wrap_pending = None
+        self._bind_pending: str | None = None
         self._wrapping = False
+        self._last_wrap_width = 0
+        self._last_wrap_child_count = -1
+        self._wrap_dirty = True
+        self._last_content_height = 0
         self._wheel_accum = 0.0
         self._tree_wheel_accum: dict[int, float] = {}
         self._bound: weakref.WeakSet[tk.Misc] = weakref.WeakSet()
@@ -53,12 +58,14 @@ class ScrollableBody(tk.Frame):
 
     def _cancel_wrap(self, event: tk.Event) -> None:
         if event.widget == self:
-            if self._wrap_pending is not None:
-                try:
-                    self.after_cancel(self._wrap_pending)
-                except tk.TclError:
-                    pass
-                self._wrap_pending = None
+            for attr in ("_wrap_pending", "_bind_pending"):
+                token = getattr(self, attr, None)
+                if token is not None:
+                    try:
+                        self.after_cancel(token)
+                    except tk.TclError:
+                        pass
+                    setattr(self, attr, None)
             self._tree_wheel_accum.clear()
 
     def set_theme(self, colors: Mapping[str, str]) -> None:
@@ -73,7 +80,13 @@ class ScrollableBody(tk.Frame):
             except tk.TclError:
                 pass
             self._wrap_pending = None
-        self._apply_wrap()
+        if self._bind_pending is not None:
+            try:
+                self.after_cancel(self._bind_pending)
+            except tk.TclError:
+                pass
+            self._bind_pending = None
+        self._apply_wrap(force=True)
         self._bind_children()
 
     def _wrap_labels(self, event: tk.Event) -> None:
@@ -86,9 +99,21 @@ class ScrollableBody(tk.Frame):
                 pass
         self._wrap_pending = self.after(16, self._apply_wrap)
 
-    def _apply_wrap(self) -> None:
+    def _apply_wrap(self, *, force: bool = False) -> None:
         self._wrap_pending = None
         if self._wrapping or not self.winfo_exists():
+            return
+        cur_w = self.content.winfo_width()
+        if cur_w <= 1:
+            cur_w = self.canvas.winfo_width()
+        cur_count = len(self.content.winfo_children())
+        if (
+            not force
+            and not getattr(self, "_wrap_dirty", False)
+            and cur_w > 1
+            and abs(cur_w - self._last_wrap_width) <= 2
+            and cur_count == self._last_wrap_child_count
+        ):
             return
         self._wrapping = True
         try:
@@ -98,6 +123,11 @@ class ScrollableBody(tk.Frame):
                 return
             if not self.winfo_exists():
                 return
+            measured_w = self.content.winfo_width()
+            if measured_w <= 1:
+                measured_w = self.canvas.winfo_width()
+            self._last_wrap_width = measured_w
+            self._last_wrap_child_count = len(self.content.winfo_children())
             scale = dpi_scale(self)
 
             def _hpad(widget: tk.Misc, manager: str) -> int:
@@ -113,9 +143,10 @@ class ScrollableBody(tk.Frame):
                     return 0
 
             changed = False
+            skipped_narrow = False
 
             def visit(parent: tk.Misc) -> None:
-                nonlocal changed
+                nonlocal changed, skipped_narrow
                 for child in parent.winfo_children():
                     if not child.winfo_manager():
                         continue
@@ -126,13 +157,21 @@ class ScrollableBody(tk.Frame):
                     ):
                         master_w = child.master.winfo_width()
                         if master_w < 100:
+                            skipped_narrow = True
                             continue
                         inset = 64 if child.master == self.content else 24
                         available = max(40, master_w - round(inset * scale))
                         grid_info = child.grid_info()
                         allocated = child.winfo_width()
                         sticky = str(grid_info.get("sticky", ""))
-                        if allocated > 1 and "e" in sticky and "w" in sticky:
+                        cur_wrap = int(float(child.cget("wraplength") or 0))
+                        if (
+                            child.winfo_manager() == "grid"
+                            and "e" in sticky
+                            and "w" in sticky
+                            and allocated > 1
+                            and (allocated < cur_wrap or allocated > child.winfo_reqwidth() + 2)
+                        ):
                             available = min(available, allocated)
                         else:
                             managed = [w for w in child.master.winfo_children() if w.winfo_manager()]
@@ -171,6 +210,7 @@ class ScrollableBody(tk.Frame):
                     visit(child)
 
             visit(self.content)
+            self._wrap_dirty = skipped_narrow
             if changed and self.winfo_exists():
                 try:
                     self.update_idletasks()
@@ -219,9 +259,13 @@ class ScrollableBody(tk.Frame):
         self._bound.discard(widget)
         self._bound_leaves.discard(widget)
         self._tree_wheel_accum.pop(id(widget), None)
+        self._wrap_dirty = True
 
     def _bind_children(self) -> None:
+        added_new = False
+
         def visit(widget: tk.Misc) -> None:
+            nonlocal added_new
             if widget in self._bound_leaves:
                 return
             if (
@@ -239,6 +283,7 @@ class ScrollableBody(tk.Frame):
                     widget.bind("<FocusIn>", self._reveal_focus, add=True)
                     widget.bind("<Destroy>", lambda _e, w=widget: self._on_child_destroy(w), add=True)
                 self._bound.add(widget)
+                added_new = True
             children = widget.winfo_children()
             if not children and not isinstance(widget, (tk.Frame, ttk.Frame, ttk.LabelFrame, tk.Canvas)):
                 self._bound_leaves.add(widget)
@@ -246,11 +291,30 @@ class ScrollableBody(tk.Frame):
             for child in children:
                 visit(child)
         visit(self)
+        if added_new:
+            self._wrap_dirty = True
+
+    def _schedule_bind_children(self) -> None:
+        if self._bind_pending is not None or not self.winfo_exists():
+            return
+        try:
+            self._bind_pending = self.after_idle(self._run_bind_children)
+        except tk.TclError:
+            self._bind_pending = None
+
+    def _run_bind_children(self) -> None:
+        self._bind_pending = None
+        if self.winfo_exists():
+            self._bind_children()
 
     def _content_changed(self, event: tk.Event) -> None:
+        cur_h = getattr(event, "height", 0)
+        if not self._wrapping and cur_h != getattr(self, "_last_content_height", 0):
+            self._last_content_height = cur_h
+            self._wrap_dirty = True
         self.canvas.configure(scrollregion=self.canvas.bbox("all"))
         self._update_scrollbar()
-        self._bind_children()
+        self._schedule_bind_children()
 
     def _reveal_focus(self, event: tk.Event) -> None:
         content_h = self.content.winfo_height()

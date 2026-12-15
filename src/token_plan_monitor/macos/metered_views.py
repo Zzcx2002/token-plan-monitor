@@ -18,6 +18,7 @@ from ..metered.chart import MeteredChartGeometry
 from ..metered.models import ModelCostSummary
 from . import motion as M
 from . import theme as T
+from .chart import parse_sort_key
 
 _TOKEN_LAYER_ROLES = {
     "input": "cost_official",
@@ -528,11 +529,7 @@ class MeteredTableDataSource(F.NSObject):
     def numberOfRowsInTableView_(self, table):
         return len(self.rows)
 
-    def tableView_objectValueForTableColumn_row_(self, table, column, row):
-        if row < 0 or row >= len(self.rows):
-            return ""
-        item = self.rows[row]
-        ident = str(column.identifier())
+    def _cell_value(self, item, ident: str) -> str:
         if ident == "bucket":
             return item.bucket_label
         if ident == "source":
@@ -542,6 +539,26 @@ class MeteredTableDataSource(F.NSObject):
         if ident == "tokens":
             return item.tokens_text
         return item.cache_text
+
+    def tableView_objectValueForTableColumn_row_(self, table, column, row):
+        if row < 0 or row >= len(self.rows):
+            return ""
+        item = self.rows[row]
+        ident = str(column.identifier())
+        return self._cell_value(item, ident)
+
+    def tableView_sortDescriptorsDidChange_(self, table, old_descriptors):
+        descs = list(table.sortDescriptors() or ())
+        if not descs:
+            return
+        desc = descs[0]
+        key = str(desc.key())
+        ascending = bool(desc.ascending())
+        self.rows.sort(
+            key=lambda item: parse_sort_key(self._cell_value(item, key)),
+            reverse=not ascending,
+        )
+        table.reloadData()
 
 
 class CopyPillButton(A.NSButton):
@@ -564,7 +581,7 @@ class CopyPillButton(A.NSButton):
         super().viewWillMoveToWindow_(new_window)
 
     @python_method
-    def configure(self, title: str, copy_text: str) -> None:
+    def configure(self, title: str, copy_text) -> None:
         self._default_title = title
         self._copy_text = copy_text
         self.setTitle_(title)
@@ -572,11 +589,12 @@ class CopyPillButton(A.NSButton):
         self.setAction_("copyPressed:")
 
     def copyPressed_(self, sender):
-        if not self._copy_text:
+        text = self._copy_text() if callable(self._copy_text) else self._copy_text
+        if not text:
             return
         pb = A.NSPasteboard.generalPasteboard()
         pb.clearContents()
-        pb.setString_forType_(self._copy_text, A.NSPasteboardTypeString)
+        pb.setString_forType_(text, A.NSPasteboardTypeString)
         self.setTitle_("已复制 ✓")
         M.animate_scale_release(self.layer(), from_scale=0.97)
         if self._timer is not None:

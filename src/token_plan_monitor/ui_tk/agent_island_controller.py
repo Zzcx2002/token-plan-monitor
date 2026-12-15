@@ -191,6 +191,9 @@ def on_release(island: Any, event: tk.Event) -> None:
     if island._expanded:
         action = island._hit_action(event.x, event.y)
         island._cancel_hover_timers()
+        if action is None and not island._pinned:
+            island._pinned = True
+            return
         island._pinned = False
         island._set_expanded(False)
         if action == "details":

@@ -5,7 +5,7 @@ import json
 import re
 from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, TypeVar
 
@@ -55,6 +55,25 @@ class _LogTailState:
     subagent_id: str | None = None
     subagent_type: str = ""
     started_at: datetime | None = None
+    has_turn_boundary: bool = False
+
+
+def merge_incremental_tail_state(
+    c_state: _LogTailState | None,
+    new_state: _LogTailState | None,
+) -> _LogTailState | None:
+    """Preserve turn start timestamp across mid-turn incremental chunks without a boundary."""
+    if new_state is None:
+        return c_state
+    if (
+        c_state is not None
+        and c_state.kind != "completed"
+        and new_state.kind != "completed"
+        and not new_state.has_turn_boundary
+        and c_state.started_at is not None
+    ):
+        return replace(new_state, started_at=c_state.started_at)
+    return new_state
 
 
 def _extract_record_timestamp(obj: dict[str, Any]) -> datetime | None:
@@ -70,6 +89,31 @@ def _extract_record_timestamp(obj: dict[str, Any]) -> datetime | None:
     return None
 
 
+def _find_turn_started_with_boundary(
+    records: list[dict[str, Any]],
+    *,
+    is_boundary: Callable[[dict[str, Any]], bool],
+    is_turn_start: Callable[[dict[str, Any]], bool] | None = None,
+    is_ignored: Callable[[dict[str, Any]], bool] | None = None,
+) -> tuple[datetime | None, bool]:
+    """Walk backwards through recent records to locate turn start and whether a boundary was seen."""
+    earliest: datetime | None = None
+    has_boundary = False
+    for obj in reversed(records):
+        if is_ignored is not None and is_ignored(obj):
+            continue
+        if is_boundary(obj):
+            has_boundary = True
+            break
+        ts = _extract_record_timestamp(obj)
+        if ts is not None and (earliest is None or ts < earliest):
+            earliest = ts
+        if is_turn_start is not None and is_turn_start(obj):
+            has_boundary = True
+            break
+    return earliest, has_boundary
+
+
 def _find_turn_started_at(
     records: list[dict[str, Any]],
     *,
@@ -78,17 +122,12 @@ def _find_turn_started_at(
     is_ignored: Callable[[dict[str, Any]], bool] | None = None,
 ) -> datetime | None:
     """Walk backwards through recent records to locate the earliest timestamp of the current turn."""
-    earliest: datetime | None = None
-    for obj in reversed(records):
-        if is_ignored is not None and is_ignored(obj):
-            continue
-        if is_boundary(obj):
-            break
-        ts = _extract_record_timestamp(obj)
-        if ts is not None and (earliest is None or ts < earliest):
-            earliest = ts
-        if is_turn_start is not None and is_turn_start(obj):
-            break
+    earliest, _ = _find_turn_started_with_boundary(
+        records,
+        is_boundary=is_boundary,
+        is_turn_start=is_turn_start,
+        is_ignored=is_ignored,
+    )
     return earliest
 
 
@@ -160,8 +199,8 @@ def _is_claude_turn_start(obj: dict[str, Any]) -> bool:
 def classify_claude_tail(records: list[dict[str, Any]]) -> _LogTailState | None:
     is_sidechain, parent_sid, sub_id = extract_claude_tail_lineage(records)
 
-    def _turn_started_at() -> datetime | None:
-        return _find_turn_started_at(
+    def _turn_start_info() -> tuple[datetime | None, bool]:
+        return _find_turn_started_with_boundary(
             records,
             is_boundary=_is_claude_completed_record,
             is_turn_start=_is_claude_turn_start,
@@ -178,15 +217,17 @@ def classify_claude_tail(records: list[dict[str, Any]]) -> _LogTailState | None:
                 return _LogTailState(
                     kind="completed", detail="回合已完成",
                     is_subagent=is_sidechain, parent_session_id=parent_sid, subagent_id=sub_id,
+                    has_turn_boundary=True,
                 )
             continue
         if rec_type == "assistant":
             message = obj.get("message")
             if not isinstance(message, dict):
+                started_at, has_boundary = _turn_start_info()
                 return _LogTailState(
                     kind="thinking", detail="思考中",
                     is_subagent=is_sidechain, parent_session_id=parent_sid, subagent_id=sub_id,
-                    started_at=_turn_started_at(),
+                    started_at=started_at, has_turn_boundary=has_boundary,
                 )
             stop_reason = message.get("stop_reason")
             content = message.get("content")
@@ -200,26 +241,30 @@ def classify_claude_tail(records: list[dict[str, Any]]) -> _LogTailState | None:
                         break
             if has_tool_use:
                 detail = f"执行 {tool_name}" if tool_name else "执行工具"
+                started_at, has_boundary = _turn_start_info()
                 return _LogTailState(
                     kind="tool", detail=detail,
                     is_subagent=is_sidechain, parent_session_id=parent_sid, subagent_id=sub_id,
-                    started_at=_turn_started_at(),
+                    started_at=started_at, has_turn_boundary=has_boundary,
                 )
             if stop_reason in ("end_turn", "stop_sequence"):
                 return _LogTailState(
                     kind="completed", detail="回合已完成",
                     is_subagent=is_sidechain, parent_session_id=parent_sid, subagent_id=sub_id,
+                    has_turn_boundary=True,
                 )
+            started_at, has_boundary = _turn_start_info()
             return _LogTailState(
                 kind="thinking", detail="思考中",
                 is_subagent=is_sidechain, parent_session_id=parent_sid, subagent_id=sub_id,
-                started_at=_turn_started_at(),
+                started_at=started_at, has_turn_boundary=has_boundary,
             )
         if rec_type in _CLAUDE_ACTIVE_TYPES:
+            started_at, has_boundary = _turn_start_info()
             return _LogTailState(
                 kind="thinking", detail="思考中",
                 is_subagent=is_sidechain, parent_session_id=parent_sid, subagent_id=sub_id,
-                started_at=_turn_started_at(),
+                started_at=started_at, has_turn_boundary=has_boundary,
             )
     return None
 
@@ -243,8 +288,8 @@ def _is_codex_ignored_record(obj: dict[str, Any]) -> bool:
 
 
 def classify_codex_tail(records: list[dict[str, Any]]) -> _LogTailState | None:
-    def _turn_started_at() -> datetime | None:
-        return _find_turn_started_at(
+    def _turn_start_info() -> tuple[datetime | None, bool]:
+        return _find_turn_started_with_boundary(
             records,
             is_boundary=_is_codex_completed_record,
             is_turn_start=_is_codex_turn_start,
@@ -259,20 +304,32 @@ def classify_codex_tail(records: list[dict[str, Any]]) -> _LogTailState | None:
         ptype = str(payload.get("type") or "").strip() if isinstance(payload, dict) else ""
         if rec_type == "event_msg":
             if ptype in _CODEX_COMPLETED_PAYLOADS:
-                return _LogTailState(kind="completed", detail="回合已完成")
+                return _LogTailState(kind="completed", detail="回合已完成", has_turn_boundary=True)
             if ptype in _CODEX_THINKING_EVENT_PAYLOADS:
-                return _LogTailState(kind="thinking", detail="思考中", started_at=_turn_started_at())
+                started_at, has_boundary = _turn_start_info()
+                return _LogTailState(
+                    kind="thinking", detail="思考中", started_at=started_at, has_turn_boundary=has_boundary,
+                )
         elif rec_type == "response_item":
             if ptype in _CODEX_TOOL_PAYLOADS:
                 raw_name = payload.get("name", "") if isinstance(payload, dict) else ""
                 tool_name = sanitize_detail(raw_name, max_length=28)
                 detail = f"执行 {tool_name}" if tool_name else "执行工具"
-                return _LogTailState(kind="tool", detail=detail, started_at=_turn_started_at())
+                started_at, has_boundary = _turn_start_info()
+                return _LogTailState(
+                    kind="tool", detail=detail, started_at=started_at, has_turn_boundary=has_boundary,
+                )
             if ptype in _CODEX_THINKING_RESPONSE_PAYLOADS:
-                return _LogTailState(kind="thinking", detail="思考中", started_at=_turn_started_at())
+                started_at, has_boundary = _turn_start_info()
+                return _LogTailState(
+                    kind="thinking", detail="思考中", started_at=started_at, has_turn_boundary=has_boundary,
+                )
             if ptype == "message":
                 if isinstance(payload, dict) and payload.get("role") == "assistant":
-                    return _LogTailState(kind="message", detail="回复中", started_at=_turn_started_at())
+                    started_at, has_boundary = _turn_start_info()
+                    return _LogTailState(
+                        kind="message", detail="回复中", started_at=started_at, has_turn_boundary=has_boundary,
+                    )
                 continue
     return None
 
@@ -297,22 +354,28 @@ def classify_antigravity_tail(records: list[dict[str, Any]]) -> _LogTailState | 
             has_tools = bool(obj.get("tool_calls") or obj.get("toolCalls"))
             status = str(obj.get("status") or "").strip().upper()
             if not has_tools and status == "DONE":
-                return _LogTailState(kind="completed", detail="回合已完成")
-            started_at = _find_turn_started_at(
+                return _LogTailState(kind="completed", detail="回合已完成", has_turn_boundary=True)
+            started_at, has_boundary = _find_turn_started_with_boundary(
                 records,
                 is_boundary=_is_antigravity_completed_record,
                 is_turn_start=_is_antigravity_turn_start,
             )
             if has_tools:
-                return _LogTailState(kind="tool", detail="执行工具", started_at=started_at)
-            return _LogTailState(kind="thinking", detail="思考中", started_at=started_at)
+                return _LogTailState(
+                    kind="tool", detail="执行工具", started_at=started_at, has_turn_boundary=has_boundary,
+                )
+            return _LogTailState(
+                kind="thinking", detail="思考中", started_at=started_at, has_turn_boundary=has_boundary,
+            )
         if rec_type in ("GENERIC", "USER_INPUT"):
-            started_at = _find_turn_started_at(
+            started_at, has_boundary = _find_turn_started_with_boundary(
                 records,
                 is_boundary=_is_antigravity_completed_record,
                 is_turn_start=_is_antigravity_turn_start,
             )
-            return _LogTailState(kind="thinking", detail="思考中", started_at=started_at)
+            return _LogTailState(
+                kind="thinking", detail="思考中", started_at=started_at, has_turn_boundary=has_boundary,
+            )
     return None
 
 

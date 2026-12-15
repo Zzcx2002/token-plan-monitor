@@ -11,6 +11,7 @@ from ..core.appearance import RING_DETAIL_FONTS, RING_DETAIL_MAX_HEIGHT, THEME_M
 from ..core.models import QueryError
 from ..core.plan_presentation import plan_display_title, resolved_plan_status
 from ..core.presentation import display_remaining, format_datetime
+from ..metered.presentation import metered_details_view_model
 from . import theme as T
 from .controller_base import UiController
 from .details_metered import render_metered_details_document
@@ -46,18 +47,23 @@ _THEME_SYMBOLS = {
 
 
 class _DetailsThemeTarget(F.NSObject):
-    """Objective-C action target for the Details header quick theme toggle."""
+    """Objective-C action target for the Details header theme popup menu."""
 
-    def initWithCallback_(self, callback):
+    def initWithController_(self, ctrl):
         self = self.init()
         if self is None:
             return None
-        self._callback = callback
+        self._ctrl = ctrl
         return self
 
     def toggleTheme_(self, sender):
-        if self._callback is not None:
-            self._callback()
+        if self._ctrl is not None:
+            self._ctrl.show_theme_menu(sender)
+
+    def selectTheme_(self, sender):
+        if self._ctrl is not None and hasattr(sender, "representedObject"):
+            mode = str(sender.representedObject())
+            self._ctrl.set_appearance_theme(mode)
 
 
 class DetailsWindowController(UiController):
@@ -105,9 +111,7 @@ class DetailsWindowController(UiController):
         )
         self._ui.details_mode_pill.setHidden_(True)
         self._ui.details_header.addSubview_(self._ui.details_mode_pill)
-        self._ui._details_theme_target = _DetailsThemeTarget.alloc().initWithCallback_(
-            self.cycle_appearance_theme,
-        )
+        self._ui._details_theme_target = _DetailsThemeTarget.alloc().initWithController_(self)
         self._ui.details_theme_button = A.NSButton.alloc().initWithFrame_(rect(176, 12, 26, 22))
         self._ui.details_theme_button.setBezelStyle_(A.NSBezelStyleRounded)
         self._ui.details_theme_button.setTarget_(self._ui._details_theme_target)
@@ -203,21 +207,46 @@ class DetailsWindowController(UiController):
             btn.setFont_(T.sized_font(11, "medium"))
         btn.setToolTip_(f"切换外观：浅色、深色或跟随系统（当前：{label_text}）")
 
+    def show_theme_menu(self, sender=None):
+        ui = getattr(self, "_ui", self)
+        current = getattr(ui, "theme_mode", "system")
+        menu = A.NSMenu.alloc().initWithTitle_("外观")
+        menu.setAutoenablesItems_(False)
+        for mode, title in (("system", "跟随系统"), ("light", "浅色"), ("dark", "深色")):
+            item = menu.addItemWithTitle_action_keyEquivalent_(title, "selectTheme:", "")
+            item.setTarget_(getattr(ui, "_details_theme_target", None))
+            item.setRepresentedObject_(mode)
+            item.setState_(A.NSControlStateValueOn if current == mode else A.NSControlStateValueOff)
+        anchor = sender or getattr(ui, "details_theme_button", None)
+        if anchor is not None and hasattr(menu, "popUpMenuPositioningItem_atLocation_inView_"):
+            menu.popUpMenuPositioningItem_atLocation_inView_(
+                None, F.NSMakePoint(0.0, anchor.bounds().size.height + 4.0), anchor,
+            )
+        elif anchor is not None:
+            event = A.NSApplication.sharedApplication().currentEvent()
+            A.NSMenu.popUpContextMenu_withEvent_forView_(menu, event, anchor)
+
+    def set_appearance_theme(self, mode: str):
+        ui = getattr(self, "_ui", self)
+        if mode not in THEME_MODES:
+            return
+        try:
+            appearance = replace(ui.storage.load_appearance(), theme=mode)
+            ui.storage.save_appearance(appearance)
+        except QueryError:
+            pass
+        ui._saved_theme_mode = mode
+        ui.apply_appearance_theme(mode)
+        self._sync_details_theme_button()
+        segs = getattr(ui, "theme_segments", None)
+        if segs is not None and mode in THEME_MODES:
+            segs.setSelectedSegment_(THEME_MODES.index(mode))
+
     def cycle_appearance_theme(self):
         ui = getattr(self, "_ui", self)
         current = getattr(ui, "theme_mode", "system")
         next_mode = THEME_MODES[(THEME_MODES.index(current) + 1) % len(THEME_MODES)] if current in THEME_MODES else "light"
-        try:
-            appearance = replace(ui.storage.load_appearance(), theme=next_mode)
-            ui.storage.save_appearance(appearance)
-        except QueryError:
-            pass
-        ui._saved_theme_mode = next_mode
-        ui.apply_appearance_theme(next_mode)
-        self._sync_details_theme_button()
-        segs = getattr(ui, "theme_segments", None)
-        if segs is not None and next_mode in THEME_MODES:
-            segs.setSelectedSegment_(THEME_MODES.index(next_mode))
+        self.set_appearance_theme(next_mode)
 
     def render_details(self, *, visible=None):
         if not hasattr(self._ui, "details_root"):
@@ -352,7 +381,7 @@ class DetailsWindowController(UiController):
                     (
                         s.session_key, s.agent_id, s.label, s.phase, s.is_subagent,
                         s.parent_session_id, s.subagent_id, s.subagent_type,
-                        s.source, s.detail, s.started_at,
+                        s.source, s.started_at,
                     )
                     for s in snap.sessions
                 ),
@@ -360,6 +389,17 @@ class DetailsWindowController(UiController):
             )
         else:
             agent_sig = None
+        m_vm = metered_details_view_model(self._ui.metered_state) if view_mode == "metered" else None
+        m_sig = (
+            (
+                m_vm,
+                bool(getattr(self._ui.metered_state, "proxy_running", False)),
+                getattr(self._ui.metered_state, "proxy_port", None),
+                bool(getattr(self._ui.metered_state, "proxy_token", None)),
+            )
+            if view_mode == "metered"
+            else None
+        )
         sig = (
             is_visible,
             view_mode,
@@ -368,7 +408,7 @@ class DetailsWindowController(UiController):
             clip_w,
             self._ui.provider_spec.id,
             reason if (len(reason) > 60 or "\n" in reason) else "",
-            getattr(self._ui, "metered_state", None) if view_mode == "metered" else None,
+            m_sig,
             tuple(sorted(getattr(self._ui, "metered_expanded_accounts", ()))),
             tuple(sorted(collapsed)),
             (
@@ -379,7 +419,9 @@ class DetailsWindowController(UiController):
                     (
                         it.target_id, getattr(it, "display_name", it.account_label), it.provider, it.region,
                         it.status, it.error, it.snapshot_from_cache,
+                        it.snapshot.queried_at if it.snapshot else None,
                         it.snapshot.windows if it.snapshot else (),
+                        it.trends,
                     )
                     for it in multi.items
                 ),
@@ -387,12 +429,19 @@ class DetailsWindowController(UiController):
             (
                 self._ui.state.status,
                 self._ui.state.is_refreshing,
+                self._ui.state.error,
+                self._ui.state.snapshot_from_cache,
+                self._ui.state.snapshot.queried_at if self._ui.state.snapshot else None,
                 self._ui.state.alert_threshold_percent,
-                tuple((r.kind, r.value, r.tone, r.risk, r.window) for r in self._ui.display.readings),
+                self._ui.display.updated,
+                tuple(
+                    (r.kind, r.value, r.tone, r.risk, r.window, r.reset, r.forecast, r.trend, r.headroom)
+                    for r in self._ui.display.readings
+                ),
             ),
             agent_sig,
         )
-        if (focus is None and not animate_rings
+        if (focus is None
                 and self._ui.details_scroll.documentView() is not None
                 and getattr(self._ui, "_details_doc_sig", None) == sig):
             return
@@ -405,7 +454,10 @@ class DetailsWindowController(UiController):
         new_rings = {}
         y = 10
         if getattr(self._ui, "view_mode", "plan") == "metered":
-            y = render_metered_details_document(self._ui, content, y, content_width, width, visible=is_visible)
+            y = render_metered_details_document(
+                self._ui, content, y, content_width, width,
+                visible=is_visible, vm=m_vm,
+            )
             agent_prefs = getattr(self._ui, "agent_preferences", None)
             if agent_prefs is not None and agent_prefs.enabled:
                 y = self._ui._render_details_agents_section(content, y, content_width, width, visible=is_visible)

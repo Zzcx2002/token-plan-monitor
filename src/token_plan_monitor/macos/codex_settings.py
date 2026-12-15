@@ -14,6 +14,7 @@ from ..metered.log_reader import LOCAL_LOG_ACCOUNT_IDS
 from ..providers import CODEX_PROVIDERS, get_provider
 from . import theme as T
 from .controller_base import UiController
+from .settings_cache import cached_cred_get, cached_cred_set
 from .widgets import (
     SECONDARY,
     KeyboardSegments,
@@ -162,7 +163,11 @@ class CodexSettingsController(UiController):
         spec = get_provider(provider)
         ctrl = self._codex_ctrl()
         try:
-            self._ui.codex_inference_key = self._ui.storage.load_inference_key(provider)
+            self._ui.codex_inference_key = cached_cred_get(
+                self._ui,
+                ("inference_key", provider),
+                lambda: self._ui.storage.load_inference_key(provider),
+            )
         except QueryError as exc:
             self._ui.codex_inference_key = None
             self._ui.settings_messages["claude"] = (exc.message, "error")
@@ -501,8 +506,14 @@ class CodexSettingsController(UiController):
                 ctrl.pending_writes[provider] = (request, result)
 
             if request.auth_style == "bearer" and request.api_key:
-                if self._ui.storage.load_inference_key(provider) != request.api_key:
+                stored_key = cached_cred_get(
+                    self._ui,
+                    ("inference_key", provider),
+                    lambda: self._ui.storage.load_inference_key(provider),
+                )
+                if stored_key != request.api_key:
                     self._ui.storage.save_inference_key(request.api_key, provider)
+                    cached_cred_set(self._ui, ("inference_key", provider), request.api_key)
                 self._ui.codex_inference_key = request.api_key
                 ctrl.key_drafts.pop(provider, None)
             self._ui.storage.save_codex_prefs(

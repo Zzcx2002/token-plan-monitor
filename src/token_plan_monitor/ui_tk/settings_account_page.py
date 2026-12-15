@@ -26,6 +26,7 @@ from .settings_account_state import (
     _load_account_credentials,
     _resolve_selected_account,
     _sync_account_combo,
+    invalidate_account_credentials_cache,
     set_account_editable,
     test_account_connection,
 )
@@ -129,10 +130,12 @@ def _build_account_page_inner(
     else:
         try:
             if current is not None and current.provider == resolved_provider:
-                dialog.existing = _load_account_credentials(app.storage, resolved_provider, current.account_id)
+                dialog.existing = _load_account_credentials(
+                    app.storage, resolved_provider, current.account_id, dialog=dialog,
+                )
             elif not creating_new and len(accounts) <= 1:
                 dialog.existing = _load_account_credentials(
-                    app.storage, resolved_provider, default_account_id(resolved_provider)
+                    app.storage, resolved_provider, default_account_id(resolved_provider), dialog=dialog,
                 )
             else:
                 dialog.existing = None
@@ -360,6 +363,9 @@ def save_account_page(dialog: Any, app: Any) -> None:
         dialog._selected_account_id = config.account_id
         dialog._creating_new_account = False
         dialog.existing = credentials
+        invalidate_account_credentials_cache(dialog, config.provider, config.account_id)
+        if current is not None and current.account_id != config.account_id:
+            invalidate_account_credentials_cache(dialog, current.provider, current.account_id)
         dialog.account_drafts.clear()
         if not config.enabled:
             build_account_page(dialog, selected_id=config.account_id, creating_new=False)
@@ -390,6 +396,7 @@ def save_account_page(dialog: Any, app: Any) -> None:
             if legacy_creds is not None and legacy_creds != dialog.existing:
                 app.storage.save_credentials(legacy_creds, dialog.provider)
                 dialog.existing = legacy_creds
+                invalidate_account_credentials_cache(dialog, dialog.provider)
             if settings != current_settings:
                 app.storage.save_settings(settings)
         except FieldValidationError as exc:
@@ -460,6 +467,7 @@ def delete_selected_account(dialog: Any, app: Any) -> None:
     )
     dialog._selected_account_id = next_id
     dialog._creating_new_account = False
+    invalidate_account_credentials_cache(dialog, target.provider, sel_id)
     dialog.account_drafts.clear()
     build_account_page(dialog, selected_id=next_id, creating_new=False)
     dialog.show_form_message("已删除账号", "ok")

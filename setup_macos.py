@@ -57,6 +57,7 @@ setup(
         # The Windows Tk shell lives in token_plan_monitor.ui_tk and is
         # excluded cleanly since only the 5 non-Tk subpackages are listed above.
         "excludes": ["token_plan_monitor.ui_tk", "tkinter", "_tkinter", "pystray", "winreg", "pytest",
+                     "tests", "tests.macos_preview", "pygments", "pluggy", "iniconfig",
                      "setuptools", "pkg_resources", "_distutils_hack", "test"],
         "plist": {
             "CFBundleName": "TokenPlanMonitor",

@@ -161,9 +161,9 @@ def check_settings_and_providers(ui, storage, artifacts, focus_modes):
     assert ui.settings_provider == "volcengine"
     assert ui.fields["region"].stringValue() == "cn-beijing"
     ui.fields["region"].setStringValue_("cn-shanghai")
+    ui.show_settings_page("preferences")
     ui.fields["alert_threshold"].setStringValue_("25")
     ui.alert_reset_button.setState_(A.NSControlStateValueOn)
-    ui.show_settings_page("preferences")
     ui.save_settings()
     ui.show_settings_page("account")
     ui.provider_popup.selectItemAtIndex_(1)

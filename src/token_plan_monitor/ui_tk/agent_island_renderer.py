@@ -534,6 +534,40 @@ def tick_elapsed_items(win: Any, now: datetime | None = None) -> None:
         items[idx] = (item_id, started_at, new_text)
 
 
+def _cached_hover_pill_photo(
+    win: Any,
+    w: int,
+    h: int,
+    *,
+    radius: int,
+    fill: str,
+    outline: str | None,
+    background: str,
+) -> ImageTk.PhotoImage:
+    """Cache transient hover-step PhotoImages on the island window instead of global LRU caches."""
+    cache = getattr(win, "_hover_step_photos", None)
+    if cache is None:
+        cache = {}
+        win._hover_step_photos = cache
+    key = (w, h, radius, fill, outline, background)
+    photo = cache.get(key)
+    if photo is None:
+        photo = pill_photo(
+            w,
+            h,
+            fill=fill,
+            outline=outline,
+            background=background,
+            radius=radius,
+            master=win.canvas,
+            cache=False,
+        )
+        if len(cache) >= 96:
+            cache.clear()
+        cache[key] = photo
+    return photo
+
+
 def update_footer_hover(win: Any) -> None:
     """Update expanded footer hover/press pill & label colors in-place without full canvas rebuild."""
     meta = getattr(win, "_footer_action_meta", None)
@@ -572,10 +606,18 @@ def update_footer_hover(win: Any) -> None:
                 dy = round(p * 1.0 * s * 2.0) / 2.0
                 win.canvas.coords(text_id, text_x, text_y + dy)
             if is_hot and t > 0.01:
-                base_fill = mix_color(surface, c["hover"], t)
-                pill_fill = mix_color(base_fill, c["pressed"], p) if p > 0.01 else base_fill
-                photo = pill_photo(
-                    max(12, bg_w), max(12, bg_h), fill=pill_fill, background=surface, radius=round(6 * s), master=win.canvas,
+                tq = round(t * 16.0) / 16.0
+                pq = round(p * 16.0) / 16.0
+                base_fill = mix_color(surface, c["hover"], tq)
+                pill_fill = mix_color(base_fill, c["pressed"], pq) if pq > 0.01 else base_fill
+                photo = _cached_hover_pill_photo(
+                    win,
+                    max(12, bg_w),
+                    max(12, bg_h),
+                    radius=round(6 * s),
+                    fill=pill_fill,
+                    outline=None,
+                    background=surface,
                 )
                 win._hover_pill_photo = photo
                 bg_id = win.canvas.create_image(bg_x, bg_y, image=photo, anchor="nw", tags=("footer_hover",))

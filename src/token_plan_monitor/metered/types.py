@@ -257,25 +257,34 @@ class TokenUsageBreakdown:
     def __add__(self, other: TokenUsageBreakdown) -> TokenUsageBreakdown:
         if not isinstance(other, TokenUsageBreakdown):
             return NotImplemented
-        if self.reasoning_included_in_output == other.reasoning_included_in_output:
-            reasoning_included = self.reasoning_included_in_output
-        elif self.reasoning_tokens == 0 and (
-            other.reasoning_tokens > 0 or self.reasoning_included_in_output is None
-        ):
-            reasoning_included = other.reasoning_included_in_output
-        elif other.reasoning_tokens == 0 and (
-            self.reasoning_tokens > 0 or other.reasoning_included_in_output is None
-        ):
-            reasoning_included = self.reasoning_included_in_output
-        elif self.reasoning_tokens == 0:
-            reasoning_included = other.reasoning_included_in_output
-        elif other.reasoning_tokens == 0:
-            reasoning_included = self.reasoning_included_in_output
+        self_output = self.output_tokens
+        other_output = other.output_tokens
+        self_ri = self.reasoning_included_in_output
+        other_ri = other.reasoning_included_in_output
+        if self_ri == other_ri:
+            reasoning_included = self_ri
         else:
-            reasoning_included = None
+            if self_ri is None:
+                if self.output_tokens == 0 and self.reasoning_tokens == 0:
+                    self_ri = other_ri
+                else:
+                    self_ri = False if self.reasoning_tokens > self.output_tokens else True
+            if other_ri is None:
+                if other.output_tokens == 0 and other.reasoning_tokens == 0:
+                    other_ri = self_ri
+                else:
+                    other_ri = False if other.reasoning_tokens > other.output_tokens else True
+            if self_ri == other_ri:
+                reasoning_included = self_ri
+            else:
+                if self_ri is False:
+                    self_output += self.reasoning_tokens
+                else:
+                    other_output += other.reasoning_tokens
+                reasoning_included = True
         return TokenUsageBreakdown(
             input_tokens=self.input_tokens + other.input_tokens,
-            output_tokens=self.output_tokens + other.output_tokens,
+            output_tokens=self_output + other_output,
             cache_read_tokens=self.cache_read_tokens + other.cache_read_tokens,
             cache_write_tokens=self.cache_write_tokens + other.cache_write_tokens,
             reasoning_tokens=self.reasoning_tokens + other.reasoning_tokens,

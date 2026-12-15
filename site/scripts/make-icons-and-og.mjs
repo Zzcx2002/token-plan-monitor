@@ -15,14 +15,14 @@ const pages = [
   {
     locale: 'zh',
     title: ['套餐余量，', '一眼看清。'],
-    subtitle: 'Windows 托盘与 macOS 菜单栏用量监控',
+    subtitle: '5 大套餐/配额 · 5 类按量 API · Token 统计与 Agent 浮岛',
     font: 'Microsoft YaHei, PingFang SC, sans-serif',
     titleSize: 68,
   },
   {
     locale: 'en',
     title: ['Know what’s left,', 'at a glance.'],
-    subtitle: 'Plan capacity in your menu bar and system tray',
+    subtitle: '5 plan/quota sources · 5 metered APIs · Token stats &amp; Agent Island',
     font: 'Segoe UI, Arial, sans-serif',
     titleSize: 72,
   },
@@ -36,8 +36,8 @@ for (const page of pages) {
       <text x="184" y="126" fill="#191b20" font-family="Segoe UI, Arial, sans-serif" font-size="30" font-weight="600">Token Plan Monitor</text>
       <text x="72" y="308" fill="#191b20" font-family="${page.font}" font-size="${page.titleSize}" font-weight="650" letter-spacing="-2">${page.title[0]}</text>
       <text x="72" y="398" fill="#191b20" font-family="${page.font}" font-size="${page.titleSize}" font-weight="650" letter-spacing="-2">${page.title[1]}</text>
-      <text x="72" y="486" fill="#646975" font-family="${page.font}" font-size="27">${page.subtitle}</text>
-      <text x="72" y="558" fill="#0062cc" font-family="Segoe UI, Arial, sans-serif" font-size="16" font-weight="600" letter-spacing="2">OPEN SOURCE · LOCAL FIRST</text>
+      <text x="72" y="486" fill="#4e5461" font-family="${page.font}" font-size="25">${page.subtitle}</text>
+      <text x="72" y="558" fill="#0060c7" font-family="Segoe UI, Arial, sans-serif" font-size="16" font-weight="600" letter-spacing="2">OPEN SOURCE · LOCAL FIRST · ZERO TELEMETRY</text>
       <rect x="0.5" y="0.5" width="1199" height="629" fill="none" stroke="#e2e5eb"/>
     </svg>`);
   const resizedIcon = await sharp(icon).resize(88, 88).png().toBuffer();

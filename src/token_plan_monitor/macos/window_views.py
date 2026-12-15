@@ -62,12 +62,15 @@ class DetailsWindow(A.NSWindow):
         return super().performKeyEquivalent_(event)
 
 
-def load_persisted_window_size(storage, name: str, width: float, height: float, min_h: float) -> tuple[float, float]:
+def load_persisted_window_size(
+    storage, name: str, width: float, height: float, min_h: float, *, min_w: float | None = None,
+) -> tuple[float, float]:
     """Load saved window size from storage, clamped to minimum dimensions."""
     saved = storage.load_window_size(name)
     if saved is None:
         return float(width), float(height)
-    return max(float(width), saved[0]), max(float(min_h), saved[1])
+    floor_w = float(width) if min_w is None else float(min_w)
+    return max(floor_w, saved[0]), max(float(min_h), saved[1])
 
 
 def persist_window_geometry(storage, window, mapping: tuple[tuple[str, object], ...]) -> None:
@@ -100,7 +103,7 @@ def cleanup_macos_windows_and_observers(ui) -> None:
     F.NSNotificationCenter.defaultCenter().removeObserver_(ui.actions)
     A.NSWorkspace.sharedWorkspace().notificationCenter().removeObserver_(ui.actions)
     A.NSDistributedNotificationCenter.defaultCenter().removeObserver_(ui.actions)
-    for window in (ui.details, ui.settings, ui.card, ui.history, ui.agent_island, getattr(ui, "token_stats_window", None)):
+    for window in (ui.details, ui.settings, ui.card, ui.history, ui.agent_island, getattr(ui, "_island_snap_bar", None), getattr(ui, "token_stats_window", None)):
         if window:
             window.setDelegate_(None)
             window.orderOut_(None)
@@ -120,6 +123,14 @@ def cleanup_macos_windows_and_observers(ui) -> None:
         A.NSStatusBar.systemStatusBar().removeStatusItem_(ui.status_item)
         ui.status_item = None
     raise_obs = getattr(ui, "_raise_observer", None)
+    hover_timer = getattr(ui, "_card_hover_timer", None)
+    if hover_timer is not None:
+        hover_timer.invalidate()
+        ui._card_hover_timer = None
+    hover_panel = getattr(ui, "_card_hover_panel", None)
+    if hover_panel is not None and hasattr(hover_panel, "teardown"):
+        hover_panel.teardown()
+        ui._card_hover_panel = None
     if raise_obs is not None and hasattr(A, "NSDistributedNotificationCenter"):
         A.NSDistributedNotificationCenter.defaultCenter().removeObserver_(raise_obs)
         if hasattr(raise_obs, "owner"):
@@ -308,8 +319,8 @@ class CardView(FlippedView):
         return A.NSEvent.mouseLocation()
 
     def _event_screen_location(self, event=None):
-        if event is not None and hasattr(event, "locationInWindow"):
-            win = (event.window() if hasattr(event, "window") else None) or self.window()
+        if event is not None and hasattr(event, "window") and hasattr(event, "locationInWindow"):
+            win = event.window() or self.window()
             if win is not None and hasattr(win, "convertPointToScreen_"):
                 return win.convertPointToScreen_(event.locationInWindow())
         return self._mouse_location()
@@ -352,6 +363,8 @@ class CardView(FlippedView):
             self.addCursorRect_cursor_(corner, A.NSCursor.crosshairCursor())
 
     def mouseDown_(self, event):
+        if getattr(self, "owner", None) is not None and hasattr(self.owner, "hide_hover_preview"):
+            self.owner.hide_hover_preview(animate=False)
         self.context_click = bool(event.modifierFlags() & A.NSEventModifierFlagControl)
         if self.context_click:
             self.rightMouseDown_(event)
@@ -373,6 +386,8 @@ class CardView(FlippedView):
             return
         self.dragged = True
         if self.resize_edges:
+            if getattr(self, "owner", None) is not None:
+                self.owner._card_live_resizing = True
             native_screen = self.window().screen()
             screen = None
             if native_screen is not None:
@@ -387,6 +402,8 @@ class CardView(FlippedView):
     def mouseUp_(self, event):
         if getattr(self, "context_click", False):
             return
+        if getattr(self, "owner", None) is not None and getattr(self.owner, "_card_live_resizing", False):
+            self.owner._card_live_resizing = False
         if getattr(self, "dragged", False):
             self.owner.clamp_and_save_card()
         elif getattr(self, "owner", None) is not None:

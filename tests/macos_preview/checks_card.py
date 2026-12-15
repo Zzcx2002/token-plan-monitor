@@ -301,6 +301,8 @@ def check_quota_rings(ui, storage, artifacts):
     ui.card.setFrame_display_(compact_frame, True)
     ui.render(edges)
 
+    # Clear bar-mode geometry persisted by earlier performClose_ so first-open ring auto-fit is tested.
+    storage.geometry_path.unlink(missing_ok=True)
     restored = MonitorUI(FakeMonitor(edges), Storage(storage.data_dir, MemoryKeyring()))
     try:
         restored.create_card()
@@ -438,6 +440,7 @@ def assert_card_refresh_activation(ui, should_refresh):
         click_card_at(ui, point)
     assert ui.monitor.refresh_count == refresh_count
     assert ui.card.frame().origin == frame.origin and ui.card.frame().size == frame.size
+    ui.details.orderOut_(None)
     click_card_at(ui, inside[0])
     assert ui.monitor.refresh_count == refresh_count + int(should_refresh)
     assert ui.card.frame().origin == frame.origin and ui.card.frame().size == frame.size
@@ -469,7 +472,8 @@ def check_card_interactions_and_resize(ui, storage):
     event = FakeMouseEvent(F.NSMakePoint(180, 80))
     ui.card_view.mouseDown_(event)
     ui.card_view.mouseUp_(event)
-    assert not ui.details.isVisible()
+    assert ui.details.isVisible()
+    ui.details.orderOut_(None)
     for point in (F.NSMakePoint(200, 20), F.NSMakePoint(300, 100), F.NSMakePoint(30, 120)):
         assert card_hit_test(ui, point) == ui.card_view
     assert ui.card_view._edges_at(F.NSMakePoint(0, 0)) == frozenset({"left", "top"})

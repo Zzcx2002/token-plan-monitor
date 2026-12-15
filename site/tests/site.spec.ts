@@ -16,13 +16,23 @@ const pages = [
 ];
 
 for (const item of pages) {
-  test(`${item.name}: metadata, release links, and language switch`, async ({ page }) => {
+  test(`${item.name}: metadata, JSON-LD, release links, and language switch`, async ({ page }) => {
     const errors: string[] = [];
     page.on('pageerror', (error) => errors.push(error.message));
     await page.goto(item.path);
     await expect(page.locator('html')).toHaveAttribute('lang', item.lang);
     await expect(page.locator('h1')).toBeVisible();
     await expect(page.locator('link[rel="canonical"]')).toHaveAttribute('href', new RegExp(`/token-plan-monitor/${item.path}$`));
+    await expect(page.locator('meta[name="twitter:image:alt"]')).toHaveAttribute('content', /.+/);
+
+    const jsonLd = await page.locator('script[type="application/ld+json"]').textContent();
+    expect(jsonLd).toBeTruthy();
+    const schema = JSON.parse(jsonLd!);
+    expect(schema.dateModified).toBe(release.verifiedAt);
+    expect(typeof schema.screenshot).toBe('string');
+    expect(Array.isArray(schema.featureList)).toBe(true);
+    expect(schema.featureList.length).toBeGreaterThanOrEqual(4);
+
     if (macosAsset) {
       await expect(page.locator('a[data-download="macos"]').first()).toHaveAttribute('href', new RegExp(`${macosAsset.replace(/\./g, '\\.')}$`));
     }
@@ -41,6 +51,93 @@ for (const item of pages) {
     await page.goto(item.path);
     const results = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21aa']).analyze();
     expect(results.violations.filter((issue) => ['moderate', 'serious', 'critical'].includes(issue.impact ?? ''))).toEqual([]);
+  });
+
+  test(`${item.name}: hero 4-tab showcase switches via click and keyboard`, async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.goto(item.path);
+    const tabs = page.locator('[data-hero-tablist] [role="tab"]');
+    await expect(tabs).toHaveCount(4);
+
+    // Click through all 4 tabs
+    for (const [idx, id] of ['bento', 'metered', 'island', 'tokens'].entries()) {
+      const tab = tabs.nth(idx);
+      await tab.click();
+      await expect(tab).toHaveAttribute('aria-selected', 'true');
+      await expect(page.locator(`#hero-panel-${id}`)).toBeVisible();
+    }
+
+    // Keyboard ArrowRight wraps back to bento, ArrowLeft returns to tokens
+    await tabs.nth(3).focus();
+    await page.keyboard.press('ArrowRight');
+    await expect(tabs.nth(0)).toHaveAttribute('aria-selected', 'true');
+    await expect(tabs.nth(0)).toBeFocused();
+    await page.keyboard.press('ArrowLeft');
+    await expect(tabs.nth(3)).toHaveAttribute('aria-selected', 'true');
+    await expect(tabs.nth(3)).toBeFocused();
+  });
+
+  test(`${item.name}: provider category filter filters cards accurately`, async ({ page }) => {
+    await page.goto(item.path);
+    const cards = page.locator('[data-provider-card]');
+    await expect(cards).toHaveCount(6);
+    await expect(page.locator('[data-provider-card]:visible')).toHaveCount(6);
+
+    await page.locator('[data-filter-value="cloud"]').click();
+    await expect(page.locator('[data-provider-card]:not([hidden])')).toHaveCount(3);
+
+    await page.locator('[data-filter-value="local"]').click();
+    await expect(page.locator('[data-provider-card]:not([hidden])')).toHaveCount(2);
+
+    await page.locator('[data-filter-value="metered"]').click();
+    await expect(page.locator('[data-provider-card]:not([hidden])')).toHaveCount(1);
+
+    await page.locator('[data-filter-value="all"]').click();
+    await expect(page.locator('[data-provider-card]:not([hidden])')).toHaveCount(6);
+  });
+
+  test(`${item.name}: theme toggle cycles and persists`, async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.goto(item.path);
+    const toggle = page.locator('[data-theme-toggle]');
+    const html = page.locator('html');
+    const darkSource = page.locator('#history-dark-source');
+    const lightMeta = page.locator('#theme-color-light');
+    const darkMeta = page.locator('#theme-color-dark');
+
+    await expect(toggle).toHaveAttribute('data-mode', 'system');
+    await expect(lightMeta).toHaveAttribute('media', '(prefers-color-scheme: light)');
+    await expect(darkMeta).toHaveAttribute('media', '(prefers-color-scheme: dark)');
+    // system -> light
+    await toggle.click();
+    await expect(html).toHaveAttribute('data-theme', 'light');
+    await expect(darkSource).toHaveAttribute('media', 'not all');
+    await expect(lightMeta).toHaveAttribute('media', 'all');
+    await expect(darkMeta).toHaveAttribute('media', 'not all');
+
+    // light -> dark
+    await toggle.click();
+    await expect(html).toHaveAttribute('data-theme', 'dark');
+    await expect(darkSource).toHaveAttribute('media', 'all');
+    await expect(lightMeta).toHaveAttribute('media', 'not all');
+    await expect(darkMeta).toHaveAttribute('media', 'all');
+    expect(await page.evaluate(() => localStorage.getItem('tpm-theme'))).toBe('dark');
+
+    // Reload preserves dark theme + passes axe in forced dark
+    await page.reload();
+    await expect(html).toHaveAttribute('data-theme', 'dark');
+    await expect(toggle).toHaveAttribute('data-mode', 'dark');
+    await expect(lightMeta).toHaveAttribute('media', 'not all');
+    await expect(darkMeta).toHaveAttribute('media', 'all');
+    const darkAxe = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21aa']).analyze();
+    expect(darkAxe.violations.filter((issue) => ['moderate', 'serious', 'critical'].includes(issue.impact ?? ''))).toEqual([]);
+
+    // dark -> system
+    await toggle.click();
+    await expect(html).not.toHaveAttribute('data-theme', /.+/);
+    await expect(darkSource).toHaveAttribute('media', '(prefers-color-scheme: dark)');
+    await expect(lightMeta).toHaveAttribute('media', '(prefers-color-scheme: light)');
+    await expect(darkMeta).toHaveAttribute('media', '(prefers-color-scheme: dark)');
   });
 
   test(`${item.name}: mobile layout has no horizontal overflow`, async ({ page }) => {
@@ -81,14 +178,28 @@ for (const item of pages) {
   });
 }
 
-test('mobile nav opens and closes on Escape, and launch-details toggles', async ({ page }) => {
+test('mobile nav closes on Escape, outside click, and link click, and launch-details toggles', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('');
   const mobileNav = page.locator('details.mobile-nav');
+
+  // Escape
   await mobileNav.locator('summary').click();
   await expect(mobileNav).toHaveAttribute('open', '');
   await expect(mobileNav.locator('.mobile-nav-menu')).toBeVisible();
   await page.keyboard.press('Escape');
+  await expect(mobileNav).not.toHaveAttribute('open', '');
+
+  // Outside click
+  await mobileNav.locator('summary').click();
+  await expect(mobileNav).toHaveAttribute('open', '');
+  await page.locator('h1').click();
+  await expect(mobileNav).not.toHaveAttribute('open', '');
+
+  // Link click
+  await mobileNav.locator('summary').click();
+  await expect(mobileNav).toHaveAttribute('open', '');
+  await mobileNav.locator('.mobile-nav-menu a[href="#providers"]').click();
   await expect(mobileNav).not.toHaveAttribute('open', '');
 
   const launchDetails = page.locator('details.launch-details').first();
@@ -96,6 +207,14 @@ test('mobile nav opens and closes on Escape, and launch-details toggles', async 
     await launchDetails.locator('summary').click();
     await expect(launchDetails).toHaveAttribute('open', '');
     await expect(launchDetails.locator('p')).toBeVisible();
+  }
+});
+
+test('OG images and favicons return HTTP 200', async ({ request }) => {
+  for (const asset of ['favicon-32.png', 'apple-touch-icon.png', 'og/og-zh.png', 'og/og-en.png']) {
+    const response = await request.get(asset);
+    expect(response.status(), asset).toBe(200);
+    expect(response.headers()['content-type']).toContain('image/png');
   }
 });
 
@@ -119,5 +238,7 @@ test('page is complete with JavaScript disabled', async ({ browser }) => {
   await page.goto('');
   await expect(page.locator('h1')).toContainText('套餐余量');
   await expect(page.locator('.history-figure img')).toBeVisible();
+  await expect(page.locator('#hero-panel-bento')).toBeVisible();
+  await expect(page.locator('[data-provider-card]:not([hidden])')).toHaveCount(6);
   await context.close();
 });

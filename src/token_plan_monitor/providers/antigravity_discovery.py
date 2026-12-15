@@ -34,7 +34,6 @@ _PORT_PATTERNS = (
     re.compile(r"--extension_server_port(?:=|\s+)(\d+)"),
 )
 
-_CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 _MAX_DAEMON_JSON_BYTES = 65536
 
 
@@ -307,7 +306,6 @@ class _MIB_TCP6ROW_OWNER_PID(ctypes.Structure):
 
 
 _IPHLPAPI_GET_TCP_TABLE: Any = None
-_KERNEL32_HANDLE: Any = None
 
 
 def _get_iphlpapi_get_tcp_table() -> Any:
@@ -329,21 +327,6 @@ def _get_iphlpapi_get_tcp_table() -> Any:
         get_tcp_table.restype = wintypes.DWORD
         _IPHLPAPI_GET_TCP_TABLE = get_tcp_table
     return _IPHLPAPI_GET_TCP_TABLE
-
-
-def _get_kernel32() -> Any:
-    global _KERNEL32_HANDLE
-    if _KERNEL32_HANDLE is None:
-        win_dll = getattr(ctypes, "WinDLL", None)
-        if sys.platform != "win32" or win_dll is None:
-            raise RuntimeError("WinDLL is only available on Windows")
-        kernel32 = win_dll("kernel32", use_last_error=True)
-        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-        kernel32.OpenProcess.restype = wintypes.HANDLE
-        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-        kernel32.CloseHandle.restype = wintypes.BOOL
-        _KERNEL32_HANDLE = kernel32
-    return _KERNEL32_HANDLE
 
 
 def _windows_listening_ports_by_pid(target_pids: set[int]) -> dict[int, list[tuple[str, int]]]:
@@ -391,67 +374,6 @@ def _windows_listening_ports_by_pid(target_pids: set[int]) -> dict[int, list[tup
                     entries.append(pair)
 
     return by_pid
-
-
-def _is_access_denied_pid(pid: int) -> bool:
-    """Return True if OpenProcess fails with ERROR_ACCESS_DENIED (5) or ERROR_INVALID_PARAMETER (87)."""
-    try:
-        kernel32 = _get_kernel32()
-        handle = kernel32.OpenProcess(0x1000, False, pid)
-        if handle:
-            kernel32.CloseHandle(handle)
-            return False
-        return ctypes.get_last_error() in (5, 87)
-    except (OSError, OverflowError):
-        return False
-
-
-def _windows_process_command_lines(pids: list[int]) -> dict[int, str]:
-    """Fetch CommandLine for matched PIDs without flashing a console window."""
-    if sys.platform != "win32" or not pids:
-        return {}
-    from ..core.process_utils import read_windows_process_command_lines
-
-    result = read_windows_process_command_lines(pids)
-    missing = [
-        int(p)
-        for p in pids
-        if int(p) not in result and not _is_access_denied_pid(int(p))
-    ]
-    if not missing:
-        return result
-
-    filt = " OR ".join(f"ProcessId={p}" for p in missing)
-    script = (
-        f"Get-CimInstance Win32_Process -Filter \"{filt}\" "
-        "| ForEach-Object { \"$($_.ProcessId)`t$($_.CommandLine)\" }"
-    )
-    try:
-        proc = subprocess.run(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            errors="replace",
-            timeout=2.0,
-            check=False,
-            creationflags=_CREATE_NO_WINDOW,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return result
-    if proc.returncode != 0:
-        return result
-    for line in proc.stdout.splitlines():
-        if "\t" not in line:
-            continue
-        pid_str, cmdline = line.split("\t", 1)
-        try:
-            pid = int(pid_str.strip())
-        except ValueError:
-            continue
-        if cmdline.strip():
-            result[pid] = cmdline.strip()
-    return result
 
 
 def _discover_windows_servers() -> list[LocalServerEndpoint]:
@@ -528,7 +450,7 @@ def _macos_listening_ports_by_pid(target_pids: set[int]) -> dict[int, list[tuple
         )
     except (OSError, subprocess.SubprocessError):
         return {}
-    if lsof_proc.returncode != 0:
+    if lsof_proc.returncode not in (0, 1) or (lsof_proc.returncode == 1 and not lsof_proc.stdout):
         return {}
     by_pid: dict[int, list[tuple[str, int]]] = {}
     for line in lsof_proc.stdout.splitlines():

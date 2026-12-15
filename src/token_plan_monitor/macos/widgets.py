@@ -226,7 +226,7 @@ def end_group(parent, card_start, y, width):
     return y - T.ROW_GAP + T.GUTTER + T.GROUP_GAP
 
 
-def set_popup_titles(popup, titles) -> None:
+def set_popup_titles(popup, titles, selected_index: int | None = None) -> None:
     """Populate an NSPopUpButton preserving 1:1 indices even for duplicate titles."""
     popup.removeAllItems()
     menu = popup.menu() if hasattr(popup, "menu") else None
@@ -235,6 +235,8 @@ def set_popup_titles(popup, titles) -> None:
             menu.addItemWithTitle_action_keyEquivalent_(str(title), None, "")
     else:
         popup.addItemsWithTitles_([str(title) for title in titles])
+    if selected_index is not None and titles and 0 <= selected_index < len(titles):
+        popup.selectItemAtIndex_(selected_index)
 
 
 def popup_row(parent, title, y, width, items, index, accessibility=None):

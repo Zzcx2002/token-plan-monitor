@@ -367,7 +367,7 @@ class CopyPillButton(ttk.Button):
         self,
         master: tk.Misc,
         title: str,
-        copy_text: str,
+        copy_text: str | Callable[[], str],
         *,
         style: str = "CardSecondary.TButton",
         on_copied: Callable[[], None] | None = None,
@@ -381,18 +381,19 @@ class CopyPillButton(ttk.Button):
         super().__init__(master, text=title, style=style, command=self._copy, **kwargs)
         self.bind("<Destroy>", self._on_destroy, add=True)
 
-    def configure_copy(self, title: str, copy_text: str) -> None:
+    def configure_copy(self, title: str, copy_text: str | Callable[[], str]) -> None:
         self._base_title = title
         self._copy_text = copy_text
         if self._revert_after is None:
             self.configure(text=title)
 
     def _copy(self) -> None:
-        if not self._copy_text:
+        text = self._copy_text() if callable(self._copy_text) else self._copy_text
+        if not text:
             return
         try:
             self.clipboard_clear()
-            self.clipboard_append(self._copy_text)
+            self.clipboard_append(text)
         except tk.TclError:
             return
         confirm_style = (

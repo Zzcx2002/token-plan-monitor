@@ -10,7 +10,10 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-import pystray
+try:
+    import pystray
+except ModuleNotFoundError:  # pragma: no cover - non-Windows / headless CI without pystray
+    pystray = None  # type: ignore[assignment]
 
 from ..agent.activity import AgentNotificationEvent
 from ..agent.presentation import agent_menu_lines, agent_notification_copy
@@ -64,35 +67,40 @@ def _tray_user32() -> Any:
     return _TRAY_USER32
 
 
-class _CustomMenuTrayIcon(pystray.Icon):
-    """Windows tray icon subclass routing WM_RBUTTONUP to the Tk Fluent menu."""
+if pystray is not None:
 
-    def __init__(
-        self,
-        *args: Any,
-        on_right_click: Callable[[tuple[int, int] | None], None] | None = None,
-        **kwargs: Any,
-    ) -> None:
-        super().__init__(*args, **kwargs)
-        self._on_right_click = on_right_click
+    class _CustomMenuTrayIcon(pystray.Icon):
+        """Windows tray icon subclass routing WM_RBUTTONUP to the Tk Fluent menu."""
 
-    def _on_notify(self, wparam: Any, lparam: Any) -> None:
-        if self._on_right_click is not None and sys.platform == "win32" and lparam == _WM_RBUTTONUP:
-            try:
-                anchor: tuple[int, int] | None = None
-                user32 = _tray_user32()
-                if user32 is not None:
-                    hwnd = getattr(self, "_hwnd", None)
-                    if hwnd:
-                        user32.SetForegroundWindow(ctypes.c_void_p(hwnd))
-                    pt = wintypes.POINT()
-                    if user32.GetCursorPos(ctypes.byref(pt)):
-                        anchor = (int(pt.x), int(pt.y))
-                self._on_right_click(anchor)
-                return
-            except Exception:
-                logger.exception("Custom tray right-click failed; falling back to native menu")
-        super()._on_notify(wparam, lparam)
+        def __init__(
+            self,
+            *args: Any,
+            on_right_click: Callable[[tuple[int, int] | None], None] | None = None,
+            **kwargs: Any,
+        ) -> None:
+            super().__init__(*args, **kwargs)
+            self._on_right_click = on_right_click
+
+        def _on_notify(self, wparam: Any, lparam: Any) -> None:
+            if self._on_right_click is not None and sys.platform == "win32" and lparam == _WM_RBUTTONUP:
+                try:
+                    anchor: tuple[int, int] | None = None
+                    user32 = _tray_user32()
+                    if user32 is not None:
+                        hwnd = getattr(self, "_hwnd", None)
+                        if hwnd:
+                            user32.SetForegroundWindow(ctypes.c_void_p(hwnd))
+                        pt = wintypes.POINT()
+                        if user32.GetCursorPos(ctypes.byref(pt)):
+                            anchor = (int(pt.x), int(pt.y))
+                    self._on_right_click(anchor)
+                    return
+                except Exception:
+                    logger.exception("Custom tray right-click failed; falling back to native menu")
+            super()._on_notify(wparam, lparam)
+
+else:  # pragma: no cover - non-Windows / headless CI without pystray
+    _CustomMenuTrayIcon = None  # type: ignore[assignment,misc]
 
 
 class TrayController(UiController):
@@ -138,7 +146,9 @@ class TrayController(UiController):
             self._ui._tray_icons[key] = icon
         return icon
 
-    def _build_tray_icon(self) -> pystray.Icon:
+    def _build_tray_icon(self) -> Any:
+        if pystray is None or _CustomMenuTrayIcon is None:
+            raise RuntimeError("pystray is required to create the tray icon")
         return _CustomMenuTrayIcon(
             "token-plan-monitor",
             self._tray_icon_for("unconfigured", "none"),
@@ -258,7 +268,7 @@ class TrayController(UiController):
         if (
             self._ui.icon is None
             or not getattr(self._ui, "_tray_ready", True)
-            or isinstance(self._ui.icon, _CustomMenuTrayIcon)
+            or (_CustomMenuTrayIcon is not None and isinstance(self._ui.icon, _CustomMenuTrayIcon))
             or FloatingMenu.active() is not None
         ):
             return

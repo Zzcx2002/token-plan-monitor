@@ -265,10 +265,28 @@ def build_status_menu(ui, *, include_details: bool = True):
     menu.addItem_(A.NSMenuItem.separatorItem())
     add_multi_plan_menu_items(menu, ui)
     add_multi_metered_menu_items(menu, ui)
-    primary_label, primary_icon, primary_enabled = primary_quota_menu_action(
-        ui.display, ui.multi_state, card_plan_mode=getattr(ui, "card_plan_mode", "single"),
-    )
-    primary_cmd = "refresh" if primary_icon == "refresh" else ui.display.command
+    has_metered = bool(getattr(ui, "metered_state", None) and ui.metered_state.accounts)
+    is_metered = getattr(ui, "view_mode", "plan") == "metered"
+    if has_metered or is_metered:
+        switch_title = "切换到套餐卡片" if is_metered else "切换到按量卡片"
+        switch_cmd = "mode-plan" if is_metered else "mode-metered"
+        sw_item = menu.addItemWithTitle_action_keyEquivalent_(switch_title, "menuAction:", "")
+        sw_item.setTarget_(ui.actions)
+        sw_item.setRepresentedObject_(switch_cmd)
+    if is_metered:
+        m_state = getattr(ui, "metered_state", None)
+        m_refreshing = bool(getattr(m_state, "is_refreshing", False))
+        if m_refreshing:
+            primary_label, primary_cmd, primary_enabled = "刷新中…", "metered-refresh", False
+        elif has_metered:
+            primary_label, primary_cmd, primary_enabled = "刷新按量数据", "metered-refresh", True
+        else:
+            primary_label, primary_cmd, primary_enabled = "配置按量 API", "open-metered-settings", True
+    else:
+        primary_label, primary_icon, primary_enabled = primary_quota_menu_action(
+            ui.display, ui.multi_state, card_plan_mode=getattr(ui, "card_plan_mode", "single"),
+        )
+        primary_cmd = "refresh" if primary_icon == "refresh" else ui.display.command
     entries = (
         (primary_label, primary_cmd),
         ("按量监控", "open-metered-details"),
@@ -311,7 +329,7 @@ def build_status_menu(ui, *, include_details: bool = True):
             item.setState_(A.NSControlStateValueOn if checked else A.NSControlStateValueOff)
         if command == "topmost":
             item.setEnabled_(not ui.preferences.desktop_mode)
-        if command in ("refresh", "check-credentials"):
+        if command in ("refresh", "check-credentials", "metered-refresh"):
             item.setEnabled_(primary_enabled if command == primary_cmd else ui.display.action_enabled)
     return menu
 

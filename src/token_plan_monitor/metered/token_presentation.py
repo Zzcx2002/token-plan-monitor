@@ -7,6 +7,7 @@ import zlib
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from ..core.export import sanitize_csv_cell
 from .presentation import format_tokens
 from .token_stats import (
     TOKEN_RANGE_LABELS,
@@ -550,8 +551,8 @@ def format_token_stats_csv(snap: TokenStatsSnapshot) -> str:
     for m in snap.models:
         u = m.usage
         writer.writerow([
-            m.model,
-            ";".join(m.sources),
+            sanitize_csv_cell(m.model),
+            sanitize_csv_cell(";".join(m.sources)),
             u.total_tokens,
             f"{m.share_of_total * 100:.2f}",
             u.input_tokens,

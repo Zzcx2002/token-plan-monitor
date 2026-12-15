@@ -447,6 +447,8 @@ class StatusPill(tk.Canvas):
         self._pulse_phase = 0.0
         self._dot_key: tuple[int, str] | None = None
         self._dot_photo: ImageTk.PhotoImage | None = None
+        self._dot_photos: dict[tuple[int, str], ImageTk.PhotoImage] = {}
+        self._dot_item: int | None = None
         self._bg_photo: ImageTk.PhotoImage | None = None
         super().__init__(
             master,
@@ -498,13 +500,28 @@ class StatusPill(tk.Canvas):
         dot_color = mix_color(dot, tint, 0.52 * self._pulse_phase) if self._pulse_phase > 0 else dot
         d = max(5, round(6 * s))
         key = (d, dot_color)
-        if key == self._dot_key:
+        dot_item = getattr(self, "_dot_item", None)
+        if key == self._dot_key and dot_item is not None:
             return
         self._dot_key = key
-        self.delete("dot")
+        dot_photos = getattr(self, "_dot_photos", None)
+        if dot_photos is None:
+            dot_photos = {}
+            self._dot_photos = dot_photos
+        photo = dot_photos.get(key)
+        if photo is None:
+            photo = ImageTk.PhotoImage(dot_image(d, dot_color), master=self)
+            if len(dot_photos) >= 64:
+                dot_photos.clear()
+            dot_photos[key] = photo
+        self._dot_photo = photo
         x1 = round(8 * s)
-        self._dot_photo = ImageTk.PhotoImage(dot_image(d, dot_color), master=self)
-        self.create_image(x1 + d / 2, h / 2, image=self._dot_photo, anchor="center", tags="dot")
+        if dot_item is not None and hasattr(self, "itemconfigure") and hasattr(self, "coords"):
+            self.itemconfigure(dot_item, image=photo)
+            self.coords(dot_item, x1 + d / 2, h / 2)
+        else:
+            self.delete("dot")
+            self._dot_item = self.create_image(x1 + d / 2, h / 2, image=photo, anchor="center", tags="dot")
 
     def _draw(self) -> None:
         s = self.scale
@@ -517,6 +534,7 @@ class StatusPill(tk.Canvas):
         self.configure(width=w, height=h, bg=bg)
         self._bg_photo = pill_photo(w, h, fill=tint, background=bg, master=self)
         self._dot_key = None
+        self._dot_item = None
         self.delete("all")
         self.create_image(0, 0, image=self._bg_photo, anchor="nw")
         self._draw_dot()

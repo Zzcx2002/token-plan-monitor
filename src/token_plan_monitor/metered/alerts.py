@@ -7,6 +7,7 @@ Supports:
 """
 from __future__ import annotations
 
+from bisect import bisect_left
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
@@ -56,7 +57,16 @@ def evaluate_metered_alerts(
     spike_cutoff = current_now - SPIKE_WINDOW
 
     recent_spend_map: dict[tuple[str, str], Decimal] = defaultdict(lambda: ZERO)
-    for ev in events:
+    if (
+        isinstance(events, Sequence)
+        and len(events) >= 2
+        and events[0].timestamp <= events[len(events) // 2].timestamp <= events[-1].timestamp
+    ):
+        idx = bisect_left(events, spike_cutoff, key=lambda ev: ev.timestamp)
+        recent_events: Iterable[MeteredLedgerEvent] = events[idx:]
+    else:
+        recent_events = events
+    for ev in recent_events:
         if ev.timestamp >= spike_cutoff and ev.estimated_cost is not None:
             recent_spend_map[(ev.account_id, ev.currency)] += ev.estimated_cost
     alerts: list[MeteredAlertEvent] = []

@@ -273,7 +273,11 @@ class AgentSettingsController(UiController):
         hooks_path = antigravity_hooks_path()
         command = default_hook_command("antigravity")
         preview = plan_antigravity_hook_install(hooks_path, command)
-        if not self._ui.confirm_claude_write(preview):
+        try:
+            confirmed = self._ui.confirm_claude_write(preview, title="写入 Antigravity Hook 配置？")
+        except TypeError:
+            confirmed = self._ui.confirm_claude_write(preview)
+        if not confirmed:
             return
         try:
             backup = apply_antigravity_hook_install(hooks_path, command)

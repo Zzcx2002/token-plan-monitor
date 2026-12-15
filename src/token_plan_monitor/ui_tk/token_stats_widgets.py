@@ -3,12 +3,15 @@ from __future__ import annotations
 
 import tkinter as tk
 from collections.abc import Callable, Mapping
+from contextlib import suppress
 
-from PIL import Image, ImageDraw, ImageTk
+from PIL import ImageTk
 
 from ..metered.presentation import format_tokens
+from ..metered.token_presentation import TokenModelCardModel
 from . import motion as motion_tk
-from .tk_surfaces import mix_color, shared_font
+from .tk_surfaces import fit_text, mix_color, quota_ring_image, shared_font
+from .tk_widgets import RoundedPanel
 from .token_stats_charts import (
     FourSegmentTokenBar as FourSegmentTokenBar,
 )
@@ -17,9 +20,6 @@ from .token_stats_charts import (
 )
 from .token_stats_charts import (
     ModelShareBar as ModelShareBar,
-)
-from .token_stats_charts import (
-    _hex_rgba,
 )
 from .win32_display import dpi_scale
 
@@ -176,7 +176,7 @@ class AnimatedTokenCounter(tk.Frame):
 
 
 class CacheHitRingBadge(tk.Canvas):
-    """3x supersampled Pillow arc gauge for cache hit ratio."""
+    """Quantized cached Pillow arc gauge for cache hit ratio."""
 
     def __init__(
         self,
@@ -203,7 +203,9 @@ class CacheHitRingBadge(tk.Canvas):
         self._bg_key = bg_key
         self._ratio = 0.0
         self._photo: ImageTk.PhotoImage | None = None
-        self._font = shared_font(master, font_family, 8, "bold")
+        self._photo_cache: dict[tuple[int, int, int, str, str], ImageTk.PhotoImage] = {}
+        self._last_key: tuple[int, int, int, str, str] | None = None
+        self._image_item: int | None = None
         self._anim = motion_tk.ValueAnimator(
             self,
             self._on_frame,
@@ -229,33 +231,205 @@ class CacheHitRingBadge(tk.Canvas):
     def _draw(self, ratio: float) -> None:
         if not self.winfo_exists():
             return
-        bg = self.colors.get(self._bg_key, self.colors["card"])
-        self.delete("all")
-        ss = 3
-        sz = self._px_size * ss
-        st = self._stroke * ss
-        pad = st // 2 + 2
-        img = Image.new("RGBA", (sz, sz), _hex_rgba(bg, 0))
-        draw = ImageDraw.Draw(img)
-        bbox = (pad, pad, sz - pad - 1, sz - pad - 1)
-        draw.arc(bbox, start=0, end=360, fill=_hex_rgba(self.colors["trough"]), width=st)
-        if ratio > 0.005:
-            extent = max(4.0, 360.0 * min(1.0, ratio))
-            arc_c = self.colors.get("metered_cache", self.colors["success"])
-            draw.arc(bbox, start=-90, end=-90 + extent, fill=_hex_rgba(arc_c), width=st)
-        down = img.resize((self._px_size, self._px_size), Image.Resampling.LANCZOS)
-        self._photo = ImageTk.PhotoImage(down, master=self)
-        self.create_image(0, 0, image=self._photo, anchor="nw")
-        self.create_text(
-            self._px_size / 2.0,
-            self._px_size / 2.0,
-            text=f"{round(ratio * 100)}%",
-            font=self._font,
-            fill=self.colors["text"],
-            anchor="center",
-        )
+        pct = round(max(0.0, min(1.0, ratio)) * 100)
+        trough = self.colors["trough"]
+        arc_c = self.colors.get("metered_cache", self.colors["success"])
+        key = (self._px_size, self._stroke, pct, trough, arc_c)
+        if key == self._last_key and self._image_item is not None:
+            return
+        self._last_key = key
+        photo = self._photo_cache.get(key)
+        if photo is None:
+            img = quota_ring_image(
+                self._px_size,
+                self._stroke,
+                float(pct),
+                trough,
+                arc_c,
+                show_ticks=False,
+                show_tip=False,
+            )
+            photo = ImageTk.PhotoImage(img, master=self)
+            if len(self._photo_cache) >= 128:
+                self._photo_cache.clear()
+            self._photo_cache[key] = photo
+        self._photo = photo
+        if self._image_item is None:
+            self._image_item = self.create_image(0, 0, image=photo, anchor="nw")
+        else:
+            self.itemconfigure(self._image_item, image=photo)
 
     def set_theme(self, colors: Mapping[str, str]) -> None:
         self.colors = dict(colors)
+        self._last_key = None
         self.configure(bg=colors.get(self._bg_key, colors["card"]))
         self._draw(self._ratio)
+
+
+class _ModelCardRow:
+    """Pooled per-model card updated in-place to preserve scroll and hover stability."""
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        colors: Mapping[str, str],
+        font_family: str,
+        model_key: str,
+        on_toggle: Callable[[str], None],
+        px_fn: Callable[[int], int],
+    ) -> None:
+        self.model_key = model_key
+        self._on_toggle = on_toggle
+        self._colors = dict(colors)
+        self._px_fn = px_fn
+        self._is_active = False
+        self._is_focused = False
+        self._pulse_phase = 0.0
+        self._full_model_name = model_key
+        self._last_fitted_name = ""
+
+        self.panel = RoundedPanel(
+            parent, radius=12, fill=colors["card"], background=colors["surface"],
+            outline=colors["border_subtle"], padding=(12, 10), fill_key="card", bg_key="surface", shadow=False,
+        )
+        inner = self.panel.content
+        inner.configure(cursor="hand2")
+        hdr = tk.Frame(inner, bg=colors["card"], cursor="hand2")
+        hdr.pack(fill="x")
+        dot_sz = max(8, px_fn(10))
+        self.dot_canvas = tk.Canvas(hdr, width=dot_sz, height=dot_sz, bg=colors["card"], highlightthickness=0)
+        self.dot_canvas.pack(side="left", padx=(0, px_fn(6)))
+        self._dot_id = self.dot_canvas.create_oval(1, 1, dot_sz - 1, dot_sz - 1, fill=colors["muted"], outline="")
+        self._pulse = motion_tk.PulseDriver(self.dot_canvas, self._on_pulse)
+        self.counter = AnimatedTokenCounter(inner, colors, font_family, size=11, bg_key="card")
+        self.counter.pack(in_=hdr, side="right", padx=(px_fn(6), 0))
+
+        self._name_font = shared_font(inner, font_family, 10, "bold")
+        self.name_lbl = tk.Label(hdr, text="", font=self._name_font, bg=colors["card"], fg=colors["text"], anchor="w", cursor="hand2")
+        self.name_lbl.pack(side="left")
+        self.source_lbl = tk.Label(
+            hdr, text="", font=shared_font(inner, font_family, 8),
+            bg=colors.get("status_muted_tint", colors["field"]), fg=colors.get("status_muted_text", colors["muted"]),
+            padx=px_fn(5), pady=1, cursor="hand2",
+        )
+        self.source_lbl.pack(side="left", padx=(px_fn(6), 0))
+        self.share_lbl = tk.Label(hdr, text="", font=shared_font(inner, font_family, 8), bg=colors["card"], fg=colors["muted"], cursor="hand2")
+        self.share_lbl.pack(side="left", padx=(px_fn(6), 0))
+
+        self.seg_bar = FourSegmentTokenBar(inner, colors, height=6, bg_key="card", font_family=font_family)
+        self.seg_bar.pack(fill="x", pady=(px_fn(6), px_fn(6)))
+
+        grid = tk.Frame(inner, bg=colors["card"])
+        grid.pack(fill="x")
+        for col in range(4):
+            grid.columnconfigure(col, weight=1, uniform="mcol")
+
+        self._cols: list[tuple[tk.Frame, tk.Label, tk.Label]] = []
+        for col, title in enumerate(("输入", "输出", "缓存读", "缓存写")):
+            cell = tk.Frame(grid, bg=colors["card"])
+            cell.grid(row=0, column=col, sticky="w", padx=(0, px_fn(4)))
+            k_lbl = tk.Label(cell, text=title, font=shared_font(inner, font_family, 8), bg=colors["card"], fg=colors["muted"], anchor="w")
+            k_lbl.pack(anchor="w")
+            v_lbl = tk.Label(cell, text="0", font=shared_font(inner, font_family, 9, "bold"), bg=colors["card"], fg=colors["text"], anchor="w")
+            v_lbl.pack(anchor="w")
+            self._cols.append((cell, k_lbl, v_lbl))
+
+        self._hdr, self._grid = hdr, grid
+        hdr.bind("<Configure>", lambda _e: self._refit_name(), add=True)
+        for w in (
+            self.panel, self.panel._background, inner, hdr, self.dot_canvas, self.name_lbl,
+            self.source_lbl, self.share_lbl, self.counter, self.counter.value_label,
+            self.counter.delta_label, grid, *(col_w for col in self._cols for col_w in col),
+        ):
+            w.bind("<Button-1>", lambda _e, mk=model_key: self._on_toggle(mk))
+
+    def _on_pulse(self, phase: float) -> None:
+        self._pulse_phase = phase
+        self._paint_dot()
+
+    def _paint_dot(self) -> None:
+        if not self.dot_canvas.winfo_exists():
+            return
+        if self._is_active:
+            base = self._colors.get("status_ok_dot", self._colors["success"])
+            fill = mix_color(base, self._colors["card"], 0.45 * self._pulse_phase) if self._pulse_phase > 0 else base
+        else:
+            fill = self._colors["muted"]
+        with suppress(tk.TclError):
+            self.dot_canvas.itemconfigure(self._dot_id, fill=fill)
+
+    def _apply_panel_outline(self, colors: Mapping[str, str]) -> None:
+        want = colors["accent"] if self._is_focused else colors["border_subtle"]
+        self.panel._explicit_outline = want
+        if self.panel.outline != want:
+            self.panel.outline = want
+            self.panel._image_size = (0, 0)
+            self.panel.flush_redraw()
+
+    def _refit_name(self) -> None:
+        if not self._full_model_name or not self.name_lbl.winfo_exists():
+            return
+        try:
+            hdr_w = self._hdr.winfo_width()
+            if hdr_w <= 1:
+                hdr_w = self._px_fn(420)
+            reserved = (
+                max(self.dot_canvas.winfo_reqwidth(), self._px_fn(16))
+                + max(self.counter.winfo_reqwidth(), self._px_fn(76))
+                + max(self.source_lbl.winfo_reqwidth(), self._px_fn(48))
+                + max(self.share_lbl.winfo_reqwidth(), self._px_fn(64))
+                + self._px_fn(28)
+            )
+            avail = max(float(self._px_fn(80)), float(hdr_w - reserved))
+        except tk.TclError:
+            return
+        fitted = fit_text(self._full_model_name, self._name_font, avail)
+        if fitted != self._last_fitted_name:
+            self._last_fitted_name = fitted
+            with suppress(tk.TclError):
+                self.name_lbl.configure(text=fitted)
+
+    def update(self, model: TokenModelCardModel, colors: Mapping[str, str]) -> None:
+        self._colors = dict(colors)
+        self._is_active = model.is_active
+        self._is_focused = model.is_focused
+        self._apply_panel_outline(colors)
+
+        self._full_model_name = model.model
+        self.source_lbl.configure(text=model.sources_text or "本地日志")
+        self.share_lbl.configure(text=f"{model.share_text} · {model.requests_text}")
+        self.counter.set_value(model.total_tokens, display_text=model.total_text, delta_text=model.delta_text)
+        self._refit_name()
+        self.seg_bar.set_segments(model.segments)
+
+        out_title = f"输出 · {model.reasoning_note}" if model.reasoning_note else "输出"
+        cache_r_title = f"缓存读 · {model.cache_hit_text.removeprefix('命中 ')}"
+        self._cols[1][1].configure(text=out_title)
+        self._cols[2][1].configure(text=cache_r_title)
+        for (_cell, _k_lbl, v_lbl), txt in zip(
+            self._cols, (model.input_text, model.output_text, model.cache_read_text, model.cache_write_text),
+        ):
+            v_lbl.configure(text=txt)
+
+        self._pulse.set_active(model.is_active)
+        self._paint_dot()
+
+    def set_theme(self, colors: Mapping[str, str], *, recursive: bool = True) -> None:
+        self._colors = dict(colors)
+        bg = colors["card"]
+        if recursive:
+            self.panel.set_theme(colors)
+        self._apply_panel_outline(colors)
+        for w in (self._hdr, self._grid, self.dot_canvas):
+            w.configure(bg=bg)
+        self.name_lbl.configure(bg=bg, fg=colors["text"])
+        self.share_lbl.configure(bg=bg, fg=colors["muted"])
+        self.source_lbl.configure(bg=colors.get("status_muted_tint", colors["field"]), fg=colors.get("status_muted_text", colors["muted"]))
+        for cell, k_lbl, v_lbl in self._cols:
+            cell.configure(bg=bg)
+            k_lbl.configure(bg=bg, fg=colors["muted"])
+            v_lbl.configure(bg=bg, fg=colors["text"])
+        if recursive:
+            self.counter.set_theme(colors)
+            self.seg_bar.set_theme(colors)
+        self._paint_dot()

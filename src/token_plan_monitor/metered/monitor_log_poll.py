@@ -6,11 +6,17 @@ import secrets
 import threading
 from bisect import bisect_left
 from collections.abc import Callable, Sequence
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
-from ..core.models import ConfigurationError
-from .models import MeteredLedgerEvent, MeteredLogReaderConfig
+from ..core.models import CacheError, ConfigurationError
+from .models import (
+    METERED_RETENTION_DAYS,
+    MeteredLedgerEvent,
+    MeteredLogReaderConfig,
+    MeteredPreferences,
+)
+from .reconciler import deduplicate_events
 from .storage import event_rank
 
 logger = logging.getLogger(__name__)
@@ -62,9 +68,12 @@ def compute_monitor_wait_timeout(
     accounts: Sequence[Any],
     next_poll: dict[str, float],
     now_mono: float,
+    prefs_dirty: bool = False,
+    pending_hydrate: bool = False,
+    next_decay_at: float = 0.0,
 ) -> float:
     """Compute sleep timeout until the next due poll, coalesce, or rate-decay event."""
-    if pending_accounts:
+    if pending_accounts or prefs_dirty or pending_hydrate:
         return 0.0
     candidates: list[float] = []
     if dirty_reconcile and dirty_deadline is not None:
@@ -74,9 +83,11 @@ def compute_monitor_wait_timeout(
     if live_tokens_per_min > 0:
         live_now, decay_wait = compute_live_rate_and_decay_wait(events, now_dt, decay_window_seconds)
         if live_now != live_tokens_per_min:
-            return 0.0
-        if decay_wait is not None:
-            candidates.append(decay_wait)
+            if now_mono >= next_decay_at:
+                return 0.0
+            candidates.append(max(0.0, next_decay_at - now_mono))
+        elif decay_wait is not None:
+            candidates.append(max(decay_wait, max(0.0, next_decay_at - now_mono)))
     for acct in accounts:
         if acct.enabled:
             candidates.append(max(0.0, next_poll.get(acct.account_id, now_mono + 60.0) - now_mono))
@@ -183,3 +194,184 @@ def poll_and_persist_local_logs(
         if applied:
             on_mutation(applied)
     return applied
+
+
+def load_initial_metered_cache(
+    storage: Any,
+    now_dt: datetime,
+) -> tuple[MeteredPreferences, tuple[Any, ...], tuple[MeteredLedgerEvent, ...]]:
+    """Load preferences, pricing overrides, and retained deduplicated events on startup."""
+    loaded_prefs = storage.load_metered_preferences()
+    loaded_overrides = storage.load_pricing_overrides()
+    try:
+        storage.prune_expired_metered_events(now_dt)
+    except (CacheError, OSError) as exc:
+        logger.warning("Could not prune expired metered events: %s", exc)
+    since = now_dt - timedelta(days=METERED_RETENTION_DAYS)
+    try:
+        loaded_events = deduplicate_events(storage.load_metered_events(since=since))
+    except CacheError as exc:
+        logger.warning("Could not read metered events cache: %s", exc.message)
+        loaded_events = ()
+    return loaded_prefs, loaded_overrides, loaded_events
+
+
+def load_account_bills_and_balances(
+    storage: Any,
+    accounts: Sequence[Any],
+) -> tuple[dict[str, list[Any]], dict[str, Any]]:
+    """Load cached official bills and balances for each account in ``accounts``."""
+    bills_loaded: dict[str, list[Any]] = {}
+    bals_loaded: dict[str, Any] = {}
+    for acct in accounts:
+        try:
+            bills, bal = storage.load_official_bills(acct.account_id)
+        except CacheError as exc:
+            logger.warning("Could not read official bills cache for %s: %s", acct.account_id, exc.message)
+            bills, bal = [], None
+        bills_loaded[acct.account_id] = bills
+        if bal is not None:
+            bals_loaded[acct.account_id] = bal
+    return bills_loaded, bals_loaded
+
+
+def rebuild_known_event_maps(
+    events: Sequence[MeteredLedgerEvent],
+    pending_events: Sequence[MeteredLedgerEvent],
+) -> tuple[set[str], dict[str, tuple[int, int, int]]]:
+    """Rebuild ``_known_event_ids`` and max-rank ``_known_ranks`` across live + pending events."""
+    all_known = (*events, *pending_events)
+    known_ids = {e.event_id for e in all_known}
+    known_ranks: dict[str, tuple[int, int, int]] = {}
+    for e in all_known:
+        r = event_rank(e)
+        prev_r = known_ranks.get(e.event_id)
+        if prev_r is None or r > prev_r:
+            known_ranks[e.event_id] = r
+    return known_ids, known_ranks
+
+
+def prune_removed_accounts_from_stores(
+    removed_ids: set[str],
+    *,
+    stores: Sequence[dict[str, Any]],
+    pending_accounts: set[str],
+    refreshing_accounts: set[str],
+    armed_alerts: dict[tuple[str, str], str],
+) -> None:
+    """Drop all per-account runtime state for removed accounts."""
+    for removed in removed_ids:
+        for store in stores:
+            store.pop(removed, None)
+        pending_accounts.discard(removed)
+        refreshing_accounts.discard(removed)
+        for key in [k for k in armed_alerts if k[0] == removed]:
+            armed_alerts.pop(key, None)
+
+
+def apply_account_poll_result(
+    *,
+    account_id: str,
+    refresh_minutes: int,
+    now_dt: datetime,
+    now_mono: float,
+    start_d: date,
+    billing_today: date,
+    cutoff_d: date,
+    balance: Any,
+    bills: list[Any] | None,
+    truncated: bool,
+    err_msg: str | None,
+    err_cat: str | None,
+    transient_categories: frozenset[str],
+    consecutive_errors: dict[str, int],
+    errors: dict[str, tuple[str | None, str | None]],
+    last_sync: dict[str, datetime],
+    next_poll: dict[str, float],
+    balances: dict[str, Any],
+    bills_map: dict[str, list[Any]],
+    bills_truncated: dict[str, bool],
+    prior_bucket_cache: dict[str, Any],
+    merge_bills_fn: Callable[..., list[Any]],
+) -> tuple[list[Any] | None, Any]:
+    """Update per-account poll state maps and return ``(bills_to_save, balance_to_save)``."""
+    if err_msg is None:
+        consecutive_errors.pop(account_id, None)
+        delay_s = float(refresh_minutes * 60)
+        errors.pop(account_id, None)
+        last_sync[account_id] = now_dt
+    else:
+        delay_s = compute_poll_delay_seconds(
+            err_cat=err_cat,
+            consecutive_errors=consecutive_errors,
+            account_id=account_id,
+            refresh_minutes=refresh_minutes,
+            transient_categories=transient_categories,
+        )
+        errors[account_id] = (err_msg, err_cat)
+    next_poll[account_id] = now_mono + delay_s
+
+    if balance is not None:
+        balances[account_id] = balance
+    if bills is not None:
+        bills_map[account_id] = merge_bills_fn(
+            bills_map.get(account_id, ()),
+            bills,
+            start_d,
+            billing_today,
+            cutoff_d,
+        )
+        bills_truncated[account_id] = truncated
+        prior_bucket_cache.pop(account_id, None)
+    saved_bills = (
+        bills_map.get(account_id, [])
+        if (balance is not None or bills is not None)
+        else None
+    )
+    return saved_bills, balances.get(account_id)
+
+
+def mark_changed_accounts_pending(
+    accounts: Sequence[Any],
+    old_by_id: dict[str, Any],
+    *,
+    last_sync: dict[str, datetime],
+    pending_accounts: set[str],
+    next_poll: dict[str, float],
+    force_refresh: bool,
+    bills: dict[str, Any] | None = None,
+    bills_truncated: dict[str, bool] | None = None,
+    balances: dict[str, Any] | None = None,
+    consecutive_errors: dict[str, int] | None = None,
+) -> set[str]:
+    """Queue newly added, reconfigured, or force-refreshed accounts for immediate polling."""
+    changed_ids: set[str] = set()
+    for acct in accounts:
+        prev_acct = old_by_id.get(acct.account_id)
+        config_changed = prev_acct is not None and (
+            prev_acct.provider != acct.provider
+            or prev_acct.base_url != acct.base_url
+            or prev_acct.region != acct.region
+            or prev_acct.reuse_plan_credentials != acct.reuse_plan_credentials
+            or prev_acct.enabled != acct.enabled
+        )
+        if config_changed:
+            changed_ids.add(acct.account_id)
+            # A changed provider/base_url/region keeps the same account_id
+            # but serves different data; drop in-memory caches so the forced
+            # re-poll below cannot merge stale bills/balance into new results.
+            if bills is not None:
+                bills.pop(acct.account_id, None)
+            if bills_truncated is not None:
+                bills_truncated.pop(acct.account_id, None)
+            if balances is not None:
+                balances.pop(acct.account_id, None)
+            if consecutive_errors is not None:
+                consecutive_errors.pop(acct.account_id, None)
+            last_sync.pop(acct.account_id, None)
+        if acct.enabled and (
+            acct.account_id not in last_sync or config_changed or force_refresh
+        ):
+            pending_accounts.add(acct.account_id)
+            next_poll.pop(acct.account_id, None)
+    return changed_ids

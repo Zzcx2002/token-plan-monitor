@@ -267,7 +267,7 @@ class UsageMonitor:
                 with self._lock:
                     result, saved, changed = self._apply_plan_view_locked(
                         target_id=target_id, overview_mode=overview_mode,
-                        revision=None, force_publish=force_publish,
+                        revision=self._revision, force_publish=force_publish,
                     )
                     if not changed and not force_publish:
                         return result, saved

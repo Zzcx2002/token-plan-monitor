@@ -91,6 +91,25 @@ def _version_tuple(version: str) -> tuple[int, int, int, int]:
     return (parts[0], parts[1], parts[2], parts[3])
 
 
+def write_manifest_file(version: str, output_path: Path) -> Path:
+    """Generate a build-directory Windows application manifest synced to ``version``."""
+    if not MANIFEST.is_file():
+        raise RuntimeError(f"Missing Windows manifest: {MANIFEST}")
+    ver_str = ".".join(str(part) for part in _version_tuple(version))
+    template = MANIFEST.read_text(encoding="utf-8")
+    updated, count = re.subn(
+        r'(<assemblyIdentity\b[^>]*\bversion=")[^"]+(")',
+        rf"\g<1>{ver_str}\2",
+        template,
+        count=1,
+    )
+    if count != 1:
+        raise RuntimeError(f"Could not update assemblyIdentity version in {MANIFEST}")
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(updated, encoding="utf-8")
+    return output_path
+
+
 def write_version_file(version: str, output_path: Path) -> Path:
     """Write a PyInstaller Windows VSVersionInfo resource file for ``version``."""
     v = _version_tuple(version)
@@ -141,8 +160,7 @@ def build_application(version: str | None = None) -> Path:
     for path in (ROOT / "build", work_app):
         if path.exists():
             remove_tree(path)
-    if not MANIFEST.is_file():
-        raise RuntimeError(f"Missing Windows manifest: {MANIFEST}")
+    manifest_file = write_manifest_file(version, ROOT / "build" / f"{APP_NAME}.manifest")
     version_file = write_version_file(version, ROOT / "build" / "file_version_info.txt")
     command = [
         sys.executable, "-m", "PyInstaller",
@@ -150,12 +168,16 @@ def build_application(version: str | None = None) -> Path:
         "--windowed",
         "--name", APP_NAME,
         "--icon", str(ROOT / "assets" / "app.ico"),
-        "--manifest", str(MANIFEST),
+        "--manifest", str(manifest_file),
         "--version-file", str(version_file),
         "--add-data", f"{ROOT / 'assets'}{os.pathsep}assets",
         # Keep the generated spec inside the gitignored build directory.
         "--specpath", str(ROOT / "build"),
         "--exclude-module", "token_plan_monitor.macos",
+        "--exclude-module", "tests",
+        "--exclude-module", "tests.macos_preview",
+        "--exclude-module", "pygments",
+        "--exclude-module", "pluggy",
         "--exclude-module", "pytest",
         "--exclude-module", "setuptools",
         "--exclude-module", "pkg_resources",

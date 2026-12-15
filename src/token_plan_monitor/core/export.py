@@ -6,8 +6,9 @@ import io
 import json
 import platform
 import sys
-from collections.abc import Iterable
-from datetime import UTC, datetime
+from bisect import bisect_left
+from collections.abc import Iterable, Sequence
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -104,6 +105,9 @@ def _csv_cell(value: Any) -> Any:
     return value
 
 
+sanitize_csv_cell = _csv_cell
+
+
 def filter_plan_history_entries(
     entries: Iterable[Any],
     *,
@@ -154,11 +158,40 @@ def filter_metered_events(
         key = range_key if range_key in RANGE_DELTAS else RANGE_KEYS[0]
         current_now = (now or datetime.now(UTC)).astimezone()
         cutoff = current_now - RANGE_DELTAS[key]
+    if (
+        cutoff is not None
+        and isinstance(events, Sequence)
+        and len(events) >= 2
+        and events[0].timestamp <= events[len(events) // 2].timestamp <= events[-1].timestamp
+    ):
+        idx = bisect_left(events, cutoff, key=lambda ev: ev.timestamp)
+        candidate_events: Iterable[Any] = events[idx:]
+    else:
+        candidate_events = events
     return [
         ev
-        for ev in events
+        for ev in candidate_events
         if (account_id is None or ev.account_id == account_id)
         and (cutoff is None or ev.timestamp.astimezone() >= cutoff)
+    ]
+
+
+def filter_metered_daily_buckets(
+    buckets: Sequence[Any],
+    range_days: int,
+    *,
+    account_id: str | None = None,
+    now: datetime | None = None,
+) -> list[Any]:
+    """Filter ``DailyCostBucket`` items to the trailing ``range_days`` and optional ``account_id``."""
+    if range_days <= 0:
+        return []
+    today = (now or datetime.now(UTC)).astimezone().date()
+    cutoff_str = (today - timedelta(days=range_days - 1)).isoformat()
+    return [
+        bucket
+        for bucket in buckets
+        if bucket.date >= cutoff_str and (account_id is None or bucket.account_id == account_id)
     ]
 
 
@@ -299,3 +332,79 @@ def export_metered_json(events: Iterable[Any], path: str | Path) -> int:
     ]
     atomic_write_text(target, json.dumps(payload, ensure_ascii=False, indent=2))
     return len(event_list)
+
+
+def export_metered_daily_buckets_csv(
+    buckets: Sequence[Any],
+    currency_code: str = "USD",
+) -> str:
+    """Serialize reconciled ``DailyCostBucket`` rows into formula-safe CSV text."""
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow([
+        "date",
+        "account_id",
+        "currency",
+        "status",
+        "primary_cost",
+        "official_cost",
+        "estimated_cost",
+        "cache_saved_cost",
+        "input_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens",
+        "output_tokens",
+        "reasoning_tokens",
+        "total_tokens",
+        "requests",
+    ])
+    for b in buckets:
+        u = b.usage
+        writer.writerow([
+            _csv_cell(b.date),
+            _csv_cell(b.account_id),
+            _csv_cell(b.currency or currency_code),
+            _csv_cell(b.status),
+            _csv_cell(_dec_str(b.primary_cost)),
+            _csv_cell(_dec_str(b.official_cost)),
+            _csv_cell(_dec_str(b.estimated_cost)),
+            _csv_cell(_dec_str(b.cache_saved_cost)),
+            u.input_tokens,
+            u.cache_read_tokens,
+            u.cache_write_tokens,
+            u.output_tokens,
+            u.reasoning_tokens,
+            u.total_tokens,
+            u.requests,
+        ])
+    return buf.getvalue()
+
+
+def export_metered_daily_buckets_json(
+    buckets: Sequence[Any],
+    *,
+    range_days: int,
+    currency_code: str = "USD",
+    exported_at: datetime | None = None,
+) -> str:
+    """Serialize reconciled ``DailyCostBucket`` rows and metadata into formatted JSON."""
+    payload = {
+        "exported_at": datetime_to_iso(exported_at or datetime.now(UTC)),
+        "range_days": range_days,
+        "currency": currency_code,
+        "buckets": [
+            {
+                "date": b.date,
+                "account_id": b.account_id,
+                "currency": b.currency or currency_code,
+                "status": b.status,
+                "primary_cost": _dec_str(b.primary_cost),
+                "official_cost": _dec_str(b.official_cost) or None,
+                "estimated_cost": _dec_str(b.estimated_cost) or None,
+                "cache_saved_cost": _dec_str(b.cache_saved_cost),
+                "usage": b.usage.to_dict(),
+            }
+            for b in buckets
+        ],
+    }
+    return json.dumps(payload, ensure_ascii=False, indent=2)

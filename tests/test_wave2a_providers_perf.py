@@ -7,7 +7,7 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 import requests
@@ -134,26 +134,16 @@ def test_antigravity_discovery_win32_cache_skip_powershell_and_batch_daemon_port
     assert hasattr(agy_disc, "_MIB_TCPROW_OWNER_PID")
     assert hasattr(agy_disc, "_MIB_TCP6ROW_OWNER_PID")
 
-    # ERROR_INVALID_PARAMETER (87) is treated as non-retryable for powershell fallback.
-    fake_kernel32 = MagicMock()
-    fake_kernel32.OpenProcess.return_value = 0
-    with patch.object(agy_disc, "_get_kernel32", return_value=fake_kernel32), patch(
-        "ctypes.get_last_error", return_value=87, create=True
-    ):
-        assert agy_disc._is_access_denied_pid(99999) is True
-
-    # _discover_windows_servers skips _windows_process_command_lines when sample_processes_windows ran.
+    # _discover_windows_servers does not invoke subprocess/PowerShell when sample_processes_windows ran.
     sample = SimpleNamespace(pid=42, comm="language_server_windows_x64.exe", args="language_server_windows_x64.exe")
     with patch(
         "token_plan_monitor.core.process_utils.sample_processes_windows",
         return_value=[sample],
     ), patch.object(agy_disc, "_discover_daemon_file_servers", return_value=[]), patch.object(
         agy_disc, "_windows_listening_ports_by_pid", return_value={}
-    ), patch.object(
-        agy_disc, "_windows_process_command_lines"
-    ) as mock_ps:
+    ), patch("subprocess.run") as mock_subproc:
         agy_disc._discover_windows_servers()
-        mock_ps.assert_not_called()
+        mock_subproc.assert_not_called()
 
     # _discover_daemon_file_servers batches port_lookup in a single call.
     daemon_dir = tmp_path / "daemon"

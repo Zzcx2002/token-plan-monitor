@@ -30,14 +30,67 @@ _ACCOUNT_FIELD_TO_ENTRY = {
 
 
 def _load_account_credentials(
-    storage: Any, provider: str, account_id: str | None = None
+    storage: Any, provider: str, account_id: str | None = None, *, dialog: Any = None,
 ) -> Credentials | None:
+    cache: dict[tuple[str, str | None], Credentials | None] | None = None
+    key = (provider, account_id)
+    if dialog is not None:
+        cache = getattr(dialog, "_account_cred_cache", None)
+        if cache is None:
+            cache = {}
+            dialog._account_cred_cache = cache
+        if key in cache:
+            return cache[key]
+    creds: Credentials | None = None
     if account_id is not None:
         try:
-            return storage.load_credentials(provider, account_id=account_id)
+            creds = storage.load_credentials(provider, account_id=account_id)
         except TypeError:
-            pass
-    return storage.load_credentials(provider)
+            creds = storage.load_credentials(provider)
+    else:
+        creds = storage.load_credentials(provider)
+    if cache is not None:
+        cache[key] = creds
+    return creds
+
+
+def invalidate_account_credentials_cache(
+    dialog: Any, provider: str | None = None, account_id: str | None = None,
+) -> None:
+    if dialog is None:
+        return
+    cache = getattr(dialog, "_account_cred_cache", None)
+    if not cache:
+        return
+    if provider is None and account_id is None:
+        cache.clear()
+        return
+    for k in [k for k in cache if (provider is None or k[0] == provider) and (account_id is None or k[1] == account_id)]:
+        cache.pop(k, None)
+
+
+def load_inference_key_cached(dialog: Any, storage: Any, provider: str) -> str | None:
+    if dialog is None:
+        return storage.load_inference_key(provider)
+    cache = getattr(dialog, "_inference_key_cache", None)
+    if cache is None:
+        cache = {}
+        dialog._inference_key_cache = cache
+    if provider in cache:
+        return cache[provider]
+    val = storage.load_inference_key(provider)
+    cache[provider] = val
+    return val
+
+
+def set_inference_key_cached(dialog: Any, provider: str, value: str | None) -> None:
+    if dialog is None:
+        return
+    cache = getattr(dialog, "_inference_key_cache", None)
+    if cache is None:
+        cache = {}
+        dialog._inference_key_cache = cache
+    cache[provider] = value
 
 
 def _account_display_label(acct: PlanAccountConfig) -> str:

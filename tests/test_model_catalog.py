@@ -270,12 +270,19 @@ def test_fetched_model_lands_in_popup_not_custom_field():
 def test_open_switch_and_cancel_send_no_custom_catalog_requests():
     from unittest.mock import Mock
 
+    from token_plan_monitor.macos.claude_settings import ClaudeSettingsController
     from token_plan_monitor.macos.ui import MonitorUI
 
     ui = Mock()
     ui._catalog_inflight = set()
     ui.claude_provider = "bailian"
     ui._catalog_fetch_target.return_value = ("https://proxy.example:8443/apps/anthropic", "test-key")
+    ctrl = ClaudeSettingsController(ui)
+    ctrl._catalog_fetch_target = ui._catalog_fetch_target
+    ctrl.confirm_catalog_origin = ui.confirm_catalog_origin
+    ctrl._start_model_fetch = ui._start_model_fetch
+    ctrl._set_catalog_status = ui._set_catalog_status
+    ui.claude_ctrl = ctrl
     for provider in ("bailian", "volcengine"):
         MonitorUI._maybe_auto_fetch(ui, provider)
     ui.confirm_catalog_origin.return_value = False

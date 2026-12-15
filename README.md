@@ -29,7 +29,7 @@
 
 > 截图来自离线界面预览，数值是假数据；渲染不含窗口外阴影与桌面背景模糊，实际观感以真机为准。
 
-当前支持三个云端套餐服务商——**火山方舟**（Agent Plan / Coding Plan）、**阿里云百炼**（Token Plan 个人版 / Coding Plan）与**小米 MiMo Token Plan**（个人版 / 团队版），并支持 **Antigravity 2.0**（本机回环端口）与 **Codex CLI**（本机 `codex app-server` 子进程）两项免密钥配额探测；同时支持 **5 类按量计费 API 双轨监控**（火山方舟、阿里云百炼、DeepSeek、Xiaomi MiMo 及自定义 OpenAI / Anthropic 兼容端点）以及 **Agent Island** 本机 6 个内置 AI Agent（Claude Code、Codex、Antigravity、Cursor、OpenCode、Gemini CLI）与自定义进程关键词识别。支持多套餐配置与统一展示。
+当前支持三家云端套餐服务商——**火山方舟**（Agent Plan / Coding Plan）、**阿里云百炼**（Token Plan 个人版 / Coding Plan）与**小米 MiMo Token Plan**（`tp-…` / `ttp-…`，支持 `cn` / `sgp` / `ams` 集群 Credits），以及两项免密钥本机配额探测——**Antigravity 2.0**（本机回环端口）与 **Codex CLI**（本机 `codex app-server` 子进程，离线回退只读 `~/.codex/sessions/`）；同时支持 **5 类按量计费 API 双轨监控与多余额桌面卡片**（火山方舟、阿里云百炼、DeepSeek、Xiaomi MiMo 及自定义 OpenAI / Anthropic 兼容端点）、**分模型 Token 统计**以及 **Agent Island** 本机 6 个内置 AI Agent（Claude Code、Codex、Antigravity、Cursor、OpenCode、Gemini CLI）与自定义进程关键词识别。支持多套餐配置与统一展示。
 
 ## 快速下载
 
@@ -61,10 +61,10 @@
 
 **做**：
 
-- **多套餐余量与按量双轨监控**：后台按间隔（默认 15 分钟，可设 5–1440 分钟）查询官方接口；支持火山方舟、阿里云百炼、小米 MiMo Token Plan 多套餐与 Antigravity 2.0、Codex CLI 本机配额同时监控，以及火山方舟、百炼、DeepSeek、Xiaomi MiMo 和自定义 OpenAI / Anthropic 兼容端点的本地代理精确计量与账单/日志对账。菜单栏 / 托盘悬停看摘要，点开看剩余百分比、进度条和重置时间；桌面上放一张可拖动、可调整大小的常驻卡片（macOS 含自适应环形卡片与 Bento 网格）。
-- **Agent Island 与本机子代理识别**：实时探测本机运行的 6 个内置 AI Agent（Claude Code、Codex、Antigravity、Cursor、OpenCode、Gemini CLI）、自定义进程关键词与子代理（subagent）会话状态，在悬浮浮岛/指示器中呈现当前活跃情况。
+- **多套餐余量与按量多余额双轨监控**：后台按间隔（默认 15 分钟，可设 5–1440 分钟）查询官方接口或本机无密钥配额；支持火山方舟、阿里云百炼、小米 MiMo Token Plan 多套餐与 Antigravity 2.0、Codex CLI 本机配额同时监控，以及火山方舟、百炼、DeepSeek、Xiaomi MiMo 和自定义 OpenAI / Anthropic 兼容端点的本地代理精确计量与账单/日志对账。菜单栏 / 托盘悬停看摘要，点开看剩余百分比、进度条和重置时间；桌面上放一张可拖动、可调整大小的常驻卡片（macOS 含自适应环形卡片与 Bento 网格，按量模式支持堆叠多账户余额卡片）。
+- **分模型 Token 统计与 Agent Island 联动**：独立「Token 统计」视图按模型拆分输入、缓存读/写、输出与思考 Token，展示缓存命中率与趋势；Agent Island 实时探测本机运行的 6 个内置 AI Agent（Claude Code、Codex、Antigravity、Cursor、OpenCode、Gemini CLI）、自定义进程关键词与子代理（subagent）会话状态，并在悬浮浮岛中展示实时 `+Δ` 脉冲联动。
 - **本地历史与提前提醒**：每次成功查询追加进本机历史，据此估算消耗速率与预计耗尽时刻；任一窗口剩余低于可配置阈值（默认 10%）时发一次系统通知（macOS 通知中心 / Windows 托盘提示），窗口重置或剩余回升后自动重新启用。查询失败时保留上次成功数据并明确标记过期。所有趋势与耗尽时刻都是基于本地记录的估算。
-- **可选接入 Claude Code**：选好服务商和模型后，逐项确认再合并写入本地配置，并保留时间戳备份。写入会在本地配置中留下明文推理 Key，完整代价与权限说明见[接入 Claude Code](#接入-claude-code)。
+- **可选接入 Claude Code 与 Codex CLI**：在「Agent接入」页签选好服务商和模型后，逐项确认再合并写入本地配置，并保留时间戳备份。写入会在 `~/.claude/settings.json` 或 `~/.codex/config.toml` 中留下明文推理 Key（绝不触碰 `~/.codex/auth.json`），完整代价与权限说明见[接入 Claude Code 与 Codex CLI](#接入-claude-code)。
 
 **不做**：
 
@@ -80,8 +80,9 @@
 | 获取方式 | GitHub Release 的 DMG（最新 v0.4.0，说明见下） | GitHub Release 的便携 zip（v0.3.0 起），也可源码运行 |
 | 系统要求 | macOS 14 及以上，仅 Apple Silicon（arm64） | Windows 10 / 11 64 位（exe）；源码运行需 Python 3.11+ |
 | 服务商 | 火山方舟 + 阿里云百炼 + 小米 MiMo Token Plan + Antigravity / Codex 本机探测 + 按量计费 API，支持多套餐与多账号 | 相同 |
-| 桌面卡片 | 三列（5 小时 / 每周 / 每月），可切换悬浮卡片或桌面组件 | 三列（5 小时 / 每周 / 每月），可拖动、缩放、置顶或隐藏 |
+| 桌面卡片 | 三列（5 小时 / 每周 / 每月）或 Bento 环形 / 按量多余额堆叠卡片，可切换悬浮卡片或桌面组件 | 三列或按量多余额卡片，可拖动、缩放、置顶或隐藏 |
 | 接入 Claude Code / Codex CLI | 有（「设置 → Agent接入」页签） | 有（「设置 → Agent接入」页签） |
+| Token 统计 | 有（独立「Token 统计」窗口，菜单与详情底部直达，`⌘T`） | 有（主窗口顶部「Token 统计」页签与托盘菜单直达） |
 | 低额度告警 | 系统通知中心，阈值可配置，点击通知打开详情 | 托盘气泡提示，阈值可配置；气泡点击受限（见告警一节） |
 | 用量历史与趋势 | 有（详情窗趋势行 + 用量历史窗口） | 有（详情窗趋势行 + 用量历史窗口） |
 | 外观 | 浅色 / 深色 / 跟随系统，应用内可切换 | 浅色 / 深色 / 跟随系统，应用内可切换 |
@@ -115,7 +116,7 @@
 | Coding Plan（旧版） | Pro | ¥200/月 | 90,000 次请求 |
 | Coding Plan（旧版） | Lite（已停售） | ¥40/月 | 18,000 次请求（历史口径） |
 
-说明：方舟 Coding Plan 官方概览页已不再公布具体请求次数，实际额度以控制台开通管理页为准；百炼 Coding Plan Lite 自 2026-03-20 停止新购、2026-04-13 停止续费与升级，存量订阅仍可被本工具监控。
+说明：方舟 Coding Plan 官方概览页已不再公布具体请求次数，实际额度以控制台开通管理页为准；百炼 Coding Plan Lite 自 2026-03-20 停止新购、2026-04-13 停止续费与升级，存量订阅仍可被本工具监控。小米 MiMo Token Plan（Lite / Pro / Max / Ultra）按接口实时返回的 Credits 总量、已用与周期重置展示；Codex 仅按本机官方上报或日志限流快照展示 5 小时与每周剩余百分比，不虚构绝对额度。
 
 ## 安装
 
@@ -174,19 +175,19 @@ powershell -NoProfile -File .\scripts\New-AppShortcuts.ps1
 
 ## 首次配置：需要哪套凭据
 
-首次启动会自动打开设置窗口。**云端套餐服务商要控制面凭据，不是推理接口的 Key**；Antigravity 与 Codex 是本机探测，无需任何密钥：
+首次启动会自动打开设置窗口。**火山方舟与阿里云百炼需要控制面 AK/SK，小米 MiMo 需要专属 Token Plan Key，Antigravity 与 Codex 无需填写任何密钥**：
 
 | 服务商 | 需要 | 从哪拿 |
 | --- | --- | --- |
 | 火山方舟 | AccessKey ID + Secret AccessKey | 火山引擎控制台的用户级 AK/SK，用于签名调用 `open.volcengineapi.com` |
 | 阿里云百炼 | AccessKey ID + Secret AccessKey | 阿里云账号的 AK/SK；RAM 子账号需授予 `AliyunTokenPlanReadOnlyAccess` 与 `AliyunBSSReadOnlyAccess` 只读策略 |
-| 小米 MiMo Token Plan | Token Plan API Key（`tp-…` / `ttp-…`） | 小米 MiMo 开放平台 Token Plan 控制台的专属 Key，与按量 `sk-…` Key 不可混用 |
-| Antigravity / Codex | 无需密钥 | Antigravity 经本机回环端口查询；Codex 经本机 `codex app-server` 子进程查询，离线时只读扫描本地会话日志 |
+| 小米 MiMo Token Plan | Token Plan API Key（`tp-…` / `ttp-…`） | 小米 MiMo 开放平台 Token Plan 控制台专属 Key（个人版 `tp-…` / 团队版 `ttp-…`），不可与按量 `sk-…` Key 混用 |
+| Antigravity 2.0 / Codex | 无需密钥（本机探测） | Antigravity 经 `127.0.0.1` 回环端口查询；Codex 经本机 `codex app-server` 子进程查询，离线回退只读扫描 `~/.codex/sessions/` |
 
 容易踩的坑：
 
-- `sk-...`（百炼还有 `sk-sp-...` 套餐 Key）是**推理 API Key**，不能当 AK/SK 用。只有要用「Agent接入」页签的 Claude Code / Codex CLI 接入时才需要额外填推理 Key。
-- Region：火山方舟默认 `cn-beijing`；百炼只接受 `cn-beijing` 或 `ap-southeast-1`，且 Token Plan 个人版目前仅在华北2（北京）提供。
+- `sk-...`（百炼还有 `sk-sp-...` 套餐 Key）是**推理 API Key**，不能当火山/百炼 AK/SK 用，也不能替代小米 MiMo 的 `tp-…`/`ttp-…` Token Plan Key。只有要用「Agent接入」页签的 Claude Code / Codex CLI 接入时才需要额外填推理 Key（小米 MiMo 可按提示复用同款套餐 Key）。
+- Region：火山方舟默认 `cn-beijing`；阿里云百炼目前仅支持 `cn-beijing`（已移除海外地域支持）；小米 MiMo 支持 `cn`（中国）、`sgp`（新加坡）与 `ams`（欧洲），需与套餐购买集群一致；Antigravity 与 Codex 固定 `local`。
 - 本机系统时间要准确，签名依赖它。
 - Secret 输入框留空表示保留已保存的值，界面上不会回显原 Secret。
 - 建议使用只具备用量查询所需权限的子账号凭据。
@@ -200,7 +201,7 @@ powershell -NoProfile -File .\scripts\New-AppShortcuts.ps1
 | 操作 | 结果 |
 | --- | --- |
 | 左键单击图标 | 打开用量详情窗口 |
-| 右键 / Control-单击 | 菜单：三个窗口的剩余与已用百分比、最近成功更新时间，以及打开用量详情 / 用量历史 / 立即刷新 / 桌面卡片 / 显示模式 / 卡片置顶 / 设置… / 退出 |
+| 右键 / Control-单击 | 菜单：各套餐/窗口的剩余与已用百分比、按量汇总、最近成功更新时间，以及打开用量详情 / 用量历史 / 立即刷新 / 按量监控 / Token 统计 / 按量设置… / 桌面卡片 / Agent 悬浮胶囊 / 显示模式 / 卡片置顶 / 设置… / 退出（应用顶部「视图」菜单亦提供 `⌘T` 直达 Token 统计） |
 | 悬停 | 摘要提示，只列 5 小时和每周 |
 
 图标右下角的圆形徽标会随状态改变颜色和标记：正常、警告（过期或额度偏低）、错误、未配置。关闭窗口只是隐藏，进程还在；要结束程序请用菜单里的「退出」（⌘Q）。
@@ -230,12 +231,12 @@ powershell -NoProfile -File .\scripts\New-AppShortcuts.ps1
 
 ### Windows
 
-Windows 版采用统一主窗口，顶部提供「概览」「用量历史」「设置」三栏导航。单击托盘图标打开主窗口（悬停看摘要，右键看三个窗口的详情与操作）。桌面卡片**单击会打开主窗口**（拖动不会误触），悬停看摘要，右键看菜单，边缘和四角可缩放。卡片默认置顶，可取消置顶或隐藏，用托盘菜单「桌面卡片」恢复。
+Windows 版采用统一主窗口，顶部提供「**概览**」「**Token 统计**」「**用量历史**」「**设置**」四栏导航。单击托盘图标打开主窗口（悬停看摘要，右键看各窗口详情、Token 统计与快捷操作）。桌面卡片**单击会打开主窗口**（拖动不会误触），悬停看摘要，右键看菜单，边缘和四角可缩放；按量模式支持堆叠多账户余额卡片与单账户视图切换。卡片默认置顶，可取消置顶或隐藏，用托盘菜单「桌面卡片」恢复。
 
-### 多套餐、按量 API 与 Agent Island
+### 多套餐、按量多余额、Token 统计与 Agent Island
 
-- **5 页签设置**：macOS 设置窗口分为「套餐」「按量」「偏好」「Agent」「Agent接入」5 个页签；Windows 统一窗口的「设置」标签内分为「账号」「按量」「偏好」「Agent 监控」「Agent接入」5 个页签，分别管理多套云端套餐（火山方舟 / 百炼 / 小米 MiMo）、5 类按量计费账号（火山方舟 / 百炼 / DeepSeek / Xiaomi MiMo / OpenAI 兼容或 Anthropic 兼容端点）与本地代理、外观/刷新/告警、本机 Agent（6 个内置 + 自定义进程关键词）与 Hook 接入，以及 Claude Code / Codex CLI 一键配置。
-- **Agent Island**：实时监测本机 6 个内置 Agent（Claude Code、Codex、Antigravity、Cursor、OpenCode、Gemini CLI，含 Hook 精确追踪与子代理状态）及自定义进程关键词的活跃会话，在桌面卡片状态条或独立悬浮胶囊（灵动岛样式）中展示，支持任务完成与等待审批提醒。
+- **5 页签设置**：macOS 设置窗口分为「套餐」「按量」「偏好」「Agent」「Agent接入」5 个页签；Windows 统一窗口的「设置」标签内分为「账号」「按量」「偏好」「Agent 监控」「Agent接入」5 个页签，分别管理多套云端与本机配额（火山方舟 / 百炼 / 小米 MiMo / Antigravity / Codex）、5 类按量计费账号（火山方舟 / 百炼 / DeepSeek / Xiaomi MiMo / OpenAI 兼容或 Anthropic 兼容端点）与本地代理、外观/刷新/告警、本机 Agent（6 个内置 + 自定义进程关键词）与 Hook 接入，以及 Claude Code 与 Codex CLI 一键配置。
+- **Token 统计与 Agent Island 联动**：独立「Token 统计」视图（macOS 菜单栏/详情按钮/`⌘T` 打开，Windows 顶部「Token 统计」标签）按模型展示输入、缓存读/写、输出与思考 Token、缓存命中率圆环及多日趋势，并与 Agent Island 实时状态和 `+Δ` 脉冲联动；Agent Island 实时监测本机 6 个内置 Agent（Claude Code、Codex、Antigravity、Cursor、OpenCode、Gemini CLI，含 Hook 精确追踪与子代理状态）及自定义进程关键词的活跃会话，支持任务完成与等待审批提醒。
 
 ### 用量历史与低额度告警
 
@@ -253,13 +254,19 @@ Windows 版采用统一主窗口，顶部提供「概览」「用量历史」「
 
 设置正文可滚动，Tab / 回车保存 / Esc 取消，以及 ⌘C、⌘V 等原生文本编辑快捷键都可用。校验失败时保留你输入的内容并聚焦到出错的字段；鉴权或配置错误优先提示「检查凭据」，网络错误优先提示「重试」。断网时保留上次成功数据并标记过期；从睡眠唤醒后如果已到期，只会合并刷新一次。
 
-## 接入 Claude Code
+## 接入 Claude Code 与 Codex CLI
 
-选好服务商后可以顺带选模型，一键把接入信息写进 Claude Code 的本地配置，省掉手抄 Base URL、手贴 Key、手改模型名。入口在「设置 → Agent接入」页签的 Claude Code 接入区，桌面卡片上没有。macOS 与 Windows 的设置项、写入规则和确认流程完全一致。
+<a id="接入-claude-code"></a>
 
-<img src="docs/images/settings-claude-code.png" width="330" alt="设置窗口：顶部服务商下拉与底部 Claude Code 接入区">
+选好服务商后可以顺带选模型，一键把接入信息写进 **Claude Code** 或 **Codex CLI** 的本地配置，省掉手抄 Base URL、手贴 Key、手改模型名。入口在「设置 → Agent接入」页签，桌面卡片上没有。macOS 与 Windows 的设置项、写入规则和确认流程完全一致。
 
-**写到哪里**：默认 `~/.claude/settings.json`（Windows 上是 `%USERPROFILE%\.claude\settings.json`），并遵循 `CLAUDE_CONFIG_DIR`。确认弹窗会显示解析后的绝对路径——从访达 / Windows 资源管理器启动的应用不继承终端里的环境变量，所以以弹窗显示的路径为准。另外会把 `~/.claude.json` 的 `hasCompletedOnboarding` 置为 true 以跳过首次引导；该文件若无法解析则**跳过**，绝不重建（它还保存项目历史）。
+<img src="docs/images/settings-claude-code.png" width="330" alt="设置窗口：顶部服务商下拉与底部 Agent接入区">
+
+**写到哪里**：
+
+- **Claude Code**：默认 `~/.claude/settings.json`（Windows 上是 `%USERPROFILE%\.claude\settings.json`），并遵循 `CLAUDE_CONFIG_DIR`。另外会把 `~/.claude.json` 的 `hasCompletedOnboarding` 置为 true 以跳过首次引导；该文件若无法解析则**跳过**，绝不重建（它还保存项目历史）。
+- **Codex CLI**：写入 `~/.codex/config.toml`（Windows 上是 `%USERPROFILE%\.codex\config.toml`），保留用户原有注释与 `notify` / `[mcp_servers.*]` 等无关段落，写入前先通过 `tomllib.loads` 校验并使用带时间戳的 `.bak.*` 备份。**绝不触碰** `~/.codex/auth.json`，以保证 ChatGPT OAuth 登录会话完整不受影响。
+- 确认弹窗都会显示解析后的绝对路径——从访达 / Windows 资源管理器启动的应用不继承终端里的环境变量，所以以弹窗显示的路径为准。
 
 **改哪些键**，其余一律保留：
 
@@ -311,7 +318,7 @@ Windows 版采用统一主窗口，顶部提供「概览」「用量历史」「
 ~/Library/Application Support/TokenPlanMonitor/
   config.json                 服务商、多套餐账号、Region、刷新间隔和告警设置
   claude.json                 Claude Code 接入选择（模型 / Base URL，不含 Key）
-  codex.json                  Codex CLI 接入选择（模型 / Base URL / 鉴权方式，不含 Key）
+  codex.json                  Codex CLI 接入选择（Provider / 模型 / Base URL / 鉴权方式，不含 Key）
   models.json                 服务商模型清单缓存
   agents.json                 Agent Island 与 Hook 偏好配置
   metered.json                按量计费账号与本地代理配置
@@ -324,21 +331,23 @@ Windows 版采用统一主窗口，顶部提供「概览」「用量历史」「
   window_geometry.json        各窗口与卡片的尺寸位置
   appearance.json             外观选择：light / dark / system 及卡片样式偏好
   instance-*.lock             单实例锁；退出后保留文件，由系统释放锁
-~/Library/Logs/TokenPlanMonitor/app.log     脱敏运行日志
+~/Library/Logs/TokenPlanMonitor/
+  app.log                     脱敏运行日志
+  fatal.log / fatal.log.1     未捕获致命异常日志（启动失败排查）
 ```
 
 AK/SK 与 API Key 只存 macOS 登录钥匙串，service 为 `TokenPlanMonitor`，按用途分条目存储（升级后仍可读取旧的 `_access_key_id` 和 `_secret_access_key` 后缀条目）：
 
 | 用途 | account |
 | --- | --- |
-| 火山方舟 / 百炼默认控制面 | `volcengine_credentials` / `bailian_credentials` |
+| 火山方舟 / 百炼 / 小米 MiMo 默认控制面 | `volcengine_credentials` / `bailian_credentials` / `xiaomi_mimo_credentials` |
 | 多套餐账号控制面 | `plan:<account_id>:credentials`（或 `plan:<account_id>:ak` / `plan:<account_id>:sk`） |
 | 按量计费 API 与代理令牌 | `metered:<account_id>:api_key`、`metered:<account_id>:access_key_id`、`metered:<account_id>:secret_access_key`、`metered:__proxy__:token` |
-| 接入 Claude Code 的推理 Key | `volcengine_inference_api_key` / `bailian_inference_api_key` |
+| 接入 Agent 的推理 Key | `volcengine_inference_api_key` / `bailian_inference_api_key` / `xiaomi_mimo_inference_api_key` |
 
 切换服务商不会读取或覆盖另一家的凭据，控制面 AK/SK 与推理 Key 互不复用。拒绝钥匙串访问会直接报错，**不会**降级成明文文件。
 
-彻底清除：在「钥匙串访问」里删除 service 为 `TokenPlanMonitor` 的上述条目，删掉上面的数据目录和日志目录，并清理外部写入——`~/.claude/settings.json` 里的明文 Key 与每一份 `settings.json.bak.*` 备份，如接入过 Codex CLI 则从 `~/.codex/config.toml`（或 `$CODEX_HOME/config.toml`）移除本工具写入的配置段及其时间戳备份（`auth.json` 本工具从不触碰，无需处理），以及如接入过 Antigravity Hook 则从 `~/.gemini/config/hooks.json` 移除本工具写入的 Hook 项（或先在设置中点击移除）。切换服务商、地域或账号时只读取对应来源的快照（历史记录按服务商保留，可手动删 `history/` 下对应文件），不会自动迁移 Windows 的配置。
+彻底清除：在「钥匙串访问」里删除 service 为 `TokenPlanMonitor` 的上述条目，删掉上面的数据目录和日志目录，并清理外部写入——`~/.claude/settings.json` 里的明文 Key 与每一份 `settings.json.bak.*` 备份，如接入过 Codex CLI 则从 `~/.codex/config.toml`（或 `$CODEX_HOME/config.toml`）移除本工具写入的配置段及其 `config.toml.bak.*` 备份（`auth.json` 本工具从不触碰，无需处理），以及如接入过 Antigravity Hook 则从 `~/.gemini/config/hooks.json` 移除本工具写入的 Hook 项（或先在设置中点击移除）。切换服务商、地域或账号时只读取对应来源的快照（历史记录按服务商保留，可手动删 `history/` 下对应文件），不会自动迁移 Windows 的配置。
 
 ### Windows
 
@@ -348,7 +357,7 @@ AK/SK 与 API Key 只存 macOS 登录钥匙串，service 为 `TokenPlanMonitor`�
 <根目录>\
   data\config.json              服务商、多套餐账号、Region、刷新间隔、告警设置等非敏感配置
   data\claude.json              Claude Code 接入选择（模型 / Base URL，不含 Key）
-  data\codex.json               Codex CLI 接入选择（模型 / Base URL / 鉴权方式，不含 Key）
+  data\codex.json               Codex CLI 接入选择（Provider / 模型 / Base URL / 鉴权方式，不含 Key）
   data\models.json              服务商模型清单缓存
   data\agents.json              Agent Island 与 Hook 偏好配置
   data\metered.json             按量计费账号与本地代理配置
@@ -362,6 +371,7 @@ AK/SK 与 API Key 只存 macOS 登录钥匙串，service 为 `TokenPlanMonitor`�
   data\window_geometry.json     各窗口与卡片的尺寸
   data\appearance.json          外观选择：light / dark / system
   logs\app.log                  脱敏运行日志
+  logs\fatal.log / fatal.log.1  未捕获致命异常日志（启动失败排查）
 ```
 
 源码运行的根目录下还有 `assets\app.ico`（快捷方式与窗口图标）；便携版的图标是只读资源，随 exe 打包在应用内部，不进数据目录。单实例靠 Windows 命名互斥锁实现，不产生锁文件。
@@ -370,16 +380,16 @@ AK/SK 与 API Key 只存 Windows 凭据管理器，service 为 `TokenPlanMonitor
 
 | 用途 | account |
 | --- | --- |
-| 火山方舟 / 百炼默认控制面 | `volcengine_access_key_id` / `volcengine_secret_access_key`、`bailian_access_key_id` / `bailian_secret_access_key` |
+| 火山方舟 / 百炼 / 小米 MiMo 默认控制面 | `volcengine_access_key_id` / `volcengine_secret_access_key`、`bailian_access_key_id` / `bailian_secret_access_key`、`xiaomi_mimo_access_key_id` / `xiaomi_mimo_token_plan_api_key` |
 | 多套餐账号控制面 | `plan:<account_id>:ak` / `plan:<account_id>:sk` |
 | 按量计费 API 与代理令牌 | `metered:<account_id>:api_key`、`metered:<account_id>:access_key_id`、`metered:<account_id>:secret_access_key`、`metered:__proxy__:token` |
-| 接入 Claude Code 的推理 Key | `volcengine_inference_api_key` / `bailian_inference_api_key` |
+| 接入 Agent 的推理 Key | `volcengine_inference_api_key` / `bailian_inference_api_key` / `xiaomi_mimo_inference_api_key` |
 
-切换服务商不会读取或覆盖另一家的凭据，控制面 AK/SK 与推理 Key 互不复用。程序不会自动删除它们；不想保留时到「凭据管理器 → Windows 凭据」手动删除 service 为 `TokenPlanMonitor` 的上述条目，清理 `%USERPROFILE%\.claude\settings.json`（及 `settings.json.bak.*`）、`%USERPROFILE%\.codex\config.toml` 中本工具写入的配置段（如曾接入 Codex CLI；`auth.json` 无需处理）和 `%USERPROFILE%\.gemini\config\hooks.json` 中的对应写入（如曾接入），再删掉便携文件夹（或项目目录）。配置或缓存损坏时会用安全默认值或空状态，不会导致启动崩溃。
+切换服务商不会读取或覆盖另一家的凭据，控制面 AK/SK 与推理 Key 互不复用。程序不会自动删除它们；不想保留时到「凭据管理器 → Windows 凭据」手动删除 service 为 `TokenPlanMonitor` 的上述条目，清理 `%USERPROFILE%\.claude\settings.json`（及 `settings.json.bak.*`）、`%USERPROFILE%\.codex\config.toml` 中本工具写入的配置段及 `config.toml.bak.*` 备份（如曾接入 Codex CLI；`auth.json` 无需处理）和 `%USERPROFILE%\.gemini\config\hooks.json` 中的对应写入（如曾接入），再删掉便携文件夹（或项目目录）。配置或缓存损坏时会用安全默认值或空状态，不会导致启动崩溃。
 
 ## 隐私与安全边界
 
-- 只访问固定的官方 HTTPS 地址（火山引擎 OpenAPI、阿里云 Model Studio 与百炼控制台网关、DeepSeek、Xiaomi MiMo）以及用户显式配置的 OpenAI / Anthropic 兼容 HTTPS 端点，不允许自定义脚本，无遥测。
+- 只访问固定的官方 HTTPS 地址（火山引擎 OpenAPI、阿里云 Model Studio 与百炼控制台网关、DeepSeek、Xiaomi MiMo 套餐/按量网关 `token-plan-{cn,sgp,ams}.xiaomimimo.com` / `api.xiaomimimo.com`）以及用户显式配置的 OpenAI / Anthropic 兼容 HTTPS 端点，不允许自定义脚本，无遥测。
 - **Antigravity 本地监测**：仅通过本机 `127.0.0.1` 回环端口向运行中的 Antigravity Language Server 查询配额，或只读增量解析 `~/.gemini/antigravity/brain` 中的 `PLANNER_RESPONSE` Token 计数；**绝不**读取 Google OAuth 凭据，**绝不**请求 `cloudcode-pa.googleapis.com`，也不读取或落盘对话正文与代码。
 - **Codex 本机监测**：优先经本机 `codex app-server` 的 JSON-RPC 接口查询订阅剩余百分比，未安装或超时时只读扫描 `~/.codex/sessions/` 的限流记录；**绝不**读取或修改 `~/.codex/auth.json` 中的 ChatGPT OAuth 登录态，也不访问非公开云端接口。
 - **按量计费本地代理**：可选的本地转发代理仅监听 `127.0.0.1` 回环地址，仅统计请求与 token 用量元数据，不记录或落盘对话正文与代码。
@@ -391,7 +401,7 @@ AK/SK 与 API Key 只存 Windows 凭据管理器，service 为 `TokenPlanMonitor
 ## 常见问题
 
 - **提示鉴权失败**：确认用的是账号 AK/SK 而不是 `sk-...` 推理 Key，检查 IAM/RAM 权限和本机系统时间。
-- **显示未找到套餐**：确认账号确实订阅了对应套餐（火山方舟 Agent Plan 或 Coding Plan；百炼 Token Plan 个人版或 Coding Plan）。
+- **显示未找到套餐**：确认账号确实订阅了对应套餐（火山方舟 Agent Plan 或 Coding Plan；百炼 Token Plan 个人版或 Coding Plan；小米 MiMo Token Plan，且使用了 `tp-…`/`ttp-…` 专属 Key 与匹配的地域）。
 - **数据可能过期**：检查网络、代理或服务状态；界面显示的是最近一次成功数据，不会假装是实时的。
 - **没有绝对额度 / 没有 token 总数**：接口只返回百分比时，程序不会虚构绝对容量。百炼 Token Plan 个人版就是只有百分比。
 - **首次打开被 macOS 阻止**：见上面 Gatekeeper 说明，用「仍要打开」，不要关掉系统安全保护。
@@ -408,4 +418,4 @@ MIT 许可，见 [LICENSE](LICENSE)。签名与响应解析参考 [CC Switch](ht
 
 ### 产品网站
 
-双语产品官网（[中文](https://zzcx2002.github.io/token-plan-monitor/) / [English](https://zzcx2002.github.io/token-plan-monitor/en/)）是 `site/` 目录下的 Astro 静态站点，通过 GitHub Actions 部署到 GitHub Pages（工作流：[.github/workflows/pages.yml](.github/workflows/pages.yml)）。本地开发、图标与 OG 图生成、发布数据更新和浏览器验证见 [site/README.md](site/README.md)；网站不使用分析脚本或外部字体，仅使用极简原生 JavaScript 处理移动端导航菜单的关闭交互。
+双语产品官网（[中文](https://zzcx2002.github.io/token-plan-monitor/) / [English](https://zzcx2002.github.io/token-plan-monitor/en/)）是 `site/` 目录下的 Astro 静态站点，通过 GitHub Actions 部署到 GitHub Pages（工作流：[.github/workflows/pages.yml](.github/workflows/pages.yml)）。本地开发、图标与 OG 图生成、发布数据更新和浏览器验证见 [site/README.md](site/README.md)；网站不使用分析脚本或外部字体，仅使用轻量原生 JavaScript 处理 Hero 视图切换、服务商筛选、浅色/深色主题切换与移动端导航菜单关闭交互。

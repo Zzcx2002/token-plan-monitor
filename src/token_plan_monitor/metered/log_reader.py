@@ -84,6 +84,7 @@ class MeteredLogReader:
         antigravity_root: Path | None = None,
         pricing_overrides: Callable[[], tuple[ModelPriceRule, ...]] | None = None,
         cursor_path: Path | None = None,
+        dir_cache: MtimeDirCache | None = None,
     ) -> None:
         default_claude, default_codex, default_antigravity = default_agent_log_roots()
         self.claude_root = claude_root or default_claude
@@ -93,7 +94,8 @@ class MeteredLogReader:
         self._cursor_path = cursor_path
         self._cursors: CursorLRU[_FileCursor] = CursorLRU(MAX_TRACKED_CURSORS)
         self._dir_cache: dict[tuple[str, Path], tuple[int, float, list[Path]]] = {}
-        self._mtime_dir_cache = MtimeDirCache()
+        self._cold_agy_stats: dict[Path, tuple[os.stat_result, float]] = {}
+        self._mtime_dir_cache = dir_cache if dir_cache is not None else MtimeDirCache()
         self._last_codex_full_scan: float = -1.0
         self._codex_root_mtime_ns: int = -1
         self._cursors_dirty: bool = False
@@ -224,6 +226,7 @@ class MeteredLogReader:
                 return [], False
             root_st = root.stat()
             now_mono = time.monotonic()
+            now_wall = time.time()
             cached = self._dir_cache.get(("antigravity", root))
             stat_pairs: list[tuple[Path, os.stat_result]] = []
             if cached is not None and cached[0] == root_st.st_mtime_ns and (now_mono - cached[1]) < _DIR_CACHE_TTL_SECONDS:
@@ -234,10 +237,21 @@ class MeteredLogReader:
                             or is_unsafe_path(transcript.parent.parent)
                             or is_unsafe_path(transcript.parent)
                             or is_unsafe_path(transcript)
-                            or not transcript.is_file()
                         ):
                             continue
-                        stat_pairs.append((transcript, transcript.stat()))
+                        cold_entry = self._cold_agy_stats.get(transcript)
+                        if cold_entry is not None and (now_wall - cold_entry[1]) < _FULL_CODEX_SCAN_SECONDS:
+                            stat_pairs.append((transcript, cold_entry[0]))
+                            continue
+                        if not transcript.is_file():
+                            self._cold_agy_stats.pop(transcript, None)
+                            continue
+                        tr_st = transcript.stat()
+                        if (now_wall - (tr_st.st_mtime_ns / 1_000_000_000.0)) > MtimeDirCache.COLD_AGE_SECONDS:
+                            self._cold_agy_stats[transcript] = (tr_st, now_wall)
+                        else:
+                            self._cold_agy_stats.pop(transcript, None)
+                        stat_pairs.append((transcript, tr_st))
                     except OSError:
                         continue
             else:
@@ -253,11 +267,22 @@ class MeteredLogReader:
                             is_unsafe_path(sys_gen)
                             or is_unsafe_path(logs_dir)
                             or is_unsafe_path(transcript)
-                            or not transcript.is_file()
                         ):
                             continue
                         cached_paths.append(transcript)
-                        stat_pairs.append((transcript, transcript.stat()))
+                        cold_entry = self._cold_agy_stats.get(transcript)
+                        if cold_entry is not None and (now_wall - cold_entry[1]) < _FULL_CODEX_SCAN_SECONDS:
+                            stat_pairs.append((transcript, cold_entry[0]))
+                            continue
+                        if not transcript.is_file():
+                            self._cold_agy_stats.pop(transcript, None)
+                            continue
+                        tr_st = transcript.stat()
+                        if (now_wall - (tr_st.st_mtime_ns / 1_000_000_000.0)) > MtimeDirCache.COLD_AGE_SECONDS:
+                            self._cold_agy_stats[transcript] = (tr_st, now_wall)
+                        else:
+                            self._cold_agy_stats.pop(transcript, None)
+                        stat_pairs.append((transcript, tr_st))
                     except OSError:
                         continue
                 self._dir_cache[("antigravity", root)] = (root_st.st_mtime_ns, now_mono, cached_paths)
@@ -285,7 +310,7 @@ class MeteredLogReader:
                     self._last_codex_full_scan >= 0.0
                     and (
                         self._codex_root_mtime_ns == root_st.st_mtime_ns
-                        or (now_mono - self._last_codex_full_scan) < _FULL_CODEX_SCAN_SECONDS
+                        and (now_mono - self._last_codex_full_scan) < _FULL_CODEX_SCAN_SECONDS
                     )
                 ):
                     prefixes = codex_date_prefixes(datetime.now(UTC))

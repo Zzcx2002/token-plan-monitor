@@ -44,8 +44,8 @@ def build_pipeline_card(panel: Any, prefs: MeteredPreferences) -> None:
         style="Card.TCheckbutton",
     ).grid(row=6, column=0, columnspan=2, sticky="w", pady=(0, px(6)))
 
-    proxy_token = None
-    if hasattr(panel.app, "metered_monitor") and panel.app.metered_monitor is not None:
+    proxy_token = getattr(getattr(panel.app, "_metered_state", None), "proxy_token", None)
+    if not proxy_token and hasattr(panel.app, "metered_monitor") and panel.app.metered_monitor is not None:
         try:
             proxy_token = panel.app.metered_monitor.get_proxy_token()
         except Exception:

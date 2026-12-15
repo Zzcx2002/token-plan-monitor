@@ -4,17 +4,21 @@
   --surface: #ffffff;
   --surface-subtle: #eef0f3;
   --ink: #191b20;
-  --muted: #646975;
-  --faint: #646975;
+  --muted: #4e5461;
+  --faint: #626875;
   --border: #e2e5eb;
   --border-strong: #d2d7df;
   --accent: #007aff;
   --accent-hover: #005fc4;
-  --accent-link: #0062cc;
+  --accent-link: #0060c7;
   --accent-soft: #e7f1ff;
   --accent-track: #dceaff;
-  --success: #1e7b3c;
+  --success: #186f36;
   --success-soft: #e8f5eb;
+  --warning: #9a4d00;
+  --warning-soft: #fef3c7;
+  --danger: #c5221f;
+  --danger-soft: #fde8e8;
   --stage: #e9edf3;
   --privacy: #eaf2fb;
   --shadow: 0 24px 70px rgba(30, 48, 75, 0.1), 0 2px 8px rgba(30, 48, 75, 0.04);
@@ -24,14 +28,14 @@
 }
 
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     color-scheme: dark;
     --page: #18191d;
     --surface: #24262b;
     --surface-subtle: #1e2025;
     --ink: #f2f3f5;
-    --muted: #adb2bd;
-    --faint: #949ba8;
+    --muted: #b2b7c2;
+    --faint: #969dab;
     --border: #383c44;
     --border-strong: #494e59;
     --accent: #409cff;
@@ -41,9 +45,40 @@
     --accent-track: #263b53;
     --success: #68d391;
     --success-soft: #203a2d;
+    --warning: #fbbf24;
+    --warning-soft: #3a2d14;
+    --danger: #f87171;
+    --danger-soft: #3b1d20;
     --stage: #20242b;
     --privacy: #1d2835;
     --shadow: 0 24px 70px rgba(0, 0, 0, 0.26), 0 2px 8px rgba(0, 0, 0, 0.18);
     --shadow-soft: 0 12px 36px rgba(0, 0, 0, 0.18);
   }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #18191d;
+  --surface: #24262b;
+  --surface-subtle: #1e2025;
+  --ink: #f2f3f5;
+  --muted: #b2b7c2;
+  --faint: #969dab;
+  --border: #383c44;
+  --border-strong: #494e59;
+  --accent: #409cff;
+  --accent-hover: #70b5ff;
+  --accent-link: #70beff;
+  --accent-soft: #203249;
+  --accent-track: #263b53;
+  --success: #68d391;
+  --success-soft: #203a2d;
+  --warning: #fbbf24;
+  --warning-soft: #3a2d14;
+  --danger: #f87171;
+  --danger-soft: #3b1d20;
+  --stage: #20242b;
+  --privacy: #1d2835;
+  --shadow: 0 24px 70px rgba(0, 0, 0, 0.26), 0 2px 8px rgba(0, 0, 0, 0.18);
+  --shadow-soft: 0 12px 36px rgba(0, 0, 0, 0.18);
 }

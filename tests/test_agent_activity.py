@@ -174,8 +174,8 @@ def test_agent_monitor_does_not_re_evaluate_cached_samples_between_process_polls
     assert sample_calls == 1
     assert snap2.sessions == ()
 
-    # Poll 4s later: fresh hot sample promotes to running
-    now = _dt(4)
+    # Poll past PROCESS_MACOS_IDLE_SECONDS (4.5s) / PROCESS_IDLE_SECONDS (2.5s): fresh hot sample promotes to running
+    now = _dt(5)
     snap3 = mon.poll_once()
     assert sample_calls == 2
     assert len(snap3.sessions) == 1

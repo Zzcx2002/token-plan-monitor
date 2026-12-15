@@ -250,6 +250,7 @@ def open_history_window(app: Any, history_cls: type[Any], *, activate: bool = Tr
     )
     if app.history is not None and app.history.window is not None and app.history.window.winfo_exists():
         if embedded_host:
+            app._history_dirty = False
             if getattr(app, "view_mode", "plan") == "metered":
                 app.history.render_metered(app._metered_state)
             else:
@@ -269,6 +270,7 @@ def open_history_window(app: Any, history_cls: type[Any], *, activate: bool = Tr
     if embedded_host:
         app._fit_popup()
         window.open(app._state, container=app._history_frame, host_window=app.popup, defer_render=True)
+        app._history_dirty = False
         app._show_main_view(
             "history",
             show_window=(activate or not popup.winfo_viewable()),
@@ -300,6 +302,7 @@ def open_token_stats_view(
         return
     view = getattr(app, "token_stats_view", None)
     if view is not None and view.winfo_exists():
+        app._tokens_dirty = False
         if model_filter is not None:
             view.focus_model(model_filter, toggle=False)
         else:
@@ -320,6 +323,7 @@ def open_token_stats_view(
         defer_render=True,
         model_filter=model_filter,
     )
+    app._tokens_dirty = False
     app._show_main_view(
         "tokens",
         show_window=(activate or not popup.winfo_viewable()),
@@ -331,10 +335,8 @@ def open_token_stats_view(
 def sync_token_views(app: Any, *, now: datetime | None = None, tick: bool = False) -> None:
     """Push latest metered state or 1s clock ticks to TokenStatsView and Agent Island."""
     view = getattr(app, "token_stats_view", None)
-    if view is not None and view.winfo_exists() and getattr(app, "_active_view", None) == "tokens":
-        if not tick:
-            view.update_state(app._metered_state, now=now)
-        else:
+    if view is not None and view.winfo_exists():
+        if getattr(view, "_embedded", True):
             popup = getattr(app, "popup", None)
             popup_visible = False
             if popup is not None:
@@ -342,19 +344,117 @@ def sync_token_views(app: Any, *, now: datetime | None = None, tick: bool = Fals
                     popup_visible = bool(popup.winfo_exists() and popup.winfo_viewable())
                 except tk.TclError:
                     popup_visible = False
-            if popup_visible and view.needs_clock_tick(now):
+            view_active = popup_visible and getattr(app, "_active_view", None) == "tokens"
+        else:
+            try:
+                view_active = bool(view.winfo_viewable())
+            except tk.TclError:
+                view_active = False
+        if view_active:
+            if not tick:
+                app._tokens_dirty = False
+                view.update_state(app._metered_state, now=now)
+            elif view.needs_clock_tick(now):
                 view.tick_clock(now)
+        elif not tick:
+            app._tokens_dirty = True
     island = getattr(app, "agent_island", None)
     if island is not None and hasattr(island, "update_token_summary"):
-        if tick:
-            if not getattr(island, "_visible", False):
-                return
-            if hasattr(island, "needs_token_clock_tick") and not island.needs_token_clock_tick(now):
-                return
+        agent_prefs = getattr(app, "agent_preferences", None)
+        island_enabled = (agent_prefs is None) or (
+            bool(getattr(agent_prefs, "enabled", True))
+            and bool(getattr(agent_prefs, "show_floating_island", True))
+        )
+        if not island_enabled or not getattr(island, "_visible", False):
+            if not tick:
+                app._island_tokens_dirty = True
+            return
+        if tick and hasattr(island, "needs_token_clock_tick") and not island.needs_token_clock_tick(now):
+            return
+        app._island_tokens_dirty = False
         sess_at = getattr(getattr(app, "runtime", None), "session_started_at", None)
         island.update_token_summary(
             build_token_island_summary(app._metered_state, now=now, session_started_at=sess_at)
         )
+
+
+def popup_view_visible(app: Any, view: str) -> bool:
+    popup = getattr(app, "popup", None)
+    if popup is None:
+        return False
+    try:
+        return bool(popup.winfo_exists() and popup.winfo_viewable()) and getattr(app, "_active_view", "overview") == view
+    except tk.TclError:
+        return False
+
+
+def flush_history_dirty(app: Any) -> None:
+    if not getattr(app, "_history_dirty", False):
+        return
+    if app.history is None or app.history.window is None or not app.history.window.winfo_exists():
+        return
+    app._history_dirty = False
+    app.history.set_view_mode(getattr(app, "view_mode", "plan"))
+    if getattr(app, "view_mode", "plan") == "metered":
+        app.history.render_metered(app._metered_state)
+    else:
+        if hasattr(app.history, "set_multi_state"):
+            app.history.set_multi_state(app._multi_state)
+        app.history.render(app._state)
+
+
+def flush_tokens_dirty(app: Any) -> None:
+    if not getattr(app, "_tokens_dirty", False):
+        return
+    tsv = getattr(app, "token_stats_view", None)
+    if tsv is None or not tsv.winfo_exists():
+        return
+    app._tokens_dirty = False
+    tsv.update_state(app._metered_state)
+
+
+def pause_token_stats_pulses(app: Any) -> None:
+    tsv = getattr(app, "token_stats_view", None)
+    if tsv is not None and tsv.winfo_exists() and hasattr(tsv, "pause_pulses"):
+        tsv.pause_pulses()
+
+
+def resume_token_stats_pulses(app: Any) -> None:
+    tsv = getattr(app, "token_stats_view", None)
+    if tsv is not None and tsv.winfo_exists() and hasattr(tsv, "resume_pulses"):
+        tsv.resume_pulses()
+
+
+def on_popup_map(app: Any) -> None:
+    app._flush_popup_dirty()
+    if popup_view_visible(app, "history"):
+        flush_history_dirty(app)
+    elif popup_view_visible(app, "tokens"):
+        flush_tokens_dirty(app)
+        resume_token_stats_pulses(app)
+
+
+def sync_popup_view_switch(
+    app: Any, previous: str, view: str, *, before_flush: Any, was_visible: bool, show_window: bool,
+) -> None:
+    if previous == "tokens" and view != "tokens":
+        pause_token_stats_pulses(app)
+    if before_flush is not None:
+        before_flush()
+    elif view == "tokens":
+        flush_tokens_dirty(app)
+    elif view == "history":
+        flush_history_dirty(app)
+    if view == "tokens" and (was_visible or show_window):
+        resume_token_stats_pulses(app)
+
+
+def prepare_focus_metered_account(app: Any, focus_account_id: str | None) -> None:
+    if focus_account_id is not None:
+        app._focus_metered_account_id = focus_account_id
+        expanded = getattr(app, "metered_expanded_accounts", None)
+        if isinstance(expanded, set):
+            expanded.add(focus_account_id)
 
 
 def dispatch_ui_command(app: Any, command: str, payload: Any) -> None:

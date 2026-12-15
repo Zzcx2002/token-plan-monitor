@@ -116,9 +116,14 @@ def advisory_lock(
                         import fcntl
                         fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
                     else:
-                        import msvcrt
-                        handle.seek(0)
-                        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                        try:
+                            import msvcrt
+                        except ModuleNotFoundError:
+                            import fcntl
+                            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        else:
+                            handle.seek(0)
+                            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
                     break
                 except OSError as exc:
                     remaining = deadline - time.monotonic()
@@ -147,9 +152,14 @@ def advisory_lock(
                         import fcntl
                         fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
                     else:
-                        import msvcrt
-                        handle.seek(0)
-                        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                        try:
+                            import msvcrt
+                        except ModuleNotFoundError:
+                            import fcntl
+                            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                        else:
+                            handle.seek(0)
+                            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
                 except OSError:
                     pass
                 try:

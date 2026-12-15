@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import platform
 import re
@@ -10,6 +11,7 @@ import subprocess
 import sys
 import sysconfig
 import tempfile
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -110,6 +112,90 @@ def _is_macos_license(rel_path: Path) -> bool:
     return not rel_path.name.startswith(_EXCLUDED_LICENSE_PREFIXES)
 
 
+def prune_excluded_code(app: Path) -> None:
+    """Remove any leaked Windows Tk shell or test modules from the macOS bundle."""
+    lib_root = app / "Contents/Resources/lib"
+    if lib_root.is_dir():
+        for leaked in list(lib_root.rglob("token_plan_monitor/ui_tk")) + list(lib_root.rglob("tests")):
+            if leaked.is_dir():
+                shutil.rmtree(leaked)
+        for zip_path in lib_root.rglob("*.zip"):
+            if not zip_path.is_file():
+                continue
+            with zipfile.ZipFile(zip_path) as archive:
+                bad_entries = [
+                    name
+                    for name in archive.namelist()
+                    if name.startswith(("token_plan_monitor/ui_tk/", "tests/"))
+                    or "/token_plan_monitor/ui_tk/" in name
+                    or "/tests/" in name
+                ]
+            if bad_entries:
+                raise RuntimeError(
+                    f"Excluded modules leaked into {zip_path.name}: {', '.join(bad_entries[:5])}"
+                )
+        remaining = [
+            str(p)
+            for p in list(lib_root.rglob("token_plan_monitor/ui_tk")) + list(lib_root.rglob("tests"))
+            if p.exists()
+        ]
+        if remaining:
+            raise RuntimeError(f"Excluded directories remain in bundle: {', '.join(remaining)}")
+
+
+def probe_bundle(app: Path) -> None:
+    """Verify frozen bundle hook CLI execution and core imports in an isolated HOME."""
+    bundle_exe = app / "Contents/MacOS/TokenPlanMonitor"
+    with tempfile.TemporaryDirectory(prefix="tpm-mac-probe-") as tmp:
+        probe_env = dict(os.environ, HOME=tmp, PYTHONNOUSERSITE="1")
+        probe_env.pop("TOKEN_PLAN_MONITOR_DATA_DIR", None)
+        proc = subprocess.run(
+            [str(bundle_exe), "agent-hook", "--agent", "antigravity"],
+            input="{}\n",
+            text=True,
+            capture_output=True,
+            env=probe_env,
+            timeout=30,
+            check=False,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(
+                f"Frozen agent-hook probe failed (exit {proc.returncode}): {proc.stderr.strip()}"
+            )
+        try:
+            payload = json.loads(proc.stdout.strip() or "{}")
+        except json.JSONDecodeError as exc:
+            raise RuntimeError(f"Frozen agent-hook emitted invalid JSON: {proc.stdout!r}") from exc
+        if not isinstance(payload, dict):
+            raise RuntimeError(f"Frozen agent-hook JSON must be an object: {payload!r}")
+
+        bundle_python = app / "Contents/MacOS/python"
+        if bundle_python.is_file():
+            import_check = subprocess.run(
+                [
+                    str(bundle_python),
+                    "-c",
+                    (
+                        "import importlib.util, certifi, keyring.backends.macOS, PIL.Image, "
+                        "token_plan_monitor, token_plan_monitor.__main__, token_plan_monitor.runtime, "
+                        "token_plan_monitor.agent.hook_cli; "
+                        "assert importlib.util.find_spec('token_plan_monitor.ui_tk') is None; "
+                        "assert importlib.util.find_spec('tests') is None"
+                    ),
+                ],
+                text=True,
+                capture_output=True,
+                env=probe_env,
+                timeout=30,
+                check=False,
+            )
+            if import_check.returncode != 0:
+                raise RuntimeError(
+                    f"Frozen bundle import probe failed: {import_check.stderr.strip()}"
+                )
+    print("Frozen macOS bundle smoke probe passed")
+
+
 def prune_platform_licenses(app: Path) -> None:
     """Remove non-macOS license files copied by py2app's wholesale licenses resource."""
     bundled = app / "Contents/Resources/licenses"
@@ -180,12 +266,21 @@ def verify_resources(app):
             f"Pinned dependencies without an exact-version license file: {', '.join(uncovered)}")
 
     major_minor = f"{sys.version_info.major}.{sys.version_info.minor}"
-    if not any(
-        path.name.startswith((f"Python-{major_minor}.", f"Python-{major_minor}-"))
-        or path.stem == f"Python-{major_minor}"
-        for path in expected
-    ):
-        raise RuntimeError(f"No license file for the running Python {major_minor}")
+    py_licenses = [path for path in expected if path.name.startswith("Python-")]
+    matching_py = [
+        path
+        for path in py_licenses
+        if (path.name.startswith((f"Python-{major_minor}.", f"Python-{major_minor}-")) or path.stem == f"Python-{major_minor}")
+        and (bundled / path).is_file()
+        and (bundled / path).stat().st_size > 0
+    ]
+    unexpected_py = [path for path in py_licenses if path not in matching_py]
+    if not matching_py:
+        raise RuntimeError(f"No valid license file for the running Python {major_minor}")
+    if unexpected_py:
+        raise RuntimeError(
+            f"Unexpected Python license files for Python {major_minor}: {', '.join(str(p) for p in unexpected_py)}"
+        )
     print("Verified project and third-party license resources")
 
 
@@ -245,12 +340,14 @@ def main():
     bundle_executable = APP / "Contents/MacOS/TokenPlanMonitor"
     if not bundle_executable.is_file():
         raise RuntimeError(f"Missing macOS bundle executable: {bundle_executable}")
+    prune_excluded_code(APP)
     thin_binaries(APP)
     verify_binaries(APP)
     prune_platform_licenses(APP)
     verify_resources(APP)
     run("codesign", "--force", "--deep", "--sign", "-", APP)
     run("codesign", "--verify", "--deep", "--strict", APP)
+    probe_bundle(APP)
     stage = ROOT / "dist/dmg-stage"
     stage.mkdir()
     shutil.copytree(APP, stage / APP.name, symlinks=True)

@@ -129,6 +129,9 @@ class SettingsDialog:
         self.account_drafts: dict[str, tuple[str, str, str]] = {}
         self.claude_regions: dict[str, str] = {}
         self._provider_combo = None
+        self._metered_secret_cache: dict[tuple[str, str], str | None] = {}
+        self._account_cred_cache: dict[tuple[str, Any], Any] = {}
+        self._inference_key_cache: dict[str, str | None] = {}
 
     def ensure_page(self, page: str) -> None:
         self._ensure_page_built(page)
@@ -624,6 +627,10 @@ class SettingsDialog:
         app._settings_dialog = None
         self._plan_test_seq = getattr(self, "_plan_test_seq", 0) + 1
         self._plan_test_inflight = False
+        for cache_attr in ("_metered_secret_cache", "_account_cred_cache", "_inference_key_cache"):
+            cache = getattr(self, cache_attr, None)
+            if isinstance(cache, dict):
+                cache.clear()
         window = self.window
         if self.metered_panel is not None and hasattr(self.metered_panel, "_bump_metered_test_seq"):
             self.metered_panel._bump_metered_test_seq()

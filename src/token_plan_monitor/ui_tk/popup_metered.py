@@ -156,7 +156,11 @@ def _render_proxy_banner(app: Any, frame: ttk.Frame, vm: Any, metered_state: Any
         CopyPillButton(
             copy_bar, "复制代理地址", proxy_url, style="CardSecondary.TButton",
         ).pack(side="left", padx=(0, app.px(6)))
-        token = app.metered_monitor.get_proxy_token() if hasattr(app, "metered_monitor") else None
+        token = getattr(metered_state, "proxy_token", None) or (
+            app.metered_monitor.get_proxy_token()
+            if hasattr(app, "metered_monitor") and app.metered_monitor is not None
+            else None
+        )
         if token:
             CopyPillButton(
                 copy_bar, "复制代理令牌", token, style="CardSecondary.TButton",
@@ -412,11 +416,16 @@ def _update_account_card(
             bd_refs["btn"].configure(text=f"▸ 按模型拆解 ({len(acct.model_rows)})")
 
 
-def render_popup_metered_inner(app: Any, frame: ttk.Frame) -> bool:
+def render_popup_metered_inner(app: Any, frame: ttk.Frame, *, focus_account_id: str | None = None) -> bool:
     metered_state = getattr(app, "_metered_state", None)
     vm = metered_details_view_model(metered_state)
     is_refreshing = bool(metered_state and metered_state.is_refreshing)
     expanded = getattr(app, "metered_expanded_accounts", set())
+    focus_id = focus_account_id if focus_account_id is not None else getattr(app, "_focus_metered_account_id", None)
+    if focus_id and isinstance(expanded, set):
+        expanded.add(focus_id)
+    if hasattr(app, "_focus_metered_account_id"):
+        app._focus_metered_account_id = None
     banner_acct = _pick_proxy_banner_account(metered_state)
     banner_acct_id = banner_acct.config.account_id if banner_acct is not None else ""
     sig = (

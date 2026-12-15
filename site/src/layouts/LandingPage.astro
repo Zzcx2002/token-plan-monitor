@@ -1,7 +1,7 @@
 ---
-import { Image } from 'astro:assets';
+import { getImage } from 'astro:assets';
 import type { LandingContent } from '../content/types';
-import { historyImage } from '../data/media';
+import { historyDarkImage, historyImage } from '../data/media';
 import { links } from '../data/site';
 import BaseLayout from './BaseLayout.astro';
 import SiteHeader from '../components/SiteHeader.astro';
@@ -13,7 +13,19 @@ import Icon from '../components/Icon.astro';
 interface Props { content: LandingContent }
 const { content } = Astro.props;
 const privacyLink = content.locale === 'zh-CN' ? links.privacyZh : links.privacyEn;
-const claudeLink = content.locale === 'zh-CN' ? links.claudeZh : links.claudeEn;
+const lightHistory = await getImage({
+  src: historyImage,
+  widths: [480, 768, 1200],
+  format: 'webp',
+  quality: 88,
+});
+const darkHistory = await getImage({
+  src: historyDarkImage,
+  widths: [480, 768, 1200],
+  format: 'webp',
+  quality: 88,
+});
+const historySizes = '(max-width: 900px) calc(100vw - 64px), 620px';
 ---
 <BaseLayout content={content}>
   <SiteHeader content={content} />
@@ -28,14 +40,26 @@ const claudeLink = content.locale === 'zh-CN' ? links.claudeZh : links.claudeEn;
 
     <section class="providers-section" id="providers" aria-labelledby="providers-title">
       <div class="container">
-        <div class="section-heading">
+        <div class="section-heading providers-heading">
           <p class="eyebrow">{content.providers.eyebrow}</p>
           <h2 id="providers-title">{content.providers.title}</h2>
           <p>{content.providers.description}</p>
         </div>
-        <div class="provider-grid">
+        <div class="provider-filter" role="group" aria-label={content.providers.filterLabel} data-provider-filter>
+          {content.providers.filters.map((filter, idx) => (
+            <button
+              type="button"
+              class="filter-pill"
+              aria-pressed={idx === 0 ? 'true' : 'false'}
+              data-filter-value={filter.id}
+            >
+              {filter.label}
+            </button>
+          ))}
+        </div>
+        <div class="provider-grid" data-provider-grid>
           {content.providers.items.map((provider) => (
-            <article class="provider-card">
+            <article class="provider-card" data-provider-card data-category={provider.category}>
               <div class="provider-heading"><span class="provider-mark" aria-hidden="true">{provider.mark}</span><div><h3>{provider.name}</h3><p>{provider.plans}</p></div></div>
               <p class="provider-detail">{provider.detail}</p>
               <table class="provider-tiers">
@@ -88,7 +112,25 @@ const claudeLink = content.locale === 'zh-CN' ? links.claudeZh : links.claudeEn;
         </div>
         <figure class="history-figure">
           <div class="history-image-wrap">
-            <Image src={historyImage} alt={content.history.imageAlt} widths={[480, 768, 1200]} sizes="(max-width: 900px) calc(100vw - 64px), 620px" format="webp" quality={88} loading="lazy" decoding="async" />
+            <picture>
+              <source
+                id="history-dark-source"
+                srcset={darkHistory.srcSet.attribute}
+                sizes={historySizes}
+                media="(prefers-color-scheme: dark)"
+                type="image/webp"
+              />
+              <img
+                src={lightHistory.src}
+                srcset={lightHistory.srcSet.attribute}
+                sizes={historySizes}
+                width={lightHistory.attributes.width}
+                height={lightHistory.attributes.height}
+                alt={content.history.imageAlt}
+                loading="lazy"
+                decoding="async"
+              />
+            </picture>
           </div>
           <figcaption>{content.history.caption}</figcaption>
         </figure>
@@ -109,7 +151,7 @@ const claudeLink = content.locale === 'zh-CN' ? links.claudeZh : links.claudeEn;
         </div>
         <div class="privacy-notes">
           <p>{content.privacy.honesty}</p>
-          <p class="privacy-caveat">{content.privacy.caveat} <a href={claudeLink} target="_blank" rel="noreferrer">{content.privacy.caveatLink}<Icon name="arrow" size={13} /></a></p>
+          <p class="privacy-caveat">{content.privacy.caveat} <a href={privacyLink} target="_blank" rel="noreferrer">{content.privacy.caveatLink}<Icon name="arrow" size={13} /></a></p>
           <a class="text-link" href={privacyLink} target="_blank" rel="noreferrer">{content.footer.privacy}<Icon name="arrow" size={14} /></a>
         </div>
       </div>
@@ -129,3 +171,29 @@ const claudeLink = content.locale === 'zh-CN' ? links.claudeZh : links.claudeEn;
   </main>
   <SiteFooter content={content} />
 </BaseLayout>
+<script>
+  const filterGroup = document.querySelector('[data-provider-filter]');
+  const cards = Array.from(document.querySelectorAll<HTMLElement>('[data-provider-card]'));
+  if (filterGroup instanceof HTMLElement && cards.length > 0) {
+    const buttons = Array.from(filterGroup.querySelectorAll<HTMLButtonElement>('[data-filter-value]'));
+    for (const btn of buttons) {
+      btn.addEventListener('click', () => {
+        const value = btn.dataset.filterValue || 'all';
+        for (const b of buttons) {
+          b.setAttribute('aria-pressed', String(b === btn));
+        }
+        for (const card of cards) {
+          const matches = value === 'all' || card.dataset.category === value;
+          card.hidden = !matches;
+        }
+      });
+    }
+  }
+  // Sync history dark source in case theme was already set before DOM parsed
+  const darkSource = document.getElementById('history-dark-source');
+  const currentTheme = document.documentElement.getAttribute('data-theme');
+  if (darkSource instanceof HTMLSourceElement) {
+    if (currentTheme === 'dark') darkSource.media = 'all';
+    else if (currentTheme === 'light') darkSource.media = 'not all';
+  }
+</script>

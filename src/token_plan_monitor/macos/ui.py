@@ -1,6 +1,7 @@
 """AppKit shell. All Cocoa objects are owned and mutated on the main thread."""
 from __future__ import annotations
 
+import inspect
 import queue
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -9,16 +10,12 @@ import AppKit as A
 import Foundation as F
 
 from ..agent.activity import AgentActivitySnapshot
-from ..core.assets import make_tray_icon
 from ..core.history_chart import RANGE_KEYS
 from ..core.model_catalog import fetch_model_ids
-from ..core.models import DEFAULT_PROVIDER, MonitorViewState, QueryError
-from ..core.plan_presentation import aggregate_tray_tone, multi_plan_hover_summary
-from ..core.plan_profiles import OVERVIEW_MODES, MultiPlanViewState, next_plan_target_id, wrap_multi_state
-from ..core.presentation import hover_summary, quota_display
-from ..metered.log_reader import LOCAL_LOG_ACCOUNT_IDS
+from ..core.models import DEFAULT_PROVIDER, MonitorViewState
+from ..core.plan_profiles import MultiPlanViewState, wrap_multi_state
+from ..core.presentation import quota_display
 from ..metered.models import MeteredViewState
-from ..metered.presentation import metered_hover_line
 from ..providers import get_provider
 from ..runtime import AppRuntime
 from .actions import Actions
@@ -37,6 +34,20 @@ from .metered_settings import MeteredSettingsController
 from .notifications import MacNotifier
 from .settings_window import SettingsWindowController
 from .token_stats_window import TokenStatsWindowController
+from .ui_lifecycle import (
+    cycle_plan_target,
+    icon_data,
+    maybe_open_first_run_settings,
+    refresh_display_clock,
+    render_agents,
+    render_metered,
+    render_plan_state,
+    render_quota,
+    select_plan_target,
+    set_overview_plan_mode,
+    shutdown_ui,
+    update_status_item,
+)
 from .widgets import (
     DESKTOP_CARD_BEHAVIOR,
     DESKTOP_CARD_LEVEL,
@@ -56,7 +67,6 @@ from .widgets import (
 )
 from .window_views import (
     build_macos_main_menu,
-    cleanup_macos_windows_and_observers,
     handle_macos_extra_command,
     load_persisted_window_size,
     persist_window_geometry,
@@ -264,19 +274,19 @@ class MonitorUI:
         ctrl = getattr(self, "claude_ctrl", None)
         if isinstance(ctrl, ClaudeSettingsController):
             return ctrl.apply_claude_config()
-        return ClaudeSettingsController.apply_claude_config(self)
+        return ClaudeSettingsController(self).apply_claude_config()
 
     def _maybe_auto_fetch(self, provider):
         ctrl = getattr(self, "claude_ctrl", None)
         if isinstance(ctrl, ClaudeSettingsController):
             return ctrl._maybe_auto_fetch(provider)
-        return ClaudeSettingsController._maybe_auto_fetch(self, provider)
+        return ClaudeSettingsController(self)._maybe_auto_fetch(provider)
 
     def refresh_models(self):
         ctrl = getattr(self, "claude_ctrl", None)
         if isinstance(ctrl, ClaudeSettingsController):
             return ctrl.refresh_models()
-        return ClaudeSettingsController.refresh_models(self)
+        return ClaudeSettingsController(self).refresh_models()
 
     def run(self):
         self.setup()
@@ -310,7 +320,15 @@ class MonitorUI:
         self.create_agent_island()
         self.monitor.start()
         self.agent_monitor.start()
-        self.metered_monitor.start()
+        start_fn = self.metered_monitor.start
+        try:
+            params = inspect.signature(start_fn).parameters
+        except (TypeError, ValueError):
+            params = {}
+        if "async_hydrate" in params:
+            start_fn(async_hydrate=True)
+        else:
+            start_fn()
         self.render_metered(self.metered_monitor.get_state())
         self.render_agents(self.agent_monitor.get_snapshot())
         get_multi = getattr(self.monitor, "get_multi_state", None)
@@ -320,24 +338,7 @@ class MonitorUI:
         F.NSRunLoop.mainRunLoop().addTimer_forMode_(self.timer, F.NSRunLoopCommonModes)
 
     def _maybe_open_first_run_settings(self):
-        """Open Settings once after initial hydration if no plans or metered accounts are configured."""
-        if getattr(self, "_first_run_checked", False):
-            return
-        items = getattr(self.multi_state, "items", ())
-        if not items or not any(item.status != "empty" for item in items):
-            return
-        self._first_run_checked = True
-        storage = getattr(self, "storage", None)
-        prefs = getattr(self, "preferences", None) or (storage.load_widget_preferences() if storage is not None else None)
-        if prefs is not None and prefs.onboarding_dismissed:
-            return
-        agents_path = getattr(storage, "agents_path", None) if storage is not None else None
-        if agents_path is not None and agents_path.exists() and self.agent_preferences.enabled:
-            return
-        all_plans_unconfigured = all(item.status == "unconfigured" for item in items)
-        has_metered = any(getattr(getattr(a, "config", None), "account_id", None) not in LOCAL_LOG_ACCOUNT_IDS for a in (getattr(self.metered_state, "accounts", ()) or ()))
-        if all_plans_unconfigured and not has_metered:
-            self.open_settings()
+        return maybe_open_first_run_settings(self)
 
     def dismiss_onboarding(self):
         prefs = getattr(self, "preferences", None) or self.storage.load_widget_preferences()
@@ -346,11 +347,17 @@ class MonitorUI:
             self.preferences = updated
             self.storage.save_widget_preferences(updated)
 
-    def window(self, title, width, height, *, window_type=A.NSWindow, persist_key=None):
-        min_w = float(width)
+    def window(self, title, width, height, *, window_type=A.NSWindow, persist_key=None, min_w: float | None = None):
+        eff_min_w = float(width if min_w is None else min_w)
         min_h = min(height, 360)
         if persist_key:
-            width, height = load_persisted_window_size(self.storage, persist_key, width, height, min_h)
+            clamp_min_w = min(eff_min_w, 480.0 if persist_key == "details" else eff_min_w)
+            try:
+                width, height = load_persisted_window_size(
+                    self.storage, persist_key, width, height, min_h, min_w=clamp_min_w,
+                )
+            except TypeError:
+                width, height = load_persisted_window_size(self.storage, persist_key, width, height, min_h)
         style = A.NSWindowStyleMaskTitled | A.NSWindowStyleMaskClosable | A.NSWindowStyleMaskResizable
         window = window_type.alloc().initWithContentRect_styleMask_backing_defer_(
             rect(0, 0, width, height), style, A.NSBackingStoreBuffered, False)
@@ -360,7 +367,7 @@ class MonitorUI:
         # No setAppearance_ here on purpose: the shell's colors are dynamic
         # catalog or provider-backed pairs, so following the system is what
         # makes them resolve right. Pinning Aqua was the old forced-light rule.
-        window.setMinSize_(F.NSMakeSize(min_w if not persist_key else min(min_w, 480 if persist_key == "details" else min_w), min_h))
+        window.setMinSize_(F.NSMakeSize(eff_min_w if not persist_key else min(eff_min_w, 480 if persist_key == "details" else eff_min_w), min_h))
         window.center()
         # Escape is a standard Cancel action; closing hides the reusable window.
         return window
@@ -429,45 +436,13 @@ class MonitorUI:
         return replace(wrapped, accounts=prev_multi.accounts) if prev_multi is not None else wrapped
 
     def select_plan_target(self, target_id: str, *, switch_overview_to_single: bool = False):
-        if switch_overview_to_single and self.multi_state.overview_mode != "single":
-            set_overview = getattr(self.monitor, "set_overview_mode", None)
-            if callable(set_overview):
-                try:
-                    set_overview("single", persist=True)
-                except QueryError as exc:
-                    alert(exc.message)
-                    return
-            self.multi_state = replace(self.multi_state, overview_mode="single")
-        set_active = getattr(self.monitor, "set_active_target", None)
-        if callable(set_active):
-            try:
-                updated = set_active(target_id, persist=True)
-            except QueryError as exc:
-                alert(exc.message)
-                return
-            if isinstance(updated, MultiPlanViewState):
-                self.render(updated)
-                return
-        self.render(replace(self.multi_state, active_target_id=target_id))
+        return select_plan_target(self, target_id, switch_overview_to_single=switch_overview_to_single)
 
     def cycle_plan_target(self, delta: int):
-        next_id = next_plan_target_id(self.multi_state, delta)
-        if next_id:
-            self.select_plan_target(next_id)
+        return cycle_plan_target(self, delta)
 
     def set_overview_plan_mode(self, mode: str):
-        if mode not in OVERVIEW_MODES:
-            return
-        set_overview = getattr(self.monitor, "set_overview_mode", None)
-        if callable(set_overview):
-            try:
-                set_overview(mode, persist=True)
-            except QueryError as exc:
-                alert(exc.message)
-                return
-        self.multi_state = replace(self.multi_state, overview_mode=mode)
-        if self.details is not None and self.details.isVisible():
-            self.render_details()
+        return set_overview_plan_mode(self, mode)
 
     def set_card_plan_mode(self, mode: str, *, persist: bool = True):
         apply_card_plan_mode(self, mode, persist=persist, alert_fn=alert)
@@ -519,9 +494,16 @@ class MonitorUI:
         if self.history is not None and self.history.isVisible():
             self.render_history(animate_chart=animate)
 
-    def open_metered_details(self):
+    def open_metered_details(self, account_id: str | None = None):
+        if account_id:
+            self.metered_expanded_accounts.add(account_id)
+            self._just_expanded_metered_account = account_id
+            self._focus_metered_account_id = account_id
+        prev_mode = self.view_mode
         self.set_view_mode("metered", animate=False)
         self.show_details()
+        if account_id and prev_mode == "metered" and self.details is not None and self.details.isVisible():
+            self.render_details_document(animate_rings=False)
 
     def toggle_metered_account_expand(self, account_id: str):
         self.runtime.toggle_metered_account_expand(account_id)
@@ -537,162 +519,25 @@ class MonitorUI:
             self.render_details_document(animate_rings=False)
 
     def render_metered(self, state):
-        prev_has_metered = bool(getattr(self, "metered_state", None) and self.metered_state.accounts)
-        self.metered_state = state
-        self._update_status_item()
-        self.token_stats_ctrl.refresh_if_visible(animate=True)
-        self.render_agent_island(animate=True)
-        has_metered = bool(state and state.accounts)
-        if self.view_mode != "metered":
-            if has_metered != prev_has_metered:
-                if self.card is not None and self.card.isVisible():
-                    self.render_card()
-                if self.details is not None and self.details.isVisible():
-                    self.render_details()
-                if self.history is not None and self.history.isVisible():
-                    self.render_history(animate_chart=False)
-            return
-        if self.card is not None and self.card.isVisible():
-            self.render_card()
-        if self.details is not None and self.details.isVisible():
-            self.render_details()
-        if self.history is not None and self.history.isVisible():
-            self.render_history(animate_chart=False)
+        return render_metered(self, state)
 
     def render(self, state):
-        multi = self._wrap_multi_state(state)
-        active = multi.active_state or MonitorViewState()
-        self.multi_state = multi
-        self.state = active
-        self.render_quota(quota_display(active))
-        if self.history is not None and self.history.isVisible() and self.view_mode != "metered":
-            self.render_history()
-        self.update_account_query(active)
-        self._maybe_open_first_run_settings()
+        return render_plan_state(self, state)
 
     def render_agents(self, snapshot):
-        self.agent_snapshot = snapshot
-        self._update_status_item()
-        if self.card is not None and self.card.isVisible():
-            self.render_card()
-        if self.details is not None and self.details.isVisible():
-            sig = self.agent_details_ctrl._agent_details_signature(
-                snapshot,
-                self.collapsed_agent_groups,
-                enabled=bool(self.agent_preferences.enabled),
-            )
-            if sig != getattr(self, "_last_agent_details_sig", None):
-                self._last_agent_details_sig = sig
-                self.render_details()
-            else:
-                self.agent_details_ctrl.refresh_agent_details_clock(datetime.now(UTC))
-        self.render_agent_island(animate=True)
+        return render_agents(self, snapshot)
 
     def refresh_display_clock(self):
-        now = datetime.now(UTC)
-        second = int(now.timestamp())
-        if second == self._display_second:
-            return
-        self._display_second = second
-        display = quota_display(self.state, now)
-        if display != self.display:
-            self.render_quota(display)
-        elif self.multi_state.has_multiple:
-            card_stacked = (
-                self.card is not None and self.card.isVisible()
-                and self.card_plan_mode == "stacked" and self.view_mode != "metered"
-            )
-            details_all = (
-                self.details is not None and self.details.isVisible()
-                and self.multi_state.overview_mode == "all" and self.view_mode != "metered"
-            )
-            if card_stacked or details_all:
-                sig = tuple(quota_display(it, now) for it in self.multi_state.items)
-                if sig != getattr(self, "_last_multi_display_sig", None):
-                    self._last_multi_display_sig = sig
-                    if card_stacked:
-                        self.render_card()
-                    if details_all:
-                        self.render_details()
-        self.refresh_agent_island_clock()
-        self.agent_details_ctrl.refresh_agent_details_clock(now)
-        self.token_stats_ctrl.refresh_token_stats_clock(now)
+        return refresh_display_clock(self)
 
     def _update_status_item(self):
-        if self.status_item is None:
-            return
-        tone = aggregate_tray_tone(self.multi_state) if self.multi_state.has_multiple else self.display.tone
-        activity = self.agent_snapshot.tray_activity if self.agent_preferences.enabled else "none"
-        cache_key = (tone, activity)
-        image = self._icon_cache.get(cache_key)
-        if image is None:
-            data = F.NSData.dataWithBytes_length_(*self.icon_data(activity, tone=tone))
-            image = A.NSImage.alloc().initWithData_(data)
-            image.setSize_(F.NSMakeSize(20, 20))
-            self._icon_cache[cache_key] = image
-        if image is not self.status_image:
-            self.status_image = image
-            self.status_item.button().setImage_(image)
-        tip = (
-            multi_plan_hover_summary(self.multi_state, agent_snapshot=self.agent_snapshot)
-            if self.multi_state.has_multiple
-            else hover_summary(self.state, self.display, agent_snapshot=self.agent_snapshot)
-        )
-        m_line = metered_hover_line(self.metered_state)
-        self.status_item.button().setToolTip_(f"{tip}\n{m_line}" if m_line else tip)
+        return update_status_item(self)
 
     def render_quota(self, display):
-        self.display = display
-        self._update_status_item()
-        if self.card is not None and self.card.isVisible():
-            self.render_card()
-        if self.details is not None and self.details.isVisible():
-            self.render_details()
+        return render_quota(self, display)
 
     def icon_data(self, agent_activity="none", *, tone=None):
-        import io
-        output = io.BytesIO()
-        make_tray_icon(tone or self.display.tone, agent_activity=agent_activity).save(output, format="PNG")
-        data = output.getvalue()
-        return data, len(data)
+        return icon_data(self, agent_activity, tone=tone)
 
     def shutdown(self):
-        if self.closed:
-            return
-        self.closed = True
-        # Never leave a drafted inference key reachable past this process.
-        self._claude_key_drafts.clear()
-        self._claude_drafts.clear()
-        self._pending_claude_writes.clear()
-        if self.timer:
-            self.timer.invalidate()
-            self.timer = None
-        self._cancel_island_hover_timer()
-        if hasattr(self, "_clear_island_rows"):
-            self._clear_island_rows()
-        if hasattr(self, "stop_details_agent_animations"):
-            self.stop_details_agent_animations()
-        if hasattr(self, "stop_details_pills"):
-            self.stop_details_pills()
-        for pill in (getattr(self, "header_status_pill", None), getattr(self, "card_status_pill", None)):
-            if pill is not None:
-                pill.set_pulsing(False)
-        if hasattr(self, "runtime") and self.runtime is not None:
-            self.runtime.stop_all()
-        else:
-            self.monitor.on_state = None
-            if hasattr(self.monitor, "on_multi_state"):
-                self.monitor.on_multi_state = None
-            self.monitor.notifier = None
-            self.monitor.stop()
-            if hasattr(self, "agent_monitor") and self.agent_monitor is not None:
-                self.agent_monitor.on_snapshot = None
-                self.agent_monitor.on_notify = None
-                self.agent_monitor.stop()
-            if hasattr(self, "metered_monitor") and self.metered_monitor is not None:
-                self.metered_monitor.on_state = None
-                self.metered_monitor.on_alert = None
-                self.metered_monitor.stop()
-        if hasattr(self, "notifier") and self.notifier is not None:
-            self.notifier.close()
-        cleanup_macos_windows_and_observers(self)
+        return shutdown_ui(self)

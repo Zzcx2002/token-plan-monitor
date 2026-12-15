@@ -488,6 +488,8 @@ class AgentChipView(T.SurfaceView):
         self._on_click = None
         self._hovered = False
         self._tracking_area = None
+        self._last_chip_key = None
+        self._last_chip_width = 90.0
         _init_drag_state(self)
 
         self._indicator = PhaseIndicatorView.alloc().initWithFrame_(rect(6, 4, 14, 14))
@@ -557,6 +559,10 @@ class AgentChipView(T.SurfaceView):
         if (animate and self._tone != tone_role
                 and self.window() is not None and not M.prefers_reduced_motion()):
             self._pending_bg = self.layer().backgroundColor()
+        chip_key = (text, phase, bool(visible), promoted_sub, subagent_waiting_count, tool_tip)
+        if chip_key == getattr(self, "_last_chip_key", None):
+            return float(getattr(self, "_last_chip_width", self.frame().size.width))
+        self._last_chip_key = chip_key
         self._tone = tone_role
         self.fill = f"{tone_role}-tint" if tone_role in ("ok", "warning", "info", "subagent") else "well-inset"
         fg = SECONDARY if tone_role == "muted" else T.tone(tone_role)
@@ -572,6 +578,7 @@ class AgentChipView(T.SurfaceView):
         self._indicator.set_phase(phase, visible=visible, animate=animate, is_subagent=promoted_sub)
         self.setToolTip_(tool_tip)
         self.setNeedsDisplay_(True)
+        self._last_chip_width = total_w
         return total_w
 
 
@@ -629,6 +636,7 @@ class AgentStripView(A.NSView):
     def set_animations_active(self, active: bool) -> None:
         for chip in self._chips:
             if not chip.isHidden():
+                chip._last_chip_key = None
                 chip._indicator.set_phase(
                     chip._indicator._phase, visible=active, animate=False,
                     is_subagent=getattr(chip._indicator, "_is_subagent", False),

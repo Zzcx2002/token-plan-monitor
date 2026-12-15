@@ -345,6 +345,9 @@ class CodexClient:
         )
         if hit is not None:
             rl, _ts = hit
-            return parse_codex_rate_limits(rl, now)
+            observed_at = _ts or now
+            snap = parse_codex_rate_limits(rl, observed_at)
+            if not (snap.windows and all(w.reset_at is not None and w.reset_at <= now for w in snap.windows)):
+                return snap
 
         raise tier1_err

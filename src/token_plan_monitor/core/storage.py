@@ -470,7 +470,8 @@ class Storage(HistoryStorageMixin, MeteredStorageMixin):
             if include_scoped:
                 if sys.platform in ("darwin", "win32"):
                     usernames.append(f"plan:{safe_id}:credentials")
-                usernames.extend((f"plan:{safe_id}:ak", f"plan:{safe_id}:sk"))
+                if sys.platform != "darwin":
+                    usernames.extend((f"plan:{safe_id}:ak", f"plan:{safe_id}:sk"))
             if include_legacy and safe_id == default_account_id(provider):
                 ak_name, sk_name = self._credential_entries(provider)
                 if sys.platform == "darwin" and (ak_name or sk_name):

@@ -468,12 +468,14 @@ class WindowChrome:
     def _destroy(self, event: tk.Event) -> None:
         if event.widget != self.window:
             return
-        if self.pending:
-            try:
-                self.window.after_cancel(self.pending)
-            except tk.TclError:
-                pass
-            self.pending = None
+        for attr in ("pending", "_dpi_pending"):
+            token = getattr(self, attr, None)
+            if token:
+                try:
+                    self.window.after_cancel(token)
+                except tk.TclError:
+                    pass
+                setattr(self, attr, None)
         self._uninstall_subclass(self.hwnd)
         self.hwnd = 0
         if self._bg_brush:

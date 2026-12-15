@@ -21,6 +21,7 @@ from ..core.settings_rules import validate_plan_account_form
 from ..providers import get_provider
 from . import theme as T
 from .layout import FieldValidationError, validate_configuration
+from .settings_cache import cached_cred_get, cached_cred_invalidate, cached_cred_set
 from .widgets import (
     SECONDARY,
     _stretch,
@@ -32,6 +33,7 @@ from .widgets import (
     form_row,
     group_title,
     popup_kv_row,
+    rect,
     set_popup_titles,
     stretch_label,
     text_label,
@@ -154,11 +156,19 @@ def build_account_page(
     else:
         try:
             if current_acct is not None and resolved_provider == current_acct.provider:
-                shell.existing = shell.storage.load_credentials(
-                    resolved_provider, account_id=current_acct.account_id,
+                shell.existing = cached_cred_get(
+                    shell,
+                    ("plan_creds", resolved_provider, current_acct.account_id),
+                    lambda: shell.storage.load_credentials(
+                        resolved_provider, account_id=current_acct.account_id,
+                    ),
                 )
             elif not creating_new and len(accounts) <= 1:
-                shell.existing = shell.storage.load_credentials(resolved_provider)
+                shell.existing = cached_cred_get(
+                    shell,
+                    ("plan_creds", resolved_provider, None),
+                    lambda: shell.storage.load_credentials(resolved_provider),
+                )
             else:
                 shell.existing = None
         except QueryError as exc:
@@ -255,13 +265,22 @@ def build_account_page(
         if (same_acct_provider and not creating_new and current_acct.plan_scope in scopes)
         else scopes[0]
     )
-    y, shell.plan_scope_popup = popup_kv_row(
-        body, "监控套餐范围", y, field_width,
-        [PLAN_SCOPE_LABELS[s] for s in scopes], scopes.index(cur_scope), popup_width=190,
-    )
-    shell.plan_scope_popup.setAccessibilityLabel_("监控套餐范围")
-    key_views.append(shell.plan_scope_popup)
-    y += T.ROW_GAP
+    if len(scopes) > 1:
+        y, shell.plan_scope_popup = popup_kv_row(
+            body, "监控套餐范围", y, field_width,
+            [PLAN_SCOPE_LABELS[s] for s in scopes], scopes.index(cur_scope), popup_width=190,
+        )
+        shell.plan_scope_popup.setAccessibilityLabel_("监控套餐范围")
+        key_views.append(shell.plan_scope_popup)
+        y += T.ROW_GAP
+    else:
+        hidden_scope = A.NSPopUpButton.alloc().initWithFrame_pullsDown_(rect(0, 0, 10, 10), False)
+        set_popup_titles(hidden_scope, [PLAN_SCOPE_LABELS[s] for s in scopes])
+        if scopes:
+            hidden_scope.selectItemAtIndex_(0)
+        hidden_scope.setHidden_(True)
+        body.addSubview_(hidden_scope)
+        shell.plan_scope_popup = hidden_scope
 
     _stretch(T.surface(body, T.PAGE_INSET, y, field_width, T.SEAM_HEIGHT, fill="seam"))
     y += T.SEAM_HEIGHT + T.ROW_GAP
@@ -406,6 +425,7 @@ def save_plan_account_settings(shell) -> None:
         if credentials is not None and credentials != shell.existing:
             shell.storage.save_credentials(credentials, settings.provider)
             shell.existing = credentials
+            cached_cred_set(shell, ("plan_creds", settings.provider, None), credentials)
         if settings != current:
             shell.storage.save_settings(settings)
         shell._account_query = shell.monitor.update_configuration(settings, credentials, query=True)
@@ -420,6 +440,7 @@ def save_plan_account_settings(shell) -> None:
     creating_new = bool(getattr(shell, "_plan_creating_new", False))
     selected_id = getattr(shell, "_plan_selected_id", None)
     target_acct_id: str | None = None
+    old_acct = None
     if not creating_new and selected_id:
         old_acct = next((a for a in existing_accounts if a.account_id == selected_id), None)
         if (
@@ -461,6 +482,13 @@ def save_plan_account_settings(shell) -> None:
     shell._plan_creating_new = False
     if creds is not None:
         shell.existing = creds
+        cached_cred_set(shell, ("plan_creds", acct.provider, acct.account_id), creds)
+    for did in deleted_ids:
+        cached_cred_invalidate(shell, prefix=("plan_creds", acct.provider, did))
+        cached_cred_invalidate(shell, key=("plan_creds", acct.provider, None))
+        if old_acct is not None and old_acct.provider != acct.provider:
+            cached_cred_invalidate(shell, prefix=("plan_creds", old_acct.provider, did))
+            cached_cred_invalidate(shell, key=("plan_creds", old_acct.provider, None))
     if acct.enabled:
         shell._account_query = receipt
         shell._account_query_id = acct.account_id
@@ -505,6 +533,8 @@ def delete_plan_account_action(shell) -> None:
     except QueryError as exc:
         shell.show_form_message(exc.message, "error")
         return
+    cached_cred_invalidate(shell, key=("plan_creds", target.provider, sel_id))
+    cached_cred_invalidate(shell, key=("plan_creds", target.provider, None))
     shell.account_drafts.clear()
     shell._plan_selected_id = None
     shell._build_account_page(None, shell.storage.load_settings())

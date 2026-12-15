@@ -655,6 +655,8 @@ def handle_hook_cli(
 def default_hook_argv(agent_id: str = "claude_code") -> list[str]:
     """Return argv list invoking this tool's fast hook entrypoint."""
     if is_frozen():
+        if sys.platform == "win32" and os.name != "nt":
+            return [sys.executable, "agent-hook", "--agent", agent_id, "--marker", CLAUDE_HOOK_MARKER]
         exe_path = Path(sys.executable).resolve()
         if sys.platform == "darwin" and exe_path.name == "python":
             candidates: list[str] = []

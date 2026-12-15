@@ -161,8 +161,9 @@ def states():
 
 
 class FakeMonitor:
-    def __init__(self, state):
+    def __init__(self, state, storage=None):
         self.state = state
+        self._storage = storage
         self.on_state = None
         self.refresh_count = 0
 
@@ -191,7 +192,11 @@ class FakeMonitor:
         return self.state.revision, self.state.attempt_id
 
     def update_preferences(self, settings):
-        pass
+        if self._storage is not None and settings is not None:
+            current = self._storage.load_settings()
+            self._storage.save_settings(
+                replace(current, refresh_minutes=settings.refresh_minutes, alert=settings.alert),
+            )
 
     def finish_query(self, *, error=None):
         result = states()["bailian_token" if self.state.provider == "bailian" else "agent"]

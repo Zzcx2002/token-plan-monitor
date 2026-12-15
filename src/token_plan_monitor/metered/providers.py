@@ -165,14 +165,26 @@ def _is_forbidden_host(host: str) -> bool:
     lowered = host.strip().lower().rstrip(".")
     if not lowered:
         return True
-    if lowered in ("localhost", "ip6-localhost", "ip6-loopback") or lowered.endswith(".local"):
+    if (
+        lowered in ("localhost", "ip6-localhost", "ip6-loopback")
+        or lowered.endswith(".localhost")
+        or lowered.endswith(".local")
+    ):
         return True
     # Strip IPv6 brackets if present
     candidate = lowered[1:-1] if lowered.startswith("[") and lowered.endswith("]") else lowered
     try:
-        ip = ipaddress.ip_address(candidate)
+        ip: ipaddress.IPv4Address | ipaddress.IPv6Address = ipaddress.ip_address(candidate)
     except ValueError:
-        return False
+        try:
+            packed = socket.inet_aton(candidate)
+        except OSError:
+            return False
+        ip = ipaddress.IPv4Address(packed)
+        if str(ip) != candidate:
+            return True
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
     return bool(
         not ip.is_global
         or ip.is_private
