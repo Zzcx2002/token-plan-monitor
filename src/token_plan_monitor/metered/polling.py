@@ -12,6 +12,7 @@ a persistently failing account stops being hammered at the healthy rate.
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from datetime import date, timedelta
 from typing import Any
@@ -34,6 +35,24 @@ logger = logging.getLogger(__name__)
 
 TRANSIENT_ERROR_CATEGORIES = frozenset(("network", "rate_limit", "provider", "transient_provider"))
 
+# Adaptive idle wait (C3). When nothing is scheduled (no pending accounts, no
+# dirty reconcile, no enabled log reader, no enabled accounts) the monitor used
+# to wake every 5s forever. Doubling that wait while the monitor stays idle
+# keeps wakeups cheap without delaying anything, because Event.wait() returns
+# immediately whenever _wake is set. The idle streak lives on the monitor as
+# ``_idle_streak`` (created lazily here because polling.py cannot edit
+# monitor.py); it resets to zero on the first iteration that has real work.
+IDLE_WAIT_BASE_SECONDS = 5.0
+IDLE_WAIT_CAP_SECONDS = 60.0
+IDLE_STREAK_EXPONENT_CAP = 4
+
+# Parallel account polling (B7) runs one daemon thread per due account. Joining
+# is bounded so a hung provider cannot pin the monitor loop; late finishers are
+# still applied under the monitor lock, and the caller stages a dirty reconcile
+# so their results are published on the next iteration.
+PARALLEL_JOIN_TIMEOUT_SECONDS = 30.0
+_JOIN_SLICE_SECONDS = 0.1
+
 
 def transient_poll_delay(
     refresh_seconds: float, failures: int, retry_after: float | None
@@ -54,10 +73,25 @@ def transient_poll_delay(
 
 
 def next_wait_timeout(mon: Any) -> float:
+    """Seconds until the next spontaneous monitor iteration.
+
+    Explicit deadlines (dirty-reconcile coalescing, the log-poll cadence and
+    each enabled account's next poll) are returned exactly; pending accounts
+    still force an immediate 0.0. Only when no deadline exists at all does the
+    idle wait adapt: it starts at ``IDLE_WAIT_BASE_SECONDS`` and doubles for
+    each consecutive idle call up to ``IDLE_WAIT_CAP_SECONDS``. ``_idle_streak``
+    is monitor state and resets as soon as any real deadline appears, so the
+    value remains a pure function of the monitor's state.
+
+    A longer idle timeout is safe for ``_run()``: ``Event.wait(timeout)`` still
+    returns immediately when ``_wake`` is set by a refresh/log/proxy event, so
+    this only stretches the gap between spontaneous polls while genuinely idle.
+    """
     with mon._lock:
         now_mono = time.monotonic()
         candidates: list[float] = []
         if mon._pending_accounts:
+            mon._idle_streak = 0
             return 0.0
         if mon._dirty_reconcile and mon._dirty_deadline is not None:
             candidates.append(max(0.0, mon._dirty_deadline - now_mono))
@@ -66,10 +100,30 @@ def next_wait_timeout(mon: Any) -> float:
         for acct in mon._prefs.accounts:
             if acct.enabled:
                 candidates.append(max(0.0, mon._next_poll.get(acct.account_id, now_mono + 60.0) - now_mono))
-        return min(candidates) if candidates else 5.0
+        if candidates:
+            mon._idle_streak = 0
+            return min(candidates)
+
+        streak = getattr(mon, "_idle_streak", 0)
+        timeout = min(
+            IDLE_WAIT_BASE_SECONDS * (2.0 ** min(streak, IDLE_STREAK_EXPONENT_CAP)),
+            IDLE_WAIT_CAP_SECONDS,
+        )
+        mon._idle_streak = min(streak + 1, IDLE_STREAK_EXPONENT_CAP)
+        return timeout
 
 
 def poll_due_accounts(mon: Any) -> None:
+    """Poll every due account, concurrently when more than one is due.
+
+    A single due account keeps the existing sequential path (per-account
+    rebuild, publish and alert emission). Two or more due accounts are fetched
+    in parallel daemon threads and share one batched rebuild/publish/alert
+    pass, so N accounts no longer serialise their network latency or publish
+    N intermediate states. ``_stop`` is honoured before each thread starts and
+    while joining; a stop mid-batch skips the remaining spawns and returns
+    without publishing.
+    """
     with mon._lock:
         now_mono = time.monotonic()
         due_ids = set(mon._pending_accounts)
@@ -79,16 +133,105 @@ def poll_due_accounts(mon: Any) -> None:
         mon._pending_accounts.clear()
         accounts_to_poll = [a for a in mon._prefs.accounts if a.enabled and a.account_id in due_ids]
 
-    if not accounts_to_poll:
+    if not accounts_to_poll or mon._stop.is_set():
         return
 
-    for acct in accounts_to_poll:
+    if len(accounts_to_poll) == 1:
+        poll_one_account(mon, accounts_to_poll[0])
+        return
+
+    _poll_accounts_parallel(mon, accounts_to_poll)
+
+
+def _poll_accounts_parallel(mon: Any, accounts: list[MeteredAccountConfig]) -> None:
+    errors: list[Exception] = []
+    threads: list[threading.Thread] = []
+    for acct in accounts:
         if mon._stop.is_set():
-            return
-        poll_one_account(mon, acct)
+            break
+        thread = threading.Thread(
+            target=_poll_account_thread,
+            args=(mon, acct, errors),
+            name=f"metered-poll-{acct.account_id}",
+            daemon=True,
+        )
+        threads.append(thread)
+        thread.start()
+
+    fully_joined = _join_poll_threads(mon, threads)
+    if mon._stop.is_set():
+        return
+    if not fully_joined:
+        # A fetch outlived the join budget. Its bookkeeping still lands under
+        # the lock, so stage an immediate reconcile to publish it shortly.
+        with mon._lock:
+            mon._dirty_reconcile = True
+            mon._dirty_deadline = time.monotonic()
+        mon._wake.set()
+    if errors:
+        # Mirror the sequential path: an unexpected failure aborts this
+        # iteration and surfaces to _run()'s error handler. Siblings that
+        # fetched fine already locked their results in under the monitor
+        # lock, so stage a reconcile — without it their UI state would stay
+        # unpublished until some account's next poll (up to a full refresh
+        # interval), unlike the sequential path which published each account
+        # right after its own poll.
+        with mon._lock:
+            mon._dirty_reconcile = True
+            mon._dirty_deadline = time.monotonic()
+        mon._wake.set()
+        raise errors[0]
+
+    alerts = mon._rebuild_state(evaluate_alerts=True)
+    mon._publish()
+    mon._emit_alerts(alerts)
+
+
+def _poll_account_thread(
+    mon: Any, acct: MeteredAccountConfig, errors: list[Exception]
+) -> None:
+    if mon._stop.is_set():
+        return
+    try:
+        _poll_account_work(mon, acct)
+    except Exception as exc:  # surfaced by _poll_accounts_parallel after joining
+        errors.append(exc)
+
+
+def _join_poll_threads(mon: Any, threads: list[threading.Thread]) -> bool:
+    """Join every poll thread within a shared deadline, bailing out on stop.
+
+    Returns ``False`` when a thread is still running (timeout or stop), so the
+    caller can decide whether to reconcile later or return immediately. Threads
+    are daemons, so a slow provider can never block interpreter shutdown.
+    """
+    deadline = time.monotonic() + PARALLEL_JOIN_TIMEOUT_SECONDS
+    for thread in threads:
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or mon._stop.is_set():
+                return False
+            thread.join(timeout=min(remaining, _JOIN_SLICE_SECONDS))
+            if not thread.is_alive():
+                break
+    return True
 
 
 def poll_one_account(mon: Any, acct: MeteredAccountConfig) -> None:
+    """Fetch one account, then rebuild/publish immediately (direct-call path)."""
+    _poll_account_work(mon, acct)
+    alerts = mon._rebuild_state(evaluate_alerts=True)
+    mon._publish()
+    mon._emit_alerts(alerts)
+
+
+def _poll_account_work(mon: Any, acct: MeteredAccountConfig) -> None:
+    """Per-account fetch and bookkeeping without the rebuild/publish tail.
+
+    Only per-account keys plus shared dicts guarded by ``mon._lock`` are touched,
+    which is what makes parallel account polling safe. Storage writes for each
+    account go to a distinct file and the storage layer serialises them.
+    """
     spec = get_metered_provider(acct.provider)
     now_dt = mon.clock()
     billing_tz = CN_BILLING_TZ if acct.provider in CN_BILLING_PROVIDERS else None
@@ -200,10 +343,6 @@ def poll_one_account(mon: Any, acct: MeteredAccountConfig) -> None:
     finally:
         with mon._lock:
             mon._refreshing_accounts.discard(acct.account_id)
-
-    alerts = mon._rebuild_state(evaluate_alerts=True)
-    mon._publish()
-    mon._emit_alerts(alerts)
 
 
 def poll_local_logs(mon: Any) -> None:
