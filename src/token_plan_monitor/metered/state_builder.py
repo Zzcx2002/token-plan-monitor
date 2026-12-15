@@ -29,9 +29,15 @@ from .models import (
     OfficialDailyBill,
 )
 from .providers import MeteredProviderSpec, get_metered_provider
-from .reconciler import DEDUP_WINDOW_SECONDS, build_view_state, deduplicate_events, reconcile_account
+from .reconcile_cache import ReconcileCache
+from .reconciler import DEDUP_WINDOW_SECONDS, build_view_state, deduplicate_events
 
 logger = logging.getLogger(__name__)
+
+# Production rebuilds arrive through monitor.py, which holds no cache handle.
+# One process-wide bounded cache (one slot per account id) keeps repeated
+# rebuilds cheap; tests and callers may inject their own instance instead.
+_DEFAULT_RECONCILE_CACHE = ReconcileCache()
 
 
 def merge_incremental_events(
@@ -82,6 +88,7 @@ def run_incremental_rebuild(
     now_dt: datetime,
     snap: dict[str, Any],
     evaluate_alerts: bool,
+    reconcile_cache: ReconcileCache | None = None,
 ) -> tuple[
     tuple[MeteredLedgerEvent, ...],
     MeteredViewState,
@@ -116,6 +123,7 @@ def run_incremental_rebuild(
         revision=snap["next_rev"],
         evaluate_alerts=evaluate_alerts,
         already_deduped=True,
+        reconcile_cache=reconcile_cache,
     )
     return deduped, new_state, alerts, next_armed, next_cd, dropped
 
@@ -139,6 +147,7 @@ def compute_rebuilt_state(
     revision: int,
     evaluate_alerts: bool,
     already_deduped: bool = False,
+    reconcile_cache: ReconcileCache | None = None,
 ) -> tuple[
     tuple[MeteredLedgerEvent, ...],
     MeteredViewState,
@@ -152,6 +161,7 @@ def compute_rebuilt_state(
         retention_cutoff = now_dt - timedelta(days=METERED_RETENTION_DAYS)
         pruned_events = [e for e in events if e.timestamp >= retention_cutoff]
         deduped = deduplicate_events(pruned_events)
+    cache = _DEFAULT_RECONCILE_CACHE if reconcile_cache is None else reconcile_cache
     events_by_account: dict[str, list[MeteredLedgerEvent]] = defaultdict(list)
     for ev in deduped:
         events_by_account[ev.account_id].append(ev)
@@ -180,7 +190,7 @@ def compute_rebuilt_state(
             st = "empty"
 
         account_states.append(
-            reconcile_account(
+            cache.reconcile(
                 acct,
                 balance=bal,
                 bills=bills,
@@ -212,7 +222,7 @@ def compute_rebuilt_state(
                     currency="USD",
                 )
                 account_states.append(
-                    reconcile_account(
+                    cache.reconcile(
                         synth_cfg,
                         balance=None,
                         bills=(),
