@@ -114,9 +114,7 @@ def parse_token_plan_snapshot(body: dict[str, Any], queried_at: datetime) -> Usa
             raise NoActivePlanError("当前账号暂无有效的 MiMo Token Plan 订阅")
         used_percent = 100.0 if used > 0 else 0.0
     else:
-        # Upstream can report usage beyond the allocated quota; clamp so the UI
-        # never renders >100% (over-use is tracked separately in the future).
-        used_percent = min(100.0, max(0.0, (used / total) * 100.0))
+        used_percent = (used / total) * 100.0
 
     period = payload.get("period") if isinstance(payload.get("period"), dict) else {}
     try:
