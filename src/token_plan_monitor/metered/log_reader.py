@@ -436,8 +436,13 @@ def _parse_claude_line(
 
     model = str(message.get("model") or "claude").strip()
     ts = _parse_log_timestamp(obj.get("timestamp"), fallback_ts=fallback_ts)
-    raw_id = obj.get("requestId") or obj.get("uuid") or f"{path.name}:{offset_hint}"
+    explicit_id = obj.get("requestId") or obj.get("uuid")
+    raw_id = explicit_id or f"{path.name}:{offset_hint}"
     event_id = "cl-" + hashlib.sha256(str(raw_id).encode("utf-8")).hexdigest()[:16]
+    # Association keys on the RAW upstream request id: the proxy stores the
+    # response header value verbatim, so hashing here would break the match.
+    # The deterministic offset fallback is not a real request id.
+    request_id = str(explicit_id).strip() or None if explicit_id else None
     usage = TokenUsageBreakdown(
         input_tokens=in_tok,
         output_tokens=out_tok,
@@ -468,6 +473,7 @@ def _parse_claude_line(
         status_code=200,
         latency_ms=0,
         source="local_log",
+        request_id=request_id,
     )
 
 
@@ -538,12 +544,13 @@ def _parse_codex_line_with_state(
     model = updated_model or "unknown"
     ts = _parse_log_timestamp(obj.get("timestamp") or payload.get("timestamp"), fallback_ts=fallback_ts)
     next_total = cur_total if cur_total >= 0 else last_total_tokens
-    raw_id = (
-        obj.get("id")
-        or payload.get("id")
-        or (f"{path.name}:tot:{cur_total}" if cur_total >= 0 else f"{path.name}:{offset_hint}")
+    # Codex rollouts carry an explicit response id; synthesized offsets/totals do not.
+    explicit_id = obj.get("id") or payload.get("id")
+    raw_id = explicit_id or (
+        f"{path.name}:tot:{cur_total}" if cur_total >= 0 else f"{path.name}:{offset_hint}"
     )
     event_id = "cx-" + hashlib.sha256(str(raw_id).encode("utf-8")).hexdigest()[:16]
+    request_id = str(explicit_id) if explicit_id else None
     usage = TokenUsageBreakdown(
         input_tokens=in_tok,
         output_tokens=out_tok,
@@ -574,6 +581,7 @@ def _parse_codex_line_with_state(
         status_code=200,
         latency_ms=0,
         source="local_log",
+        request_id=request_id,
     )
     return ev, updated_model, next_total
 

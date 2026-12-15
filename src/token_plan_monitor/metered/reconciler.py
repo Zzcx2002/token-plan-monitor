@@ -11,6 +11,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone, tzinfo
 from decimal import Decimal
+from itertools import product
 
 from .log_reader import LOCAL_LOG_ACCOUNT_IDS
 from .models import (
@@ -51,13 +52,30 @@ def billing_tz_for_provider(provider: str) -> tzinfo | None:
 _billing_tz_for_provider = billing_tz_for_provider
 
 
-def deduplicate_events(events: Iterable[MeteredLedgerEvent]) -> tuple[MeteredLedgerEvent, ...]:
-    """Deduplicate by ``event_id`` and collapse proxy vs log overlap within ±120s.
+_TOLERANCE_STEPS = tuple(product((-1, 0, 1), repeat=4))
 
-    When both ``local_proxy`` and ``local_log`` observe the exact same call
-    (same model, input/output tokens, within ±120 seconds), ``local_proxy`` wins.
-    When multiple ``local_log`` lines share the same ``event_id`` (e.g. Claude
-    Code incremental blocks for one ``requestId``), the higher-token record wins.
+
+def _closest_candidate(candidates: list[tuple[datetime, int]], ts: datetime, consumed: set[int]) -> int | None:
+    best_idx: int | None = None
+    best_diff = DEDUP_WINDOW_SECONDS + 1.0
+    for stamp, idx in candidates:
+        if idx in consumed:
+            continue
+        diff = abs((ts - stamp).total_seconds())
+        if diff <= DEDUP_WINDOW_SECONDS and diff < best_diff:
+            best_diff = diff
+            best_idx = idx
+    return best_idx
+
+
+def deduplicate_events(events: Iterable[MeteredLedgerEvent]) -> tuple[MeteredLedgerEvent, ...]:
+    """Deduplicate with precedence ``event_id`` > ``request_id`` > tolerant signature.
+
+    Exact ``event_id`` duplicates collapse first (``local_proxy`` beats a ``local_log`` copy; same-source
+    duplicates keep the higher-token record). Next, proxy/log events with an equal ``request_id`` within ±120
+    seconds pair one-to-one and the log copy is dropped. Finally, remaining pairs match on the same model and
+    input/output/cache tokens within ±1 per field inside the window, again one-to-one with ``local_proxy``
+    winning. ``reasoning_tokens`` and ``requests`` never participate in signature matching.
     """
     by_id: dict[str, MeteredLedgerEvent] = {}
     for ev in events:
@@ -76,46 +94,47 @@ def deduplicate_events(events: Iterable[MeteredLedgerEvent]) -> tuple[MeteredLed
         by_id.values(),
         key=lambda e: (e.timestamp, 0 if e.source == "local_proxy" else 1, e.event_id),
     )
+    proxy_events = [ev for ev in ordered if ev.source == "local_proxy"]
+    consumed_proxy: set[int] = set()
 
-    kept: list[MeteredLedgerEvent] = []
-    # Track unconsumed proxy signatures:
-    # (model_lower, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens) -> [timestamps]
-    proxy_signatures: dict[tuple[str, int, int, int, int], list[datetime]] = defaultdict(list)
-
-    for ev in ordered:
-        if ev.source == "local_proxy":
-            sig = (
-                ev.model.lower(),
-                ev.usage.input_tokens,
-                ev.usage.output_tokens,
-                ev.usage.cache_read_tokens,
-                ev.usage.cache_write_tokens,
-            )
-            proxy_signatures[sig].append(ev.timestamp)
-            kept.append(ev)
-
+    # Pass 2: equal upstream request id, proxy wins, one-to-one consumption.
+    by_request_id: dict[str, list[tuple[datetime, int]]] = defaultdict(list)
+    for idx, ev in enumerate(proxy_events):
+        if ev.request_id:
+            by_request_id[ev.request_id].append((ev.timestamp, idx))
+    surviving_logs: list[MeteredLedgerEvent] = []
     for ev in ordered:
         if ev.source == "local_proxy":
             continue
-        sig = (
-            ev.model.lower(),
-            ev.usage.input_tokens,
-            ev.usage.output_tokens,
-            ev.usage.cache_read_tokens,
-            ev.usage.cache_write_tokens,
-        )
-        candidates = proxy_signatures.get(sig)
+        candidates = by_request_id.get(ev.request_id) if ev.request_id else None
         if candidates:
-            best_idx: int | None = None
-            best_diff = DEDUP_WINDOW_SECONDS + 1.0
-            for idx, ts in enumerate(candidates):
-                diff = abs((ev.timestamp - ts).total_seconds())
-                if diff <= DEDUP_WINDOW_SECONDS and diff < best_diff:
-                    best_diff = diff
-                    best_idx = idx
+            best_idx = _closest_candidate(candidates, ev.timestamp, consumed_proxy)
             if best_idx is not None:
-                candidates.pop(best_idx)
+                consumed_proxy.add(best_idx)
                 continue
+        surviving_logs.append(ev)
+
+    # Pass 3: tolerant signature fallback, closest unconsumed proxy timestamp wins.
+    proxy_buckets: dict[tuple[str, int, int, int, int], list[tuple[datetime, int]]] = defaultdict(list)
+    for idx, ev in enumerate(proxy_events):
+        usage = ev.usage
+        key = (ev.model.lower(), usage.input_tokens, usage.output_tokens, usage.cache_read_tokens, usage.cache_write_tokens)
+        proxy_buckets[key].append((ev.timestamp, idx))
+    kept: list[MeteredLedgerEvent] = list(proxy_events)
+    for ev in surviving_logs:
+        usage = ev.usage
+        model = ev.model.lower()
+        candidates: list[tuple[datetime, int]] = []
+        for d_in, d_out, d_read, d_write in _TOLERANCE_STEPS:
+            bucket = proxy_buckets.get(
+                (model, usage.input_tokens + d_in, usage.output_tokens + d_out, usage.cache_read_tokens + d_read, usage.cache_write_tokens + d_write)
+            )
+            if bucket:
+                candidates.extend(bucket)
+        best_idx = _closest_candidate(candidates, ev.timestamp, consumed_proxy) if candidates else None
+        if best_idx is not None:
+            consumed_proxy.add(best_idx)
+            continue
         kept.append(ev)
 
     kept.sort(key=lambda e: e.timestamp)

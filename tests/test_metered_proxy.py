@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+import queue
 import threading
-from datetime import UTC, datetime
+import time
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -13,6 +15,7 @@ from token_plan_monitor.metered.models import (
     PROXY_BIND_HOST,
     MeteredAccountConfig,
     MeteredLedgerEvent,
+    TokenUsageBreakdown,
 )
 from token_plan_monitor.metered.proxy import (
     MeteredLocalProxy,
@@ -1049,3 +1052,210 @@ def test_should_strip_content_encoding_requires_all_compound_tokens(monkeypatch)
     # Every non-identity token supported: safe to strip.
     assert _ProxyRequestHandler._should_strip_content_encoding(_FakeResp("gzip, deflate", False)) is True
     assert _ProxyRequestHandler._should_strip_content_encoding(_FakeResp("gzip, identity", False)) is True
+
+
+# ---------------------------------------------------------------------------
+# A3: upstream request id capture
+# ---------------------------------------------------------------------------
+
+
+def test_proxy_captures_upstream_request_id_from_response_headers():
+    from token_plan_monitor.metered.proxy_handler import _extract_response_request_id
+
+    assert _extract_response_request_id({"Request-ID": "req-case-2"}) == "req-case-2"
+    assert _extract_response_request_id({"X-REQUEST-ID": "req-case-1"}) == "req-case-1"
+    assert _extract_response_request_id({"x-request-id": "   "}) is None
+    assert _extract_response_request_id({}) is None
+
+    events: list[MeteredLedgerEvent] = []
+    proxy = MeteredLocalProxy(
+        on_event=events.append,
+        clock=lambda: datetime(2026, 12, 1, 12, 30, tzinfo=UTC),
+        session_factory=lambda: _FakeUpstreamSession(
+            [b'{"model":"deepseek-chat","usage":{"prompt_tokens":10,"completion_tokens":5}}'],
+            "application/json",
+            [],
+            extra_headers={"X-Request-Id": "req-upstream-1"},
+        ),
+    )
+    cfg = MeteredAccountConfig(
+        account_id="rid",
+        provider="deepseek",
+        label="RID",
+        allow_unauthenticated_passthrough=True,
+    )
+    proxy.update_routes((cfg,), {})
+    resp = _dispatch_via_socketpair(
+        proxy,
+        b"POST /p/rid/v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 2\r\n\r\n{}",
+    )
+    assert "HTTP/1.1 200" in resp
+    assert len(events) == 1
+    assert events[0].request_id == "req-upstream-1"
+
+
+# ---------------------------------------------------------------------------
+# A7: queue-full spool + replay
+# ---------------------------------------------------------------------------
+
+
+def _spool_test_event(event_id: str, ts: datetime) -> MeteredLedgerEvent:
+    return MeteredLedgerEvent(
+        event_id=event_id,
+        timestamp=ts,
+        account_id="ds-spool",
+        provider="deepseek",
+        model="deepseek-chat",
+        usage=TokenUsageBreakdown(10, 5, 0, 0, 0, 1),
+        estimated_cost=Decimal("0.01"),
+        cache_saved_cost=None,
+        currency="CNY",
+        source="local_proxy",
+    )
+
+
+def _spool_test_route() -> ProxyAccountRoute:
+    return ProxyAccountRoute(
+        config=MeteredAccountConfig(account_id="ds-spool", provider="deepseek", label="Spool"),
+        upstream_url="https://api.deepseek.com",
+        anthropic_upstream_url="https://api.deepseek.com/anthropic",
+    )
+
+
+def _install_full_event_queue(proxy: MeteredLocalProxy) -> tuple[threading.Event, threading.Thread]:
+    """Make ``_emit_event`` see a live writer thread with a saturated queue."""
+    stop = threading.Event()
+    writer = threading.Thread(target=stop.wait, daemon=True)
+    writer.start()
+    event_queue: queue.Queue[MeteredLedgerEvent] = queue.Queue(maxsize=1)
+    event_queue.put_nowait(_spool_test_event("px-filler", datetime(2026, 12, 1, 12, 0, tzinfo=UTC)))
+    with proxy._lock:
+        proxy._event_thread = writer
+        proxy._event_queue = event_queue
+    return stop, writer
+
+
+def _join_dummy_writer(proxy: MeteredLocalProxy, stop: threading.Event, writer: threading.Thread) -> None:
+    stop.set()
+    writer.join(timeout=2.0)
+    with proxy._lock:
+        proxy._event_thread = None
+
+
+def _wait_until(predicate, timeout: float = 3.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.02)
+    return predicate()
+
+
+def test_proxy_spools_event_when_event_queue_is_full(tmp_path):
+    captured: list[MeteredLedgerEvent] = []
+    proxy = MeteredLocalProxy(
+        on_event=captured.append,
+        spool_dir=tmp_path,
+        clock=lambda: datetime(2026, 12, 1, 12, 0, tzinfo=UTC),
+        pricing_overrides=lambda: (),
+    )
+    stop, writer = _install_full_event_queue(proxy)
+    try:
+        proxy._emit_event(
+            route=_spool_test_route(),
+            model="deepseek-chat",
+            usage=TokenUsageBreakdown(10, 5, 0, 0, 0, 1),
+            status_code=200,
+            latency_ms=3,
+            request_id="req-spooled",
+        )
+    finally:
+        _join_dummy_writer(proxy, stop, writer)
+
+    assert captured == []
+    assert proxy.diagnostics["spooled_events"] == 1
+    assert proxy.diagnostics["dropped_events"] == 0
+    spool = tmp_path / "events.log"
+    assert spool.is_file()
+    lines = spool.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 1
+    ev = MeteredLedgerEvent.from_line(lines[0])
+    assert ev is not None
+    assert ev.model == "deepseek-chat"
+    assert ev.usage.input_tokens == 10
+    assert ev.request_id == "req-spooled"
+
+
+def test_proxy_start_replays_spool_generations_exactly_once(tmp_path):
+    ts = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
+    old_events = [
+        _spool_test_event("px-old-1", ts),
+        _spool_test_event("px-old-2", ts + timedelta(seconds=1)),
+    ]
+    new_event = _spool_test_event("px-new-1", ts + timedelta(seconds=2))
+    (tmp_path / "events.log.1").write_text(
+        "".join(ev.to_line() + "\n" for ev in old_events), encoding="utf-8"
+    )
+    (tmp_path / "events.log").write_text(new_event.to_line() + "\n", encoding="utf-8")
+
+    batches: list[MeteredLedgerEvent] = []
+    proxy = MeteredLocalProxy(
+        on_events_batch=lambda batch: batches.extend(batch),
+        spool_dir=tmp_path,
+        clock=lambda: ts,
+    )
+    proxy.start(port=0)
+    try:
+        assert _wait_until(lambda: len(batches) == 3)
+    finally:
+        proxy.stop()
+
+    assert [e.event_id for e in batches] == ["px-old-1", "px-old-2", "px-new-1"]
+    assert proxy.diagnostics["replayed_events"] == 3
+    assert not (tmp_path / "events.log.1").exists()
+    assert not (tmp_path / "events.log").exists()
+
+
+def test_proxy_spool_rotates_at_size_boundary_and_replays_in_order(tmp_path, monkeypatch):
+    import token_plan_monitor.metered.proxy as proxy_mod
+
+    monkeypatch.setattr(proxy_mod, "MAX_SPOOL_BYTES", 10)
+    batches: list[MeteredLedgerEvent] = []
+    proxy = MeteredLocalProxy(
+        on_events_batch=lambda batch: batches.extend(batch),
+        spool_dir=tmp_path,
+        clock=lambda: datetime(2026, 12, 1, 12, 0, tzinfo=UTC),
+        pricing_overrides=lambda: (),
+    )
+    stop, writer = _install_full_event_queue(proxy)
+    try:
+        for _ in range(2):
+            proxy._emit_event(
+                route=_spool_test_route(),
+                model="deepseek-chat",
+                usage=TokenUsageBreakdown(10, 5, 0, 0, 0, 1),
+                status_code=200,
+                latency_ms=1,
+            )
+    finally:
+        _join_dummy_writer(proxy, stop, writer)
+
+    rotated = tmp_path / "events.log.1"
+    current = tmp_path / "events.log"
+    assert rotated.is_file() and current.is_file()
+    rotated_lines = rotated.read_text(encoding="utf-8").splitlines()
+    current_lines = current.read_text(encoding="utf-8").splitlines()
+    assert len(rotated_lines) == 1 and len(current_lines) == 1
+    first = MeteredLedgerEvent.from_line(rotated_lines[0])
+    second = MeteredLedgerEvent.from_line(current_lines[0])
+    assert first is not None and second is not None
+    assert first.event_id != second.event_id
+
+    proxy.start(port=0)
+    try:
+        assert _wait_until(lambda: len(batches) == 2)
+    finally:
+        proxy.stop()
+
+    assert [e.event_id for e in batches] == [first.event_id, second.event_id]
+    assert not rotated.exists() and not current.exists()

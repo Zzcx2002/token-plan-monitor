@@ -106,6 +106,9 @@ class MeteredMonitor:
             pricing_overrides=self._get_pricing_overrides,
             clock=self.clock,
             respect_env_proxy=self._prefs.proxy_respect_env_proxy,
+            # Queue-full events spill to disk here and replay on next proxy
+            # start, instead of being dropped outright (A7).
+            spool_dir=self.storage.metered_dir / "proxy_spool",
         )
         self._proxy_error: str | None = None
         self._state = MeteredViewState()
