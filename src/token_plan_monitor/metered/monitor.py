@@ -251,6 +251,17 @@ class MeteredMonitor:
                     or prev_acct.reuse_plan_credentials != acct.reuse_plan_credentials
                     or prev_acct.enabled != acct.enabled
                 )
+                if config_changed:
+                    # A changed provider/base_url/region keeps the same account_id
+                    # but serves different data; drop the in-memory caches so the
+                    # forced re-poll below cannot merge stale bills/balance into
+                    # the new provider's results. Disk caches are overwritten by
+                    # the next successful save_official_bills.
+                    self._bills.pop(acct.account_id, None)
+                    self._bills_truncated.pop(acct.account_id, None)
+                    self._balances.pop(acct.account_id, None)
+                    self._consecutive_errors.pop(acct.account_id, None)
+                    self._last_sync.pop(acct.account_id, None)
                 if acct.enabled and (
                     acct.account_id not in self._last_sync
                     or config_changed
