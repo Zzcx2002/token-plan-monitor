@@ -185,6 +185,10 @@ sha256sum -c TokenPlanMonitor-<版本>-win64.zip.sha256
 
 exe 未购买代码签名证书，首次运行的 SmartScreen 拦截是预期行为；面向使用者的安装与校验说明在 README 的 Windows 安装节。
 
+## CI 发布（打 tag 触发）
+
+推送 `v*` tag 会触发 `.github/workflows/release.yml`：gate 作业（ruff + compileall + 架构守卫）通过后，Windows / macOS 两个 runner 分别跑 `scripts/build_windows.py` 与 `scripts/build_macos.py`；verify 作业复核 `.sha256`、解包运行 `TokenPlanMonitor.exe --self-check` 并断言 `SELF-CHECK OK`（macOS 侧挂载 DMG 校验 ad-hoc 签名与 `.app` 结构），最后 release 作业先断言 **tag 名与 `token_plan_monitor.__version__` 一致**（防止版本号忘 bump 产出错标 artifact），再发布 GitHub Release 并附全部 zip/dmg 与校验文件。手动重跑可用 `workflow_dispatch`。
+
 ## 显式实时验证
 
 先通过应用设置保存真实 AK/SK，再在本机执行。实时查询默认永远跳过，必须显式启用。
