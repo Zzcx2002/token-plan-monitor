@@ -307,21 +307,30 @@ def plan_aggregate_status_meta(
 
 
 def latest_plan_updated_text(multi_state: MultiPlanViewState) -> str:
-    """Return ``最近更新 HH:MM`` for the freshest plan snapshot, or ``""``.
+    """Return the freshest plan's update stamp, or ``""`` when no plan has data.
 
-    Reads each item's ``snapshot.queried_at`` directly rather than re-parsing
-    formatted display strings, so the popup header reflects the latest refresh
-    across every plan instead of the active plan's possibly older timestamp.
+    Mirrors the single-plan footer format from ``quota_display``
+    (``更新于/上次记录 %m-%d %H:%M``): the newest ``queried_at`` across all
+    items wins, and a cached or stale snapshot is labelled ``上次记录`` so a
+    day-old timestamp cannot pass as fresh. Reads ``snapshot.queried_at``
+    directly instead of re-running ``quota_display`` for every item, so the
+    all-plans header no longer reuses the active plan's older timestamp.
     """
-    latest: datetime | None = None
+    latest: tuple[datetime, bool] | None = None
     for item in multi_state.items:
         snapshot = getattr(item, "snapshot", None)
         queried_at = getattr(snapshot, "queried_at", None)
-        if isinstance(queried_at, datetime) and (latest is None or queried_at > latest):
-            latest = queried_at
+        if not isinstance(queried_at, datetime):
+            continue
+        historical = bool(getattr(item, "snapshot_from_cache", False)) or (
+            getattr(item, "status", None) == "stale"
+        )
+        if latest is None or queried_at > latest[0]:
+            latest = (queried_at, historical)
     if latest is None:
         return ""
-    return f"最近更新 {latest.astimezone().strftime('%H:%M')}"
+    stamp = latest[0].astimezone().strftime("%m-%d %H:%M")
+    return f"上次记录 {stamp}" if latest[1] else f"更新于 {stamp}"
 
 
 def plan_overview_header_meta(
