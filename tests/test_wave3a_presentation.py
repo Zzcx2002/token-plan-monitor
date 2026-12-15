@@ -123,6 +123,24 @@ def test_metered_kpi_title_empty_currency_and_hint():
     assert "设置 → 按量 API" not in empty_vm.empty_hint
 
 
+def test_metered_menu_lines_skip_disabled_accounts():
+    from token_plan_monitor.metered.models import MeteredBalance
+
+    enabled = MeteredAccountState(
+        config=MeteredAccountConfig(account_id="ds-on", provider="deepseek", label="启用号"),
+        balance=MeteredBalance(currency="CNY", total_available=Decimal("12")),
+    )
+    disabled = MeteredAccountState(
+        config=MeteredAccountConfig(
+            account_id="ds-off", provider="deepseek", label="停用号", enabled=False
+        ),
+        balance=MeteredBalance(currency="CNY", total_available=Decimal("999")),
+    )
+    lines = metered_menu_lines(MeteredViewState(accounts=(enabled, disabled)))
+    assert any("启用号" in line for line in lines)
+    assert not any("停用号" in line for line in lines)
+
+
 def test_select_proxy_banner_account_filters_correctly():
     log_id = next(iter(LOCAL_LOG_ACCOUNT_IDS))
     log_acct = MeteredAccountState(

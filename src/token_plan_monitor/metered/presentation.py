@@ -622,7 +622,8 @@ def metered_menu_lines(state: MeteredViewState) -> list[str]:
     today_val, _ = format_currency_pairs(state.totals_today, empty=empty_money)
     month_val, _ = format_currency_pairs(state.totals_month, empty=empty_money)
     lines = [f"按量 API · 今日 {today_val} / 本月 {month_val}"]
-    for acct in state.accounts[:3]:
+    shown = [a for a in state.accounts if a.config.enabled][:3]
+    for acct in shown:
         if acct.balance and acct.balance.effective_available is not None:
             bal_txt = format_money(acct.balance.effective_available, acct.balance.currency)
             lines.append(f"  {acct.config.label} · 余额 {bal_txt}")
