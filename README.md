@@ -29,7 +29,7 @@
 
 > 截图来自离线界面预览，数值是假数据；渲染不含窗口外阴影与桌面背景模糊，实际观感以真机为准。
 
-当前支持三个云端套餐服务商——**火山方舟**（Agent Plan / Coding Plan）、**阿里云百炼**（Token Plan 个人版 / Coding Plan）与**小米 MiMo Token Plan**（个人版 / 团队版），并通过本机回环支持 **Antigravity 2.0** 与 **Codex CLI** 两项免密钥配额探测；同时支持 **5 类按量计费 API 双轨监控**（火山方舟、阿里云百炼、DeepSeek、Xiaomi MiMo 及自定义 OpenAI / Anthropic 兼容端点）以及 **Agent Island** 本机 6 个内置 AI Agent（Claude Code、Codex、Antigravity、Cursor、OpenCode、Gemini CLI）与自定义进程关键词识别。支持多套餐配置与统一展示。
+当前支持三个云端套餐服务商——**火山方舟**（Agent Plan / Coding Plan）、**阿里云百炼**（Token Plan 个人版 / Coding Plan）与**小米 MiMo Token Plan**（个人版 / 团队版），并支持 **Antigravity 2.0**（本机回环端口）与 **Codex CLI**（本机 `codex app-server` 子进程）两项免密钥配额探测；同时支持 **5 类按量计费 API 双轨监控**（火山方舟、阿里云百炼、DeepSeek、Xiaomi MiMo 及自定义 OpenAI / Anthropic 兼容端点）以及 **Agent Island** 本机 6 个内置 AI Agent（Claude Code、Codex、Antigravity、Cursor、OpenCode、Gemini CLI）与自定义进程关键词识别。支持多套餐配置与统一展示。
 
 ## 快速下载
 
@@ -181,7 +181,7 @@ powershell -NoProfile -File .\scripts\New-AppShortcuts.ps1
 | 火山方舟 | AccessKey ID + Secret AccessKey | 火山引擎控制台的用户级 AK/SK，用于签名调用 `open.volcengineapi.com` |
 | 阿里云百炼 | AccessKey ID + Secret AccessKey | 阿里云账号的 AK/SK；RAM 子账号需授予 `AliyunTokenPlanReadOnlyAccess` 与 `AliyunBSSReadOnlyAccess` 只读策略 |
 | 小米 MiMo Token Plan | Token Plan API Key（`tp-…` / `ttp-…`） | 小米 MiMo 开放平台 Token Plan 控制台的专属 Key，与按量 `sk-…` Key 不可混用 |
-| Antigravity / Codex | 无需密钥 | 仅通过本机回环端口或只读扫描本地会话日志获取配额 |
+| Antigravity / Codex | 无需密钥 | Antigravity 经本机回环端口查询；Codex 经本机 `codex app-server` 子进程查询，离线时只读扫描本地会话日志 |
 
 容易踩的坑：
 
@@ -301,7 +301,7 @@ Windows 版采用统一主窗口，顶部提供「概览」「用量历史」「
 
 - 只有主动点击「写入 Codex 配置」并在逐条变更清单上确认后才会写；写入前先把原文件备份为带时间戳的副本，再以 `0600` 权限原子替换，写入后的文档会经 `tomllib` 重新解析校验。
 - **绝不读取或修改 `~/.codex/auth.json`**，ChatGPT 登录态保持不变；配置里的注释与无关小节（如 `notify`、`[mcp_servers.*]`）原样保留，只合并不重建。
-- 鉴权方式二选一：直写 Token（文件 `0o600`）或写入环境变量名（`env_key`，Token 仍只存系统凭据库）。服务商、模型、Base URL 等非密选择记在数据目录的 `codex.json`，不含任何 Key。
+- 鉴权方式二选一：直写 Token（明文写入 `config.toml`，权限 `0o600`——Windows 上 chmod 仅切换只读属性，实际访问控制取决于 `~/.codex` 目录的 NTFS ACL，请勿放在多人可写位置）；或写入环境变量名（`env_key`），此模式本工具不保存 Token，需由你在运行环境中自行导出该变量。服务商、模型、Base URL 等非密选择记在数据目录的 `codex.json`，不含任何 Key。
 
 ## 文件和凭据在哪里，怎么彻底删除
 
@@ -383,9 +383,9 @@ AK/SK 与 API Key 只存 Windows 凭据管理器，service 为 `TokenPlanMonitor
 - **Antigravity 本地监测**：仅通过本机 `127.0.0.1` 回环端口向运行中的 Antigravity Language Server 查询配额，或只读增量解析 `~/.gemini/antigravity/brain` 中的 `PLANNER_RESPONSE` Token 计数；**绝不**读取 Google OAuth 凭据，**绝不**请求 `cloudcode-pa.googleapis.com`，也不读取或落盘对话正文与代码。
 - **Codex 本机监测**：优先经本机 `codex app-server` 的 JSON-RPC 接口查询订阅剩余百分比，未安装或超时时只读扫描 `~/.codex/sessions/` 的限流记录；**绝不**读取或修改 `~/.codex/auth.json` 中的 ChatGPT OAuth 登录态，也不访问非公开云端接口。
 - **按量计费本地代理**：可选的本地转发代理仅监听 `127.0.0.1` 回环地址，仅统计请求与 token 用量元数据，不记录或落盘对话正文与代码。
-- Secret 只进系统凭据库，不进配置文件、缓存或日志；百炼的控制台访问令牌只在内存中持有。
+- 控制面 Secret 只进系统凭据库，不进配置文件、缓存或日志；唯二例外是你逐项确认过的明文写入——Claude Code 接入的 `~/.claude/settings.json` 与 Codex 直写 Token 的 `config.toml`（均带备份并收紧权限，见上两节）。百炼的控制台访问令牌只在内存中持有。
 - 用量数据只在本机显示和缓存，不上传任何第三方。历史文件只含接口已报告的百分比/额度数字与 AccessKey ID 的单向指纹（sha256 前 12 位），不含 Secret、推理 Key 或任何可还原凭据的内容。
-- 界面监控本身只做本地读取，不修改外部工具配置；仅在你主动点击「写入 Claude 配置」或「配置 Antigravity Hook / Claude Code Hook」时，才会分别合并写入 `~/.claude/settings.json`（及 `~/.claude.json`）或 `~/.gemini/config/hooks.json`（均带备份与逐条确认）。
+- 界面监控本身只做本地读取，不修改外部工具配置；仅在你主动点击「写入 Claude 配置」「写入 Codex 配置」或「配置 Antigravity Hook / Claude Code Hook」时，才会分别合并写入 `~/.claude/settings.json`（及 `~/.claude.json`）、`$CODEX_HOME/config.toml` 或 `~/.gemini/config/hooks.json`（均带备份与逐条确认）。
 - 点击「写入 Codex 配置」时才合并写入 `$CODEX_HOME/config.toml`（默认 `~/.codex/config.toml`）：先显示逐条变更清单，确认后带时间戳备份、`0600` 原子写并重新解析校验；保留注释与 `notify`、`[mcp_servers.*]` 等无关小节，**绝不触碰 `~/.codex/auth.json`**。
 
 ## 常见问题

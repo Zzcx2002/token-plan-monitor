@@ -31,7 +31,7 @@
 
 > **The app interface is currently Chinese-only.** There is no English localization yet, so the Chinese terms quoted throughout this document are exactly what you will see on screen. They are all collected in the [glossary](#glossary-of-on-screen-chinese) below. The English product site and this README do not change the in-app language.
 
-Three cloud plan providers today: **Volcengine Ark (火山方舟)** — Agent Plan / Coding Plan, **Alibaba Cloud Model Studio (阿里云百炼)** — Token Plan (Individual) / Coding Plan, and **Xiaomi MiMo Token Plan (小米 MiMo)** — Individual / Team editions, plus two keyless local quota probes, **Antigravity 2.0** and **Codex CLI**, over loopback. Also included: **5 metered API providers** (Volcengine Ark, Model Studio, DeepSeek, Xiaomi MiMo, and custom OpenAI / Anthropic-compatible endpoints with local proxy metering + log/billing reconciliation), and **Agent Island** local detection for 6 built-in AI Agents (Claude Code, Codex, Antigravity, Cursor, OpenCode, Gemini CLI) plus custom process keywords. Multi-plan setups are supported.
+Three cloud plan providers today: **Volcengine Ark (火山方舟)** — Agent Plan / Coding Plan, **Alibaba Cloud Model Studio (阿里云百炼)** — Token Plan (Individual) / Coding Plan, and **Xiaomi MiMo Token Plan (小米 MiMo)** — Individual / Team editions, plus two keyless local quota probes: **Antigravity 2.0** (local loopback port) and **Codex CLI** (a local `codex app-server` subprocess). Also included: **5 metered API providers** (Volcengine Ark, Model Studio, DeepSeek, Xiaomi MiMo, and custom OpenAI / Anthropic-compatible endpoints with local proxy metering + log/billing reconciliation), and **Agent Island** local detection for 6 built-in AI Agents (Claude Code, Codex, Antigravity, Cursor, OpenCode, Gemini CLI) plus custom process keywords. Multi-plan setups are supported.
 
 ## Quick download
 
@@ -184,7 +184,7 @@ The Settings window opens automatically on first launch. **Cloud plan providers 
 | Volcengine Ark | AccessKey ID + Secret AccessKey | account-level AK/SK from the Volcengine console, used to sign requests to `open.volcengineapi.com` |
 | Alibaba Cloud Model Studio | AccessKey ID + Secret AccessKey | AK/SK from your Alibaba Cloud account; a RAM sub-account needs the read-only policies `AliyunTokenPlanReadOnlyAccess` and `AliyunBSSReadOnlyAccess` |
 | Xiaomi MiMo Token Plan | Token Plan API key (`tp-…` / `ttp-…`) | dedicated key from the MiMo open platform's Token Plan console; it is not interchangeable with the metered `sk-…` key |
-| Antigravity / Codex | no key | quota comes from a local loopback port or read-only scans of local session logs |
+| Antigravity / Codex | no key | Antigravity is queried over a local loopback port; Codex talks to a local `codex app-server` subprocess, falling back to read-only scans of local session logs |
 
 Common traps:
 
@@ -304,7 +304,7 @@ The **Agent接入 (Agent hookup)** tab also contains a Codex CLI section that ca
 
 - Nothing is written until you click 写入 Codex 配置 (Write Codex config) and confirm an itemized change list. The original file is backed up with a timestamp first, then atomically replaced with mode `0600`, and the patched document is re-parsed via `tomllib` for verification.
 - It **never reads or modifies `~/.codex/auth.json`**, so ChatGPT login state stays intact. Comments and unrelated sections such as `notify` and `[mcp_servers.*]` are preserved — the file is merged, never rebuilt.
-- Two auth styles: a direct token (file mode `0o600`) or an environment-variable name (`env_key`, with the token itself remaining in the OS vault). Non-secret choices (provider, model, Base URL, auth style) are stored in `codex.json` in the app data directory and contain no keys.
+- Two auth styles: a direct token, written into `config.toml` in plaintext with mode `0o600` (on Windows chmod only toggles the read-only attribute — effective access control comes from the NTFS ACL of the `~/.codex` folder, so keep it out of world-writable locations); or an environment-variable name (`env_key`), in which mode the app does not store the token at all — you export the variable in your own shell. Non-secret choices (provider, model, Base URL, auth style) are stored in `codex.json` in the app data directory and contain no keys.
 
 ## Where files and credentials live, and how to remove them
 
@@ -386,9 +386,9 @@ Switching providers never reads or overwrites the other provider's credentials, 
 - **Local Antigravity monitoring**: queries only the local `127.0.0.1` loopback port of the running Antigravity Language Server or incrementally reads `PLANNER_RESPONSE` token counts from `~/.gemini/antigravity/brain`; it **never** reads Google OAuth credentials, **never** contacts `cloudcode-pa.googleapis.com`, and never reads or stores prompts or code.
 - **Local Codex monitoring**: first queries subscription percentages through the local `codex app-server` JSON-RPC interface, and when it is unavailable or times out, only read-only scans the rate-limit records under `~/.codex/sessions/`; it **never** reads or modifies the ChatGPT OAuth login state in `~/.codex/auth.json` and contacts no non-public cloud endpoints.
 - **Local metered proxy**: the optional metered forwarding proxy binds only to `127.0.0.1` loopback, recording only request and token-count metadata without storing prompts or code.
-- Secrets go only into the OS credential store — never into config files, caches or logs. The Model Studio console access token is memory-only.
+- Control-plane secrets go only into the OS credential store, never into config files, caches or logs; the only two exceptions are the plaintext writes you explicitly confirm item by item — `~/.claude/settings.json` for the Claude Code hookup and `config.toml` for a Codex direct token (both backed up and permission-tightened, see the sections above). The Model Studio console access token is memory-only.
 - Usage data is displayed and cached locally only; nothing is uploaded to any third party. History files contain only the percentages/amounts the API reported and a one-way fingerprint of the AccessKey ID (first 12 hex chars of sha256) — no Secret, no inference key, nothing credential-recoverable.
-- Reading usage requires no write access to external tools; external writes only happen on explicit user action: clicking "Write Claude config" (merges `~/.claude/settings.json` and `~/.claude.json`) or "Configure Antigravity Hook / Claude Code Hook" (merges `~/.gemini/config/hooks.json` or `~/.claude/settings.json`), both with backups and itemized confirmation.
+- Reading usage requires no write access to external tools; external writes only happen on explicit user action: clicking "Write Claude config" (merges `~/.claude/settings.json` and `~/.claude.json`), "Write Codex config" (merges `$CODEX_HOME/config.toml`) or "Configure Antigravity Hook / Claude Code Hook" (merges `~/.gemini/config/hooks.json` or `~/.claude/settings.json`), all with backups and itemized confirmation.
 - Clicking 写入 Codex 配置 (Write Codex config) merges into `$CODEX_HOME/config.toml` (default `~/.codex/config.toml`): an itemized change list is shown first, and after confirmation the file is backed up with a timestamp, atomically rewritten with mode `0600` and re-parsed for verification. Comments and unrelated sections such as `notify` and `[mcp_servers.*]` are preserved, and `~/.codex/auth.json` is **never** touched.
 
 ## FAQ
