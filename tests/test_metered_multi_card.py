@@ -318,6 +318,26 @@ def test_lowest_balance_dominant_currency_majority_then_cny_tie() -> None:
     assert lowest_cny.subtitle == "人民币账号 · CNY"
 
 
+def test_lowest_balance_cross_currency_error_tone_still_surfaces() -> None:
+    # Tone priority is cross-currency: a $0 (error) USD account must not vanish
+    # from the card just because CNY holds more candidates (dominance rule).
+    cny_hi = _make_acct("a_cny_hi", currency="CNY", label="人民币高", avail=Decimal("100"))
+    cny_lo = _make_acct("a_cny_lo", currency="CNY", label="人民币低", avail=Decimal("50"))
+    usd_empty = _make_acct("a_usd_empty", currency="USD", label="美元空", avail=Decimal("0"))
+    lowest = metered_card_view_model(_make_view_state((cny_hi, cny_lo, usd_empty))).columns[2]
+    # Value still comes from the dominant currency (CNY's lowest)…
+    assert lowest.value == "¥50.00"
+    assert lowest.subtitle == "人民币低 · CNY · 美元空 余额异常"
+    # …but the badge tone reflects the cross-currency worst (error), not "ok".
+    assert lowest.tone == "error"
+
+    # Same-shape guard: all-ok multi-currency keeps the plain dominant pick.
+    usd_ok = _make_acct("a_usd_ok", currency="USD", label="美元账号", avail=Decimal("5"))
+    calm = metered_card_view_model(_make_view_state((cny_hi, cny_lo, usd_ok))).columns[2]
+    assert calm.tone == "ok"
+    assert calm.subtitle == "人民币低 · CNY"
+
+
 def test_empty_money_fallback_placeholder_currency_scope() -> None:
     # No enabled accounts -> explicit placeholder, never a hard-coded "¥0.00".
     empty_vm = metered_card_view_model(MeteredViewState())

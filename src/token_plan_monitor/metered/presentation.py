@@ -220,9 +220,21 @@ def _lowest_balance_column(accounts: Sequence[MeteredAccountState]) -> MeteredCa
         # Keep the existing tone priority (error > warning > ok), then lowest numeric value.
         ranked.sort(key=lambda c: (0 if c[3] == "error" else (1 if c[3] == "warning" else 2), c[0]))
         avail, label, curr, tone, low = ranked[0]
+        # Tone priority is cross-currency (unchanged by the same-currency rule):
+        # an error/warning held only in a non-dominant currency must still
+        # surface on the card instead of being filtered out by the pass above.
+        worst = min(
+            candidates,
+            key=lambda c: (0 if c[3] == "error" else (1 if c[3] == "warning" else 2), c[0]),
+        )
+        cross_currency_alert = worst[3] != tone
+        if cross_currency_alert:
+            tone = worst[3]
         sub = f"{label} · {curr}" if len(currencies) > 1 else label
         if low:
             sub = f"{sub} · 偏低"
+        if cross_currency_alert and (worst[1], worst[2]) != (label, curr):
+            sub = f"{sub} · {worst[1]} {'余额异常' if worst[3] == 'error' else '余额偏低'}"
         return MeteredCardColumn(
             title="最低余额",
             value=format_money(avail, curr),
