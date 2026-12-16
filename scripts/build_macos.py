@@ -214,6 +214,7 @@ def probe_bundle(app: Path) -> None:
         py_dyn = py_lib / "lib-dynload"
         import_code = (
             "import sys, importlib.util; "
+            "sys.frozen = 'macosx_app'; "
             f"sys.path[:] = [{str(py_zip)!r}, {str(py_lib)!r}, {str(py_dyn)!r}]; "
             "import certifi, keyring.backends.macOS, PIL.Image, "
             "AppKit, Foundation, Quartz, UserNotifications, "

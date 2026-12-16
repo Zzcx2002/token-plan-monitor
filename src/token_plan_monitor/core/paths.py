@@ -83,6 +83,6 @@ def resource_path(*parts: str) -> Path:
         if res_env:
             return Path(res_env).joinpath(*parts)
         bundle_res = Path(sys.executable).resolve().parents[1] / "Resources"
-        if bundle_res.is_dir():
+        if bundle_res.parent.name == "Contents" and bundle_res.is_dir():
             return bundle_res.joinpath(*parts)
     return PROJECT_ROOT.joinpath(*parts)
