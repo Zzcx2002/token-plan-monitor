@@ -23,7 +23,8 @@ class ScrollableBody(tk.Frame):
             self,
             bg=colors["surface"],
             highlightthickness=0,
-            height=1,
+            # >=2 avoids Tcl/Tk ArrangeGrid bailing on reqheight <= 1 inside grid view stacks
+            height=2,
             yscrollincrement=1,
         )
         self.bar = FluentScrollbar(
@@ -54,7 +55,17 @@ class ScrollableBody(tk.Frame):
         self._bound.add(self.bar)
         self._bound_leaves.add(self.bar)
         self.content.bind("<Configure>", self._wrap_labels, add=True)
+        self.bind("<Map>", self._on_map, add=True)
         self.bind("<Destroy>", self._cancel_wrap, add=True)
+
+    def _on_map(self, event: tk.Event) -> None:
+        if event.widget is not self or not self.winfo_exists():
+            return
+        try:
+            self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+            self._update_scrollbar()
+        except tk.TclError:
+            pass
 
     def _cancel_wrap(self, event: tk.Event) -> None:
         if event.widget == self:
@@ -423,5 +434,5 @@ class ScrollableBody(tk.Frame):
             if self.bar.winfo_manager():
                 self.bar.place_forget()
             self.canvas.yview_moveto(0)
-        self.canvas.configure(height=max(1, height))
+        self.canvas.configure(height=max(2, height))
         return height

@@ -345,8 +345,11 @@ def build_token_stats_view_model(
         )
 
     model_options = [("__all__", "全部模型")] + [(m.model_key, m.model) for m in snap.all_models]
-    source_options = [(k, TOKEN_SOURCE_LABELS.get(k, k)) for k in snap.available_sources]
     focused_label = next((m.model for m in snap.all_models if m.model_key == snap.model_filter), None)
+    if snap.model_filter is not None and focused_label is None:
+        model_options.append((snap.model_filter, snap.model_filter))
+        focused_label = snap.model_filter
+    source_options = [(k, TOKEN_SOURCE_LABELS.get(k, k)) for k in snap.available_sources]
 
     if not snap.log_reader_active and not snap.proxy_running and not snap.has_any_data:
         empty_title = "本机日志被动计量未开启"

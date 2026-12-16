@@ -103,8 +103,8 @@ class PopupController(UiController):
 
         self._ui._view_stack = ttk.Frame(popup)
         self._ui._view_stack.pack(fill="both", expand=True)
-        self._ui._view_stack.grid_rowconfigure(0, weight=1)
-        self._ui._view_stack.grid_columnconfigure(0, weight=1)
+        self._ui._view_stack.grid_rowconfigure(0, weight=1, minsize=2)
+        self._ui._view_stack.grid_columnconfigure(0, weight=1, minsize=2)
         self._ui._overview_frame = ttk.Frame(self._ui._view_stack)
         self._ui._tokens_frame = ttk.Frame(self._ui._view_stack)
         self._ui._history_frame = ttk.Frame(self._ui._view_stack)

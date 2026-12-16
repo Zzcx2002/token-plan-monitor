@@ -501,22 +501,36 @@ class TokenStatsView:
             if w_map["ring"] is not None and kpi.hit_ratio is not None:
                 w_map["ring"].set_ratio(kpi.hit_ratio)
 
-        self._share_bar.set_segments(vm.model_share_segments)
+        legend_rebuilt = bool(self._share_bar.set_segments(vm.model_share_segments))
         self._global_seg_bar.set_segments(vm.global_segments)
         self._sparkline.set_snapshot(snap, mode=self.sparkline_mode)
+        prev_order = self._packed_order
         self._sync_model_pool(vm.models, c)
 
+        empty_toggled = False
         if not vm.models:
+            if self._models_container.winfo_manager():
+                self._models_container.pack_forget()
+                empty_toggled = True
             self._empty_title_lbl.configure(text=vm.empty_title)
             self._empty_sub_lbl.configure(text=vm.empty_subtitle)
             if vm.show_enable_logs_cta:
-                self._empty_cta_btn.pack(anchor="w")
-            else:
+                if not self._empty_cta_btn.winfo_manager():
+                    self._empty_cta_btn.pack(anchor="w")
+            elif self._empty_cta_btn.winfo_manager():
                 self._empty_cta_btn.pack_forget()
             if not self._empty_card.winfo_manager():
                 self._empty_card.pack(fill="x", pady=(0, px(OUTER_PADDING)))
-        elif self._empty_card.winfo_manager():
-            self._empty_card.pack_forget()
+                empty_toggled = True
+        else:
+            if self._empty_card.winfo_manager():
+                self._empty_card.pack_forget()
+                empty_toggled = True
+            if not self._models_container.winfo_manager():
+                self._models_container.pack(fill="x", pady=(0, px(OUTER_PADDING)))
+                empty_toggled = True
+        if self.body is not None and (legend_rebuilt or empty_toggled or self._packed_order != prev_order):
+            self.body._bind_children()
 
     def _sync_model_pool(self, models: tuple[TokenModelCardModel, ...], colors: Mapping[str, str]) -> None:
         px = self.px

@@ -302,15 +302,17 @@ def open_token_stats_view(
         return
     view = getattr(app, "token_stats_view", None)
     if view is not None and view.winfo_exists():
-        app._tokens_dirty = False
-        if model_filter is not None:
-            view.focus_model(model_filter, toggle=False)
-        else:
-            view.update_state(app._metered_state)
+        def _refresh_existing() -> None:
+            app._tokens_dirty = False
+            if model_filter is not None:
+                view.focus_model(model_filter, toggle=False)
+            else:
+                view.update_state(app._metered_state)
         app._show_main_view(
             "tokens",
             show_window=(activate or not popup.winfo_viewable()),
             activate=activate,
+            before_flush=_refresh_existing,
         )
         return
     view = view_cls(app)

@@ -1,6 +1,7 @@
 """Headless Tk tests for TokenStatsView, widgets, navigation, and Agent Island linkage."""
 from __future__ import annotations
 
+import sys
 import tkinter as tk
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -382,5 +383,190 @@ def test_pooled_hidden_cards_stop_pulsing(tk_root: tk.Tk) -> None:
         assert view._live_pill._pulse.active is True
     finally:
         motion_tk.set_reduced_motion_override(True)
+    view.close()
+    host.destroy()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Tk GUI")
+def test_monitor_ui_tokens_tab_maps_from_all_views(tmp_path, monkeypatch, tk_root: tk.Tk) -> None:
+    from token_plan_monitor.core.models import MonitorViewState
+    from token_plan_monitor.core.storage import Storage
+    from token_plan_monitor.ui_tk import ui as ui_mod
+
+    monkeypatch.setattr(ui_mod.tk, "Tk", lambda: tk_root)
+    monkeypatch.setattr(tk_root, "destroy", lambda: None)
+    monkeypatch.setattr(tk_root, "report_callback_exception", tk_root.report_callback_exception)
+
+    fake_monitor = SimpleNamespace(
+        on_state=None,
+        notifier=None,
+        get_state=lambda: MonitorViewState(status="ok"),
+        request_refresh=lambda: None,
+        start=lambda: None,
+        stop=lambda: None,
+    )
+    storage = Storage(tmp_path)
+    storage.save_window_size("popup", (600.0, 500.0))
+    now = datetime.now(UTC)
+    ui = ui_mod.MonitorUI(fake_monitor, storage)  # type: ignore[arg-type]
+    try:
+        ui._metered_state = _make_state(now)
+        ui._create_popup()
+        ui._render_state(MonitorViewState(status="ok"))
+        ui.show_popup()
+        ui.root.update()
+
+        assert ui.popup is not None and ui.nav_segment is not None
+        ui.nav_segment.invoke_key("tokens")
+        ui.root.update()
+        assert ui._active_view == "tokens"
+        assert ui._tokens_frame.winfo_ismapped()
+        assert ui._tokens_frame.winfo_width() > 1
+        assert ui._tokens_frame.winfo_height() > 1
+        assert ui.token_stats_view is not None and ui.token_stats_view.body is not None
+        assert ui.token_stats_view.body.canvas.winfo_height() > 1
+
+        ui.nav_segment.invoke_key("history")
+        ui.root.update()
+        ui.nav_segment.invoke_key("tokens")
+        ui.root.update()
+        assert ui._tokens_frame.winfo_ismapped()
+        assert ui._tokens_frame.winfo_width() > 1
+        assert ui._tokens_frame.winfo_height() > 1
+
+        ui.nav_segment.invoke_key("settings")
+        ui.root.update()
+        ui.nav_segment.invoke_key("tokens")
+        ui.root.update()
+        assert ui._tokens_frame.winfo_ismapped()
+        assert ui._tokens_frame.winfo_width() > 1
+        assert ui._tokens_frame.winfo_height() > 1
+
+        ui.popup_ctrl._hide_main_window()
+        ui.root.update()
+        ui.open_token_stats(activate=True)
+        ui.root.update()
+        assert ui.popup.winfo_viewable()
+        assert ui._tokens_frame.winfo_ismapped()
+        assert ui._tokens_frame.winfo_width() > 1
+        assert ui._tokens_frame.winfo_height() > 1
+    finally:
+        ui.shutdown()
+
+
+def test_empty_state_unpacks_models_container_without_stale_void(tk_root: tk.Tk) -> None:
+    app = _DummyApp(tk_root)
+    host = tk.Toplevel(tk_root)
+    host.withdraw()
+    container = tk.Frame(host)
+    container.pack(fill="both", expand=True)
+
+    now = datetime.now(UTC)
+    view = TokenStatsView(app)
+    view.open(_make_state(now), container=container, host_window=host)
+    tk_root.update_idletasks()
+    assert view._models_container.winfo_manager() == "pack"
+    assert view._empty_card.winfo_manager() == ""
+
+    view.update_state(MeteredViewState(events=(), log_reader_active=True), now=now)
+    tk_root.update_idletasks()
+    assert view._models_container.winfo_manager() == ""
+    assert view._empty_card.winfo_manager() == "pack"
+
+    view.update_state(_make_state(now), now=now)
+    tk_root.update_idletasks()
+    assert view._empty_card.winfo_manager() == ""
+    assert view._models_container.winfo_manager() == "pack"
+
+    view.close()
+    host.destroy()
+
+
+def test_filter_sync_on_absent_source_and_model(tk_root: tk.Tk) -> None:
+    app = _DummyApp(tk_root)
+    host = tk.Toplevel(tk_root)
+    host.withdraw()
+    container = tk.Frame(host)
+    container.pack(fill="both", expand=True)
+
+    now = datetime.now(UTC)
+    claude_only = MeteredViewState(events=(_make_state(now).events[0],), log_reader_active=True)
+    view = TokenStatsView(app)
+    view.open(_make_state(now), container=container, host_window=host)
+    tk_root.update_idletasks()
+
+    view.source_filter = "codex"
+    view.update_state(claude_only, now=now)
+    assert view.source_filter == "all"
+    assert view._source_select.get() == "全部来源"
+
+    view.focus_model("missing-model", toggle=False)
+    assert view.model_filter == "missing-model"
+    assert view._model_select.get() == "missing-model"
+
+    view.close()
+    host.destroy()
+
+
+def test_model_share_bar_updates_legend_in_place_for_same_models(tk_root: tk.Tk) -> None:
+    app = _DummyApp(tk_root)
+    host = tk.Toplevel(tk_root)
+    host.withdraw()
+    container = tk.Frame(host)
+    container.pack(fill="both", expand=True)
+
+    now = datetime.now(UTC)
+    state = _make_state(now)
+    view = TokenStatsView(app)
+    view.open(state, container=container, host_window=host)
+    tk_root.update_idletasks()
+
+    before_paths = [str(item) for item, *_ in view._share_bar._legend_items]
+    before_ids = [id(item) for item, *_ in view._share_bar._legend_items]
+    before_texts = [lbl.cget("text") for _, _, lbl, _ in view._share_bar._legend_items]
+    extra = MeteredLedgerEvent(
+        event_id="e-extra",
+        timestamp=now,
+        account_id=CLAUDE_LOG_ACCOUNT_ID,
+        provider="anthropic",
+        model="claude-sonnet-4-20250514",
+        usage=TokenUsageBreakdown(input_tokens=5000, output_tokens=1000, requests=1),
+        estimated_cost=Decimal("0.02"),
+        cache_saved_cost=Decimal("0"),
+        currency="USD",
+        source="local_log",
+    )
+    view.update_state(MeteredViewState(events=state.events + (extra,), log_reader_active=True), now=now)
+    tk_root.update_idletasks()
+
+    after_paths = [str(item) for item, *_ in view._share_bar._legend_items]
+    after_ids = [id(item) for item, *_ in view._share_bar._legend_items]
+    after_texts = [lbl.cget("text") for _, _, lbl, _ in view._share_bar._legend_items]
+    assert after_paths == before_paths
+    assert after_ids == before_ids
+    assert after_texts != before_texts
+
+    view.close()
+    host.destroy()
+
+
+def test_model_card_seg_bar_click_focuses_model(tk_root: tk.Tk) -> None:
+    app = _DummyApp(tk_root)
+    host = tk.Toplevel(tk_root)
+    host.withdraw()
+    container = tk.Frame(host)
+    container.pack(fill="both", expand=True)
+
+    now = datetime.now(UTC)
+    view = TokenStatsView(app)
+    view.open(_make_state(now), container=container, host_window=host)
+    tk_root.update_idletasks()
+
+    card = view._model_pool["gpt-5-codex"]
+    assert card.seg_bar.bind("<Button-1>")
+    card.seg_bar.event_generate("<Button-1>", x=10, y=2)
+    tk_root.update_idletasks()
+    assert view.model_filter == "gpt-5-codex"
+
     view.close()
     host.destroy()

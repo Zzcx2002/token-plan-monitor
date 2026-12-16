@@ -55,6 +55,11 @@ class AppRuntime:
                 dir_cache=shared_dir_cache,
             )
         )
+        if metered_monitor is not None:
+            if on_metered is not None:
+                self.metered_monitor.on_state = on_metered
+            if on_metered_alert is not None and getattr(self.metered_monitor, "on_alert", None) is None:
+                self.metered_monitor.on_alert = on_metered_alert
 
         self.agent_monitor = (
             agent_monitor

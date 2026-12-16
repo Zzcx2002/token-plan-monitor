@@ -346,6 +346,7 @@ class ModelShareBar(tk.Frame):
         self.legend.bind("<Configure>", self._on_legend_configure)
         self._legend_font = shared_font(master, font_family, 8)
         self._legend_items: list[tuple[tk.Frame, tk.Canvas, tk.Label, ModelShareSegmentSpec]] = []
+        self._legend_dot_ids: list[int] = []
 
         self.bind("<Unmap>", lambda _e: self._hide_tooltip())
         self.bind("<Destroy>", self._on_destroy)
@@ -358,13 +359,31 @@ class ModelShareBar(tk.Frame):
         self._hover_idx = None
         self._tip.hide()
 
-    def set_segments(self, segments: Sequence[ModelShareSegmentSpec]) -> None:
+    def set_segments(self, segments: Sequence[ModelShareSegmentSpec]) -> bool:
         new_segs = tuple(segments)
         if new_segs == self._segments:
-            return
+            return False
         self._segments = new_segs
         self._redraw_bar()
+        return self._sync_legend()
+
+    def _sync_legend(self) -> bool:
+        top = self._segments[:6]
+        if (
+            len(top) == len(self._legend_items)
+            and len(self._legend_dot_ids) == len(self._legend_items)
+            and [s.model_key for s in top] == [seg.model_key for _i, _d, _l, seg in self._legend_items]
+        ):
+            for idx, seg in enumerate(top):
+                item, dot, lbl, _old = self._legend_items[idx]
+                dot_id = self._legend_dot_ids[idx]
+                dot.itemconfigure(dot_id, fill=self.colors.get(seg.win_color_key, self.colors["accent"]))
+                fg = self.colors["accent"] if seg.is_focused else self.colors["muted"]
+                lbl.configure(text=f"{seg.short_label} {format_pct(seg.ratio)}", fg=fg)
+                self._legend_items[idx] = (item, dot, lbl, seg)
+            return False
         self._rebuild_legend()
+        return True
 
     def _redraw_bar(self) -> None:
         if not self.bar.winfo_exists():
@@ -429,6 +448,7 @@ class ModelShareBar(tk.Frame):
         for child in self.legend.winfo_children():
             child.destroy()
         self._legend_items.clear()
+        self._legend_dot_ids.clear()
         self._legend_cols = 0
         bg = self.colors.get(self._bg_key, self.colors["card"])
         dot_sz = max(7, round(8 * self.scale))
@@ -437,7 +457,7 @@ class ModelShareBar(tk.Frame):
             dot = tk.Canvas(item, width=dot_sz, height=dot_sz, bg=bg, highlightthickness=0)
             dot.pack(side="left", padx=(0, 3))
             c = self.colors.get(seg.win_color_key, self.colors["accent"])
-            dot.create_oval(1, 1, dot_sz - 1, dot_sz - 1, fill=c, outline="")
+            dot_id = dot.create_oval(1, 1, dot_sz - 1, dot_sz - 1, fill=c, outline="")
             lbl_txt = f"{seg.short_label} {format_pct(seg.ratio)}"
             fg = self.colors["accent"] if seg.is_focused else self.colors["muted"]
             lbl = tk.Label(item, text=lbl_txt, font=self._legend_font, bg=bg, fg=fg, cursor="hand2", anchor="w")
@@ -445,6 +465,7 @@ class ModelShareBar(tk.Frame):
             for w_part in (item, dot, lbl):
                 w_part.bind("<Button-1>", lambda _e, mk=seg.model_key: self._invoke(mk))
             self._legend_items.append((item, dot, lbl, seg))
+            self._legend_dot_ids.append(dot_id)
         if self._legend_items:
             self._layout_legend(self._legend_col_count())
 

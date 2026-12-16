@@ -317,6 +317,7 @@ class _ModelCardRow:
         self.share_lbl.pack(side="left", padx=(px_fn(6), 0))
 
         self.seg_bar = FourSegmentTokenBar(inner, colors, height=6, bg_key="card", font_family=font_family)
+        self.seg_bar.configure(cursor="hand2")
         self.seg_bar.pack(fill="x", pady=(px_fn(6), px_fn(6)))
 
         grid = tk.Frame(inner, bg=colors["card"])
@@ -342,6 +343,7 @@ class _ModelCardRow:
             self.counter.delta_label, grid, *(col_w for col in self._cols for col_w in col),
         ):
             w.bind("<Button-1>", lambda _e, mk=model_key: self._on_toggle(mk))
+        self.seg_bar.bind("<Button-1>", lambda _e, mk=model_key: self._on_toggle(mk), add=True)
 
     def _on_pulse(self, phase: float) -> None:
         self._pulse_phase = phase

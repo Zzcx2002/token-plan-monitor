@@ -976,6 +976,13 @@ def test_unified_width_in_window_nav_hide_order_and_history_cache(tmp_path, monk
         monkeypatch.setattr(app.popup, "deiconify", lambda: (redundant_calls.append("deiconify"), orig_deiconify()))
         monkeypatch.setattr(app.popup, "focus_force", lambda: (redundant_calls.append("focus_force"), orig_focus_force()))
 
+        app._navigate_main_view("tokens")
+        app.root.update()
+        assert app.popup.winfo_width() == initial_w
+        assert app.token_stats_view is not None
+        assert app._tokens_frame.winfo_ismapped()
+        assert app._tokens_frame.winfo_height() > 1
+
         app._navigate_main_view("history")
         app.root.update()
         assert app.popup.winfo_width() == initial_w
