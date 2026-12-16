@@ -11,6 +11,7 @@ from typing import Any
 from PIL import ImageTk
 
 from . import motion as motion_tk
+from .brand_icons import cached_brand_photo, is_dark_colors
 from .tk_icons import chevron_image, to_photo
 from .tk_select_popover import _SelectPopover
 from .tk_surfaces import fit_text, mix_color, rounded_photo, shared_font
@@ -45,6 +46,8 @@ class FluentSelect(tk.Canvas):
         bg_key: str = "card",
         compact: bool = False,
         max_visible_rows: int = 8,
+        icons: Sequence[str | None] | None = None,
+        icon_resolver: Callable[[str], str | None] | None = None,
     ) -> None:
         self.scale = dpi_scale(master)
         self.colors: dict[str, str] = dict(colors)
@@ -57,6 +60,8 @@ class FluentSelect(tk.Canvas):
         self._bold_font = shared_font(master, font_family, 9, "bold")
 
         self._values: tuple[str, ...] = tuple(str(v) for v in values)
+        self._icons: tuple[str | None, ...] = tuple((str(i) if i else None) for i in icons) if icons else ()
+        self._icon_resolver: Callable[[str], str | None] | None = icon_resolver
         self._char_width: int | None = int(width) if width is not None else None
         self._disabled = str(state) == "disabled"
         self._variable: tk.StringVar | None = textvariable
@@ -84,7 +89,9 @@ class FluentSelect(tk.Canvas):
         self._chev_cache: dict[tuple[Any, ...], ImageTk.PhotoImage] = {}
         self._bg_photo: ImageTk.PhotoImage | None = None
         self._chev_photo: ImageTk.PhotoImage | None = None
+        self._icon_photo: ImageTk.PhotoImage | None = None
         self._bg_item: int | None = None
+        self._icon_item: int | None = None
         self._text_item: int | None = None
         self._chev_item: int | None = None
 
@@ -145,6 +152,30 @@ class FluentSelect(tk.Canvas):
     def is_open(self) -> bool:
         return self._popover is not None and not self._popover._closed
 
+    def _resolved_icons(self) -> tuple[str | None, ...]:
+        if self._icons:
+            return tuple(
+                self._icons[i]
+                if i < len(self._icons)
+                else (self._icon_resolver(v) if self._icon_resolver is not None else None)
+                for i, v in enumerate(self._values)
+            )
+        if self._icon_resolver is not None:
+            return tuple(self._icon_resolver(v) for v in self._values)
+        return ()
+
+    def _selected_icon(self) -> str | None:
+        if 0 <= self._selected_idx < len(self._values):
+            if self._icons and self._selected_idx < len(self._icons):
+                return self._icons[self._selected_idx]
+            if self._icon_resolver is not None:
+                return self._icon_resolver(self._values[self._selected_idx])
+            return None
+        val = self.get()
+        if self._icon_resolver is not None and val:
+            return self._icon_resolver(val)
+        return None
+
     # ------------------------------------------------- ttk.Combobox API
     def current(self, newindex: int | str | None = None) -> int:
         if newindex is None:
@@ -189,6 +220,8 @@ class FluentSelect(tk.Canvas):
                 self.close_popover(animate=False)
             raw_vals = opts.pop("values") or ()
             self._values = tuple(str(v) for v in raw_vals)
+            if "icons" not in opts:
+                self._icons = ()
             cur_text = self._text
             if not cur_text and self._variable is not None:
                 cur_text = str(self._variable.get())
@@ -197,6 +230,19 @@ class FluentSelect(tk.Canvas):
                 self._text = cur_text
             else:
                 self._selected_idx = -1
+            redraw = True
+
+        if "icons" in opts:
+            if self.is_open:
+                self.close_popover(animate=False)
+            raw_icons = opts.pop("icons")
+            self._icons = tuple((str(i) if i else None) for i in raw_icons) if raw_icons else ()
+            redraw = True
+
+        if "icon_resolver" in opts:
+            if self.is_open:
+                self.close_popover(animate=False)
+            self._icon_resolver = opts.pop("icon_resolver")
             redraw = True
 
         if "state" in opts:
@@ -240,6 +286,8 @@ class FluentSelect(tk.Canvas):
     def cget(self, key: str) -> Any:
         if key == "values":
             return self._values
+        if key == "icons":
+            return self._icons
         if key == "state":
             return "disabled" if self._disabled else "readonly"
         if key == "width":
@@ -365,6 +413,7 @@ class FluentSelect(tk.Canvas):
             self._chev_cache.clear()
             self._bg_photo = None
             self._chev_photo = None
+            self._icon_photo = None
             self._font = None
             self._bold_font = None
 
@@ -483,20 +532,38 @@ class FluentSelect(tk.Canvas):
         self._chev_photo = chev_photo
 
         pad_left = round(10 * s)
+        icon_id = self._selected_icon()
+        icon_sz = max(12, round(14 * s))
+        icon_photo = (
+            cached_brand_photo(self, icon_id, icon_sz, dark=is_dark_colors(c), background=None)
+            if icon_id
+            else None
+        )
+        self._icon_photo = icon_photo
+        text_x = pad_left + (icon_sz + round(6 * s) if icon_photo is not None else 0)
         chev_right = w - round(10 * s)
-        max_txt_w = max(8.0, chev_right - chev_sz - round(8 * s) - pad_left)
+        max_txt_w = max(8.0, chev_right - chev_sz - round(8 * s) - text_x)
         display_txt = fit_text(self.get(), self._font, max_txt_w)
         cy = h / 2.0
 
-        if self._bg_item is None or self._text_item is None or self._chev_item is None:
+        if self._bg_item is None or self._icon_item is None or self._text_item is None or self._chev_item is None:
             self.delete("all")
             self._bg_item = self.create_image(0, 0, image=bg_photo, anchor="nw")
-            self._text_item = self.create_text(pad_left, cy, text=display_txt, font=self._font, fill=text_col, anchor="w")
+            if icon_photo is not None:
+                self._icon_item = self.create_image(pad_left, cy, image=icon_photo, anchor="w")
+            else:
+                self._icon_item = self.create_image(pad_left, cy, anchor="w", state="hidden")
+            self._text_item = self.create_text(text_x, cy, text=display_txt, font=self._font, fill=text_col, anchor="w")
             self._chev_item = self.create_image(chev_right, cy, image=chev_photo, anchor="e")
             return
 
         self.itemconfigure(self._bg_item, image=bg_photo)
-        self.coords(self._text_item, pad_left, cy)
+        if icon_photo is not None:
+            self.coords(self._icon_item, pad_left, cy)
+            self.itemconfigure(self._icon_item, image=icon_photo, state="normal")
+        else:
+            self.itemconfigure(self._icon_item, state="hidden")
+        self.coords(self._text_item, text_x, cy)
         self.itemconfigure(self._text_item, text=display_txt, fill=text_col)
         self.coords(self._chev_item, chev_right, cy)
         self.itemconfigure(self._chev_item, image=chev_photo)

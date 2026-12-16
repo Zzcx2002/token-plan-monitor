@@ -3,13 +3,17 @@ from __future__ import annotations
 
 import importlib
 import sys
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from PIL import Image
 
+from token_plan_monitor.agent.activity import AgentActivitySnapshot, AgentSession
 from token_plan_monitor.agent.models import AGENT_CATALOG, agent_brand_icon_id
+from token_plan_monitor.agent.presentation import agent_menu_entries, agent_menu_lines
 from token_plan_monitor.core import paths
 from token_plan_monitor.core.brand_icons import (
     ADAPTIVE_BRAND_ICONS,
@@ -18,11 +22,22 @@ from token_plan_monitor.core.brand_icons import (
     brand_icon_path,
     load_brand_icon_image,
     load_brand_icon_png_bytes,
+    metered_account_brand_icon,
     model_brand_icon,
     provider_brand_icon,
 )
+from token_plan_monitor.core.models import MonitorViewState, QuotaWindow, UsageSnapshot
+from token_plan_monitor.core.plan_presentation import multi_plan_menu_entries, multi_plan_menu_lines
+from token_plan_monitor.core.plan_profiles import MultiPlanViewState
 from token_plan_monitor.core.provider_constants import PROVIDER_IDS
-from token_plan_monitor.metered.models import METERED_PROVIDER_OPENAI_COMPAT
+from token_plan_monitor.metered.models import (
+    METERED_PROVIDER_OPENAI_COMPAT,
+    MeteredAccountConfig,
+    MeteredAccountState,
+    MeteredBalance,
+    MeteredViewState,
+)
+from token_plan_monitor.metered.presentation import metered_menu_entries, metered_menu_lines
 from token_plan_monitor.metered.pricing import BUILTIN_PRICE_RULES
 from token_plan_monitor.metered.providers import METERED_PROVIDERS
 from token_plan_monitor.providers.registry import BAILIAN_CLAUDE_MODELS, MIMO_CLAUDE_MODELS, PROVIDERS
@@ -185,3 +200,134 @@ def test_macos_brand_icon_view_and_stub_fallback(monkeypatch) -> None:
     stub_img = brand_mod.ns_brand_image("claude_code", 14.0, dark=False)
     assert stub_img is not None
     brand_mod.ns_brand_image.cache_clear()
+
+
+def test_metered_account_brand_icon_and_menu_entries() -> None:
+    assert metered_account_brand_icon(METERED_PROVIDER_OPENAI_COMPAT, "local_claude_log") == "claude_code"
+    assert metered_account_brand_icon(METERED_PROVIDER_OPENAI_COMPAT, "local_codex_log") == "codex"
+    assert metered_account_brand_icon(METERED_PROVIDER_OPENAI_COMPAT, "local_antigravity_log") == "antigravity"
+    assert metered_account_brand_icon(METERED_PROVIDER_OPENAI_COMPAT, "custom-openai-1") is None
+    assert metered_account_brand_icon("deepseek", "ds-main") == "deepseek"
+    assert metered_account_brand_icon("volcengine_metered", "volc-1") == "volcengine"
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    agent_snap = AgentActivitySnapshot(
+        sessions=(
+            AgentSession(
+                agent_id="codex",
+                label="Codex",
+                phase="running",
+                source="hook",
+                session_key="codex-1",
+                detail="Running",
+                started_at=now - timedelta(seconds=10),
+                updated_at=now,
+            ),
+        ),
+        observed_at=now,
+    )
+    a_entries = agent_menu_entries(agent_snap)
+    assert [text for text, _ in a_entries] == list(agent_menu_lines(agent_snap))
+    assert a_entries[0][1] == "codex"
+
+    snap1 = UsageSnapshot(
+        plan_type="coding_plan",
+        plan_name="Coding Plan",
+        queried_at=now,
+        windows=(QuotaWindow(kind="five_hour", used_percent=20.0, quota=100.0, used=20.0),),
+    )
+    snap2 = UsageSnapshot(
+        plan_type="agent_plan",
+        plan_name="Agent Plan",
+        queried_at=now,
+        windows=(QuotaWindow(kind="five_hour", used_percent=50.0, quota=100.0, used=50.0),),
+    )
+    st1 = MonitorViewState(target_id="p1", account_id="a1", account_label="百炼", provider="bailian", status="ok", snapshot=snap1)
+    st2 = MonitorViewState(target_id="p2", account_id="a2", account_label="Codex", provider="codex", status="ok", snapshot=snap2)
+    multi = MultiPlanViewState(items=(st1, st2), active_target_id="p1")
+    p_entries = multi_plan_menu_entries(multi, now=now, agent_snapshot=agent_snap)
+    assert [text for text, _ in p_entries] == multi_plan_menu_lines(multi, now=now, agent_snapshot=agent_snap)
+    assert p_entries[0][1] == "bailian"
+    assert p_entries[1][1] == "codex"
+    assert p_entries[-1][1] == "codex"
+
+    m_acct = MeteredAccountState(
+        config=MeteredAccountConfig(account_id="ds-1", provider="deepseek", label="DeepSeek"),
+        status="ok",
+        balance=MeteredBalance(currency="CNY", total_available=Decimal("12.00")),
+    )
+    m_state = MeteredViewState(accounts=(m_acct,), totals_today=(("CNY", Decimal("1.00")),), totals_month=(("CNY", Decimal("5.00")),))
+    m_entries = metered_menu_entries(m_state)
+    assert [text for text, _ in m_entries] == metered_menu_lines(m_state)
+    assert m_entries[0][1] is None
+    assert m_entries[1][1] == "deepseek"
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS AppKit test")
+def test_macos_popup_and_menu_brand_icons() -> None:
+    AppKit = importlib.import_module("AppKit")
+    brand_mod = importlib.import_module("token_plan_monitor.macos.brand_icons")
+    widgets_mod = importlib.import_module("token_plan_monitor.macos.widgets")
+
+    adaptive = brand_mod.ns_adaptive_brand_image("openai", 14.0, dark=False)
+    assert adaptive is not None
+
+    popup = AppKit.NSPopUpButton.alloc().initWithFrame_pullsDown_(((0, 0), (180, 24)), False)
+    widgets_mod.set_popup_titles(
+        popup,
+        ["Claude", "OpenAI", "Custom"],
+        selected_index=1,
+        icon_ids=["claude", "openai", None],
+    )
+    assert popup.itemAtIndex_(0).image() is not None
+    assert popup.itemAtIndex_(1).image() is not None
+    assert popup.itemAtIndex_(2).image() is None
+    assert popup.indexOfSelectedItem() == 1
+
+    # Minimal stub popup/item without setImage_/itemAtIndex_ (fake_cocoa parity)
+    stub_popup = SimpleNamespace()
+    stub_item = SimpleNamespace()
+    brand_mod.set_popup_brand_icons(stub_popup, ["claude"])
+    brand_mod.set_menu_item_brand_icon(stub_item, "openai")
+
+
+def test_windows_menu_action_and_header_brand_icon_fields() -> None:
+    render_mod = importlib.import_module("token_plan_monitor.ui_tk.popup_menu_render")
+    hover_mod = importlib.import_module("token_plan_monitor.ui_tk.card_hover")
+    select_mod = importlib.import_module("token_plan_monitor.ui_tk.tk_select")
+
+    act = render_mod.MenuAction("百炼", brand_icon="bailian")
+    assert act.brand_icon == "bailian"
+    hdr = render_mod.MenuSummaryHeader(title="Test", status="ok", brand_icon="volcengine", agent_brand_icon="codex")
+    assert hdr.brand_icon == "volcengine"
+    assert hdr.agent_brand_icon == "codex"
+    assert callable(hover_mod.build_menu_summary_header)
+
+    stub_sel = SimpleNamespace(
+        _values=("gpt-5", "claude-sonnet-4-6", "custom"),
+        _icons=("openai", None),
+        _icon_resolver=model_brand_icon,
+        _selected_idx=1,
+        get=lambda: "claude-sonnet-4-6",
+    )
+    assert select_mod.FluentSelect._resolved_icons(stub_sel) == ("openai", None, None)
+    assert select_mod.FluentSelect._selected_icon(stub_sel) is None
+    stub_sel._icons = ()
+    assert select_mod.FluentSelect._resolved_icons(stub_sel) == ("openai", "claude", None)
+    assert select_mod.FluentSelect._selected_icon(stub_sel) == "claude"
+
+    controls_mod = importlib.import_module("token_plan_monitor.ui_tk.tk_controls")
+    seg_stub = SimpleNamespace(
+        colors={"surface": "#ffffff", "card": "#ffffff"},
+        items=[("claude", "Claude Code"), ("codex", "Codex")],
+        _thumb_photos={"k": object()},
+        _icon_photos=[object(), object()],
+        _trough_cache_key="k",
+        _thumb_cache_key="k",
+        _hover_cache_key="k",
+        _bg_key="surface",
+        configure=lambda **_kw: None,
+        _draw=lambda: None,
+    )
+    controls_mod.SegmentedBar.set_theme(seg_stub, {"surface": "#111111", "card": "#111111"})
+    assert len(seg_stub._icon_photos) == len(seg_stub.items)

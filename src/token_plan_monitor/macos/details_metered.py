@@ -4,7 +4,7 @@ from __future__ import annotations
 import AppKit as A
 import Foundation as F
 
-from ..core.brand_icons import model_brand_icon, provider_brand_icon
+from ..core.brand_icons import metered_account_brand_icon, model_brand_icon
 from ..metered.presentation import (
     build_metered_proxy_url,
     format_metered_model_row_meta,
@@ -128,7 +128,7 @@ def render_metered_details_document(
         # Header row: brand icon (SF Symbol fallback) + title + provider/source + balance + status pill
         add_brand_icon(
             content,
-            provider_brand_icon(acct.provider),
+            metered_account_brand_icon(acct.provider, acct.account_id),
             x,
             y + 2,
             16,

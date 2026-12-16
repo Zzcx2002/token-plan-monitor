@@ -63,6 +63,12 @@ _AGENT_BRAND_MAP: dict[str, str] = {
     "gemini_cli": "gemini_cli",
 }
 
+_LOCAL_LOG_ACCOUNT_BRAND_MAP: dict[str, str] = {
+    "local_claude_log": "claude_code",
+    "local_codex_log": "codex",
+    "local_antigravity_log": "antigravity",
+}
+
 _BOUNDARY_CHARS = frozenset({"-", ".", "_", "/", ":"})
 
 _MODEL_PREFIX_BRANDS: tuple[tuple[str, str], ...] = (
@@ -121,6 +127,15 @@ def provider_brand_icon(provider_id: str | None) -> str | None:
     if not isinstance(provider_id, str):
         return None
     return _PROVIDER_BRAND_MAP.get(provider_id.strip().lower())
+
+
+def metered_account_brand_icon(provider_id: str | None, account_id: str | None = None) -> str | None:
+    """Return brand icon ID for a metered account, resolving local-log synthetic accounts."""
+    if isinstance(account_id, str):
+        local_icon = _LOCAL_LOG_ACCOUNT_BRAND_MAP.get(account_id.strip().lower())
+        if local_icon is not None:
+            return local_icon
+    return provider_brand_icon(provider_id)
 
 
 def agent_brand_icon(agent_id: str | None) -> str | None:

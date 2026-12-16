@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import tkinter as tk
 import tkinter.font as tkfont
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from contextlib import suppress
 from dataclasses import dataclass
 
@@ -12,6 +12,7 @@ from PIL import Image, ImageTk
 from ..agent.activity import AgentActivitySnapshot
 from ..agent.presentation import AgentChip, agent_chips
 from ..core.appearance import headroom_palette, headroom_threshold_color, installed_numeric_font
+from ..core.brand_icons import agent_brand_icon, metered_account_brand_icon, provider_brand_icon
 from ..core.models import APP_DISPLAY_TITLE, MonitorViewState
 from ..core.plan_presentation import PlanSummaryRow, multi_plan_summary_rows, resolved_plan_status
 from ..core.plan_profiles import MultiPlanViewState
@@ -19,7 +20,8 @@ from ..core.presentation import QuotaDisplay, QuotaReading, card_title, display_
 from ..metered.models import MeteredAccountState, MeteredViewState
 from ..metered.presentation import format_currency_pairs, format_money, format_points_chip, metered_card_view_model
 from . import motion as motion_tk
-from .popup_menu import MenuSummaryHeader, MenuSummaryQuota
+from .brand_icons import draw_canvas_brand_icon, is_dark_colors
+from .card_hover_summary import build_menu_summary_header as build_menu_summary_header
 from .tk_icons import dot_image, phase_icon_image, subagent_branch_image
 from .tk_surfaces import cached_font_families, mix_color, pill_photo, progress_bar_image, rounded_photo
 from .tk_surfaces import fit_text as _fit_text
@@ -345,9 +347,17 @@ class CardHoverPreview:
         title = m_vm.title if m_vm is not None else card_title(payload.state)
         if m_vm is not None:
             status, role = m_vm.status_badge, _status_role(m_vm.status_tone)
+            if len(m_vm.account_rows) == 1:
+                header_icon = metered_account_brand_icon(m_vm.account_rows[0].provider, m_vm.account_rows[0].account_id)
+            elif not m_vm.account_rows and metered is not None and len(metered.accounts) == 1:
+                single_cfg = metered.accounts[0].config
+                header_icon = metered_account_brand_icon(single_cfg.provider, single_cfg.account_id)
+            else:
+                header_icon = None
         else:
             status, role = _resolved_plan_status(payload.state, payload.display)
-        self._draw_header(canvas, pad_x, w - pad_x, y + header_h / 2.0, title, status, role)
+            header_icon = provider_brand_icon(payload.state.provider)
+        self._draw_header(canvas, pad_x, w - pad_x, y + header_h / 2.0, title, status, role, brand_icon=header_icon)
         y += header_h + gap
         y = self._draw_metered_body(canvas, pad_x, w - pad_x, y, metered or MeteredViewState(), payload.display) if is_metered else self._draw_plan_body(canvas, pad_x, w - pad_x, y, payload.state, payload.display)
         if other_plans:
@@ -369,7 +379,10 @@ class CardHoverPreview:
         self._draw_footer(canvas, pad_x, w - pad_x, y + gap + footer_h / 2.0, updated)
         return w, h
 
-    def _draw_header(self, canvas: tk.Canvas, left_x: float, right_x: float, cy: float, title: str, status: str, role: str) -> None:
+    def _draw_header(
+        self, canvas: tk.Canvas, left_x: float, right_x: float, cy: float,
+        title: str, status: str, role: str, *, brand_icon: str | None = None,
+    ) -> None:
         c, s = self.colors, self.scale
         dot_d = max(6, round(6 * s))
         pill_w = max(round(36 * s), round(7 * s + dot_d + 5 * s + self._badge_font.measure(status) + 8 * s))
@@ -377,7 +390,10 @@ class CardHoverPreview:
         self._place_img(canvas, pill_photo(pill_w, pill_h, fill=c.get(f"status_{role}_tint", c["trough"]), outline=None, background=None, master=canvas), round(px1), round(cy - pill_h / 2.0))
         self._place_img(canvas, dot_image(dot_d, c.get(f"status_{role}_dot", c["muted"])), round(px1 + 7 * s), round(cy - dot_d / 2.0))
         canvas.create_text(px1 + 7 * s + dot_d + 5 * s, cy - round(0.5 * s), text=status, font=self._badge_font, fill=c.get(f"status_{role}_text", c["text"]), anchor="w")
-        canvas.create_text(left_x, cy, text=_fit_text(title, self._title_font, px1 - 8 * s - left_x), font=self._title_font, fill=c["text"], anchor="w")
+        title_x = left_x + draw_canvas_brand_icon(
+            canvas, self._images, left_x, cy, brand_icon, max(12, round(15 * s)), dark=is_dark_colors(c), gap=5.0 * s,
+        )
+        canvas.create_text(title_x, cy, text=_fit_text(title, self._title_font, px1 - 8 * s - title_x), font=self._title_font, fill=c["text"], anchor="w")
 
     def _reading_row_height(self, row: QuotaReading) -> float:
         s = self.scale
@@ -506,6 +522,11 @@ class CardHoverPreview:
                 self._place_img(canvas, dot_image(dot_d, dot_col), round(inner_x), round(cy - dot_d / 2.0))
                 canvas.create_text(inner_right, cy, text=right_text, font=self._meta_font, fill=right_col, anchor="e")
                 name_x = inner_x + dot_d + round(6 * s)
+                name_x += draw_canvas_brand_icon(
+                    canvas, self._images, name_x, cy,
+                    metered_account_brand_icon(acct.config.provider, acct.config.account_id),
+                    max(11, round(13 * s)), dark=is_dark_colors(c), gap=4.0 * s,
+                )
                 canvas.create_text(name_x, cy, text=_fit_text(acct.config.label, self._label_font, inner_right - self._meta_font.measure(right_text) - round(8 * s) - name_x), font=self._label_font, fill=c["text"], anchor="w")
                 y += acct_row_h
             if extra > 0:
@@ -550,6 +571,11 @@ class CardHoverPreview:
             summary = _fit_text(raw_summary, self._meta_font, avail_w * 0.48)
             canvas.create_text(inner_right, cy, text=summary, font=self._meta_font, fill=val_col, anchor="e")
             name_x = inner_x + dot_d + round(6 * s)
+            name_x += draw_canvas_brand_icon(
+                canvas, self._images, name_x, cy,
+                provider_brand_icon(row.provider),
+                max(11, round(13 * s)), dark=is_dark_colors(c), gap=4.0 * s,
+            )
             name_w = max(20.0, inner_right - self._meta_font.measure(summary) - round(8 * s) - name_x)
             canvas.create_text(name_x, cy, text=_fit_text(row.short_label, self._label_font, name_w), font=self._label_font, fill=c["text"], anchor="w")
             y += row_h
@@ -579,19 +605,21 @@ class CardHoverPreview:
                 base_text = f"{chip.short_label} ↳ {chip.subagent_type} {chip.phase_label}"
             else:
                 base_text = f"{chip.short_label} {chip.phase_label}"
+            brand_id = agent_brand_icon(chip.agent_id)
+            brand_w = (icon_sz + 3 * s) if brand_id else 0.0
             sub_count_str = f" {chip.subagent_count}" if trailing_sub else ""
             sub_extra_w = (round(6 * s) + icon_sz + self._badge_font.measure(sub_count_str)) if trailing_sub else 0.0
             lead_branch_w = (icon_sz + 4 * s) if leading_sub else 0.0
             extra_after = hidden + (len(chips) - idx - 1)
             ov_w = (self._badge_font.measure(f"+{extra_after}") + round(14 * s)) if extra_after > 0 else 0.0
             avail = right_x - x - (ov_w if (hidden > 0 or (idx == 0 and len(chips) > 1)) else 0.0)
-            max_text_w = avail - 20 * s - lead_branch_w - sub_extra_w
+            max_text_w = avail - 20 * s - brand_w - lead_branch_w - sub_extra_w
             if idx > 0 and max_text_w < round(36 * s):
                 hidden += len(chips) - idx
                 break
             text = _fit_text(base_text, self._badge_font, max(24.0, max_text_w))
             text_w = self._badge_font.measure(text)
-            pill_w = min(round(right_x - x), max(round(24 * s), round(text_w + 20 * s + lead_branch_w + sub_extra_w)))
+            pill_w = min(round(right_x - x), max(round(24 * s), round(text_w + 20 * s + brand_w + lead_branch_w + sub_extra_w)))
 
             if chip.tone_role == "warning" or chip.phase == "waiting_approval":
                 dot_c, bg_c = c["warning"], c["warning_surface"]
@@ -611,6 +639,9 @@ class CardHoverPreview:
             else:
                 self._place_img(canvas, dot_image(dot_sz, dot_c), round(x + 9 * s - dot_sz / 2.0), round(cy - dot_sz / 2.0))
             tx = x + 16 * s
+            tx += draw_canvas_brand_icon(
+                canvas, self._images, tx, cy, brand_id, icon_sz, dark=is_dark_colors(c), gap=3.0 * s,
+            )
             text_cy = cy - round(0.5 * s)
             if leading_sub:
                 b_col = c["warning"] if chip.phase == "waiting_approval" else c["subagent"]
@@ -633,63 +664,3 @@ class CardHoverPreview:
         if updated:
             budget = (right_x - left_x) - self._footer_font.measure(hint) - round(8 * s)
             canvas.create_text(left_x, cy, text=_fit_text(updated, self._footer_font, budget), font=self._footer_font, fill=c["muted"], anchor="w")
-
-
-def build_menu_summary_header(
-    state: MonitorViewState,
-    display: QuotaDisplay,
-    *,
-    metered_state: MeteredViewState | None = None,
-    agent_snapshot: AgentActivitySnapshot | None = None,
-    multi_state: MultiPlanViewState | None = None,
-    on_click: Callable[[], None] | None = None,
-) -> MenuSummaryHeader:
-    """Build a structured telemetry header for tray and desktop-card menus."""
-    quotas = tuple(
-        MenuSummaryQuota(
-            label=window_label(row), value=row.value, remaining=display_remaining(row.window),
-            headroom=headroom_for_reading(row, state.alert_threshold_percent),
-            tone=row.tone, risk=row.risk, threshold=float(state.alert_threshold_percent),
-        )
-        for row in display.readings
-    )
-    metered_line = ""
-    if metered_state is not None and metered_state.accounts:
-        today_val, today_approx = format_currency_pairs(metered_state.totals_today, approx=metered_state.approx_today)
-        month_val, month_approx = format_currency_pairs(metered_state.totals_month, approx=metered_state.approx_month)
-        today_text = f"≈{today_val}" if today_approx else today_val
-        month_text = f"≈{month_val}" if month_approx else month_val
-        metered_line = f"按量 · 今日 {today_text} · 本月 {month_text}"
-    agent_line = ""
-    agent_tone = "info"
-    if agent_snapshot is not None:
-        chips, overflow = agent_chips(agent_snapshot, max_visible=1, include_idle=False)
-        if chips:
-            lead = chips[0]
-            if lead.is_subagent:
-                head = f"{lead.short_label} · {lead.subagent_type} {lead.phase_label}"
-            elif lead.lead_is_subagent:
-                head = f"{lead.short_label} ↳ {lead.subagent_type} {lead.phase_label}"
-            else:
-                head = f"{lead.short_label} {lead.phase_label}"
-            parts = [head]
-            if not lead.is_subagent and lead.subagent_count > (1 if lead.lead_is_subagent else 0):
-                parts.append(f"{lead.subagent_count} 子代理")
-            if overflow > 0:
-                parts.append(f"+{overflow}")
-            agent_line = " · ".join(parts)
-            agent_tone = (
-                "warning" if lead.phase == "waiting_approval"
-                else "subagent" if (lead.is_subagent or lead.lead_is_subagent) and lead.phase == "running"
-                else lead.tone_role
-            )
-    status, status_tone = _resolved_plan_status(state, display)
-    updated_text = display.updated
-    if multi_state is not None and multi_state.has_multiple:
-        tag = f"共 {len(multi_state.items)} 个套餐"
-        updated_text = f"{tag} · {updated_text}" if updated_text else tag
-    return MenuSummaryHeader(
-        title=card_title(state), status=status, status_tone=status_tone,
-        quotas=quotas, metered_line=metered_line, agent_line=agent_line,
-        agent_tone=agent_tone, updated=updated_text, on_click=on_click,
-    )

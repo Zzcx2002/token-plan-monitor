@@ -9,6 +9,7 @@ from typing import Any
 from PIL import ImageTk
 
 from . import motion as motion_tk
+from .brand_icons import cached_brand_photo, is_dark_colors
 from .overlay_utils import HoverTooltip
 from .tk_surfaces import fit_text, mix_color, pill_photo
 from .win32_display import dpi_scale
@@ -31,6 +32,7 @@ class SegmentedBar(tk.Canvas):
         variable: tk.StringVar | None = None,
         width: int | None = None,
         proportional: bool = False,
+        icons: Mapping[str, str | None] | None = None,
     ) -> None:
         self.scale = dpi_scale(master)
         self.colors = colors
@@ -40,7 +42,11 @@ class SegmentedBar(tk.Canvas):
         self._variant = variant
         self._bg_key = bg_key
         self._variable = variable
+        self._fixed_width = width
         self._proportional = bool(proportional)
+        self._icons: dict[str, str | None] = (
+            {k: (str(v) if v else None) for k, v in icons.items()} if icons else {}
+        )
         self._logical_height = 32 if variant == "nav" else 28
         font_size = 10 if variant == "nav" else 9
         self._font = tkfont.Font(root=master, family=font_family, size=font_size, weight="bold")
@@ -51,6 +57,7 @@ class SegmentedBar(tk.Canvas):
         self._thumb_photo: ImageTk.PhotoImage | None = None
         self._hover_photo: ImageTk.PhotoImage | None = None
         self._thumb_photos: dict[tuple[Any, ...], ImageTk.PhotoImage] = {}
+        self._icon_photos: list[ImageTk.PhotoImage | None] = []
         self._trough_cache_key: tuple[Any, ...] | None = None
         self._thumb_cache_key: tuple[Any, ...] | None = None
         self._hover_cache_key: tuple[Any, ...] | None = None
@@ -59,6 +66,7 @@ class SegmentedBar(tk.Canvas):
         self._hover_item: int | None = None
         self._sep_items: list[int] = []
         self._label_items: list[int] = []
+        self._icon_items: list[int | None] = []
         self._segments: list[tuple[str, float, float]] = []
         self._seg_bounds: list[tuple[float, float]] = []
 
@@ -66,24 +74,12 @@ class SegmentedBar(tk.Canvas):
         init_key = selected_key if selected_key in keys else (variable.get() if variable and variable.get() in keys else (keys[0] if keys else ""))
         self._selected_idx = keys.index(init_key) if init_key in keys else 0
 
-        pad = round(3 * self.scale)
-        pad_x = 14 if variant == "nav" else 11
-        min_seg = round((54 if variant == "compact" else 68) * self.scale)
-        if self._proportional and self.items:
-            self._raw_widths = [
-                max(min_seg, self._font.measure(lbl) + round(2 * pad_x * self.scale))
-                for _, lbl in self.items
-            ]
-            total_w = round(width * self.scale) if width is not None else (sum(self._raw_widths) + 2 * pad)
-            self._recompute_seg_bounds(total_w)
-        else:
-            self._raw_widths = []
-            max_label = max((self._font.measure(lbl) for _, lbl in self.items), default=40)
-            seg_w = max(min_seg, max_label + round(2 * pad_x * self.scale))
-            total_w = round(width * self.scale) if width is not None else (seg_w * max(1, len(self.items)) + round(6 * self.scale))
-        total_h = round(self._logical_height * self.scale)
-        self._total_w = total_w
-        self._total_h = total_h
+        self._raw_widths: list[int] = []
+        self._total_w = 0
+        self._total_h = 0
+        self._recompute_widths()
+        total_w = self._total_w
+        total_h = self._total_h
 
         super().__init__(
             master,
@@ -115,6 +111,64 @@ class SegmentedBar(tk.Canvas):
         self.bind("<FocusOut>", lambda _e: self._draw())
         self._draw()
 
+    def _icon_size(self) -> int:
+        return max(11, round((13 if self._variant == "nav" else 12) * self.scale))
+
+    def _recompute_widths(self) -> None:
+        pad = round(3 * self.scale)
+        pad_x = 14 if self._variant == "nav" else 11
+        min_seg = round((54 if self._variant == "compact" else 68) * self.scale)
+        icon_extra = self._icon_size() + round(5 * self.scale)
+        if self._proportional and self.items:
+            self._raw_widths = [
+                max(
+                    min_seg,
+                    self._font.measure(lbl)
+                    + (icon_extra if self._icons.get(key) else 0)
+                    + round(2 * pad_x * self.scale),
+                )
+                for key, lbl in self.items
+            ]
+            total_w = (
+                round(self._fixed_width * self.scale)
+                if self._fixed_width is not None
+                else (sum(self._raw_widths) + 2 * pad)
+            )
+            self._recompute_seg_bounds(total_w)
+        else:
+            self._raw_widths = []
+            max_label = max(
+                (self._font.measure(lbl) + (icon_extra if self._icons.get(k) else 0) for k, lbl in self.items),
+                default=40,
+            )
+            seg_w = max(min_seg, max_label + round(2 * pad_x * self.scale))
+            total_w = (
+                round(self._fixed_width * self.scale)
+                if self._fixed_width is not None
+                else (seg_w * max(1, len(self.items)) + round(6 * self.scale))
+            )
+        self._total_w = total_w
+        self._total_h = round(self._logical_height * self.scale)
+
+    def set_icons(self, icons: Mapping[str, str | None] | None) -> None:
+        normalized = {k: (str(v) if v else None) for k, v in icons.items()} if icons else {}
+        if normalized == self._icons:
+            return
+        self._icons = normalized
+        self._rebuild()
+
+    def _rebuild(self) -> None:
+        self._recompute_widths()
+        self._trough_cache_key = None
+        self._thumb_cache_key = None
+        self._hover_cache_key = None
+        self._label_items = []
+        self._icon_items = []
+        self._icon_photos.clear()
+        if self.winfo_exists():
+            super().configure(width=self._total_w, height=self._total_h)
+        self._draw()
+
     def _recompute_seg_bounds(self, total_w: int) -> None:
         self._seg_bounds = []
         if not self._proportional or not self.items:
@@ -141,6 +195,7 @@ class SegmentedBar(tk.Canvas):
         if event.widget is self:
             self._animator.stop()
             self._thumb_photos.clear()
+            self._icon_photos.clear()
             if self._variable is not None and self._trace_id is not None:
                 try:
                     self._variable.trace_remove("write", self._trace_id)
@@ -239,6 +294,7 @@ class SegmentedBar(tk.Canvas):
     def set_theme(self, colors: Mapping[str, str]) -> None:
         self.colors = colors
         self._thumb_photos.clear()
+        self._icon_photos = [None] * len(self.items)
         self._trough_cache_key = None
         self._thumb_cache_key = None
         self._hover_cache_key = None
@@ -332,8 +388,13 @@ class SegmentedBar(tk.Canvas):
             or self._thumb_item is None
             or self._hover_item is None
             or len(self._label_items) != len(self.items)
+            or len(self._icon_items) != len(self.items)
+            or len(self._icon_photos) != len(self.items)
             or len(self._sep_items) != sep_count
         )
+        icon_sz = self._icon_size()
+        icon_gap = round(5 * s)
+        dark = is_dark_colors(c)
         if need_rebuild:
             self.delete("all")
             self._trough_item = self.create_image(0, 0, image=self._trough_photo, anchor="nw")
@@ -345,6 +406,8 @@ class SegmentedBar(tk.Canvas):
             self._thumb_item = self.create_image(tx, pad, image=self._thumb_photo, anchor="nw")
             self._segments = []
             self._label_items = []
+            self._icon_items = []
+            self._icon_photos = []
             for idx, (key, label) in enumerate(self.items):
                 if self._proportional and idx < len(self._seg_bounds):
                     x1, x2 = self._seg_bounds[idx]
@@ -355,10 +418,23 @@ class SegmentedBar(tk.Canvas):
                 is_sel = idx == self._selected_idx
                 fg = c["text"] if (is_sel or idx == self._hover_idx) else c["muted"]
                 font = self._font if is_sel else self._font_normal
-                shown_lbl = fit_text(label, self._font, max(8.0, (x2 - x1) - round(8 * s)))
-                self._label_items.append(
-                    self.create_text((x1 + x2) / 2, h / 2, text=shown_lbl, font=font, fill=fg, anchor="center")
-                )
+                icon_id = self._icons.get(key)
+                photo = cached_brand_photo(self, icon_id, icon_sz, dark=dark, background=None) if icon_id else None
+                self._icon_photos.append(photo)
+                if photo is not None:
+                    shown_lbl = fit_text(label, self._font, max(8.0, (x2 - x1) - icon_sz - icon_gap - round(8 * s)))
+                    group_w = icon_sz + icon_gap + font.measure(shown_lbl)
+                    start_x = (x1 + x2) / 2.0 - group_w / 2.0
+                    self._icon_items.append(self.create_image(start_x + icon_sz / 2.0, h / 2, image=photo, anchor="center"))
+                    self._label_items.append(
+                        self.create_text(start_x + icon_sz + icon_gap, h / 2, text=shown_lbl, font=font, fill=fg, anchor="w")
+                    )
+                else:
+                    self._icon_items.append(None)
+                    shown_lbl = fit_text(label, self._font, max(8.0, (x2 - x1) - round(8 * s)))
+                    self._label_items.append(
+                        self.create_text((x1 + x2) / 2, h / 2, text=shown_lbl, font=font, fill=fg, anchor="center")
+                    )
         else:
             self.itemconfigure(self._trough_item, image=self._trough_photo)
             self.itemconfigure(self._hover_item, image=self._hover_photo)
@@ -377,9 +453,28 @@ class SegmentedBar(tk.Canvas):
                 is_sel = idx == self._selected_idx
                 fg = c["text"] if (is_sel or idx == self._hover_idx) else c["muted"]
                 font = self._font if is_sel else self._font_normal
-                shown_lbl = fit_text(label, self._font, max(8.0, (x2 - x1) - round(8 * s)))
-                self.coords(item_id, (x1 + x2) / 2, h / 2)
-                self.itemconfigure(item_id, text=shown_lbl, fill=fg, font=font)
+                icon_id = self._icons.get(key)
+                photo = cached_brand_photo(self, icon_id, icon_sz, dark=dark, background=None) if icon_id else None
+                self._icon_photos[idx] = photo
+                icon_item = self._icon_items[idx]
+                if photo is not None:
+                    shown_lbl = fit_text(label, self._font, max(8.0, (x2 - x1) - icon_sz - icon_gap - round(8 * s)))
+                    group_w = icon_sz + icon_gap + font.measure(shown_lbl)
+                    start_x = (x1 + x2) / 2.0 - group_w / 2.0
+                    ix = start_x + icon_sz / 2.0
+                    if icon_item is None:
+                        self._icon_items[idx] = self.create_image(ix, h / 2, image=photo, anchor="center")
+                    else:
+                        self.coords(icon_item, ix, h / 2)
+                        self.itemconfigure(icon_item, image=photo, state="normal")
+                    self.coords(item_id, start_x + icon_sz + icon_gap, h / 2)
+                    self.itemconfigure(item_id, text=shown_lbl, fill=fg, font=font, anchor="w")
+                else:
+                    if icon_item is not None:
+                        self.itemconfigure(icon_item, state="hidden")
+                    shown_lbl = fit_text(label, self._font, max(8.0, (x2 - x1) - round(8 * s)))
+                    self.coords(item_id, (x1 + x2) / 2, h / 2)
+                    self.itemconfigure(item_id, text=shown_lbl, fill=fg, font=font, anchor="center")
 
         self.itemconfigure(self._hover_item, state="normal" if hover_idx is not None else "hidden")
         for s_idx, sep_id in enumerate(self._sep_items):

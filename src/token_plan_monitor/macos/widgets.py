@@ -5,8 +5,10 @@ import AppKit as A
 import Foundation as F
 import Quartz  # registers CGColor / CALayer bridge metadata
 
+from ..core.brand_icons import model_brand_icon
 from ..core.plan_presentation import disambiguate_titles, status_tone_role
 from . import theme as T
+from .brand_icons import set_popup_brand_icons
 from .controls import (
     AccentButton,
     CardRefreshButton,
@@ -226,7 +228,14 @@ def end_group(parent, card_start, y, width):
     return y - T.ROW_GAP + T.GUTTER + T.GROUP_GAP
 
 
-def set_popup_titles(popup, titles, selected_index: int | None = None) -> None:
+def set_popup_titles(
+    popup,
+    titles,
+    selected_index: int | None = None,
+    *,
+    icon_ids=None,
+    icon_size: float = 14.0,
+) -> None:
     """Populate an NSPopUpButton preserving 1:1 indices even for duplicate titles."""
     popup.removeAllItems()
     menu = popup.menu() if hasattr(popup, "menu") else None
@@ -235,11 +244,13 @@ def set_popup_titles(popup, titles, selected_index: int | None = None) -> None:
             menu.addItemWithTitle_action_keyEquivalent_(str(title), None, "")
     else:
         popup.addItemsWithTitles_([str(title) for title in titles])
+    if icon_ids is not None:
+        set_popup_brand_icons(popup, icon_ids, size=icon_size)
     if selected_index is not None and titles and 0 <= selected_index < len(titles):
         popup.selectItemAtIndex_(selected_index)
 
 
-def popup_row(parent, title, y, width, items, index, accessibility=None):
+def popup_row(parent, title, y, width, items, index, accessibility=None, *, icon_ids=None):
     """Label plus a stock pop-up.
 
     Pop-ups keep their native bezel -- they already have soft corners and their
@@ -249,7 +260,7 @@ def popup_row(parent, title, y, width, items, index, accessibility=None):
     y += height + T.LABEL_GAP
     popup = _stretch(A.NSPopUpButton.alloc().initWithFrame_pullsDown_(
         rect(T.PAGE_INSET, y, width, T.FIELD_HEIGHT), False))
-    set_popup_titles(popup, items)
+    set_popup_titles(popup, items, icon_ids=icon_ids)
     if items and 0 <= index < len(items):
         popup.selectItemAtIndex_(index)
     popup.setFont_(T.font("body"))
@@ -259,7 +270,7 @@ def popup_row(parent, title, y, width, items, index, accessibility=None):
 
 
 def popup_kv_row(parent, title, y, width, items, index, *,
-                 accessibility=None, popup_width=196, x=T.PAGE_INSET):
+                 accessibility=None, popup_width=196, x=T.PAGE_INSET, icon_ids=None):
     """System-Settings style row: label on left, compact pop-up on trailing right."""
     popup_w = min(popup_width, max(120, width - 120))
     label_w = max(1, width - popup_w - T.GUTTER)
@@ -269,7 +280,7 @@ def popup_kv_row(parent, title, y, width, items, index, *,
     popup = _pin_right(A.NSPopUpButton.alloc().initWithFrame_pullsDown_(
         rect(x + width - popup_w, y + (row_h - T.FIELD_HEIGHT) / 2, popup_w, T.FIELD_HEIGHT),
         False))
-    set_popup_titles(popup, items)
+    set_popup_titles(popup, items, icon_ids=icon_ids)
     if items and 0 <= index < len(items):
         popup.selectItemAtIndex_(index)
     popup.setFont_(T.font("body"))
@@ -306,12 +317,23 @@ class ModelPopup:
             labels = [placeholder] + labels
         return labels + [CUSTOM_MODEL_MARKER]
 
+    @staticmethod
+    def icon_ids(options, placeholder="") -> list[str | None]:
+        icons: list[str | None] = [model_brand_icon(option.id) for option in options]
+        if placeholder:
+            icons = [None] + icons
+        return icons + [None]
+
     def value(self, known):
         return model_popup_value(known, self.popup.indexOfSelectedItem(), self.offset)
 
     def repopulate(self, options, known, model_id, custom, fields):
         """Refresh the items in place, preserving (or demoting) the selection."""
-        set_popup_titles(self.popup, self.titles(options, self.placeholder))
+        set_popup_titles(
+            self.popup,
+            self.titles(options, self.placeholder),
+            icon_ids=self.icon_ids(options, self.placeholder),
+        )
         index, demoted = model_popup_restore(known, model_id, custom, self.offset)
         if demoted:
             fields[self.field_key].setStringValue_(demoted)

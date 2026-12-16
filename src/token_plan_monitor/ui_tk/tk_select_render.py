@@ -8,6 +8,7 @@ from typing import Any
 
 from PIL import ImageTk
 
+from .brand_icons import cached_brand_photo, is_dark_colors
 from .popup_menu import compute_menu_geometry
 from .tk_icons import checkmark_image, to_photo
 from .tk_surfaces import fit_text, mix_color, pill_photo
@@ -23,6 +24,8 @@ def measure_popover_layout(
     row_h: int,
     pad_x: int,
     pad_y: int,
+    *,
+    icons: tuple[str | None, ...] = (),
 ) -> dict[str, Any]:
     """Compute popover screen coordinates, size, and scroll metrics."""
     trig.update_idletasks()
@@ -41,8 +44,9 @@ def measure_popover_layout(
     needs_scroll = len(values) > visible_rows
 
     sb_reserve = max(12, round(14 * scale)) if needs_scroll else 0
+    icon_reserve = (max(12, round(14 * scale)) + round(6 * scale)) if (icons and any(icons)) else 0
     max_lbl_w = max((trig._bold_font.measure(v) for v in values), default=40)
-    desired_w = max(trig_w, max_lbl_w + round(54 * scale) + sb_reserve)
+    desired_w = max(trig_w, max_lbl_w + round(54 * scale) + sb_reserve + icon_reserve)
     max_popover_w = max(trig_w, min(avail_w, round(460 * scale)))
     width = min(avail_w, max(trig_w, min(max_popover_w, desired_w)))
     content_h = len(values) * row_h
@@ -93,6 +97,7 @@ def render_popover_rows(
     font_bold: Any,
     images: list[ImageTk.PhotoImage],
     row_rects: list[tuple[int, int, int, int]],
+    icons: tuple[str | None, ...] = (),
 ) -> None:
     """Populate option rows, active selection pill, and checkmark inside ``canvas``."""
     rad = max(4, round(6 * scale))
@@ -101,6 +106,12 @@ def render_popover_rows(
     check_right = list_w - max(round(10 * scale), sb_reserve + round(4 * scale))
     accent_w = max(3, round(3 * scale))
     accent_h = max(12, round(14 * scale))
+    has_icons = bool(icons and any(icons))
+    icon_sz = max(12, round(14 * scale))
+    icon_gap = round(6 * scale)
+    dark = is_dark_colors(colors)
+    base_x = pad_inner + round(3 * scale)
+    text_x = base_x + (icon_sz + icon_gap if has_icons else 0)
 
     for idx, label in enumerate(values):
         y1 = idx * row_h
@@ -140,7 +151,12 @@ def render_popover_rows(
             images.append(chk)
             canvas.create_image(check_right, cy, image=chk, anchor="e", tags=("fg_layer",))
 
-        text_x = pad_inner + round(3 * scale)
+        row_icon = icons[idx] if idx < len(icons) else None
+        if row_icon:
+            icon_photo = cached_brand_photo(canvas, row_icon, icon_sz, dark=dark, background=None)
+            if icon_photo is not None:
+                images.append(icon_photo)
+                canvas.create_image(base_x, cy, image=icon_photo, anchor="w", tags=("fg_layer",))
         max_txt_w = max(16.0, check_right - check_sz - round(8 * scale) - text_x)
         font = font_bold if is_sel else font_regular
         txt = fit_text(label, font, max_txt_w)

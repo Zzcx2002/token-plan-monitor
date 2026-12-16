@@ -409,29 +409,35 @@ def agent_hover_line(snapshot: AgentActivitySnapshot | None) -> str:
     return "Agent：" + " · ".join(items)
 
 
-def agent_menu_lines(snapshot: AgentActivitySnapshot | None) -> tuple[str, ...]:
-    """Menu summary lines describing active local agents."""
+def agent_menu_entries(snapshot: AgentActivitySnapshot | None) -> tuple[tuple[str, str | None], ...]:
+    """Menu summary entries ``(line, brand_icon_id)`` describing active local agents."""
     if snapshot is None or not snapshot.sessions:
         return ()
     groups = group_agent_sessions(snapshot, include_idle=False)
     if not groups:
         return ()
-    lines: list[str] = []
+    entries: list[tuple[str, str | None]] = []
     for g in groups[:3]:
+        brand_id = agent_brand_icon_id(g.agent_id)
         if g.parent is not None:
             s = g.parent
             status_text = session_status_text(s, waiting_for_subagents=g.parent_waiting_subagents)
-            lines.append(f"Agent：{g.parent_title()} · {status_text}")
+            entries.append((f"Agent：{g.parent_title()} · {status_text}", brand_id))
             for sub in g.subagents[:2]:
-                lines.append(f"  └─ {subagent_display_role(sub)} · {session_status_text(sub)}")
+                entries.append((f"  └─ {subagent_display_role(sub)} · {session_status_text(sub)}", None))
             if len(g.subagents) > 2:
-                lines.append(f"  └─ 另有 {len(g.subagents) - 2} 个子代理")
+                entries.append((f"  └─ 另有 {len(g.subagents) - 2} 个子代理", None))
         else:
             sub = g.subagents[0]
-            lines.append(f"Agent：{g.parent_title()} ↳ {subagent_display_role(sub)} · {session_status_text(sub)}")
+            entries.append((f"Agent：{g.parent_title()} ↳ {subagent_display_role(sub)} · {session_status_text(sub)}", brand_id))
     if len(groups) > 3:
-        lines.append(f"另有 {len(groups) - 3} 个活跃 Agent")
-    return tuple(lines)
+        entries.append((f"另有 {len(groups) - 3} 个活跃 Agent", None))
+    return tuple(entries)
+
+
+def agent_menu_lines(snapshot: AgentActivitySnapshot | None) -> tuple[str, ...]:
+    """Menu summary lines describing active local agents."""
+    return tuple(text for text, _ in agent_menu_entries(snapshot))
 
 
 def format_session_meta(

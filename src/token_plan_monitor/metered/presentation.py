@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import cast
 
+from ..core.brand_icons import metered_account_brand_icon
 from .alerts import MeteredAlertEvent
 from .card_presentation import (
     METERED_CARD_MAX_VISIBLE as METERED_CARD_MAX_VISIBLE,
@@ -621,20 +622,26 @@ def metered_hover_line(state: MeteredViewState) -> str:
     return f"按量 API：今日 {today_val} · 本月 {month_val}"
 
 
-def metered_menu_lines(state: MeteredViewState) -> list[str]:
+def metered_menu_entries(state: MeteredViewState) -> list[tuple[str, str | None]]:
+    """Tray/context-menu summary entries ``(text, brand_icon_id)`` for metered accounts."""
     real_accounts = [a for a in state.accounts if a.config.account_id not in LOCAL_LOG_ACCOUNT_IDS]
     if not real_accounts:
         return []
     empty_money = _fallback_empty_money(real_accounts)
     today_val, _ = format_currency_pairs(state.totals_today, empty=empty_money)
     month_val, _ = format_currency_pairs(state.totals_month, empty=empty_money)
-    lines = [f"按量 API · 今日 {today_val} / 本月 {month_val}"]
+    entries: list[tuple[str, str | None]] = [(f"按量 API · 今日 {today_val} / 本月 {month_val}", None)]
     shown = [a for a in real_accounts if a.config.enabled][:3]
     for acct in shown:
         if acct.balance and acct.balance.effective_available is not None:
             bal_txt = format_money(acct.balance.effective_available, acct.balance.currency)
-            lines.append(f"  {acct.config.label} · 余额 {bal_txt}")
-    return lines
+            icon_id = metered_account_brand_icon(acct.config.provider, acct.config.account_id)
+            entries.append((f"  {acct.config.label} · 余额 {bal_txt}", icon_id))
+    return entries
+
+
+def metered_menu_lines(state: MeteredViewState) -> list[str]:
+    return [text for text, _ in metered_menu_entries(state)]
 
 
 def metered_alert_notification(event: MeteredAlertEvent) -> tuple[str, str]:

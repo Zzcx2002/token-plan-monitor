@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from tkinter import ttk
 
 from ..core import claude_code
+from ..core.brand_icons import metered_account_brand_icon, model_brand_icon
 from ..core.models import ClaudeProviderPrefs
 from ..core.settings_rules import SettingsDialogHost
 from ..metered.log_reader import LOCAL_LOG_ACCOUNT_IDS
@@ -185,6 +186,7 @@ class ClaudePanel:
         px = self.app.px
         known = [option.id for option in self.options]
         labels = [option.label for option in self.options]
+        option_icons = [model_brand_icon(option.id) for option in self.options]
 
         # --- Main model -----------------------------------------------------
         ttk.Label(frame, text="模型", style="Card.TLabel").grid(
@@ -192,7 +194,8 @@ class ClaudePanel:
         )
         model_values = labels + [CUSTOM_MARKER]
         self.model_combo = FluentSelect(
-            frame, self.app.colors, self.app.font_family, state="readonly", values=model_values, bg_key="card",
+            frame, self.app.colors, self.app.font_family, state="readonly", values=model_values,
+            icons=option_icons + [None], bg_key="card",
         )
         model_index = (
             known.index(seed["claude_model"])
@@ -220,7 +223,8 @@ class ClaudePanel:
         ).grid(row=10, column=0, columnspan=2, sticky="w", pady=(0, px(4)))
         auto_values = [AUTO_UNSET] + labels + [CUSTOM_MARKER]
         self.auto_combo = FluentSelect(
-            frame, self.app.colors, self.app.font_family, state="readonly", values=auto_values, bg_key="card",
+            frame, self.app.colors, self.app.font_family, state="readonly", values=auto_values,
+            icons=[None] + option_icons + [None], bg_key="card",
         )
         if seed["claude_auto_custom"]:
             auto_index = len(auto_values) - 1
@@ -250,7 +254,8 @@ class ClaudePanel:
         ).grid(row=17, column=0, columnspan=2, sticky="w", pady=(0, px(4)))
         subagent_values = [SUBAGENT_DEFAULT] + labels + [CUSTOM_MARKER]
         self.subagent_combo = FluentSelect(
-            frame, self.app.colors, self.app.font_family, state="readonly", values=subagent_values, bg_key="card",
+            frame, self.app.colors, self.app.font_family, state="readonly", values=subagent_values,
+            icons=[None] + option_icons + [None], bg_key="card",
         )
         if seed["claude_subagent_custom"]:
             subagent_index = len(subagent_values) - 1
@@ -286,7 +291,8 @@ class ClaudePanel:
             )
             plan = FluentSelect(
                 frame, self.app.colors, self.app.font_family, state="readonly",
-                values=("自定义或选择套餐…", "Agent Plan", "Coding Plan"), bg_key="card",
+                values=("自定义或选择套餐…", "Agent Plan", "Coding Plan"),
+                icons=(None, "volcengine", "volcengine"), bg_key="card",
             )
             url = seed["claude_base_url"]
             plan.current(urls.index(url) if url in urls else 0)
@@ -339,6 +345,10 @@ class ClaudePanel:
                     self.app.font_family,
                     state="readonly",
                     values=tuple(f"{a.config.label} ({a.config.provider})" for a in routed_accounts),
+                    icons=tuple(
+                        metered_account_brand_icon(a.config.provider, a.config.account_id)
+                        for a in routed_accounts
+                    ),
                     bg_key="card",
                 )
                 default_idx = next((i for i, a in enumerate(routed_accounts) if a.config.enabled), 0)
@@ -515,8 +525,9 @@ class ClaudePanel:
         self.options = options
         known = [option.id for option in options]
         labels = [option.label for option in options]
+        option_icons = [model_brand_icon(option.id) for option in options]
 
-        self.model_combo.configure(values=labels + [CUSTOM_MARKER])
+        self.model_combo.configure(values=labels + [CUSTOM_MARKER], icons=option_icons + [None])
         if custom:
             self.model_combo.current(len(known))
         elif popup in known:
@@ -536,6 +547,7 @@ class ClaudePanel:
             prefs.auto_mode_custom_model,
             current_auto,
             "claude_auto_model",
+            option_icons,
         )
         self._restore_optional_combo(
             self.subagent_combo,
@@ -545,6 +557,7 @@ class ClaudePanel:
             prefs.subagent_custom_model,
             current_subagent,
             "claude_subagent_model",
+            option_icons,
         )
 
     def _restore_optional_combo(
@@ -556,8 +569,10 @@ class ClaudePanel:
         custom_value: str,
         current_value: str,
         entry_key: str,
+        option_icons: list[str | None] | None = None,
     ) -> None:
-        combo.configure(values=[placeholder] + labels + [CUSTOM_MARKER])
+        icons = ([None] + option_icons + [None]) if option_icons is not None else None
+        combo.configure(values=[placeholder] + labels + [CUSTOM_MARKER], icons=icons)
         if custom_value:
             combo.current(len(known) + 1)
         elif current_value in known:

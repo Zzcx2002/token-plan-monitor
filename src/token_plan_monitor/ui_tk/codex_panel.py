@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from tkinter import ttk
 from typing import Any
 
+from ..core.brand_icons import model_brand_icon, provider_brand_icon
 from ..core.codex_controller import CodexProviderPrefs
 from ..providers import get_provider
 from .tk_containers import SegmentedBar
@@ -140,6 +141,7 @@ class CodexPanel:
             textvariable=self.model_var,
             state="readonly",
             values=[opt.id for opt in self.options],
+            icon_resolver=model_brand_icon,
             bg_key="card",
         )
         self.model_combo.grid(row=0, column=0, sticky="ew")
@@ -190,6 +192,7 @@ class CodexPanel:
             )
             row += 1
             self.plan_var = tk.StringVar(dialog.window)
+            prov_icon = provider_brand_icon(self.provider)
             self.plan_combo = FluentSelect(
                 panel,
                 self.app.colors,
@@ -197,6 +200,7 @@ class CodexPanel:
                 textvariable=self.plan_var,
                 state="readonly",
                 values=[title for title, _key in presets],
+                icons=[prov_icon if pkey else None for _title, pkey in presets],
                 bg_key="card",
             )
             cur_base = seed["codex_base_url"]

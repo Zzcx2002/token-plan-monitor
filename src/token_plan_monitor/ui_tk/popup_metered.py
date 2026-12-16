@@ -10,7 +10,7 @@ from tkinter import ttk
 from typing import Any, Literal
 
 from ..core.appearance import POPUP_BAR_HEIGHT
-from ..core.brand_icons import model_brand_icon, provider_brand_icon
+from ..core.brand_icons import metered_account_brand_icon, model_brand_icon
 from ..metered import presentation as metered_pres
 from ..metered.log_reader import LOCAL_LOG_ACCOUNT_IDS
 from ..metered.presentation import (
@@ -337,7 +337,7 @@ def _render_account_card(
     top.pack(fill="x")
     card_icon_refs: list[Any] = []
     p_icon = make_brand_icon_label(
-        top, provider_brand_icon(acct.provider), max(12, app.px(16)),
+        top, metered_account_brand_icon(acct.provider, acct.account_id), max(12, app.px(16)),
         colors=app.colors, bg_key="card",
     )
     if p_icon is not None:

@@ -30,6 +30,7 @@ class _SelectPopover:
         self.colors: Mapping[str, str] = trigger.colors
         self.scale: float = trigger.scale
         self._values: tuple[str, ...] = trigger._values
+        self._icons: tuple[str | None, ...] = trigger._resolved_icons()
         self._selected_idx: int = trigger._selected_idx
         self._active_idx: int | None = (
             self._selected_idx if 0 <= self._selected_idx < len(self._values) else (0 if self._values else None)
@@ -82,7 +83,7 @@ class _SelectPopover:
 
         s, c = self.scale, self.colors
         layout = measure_popover_layout(
-            trig, self._values, s, self._row_h, self._pad_x, self._pad_y,
+            trig, self._values, s, self._row_h, self._pad_x, self._pad_y, icons=self._icons,
         )
         width = layout["width"]
         height = layout["height"]
@@ -231,6 +232,7 @@ class _SelectPopover:
             font_bold=self.trigger._bold_font,
             images=self._images,
             row_rects=self._row_rects,
+            icons=self._icons,
         )
 
     def _bind_events(self, win: tk.Toplevel, outer: tk.Canvas, list_canvas: tk.Canvas) -> None:

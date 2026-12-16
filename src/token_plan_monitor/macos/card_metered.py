@@ -10,7 +10,7 @@ from objc import python_method, super
 from ..agent.presentation import visible_hud_sessions
 from ..core.appearance import CARD_METERED_MODES
 from ..core.appearance import stacked_card_min_height as _core_stacked_card_min_height
-from ..core.brand_icons import provider_brand_icon
+from ..core.brand_icons import metered_account_brand_icon
 from ..core.models import CARD_MIN_HEIGHT, CARD_MIN_WIDTH, WINDOW_ORDER, QueryError
 from ..metered.presentation import (
     METERED_CARD_MAX_VISIBLE,
@@ -217,7 +217,8 @@ class StackedMeteredRowView(T.SurfaceView):
         self._dot.fill = dot_role
         self._dot.setNeedsDisplay_(True)
         self._has_brand_icon = self._brand_icon.set_brand(
-            provider_brand_icon(getattr(row, "provider", "")), size=13.0,
+            metered_account_brand_icon(getattr(row, "provider", ""), getattr(row, "account_id", "")),
+            size=13.0,
         )
         self.fill = f"{row.primary_tone}-tint" if row.primary_tone in ("warning", "error") else "slot"
         self.setNeedsDisplay_(True)
@@ -465,8 +466,9 @@ def render_metered_card(shell, had_values):
         vm = metered_card_view_model(shell.metered_state)
         title_icon = getattr(shell, "card_title_icon", None)
         if title_icon is not None:
-            single_prov = vm.account_rows[0].provider if (not is_stacked_metered_card_active(shell) and len(vm.account_rows) == 1) else None
-            shell._has_card_title_icon = bool(title_icon.set_brand(provider_brand_icon(single_prov), size=14.0))
+            single_row = vm.account_rows[0] if (not is_stacked_metered_card_active(shell) and len(vm.account_rows) == 1) else None
+            single_icon = metered_account_brand_icon(single_row.provider, single_row.account_id) if single_row is not None else None
+            shell._has_card_title_icon = bool(title_icon.set_brand(single_icon, size=14.0))
         shell.card_title.setFont_(shell.card_default_fonts[0])
         shell.card_title.setStringValue_(vm.title)
         shell.card_status_pill.set_status(vm.status_badge, vm.status_tone)

@@ -7,6 +7,7 @@ from math import sqrt
 
 from PIL import Image, ImageDraw, ImageTk
 
+from ..core.brand_icons import model_brand_icon
 from ..metered.presentation import format_tokens
 from ..metered.token_presentation import (
     ModelShareSegmentSpec,
@@ -19,6 +20,7 @@ from ..metered.token_presentation import (
 )
 from ..metered.token_stats import TokenStatsSnapshot
 from . import motion as motion_tk
+from .brand_icons import attach_legend_brand_icon
 from .overlay_utils import HoverTooltip
 from .tk_surfaces import fit_text, mix_color, shared_font
 from .win32_display import dpi_scale
@@ -348,6 +350,7 @@ class ModelShareBar(tk.Frame):
         self._legend_font = shared_font(master, font_family, 8)
         self._legend_items: list[tuple[tk.Frame, tk.Canvas, tk.Label, ModelShareSegmentSpec]] = []
         self._legend_dot_ids: list[int] = []
+        self._legend_brand_photos: list[ImageTk.PhotoImage] = []
 
         self.bind("<Unmap>", lambda _e: self._hide_tooltip())
         self.bind("<Destroy>", self._on_destroy)
@@ -450,15 +453,26 @@ class ModelShareBar(tk.Frame):
             child.destroy()
         self._legend_items.clear()
         self._legend_dot_ids.clear()
+        self._legend_brand_photos.clear()
         self._legend_cols = 0
         bg = self.colors.get(self._bg_key, self.colors["card"])
         dot_sz = max(7, round(8 * self.scale))
+        icon_sz = max(10, round(11 * self.scale))
         for seg in self._segments[:6]:
             item = tk.Frame(self.legend, bg=bg, cursor="hand2")
             dot = tk.Canvas(item, width=dot_sz, height=dot_sz, bg=bg, highlightthickness=0)
             dot.pack(side="left", padx=(0, 3))
             c = self.colors.get(seg.win_color_key, self.colors["accent"])
             dot_id = dot.create_oval(1, 1, dot_sz - 1, dot_sz - 1, fill=c, outline="")
+            attach_legend_brand_icon(
+                item,
+                model_brand_icon(seg.model_key),
+                icon_sz,
+                colors=self.colors,
+                bg_key=self._bg_key,
+                on_click=lambda _e, mk=seg.model_key: self._invoke(mk),
+                photo_refs=self._legend_brand_photos,
+            )
             lbl_txt = f"{seg.short_label} {format_pct(seg.ratio)}"
             fg = self.colors["accent"] if seg.is_focused else self.colors["muted"]
             lbl = tk.Label(item, text=lbl_txt, font=self._legend_font, bg=bg, fg=fg, cursor="hand2", anchor="w")

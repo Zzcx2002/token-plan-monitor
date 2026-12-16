@@ -27,6 +27,7 @@ from ..metered.token_stats import (
 )
 from . import motion as M
 from . import theme as T
+from .brand_icons import token_stats_model_brand_icons, token_stats_source_brand_icons
 from .controller_base import UiController
 from .controls import KeyboardSegments, StatusPill
 from .metered_views import CopyPillButton, SegmentedPillView
@@ -514,7 +515,7 @@ class TokenStatsWindowController(UiController):
         self._model_options = vm.available_model_options
         model_titles = tuple(lbl for _, lbl in self._model_options)
         if model_titles != self._last_model_titles:
-            set_popup_titles(self._model_popup, model_titles)
+            set_popup_titles(self._model_popup, model_titles, icon_ids=token_stats_model_brand_icons(self._model_options))
             self._last_model_titles = model_titles
         model_sel_idx = 0
         if snap.model_filter is not None:
@@ -528,7 +529,7 @@ class TokenStatsWindowController(UiController):
         self._source_options = vm.available_source_options
         source_titles = tuple(lbl for _, lbl in self._source_options)
         if source_titles != self._last_source_titles:
-            set_popup_titles(self._source_popup, source_titles)
+            set_popup_titles(self._source_popup, source_titles, icon_ids=token_stats_source_brand_icons(self._source_options))
             self._last_source_titles = source_titles
         src_sel_idx = 0
         for idx, (k, _) in enumerate(self._source_options):

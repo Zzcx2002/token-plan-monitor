@@ -10,7 +10,7 @@ from ..core.appearance import (
     headroom_palette,
     headroom_threshold_color,
 )
-from ..core.brand_icons import provider_brand_icon
+from ..core.brand_icons import metered_account_brand_icon
 from ..core.presentation import (
     display_remaining,
     headroom_for_reading,
@@ -72,7 +72,11 @@ def draw_card_metered(
         right_edge = dot_x - 8 * s
     if right_edge - inset > min_title_span:
         right_edge = card._draw_mode_pill(right_edge, header_y)
-    icon_id = provider_brand_icon(vm.account_rows[0].provider) if len(vm.account_rows) == 1 else None
+    icon_id = (
+        metered_account_brand_icon(vm.account_rows[0].provider, vm.account_rows[0].account_id)
+        if len(vm.account_rows) == 1
+        else None
+    )
     title_x = inset + draw_card_header_brand_icon(card, inset, header_y, icon_id, avail_w=right_edge - 8 * s - inset)
     title = card._fit_title(vm.title, right_edge - 8 * s - title_x, title_font)
     card.create_text(title_x, header_y, text=title, font=title_font, fill=c["text"], anchor="w")

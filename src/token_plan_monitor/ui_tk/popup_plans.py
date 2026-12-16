@@ -9,6 +9,7 @@ from tkinter import ttk
 from typing import Any
 
 from ..core.appearance import AppearancePreferences
+from ..core.brand_icons import provider_brand_icon
 from ..core.models import MonitorViewState, QueryError
 from ..core.plan_presentation import (
     disambiguate_titles,
@@ -122,6 +123,7 @@ def build_plan_menu_items(
                 radio_selected=row.is_active,
                 badge=row.lowest_text,
                 enabled=on_select_plan is not None,
+                brand_icon=provider_brand_icon(row.provider),
             )
         )
     if on_toggle_card_mode is not None:
@@ -236,7 +238,7 @@ def render_plan_switcher(
     use_bar = len(items) <= 4
     sig = (
         use_bar,
-        tuple((it.target_id, it.region, plan_short_label(it)) for it in items),
+        tuple((it.target_id, it.provider, it.region, plan_short_label(it)) for it in items),
         theme_name,
     )
 
@@ -271,6 +273,7 @@ def render_plan_switcher(
                     variant="compact",
                     bg_key="surface",
                     proportional=True,
+                    icons={it.target_id: provider_brand_icon(it.provider) for it in items},
                 )
                 bar.pack(fill="x", expand=True)
                 app.plan_switcher_bar = bar
@@ -291,6 +294,7 @@ def render_plan_switcher(
                 ids = [it.target_id for it in items]
                 combo = FluentSelect(
                     frame, app.colors, app.font_family, state="readonly", values=labels, width=22,
+                    icons=[provider_brand_icon(it.provider) for it in items],
                     bg_key="surface", compact=True,
                 )
                 cur_idx = ids.index(active_id) if active_id in ids else 0
@@ -382,9 +386,12 @@ def sync_history_plan_account_selector(win: Any, multi_state: MultiPlanViewState
         return False
     items = multi_state.items
     win.plan_account_choices = [item.target_id for item in items]
-    sel.configure(values=disambiguate_titles(
-        [plan_display_title(item) for item in items], [item.target_id or item.region for item in items],
-    ))
+    sel.configure(
+        values=disambiguate_titles(
+            [plan_display_title(item) for item in items], [item.target_id or item.region for item in items],
+        ),
+        icons=[provider_brand_icon(item.provider) for item in items],
+    )
     current_tid = win.state.target_id
     idx = win.plan_account_choices.index(current_tid) if current_tid in win.plan_account_choices else 0
     sel.current(idx)

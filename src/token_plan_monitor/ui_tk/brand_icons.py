@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import tkinter as tk
 from collections import OrderedDict
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from contextlib import suppress
 from typing import Any
 
 from PIL import Image, ImageTk
@@ -180,12 +181,87 @@ def set_ttk_label_brand_icon(
         if icon_id
         else None
     )
-    if photo is not None:
-        label._brand_photo = photo
-        label.configure(image=photo, compound="left")
-    else:
-        label._brand_photo = None
-        label.configure(image="", compound="none")
+    try:
+        if photo is not None:
+            label._brand_photo = photo
+            label.configure(image=photo, compound="left")
+        else:
+            label._brand_photo = None
+            label.configure(image="", compound="none")
+    except (tk.TclError, AttributeError, TypeError):
+        pass
+
+
+def set_checkbutton_brand_icon(
+    btn: Any,
+    icon_id: str | None,
+    size: int,
+    *,
+    colors: Mapping[str, str] | None,
+    bg_key: str = "card",
+    label: str | None = None,
+) -> None:
+    """Attach or clear a brand icon on a ``ttk.Checkbutton``, retaining ``_brand_photo``."""
+    if btn is None or colors is None or not hasattr(btn, "configure"):
+        return
+    bg = str(colors.get(bg_key) or colors.get("card") or colors.get("surface") or "#ffffff")
+    photo = (
+        cached_brand_photo(
+            btn,
+            icon_id,
+            size,
+            dark=is_dark_colors(colors),
+            background=bg,
+        )
+        if icon_id
+        else None
+    )
+    try:
+        if photo is not None:
+            btn._brand_photo = photo
+            opts: dict[str, Any] = {"image": photo, "compound": "left"}
+            if label is not None:
+                opts["text"] = f" {label}"
+            btn.configure(**opts)
+        else:
+            btn._brand_photo = None
+            opts = {"image": "", "compound": "none"}
+            if label is not None:
+                opts["text"] = label
+            btn.configure(**opts)
+    except (tk.TclError, AttributeError, TypeError):
+        if label is not None:
+            with suppress(tk.TclError, AttributeError, TypeError):
+                btn.configure(text=label)
+
+
+def attach_legend_brand_icon(
+    parent: tk.Misc,
+    icon_id: str | None,
+    size: int,
+    *,
+    colors: Mapping[str, str],
+    bg_key: str,
+    on_click: Callable[[Any], Any] | None,
+    photo_refs: list[Any],
+) -> tk.Label | None:
+    """Pack a clickable brand icon into a legend row and append its photo to ``photo_refs``."""
+    built = make_brand_icon_label(
+        parent,
+        icon_id,
+        size,
+        colors=colors,
+        bg_key=bg_key,
+        cursor="hand2" if on_click is not None else "",
+    )
+    if built is None:
+        return None
+    icon_lbl, photo = built
+    photo_refs.append(photo)
+    icon_lbl.pack(side="left", padx=(0, 3))
+    if on_click is not None:
+        icon_lbl.bind("<Button-1>", on_click)
+    return icon_lbl
 
 
 def draw_card_header_brand_icon(

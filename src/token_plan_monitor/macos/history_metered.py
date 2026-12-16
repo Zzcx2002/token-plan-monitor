@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import AppKit as A
 
+from ..core.brand_icons import metered_account_brand_icon
 from ..core.history_chart import PLOT_HEIGHT, X_AXIS_HEIGHT, Y_AXIS_WIDTH
 from ..core.presentation import HISTORY_TABLE_COLLAPSE, HISTORY_TABLE_TITLE
 from ..metered.chart import METERED_METRIC_KEYS, METERED_METRIC_LABELS, build_metered_chart
@@ -94,7 +95,8 @@ class HistoryMeteredMixin:
             ["全部按量账号"] + [a.config.label for a in enabled_accts], acct_choices,
         )
         if (acct_choices, acct_titles) != getattr(self._ui, "_metered_history_account_state", None):
-            set_popup_titles(self._ui.history_metered_account_control, acct_titles)
+            acct_icons = [None, *(metered_account_brand_icon(a.config.provider, a.config.account_id) for a in enabled_accts)]
+            set_popup_titles(self._ui.history_metered_account_control, acct_titles, icon_ids=acct_icons)
         self._ui._metered_history_account_state = (acct_choices, acct_titles)
         self._ui._metered_history_account_choices = acct_choices
         sel_id = getattr(self._ui, "metered_history_account", None)
@@ -102,6 +104,13 @@ class HistoryMeteredMixin:
             sel_id = None
             self._ui.metered_history_account = None
         self._ui.history_metered_account_control.selectItemAtIndex_(acct_choices.index(sel_id))
+        title_icon = getattr(self._ui, "history_title_icon", None)
+        if title_icon is not None:
+            sel_acct = next((a for a in enabled_accts if a.config.account_id == sel_id), None) if sel_id is not None else None
+            title_icon.set_brand(
+                metered_account_brand_icon(sel_acct.config.provider, sel_acct.config.account_id) if sel_acct is not None else None,
+                size=18.0,
+            )
 
         currencies = metered_history_currencies(enabled_accts)
         self._ui._metered_history_currencies = currencies

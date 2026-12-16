@@ -15,6 +15,7 @@ import Foundation as F
 import Quartz
 from objc import python_method, super
 
+from ..core.brand_icons import model_brand_icon
 from ..metered.presentation import format_tokens
 from ..metered.token_presentation import (
     ModelShareSegmentSpec,
@@ -23,6 +24,7 @@ from ..metered.token_presentation import (
 from ..metered.token_stats import TokenStatsSnapshot
 from . import motion as M
 from . import theme as T
+from .brand_icons import add_brand_icon
 from .token_stats_card import (
     FourSegmentTokenBarView as FourSegmentTokenBarView,
     TokenModelCardView as TokenModelCardView,
@@ -131,17 +133,28 @@ class ModelShareBarView(A.NSView):
         for seg in non_zero[:4]:
             pct = f"{seg.ratio * 100:.0f}%"
             txt = f"{seg.short_label} {pct}"
-            lbl = text_label(self, txt, lx + 11.0, ly, 120.0, size=10.5,
+            icon_id = model_brand_icon(seg.model)
+            prefix_w = 25.0 if icon_id else 11.0
+            lbl = text_label(self, txt, lx + prefix_w, ly, 240.0, size=10.5,
                              bold=seg.is_focused, color=T.TEXT if seg.is_focused else SECONDARY, numeric=True)
+            lbl.setMaximumNumberOfLines_(1)
+            lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
             cell_w = lbl.cell().cellSizeForBounds_(rect(0, 0, 400, 20)).width
-            lbl_w = min(130.0, max(36.0, cell_w + 2.0))
-            if lx + 12.0 + lbl_w > w and lx > 0:
+            lbl_w = min(160.0, max(36.0, cell_w + 2.0))
+            if lx + prefix_w + lbl_w > w and lx > 0:
                 if hasattr(lbl, "removeFromSuperview"):
                     lbl.removeFromSuperview()
                 else:
                     lbl.setHidden_(True)
                 break
-            lbl.setFrame_(rect(lx + 11.0, ly, lbl_w, 15.0))
+            b_icon = add_brand_icon(self, icon_id, lx + 11.0, ly + 2.0, 11.0) if icon_id else None
+            if icon_id and b_icon is None:
+                prefix_w = 11.0
+            elif b_icon is not None:
+                if hasattr(b_icon, "setAlphaValue_"):
+                    b_icon.setAlphaValue_(1.0 if (not has_focus or seg.is_focused) else 0.45)
+                self._legend_views.append(b_icon)
+            lbl.setFrame_(rect(lx + prefix_w, ly, lbl_w, 15.0))
             dot = Quartz.CALayer.layer()
             dot.setFrame_(rect(lx, ly + 4.0, 7.0, 7.0))
             dot.setCornerRadius_(3.5)
@@ -149,8 +162,8 @@ class ModelShareBarView(A.NSView):
             self.layer().addSublayer_(dot)
             self._legend_dots.append((dot, seg.mac_color_key))
             self._legend_views.append(lbl)
-            self._legend_rects.append((seg.model_key, lx, ly - 2.0, lx + 11.0 + lbl_w, ly + 17.0))
-            lx += 11.0 + lbl_w + 10.0
+            self._legend_rects.append((seg.model_key, lx, ly - 2.0, lx + prefix_w + lbl_w, ly + 17.0))
+            lx += prefix_w + lbl_w + 10.0
 
         self.setToolTip_(
             " · ".join(f"{s.short_label} {s.ratio * 100:.1f}%" for s in non_zero)

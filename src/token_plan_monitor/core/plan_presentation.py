@@ -9,7 +9,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from ..agent.presentation import agent_hover_line, agent_menu_lines
+from ..agent.presentation import agent_hover_line, agent_menu_entries
+from .brand_icons import provider_brand_icon
 from .models import (
     PROVIDER_ANTIGRAVITY,
     PROVIDER_BAILIAN,
@@ -24,7 +25,8 @@ from .presentation import (
     card_title,
     display_remaining,
     hover_summary,
-    menu_lines,
+    menu_context_line,
+    menu_window_line,
     quota_display,
     window_label,
 )
@@ -187,6 +189,34 @@ def multi_plan_hover_summary(
     return "\n".join(lines)
 
 
+def multi_plan_menu_entries(
+    multi: MultiPlanViewState,
+    now: datetime | None = None,
+    *,
+    agent_snapshot: Any = None,
+) -> list[tuple[str, str | None]]:
+    """Tray/context-menu summary entries ``(text, brand_icon_id)`` across monitored plan targets."""
+    now = now or datetime.now(UTC)
+    if len(multi.items) <= 1:
+        active = multi.active_state
+        if active is not None:
+            display = quota_display(active, now=now)
+            entries: list[tuple[str, str | None]] = [
+                (menu_context_line(active, display), provider_brand_icon(active.provider)),
+                *((menu_window_line(row), None) for row in display.readings),
+            ]
+            entries.extend(agent_menu_entries(agent_snapshot))
+            return entries
+        return [("状态：尚未连接", None)]
+    rows = multi_plan_summary_rows(multi, now=now)
+    entries = [
+        (f"{'● ' if row.is_active else ''}{row.title}：{row.readings_summary}", provider_brand_icon(row.provider))
+        for row in rows
+    ]
+    entries.extend(agent_menu_entries(agent_snapshot))
+    return entries
+
+
 def multi_plan_menu_lines(
     multi: MultiPlanViewState,
     now: datetime | None = None,
@@ -194,19 +224,7 @@ def multi_plan_menu_lines(
     agent_snapshot: Any = None,
 ) -> list[str]:
     """Tray/context-menu summary lines across all monitored plan targets."""
-    now = now or datetime.now(UTC)
-    if len(multi.items) <= 1:
-        active = multi.active_state
-        if active is not None:
-            return list(menu_lines(active, agent_snapshot=agent_snapshot))
-        return ["状态：尚未连接"]
-    rows = multi_plan_summary_rows(multi, now=now)
-    lines = [
-        f"{'● ' if row.is_active else ''}{row.title}：{row.readings_summary}"
-        for row in rows
-    ]
-    lines.extend(agent_menu_lines(agent_snapshot))
-    return lines
+    return [text for text, _ in multi_plan_menu_entries(multi, now=now, agent_snapshot=agent_snapshot)]
 
 
 def aggregate_tray_tone(

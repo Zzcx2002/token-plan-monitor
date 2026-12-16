@@ -9,6 +9,7 @@ from dataclasses import replace
 import AppKit as A
 import Foundation as F
 
+from ..core.brand_icons import provider_brand_icon
 from ..core.models import QueryError, is_keyless_auth_mode
 from ..core.plan_profiles import (
     PLAN_SCOPE_LABELS,
@@ -88,9 +89,11 @@ def refresh_plan_account_popup(shell, current=None, accounts=None) -> None:
         return
     titles = disambiguate_titles([_plan_account_title(a) for a in accts], [a.account_id for a in accts])
     account_ids: list[str | None] = [a.account_id for a in accts]
+    icon_ids: list[str | None] = [provider_brand_icon(a.provider) for a in accts]
     if creating_new:
         titles.append("（新增账号）")
         account_ids.append(None)
+        icon_ids.append(None)
         sel_idx = len(titles) - 1
     elif selected_id in account_ids:
         sel_idx = account_ids.index(selected_id)
@@ -98,7 +101,7 @@ def refresh_plan_account_popup(shell, current=None, accounts=None) -> None:
         sel_idx = 0
         shell._plan_selected_id = accts[0].account_id
     shell._plan_account_ids = account_ids
-    set_popup_titles(popup, titles)
+    set_popup_titles(popup, titles, icon_ids=icon_ids)
     popup.selectItemAtIndex_(sel_idx)
     if getattr(shell, "plan_delete_btn", None) is not None and getattr(shell, "_account_query", None) is None:
         shell.plan_delete_btn.setEnabled_(not creating_new and shell._plan_selected_id is not None)
@@ -190,9 +193,11 @@ def build_account_page(
             [a.account_id for a in accounts],
         )
         account_ids: list[str | None] = [a.account_id for a in accounts]
+        icon_ids: list[str | None] = [provider_brand_icon(a.provider) for a in accounts]
         if creating_new:
             titles.append("（新增账号）")
             account_ids.append(None)
+            icon_ids.append(None)
             sel_idx = len(titles) - 1
         elif current_acct is not None:
             sel_idx = account_ids.index(current_acct.account_id)
@@ -200,7 +205,7 @@ def build_account_page(
             sel_idx = 0
         shell._plan_account_ids = account_ids
         y, shell.plan_account_popup = popup_kv_row(
-            body, "已配置账号", y, field_width, titles, sel_idx, popup_width=210,
+            body, "已配置账号", y, field_width, titles, sel_idx, popup_width=210, icon_ids=icon_ids,
         )
         shell.plan_account_popup.setTarget_(shell.actions)
         shell.plan_account_popup.setAction_("menuAction:")

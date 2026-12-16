@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import AppKit as A
 import Foundation as F
 
+from ..core.brand_icons import metered_account_brand_icon, provider_brand_icon
 from ..core.models import Credentials, QueryError
 from ..metered.models import (
     MeteredAccountConfig,
@@ -159,8 +160,11 @@ class MeteredSettingsController(UiController):
                 current_acct.account_id if current_acct is not None else None,
             )
             self._ui._metered_account_ids = account_ids
+            acct_icons = [metered_account_brand_icon(a.provider, a.account_id) for a in accounts]
+            if getattr(self._ui, "_metered_creating_new", False):
+                acct_icons.append(None)
             y, self._ui.metered_account_popup = popup_kv_row(
-                body, "已配置账号", y, field_width, titles, sel_idx, popup_width=190,
+                body, "已配置账号", y, field_width, titles, sel_idx, popup_width=190, icon_ids=acct_icons,
             )
             self._ui.metered_account_popup.setTarget_(self._ui.actions)
             self._ui.metered_account_popup.setAction_("menuAction:")
@@ -184,6 +188,7 @@ class MeteredSettingsController(UiController):
         prov_idx = prov_ids.index(provider)
         y, self._ui.metered_provider_popup = popup_kv_row(
             body, "服务商", y, field_width, [s.label for s in METERED_PROVIDERS], prov_idx, popup_width=210,
+            icon_ids=[provider_brand_icon(s.id) for s in METERED_PROVIDERS],
         )
         self._ui.metered_provider_popup.setTarget_(self._ui.actions)
         self._ui.metered_provider_popup.setAction_("menuAction:")

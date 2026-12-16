@@ -7,7 +7,12 @@ import AppKit as A
 import Foundation as F
 from objc import python_method, super
 
-from ..core.brand_icons import agent_brand_icon, load_brand_icon_png_bytes
+from ..core.brand_icons import (
+    ADAPTIVE_BRAND_ICONS,
+    agent_brand_icon,
+    load_brand_icon_png_bytes,
+    model_brand_icon,
+)
 from . import theme as T
 
 
@@ -59,6 +64,44 @@ def ns_brand_image(icon_id: str | None, size: float, *, dark: bool = False):
     if hasattr(image, "setSize_"):
         image.setSize_(F.NSMakeSize(sz, sz))
     return image
+
+
+@lru_cache(maxsize=128)
+def ns_adaptive_brand_image(icon_id: str | None, size: float = 14.0, *, dark: bool = False):
+    """Load an appearance-adaptive ``NSImage`` for menus, popups, and segments."""
+    if not icon_id:
+        return None
+    sz = max(8.0, float(size))
+    if icon_id not in ADAPTIVE_BRAND_ICONS or not hasattr(
+        A.NSImage, "imageWithSize_flipped_drawingHandler_"
+    ):
+        return ns_brand_image(icon_id, sz, dark=dark)
+    light_img = ns_brand_image(icon_id, sz, dark=False)
+    dark_img = ns_brand_image(icon_id, sz, dark=True)
+    if light_img is None and dark_img is None:
+        return None
+
+    def _draw(dst_rect):
+        app = (
+            A.NSAppearance.currentDrawingAppearance()
+            if hasattr(A.NSAppearance, "currentDrawingAppearance")
+            else None
+        )
+        use_dark = bool(T.is_dark(app)) if app is not None else bool(dark)
+        img = (dark_img or light_img) if use_dark else (light_img or dark_img)
+        if img is None:
+            return False
+        img.drawInRect_fromRect_operation_fraction_(
+            dst_rect,
+            F.NSZeroRect,
+            A.NSCompositingOperationSourceOver,
+            1.0,
+        )
+        return True
+
+    return A.NSImage.imageWithSize_flipped_drawingHandler_(
+        F.NSMakeSize(sz, sz), False, _draw
+    )
 
 
 class BrandIconView(A.NSImageView):
@@ -172,12 +215,72 @@ def set_segment_brand_icon(
     """Assign a brand icon image to a segment on ``NSSegmentedControl`` when supported."""
     if segments is None or not hasattr(segments, "setImage_forSegment_"):
         return
-    img = ns_brand_image(icon_id, size, dark=dark) if icon_id else None
+    img = ns_adaptive_brand_image(icon_id, size, dark=dark) if icon_id else None
     if img is None:
         return
     segments.setImage_forSegment_(img, index)
     if hasattr(segments, "setImageScaling_forSegment_"):
         segments.setImageScaling_forSegment_(A.NSImageScaleProportionallyDown, index)
+
+
+def set_menu_item_brand_icon(
+    item,
+    icon_id: str | None,
+    size: float = 14.0,
+    *,
+    dark: bool = False,
+) -> None:
+    """Assign an adaptive brand icon to an ``NSMenuItem`` when supported."""
+    if item is None or not hasattr(item, "setImage_"):
+        return
+    img = ns_adaptive_brand_image(icon_id, size, dark=dark) if icon_id else None
+    item.setImage_(img)
+
+
+def set_popup_brand_icons(
+    popup,
+    icon_ids,
+    size: float = 14.0,
+    *,
+    dark: bool = False,
+) -> None:
+    """Assign brand icons to items of an ``NSPopUpButton`` by index."""
+    if popup is None or icon_ids is None:
+        return
+    menu = popup.menu() if hasattr(popup, "menu") else None
+    get_item = (
+        popup.itemAtIndex_
+        if hasattr(popup, "itemAtIndex_")
+        else (menu.itemAtIndex_ if menu is not None and hasattr(menu, "itemAtIndex_") else None)
+    )
+    if get_item is None:
+        return
+    count = (
+        popup.numberOfItems()
+        if hasattr(popup, "numberOfItems")
+        else (menu.numberOfItems() if menu is not None and hasattr(menu, "numberOfItems") else None)
+    )
+    for idx, icon_id in enumerate(icon_ids):
+        if count is not None and idx >= count:
+            break
+        try:
+            item = get_item(idx)
+        except Exception:
+            break
+        set_menu_item_brand_icon(item, icon_id, size=size, dark=dark)
+
+
+def token_stats_model_brand_icons(options) -> list[str | None]:
+    """Resolve model brand icon IDs for ``(key, label)`` token-stats popup options."""
+    return [
+        None if key == "__all__" else (model_brand_icon(label) or model_brand_icon(key))
+        for key, label in options
+    ]
+
+
+def token_stats_source_brand_icons(options) -> list[str | None]:
+    """Resolve source brand icon IDs for ``(key, label)`` token-stats popup options."""
+    return [agent_brand_icon(key) for key, _ in options]
 
 
 def layout_island_brand_icon(

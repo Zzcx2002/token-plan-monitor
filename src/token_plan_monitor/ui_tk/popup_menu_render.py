@@ -11,6 +11,7 @@ from PIL import ImageTk
 
 from ..core.appearance import headroom_palette, headroom_threshold_color
 from . import motion as motion_tk
+from .brand_icons import cached_brand_photo, draw_canvas_brand_icon, is_dark_colors
 from .tk_icons import dot_image, menu_icon_image, radio_indicator_image, to_photo, toggle_switch_image
 from .tk_surfaces import fit_text, mix_color, pill_photo, progress_bar_image, rounded_photo
 
@@ -42,6 +43,8 @@ class MenuSummaryHeader:
     agent_tone: str = "info"
     updated: str = ""
     on_click: Callable[[], None] | None = None
+    brand_icon: str | None = None
+    agent_brand_icon: str | None = None
 
 
 @dataclass(frozen=True)
@@ -56,6 +59,7 @@ class MenuAction:
     danger: bool = False
     primary: bool = False
     badge: str = ""
+    brand_icon: str | None = None
 
 
 @dataclass(frozen=True)
@@ -75,6 +79,7 @@ class _RowVisual:
     icon_size: int
     normal_icon: ImageTk.PhotoImage | None = None
     hover_icon: ImageTk.PhotoImage | None = None
+    is_brand_icon: bool = False
 
 
 def status_palette(colors: Mapping[str, str], tone: str) -> tuple[str, str, str]:
@@ -193,7 +198,19 @@ def draw_menu_header(menu: Any, canvas: tk.Canvas, x1: int, y1: int, x2: int) ->
         menu._put_img(canvas, round(bx1 + 7 * s), round(top_cy - dot_d / 2.0), to_photo(dot_image(dot_d, dot_c), master=canvas))
         menu._put_txt(canvas, bx1 + round(7 * s) + dot_d + round(4 * s), top_cy - round(0.5 * s), st_text, menu._badge_font, fg_c)
         title_right = bx1 - round(8 * s)
-    menu._put_txt(canvas, ix1, top_cy, fit_text(hdr.title, menu._title_font, max(12.0, title_right - ix1)), menu._title_font, c["text"])
+    title_x = float(ix1)
+    if hdr.brand_icon:
+        title_x += draw_canvas_brand_icon(
+            canvas,
+            menu._images,
+            title_x,
+            top_cy,
+            hdr.brand_icon,
+            max(12, round(15 * s)),
+            dark=is_dark_colors(c),
+            gap=5.0 * s,
+        )
+    menu._put_txt(canvas, title_x, top_cy, fit_text(hdr.title, menu._title_font, max(12.0, title_right - title_x)), menu._title_font, c["text"])
     hy += round(20 * s)
     if hdr.quotas:
         hy = draw_menu_quota_rows(menu, canvas, hdr.quotas, ix1, ix2, hy + round(5 * s))
@@ -208,7 +225,18 @@ def draw_menu_header(menu: Any, canvas: tk.Canvas, x1: int, y1: int, x2: int) ->
         _, dot_c, fg_c = status_palette(c, hdr.agent_tone)
         dot_d, acy = max(6, round(6 * s)), hy + round(12 * s)
         menu._put_img(canvas, round(ix1), round(acy - dot_d / 2.0), to_photo(dot_image(dot_d, dot_c), master=canvas))
-        tx = ix1 + dot_d + round(6 * s)
+        tx = float(ix1 + dot_d + round(6 * s))
+        if hdr.agent_brand_icon:
+            tx += draw_canvas_brand_icon(
+                canvas,
+                menu._images,
+                tx,
+                acy,
+                hdr.agent_brand_icon,
+                max(11, round(13 * s)),
+                dark=is_dark_colors(c),
+                gap=4.0 * s,
+            )
         menu._put_txt(canvas, tx, acy, fit_text(hdr.agent_line, menu._meta_font, max(12.0, ix2 - tx)), menu._meta_font, fg_c)
         hy += round(20 * s)
     if hdr.updated and menu._show_header_updated:
@@ -272,8 +300,13 @@ def draw_menu_action_row(
     cy = (y1 + y2) / 2.0
     normal_fg, _, icon_norm, _, _ = row_colors(c, item)
     icon_sz, inner_left = max(12, round(14 * s)), x1 + round(10 * s)
-    icon_id, normal_icon = None, None
-    if has_icons and item.icon is not None:
+    icon_id, normal_icon, used_brand = None, None, False
+    if has_icons and item.brand_icon is not None:
+        normal_icon = cached_brand_photo(canvas, item.brand_icon, icon_sz, dark=is_dark_colors(c), background=None)
+        if normal_icon is not None:
+            icon_id = menu._put_img(canvas, inner_left + icon_sz / 2.0, cy, normal_icon, anchor="center")
+            used_brand = True
+    if has_icons and icon_id is None and item.icon is not None:
         normal_icon = to_photo(menu_icon_image(item.icon, icon_sz, icon_norm), master=canvas)
         icon_id = menu._put_img(canvas, inner_left + icon_sz / 2.0, cy, normal_icon, anchor="center")
     text_x = inner_left + (icon_sz + round(8 * s) if has_icons else 0)
@@ -313,7 +346,7 @@ def draw_menu_action_row(
     label_id = menu._put_txt(
         canvas, text_x, cy, fit_text(item.label, font, max(16.0, right_edge - text_x)), font, normal_fg,
     )
-    menu._rows[idx] = _RowVisual(item, (x1, y1, x2, y2), label_id, icon_id, icon_sz, normal_icon)
+    menu._rows[idx] = _RowVisual(item, (x1, y1, x2, y2), label_id, icon_id, icon_sz, normal_icon, is_brand_icon=used_brand)
     if item.enabled:
         menu._nav_order.append(idx)
 

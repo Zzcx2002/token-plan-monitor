@@ -6,7 +6,7 @@ from typing import Any
 
 from PIL import ImageTk
 
-from ..core.brand_icons import provider_brand_icon
+from ..core.brand_icons import metered_account_brand_icon
 from ..metered.presentation import (
     METERED_CARD_MAX_VISIBLE,
     MeteredCardAccountRow,
@@ -240,7 +240,7 @@ def draw_stacked_metered(
 
         icon_adv = draw_canvas_brand_icon(
             card, card._pill_images, x1 + 18 * s, cy,
-            provider_brand_icon(row.provider), icon_sz, dark=dark, gap=4.0 * s,
+            metered_account_brand_icon(row.provider, row.account_id), icon_sz, dark=dark, gap=4.0 * s,
         )
         name_x = x1 + 18 * s + icon_adv
         left_bound = px - 6 * s

@@ -6,8 +6,10 @@ from typing import Any
 import AppKit as A
 import Foundation as F
 
+from ..core.brand_icons import model_brand_icon, provider_brand_icon
 from ..metered.models import MeteredPreferences, decimal_to_str, parse_decimal
 from . import theme as T
+from .brand_icons import add_brand_icon
 from .metered_views import CopyPillButton
 from .widgets import (
     SECONDARY,
@@ -105,15 +107,16 @@ def build_metered_pipeline_card(
         subtitle="只读增量解析本机日志（默认开启，均仅本机）",
     )
     y += 4
-    ctrl.metered_log_claude_btn, y = checkbox(
-        body, "解析 Claude Code 日志", prefs.log_reader.claude_enabled, y, field_width,
-    )
-    ctrl.metered_log_codex_btn, y = checkbox(
-        body, "解析 Codex 日志", prefs.log_reader.codex_enabled, y, field_width,
-    )
-    ctrl.metered_log_antigravity_btn, y = checkbox(
-        body, "解析 Antigravity 日志", prefs.log_reader.antigravity_enabled, y, field_width,
-    )
+    for attr, title, val, icon_id in (
+        ("metered_log_claude_btn", "解析 Claude Code 日志", prefs.log_reader.claude_enabled, "claude_code"),
+        ("metered_log_codex_btn", "解析 Codex 日志", prefs.log_reader.codex_enabled, "codex"),
+        ("metered_log_antigravity_btn", "解析 Antigravity 日志", prefs.log_reader.antigravity_enabled, "antigravity"),
+    ):
+        b_icon = add_brand_icon(body, icon_id, T.PAGE_INSET, y + 2, 16)
+        cb_x = T.PAGE_INSET + 22 if b_icon is not None else T.PAGE_INSET
+        cb_w = field_width - 22 if b_icon is not None else field_width
+        btn, y = checkbox(body, title, val, y, cb_w, x=cb_x)
+        setattr(ctrl, attr, btn)
     if key_views is not None:
         key_views.extend((
             ctrl.metered_proxy_enabled_btn,
@@ -196,8 +199,17 @@ def build_metered_fx_and_pricing_card(
         in_str = decimal_to_str(rule.input_per_m) or "0"
         out_str = decimal_to_str(rule.output_per_m) or "0"
         summary = f"{rule.provider} · {rule.model_prefix}（{rule.currency} 入 {in_str} / 出 {out_str} /M）"
+        r_icon = add_brand_icon(
+            body,
+            model_brand_icon(rule.model_prefix) or provider_brand_icon(rule.provider),
+            T.PAGE_INSET,
+            y + 4,
+            14,
+        )
+        lbl_x = T.PAGE_INSET + 20 if r_icon is not None else T.PAGE_INSET
+        lbl_w = max(80, field_width - 64 - (20 if r_icon is not None else 0))
         lbl = _stretch(text_label(
-            body, summary, T.PAGE_INSET, y + 3, max(80, field_width - 64),
+            body, summary, lbl_x, y + 3, lbl_w,
             role="caption", color=SECONDARY,
         ))
         lbl.setMaximumNumberOfLines_(1)

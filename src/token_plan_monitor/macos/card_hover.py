@@ -7,12 +7,15 @@ import AppKit as A
 import Foundation as F
 import Quartz
 
+from ..agent.grouping import group_agent_sessions
 from ..agent.presentation import agent_hover_line
+from ..core.brand_icons import agent_brand_icon, metered_account_brand_icon, provider_brand_icon
 from ..core.plan_presentation import multi_plan_summary_rows, plan_display_title
 from ..core.presentation import window_label
 from ..metered.presentation import metered_card_view_model, metered_hover_line
 from . import motion as M
 from . import theme as T
+from .brand_icons import add_brand_icon
 from .controls import FlippedView
 from .widgets import SECONDARY, TEXT, StatusPill, rect, text_label
 from .window_views import AppearanceEffectView
@@ -33,44 +36,74 @@ class CardHoverPreviewData:
     badge_tone: str
     rows: tuple[tuple[str, str, str], ...]
     footer: str
+    title_icon: str | None = None
+    row_icons: tuple[str | None, ...] = ()
+    footer_icon: str | None = None
 
 
 def build_card_hover_preview_data(ui) -> CardHoverPreviewData:
     """Build compact telemetry rows for plan or metered desktop card hover preview."""
     view_mode = getattr(ui, "view_mode", "plan")
-    agent_line = agent_hover_line(getattr(ui, "agent_snapshot", None))
+    agent_snap = getattr(ui, "agent_snapshot", None)
+    agent_line = agent_hover_line(agent_snap)
+    agent_groups = group_agent_sessions(agent_snap, include_idle=False) if agent_line and agent_snap is not None else ()
+    agent_icon = agent_brand_icon(agent_groups[0].agent_id) if agent_groups else None
 
     if view_mode == "metered":
         m_state = getattr(ui, "metered_state", None)
         if m_state is None:
-            return CardHoverPreviewData("API 按量监控", "未配置", "muted", (), agent_line)
+            return CardHoverPreviewData("API 按量监控", "未配置", "muted", (), agent_line, footer_icon=agent_icon)
         vm = metered_card_view_model(m_state)
+        row_icons: tuple[str | None, ...] = ()
         if vm.account_rows:
+            shown_accts = vm.account_rows[:_MAX_ROWS]
             rows = tuple(
                 (r.label, r.primary_value, r.secondary_text or "")
-                for r in vm.account_rows[:_MAX_ROWS]
+                for r in shown_accts
             )
+            row_icons = tuple(metered_account_brand_icon(r.provider, r.account_id) for r in shown_accts)
             if len(vm.account_rows) > _MAX_ROWS:
                 rows = rows + ((f"另有 {len(vm.account_rows) - _MAX_ROWS} 个账号", "", ""),)
+                row_icons = row_icons + (None,)
+            title_icon = (
+                metered_account_brand_icon(vm.account_rows[0].provider, vm.account_rows[0].account_id)
+                if len(vm.account_rows) == 1 else None
+            )
         else:
             rows = tuple((c.title, c.value, c.subtitle) for c in vm.columns[:3])
+            single_acct = m_state.accounts[0].config if len(m_state.accounts) == 1 else None
+            title_icon = (
+                metered_account_brand_icon(single_acct.provider, single_acct.account_id)
+                if single_acct is not None else None
+            )
         footer = agent_line or metered_hover_line(m_state) or vm.updated_text
-        return CardHoverPreviewData(vm.title, vm.status_badge, vm.status_tone, rows, footer)
+        return CardHoverPreviewData(
+            vm.title, vm.status_badge, vm.status_tone, rows, footer,
+            title_icon=title_icon, row_icons=row_icons, footer_icon=agent_icon if agent_line else None,
+        )
 
     multi = getattr(ui, "multi_state", None)
     if multi is not None and getattr(multi, "has_multiple", False):
         summary_rows = multi_plan_summary_rows(multi)
+        shown_plans = summary_rows[:_MAX_ROWS]
         rows = tuple(
             (r.short_label, r.lowest_text, r.readings_summary)
-            for r in summary_rows[:_MAX_ROWS]
+            for r in shown_plans
         )
+        row_icons = tuple(provider_brand_icon(r.provider) for r in shown_plans)
         if len(summary_rows) > _MAX_ROWS:
             rows = rows + ((f"另有 {len(summary_rows) - _MAX_ROWS} 个套餐", "", ""),)
+            row_icons = row_icons + (None,)
         active = multi.active_state
         title = f"多套餐概览（{len(summary_rows)}）"
         badge = f"当前：{plan_display_title(active, compact=True)}" if active is not None else "全部套餐"
         footer = agent_line or (ui.display.updated if getattr(ui, "display", None) is not None else "")
-        return CardHoverPreviewData(title, badge, "info", rows, footer)
+        return CardHoverPreviewData(
+            title, badge, "info", rows, footer,
+            title_icon=None,
+            row_icons=row_icons,
+            footer_icon=agent_icon if agent_line else None,
+        )
 
     state = getattr(ui, "state", None)
     display = getattr(ui, "display", None)
@@ -80,7 +113,11 @@ def build_card_hover_preview_data(ui) -> CardHoverPreviewData:
     readings = getattr(display, "readings", ()) or ()
     rows = tuple((window_label(r), r.value, r.risk) for r in readings[:_MAX_ROWS])
     footer = agent_line or (display.updated if display is not None else "")
-    return CardHoverPreviewData(title, badge, badge_tone, rows, footer)
+    return CardHoverPreviewData(
+        title, badge, badge_tone, rows, footer,
+        title_icon=provider_brand_icon(state.provider) if state is not None else None,
+        footer_icon=agent_icon if agent_line else None,
+    )
 
 
 def compute_hover_preview_frame(
@@ -193,13 +230,16 @@ class CardHoverPreviewPanel:
         pad = 12.0
         y = 10.0
 
-        title_lbl = text_label(self._content, data.title, pad, y, pw - 2 * pad - 76.0, role="detail", bold=True, color=TEXT)
+        h_icon = add_brand_icon(self._content, getattr(data, "title_icon", None), pad, y + 1.0, 14.0)
+        title_x = pad + 18.0 if h_icon is not None else pad
+        title_lbl = text_label(self._content, data.title, title_x, y, max(40.0, pw - title_x - pad - 76.0), role="detail", bold=True, color=TEXT)
         title_lbl.setMaximumNumberOfLines_(1)
         title_lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
         if data.badge:
             pill = StatusPill.alloc().initWithFrame_(rect(pw - pad - 82.0, y - 1.0, 82.0, 18.0))
-            pill_w = min(pill.set_status(data.badge, data.badge_tone), pw - 2 * pad - 80.0)
-            pill_x = max(pad + 46.0, pw - pad - pill_w)
+            max_pill_w = max(36.0, pw - pad - (title_x + 90.0))
+            pill_w = min(pill.set_status(data.badge, data.badge_tone), max_pill_w)
+            pill_x = max(title_x + 90.0, pw - pad - pill_w)
             pill.setFrame_(rect(pill_x, y - 1.0, pill_w, 18.0))
             lbl = getattr(pill, "_label", None)
             if lbl is not None:
@@ -211,12 +251,17 @@ class CardHoverPreviewPanel:
                     lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
                 pill.setToolTip_(data.badge)
             self._content.addSubview_(pill)
-            title_lbl.setFrameSize_(F.NSMakeSize(max(40.0, pill_x - pad - 6.0), title_lbl.frame().size.height))
+            title_lbl.setFrameSize_(F.NSMakeSize(max(40.0, pill_x - title_x - 6.0), title_lbl.frame().size.height))
         y += 22.0
 
-        for label_txt, val_txt, meta_txt in data.rows:
+        row_icons = getattr(data, "row_icons", ())
+        for idx, (label_txt, val_txt, meta_txt) in enumerate(data.rows):
             row_box = T.surface(self._content, pad, y, pw - 2 * pad, 24.0, fill="slot", corner=6.0, behind=False)
-            l_lbl = text_label(row_box, label_txt, 8.0, 4.0, 110.0, role="caption", bold=True, color=TEXT)
+            r_icon_id = row_icons[idx] if idx < len(row_icons) else None
+            r_icon = add_brand_icon(row_box, r_icon_id, 8.0, 5.5, 13.0)
+            l_x = 25.0 if r_icon is not None else 8.0
+            l_w = 93.0 if r_icon is not None else 110.0
+            l_lbl = text_label(row_box, label_txt, l_x, 4.0, l_w, role="caption", bold=True, color=TEXT)
             l_lbl.setMaximumNumberOfLines_(1)
             l_lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
             r_text = f"{val_txt} · {meta_txt}" if (val_txt and meta_txt) else (val_txt or meta_txt)
@@ -227,7 +272,9 @@ class CardHoverPreviewPanel:
             y += 28.0
 
         if data.footer:
-            f_lbl = text_label(self._content, data.footer, pad, y + 2.0, pw - 2 * pad, size=10.0, color=SECONDARY, numeric=True)
+            f_icon = add_brand_icon(self._content, getattr(data, "footer_icon", None), pad, y + 3.0, 12.0)
+            f_x = pad + 16.0 if f_icon is not None else pad
+            f_lbl = text_label(self._content, data.footer, f_x, y + 2.0, pw - f_x - pad, size=10.0, color=SECONDARY, numeric=True)
             f_lbl.setMaximumNumberOfLines_(1)
             f_lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
             y += 18.0

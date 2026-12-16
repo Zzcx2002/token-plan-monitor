@@ -105,7 +105,10 @@ class HistoryTableMixin:
         curr_ctrl = getattr(self._ui, "history_metered_currency_control", None)
         if curr_ctrl is not None and curr_ctrl.isHidden():
             curr_ctrl = None
-        budget = max(80.0, right_edge - (T.PAGE_INSET + 96.0 + 8.0))
+        title_icon = getattr(self._ui, "history_title_icon", None)
+        has_title_icon = title_icon is not None and not title_icon.isHidden()
+        title_x = T.PAGE_INSET + (24.0 if has_title_icon else 0.0)
+        budget = max(80.0, right_edge - (title_x + 118.0 + 8.0))
         curr_w = 78.0 if curr_ctrl is not None else 0.0
         acct_budget = max(80.0, budget - (curr_w + 8.0 if curr_ctrl is not None else 0.0))
         if plan_ctrl is not None and acct_ctrl is not None:
@@ -120,8 +123,9 @@ class HistoryTableMixin:
                 ctrl_x = right_edge - ctrl_w
                 ctrl.setFrame_(rect(ctrl_x, 10, ctrl_w, 28))
                 right_edge = ctrl_x - 8
-        title_w = max(1, right_edge - T.PAGE_INSET)
-        self._ui.history_title.setFrameSize_(F.NSMakeSize(title_w, self._ui.history_title.frame().size.height))
+        title_w = max(1, right_edge - title_x)
+        title_frame = self._ui.history_title.frame()
+        self._ui.history_title.setFrame_(rect(title_x, title_frame.origin.y, title_w, title_frame.size.height))
         self._ui.history_context.setFrameSize_(F.NSMakeSize(
             size.width - 2 * T.PAGE_INSET, self._ui.history_context.frame().size.height))
 

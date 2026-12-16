@@ -22,6 +22,7 @@ from datetime import UTC, datetime
 from tkinter import ttk
 
 from ..core.appearance import OUTER_PADDING, SECTION_GAP
+from ..core.brand_icons import provider_brand_icon
 from ..core.history_chart import (
     PLOT_HEIGHT,
     RANGE_KEYS,
@@ -41,6 +42,7 @@ from ..metered.chart import METERED_METRIC_KEYS, METERED_METRIC_LABELS, MeteredC
 from ..metered.models import MeteredViewState
 from ..providers import get_provider
 from . import motion as motion_tk
+from .brand_icons import set_ttk_label_brand_icon
 from .history_chart_view import HistoryChart
 from .history_export import add_history_export_buttons, bind_history_shortcuts
 from .history_metered import (
@@ -557,6 +559,8 @@ class HistoryWindow:
         plan = sync_history_plan_filters(self, state)
         if self.context_label is not None:
             self.context_label.configure(text=history_context_line(state, plan))
+            self._context_brand_icon = provider_brand_icon(state.provider)
+            set_ttk_label_brand_icon(self.context_label, self._context_brand_icon, max(12, self.px(14)), colors=self.app.colors, bg_key="surface")
         if self.assign_button is not None:
             count = state.unassigned_history
             assign_seam = getattr(self, "_footer_assign_seam", None)
@@ -696,6 +700,8 @@ class HistoryWindow:
             if seam is not None and seam.winfo_exists():
                 seam.set_theme(colors)
         self._configure_treeview_style()
+        if self.context_label is not None and self.context_label.winfo_exists():
+            set_ttk_label_brand_icon(self.context_label, getattr(self, "_context_brand_icon", None), max(12, self.px(14)), colors=colors, bg_key="surface")
 
     def _configure_treeview_style(self) -> None:
         from .history_table import configure_treeview_style

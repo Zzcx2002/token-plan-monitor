@@ -291,6 +291,10 @@ class KeyboardSegments(A.NSSegmentedControl):
     def acceptsFirstResponder(self):
         return True
 
+    def viewDidChangeEffectiveAppearance(self):
+        super().viewDidChangeEffectiveAppearance()
+        self.setNeedsDisplay_(True)
+
     def keyDown_(self, event):
         key = event.charactersIgnoringModifiers()
         if key not in (A.NSLeftArrowFunctionKey, A.NSRightArrowFunctionKey):

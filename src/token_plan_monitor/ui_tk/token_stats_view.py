@@ -10,6 +10,7 @@ from tkinter import filedialog, messagebox, ttk
 from typing import Any
 
 from ..core.appearance import OUTER_PADDING, SECTION_GAP, installed_numeric_font
+from ..core.brand_icons import agent_brand_icon, model_brand_icon
 from ..metered.models import MeteredViewState
 from ..metered.token_presentation import (
     DIMENSION_COLOR_ROLES,
@@ -470,10 +471,17 @@ class TokenStatsView:
         self._render_view_model(snap, vm)
 
     @staticmethod
-    def _sync_select(sel: FluentSelect, opts: Sequence[tuple[str, str]], cur_key: str | None, fallback: str) -> None:
+    def _sync_select(
+        sel: FluentSelect,
+        opts: Sequence[tuple[str, str]],
+        cur_key: str | None,
+        fallback: str,
+        icons: Sequence[str | None] | None = None,
+    ) -> None:
         vals = tuple(lbl for _k, lbl in opts)
-        if vals != tuple(sel.cget("values")):
-            sel.configure(values=vals)
+        icon_tuple = tuple(icons) if icons is not None else ()
+        if vals != tuple(sel.cget("values")) or icon_tuple != tuple(sel.cget("icons")):
+            sel.configure(values=vals, icons=icon_tuple)
         target = next((lbl for k, lbl in opts if k == cur_key), fallback)
         if sel.get() != target:
             sel.set(target)
@@ -486,9 +494,15 @@ class TokenStatsView:
         self._syncing_controls = True
         try:
             self._model_options_map = {lbl: (None if k == "__all__" else k) for k, lbl in vm.available_model_options}
-            self._sync_select(self._model_select, vm.available_model_options, snap.model_filter, "全部模型")
+            self._sync_select(
+                self._model_select, vm.available_model_options, snap.model_filter, "全部模型",
+                icons=[None if k == "__all__" else (model_brand_icon(k) or model_brand_icon(lbl)) for k, lbl in vm.available_model_options],
+            )
             self._source_options_map = {lbl: k for k, lbl in vm.available_source_options}
-            self._sync_select(self._source_select, vm.available_source_options, snap.source_filter, "全部来源")
+            self._sync_select(
+                self._source_select, vm.available_source_options, snap.source_filter, "全部来源",
+                icons=[agent_brand_icon(k) for k, _lbl in vm.available_source_options],
+            )
         finally:
             self._syncing_controls = False
 

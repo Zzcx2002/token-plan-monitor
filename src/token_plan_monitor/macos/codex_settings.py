@@ -5,6 +5,7 @@ import AppKit as A
 import Foundation as F
 
 from ..core import codex_cli
+from ..core.brand_icons import model_brand_icon, provider_brand_icon
 from ..core.codex_cli import CodexConfigError
 from ..core.codex_controller import CodexHookupState, CodexProviderPrefs
 from ..core.model_catalog import merge_model_options
@@ -220,8 +221,10 @@ class CodexSettingsController(UiController):
                 if pk and seed["codex_base_url"] and seed["codex_base_url"] == spec.default_codex_base_url(region, pk):
                     sel_preset = idx
                     break
+            prov_icon = provider_brand_icon(provider)
             y, self._ui.codex_plan_popup = popup_kv_row(
-                body, "套餐端点预设", y, field_width, [t for t, _ in presets], sel_preset, popup_width=220,
+                body, "套餐端点预设", y, field_width, [t for t, _ in presets], sel_preset,
+                popup_width=220, icon_ids=[prov_icon if pk else None for _t, pk in presets],
             )
             self._ui.codex_plan_popup.setTarget_(self._ui.actions)
             self._ui.codex_plan_popup.setAction_("menuAction:")
@@ -291,7 +294,7 @@ class CodexSettingsController(UiController):
         )
         popup.setFont_(T.font("body"))
         popup.setAccessibilityLabel_("目标模型")
-        set_popup_titles(popup, model_names, sel_model)
+        set_popup_titles(popup, model_names, sel_model, icon_ids=[model_brand_icon(n) for n in model_names])
         body.addSubview_(popup)
         self._ui.codex_model_popup = popup
         self._ui.codex_refresh_btn = _pin_right(
@@ -417,7 +420,7 @@ class CodexSettingsController(UiController):
                 self._ui._codex_options = opts
                 names = [o.id for o in opts]
                 sel = names.index(cur_id) if cur_id in names else 0
-                set_popup_titles(self._ui.codex_model_popup, names, sel)
+                set_popup_titles(self._ui.codex_model_popup, names, sel, icon_ids=[model_brand_icon(n) for n in names])
 
     def fill_codex_metered_proxy(self) -> None:
         metered_state = getattr(self._ui, "metered_state", None)

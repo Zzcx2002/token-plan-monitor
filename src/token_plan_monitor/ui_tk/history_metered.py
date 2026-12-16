@@ -8,6 +8,7 @@ from tkinter import ttk
 from typing import Any
 
 from ..core.appearance import SECTION_GAP
+from ..core.brand_icons import metered_account_brand_icon
 from ..core.plan_presentation import disambiguate_titles
 from ..core.presentation import HISTORY_TABLE_COLLAPSE, HISTORY_TABLE_TITLE, HISTORY_WINDOW_TITLE
 from ..metered.chart import (
@@ -17,6 +18,7 @@ from ..metered.chart import (
     build_metered_chart,
 )
 from ..metered.presentation import metered_history_columns, metered_history_subtitle
+from .brand_icons import set_ttk_label_brand_icon
 from .history_export import update_export_buttons
 from .history_tree import _parse_sort_key, install_treeview_interactions
 from .metered_views import MeteredChartCanvas
@@ -39,7 +41,8 @@ def render_metered_filters(win: Any) -> None:
         [a.config.account_id for a in accts],
     )
     labels = ["全部按量账户", *acct_titles]
-    win.metered_acct_selector.configure(values=labels)
+    icons = [None, *(metered_account_brand_icon(a.config.provider, a.config.account_id) for a in accts)]
+    win.metered_acct_selector.configure(values=labels, icons=icons)
     if win.metered_account not in win.metered_account_choices:
         win.metered_account = None
     win.metered_acct_selector.current(win.metered_account_choices.index(win.metered_account))
@@ -74,6 +77,20 @@ def render_metered_filters(win: Any) -> None:
         )
     if win.context_label is not None:
         win.context_label.configure(text=f"按量计费 · {len(accts)} 个账户")
+        sel_acct = (
+            next((a for a in accts if a.config.account_id == win.metered_account), None)
+            if win.metered_account is not None
+            else (accts[0] if len(accts) == 1 else None)
+        )
+        ctx_icon = (
+            metered_account_brand_icon(sel_acct.config.provider, sel_acct.config.account_id)
+            if sel_acct is not None
+            else None
+        )
+        win._context_brand_icon = ctx_icon
+        set_ttk_label_brand_icon(
+            win.context_label, ctx_icon, max(12, px(14)), colors=win.app.colors, bg_key="surface",
+        )
     if win.assign_button is not None and win.assign_button.winfo_manager():
         win.assign_button.pack_forget()
     assign_seam = getattr(win, "_footer_assign_seam", None)

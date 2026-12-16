@@ -82,6 +82,7 @@ def build_claude_page(dialog: Any, provider: str) -> None:
         variant="compact",
         bg_key="card",
         proportional=True,
+        icons={"claude": "claude_code", "codex": "codex"},
     )
     seg.grid(row=1, column=0, sticky="w", pady=(0, app.px(2)))
 

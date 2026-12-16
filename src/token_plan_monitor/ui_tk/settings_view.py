@@ -510,7 +510,8 @@ class SettingsDialog:
     def _provider_selector(self, frame, var, page, *, providers=PROVIDERS):
         combo = FluentSelect(
             frame, self.app.colors, self.app.font_family,
-            textvariable=var, state="readonly", values=[option.label for option in providers], bg_key="card",
+            textvariable=var, state="readonly", values=[option.label for option in providers],
+            icons=[option.brand_icon or None for option in providers], bg_key="card",
         )
         combo.grid(row=1, column=0, sticky="ew")
         combo.bind("<<ComboboxSelected>>", lambda event: self._schedule_rebuild(page))

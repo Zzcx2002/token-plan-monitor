@@ -5,6 +5,7 @@ import queue
 import threading
 from typing import Any
 
+from ..core.brand_icons import provider_brand_icon
 from ..core.models import Credentials, MonitorViewState, is_keyless_auth_mode
 from ..core.plan_profiles import (
     MultiPlanViewState,
@@ -164,10 +165,11 @@ def _sync_account_combo(dialog: Any) -> None:
     acct_ids = [a.account_id for a in accounts]
     titles = disambiguate_titles([_account_display_label(a) for a in accounts], acct_ids)
     creating_new = bool(getattr(dialog, "_creating_new_account", False))
+    icons = [provider_brand_icon(a.provider) for a in accounts] + ([None] if creating_new else [])
     if creating_new:
         titles.append("（新增账号）")
     dialog._plan_account_ids = acct_ids
-    combo.configure(values=titles)
+    combo.configure(values=titles, icons=icons)
     sel_id = getattr(dialog, "_selected_account_id", None)
     if creating_new:
         combo.current(len(titles) - 1)

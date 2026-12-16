@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import tkinter as tk
+from collections.abc import Mapping
 from tkinter import ttk
 from typing import Any
 
+from ..core.brand_icons import model_brand_icon, provider_brand_icon
 from ..metered.models import MeteredAccountConfig, MeteredPreferences, decimal_to_str, parse_decimal
+from .brand_icons import cached_brand_photo, is_dark_colors, make_brand_icon_label, set_checkbutton_brand_icon
 from .metered_views import CopyPillButton
 from .tk_widgets import HairlineSeam, RoundedPanel
 
@@ -90,22 +93,30 @@ def build_pipeline_card(panel: Any, prefs: MeteredPreferences) -> None:
         style="Card.TCheckbutton",
     ).grid(row=13, column=0, columnspan=2, sticky="w", pady=(px(2), px(2)))
     panel.log_claude_var = tk.BooleanVar(panel.dialog.window, prefs.log_reader.claude_enabled)
-    ttk.Checkbutton(
-        frame, text="解析 Claude Code 会话日志", variable=panel.log_claude_var, style="Card.TCheckbutton",
-    ).grid(row=14, column=0, columnspan=2, sticky="w", padx=(px(16), 0))
     panel.log_codex_var = tk.BooleanVar(panel.dialog.window, prefs.log_reader.codex_enabled)
-    ttk.Checkbutton(
-        frame, text="解析 Codex 会话日志", variable=panel.log_codex_var, style="Card.TCheckbutton",
-    ).grid(row=15, column=0, columnspan=2, sticky="w", padx=(px(16), 0))
     panel.log_antigravity_var = tk.BooleanVar(
         panel.dialog.window, prefs.log_reader.antigravity_enabled
     )
-    ttk.Checkbutton(
-        frame,
-        text="解析 Antigravity 会话日志",
-        variable=panel.log_antigravity_var,
-        style="Card.TCheckbutton",
-    ).grid(row=16, column=0, columnspan=2, sticky="w", padx=(px(16), 0))
+    log_icon_sz = max(12, px(15))
+    log_checks: list[tuple[ttk.Checkbutton, str, str]] = []
+    for row_idx, (var, label_txt, icon_id) in enumerate((
+        (panel.log_claude_var, "解析 Claude Code 会话日志", "claude_code"),
+        (panel.log_codex_var, "解析 Codex 会话日志", "codex"),
+        (panel.log_antigravity_var, "解析 Antigravity 会话日志", "antigravity"),
+    ), start=14):
+        cb = ttk.Checkbutton(frame, text=label_txt, variable=var, style="Card.TCheckbutton")
+        set_checkbutton_brand_icon(
+            cb, icon_id, log_icon_sz, colors=panel.app.colors, bg_key="card", label=label_txt,
+        )
+        cb.grid(row=row_idx, column=0, columnspan=2, sticky="w", padx=(px(16), 0))
+        log_checks.append((cb, icon_id, label_txt))
+
+    def _retheme_log_icons(colors: Mapping[str, str], *, _checks=log_checks, _sz=log_icon_sz) -> None:
+        for cb, icon_id, label_txt in _checks:
+            if cb.winfo_exists():
+                set_checkbutton_brand_icon(cb, icon_id, _sz, colors=colors, bg_key="card", label=label_txt)
+
+    frame.set_theme = _retheme_log_icons  # type: ignore[attr-defined]
 
 
 def build_fx_and_pricing_card(
@@ -212,6 +223,9 @@ def render_pricing_overrides_list(panel: Any, overrides: tuple[Any, ...]) -> Non
     )
     box.pack(fill="x")
     list_host = box.content
+    icon_sz = max(12, px(14))
+    brand_widgets: list[tuple[tk.Label, str]] = []
+    icon_photos: list[Any] = []
     for idx, rule in enumerate(overrides):
         if idx > 0:
             HairlineSeam(list_host, colors).pack(fill="x", pady=(px(6), px(6)))
@@ -221,8 +235,20 @@ def render_pricing_overrides_list(panel: Any, overrides: tuple[Any, ...]) -> Non
         left_col.pack(side="left", fill="x", expand=True)
         top_line = ttk.Frame(left_col, style="Well.TFrame")
         top_line.pack(anchor="w")
+        prov_icon_id = provider_brand_icon(rule.provider)
+        prov_icon = make_brand_icon_label(top_line, prov_icon_id, icon_sz, colors=colors, bg_key="well_inset")
+        if prov_icon is not None and prov_icon_id is not None:
+            prov_icon[0].pack(side="left", padx=(0, px(4)))
+            icon_photos.append(prov_icon[1])
+            brand_widgets.append((prov_icon[0], prov_icon_id))
         ttk.Label(top_line, text=rule.provider, style="WellMuted.TLabel").pack(side="left")
         ttk.Label(top_line, text="·", style="WellMuted.TLabel").pack(side="left", padx=px(4))
+        mdl_icon_id = model_brand_icon(rule.model_prefix)
+        mdl_icon = make_brand_icon_label(top_line, mdl_icon_id, icon_sz, colors=colors, bg_key="well_inset")
+        if mdl_icon is not None and mdl_icon_id is not None:
+            mdl_icon[0].pack(side="left", padx=(0, px(4)))
+            icon_photos.append(mdl_icon[1])
+            brand_widgets.append((mdl_icon[0], mdl_icon_id))
         ttk.Label(top_line, text=rule.model_prefix, style="WellMono.TLabel").pack(side="left")
         in_str = decimal_to_str(rule.input_per_m) or "0"
         out_str = decimal_to_str(rule.output_per_m) or "0"
@@ -237,3 +263,21 @@ def render_pricing_overrides_list(panel: Any, overrides: tuple[Any, ...]) -> Non
             style="CompactWellDanger.TButton",
             command=lambda rid=rule.rule_id, pfx=rule.model_prefix: panel._delete_price(rid, pfx),
         ).pack(side="right", padx=(px(8), 0))
+    list_host._brand_photos = icon_photos  # type: ignore[attr-defined]
+
+    def _retheme_override_icons(next_colors: Mapping[str, str], *, _items=brand_widgets, _host=list_host, _sz=icon_sz) -> None:
+        dark_now = is_dark_colors(next_colors)
+        bg = str(next_colors.get("well_inset") or next_colors.get("surface") or next_colors.get("card") or "#ffffff")
+        next_photos: list[Any] = []
+        for lbl, icon_id in _items:
+            if not lbl.winfo_exists():
+                continue
+            photo = cached_brand_photo(lbl, icon_id, _sz, dark=dark_now, background=bg)
+            if photo is not None:
+                next_photos.append(photo)
+                lbl.configure(image=photo, bg=bg)
+            else:
+                lbl.configure(image="", bg=bg)
+        _host._brand_photos = next_photos  # type: ignore[attr-defined]
+
+    list_host.set_theme = _retheme_override_icons  # type: ignore[attr-defined]

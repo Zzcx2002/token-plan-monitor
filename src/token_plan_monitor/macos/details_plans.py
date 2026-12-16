@@ -5,9 +5,10 @@ from datetime import UTC, datetime
 
 import AppKit as A
 
+from ..agent.presentation import agent_menu_entries
 from ..core.brand_icons import provider_brand_icon
 from ..core.plan_presentation import (
-    multi_plan_menu_lines,
+    multi_plan_menu_entries,
     plan_aggregate_status_meta,
     plan_display_title,
     plan_short_label,
@@ -15,10 +16,10 @@ from ..core.plan_presentation import (
     resolved_plan_status,
 )
 from ..core.presentation import display_remaining, format_datetime, lowest_windows, menu_lines, quota_display
-from ..metered.presentation import has_multiple_metered_accounts, metered_menu_lines
+from ..metered.presentation import has_multiple_metered_accounts, metered_menu_entries
 from ..providers import get_provider
 from . import theme as T
-from .brand_icons import add_brand_icon
+from .brand_icons import add_brand_icon, set_menu_item_brand_icon, set_segment_brand_icon
 from .details_quota import render_bar_row, render_ring_grid
 from .widgets import (
     SECONDARY,
@@ -76,6 +77,8 @@ def render_plan_switcher(ctrl, content, y: float, card_width: float, multi_state
         for idx, title in enumerate(labels):
             switcher.setLabel_forSegment_(title, idx)
             switcher.setWidth_forSegment_(seg_w, idx)
+        for idx, item in enumerate(items):
+            set_segment_brand_icon(switcher, idx + 1, provider_brand_icon(item.provider), size=13.0)
         switcher.setSelectedSegment_(selected_idx)
     else:
         titles = disambiguate_titles(
@@ -85,8 +88,12 @@ def render_plan_switcher(ctrl, content, y: float, card_width: float, multi_state
         switcher = A.NSPopUpButton.alloc().initWithFrame_pullsDown_(
             rect(T.PAGE_INSET, y, card_width, 28), False,
         )
-        set_popup_titles(switcher, titles)
-        switcher.selectItemAtIndex_(selected_idx)
+        set_popup_titles(
+            switcher,
+            titles,
+            selected_idx,
+            icon_ids=[None, *(provider_brand_icon(item.provider) for item in items)],
+        )
 
     switcher.setTarget_(ctrl.actions)
     switcher.setAction_("planSegmentChanged:")
@@ -257,17 +264,22 @@ def build_status_menu(ui, *, include_details: bool = True):
     """Build native macOS status-bar / desktop-card context menu."""
     menu = A.NSMenu.alloc().initWithTitle_(TITLE)
     menu.setAutoenablesItems_(False)
-    summary_lines = (
-        multi_plan_menu_lines(ui.multi_state, agent_snapshot=ui.agent_snapshot)
-        if ui.multi_state.has_multiple
-        else menu_lines(ui.state, agent_snapshot=ui.agent_snapshot)
-    )
-    for line in summary_lines:
+    if ui.multi_state.has_multiple:
+        summary_entries = multi_plan_menu_entries(ui.multi_state, agent_snapshot=ui.agent_snapshot)
+    else:
+        plan_lines = menu_lines(ui.state)
+        summary_entries = [
+            *((line, provider_brand_icon(ui.state.provider) if idx == 0 else None) for idx, line in enumerate(plan_lines)),
+            *agent_menu_entries(ui.agent_snapshot),
+        ]
+    for line, brand_id in summary_entries:
         item = menu.addItemWithTitle_action_keyEquivalent_(line, None, "")
         item.setEnabled_(False)
-    for line in metered_menu_lines(ui.metered_state):
+        set_menu_item_brand_icon(item, brand_id, size=14.0)
+    for line, brand_id in metered_menu_entries(ui.metered_state):
         item = menu.addItemWithTitle_action_keyEquivalent_(line, None, "")
         item.setEnabled_(False)
+        set_menu_item_brand_icon(item, brand_id, size=14.0)
     menu.addItem_(A.NSMenuItem.separatorItem())
     add_multi_plan_menu_items(menu, ui)
     add_multi_metered_menu_items(menu, ui)
@@ -388,6 +400,7 @@ def add_multi_plan_menu_items(menu, ui) -> None:
         entry.setState_(
             A.NSControlStateValueOn if item.target_id == active_id else A.NSControlStateValueOff
         )
+        set_menu_item_brand_icon(entry, provider_brand_icon(item.provider), size=14.0)
     switch_item.setSubmenu_(sub)
 
     stacked_item = menu.addItemWithTitle_action_keyEquivalent_(

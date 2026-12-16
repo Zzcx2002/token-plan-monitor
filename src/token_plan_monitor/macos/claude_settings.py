@@ -8,6 +8,7 @@ import AppKit as A
 import Foundation as F
 
 from ..core import claude_code
+from ..core.brand_icons import metered_account_brand_icon
 from ..core.claude_code import ClaudeConfigError
 from ..core.claude_controller import ClaudeHookupState
 from ..core.models import ClaudeProviderPrefs, QueryError
@@ -219,7 +220,15 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
                     [acct.config.account_id for acct in real_accounts],
                 )
                 default_idx = next((i for i, a in enumerate(real_accounts) if a.config.enabled), 0)
-                set_popup_titles(popup, titles, default_idx)
+                set_popup_titles(
+                    popup,
+                    titles,
+                    default_idx,
+                    icon_ids=[
+                        metered_account_brand_icon(a.config.provider, a.config.account_id)
+                        for a in real_accounts
+                    ],
+                )
                 popup.setHidden_(False)
             else:
                 popup.setHidden_(True)
@@ -290,7 +299,10 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
         offset = int(bool(placeholder))
         index = model_popup_index(known, model_id, custom if offset else "", offset,
                                   empty_index=0 if offset else len(known))
-        y, popup = popup_row(body, title, y, width, ModelPopup.titles(options, placeholder), index)
+        y, popup = popup_row(
+            body, title, y, width, ModelPopup.titles(options, placeholder), index,
+            icon_ids=ModelPopup.icon_ids(options, placeholder),
+        )
         self._ui._model_popups[key] = ModelPopup(popup, key, offset, placeholder)
         y, self._ui.fields[key], self._ui.field_wells[key] = form_row(
             body, custom_title, custom, False, y + T.ROW_GAP, width)

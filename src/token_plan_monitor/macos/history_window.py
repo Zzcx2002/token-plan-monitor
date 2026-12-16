@@ -9,6 +9,7 @@ import AppKit as A
 import Foundation as F
 
 from ..core import export as core_export
+from ..core.brand_icons import provider_brand_icon
 from ..core.export import (
     export_metered_csv,
     export_metered_json,
@@ -38,6 +39,7 @@ from ..core.presentation import (
 )
 from ..providers import get_provider
 from . import theme as T
+from .brand_icons import BrandIconView
 from .chart import ChartView
 from .controller_base import UiController
 from .history_metered import HistoryMeteredMixin
@@ -106,6 +108,9 @@ class HistoryWindowController(UiController, HistoryMeteredMixin, HistoryTableMix
         self._ui.history_footer = footer
         self._ui.history_header_seam = _stretch(T.surface(
             header, 0, HISTORY_HEADER_HEIGHT - T.SEAM_HEIGHT, HISTORY_WIDTH, T.SEAM_HEIGHT, fill="seam"))
+        self._ui.history_title_icon = BrandIconView.alloc().initWithFrame_(rect(T.PAGE_INSET, 11, 18, 18))
+        self._ui.history_title_icon.setHidden_(True)
+        self._ui.history_header.addSubview_(self._ui.history_title_icon)
         self._ui.history_title = text_label(
             self._ui.history_header, HISTORY_WINDOW_TITLE, T.PAGE_INSET, 10,
             HISTORY_WIDTH - 2 * T.PAGE_INSET, role="title", bold=True)
@@ -398,7 +403,11 @@ class HistoryWindowController(UiController, HistoryMeteredMixin, HistoryTableMix
                 if t_ids != getattr(self._ui, "_history_plan_account_choices", None) or t_titles != getattr(
                     self._ui, "_history_plan_account_titles", None
                 ):
-                    set_popup_titles(self._ui.history_plan_account_control, t_titles)
+                    set_popup_titles(
+                        self._ui.history_plan_account_control,
+                        t_titles,
+                        icon_ids=[provider_brand_icon(item.provider) for item in items],
+                    )
                 self._ui._history_plan_account_choices = t_ids
                 self._ui._history_plan_account_titles = t_titles
                 sel_tid = getattr(self._ui, "history_target_id", None)
@@ -416,6 +425,9 @@ class HistoryWindowController(UiController, HistoryMeteredMixin, HistoryTableMix
         target_display = self._ui.display if target is self._ui.state else quota_display(target, self._ui.history_end)
         self._ui.history_title.setStringValue_(HISTORY_WINDOW_TITLE)
         self._ui.history.setTitle_(f"{target.provider_label} · {HISTORY_WINDOW_TITLE}")
+        title_icon = getattr(self._ui, "history_title_icon", None)
+        if title_icon is not None:
+            title_icon.set_brand(provider_brand_icon(target.provider), size=18.0)
         plans = history_plans(target)
         if plans != getattr(self._ui, "history_plan_choices", None):
             set_popup_titles(self._ui.history_plan_control, [PLAN_LABELS.get(plan, plan) for plan in plans])

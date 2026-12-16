@@ -293,7 +293,7 @@ class SettingsWindowController(UiController):
     def settings_provider_popup(self, body, width, provider, title, command, y, *, inline=False, providers=PROVIDERS):
         index = [spec.id for spec in providers].index(provider)
         builder = popup_kv_row if inline else popup_row
-        y, popup = builder(body, title, y, width, [spec.label for spec in providers], index)
+        y, popup = builder(body, title, y, width, [spec.label for spec in providers], index, icon_ids=[spec.brand_icon for spec in providers])
         popup.setTarget_(self._ui.actions)
         popup.setAction_("menuAction:")
         popup.setIdentifier_(command)

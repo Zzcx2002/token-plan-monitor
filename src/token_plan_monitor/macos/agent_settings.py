@@ -130,8 +130,11 @@ class AgentSettingsController(UiController):
         else:
             status_text = "Claude Code Hook：未接入（当前通过本机进程活跃度兜底检测）"
             status_color = SECONDARY
+        c_icon = add_brand_icon(body, agent_brand_icon("claude_code"), T.PAGE_INSET, y + 1, 16)
+        c_x = T.PAGE_INSET + 22 if c_icon is not None else T.PAGE_INSET
+        c_w = field_width - 22 if c_icon is not None else field_width
         self._ui.agent_hook_status_label = _stretch(text_label(
-            body, status_text, T.PAGE_INSET, y, field_width,
+            body, status_text, c_x, y, c_w,
             role="detail", color=status_color,
         ))
         y += self._ui.agent_hook_status_label.frame().size.height + T.ROW_GAP
@@ -163,10 +166,13 @@ class AgentSettingsController(UiController):
         )
         y += T.ROW_GAP
         agy_installed = inspect_antigravity_hooks(antigravity_hooks_path())
+        a_icon = add_brand_icon(body, agent_brand_icon("antigravity"), T.PAGE_INSET, y + 1, 16)
+        a_x = T.PAGE_INSET + 22 if a_icon is not None else T.PAGE_INSET
+        a_w = field_width - 22 if a_icon is not None else field_width
         self._ui.agy_hook_status_label = _stretch(text_label(
             body,
             "Antigravity Hook：已接入（~/.gemini/config/hooks.json）" if agy_installed else "Antigravity Hook：未接入",
-            T.PAGE_INSET, y, field_width, role="detail",
+            a_x, y, a_w, role="detail",
             color=T.tone("ok") if agy_installed else SECONDARY,
         ))
         y += self._ui.agy_hook_status_label.frame().size.height + T.ROW_GAP

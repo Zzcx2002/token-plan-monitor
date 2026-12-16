@@ -10,6 +10,7 @@ from dataclasses import replace
 from tkinter import messagebox, ttk
 from types import SimpleNamespace
 
+from ..core.brand_icons import metered_account_brand_icon, provider_brand_icon
 from ..core.models import Credentials, QueryError
 from ..core.plan_presentation import disambiguate_titles
 from ..core.settings_rules import FieldValidationError, SettingsDialogHost
@@ -293,9 +294,12 @@ class MeteredSettingsPanel:
             else:
                 idx = self._acct_ids.index(current.account_id)
             self.account_var = tk.StringVar(self.dialog.window)
+            acct_icons = [metered_account_brand_icon(a.provider, a.account_id) for a in accounts] + (
+                [None] if current is None else []
+            )
             combo = FluentSelect(
                 frame, self.app.colors, self.app.font_family, state="readonly", values=titles,
-                textvariable=self.account_var, bg_key="card",
+                icons=acct_icons, textvariable=self.account_var, bg_key="card",
             )
             combo.current(idx)
             combo.grid(row=row + 1, column=0, columnspan=2, sticky="ew", pady=(0, px(6)))
@@ -331,6 +335,7 @@ class MeteredSettingsPanel:
         prov_combo = FluentSelect(
             frame, self.app.colors, self.app.font_family, state="readonly",
             values=[s.label for s in METERED_PROVIDERS],
+            icons=[provider_brand_icon(s.id) for s in METERED_PROVIDERS],
             textvariable=self.provider_var, bg_key="card",
         )
         prov_ids = [s.id for s in METERED_PROVIDERS]

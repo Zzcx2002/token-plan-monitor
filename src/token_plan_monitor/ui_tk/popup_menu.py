@@ -174,7 +174,10 @@ class FloatingMenu:
         FloatingMenu.close_active()
         self._closed, self._close_notified = False, False
         s, c = self._scale, self.colors
-        has_icons = any(isinstance(e, MenuAction) and e.icon is not None for e in self._items)
+        has_icons = any(
+            isinstance(e, MenuAction) and (e.icon is not None or e.brand_icon is not None)
+            for e in self._items
+        )
         try:
             area = work_area if work_area is not None else work_area_for_point(self.root, anchor_x, anchor_y)[0]
             avail_h = max(120, area[3] - area[1] - 16)
@@ -248,7 +251,11 @@ class FloatingMenu:
         needed_w = float(min_w)
         if self._header is not None:
             bw = self._badge_size(self._header.status)[0] if self._header.status else 0
-            needed_w = max(needed_w, 2 * pad_x + round(20 * s) + self._title_font.measure(self._header.title) + (bw + round(10 * s) if bw else 0))
+            hdr_icon_w = (max(12, round(15 * s)) + round(5 * s)) if self._header.brand_icon else 0
+            needed_w = max(needed_w, 2 * pad_x + round(20 * s) + hdr_icon_w + self._title_font.measure(self._header.title) + (bw + round(10 * s) if bw else 0))
+            if self._header.agent_line:
+                agent_icon_w = (max(11, round(13 * s)) + round(4 * s)) if self._header.agent_brand_icon else 0
+                needed_w = max(needed_w, 2 * pad_x + round(20 * s) + max(6, round(6 * s)) + round(6 * s) + agent_icon_w + self._meta_font.measure(self._header.agent_line))
             if self._header.quotas:
                 needed_w = max(needed_w, round(248 * s))
         for e in self._items:
@@ -439,7 +446,7 @@ class FloatingMenu:
                 row = self._rows[target_id]
                 _, hover_fg, _, icon_hov, _ = row_colors(self.colors, row.item)
                 canvas.itemconfigure(row.label_id, fill=hover_fg)
-                if row.icon_id is not None and row.item.icon is not None:
+                if row.icon_id is not None and row.item.icon is not None and not getattr(row, "is_brand_icon", False):
                     if row.hover_icon is None:
                         row.hover_icon = to_photo(menu_icon_image(row.item.icon, row.icon_size, icon_hov), master=canvas)
                         self._images.append(row.hover_icon)
