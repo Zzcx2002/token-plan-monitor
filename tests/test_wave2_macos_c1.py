@@ -348,8 +348,10 @@ def test_appearance_effect_view_and_card_and_island_wiring(fake_cocoa, tmp_path,
     assert ui.materials[0]._on_appearance_change == ui.apply_materials
 
     ui.create_agent_island()
-    assert isinstance(ui.island_effect, AppearanceEffectView)
-    assert ui.island_effect._on_appearance_change == ui.apply_island_materials
+    assert ui.island_view._shell_layer is not None
+    assert ui.island_content_view is ui.island_view.content_view
+    assert ui.agent_island.appearance() == fake_cocoa.A.NSAppearanceNameDarkAqua
+    ui.apply_island_materials()
 
 
 def test_motion_preserves_anchor_point_with_transform3d(fake_cocoa, monkeypatch):  # noqa: F811

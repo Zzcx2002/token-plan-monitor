@@ -560,3 +560,98 @@ def animate_chevron_rotate(layer, *, expanded: bool,
         layer, "transform.rotation.z", from_angle, 0.0,
         duration, timing, key=key,
     )
+
+
+ISLAND_SPRING_EXPAND = (1.0, 280.0, 24.0)
+ISLAND_SPRING_BLOOM = (1.0, 320.0, 28.0)
+ISLAND_SPRING_COLLAPSE = (1.0, 360.0, 33.0)
+
+
+def animate_notch_path(
+    layer,
+    to_path,
+    *,
+    key_path: str = "path",
+    key: str = "motion.island-path",
+    spring: tuple[float, float, float] = ISLAND_SPRING_EXPAND,
+    animate: bool = True,
+) -> float:
+    """Interruptibly morph a CAShapeLayer ``path`` or ``shadowPath`` with a spring."""
+    if layer is None or to_path is None:
+        return 0.0
+    is_shadow = key_path == "shadowPath"
+    from_path = None
+    pres = layer.presentationLayer() if hasattr(layer, "presentationLayer") else None
+    if pres is not None:
+        from_path = pres.shadowPath() if (is_shadow and hasattr(pres, "shadowPath")) else (
+            pres.path() if (not is_shadow and hasattr(pres, "path")) else None
+        )
+    if from_path is None:
+        from_path = layer.shadowPath() if (is_shadow and hasattr(layer, "shadowPath")) else (
+            layer.path() if (not is_shadow and hasattr(layer, "path")) else None
+        )
+
+    Quartz.CATransaction.begin()
+    Quartz.CATransaction.setDisableActions_(True)
+    try:
+        if is_shadow:
+            layer.setShadowPath_(to_path)
+        else:
+            layer.setPath_(to_path)
+    finally:
+        Quartz.CATransaction.commit()
+
+    if not animate or prefers_reduced_motion() or from_path is None:
+        layer.removeAnimationForKey_(key)
+        return 0.0
+    if not hasattr(Quartz, "CASpringAnimation"):
+        return 0.0
+
+    mass, stiffness, damping = spring
+    anim = Quartz.CASpringAnimation.animationWithKeyPath_(key_path)
+    anim.setMass_(float(mass))
+    anim.setStiffness_(float(stiffness))
+    anim.setDamping_(float(damping))
+    anim.setFromValue_(from_path)
+    anim.setToValue_(to_path)
+    settling = float(anim.settlingDuration()) if hasattr(anim, "settlingDuration") else 0.42
+    anim.setDuration_(settling)
+    if hasattr(Quartz, "kCAFillModeBackwards"):
+        anim.setFillMode_(Quartz.kCAFillModeBackwards)
+    anim.setRemovedOnCompletion_(True)
+    layer.addAnimation_forKey_(anim, key)
+    return settling
+
+
+def animate_notch_reveal(
+    layer,
+    *,
+    dx: float = 0.0,
+    dy: float = -6.0,
+    duration: float = DUR_STANDARD,
+    key: str = "motion.island-reveal",
+) -> None:
+    """Subtle GPU fade + slide reveal for Dynamic Island wing/expanded content."""
+    if layer is None or prefers_reduced_motion():
+        return
+    animations = []
+    op = Quartz.CABasicAnimation.animationWithKeyPath_("opacity")
+    op.setFromValue_(0.0)
+    op.setToValue_(1.0)
+    animations.append(op)
+    if dx:
+        tx = Quartz.CABasicAnimation.animationWithKeyPath_("transform.translation.x")
+        tx.setFromValue_(float(dx))
+        tx.setToValue_(0.0)
+        animations.append(tx)
+    if dy:
+        ty = Quartz.CABasicAnimation.animationWithKeyPath_("transform.translation.y")
+        ty.setFromValue_(float(dy))
+        ty.setToValue_(0.0)
+        animations.append(ty)
+    group = Quartz.CAAnimationGroup.animation()
+    group.setAnimations_(animations)
+    group.setDuration_(duration)
+    group.setTimingFunction_(curve_enter())
+    group.setRemovedOnCompletion_(True)
+    layer.addAnimation_forKey_(group, key)

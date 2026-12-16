@@ -269,6 +269,8 @@ class AgentPreferences:
     show_on_card: bool = True
     show_floating_island: bool = True
     island_show_idle: bool = False
+    island_display: str | None = None
+    island_hide_in_fullscreen: bool = True
     island_x: int | None = None
     island_y: int | None = None
     notify_on_complete: bool = True
@@ -284,12 +286,18 @@ class AgentPreferences:
             "show_on_card",
             "show_floating_island",
             "island_show_idle",
+            "island_hide_in_fullscreen",
             "notify_on_complete",
             "notify_on_subagent_complete",
             "notify_on_approval",
         ):
             if type(getattr(self, flag_name)) is not bool:
                 raise ValueError(f"{flag_name} must be a boolean")
+        if self.island_display is not None:
+            if not isinstance(self.island_display, str):
+                raise ValueError("island_display must be a string or None")
+            cleaned_display = self.island_display.strip()
+            object.__setattr__(self, "island_display", cleaned_display or None)
         cooldown = _clamp_int(self.notify_cooldown_seconds, -1, 5, 600)
         if cooldown < 0:
             raise ValueError("notify_cooldown_seconds must be an integer")
@@ -308,6 +316,8 @@ class AgentPreferences:
             "show_on_card": self.show_on_card,
             "show_floating_island": self.show_floating_island,
             "island_show_idle": self.island_show_idle,
+            "island_display": self.island_display,
+            "island_hide_in_fullscreen": self.island_hide_in_fullscreen,
             "island_x": self.island_x,
             "island_y": self.island_y,
             "notify_on_complete": self.notify_on_complete,
@@ -347,11 +357,20 @@ class AgentPreferences:
                 if parsed is not None:
                     custom_specs.append(parsed)
 
+        raw_display = value.get("island_display")
+        island_display: str | None = None
+        if isinstance(raw_display, str):
+            stripped_display = raw_display.strip()
+            if stripped_display and len(stripped_display) <= 256:
+                island_display = stripped_display
+
         return cls(
             enabled=flag("enabled", True),
             show_on_card=flag("show_on_card", True),
             show_floating_island=flag("show_floating_island", True),
             island_show_idle=flag("island_show_idle", False),
+            island_display=island_display,
+            island_hide_in_fullscreen=flag("island_hide_in_fullscreen", True),
             island_x=_coord_or_none(value.get("island_x")),
             island_y=_coord_or_none(value.get("island_y")),
             notify_on_complete=flag("notify_on_complete", True),

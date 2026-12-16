@@ -1,6 +1,7 @@
 """Agent activity and pay-as-you-go (metered) UI smoke checks."""
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -196,6 +197,8 @@ def check_metered_ui(ui, storage, artifacts):
 
 
 def check_agent_indicators(ui, storage, artifacts):
+    prev_fs = getattr(ui.agent_preferences, "island_hide_in_fullscreen", True)
+    ui.agent_preferences = replace(ui.agent_preferences, island_hide_in_fullscreen=False)
     snaps = agent_smoke_snapshots()
     base_h = ui.card.frame().size.height
     ui.render_agents(snaps["running"])
@@ -267,6 +270,16 @@ def check_agent_indicators(ui, storage, artifacts):
     assert not ui.agent_island.isVisible()
     assert ui.card_agent_strip.isHidden()
     assert abs(ui.card.frame().size.height - base_h) < 1.0
+
+    # Dormant hover-wake preview: expands idle notice + Bento Token rows from notch
+    ui.toggle_agent_island_expanded(True, dormant_wake=True)
+    assert ui.agent_island.isVisible()
+    ui.agent_island.displayIfNeeded()
+    capture(ui.agent_island, artifacts / "island-dormant-woken.png")
+    ui.toggle_agent_island_expanded(False)
+    assert not ui.agent_island.isVisible()
+    ui.agent_preferences = replace(ui.agent_preferences, island_hide_in_fullscreen=prev_fs)
+    ui.island_ctrl._sync_island_collection_behavior()
 
 
 def check_multi_plan_ui(ui, storage, artifacts):

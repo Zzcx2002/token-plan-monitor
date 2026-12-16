@@ -295,7 +295,7 @@ def build_status_menu(ui, *, include_details: bool = True):
         ("Token 统计", "token-stats"),
         ("按量设置…", "open-metered-settings"),
         ("桌面卡片", "card"),
-        ("Agent 悬浮胶囊", "agent-island"),
+        ("Agent 灵动岛", "agent-island"),
         ("显示模式", "display-mode"),
         ("卡片置顶", "topmost"),
         ("设置…", "settings"),
@@ -407,7 +407,7 @@ def dispatch_macos_command(ui, command: str) -> None:
         "metered-history-account": ui.select_metered_history_account,
         "metered-history-metric": ui.select_metered_history_metric,
         "metered-history-currency": ui.select_metered_history_currency,
-        "island-snap-top-center": ui.snap_island_to_top_center,
+        "island-snap-top-center": lambda: ui.render_agent_island(animate=False, redock=True, reposition=True),
         "island-open-details": ui.open_details_from_island,
         "island-open-tokens": lambda: (ui.toggle_agent_island_expanded(False), ui.show_token_stats()),
         "token-stats": ui.show_token_stats,
@@ -472,6 +472,9 @@ def dispatch_macos_command(ui, command: str) -> None:
         ui.select_plan_target(command.split(":", 1)[1])
     elif command.startswith("focus-plan:"):
         ui.select_plan_target(command.split(":", 1)[1], switch_overview_to_single=True)
+    elif command.startswith("island-display:"):
+        raw_disp = command.split(":", 1)[1]
+        ui.set_island_display(None if raw_disp == "auto" else raw_disp)
     elif command.startswith("island-open-token-model:"):
         ui.toggle_agent_island_expanded(False)
         ui.show_token_stats(model_filter=command.split(":", 1)[1])

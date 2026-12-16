@@ -1,98 +1,177 @@
-"""NSObject/NSView/NSPanel subclasses for the macOS floating Agent Island."""
+"""NSPanel, 4-layer GPU notch shell view, pill buttons, and context menu for macOS Dynamic Island.
+
+Strictly obeys the macOS shell's zero-``drawRect_`` / zero-``NSBezierPath`` rule:
+every silhouette, ambient shadow, rim highlight, and content mask is driven by
+``Quartz.CAShapeLayer`` and ``Quartz.CGPath*``.
+"""
 from __future__ import annotations
 
 import AppKit as A
 import Foundation as F
-from objc import super
+import Quartz
+from objc import python_method, super
 
-from ..core.island_snap import (
-    evaluate_top_center_snap,
-    resolve_dropped_position,
+from . import motion as M
+from . import theme as T
+from .agent_island_notch import (
+    IslandShapeSpec,
+    build_notch_cgpath,
+    screen_display_key,
 )
+from .widgets import FlippedView, rect, text_label
 
-
-def appkit_to_top_left_work_area(
-    vis_x: float, vis_y: float, vis_w: float, vis_h: float, primary_top: float,
-) -> tuple[int, int, int, int]:
-    """Convert AppKit visibleFrame (bottom-left origin) into top-left work_area tuple."""
-    return (
-        round(vis_x),
-        round(primary_top - (vis_y + vis_h)),
-        round(vis_x + vis_w),
-        round(primary_top - vis_y),
-    )
-
-
-def evaluate_appkit_island_drag(
-    raw_x: float,
-    raw_appkit_y: float,
-    w: float,
-    h: float,
-    compact_w: float,
-    vis_rect: tuple[float, float, float, float],
-    primary_top: float,
-    *,
-    was_engaged: bool,
-    is_primary: bool = True,
-):
-    """Evaluate magnetic top-center snap in AppKit coordinates."""
-    work_area = appkit_to_top_left_work_area(*vis_rect, primary_top)
-    raw_top_y = round(primary_top - (raw_appkit_y + h))
-    ev = evaluate_top_center_snap(
-        round(raw_x), raw_top_y, round(w), round(h), round(compact_w),
-        work_area, 1.0, was_engaged=was_engaged, is_primary=is_primary,
-    )
-    display_appkit_y = round(primary_top - ev.display_y - h)
-    return ev, float(ev.display_x), float(display_appkit_y)
-
-
-def resolve_appkit_island_drop(
-    x: float,
-    appkit_y: float,
-    w: float,
-    h: float,
-    compact_w: float,
-    compact_h: float,
-    vis_rect: tuple[float, float, float, float],
-    primary_top: float,
-    *,
-    engaged: bool,
-    centered_anchor: bool,
-    is_primary: bool = True,
-) -> tuple[int | None, int | None, int, int]:
-    """Resolve dropped island position in AppKit coords; returns (pref_x, pref_y, win_x, win_y)."""
-    work_area = appkit_to_top_left_work_area(*vis_rect, primary_top)
-    if engaged:
-        ev = evaluate_top_center_snap(
-            round(x), round(primary_top - (appkit_y + h)),
-            round(w), round(h), round(compact_w),
-            work_area, 1.0, was_engaged=True, is_primary=is_primary,
-        )
-        win_appkit_y = round(primary_top - ev.dock_y - h)
-        if is_primary:
-            return None, None, ev.dock_x, win_appkit_y
-        compact_appkit_y = round(primary_top - ev.dock_y - (compact_h if centered_anchor else h))
-        return ev.compact_dock_x, compact_appkit_y, ev.dock_x, win_appkit_y
-    top_y = round(primary_top - (appkit_y + h))
-    cx, cy, compact_x, _, _ = resolve_dropped_position(
-        round(x), top_y, round(w), round(h), round(compact_w), round(compact_h),
-        work_area, centered_anchor=centered_anchor,
-    )
-    win_appkit_y = round(primary_top - cy - h)
-    compact_appkit_y = round(primary_top - cy - (compact_h if centered_anchor else h))
-    return compact_x, compact_appkit_y, cx, win_appkit_y
+_WHITE_FG = A.NSColor.colorWithSRGBRed_green_blue_alpha_(1.0, 1.0, 1.0, 0.94)
 
 
 class AgentIslandPanel(A.NSPanel):
+    """Non-activating top-bezel panel that never steals key focus or clamps below menu bar."""
+
     def canBecomeKeyWindow(self):
         return False
 
     def acceptsFirstResponder(self):
         return False
 
+    def constrainFrameRect_toScreen_(self, frameRect, screen):
+        return frameRect
+
+
+class AgentIslandPillButton(A.NSButton):
+    """Transparent NSButton over a dark-on-black pill SurfaceView with hover feedback."""
+
+    def initWithFrame_(self, frame):
+        self = super().initWithFrame_(frame)
+        if self is None:
+            return None
+        self.setBordered_(False)
+        self.setTitle_("")
+        if hasattr(self, "setTransparent_"):
+            self.setTransparent_(True)
+        self._tracking_area = None
+        w = max(24.0, float(frame.size.width))
+        h = max(18.0, float(frame.size.height))
+        self._pill_bg = T.surface(
+            self, 0.0, 0.0, w, h,
+            fill="slot", corner="pill", border="hairline", border_width=0.5, behind=False,
+        )
+        self._pill_label = text_label(
+            self, "", 6.0, max(1.0, (h - 14.0) * 0.5), max(12.0, w - 12.0),
+            size=11.0, bold=False, color=_WHITE_FG,
+        )
+        self._pill_label.setAlignment_(A.NSTextAlignmentCenter)
+        self._pill_label.setMaximumNumberOfLines_(1)
+        self._pill_label.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
+        return self
+
+    def isFlipped(self):
+        return True
+
+    def setTitle_(self, title):
+        super().setTitle_(title or "")
+        if getattr(self, "_pill_label", None) is not None:
+            self._pill_label.setStringValue_(title or "")
+
+    def setFont_(self, font):
+        super().setFont_(font)
+        if getattr(self, "_pill_label", None) is not None and font is not None:
+            self._pill_label.setFont_(font)
+
+    def setFrame_(self, frame):
+        super().setFrame_(frame)
+        self._sync_pill_children(frame.size.width, frame.size.height)
+
+    def setFrameSize_(self, size):
+        super().setFrameSize_(size)
+        self._sync_pill_children(size.width, size.height)
+
+    @python_method
+    def _sync_pill_children(self, w: float, h: float) -> None:
+        bg = getattr(self, "_pill_bg", None)
+        lbl = getattr(self, "_pill_label", None)
+        w = max(24.0, float(w))
+        h = max(18.0, float(h))
+        if bg is not None:
+            bg.setFrame_(rect(0.0, 0.0, w, h))
+        if lbl is not None:
+            lbl.setFrame_(rect(6.0, max(1.0, (h - 14.0) * 0.5 - 0.5), max(12.0, w - 12.0), 14.0))
+
+    def updateTrackingAreas(self):
+        if getattr(self, "_tracking_area", None) is not None:
+            self.removeTrackingArea_(self._tracking_area)
+        opts = (
+            A.NSTrackingMouseEnteredAndExited
+            | A.NSTrackingActiveAlways
+            | A.NSTrackingInVisibleRect
+        )
+        self._tracking_area = A.NSTrackingArea.alloc().initWithRect_options_owner_userInfo_(
+            self.bounds(), opts, self, None,
+        )
+        self.addTrackingArea_(self._tracking_area)
+        super().updateTrackingAreas()
+
+    def mouseEntered_(self, event):
+        bg = getattr(self, "_pill_bg", None)
+        if bg is not None:
+            bg.fill = "slot-active"
+            bg.setNeedsDisplay_(True)
+
+    def mouseExited_(self, event):
+        bg = getattr(self, "_pill_bg", None)
+        if bg is not None:
+            bg.fill = "slot"
+            bg.setNeedsDisplay_(True)
+
 
 class AgentIslandView(A.NSView):
-    """Flipped root view inside AgentIslandPanel handling hover, click, and drag."""
+    """Fixed-overscan root view hosting 4 GPU CAShapeLayers and masked ``content_view``."""
+
+    def initWithFrame_(self, frame):
+        self = super().initWithFrame_(frame)
+        if self is None:
+            return None
+        self.setWantsLayer_(True)
+        self._active_island_rect = F.NSMakeRect(0.0, 0.0, 0.0, 0.0)
+        self._has_notch_shape = False
+        self._last_shape_spec = None
+        self._island_tracking_area = None
+        self._press_point = None
+
+        black_cg = A.NSColor.blackColor().CGColor()
+        white_cg = A.NSColor.colorWithSRGBRed_green_blue_alpha_(1.0, 1.0, 1.0, 1.0).CGColor()
+        bounds = self.bounds()
+
+        self._shadow_layer = Quartz.CAShapeLayer.layer()
+        self._shadow_layer.setFrame_(bounds)
+        self._shadow_layer.setFillColor_(black_cg)
+        self._shadow_layer.setShadowColor_(black_cg)
+        self._shadow_layer.setShadowRadius_(18.0)
+        self._shadow_layer.setShadowOffset_(F.NSMakeSize(0.0, 6.0))
+        self._shadow_layer.setShadowOpacity_(0.0)
+        self.layer().addSublayer_(self._shadow_layer)
+
+        self._shell_layer = Quartz.CAShapeLayer.layer()
+        self._shell_layer.setFrame_(bounds)
+        self._shell_layer.setFillColor_(black_cg)
+        self.layer().addSublayer_(self._shell_layer)
+
+        self._rim_layer = Quartz.CAShapeLayer.layer()
+        self._rim_layer.setFrame_(bounds)
+        self._rim_layer.setFillColor_(T.CLEAR.CGColor())
+        self._rim_layer.setStrokeColor_(white_cg)
+        self._rim_layer.setLineWidth_(0.5)
+        self._rim_layer.setOpacity_(0.0)
+        self.layer().addSublayer_(self._rim_layer)
+
+        self._content_mask_layer = Quartz.CAShapeLayer.layer()
+        self._content_mask_layer.setFrame_(bounds)
+        self._content_mask_layer.setFillColor_(black_cg)
+
+        self.content_view = FlippedView.alloc().initWithFrame_(bounds)
+        self.content_view.setWantsLayer_(True)
+        self.content_view.setAutoresizingMask_(A.NSViewWidthSizable | A.NSViewHeightSizable)
+        self.content_view.layer().setMask_(self._content_mask_layer)
+        self.addSubview_(self.content_view)
+        return self
 
     def isFlipped(self):
         return True
@@ -100,22 +179,136 @@ class AgentIslandView(A.NSView):
     def acceptsFirstMouse_(self, event):
         return True
 
+    def setFrame_(self, frame):
+        super().setFrame_(frame)
+        self._sync_layer_bounds()
+
+    def setFrameSize_(self, size):
+        super().setFrameSize_(size)
+        self._sync_layer_bounds()
+
+    @python_method
+    def _sync_layer_bounds(self) -> None:
+        bounds = self.bounds()
+        Quartz.CATransaction.begin()
+        Quartz.CATransaction.setDisableActions_(True)
+        try:
+            for layer_name in ("_shadow_layer", "_shell_layer", "_rim_layer", "_content_mask_layer"):
+                lyr = getattr(self, layer_name, None)
+                if lyr is not None:
+                    lyr.setFrame_(bounds)
+        finally:
+            Quartz.CATransaction.commit()
+        cv = getattr(self, "content_view", None)
+        if cv is not None:
+            cv.setFrame_(bounds)
+
+    @python_method
+    def apply_notch_shape(
+        self,
+        spec: IslandShapeSpec,
+        *,
+        animate: bool = True,
+        spring: tuple[float, float, float] | None = None,
+        contrast_boost: bool = False,
+    ) -> float:
+        """Apply GPU silhouette path, ambient shadow, open-top rim, and content mask."""
+        self._has_notch_shape = True
+        self._last_shape_spec = spec
+        if spec.height > 0.01:
+            r_top = max(0.0, min(spec.r_top, spec.height * 0.5, spec.width * 0.25))
+            self._active_island_rect = F.NSMakeRect(
+                spec.cx - spec.width * 0.5 - r_top,
+                0.0,
+                spec.width + 2.0 * r_top,
+                spec.height,
+            )
+        else:
+            self._active_island_rect = F.NSMakeRect(spec.cx, 0.0, 0.0, 0.0)
+        self.updateTrackingAreas()
+
+        closed_path = build_notch_cgpath(spec, closed=True)
+        rim_path = build_notch_cgpath(spec, closed=False)
+        use_spring = spring or M.ISLAND_SPRING_EXPAND
+
+        s1 = M.animate_notch_path(
+            self._shell_layer, closed_path,
+            key_path="path", key="motion.island-shell-path", spring=use_spring, animate=animate,
+        )
+        M.animate_notch_path(
+            self._content_mask_layer, closed_path,
+            key_path="path", key="motion.island-mask-path", spring=use_spring, animate=animate,
+        )
+        M.animate_notch_path(
+            self._rim_layer, rim_path,
+            key_path="path", key="motion.island-rim-path", spring=use_spring, animate=animate,
+        )
+        M.animate_notch_path(
+            self._shadow_layer, closed_path,
+            key_path="path", key="motion.island-shadow-shape", spring=use_spring, animate=animate,
+        )
+        s2 = M.animate_notch_path(
+            self._shadow_layer, closed_path,
+            key_path="shadowPath", key="motion.island-shadow-path", spring=use_spring, animate=animate,
+        )
+
+        target_rim = min(0.28, float(spec.rim_opacity) * (1.8 if contrast_boost else 1.0))
+        target_shadow = float(spec.shadow_opacity)
+        prev_rim = float(self._rim_layer.opacity()) if hasattr(self._rim_layer, "opacity") else target_rim
+        prev_shadow = float(self._shadow_layer.shadowOpacity()) if hasattr(self._shadow_layer, "shadowOpacity") else target_shadow
+
+        Quartz.CATransaction.begin()
+        Quartz.CATransaction.setDisableActions_(True)
+        try:
+            self._rim_layer.setOpacity_(target_rim)
+            self._shadow_layer.setShadowOpacity_(target_shadow)
+        finally:
+            Quartz.CATransaction.commit()
+
+        if animate and not M.prefers_reduced_motion():
+            if abs(target_rim - prev_rim) > 0.01:
+                M.animate_scalar(
+                    self._rim_layer, "opacity", prev_rim, target_rim,
+                    M.DUR_STANDARD, M.curve_enter(), key="motion.island-rim-op",
+                )
+            if abs(target_shadow - prev_shadow) > 0.01:
+                M.animate_scalar(
+                    self._shadow_layer, "shadowOpacity", prev_shadow, target_shadow,
+                    M.DUR_STANDARD, M.curve_enter(), key="motion.island-shadow-op",
+                )
+        return max(s1, s2)
+
     def updateTrackingAreas(self):
         if getattr(self, "_island_tracking_area", None) is not None:
             self.removeTrackingArea_(self._island_tracking_area)
-        self._island_tracking_area = A.NSTrackingArea.alloc().initWithRect_options_owner_userInfo_(
-            self.bounds(),
-            A.NSTrackingMouseEnteredAndExited | A.NSTrackingActiveAlways | A.NSTrackingInVisibleRect,
-            self,
-            None,
-        )
-        self.addTrackingArea_(self._island_tracking_area)
+            self._island_tracking_area = None
+        active = getattr(self, "_active_island_rect", None)
+        if active is not None and active.size.width > 0.0 and active.size.height > 0.0:
+            self._island_tracking_area = A.NSTrackingArea.alloc().initWithRect_options_owner_userInfo_(
+                active,
+                A.NSTrackingMouseEnteredAndExited | A.NSTrackingActiveAlways,
+                self,
+                None,
+            )
+            self.addTrackingArea_(self._island_tracking_area)
         super().updateTrackingAreas()
 
     def hitTest_(self, point):
         if not F.NSPointInRect(point, self.frame()):
             return None
         local_point = self.convertPoint_fromView_(point, self.superview())
+        active = getattr(self, "_active_island_rect", None)
+        if getattr(self, "_has_notch_shape", False) and active is not None:
+            if active.size.width <= 0.0 or active.size.height <= 0.0:
+                return None
+            if not F.NSPointInRect(local_point, active):
+                return None
+        cv = getattr(self, "content_view", None)
+        if cv is not None:
+            for child in reversed(list(cv.subviews())):
+                if isinstance(child, A.NSButton) and not child.isHidden():
+                    if F.NSPointInRect(local_point, child.frame()):
+                        return child
         for child in reversed(list(self.subviews())):
             if isinstance(child, A.NSButton) and not child.isHidden():
                 if F.NSPointInRect(local_point, child.frame()):
@@ -136,53 +329,67 @@ class AgentIslandView(A.NSView):
         mods = event.modifierFlags() if hasattr(event, "modifierFlags") else 0
         if mods & A.NSEventModifierFlagControl:
             self._press_point = None
-            self._origin = None
-            self._dragged = False
             self.rightMouseDown_(event)
             return
-        self._press_point = A.NSEvent.mouseLocation()
-        self._origin = self.window().frame().origin
-        self._dragged = False
-
-    def mouseDragged_(self, event):
-        if getattr(self, "_press_point", None) is None or getattr(self, "_origin", None) is None:
-            return
-        point = A.NSEvent.mouseLocation()
-        dx = point.x - self._press_point.x
-        dy = point.y - self._press_point.y
-        if not self._dragged and dx * dx + dy * dy < 16:
-            return
-        self._dragged = True
-        owner = getattr(self, "owner", None)
-        if owner is not None and hasattr(owner, "_on_island_drag"):
-            owner._on_island_drag(self._origin.x + dx, self._origin.y + dy)
-        else:
-            self.window().setFrameOrigin_(F.NSMakePoint(self._origin.x + dx, self._origin.y + dy))
+        self._press_point = self.convertPoint_fromView_(event.locationInWindow(), None)
 
     def mouseUp_(self, event):
         owner = getattr(self, "owner", None)
-        if owner is None:
+        if owner is None or getattr(self, "_press_point", None) is None:
             return
-        if getattr(self, "_dragged", False):
-            owner.save_island_position()
-        else:
-            owner.toggle_agent_island_expanded(from_click=True)
+        self._press_point = None
+        local = self.convertPoint_fromView_(event.locationInWindow(), None)
+        active = getattr(self, "_active_island_rect", None)
+        if getattr(self, "_has_notch_shape", False) and active is not None:
+            if not F.NSPointInRect(local, active):
+                return
+        owner.toggle_agent_island_expanded(from_click=True)
 
     def rightMouseDown_(self, event):
         owner = getattr(self, "owner", None)
-        if owner is not None:
+        if owner is None:
+            return
+        owner._island_menu_open = True
+        try:
             menu = owner.make_menu(include_details=True)
-            snap_item = A.NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(
-                "吸附到顶部中央", "menuAction:", "",
+
+            display_menu = A.NSMenu.alloc().initWithTitle_("显示屏幕")
+            entries = owner._island_screen_menu_entries() if hasattr(owner, "_island_screen_menu_entries") else []
+            any_selected = any(sel for _, _, sel in entries)
+            on_state = getattr(A, "NSControlStateValueOn", 1)
+            off_state = getattr(A, "NSControlStateValueOff", 0)
+            auto_item = A.NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(
+                "自动（优先刘海屏）", "menuAction:", "",
             )
-            snap_item.setTarget_(owner.actions)
-            snap_item.setRepresentedObject_("island-snap-top-center")
+            auto_item.setTarget_(owner.actions)
+            auto_item.setRepresentedObject_("island-display:auto")
+            auto_item.setState_(off_state if any_selected else on_state)
+            display_menu.addItem_(auto_item)
+
+            if entries:
+                display_menu.addItem_(A.NSMenuItem.separatorItem())
+                for key, label, selected in entries:
+                    scr_item = A.NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(
+                        label, "menuAction:", "",
+                    )
+                    scr_item.setTarget_(owner.actions)
+                    scr_item.setRepresentedObject_(f"island-display:{key}")
+                    scr_item.setState_(on_state if selected else off_state)
+                    display_menu.addItem_(scr_item)
+
+            display_root = A.NSMenuItem.alloc().initWithTitle_action_keyEquivalent_("显示屏幕", None, "")
+            menu.insertItem_atIndex_(A.NSMenuItem.separatorItem(), 0)
             cfg_item = A.NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(
                 "Agent 监控设置…", "menuAction:", "",
             )
             cfg_item.setTarget_(owner.actions)
             cfg_item.setRepresentedObject_("open-agents-settings")
-            menu.insertItem_atIndex_(A.NSMenuItem.separatorItem(), 0)
             menu.insertItem_atIndex_(cfg_item, 0)
-            menu.insertItem_atIndex_(snap_item, 0)
+            display_root.setSubmenu_(display_menu)
+            menu.insertItem_atIndex_(display_root, 0)
+
             A.NSMenu.popUpContextMenu_withEvent_forView_(menu, event, self)
+        finally:
+            owner._island_menu_open = False
+            if hasattr(owner, "poll_island_hover_state"):
+                owner.poll_island_hover_state()

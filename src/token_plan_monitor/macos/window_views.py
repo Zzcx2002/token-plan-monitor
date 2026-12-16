@@ -131,7 +131,9 @@ def cleanup_macos_windows_and_observers(ui) -> None:
     F.NSNotificationCenter.defaultCenter().removeObserver_(ui.actions)
     A.NSWorkspace.sharedWorkspace().notificationCenter().removeObserver_(ui.actions)
     A.NSDistributedNotificationCenter.defaultCenter().removeObserver_(ui.actions)
-    for window in (ui.details, ui.settings, ui.card, ui.history, ui.agent_island, getattr(ui, "_island_snap_bar", None), getattr(ui, "token_stats_window", None)):
+    if hasattr(ui, "_remove_island_mouse_monitors"):
+        ui._remove_island_mouse_monitors()
+    for window in (ui.details, ui.settings, ui.card, ui.history, ui.agent_island, getattr(ui, "token_stats_window", None)):
         if window:
             window.setDelegate_(None)
             window.orderOut_(None)
@@ -141,9 +143,6 @@ def cleanup_macos_windows_and_observers(ui) -> None:
     ):
         if obj is not None and hasattr(obj, "owner"):
             obj.owner = None
-    island_effect = getattr(ui, "island_effect", None)
-    if island_effect is not None and hasattr(island_effect, "_on_appearance_change"):
-        island_effect._on_appearance_change = None
     for mat in getattr(ui, "materials", ()) or ():
         if mat is not None and hasattr(mat, "_on_appearance_change"):
             mat._on_appearance_change = None

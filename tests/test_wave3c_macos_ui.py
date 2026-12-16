@@ -160,15 +160,29 @@ def test_agent_details_clock_preserves_waiting_for_subagents_and_renders_multipl
 
 
 def test_agent_island_secondary_snap_persists_coords_and_ctrl_click(fake_cocoa):  # noqa: F811
-    from token_plan_monitor.macos.agent_island_view import AgentIslandView, resolve_appkit_island_drop
-
-    px, py, wx, wy = resolve_appkit_island_drop(
-        1920 + 600, 1000, 260, 32, 260, 32,
-        (1920.0, 0.0, 1440.0, 1080.0), 1080.0,
-        engaged=True, centered_anchor=False, is_primary=False,
+    from token_plan_monitor.macos.agent_island_notch import (
+        extract_screen_metrics,
+        resolve_island_screen,
+        screen_display_key,
     )
-    assert px is not None and py is not None
-    assert (px, py) == (wx, wy)
+    from token_plan_monitor.macos.agent_island_view import AgentIslandView
+
+    primary = SimpleNamespace(
+        localizedName=lambda: "Primary",
+        deviceDescription=lambda: {"NSScreenNumber": 1},
+        frame=lambda: fake_cocoa.Rect(0.0, 0.0, 1440.0, 900.0),
+        visibleFrame=lambda: fake_cocoa.Rect(0.0, 0.0, 1440.0, 875.0),
+    )
+    secondary = SimpleNamespace(
+        localizedName=lambda: "Secondary",
+        deviceDescription=lambda: {"NSScreenNumber": 2},
+        frame=lambda: fake_cocoa.Rect(1920.0, 0.0, 1440.0, 1080.0),
+        visibleFrame=lambda: fake_cocoa.Rect(1920.0, 0.0, 1440.0, 1055.0),
+    )
+    m1 = extract_screen_metrics(primary)
+    m2 = extract_screen_metrics(secondary)
+    chosen = resolve_island_screen([m1, m2], screen_display_key(m2))
+    assert chosen == m2
 
     view = AgentIslandView.alloc().initWithFrame_(fake_cocoa.Rect(0, 0, 260, 32))
     right_clicks = []

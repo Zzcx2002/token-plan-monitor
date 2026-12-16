@@ -322,23 +322,23 @@ def test_agent_island_token_linkage_and_pipeline_subtitle(fake_cocoa, monkeypatc
     assert sig1 is not None
     assert not ui.island_compact_token.isHidden()
 
-    # Expand island and verify direct NSButton subviews on island_view
+    # Expand island and verify direct NSButton subviews on island_content_view
     ui.toggle_agent_island_expanded(True)
-    ui.island_view.setFrame_(F.NSMakeRect(0.0, 0.0, 344.0, 200.0))
-    layout_token_section(ui, 344.0, 200.0, expanded=True)
-    assert ui.island_token_header_btn in ui.island_view.subviews()
+    plan = ui._island_layout_plan
+    assert ui.island_token_header_btn in ui.island_content_view.subviews()
     assert ui.island_token_header_btn.identifier() == "island-open-tokens"
     visible_rows = [b for b in ui.island_token_row_btns if not b.isHidden()]
     assert len(visible_rows) == 2
-    assert all(isinstance(b, A.NSButton) and b in ui.island_view.subviews() for b in visible_rows)
+    assert all(isinstance(b, A.NSButton) and b in ui.island_content_view.subviews() for b in visible_rows)
     assert visible_rows[0].identifier().startswith("island-open-token-model:")
 
-    # hitTest_ routes clicks to direct NSButton subviews
+    # hitTest_ routes clicks to direct NSButton subviews inside active island silhouette
     btn_frame = ui.island_token_header_btn.frame()
     hit = ui.island_view.hitTest_(
         F.NSMakePoint(btn_frame.origin.x + 10.0, btn_frame.origin.y + 5.0)
     )
     assert hit is ui.island_token_header_btn
+    assert plan is not None and ui.island_view.hitTest_(F.NSMakePoint(2.0, 2.0)) is None
 
     # Signature changes when token data changes
     sig_before = token_signature(ui)

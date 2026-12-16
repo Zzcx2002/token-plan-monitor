@@ -707,9 +707,16 @@ def fake_cocoa(monkeypatch):
             self._props = {}
             self._sublayers = []
             self._anims = {}
-            self._hidden = False
+            self._path = None
+            self._shadow_path = None
+            self._shadow_opacity = 0.0
+            self._opacity = 1.0
         def setFrame_(self, f): self._frame = f
         def setPath_(self, p): self._path = p
+        def path(self): return getattr(self, "_path", None)
+        def setShadowPath_(self, p): self._shadow_path = p
+        def shadowPath(self): return getattr(self, "_shadow_path", None)
+        def presentationLayer(self): return self
         def setFillColor_(self, c): self._fill = c
         def setStrokeColor_(self, c): self._stroke = c
         def setBackgroundColor_(self, c): self._bg = c
@@ -723,7 +730,8 @@ def fake_cocoa(monkeypatch):
         def setLineCap_(self, c): self._lc = c
         def setLineJoin_(self, j): self._lj = j
         def setHidden_(self, h): self._hidden = bool(h)
-        def setOpacity_(self, o): self._opacity = o
+        def setOpacity_(self, o): self._opacity = float(o)
+        def opacity(self): return getattr(self, "_opacity", 1.0)
         def setTransform_(self, t): self._transform = t
         def addSublayer_(self, sub): self._sublayers.append(sub)
         def addAnimation_forKey_(self, anim, key): self._anims[key] = anim
@@ -742,7 +750,8 @@ def fake_cocoa(monkeypatch):
         def setStrokeEnd_(self, v): self._se = v
         def setType_(self, t): self._type = t
         def setLocations_(self, locs): self._locs = locs
-        def setShadowOpacity_(self, v): pass
+        def setShadowOpacity_(self, v): self._shadow_opacity = float(v)
+        def shadowOpacity(self): return getattr(self, "_shadow_opacity", 0.0)
         def setShadowRadius_(self, v): pass
         def setShadowOffset_(self, v): pass
         def setShadowColor_(self, v): pass
@@ -856,6 +865,8 @@ def fake_cocoa(monkeypatch):
         def setHidden_(self, h): self._hidden = bool(h)
         def alphaValue(self): return getattr(self, "_alpha", 1.0)
         def setAlphaValue_(self, a): self._alpha = float(a)
+        def setImageScaling_(self, s): pass
+        def setContentTintColor_(self, c): self._tint = c
         def setIdentifier_(self, i): self._identifier = i
         def identifier(self): return getattr(self, "_identifier", "")
         def setToolTip_(self, t): self._tooltip = t
@@ -1056,6 +1067,7 @@ def fake_cocoa(monkeypatch):
             return self
         def setAutoenablesItems_(self, v): pass
         def addItem_(self, item): self._items.append(item)
+        def insertItem_atIndex_(self, item, idx): self._items.insert(idx, item)
         def addItemWithTitle_action_keyEquivalent_(self, title, action, key):
             item = _MenuItem.alloc().initWithTitle_action_keyEquivalent_(title, action, key)
             self._items.append(item)
@@ -1083,6 +1095,18 @@ def fake_cocoa(monkeypatch):
         def isVisible(self): return self._visible
         def setFrame_display_(self, r, d): self._frame = r
         def setFrame_display_animate_(self, r, d, a): self._frame = r
+        def constrainFrameRect_toScreen_(self, r, s): return r
+        def isOnActiveSpace(self): return True
+        def setAppearance_(self, app): self._appearance = app
+        def appearance(self): return getattr(self, "_appearance", "dark")
+        def setIgnoresMouseEvents_(self, v): self._ignores_mouse = bool(v)
+        def ignoresMouseEvents(self): return getattr(self, "_ignores_mouse", False)
+        def setLevel_(self, lvl): self._level = lvl
+        def level(self): return getattr(self, "_level", 0)
+        def setHasShadow_(self, v): self._has_shadow = bool(v)
+        def hasShadow(self): return getattr(self, "_has_shadow", False)
+        def setCollectionBehavior_(self, b): self._collection_behavior = b
+        def collectionBehavior(self): return getattr(self, "_collection_behavior", 0)
         def setFrameSize_(self, s): self._frame = _Rect(self._frame.origin.x, self._frame.origin.y, s.width, s.height)
         def frame(self): return self._frame
         def contentView(self): return self._content
@@ -1207,7 +1231,12 @@ def fake_cocoa(monkeypatch):
         )
     )
     fake_a.NSScreen = types.SimpleNamespace(screens=lambda: [], mainScreen=lambda: None)
-    fake_a.NSEvent = types.SimpleNamespace(mouseLocation=lambda: _Pt())
+    fake_a.NSEvent = types.SimpleNamespace(
+        mouseLocation=lambda: _Pt(),
+        addGlobalMonitorForEventsMatchingMask_handler_=lambda mask, fn: object(),
+        addLocalMonitorForEventsMatchingMask_handler_=lambda mask, fn: object(),
+        removeMonitor_=lambda mon: None,
+    )
     fake_a.NSCursor = types.SimpleNamespace(
         resizeLeftRightCursor=lambda: None,
         resizeUpDownCursor=lambda: None,
@@ -1242,9 +1271,13 @@ def fake_cocoa(monkeypatch):
         ("NSWindowCollectionBehaviorIgnoresCycle", 4),
         ("NSWindowCollectionBehaviorFullScreenNone", 8),
         ("NSWindowCollectionBehaviorMoveToActiveSpace", 16),
+        ("NSWindowCollectionBehaviorFullScreenAuxiliary", 256),
         ("NSApplicationActivationPolicyAccessory", 1),
         ("NSVariableStatusItemLength", -1),
         ("NSEventMaskLeftMouseUp", 1), ("NSEventMaskRightMouseUp", 2),
+        ("NSEventMaskMouseMoved", 32),
+        ("NSEventMaskLeftMouseDown", 4), ("NSEventMaskRightMouseDown", 8),
+        ("NSEventTypeLeftMouseDown", 1), ("NSEventTypeRightMouseDown", 3),
         ("NSDeviceIndependentModifierFlagsMask", 0xFFFF),
         ("NSEventModifierFlagCommand", 1 << 20), ("NSEventModifierFlagControl", 1 << 18),
         ("NSLeftArrowFunctionKey", "left"), ("NSRightArrowFunctionKey", "right"),
@@ -1254,10 +1287,13 @@ def fake_cocoa(monkeypatch):
         ("NSVisualEffectMaterialPopover", 6), ("NSVisualEffectBlendingModeBehindWindow", 0),
         ("NSVisualEffectStateActive", 1), ("NSVisualEffectStateInactive", 2),
         ("NSFloatingWindowLevel", 3), ("NSNormalWindowLevel", 0),
+        ("NSMainMenuWindowLevel", 24), ("NSStatusWindowLevel", 25),
         ("NSApplicationDidChangeScreenParametersNotification", "screen"),
         ("NSWindowDidUpdateNotification", "focus"),
         ("NSWorkspaceDidWakeNotification", "wake"),
         ("NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification", "ax"),
+        ("NSWorkspaceActiveSpaceDidChangeNotification", "space"),
+        ("NSWorkspaceDidActivateApplicationNotification", "app_act"),
     ):
         setattr(fake_a, const_name, const_val)
 
@@ -1300,7 +1336,8 @@ def fake_cocoa(monkeypatch):
     )
     fake_f.NSRunLoopCommonModes = "common"
     fake_f.NSTimer = types.SimpleNamespace(
-        timerWithTimeInterval_target_selector_userInfo_repeats_=lambda *a: types.SimpleNamespace(invalidate=lambda: None)
+        timerWithTimeInterval_target_selector_userInfo_repeats_=lambda *a: types.SimpleNamespace(invalidate=lambda: None),
+        scheduledTimerWithTimeInterval_repeats_block_=lambda interval, rep, blk: types.SimpleNamespace(invalidate=lambda: None),
     )
 
     fake_q = _CocoaMod("Quartz")
@@ -1316,6 +1353,7 @@ def fake_cocoa(monkeypatch):
     fake_q.CGPathCreateMutable = lambda: []
     fake_q.CGPathMoveToPoint = lambda *a: None
     fake_q.CGPathAddLineToPoint = lambda *a: None
+    fake_q.CGPathAddCurveToPoint = lambda *a: None
     fake_q.CGPathAddQuadCurveToPoint = lambda *a: None
     fake_q.CGPathAddArc = lambda *a: None
     fake_q.CGPathCloseSubpath = lambda *a: None
@@ -2486,38 +2524,44 @@ def test_metered_account_popup_sentinel_and_history_currencies(fake_cocoa):
     assert metered_history_currencies(accts) == ("CNY", "USD")
 
 
-def test_island_appkit_snap_and_clamped_drop(fake_cocoa):
-    from token_plan_monitor.macos.agent_island_view import (
-        appkit_to_top_left_work_area,
-        evaluate_appkit_island_drag,
-        resolve_appkit_island_drop,
+def test_island_appkit_snap_and_clamped_drop(fake_cocoa, monkeypatch):
+    from token_plan_monitor.macos.agent_island_notch import (
+        compute_notch_layout,
+        extract_screen_metrics,
+        resolve_island_screen,
     )
 
-    vis = (0.0, 0.0, 1440.0, 875.0)
-    primary_top = 900.0
-    assert appkit_to_top_left_work_area(*vis, primary_top) == (0, 25, 1440, 900)
+    mbp = type("Scr", (), {
+        "localizedName": lambda self: "Built-in Retina Display",
+        "deviceDescription": lambda self: {"NSScreenNumber": 1},
+        "frame": lambda self: fake_cocoa.Rect(0.0, 0.0, 1470.0, 956.0),
+        "visibleFrame": lambda self: fake_cocoa.Rect(0.0, 58.0, 1470.0, 865.0),
+        "safeAreaInsets": lambda self: type("Edge", (), {"top": 32.0})(),
+        "auxiliaryTopLeftArea": lambda self: fake_cocoa.Rect(0.0, 924.0, 645.5, 32.0),
+        "auxiliaryTopRightArea": lambda self: fake_cocoa.Rect(824.5, 924.0, 645.5, 32.0),
+    })()
+    ext = type("Scr", (), {
+        "localizedName": lambda self: "External 4K",
+        "deviceDescription": lambda self: {"NSScreenNumber": 2},
+        "frame": lambda self: fake_cocoa.Rect(1470.0, 0.0, 2560.0, 1440.0),
+        "visibleFrame": lambda self: fake_cocoa.Rect(1470.0, 0.0, 2560.0, 1415.0),
+    })()
 
-    ev, dx, dy = evaluate_appkit_island_drag(
-        620.0, 830.0, 200.0, 32.0, 200.0, vis, primary_top, was_engaged=False,
-    )
-    assert ev.engaged is True
-    assert 600.0 <= dx <= 640.0
+    m1 = extract_screen_metrics(mbp)
+    m2 = extract_screen_metrics(ext)
+    assert m1.has_notch is True and abs(m1.notch_width - 179.0) < 0.1
+    assert m2.has_notch is False and m2.notch_width == 0.0
+    assert resolve_island_screen([m2, m1], None) == m1
+    assert resolve_island_screen([m2, m1], "2:External 4K") == m2
 
-    # Engaged drop snaps back to top-center (None, None)
-    px, py, wx, wy = resolve_appkit_island_drop(
-        620.0, 830.0, 200.0, 32.0, 200.0, 32.0, vis, primary_top,
-        engaged=True, centered_anchor=False,
+    plan = compute_notch_layout(
+        m1, "compact",
+        left_wing_need=100.0, right_wing_need=110.0,
+        compact_single_need=200.0, expanded_content_h=150.0,
     )
-    assert (px, py) == (None, None)
-    assert wx == ev.dock_x
-
-    # Offscreen unsnapped drop is clamped into visible work area
-    px2, py2, wx2, wy2 = resolve_appkit_island_drop(
-        -200.0, 1200.0, 200.0, 32.0, 200.0, 32.0, vis, primary_top,
-        engaged=False, centered_anchor=False,
-    )
-    assert wx2 >= 0
-    assert wy2 <= 875 - 32
+    assert abs((plan.canvas_frame[1] + plan.canvas_frame[3]) - 956.0) < 0.1
+    assert plan.left_wing_rect[0] + plan.left_wing_rect[2] <= plan.notch_dead_x0
+    assert plan.right_wing_rect[0] >= plan.notch_dead_x1
 
 
 def test_macos_island_pin_metered_test_invalidation_and_null_event(fake_cocoa, tmp_path, monkeypatch):

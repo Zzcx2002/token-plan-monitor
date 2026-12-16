@@ -1,14 +1,19 @@
-"""Floating Dynamic-Island-style Agent Activity Pill for macOS AppKit.
+"""True hardware-notch-integrated Dynamic Island controller for macOS AppKit.
 
-Non-activating borderless NSPanel anchored top-center below the menu bar:
-- Appears automatically when an agent is running, waiting for approval, or
-  recently completed (8s dwell), and collapses cleanly after exit.
-- Compact pill expands smoothly on hover (180ms delay) or click while keeping its
-  top-center anchor locked so the surface morphs in place.
-- Respects Reduce Motion and Reduce Transparency.
+- Anchors at ``NSStatusWindowLevel + 3`` directly onto the top screen bezel
+  (hardware notch on MacBooks, top bezel center on external displays).
+- Uses a fixed transparent overscan NSPanel with dynamic ``ignoresMouseEvents``
+  click-through outside the active island silhouette.
+- Renders a pitch-black ``#000000`` shell with concave top ears via 4
+  ``CAShapeLayer``s (zero ``drawRect_`` / zero ``NSBezierPath``) and morphs
+  interruptibly with ``CASpringAnimation(keyPath="path")``.
+- Retracts into the notch when idle and wakes on 180ms hover; hides cleanly
+  in native and borderless fullscreen spaces when enabled.
 """
 from __future__ import annotations
 
+import os
+import time
 from dataclasses import replace
 from datetime import UTC, datetime
 
@@ -27,40 +32,86 @@ from ..agent.presentation import plan_island_rows as _plan_island_rows
 from . import agent_island_tokens as IT
 from . import motion as M
 from . import theme as T
-from .agent_island_rows import AgentIslandRowsMixin
-from .agent_island_snap import (
-    ISLAND_COMPACT_HEIGHT,
-    ISLAND_COMPACT_MAX_WIDTH,
-    ISLAND_COMPACT_MIN_WIDTH,
-    ISLAND_EXPANDED_WIDTH,
-    ISLAND_TOP_OFFSET,
-    AgentIslandSnapMixin,
+from .agent_island_notch import (
+    CANVAS_MIN_HEIGHT,
+    CANVAS_PAD_X,
+    ISLAND_EXPANDED_MAX_WIDTH,
+    ISLAND_WINDOW_LEVEL_OFFSET,
+    NOTCH_WING_MAX_W,
+    NOTCH_WING_MIN_W,
+    NotchScreenMetrics,
+    build_dormant_shape_for_metrics,
+    compute_notch_layout,
+    extract_screen_metrics,
+    is_borderless_fullscreen_on_screen,
+    point_in_rect,
+    resolve_island_screen,
+    screen_display_key,
 )
-from .agent_island_view import AgentIslandPanel, AgentIslandView
+from .agent_island_rows import AgentIslandRowsMixin
+from .agent_island_view import AgentIslandPanel, AgentIslandPillButton, AgentIslandView
 from .agent_widgets import PhaseIndicatorView, SubagentBadgeView, measure_label_size
 from .controller_base import UiController
-from .layout import clamp_card
-from .widgets import SECONDARY, FlippedView, button, rect, text_label
-from .window_views import AppearanceEffectView
+from .widgets import SECONDARY, FlippedView, rect, text_label
 
 ISLAND_MAX_ROWS = 6
 ISLAND_LEAVE_GRACE_SEC = 0.26
+ISLAND_HOVER_WAKE_SEC = 0.18
+_FOOTER_HEIGHT = 34.0
+
+_WHITE_TEXT = A.NSColor.colorWithSRGBRed_green_blue_alpha_(1.0, 1.0, 1.0, 0.94)
 
 
-class AgentIslandController(UiController, AgentIslandRowsMixin, AgentIslandSnapMixin):
+def _int_flag(mod, name: str, default: int = 0) -> int:
+    val = getattr(mod, name, default)
+    return val if isinstance(val, int) else default
+
+
+def _fallback_screen_metrics() -> NotchScreenMetrics:
+    return NotchScreenMetrics(
+        screen_name="Display",
+        screen_id=0,
+        frame=(0.0, 0.0, 1440.0, 900.0),
+        visible_frame=(0.0, 0.0, 1440.0, 875.0),
+        has_notch=False,
+        notch_width=0.0,
+        notch_height=32.0,
+        notch_center_x=720.0,
+        menu_bar_height=25.0,
+        aux_left_width=720.0,
+        aux_right_width=720.0,
+    )
+
+
+class AgentIslandController(UiController, AgentIslandRowsMixin):
+    """Lifecycle, notch geometry, hover-wake, and state transitions for macOS Dynamic Island."""
+
     def create_agent_island(self):
+        self._ui._island_state = "hidden"
         self._ui._island_expanded = False
+        self._ui._island_pinned = False
+        self._ui._island_dormant_woken = False
         self._ui._island_hovered = False
+        self._ui._island_menu_open = False
         self._ui._island_hover_timer = None
-        self._ui._island_fade_token = 0
+        self._ui._island_leave_timer = None
+        self._ui._island_retract_timer = None
+        self._ui._island_retract_token = 0
         self._ui._island_rows_views = []
         self._ui._island_row_indicators = []
         self._ui._island_row_elapsed_labels = []
         self._ui._island_known_sub_keys = set()
         self._ui._last_island_subagent_count = 0
+        self._ui._island_layout_plan = None
+        self._ui._island_metrics_cache = None
+        self._ui._island_fs_cache = None
+        self._ui._island_global_monitor = None
+        self._ui._island_local_monitor = None
 
+        init_w = ISLAND_EXPANDED_MAX_WIDTH + 2.0 * CANVAS_PAD_X
+        init_h = CANVAS_MIN_HEIGHT
         self._ui.agent_island = AgentIslandPanel.alloc().initWithContentRect_styleMask_backing_defer_(
-            rect(0, 0, ISLAND_COMPACT_MIN_WIDTH, ISLAND_COMPACT_HEIGHT),
+            rect(0.0, 0.0, init_w, init_h),
             A.NSWindowStyleMaskBorderless | A.NSWindowStyleMaskNonactivatingPanel,
             A.NSBackingStoreBuffered,
             False,
@@ -68,47 +119,38 @@ class AgentIslandController(UiController, AgentIslandRowsMixin, AgentIslandSnapM
         self._ui.agent_island.setReleasedWhenClosed_(False)
         self._ui.agent_island.setOpaque_(False)
         self._ui.agent_island.setBackgroundColor_(A.NSColor.clearColor())
-        self._ui.agent_island.setHasShadow_(True)
+        self._ui.agent_island.setHasShadow_(False)
         self._ui.agent_island.setHidesOnDeactivate_(False)
-        self._ui.agent_island.setLevel_(A.NSFloatingWindowLevel)
-        self._ui.agent_island.setCollectionBehavior_(
-            A.NSWindowCollectionBehaviorMoveToActiveSpace
-            | A.NSWindowCollectionBehaviorFullScreenAuxiliary
-        )
+        self._ui.agent_island.setIgnoresMouseEvents_(True)
+        status_lvl = int(getattr(A, "NSStatusWindowLevel", 25))
+        self._ui.agent_island.setLevel_(status_lvl + ISLAND_WINDOW_LEVEL_OFFSET)
+        if hasattr(self._ui.agent_island, "setAppearance_") and hasattr(A, "NSAppearanceNameDarkAqua"):
+            dark = A.NSAppearance.appearanceNamed_(A.NSAppearanceNameDarkAqua)
+            if dark is not None:
+                self._ui.agent_island.setAppearance_(dark)
+        self._sync_island_collection_behavior()
 
-        self._ui.island_view = AgentIslandView.alloc().initWithFrame_(
-            rect(0, 0, ISLAND_COMPACT_MIN_WIDTH, ISLAND_COMPACT_HEIGHT)
-        )
+        self._ui.island_view = AgentIslandView.alloc().initWithFrame_(rect(0.0, 0.0, init_w, init_h))
         self._ui.island_view.owner = getattr(self, "_ui", self)
         self._ui.agent_island.setContentView_(self._ui.island_view)
+        self._ui.island_content_view = self._ui.island_view.content_view
 
-        self._ui.island_effect = AppearanceEffectView.alloc().initWithFrame_(self._ui.island_view.bounds())
-        self._ui.island_effect._on_appearance_change = self.apply_island_materials
-        self._ui.island_effect.setAutoresizingMask_(A.NSViewWidthSizable | A.NSViewHeightSizable)
-        self._ui.island_effect.setMaterial_(A.NSVisualEffectMaterialPopover)
-        self._ui.island_effect.setBlendingMode_(A.NSVisualEffectBlendingModeBehindWindow)
-        self._ui.island_effect.setWantsLayer_(True)
-        self._ui.island_effect.layer().setCornerRadius_(T.RADIUS_ISLAND)
-        self._ui.island_effect.layer().setCornerCurve_(T.CORNER_CURVE)
-        self._ui.island_effect.layer().setMasksToBounds_(True)
-        self._ui.island_effect.layer().setBorderWidth_(0.5)
-        self._ui.island_view.addSubview_(self._ui.island_effect)
-
+        cv = self._ui.island_content_view
         self._ui.island_indicator = PhaseIndicatorView.alloc().initWithFrame_(rect(10, 9, 14, 14))
-        self._ui.island_view.addSubview_(self._ui.island_indicator)
+        cv.addSubview_(self._ui.island_indicator)
 
         self._ui.island_headline = text_label(
-            self._ui.island_view, "", 29, 7, 130, size=12, bold=True,
+            cv, "", 29, 7, 130, size=12, bold=True, color=_WHITE_TEXT,
         )
         self._ui.island_headline.setMaximumNumberOfLines_(1)
         self._ui.island_headline.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
 
         self._ui.island_subagent_badge = SubagentBadgeView.alloc().initWithFrame_(rect(0, 7, 34, 18))
         self._ui.island_subagent_badge.setHidden_(True)
-        self._ui.island_view.addSubview_(self._ui.island_subagent_badge)
+        cv.addSubview_(self._ui.island_subagent_badge)
 
         self._ui.island_overflow = T.surface(
-            self._ui.island_view, 160, 7, 26, 18, fill="well-inset", corner="pill", behind=False,
+            cv, 160, 7, 26, 18, fill="slot", corner="pill", border="hairline", border_width=0.5, behind=False,
         )
         self._ui.island_overflow.setHidden_(True)
         self._ui.island_overflow_label = text_label(
@@ -116,53 +158,117 @@ class AgentIslandController(UiController, AgentIslandRowsMixin, AgentIslandSnapM
         )
 
         self._ui.island_elapsed = text_label(
-            self._ui.island_view, "", 190, 8, 44, size=11, color=SECONDARY, numeric=True,
+            cv, "", 190, 8, 44, size=11, color=SECONDARY, numeric=True,
         )
         self._ui.island_elapsed.setAlignment_(A.NSTextAlignmentRight)
 
-        self._ui.island_rows_container = FlippedView.alloc().initWithFrame_(rect(12, 34, ISLAND_EXPANDED_WIDTH - 24, 10))
-        self._ui.island_rows_container.setHidden_(True)
-        self._ui.island_view.addSubview_(self._ui.island_rows_container)
+        self._ui.island_pin_icon = A.NSImageView.alloc().initWithFrame_(rect(0, 0, 11, 11))
+        self._ui.island_pin_icon.setImageScaling_(A.NSImageScaleProportionallyDown)
+        pin_img = A.NSImage.imageWithSystemSymbolName_accessibilityDescription_("pin.fill", "已固定")
+        if pin_img is not None:
+            cfg = A.NSImageSymbolConfiguration.configurationWithPointSize_weight_(9.5, A.NSFontWeightSemibold)
+            self._ui.island_pin_icon.setImage_(pin_img.imageWithSymbolConfiguration_(cfg))
+        self._ui.island_pin_icon.setContentTintColor_(T.tone("info"))
+        self._ui.island_pin_icon.setHidden_(True)
+        self._ui.island_pin_icon.setAccessibilityElement_(False)
+        cv.addSubview_(self._ui.island_pin_icon)
 
-        self._ui.island_details_btn = button(
-            self._ui.island_view, "打开详情", 12, 0, 86, self._ui.actions, "island-open-details",
-            bezel="recessed", height=24,
-        )
-        self._ui.island_hide_btn = button(
-            self._ui.island_view, "隐藏胶囊", 0, 0, 76, self._ui.actions, "hide-agent-island",
-            bezel="recessed", height=24,
-        )
+        self._ui.island_rows_container = FlippedView.alloc().initWithFrame_(rect(12, 34, 320, 10))
+        self._ui.island_rows_container.setHidden_(True)
+        cv.addSubview_(self._ui.island_rows_container)
+
+        self._ui.island_details_btn = AgentIslandPillButton.alloc().initWithFrame_(rect(12, 0, 84, 22))
+        self._ui.island_details_btn.setTitle_("打开详情")
+        self._ui.island_details_btn.setTarget_(self._ui.actions)
+        self._ui.island_details_btn.setAction_("menuAction:")
+        self._ui.island_details_btn.setIdentifier_("island-open-details")
+
+        self._ui.island_hide_btn = AgentIslandPillButton.alloc().initWithFrame_(rect(0, 0, 84, 22))
+        self._ui.island_hide_btn.setTitle_("隐藏灵动岛")
+        self._ui.island_hide_btn.setTarget_(self._ui.actions)
+        self._ui.island_hide_btn.setAction_("menuAction:")
+        self._ui.island_hide_btn.setIdentifier_("hide-agent-island")
+
         for btn in (self._ui.island_details_btn, self._ui.island_hide_btn):
             btn.setFont_(T.sized_font(11, "medium"))
             btn.setHidden_(True)
-        IT.ensure_token_views(self._ui)
+            cv.addSubview_(btn)
 
+        IT.ensure_token_views(self._ui)
+        self._install_island_mouse_monitors()
         self.apply_island_materials()
         self.sync_agent_island_visibility(animate=False)
 
-    def apply_island_materials(self):
-        if not hasattr(self._ui, "island_effect") or self._ui.island_effect is None:
+    def _sync_island_collection_behavior(self) -> None:
+        panel = getattr(self._ui, "agent_island", None)
+        if panel is None or not hasattr(panel, "setCollectionBehavior_"):
             return
-        reduced = A.NSWorkspace.sharedWorkspace().accessibilityDisplayShouldReduceTransparency()
-        self._ui.island_effect.setState_(A.NSVisualEffectStateInactive if reduced else A.NSVisualEffectStateActive)
-        engaged = bool(getattr(self._ui, "_island_snap_engaged", False))
-        captured = []
+        prefs = getattr(self._ui, "agent_preferences", None)
+        hide_fs = bool(getattr(prefs, "island_hide_in_fullscreen", True))
+        beh = (
+            _int_flag(A, "NSWindowCollectionBehaviorCanJoinAllSpaces")
+            | _int_flag(A, "NSWindowCollectionBehaviorStationary")
+            | _int_flag(A, "NSWindowCollectionBehaviorIgnoresCycle")
+        )
+        if hide_fs:
+            beh |= _int_flag(A, "NSWindowCollectionBehaviorFullScreenNone")
+        else:
+            beh |= _int_flag(A, "NSWindowCollectionBehaviorFullScreenAuxiliary")
+        panel.setCollectionBehavior_(beh)
 
-        def _capture():
-            bg = T.ISLAND_SURFACE if reduced else T.CLEAR
-            border = T.tone("info") if engaged else T.ISLAND_BORDER
-            captured.append((bg.CGColor(), border.CGColor()))
+    def apply_island_materials(self):
+        panel = getattr(self._ui, "agent_island", None)
+        view = getattr(self._ui, "island_view", None)
+        if panel is None or view is None:
+            return
+        if hasattr(panel, "setAppearance_") and hasattr(A, "NSAppearanceNameDarkAqua"):
+            dark = A.NSAppearance.appearanceNamed_(A.NSAppearanceNameDarkAqua)
+            if dark is not None:
+                panel.setAppearance_(dark)
+        plan = getattr(self._ui, "_island_layout_plan", None)
+        if plan is not None and hasattr(view, "apply_notch_shape"):
+            ws = A.NSWorkspace.sharedWorkspace()
+            contrast = bool(
+                hasattr(ws, "accessibilityDisplayShouldIncreaseContrast")
+                and ws.accessibilityDisplayShouldIncreaseContrast()
+            )
+            view.apply_notch_shape(plan.shape, animate=False, contrast_boost=contrast)
 
-        self._ui.island_effect.effectiveAppearance().performAsCurrentDrawingAppearance_(_capture)
-        layer = self._ui.island_effect.layer()
-        Quartz.CATransaction.begin()
-        Quartz.CATransaction.setDisableActions_(True)
-        try:
-            layer.setBackgroundColor_(captured[0][0])
-            layer.setBorderColor_(captured[0][1])
-            layer.setBorderWidth_(1.5 if engaged else 0.5)
-        finally:
-            Quartz.CATransaction.commit()
+    def _all_screen_metrics(self) -> list[NotchScreenMetrics]:
+        screens = list(A.NSScreen.screens() or ())
+        return [extract_screen_metrics(s) for s in screens]
+
+    def _current_island_screen_metrics(self, *, refresh: bool = False) -> NotchScreenMetrics:
+        cached = getattr(self._ui, "_island_metrics_cache", None)
+        if not refresh and cached is not None:
+            return cached
+        all_metrics = self._all_screen_metrics()
+        prefs = getattr(self._ui, "agent_preferences", None)
+        preferred = getattr(prefs, "island_display", None) if prefs is not None else None
+        resolved = resolve_island_screen(all_metrics, preferred)
+        result = resolved if resolved is not None else _fallback_screen_metrics()
+        self._ui._island_metrics_cache = result
+        return result
+
+    def _island_screen_menu_entries(self) -> list[tuple[str, str, bool]]:
+        all_metrics = self._all_screen_metrics()
+        prefs = getattr(self._ui, "agent_preferences", None)
+        preferred = getattr(prefs, "island_display", None) if prefs is not None else None
+        entries: list[tuple[str, str, bool]] = []
+        for idx, m in enumerate(all_metrics):
+            key = screen_display_key(m)
+            tag = " (刘海)" if m.has_notch else (" (主屏)" if idx == 0 else "")
+            label = f"{m.screen_name}{tag}"
+            selected = bool(
+                preferred
+                and (
+                    preferred == key
+                    or preferred == m.screen_name
+                    or (":" in preferred and preferred.split(":", 1)[1] == m.screen_name)
+                )
+            )
+            entries.append((key, label, selected))
+        return entries
 
     def _island_sessions(self):
         prefs = getattr(self._ui, "agent_preferences", None)
@@ -173,40 +279,116 @@ class AgentIslandController(UiController, AgentIslandRowsMixin, AgentIslandSnapM
             include_idle=prefs.island_show_idle,
         )
 
+    def _is_island_fullscreen_blocked(self, metrics: NotchScreenMetrics | None = None, *, force: bool = False) -> bool:
+        prefs = getattr(self._ui, "agent_preferences", None)
+        if prefs is None or not getattr(prefs, "island_hide_in_fullscreen", True):
+            return False
+        panel = getattr(self._ui, "agent_island", None)
+        if panel is not None and panel.isVisible() and hasattr(panel, "isOnActiveSpace"):
+            try:
+                if not panel.isOnActiveSpace():
+                    return True
+            except Exception:
+                pass
+        now_mono = time.monotonic()
+        cached = getattr(self._ui, "_island_fs_cache", None)
+        if not force and cached is not None and (now_mono - cached[0]) < 0.4:
+            return bool(cached[1])
+        if not hasattr(Quartz, "CGWindowListCopyWindowInfo"):
+            return False
+        try:
+            opt = getattr(Quartz, "kCGWindowListOptionOnScreenOnly", 1)
+            null_id = getattr(Quartz, "kCGNullWindowID", 0)
+            cg_wins = Quartz.CGWindowListCopyWindowInfo(opt, null_id) or ()
+        except Exception:
+            return False
+        target = metrics or self._current_island_screen_metrics()
+        screens = list(A.NSScreen.screens() or ())
+        if screens:
+            pf = screens[0].frame()
+            primary_top = float(pf.origin.y + pf.size.height)
+        else:
+            primary_top = target.frame[1] + target.frame[3]
+        blocked = is_borderless_fullscreen_on_screen(
+            target, cg_wins, own_pid=os.getpid(), primary_top=primary_top,
+        )
+        self._ui._island_fs_cache = (now_mono, blocked)
+        return blocked
+
+    def _desired_island_state(self, sessions, *, force_fs: bool = False) -> str:
+        prefs = getattr(self._ui, "agent_preferences", None)
+        if prefs is None or not prefs.enabled or not prefs.show_floating_island:
+            return "hidden"
+        if self._is_island_fullscreen_blocked(force=force_fs):
+            return "hidden"
+        if sessions:
+            return "expanded" if getattr(self._ui, "_island_expanded", False) else "compact"
+        if getattr(self._ui, "_island_dormant_woken", False) and getattr(self._ui, "_island_expanded", False):
+            return "expanded"
+        return "dormant"
+
     def _compute_island_geometry(self, sessions, *, summary=None, now=None):
         snap = getattr(self._ui, "agent_snapshot", None)
         include_idle = self._ui.agent_preferences.island_show_idle
-        if not self._ui._island_expanded:
-            info = island_headline_info(snap, include_idle=include_idle, now=now)
+        metrics = self._current_island_screen_metrics()
+        state = self._desired_island_state(sessions)
+        has_sessions = bool(sessions)
+
+        info = island_headline_info(snap, include_idle=include_idle, now=now)
+        if has_sessions:
             self._ui.island_headline.setStringValue_(info.headline or "Agent 运行中")
             head_cell_w = self._ui.island_headline.cell().cellSizeForBounds_(rect(0, 0, 10000, 10000)).width
-            head_w = min(220.0, max(64.0, self._ui.island_headline.intrinsicContentSize().width, head_cell_w) + 4.0)
-            right_consumed = 0.0
-            if info.elapsed:
-                right_consumed += 48.0
-            if info.overflow > 0:
-                self._ui.island_overflow_label.setStringValue_(f"+{info.overflow}")
-                over_cell_w = self._ui.island_overflow_label.cell().cellSizeForBounds_(rect(0, 0, 10000, 10000)).width
-                over_w = max(self._ui.island_overflow_label.intrinsicContentSize().width, over_cell_w) + 4.0
-                ow = max(26.0, over_w + 10.0)
-                right_consumed += ow + 6.0
-            if info.subagent_count > 0:
-                bw = self._ui.island_subagent_badge.set_count(info.subagent_count, animate=False)
-                right_consumed += bw + 6.0
+            head_w = max(44.0, self._ui.island_headline.intrinsicContentSize().width, head_cell_w) + 4.0
+        else:
+            head_w = 72.0
+
+        right_consumed = 0.0
+        if has_sessions and info.elapsed:
+            right_consumed += 44.0
+        if has_sessions and info.overflow > 0:
+            self._ui.island_overflow_label.setStringValue_(f"+{info.overflow}")
+            over_cell_w = self._ui.island_overflow_label.cell().cellSizeForBounds_(rect(0, 0, 10000, 10000)).width
+            over_w = max(self._ui.island_overflow_label.intrinsicContentSize().width, over_cell_w) + 4.0
+            right_consumed += max(26.0, over_w + 10.0) + 5.0
+        if has_sessions and info.subagent_count > 0:
+            bw = self._ui.island_subagent_badge.set_count(info.subagent_count, animate=False)
+            right_consumed += bw + 5.0
+        if has_sessions:
             right_consumed += IT.compact_token_extra_width(self._ui, summary=summary)
-            width = 30.0 + head_w + right_consumed + 12.0
-            width = max(ISLAND_COMPACT_MIN_WIDTH, min(ISLAND_COMPACT_MAX_WIDTH, width))
-            self._ui._last_compact_width = width
-            return width, ISLAND_COMPACT_HEIGHT
-        groups = group_agent_sessions(snap, include_idle=include_idle)
-        rows, omitted = _plan_island_rows(groups)
-        rows_h = sum(32.0 if r[0] in ("parent", "orphan") else 26.0 for r in rows)
-        if not rows_h:
+
+        left_wing_need = 10.0 + 14.0 + 5.0 + min(116.0, head_w) + 6.0
+        right_wing_need = 10.0 + right_consumed + 6.0
+        compact_single_need = 10.0 + 14.0 + 6.0 + min(190.0, head_w) + right_consumed + 12.0
+
+        if has_sessions:
+            groups = group_agent_sessions(snap, include_idle=include_idle)
+            rows, omitted = _plan_island_rows(groups)
+            rows_h = sum(32.0 if r[0] in ("parent", "orphan") else 26.0 for r in rows)
+            if not rows_h:
+                rows_h = 32.0
+            extra_h = 18.0 if omitted > 0 else 0.0
+            header_band = 24.0 if metrics.has_notch else 26.0
+        else:
             rows_h = 32.0
-        extra_h = 18.0 if omitted > 0 else 0.0
-        height = 38.0 + rows_h + extra_h + IT.expanded_token_height(self._ui, summary=summary) + 32.0
-        expanded_w = max(ISLAND_EXPANDED_WIDTH, getattr(self._ui, "_last_compact_width", 0.0) + 24.0)
-        return expanded_w, height
+            extra_h = 0.0
+            header_band = 24.0 if metrics.has_notch else 26.0
+
+        token_h = IT.expanded_token_height(self._ui, summary=summary)
+        expanded_content_h = header_band + 4.0 + rows_h + extra_h + token_h + _FOOTER_HEIGHT
+
+        cur_frame = self._ui.agent_island.frame() if self._ui.agent_island is not None else rect(0, 0, 0, 0)
+        plan = compute_notch_layout(
+            metrics,
+            state,
+            left_wing_need=left_wing_need,
+            right_wing_need=right_wing_need,
+            compact_single_need=compact_single_need,
+            expanded_content_h=expanded_content_h,
+            canvas_min_w=float(cur_frame.size.width),
+            canvas_min_h=max(CANVAS_MIN_HEIGHT, float(cur_frame.size.height)),
+        )
+        self._ui._island_layout_plan = plan
+        return plan.body_width, plan.body_height
 
     def _clear_island_rows(self):
         for ind in getattr(self._ui, "_island_row_indicators", ()):
@@ -222,52 +404,192 @@ class AgentIslandController(UiController, AgentIslandRowsMixin, AgentIslandSnapM
             self._ui._island_rows_views.clear()
         IT.clear_token_views(self._ui)
 
-    def _layout_island_header(self, width: float, info, *, visible: bool, summary=None):
-        self._ui.island_indicator.set_phase(
-            info.phase, visible=visible, animate=True, is_subagent=info.lead_is_subagent,
+    def _fallback_plan(self, width: float, height: float):
+        metrics = self._current_island_screen_metrics()
+        expanded = bool(getattr(self._ui, "_island_expanded", False))
+        return compute_notch_layout(
+            metrics,
+            "expanded" if expanded else "compact",
+            left_wing_need=max(NOTCH_WING_MIN_W, min(NOTCH_WING_MAX_W, (width - metrics.notch_width) * 0.5)),
+            right_wing_need=max(NOTCH_WING_MIN_W, min(NOTCH_WING_MAX_W, (width - metrics.notch_width) * 0.5)),
+            compact_single_need=width,
+            expanded_content_h=max(80.0, height - (metrics.notch_height + 6.0 if metrics.has_notch else 10.0)),
         )
-        self._ui.island_headline.setStringValue_(info.headline)
 
-        right_edge = width - 12.0
-        if info.elapsed:
-            self._ui.island_elapsed.setStringValue_(info.elapsed)
-            self._ui.island_elapsed.setHidden_(False)
-            self._ui.island_elapsed.setFrame_(rect(right_edge - 42.0, 8.0, 42.0, 16.0))
-            right_edge -= 48.0
-        else:
-            self._ui.island_elapsed.setHidden_(True)
+    def _layout_island_header(self, width: float, info, *, visible: bool, summary=None, has_sessions: bool = True):
+        plan = getattr(self._ui, "_island_layout_plan", None) or self._fallback_plan(width, 32.0)
+        expanded = bool(getattr(self._ui, "_island_expanded", False))
+        pinned = bool(getattr(self._ui, "_island_pinned", False))
+        pin_icon = getattr(self._ui, "island_pin_icon", None)
 
-        if info.overflow > 0 and not self._ui._island_expanded:
-            self._ui.island_overflow_label.setStringValue_(f"+{info.overflow}")
-            over_w, _ = measure_label_size(self._ui.island_overflow_label, pad_x=4.0)
-            ow = max(26.0, over_w + 10.0)
-            self._ui.island_overflow.setFrame_(rect(right_edge - ow, 7.0, ow, 18.0))
-            self._ui.island_overflow_label.setAlignment_(A.NSTextAlignmentCenter)
-            self._ui.island_overflow_label.setFrame_(rect(5.0, 1.5, over_w, 15.0))
-            self._ui.island_overflow.setHidden_(False)
-            right_edge -= ow + 6.0
-        else:
-            self._ui.island_overflow.setHidden_(True)
+        if not expanded and plan.has_notch:
+            lx0, _ly, lw, lh = plan.left_wing_rect
+            rx0, _ry, rw, rh = plan.right_wing_rect
+            mid_y = lh * 0.5
 
-        if info.subagent_count > 0 and not self._ui._island_expanded:
-            live_anim = bool(visible and getattr(self._ui, "_live_ui", False))
-            prev_sub_count = getattr(self._ui, "_last_island_subagent_count", 0)
-            bw = self._ui.island_subagent_badge.set_count(info.subagent_count, animate=False)
-            self._ui.island_subagent_badge.setFrame_(rect(right_edge - bw, 7.0, bw, 18.0))
-            self._ui.island_subagent_badge.setHidden_(False)
-            if live_anim and prev_sub_count > 0 and info.subagent_count != prev_sub_count:
-                M.animate_badge_bump(self._ui.island_subagent_badge.layer())
-            self._ui._last_island_subagent_count = info.subagent_count
-            right_edge -= bw + 6.0
-        else:
-            self._ui.island_subagent_badge.setHidden_(True)
-            if not self._ui._island_expanded:
+            self._ui.island_indicator.set_phase(
+                info.phase, visible=visible, animate=True, is_subagent=info.lead_is_subagent,
+            )
+            self._ui.island_indicator.setFrame_(rect(lx0 + 10.0, mid_y - 7.0, 14.0, 14.0))
+
+            head_x = lx0 + 28.0
+            head_max_x = min(lx0 + lw - 4.0, plan.notch_dead_x0)
+            self._ui.island_headline.setStringValue_(info.headline or "Agent 运行中")
+            self._ui.island_headline.setFrame_(rect(head_x, mid_y - 8.5, max(12.0, head_max_x - head_x), 17.0))
+
+            min_rx = max(rx0 + 4.0, plan.notch_dead_x1)
+            right_edge = rx0 + rw - 10.0
+
+            if info.elapsed and right_edge - 42.0 >= min_rx:
+                self._ui.island_elapsed.setStringValue_(info.elapsed)
+                self._ui.island_elapsed.setHidden_(False)
+                self._ui.island_elapsed.setFrame_(rect(right_edge - 42.0, mid_y - 8.0, 42.0, 16.0))
+                right_edge -= 46.0
+            else:
+                self._ui.island_elapsed.setHidden_(True)
+
+            if info.subagent_count > 0:
+                live_anim = bool(visible and getattr(self._ui, "_live_ui", False))
+                prev_sub_count = getattr(self._ui, "_last_island_subagent_count", 0)
+                bw = self._ui.island_subagent_badge.set_count(info.subagent_count, animate=False)
+                if right_edge - bw >= min_rx:
+                    self._ui.island_subagent_badge.setFrame_(rect(right_edge - bw, mid_y - 9.0, bw, 18.0))
+                    self._ui.island_subagent_badge.setHidden_(False)
+                    if live_anim and prev_sub_count > 0 and info.subagent_count != prev_sub_count:
+                        M.animate_badge_bump(self._ui.island_subagent_badge.layer())
+                    self._ui._last_island_subagent_count = info.subagent_count
+                    right_edge -= bw + 5.0
+                else:
+                    self._ui.island_subagent_badge.setHidden_(True)
+            else:
+                self._ui.island_subagent_badge.setHidden_(True)
                 self._ui._last_island_subagent_count = 0
 
-        if not self._ui._island_expanded:
-            right_edge = IT.layout_compact_token(self._ui, right_edge, summary=summary)
-        head_x = 30.0
-        self._ui.island_headline.setFrame_(rect(head_x, 7.5, max(20.0, right_edge - head_x), 17.0))
+            if info.overflow > 0:
+                self._ui.island_overflow_label.setStringValue_(f"+{info.overflow}")
+                over_w, _ = measure_label_size(self._ui.island_overflow_label, pad_x=4.0)
+                ow = max(26.0, over_w + 10.0)
+                if right_edge - ow >= min_rx:
+                    self._ui.island_overflow.setFrame_(rect(right_edge - ow, mid_y - 9.0, ow, 18.0))
+                    self._ui.island_overflow_label.setAlignment_(A.NSTextAlignmentCenter)
+                    self._ui.island_overflow_label.setFrame_(rect(5.0, 1.5, over_w, 15.0))
+                    self._ui.island_overflow.setHidden_(False)
+                    right_edge -= ow + 5.0
+                else:
+                    self._ui.island_overflow.setHidden_(True)
+            else:
+                self._ui.island_overflow.setHidden_(True)
+
+            IT.layout_compact_token(
+                self._ui, right_edge, min_x=min_rx, top_y=mid_y - 7.5, summary=summary,
+            )
+            if pin_icon is not None:
+                pin_icon.setHidden_(True)
+            return
+
+        if not expanded:
+            bx = plan.body_x
+            bw_total = plan.body_width
+            mid_y = plan.body_height * 0.5
+            self._ui.island_indicator.set_phase(
+                info.phase, visible=visible, animate=True, is_subagent=info.lead_is_subagent,
+            )
+            self._ui.island_indicator.setFrame_(rect(bx + 10.0, mid_y - 7.0, 14.0, 14.0))
+            self._ui.island_headline.setStringValue_(info.headline or "Agent 运行中")
+
+            right_edge = bx + bw_total - 12.0
+            if info.elapsed:
+                self._ui.island_elapsed.setStringValue_(info.elapsed)
+                self._ui.island_elapsed.setHidden_(False)
+                self._ui.island_elapsed.setFrame_(rect(right_edge - 42.0, mid_y - 8.0, 42.0, 16.0))
+                right_edge -= 46.0
+            else:
+                self._ui.island_elapsed.setHidden_(True)
+
+            if info.overflow > 0:
+                self._ui.island_overflow_label.setStringValue_(f"+{info.overflow}")
+                over_w, _ = measure_label_size(self._ui.island_overflow_label, pad_x=4.0)
+                ow = max(26.0, over_w + 10.0)
+                self._ui.island_overflow.setFrame_(rect(right_edge - ow, mid_y - 9.0, ow, 18.0))
+                self._ui.island_overflow_label.setAlignment_(A.NSTextAlignmentCenter)
+                self._ui.island_overflow_label.setFrame_(rect(5.0, 1.5, over_w, 15.0))
+                self._ui.island_overflow.setHidden_(False)
+                right_edge -= ow + 5.0
+            else:
+                self._ui.island_overflow.setHidden_(True)
+
+            if info.subagent_count > 0:
+                live_anim = bool(visible and getattr(self._ui, "_live_ui", False))
+                prev_sub_count = getattr(self._ui, "_last_island_subagent_count", 0)
+                bw = self._ui.island_subagent_badge.set_count(info.subagent_count, animate=False)
+                self._ui.island_subagent_badge.setFrame_(rect(right_edge - bw, mid_y - 9.0, bw, 18.0))
+                self._ui.island_subagent_badge.setHidden_(False)
+                if live_anim and prev_sub_count > 0 and info.subagent_count != prev_sub_count:
+                    M.animate_badge_bump(self._ui.island_subagent_badge.layer())
+                self._ui._last_island_subagent_count = info.subagent_count
+                right_edge -= bw + 5.0
+            else:
+                self._ui.island_subagent_badge.setHidden_(True)
+                self._ui._last_island_subagent_count = 0
+
+            right_edge = IT.layout_compact_token(
+                self._ui, right_edge, min_x=bx + 42.0, top_y=mid_y - 7.5, summary=summary,
+            )
+            head_x = bx + 30.0
+            self._ui.island_headline.setFrame_(rect(head_x, mid_y - 8.5, max(20.0, right_edge - head_x), 17.0))
+            if pin_icon is not None:
+                pin_icon.setHidden_(True)
+            return
+
+        # Expanded header layout
+        bx = plan.body_x
+        bw_total = plan.body_width
+        self._ui.island_overflow.setHidden_(True)
+        self._ui.island_subagent_badge.setHidden_(True)
+        phase = info.phase if has_sessions else "idle"
+        self._ui.island_indicator.set_phase(
+            phase, visible=visible, animate=has_sessions, is_subagent=info.lead_is_subagent if has_sessions else False,
+        )
+        headline_txt = (info.headline or "Agent 运行中") if has_sessions else "灵动岛 · 待机"
+        self._ui.island_headline.setStringValue_(headline_txt)
+
+        if plan.has_notch:
+            notch_mid_y = max(14.0, (plan.content_top_y - 6.0) * 0.5)
+            self._ui.island_indicator.setFrame_(rect(bx + 14.0, notch_mid_y - 7.0, 14.0, 14.0))
+            right_edge = bx + bw_total - 14.0
+            if has_sessions and info.elapsed:
+                self._ui.island_elapsed.setStringValue_(info.elapsed)
+                self._ui.island_elapsed.setHidden_(False)
+                self._ui.island_elapsed.setFrame_(rect(right_edge - 42.0, notch_mid_y - 8.0, 42.0, 16.0))
+                right_edge -= 46.0
+            else:
+                self._ui.island_elapsed.setHidden_(True)
+            if pin_icon is not None:
+                if pinned:
+                    pin_icon.setFrame_(rect(right_edge - 12.0, notch_mid_y - 5.5, 11.0, 11.0))
+                    pin_icon.setHidden_(False)
+                else:
+                    pin_icon.setHidden_(True)
+            self._ui.island_headline.setFrame_(rect(bx + 14.0, plan.content_top_y, max(40.0, bw_total - 28.0), 18.0))
+        else:
+            hy = plan.content_top_y
+            self._ui.island_indicator.setFrame_(rect(bx + 14.0, hy + 2.0, 14.0, 14.0))
+            right_edge = bx + bw_total - 14.0
+            if has_sessions and info.elapsed:
+                self._ui.island_elapsed.setStringValue_(info.elapsed)
+                self._ui.island_elapsed.setHidden_(False)
+                self._ui.island_elapsed.setFrame_(rect(right_edge - 42.0, hy + 1.0, 42.0, 16.0))
+                right_edge -= 46.0
+            else:
+                self._ui.island_elapsed.setHidden_(True)
+            if pin_icon is not None:
+                if pinned:
+                    pin_icon.setFrame_(rect(right_edge - 12.0, hy + 3.5, 11.0, 11.0))
+                    pin_icon.setHidden_(False)
+                    right_edge -= 16.0
+                else:
+                    pin_icon.setHidden_(True)
+            self._ui.island_headline.setFrame_(rect(bx + 34.0, hy + 0.5, max(24.0, right_edge - (bx + 34.0)), 18.0))
 
     def _layout_island_contents(self, width: float, height: float, sessions, *, visible: bool | None = None, summary=None, now=None):
         snap = getattr(self._ui, "agent_snapshot", None)
@@ -275,8 +597,9 @@ class AgentIslandController(UiController, AgentIslandRowsMixin, AgentIslandSnapM
         info = island_headline_info(snap, include_idle=include_idle, now=now)
         if visible is None:
             visible = self._ui.agent_island is not None and self._ui.agent_island.isVisible()
+        has_sessions = bool(sessions)
 
-        self._layout_island_header(width, info, visible=visible, summary=summary)
+        self._layout_island_header(width, info, visible=visible, summary=summary, has_sessions=has_sessions)
         self._clear_island_rows()
 
         if not self._ui._island_expanded:
@@ -286,114 +609,125 @@ class AgentIslandController(UiController, AgentIslandRowsMixin, AgentIslandSnapM
             self._ui._island_known_sub_keys = {s.session_key for s in sessions if s.is_subagent}
             return
 
-        groups = group_agent_sessions(snap, include_idle=include_idle)
-        rows, omitted = _plan_island_rows(groups)
-        rows_y = 36.0
-        row_w = width - 24.0
-        total_rows_h = sum(32.0 if r[0] in ("parent", "orphan") else 26.0 for r in rows) + (18.0 if omitted > 0 else 0.0)
-        self._ui.island_rows_container.setFrame_(rect(12.0, rows_y, row_w, max(28.0, total_rows_h)))
-        self._ui.island_rows_container.setHidden_(False)
+        plan = getattr(self._ui, "_island_layout_plan", None) or self._fallback_plan(width, height)
+        bx = plan.body_x
+        bw = plan.body_width
+        bh = plan.body_height
+        rows_y = plan.content_top_y + (24.0 if plan.has_notch else 26.0)
+        row_w = max(80.0, bw - 24.0)
 
-        known_subs = getattr(self._ui, "_island_known_sub_keys", set())
-        new_sub_anim_idx = 0
-        next_known_subs: set[str] = set()
-        live_ui = bool(visible and getattr(self._ui, "_live_ui", False))
+        if has_sessions:
+            groups = group_agent_sessions(snap, include_idle=include_idle)
+            rows, omitted = _plan_island_rows(groups)
+            total_rows_h = sum(32.0 if r[0] in ("parent", "orphan") else 26.0 for r in rows) + (18.0 if omitted > 0 else 0.0)
+            self._ui.island_rows_container.setFrame_(rect(bx + 12.0, rows_y, row_w, max(28.0, total_rows_h)))
+            self._ui.island_rows_container.setHidden_(False)
 
-        ry = 0.0
-        for kind, grp, session, has_more_siblings in rows:
-            if kind == "parent":
-                ry = self._render_island_parent_row(ry, row_w, grp, session, visible=visible)
-            elif kind == "sub":
-                next_known_subs.add(session.session_key)
-                delay: float | None = None
-                if live_ui and session.session_key not in known_subs and new_sub_anim_idx < 4:
-                    delay = new_sub_anim_idx * 0.035
-                    new_sub_anim_idx += 1
-                ry = self._render_island_subagent_row(
-                    ry, row_w, session,
-                    has_more_siblings=has_more_siblings,
-                    visible=visible,
-                    animate_delay=delay,
+            known_subs = getattr(self._ui, "_island_known_sub_keys", set())
+            new_sub_anim_idx = 0
+            next_known_subs: set[str] = set()
+            live_ui = bool(visible and getattr(self._ui, "_live_ui", False))
+
+            ry = 0.0
+            for kind, grp, session, has_more_siblings in rows:
+                if kind == "parent":
+                    ry = self._render_island_parent_row(ry, row_w, grp, session, visible=visible)
+                elif kind == "sub":
+                    next_known_subs.add(session.session_key)
+                    delay: float | None = None
+                    if live_ui and session.session_key not in known_subs and new_sub_anim_idx < 4:
+                        delay = new_sub_anim_idx * 0.035
+                        new_sub_anim_idx += 1
+                    ry = self._render_island_subagent_row(
+                        ry, row_w, session,
+                        has_more_siblings=has_more_siblings,
+                        visible=visible,
+                        animate_delay=delay,
+                    )
+                else:
+                    next_known_subs.add(session.session_key)
+                    ry = self._render_island_orphan_row(ry, row_w, grp, session, visible=visible)
+
+            self._ui._island_known_sub_keys = next_known_subs
+
+            if omitted > 0:
+                more_lbl = text_label(
+                    self._ui.island_rows_container, f"另有 {omitted} 个会话未展开",
+                    2.0, ry + 1.0, row_w - 4.0, size=10.0, color=SECONDARY,
                 )
-            else:
-                next_known_subs.add(session.session_key)
-                ry = self._render_island_orphan_row(ry, row_w, grp, session, visible=visible)
+                self._ui._island_rows_views.append(more_lbl)
+        else:
+            self._ui.island_rows_container.setFrame_(rect(bx + 12.0, rows_y, row_w, 32.0))
+            self._ui.island_rows_container.setHidden_(False)
+            self._render_island_idle_row(0.0, row_w)
+            self._ui._island_known_sub_keys = set()
 
-        self._ui._island_known_sub_keys = next_known_subs
-
-        if omitted > 0:
-            more_lbl = text_label(
-                self._ui.island_rows_container, f"另有 {omitted} 个会话未展开",
-                2.0, ry + 1.0, row_w - 4.0, size=10.0, color=SECONDARY,
-            )
-            self._ui._island_rows_views.append(more_lbl)
-
-        btn_y = height - 28.0
-        self._ui.island_details_btn.setFrame_(rect(12.0, btn_y, 82.0, 22.0))
-        self._ui.island_hide_btn.setFrame_(rect(width - 88.0, btn_y, 76.0, 22.0))
+        btn_y = bh - 30.0
+        self._ui.island_details_btn.setFrame_(rect(bx + 12.0, btn_y, 84.0, 22.0))
+        self._ui.island_hide_btn.setFrame_(rect(bx + bw - 12.0 - 84.0, btn_y, 84.0, 22.0))
         self._ui.island_details_btn.setHidden_(False)
         self._ui.island_hide_btn.setHidden_(False)
-        IT.layout_token_section(self._ui, width, height, expanded=True, summary=summary)
+        IT.layout_token_section(
+            self._ui, bw, bh, expanded=True, summary=summary,
+            origin_x=bx, footer_height=_FOOTER_HEIGHT,
+        )
 
-    def _animate_island_frame(self, target, *, animate: bool):
-        if (animate and self._ui.agent_island.isVisible()
-                and getattr(self._ui, "_live_ui", False) and not M.prefers_reduced_motion()):
-            def _group(ctx):
-                ctx.setDuration_(M.DUR_MOVE)
-                ctx.setAllowsImplicitAnimation_(True)
-                self._ui.agent_island.animator().setFrame_display_(target, True)
-
-            A.NSAnimationContext.runAnimationGroup_completionHandler_(_group, None)
-        else:
-            self._ui.agent_island.setFrame_display_(target, True)
+    def _sync_overscan_panel_frame(self, canvas_frame: tuple[float, float, float, float]) -> None:
+        panel = getattr(self._ui, "agent_island", None)
+        if panel is None:
+            return
+        tx, ty, tw, th = canvas_frame
+        cur = panel.frame()
+        if (
+            abs(cur.origin.x - tx) > 0.5
+            or abs(cur.origin.y - ty) > 0.5
+            or abs(cur.size.width - tw) > 0.5
+            or abs(cur.size.height - th) > 0.5
+        ):
+            panel.setFrame_display_(rect(tx, ty, tw, th), True)
 
     def _position_agent_island(self, width: float, height: float, *, animate: bool = False, redock: bool = False):
-        if self._ui.agent_island is None:
+        _ = redock
+        if getattr(self._ui, "agent_island", None) is None:
             return
-        screens = [
-            (s.visibleFrame().origin.x, s.visibleFrame().origin.y,
-             s.visibleFrame().size.width, s.visibleFrame().size.height)
-            for s in A.NSScreen.screens()
-        ]
-        if not screens:
-            return
-        primary_vis = F.NSMakeRect(*screens[0])
-        prefs = self._ui.agent_preferences
-
-        current = self._ui.agent_island.frame()
-        if not redock and current.size.width > 0 and self._ui.agent_island.isVisible():
-            center_x = current.origin.x + current.size.width / 2.0
-            top_y = current.origin.y + current.size.height
-            raw_x = round(center_x - width / 2.0)
-            raw_y = round(top_y - height)
-        elif not redock and prefs.island_x is not None and prefs.island_y is not None:
-            raw_x = prefs.island_x
-            raw_y = prefs.island_y
-        else:
-            raw_x = round(primary_vis.origin.x + (primary_vis.size.width - width) / 2.0)
-            raw_y = round(primary_vis.origin.y + primary_vis.size.height - height - ISLAND_TOP_OFFSET)
-
-        x, y = clamp_card(raw_x, raw_y, round(width), round(height), screens)
-        target = rect(x, y, width, height)
-        changed = (
-            abs(current.origin.x - x) > 0.5
-            or abs(current.origin.y - y) > 0.5
-            or abs(current.size.width - width) > 0.5
-            or abs(current.size.height - height) > 0.5
-        )
-        if not changed:
-            return
-        self._animate_island_frame(target, animate=animate)
+        plan = getattr(self._ui, "_island_layout_plan", None) or self._fallback_plan(width, height)
+        self._sync_overscan_panel_frame(plan.canvas_frame)
+        view = getattr(self._ui, "island_view", None)
+        if view is not None and hasattr(view, "apply_notch_shape"):
+            spring = M.ISLAND_SPRING_EXPAND if plan.state == "expanded" else M.ISLAND_SPRING_BLOOM
+            ws = A.NSWorkspace.sharedWorkspace()
+            contrast = bool(
+                hasattr(ws, "accessibilityDisplayShouldIncreaseContrast")
+                and ws.accessibilityDisplayShouldIncreaseContrast()
+            )
+            do_anim = bool(
+                animate
+                and self._ui.agent_island.isVisible()
+                and getattr(self._ui, "_live_ui", False)
+                and not M.prefers_reduced_motion()
+            )
+            view.apply_notch_shape(plan.shape, animate=do_anim, spring=spring, contrast_boost=contrast)
 
     def render_agent_island(self, *, animate: bool = True, redock: bool = False, reposition: bool = False):
         if not hasattr(self._ui, "agent_island") or self._ui.agent_island is None:
             return
+        if redock:
+            self._ui._island_layout_plan = None
+            self._ui._island_metrics_cache = None
+        self._sync_island_collection_behavior()
         sessions = self._island_sessions()
-        if not sessions:
+        if sessions:
+            self._ui._island_dormant_woken = False
+
+        desired = self._desired_island_state(sessions, force_fs=True)
+        if desired in ("hidden", "dormant"):
             self._ui._island_render_sig = None
+            self._ui._island_rows_sig = None
             self._ui._island_token_sig = None
             self._ui._island_token_live = False
             self._ui._island_expanded = False
+            self._ui._island_pinned = False
+            self._ui._island_dormant_woken = False
             self.sync_agent_island_visibility(animate=animate)
             return
 
@@ -413,14 +747,22 @@ class AgentIslandController(UiController, AgentIslandRowsMixin, AgentIslandSnapM
              getattr(s, "source", ""), getattr(s, "started_at", None))
             for s in sessions
         )
+        prefs = self._ui.agent_preferences
+        plan = getattr(self._ui, "_island_layout_plan", None)
+        plan_key = (plan.state, plan.has_notch, plan.canvas_frame) if plan is not None else None
         rows_sig = (
             was_visible,
             bool(self._ui._island_expanded),
-            bool(self._ui.agent_preferences.island_show_idle),
+            bool(getattr(self._ui, "_island_pinned", False)),
+            bool(getattr(self._ui, "_island_dormant_woken", False)),
+            bool(prefs.island_show_idle),
+            getattr(prefs, "island_display", None),
+            bool(getattr(prefs, "island_hide_in_fullscreen", True)),
             getattr(self._ui, "theme_mode", None),
             M.prefers_reduced_motion(),
             round(width, 1),
             round(height, 1),
+            plan_key,
             sessions_sig,
             local_date,
         )
@@ -435,6 +777,7 @@ class AgentIslandController(UiController, AgentIslandRowsMixin, AgentIslandSnapM
                 self._position_agent_island(width, height, animate=animate, redock=redock)
             self.refresh_agent_island_clock()
             return
+
         only_tokens_changed = (
             not redock
             and was_visible
@@ -446,11 +789,15 @@ class AgentIslandController(UiController, AgentIslandRowsMixin, AgentIslandSnapM
         self._ui._island_token_live = is_tok_live
         self._ui._island_tok_clock_key = (m_rev, sess_start, local_date, is_tok_live)
         if only_tokens_changed:
-            include_idle = self._ui.agent_preferences.island_show_idle
+            include_idle = prefs.island_show_idle
             info = island_headline_info(getattr(self._ui, "agent_snapshot", None), include_idle=include_idle, now=now_utc)
-            self._layout_island_header(width, info, visible=True, summary=summary)
+            self._layout_island_header(width, info, visible=True, summary=summary, has_sessions=bool(sessions))
             if self._ui._island_expanded:
-                IT.layout_token_section(self._ui, width, height, expanded=True, summary=summary)
+                use_plan = plan or self._fallback_plan(width, height)
+                IT.layout_token_section(
+                    self._ui, use_plan.body_width, use_plan.body_height,
+                    expanded=True, summary=summary, origin_x=use_plan.body_x, footer_height=_FOOTER_HEIGHT,
+                )
         else:
             try:
                 self._layout_island_contents(width, height, sessions, visible=True, summary=summary, now=now_utc)
@@ -463,10 +810,23 @@ class AgentIslandController(UiController, AgentIslandRowsMixin, AgentIslandSnapM
         self.sync_agent_island_visibility(animate=animate, geometry=(width, height))
 
     def refresh_agent_island_clock(self):
-        if getattr(self._ui, "agent_island", None) is None or not self._ui.agent_island.isVisible():
+        panel = getattr(self._ui, "agent_island", None)
+        if panel is None:
+            return
+        prefs = getattr(self._ui, "agent_preferences", None)
+        if prefs is not None and prefs.enabled and prefs.show_floating_island:
+            state = getattr(self._ui, "_island_state", "hidden")
+            blocked = self._is_island_fullscreen_blocked()
+            if blocked and state in ("compact", "expanded"):
+                self.render_agent_island(animate=False)
+                return
+            if not blocked and state == "hidden":
+                self.render_agent_island(animate=False)
+                return
+        if not panel.isVisible():
             return
         sessions = self._island_sessions()
-        if not sessions:
+        if not sessions and not getattr(self._ui, "_island_dormant_woken", False):
             return
         now = datetime.now(UTC)
         local_date = datetime.now().date()
@@ -484,6 +844,8 @@ class AgentIslandController(UiController, AgentIslandRowsMixin, AgentIslandSnapM
             if new_tok_sig != getattr(self._ui, "_island_token_sig", None) or is_tok_live != was_tok_live:
                 self.render_agent_island(animate=False)
                 return
+        if not sessions:
+            return
         info = island_headline_info(
             self._ui.agent_snapshot, include_idle=self._ui.agent_preferences.island_show_idle, now=now,
         )
@@ -497,65 +859,175 @@ class AgentIslandController(UiController, AgentIslandRowsMixin, AgentIslandSnapM
                 if text:
                     lbl.setStringValue_(f"{prefix} · {text}" if prefix else text)
 
+    def _cancel_retract_timer(self) -> None:
+        timer = getattr(self._ui, "_island_retract_timer", None)
+        if timer is not None:
+            timer.invalidate()
+            self._ui._island_retract_timer = None
+
     def sync_agent_island_visibility(self, *, animate: bool = True, geometry: tuple[float, float] | None = None):
-        if not hasattr(self._ui, "agent_island") or self._ui.agent_island is None:
+        panel = getattr(self._ui, "agent_island", None)
+        if panel is None:
             return
         sessions = self._island_sessions()
-        should_show = bool(sessions)
-        was_visible = self._ui.agent_island.isVisible()
+        desired = self._desired_island_state(sessions)
+        prev_state = getattr(self._ui, "_island_state", "hidden")
+        self._ui._island_state = desired
+        was_visible = panel.isVisible()
 
-        if should_show:
-            self._ui._island_fade_token += 1
-            M.cancel_window_fade(self._ui.agent_island)
+        if desired in ("compact", "expanded"):
+            self._ui._island_retract_token = getattr(self._ui, "_island_retract_token", 0) + 1
+            self._cancel_retract_timer()
+            M.cancel_window_fade(panel)
+            plan = getattr(self._ui, "_island_layout_plan", None)
+            if plan is None:
+                w, h = geometry if geometry is not None else self._compute_island_geometry(sessions)
+                plan = getattr(self._ui, "_island_layout_plan", None) or self._fallback_plan(w, h)
+
+            self._sync_overscan_panel_frame(plan.canvas_frame)
+            view = getattr(self._ui, "island_view", None)
+            metrics = self._current_island_screen_metrics()
+            live = bool(animate and getattr(self._ui, "_live_ui", False) and not M.prefers_reduced_motion())
+            content_view = getattr(self._ui, "island_content_view", None)
+            if content_view is not None:
+                c_layer = M.ensure_layer(content_view)
+                Quartz.CATransaction.begin()
+                Quartz.CATransaction.setDisableActions_(True)
+                try:
+                    c_layer.removeAnimationForKey_("motion.island-content-fade")
+                    c_layer.setOpacity_(1.0)
+                finally:
+                    Quartz.CATransaction.commit()
+
             if not was_visible:
-                width, height = geometry if geometry is not None else self._compute_island_geometry(sessions)
-                self._position_agent_island(width, height, animate=False)
-                self._ui.agent_island.orderFrontRegardless()
-                if animate and getattr(self._ui, "_live_ui", False) and not M.prefers_reduced_motion():
-                    M.animate_entrance(
-                        M.ensure_layer(self._ui.island_view),
-                        dy=-8.0, from_scale=0.94, fade=True,
-                        duration=M.DUR_MOVE, timing_fn=M.curve_enter(),
-                        anchor=(0.5, 0.0), key="motion.island-show",
+                if view is not None and hasattr(view, "apply_notch_shape"):
+                    dormant_spec = build_dormant_shape_for_metrics(metrics, plan.canvas_frame[2])
+                    view.apply_notch_shape(dormant_spec, animate=False)
+                panel.setAlphaValue_(1.0)
+                panel.orderFrontRegardless()
+                if (
+                    getattr(self._ui.agent_preferences, "island_hide_in_fullscreen", True)
+                    and hasattr(panel, "isOnActiveSpace")
+                    and not panel.isOnActiveSpace()
+                ):
+                    panel.orderOut_(None)
+                    panel.setIgnoresMouseEvents_(True)
+                    self._ui._island_state = "hidden"
+                    self._ui._island_expanded = False
+                    self._ui._island_pinned = False
+                    self._ui._island_dormant_woken = False
+                    self._ui._island_hovered = False
+                    self._ui._island_render_sig = None
+                    self._ui._island_rows_sig = None
+                    self._clear_island_rows()
+                    return
+                if view is not None and hasattr(view, "apply_notch_shape"):
+                    spring = M.ISLAND_SPRING_EXPAND if desired == "expanded" else M.ISLAND_SPRING_BLOOM
+                    view.apply_notch_shape(plan.shape, animate=live, spring=spring)
+                if live and content_view is not None:
+                    M.animate_notch_reveal(
+                        M.ensure_layer(content_view),
+                        dy=-4.0, duration=M.DUR_STANDARD, key="motion.island-show",
                     )
-        else:
+            elif prev_state != desired and live:
+                if content_view is not None:
+                    M.animate_notch_reveal(
+                        M.ensure_layer(content_view),
+                        dy=-4.0 if desired == "expanded" else 0.0,
+                        duration=M.DUR_FAST, key="motion.island-morph-reveal",
+                    )
+            self.poll_island_hover_state()
+            return
+
+        # Hidden or Dormant transition
+        already_dormant = desired == "dormant" and prev_state == "dormant" and not was_visible
+        self._ui._island_layout_plan = None
+        if not already_dormant:
             self._ui._island_hovered = False
             self._ui._island_pinned = False
+            self._ui._island_dormant_woken = False
             self._cancel_island_hover_timer()
-            self._ui._last_island_subagent_count = 0
-            if hasattr(self._ui, "island_indicator"):
-                self._ui.island_indicator.set_phase("none", visible=False)
-            if was_visible:
-                self._hide_snap_indicator(animate=False)
-                if animate and getattr(self._ui, "_live_ui", False) and not M.prefers_reduced_motion():
-                    token = self._ui._island_fade_token + 1
-                    self._ui._island_fade_token = token
+        self._ui._last_island_subagent_count = 0
+        if hasattr(self._ui, "island_indicator"):
+            self._ui.island_indicator.set_phase("none", visible=False)
+        panel.setIgnoresMouseEvents_(True)
 
-                    def _done():
-                        if self._ui._island_fade_token == token:
-                            self._ui.agent_island.orderOut_(None)
-                            self._clear_island_rows()
+        metrics = self._current_island_screen_metrics()
+        cur_w = float(panel.frame().size.width) or (ISLAND_EXPANDED_MAX_WIDTH + 2.0 * CANVAS_PAD_X)
+        dormant_spec = build_dormant_shape_for_metrics(metrics, cur_w)
+        view = getattr(self._ui, "island_view", None)
 
-                    M.fade_out_window(self._ui.agent_island, duration=M.DUR_EXIT, on_complete=_done)
-                else:
-                    M.cancel_window_fade(self._ui.agent_island)
-                    self._hide_snap_indicator(animate=False)
-                    self._ui.agent_island.orderOut_(None)
-                    self._clear_island_rows()
-            else:
-                self._hide_snap_indicator(animate=False)
+        if (
+            desired == "dormant"
+            and was_visible
+            and animate
+            and getattr(self._ui, "_live_ui", False)
+            and not M.prefers_reduced_motion()
+        ):
+            token = getattr(self._ui, "_island_retract_token", 0) + 1
+            self._ui._island_retract_token = token
+            self._cancel_retract_timer()
+            content_view = getattr(self._ui, "island_content_view", None)
+            if content_view is not None:
+                c_layer = M.ensure_layer(content_view)
+                Quartz.CATransaction.begin()
+                Quartz.CATransaction.setDisableActions_(True)
+                try:
+                    c_layer.setOpacity_(0.0)
+                finally:
+                    Quartz.CATransaction.commit()
+                M.animate_scalar(
+                    c_layer, "opacity", 1.0, 0.0,
+                    M.DUR_EXIT, M.curve_exit(), key="motion.island-content-fade",
+                )
+            settle = 0.24
+            if view is not None and hasattr(view, "apply_notch_shape"):
+                settle = view.apply_notch_shape(
+                    dormant_spec, animate=True, spring=M.ISLAND_SPRING_COLLAPSE,
+                )
+            delay = min(0.36, max(0.18, settle * 0.65))
+
+            def _finish_retract(_t=None):
+                if getattr(self._ui, "_island_retract_token", 0) != token:
+                    return
+                self._ui._island_retract_timer = None
+                panel.orderOut_(None)
                 self._clear_island_rows()
 
-    def toggle_agent_island_expanded(self, expanded: bool | None = None, *, from_click: bool = False):
-        sessions = self._island_sessions()
-        if not sessions:
+            timer = F.NSTimer.scheduledTimerWithTimeInterval_repeats_block_(
+                delay, False, _finish_retract,
+            )
+            F.NSRunLoop.mainRunLoop().addTimer_forMode_(timer, F.NSRunLoopCommonModes)
+            self._ui._island_retract_timer = timer
             return
+
+        self._cancel_retract_timer()
+        if view is not None and hasattr(view, "apply_notch_shape"):
+            view.apply_notch_shape(dormant_spec, animate=False)
+        if was_visible:
+            panel.orderOut_(None)
+        self._clear_island_rows()
+
+    def toggle_agent_island_expanded(
+        self,
+        expanded: bool | None = None,
+        *,
+        from_click: bool = False,
+        dormant_wake: bool = False,
+    ):
+        sessions = self._island_sessions()
+        woken = bool(dormant_wake or getattr(self._ui, "_island_dormant_woken", False))
+        if not sessions and not woken:
+            return
+        if dormant_wake and not sessions:
+            self._ui._island_dormant_woken = True
         if from_click:
             if not self._ui._island_expanded:
                 self._ui._island_pinned = True
                 next_state = True
             elif not getattr(self._ui, "_island_pinned", False):
                 self._ui._island_pinned = True
+                self.render_agent_island(animate=False)
                 return
             else:
                 self._ui._island_pinned = False
@@ -567,19 +1039,18 @@ class AgentIslandController(UiController, AgentIslandRowsMixin, AgentIslandSnapM
         if next_state == self._ui._island_expanded:
             return
         self._ui._island_expanded = next_state
+        if not next_state and not sessions:
+            self._ui._island_dormant_woken = False
         self.render_agent_island(animate=True)
-        if next_state and getattr(self._ui, "_live_ui", False) and not M.prefers_reduced_motion():
-            M.animate_spring_scale(
-                M.ensure_layer(self._ui.island_view), from_scale=0.96,
-                anchor=(0.5, 0.0), key="motion.island-morph",
-            )
 
     def _on_island_mouse_entered(self):
         self._ui._island_hovered = True
         self._cancel_island_hover_timer()
         if not self._ui._island_expanded and getattr(self._ui, "_live_ui", False):
+            is_dormant = getattr(self._ui, "_island_state", "hidden") == "dormant"
+            cb = (lambda _t: self._wake_dormant_if_still_hovered()) if is_dormant else (lambda _t: self._expand_if_still_hovered())
             self._ui._island_hover_timer = F.NSTimer.scheduledTimerWithTimeInterval_repeats_block_(
-                0.18, False, lambda _t: self._expand_if_still_hovered(),
+                ISLAND_HOVER_WAKE_SEC, False, cb,
             )
             F.NSRunLoop.mainRunLoop().addTimer_forMode_(self._ui._island_hover_timer, F.NSRunLoopCommonModes)
 
@@ -588,7 +1059,15 @@ class AgentIslandController(UiController, AgentIslandRowsMixin, AgentIslandSnapM
         if self._ui._island_hovered and not self._ui._island_expanded:
             self.toggle_agent_island_expanded(True)
 
+    def _wake_dormant_if_still_hovered(self):
+        self._ui._island_hover_timer = None
+        if getattr(self._ui, "_island_hovered", False) and not self._ui._island_expanded:
+            if not self._is_island_fullscreen_blocked():
+                self.toggle_agent_island_expanded(True, dormant_wake=True)
+
     def _on_island_mouse_exited(self):
+        if getattr(self._ui, "_island_menu_open", False):
+            return
         self._ui._island_hovered = False
         self._cancel_island_hover_timer()
         if self._ui._island_expanded and not getattr(self._ui, "_island_pinned", False):
@@ -602,6 +1081,8 @@ class AgentIslandController(UiController, AgentIslandRowsMixin, AgentIslandSnapM
 
     def _collapse_if_unpinned(self):
         self._ui._island_leave_timer = None
+        if getattr(self._ui, "_island_menu_open", False):
+            return
         if not self._ui._island_hovered and not getattr(self._ui, "_island_pinned", False) and self._ui._island_expanded:
             self.toggle_agent_island_expanded(False)
 
@@ -611,6 +1092,158 @@ class AgentIslandController(UiController, AgentIslandRowsMixin, AgentIslandSnapM
             if timer is not None:
                 timer.invalidate()
                 setattr(self._ui, attr, None)
+
+    def _install_island_mouse_monitors(self) -> None:
+        if not getattr(self._ui, "_live_ui", False):
+            return
+        self._remove_island_mouse_monitors()
+        if not hasattr(A.NSEvent, "addGlobalMonitorForEventsMatchingMask_handler_"):
+            return
+        move_mask = _int_flag(A, "NSEventMaskMouseMoved")
+        click_mask = _int_flag(A, "NSEventMaskLeftMouseDown") | _int_flag(A, "NSEventMaskRightMouseDown")
+        left_down = _int_flag(A, "NSEventTypeLeftMouseDown", 1)
+        right_down = _int_flag(A, "NSEventTypeRightMouseDown", 3)
+
+        def _on_global(event):
+            try:
+                etype = event.type() if hasattr(event, "type") else None
+                if etype in (left_down, right_down):
+                    self._on_global_mouse_down()
+                else:
+                    self.poll_island_hover_state()
+            except Exception:
+                pass
+
+        def _on_local(event):
+            try:
+                etype = event.type() if hasattr(event, "type") else None
+                if etype in (left_down, right_down):
+                    self._on_global_mouse_down()
+                else:
+                    self.poll_island_hover_state()
+            except Exception:
+                pass
+            return event
+
+        self._ui._island_global_monitor = A.NSEvent.addGlobalMonitorForEventsMatchingMask_handler_(
+            move_mask | click_mask, _on_global,
+        )
+        if hasattr(A.NSEvent, "addLocalMonitorForEventsMatchingMask_handler_"):
+            self._ui._island_local_monitor = A.NSEvent.addLocalMonitorForEventsMatchingMask_handler_(
+                move_mask | click_mask, _on_local,
+            )
+
+    def _remove_island_mouse_monitors(self) -> None:
+        if not hasattr(A.NSEvent, "removeMonitor_"):
+            return
+        for attr in ("_island_global_monitor", "_island_local_monitor"):
+            mon = getattr(self._ui, attr, None)
+            if mon is not None:
+                try:
+                    A.NSEvent.removeMonitor_(mon)
+                except Exception:
+                    pass
+                setattr(self._ui, attr, None)
+
+    def _on_global_mouse_down(self) -> None:
+        if not getattr(self._ui, "_island_expanded", False):
+            return
+        if not getattr(self._ui, "_island_pinned", False):
+            return
+        if getattr(self._ui, "_island_menu_open", False):
+            return
+        plan = getattr(self._ui, "_island_layout_plan", None)
+        if plan is None:
+            return
+        pt = A.NSEvent.mouseLocation()
+        if not point_in_rect(float(pt.x), float(pt.y), plan.active_screen_rect):
+            self._ui._island_pinned = False
+            self.toggle_agent_island_expanded(False)
+
+    def poll_island_hover_state(self, mouse_pt=None) -> None:
+        panel = getattr(self._ui, "agent_island", None)
+        if panel is None:
+            return
+        if getattr(self._ui, "_live_ui", False) and getattr(self._ui, "_island_global_monitor", None) is None:
+            self._install_island_mouse_monitors()
+        prefs = getattr(self._ui, "agent_preferences", None)
+        if prefs is None or not prefs.enabled or not prefs.show_floating_island:
+            panel.setIgnoresMouseEvents_(True)
+            return
+
+        state = getattr(self._ui, "_island_state", "hidden")
+        blocked = self._is_island_fullscreen_blocked()
+        if blocked:
+            if state in ("compact", "expanded"):
+                self.render_agent_island(animate=False)
+            panel.setIgnoresMouseEvents_(True)
+            return
+        if state == "hidden":
+            self.render_agent_island(animate=False)
+            state = getattr(self._ui, "_island_state", "hidden")
+            if state == "hidden":
+                panel.setIgnoresMouseEvents_(True)
+                return
+
+        pt = mouse_pt if mouse_pt is not None else A.NSEvent.mouseLocation()
+        px, py = float(pt.x), float(pt.y)
+        metrics = self._current_island_screen_metrics()
+        plan = getattr(self._ui, "_island_layout_plan", None)
+        if plan is None:
+            plan = compute_notch_layout(
+                metrics, state,
+                left_wing_need=NOTCH_WING_MIN_W,
+                right_wing_need=NOTCH_WING_MIN_W,
+                compact_single_need=184.0,
+                expanded_content_h=120.0,
+            )
+
+        if state == "dormant":
+            panel.setIgnoresMouseEvents_(True)
+            in_wake = point_in_rect(px, py, plan.wake_screen_rect)
+            if in_wake and not getattr(self._ui, "_island_hovered", False):
+                self._ui._island_hovered = True
+                if getattr(self._ui, "_island_hover_timer", None) is None and getattr(self._ui, "_live_ui", False):
+                    self._ui._island_hover_timer = F.NSTimer.scheduledTimerWithTimeInterval_repeats_block_(
+                        ISLAND_HOVER_WAKE_SEC, False, lambda _t: self._wake_dormant_if_still_hovered(),
+                    )
+                    F.NSRunLoop.mainRunLoop().addTimer_forMode_(self._ui._island_hover_timer, F.NSRunLoopCommonModes)
+            elif not in_wake and getattr(self._ui, "_island_hovered", False):
+                self._ui._island_hovered = False
+                timer = getattr(self._ui, "_island_hover_timer", None)
+                if timer is not None:
+                    timer.invalidate()
+                    self._ui._island_hover_timer = None
+            return
+
+        inside = point_in_rect(px, py, plan.active_screen_rect)
+        panel.setIgnoresMouseEvents_(not inside)
+        if inside and not getattr(self._ui, "_island_hovered", False):
+            self._on_island_mouse_entered()
+        elif not inside and getattr(self._ui, "_island_hovered", False):
+            self._on_island_mouse_exited()
+
+    def on_island_space_changed(self) -> None:
+        self._ui._island_fs_cache = None
+        self._ui._island_metrics_cache = None
+        self._ui._island_layout_plan = None
+        self.render_agent_island(animate=False, redock=True, reposition=True)
+
+    def set_island_display(self, display_key: str | None) -> None:
+        cleaned = display_key.strip() if isinstance(display_key, str) else None
+        cleaned = cleaned or None
+        prefs = getattr(self._ui, "agent_preferences", None)
+        if prefs is None:
+            return
+        self._ui.agent_preferences = replace(prefs, island_display=cleaned)
+        try:
+            self._ui.storage.save_agent_preferences(self._ui.agent_preferences)
+        except Exception:
+            pass
+        self._ui._island_metrics_cache = None
+        self._ui._island_layout_plan = None
+        self._ui._island_render_sig = None
+        self.render_agent_island(animate=False, redock=True, reposition=True)
 
     def toggle_agent_island_pref(self):
         next_show = not self._ui.agent_preferences.show_floating_island

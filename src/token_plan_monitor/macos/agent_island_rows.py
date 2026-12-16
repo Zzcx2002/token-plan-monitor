@@ -47,7 +47,7 @@ class AgentIslandRowsMixin:
         )
         row_card = T.surface(
             self._ui.island_rows_container, 0, ry, row_w, 28.0,
-            fill="well-inset", corner=8, behind=False,
+            fill="slot", corner=8, border="hairline", border_width=0.5, behind=False,
         )
         ind = PhaseIndicatorView.alloc().initWithFrame_(rect(8, 7, 14, 14))
         ind.set_phase(session.phase, visible=visible, animate=False)
@@ -78,6 +78,31 @@ class AgentIslandRowsMixin:
         meta_lbl.setAlignment_(A.NSTextAlignmentRight)
         meta_lbl.setMaximumNumberOfLines_(1)
         self._track_row_elapsed(meta_lbl, phase_text, session)
+        self._ui._island_rows_views.append(row_card)
+        return ry + 32.0
+
+    def _render_island_idle_row(self, ry: float, row_w: float) -> float:
+        row_card = T.surface(
+            self._ui.island_rows_container, 0, ry, row_w, 28.0,
+            fill="slot", corner=8, border="hairline", border_width=0.5, behind=False,
+        )
+        ind = PhaseIndicatorView.alloc().initWithFrame_(rect(8, 7, 14, 14))
+        ind.set_phase("idle", visible=True, animate=False)
+        row_card.addSubview_(ind)
+        self._ui._island_row_indicators.append(ind)
+
+        title_lbl = text_label(
+            row_card, "当前无活跃 Agent", 27, 5, max(120.0, row_w - 130.0), size=11.5, bold=True,
+        )
+        title_lbl.setMaximumNumberOfLines_(1)
+        title_lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
+
+        hint_lbl = text_label(
+            row_card, "悬停刘海唤醒", max(120.0, row_w - 102.0), 6.5, 94.0,
+            size=10.0, color=SECONDARY,
+        )
+        hint_lbl.setAlignment_(A.NSTextAlignmentRight)
+        hint_lbl.setMaximumNumberOfLines_(1)
         self._ui._island_rows_views.append(row_card)
         return ry + 32.0
 
@@ -158,5 +183,30 @@ class AgentIslandRowsMixin:
         meta_lbl.setAlignment_(A.NSTextAlignmentRight)
         meta_lbl.setMaximumNumberOfLines_(1)
         self._track_row_elapsed(meta_lbl, phase_text, session)
+        self._ui._island_rows_views.append(row_card)
+        return ry + 32.0
+
+    def _render_island_idle_row(self, ry: float, row_w: float) -> float:
+        row_card = T.surface(
+            self._ui.island_rows_container, 0, ry, row_w, 28.0,
+            fill="slot", corner=8, border="hairline", border_width=0.5, behind=False,
+        )
+        ind = PhaseIndicatorView.alloc().initWithFrame_(rect(8, 7, 14, 14))
+        ind.set_phase("idle", visible=True, animate=False)
+        row_card.addSubview_(ind)
+        self._ui._island_row_indicators.append(ind)
+
+        title_lbl = text_label(
+            row_card, "当前无活跃 Agent", 27, 5, max(120.0, row_w - 130.0), size=11.5, bold=True,
+        )
+        title_lbl.setMaximumNumberOfLines_(1)
+        title_lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
+
+        hint_lbl = text_label(
+            row_card, "悬停刘海唤醒", max(120.0, row_w - 102.0), 6.5, 94.0,
+            size=10.0, color=SECONDARY,
+        )
+        hint_lbl.setAlignment_(A.NSTextAlignmentRight)
+        hint_lbl.setMaximumNumberOfLines_(1)
         self._ui._island_rows_views.append(row_card)
         return ry + 32.0

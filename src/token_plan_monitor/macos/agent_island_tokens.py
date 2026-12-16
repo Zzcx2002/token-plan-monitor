@@ -95,8 +95,8 @@ def token_signature(ui, *, summary: TokenIslandSummary | None = None) -> tuple:
 
 
 def ensure_token_views(ui) -> None:
-    """Create reusable compact label and expanded NSButton views on ``ui.island_view``."""
-    view = getattr(ui, "island_view", None)
+    """Create reusable compact label and expanded NSButton views on ``ui.island_content_view``."""
+    view = getattr(ui, "island_content_view", None) or getattr(ui, "island_view", None)
     if view is None:
         return
 
@@ -205,10 +205,21 @@ def expanded_token_height(ui, *, summary: TokenIslandSummary | None = None) -> f
     return _SECTION_PAD + 1.0 + 4.0 + _HEADER_ROW_H + rows_h + 6.0
 
 
-def layout_compact_token(ui, right_edge: float, *, summary: TokenIslandSummary | None = None) -> float:
+def layout_compact_token(
+    ui,
+    right_edge: float,
+    *,
+    min_x: float = 32.0,
+    top_y: float = 8.5,
+    summary: TokenIslandSummary | None = None,
+) -> float:
     """Position compact token suffix to the left of ``right_edge`` and return updated edge."""
     compact = getattr(ui, "island_compact_token", None)
     if compact is None:
+        return right_edge
+    avail = right_edge - min_x
+    if avail < 34.0:
+        compact.setHidden_(True)
         return right_edge
     summary = summary or current_island_token_summary(ui)
     text = format_island_compact_token_text(summary, working=_is_working(ui))
@@ -217,9 +228,9 @@ def layout_compact_token(ui, right_edge: float, *, summary: TokenIslandSummary |
         return right_edge
     compact.setStringValue_(text)
     cw, _ = measure_label_size(compact, pad_x=2.0)
-    cw = min(112.0, max(36.0, cw))
-    x = max(32.0, right_edge - cw)
-    compact.setFrame_(rect(x, 8.5, cw, 15.0))
+    cw = min(112.0, max(34.0, cw), avail)
+    x = max(min_x, right_edge - cw)
+    compact.setFrame_(rect(x, top_y, cw, 15.0))
     compact.setHidden_(False)
     return x - 6.0
 
@@ -231,8 +242,10 @@ def layout_token_section(
     *,
     expanded: bool = True,
     summary: TokenIslandSummary | None = None,
+    origin_x: float = 0.0,
+    footer_height: float = 32.0,
 ) -> None:
-    """Position expanded clickable token summary rows on ``ui.island_view``."""
+    """Position expanded clickable token summary rows inside the island content container."""
     _ = expanded
     compact = getattr(ui, "island_compact_token", None)
     hdr = getattr(ui, "island_token_header_btn", None)
@@ -248,17 +261,18 @@ def layout_token_section(
         clear_token_views(ui)
         return
 
+    inner_x = origin_x + 12.0
     inner_w = max(80.0, width - 24.0)
-    y = height - 28.0 - sec_h + _SECTION_PAD
+    y = height - footer_height - sec_h + _SECTION_PAD
     if sep is not None:
-        sep.setFrame_(rect(12.0, y, inner_w, 1.0))
+        sep.setFrame_(rect(inner_x, y, inner_w, 1.0))
         sep.setHidden_(False)
     y += 5.0
 
     left_txt, right_txt = format_island_token_header(summary)
     hdr.setTitle_(f"{left_txt}   {right_txt}")
     hdr.setIdentifier_("island-open-tokens")
-    hdr.setFrame_(rect(12.0, y, inner_w, _HEADER_ROW_H))
+    hdr.setFrame_(rect(inner_x, y, inner_w, _HEADER_ROW_H))
     hdr.setHidden_(False)
     y += _HEADER_ROW_H
 
@@ -271,12 +285,12 @@ def layout_token_section(
             dot = "● " if is_active else ""
             btn.setTitle_(f"{dot}{label}  {total_txt}  ({detail_txt})")
             btn.setIdentifier_(f"island-open-token-model:{model}")
-            btn.setFrame_(rect(12.0, y, inner_w, _MODEL_ROW_H))
+            btn.setFrame_(rect(inner_x, y, inner_w, _MODEL_ROW_H))
             btn.setHidden_(False)
             if slot_tuple is not None:
                 slot, dot_view, m_lbl, tot_lbl, det_lbl = slot_tuple
                 slot.fill = "slot"
-                slot.setFrame_(rect(12.0, y, inner_w, _MODEL_ROW_H))
+                slot.setFrame_(rect(inner_x, y, inner_w, _MODEL_ROW_H))
                 slot.setHidden_(False)
                 dot_view.setHidden_(not is_active)
                 M.set_pulse_animation(dot_view.layer(), bool(is_active))

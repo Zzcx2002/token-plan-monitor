@@ -120,7 +120,7 @@ def test_p1_3_stop_details_invalidates_doc_sig_without_breaking_render_cache(tmp
 def test_p1_4_screen_changed_repositions_custom_island(tmp_path, monkeypatch):
     ui, _storage = _make_real_ui(tmp_path)
     ui.island_ctrl.create_agent_island()
-    ui.agent_preferences = AgentPreferences(enabled=True, show_floating_island=True, island_x=99999, island_y=99999)
+    ui.agent_preferences = AgentPreferences(enabled=True, show_floating_island=True)
     now = datetime.now(UTC)
     ui.agent_snapshot = AgentActivitySnapshot(
         sessions=(AgentSession(
@@ -131,7 +131,7 @@ def test_p1_4_screen_changed_repositions_custom_island(tmp_path, monkeypatch):
     ui.render_agent_island(animate=False)
     assert ui.agent_island.isVisible()
 
-    # Force an off-screen frame and verify screenChanged_ clamps it back on-screen
+    # Force an off-screen frame and verify screenChanged_ re-anchors flush to top bezel
     ui.agent_island.setFrameOrigin_(F.NSMakePoint(99999.0, 99999.0))
     pos_calls = []
     orig_pos = ui.island_ctrl._position_agent_island
@@ -143,13 +143,13 @@ def test_p1_4_screen_changed_repositions_custom_island(tmp_path, monkeypatch):
     monkeypatch.setattr(ui.island_ctrl, "_position_agent_island", wrapped_pos)
     ui.actions.screenChanged_(None)
     assert len(pos_calls) == 1
-    assert pos_calls[0][3] is False
+    assert pos_calls[0][3] is True
     screens = A.NSScreen.screens()
     if screens:
-        vf = screens[0].visibleFrame()
+        sf = screens[0].frame()
         frame = ui.agent_island.frame()
-        assert frame.origin.x <= vf.origin.x + vf.size.width
-        assert frame.origin.y <= vf.origin.y + vf.size.height
+        assert abs(F.NSMaxY(frame) - F.NSMaxY(sf)) < 1.0
+        assert frame.origin.x <= sf.origin.x + sf.size.width
     ui.shutdown()
 
 
@@ -471,10 +471,16 @@ def test_p2_11_to_p2_18_polish_and_safety_fixes(tmp_path, monkeypatch):
     assert pills[0]._label.frame().size.width <= pills[0].frame().size.width - 28.0 + 0.1
     hover.teardown()
 
-    # P2-14: _island_snap_bar has MoveToActiveSpace | FullScreenAuxiliary
-    ui.island_ctrl._show_snap_indicator((0.0, 0.0, 1440.0, 900.0), 900.0)
-    expected_beh = A.NSWindowCollectionBehaviorMoveToActiveSpace | A.NSWindowCollectionBehaviorFullScreenAuxiliary
-    assert (ui._island_snap_bar.collectionBehavior() & expected_beh) == expected_beh
+    # P2-14: agent_island has CanJoinAllSpaces | Stationary | IgnoresCycle and respects fullscreen hide
+    if ui.agent_island is None:
+        ui.island_ctrl.create_agent_island()
+    expected_beh = (
+        A.NSWindowCollectionBehaviorCanJoinAllSpaces
+        | A.NSWindowCollectionBehaviorStationary
+        | A.NSWindowCollectionBehaviorIgnoresCycle
+        | A.NSWindowCollectionBehaviorFullScreenNone
+    )
+    assert (ui.agent_island.collectionBehavior() & expected_beh) == expected_beh
 
     # P2-15: _settings_current refreshed on plan save/delete & focus_settings_field guard
     from dataclasses import replace as dc_replace

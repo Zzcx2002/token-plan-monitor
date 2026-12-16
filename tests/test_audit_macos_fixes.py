@@ -762,7 +762,7 @@ def test_anti_jank_guards_and_minor_fixes(monkeypatch):
     saved_prefs = del_storage.save_metered_preferences.call_args.args[0]
     assert saved_prefs.accounts == () and saved_prefs.alert_enabled is False
 
-    # 13. Agent Island Bento token rows + right-click menu "Agent 监控设置…" + snap indicator bar
+    # 13. Agent Island Bento token rows + right-click menu ("显示屏幕" + "Agent 监控设置…")
     from token_plan_monitor.agent.activity import AgentPreferences
 
     isl_ui = SimpleNamespace(
@@ -778,13 +778,9 @@ def test_anti_jank_guards_and_minor_fixes(monkeypatch):
     isl_ctrl = AgentIslandController(isl_ui)
     isl_ctrl.create_agent_island()
     assert len(getattr(isl_ui, "island_token_row_slots", ())) == 3
-    isl_ctrl._show_snap_indicator((0.0, 0.0, 1440.0, 900.0), 900.0)
-    assert isl_ui._island_snap_bar is not None and isl_ui._island_snap_bar.isVisible()
-    isl_ctrl._hide_snap_indicator(animate=False)
-    assert not isl_ui._island_snap_bar.isVisible()
     isl_ui.agent_island.orderOut_(None)
 
-    # Verify AgentIslandView builds "Agent 监控设置…" menu item
+    # Verify AgentIslandView builds "显示屏幕" submenu & "Agent 监控设置…" menu item
     assert isinstance(isl_ui.island_view, AgentIslandView)
     captured_menus = []
     monkeypatch.setattr(
@@ -795,13 +791,17 @@ def test_anti_jank_guards_and_minor_fixes(monkeypatch):
                 popUpContextMenu_withEvent_forView_=lambda m, e, v: captured_menus.append(m),
             ),
             NSMenuItem=A.NSMenuItem,
+            NSControlStateValueOn=A.NSControlStateValueOn,
+            NSControlStateValueOff=A.NSControlStateValueOff,
         ),
     )
     isl_ui.island_view.rightMouseDown_(SimpleNamespace())
-    assert captured_menus and any(
+    assert captured_menus
+    assert any(
         item.representedObject() == "open-agents-settings" and item.title() == "Agent 监控设置…"
         for item in captured_menus[0].itemArray()
     )
+    assert any(item.title() == "显示屏幕" for item in captured_menus[0].itemArray())
 
 
 def test_r2_macos_audit_regressions(monkeypatch):

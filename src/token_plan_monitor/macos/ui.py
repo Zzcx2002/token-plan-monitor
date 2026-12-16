@@ -291,6 +291,8 @@ class MonitorUI:
     def run(self):
         self.setup()
         self._live_ui = True
+        if hasattr(self, "_install_island_mouse_monitors"):
+            self._install_island_mouse_monitors()
         try:
             self.app.run()
         finally:
@@ -314,6 +316,12 @@ class MonitorUI:
             self.actions, "wake:", A.NSWorkspaceDidWakeNotification, None)
         workspace.notificationCenter().addObserver_selector_name_object_(
             self.actions, "accessibilityChanged:", A.NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification, None)
+        if hasattr(A, "NSWorkspaceActiveSpaceDidChangeNotification"):
+            workspace.notificationCenter().addObserver_selector_name_object_(
+                self.actions, "activeSpaceChanged:", A.NSWorkspaceActiveSpaceDidChangeNotification, None)
+        if hasattr(A, "NSWorkspaceDidActivateApplicationNotification"):
+            workspace.notificationCenter().addObserver_selector_name_object_(
+                self.actions, "activeSpaceChanged:", A.NSWorkspaceDidActivateApplicationNotification, None)
         if self.theme_mode != "system":
             self.apply_appearance_theme(self.theme_mode)
         self.create_card()

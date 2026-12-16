@@ -74,11 +74,17 @@ class Actions(F.NSObject):
     def tick_(self, timer):
         self.owner.drain_events()
         self.owner.refresh_display_clock()
+        if hasattr(self.owner, "poll_island_hover_state"):
+            self.owner.poll_island_hover_state()
         self.owner.flush_settings_rebuild()
         self.owner.drain_model_catalog()
         self.owner.drain_codex_model_catalog()
         self.owner.drain_metered_test()
         self.owner.drain_plan_test()
+
+    def activeSpaceChanged_(self, notification):
+        if hasattr(self.owner, "on_island_space_changed"):
+            self.owner.on_island_space_changed()
 
     def wake_(self, notification):
         self.owner.monitor.refresh_if_due()
@@ -89,9 +95,7 @@ class Actions(F.NSObject):
 
     def screenChanged_(self, notification):
         self.owner.position_card()
-        prefs = getattr(self.owner, "agent_preferences", None)
-        redock = prefs is not None and prefs.island_x is None
-        self.owner.render_agent_island(animate=False, redock=redock, reposition=True)
+        self.owner.render_agent_island(animate=False, redock=True, reposition=True)
 
     def accessibilityChanged_(self, notification):
         self.owner.apply_materials()
