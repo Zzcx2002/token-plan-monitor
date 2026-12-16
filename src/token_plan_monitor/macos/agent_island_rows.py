@@ -10,6 +10,7 @@ from ..agent.presentation import (
     session_status_text,
     subagent_display_role,
 )
+from ..core.brand_icons import agent_brand_icon
 from . import motion as M
 from . import theme as T
 from .agent_widgets import (
@@ -18,6 +19,7 @@ from .agent_widgets import (
     SubagentBranchRailView,
     measure_label_size,
 )
+from .brand_icons import add_brand_icon
 from .widgets import SECONDARY, FlippedView, rect, text_label
 
 
@@ -54,17 +56,20 @@ class AgentIslandRowsMixin:
         row_card.addSubview_(ind)
         self._ui._island_row_indicators.append(ind)
 
-        title_lbl = text_label(row_card, grp.parent_title(), 27, 5, 134, size=11.5, bold=True)
+        b_icon = add_brand_icon(row_card, agent_brand_icon(session.agent_id), 26, 7.5, 13, force_dark=True)
+        title_x = 43.0 if b_icon is not None else 27.0
+        title_max_w = 120.0 if b_icon is not None else 134.0
+        title_lbl = text_label(row_card, grp.parent_title(), title_x, 5, title_max_w, size=11.5, bold=True)
         title_lbl.setMaximumNumberOfLines_(1)
         title_lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
 
-        right_x = 164.0
+        right_x = title_x + title_max_w + 3.0
         if grp.subagents:
             sub_badge = SubagentBadgeView.alloc().initWithFrame_(rect(0, 5, 32, 18))
             bw = sub_badge.set_count(len(grp.subagents), animate=False)
-            title_w = min(134.0, max(40.0, measure_label_size(title_lbl, pad_x=4.0)[0]))
-            title_lbl.setFrame_(rect(27.0, 5.0, title_w, 18.0))
-            badge_x = 27.0 + title_w + 4.0
+            title_w = min(title_max_w, max(40.0, measure_label_size(title_lbl, pad_x=4.0)[0]))
+            title_lbl.setFrame_(rect(title_x, 5.0, title_w, 18.0))
+            badge_x = title_x + title_w + 4.0
             sub_badge.setFrame_(rect(badge_x, 5.0, bw, 18.0))
             row_card.addSubview_(sub_badge)
             right_x = badge_x + bw + 6.0
@@ -166,18 +171,22 @@ class AgentIslandRowsMixin:
         row_card.addSubview_(ind)
         self._ui._island_row_indicators.append(ind)
 
+        b_icon = add_brand_icon(row_card, agent_brand_icon(session.agent_id), 26, 7.5, 13, force_dark=True)
+        title_x = 43.0 if b_icon is not None else 27.0
+        title_w = 130.0 if b_icon is not None else 146.0
         title_lbl = text_label(
             row_card, f"{grp.parent_title()} ↳ {subagent_display_role(session)}",
-            27, 5, 146, size=11.0, bold=True,
+            title_x, 5, title_w, size=11.0, bold=True,
             color=T.tone("warning") if session.phase == "waiting_approval" else T.tone("subagent"),
         )
         title_lbl.setMaximumNumberOfLines_(1)
         title_lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
 
+        meta_x = title_x + title_w + 1.0
         meta_lbl = text_label(
             row_card,
             f"{phase_text}" + (f" · {right_lbl_text}" if right_lbl_text else ""),
-            174.0, 6.0, max(40.0, row_w - 182.0), size=10.5,
+            meta_x, 6.0, max(40.0, row_w - meta_x - 8.0), size=10.5,
             color=fg, numeric=True,
         )
         meta_lbl.setAlignment_(A.NSTextAlignmentRight)

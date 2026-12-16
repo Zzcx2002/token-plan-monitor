@@ -25,6 +25,7 @@ class MeteredCardAccountRow:
     dot_tone: str
     has_balance: bool
     budget_ratio: float | None = None
+    provider: str = ""
 
 
 def enabled_metered_accounts(state: MeteredViewState | None) -> tuple[MeteredAccountState, ...]:
@@ -177,6 +178,7 @@ def metered_card_account_rows(
                 dot_tone=dot_tone,
                 has_balance=has_balance,
                 budget_ratio=_account_budget_ratio(acct),
+                provider=cfg.provider,
             )
         )
     return tuple(rows)

@@ -15,6 +15,7 @@ from ..metered.log_reader import LOCAL_LOG_ACCOUNT_IDS
 from ..providers import CLAUDE_PROVIDERS, get_provider
 from . import motion as M
 from . import theme as T
+from .brand_icons import is_appearance_dark, set_segment_brand_icon
 from .claude_catalog import ClaudeCatalogMixin
 from .controller_base import UiController
 from .layout import (
@@ -358,9 +359,12 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
         switcher = KeyboardSegments.alloc().initWithFrame_(F.NSMakeRect(T.PAGE_INSET, 12, field_width, 28))
         switcher.setSegmentCount_(2)
         seg_w = round(field_width / 2)
+        dark = is_appearance_dark(body)
         switcher.setLabel_forSegment_("Claude Code", 0)
+        set_segment_brand_icon(switcher, 0, "claude_code", size=13.0, dark=dark)
         switcher.setWidth_forSegment_(seg_w, 0)
         switcher.setLabel_forSegment_("Codex", 1)
+        set_segment_brand_icon(switcher, 1, "codex", size=13.0, dark=dark)
         switcher.setWidth_forSegment_(field_width - seg_w, 1)
         switcher.setSelectedSegment_(1 if target == "codex" else 0)
         switcher.setTarget_(self._ui.actions)

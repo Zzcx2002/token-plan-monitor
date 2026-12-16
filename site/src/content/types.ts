@@ -1,3 +1,5 @@
+import type { BrandIconName } from '../data/brandIcons';
+
 export type Locale = 'zh-CN' | 'en';
 export type IconName = 'gauge' | 'bell' | 'code' | 'shield' | 'database' | 'key' | 'chart';
 export type ProviderCategory = 'all' | 'cloud' | 'local' | 'metered';
@@ -18,6 +20,7 @@ export interface HeroShowcase {
     updated: string;
     lowestLabel: string;
     items: Array<{
+      brand?: BrandIconName;
       provider: string;
       window: string;
       remaining: number;
@@ -33,6 +36,7 @@ export interface HeroShowcase {
     updated: string;
     summary: string;
     accounts: Array<{
+      brand?: BrandIconName;
       name: string;
       track: string;
       balance: string;
@@ -48,6 +52,7 @@ export interface HeroShowcase {
     pillHeadline: string;
     pillMeta: string;
     sessions: Array<{
+      brand?: BrandIconName;
       agent: string;
       detail: string;
       state: string;
@@ -66,7 +71,7 @@ export interface HeroShowcase {
     cacheLabel: string;
     cacheRate: number;
     dimensions: Array<{ label: string; share: number; tone: SemanticTone }>;
-    models: Array<{ name: string; tokens: string; cache: string }>;
+    models: Array<{ brand?: BrandIconName; name: string; tokens: string; cache: string }>;
   };
 }
 
@@ -120,6 +125,7 @@ export interface LandingContent {
     filters: Array<{ id: ProviderCategory; label: string }>;
     items: Array<{
       category: Exclude<ProviderCategory, 'all'>;
+      brand?: BrandIconName;
       mark: string;
       name: string;
       plans: string;

@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 import AppKit as A
 from objc import super
 
+from ..core.brand_icons import model_brand_icon
 from ..metered.models import MeteredViewState
 from ..metered.token_presentation import (
     format_island_compact_token_text,
@@ -16,6 +17,7 @@ from ..metered.token_stats import TokenIslandSummary, build_token_island_summary
 from . import motion as M
 from . import theme as T
 from .agent_widgets import measure_label_size
+from .brand_icons import BrandIconView
 from .widgets import SECONDARY, TEXT, rect, text_label
 
 _HEADER_ROW_H = 22.0
@@ -138,6 +140,9 @@ def ensure_token_views(ui) -> None:
         slot.setHidden_(True)
         dot = T.surface(slot, 8.0, 9.0, 6.0, 6.0, fill="ok-dot", corner="pill", behind=False)
         dot.setHidden_(True)
+        b_icon = BrandIconView.alloc().initWithFrame_(rect(9.0, 6.0, 12.0, 12.0))
+        b_icon.setHidden_(True)
+        slot.addSubview_(b_icon)
         m_lbl = text_label(slot, "", 18.0, 4.0, 120.0, size=10.5, bold=False, color=TEXT)
         m_lbl.setMaximumNumberOfLines_(1)
         m_lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
@@ -148,7 +153,7 @@ def ensure_token_views(ui) -> None:
         det_lbl.setAlignment_(A.NSTextAlignmentRight)
         det_lbl.setMaximumNumberOfLines_(1)
         det_lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
-        row_slots.append((slot, dot, m_lbl, tot_lbl, det_lbl))
+        row_slots.append((slot, dot, b_icon, m_lbl, tot_lbl, det_lbl))
 
         btn = AgentIslandTokenRowButton.alloc().initWithFrame_(rect(12.0, 0.0, 320.0, _MODEL_ROW_H))
         btn._bento_slot = slot
@@ -288,20 +293,25 @@ def layout_token_section(
             btn.setFrame_(rect(inner_x, y, inner_w, _MODEL_ROW_H))
             btn.setHidden_(False)
             if slot_tuple is not None:
-                slot, dot_view, m_lbl, tot_lbl, det_lbl = slot_tuple
+                slot, dot_view, b_icon, m_lbl, tot_lbl, det_lbl = slot_tuple
                 slot.fill = "slot"
                 slot.setFrame_(rect(inner_x, y, inner_w, _MODEL_ROW_H))
                 slot.setHidden_(False)
                 dot_view.setHidden_(not is_active)
                 M.set_pulse_animation(dot_view.layer(), bool(is_active))
                 name_x = 18.0 if is_active else 9.0
+                if b_icon.set_brand(model_brand_icon(model), size=12.0, force_dark=True):
+                    b_icon.setFrame_(rect(name_x, 6.0, 12.0, 12.0))
+                    label_x = name_x + 16.0
+                else:
+                    label_x = name_x
                 det_w = min(98.0, max(56.0, inner_w * 0.30))
                 tot_w = min(64.0, max(44.0, inner_w * 0.20))
                 det_x = inner_w - 8.0 - det_w
                 tot_x = det_x - 4.0 - tot_w
                 m_lbl.setStringValue_(label)
                 m_lbl.setFont_(T.sized_font(10.5, "semibold" if is_active else "regular"))
-                m_lbl.setFrame_(rect(name_x, 4.5, max(40.0, tot_x - name_x - 6.0), 15.0))
+                m_lbl.setFrame_(rect(label_x, 4.5, max(40.0, tot_x - label_x - 6.0), 15.0))
                 tot_lbl.setStringValue_(total_txt)
                 tot_lbl.setFrame_(rect(tot_x, 4.5, tot_w, 15.0))
                 det_lbl.setStringValue_(detail_txt)

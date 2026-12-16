@@ -323,6 +323,9 @@ def _run_windows_self_check() -> int:
         icon = resource_path("assets", "app.ico")
         if not icon.is_file():
             raise AssertionError(f"missing bundled icon: {icon}")
+        brand_probe = resource_path("assets", "brand_icons", "claude_code.png")
+        if not brand_probe.is_file():
+            raise AssertionError(f"missing bundled brand icon: {brand_probe}")
         if not Path(certifi.where()).is_file():
             raise AssertionError(f"missing CA bundle: {certifi.where()}")
         if windows_keyring.WinVaultKeyring.priority <= 0:

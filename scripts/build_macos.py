@@ -155,6 +155,21 @@ def prune_excluded_code(app: Path) -> None:
             )
 
 
+def verify_brand_icons(app: Path) -> None:
+    """Verify all offline brand icon PNGs were bundled into Contents/Resources."""
+    from token_plan_monitor.core.brand_icons import ADAPTIVE_BRAND_ICONS, BRAND_ICON_IDS
+
+    icon_dir = app / "Contents/Resources/assets/brand_icons"
+    missing: list[str] = []
+    for icon_id in sorted(BRAND_ICON_IDS):
+        if not (icon_dir / f"{icon_id}.png").is_file():
+            missing.append(f"{icon_id}.png")
+        if icon_id in ADAPTIVE_BRAND_ICONS and not (icon_dir / f"{icon_id}_dark.png").is_file():
+            missing.append(f"{icon_id}_dark.png")
+    if missing:
+        raise RuntimeError(f"Missing bundled macOS brand icons: {', '.join(missing)}")
+
+
 def probe_bundle(app: Path) -> None:
     """Verify frozen bundle hook CLI execution and core imports in an isolated HOME."""
     bundle_exe = app / "Contents/MacOS/TokenPlanMonitor"
@@ -204,6 +219,8 @@ def probe_bundle(app: Path) -> None:
             "AppKit, Foundation, Quartz, UserNotifications, "
             "token_plan_monitor, token_plan_monitor.__main__, token_plan_monitor.runtime, "
             "token_plan_monitor.agent.hook_cli, token_plan_monitor.macos.ui; "
+            "from token_plan_monitor.core.brand_icons import load_brand_icon_png_bytes; "
+            "assert load_brand_icon_png_bytes('volcengine') and load_brand_icon_png_bytes('openai', dark=True); "
             "assert importlib.util.find_spec('token_plan_monitor.ui_tk') is None; "
             "assert importlib.util.find_spec('tests') is None"
         )
@@ -211,7 +228,7 @@ def probe_bundle(app: Path) -> None:
             [str(bundle_python), "-I", "-B", "-c", import_code],
             text=True,
             capture_output=True,
-            env=probe_env,
+            env=dict(probe_env, RESOURCEPATH=str(res_dir)),
             timeout=30,
             check=False,
         )
@@ -410,6 +427,7 @@ def main():
     verify_binaries(APP)
     prune_platform_licenses(APP)
     verify_resources(APP)
+    verify_brand_icons(APP)
     strip_bundle_plist_paths(APP)
     run("codesign", "--force", "--deep", "--sign", "-", APP)
     probe_bundle(APP)

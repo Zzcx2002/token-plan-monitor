@@ -41,6 +41,7 @@ class MeteredProviderSpec:
     supports_reuse_plan_credentials: bool = False
     key_hint: str = ""
     help_text: str = ""
+    brand_icon: str = ""
 
 
 METERED_PROVIDERS: tuple[MeteredProviderSpec, ...] = (
@@ -64,6 +65,7 @@ METERED_PROVIDERS: tuple[MeteredProviderSpec, ...] = (
             "通过火山引擎计费中心查询账户现金/赠金/信用余额与 T+1 拆账明细；"
             "开启本地代理后可实时统计每笔推理 Token 与估算花费。"
         ),
+        brand_icon="volcengine",
     ),
     MeteredProviderSpec(
         id=METERED_PROVIDER_BAILIAN,
@@ -85,6 +87,7 @@ METERED_PROVIDERS: tuple[MeteredProviderSpec, ...] = (
             "通过阿里云 BSS OpenAPI 查询账号余额、代金券与百炼实例账单；"
             "可一键复用已有百炼套餐 AK/SK。"
         ),
+        brand_icon="bailian",
     ),
     MeteredProviderSpec(
         id=METERED_PROVIDER_DEEPSEEK,
@@ -106,6 +109,7 @@ METERED_PROVIDERS: tuple[MeteredProviderSpec, ...] = (
             "直连官方 /user/balance 查询现金与赠金余额；"
             "结合本地代理或日志计算 Disk Cache Hit/Miss 与峰谷 5 折优惠。"
         ),
+        brand_icon="deepseek",
     ),
     MeteredProviderSpec(
         id=METERED_PROVIDER_XIAOMI_MIMO,
@@ -127,6 +131,7 @@ METERED_PROVIDERS: tuple[MeteredProviderSpec, ...] = (
             "直连官方 /v1/platform/balance 与 /v1/platform/billing/daily，"
             "完整展示现金、赠金、授信额度与每日原价/折扣/实付拆账。"
         ),
+        brand_icon="xiaomi_mimo",
     ),
     MeteredProviderSpec(
         id=METERED_PROVIDER_OPENAI_COMPAT,

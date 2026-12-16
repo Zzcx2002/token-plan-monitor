@@ -96,6 +96,7 @@ class AgentIslandWindow:
         self._hover_pill_photo: ImageTk.PhotoImage | None = None
         self._pill_images: list[ImageTk.PhotoImage] = []
         self._icon_images: list[ImageTk.PhotoImage] = []
+        self._brand_images: list[ImageTk.PhotoImage] = []
         self._last_snapshot = AgentActivitySnapshot()
         self._last_state_sig: tuple[Any, ...] | None = None
         self._token_summary: TokenIslandSummary | None = None

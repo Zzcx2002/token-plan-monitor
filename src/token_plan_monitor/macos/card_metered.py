@@ -10,6 +10,7 @@ from objc import python_method, super
 from ..agent.presentation import visible_hud_sessions
 from ..core.appearance import CARD_METERED_MODES
 from ..core.appearance import stacked_card_min_height as _core_stacked_card_min_height
+from ..core.brand_icons import provider_brand_icon
 from ..core.models import CARD_MIN_HEIGHT, CARD_MIN_WIDTH, WINDOW_ORDER, QueryError
 from ..metered.presentation import (
     METERED_CARD_MAX_VISIBLE,
@@ -19,6 +20,7 @@ from ..metered.presentation import (
 )
 from . import motion as M
 from . import theme as T
+from .brand_icons import BrandIconView
 from .widgets import SECONDARY, TEXT, StatusPill, alert, rect, text_label
 
 MAX_STACKED_METERED = METERED_CARD_MAX_VISIBLE
@@ -91,6 +93,10 @@ class StackedMeteredRowView(T.SurfaceView):
         self._press_event = None
         self._dot = T.surface(self, 8, 13, 6, 6, fill="ok-dot", corner="pill", behind=False)
         self._dot.setAccessibilityElement_(False)
+        self._brand_icon = BrandIconView.alloc().initWithFrame_(rect(18, 9.5, 13, 13))
+        self._brand_icon.setHidden_(True)
+        self.addSubview_(self._brand_icon)
+        self._has_brand_icon = False
         self._title = text_label(self, "", 19, 7, 110, role="caption", bold=True, color=TEXT)
         self._title.setMaximumNumberOfLines_(1)
         self._title.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
@@ -210,6 +216,9 @@ class StackedMeteredRowView(T.SurfaceView):
         dot_role = f"{row.dot_tone}-dot" if row.dot_tone in ("ok", "warning", "error", "info") else "neutral-dot"
         self._dot.fill = dot_role
         self._dot.setNeedsDisplay_(True)
+        self._has_brand_icon = self._brand_icon.set_brand(
+            provider_brand_icon(getattr(row, "provider", "")), size=13.0,
+        )
         self.fill = f"{row.primary_tone}-tint" if row.primary_tone in ("warning", "error") else "slot"
         self.setNeedsDisplay_(True)
         self._title.setStringValue_(row.label)
@@ -238,6 +247,11 @@ class StackedMeteredRowView(T.SurfaceView):
         w = max(120.0, self.bounds().size.width)
         h = max(24.0, self.bounds().size.height)
         self._dot.setFrame_(rect(8.0, (h - 6.0) / 2.0, 6.0, 6.0))
+        if getattr(self, "_has_brand_icon", False):
+            self._brand_icon.setFrame_(rect(18.0, (h - 13.0) / 2.0, 13.0, 13.0))
+            title_x = 35.0
+        else:
+            title_x = 19.0
         val_w = min(98.0, max(62.0, w * 0.34))
         val_x = w - 8.0 - val_w
         if self._budget_ratio is not None:
@@ -256,7 +270,7 @@ class StackedMeteredRowView(T.SurfaceView):
         else:
             self._secondary.setHidden_(True)
             title_max_x = val_x - 6.0
-        self._title.setFrame_(rect(19.0, (h - 16.0) / 2.0, max(40.0, title_max_x - 19.0), 16.0))
+        self._title.setFrame_(rect(title_x, (h - 16.0) / 2.0, max(40.0, title_max_x - title_x), 16.0))
 
 
 def ensure_metered_card_subviews(shell):
@@ -449,6 +463,10 @@ def render_metered_card(shell, had_values):
         shell.card_empty_slot.setHidden_(True)
 
         vm = metered_card_view_model(shell.metered_state)
+        title_icon = getattr(shell, "card_title_icon", None)
+        if title_icon is not None:
+            single_prov = vm.account_rows[0].provider if (not is_stacked_metered_card_active(shell) and len(vm.account_rows) == 1) else None
+            shell._has_card_title_icon = bool(title_icon.set_brand(provider_brand_icon(single_prov), size=14.0))
         shell.card_title.setFont_(shell.card_default_fonts[0])
         shell.card_title.setStringValue_(vm.title)
         shell.card_status_pill.set_status(vm.status_badge, vm.status_tone)

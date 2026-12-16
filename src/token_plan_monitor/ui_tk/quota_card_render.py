@@ -10,12 +10,14 @@ from ..core.appearance import (
     headroom_palette,
     headroom_threshold_color,
 )
+from ..core.brand_icons import provider_brand_icon
 from ..core.presentation import (
     display_remaining,
     headroom_for_reading,
     window_label,
 )
 from ..metered.presentation import metered_card_view_model
+from .brand_icons import draw_card_header_brand_icon
 from .quota_card_metered import draw_stacked_metered, is_stacked_metered_mode
 from .tk_icons import dot_image
 from .tk_surfaces import mix_color, progress_bar_image, quota_ring_image
@@ -70,8 +72,10 @@ def draw_card_metered(
         right_edge = dot_x - 8 * s
     if right_edge - inset > min_title_span:
         right_edge = card._draw_mode_pill(right_edge, header_y)
-    title = card._fit_title(vm.title, right_edge - 8 * s - inset, title_font)
-    card.create_text(inset, header_y, text=title, font=title_font, fill=c["text"], anchor="w")
+    icon_id = provider_brand_icon(vm.account_rows[0].provider) if len(vm.account_rows) == 1 else None
+    title_x = inset + draw_card_header_brand_icon(card, inset, header_y, icon_id, avail_w=right_edge - 8 * s - inset)
+    title = card._fit_title(vm.title, right_edge - 8 * s - title_x, title_font)
+    card.create_text(title_x, header_y, text=title, font=title_font, fill=c["text"], anchor="w")
 
     if card.has_agent_strip:
         card._draw_agent_strip(width, height, inset, show_updated=True)

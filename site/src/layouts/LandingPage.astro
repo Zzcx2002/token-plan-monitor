@@ -9,6 +9,7 @@ import SiteFooter from '../components/SiteFooter.astro';
 import Hero from '../components/Hero.astro';
 import DownloadSection from '../components/DownloadSection.astro';
 import Icon from '../components/Icon.astro';
+import BrandIcon from '../components/BrandIcon.astro';
 
 interface Props { content: LandingContent }
 const { content } = Astro.props;
@@ -60,7 +61,7 @@ const historySizes = '(max-width: 900px) calc(100vw - 64px), 620px';
         <div class="provider-grid" data-provider-grid>
           {content.providers.items.map((provider) => (
             <article class="provider-card" data-provider-card data-category={provider.category}>
-              <div class="provider-heading"><span class="provider-mark" aria-hidden="true">{provider.mark}</span><div><h3>{provider.name}</h3><p>{provider.plans}</p></div></div>
+              <div class="provider-heading"><span class="provider-mark" aria-hidden="true">{provider.brand ? <BrandIcon name={provider.brand} size={26} /> : provider.mark}</span><div><h3>{provider.name}</h3><p>{provider.plans}</p></div></div>
               <p class="provider-detail">{provider.detail}</p>
               <table class="provider-tiers">
                 <caption class="visually-hidden">{provider.name} {content.providers.tierTable.caption}</caption>

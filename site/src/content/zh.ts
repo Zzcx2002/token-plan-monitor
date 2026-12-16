@@ -56,12 +56,12 @@ export const zh = {
       updated: '更新于 23:12',
       lowestLabel: '最低',
       items: [
-        { provider: '火山方舟 · Agent', window: '5 小时剩余', remaining: 72, detail: '36,000 / 50,000 AFP', tone: 'success' },
-        { provider: '火山方舟 · 每月', window: '每月剩余', remaining: 14, detail: '最低窗口', tone: 'danger', lowest: true },
-        { provider: '阿里云百炼', window: '订阅剩余', remaining: 42, detail: '重置于 04:00', tone: 'warning' },
-        { provider: '小米 MiMo', window: 'Credits 剩余', remaining: 68, detail: 'cn · tp-…', tone: 'accent' },
-        { provider: 'Codex · 本机', window: '5 小时剩余', remaining: 91, detail: '周剩 74%', tone: 'success' },
-        { provider: 'Antigravity', window: '本地配额', remaining: 84, detail: '127.0.0.1', tone: 'accent' },
+        { brand: 'volcengine', provider: '火山方舟 · Agent', window: '5 小时剩余', remaining: 72, detail: '36,000 / 50,000 AFP', tone: 'success' },
+        { brand: 'volcengine', provider: '火山方舟 · 每月', window: '每月剩余', remaining: 14, detail: '最低窗口', tone: 'danger', lowest: true },
+        { brand: 'bailian', provider: '阿里云百炼', window: '订阅剩余', remaining: 42, detail: '重置于 04:00', tone: 'warning' },
+        { brand: 'xiaomi_mimo', provider: '小米 MiMo', window: 'Credits 剩余', remaining: 68, detail: 'cn · tp-…', tone: 'accent' },
+        { brand: 'codex', provider: 'Codex · 本机', window: '5 小时剩余', remaining: 91, detail: '周剩 74%', tone: 'success' },
+        { brand: 'antigravity', provider: 'Antigravity', window: '本地配额', remaining: 84, detail: '127.0.0.1', tone: 'accent' },
       ],
     },
     metered: {
@@ -71,10 +71,10 @@ export const zh = {
       updated: '4 账户在线',
       summary: '今日合计 ¥18.64 · 代理 127.0.0.1',
       accounts: [
-        { name: 'DeepSeek', track: '官方余额 + 代理', balance: '¥142.80', today: '今日 ¥6.40', tone: 'success' },
-        { name: '小米 MiMo API', track: '日账单对账', balance: '¥64.20', today: '今日 ¥4.15', tone: 'accent' },
-        { name: '火山方舟按量', track: '代理 + 官方账单', balance: '¥318.00', today: '今日 ¥5.82', tone: 'accent' },
-        { name: '自定义 Anthropic', track: '本地代理计量', balance: '$11.40', today: '今日 $0.32', tone: 'warning' },
+        { brand: 'deepseek', name: 'DeepSeek', track: '官方余额 + 代理', balance: '¥142.80', today: '今日 ¥6.40', tone: 'success' },
+        { brand: 'xiaomi_mimo', name: '小米 MiMo API', track: '日账单对账', balance: '¥64.20', today: '今日 ¥4.15', tone: 'accent' },
+        { brand: 'volcengine', name: '火山方舟按量', track: '代理 + 官方账单', balance: '¥318.00', today: '今日 ¥5.82', tone: 'accent' },
+        { brand: 'claude', name: '自定义 Anthropic', track: '本地代理计量', balance: '$11.40', today: '今日 $0.32', tone: 'warning' },
       ],
     },
     island: {
@@ -85,9 +85,9 @@ export const zh = {
       pillHeadline: 'Claude Code · 2 个子代理运行中',
       pillMeta: 'Codex 等待确认',
       sessions: [
-        { agent: 'Claude Code', detail: '执行测试套件 · 子代理 2', state: '运行中', elapsed: '01:42', tone: 'accent', subagents: 'Subagent ×2' },
-        { agent: 'Codex CLI', detail: '等待工具权限确认', state: '待审批', elapsed: '00:18', tone: 'warning' },
-        { agent: 'Antigravity', detail: '构建产物校验完成', state: '已完成', elapsed: '00:04', tone: 'success' },
+        { brand: 'claude_code', agent: 'Claude Code', detail: '执行测试套件 · 子代理 2', state: '运行中', elapsed: '01:42', tone: 'accent', subagents: 'Subagent ×2' },
+        { brand: 'codex', agent: 'Codex CLI', detail: '等待工具权限确认', state: '待审批', elapsed: '00:18', tone: 'warning' },
+        { brand: 'antigravity', agent: 'Antigravity', detail: '构建产物校验完成', state: '已完成', elapsed: '00:04', tone: 'success' },
       ],
     },
     tokens: {
@@ -106,9 +106,9 @@ export const zh = {
         { label: '思考', share: 8, tone: 'danger' },
       ],
       models: [
-        { name: 'claude-sonnet-4', tokens: '920K', cache: '命中 81.2%' },
-        { name: 'mimo-v2.6-pro', tokens: '540K', cache: '命中 74.0%' },
-        { name: 'deepseek-reasoner', tokens: '380K', cache: '命中 68.5%' },
+        { brand: 'claude', name: 'claude-sonnet-4', tokens: '920K', cache: '命中 81.2%' },
+        { brand: 'xiaomi_mimo', name: 'mimo-v2.6-pro', tokens: '540K', cache: '命中 74.0%' },
+        { brand: 'deepseek', name: 'deepseek-reasoner', tokens: '380K', cache: '命中 68.5%' },
       ],
     },
   },
@@ -133,6 +133,7 @@ export const zh = {
     items: [
       {
         category: 'cloud',
+        brand: 'volcengine',
         mark: '火',
         name: '火山方舟',
         plans: 'Agent Plan · Coding Plan',
@@ -158,6 +159,7 @@ export const zh = {
       },
       {
         category: 'cloud',
+        brand: 'bailian',
         mark: '百',
         name: '阿里云百炼',
         plans: 'Token Plan 个人版 · Coding Plan',
@@ -183,6 +185,7 @@ export const zh = {
       },
       {
         category: 'cloud',
+        brand: 'xiaomi_mimo',
         mark: '米',
         name: '小米 MiMo',
         plans: 'Token Plan（tp-… / ttp-…）',
@@ -200,6 +203,7 @@ export const zh = {
       },
       {
         category: 'local',
+        brand: 'antigravity',
         mark: 'AG',
         name: 'Antigravity 2.0',
         plans: '本地配额 · Agent Island',
@@ -223,6 +227,7 @@ export const zh = {
       },
       {
         category: 'local',
+        brand: 'codex',
         mark: 'CX',
         name: 'Codex',
         plans: '无密钥本地探测 · 5 小时与每周',

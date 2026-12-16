@@ -13,6 +13,7 @@ from ..agent.presentation import (
     group_agent_sessions,
     subagent_display_role,
 )
+from ..core.brand_icons import agent_brand_icon
 from . import motion as M
 from . import theme as T
 from .agent_widgets import (
@@ -21,6 +22,7 @@ from .agent_widgets import (
     SubagentBranchRailView,
     measure_label_size,
 )
+from .brand_icons import add_brand_icon
 from .controller_base import UiController
 from .widgets import (
     SECONDARY,
@@ -202,7 +204,9 @@ class AgentDetailsController(UiController):
         content.addSubview_(ind)
         self._ui._details_agent_indicators.append(ind)
 
-        name_lbl = text_label(content, group.parent_title(), x + 20, y + 1, 96, role="body", bold=True)
+        b_icon = add_brand_icon(content, agent_brand_icon(sub.agent_id), x + 19, y + 3, 14)
+        name_x = x + 37 if b_icon is not None else x + 20
+        name_lbl = text_label(content, group.parent_title(), name_x, y + 1, 96, role="body", bold=True)
         name_lbl.setMaximumNumberOfLines_(1)
         name_lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
 
@@ -214,7 +218,7 @@ class AgentDetailsController(UiController):
         )
         name_w = min(112.0, max(44.0, measure_label_size(name_lbl, pad_x=4.0)[0]))
         name_lbl.setFrameSize_(F.NSMakeSize(name_w, name_lbl.frame().size.height))
-        badge_x = x + 20 + name_w + 6.0
+        badge_x = name_x + name_w + 6.0
         role_badge.setFrame_(rect(badge_x, y + 2, rw, 17.0))
         content.addSubview_(role_badge)
 
@@ -248,15 +252,17 @@ class AgentDetailsController(UiController):
         content.addSubview_(ind)
         self._ui._details_agent_indicators.append(ind)
 
-        name_lbl = text_label(content, group.parent_title(), x + 20, y + 1, 128, role="body", bold=True)
+        b_icon = add_brand_icon(content, agent_brand_icon(session.agent_id), x + 19, y + 3, 14)
+        name_x = x + 37 if b_icon is not None else x + 20
+        name_lbl = text_label(content, group.parent_title(), name_x, y + 1, 128, role="body", bold=True)
         name_lbl.setMaximumNumberOfLines_(1)
         name_lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
 
-        meta_start_x = x + 150
+        meta_start_x = name_x + 130
         if group.subagents:
             name_w = min(132.0, max(44.0, measure_label_size(name_lbl, pad_x=4.0)[0]))
             name_lbl.setFrameSize_(F.NSMakeSize(name_w, name_lbl.frame().size.height))
-            main_x = x + 20 + name_w + 6.0
+            main_x = name_x + name_w + 6.0
             main_w = 22.0
             main_pill = T.surface(content, main_x, y + 1.5, main_w, 17.0, fill="info-tint", corner="pill", behind=False)
             main_lbl = text_label(main_pill, "主", 0.0, 1.5, main_w, size=10.0, bold=True, color=T.tone("info"))

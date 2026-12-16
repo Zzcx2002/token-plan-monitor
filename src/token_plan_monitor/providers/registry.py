@@ -82,6 +82,7 @@ class ProviderSpec:
     codex_env_key: str = ""
     codex_models: tuple[ClaudeModelOption, ...] = ()
     codex_default_model: str = ""
+    brand_icon: str = ""
 
     def default_claude_base_url(self, region: str, plan_type: str = "") -> str:
         if self.id == PROVIDER_VOLCENGINE:
@@ -180,6 +181,7 @@ PROVIDERS: tuple[ProviderSpec, ...] = (
         codex_base_url_verified=True,
         codex_wire_api="responses",
         codex_env_key="ARK_API_KEY",
+        brand_icon="volcengine",
     ),
     ProviderSpec(
         id=PROVIDER_BAILIAN,
@@ -218,6 +220,7 @@ PROVIDERS: tuple[ProviderSpec, ...] = (
         codex_env_key="DASHSCOPE_API_KEY",
         codex_models=BAILIAN_CLAUDE_MODELS,
         codex_default_model="auto",
+        brand_icon="bailian",
     ),
     ProviderSpec(
         id=PROVIDER_ANTIGRAVITY,
@@ -246,6 +249,7 @@ PROVIDERS: tuple[ProviderSpec, ...] = (
         inference_key_hint="",
         auth_mode="local_ls",
         supports_claude_hookup=False,
+        brand_icon="antigravity",
     ),
     ProviderSpec(
         id=PROVIDER_XIAOMI_MIMO,
@@ -282,6 +286,7 @@ PROVIDERS: tuple[ProviderSpec, ...] = (
         codex_env_key="MIMO_API_KEY",
         codex_models=MIMO_CLAUDE_MODELS,
         codex_default_model="mimo-v2.6-pro",
+        brand_icon="xiaomi_mimo",
     ),
     ProviderSpec(
         id=PROVIDER_CODEX,
@@ -311,6 +316,7 @@ PROVIDERS: tuple[ProviderSpec, ...] = (
         auth_mode="local_cli",
         supports_claude_hookup=False,
         supports_codex_hookup=False,
+        brand_icon="codex",
     ),
 )
 

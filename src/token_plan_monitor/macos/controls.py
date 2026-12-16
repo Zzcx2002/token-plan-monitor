@@ -480,3 +480,52 @@ class CardRefreshButton(FocusButton):
 
     def view_stringForToolTip_point_userData_(self, view, tag, point, user_data):
         return self._compact_tool_tip
+
+
+def init_drag_state(view) -> None:
+    view._pressed = view._dragging = False
+    view._press_point = view._press_event = None
+
+
+def drag_mouse_down(view, event) -> bool:
+    mods = event.modifierFlags() if hasattr(event, "modifierFlags") else 0
+    if mods & A.NSEventModifierFlagControl:
+        init_drag_state(view)
+        return True
+    view._pressed, view._dragging = True, False
+    view._press_event = event
+    view._press_point = view.convertPoint_fromView_(event.locationInWindow(), None)
+    return False
+
+
+def drag_mouse_dragged(view, event) -> bool:
+    if not getattr(view, "_pressed", False):
+        return False
+    parent = view.superview()
+    if not getattr(view, "_dragging", False):
+        pt = view.convertPoint_fromView_(event.locationInWindow(), None)
+        ppt = getattr(view, "_press_point", None)
+        if ppt is not None and (pt.x - ppt.x) ** 2 + (pt.y - ppt.y) ** 2 < 25.0:
+            return True
+        view._dragging = True
+        if parent is not None:
+            parent.mouseDown_(getattr(view, "_press_event", None) or event)
+    if parent is not None:
+        parent.mouseDragged_(event)
+    return True
+
+
+def drag_mouse_up(view, event, on_click) -> bool:
+    pressed, dragging, ppt = getattr(view, "_pressed", False), getattr(view, "_dragging", False), getattr(view, "_press_point", None)
+    init_drag_state(view)
+    if not pressed:
+        return False
+    parent = view.superview()
+    if dragging:
+        if parent is not None:
+            parent.mouseUp_(event)
+        return True
+    pt = view.convertPoint_fromView_(event.locationInWindow(), None)
+    if (ppt is None or (pt.x - ppt.x) ** 2 + (pt.y - ppt.y) ** 2 < 25.0) and F.NSPointInRect(pt, view.bounds()) and callable(on_click):
+        on_click()
+    return True

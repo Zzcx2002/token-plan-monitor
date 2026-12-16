@@ -164,6 +164,7 @@ class MeteredAccountCardModel:
     cache_text: str
     error_text: str
     model_rows: tuple[ModelCostSummary, ...]
+    provider: str = ""
 
 
 @dataclass(frozen=True)
@@ -572,6 +573,7 @@ def metered_details_view_model(state: MeteredViewState) -> MeteredDetailsViewMod
                 cache_text=cache_txt,
                 error_text=acct.error or "",
                 model_rows=acct.model_breakdown,
+                provider=cfg.provider,
             )
         )
 

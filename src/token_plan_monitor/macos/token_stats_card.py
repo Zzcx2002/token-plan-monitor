@@ -12,6 +12,7 @@ import Foundation as F
 import Quartz
 from objc import python_method, super
 
+from ..core.brand_icons import model_brand_icon
 from ..metered.presentation import format_tokens
 from ..metered.token_presentation import (
     TokenModelCardModel,
@@ -20,6 +21,7 @@ from ..metered.token_presentation import (
 )
 from . import motion as M
 from . import theme as T
+from .brand_icons import BrandIconView
 from .controls import StatusPill
 from .widgets import SECONDARY, rect, text_label
 
@@ -260,11 +262,16 @@ class TokenModelCardView(T.SurfaceView):
         self._prev_total = 0
         self._is_active = False
         self._has_delta = False
+        self._has_brand_icon = False
         self._last_width = float(frame.size.width)
         self._segments: tuple[TokenSegmentSpec, ...] = ()
 
         self._active_dot = T.surface(self, 12.0, 15.0, 7.0, 7.0, fill="ok-dot", corner="pill", behind=False)
         self._active_dot.setHidden_(True)
+
+        self._brand_icon = BrandIconView.alloc().initWithFrame_(rect(12.0, 11.0, 16.0, 16.0))
+        self._brand_icon.setHidden_(True)
+        self.addSubview_(self._brand_icon)
 
         self._name_lbl = text_label(self, "", 12.0, 10.0, 220.0, size=13, bold=True)
         self._src_lbl = text_label(self, "", 12.0, 28.0, 240.0, size=10.5, color=SECONDARY)
@@ -303,12 +310,17 @@ class TokenModelCardView(T.SurfaceView):
         w = max(200.0, float(width))
         self._last_width = w
         name_x = 24.0 if self._is_active else 12.0
+        if getattr(self, "_has_brand_icon", False):
+            self._brand_icon.setFrame_(rect(name_x, 11.0, 16.0, 16.0))
+            label_x = name_x + 21.0
+        else:
+            label_x = name_x
         reserve = (float(self._delta_pill.frame().size.width) + 12.0) if self._has_delta else 6.0
         if self._has_delta:
             pw = float(self._delta_pill.frame().size.width)
-            self._delta_pill.setFrame_(rect(max(name_x + 60.0, w - 132.0 - pw - 6.0), 10.0, pw, 20.0))
-        self._name_lbl.setFrame_(rect(name_x, 10.0, max(56.0, w - name_x - 132.0 - reserve), 18.0))
-        self._src_lbl.setFrame_(rect(name_x, 28.0, max(60.0, w - name_x - 138.0), 14.0))
+            self._delta_pill.setFrame_(rect(max(label_x + 60.0, w - 132.0 - pw - 6.0), 10.0, pw, 20.0))
+        self._name_lbl.setFrame_(rect(label_x, 10.0, max(56.0, w - label_x - 132.0 - reserve), 18.0))
+        self._src_lbl.setFrame_(rect(label_x, 28.0, max(60.0, w - label_x - 138.0), 14.0))
         self._total_lbl.setFrame_(rect(w - 132.0, 8.0, 120.0, 20.0))
         self._share_lbl.setFrame_(rect(w - 132.0, 28.0, 120.0, 14.0))
         self._bar.setFrame_(rect(12.0, 48.0, max(60.0, w - 24.0), 7.0))
@@ -346,6 +358,7 @@ class TokenModelCardView(T.SurfaceView):
 
         self._active_dot.setHidden_(not card.is_active)
         M.set_pulse_animation(self._active_dot.layer(), bool(card.is_active))
+        self._has_brand_icon = self._brand_icon.set_brand(model_brand_icon(card.model), size=16.0)
         self._name_lbl.setStringValue_(card.model)
         self._src_lbl.setStringValue_(f"{card.sources_text} · {card.requests_text}" if card.sources_text else card.requests_text)
 

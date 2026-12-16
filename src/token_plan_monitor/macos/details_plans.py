@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 
 import AppKit as A
 
+from ..core.brand_icons import provider_brand_icon
 from ..core.plan_presentation import (
     multi_plan_menu_lines,
     plan_aggregate_status_meta,
@@ -17,6 +18,7 @@ from ..core.presentation import display_remaining, format_datetime, lowest_windo
 from ..metered.presentation import has_multiple_metered_accounts, metered_menu_lines
 from ..providers import get_provider
 from . import theme as T
+from .brand_icons import add_brand_icon
 from .details_quota import render_bar_row, render_ring_grid
 from .widgets import (
     SECONDARY,
@@ -174,8 +176,10 @@ def render_all_plans_document(
             b_lbl.setMaximumNumberOfLines_(1)
             title_right = badge_x - 6.0
 
+        p_icon = add_brand_icon(content, provider_brand_icon(item.provider), x, y + 2, 16)
+        title_x = x + 22 if p_icon is not None else x
         title_lbl = text_label(
-            content, title, x, y, max(1.0, title_right - x), role="kind", bold=True,
+            content, title, title_x, y, max(1.0, title_right - title_x), role="kind", bold=True,
         )
         title_lbl.setMaximumNumberOfLines_(1)
         title_lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)

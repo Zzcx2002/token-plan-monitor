@@ -18,8 +18,11 @@ from ..agent.presentation import (
     agent_chips,
     format_agent_chip_meta,
 )
+from ..core.brand_icons import agent_brand_icon
 from . import motion as M
 from . import theme as T
+from .brand_icons import BrandIconView
+from .controls import drag_mouse_down, drag_mouse_dragged, drag_mouse_up, init_drag_state
 from .widgets import SECONDARY, rect
 
 
@@ -423,57 +426,8 @@ class SubagentBadgeView(T.SurfaceView):
         return total_w
 
 
-def _init_drag_state(view) -> None:
-    view._pressed = view._dragging = False
-    view._press_point = view._press_event = None
-
-
-def _drag_mouse_down(view, event) -> bool:
-    mods = event.modifierFlags() if hasattr(event, "modifierFlags") else 0
-    if mods & A.NSEventModifierFlagControl:
-        _init_drag_state(view)
-        return True
-    view._pressed, view._dragging = True, False
-    view._press_event = event
-    view._press_point = view.convertPoint_fromView_(event.locationInWindow(), None)
-    return False
-
-
-def _drag_mouse_dragged(view, event) -> bool:
-    if not getattr(view, "_pressed", False):
-        return False
-    parent = view.superview()
-    if not getattr(view, "_dragging", False):
-        pt = view.convertPoint_fromView_(event.locationInWindow(), None)
-        ppt = getattr(view, "_press_point", None)
-        if ppt is not None and (pt.x - ppt.x) ** 2 + (pt.y - ppt.y) ** 2 < 25.0:
-            return True
-        view._dragging = True
-        if parent is not None:
-            parent.mouseDown_(getattr(view, "_press_event", None) or event)
-    if parent is not None:
-        parent.mouseDragged_(event)
-    return True
-
-
-def _drag_mouse_up(view, event, on_click) -> bool:
-    pressed, dragging, ppt = getattr(view, "_pressed", False), getattr(view, "_dragging", False), getattr(view, "_press_point", None)
-    _init_drag_state(view)
-    if not pressed:
-        return False
-    parent = view.superview()
-    if dragging:
-        if parent is not None:
-            parent.mouseUp_(event)
-        return True
-    pt = view.convertPoint_fromView_(event.locationInWindow(), None)
-    if (ppt is None or (pt.x - ppt.x) ** 2 + (pt.y - ppt.y) ** 2 < 25.0) and F.NSPointInRect(pt, view.bounds()) and callable(on_click):
-        on_click()
-    return True
-
-
 class AgentChipView(T.SurfaceView):
-    """Single-line compact semantic chip: phase indicator + short label."""
+    """Single-line compact semantic chip: phase indicator + brand icon + short label."""
 
     def initWithFrame_(self, frame):
         self = super().initWithFrame_(frame)
@@ -490,10 +444,14 @@ class AgentChipView(T.SurfaceView):
         self._tracking_area = None
         self._last_chip_key = None
         self._last_chip_width = 90.0
-        _init_drag_state(self)
+        init_drag_state(self)
 
         self._indicator = PhaseIndicatorView.alloc().initWithFrame_(rect(6, 4, 14, 14))
         self.addSubview_(self._indicator)
+
+        self._brand_icon = BrandIconView.alloc().initWithFrame_(rect(22, 5, 12, 12))
+        self._brand_icon.setHidden_(True)
+        self.addSubview_(self._brand_icon)
 
         self._label = A.NSTextField.labelWithString_("")
         self._label.setFont_(T.sized_font(11, "semibold"))
@@ -515,15 +473,15 @@ class AgentChipView(T.SurfaceView):
         super().updateTrackingAreas()
 
     def mouseDown_(self, event):
-        if _drag_mouse_down(self, event):
+        if drag_mouse_down(self, event):
             super().mouseDown_(event)
 
     def mouseDragged_(self, event):
-        if not _drag_mouse_dragged(self, event):
+        if not drag_mouse_dragged(self, event):
             super().mouseDragged_(event)
 
     def mouseUp_(self, event):
-        if not _drag_mouse_up(self, event, self._on_click):
+        if not drag_mouse_up(self, event, self._on_click):
             super().mouseUp_(event)
 
     def mouseEntered_(self, event):
@@ -548,7 +506,7 @@ class AgentChipView(T.SurfaceView):
     @python_method
     def set_chip(self, text: str, phase: str, *, visible: bool = True, animate: bool = False, on_click=None,
                  tool_tip: str | None = None, is_subagent: bool = False, lead_is_subagent: bool = False,
-                 subagent_waiting_count: int = 0) -> float:
+                 subagent_waiting_count: int = 0, agent_id: str | None = None) -> float:
         self._on_click = on_click
         promoted_sub = bool(is_subagent or lead_is_subagent)
         tone_role = PHASE_TONE_ROLES.get(phase, "muted")
@@ -559,7 +517,7 @@ class AgentChipView(T.SurfaceView):
         if (animate and self._tone != tone_role
                 and self.window() is not None and not M.prefers_reduced_motion()):
             self._pending_bg = self.layer().backgroundColor()
-        chip_key = (text, phase, bool(visible), promoted_sub, subagent_waiting_count, tool_tip, M.prefers_reduced_motion())
+        chip_key = (text, phase, bool(visible), promoted_sub, subagent_waiting_count, tool_tip, M.prefers_reduced_motion(), agent_id)
         if chip_key == getattr(self, "_last_chip_key", None):
             return float(getattr(self, "_last_chip_width", self.frame().size.width))
         self._last_chip_key = chip_key
@@ -570,11 +528,17 @@ class AgentChipView(T.SurfaceView):
         self._label.setStringValue_(text)
         label_w, label_h = measure_label_size(self._label, pad_x=2.0)
         text_w = min(156.0, max(12.0, label_w))
-        total_w = 6.0 + 14.0 + 4.0 + text_w + 8.0
+        has_brand = self._brand_icon.set_brand(agent_brand_icon(agent_id), size=12.0)
         height = 22.0
+        if has_brand:
+            self._brand_icon.setFrame_(rect(22.0, (height - 12.0) / 2.0, 12.0, 12.0))
+            label_x = 37.0
+        else:
+            label_x = 23.0
+        total_w = label_x + text_w + 8.0
         self.setFrameSize_(F.NSMakeSize(total_w, height))
         self._indicator.setFrame_(rect(6, (height - 14.0) / 2.0, 14.0, 14.0))
-        self._label.setFrame_(rect(23, (height - label_h) / 2.0 - 0.5, text_w, label_h))
+        self._label.setFrame_(rect(label_x, (height - label_h) / 2.0 - 0.5, text_w, label_h))
         self._indicator.set_phase(phase, visible=visible, animate=animate, is_subagent=promoted_sub)
         self.setToolTip_(tool_tip)
         self.setNeedsDisplay_(True)
@@ -593,7 +557,7 @@ class AgentStripView(A.NSView):
             return None
         self.setWantsLayer_(True)
         self._on_click = None
-        _init_drag_state(self)
+        init_drag_state(self)
         self._chips = [AgentChipView.alloc().initWithFrame_(rect(0, 0, 90, 22)) for _ in range(2)]
         for chip in self._chips:
             chip.setHidden_(True)
@@ -612,15 +576,15 @@ class AgentStripView(A.NSView):
         return True
 
     def mouseDown_(self, event):
-        if _drag_mouse_down(self, event):
+        if drag_mouse_down(self, event):
             super().mouseDown_(event)
 
     def mouseDragged_(self, event):
-        if not _drag_mouse_dragged(self, event):
+        if not drag_mouse_dragged(self, event):
             super().mouseDragged_(event)
 
     def mouseUp_(self, event):
-        if not _drag_mouse_up(self, event, self._on_click):
+        if not drag_mouse_up(self, event, self._on_click):
             super().mouseUp_(event)
 
     def hitTest_(self, point):
@@ -671,7 +635,7 @@ class AgentStripView(A.NSView):
             width = chip_view.set_chip(
                 text, chip.phase, visible=visible, animate=animate, on_click=on_click, tool_tip=tip,
                 is_subagent=chip.is_subagent, lead_is_subagent=chip.lead_is_subagent,
-                subagent_waiting_count=chip.subagent_waiting_count,
+                subagent_waiting_count=chip.subagent_waiting_count, agent_id=chip.agent_id,
             )
             reserve = 36.0 if (overflow > 0 or idx < len(chips) - 1) else 0.0
             if idx > 0 and x + width + reserve > max_w:

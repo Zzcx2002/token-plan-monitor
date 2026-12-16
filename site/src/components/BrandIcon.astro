@@ -1,0 +1,28 @@
+---
+import { BRAND_ICONS, type BrandIconName } from '../data/brandIcons';
+
+interface Props {
+  name: BrandIconName;
+  size?: number;
+  class?: string;
+}
+
+const { name, size = 20, class: className } = Astro.props;
+const entry = BRAND_ICONS[name];
+
+// Store counter on globalThis because Astro compiles frontmatter into the per-render component function.
+const counterHost = globalThis as typeof globalThis & { __brandIconUid?: number };
+const prefix = `bi-${(counterHost.__brandIconUid = (counterHost.__brandIconUid ?? 0) + 1)}-`;
+const scopedInner = entry.inner
+  .replace(/id="([^"]+)"/g, `id="${prefix}$1"`)
+  .replace(/url\(#([^)]+)\)/g, `url(#${prefix}$1)`);
+---
+<svg
+  class={className}
+  width={size}
+  height={size}
+  viewBox={entry.viewBox}
+  fill={entry.monochrome ? 'currentColor' : 'none'}
+  aria-hidden="true"
+  set:html={scopedInner}
+/>

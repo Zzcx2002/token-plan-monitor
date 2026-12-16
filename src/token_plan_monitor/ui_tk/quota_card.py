@@ -18,6 +18,7 @@ from ..core.appearance import (
     RING_CARD_VALUE_WIDTH,
     installed_numeric_font,
 )
+from ..core.brand_icons import provider_brand_icon
 from ..core.models import MonitorViewState
 from ..core.plan_presentation import resolved_plan_status
 from ..core.plan_profiles import MultiPlanViewState
@@ -31,6 +32,7 @@ from ..core.presentation import (
 from ..metered.models import MeteredViewState
 from ..metered.presentation import metered_card_view_model
 from . import motion as motion_tk
+from .brand_icons import draw_card_header_brand_icon
 from .quota_card_plans import (
     card_is_refreshing,
     draw_agent_strip,
@@ -668,8 +670,9 @@ class QuotaCard(tk.Canvas):
             right_edge = self._draw_mode_pill(right_edge, header_y)
         if self.multi_state is not None and self.multi_state.has_multiple and right_edge - inset > min_title_span:
             right_edge = draw_plan_switcher_chip(self, right_edge, header_y, self.multi_state, caption_font)
-        title = self._fit_title(card_title(state), right_edge - 8*s - inset, title_font)
-        self.create_text(inset, header_y, text=title, font=title_font, fill=c["text"], anchor="w")
+        title_x = inset + draw_card_header_brand_icon(self, inset, header_y, provider_brand_icon(state.provider), avail_w=right_edge - 8 * s - inset)
+        title = self._fit_title(card_title(state), right_edge - 8*s - title_x, title_font)
+        self.create_text(title_x, header_y, text=title, font=title_font, fill=c["text"], anchor="w")
         agent_reserve = 24 * s if self.has_agent_strip else 0
         if self.has_agent_strip:
             self._draw_agent_strip(width, height, inset, show_updated=show_updated)

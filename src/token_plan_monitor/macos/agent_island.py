@@ -51,6 +51,7 @@ from .agent_island_notch import (
 from .agent_island_rows import AgentIslandRowsMixin
 from .agent_island_view import AgentIslandPanel, AgentIslandPillButton, AgentIslandView
 from .agent_widgets import PhaseIndicatorView, SubagentBadgeView, measure_label_size
+from .brand_icons import BrandIconView, layout_island_brand_icon
 from .controller_base import UiController
 from .widgets import SECONDARY, FlippedView, rect, text_label
 
@@ -142,6 +143,9 @@ class AgentIslandController(UiController, AgentIslandRowsMixin):
         cv = self._ui.island_content_view
         self._ui.island_indicator = PhaseIndicatorView.alloc().initWithFrame_(rect(10, 9, 14, 14))
         cv.addSubview_(self._ui.island_indicator)
+        self._ui.island_brand_icon = BrandIconView.alloc().initWithFrame_(rect(27, 9.5, 13, 13))
+        self._ui.island_brand_icon.setHidden_(True)
+        cv.addSubview_(self._ui.island_brand_icon)
 
         self._ui.island_headline = text_label(
             cv, "", 29, 7, 130, size=12, bold=True, color=_WHITE_TEXT,
@@ -440,8 +444,8 @@ class AgentIslandController(UiController, AgentIslandRowsMixin):
             )
             self._ui.island_indicator.setFrame_(rect(lx0 + 10.0, mid_y - 7.0, 14.0, 14.0))
 
-            head_x = lx0 + 28.0
             head_max_x = min(lx0 + lw - 4.0, plan.notch_dead_x0)
+            head_x = layout_island_brand_icon(self._ui, info.lead_agent_id, lx0 + 27.0, mid_y - 6.5, lx0 + 28.0, avail_after_shift=head_max_x - (lx0 + 44.0))
             self._ui.island_headline.setStringValue_(info.headline or "Agent 运行中")
             self._ui.island_headline.setFrame_(rect(head_x, mid_y - 8.5, max(12.0, head_max_x - head_x), 17.0))
 
@@ -541,9 +545,12 @@ class AgentIslandController(UiController, AgentIslandRowsMixin):
                 self._ui._last_island_subagent_count = 0
 
             right_edge = IT.layout_compact_token(
-                self._ui, right_edge, min_x=bx + 42.0, top_y=mid_y - 7.5, summary=summary,
+                self._ui, right_edge, min_x=bx + 58.0, top_y=mid_y - 7.5, summary=summary,
             )
-            head_x = bx + 30.0
+            head_x = layout_island_brand_icon(
+                self._ui, info.lead_agent_id, bx + 28.0, mid_y - 6.5, bx + 30.0,
+                avail_after_shift=right_edge - (bx + 45.0),
+            )
             self._ui.island_headline.setFrame_(rect(head_x, mid_y - 8.5, max(20.0, right_edge - head_x), 17.0))
             if pin_icon is not None:
                 pin_icon.setHidden_(True)
@@ -578,7 +585,8 @@ class AgentIslandController(UiController, AgentIslandRowsMixin):
                     pin_icon.setHidden_(False)
                 else:
                     pin_icon.setHidden_(True)
-            self._ui.island_headline.setFrame_(rect(bx + 14.0, plan.content_top_y, max(40.0, bw_total - 28.0), 18.0))
+            head_x = layout_island_brand_icon(self._ui, info.lead_agent_id if has_sessions else None, bx + 14.0, plan.content_top_y + 2.5, bx + 14.0)
+            self._ui.island_headline.setFrame_(rect(head_x, plan.content_top_y, max(40.0, bx + bw_total - 14.0 - head_x), 18.0))
         else:
             hy = plan.content_top_y
             self._ui.island_indicator.setFrame_(rect(bx + 14.0, hy + 2.0, 14.0, 14.0))
@@ -597,7 +605,8 @@ class AgentIslandController(UiController, AgentIslandRowsMixin):
                     right_edge -= 16.0
                 else:
                     pin_icon.setHidden_(True)
-            self._ui.island_headline.setFrame_(rect(bx + 34.0, hy + 0.5, max(24.0, right_edge - (bx + 34.0)), 18.0))
+            head_x = layout_island_brand_icon(self._ui, info.lead_agent_id if has_sessions else None, bx + 32.0, hy + 2.5, bx + 34.0)
+            self._ui.island_headline.setFrame_(rect(head_x, hy + 0.5, max(24.0, right_edge - head_x), 18.0))
 
     def _layout_island_contents(self, width: float, height: float, sessions, *, visible: bool | None = None, summary=None, now=None):
         snap = getattr(self._ui, "agent_snapshot", None)

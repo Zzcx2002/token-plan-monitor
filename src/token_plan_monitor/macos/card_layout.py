@@ -126,10 +126,26 @@ class CardLayoutMixin:
                 pager.setFrame_(rect(geom.pager_x, 10, 66.0, 20.0))
             else:
                 center_view_at_y(pager, geom.pager_x, header_center_y - 3, 66.0, 20.0)
+        title_icon = getattr(self._ui, "card_title_icon", None)
+        title_x = geom.title_x
+        title_w = geom.title_w
+        want_icon = getattr(self._ui, "_has_card_title_icon", None)
+        if want_icon is None and title_icon is not None:
+            want_icon = not title_icon.isHidden()
+        if title_icon is not None:
+            show_icon = bool(want_icon and geom.title_w >= 68.0)
+            title_icon.setHidden_(not show_icon)
+            if show_icon:
+                if header_center_y is None:
+                    title_icon.setFrame_(rect(geom.title_x, 11 + (title_height - 14.0) / 2.0, 14.0, 14.0))
+                else:
+                    center_view_at_y(title_icon, geom.title_x, header_center_y, 14.0, 14.0)
+                title_x = geom.title_x + 18.0
+                title_w = max(1.0, geom.title_w - 18.0)
         if header_center_y is None:
-            self._ui.card_title.setFrame_(rect(geom.title_x, 11, geom.title_w, title_height))
+            self._ui.card_title.setFrame_(rect(title_x, 11, title_w, title_height))
         else:
-            center_view_at_y(self._ui.card_title, geom.title_x, header_center_y, geom.title_w, title_height)
+            center_view_at_y(self._ui.card_title, title_x, header_center_y, title_w, title_height)
         return show_text, bool(getattr(self._ui, "_card_show_updated", False))
 
     def _layout_card_agent_strip(self, size, margin: float, strip_y: float) -> None:

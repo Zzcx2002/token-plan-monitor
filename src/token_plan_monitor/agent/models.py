@@ -39,6 +39,7 @@ class AgentCatalogEntry:
     arg_markers: tuple[str, ...] = ()
     cpu_active_threshold: float = 3.5
     is_ide_host: bool = False
+    brand_icon: str = ""
 
 
 AGENT_CATALOG: tuple[AgentCatalogEntry, ...] = (
@@ -53,6 +54,7 @@ AGENT_CATALOG: tuple[AgentCatalogEntry, ...] = (
         arg_markers=("@anthropic-ai/claude-code", "/.bin/claude", "/claude.js", "/claude.mjs", "/claude.cjs", "\\claude.exe"),
         cpu_active_threshold=3.5,
         is_ide_host=False,
+        brand_icon="claude_code",
     ),
     AgentCatalogEntry(
         agent_id="codex",
@@ -65,6 +67,7 @@ AGENT_CATALOG: tuple[AgentCatalogEntry, ...] = (
         arg_markers=("@openai/codex", "/.bin/codex", "/codex.js", "/codex.mjs", "/codex.cjs", "\\codex.exe"),
         cpu_active_threshold=3.5,
         is_ide_host=False,
+        brand_icon="codex",
     ),
     AgentCatalogEntry(
         agent_id="antigravity",
@@ -84,6 +87,7 @@ AGENT_CATALOG: tuple[AgentCatalogEntry, ...] = (
         arg_markers=("antigravity.app", "antigravity", "agy"),
         cpu_active_threshold=12.0,
         is_ide_host=True,
+        brand_icon="antigravity",
     ),
     AgentCatalogEntry(
         agent_id="cursor",
@@ -96,6 +100,7 @@ AGENT_CATALOG: tuple[AgentCatalogEntry, ...] = (
         arg_markers=("cursor.app", "cursor-agent"),
         cpu_active_threshold=12.0,
         is_ide_host=True,
+        brand_icon="cursor",
     ),
     AgentCatalogEntry(
         agent_id="opencode",
@@ -108,6 +113,7 @@ AGENT_CATALOG: tuple[AgentCatalogEntry, ...] = (
         arg_markers=("@opencode-ai/", "/.bin/opencode", "/opencode.js", "/opencode.mjs"),
         cpu_active_threshold=3.5,
         is_ide_host=False,
+        brand_icon="opencode",
     ),
     AgentCatalogEntry(
         agent_id="gemini_cli",
@@ -120,6 +126,7 @@ AGENT_CATALOG: tuple[AgentCatalogEntry, ...] = (
         arg_markers=("@google/gemini-cli", "/.bin/gemini", "/gemini.js", "/gemini.mjs"),
         cpu_active_threshold=3.5,
         is_ide_host=False,
+        brand_icon="gemini_cli",
     ),
 )
 
@@ -170,6 +177,12 @@ def agent_display_label(agent_id: str, *, short: bool = False) -> str:
 def agent_sf_symbol(agent_id: str) -> str:
     entry = AGENT_CATALOG_BY_ID.get(agent_id)
     return entry.sf_symbol if entry is not None else "cpu"
+
+
+def agent_brand_icon_id(agent_id: str) -> str:
+    """Return canonical official brand icon ID for a built-in agent, or ``""``."""
+    entry = AGENT_CATALOG_BY_ID.get(agent_id)
+    return entry.brand_icon if entry is not None else ""
 
 
 @dataclass(frozen=True)

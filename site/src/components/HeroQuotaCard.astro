@@ -3,6 +3,7 @@ import { Image } from 'astro:assets';
 import type { LandingContent } from '../content/types';
 import { appIcon } from '../data/media';
 import Icon from './Icon.astro';
+import BrandIcon from './BrandIcon.astro';
 
 interface Props { content: LandingContent }
 const { content } = Astro.props;
@@ -82,6 +83,7 @@ const cacheDashOffset = Number((cacheCircumference * (1 - showcase.tokens.cacheR
                 </div>
                 <div class="bento-meta">
                   <div class="bento-name">
+                    {item.brand && <BrandIcon name={item.brand} size={14} class="hero-brand-icon" />}
                     <span>{item.provider}</span>
                     {item.lowest && <small>{showcase.bento.lowestLabel}</small>}
                   </div>
@@ -123,8 +125,11 @@ const cacheDashOffset = Number((cacheCircumference * (1 - showcase.tokens.cacheR
             <div class={`metered-row tone-${account.tone}`}>
               <div class="metered-row-main">
                 <span class="metered-dot" aria-hidden="true"></span>
-                <div>
-                  <div class="metered-name">{account.name}</div>
+                <div class="metered-info">
+                  <div class="metered-name">
+                    {account.brand && <BrandIcon name={account.brand} size={15} class="hero-brand-icon" />}
+                    <span>{account.name}</span>
+                  </div>
                   <div class="metered-track">{account.track}</div>
                 </div>
               </div>
@@ -164,6 +169,7 @@ const cacheDashOffset = Number((cacheCircumference * (1 - showcase.tokens.cacheR
             <div class={`island-row tone-${session.tone}`}>
               <div class="island-row-info">
                 <div class="island-row-head">
+                  {session.brand && <BrandIcon name={session.brand} size={15} class="hero-brand-icon" />}
                   <strong>{session.agent}</strong>
                   {session.subagents && <span class="subagent-chip">{session.subagents}</span>}
                 </div>
@@ -231,7 +237,10 @@ const cacheDashOffset = Number((cacheCircumference * (1 - showcase.tokens.cacheR
         <div class="tokens-models">
           {showcase.tokens.models.map((model) => (
             <div class="tokens-model-row">
-              <code>{model.name}</code>
+              <div class="tokens-model-id">
+                {model.brand && <BrandIcon name={model.brand} size={14} class="hero-brand-icon" />}
+                <code>{model.name}</code>
+              </div>
               <span>{model.cache}</span>
               <strong>{model.tokens}</strong>
             </div>

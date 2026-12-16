@@ -8,11 +8,13 @@ import AppKit as A
 import Foundation as F
 
 from ..core.appearance import RING_DETAIL_FONTS, RING_DETAIL_MAX_HEIGHT, THEME_MODES
+from ..core.brand_icons import provider_brand_icon
 from ..core.models import QueryError
 from ..core.plan_presentation import plan_display_title, resolved_plan_status
 from ..core.presentation import display_remaining, format_datetime, quota_display
 from ..metered.presentation import metered_details_view_model
 from . import theme as T
+from .brand_icons import BrandIconView
 from .controller_base import UiController
 from .details_metered import render_metered_details_document
 from .details_plans import (
@@ -99,6 +101,9 @@ class DetailsWindowController(UiController):
         self._ui.details_footer = footer
         self._ui.header_seam = T.surface(self._ui.details_header, 0, 61, 480, T.SEAM_HEIGHT, fill="seam")
         self._ui.header_seam.setAutoresizingMask_(A.NSViewWidthSizable)
+        self._ui.header_title_icon = BrandIconView.alloc().initWithFrame_(rect(T.PAGE_INSET, 12, 18, 18))
+        self._ui.header_title_icon.setHidden_(True)
+        self._ui.details_header.addSubview_(self._ui.header_title_icon)
         self._ui.header_title = text_label(self._ui.details_header, "", T.PAGE_INSET, 11, 300,
                                        role="title")
         self._ui.header_status_pill = StatusPill.alloc().initWithFrame_(rect(360, 13, 96, 20))
@@ -176,7 +181,12 @@ class DetailsWindowController(UiController):
             btn_x = max(T.PAGE_INSET + 64, right_edge - T.GUTTER - btn_w)
             self._ui.details_theme_button.setFrame_(rect(btn_x, 12, btn_w, btn_h))
             right_edge = btn_x
-        self._ui.header_title.setFrame_(rect(T.PAGE_INSET, 10, max(1, right_edge - T.GUTTER - T.PAGE_INSET),
+        title_icon = getattr(self._ui, "header_title_icon", None)
+        title_x = T.PAGE_INSET
+        if title_icon is not None and not title_icon.isHidden():
+            title_icon.setFrame_(rect(T.PAGE_INSET, 12, 18, 18))
+            title_x = T.PAGE_INSET + 24
+        self._ui.header_title.setFrame_(rect(title_x, 10, max(1, right_edge - T.GUTTER - title_x),
                                          self._ui.header_title.frame().size.height))
         self._ui.header_updated.setFrame_(rect(T.PAGE_INSET, 37, max(1, size.width - 2 * T.PAGE_INSET),
                                            self._ui.header_updated.frame().size.height))
@@ -272,6 +282,8 @@ class DetailsWindowController(UiController):
                 self._ui.details_mode_pill.set_selected(1 if is_metered else 0, animate=False)
 
         if is_metered:
+            if hasattr(self._ui, "header_title_icon"):
+                self._ui.header_title_icon.set_brand(None, size=18.0)
             self._ui.details.setTitle_("API 按量监控")
             self._ui.header_title.setStringValue_("API 按量监控")
             self._ui.header_title.setToolTip_("API 按量监控")
@@ -303,6 +315,8 @@ class DetailsWindowController(UiController):
         self._ui.details.setTitle_(self._ui.app_title())
         multi = getattr(self._ui, "multi_state", None)
         if multi is not None and multi.has_multiple and multi.overview_mode == "all":
+            if hasattr(self._ui, "header_title_icon"):
+                self._ui.header_title_icon.set_brand(None, size=18.0)
             title, pill_text, pill_tone, updated_txt, refresh_ok = plan_overview_header_meta(
                 multi, self._ui.state,
             )
@@ -329,6 +343,8 @@ class DetailsWindowController(UiController):
             self.render_details_document(animate_rings=is_visible, visible=is_visible)
             return
 
+        if hasattr(self._ui, "header_title_icon"):
+            self._ui.header_title_icon.set_brand(provider_brand_icon(self._ui.state.provider), size=18.0)
         title = plan_display_title(self._ui.state)
         self._ui.header_title.setStringValue_(title)
         self._ui.header_title.setToolTip_(title)

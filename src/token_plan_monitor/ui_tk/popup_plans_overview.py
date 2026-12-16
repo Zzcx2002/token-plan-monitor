@@ -16,6 +16,7 @@ from ..core.appearance import (
     headroom_palette,
     headroom_threshold_color,
 )
+from ..core.brand_icons import provider_brand_icon
 from ..core.models import MonitorViewState
 from ..core.plan_presentation import plan_display_title, resolved_plan_status
 from ..core.plan_profiles import MultiPlanViewState
@@ -27,6 +28,7 @@ from ..core.presentation import (
     window_label,
 )
 from ..providers import get_provider
+from .brand_icons import make_brand_icon_label
 from .tk_surfaces import mix_color, pill_photo, shared_font
 from .tk_widgets import HairlineSeam, QuotaRing, RoundedPanel, RoundedProgress, StatusPill
 from .win32_display import dpi_scale
@@ -241,6 +243,16 @@ def _render_overview_card(
     def focus_cb(tid=item.target_id):
         return on_focus_plan(tid)
 
+    icon_refs: list[ImageTk.PhotoImage] = []
+    p_icon = make_brand_icon_label(
+        hdr, provider_brand_icon(item.provider), max(12, app.px(16)),
+        colors=app.colors, bg_key="card", cursor="hand2",
+    )
+    if p_icon is not None:
+        p_icon[0].pack(side="left", padx=(0, app.px(6)))
+        p_icon[0].bind("<ButtonRelease-1>", lambda _e, cb=focus_cb: cb())
+        icon_refs.append(p_icon[1])
+
     title_lbl = ttk.Label(hdr, text=plan_display_title(item), style="Section.TLabel", cursor="hand2")
     title_lbl.pack(side="left")
     title_lbl.bind("<ButtonRelease-1>", lambda _e, cb=focus_cb: cb())
@@ -254,9 +266,10 @@ def _render_overview_card(
     active_lbl = _build_active_indicator(app, hdr, is_active, focus_cb)
 
     refs: dict[str, Any] = {
-        "shape": (id(app.colors), use_rings, tuple(r.kind for r in display.readings)),
+        "shape": (id(app.colors), use_rings, item.provider, tuple(r.kind for r in display.readings)),
         "hdr": hdr,
         "title_lbl": title_lbl,
+        "icon_refs": icon_refs,
         "active_lbl": active_lbl,
         "is_active": is_active,
         "focus_cb": focus_cb,
@@ -543,7 +556,7 @@ def render_all_plans_overview(
         kept_ids: set[str] = set()
         reordered = False
         for item, display in displays:
-            shape = (id(app.colors), use_rings, tuple(r.kind for r in display.readings))
+            shape = (id(app.colors), use_rings, item.provider, tuple(r.kind for r in display.readings))
             prev_card = existing.get(item.target_id)
             if (
                 prev_card is not None

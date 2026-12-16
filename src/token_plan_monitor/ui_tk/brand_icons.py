@@ -1,0 +1,215 @@
+"""Tkinter PhotoImage LRU cache and rendering helpers for official brand icons."""
+from __future__ import annotations
+
+import tkinter as tk
+from collections import OrderedDict
+from collections.abc import Mapping
+from typing import Any
+
+from PIL import Image, ImageTk
+
+from ..core.brand_icons import load_brand_icon_image
+
+_BRAND_PHOTO_CACHE: dict[Any, OrderedDict[tuple[Any, ...], ImageTk.PhotoImage]] = {}
+_MAX_BRAND_PHOTOS = 256
+
+
+def is_dark_colors(colors: Mapping[str, str]) -> bool:
+    """Return True when the active theme palette has a dark card/surface fill."""
+    bg = str(colors.get("card") or colors.get("surface") or "#ffffff")
+    if bg.startswith("#") and len(bg) == 7:
+        try:
+            return sum(bytes.fromhex(bg[1:])) < 384
+        except ValueError:
+            return False
+    return False
+
+
+def _toplevel_brand_cache(master: tk.Misc) -> OrderedDict[tuple[Any, ...], ImageTk.PhotoImage]:
+    try:
+        host: Any = master.winfo_toplevel()
+    except (tk.TclError, AttributeError):
+        host = master
+    cache = _BRAND_PHOTO_CACHE.get(host)
+    if cache is None:
+        cache = OrderedDict()
+        _BRAND_PHOTO_CACHE[host] = cache
+        if hasattr(host, "bind"):
+            try:
+                host.bind(
+                    "<Destroy>",
+                    lambda e, h=host: _cleanup_toplevel_brand_cache(h, getattr(e, "widget", None)),
+                    add=True,
+                )
+            except tk.TclError:
+                pass
+    try:
+        host._brand_photo_cache = cache
+    except AttributeError:
+        pass
+    return cache
+
+
+def _cleanup_toplevel_brand_cache(host: Any, widget: Any) -> None:
+    if widget is None or widget is host:
+        cache = _BRAND_PHOTO_CACHE.pop(host, None)
+        if cache is not None:
+            cache.clear()
+        if getattr(host, "_brand_photo_cache", None) is not None:
+            try:
+                host._brand_photo_cache = None
+            except AttributeError:
+                pass
+
+
+def cached_brand_photo(
+    master: tk.Misc,
+    icon_id: str | None,
+    size: int,
+    *,
+    dark: bool = False,
+    background: str | None = None,
+    pad_right: int = 0,
+) -> ImageTk.PhotoImage | None:
+    """Return a cached ``ImageTk.PhotoImage`` for ``icon_id`` scoped to ``master``'s toplevel."""
+    if not icon_id:
+        return None
+    s = max(8, int(size))
+    pad = max(0, int(pad_right))
+    dark_flag = bool(dark)
+    cache = _toplevel_brand_cache(master)
+    key = (icon_id, s, dark_flag, background, pad)
+    cached = cache.get(key)
+    if cached is not None:
+        cache.move_to_end(key)
+        return cached
+    img = load_brand_icon_image(icon_id, s, dark=dark_flag, background=background)
+    if img is None:
+        return None
+    if pad > 0:
+        padded = Image.new("RGBA", (s + pad, s), background if background is not None else (0, 0, 0, 0))
+        padded.paste(img, (0, 0))
+        img = padded
+    try:
+        photo = ImageTk.PhotoImage(img, master=master)
+    except (tk.TclError, AttributeError, RuntimeError):
+        return None
+    cache[key] = photo
+    while len(cache) > _MAX_BRAND_PHOTOS:
+        cache.popitem(last=False)
+    return photo
+
+
+def draw_canvas_brand_icon(
+    canvas: tk.Canvas,
+    photo_refs: list[Any],
+    x: float,
+    cy: float,
+    icon_id: str | None,
+    size: int,
+    *,
+    dark: bool,
+    gap: float = 4.0,
+) -> float:
+    """Draw a brand icon vertically centered at ``cy`` on ``canvas`` and return x-advance."""
+    if not icon_id:
+        return 0.0
+    s = max(8, int(size))
+    photo = cached_brand_photo(canvas, icon_id, s, dark=dark, background=None)
+    if photo is None:
+        return 0.0
+    photo_refs.append(photo)
+    canvas.create_image(x + s / 2.0, cy, image=photo, anchor="center")
+    return float(s) + gap
+
+
+def make_brand_icon_label(
+    parent: tk.Misc,
+    icon_id: str | None,
+    size: int,
+    *,
+    colors: Mapping[str, str],
+    bg_key: str = "card",
+    cursor: str = "",
+) -> tuple[tk.Label, ImageTk.PhotoImage] | None:
+    """Create a borderless ``tk.Label`` displaying ``icon_id`` composited onto ``colors[bg_key]``."""
+    if not icon_id:
+        return None
+    bg = str(colors.get(bg_key) or colors.get("card") or colors.get("surface") or "#ffffff")
+    photo = cached_brand_photo(
+        parent,
+        icon_id,
+        size,
+        dark=is_dark_colors(colors),
+        background=bg,
+    )
+    if photo is None:
+        return None
+    lbl = tk.Label(
+        parent,
+        image=photo,
+        bg=bg,
+        borderwidth=0,
+        highlightthickness=0,
+        cursor=cursor,
+    )
+    return lbl, photo
+
+
+def set_ttk_label_brand_icon(
+    label: Any,
+    icon_id: str | None,
+    size: int,
+    *,
+    colors: Mapping[str, str] | None,
+    bg_key: str = "surface",
+) -> None:
+    """Attach or clear a brand icon on a ``ttk.Label`` with strong photo retention."""
+    if label is None or colors is None or not hasattr(label, "configure"):
+        return
+    bg = str(colors.get(bg_key) or colors.get("surface") or colors.get("card") or "#ffffff")
+    photo = (
+        cached_brand_photo(
+            label,
+            icon_id,
+            size,
+            dark=is_dark_colors(colors),
+            background=bg,
+            pad_right=max(4, round(size * 0.28)),
+        )
+        if icon_id
+        else None
+    )
+    if photo is not None:
+        label._brand_photo = photo
+        label.configure(image=photo, compound="left")
+    else:
+        label._brand_photo = None
+        label.configure(image="", compound="none")
+
+
+def draw_card_header_brand_icon(
+    card: Any,
+    inset: float,
+    header_y: float,
+    icon_id: str | None,
+    *,
+    avail_w: float | None = None,
+) -> float:
+    """Draw an optional provider brand icon at the left of a ``QuotaCard`` header."""
+    if not icon_id:
+        return 0.0
+    s = float(getattr(card, "scale", 1.0))
+    if avail_w is not None and avail_w < 68.0 * s:
+        return 0.0
+    size = max(12, round(15 * s))
+    return draw_canvas_brand_icon(
+        card,
+        card._pill_images,
+        inset,
+        header_y,
+        icon_id,
+        size,
+        dark=is_dark_colors(card.colors),
+        gap=5.0 * s,
+    )

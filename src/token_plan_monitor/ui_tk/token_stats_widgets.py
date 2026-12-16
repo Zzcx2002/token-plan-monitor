@@ -8,9 +8,11 @@ from contextlib import suppress
 from PIL import ImageTk
 
 from ..core.appearance import installed_numeric_font
+from ..core.brand_icons import model_brand_icon
 from ..metered.presentation import format_tokens
 from ..metered.token_presentation import TokenModelCardModel
 from . import motion as motion_tk
+from .brand_icons import cached_brand_photo, is_dark_colors
 from .tk_surfaces import cached_font_families, fit_text, mix_color, quota_ring_image, shared_font
 from .tk_widgets import RoundedPanel, VerticalSeam
 from .token_stats_charts import (
@@ -288,6 +290,10 @@ class _ModelCardRow:
         self._pulse_phase = 0.0
         self._full_model_name = model_key
         self._last_fitted_name = ""
+        self._brand_sz = max(13, px_fn(16))
+        self._brand_icon_id: str | None = model_brand_icon(model_key)
+        self._brand_photo: ImageTk.PhotoImage | None = None
+        self._brand_key: tuple[str | None, bool, str] | None = None
 
         self.panel = RoundedPanel(
             parent, radius=12, fill=colors["card"], background=colors["surface"],
@@ -307,8 +313,10 @@ class _ModelCardRow:
         self.counter.pack(in_=hdr, side="right", padx=(px_fn(6), 0))
 
         self._name_font = shared_font(inner, font_family, 10, "bold")
+        self.brand_lbl = tk.Label(hdr, bg=colors["card"], borderwidth=0, highlightthickness=0, cursor="hand2")
         self.name_lbl = tk.Label(hdr, text="", font=self._name_font, bg=colors["card"], fg=colors["text"], anchor="w", cursor="hand2")
         self.name_lbl.pack(side="left")
+        self._refresh_brand_icon()
         pill_bg = colors.get("hud_slot", colors["field"])
         pill_fg = colors.get("text_secondary", colors.get("status_muted_text", colors["muted"]))
         border_subtle = colors.get("border_subtle", colors["border"])
@@ -354,7 +362,7 @@ class _ModelCardRow:
         self._hdr, self._grid = hdr, grid
         hdr.bind("<Configure>", lambda _e: self._refit_name(), add=True)
         for w in (
-            self.panel, self.panel._background, inner, hdr, self.dot_canvas, self.name_lbl,
+            self.panel, self.panel._background, inner, hdr, self.dot_canvas, self.brand_lbl, self.name_lbl,
             self.source_lbl, self.share_lbl, self.counter, self.counter.value_label,
             self.counter.delta_label, grid, *self._grid_seams, *(col_w for col in self._cols for col_w in col),
         ):
@@ -384,6 +392,28 @@ class _ModelCardRow:
             self.panel._image_size = (0, 0)
             self.panel.flush_redraw()
 
+    def _refresh_brand_icon(self) -> None:
+        if not self.brand_lbl.winfo_exists():
+            return
+        bg = str(self._colors["card"])
+        key = (self._brand_icon_id, is_dark_colors(self._colors), bg)
+        if key == self._brand_key:
+            return
+        self._brand_key = key
+        photo = cached_brand_photo(
+            self.brand_lbl, self._brand_icon_id, self._brand_sz,
+            dark=key[1], background=bg,
+        )
+        self._brand_photo = photo
+        if photo is not None:
+            self.brand_lbl.configure(image=photo, bg=bg)
+            if not self.brand_lbl.winfo_manager():
+                self.brand_lbl.pack(side="left", before=self.name_lbl, padx=(0, self._px_fn(5)))
+        else:
+            self.brand_lbl.configure(image="", bg=bg)
+            if self.brand_lbl.winfo_manager():
+                self.brand_lbl.pack_forget()
+
     def _refit_name(self) -> None:
         if not self._full_model_name or not self.name_lbl.winfo_exists():
             return
@@ -391,8 +421,10 @@ class _ModelCardRow:
             hdr_w = self._hdr.winfo_width()
             if hdr_w <= 1:
                 hdr_w = self._px_fn(420)
+            brand_w = (self._brand_sz + self._px_fn(5)) if self._brand_photo is not None else 0
             reserved = (
                 max(self.dot_canvas.winfo_reqwidth(), self._px_fn(16))
+                + brand_w
                 + max(self.counter.winfo_reqwidth(), self._px_fn(76))
                 + max(self.source_lbl.winfo_reqwidth(), self._px_fn(48))
                 + max(self.share_lbl.winfo_reqwidth(), self._px_fn(64))
@@ -414,6 +446,8 @@ class _ModelCardRow:
         self._apply_panel_outline(colors)
 
         self._full_model_name = model.model
+        self._brand_icon_id = model_brand_icon(model.model)
+        self._refresh_brand_icon()
         self.source_lbl.configure(text=model.sources_text or "本地日志")
         self.share_lbl.configure(text=f"{model.share_text} · {model.requests_text}")
         self.counter.set_value(model.total_tokens, display_text=model.total_text, delta_text=model.delta_text)
@@ -440,8 +474,9 @@ class _ModelCardRow:
         if recursive:
             self.panel.set_theme(colors)
         self._apply_panel_outline(colors)
-        for w in (self._hdr, self.dot_canvas):
+        for w in (self._hdr, self.dot_canvas, self.brand_lbl):
             w.configure(bg=bg)
+        self._refresh_brand_icon()
         self._grid.configure(bg=well_bg, highlightbackground=border_subtle, highlightcolor=border_subtle)
         for seam in self._grid_seams:
             seam.set_theme(colors)

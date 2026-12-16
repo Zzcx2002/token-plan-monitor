@@ -24,6 +24,7 @@ from .grouping import (
     subagent_display_role,
 )
 from .grouping import visible_hud_sessions as visible_hud_sessions
+from .models import agent_brand_icon_id as agent_brand_icon_id
 
 
 @dataclass(frozen=True)
@@ -38,6 +39,7 @@ class IslandHeadlineInfo:
     lead_is_subagent: bool = False
     lead_subagent_type: str = ""
     lead_started_at: datetime | None = None
+    lead_agent_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -60,6 +62,7 @@ class AgentChip:
     subagent_type: str = ""
     subagent_summary: str = ""
     lead_is_subagent: bool = False
+    brand_icon: str = ""
 
 
 def chip_for_session(
@@ -82,6 +85,7 @@ def chip_for_session(
         is_subagent=session.is_subagent,
         subagent_type=session.subagent_type,
         lead_is_subagent=session.is_subagent,
+        brand_icon=agent_brand_icon_id(session.agent_id),
     )
 
 
@@ -111,6 +115,7 @@ def _chip_for_group(
             subagent_type=role,
             subagent_summary=f"{role}：{session_status_text(sub)}",
             lead_is_subagent=True,
+            brand_icon=chip.brand_icon,
         )
 
     parent = group.parent
@@ -130,6 +135,7 @@ def _chip_for_group(
             elapsed_text=chip.elapsed_text,
             sf_symbol=chip.sf_symbol,
             is_subagent=False,
+            brand_icon=chip.brand_icon,
         )
 
     waiting_subs = [s for s in group.subagents if s.phase == "waiting_approval"]
@@ -172,6 +178,7 @@ def _chip_for_group(
         ),
         subagent_summary="\n".join(sub_lines),
         lead_is_subagent=(lead is not parent),
+        brand_icon=agent_brand_icon_id(parent.agent_id),
     )
 
 
@@ -246,6 +253,7 @@ def island_headline_info(
             lead_is_subagent=True,
             lead_subagent_type=role,
             lead_started_at=sub.started_at,
+            lead_agent_id=sub.agent_id,
         )
 
     parent = lead_group.parent
@@ -262,6 +270,7 @@ def island_headline_info(
             lead_is_subagent=True,
             lead_subagent_type=role,
             lead_started_at=waiting_sub.started_at,
+            lead_agent_id=parent.agent_id,
         )
 
     running_sub = next((s for s in lead_group.subagents if s.phase == "running"), None)
@@ -277,6 +286,7 @@ def island_headline_info(
             lead_is_subagent=True,
             lead_subagent_type=role,
             lead_started_at=running_sub.started_at,
+            lead_agent_id=parent.agent_id,
         )
 
     phase_text = session_status_text(
@@ -294,6 +304,7 @@ def island_headline_info(
         lead_is_subagent=False,
         lead_subagent_type="",
         lead_started_at=parent.started_at,
+        lead_agent_id=parent.agent_id,
     )
 
 

@@ -13,6 +13,7 @@ from ..core.appearance import (
     RING_CARD_FONTS,
     RING_CARD_MIN_HEIGHT,
 )
+from ..core.brand_icons import provider_brand_icon
 from ..core.models import CARD_MIN_HEIGHT, CARD_MIN_WIDTH, WINDOW_ORDER, QueryError
 from ..core.plan_presentation import resolved_plan_status
 from ..core.presentation import WINDOW_LABELS, card_shows_updated, card_title, window_label
@@ -20,6 +21,7 @@ from ..metered.presentation import enabled_metered_accounts
 from . import motion as M
 from . import theme as T
 from .agent_widgets import AgentStripView
+from .brand_icons import BrandIconView
 from .card_hover import HOVER_DELAY_SEC, CardHoverPreviewPanel
 from .card_layout import CardLayoutMixin
 from .card_metered import (
@@ -149,6 +151,9 @@ class CardWindowController(UiController, CardLayoutMixin):
         effect.layer().setBorderWidth_(0.0)
         self._ui.card_view.addSubview_(effect)
         self._ui.materials = [effect]
+        self._ui.card_title_icon = BrandIconView.alloc().initWithFrame_(rect(16, 13, 14, 14))
+        self._ui.card_title_icon.setHidden_(True)
+        self._ui.card_view.addSubview_(self._ui.card_title_icon)
         self._ui.card_title = text_label(self._ui.card_view, "", 16, 11, 160, role="kind", bold=True)
         self._ui.card_title.setMaximumNumberOfLines_(1)
         self._ui.card_title.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
@@ -245,6 +250,10 @@ class CardWindowController(UiController, CardLayoutMixin):
         return sync_card_mode(self._ui, had_values)
 
     def _render_card_header(self, display, use_rings: bool) -> str:
+        title_icon = getattr(self._ui, "card_title_icon", None)
+        if title_icon is not None:
+            shown = title_icon.set_brand(provider_brand_icon(getattr(self._ui.state, "provider", None)), size=14.0)
+            self._ui._has_card_title_icon = bool(shown)
         self._ui.card_title.setStringValue_(card_title(self._ui.state))
         text, tone_role = resolved_plan_status(self._ui.state, display)
         if use_rings:

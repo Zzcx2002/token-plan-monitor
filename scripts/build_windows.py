@@ -196,6 +196,20 @@ def build_application(version: str | None = None) -> Path:
         raise RuntimeError(f"PyInstaller did not produce {exe}")
     if not bundled_icon.is_file():
         raise RuntimeError(f"Missing bundled icon at {bundled_icon}")
+    brand_dir = work_app / "_internal" / "assets" / "brand_icons"
+    from token_plan_monitor.core.brand_icons import ADAPTIVE_BRAND_ICONS, BRAND_ICON_IDS
+    missing_brands = [
+        name
+        for icon_id in sorted(BRAND_ICON_IDS)
+        for name in (
+            (f"{icon_id}.png", f"{icon_id}_dark.png")
+            if icon_id in ADAPTIVE_BRAND_ICONS
+            else (f"{icon_id}.png",)
+        )
+        if not (brand_dir / name).is_file()
+    ]
+    if missing_brands:
+        raise RuntimeError(f"Missing bundled brand icons: {', '.join(missing_brands)}")
     if (work_app / "_internal" / "setuptools").exists():
         raise RuntimeError("Excluded package setuptools was bundled into _internal/setuptools")
     print(f"Built {exe}")

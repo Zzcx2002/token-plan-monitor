@@ -10,7 +10,9 @@ from typing import Any
 from PIL import Image, ImageTk
 
 from ..agent.presentation import format_session_meta, subagent_display_role
+from ..core.brand_icons import agent_brand_icon
 from . import motion as motion_tk
+from .brand_icons import make_brand_icon_label
 from .tk_icons import chevron_image, phase_icon_image, subagent_branch_image
 from .tk_surfaces import mix_color, pill_photo, shared_font
 from .tk_widgets import RoundedPanel
@@ -456,6 +458,13 @@ def _render_subagent_card(
 
     role_fg = app.colors["warning"] if is_wait else app.colors["subagent"]
     if orphan:
+        brand_res = make_brand_icon_label(
+            inner, agent_brand_icon(session.agent_id), max(12, app.px(14)),
+            colors=app.colors, bg_key=fill_key,
+        )
+        if brand_res is not None:
+            brand_res[0].pack(side="left", padx=(0, app.px(4)))
+            icon_refs.append(brand_res[1])
         tk.Label(
             inner, text=orphan_title or session.label, bg=row_fill, fg=app.colors["text"],
             font=(app.font_family, 10), borderwidth=0,

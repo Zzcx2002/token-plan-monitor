@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import tkinter as tk
+from collections.abc import Mapping
 from tkinter import messagebox, ttk
 from typing import Any
 
@@ -26,8 +27,10 @@ from ..agent.hook_install import (
     remove_antigravity_hook_install,
     remove_claude_hook_install,
 )
+from ..core.brand_icons import agent_brand_icon
 from ..core.claude_code import ClaudeConfigError
 from ..core.models import CacheError, QueryError
+from .brand_icons import cached_brand_photo, is_dark_colors, make_brand_icon_label
 from .metered_views import CopyPillButton
 from .tk_widgets import HairlineSeam, RoundedPanel, StatusPill, VerticalSeam
 
@@ -87,12 +90,29 @@ def build_agents_page(dialog: Any) -> None:
     grid_frame.columnconfigure(0, weight=1)
     grid_frame.columnconfigure(1, weight=1)
     dialog._agent_catalog_vars = {}
+    icon_sz = max(13, app.px(16))
+    dialog._agent_brand_photos = []
+    brand_widgets: list[tuple[Any, str, str]] = []
+    is_dark = is_dark_colors(app.colors)
     for idx, entry in enumerate(AGENT_CATALOG):
         var = tk.BooleanVar(dialog.window, entry.agent_id in prefs.enabled_agents)
         dialog._agent_catalog_vars[entry.agent_id] = var
-        ttk.Checkbutton(
-            grid_frame, text=entry.label, variable=var, style="Card.TCheckbutton"
-        ).grid(row=idx // 2, column=idx % 2, sticky="w", padx=(0, app.px(16)), pady=app.px(2))
+        icon_id = agent_brand_icon(entry.agent_id)
+        photo = cached_brand_photo(
+            grid_frame, icon_id, icon_sz, dark=is_dark, background=app.colors["card"],
+        )
+        cb_kwargs: dict[str, Any] = {"image": photo, "compound": "left"} if photo is not None else {}
+        cb = ttk.Checkbutton(
+            grid_frame,
+            text=f" {entry.label}" if photo is not None else entry.label,
+            variable=var,
+            style="Card.TCheckbutton",
+            **cb_kwargs,
+        )
+        cb.grid(row=idx // 2, column=idx % 2, sticky="w", padx=(0, app.px(16)), pady=app.px(2))
+        if photo is not None and icon_id is not None:
+            dialog._agent_brand_photos.append(photo)
+            brand_widgets.append((cb, icon_id, "card"))
     HairlineSeam(monitored, app.colors).grid(row=2, column=0, sticky="ew", pady=(app.px(8), app.px(4)))
     dialog._entry(
         monitored, "agent_custom", "自定义进程关键字",
@@ -118,6 +138,13 @@ def build_agents_page(dialog: Any) -> None:
     cw = claude_well.content
     cw_hdr = ttk.Frame(cw, style="Well.TFrame")
     cw_hdr.pack(fill="x")
+    cw_icon = make_brand_icon_label(
+        cw_hdr, agent_brand_icon("claude_code"), icon_sz, colors=app.colors, bg_key="well_inset",
+    )
+    if cw_icon is not None:
+        cw_icon[0].pack(side="left", padx=(0, app.px(6)))
+        dialog._agent_brand_photos.append(cw_icon[1])
+        brand_widgets.append((cw_icon[0], "claude_code", "well_inset"))
     ttk.Label(
         cw_hdr, text="Claude Code", style="Well.TLabel", font=(app.font_family, 10, "bold"),
     ).pack(side="left")
@@ -158,6 +185,13 @@ def build_agents_page(dialog: Any) -> None:
     aw = agy_well.content
     aw_hdr = ttk.Frame(aw, style="Well.TFrame")
     aw_hdr.pack(fill="x")
+    aw_icon = make_brand_icon_label(
+        aw_hdr, agent_brand_icon("antigravity"), icon_sz, colors=app.colors, bg_key="well_inset",
+    )
+    if aw_icon is not None:
+        aw_icon[0].pack(side="left", padx=(0, app.px(6)))
+        dialog._agent_brand_photos.append(aw_icon[1])
+        brand_widgets.append((aw_icon[0], "antigravity", "well_inset"))
     ttk.Label(
         aw_hdr, text="Antigravity", style="Well.TLabel", font=(app.font_family, 10, "bold"),
     ).pack(side="left")
@@ -178,6 +212,25 @@ def build_agents_page(dialog: Any) -> None:
         agy_row, text="移除 Antigravity Hook", style="CardDanger.TButton", command=lambda: remove_antigravity_hook(dialog)
     )
     dialog.agy_remove_hook_btn.pack(side="left")
+
+    def _retheme_agent_icons(colors: Mapping[str, str]) -> None:
+        dark_now = is_dark_colors(colors)
+        next_photos: list[Any] = []
+        for widget, icon_id, bg_key in brand_widgets:
+            if not widget.winfo_exists():
+                continue
+            bg = str(colors.get(bg_key) or colors.get("card") or colors.get("surface") or "#ffffff")
+            next_photo = cached_brand_photo(widget, icon_id, icon_sz, dark=dark_now, background=bg)
+            if next_photo is None:
+                continue
+            next_photos.append(next_photo)
+            if isinstance(widget, tk.Label):
+                widget.configure(image=next_photo, bg=bg)
+            else:
+                widget.configure(image=next_photo)
+        dialog._agent_brand_photos = next_photos
+
+    grid_frame.set_theme = _retheme_agent_icons  # type: ignore[attr-defined]
     refresh_agent_hook_status(dialog)
 
 

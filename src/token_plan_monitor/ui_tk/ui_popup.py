@@ -7,6 +7,7 @@ from tkinter import ttk
 from typing import Any
 
 from ..core.appearance import OUTER_PADDING, RING_DETAIL_MAX_HEIGHT
+from ..core.brand_icons import provider_brand_icon
 from ..core.models import MonitorViewState, is_keyless_auth_mode
 from ..core.plan_presentation import (
     latest_plan_updated_text,
@@ -17,6 +18,7 @@ from ..core.plan_presentation import (
 from ..core.presentation import QuotaReading, display_remaining
 from ..providers import get_provider
 from . import motion as motion_tk
+from .brand_icons import set_ttk_label_brand_icon
 from .controller_base import UiController
 from .metered_views import SegmentedPill
 from .popup_agents import _stop_popup_agent_timers, create_agent_panel, render_popup_agents
@@ -524,6 +526,10 @@ class PopupController(UiController):
                 if extra is not None and extra.winfo_manager():
                     extra.pack_forget()
             clear_all_plans_overview(self._ui)
+            ui_colors = getattr(self._ui, "colors", None)
+            px_fn = getattr(self._ui, "px", None)
+            icon_sz = max(14, px_fn(18)) if callable(px_fn) else 18
+            set_ttk_label_brand_icon(self._ui.plan_label, None, icon_sz, colors=ui_colors)
             self._render_popup_metered()
             return
         metered_swapping = bool(
@@ -588,6 +594,10 @@ class PopupController(UiController):
                 self._ui.status_banner.pack_forget()
             (getattr(self._ui, "error_details_panel", None) or self._ui.error_details).pack_forget()
             self._ui._visible_quota_kinds = None
+            ui_colors = getattr(self._ui, "colors", None)
+            px_fn = getattr(self._ui, "px", None)
+            icon_sz = max(14, px_fn(18)) if callable(px_fn) else 18
+            set_ttk_label_brand_icon(self._ui.plan_label, None, icon_sz, colors=ui_colors)
             self._ui.plan_label.config(text="全部套餐余量")
             now = datetime.now(UTC)
             pill_text, pill_tone = plan_aggregate_status_meta(multi_state, now=now)
@@ -617,6 +627,15 @@ class PopupController(UiController):
         if all_frame is not None and (all_frame.winfo_manager() or all_frame.winfo_children()):
             all_frame.pack_forget()
             clear_all_plans_overview(self._ui)
+        ui_colors = getattr(self._ui, "colors", None)
+        px_fn = getattr(self._ui, "px", None)
+        icon_sz = max(14, px_fn(18)) if callable(px_fn) else 18
+        set_ttk_label_brand_icon(
+            self._ui.plan_label,
+            provider_brand_icon(state.provider),
+            icon_sz,
+            colors=ui_colors,
+        )
         self._ui.plan_label.config(text=plan_display_title(state))
         if getattr(self._ui, "header_status_pill", None) is not None:
             pill_text, pill_tone = resolved_plan_status(state, display)

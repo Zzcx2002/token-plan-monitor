@@ -75,7 +75,14 @@ def log_directory(platform: str | None = None, home: Path | None = None) -> Path
 
 def resource_path(*parts: str) -> Path:
     """Resolve a read-only resource shipped inside the application bundle."""
-    meipass = getattr(sys, "_MEIPASS", None)
-    if is_frozen() and meipass:
-        return Path(meipass).joinpath(*parts)
+    if is_frozen():
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            return Path(meipass).joinpath(*parts)
+        res_env = os.environ.get("RESOURCEPATH", "").strip()
+        if res_env:
+            return Path(res_env).joinpath(*parts)
+        bundle_res = Path(sys.executable).resolve().parents[1] / "Resources"
+        if bundle_res.is_dir():
+            return bundle_res.joinpath(*parts)
     return PROJECT_ROOT.joinpath(*parts)

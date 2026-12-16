@@ -1,4 +1,6 @@
 """Standalone macOS bundle. Run through scripts/build_macos.py."""
+from pathlib import Path
+
 from py2app.build_app import py2app
 from setuptools import setup
 
@@ -23,6 +25,12 @@ setup(
     name="TokenPlanMonitor",
     cmdclass={"py2app": StandaloneBundle},
     app=["scripts/macos_launcher.py"],
+    data_files=[
+        (
+            "assets/brand_icons",
+            sorted(str(p) for p in Path("assets/brand_icons").glob("*.png")),
+        ),
+    ],
     options={"py2app": {
         "argv_emulation": False,
         "arch": "arm64",

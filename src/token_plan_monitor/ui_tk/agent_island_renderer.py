@@ -17,12 +17,14 @@ from ..agent.presentation import (
     session_status_text,
     subagent_display_role,
 )
+from ..core.brand_icons import agent_brand_icon
 from .agent_island_tokens import (
     collapsed_token_suffix,
     draw_expanded_token_section,
     expanded_token_section_height,
     update_token_row_hover,
 )
+from .brand_icons import draw_canvas_brand_icon, is_dark_colors
 from .tk_icons import phase_icon_image, subagent_branch_image
 from .tk_surfaces import fit_text, mix_color, pill_photo, rounded_photo
 from .win32_display import window_work_area
@@ -178,6 +180,14 @@ def _add_elapsed_text(win: Any, x: float, y: float, text: str, started_at: datet
         win._elapsed_items.append((item_id, started_at, text))
 
 
+def _brand_refs(win: Any) -> list[Any]:
+    refs = getattr(win, "_brand_images", None)
+    if refs is None:
+        refs = []
+        win._brand_images = refs
+    return refs
+
+
 def _reset_canvas_frame(win: Any, w: int, h: int, radius: int, surface: str, border: str) -> None:
     c = win.colors
     win.canvas.configure(width=w, height=h, background=c["surface"])
@@ -186,6 +196,7 @@ def _reset_canvas_frame(win: Any, w: int, h: int, radius: int, surface: str, bor
     )
     win._pill_images = []
     win._icon_images = []
+    win._brand_images = []
     win._pulse_dots = []
     win._wave_bars = []
     win._elapsed_items = []
@@ -214,12 +225,14 @@ def measure_collapsed_size(win: Any, info: Any) -> tuple[int, int]:
     elapsed_w = (num_font.measure(info.elapsed) + 10 * s) if info.elapsed else 0
     pill_w = max(round(28 * s), win._badge_font.measure(sub_tag) + branch_sz + round(14 * s)) if sub_tag else 0
     sub_extra = (pill_w + 6 * s) if sub_tag else 0
+    brand_sz = max(10, round(12 * s))
+    brand_w = (brand_sz + 4 * s) if agent_brand_icon(getattr(info, "lead_agent_id", "")) else 0.0
     max_compact_w = ISLAND_COMPACT_TOKEN_MAX_W if tok_suffix else ISLAND_COMPACT_MAX_W
     target_w = max(
         round(ISLAND_COMPACT_MIN_W * s),
         min(
             round(max_compact_w * s),
-            round(26 * s + win._bold_font.measure(head_part) + tok_w + 8 * s + sub_extra + elapsed_w + 10 * s),
+            round(26 * s + brand_w + win._bold_font.measure(head_part) + tok_w + 8 * s + sub_extra + elapsed_w + 10 * s),
         ),
     )
     return target_w, round(ISLAND_COMPACT_H * s)
@@ -306,8 +319,13 @@ def draw_collapsed_island(win: Any) -> None:
         )
         right_edge = px1 - 6 * s
 
-    avail = max(40 * s, right_edge - (ox + 26 * s) - 4 * s)
     head_x = ox + 26 * s
+    head_x += draw_canvas_brand_icon(
+        win.canvas, _brand_refs(win), head_x, cy,
+        agent_brand_icon(getattr(info, "lead_agent_id", "")),
+        max(10, round(12 * s)), dark=is_dark_colors(c), gap=4.0 * s,
+    )
+    avail = max(40 * s, right_edge - head_x - 4 * s)
     if tok_suffix:
         suffix_str = f" · {tok_suffix}"
         suffix_w = num_font.measure(suffix_str)
@@ -356,10 +374,16 @@ def _draw_expanded_header(
             icon=subagent_branch_image(branch_sz, c["subagent"]),
         )
         head_right -= sub_pw + 6 * s
+    head_x = ox + 26 * s
+    head_x += draw_canvas_brand_icon(
+        win.canvas, _brand_refs(win), head_x, header_cy,
+        agent_brand_icon(getattr(info, "lead_agent_id", "")),
+        max(11, round(13 * s)), dark=is_dark_colors(c), gap=4.0 * s,
+    )
     head_title = info.headline + (f" +{info.overflow}" if info.overflow > 0 else "")
-    shown_head = fit_text(head_title, win._bold_font, max(40 * s, head_right - (ox + 26 * s) - 4 * s))
+    shown_head = fit_text(head_title, win._bold_font, max(40 * s, head_right - head_x - 4 * s))
     win.canvas.create_text(
-        ox + 26 * s, header_cy, text=shown_head, font=win._bold_font, fill=_headline_text_fill(c, info), anchor="w",
+        head_x, header_cy, text=shown_head, font=win._bold_font, fill=_headline_text_fill(c, info), anchor="w",
     )
 
 
@@ -412,7 +436,12 @@ def _draw_orphan_row(
     win._pill_images.append(card_img)
     win.canvas.create_image(ox + pad_x, ry + 1 * s, image=card_img, anchor="nw")
     draw_phase_indicator(win, ox + pad_x + 12 * s, cy, session.phase, is_subagent=True, size=11.0, surface=card_fill)
-    bx1, branch_col = ox + pad_x + 22 * s, c["warning"] if is_wait else c["subagent"]
+    bx1 = ox + pad_x + 22 * s
+    bx1 += draw_canvas_brand_icon(
+        win.canvas, _brand_refs(win), bx1, cy, agent_brand_icon(session.agent_id),
+        max(11, round(13 * s)), dark=is_dark_colors(c), gap=4.0 * s,
+    )
+    branch_col = c["warning"] if is_wait else c["subagent"]
     bw = draw_pill_badge(
         win, bx1, cy, subagent_display_role(session),
         fill=c["card"] if is_wait else surface, outline=None, text_color=branch_col,
@@ -456,6 +485,10 @@ def _draw_parent_row(
         _add_elapsed_text(win, right_limit, cy, elapsed, session.started_at, c["muted"])
         right_limit -= elapsed_w
     lx = ox + pad_x + 22 * s
+    lx += draw_canvas_brand_icon(
+        win.canvas, _brand_refs(win), lx, cy, agent_brand_icon(session.agent_id),
+        max(11, round(13 * s)), dark=is_dark_colors(c), gap=4.0 * s,
+    )
     label_txt = fit_text(grp.parent_title(), win._bold_font, min(140 * s, max(44 * s, right_limit - lx)))
     win.canvas.create_text(lx, cy, text=label_txt, font=win._bold_font, fill=c["text"], anchor="w")
     nx = lx + win._bold_font.measure(label_txt) + 6 * s

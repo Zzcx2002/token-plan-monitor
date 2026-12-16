@@ -14,7 +14,7 @@ dist/
 .build-python/
 .uv-cache/
 .venv-build/
-data/
+/data/
 logs/
 .ruff_cache/
 .mypy_cache/

@@ -13,11 +13,13 @@ from ..core.appearance import (
     headroom_palette,
     headroom_threshold_color,
 )
+from ..core.brand_icons import agent_brand_icon, provider_brand_icon
 from ..core.models import CARD_MIN_WIDTH
 from ..core.plan_presentation import disambiguate_titles, multi_plan_summary_rows, plan_short_label
 from ..core.plan_profiles import MultiPlanViewState
 from ..core.presentation import display_remaining, headroom_for_reading, quota_display, window_label
 from ..metered.presentation import enabled_metered_accounts
+from .brand_icons import draw_canvas_brand_icon, is_dark_colors
 from .quota_card_metered import is_stacked_metered_mode, stacked_metered_card_min_height
 from .tk_icons import dot_image, phase_icon_image, subagent_branch_image
 from .tk_surfaces import mix_color, pill_photo, progress_bar_image
@@ -77,6 +79,7 @@ def draw_agent_strip(
     icon_sz = max(9, round(10 * s))
     dot_sz = max(5, round(6 * s))
     pill_h = max(14, round(18 * s))
+    strip_dark = is_dark_colors(c)
     hidden = overflow
 
     for idx, chip in enumerate(chips):
@@ -92,13 +95,15 @@ def draw_agent_strip(
         else:
             base_text = f"{chip.short_label} {chip.phase_label}"
 
+        brand_id = agent_brand_icon(chip.agent_id)
+        brand_w = (icon_sz + 3 * s) if brand_id else 0.0
         lead_branch_w = (icon_sz + 4 * s) if leading_sub else 0.0
         sub_count_str = str(chip.subagent_count) if trailing_sub else ""
         trailing_w = (round(5 * s) + icon_sz + round(2 * s) + font.measure(sub_count_str)) if trailing_sub else 0.0
         extra_after = hidden + (len(chips) - idx - 1)
         ov_reserve = (font.measure(f"+{extra_after}") + round(10 * s)) if extra_after > 0 else 0.0
         avail = right_limit - x - (ov_reserve if (hidden > 0 or (idx == 0 and len(chips) > 1)) else 0.0)
-        fixed_chrome = 22 * s + lead_branch_w + trailing_w
+        fixed_chrome = 22 * s + brand_w + lead_branch_w + trailing_w
         max_text_w = avail - fixed_chrome
 
         if idx > 0 and max_text_w < round(32 * s):
@@ -145,6 +150,9 @@ def draw_agent_strip(
             card.create_image(x + 9 * s, cy, image=dot_img, anchor="center")
 
         tx = x + 16 * s
+        tx += draw_canvas_brand_icon(
+            card, card._pill_images, tx, cy, brand_id, icon_sz, dark=strip_dark, gap=3.0 * s,
+        )
         if leading_sub:
             b_col = c["warning"] if chip.phase == "waiting_approval" else c["subagent"]
             b_img = card.cached_photo(
@@ -399,6 +407,8 @@ def draw_stacked_plans(
     n = max(1, len(visible_items))
     row_h = max(26 * s, min(42 * s, (avail_h - (n - 1) * gap) / n))
     dot_d = max(6, round(6 * s))
+    icon_sz = max(11, round(13 * s))
+    dark = is_dark_colors(c)
 
     card._plan_row_rects = []
     hovered_row = getattr(card, "_plan_row_hovered", None)
@@ -423,7 +433,11 @@ def draw_stacked_plans(
         pills_left = _draw_stacked_row_pills(
             card, item, x2 - 8 * s, cy, max(48 * s, (x2 - x1) * 0.56), compact_font, now,
         )
-        name_x = x1 + 18 * s
+        icon_adv = draw_canvas_brand_icon(
+            card, card._pill_images, x1 + 18 * s, cy,
+            provider_brand_icon(item.provider), icon_sz, dark=dark, gap=4.0 * s,
+        )
+        name_x = x1 + 18 * s + icon_adv
         row_font = title_font if summary.is_active else caption_font
         label_str = f"{raw_title} · 缓存" if (item.status == "stale" or item.snapshot_from_cache) else raw_title
         name_text = card._fit_title(label_str, max(24.0, pills_left - name_x), row_font)

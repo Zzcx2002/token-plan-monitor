@@ -10,6 +10,7 @@ from tkinter import ttk
 from typing import Any, Literal
 
 from ..core.appearance import POPUP_BAR_HEIGHT
+from ..core.brand_icons import model_brand_icon, provider_brand_icon
 from ..metered import presentation as metered_pres
 from ..metered.log_reader import LOCAL_LOG_ACCOUNT_IDS
 from ..metered.presentation import (
@@ -18,6 +19,7 @@ from ..metered.presentation import (
     metered_details_view_model,
 )
 from . import motion as motion_tk
+from .brand_icons import make_brand_icon_label
 from .metered_views import CopyPillButton, StackedBreakdownBar
 from .tk_surfaces import pill_photo
 from .tk_widgets import HairlineSeam, RoundedPanel, RoundedProgress, StatusPill
@@ -281,22 +283,31 @@ def _render_account_breakdown(app: Any, acard: RoundedPanel, acct: Any, expanded
     sbar.pack(fill="x", pady=(0, app.px(6)))
     sbar.set_rows(acct.model_rows, value_mode=_breakdown_bar_mode(acct.model_rows))
     row_lbls: list[tuple[ttk.Label, ttk.Label]] = []
+    icon_refs: list[Any] = []
     for mrow in acct.model_rows:
         m_row_f = ttk.Frame(well.content, style="Well.TFrame")
         m_row_f.pack(fill="x", pady=app.px(1))
+        m_icon = make_brand_icon_label(
+            m_row_f, model_brand_icon(mrow.model), max(10, app.px(12)),
+            colors=app.colors, bg_key="well_inset",
+        )
+        if m_icon is not None:
+            m_icon[0].pack(side="left", padx=(0, app.px(4)))
+            icon_refs.append(m_icon[1])
         name_lbl = ttk.Label(m_row_f, text=mrow.model, style="Well.TLabel")
         name_lbl.pack(side="left")
         m_right = format_metered_model_row_meta(mrow, precise=True)
         val_lbl = ttk.Label(m_row_f, text=m_right, style="WellNumeric.TLabel")
         val_lbl.pack(side="right")
         row_lbls.append((name_lbl, val_lbl))
-    return {"btn": btn, "sbar": sbar, "rows": row_lbls}
+    return {"btn": btn, "sbar": sbar, "rows": row_lbls, "icon_refs": icon_refs}
 
 
 def _account_card_shape(app: Any, acct: Any, expanded: set[str]) -> tuple[Any, ...]:
     is_open = acct.account_id in expanded
     return (
         id(app.colors),
+        acct.provider,
         bool(acct.balance_breakdown),
         tuple(acct.points_chips),
         acct.budget_ratio is not None,
@@ -304,7 +315,7 @@ def _account_card_shape(app: Any, acct: Any, expanded: set[str]) -> tuple[Any, .
         bool(acct.error_text),
         bool(acct.model_rows),
         is_open,
-        len(acct.model_rows) if is_open else 0,
+        tuple(r.model for r in acct.model_rows) if is_open else (),
     )
 
 
@@ -324,6 +335,14 @@ def _render_account_card(
     acard.pack(fill="x", pady=(0, app.px(6)))
     top = ttk.Frame(acard.content, style="Card.TFrame")
     top.pack(fill="x")
+    card_icon_refs: list[Any] = []
+    p_icon = make_brand_icon_label(
+        top, provider_brand_icon(acct.provider), max(12, app.px(16)),
+        colors=app.colors, bg_key="card",
+    )
+    if p_icon is not None:
+        p_icon[0].pack(side="left", padx=(0, app.px(6)))
+        card_icon_refs.append(p_icon[1])
     title_lbl = ttk.Label(top, text=acct.title, style="Section.TLabel")
     title_lbl.pack(side="left")
     bal_lbl = ttk.Label(top, text=acct.balance_value, style="MetricKPI.TLabel")
@@ -450,6 +469,7 @@ def _render_account_card(
         "bar": bar,
         "err_lbl": err_lbl,
         "breakdown": bd_refs,
+        "icon_refs": card_icon_refs,
     }
     return acard
 

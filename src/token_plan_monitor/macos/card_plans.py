@@ -10,6 +10,7 @@ from objc import python_method, super
 from ..agent.presentation import visible_hud_sessions
 from ..core.appearance import CARD_PLAN_MODES
 from ..core.appearance import stacked_card_min_height as _core_stacked_card_min_height
+from ..core.brand_icons import provider_brand_icon
 from ..core.models import CARD_MIN_HEIGHT, CARD_MIN_WIDTH, WINDOW_ORDER, QueryError
 from ..core.plan_presentation import (
     multi_plan_hover_summary,
@@ -23,6 +24,7 @@ from ..core.presentation import hover_summary, quota_display, window_label
 from ..metered.presentation import enabled_metered_accounts
 from . import motion as M
 from . import theme as T
+from .brand_icons import BrandIconView
 from .card_metered import is_stacked_metered_card_active, stacked_metered_card_min_height
 from .quota_bar import QuotaBar
 from .widgets import (
@@ -148,6 +150,10 @@ class StackedPlanRowView(T.SurfaceView):
         self._press_event = None
         self._dot = T.surface(self, 8, 13, 6, 6, fill="ok-dot", corner="pill", behind=False)
         self._dot.setAccessibilityElement_(False)
+        self._brand_icon = BrandIconView.alloc().initWithFrame_(rect(18, 9.5, 13, 13))
+        self._brand_icon.setHidden_(True)
+        self.addSubview_(self._brand_icon)
+        self._has_brand_icon = False
         self._title = text_label(self, "", 19, 7, 100, role="caption", bold=True, color=TEXT)
         self._title.setMaximumNumberOfLines_(1)
         self._title.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
@@ -284,6 +290,7 @@ class StackedPlanRowView(T.SurfaceView):
         dot_role = f"{tone}-dot" if tone in ("ok", "warning", "error", "info") else "neutral-dot"
         self._dot.fill = dot_role
         self._dot.setNeedsDisplay_(True)
+        self._has_brand_icon = self._brand_icon.set_brand(provider_brand_icon(state.provider), size=13.0)
         self.fill = "slot-active" if is_active else "slot"
         self.border_role = "accent" if is_active else None
         self.border_width = 1.0 if is_active else 0.0
@@ -334,20 +341,25 @@ class StackedPlanRowView(T.SurfaceView):
         w = max(120.0, self.bounds().size.width)
         h = max(24.0, self.bounds().size.height)
         self._dot.setFrame_(rect(8.0, (h - 6.0) / 2.0, 6.0, 6.0))
+        if getattr(self, "_has_brand_icon", False):
+            self._brand_icon.setFrame_(rect(18.0, (h - 13.0) / 2.0, 13.0, 13.0))
+            title_x = 35.0
+        else:
+            title_x = 19.0
         if self._visible_windows <= 0:
-            title_w = max(56.0, w * 0.52)
-            self._title.setFrame_(rect(19.0, (h - 16.0) / 2.0, title_w, 16.0))
-            st_x = 19.0 + title_w + 6.0
+            title_w = min(max(56.0, w * 0.52), max(56.0, w - title_x - 66.0))
+            self._title.setFrame_(rect(title_x, (h - 16.0) / 2.0, title_w, 16.0))
+            st_x = title_x + title_w + 6.0
             self._status.setFrame_(rect(st_x, (h - 16.0) / 2.0, max(1.0, w - st_x - 8.0), 16.0))
             return
         n = self._visible_windows
         cell_gap = 6.0
         min_title_w = 72.0 if w <= 300.0 else 52.0
-        max_metrics_w = max(100.0, w - 19.0 - min_title_w - 14.0)
+        max_metrics_w = max(100.0, w - title_x - min_title_w - 14.0)
         cell_w = min(56.0, max(34.0, (min(w * 0.54, max_metrics_w) - (n - 1) * cell_gap) / n))
         metrics_w = n * cell_w + (n - 1) * cell_gap
-        title_w = max(min_title_w, w - 19.0 - metrics_w - 14.0)
-        self._title.setFrame_(rect(19.0, (h - 16.0) / 2.0, title_w, 16.0))
+        title_w = max(min_title_w, w - title_x - metrics_w - 14.0)
+        self._title.setFrame_(rect(title_x, (h - 16.0) / 2.0, title_w, 16.0))
         start_x = w - 8.0 - metrics_w
         for idx in range(n):
             cx = start_x + idx * (cell_w + cell_gap)
@@ -515,6 +527,9 @@ def render_stacked_card(shell, had_values: bool) -> None:
     active_state = multi.active_state
     active_id = active_state.target_id if active_state is not None else multi.active_target_id
 
+    if getattr(shell, "card_title_icon", None) is not None:
+        shell.card_title_icon.set_brand(None, size=14.0)
+    shell._has_card_title_icon = False
     shell.card_title.setFont_(shell.card_default_fonts[0])
     shell.card_title.setStringValue_(f"多套餐监控（{len(items)}）")
     pill_text, pill_role = plan_aggregate_status_meta(multi)

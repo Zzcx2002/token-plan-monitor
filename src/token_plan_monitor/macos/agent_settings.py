@@ -25,8 +25,10 @@ from ..agent.hook_install import (
     remove_antigravity_hook_install,
     remove_claude_hook_install,
 )
+from ..core.brand_icons import agent_brand_icon
 from ..core.models import QueryError
 from . import theme as T
+from .brand_icons import add_brand_icon
 from .controller_base import UiController
 from .metered_views import CopyPillButton
 from .widgets import (
@@ -98,8 +100,11 @@ class AgentSettingsController(UiController):
         self._ui.agent_catalog_buttons = {}
         order = []
         for entry in AGENT_CATALOG:
+            b_icon = add_brand_icon(body, agent_brand_icon(entry.agent_id), T.PAGE_INSET, y + 2, 16)
+            cb_x = T.PAGE_INSET + 22 if b_icon is not None else T.PAGE_INSET
+            cb_w = field_width - 22 if b_icon is not None else field_width
             btn, y = checkbox(
-                body, entry.label, entry.agent_id in prefs.enabled_agents, y, field_width,
+                body, entry.label, entry.agent_id in prefs.enabled_agents, y, cb_w, x=cb_x,
             )
             self._ui.agent_catalog_buttons[entry.agent_id] = btn
             order.append(btn)

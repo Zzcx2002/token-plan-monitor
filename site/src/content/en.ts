@@ -56,12 +56,12 @@ export const en = {
       updated: 'Updated 23:12',
       lowestLabel: 'Lowest',
       items: [
-        { provider: 'Volcengine · Agent', window: '5h left', remaining: 72, detail: '36,000 / 50,000 AFP', tone: 'success' },
-        { provider: 'Volcengine · Monthly', window: 'Monthly left', remaining: 14, detail: 'Lowest window', tone: 'danger', lowest: true },
-        { provider: 'Model Studio', window: 'Plan left', remaining: 42, detail: 'Resets 04:00', tone: 'warning' },
-        { provider: 'Xiaomi MiMo', window: 'Credits left', remaining: 68, detail: 'cn · tp-…', tone: 'accent' },
-        { provider: 'Codex · Local', window: '5h left', remaining: 91, detail: '74% weekly', tone: 'success' },
-        { provider: 'Antigravity', window: 'Local quota', remaining: 84, detail: '127.0.0.1', tone: 'accent' },
+        { brand: 'volcengine', provider: 'Volcengine · Agent', window: '5h left', remaining: 72, detail: '36,000 / 50,000 AFP', tone: 'success' },
+        { brand: 'volcengine', provider: 'Volcengine · Monthly', window: 'Monthly left', remaining: 14, detail: 'Lowest window', tone: 'danger', lowest: true },
+        { brand: 'bailian', provider: 'Model Studio', window: 'Plan left', remaining: 42, detail: 'Resets 04:00', tone: 'warning' },
+        { brand: 'xiaomi_mimo', provider: 'Xiaomi MiMo', window: 'Credits left', remaining: 68, detail: 'cn · tp-…', tone: 'accent' },
+        { brand: 'codex', provider: 'Codex · Local', window: '5h left', remaining: 91, detail: '74% weekly', tone: 'success' },
+        { brand: 'antigravity', provider: 'Antigravity', window: 'Local quota', remaining: 84, detail: '127.0.0.1', tone: 'accent' },
       ],
     },
     metered: {
@@ -71,10 +71,10 @@ export const en = {
       updated: '4 accounts online',
       summary: 'Today ¥18.64 · Proxy 127.0.0.1',
       accounts: [
-        { name: 'DeepSeek', track: 'Official balance + proxy', balance: '¥142.80', today: 'Today ¥6.40', tone: 'success' },
-        { name: 'Xiaomi MiMo API', track: 'Daily bill sync', balance: '¥64.20', today: 'Today ¥4.15', tone: 'accent' },
-        { name: 'Volcengine Metered', track: 'Proxy + official bill', balance: '¥318.00', today: 'Today ¥5.82', tone: 'accent' },
-        { name: 'Custom Anthropic', track: 'Local proxy', balance: '$11.40', today: 'Today $0.32', tone: 'warning' },
+        { brand: 'deepseek', name: 'DeepSeek', track: 'Official balance + proxy', balance: '¥142.80', today: 'Today ¥6.40', tone: 'success' },
+        { brand: 'xiaomi_mimo', name: 'Xiaomi MiMo API', track: 'Daily bill sync', balance: '¥64.20', today: 'Today ¥4.15', tone: 'accent' },
+        { brand: 'volcengine', name: 'Volcengine Metered', track: 'Proxy + official bill', balance: '¥318.00', today: 'Today ¥5.82', tone: 'accent' },
+        { brand: 'claude', name: 'Custom Anthropic', track: 'Local proxy', balance: '$11.40', today: 'Today $0.32', tone: 'warning' },
       ],
     },
     island: {
@@ -85,9 +85,9 @@ export const en = {
       pillHeadline: 'Claude Code · 2 subagents active',
       pillMeta: 'Codex awaiting approval',
       sessions: [
-        { agent: 'Claude Code', detail: 'Running test suite · 2 subagents', state: 'Running', elapsed: '01:42', tone: 'accent', subagents: 'Subagent ×2' },
-        { agent: 'Codex CLI', detail: 'Waiting for tool approval', state: 'Awaiting', elapsed: '00:18', tone: 'warning' },
-        { agent: 'Antigravity', detail: 'Build artifact check finished', state: 'Done', elapsed: '00:04', tone: 'success' },
+        { brand: 'claude_code', agent: 'Claude Code', detail: 'Running test suite · 2 subagents', state: 'Running', elapsed: '01:42', tone: 'accent', subagents: 'Subagent ×2' },
+        { brand: 'codex', agent: 'Codex CLI', detail: 'Waiting for tool approval', state: 'Awaiting', elapsed: '00:18', tone: 'warning' },
+        { brand: 'antigravity', agent: 'Antigravity', detail: 'Build artifact check finished', state: 'Done', elapsed: '00:04', tone: 'success' },
       ],
     },
     tokens: {
@@ -106,9 +106,9 @@ export const en = {
         { label: 'Reasoning', share: 8, tone: 'danger' },
       ],
       models: [
-        { name: 'claude-sonnet-4', tokens: '920K', cache: '81.2% hit' },
-        { name: 'mimo-v2.6-pro', tokens: '540K', cache: '74.0% hit' },
-        { name: 'deepseek-reasoner', tokens: '380K', cache: '68.5% hit' },
+        { brand: 'claude', name: 'claude-sonnet-4', tokens: '920K', cache: '81.2% hit' },
+        { brand: 'xiaomi_mimo', name: 'mimo-v2.6-pro', tokens: '540K', cache: '74.0% hit' },
+        { brand: 'deepseek', name: 'deepseek-reasoner', tokens: '380K', cache: '68.5% hit' },
       ],
     },
   },
@@ -133,6 +133,7 @@ export const en = {
     items: [
       {
         category: 'cloud',
+        brand: 'volcengine',
         mark: 'Ark',
         name: 'Volcengine Ark',
         plans: 'Agent Plan · Coding Plan',
@@ -158,6 +159,7 @@ export const en = {
       },
       {
         category: 'cloud',
+        brand: 'bailian',
         mark: 'MS',
         name: 'Alibaba Cloud Model Studio',
         plans: 'Token Plan (Individual) · Coding Plan',
@@ -183,6 +185,7 @@ export const en = {
       },
       {
         category: 'cloud',
+        brand: 'xiaomi_mimo',
         mark: 'Mi',
         name: 'Xiaomi MiMo',
         plans: 'Token Plan (tp-… / ttp-…)',
@@ -200,6 +203,7 @@ export const en = {
       },
       {
         category: 'local',
+        brand: 'antigravity',
         mark: 'AG',
         name: 'Antigravity 2.0',
         plans: 'Local Quotas · Agent Island',
@@ -223,6 +227,7 @@ export const en = {
       },
       {
         category: 'local',
+        brand: 'codex',
         mark: 'CX',
         name: 'Codex',
         plans: 'Keyless Local Probe · 5h & Weekly',

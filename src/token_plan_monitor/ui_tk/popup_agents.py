@@ -15,7 +15,9 @@ from ..agent.presentation import (
     format_session_meta,
     group_agent_sessions,
 )
+from ..core.brand_icons import agent_brand_icon
 from . import motion as motion_tk
+from .brand_icons import make_brand_icon_label
 from .popup_agents_rows import (
     _attach_phase_pulse,
     _bind_self_wrap,
@@ -88,6 +90,7 @@ def _group_shape(app: Any, g: Any, is_collapsed: bool) -> tuple[Any, ...]:
     parent_sig = (
         (
             g.parent.session_key,
+            g.parent.agent_id,
             g.parent.phase,
             g.parent.label,
             g.parent.started_at,
@@ -183,6 +186,14 @@ def _build_group_widget(
         pulse_drivers.append(
             _attach_phase_pulse(phase_lbl, display_phase, dot_sz, p_color, app.colors["card"])
         )
+
+    brand_res = make_brand_icon_label(
+        row, agent_brand_icon(lead.agent_id), max(12, app.px(14)),
+        colors=app.colors, bg_key="card",
+    )
+    if brand_res is not None:
+        brand_res[0].pack(side="left", padx=(0, app.px(4)))
+        icon_refs.append(brand_res[1])
 
     ttk.Label(row, text=g.parent_title(), style="CardSubhead.TLabel").pack(side="left")
     if has_subs:

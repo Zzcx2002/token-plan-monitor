@@ -4,6 +4,7 @@ from __future__ import annotations
 import AppKit as A
 import Foundation as F
 
+from ..core.brand_icons import model_brand_icon, provider_brand_icon
 from ..metered.presentation import (
     build_metered_proxy_url,
     format_metered_model_row_meta,
@@ -13,6 +14,7 @@ from ..metered.presentation import (
 from . import motion as M
 from . import theme as T
 from .agent_widgets import measure_label_size
+from .brand_icons import add_brand_icon
 from .metered_views import CopyPillButton, StackedBreakdownBar
 from .widgets import SECONDARY, TEXT, StatusPill, button, card_surface, label, rect, text_label
 
@@ -123,13 +125,16 @@ def render_metered_details_document(
         y += T.CARD_PAD
         x = T.PAGE_INSET + T.GUTTER
 
-        # Header row: SF Symbol + title + provider/source + balance + status pill
-        icon_view = A.NSImageView.alloc().initWithFrame_(rect(x, y + 2, 16, 16))
-        sym = A.NSImage.imageWithSystemSymbolName_accessibilityDescription_(acct.sf_symbol, acct.provider_label)
-        if sym is not None:
-            icon_view.setImage_(sym)
-            icon_view.setContentTintColor_(T.metered_tone("cost_official"))
-        content.addSubview_(icon_view)
+        # Header row: brand icon (SF Symbol fallback) + title + provider/source + balance + status pill
+        add_brand_icon(
+            content,
+            provider_brand_icon(acct.provider),
+            x,
+            y + 2,
+            16,
+            fallback_symbol=acct.sf_symbol,
+            fallback_tint=T.metered_tone("cost_official"),
+        )
 
         bal_lbl = text_label(
             content, acct.balance_value, x + width - 140, y - 1, 140,
@@ -229,8 +234,10 @@ def render_metered_details_document(
                 bar.set_rows(acct.model_rows)
                 box_y += 14
                 for m_row in acct.model_rows:
+                    m_icon = add_brand_icon(detail_box, model_brand_icon(m_row.model), 10, box_y + 2, 12)
+                    row_x = 26 if m_icon is not None else 10
                     row_lbl = text_label(
-                        detail_box, f"{m_row.model}", 10, box_y, max(1, width - 160),
+                        detail_box, f"{m_row.model}", row_x, box_y, max(1, width - 150 - row_x),
                         role="caption", color=TEXT,
                     )
                     row_lbl.setMaximumNumberOfLines_(1)

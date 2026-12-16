@@ -6,6 +6,7 @@ from typing import Any
 
 from PIL import ImageTk
 
+from ..core.brand_icons import provider_brand_icon
 from ..metered.presentation import (
     METERED_CARD_MAX_VISIBLE,
     MeteredCardAccountRow,
@@ -13,6 +14,7 @@ from ..metered.presentation import (
     enabled_metered_accounts,
     has_multiple_metered_accounts,
 )
+from .brand_icons import draw_canvas_brand_icon, is_dark_colors
 from .tk_icons import dot_image
 from .tk_surfaces import mix_color, pill_photo, progress_bar_image
 
@@ -177,6 +179,8 @@ def draw_stacked_metered(
     n = max(1, len(visible))
     row_h = max(26 * s, min(40 * s, (avail_h - (n - 1) * gap) / n))
     dot_d = max(6, round(6 * s))
+    icon_sz = max(11, round(13 * s))
+    dark = is_dark_colors(c)
     hovered_row = getattr(card, "_metered_row_hovered", None)
     y = row_top
     for row in visible:
@@ -234,7 +238,11 @@ def draw_stacked_metered(
             card._progress_images.append(bar_img)
             card.create_image(px + 5 * s, cy + ph / 2.0 - bar_h - 1.5 * s, image=bar_img, anchor="nw")
 
-        name_x = x1 + 18 * s
+        icon_adv = draw_canvas_brand_icon(
+            card, card._pill_images, x1 + 18 * s, cy,
+            provider_brand_icon(row.provider), icon_sz, dark=dark, gap=4.0 * s,
+        )
+        name_x = x1 + 18 * s + icon_adv
         left_bound = px - 6 * s
         if row.secondary_text:
             sec_w = compact_font.measure(row.secondary_text)

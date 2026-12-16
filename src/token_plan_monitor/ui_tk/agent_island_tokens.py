@@ -3,12 +3,14 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..core.brand_icons import model_brand_icon
 from ..metered.token_presentation import (
     format_island_compact_token_text,
     format_island_model_rows,
     format_island_token_header,
 )
 from ..metered.token_stats import TokenIslandSummary
+from .brand_icons import draw_canvas_brand_icon, is_dark_colors
 from .tk_surfaces import fit_text, mix_color, rounded_photo
 
 
@@ -102,6 +104,8 @@ def draw_expanded_token_section(
     row_outline = c.get("border_subtle", c["border"])
     row_h_img = max(14, row_h - round(2 * s))
     row_rad = round(6 * s)
+    model_icon_sz = max(10, round(12 * s))
+    is_dark = is_dark_colors(c)
 
     for model, short_label, total_txt, detail_txt, is_active in rows:
         key = f"token_model:{model}"
@@ -125,6 +129,10 @@ def draw_expanded_token_section(
             win._pulse_dots.append((dot_id, dot_c, row_bg))
 
         lbl_x = dot_x + 8 * s
+        lbl_x += draw_canvas_brand_icon(
+            win.canvas, win._pill_images, lbl_x, rcy,
+            model_brand_icon(model), model_icon_sz, dark=is_dark, gap=4.0 * s,
+        )
         right_x = x0 + card_w - 6 * s
         tot_w = total_font.measure(total_txt) + 8 * s
         space_mid = max(24.0, (right_x - tot_w) - lbl_x)
