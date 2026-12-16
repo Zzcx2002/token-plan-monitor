@@ -91,7 +91,7 @@ class Actions(F.NSObject):
         if hasattr(self.owner, "metered_monitor") and self.owner.metered_monitor is not None:
             self.owner.metered_monitor.refresh_if_due()
         self.owner.position_card()
-        self.owner.render_agent_island(animate=False)
+        self.owner.render_agent_island(animate=False, redock=True, reposition=True)
 
     def screenChanged_(self, notification):
         self.owner.position_card()

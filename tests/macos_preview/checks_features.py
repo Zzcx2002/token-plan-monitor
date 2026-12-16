@@ -197,7 +197,7 @@ def check_metered_ui(ui, storage, artifacts):
 
 
 def check_agent_indicators(ui, storage, artifacts):
-    prev_fs = getattr(ui.agent_preferences, "island_hide_in_fullscreen", True)
+    prev_fs = getattr(ui.agent_preferences, "island_hide_in_fullscreen", False)
     ui.agent_preferences = replace(ui.agent_preferences, island_hide_in_fullscreen=False)
     snaps = agent_smoke_snapshots()
     base_h = ui.card.frame().size.height

@@ -96,7 +96,9 @@ class AgentIslandController(UiController, AgentIslandRowsMixin):
         self._ui._island_hover_timer = None
         self._ui._island_leave_timer = None
         self._ui._island_retract_timer = None
+        self._ui._island_space_timer = None
         self._ui._island_retract_token = 0
+        self._ui._island_applied_behavior = None
         self._ui._island_rows_views = []
         self._ui._island_row_indicators = []
         self._ui._island_row_elapsed_labels = []
@@ -121,6 +123,8 @@ class AgentIslandController(UiController, AgentIslandRowsMixin):
         self._ui.agent_island.setBackgroundColor_(A.NSColor.clearColor())
         self._ui.agent_island.setHasShadow_(False)
         self._ui.agent_island.setHidesOnDeactivate_(False)
+        if hasattr(self._ui.agent_island, "setCanHide_"):
+            self._ui.agent_island.setCanHide_(False)
         self._ui.agent_island.setIgnoresMouseEvents_(True)
         status_lvl = int(getattr(A, "NSStatusWindowLevel", 25))
         self._ui.agent_island.setLevel_(status_lvl + ISLAND_WINDOW_LEVEL_OFFSET)
@@ -204,17 +208,28 @@ class AgentIslandController(UiController, AgentIslandRowsMixin):
         if panel is None or not hasattr(panel, "setCollectionBehavior_"):
             return
         prefs = getattr(self._ui, "agent_preferences", None)
-        hide_fs = bool(getattr(prefs, "island_hide_in_fullscreen", True))
+        follow_space = bool(getattr(prefs, "island_follow_active_space", True))
+        hide_fs = bool(getattr(prefs, "island_hide_in_fullscreen", False))
         beh = (
-            _int_flag(A, "NSWindowCollectionBehaviorCanJoinAllSpaces")
-            | _int_flag(A, "NSWindowCollectionBehaviorStationary")
+            _int_flag(A, "NSWindowCollectionBehaviorStationary")
             | _int_flag(A, "NSWindowCollectionBehaviorIgnoresCycle")
         )
+        if follow_space:
+            beh |= _int_flag(A, "NSWindowCollectionBehaviorCanJoinAllSpaces")
         if hide_fs:
             beh |= _int_flag(A, "NSWindowCollectionBehaviorFullScreenNone")
         else:
             beh |= _int_flag(A, "NSWindowCollectionBehaviorFullScreenAuxiliary")
-        panel.setCollectionBehavior_(beh)
+        if getattr(self._ui, "_island_applied_behavior", None) == beh:
+            return
+        self._ui._island_applied_behavior = beh
+        on_active = (not hasattr(panel, "isOnActiveSpace")) or bool(panel.isOnActiveSpace())
+        if panel.isVisible() and (follow_space or on_active):
+            panel.orderOut_(None)
+            panel.setCollectionBehavior_(beh)
+            panel.orderFrontRegardless()
+        else:
+            panel.setCollectionBehavior_(beh)
 
     def apply_island_materials(self):
         panel = getattr(self._ui, "agent_island", None)
@@ -281,15 +296,8 @@ class AgentIslandController(UiController, AgentIslandRowsMixin):
 
     def _is_island_fullscreen_blocked(self, metrics: NotchScreenMetrics | None = None, *, force: bool = False) -> bool:
         prefs = getattr(self._ui, "agent_preferences", None)
-        if prefs is None or not getattr(prefs, "island_hide_in_fullscreen", True):
+        if prefs is None or not getattr(prefs, "island_hide_in_fullscreen", False):
             return False
-        panel = getattr(self._ui, "agent_island", None)
-        if panel is not None and panel.isVisible() and hasattr(panel, "isOnActiveSpace"):
-            try:
-                if not panel.isOnActiveSpace():
-                    return True
-            except Exception:
-                pass
         now_mono = time.monotonic()
         cached = getattr(self._ui, "_island_fs_cache", None)
         if not force and cached is not None and (now_mono - cached[0]) < 0.4:
@@ -757,7 +765,8 @@ class AgentIslandController(UiController, AgentIslandRowsMixin):
             bool(getattr(self._ui, "_island_dormant_woken", False)),
             bool(prefs.island_show_idle),
             getattr(prefs, "island_display", None),
-            bool(getattr(prefs, "island_hide_in_fullscreen", True)),
+            bool(getattr(prefs, "island_follow_active_space", True)),
+            bool(getattr(prefs, "island_hide_in_fullscreen", False)),
             getattr(self._ui, "theme_mode", None),
             M.prefers_reduced_motion(),
             round(width, 1),
@@ -807,7 +816,12 @@ class AgentIslandController(UiController, AgentIslandRowsMixin):
             self.apply_island_materials()
         if was_visible:
             self._position_agent_island(width, height, animate=animate, redock=redock)
-        self.sync_agent_island_visibility(animate=animate, geometry=(width, height))
+        try:
+            self.sync_agent_island_visibility(
+                animate=animate, geometry=(width, height), reassert_order=bool(redock or reposition),
+            )
+        except TypeError:
+            self.sync_agent_island_visibility(animate=animate, geometry=(width, height))
 
     def refresh_agent_island_clock(self):
         panel = getattr(self._ui, "agent_island", None)
@@ -865,7 +879,19 @@ class AgentIslandController(UiController, AgentIslandRowsMixin):
             timer.invalidate()
             self._ui._island_retract_timer = None
 
-    def sync_agent_island_visibility(self, *, animate: bool = True, geometry: tuple[float, float] | None = None):
+    def _cancel_space_timer(self) -> None:
+        timer = getattr(self._ui, "_island_space_timer", None)
+        if timer is not None:
+            timer.invalidate()
+            self._ui._island_space_timer = None
+
+    def sync_agent_island_visibility(
+        self,
+        *,
+        animate: bool = True,
+        geometry: tuple[float, float] | None = None,
+        reassert_order: bool = False,
+    ):
         panel = getattr(self._ui, "agent_island", None)
         if panel is None:
             return
@@ -905,22 +931,6 @@ class AgentIslandController(UiController, AgentIslandRowsMixin):
                     view.apply_notch_shape(dormant_spec, animate=False)
                 panel.setAlphaValue_(1.0)
                 panel.orderFrontRegardless()
-                if (
-                    getattr(self._ui.agent_preferences, "island_hide_in_fullscreen", True)
-                    and hasattr(panel, "isOnActiveSpace")
-                    and not panel.isOnActiveSpace()
-                ):
-                    panel.orderOut_(None)
-                    panel.setIgnoresMouseEvents_(True)
-                    self._ui._island_state = "hidden"
-                    self._ui._island_expanded = False
-                    self._ui._island_pinned = False
-                    self._ui._island_dormant_woken = False
-                    self._ui._island_hovered = False
-                    self._ui._island_render_sig = None
-                    self._ui._island_rows_sig = None
-                    self._clear_island_rows()
-                    return
                 if view is not None and hasattr(view, "apply_notch_shape"):
                     spring = M.ISLAND_SPRING_EXPAND if desired == "expanded" else M.ISLAND_SPRING_BLOOM
                     view.apply_notch_shape(plan.shape, animate=live, spring=spring)
@@ -929,13 +939,18 @@ class AgentIslandController(UiController, AgentIslandRowsMixin):
                         M.ensure_layer(content_view),
                         dy=-4.0, duration=M.DUR_STANDARD, key="motion.island-show",
                     )
-            elif prev_state != desired and live:
-                if content_view is not None:
-                    M.animate_notch_reveal(
-                        M.ensure_layer(content_view),
-                        dy=-4.0 if desired == "expanded" else 0.0,
-                        duration=M.DUR_FAST, key="motion.island-morph-reveal",
-                    )
+            else:
+                if reassert_order and getattr(self._ui.agent_preferences, "island_follow_active_space", True):
+                    status_lvl = int(getattr(A, "NSStatusWindowLevel", 25))
+                    panel.setLevel_(status_lvl + ISLAND_WINDOW_LEVEL_OFFSET)
+                    panel.orderFrontRegardless()
+                if prev_state != desired and live:
+                    if content_view is not None:
+                        M.animate_notch_reveal(
+                            M.ensure_layer(content_view),
+                            dy=-4.0 if desired == "expanded" else 0.0,
+                            duration=M.DUR_FAST, key="motion.island-morph-reveal",
+                        )
             self.poll_island_hover_state()
             return
 
@@ -1184,6 +1199,13 @@ class AgentIslandController(UiController, AgentIslandRowsMixin):
             if state == "hidden":
                 panel.setIgnoresMouseEvents_(True)
                 return
+        if panel.isVisible() and hasattr(panel, "isOnActiveSpace"):
+            try:
+                if not panel.isOnActiveSpace():
+                    panel.setIgnoresMouseEvents_(True)
+                    return
+            except Exception:
+                pass
 
         pt = mouse_pt if mouse_pt is not None else A.NSEvent.mouseLocation()
         px, py = float(pt.x), float(pt.y)
@@ -1223,10 +1245,100 @@ class AgentIslandController(UiController, AgentIslandRowsMixin):
         elif not inside and getattr(self._ui, "_island_hovered", False):
             self._on_island_mouse_exited()
 
+    def _reassert_island_space_order(self) -> None:
+        self._ui._island_space_timer = None
+        panel = getattr(self._ui, "agent_island", None)
+        prefs = getattr(self._ui, "agent_preferences", None)
+        if panel is None or not panel.isVisible():
+            return
+        if not bool(getattr(prefs, "island_follow_active_space", True)):
+            return
+        status_lvl = int(getattr(A, "NSStatusWindowLevel", 25))
+        panel.setLevel_(status_lvl + ISLAND_WINDOW_LEVEL_OFFSET)
+        panel.orderFrontRegardless()
+        self.poll_island_hover_state()
+
     def on_island_space_changed(self) -> None:
         self._ui._island_fs_cache = None
         self._ui._island_metrics_cache = None
         self._ui._island_layout_plan = None
+        self._cancel_space_timer()
+        panel = getattr(self._ui, "agent_island", None)
+        if (
+            panel is not None
+            and panel.isVisible()
+            and getattr(self._ui, "_island_dormant_woken", False)
+            and hasattr(panel, "isOnActiveSpace")
+        ):
+            try:
+                if not panel.isOnActiveSpace():
+                    self._ui._island_dormant_woken = False
+                    self._ui._island_expanded = False
+                    self._ui._island_pinned = False
+            except Exception:
+                pass
+        self.render_agent_island(animate=False, redock=True, reposition=True)
+        prefs = getattr(self._ui, "agent_preferences", None)
+        if (
+            panel is not None
+            and panel.isVisible()
+            and bool(getattr(prefs, "island_follow_active_space", True))
+            and getattr(self._ui, "_live_ui", False)
+        ):
+            timer = F.NSTimer.scheduledTimerWithTimeInterval_repeats_block_(
+                0.25, False, lambda _t: self._reassert_island_space_order(),
+            )
+            F.NSRunLoop.mainRunLoop().addTimer_forMode_(timer, F.NSRunLoopCommonModes)
+            self._ui._island_space_timer = timer
+
+    def _sync_island_settings_checkboxes(self) -> None:
+        prefs = getattr(self._ui, "agent_preferences", None)
+        if prefs is None:
+            return
+        on_val = getattr(A, "NSControlStateValueOn", 1)
+        off_val = getattr(A, "NSControlStateValueOff", 0)
+        for attr, val in (
+            ("agent_island_btn", bool(getattr(prefs, "show_floating_island", True))),
+            ("agent_island_follow_space_btn", bool(getattr(prefs, "island_follow_active_space", True))),
+            ("agent_island_fullscreen_btn", bool(getattr(prefs, "island_hide_in_fullscreen", False))),
+        ):
+            btn = getattr(self._ui, attr, None)
+            if btn is not None and hasattr(btn, "setState_"):
+                btn.setState_(on_val if val else off_val)
+
+    def toggle_island_follow_space_pref(self) -> None:
+        prefs = getattr(self._ui, "agent_preferences", None)
+        if prefs is None:
+            return
+        next_follow = not bool(getattr(prefs, "island_follow_active_space", True))
+        self._ui.agent_preferences = replace(prefs, island_follow_active_space=next_follow)
+        try:
+            self._ui.storage.save_agent_preferences(self._ui.agent_preferences)
+        except Exception:
+            pass
+        if hasattr(self._ui, "agent_monitor") and self._ui.agent_monitor is not None:
+            self._ui.agent_monitor.update_preferences(self._ui.agent_preferences)
+        self._sync_island_settings_checkboxes()
+        self._ui._island_render_sig = None
+        self._sync_island_collection_behavior()
+        self.render_agent_island(animate=False, redock=True, reposition=True)
+
+    def toggle_island_hide_fullscreen_pref(self) -> None:
+        prefs = getattr(self._ui, "agent_preferences", None)
+        if prefs is None:
+            return
+        next_hide = not bool(getattr(prefs, "island_hide_in_fullscreen", False))
+        self._ui.agent_preferences = replace(prefs, island_hide_in_fullscreen=next_hide)
+        try:
+            self._ui.storage.save_agent_preferences(self._ui.agent_preferences)
+        except Exception:
+            pass
+        if hasattr(self._ui, "agent_monitor") and self._ui.agent_monitor is not None:
+            self._ui.agent_monitor.update_preferences(self._ui.agent_preferences)
+        self._sync_island_settings_checkboxes()
+        self._ui._island_fs_cache = None
+        self._ui._island_render_sig = None
+        self._sync_island_collection_behavior()
         self.render_agent_island(animate=False, redock=True, reposition=True)
 
     def set_island_display(self, display_key: str | None) -> None:
@@ -1258,6 +1370,7 @@ class AgentIslandController(UiController, AgentIslandRowsMixin):
             pass
         if hasattr(self._ui, "agent_monitor") and self._ui.agent_monitor is not None:
             self._ui.agent_monitor.update_preferences(self._ui.agent_preferences)
+        self._sync_island_settings_checkboxes()
         self.render_agent_island(animate=True)
 
     def open_details_from_island(self):

@@ -270,7 +270,8 @@ class AgentPreferences:
     show_floating_island: bool = True
     island_show_idle: bool = False
     island_display: str | None = None
-    island_hide_in_fullscreen: bool = True
+    island_follow_active_space: bool = True
+    island_hide_in_fullscreen: bool = False
     island_x: int | None = None
     island_y: int | None = None
     notify_on_complete: bool = True
@@ -286,6 +287,7 @@ class AgentPreferences:
             "show_on_card",
             "show_floating_island",
             "island_show_idle",
+            "island_follow_active_space",
             "island_hide_in_fullscreen",
             "notify_on_complete",
             "notify_on_subagent_complete",
@@ -317,6 +319,7 @@ class AgentPreferences:
             "show_floating_island": self.show_floating_island,
             "island_show_idle": self.island_show_idle,
             "island_display": self.island_display,
+            "island_follow_active_space": self.island_follow_active_space,
             "island_hide_in_fullscreen": self.island_hide_in_fullscreen,
             "island_x": self.island_x,
             "island_y": self.island_y,
@@ -370,7 +373,8 @@ class AgentPreferences:
             show_floating_island=flag("show_floating_island", True),
             island_show_idle=flag("island_show_idle", False),
             island_display=island_display,
-            island_hide_in_fullscreen=flag("island_hide_in_fullscreen", True),
+            island_follow_active_space=flag("island_follow_active_space", True),
+            island_hide_in_fullscreen=flag("island_hide_in_fullscreen", False),
             island_x=_coord_or_none(value.get("island_x")),
             island_y=_coord_or_none(value.get("island_y")),
             notify_on_complete=flag("notify_on_complete", True),

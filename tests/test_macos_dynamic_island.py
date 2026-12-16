@@ -74,25 +74,30 @@ def test_agent_preferences_notch_fields_round_trip():
         enabled=True,
         show_floating_island=True,
         island_display=" 1:Built-in Retina Display ",
-        island_hide_in_fullscreen=False,
+        island_follow_active_space=False,
+        island_hide_in_fullscreen=True,
     )
     assert prefs.island_display == "1:Built-in Retina Display"
-    assert prefs.island_hide_in_fullscreen is False
+    assert prefs.island_follow_active_space is False
+    assert prefs.island_hide_in_fullscreen is True
 
     raw = prefs.to_dict()
     assert raw["island_display"] == "1:Built-in Retina Display"
-    assert raw["island_hide_in_fullscreen"] is False
+    assert raw["island_follow_active_space"] is False
+    assert raw["island_hide_in_fullscreen"] is True
 
     restored = AgentPreferences.from_dict(raw)
     assert restored == prefs
 
-    # Defensive defaults for corrupt/legacy values
+    # Defensive defaults for corrupt/legacy values (default: follow Spaces ON, hide in fullscreen OFF)
     fallback = AgentPreferences.from_dict({
         "island_display": "   ",
+        "island_follow_active_space": "bad",
         "island_hide_in_fullscreen": "not-a-bool",
     })
     assert fallback.island_display is None
-    assert fallback.island_hide_in_fullscreen is True
+    assert fallback.island_follow_active_space is True
+    assert fallback.island_hide_in_fullscreen is False
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Imports macOS Quartz/AppKit wrappers")
@@ -162,12 +167,18 @@ def test_notch_geometry_screen_resolution_and_fullscreen_detection():
     assert dormant_ext.shape.height == 0.0
     assert abs((dormant_ext.wake_screen_rect[1] + dormant_ext.wake_screen_rect[3]) - 1440.0) < 0.1
 
-    # Borderless fullscreen detection ignores normal maximized windows (below menu bar) and system layers
+    # Borderless fullscreen detection ignores normal maximized windows, English & Chinese system layers
     normal_max = [
         {"kCGWindowOwnerPID": 999, "kCGWindowOwnerName": "Code", "kCGWindowLayer": 0, "kCGWindowAlpha": 1.0,
          "kCGWindowBounds": {"X": 0.0, "Y": 33.0, "Width": 1470.0, "Height": 923.0}},
         {"kCGWindowOwnerPID": 1, "kCGWindowOwnerName": "Window Server", "kCGWindowLayer": 24, "kCGWindowAlpha": 1.0,
          "kCGWindowBounds": {"X": 0.0, "Y": 0.0, "Width": 1470.0, "Height": 33.0}},
+        {"kCGWindowOwnerPID": 2, "kCGWindowOwnerName": "墙纸", "kCGWindowLayer": 0, "kCGWindowAlpha": 1.0,
+         "kCGWindowBounds": {"X": 0.0, "Y": 0.0, "Width": 1470.0, "Height": 956.0}},
+        {"kCGWindowOwnerPID": 3, "kCGWindowOwnerName": "访达", "kCGWindowLayer": 0, "kCGWindowAlpha": 1.0,
+         "kCGWindowBounds": {"X": 0.0, "Y": 0.0, "Width": 1470.0, "Height": 956.0}},
+        {"kCGWindowOwnerPID": 4, "kCGWindowOwnerName": "控制中心", "kCGWindowLayer": 24, "kCGWindowAlpha": 1.0,
+         "kCGWindowBounds": {"X": 0.0, "Y": 0.0, "Width": 1470.0, "Height": 956.0}},
     ]
     assert is_borderless_fullscreen_on_screen(m_mbp, normal_max, own_pid=12345, primary_top=956.0) is False
 
@@ -228,17 +239,57 @@ def test_real_appkit_dynamic_island_notch_wings_wake_clickthrough_and_menu(tmp_p
     )
     ui.create_agent_island()
 
-    # Window level, DarkAqua lock, no window shadow, constrainFrameRect passthrough
+    # Window level, DarkAqua lock, no window shadow, canHide=False, constrainFrameRect passthrough
     assert ui.agent_island.level() == A.NSStatusWindowLevel + ISLAND_WINDOW_LEVEL_OFFSET
     assert ui.agent_island.hasShadow() is False
+    assert ui.agent_island.canHide() is False
     assert ui.agent_island.appearance().name() == A.NSAppearanceNameDarkAqua
     raw_top = F.NSMakeRect(400.0, 956.0 - 340.0, 520.0, 340.0)
     assert ui.agent_island.constrainFrameRect_toScreen_(raw_top, A.NSScreen.mainScreen()) == raw_top
 
-    # Fullscreen collectionBehavior respects island_hide_in_fullscreen
-    beh_hide = ui.agent_island.collectionBehavior()
-    assert (beh_hide & A.NSWindowCollectionBehaviorFullScreenNone) != 0
-    assert (beh_hide & A.NSWindowCollectionBehaviorFullScreenAuxiliary) == 0
+    # Default collectionBehavior follows all desktops + fullscreen auxiliary spaces
+    beh_default = ui.agent_island.collectionBehavior()
+    assert (beh_default & A.NSWindowCollectionBehaviorCanJoinAllSpaces) != 0
+    assert (beh_default & A.NSWindowCollectionBehaviorStationary) != 0
+    assert (beh_default & A.NSWindowCollectionBehaviorIgnoresCycle) != 0
+    assert (beh_default & A.NSWindowCollectionBehaviorFullScreenAuxiliary) != 0
+    assert (beh_default & A.NSWindowCollectionBehaviorFullScreenNone) == 0
+
+    # Verify all 4 (follow_active_space, hide_in_fullscreen) bitmasks + idempotency
+    beh_calls = []
+    orig_set_beh = ui.agent_island.setCollectionBehavior_
+    monkeypatch.setattr(
+        ui.agent_island,
+        "setCollectionBehavior_",
+        lambda b: (beh_calls.append(b), orig_set_beh(b)),
+    )
+    ui.island_ctrl._sync_island_collection_behavior()
+    assert beh_calls == []  # unchanged -> idempotent no-op
+
+    ui.toggle_island_hide_fullscreen_pref()
+    assert ui.agent_preferences.island_hide_in_fullscreen is True
+    beh_fs_hide = ui.agent_island.collectionBehavior()
+    assert (beh_fs_hide & A.NSWindowCollectionBehaviorCanJoinAllSpaces) != 0
+    assert (beh_fs_hide & A.NSWindowCollectionBehaviorFullScreenNone) != 0
+    assert (beh_fs_hide & A.NSWindowCollectionBehaviorFullScreenAuxiliary) == 0
+
+    ui.toggle_island_follow_space_pref()
+    assert ui.agent_preferences.island_follow_active_space is False
+    beh_pin_fs_hide = ui.agent_island.collectionBehavior()
+    assert (beh_pin_fs_hide & A.NSWindowCollectionBehaviorCanJoinAllSpaces) == 0
+    assert (beh_pin_fs_hide & A.NSWindowCollectionBehaviorFullScreenNone) != 0
+
+    ui.toggle_island_hide_fullscreen_pref()
+    assert ui.agent_preferences.island_hide_in_fullscreen is False
+    beh_pin_fs_show = ui.agent_island.collectionBehavior()
+    assert (beh_pin_fs_show & A.NSWindowCollectionBehaviorCanJoinAllSpaces) == 0
+    assert (beh_pin_fs_show & A.NSWindowCollectionBehaviorFullScreenAuxiliary) != 0
+
+    ui.toggle_island_follow_space_pref()
+    assert ui.agent_preferences.island_follow_active_space is True
+    assert ui.agent_island.collectionBehavior() == beh_default
+    assert len(beh_calls) == 4
+    monkeypatch.setattr(ui.agent_island, "setCollectionBehavior_", orig_set_beh)
 
     # Idle dormant state -> hidden off-screen
     assert not ui.agent_island.isVisible()
@@ -318,9 +369,20 @@ def test_real_appkit_dynamic_island_notch_wings_wake_clickthrough_and_menu(tmp_p
     assert captured_menus
     top_titles = [it.title() for it in captured_menus[0].itemArray()]
     assert "显示屏幕" in top_titles
+    assert "切换桌面时跟随显示" in top_titles
+    assert "全屏时自动隐藏" in top_titles
     assert "Agent 监控设置…" in top_titles
     disp_item = next(it for it in captured_menus[0].itemArray() if it.title() == "显示屏幕")
     assert disp_item.submenu().numberOfItems() >= 3  # Auto + sep + 2 displays
+
+    # Status bar menu also exposes "灵动岛选项" submenu
+    status_menu = ui.make_menu()
+    opt_item = status_menu.itemWithTitle_("灵动岛选项")
+    assert opt_item is not None and opt_item.submenu() is not None
+    opt_titles = [it.title() for it in opt_item.submenu().itemArray()]
+    assert "切换桌面时跟随显示" in opt_titles
+    assert "全屏时自动隐藏" in opt_titles
+    assert "显示屏幕" in opt_titles
 
     # Dormant display switch clears stale plan and updates wake_screen_rect; background render keeps active hover timer
     ui.agent_snapshot = AgentActivitySnapshot()
@@ -396,16 +458,57 @@ def test_real_appkit_dynamic_island_notch_wings_wake_clickthrough_and_menu(tmp_p
     ui._cancel_retract_timer()
     assert retract_cancelled == [True]
 
-    # Regression: isOnActiveSpace() == False rejection resets _island_expanded & _island_dormant_woken
-    ui.agent_snapshot = AgentActivitySnapshot()
+    # Regression: when pinned to another Space (isOnActiveSpace() == False), poll ignores mouse without hiding
+    ui.agent_snapshot = AgentActivitySnapshot(
+        sessions=(
+            AgentSession(
+                session_key="s_space", agent_id="claude_code", label="Claude Code",
+                phase="running", detail="Editing", source="hook", started_at=now - timedelta(seconds=5),
+            ),
+        ),
+    )
+    ui.agent_preferences = AgentPreferences(
+        enabled=True, show_floating_island=True, island_follow_active_space=False, island_hide_in_fullscreen=False,
+    )
     ui.render_agent_island(animate=False)
-    ui.agent_preferences = AgentPreferences(enabled=True, show_floating_island=True, island_hide_in_fullscreen=True)
+    ui.toggle_agent_island_expanded(True)
     orig_is_on_active = ui.agent_island.isOnActiveSpace
     monkeypatch.setattr(ui.agent_island, "isOnActiveSpace", lambda: False)
-    ui.toggle_agent_island_expanded(True, dormant_wake=True)
-    assert ui._island_state == "hidden"
-    assert ui._island_expanded is False
-    assert ui._island_dormant_woken is False
+    ui.poll_island_hover_state(F.NSMakePoint(735.0, 940.0))
+    assert ui.agent_island.ignoresMouseEvents() is True
+    assert ui.agent_island.isVisible() is True
+    assert ui._island_expanded is True
+
+    # Pinned on another Space: toggling hide_in_fullscreen must NOT teleport/orderFrontRegardless onto active Space
+    order_calls = []
+    orig_order_front = ui.agent_island.orderFrontRegardless
+    monkeypatch.setattr(
+        ui.agent_island,
+        "orderFrontRegardless",
+        lambda: (order_calls.append(True), orig_order_front()),
+    )
+    ui.toggle_island_hide_fullscreen_pref()
+    assert order_calls == []
+    monkeypatch.setattr(ui.agent_island, "orderFrontRegardless", orig_order_front)
     monkeypatch.setattr(ui.agent_island, "isOnActiveSpace", orig_is_on_active)
+
+    # Space switch re-orders visible following panel and schedules/clears _island_space_timer
+    ui.toggle_island_follow_space_pref()
+    ui.toggle_island_hide_fullscreen_pref()
+    ui._live_ui = True
+    ui.island_ctrl.on_island_space_changed()
+    assert ui._island_space_timer is not None
+    ui.island_ctrl._reassert_island_space_order()
+    assert ui._island_space_timer is None
+    ui._live_ui = False
+
+    # Settings checkboxes stay synced with menu toggles
+    ui.open_settings("agents")
+    assert ui.agent_island_follow_space_btn.state() == A.NSControlStateValueOn
+    ui.toggle_island_follow_space_pref()
+    assert ui.agent_island_follow_space_btn.state() == A.NSControlStateValueOff
+    ui.toggle_island_follow_space_pref()
+    assert ui.agent_island_follow_space_btn.state() == A.NSControlStateValueOn
+    ui.close_settings()
 
     ui.shutdown()

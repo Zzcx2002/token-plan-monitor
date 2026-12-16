@@ -296,6 +296,7 @@ def build_status_menu(ui, *, include_details: bool = True):
         ("按量设置…", "open-metered-settings"),
         ("桌面卡片", "card"),
         ("Agent 灵动岛", "agent-island"),
+        ("灵动岛选项", "island-options"),
         ("显示模式", "display-mode"),
         ("卡片置顶", "topmost"),
         ("设置…", "settings"),
@@ -322,6 +323,33 @@ def build_status_menu(ui, *, include_details: bool = True):
                     A.NSControlStateValueOn if ui.preferences.desktop_mode == desktop else A.NSControlStateValueOff
                 )
             item.setSubmenu_(modes)
+        if command == "island-options":
+            from .agent_island_view import populate_island_display_submenu
+
+            opts = A.NSMenu.alloc().initWithTitle_(title)
+            opts.setAutoenablesItems_(False)
+            prefs = getattr(ui, "agent_preferences", None)
+            for opt_title, opt_cmd, checked in (
+                ("切换桌面时跟随显示", "island-follow-space", bool(getattr(prefs, "island_follow_active_space", True))),
+                ("全屏时自动隐藏", "island-hide-fullscreen", bool(getattr(prefs, "island_hide_in_fullscreen", False))),
+            ):
+                opt_item = opts.addItemWithTitle_action_keyEquivalent_(opt_title, "menuAction:", "")
+                opt_item.setTarget_(ui.actions)
+                opt_item.setRepresentedObject_(opt_cmd)
+                opt_item.setState_(A.NSControlStateValueOn if checked else A.NSControlStateValueOff)
+            opts.addItem_(A.NSMenuItem.separatorItem())
+            disp_menu = A.NSMenu.alloc().initWithTitle_("显示屏幕")
+            populate_island_display_submenu(
+                disp_menu, ui, menu_item_cls=A.NSMenuItem,
+                on_state=A.NSControlStateValueOn, off_state=A.NSControlStateValueOff,
+            )
+            disp_root = opts.addItemWithTitle_action_keyEquivalent_("显示屏幕", None, "")
+            disp_root.setSubmenu_(disp_menu)
+            opts.addItem_(A.NSMenuItem.separatorItem())
+            cfg_item = opts.addItemWithTitle_action_keyEquivalent_("Agent 监控设置…", "menuAction:", "")
+            cfg_item.setTarget_(ui.actions)
+            cfg_item.setRepresentedObject_("open-agents-settings")
+            item.setSubmenu_(opts)
         if command in ("card", "topmost", "agent-island"):
             checked = (
                 ui.preferences.visible if command == "card"
@@ -415,6 +443,8 @@ def dispatch_macos_command(ui, command: str) -> None:
         "card": ui.toggle_card,
         "topmost": ui.toggle_topmost,
         "agent-island": ui.toggle_agent_island_pref,
+        "island-follow-space": ui.toggle_island_follow_space_pref,
+        "island-hide-fullscreen": ui.toggle_island_hide_fullscreen_pref,
         "hide-agent-island": ui.hide_agent_island_pref,
         "open-agents-settings": lambda: ui.open_settings("agents"),
         "install-claude-hook": ui.install_claude_hook_action,

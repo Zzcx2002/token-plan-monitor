@@ -122,6 +122,37 @@ class AgentIslandPillButton(A.NSButton):
             bg.setNeedsDisplay_(True)
 
 
+def _make_island_menu_item(title: str, command: str | None, owner, *, checked: bool | None = None, menu_item_cls=None, on_state=1, off_state=0):
+    cls = menu_item_cls or A.NSMenuItem
+    item = cls.alloc().initWithTitle_action_keyEquivalent_(
+        title, "menuAction:" if command is not None else None, "",
+    )
+    if command is not None:
+        item.setTarget_(getattr(owner, "actions", None))
+        item.setRepresentedObject_(command)
+    if checked is not None:
+        item.setState_(on_state if checked else off_state)
+    return item
+
+
+def populate_island_display_submenu(display_menu, owner, *, menu_item_cls=None, on_state=1, off_state=0) -> None:
+    """Populate a display-selection submenu shared by the island context menu and status menu."""
+    cls = menu_item_cls or A.NSMenuItem
+    entries = owner._island_screen_menu_entries() if hasattr(owner, "_island_screen_menu_entries") else []
+    any_selected = any(sel for _, _, sel in entries)
+    display_menu.addItem_(_make_island_menu_item(
+        "自动（优先刘海屏）", "island-display:auto", owner,
+        checked=not any_selected, menu_item_cls=cls, on_state=on_state, off_state=off_state,
+    ))
+    if entries:
+        display_menu.addItem_(cls.separatorItem())
+        for key, label, selected in entries:
+            display_menu.addItem_(_make_island_menu_item(
+                label, f"island-display:{key}", owner,
+                checked=selected, menu_item_cls=cls, on_state=on_state, off_state=off_state,
+            ))
+
+
 class AgentIslandView(A.NSView):
     """Fixed-overscan root view hosting 4 GPU CAShapeLayers and masked ``content_view``."""
 
@@ -352,40 +383,33 @@ class AgentIslandView(A.NSView):
         owner._island_menu_open = True
         try:
             menu = owner.make_menu(include_details=True)
-
-            display_menu = A.NSMenu.alloc().initWithTitle_("显示屏幕")
-            entries = owner._island_screen_menu_entries() if hasattr(owner, "_island_screen_menu_entries") else []
-            any_selected = any(sel for _, _, sel in entries)
             on_state = getattr(A, "NSControlStateValueOn", 1)
             off_state = getattr(A, "NSControlStateValueOff", 0)
-            auto_item = A.NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(
-                "自动（优先刘海屏）", "menuAction:", "",
-            )
-            auto_item.setTarget_(owner.actions)
-            auto_item.setRepresentedObject_("island-display:auto")
-            auto_item.setState_(off_state if any_selected else on_state)
-            display_menu.addItem_(auto_item)
+            prefs = getattr(owner, "agent_preferences", None)
+            follow_space = bool(getattr(prefs, "island_follow_active_space", True))
+            hide_fs = bool(getattr(prefs, "island_hide_in_fullscreen", False))
 
-            if entries:
-                display_menu.addItem_(A.NSMenuItem.separatorItem())
-                for key, label, selected in entries:
-                    scr_item = A.NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(
-                        label, "menuAction:", "",
-                    )
-                    scr_item.setTarget_(owner.actions)
-                    scr_item.setRepresentedObject_(f"island-display:{key}")
-                    scr_item.setState_(on_state if selected else off_state)
-                    display_menu.addItem_(scr_item)
-
-            display_root = A.NSMenuItem.alloc().initWithTitle_action_keyEquivalent_("显示屏幕", None, "")
-            menu.insertItem_atIndex_(A.NSMenuItem.separatorItem(), 0)
-            cfg_item = A.NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(
-                "Agent 监控设置…", "menuAction:", "",
+            display_menu = A.NSMenu.alloc().initWithTitle_("显示屏幕")
+            populate_island_display_submenu(
+                display_menu, owner, menu_item_cls=A.NSMenuItem, on_state=on_state, off_state=off_state,
             )
-            cfg_item.setTarget_(owner.actions)
-            cfg_item.setRepresentedObject_("open-agents-settings")
-            menu.insertItem_atIndex_(cfg_item, 0)
+            display_root = _make_island_menu_item("显示屏幕", None, owner, menu_item_cls=A.NSMenuItem)
             display_root.setSubmenu_(display_menu)
+
+            follow_item = _make_island_menu_item(
+                "切换桌面时跟随显示", "island-follow-space", owner,
+                checked=follow_space, menu_item_cls=A.NSMenuItem, on_state=on_state, off_state=off_state,
+            )
+            fs_item = _make_island_menu_item(
+                "全屏时自动隐藏", "island-hide-fullscreen", owner,
+                checked=hide_fs, menu_item_cls=A.NSMenuItem, on_state=on_state, off_state=off_state,
+            )
+            cfg_item = _make_island_menu_item("Agent 监控设置…", "open-agents-settings", owner, menu_item_cls=A.NSMenuItem)
+
+            menu.insertItem_atIndex_(A.NSMenuItem.separatorItem(), 0)
+            menu.insertItem_atIndex_(cfg_item, 0)
+            menu.insertItem_atIndex_(fs_item, 0)
+            menu.insertItem_atIndex_(follow_item, 0)
             menu.insertItem_atIndex_(display_root, 0)
 
             A.NSMenu.popUpContextMenu_withEvent_forView_(menu, event, self)

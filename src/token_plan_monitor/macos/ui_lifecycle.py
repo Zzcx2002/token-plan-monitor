@@ -297,6 +297,8 @@ def shutdown_ui(ui) -> None:
         ui._remove_island_mouse_monitors()
     if hasattr(ui, "_cancel_retract_timer"):
         ui._cancel_retract_timer()
+    if hasattr(ui, "_cancel_space_timer"):
+        ui._cancel_space_timer()
     ui._cancel_island_hover_timer()
     if hasattr(ui, "_clear_island_rows"):
         ui._clear_island_rows()

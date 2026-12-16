@@ -40,6 +40,19 @@ _SYSTEM_WINDOW_OWNERS = frozenset({
     "Spotlight",
     "ControlCenter",
     "NotificationCenter",
+    "SystemUIServer",
+    "Wallpaper",
+    "screencaptureui",
+    "ScreenCapture",
+    "loginwindow",
+    "墙纸",
+    "访达",
+    "程序坞",
+    "控制中心",
+    "聚焦",
+    "通知中心",
+    "菜单栏代理",
+    "桌面",
 })
 
 

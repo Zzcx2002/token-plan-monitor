@@ -64,6 +64,10 @@ class AgentSettingsController(UiController):
         self._ui.agent_island_idle_btn, y = checkbox(
             body, "待机时也保持显示紧凑灵动岛", prefs.island_show_idle, y, field_width)
         y += T.ROW_GAP
+        self._ui.agent_island_follow_space_btn, y = checkbox(
+            body, "切换桌面空间时跟随显示灵动岛",
+            prefs.island_follow_active_space, y, field_width)
+        y += T.ROW_GAP
         self._ui.agent_island_fullscreen_btn, y = checkbox(
             body, "全屏应用或全屏视频时自动隐藏灵动岛",
             prefs.island_hide_in_fullscreen, y, field_width)
@@ -177,6 +181,7 @@ class AgentSettingsController(UiController):
         self._ui.settings_key_order["agents"] = [
             self._ui.agent_enabled_btn, self._ui.agent_card_btn,
             self._ui.agent_island_btn, self._ui.agent_island_idle_btn,
+            self._ui.agent_island_follow_space_btn,
             self._ui.agent_island_fullscreen_btn,
             self._ui.agent_notify_complete_btn, self._ui.agent_notify_subagent_complete_btn,
             self._ui.agent_notify_approval_btn, self._ui.fields["agent_cooldown"],
@@ -218,6 +223,12 @@ class AgentSettingsController(UiController):
                 show_floating_island=self._ui.agent_island_btn.state() == A.NSControlStateValueOn,
                 island_show_idle=self._ui.agent_island_idle_btn.state() == A.NSControlStateValueOn,
                 island_display=current.island_display,
+                island_follow_active_space=(
+                    self._ui.agent_island_follow_space_btn.state() == A.NSControlStateValueOn
+                    if hasattr(self._ui, "agent_island_follow_space_btn")
+                    and self._ui.agent_island_follow_space_btn is not None
+                    else current.island_follow_active_space
+                ),
                 island_hide_in_fullscreen=(
                     self._ui.agent_island_fullscreen_btn.state() == A.NSControlStateValueOn
                     if hasattr(self._ui, "agent_island_fullscreen_btn")
@@ -325,7 +336,8 @@ class AgentSettingsController(UiController):
                 attr: getattr(self._ui, attr).state()
                 for attr in (
                     "agent_enabled_btn", "agent_card_btn", "agent_island_btn",
-                    "agent_island_idle_btn", "agent_notify_complete_btn",
+                    "agent_island_idle_btn", "agent_island_follow_space_btn",
+                    "agent_island_fullscreen_btn", "agent_notify_complete_btn",
                     "agent_notify_subagent_complete_btn", "agent_notify_approval_btn",
                 )
                 if hasattr(self._ui, attr)

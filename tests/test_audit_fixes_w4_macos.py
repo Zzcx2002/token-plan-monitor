@@ -471,14 +471,14 @@ def test_p2_11_to_p2_18_polish_and_safety_fixes(tmp_path, monkeypatch):
     assert pills[0]._label.frame().size.width <= pills[0].frame().size.width - 28.0 + 0.1
     hover.teardown()
 
-    # P2-14: agent_island has CanJoinAllSpaces | Stationary | IgnoresCycle and respects fullscreen hide
+    # P2-14: agent_island defaults to CanJoinAllSpaces | Stationary | IgnoresCycle | FullScreenAuxiliary
     if ui.agent_island is None:
         ui.island_ctrl.create_agent_island()
     expected_beh = (
         A.NSWindowCollectionBehaviorCanJoinAllSpaces
         | A.NSWindowCollectionBehaviorStationary
         | A.NSWindowCollectionBehaviorIgnoresCycle
-        | A.NSWindowCollectionBehaviorFullScreenNone
+        | A.NSWindowCollectionBehaviorFullScreenAuxiliary
     )
     assert (ui.agent_island.collectionBehavior() & expected_beh) == expected_beh
 
