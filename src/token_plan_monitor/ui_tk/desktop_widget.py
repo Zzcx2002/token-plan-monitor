@@ -191,7 +191,7 @@ class DesktopWidget:
         self.card.card_plan_mode = self._card_plan_mode
         self.card.card_metered_mode = self._card_metered_mode
         self.card.pack(fill="both", expand=True, padx=self._padding, pady=self._padding)
-        self.action_button = ttk.Button(self.card, text="连接账号", style="Primary.TButton", command=self._quota_action)
+        self.action_button = ttk.Button(self.card, text="连接账号", style="RingCard.Primary.TButton", command=self._quota_action)
 
     def min_size(self) -> tuple[int, int]:
         return widget_min_size(self, bar_min_height=BAR_CARD_MIN_HEIGHT)
@@ -310,8 +310,7 @@ class DesktopWidget:
         is_stacked_multi = is_stacked_multi_mode(self)
         if getattr(self, "_view_mode", "plan") == "plan" and not is_stacked_multi and display.command == "check-credentials" and not display.readings:
             use_rings = self.card.quota_style == "ring"
-            style = "RingCard.Primary.TButton" if use_rings else "Primary.TButton"
-            self.action_button.configure(text=display.action, style=style)
+            self.action_button.configure(text=display.action, style="RingCard.Primary.TButton")
             margin = RING_CARD_MARGIN if use_rings else 12
             bottom = RING_CARD_FOOTER_INSET if use_rings else 10
             self.action_button.place(relx=1, rely=1, x=-round(margin*self.card.scale),

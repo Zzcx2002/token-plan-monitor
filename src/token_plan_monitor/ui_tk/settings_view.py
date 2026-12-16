@@ -12,6 +12,7 @@ widget is never destroyed while its own event is still being dispatched.
 from __future__ import annotations
 
 import tkinter as tk
+from collections.abc import Mapping
 from tkinter import ttk
 from typing import Any
 
@@ -82,6 +83,83 @@ _FIELD_TO_ENTRY = {
 SETTINGS_MINIMUM_SIZE = (600, 260)
 
 
+class _BannerFrame(tk.Frame):
+    """1px-bordered semantic tinted banner frame that re-themes cleanly."""
+
+    def __init__(
+        self,
+        master: tk.Misc,
+        colors: Mapping[str, str],
+        font_family: str,
+        wraplength: int,
+        padx: int,
+        pady: int,
+        *,
+        tone: str = "error",
+    ) -> None:
+        self._colors = colors
+        self._tone = tone
+        bg, border, fg = self._palette(colors, tone)
+        super().__init__(
+            master,
+            background=bg,
+            highlightbackground=border,
+            highlightcolor=border,
+            highlightthickness=1,
+            borderwidth=0,
+        )
+        self.label = tk.Label(
+            self,
+            text="",
+            font=(font_family, 9),
+            background=bg,
+            foreground=fg,
+            wraplength=wraplength,
+            justify="left",
+            anchor="w",
+        )
+        self.label.pack(fill="x", padx=padx, pady=pady)
+
+    @staticmethod
+    def _palette(colors: Mapping[str, str], tone: str) -> tuple[str, str, str]:
+        if tone == "ok":
+            return (
+                colors.get("status_ok_tint", colors["card"]),
+                colors.get("status_ok_dot", colors["success"]),
+                colors.get("status_ok_text", colors["success"]),
+            )
+        if tone == "warning":
+            return (
+                colors.get("status_warning_tint", colors["warning_surface"]),
+                colors.get("status_warning_dot", colors["warning"]),
+                colors.get("status_warning_text", colors["warning"]),
+            )
+        if tone == "neutral":
+            return (
+                colors.get("status_muted_tint", colors["card"]),
+                colors.get("border_subtle", colors["border"]),
+                colors.get("status_muted_text", colors["muted"]),
+            )
+        return (
+            colors.get("status_error_tint", colors["warning_surface"]),
+            colors.get("danger_border", colors["error"]),
+            colors.get("status_error_text", colors["error"]),
+        )
+
+    def set_tone(self, tone: str) -> None:
+        self._tone = tone
+        self._apply()
+
+    def set_theme(self, colors: Mapping[str, str]) -> None:
+        self._colors = colors
+        self._apply()
+
+    def _apply(self) -> None:
+        bg, border, fg = self._palette(self._colors, self._tone)
+        self.configure(background=bg, highlightbackground=border, highlightcolor=border)
+        self.label.configure(background=bg, foreground=fg)
+
+
 class SettingsDialog:
     """Modal ``Toplevel`` carrying the provider, credentials and preferences form."""
 
@@ -110,7 +188,9 @@ class SettingsDialog:
         self.codex_panel: Any = None
         self.settings: Settings | None = None
         self.existing: Credentials | None = None
-        self._general_error: ttk.Label | None = None
+        self._general_error_frame: _BannerFrame | None = None
+        self._general_error: tk.Label | None = None
+        self._tabs_seam: HairlineSeam | None = None
         self._footer: ttk.Frame | None = None
         self._rebuild_pending = None
         self._rebuild_after: str | None = None
@@ -245,7 +325,7 @@ class SettingsDialog:
             ("metered", "按量"),
             ("preferences", "偏好"),
             ("agents", "Agent 监控"),
-            ("claude", "Agent接入"),
+            ("claude", "Agent 接入"),
         )
         self.page_segment = SegmentedBar(
             self.tabs,
@@ -254,14 +334,24 @@ class SettingsDialog:
             pages,
             selected_key=page,
             on_select=self.show_page,
-            variant="compact",
+            variant="nav",
             bg_key="surface",
             variable=self.page_var,
             proportional=True,
         )
-        self.page_segment.pack(anchor="w")
+        self.page_segment.pack(fill="x")
+        self._tabs_seam = HairlineSeam(parent, app.colors)
+        self._tabs_seam.pack(fill="x")
 
-        self._general_error = ttk.Label(parent, style="Error.TLabel", wraplength=app.px(480), justify="left")
+        self._general_error_frame = _BannerFrame(
+            parent,
+            app.colors,
+            app.font_family,
+            app.px(420),
+            app.px(10),
+            app.px(6),
+        )
+        self._general_error = self._general_error_frame.label
         self.body = ScrollableBody(parent, app.colors)
         self.body.pack(fill="both", expand=True)
         self.body.content.grid_columnconfigure(0, weight=1)
@@ -339,10 +429,14 @@ class SettingsDialog:
                     frame.grid_remove()
             want_save = page != "claude"
             has_save = bool(self.save_button.winfo_manager())
-            if want_save and not has_save:
-                self.save_button.pack(side="right", before=self.cancel_button)
-            elif not want_save and has_save:
-                self.save_button.pack_forget()
+            if want_save:
+                self.cancel_button.pack_configure(padx=(0, self.app.px(8)))
+                if not has_save:
+                    self.save_button.pack(side="right", before=self.cancel_button)
+            else:
+                if has_save:
+                    self.save_button.pack_forget()
+                self.cancel_button.pack_configure(padx=0)
             self.cancel_button.configure(text="关闭" if page == "claude" else "取消")
             self._update_save_button()
             self._render_message()
@@ -352,25 +446,63 @@ class SettingsDialog:
         if page == "claude" and self.hookup_target == "claude":
             self.app.maybe_auto_fetch(self.claude_provider)
 
-    def _panel(self, page: str, title: str) -> tk.Frame:
+    def _panel(self, page: str, title: str, *, subtitle: str | None = None) -> tk.Frame:
         app = self.app
-        outer = RoundedPanel(self.pages[page], radius=14, fill=app.colors["card"],
-                             outline=app.colors["border"], background=app.colors["surface"],
-                             padding=(12, 10))
+        outer = RoundedPanel(
+            self.pages[page],
+            radius=14,
+            fill=app.colors["card"],
+            outline=app.colors["border"],
+            outline_key="border",
+            background=app.colors["surface"],
+            padding=(14, 12),
+        )
         outer.pack(fill="x", pady=(0, app.px(SECTION_GAP)))
         frame = outer.content
         frame.columnconfigure(0, weight=1)
-        ttk.Label(frame, text=title, style="Section.TLabel").grid(
-            row=0, column=0, columnspan=2, sticky="w", pady=(0, app.px(10)))
+        header = ttk.Frame(frame, style="Card.TFrame")
+        header.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, app.px(10)))
+        ttk.Label(header, text=title, style="Section.TLabel").pack(anchor="w")
+        if subtitle:
+            ttk.Label(
+                header,
+                text=subtitle,
+                style="CardCaption.TLabel",
+                wraplength=app.px(440),
+                justify="left",
+            ).pack(anchor="w", pady=(app.px(2), 0))
+        HairlineSeam(header, app.colors).pack(fill="x", pady=(app.px(8), 0))
         return frame
 
-    def _entry(self, frame, key, title, value, row, *, secret=False, style="TEntry"):
+    def _entry(
+        self,
+        frame,
+        key,
+        title,
+        value,
+        row,
+        *,
+        secret=False,
+        style="TEntry",
+        hint: str | None = None,
+        padx: int | tuple[int, int] = 0,
+    ):
         ttk.Label(frame, text=title, style="Card.TLabel").grid(
-            row=row, column=0, sticky="w", pady=(self.app.px(6), self.app.px(5))
+            row=row, column=0, sticky="w", padx=padx, pady=(self.app.px(6), self.app.px(2 if hint else 5))
         )
+        entry_row = row + 1
+        if hint:
+            ttk.Label(
+                frame,
+                text=hint,
+                style="CardCaption.TLabel",
+                wraplength=self.app.px(440),
+                justify="left",
+            ).grid(row=row + 1, column=0, sticky="w", padx=padx, pady=(0, self.app.px(4)))
+            entry_row = row + 2
         field = ttk.Entry(frame, width=28, show="•" if secret else "", style=style)
         field.insert(0, value)
-        field.grid(row=row + 1, column=0, sticky="ew")
+        field.grid(row=entry_row, column=0, sticky="ew", padx=padx)
         self.entries[key] = field
         self.errors[key] = ttk.Label(frame, style="FieldError.TLabel", wraplength=self.app.px(440))
         return field
@@ -451,11 +583,16 @@ class SettingsDialog:
         width = max(round(460 * dpi_scale(window)), content.winfo_reqwidth())
         left, top, right, bottom = window_work_area(window)
         width = min(width, right - left - 40)
+        err_h = (
+            self._general_error_frame.winfo_reqheight() + self.app.px(6)
+            if self._general_error_frame is not None and self._general_error_frame.winfo_manager()
+            else 0
+        )
+        seam_h = self._tabs_seam.winfo_reqheight() if self._tabs_seam is not None else 0
         fixed = (
             self._footer.winfo_reqheight()
             + window._chrome.header.winfo_reqheight() + self.tabs.winfo_reqheight()
-            + (self._general_error.winfo_reqheight() if self._general_error.winfo_manager() else 0)
-            + self.app.px(8)
+            + seam_h + err_h + self.app.px(8)
         )
         height = self.body.fit(max(200, bottom - top - 70 - fixed))
         window._geometry.fit((width, height + fixed))
@@ -594,13 +731,19 @@ class SettingsDialog:
 
     def _render_message(self) -> None:
         text, tone = self.messages.get(self.page, ("", "neutral"))
-        style = {"error": "Error.TLabel", "ok": "Success.TLabel",
-                 "warning": "Warning.TLabel", "neutral": "Muted.TLabel"}
-        self._general_error.configure(text=text, style=style[tone])
+        if self._general_error_frame is None or self._general_error is None:
+            return
+        self._general_error_frame.set_tone(tone)
+        self._general_error.configure(text=text)
         if text:
-            self._general_error.pack(before=self.body, fill="x", padx=self.app.px(OUTER_PADDING))
+            self._general_error_frame.pack(
+                before=self.body,
+                fill="x",
+                padx=self.app.px(OUTER_PADDING),
+                pady=(self.app.px(6), 0),
+            )
         else:
-            self._general_error.pack_forget()
+            self._general_error_frame.pack_forget()
         self._fit()
 
     def _claude_feedback(self, text: str, tone: str = "error") -> None:

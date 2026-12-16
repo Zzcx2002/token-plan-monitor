@@ -7,11 +7,12 @@ from contextlib import suppress
 
 from PIL import ImageTk
 
+from ..core.appearance import installed_numeric_font
 from ..metered.presentation import format_tokens
 from ..metered.token_presentation import TokenModelCardModel
 from . import motion as motion_tk
-from .tk_surfaces import fit_text, mix_color, quota_ring_image, shared_font
-from .tk_widgets import RoundedPanel
+from .tk_surfaces import cached_font_families, fit_text, mix_color, quota_ring_image, shared_font
+from .tk_widgets import RoundedPanel, VerticalSeam
 from .token_stats_charts import (
     FourSegmentTokenBar as FourSegmentTokenBar,
 )
@@ -290,7 +291,8 @@ class _ModelCardRow:
 
         self.panel = RoundedPanel(
             parent, radius=12, fill=colors["card"], background=colors["surface"],
-            outline=colors["border_subtle"], padding=(12, 10), fill_key="card", bg_key="surface", shadow=False,
+            outline=colors["border_subtle"], outline_key="border_subtle", padding=(12, 10),
+            fill_key="card", bg_key="surface", shadow=False,
         )
         inner = self.panel.content
         inner.configure(cursor="hand2")
@@ -307,10 +309,15 @@ class _ModelCardRow:
         self._name_font = shared_font(inner, font_family, 10, "bold")
         self.name_lbl = tk.Label(hdr, text="", font=self._name_font, bg=colors["card"], fg=colors["text"], anchor="w", cursor="hand2")
         self.name_lbl.pack(side="left")
+        pill_bg = colors.get("hud_slot", colors["field"])
+        pill_fg = colors.get("text_secondary", colors.get("status_muted_text", colors["muted"]))
+        border_subtle = colors.get("border_subtle", colors["border"])
         self.source_lbl = tk.Label(
             hdr, text="", font=shared_font(inner, font_family, 8),
-            bg=colors.get("status_muted_tint", colors["field"]), fg=colors.get("status_muted_text", colors["muted"]),
-            padx=px_fn(5), pady=1, cursor="hand2",
+            bg=pill_bg, fg=pill_fg,
+            padx=px_fn(7), pady=px_fn(2),
+            highlightthickness=1, highlightbackground=border_subtle, highlightcolor=border_subtle,
+            cursor="hand2",
         )
         self.source_lbl.pack(side="left", padx=(px_fn(6), 0))
         self.share_lbl = tk.Label(hdr, text="", font=shared_font(inner, font_family, 8), bg=colors["card"], fg=colors["muted"], cursor="hand2")
@@ -320,27 +327,36 @@ class _ModelCardRow:
         self.seg_bar.configure(cursor="hand2")
         self.seg_bar.pack(fill="x", pady=(px_fn(6), px_fn(6)))
 
-        grid = tk.Frame(inner, bg=colors["card"])
+        well_bg = colors.get("well_inset", colors["surface"])
+        num_ff = installed_numeric_font(cached_font_families(inner))
+        grid = tk.Frame(
+            inner, bg=well_bg, highlightthickness=1,
+            highlightbackground=border_subtle, highlightcolor=border_subtle, borderwidth=0,
+        )
         grid.pack(fill="x")
-        for col in range(4):
-            grid.columnconfigure(col, weight=1, uniform="mcol")
 
         self._cols: list[tuple[tk.Frame, tk.Label, tk.Label]] = []
+        self._grid_seams: list[VerticalSeam] = []
         for col, title in enumerate(("输入", "输出", "缓存读", "缓存写")):
-            cell = tk.Frame(grid, bg=colors["card"])
-            cell.grid(row=0, column=col, sticky="w", padx=(0, px_fn(4)))
-            k_lbl = tk.Label(cell, text=title, font=shared_font(inner, font_family, 8), bg=colors["card"], fg=colors["muted"], anchor="w")
+            grid.columnconfigure(col * 2, weight=1, uniform="mcol")
+            cell = tk.Frame(grid, bg=well_bg, padx=px_fn(8), pady=px_fn(5))
+            cell.grid(row=0, column=col * 2, sticky="nsew")
+            k_lbl = tk.Label(cell, text=title, font=shared_font(inner, font_family, 8), bg=well_bg, fg=colors["muted"], anchor="w")
             k_lbl.pack(anchor="w")
-            v_lbl = tk.Label(cell, text="0", font=shared_font(inner, font_family, 9, "bold"), bg=colors["card"], fg=colors["text"], anchor="w")
+            v_lbl = tk.Label(cell, text="0", font=shared_font(inner, num_ff, 10, "bold"), bg=well_bg, fg=colors["text"], anchor="w")
             v_lbl.pack(anchor="w")
             self._cols.append((cell, k_lbl, v_lbl))
+            if col < 3:
+                seam = VerticalSeam(grid, colors, height=22, seam_key="border_subtle")
+                seam.grid(row=0, column=col * 2 + 1, sticky="ns", pady=px_fn(5))
+                self._grid_seams.append(seam)
 
         self._hdr, self._grid = hdr, grid
         hdr.bind("<Configure>", lambda _e: self._refit_name(), add=True)
         for w in (
             self.panel, self.panel._background, inner, hdr, self.dot_canvas, self.name_lbl,
             self.source_lbl, self.share_lbl, self.counter, self.counter.value_label,
-            self.counter.delta_label, grid, *(col_w for col in self._cols for col_w in col),
+            self.counter.delta_label, grid, *self._grid_seams, *(col_w for col in self._cols for col_w in col),
         ):
             w.bind("<Button-1>", lambda _e, mk=model_key: self._on_toggle(mk))
         self.seg_bar.bind("<Button-1>", lambda _e, mk=model_key: self._on_toggle(mk), add=True)
@@ -419,18 +435,28 @@ class _ModelCardRow:
     def set_theme(self, colors: Mapping[str, str], *, recursive: bool = True) -> None:
         self._colors = dict(colors)
         bg = colors["card"]
+        well_bg = colors.get("well_inset", colors["surface"])
+        border_subtle = colors.get("border_subtle", colors["border"])
         if recursive:
             self.panel.set_theme(colors)
         self._apply_panel_outline(colors)
-        for w in (self._hdr, self._grid, self.dot_canvas):
+        for w in (self._hdr, self.dot_canvas):
             w.configure(bg=bg)
+        self._grid.configure(bg=well_bg, highlightbackground=border_subtle, highlightcolor=border_subtle)
+        for seam in self._grid_seams:
+            seam.set_theme(colors)
         self.name_lbl.configure(bg=bg, fg=colors["text"])
         self.share_lbl.configure(bg=bg, fg=colors["muted"])
-        self.source_lbl.configure(bg=colors.get("status_muted_tint", colors["field"]), fg=colors.get("status_muted_text", colors["muted"]))
+        self.source_lbl.configure(
+            bg=colors.get("hud_slot", colors["field"]),
+            fg=colors.get("text_secondary", colors.get("status_muted_text", colors["muted"])),
+            highlightbackground=border_subtle,
+            highlightcolor=border_subtle,
+        )
         for cell, k_lbl, v_lbl in self._cols:
-            cell.configure(bg=bg)
-            k_lbl.configure(bg=bg, fg=colors["muted"])
-            v_lbl.configure(bg=bg, fg=colors["text"])
+            cell.configure(bg=well_bg)
+            k_lbl.configure(bg=well_bg, fg=colors["muted"])
+            v_lbl.configure(bg=well_bg, fg=colors["text"])
         if recursive:
             self.counter.set_theme(colors)
             self.seg_bar.set_theme(colors)

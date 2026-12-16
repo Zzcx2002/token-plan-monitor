@@ -17,8 +17,9 @@ from token_plan_monitor.ui_tk.ui import MonitorUI
 
 
 def pump(app:MonitorUI) -> None:
-    app.root.after(120,app.root.quit)
+    app.root.after(160,app.root.quit)
     app.root.mainloop()
+    app.root.update_idletasks()
 
 
 def capture_screen(window:tk.Misc,filename:str) -> None:
@@ -88,7 +89,8 @@ def render(mode:str,scale:float) -> None:
             pump(app)
             assert_layout(app.settings_window,app.settings_body)
             if scale==1:
-                app.popup.withdraw()
+                if app.settings_window is not app.popup:
+                    app.popup.withdraw()
                 app.desktop_widget.window.withdraw()
                 app.settings_window.geometry("+40+40")
                 app.settings_window.lift()

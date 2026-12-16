@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import tkinter as tk
+from collections.abc import Mapping
 from tkinter import ttk
 from typing import Any
 
@@ -9,6 +10,7 @@ from ..core.codex_controller import CodexProviderPrefs
 from ..providers import get_provider
 from .tk_containers import SegmentedBar
 from .tk_select import FluentSelect
+from .tk_widgets import HairlineSeam
 
 _PLAN_PRESETS = {
     "volcengine": (
@@ -23,6 +25,89 @@ _PLAN_PRESETS = {
 }
 
 
+_CODEX_STATUS_STYLE = {
+    "ok": "CardCaptionOk.TLabel",
+    "warning": "CardCaptionWarning.TLabel",
+    "error": "CardCaptionError.TLabel",
+    "neutral": "CardCaption.TLabel",
+}
+
+
+class _CodexFeedbackBanner(tk.Frame):
+    """1px-bordered semantic feedback banner that re-themes cleanly."""
+
+    def __init__(
+        self,
+        master: tk.Misc,
+        colors: Mapping[str, str],
+        font_family: str,
+        wraplength: int,
+        padx: int,
+        pady: int,
+    ) -> None:
+        self._colors = colors
+        self._tone = "neutral"
+        bg, border, fg = self._palette(colors, self._tone)
+        super().__init__(
+            master,
+            background=bg,
+            highlightbackground=border,
+            highlightcolor=border,
+            highlightthickness=1,
+            borderwidth=0,
+        )
+        self.label = tk.Label(
+            self,
+            text="",
+            font=(font_family, 9),
+            background=bg,
+            foreground=fg,
+            wraplength=wraplength,
+            justify="left",
+            anchor="w",
+        )
+        self.label.pack(fill="x", padx=padx, pady=pady)
+
+    @staticmethod
+    def _palette(colors: Mapping[str, str], tone: str) -> tuple[str, str, str]:
+        if tone == "ok":
+            return (
+                colors.get("status_ok_tint", colors["card"]),
+                colors.get("status_ok_dot", colors["success"]),
+                colors.get("status_ok_text", colors["success"]),
+            )
+        if tone == "warning":
+            return (
+                colors.get("status_warning_tint", colors["warning_surface"]),
+                colors.get("status_warning_dot", colors["warning"]),
+                colors.get("status_warning_text", colors["warning"]),
+            )
+        if tone == "error":
+            return (
+                colors.get("status_error_tint", colors["warning_surface"]),
+                colors.get("danger_border", colors["error"]),
+                colors.get("status_error_text", colors["error"]),
+            )
+        return (
+            colors.get("status_muted_tint", colors["card"]),
+            colors.get("border_subtle", colors["border"]),
+            colors.get("status_muted_text", colors["muted"]),
+        )
+
+    def set_tone(self, tone: str) -> None:
+        self._tone = tone
+        self._apply()
+
+    def set_theme(self, colors: Mapping[str, str]) -> None:
+        self._colors = colors
+        self._apply()
+
+    def _apply(self) -> None:
+        bg, border, fg = self._palette(self._colors, self._tone)
+        self.configure(background=bg, highlightbackground=border, highlightcolor=border)
+        self.label.configure(background=bg, foreground=fg)
+
+
 class CodexPanel:
     """Codex CLI connection & model configuration panel inside SettingsDialog."""
 
@@ -34,9 +119,14 @@ class CodexPanel:
         self.spec = get_provider(self.provider)
         self.options = self.app.effective_codex_options(self.provider)
 
+        px = self.app.px
         row = 1
+        ttk.Label(panel, text="模型与目录", style="CardSubhead.TLabel").grid(
+            row=row, column=0, sticky="w", pady=(0, px(6)),
+        )
+        row += 1
         ttk.Label(panel, text="目标模型", style="Card.TLabel").grid(
-            row=row, column=0, sticky="w", pady=(0, self.app.px(4)),
+            row=row, column=0, sticky="w", pady=(0, px(4)),
         )
         row += 1
         model_bar = ttk.Frame(panel, style="Card.TFrame")
@@ -59,32 +149,44 @@ class CodexPanel:
             style="CardSecondary.TButton",
             command=lambda: self.app.refresh_codex_models(self.provider),
         )
-        self.refresh_btn.grid(row=0, column=1, padx=(self.app.px(8), 0))
+        self.refresh_btn.grid(row=0, column=1, padx=(px(8), 0))
         row += 1
 
-        status_text, _tone = self.app.codex_catalog_status_for(self.provider)
+        status_text, status_tone = self.app.codex_catalog_status_for(self.provider)
         self.catalog_status_label = ttk.Label(
-            panel, text=status_text, style="CardMuted.TLabel", wraplength=self.app.px(440), justify="left",
+            panel,
+            text=status_text,
+            style=_CODEX_STATUS_STYLE.get(status_tone, "CardCaption.TLabel"),
+            wraplength=px(440),
+            justify="left",
         )
-        self.catalog_status_label.grid(row=row, column=0, sticky="w", pady=(self.app.px(4), self.app.px(8)))
+        self.catalog_status_label.grid(row=row, column=0, sticky="w", pady=(px(4), px(6)))
         row += 1
 
         dialog._entry(
             panel,
             "codex_custom_model",
-            "自定义模型 ID（填写后优先）",
+            "自定义模型 ID",
             seed["codex_custom"],
             row,
             style="Mono.TEntry",
+            hint="填写后优先于上方选择",
         )
-        row += 3
+        row += 4
+
+        HairlineSeam(panel, self.app.colors).grid(row=row, column=0, sticky="ew", pady=(px(12), px(8)))
+        row += 1
+        ttk.Label(panel, text="端点、认证与代理", style="CardSubhead.TLabel").grid(
+            row=row, column=0, sticky="w", pady=(0, px(4)),
+        )
+        row += 1
 
         self.plan_var: tk.StringVar | None = None
         self.plan_combo: FluentSelect | None = None
         presets = _PLAN_PRESETS.get(self.provider)
         if presets:
             ttk.Label(panel, text="套餐端点预设", style="Card.TLabel").grid(
-                row=row, column=0, sticky="w", pady=(0, self.app.px(4)),
+                row=row, column=0, sticky="w", pady=(px(4), px(4)),
             )
             row += 1
             self.plan_var = tk.StringVar(dialog.window)
@@ -106,7 +208,7 @@ class CodexPanel:
                     break
             self.plan_combo.current(matched_idx)
             self.plan_combo.bind("<<ComboboxSelected>>", self._on_plan_preset_change)
-            self.plan_combo.grid(row=row, column=0, sticky="ew", pady=(0, self.app.px(8)))
+            self.plan_combo.grid(row=row, column=0, sticky="ew", pady=(0, px(8)))
             row += 1
 
         dialog._entry(panel, "codex_base_url", "OpenAI / Responses Base URL", seed["codex_base_url"], row, style="Mono.TEntry")
@@ -115,10 +217,10 @@ class CodexPanel:
         meta_row = ttk.Frame(panel, style="Card.TFrame")
         meta_row.columnconfigure(0, weight=1)
         meta_row.columnconfigure(1, weight=1)
-        meta_row.grid(row=row, column=0, sticky="ew", pady=(0, self.app.px(8)))
+        meta_row.grid(row=row, column=0, sticky="ew", pady=(px(6), px(8)))
         ttk.Label(meta_row, text="Wire API 协议", style="Card.TLabel").grid(row=0, column=0, sticky="w")
-        ttk.Label(meta_row, text="推理强度（可选）", style="Card.TLabel").grid(
-            row=0, column=1, sticky="w", padx=(self.app.px(8), 0),
+        ttk.Label(meta_row, text="推理强度", style="Card.TLabel").grid(
+            row=0, column=1, sticky="w", padx=(px(8), 0),
         )
         self.wire_var = tk.StringVar(dialog.window, seed["codex_wire_api"])
         self.wire_combo = FluentSelect(
@@ -130,7 +232,7 @@ class CodexPanel:
             values=["responses", "chat"],
             bg_key="card",
         )
-        self.wire_combo.grid(row=1, column=0, sticky="ew", pady=(self.app.px(4), 0))
+        self.wire_combo.grid(row=1, column=0, sticky="ew", pady=(px(4), 0))
         self.effort_var = tk.StringVar(dialog.window, seed["codex_reasoning_effort"] or "默认")
         self.effort_combo = FluentSelect(
             meta_row,
@@ -141,11 +243,15 @@ class CodexPanel:
             values=["默认", "low", "medium", "high"],
             bg_key="card",
         )
-        self.effort_combo.grid(row=1, column=1, sticky="ew", padx=(self.app.px(8), 0), pady=(self.app.px(4), 0))
+        self.effort_combo.grid(row=1, column=1, sticky="ew", padx=(px(8), 0), pady=(px(4), 0))
         row += 1
 
-        ttk.Label(panel, text="认证方式（不修改 ~/.codex/auth.json）", style="Card.TLabel").grid(
-            row=row, column=0, sticky="w", pady=(0, self.app.px(4)),
+        ttk.Label(panel, text="认证方式", style="Card.TLabel").grid(
+            row=row, column=0, sticky="w", pady=(px(4), px(2)),
+        )
+        row += 1
+        ttk.Label(panel, text="不修改 ~/.codex/auth.json", style="CardCaption.TLabel").grid(
+            row=row, column=0, sticky="w", pady=(0, px(4)),
         )
         row += 1
         self.auth_style_var = tk.StringVar(dialog.window, seed["codex_auth_style"])
@@ -161,18 +267,24 @@ class CodexPanel:
             variable=self.auth_style_var,
             proportional=True,
         )
-        self.auth_seg.grid(row=row, column=0, sticky="w", pady=(0, self.app.px(6)))
+        self.auth_seg.grid(row=row, column=0, sticky="w", pady=(0, px(6)))
         row += 1
 
         has_key = bool(self.app.stored_codex_inference_key(self.provider))
-        key_label = "推理 API Key（已保存，留空保持不变）" if has_key else f"推理 API Key（必填{self.spec.inference_key_hint}）"
-        dialog._entry(panel, "codex_api_key", key_label, "", row, secret=True, style="Mono.TEntry")
-        row += 3
-        dialog._entry(panel, "codex_env_key", "环境变量名（env_key）", seed["codex_env_key"], row, style="Mono.TEntry")
-        row += 3
+        key_hint = "已保存，留空保持不变" if has_key else f"必填{self.spec.inference_key_hint}"
+        dialog._entry(
+            panel, "codex_api_key", "推理 API Key", "", row,
+            secret=True, style="Mono.TEntry", hint=key_hint,
+        )
+        row += 4
+        dialog._entry(
+            panel, "codex_env_key", "环境变量名", seed["codex_env_key"], row,
+            style="Mono.TEntry", hint="env_key，例如 OPENAI_API_KEY",
+        )
+        row += 4
 
         proxy_bar = ttk.Frame(panel, style="Card.TFrame")
-        proxy_bar.grid(row=row, column=0, sticky="ew", pady=(self.app.px(4), self.app.px(6)))
+        proxy_bar.grid(row=row, column=0, sticky="ew", pady=(px(6), 0))
         self.proxy_btn = ttk.Button(
             proxy_bar,
             text="通过本地计量代理路由",
@@ -182,28 +294,36 @@ class CodexPanel:
         self.proxy_btn.pack(side="left")
         row += 1
 
+        HairlineSeam(panel, self.app.colors).grid(row=row, column=0, sticky="ew", pady=(px(12), px(8)))
+        row += 1
+        ttk.Label(panel, text="写入与恢复操作", style="CardSubhead.TLabel").grid(
+            row=row, column=0, sticky="w", pady=(0, px(6)),
+        )
+        row += 1
+
         btn_bar = ttk.Frame(panel, style="Card.TFrame")
-        btn_bar.grid(row=row, column=0, sticky="w", pady=(self.app.px(6), self.app.px(4)))
+        btn_bar.grid(row=row, column=0, sticky="ew", pady=(0, px(4)))
         self.apply_btn = ttk.Button(
             btn_bar,
             text="写入 Codex 配置",
             style="CardPrimary.TButton",
             command=lambda: self.app.apply_codex_config(self.provider),
         )
-        self.apply_btn.pack(side="left", padx=(0, self.app.px(8)))
+        self.apply_btn.pack(side="left")
         self.restore_btn = ttk.Button(
             btn_bar,
             text="恢复 OpenAI 默认",
-            style="CardSecondary.TButton",
+            style="CardDanger.TButton",
             command=self.app.restore_codex_default,
         )
-        self.restore_btn.pack(side="left")
+        self.restore_btn.pack(side="right")
         row += 1
 
         self.feedback_row = row
-        self.feedback_label = ttk.Label(
-            panel, text="", style="CardMuted.TLabel", wraplength=self.app.px(440), justify="left",
+        self.feedback_box = _CodexFeedbackBanner(
+            panel, self.app.colors, self.app.font_family, px(420), px(10), px(6),
         )
+        self.feedback_label = self.feedback_box.label
         self._sync_auth_fields(seed["codex_auth_style"])
 
     def _on_plan_preset_change(self, _event: tk.Event | None = None) -> None:

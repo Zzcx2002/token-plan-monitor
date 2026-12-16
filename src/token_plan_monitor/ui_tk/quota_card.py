@@ -56,8 +56,10 @@ class QuotaCard(tk.Canvas):
         self.quota_style = quota_style
         self.title_font=tkfont.Font(root=master,family=font_family,size=9,weight="bold")
         self.label_font=tkfont.Font(root=master,family=font_family,size=9)
+        self._label_bold_font = tkfont.Font(root=master, family=font_family, size=9, weight="bold")
         self._compact_label_font = tkfont.Font(root=master, family=font_family, size=8)
         numeric_font = installed_numeric_font(cached_font_families(master))
+        self._stacked_num_font = tkfont.Font(root=master, family=numeric_font, size=9, weight="bold")
         self.value_font = tkfont.Font(root=master, family=numeric_font, size=18, weight="bold")
         self._bar_value_font = tkfont.Font(root=master, family=numeric_font, size=18, weight="bold")
         sizes = RING_CARD_FONTS
@@ -66,6 +68,9 @@ class QuotaCard(tk.Canvas):
         )
         self.ring_period_font = tkfont.Font(root=master, family=font_family, size=-round(sizes.period * self.scale))
         self.ring_caption_font = tkfont.Font(root=master, family=font_family, size=-round(sizes.caption * self.scale))
+        self._ring_caption_bold_font = tkfont.Font(
+            root=master, family=font_family, size=-round(sizes.caption * self.scale), weight="bold",
+        )
         self.ring_value_font = tkfont.Font(root=master, family=numeric_font,
                                            size=-round(sizes.value * self.scale), weight="bold")
         self.ring_percent_font = tkfont.Font(root=master, family=numeric_font,
@@ -128,6 +133,7 @@ class QuotaCard(tk.Canvas):
             (self.ring_title_font, RING_CARD_FONTS.title),
             (self.ring_period_font, RING_CARD_FONTS.period),
             (self.ring_caption_font, RING_CARD_FONTS.caption),
+            (self._ring_caption_bold_font, RING_CARD_FONTS.caption),
         ):
             font.configure(size=-round(pt * new_scale))
 
@@ -466,9 +472,10 @@ class QuotaCard(tk.Canvas):
         h = max(4, round(y2 - y1))
         rad = round(12 * s)
         fill = c.get("hud_slot_active" if active else "hud_slot", c["card"])
+        outline = c.get("border", c["border_subtle"])
         img = self.cached_photo(
-            "slot", w, h, (fill, rad),
-            lambda: pill_photo(w, h, fill=fill, outline=None, background=None, radius=rad, master=self),
+            "slot", w, h, (fill, outline, rad),
+            lambda: pill_photo(w, h, fill=fill, outline=outline, background=None, radius=rad, master=self),
         )
         self._slot_images.append(img)
         self.create_image(x1, y1, image=img, anchor="nw")
@@ -667,7 +674,7 @@ class QuotaCard(tk.Canvas):
         if self.has_agent_strip:
             self._draw_agent_strip(width, height, inset, show_updated=show_updated)
         if show_updated:
-            footer_y = height - 12 * s
+            footer_y = min(height - 12 * s, height - caption_font.metrics("linespace") / 2.0 - 2.0)
             self.create_text(inset, footer_y, text=display.updated, font=caption_font, fill=c["muted"], anchor="w")
         if not display.readings:
             empty = "连接账号后查看套餐余量" if state.status == "unconfigured" else "尚无套餐余量记录"

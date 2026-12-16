@@ -130,7 +130,7 @@ def draw_stacked_metered(
 
     if card.has_agent_strip:
         card._draw_agent_strip(width, height, inset, show_updated=True)
-    footer_y = height - 12 * s
+    footer_y = min(height - 12 * s, height - caption_font.metrics("linespace") / 2.0 - 2.0)
     card.create_text(inset, footer_y, text=vm.updated_text, font=caption_font, fill=c["muted"], anchor="w")
     if vm.live_rate_pill:
         card.create_text(
@@ -146,9 +146,10 @@ def draw_stacked_metered(
     sum_w = max(16, round(width - 2 * margin))
     sum_rad = round(8 * s)
     sum_fill = c.get("well_inset", c.get("hud_slot", c["card"]))
+    sum_outline = c.get("border_subtle", c["border"])
     sum_img = card.cached_photo(
-        "metered-summary", sum_w, sum_h, (sum_fill, sum_rad),
-        lambda: pill_photo(sum_w, sum_h, fill=sum_fill, outline=None, background=None, radius=sum_rad, master=card),
+        "metered-summary", sum_w, sum_h, (sum_fill, sum_outline, sum_rad),
+        lambda: pill_photo(sum_w, sum_h, fill=sum_fill, outline=sum_outline, background=None, radius=sum_rad, master=card),
     )
     card._slot_images.append(sum_img)
     card.create_image(margin, sum_top, image=sum_img, anchor="nw")
@@ -194,23 +195,25 @@ def draw_stacked_metered(
         card._pill_images.append(dot_img)
         card.create_image(x1 + 10 * s, cy, image=dot_img, anchor="center")
 
+        num_font = getattr(card, "_stacked_num_font", compact_font)
         max_val_w = max(56 * s, (x2 - x1) * 0.48)
-        val_txt = card._fit_title(row.primary_value, max_val_w - 14 * s, compact_font)
-        pw = max(round(44 * s), round(compact_font.measure(val_txt) + 14 * s))
-        ph = max(16, round(19 * s))
+        val_txt = card._fit_title(row.primary_value, max_val_w - 14 * s, num_font)
+        pw = max(round(46 * s), round(num_font.measure(val_txt) + 14 * s))
+        ph = max(17, round(20 * s))
         px = x2 - 8 * s - pw
         tint, fg = _row_pill_colors(row, c)
+        pill_outline = None if row.primary_tone in ("error", "warning", "ok", "info") else c.get("border_subtle", c["border"])
         rad = round(6 * s)
         p_img = card.cached_photo(
-            "metered-row-pill", pw, ph, (tint, rad),
-            lambda pw=pw, ph=ph, tint=tint, rad=rad: pill_photo(
-                pw, ph, fill=tint, outline=None, background=None, radius=rad, master=card
+            "metered-row-pill", pw, ph, (tint, pill_outline, rad),
+            lambda pw=pw, ph=ph, tint=tint, pill_outline=pill_outline, rad=rad: pill_photo(
+                pw, ph, fill=tint, outline=pill_outline, background=None, radius=rad, master=card
             ),
         )
         card._pill_images.append(p_img)
         card.create_image(px, cy - ph / 2.0, image=p_img, anchor="nw")
         text_y = cy - 1.5 * s if row.budget_ratio is not None else cy
-        card.create_text(px + pw / 2.0, text_y, text=val_txt, font=compact_font, fill=fg, anchor="center")
+        card.create_text(px + pw / 2.0, text_y, text=val_txt, font=num_font, fill=fg, anchor="center")
 
         if row.budget_ratio is not None:
             bar_h = max(2, round(2.5 * s))

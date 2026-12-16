@@ -108,14 +108,22 @@ def configure_treeview_style(win: Any) -> None:
         font=(numeric_font, 9),
         rowheight=max(28, round(28 * scale)),
     )
+    heading_bg = colors.get("hud_slot", colors["hover"])
+    text_secondary = colors.get("text_secondary", colors["text"])
+    border_subtle = colors.get("border_subtle", colors["border"])
     style.configure(
         "History.Treeview.Heading",
-        background=colors["hover"],
-        foreground=colors["text"],
-        fieldbackground=colors["hover"],
+        background=heading_bg,
+        foreground=text_secondary,
+        fieldbackground=heading_bg,
         font=(app.font_family, 9, "bold"),
         padding=(round(8 * scale), round(6 * scale)),
         relief="flat",
+    )
+    style.map(
+        "History.Treeview.Heading",
+        background=[("active", colors["hover"])],
+        foreground=[("active", colors["text"])],
     )
     style.map(
         "History.Treeview",
@@ -123,6 +131,13 @@ def configure_treeview_style(win: Any) -> None:
         foreground=[("selected", colors["text"])],
     )
     slot_bg = colors.get("hud_slot", colors["surface"])
+    table = getattr(win, "table", None)
+    if table is not None and table.winfo_exists():
+        table.tag_configure("zebra", background=slot_bg)
+    for seam_attr in ("_header_seam", "_footer_seam", "_footer_assign_seam"):
+        seam = getattr(win, seam_attr, None)
+        if seam is not None and seam.winfo_exists():
+            seam.set_theme(colors)
     kpi_labels = getattr(win, "_kpi_labels", None)
     if kpi_labels is not None:
         alive: list[ttk.Label] = []
@@ -131,16 +146,21 @@ def configure_treeview_style(win: Any) -> None:
                 lbl.configure(background=slot_bg)
                 alive.append(lbl)
         win._kpi_labels = alive
-    else:
-        doc = getattr(win, "doc", None)
-        if doc is not None and doc.winfo_exists():
-            def _refresh_kpi_bg(node: tk.Misc) -> None:
-                for child in node.winfo_children():
-                    if getattr(child, "_is_history_kpi_label", False):
-                        child.configure(background=slot_bg)
-                    _refresh_kpi_bg(child)
+    doc = getattr(win, "doc", None)
+    if doc is not None and doc.winfo_exists():
+        def _refresh_doc_nodes(node: tk.Misc) -> None:
+            for child in node.winfo_children():
+                if kpi_labels is None and getattr(child, "_is_history_kpi_label", False):
+                    child.configure(background=slot_bg)
+                elif getattr(child, "_is_history_table_holder", False):
+                    child.configure(
+                        background=colors["card"],
+                        highlightbackground=border_subtle,
+                        highlightcolor=border_subtle,
+                    )
+                _refresh_doc_nodes(child)
 
-            _refresh_kpi_bg(doc)
+        _refresh_doc_nodes(doc)
     update_export_buttons(win)
 
 
@@ -156,7 +176,16 @@ def build_plan_table(
     if geometry.has_absolute:
         columns.append("absolute")
         titles["absolute"] = history_absolute_header(unit_label)
-    holder = ttk.Frame(parent, style="Card.TFrame")
+    border_subtle = win.app.colors.get("border_subtle", win.app.colors["border"])
+    holder = tk.Frame(
+        parent,
+        background=win.app.colors["card"],
+        highlightthickness=1,
+        highlightbackground=border_subtle,
+        highlightcolor=border_subtle,
+        borderwidth=0,
+    )
+    holder._is_history_table_holder = True
     holder.pack(anchor="w", fill="x", pady=(win.app.px(8), 0))
     table = ttk.Treeview(
         holder,
@@ -166,6 +195,8 @@ def build_plan_table(
         style="History.Treeview",
         takefocus=True,
     )
+    zebra_bg = win.app.colors.get("hud_slot", win.app.colors["surface"])
+    table.tag_configure("zebra", background=zebra_bg)
     win.table = table
     for key in columns:
         anchor = "w" if key == "time" else "e"
@@ -187,7 +218,7 @@ def build_plan_table(
             )
     seen = {}
     sort_keys: dict[str, dict[str, Any]] = {}
-    for row in reversed(geometry.samples):
+    for idx, row in enumerate(reversed(geometry.samples)):
         stamp = row.queried_at.isoformat()
         count = seen.get(stamp, 0)
         seen[stamp] = count + 1
@@ -211,7 +242,7 @@ def build_plan_table(
             "percent": row.used_percent,
             "absolute": row.used,
         }
-        table.insert("", "end", iid=iid, values=values)
+        table.insert("", "end", iid=iid, values=values, tags=("zebra",) if idx % 2 == 1 else ())
     install_treeview_interactions(table, {k: titles[k] for k in columns}, sort_keys=sort_keys)
     scrollbar = FluentScrollbar(
         holder,
@@ -243,14 +274,15 @@ def build_history_kpi_row(
         ("重置次数", f"{summary.reset_count} 次", "MetricKPI.TLabel"),
     )
     slot_bg = colors.get("hud_slot", colors["surface"])
+    border_subtle = colors.get("border_subtle", colors["border"])
     for idx, (title, value, style_name) in enumerate(cards):
         row.columnconfigure(idx, weight=1, uniform="history_kpi")
         panel = RoundedPanel(
-            row, radius=10, fill=slot_bg, background=colors["card"],
-            padding=(8, 6), fill_key="hud_slot", bg_key="card", shadow=False,
+            row, radius=10, fill=slot_bg, outline=border_subtle, background=colors["card"],
+            padding=(8, 6), fill_key="hud_slot", outline_key="border_subtle", bg_key="card", shadow=False,
         )
         panel.grid(row=0, column=idx, sticky="nsew", padx=(0 if idx == 0 else px(6), 0))
-        l1 = ttk.Label(panel.content, text=title, style="CardCaption.TLabel", background=slot_bg)
+        l1 = ttk.Label(panel.content, text=title, style="CardMicro.TLabel", background=slot_bg)
         l1._is_history_kpi_label = True
         l1.pack(anchor="w")
         l2 = ttk.Label(panel.content, text=value, style=style_name, background=slot_bg)
@@ -276,11 +308,22 @@ def build_kind_panel(
     panel.pack(fill="x", pady=(0, win.px(SECTION_GAP)))
     content = panel.content
     custom_label = window_labels_for_state(win.state).get(kind)
+    expanded = kind in win.table_expanded
+    top = ttk.Frame(content, style="Card.TFrame")
+    top.pack(fill="x", pady=(0, win.px(2)))
     ttk.Label(
-        content, text=history_chart_title(kind, label=custom_label), style="Section.TLabel",
-    ).pack(anchor="w", pady=(0, win.px(4)))
+        top, text=history_chart_title(kind, label=custom_label), style="Section.TLabel",
+    ).pack(side="left")
+    if geometry.empty_reason != "no_history":
+        win.disclosure = ttk.Button(
+            top,
+            text=HISTORY_TABLE_COLLAPSE if expanded else HISTORY_TABLE_TITLE,
+            style="CompactCardGhost.TButton",
+            command=lambda chosen=kind: win._toggle_table(chosen),
+        )
+        win.disclosure.pack(side="right")
     note = history_coverage(geometry) if win.state.history else history_empty_text(win.state, "no_history")
-    ttk.Label(content, text=note, style="CardMuted.TLabel").pack(anchor="w", pady=(0, win.px(8)))
+    ttk.Label(content, text=note, style="CardCaption.TLabel").pack(anchor="w", pady=(0, win.px(8)))
     if geometry.empty_reason == "no_history":
         return
     win._kpi_labels = []
@@ -294,16 +337,8 @@ def build_kind_panel(
     if geometry.empty_reason == "thin":
         ttk.Label(
             content, text=history_empty_text(win.state, "thin"),
-            style="CardMuted.TLabel",
+            style="CardCaption.TLabel",
         ).pack(anchor="w", pady=(win.px(6), 0))
-    expanded = kind in win.table_expanded
-    win.disclosure = ttk.Button(
-        content,
-        text=HISTORY_TABLE_COLLAPSE if expanded else HISTORY_TABLE_TITLE,
-        style="CardSecondary.TButton",
-        command=lambda chosen=kind: win._toggle_table(chosen),
-    )
-    win.disclosure.pack(anchor="w", pady=(win.px(8), 0))
     if expanded:
         win._build_table(content, geometry, unit_label)
 

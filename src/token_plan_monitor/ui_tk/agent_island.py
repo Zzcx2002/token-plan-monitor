@@ -12,6 +12,7 @@ from PIL import ImageTk
 from ..agent.activity import AgentActivitySnapshot
 from ..agent.presentation import island_headline_info, visible_hud_sessions
 from ..agent.presentation import plan_island_rows as _plan_island_rows  # noqa: F401
+from ..core.appearance import installed_numeric_font
 from ..metered.token_stats import TokenIslandSummary
 from . import agent_island_controller as _ctrl
 from . import agent_island_renderer as _r
@@ -29,6 +30,7 @@ from .agent_island_snap import (
     resolve_island_position,
 )
 from .popup_menu import FloatingMenu
+from .tk_surfaces import cached_font_families
 from .win32_display import dpi_scale, window_work_area, work_area_for_point
 from .win32_effects import apply_window_effects, hide_from_taskbar, install_window_effects, set_rounded_region
 
@@ -65,9 +67,13 @@ class AgentIslandWindow:
         self.on_open_settings, self.on_hide = on_open_settings, on_hide
         self.on_open_tokens = on_open_tokens
         self.scale = dpi_scale(root)
+        num_ff = installed_numeric_font(cached_font_families(root))
         self._bold_font = tkfont.Font(root=root, family=font_family, size=9, weight="bold")
         self._meta_font = tkfont.Font(root=root, family=font_family, size=9)
         self._badge_font = tkfont.Font(root=root, family=font_family, size=8, weight="bold")
+        self._num_font = tkfont.Font(root=root, family=num_ff, size=9)
+        self._num_bold_font = tkfont.Font(root=root, family=num_ff, size=9, weight="bold")
+        self._detail_font = tkfont.Font(root=root, family=font_family, size=8)
         self._pos = initial_pos
         self._drag_press: tuple[int, int, int, int] | None = None
         self._dragged = self._dirty_during_drag = self._visible = self._closed = self._menu_open = False
@@ -78,7 +84,9 @@ class AgentIslandWindow:
         self._action_rects: dict[str, tuple[float, float, float, float]] = {}
         self._footer_action_meta: dict[str, tuple[Any, ...]] = {}
         self._token_row_meta: dict[str, tuple[Any, ...]] = {}
+        self._token_header_right_meta: tuple[Any, ...] | None = None
         self._token_row_hover_photos: list[ImageTk.PhotoImage] = []
+        self._footer_pill_photos: list[ImageTk.PhotoImage] = []
         self._hover_action: str | None = None
         self._press_action: str | None = None
         self._footer_last_action: str | None = None

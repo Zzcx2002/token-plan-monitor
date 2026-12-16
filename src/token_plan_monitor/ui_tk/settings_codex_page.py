@@ -34,10 +34,18 @@ def build_codex_section(dialog: Any, provider: str) -> None:
         app.codex_inference_key = None
         dialog.messages["claude"] = (exc.message, "error")
 
-    panel = dialog._panel("claude", "Codex CLI 服务商（不含 Gemini）")
+    panel = dialog._panel("claude", "Codex CLI 服务商", subtitle="支持官方兼容端点与国内编码套餐（不含 Gemini）")
     dialog._provider_selector(panel, dialog.codex_provider_var, "codex", providers=CODEX_PROVIDERS)
     region = dialog.settings.region if provider == dialog.settings.provider else spec.default_region
-    dialog._entry(panel, "codex_region", "地域（Region）", dialog.codex_regions.get(provider, region), 2)
+    dialog._entry(
+        panel,
+        "codex_region",
+        "地域",
+        dialog.codex_regions.get(provider, region),
+        2,
+        style="Mono.TEntry",
+        hint="Region，例如 cn-beijing",
+    )
     seed = app.codex_seed(provider)
     if provider == "volcengine" and not seed["codex_base_url"]:
         state = app._state
@@ -45,7 +53,11 @@ def build_codex_section(dialog: Any, provider: str) -> None:
             seed["codex_base_url"] = spec.default_codex_base_url(region, state.snapshot.plan_type)
     elif not seed["codex_base_url"]:
         seed["codex_base_url"] = spec.default_codex_base_url(dialog.codex_regions.get(provider, region))
-    dialog.codex_panel = CodexPanel(dialog, dialog._panel("claude", "Codex CLI 接入"), seed)
+    dialog.codex_panel = CodexPanel(
+        dialog,
+        dialog._panel("claude", "Codex CLI 接入", subtitle="写入 config.toml，不修改 ~/.codex/auth.json"),
+        seed,
+    )
 
 
 def handle_codex_provider_change(dialog: Any) -> None:
@@ -66,6 +78,18 @@ def show_codex_feedback(dialog: Any, text: str, tone: str = "error") -> None:
         return
     panel = getattr(dialog, "codex_panel", None)
     if panel is not None and panel.feedback_label.winfo_exists():
+        box = getattr(panel, "feedback_box", None)
+        if box is not None and box.winfo_exists():
+            if text:
+                box.set_tone(tone)
+                panel.feedback_label.configure(text=text)
+                box.grid(row=panel.feedback_row, column=0, sticky="ew", pady=(dialog.app.px(6), 0))
+                if dialog.body is not None:
+                    dialog.body.canvas.yview_moveto(1.0)
+            else:
+                panel.feedback_label.configure(text="")
+                box.grid_remove()
+            return
         style = {"ok": "CardSuccess.TLabel", "warning": "CardWarning.TLabel", "neutral": "CardMuted.TLabel"}.get(
             tone, "CardError.TLabel"
         )

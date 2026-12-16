@@ -172,7 +172,8 @@ def _subagent_badge_colors(win: Any) -> tuple[str, str | None]:
 
 
 def _add_elapsed_text(win: Any, x: float, y: float, text: str, started_at: datetime | None, fill: str) -> None:
-    item_id = win.canvas.create_text(x, y, text=text, font=win._meta_font, fill=fill, anchor="e")
+    num_font = getattr(win, "_num_font", win._meta_font)
+    item_id = win.canvas.create_text(x, y, text=text, font=num_font, fill=fill, anchor="e")
     if started_at is not None:
         win._elapsed_items.append((item_id, started_at, text))
 
@@ -204,11 +205,13 @@ def _work_area_for_expanded(win: Any) -> tuple[int, int, int, int]:
 
 def measure_collapsed_size(win: Any, info: Any) -> tuple[int, int]:
     s = win.scale
+    num_font = getattr(win, "_num_font", win._meta_font)
     tok_suffix = collapsed_token_suffix(win, info)
-    text = info.headline + (f" +{info.overflow}" if info.overflow > 0 else "") + (f" · {tok_suffix}" if tok_suffix else "")
+    head_part = info.headline + (f" +{info.overflow}" if info.overflow > 0 else "")
+    tok_w = num_font.measure(f" · {tok_suffix}") if tok_suffix else 0
     sub_tag = f"{info.subagent_count}" if info.subagent_count > 0 else ""
     branch_sz = max(9, round(10 * s))
-    elapsed_w = (win._meta_font.measure(info.elapsed) + 10 * s) if info.elapsed else 0
+    elapsed_w = (num_font.measure(info.elapsed) + 10 * s) if info.elapsed else 0
     pill_w = max(round(28 * s), win._badge_font.measure(sub_tag) + branch_sz + round(14 * s)) if sub_tag else 0
     sub_extra = (pill_w + 6 * s) if sub_tag else 0
     max_compact_w = ISLAND_COMPACT_TOKEN_MAX_W if tok_suffix else ISLAND_COMPACT_MAX_W
@@ -216,7 +219,7 @@ def measure_collapsed_size(win: Any, info: Any) -> tuple[int, int]:
         round(ISLAND_COMPACT_MIN_W * s),
         min(
             round(max_compact_w * s),
-            round(26 * s + win._bold_font.measure(text) + 8 * s + sub_extra + elapsed_w + 10 * s),
+            round(26 * s + win._bold_font.measure(head_part) + tok_w + 8 * s + sub_extra + elapsed_w + 10 * s),
         ),
     )
     return target_w, round(ISLAND_COMPACT_H * s)
@@ -257,10 +260,13 @@ def compute_target_geometry(win: Any) -> tuple[int, int, int] | None:
 
 def draw_collapsed_island(win: Any) -> None:
     s, c = win.scale, win.colors
+    num_font = getattr(win, "_num_font", win._meta_font)
     win._action_rects.clear()
     win._footer_action_meta = {}
     win._token_row_meta = {}
+    win._token_header_right_meta = None
     win._token_row_hover_photos = []
+    win._footer_pill_photos = []
     win._hover_pill_photo = None
     info = island_headline_info(win._last_snapshot, include_idle=win._show_idle)
     if not info.headline:
@@ -269,7 +275,7 @@ def draw_collapsed_island(win: Any) -> None:
     head_text = info.headline + (f" +{info.overflow}" if info.overflow > 0 else "")
     sub_tag = f"{info.subagent_count}" if info.subagent_count > 0 else ""
     branch_sz = max(9, round(10 * s))
-    elapsed_w = (win._meta_font.measure(info.elapsed) + 10 * s) if info.elapsed else 0
+    elapsed_w = (num_font.measure(info.elapsed) + 10 * s) if info.elapsed else 0
     pill_w = max(round(28 * s), win._badge_font.measure(sub_tag) + branch_sz + round(14 * s)) if sub_tag else 0
     target_w, target_h = measure_collapsed_size(win, info)
     win._last_compact_size = (target_w, target_h)
@@ -301,18 +307,29 @@ def draw_collapsed_island(win: Any) -> None:
         right_edge = px1 - 6 * s
 
     avail = max(40 * s, right_edge - (ox + 26 * s) - 4 * s)
+    head_x = ox + 26 * s
     if tok_suffix:
         suffix_str = f" · {tok_suffix}"
-        suffix_w = win._bold_font.measure(suffix_str)
+        suffix_w = num_font.measure(suffix_str)
         if avail - suffix_w >= 24 * s:
-            shown = fit_text(head_text, win._bold_font, avail - suffix_w) + suffix_str
+            shown_head = fit_text(head_text, win._bold_font, avail - suffix_w)
+            win.canvas.create_text(
+                head_x, cy, text=shown_head, font=win._bold_font, fill=_headline_text_fill(c, info), anchor="w",
+            )
+            tok_x = head_x + win._bold_font.measure(shown_head)
+            win.canvas.create_text(
+                tok_x, cy, text=suffix_str, font=num_font, fill=c["muted"], anchor="w",
+            )
         else:
-            shown = fit_text(head_text + suffix_str, win._bold_font, avail)
+            shown = fit_text(head_text, win._bold_font, avail)
+            win.canvas.create_text(
+                head_x, cy, text=shown, font=win._bold_font, fill=_headline_text_fill(c, info), anchor="w",
+            )
     else:
         shown = fit_text(head_text, win._bold_font, avail)
-    win.canvas.create_text(
-        ox + 26 * s, cy, text=shown, font=win._bold_font, fill=_headline_text_fill(c, info), anchor="w",
-    )
+        win.canvas.create_text(
+            head_x, cy, text=shown, font=win._bold_font, fill=_headline_text_fill(c, info), anchor="w",
+        )
     win._ensure_positioned(w, h, radius)
 
 
@@ -320,12 +337,13 @@ def _draw_expanded_header(
     win: Any, info: Any, started_at: datetime | None, ox: float, target_w: float, pad_x: float, header_h: int, surface: str,
 ) -> None:
     s, c = win.scale, win.colors
+    num_font = getattr(win, "_num_font", win._meta_font)
     header_cy = header_h / 2.0
     draw_phase_indicator(win, ox + 15 * s, header_cy, info.phase, is_subagent=info.lead_is_subagent, size=12.0, surface=surface)
     head_right = ox + target_w - pad_x
     if info.elapsed:
         _add_elapsed_text(win, head_right, header_cy, info.elapsed, started_at, c["muted"])
-        head_right -= win._meta_font.measure(info.elapsed) + 8 * s
+        head_right -= num_font.measure(info.elapsed) + 8 * s
     if info.subagent_count > 0:
         sub_txt = f"{info.subagent_count} 子"
         branch_sz = max(9, round(10 * s))
@@ -426,7 +444,10 @@ def _draw_parent_row(
 ) -> None:
     s, c = win.scale, win.colors
     cy, card_fill = ry + rh / 2.0, c["card"]
-    card_img = rounded_photo(card_w, max(20, round(rh - 3 * s)), radius=round(8 * s), fill=card_fill, outline=None, background=surface, master=win.canvas)
+    card_img = rounded_photo(
+        card_w, max(20, round(rh - 3 * s)), radius=round(8 * s),
+        fill=card_fill, outline=c.get("border_subtle", c["border"]), background=surface, master=win.canvas,
+    )
     win._pill_images.append(card_img)
     win.canvas.create_image(ox + pad_x, ry + 1 * s, image=card_img, anchor="nw")
     draw_phase_indicator(win, ox + pad_x + 12 * s, cy, session.phase, is_subagent=False, size=11.0, surface=card_fill)
@@ -461,24 +482,27 @@ def _draw_expanded_footer(
 ) -> None:
     s, c = win.scale, win.colors
     fy, pill_h = footer_y + footer_h / 2 + 1 * s, round(20 * s)
-    det_x = ox + pad_x + 4 * s
+    bg_y = fy - pill_h / 2.0
+    det_bg_x = ox + pad_x
     det_w = win._meta_font.measure("查看详情") + 14 * s
+    det_x = det_bg_x + 7 * s
     det_id = win.canvas.create_text(det_x, fy, text="查看详情", font=win._meta_font, fill=c["accent"], anchor="w")
-    win._action_rects["details"] = (ox + pad_x, footer_y + 2 * s, ox + pad_x + det_w, h)
+    win._action_rects["details"] = (det_bg_x, footer_y + 2 * s, det_bg_x + det_w, h)
     win._footer_action_meta["details"] = (
-        det_id, det_x, fy, ox + pad_x - 2 * s, fy - 10 * s, round(det_w), pill_h, c["accent"], c["accent"], surface,
+        det_id, det_x, fy, det_bg_x, bg_y, round(det_w), pill_h, c["accent"], c["accent"], surface,
     )
 
     if win.on_open_settings is not None:
-        cfg_x = ox + target_w - pad_x - 4 * s
         cfg_w = win._meta_font.measure("配置…") + 14 * s
+        cfg_bg_x = ox + target_w - pad_x - cfg_w
+        cfg_x = cfg_bg_x + cfg_w - 7 * s
         cfg_id = win.canvas.create_text(
             cfg_x, fy, text="配置…", font=win._meta_font,
             fill=c["text"] if win._hover_action == "settings" else c["muted"], anchor="e",
         )
-        win._action_rects["settings"] = (ox + target_w - pad_x - cfg_w, footer_y + 2 * s, ox + target_w - pad_x, h)
+        win._action_rects["settings"] = (cfg_bg_x, footer_y + 2 * s, ox + target_w - pad_x, h)
         win._footer_action_meta["settings"] = (
-            cfg_id, cfg_x, fy, ox + target_w - pad_x - cfg_w + 2 * s, fy - 10 * s,
+            cfg_id, cfg_x, fy, cfg_bg_x, bg_y,
             round(cfg_w), pill_h, c["muted"], c["text"], surface,
         )
     update_footer_hover(win)
@@ -578,6 +602,7 @@ def update_footer_hover(win: Any) -> None:
     except tk.TclError:
         return
     win._hover_pill_photo = None
+    pill_photos: list[ImageTk.PhotoImage] = []
     hovered = getattr(win, "_hover_action", None)
     pressed = getattr(win, "_press_action", None)
     hover_t = float(getattr(win, "_footer_hover_t", 1.0 if hovered else 0.0))
@@ -590,6 +615,7 @@ def update_footer_hover(win: Any) -> None:
         getattr(win, "_footer_last_action", None) if max(hover_t, press_t) > 0.01 else None
     )
     s, c = win.scale, win.colors
+    rest_border = c.get("border_subtle", c["border"])
     for action, entry in meta.items():
         if len(entry) == 10:
             text_id, text_x, text_y, bg_x, bg_y, bg_w, bg_h, normal_fill, hover_fill, surface = entry
@@ -599,40 +625,63 @@ def update_footer_hover(win: Any) -> None:
         is_hot = action == active_action
         t = max(hover_t, press_t) if is_hot else 0.0
         p = press_t if (is_hot and (pressed == action or press_t > 0.01)) else 0.0
+        is_footer_pill = action in ("details", "settings")
         try:
             text_color = mix_color(normal_fill, hover_fill, t) if t > 0.01 else normal_fill
             win.canvas.itemconfigure(text_id, fill=text_color)
             if text_x is not None and text_y is not None:
                 dy = round(p * 1.0 * s * 2.0) / 2.0
                 win.canvas.coords(text_id, text_x, text_y + dy)
-            if is_hot and t > 0.01:
+            if action == "tokens":
+                right_meta = getattr(win, "_token_header_right_meta", None)
+                if right_meta is not None:
+                    r_id, r_x, r_y, r_norm, r_hov = right_meta
+                    r_col = mix_color(r_norm, r_hov, t) if t > 0.01 else r_norm
+                    win.canvas.itemconfigure(r_id, fill=r_col)
+                    win.canvas.coords(r_id, r_x, r_y + round(p * 1.0 * s * 2.0) / 2.0)
+            if (is_hot and t > 0.01) or is_footer_pill:
                 tq = round(t * 16.0) / 16.0
                 pq = round(p * 16.0) / 16.0
-                base_fill = mix_color(surface, c["hover"], tq)
-                pill_fill = mix_color(base_fill, c["pressed"], pq) if pq > 0.01 else base_fill
+                if is_hot and t > 0.01:
+                    base_fill = mix_color(surface, c["hover"], tq)
+                    pill_fill = mix_color(base_fill, c["pressed"], pq) if pq > 0.01 else base_fill
+                    outline_col = (
+                        mix_color(rest_border, c["accent"], 0.45 * tq)
+                        if is_footer_pill
+                        else mix_color(surface, rest_border, tq)
+                    )
+                else:
+                    pill_fill = surface
+                    outline_col = rest_border
                 photo = _cached_hover_pill_photo(
                     win,
                     max(12, bg_w),
                     max(12, bg_h),
                     radius=round(6 * s),
                     fill=pill_fill,
-                    outline=None,
+                    outline=outline_col,
                     background=surface,
                 )
-                win._hover_pill_photo = photo
+                pill_photos.append(photo)
+                if is_hot:
+                    win._hover_pill_photo = photo
                 bg_id = win.canvas.create_image(bg_x, bg_y, image=photo, anchor="nw", tags=("footer_hover",))
                 win.canvas.tag_lower(bg_id, text_id)
         except tk.TclError:
             continue
+    win._footer_pill_photos = pill_photos
     update_token_row_hover(win)
 
 
 def draw_expanded_island(win: Any) -> None:
     s, c = win.scale, win.colors
+    num_font = getattr(win, "_num_font", win._meta_font)
     win._action_rects.clear()
     win._footer_action_meta = {}
     win._token_row_meta = {}
+    win._token_header_right_meta = None
     win._token_row_hover_photos = []
+    win._footer_pill_photos = []
     win._hover_pill_photo = None
     groups = group_agent_sessions(win._last_snapshot, include_idle=win._show_idle)
     if not groups:
@@ -653,6 +702,8 @@ def draw_expanded_island(win: Any) -> None:
     border = _island_border_color(win, c.get("island_border", c.get("border_subtle", c["border"])))
     _reset_canvas_frame(win, w, h, radius, surface, border)
     _draw_expanded_header(win, info, info.lead_started_at, ox, target_w, pad_x, header_h, surface)
+    seam_col = c.get("seam", c["border_subtle"])
+    win.canvas.create_line(ox + pad_x, header_h + 1, ox + target_w - pad_x, header_h + 1, fill=seam_col, width=1)
 
     ry = float(header_h + top_gap)
     overflow_y = ry + sum(row_heights)
@@ -664,7 +715,7 @@ def draw_expanded_island(win: Any) -> None:
         if ry + rh > h - 4:
             break
         elapsed = format_elapsed(session.started_at) if session.phase in ("running", "waiting_approval") else ""
-        elapsed_w = (win._meta_font.measure(elapsed) + 8 * s) if elapsed else 0
+        elapsed_w = (num_font.measure(elapsed) + 8 * s) if elapsed else 0
         if kind == "sub":
             _draw_subagent_row(win, session, has_next, ry, rh, ox, pad_x, target_w, surface, elapsed, elapsed_w)
         elif kind == "orphan":
@@ -681,5 +732,6 @@ def draw_expanded_island(win: Any) -> None:
     if token_h > 0 and token_y + token_h <= h:
         draw_expanded_token_section(win, ox, target_w, pad_x, token_y, surface)
     if footer_y + footer_h <= h:
+        win.canvas.create_line(ox + pad_x, footer_y + 1, ox + target_w - pad_x, footer_y + 1, fill=seam_col, width=1)
         _draw_expanded_footer(win, ox, target_w, pad_x, footer_y, footer_h, h, surface)
     win._ensure_positioned(w, h, radius)

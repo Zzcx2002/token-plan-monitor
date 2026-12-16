@@ -1,6 +1,8 @@
 """Claude Code hookup panel inside the Windows Tk settings dialog."""
 from __future__ import annotations
 
+import tkinter as tk
+from collections.abc import Mapping
 from tkinter import ttk
 
 from ..core import claude_code
@@ -9,6 +11,7 @@ from ..core.settings_rules import SettingsDialogHost
 from ..metered.log_reader import LOCAL_LOG_ACCOUNT_IDS
 from ..providers import get_provider
 from .tk_select import FluentSelect
+from .tk_widgets import HairlineSeam
 
 #: Combobox sentinel rows; the free-form Entry next to each combobox wins when
 #: its row is selected.
@@ -16,12 +19,116 @@ CUSTOM_MARKER = "自定义模型 ID…"
 AUTO_UNSET = "不设置（保持现状）"
 SUBAGENT_DEFAULT = "默认（保持现有值；为空时填入主模型）"
 
-#: Status-label tones map to card-scoped ttk styles so they sit on the panel.
+#: Status-label tones map to card-scoped caption styles so they sit on the panel.
 _STATUS_STYLE = {
-    "neutral": "CardMuted.TLabel",
-    "warning": "CardWarning.TLabel",
-    "ok": "CardSuccess.TLabel",
+    "neutral": "CardCaption.TLabel",
+    "warning": "CardCaptionWarning.TLabel",
+    "error": "CardCaptionError.TLabel",
+    "ok": "CardCaptionOk.TLabel",
 }
+
+
+class _WarningBannerFrame(tk.Frame):
+    """1px-bordered warning banner wrapping a WarningBanner.TLabel."""
+
+    def __init__(self, master: tk.Misc, colors: Mapping[str, str], text: str, wraplength: int) -> None:
+        bg = colors.get("warning_surface", colors["card"])
+        border = colors.get("warning", colors["border"])
+        super().__init__(
+            master,
+            background=bg,
+            highlightbackground=border,
+            highlightcolor=border,
+            highlightthickness=1,
+            borderwidth=0,
+        )
+        ttk.Label(
+            self,
+            text=text,
+            style="WarningBanner.TLabel",
+            wraplength=wraplength,
+            justify="left",
+        ).pack(fill="x")
+
+    def set_theme(self, colors: Mapping[str, str]) -> None:
+        bg = colors.get("warning_surface", colors["card"])
+        border = colors.get("warning", colors["border"])
+        self.configure(background=bg, highlightbackground=border, highlightcolor=border)
+
+
+class _FeedbackBanner(tk.Frame):
+    """1px-bordered semantic feedback banner that re-themes cleanly."""
+
+    def __init__(
+        self,
+        master: tk.Misc,
+        colors: Mapping[str, str],
+        font_family: str,
+        wraplength: int,
+        padx: int,
+        pady: int,
+    ) -> None:
+        self._colors = colors
+        self._tone = "neutral"
+        bg, border, fg = self._palette(colors, self._tone)
+        super().__init__(
+            master,
+            background=bg,
+            highlightbackground=border,
+            highlightcolor=border,
+            highlightthickness=1,
+            borderwidth=0,
+        )
+        self.label = tk.Label(
+            self,
+            text="",
+            font=(font_family, 9),
+            background=bg,
+            foreground=fg,
+            wraplength=wraplength,
+            justify="left",
+            anchor="w",
+        )
+        self.label.pack(fill="x", padx=padx, pady=pady)
+
+    @staticmethod
+    def _palette(colors: Mapping[str, str], tone: str) -> tuple[str, str, str]:
+        if tone == "ok":
+            return (
+                colors.get("status_ok_tint", colors["card"]),
+                colors.get("status_ok_dot", colors["success"]),
+                colors.get("status_ok_text", colors["success"]),
+            )
+        if tone == "warning":
+            return (
+                colors.get("status_warning_tint", colors["warning_surface"]),
+                colors.get("status_warning_dot", colors["warning"]),
+                colors.get("status_warning_text", colors["warning"]),
+            )
+        if tone == "error":
+            return (
+                colors.get("status_error_tint", colors["warning_surface"]),
+                colors.get("danger_border", colors["error"]),
+                colors.get("status_error_text", colors["error"]),
+            )
+        return (
+            colors.get("status_muted_tint", colors["card"]),
+            colors.get("border_subtle", colors["border"]),
+            colors.get("status_muted_text", colors["muted"]),
+        )
+
+    def set_tone(self, tone: str) -> None:
+        self._tone = tone
+        self._apply()
+
+    def set_theme(self, colors: Mapping[str, str]) -> None:
+        self._colors = colors
+        self._apply()
+
+    def _apply(self) -> None:
+        bg, border, fg = self._palette(self._colors, self._tone)
+        self.configure(background=bg, highlightbackground=border, highlightcolor=border)
+        self.label.configure(background=bg, foreground=fg)
 
 
 class ClaudePanel:
@@ -50,12 +157,9 @@ class ClaudePanel:
 
     def _build_catalog_row(self, frame: ttk.Frame) -> None:
         px = self.app.px
-        ttk.Label(
-            frame,
-            text="选择模型后点击下方按钮，把服务商接入信息写入 Claude Code 本地配置。",
-            style="CardMuted.TLabel",
-            wraplength=px(440),
-        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, px(8)))
+        ttk.Label(frame, text="模型与目录", style="CardSubhead.TLabel").grid(
+            row=1, column=0, columnspan=2, sticky="w", pady=(0, px(6)),
+        )
 
         catalog_row = ttk.Frame(frame, style="Card.TFrame")
         catalog_row.grid(row=2, column=0, columnspan=2, sticky="ew")
@@ -72,7 +176,7 @@ class ClaudePanel:
         self.status_label = ttk.Label(
             catalog_row,
             text=status_text,
-            style=_STATUS_STYLE.get(status_tone, "CardMuted.TLabel"),
+            style=_STATUS_STYLE.get(status_tone, "CardCaption.TLabel"),
             wraplength=px(300),
         )
         self.status_label.grid(row=0, column=1, sticky="ew", padx=(px(10), 0))
@@ -84,7 +188,7 @@ class ClaudePanel:
 
         # --- Main model -----------------------------------------------------
         ttk.Label(frame, text="模型", style="Card.TLabel").grid(
-            row=3, column=0, columnspan=2, sticky="w", pady=(px(6), px(5))
+            row=3, column=0, columnspan=2, sticky="w", pady=(px(8), px(4))
         )
         model_values = labels + [CUSTOM_MARKER]
         self.model_combo = FluentSelect(
@@ -99,14 +203,21 @@ class ClaudePanel:
         self._entry(
             5,
             "claude_model",
-            "自定义模型 ID（在此填写时优先于上方选择）",
+            "自定义模型 ID",
             seed["claude_custom"],
+            hint="在此填写时优先于上方选择",
         )
 
         # --- Auto mode classifier (optional) --------------------------------
         ttk.Label(
-            frame, text="Auto mode 分类模型（可选）", style="Card.TLabel",
-        ).grid(row=8, column=0, columnspan=2, sticky="w", pady=(px(6), px(5)))
+            frame, text="Auto mode 分类模型", style="Card.TLabel",
+        ).grid(row=9, column=0, columnspan=2, sticky="w", pady=(px(8), px(2)))
+        ttk.Label(
+            frame,
+            text="可选；用该模型判断每条命令是否安全，建议选轻量模型以免判断超时。",
+            style="CardCaption.TLabel",
+            wraplength=px(440),
+        ).grid(row=10, column=0, columnspan=2, sticky="w", pady=(0, px(4)))
         auto_values = [AUTO_UNSET] + labels + [CUSTOM_MARKER]
         self.auto_combo = FluentSelect(
             frame, self.app.colors, self.app.font_family, state="readonly", values=auto_values, bg_key="card",
@@ -118,27 +229,25 @@ class ClaudePanel:
         else:
             auto_index = 0
         self.auto_combo.current(auto_index)
-        self.auto_combo.grid(row=9, column=0, columnspan=2, sticky="ew")
-        ttk.Label(
-            frame,
-            text=(
-                "Auto mode 用该模型判断每条命令是否安全。建议选轻量模型："
-                "分类模型偏重时判断可能超时，工具调用会被拦下重试。"
-            ),
-            style="CardMuted.TLabel",
-            wraplength=px(440),
-        ).grid(row=10, column=0, columnspan=2, sticky="w", pady=(px(6), 0))
+        self.auto_combo.grid(row=11, column=0, columnspan=2, sticky="ew")
         self._entry(
-            11,
+            12,
             "claude_auto_model",
-            "Auto mode 自定义模型 ID（优先于上方选择；留空且选「不设置」时不写入）",
+            "Auto mode 自定义模型 ID",
             seed["claude_auto_custom"],
+            hint="优先于上方选择；留空且选「不设置」时不写入",
         )
 
         # --- Explicit subagent model (optional) -----------------------------
         ttk.Label(
-            frame, text="Subagent 模型（可选）", style="Card.TLabel",
-        ).grid(row=14, column=0, columnspan=2, sticky="w", pady=(px(6), px(5)))
+            frame, text="Subagent 模型", style="Card.TLabel",
+        ).grid(row=16, column=0, columnspan=2, sticky="w", pady=(px(8), px(2)))
+        ttk.Label(
+            frame,
+            text="可选；默认保持现有值，为空时填入主模型。",
+            style="CardCaption.TLabel",
+            wraplength=px(440),
+        ).grid(row=17, column=0, columnspan=2, sticky="w", pady=(0, px(4)))
         subagent_values = [SUBAGENT_DEFAULT] + labels + [CUSTOM_MARKER]
         self.subagent_combo = FluentSelect(
             frame, self.app.colors, self.app.font_family, state="readonly", values=subagent_values, bg_key="card",
@@ -150,23 +259,30 @@ class ClaudePanel:
         else:
             subagent_index = 0
         self.subagent_combo.current(subagent_index)
-        self.subagent_combo.grid(row=15, column=0, columnspan=2, sticky="ew")
+        self.subagent_combo.grid(row=18, column=0, columnspan=2, sticky="ew")
         self._entry(
-            16,
+            19,
             "claude_subagent_model",
-            "Subagent 自定义模型 ID（优先于上方选择；留空且选「默认」时沿用现有规则）",
+            "Subagent 自定义模型 ID",
             seed["claude_subagent_custom"],
+            hint="优先于上方选择；留空且选「默认」时沿用现有规则",
         )
 
     def _build_endpoint_and_actions(
         self, frame: ttk.Frame, seed: dict[str, str], spec
     ) -> None:
         px = self.app.px
-        base_row = 19
+        HairlineSeam(frame, self.app.colors).grid(
+            row=23, column=0, columnspan=2, sticky="ew", pady=(px(12), px(8)),
+        )
+        ttk.Label(frame, text="端点、认证与代理", style="CardSubhead.TLabel").grid(
+            row=24, column=0, columnspan=2, sticky="w", pady=(0, px(4)),
+        )
+        base_row = 25
         if self.dialog.claude_provider == "volcengine":
             urls = ("", *claude_code.ARK_PLAN_URLS.values())
             ttk.Label(frame, text="方舟套餐地址", style="Card.TLabel").grid(
-                row=base_row, column=0, columnspan=2, sticky="w", pady=(px(6), px(5))
+                row=base_row, column=0, columnspan=2, sticky="w", pady=(px(4), px(4))
             )
             plan = FluentSelect(
                 frame, self.app.colors, self.app.font_family, state="readonly",
@@ -187,17 +303,15 @@ class ClaudePanel:
         self._entry(
             base_row,
             "base_url",
-            "Anthropic Base URL（留空使用服务商默认地址）",
+            "Anthropic Base URL",
             seed["claude_base_url"],
+            hint="留空使用服务商默认地址",
         )
-        key_title = (
-            "推理 API Key（已保存，留空保持不变）"
-            if self.app.stored_inference_key(self.dialog.claude_provider)
-            else f"推理 API Key（必填{spec.inference_key_hint}）"
-        )
-        self._entry(base_row + 3, "api_key", key_title, "", secret=True)
+        has_key = bool(self.app.stored_inference_key(self.dialog.claude_provider))
+        key_hint = "已保存，留空保持不变" if has_key else f"必填{spec.inference_key_hint}"
+        self._entry(base_row + 4, "api_key", "推理 API Key", "", secret=True, hint=key_hint)
 
-        next_row = base_row + 6
+        next_row = base_row + 8
         metered_state = getattr(self.app, "_metered_state", None)
         routed_accounts = (
             [
@@ -240,15 +354,21 @@ class ClaudePanel:
             next_row += 1
 
         if not spec.claude_base_url_verified:
-            ttk.Label(
+            _WarningBannerFrame(
                 frame,
-                text="⚠ 该服务商的 Anthropic 兼容端点未经验证，请填写服务商提供的地址并自行确认。",
-                style="CardWarning.TLabel",
-                wraplength=px(440),
-            ).grid(row=next_row, column=0, columnspan=2, sticky="w", pady=(px(6), 0))
-            apply_row = next_row + 1
-        else:
-            apply_row = next_row
+                self.app.colors,
+                "⚠ 该服务商的 Anthropic 兼容端点未经验证，请填写服务商提供的地址并自行确认。",
+                px(420),
+            ).grid(row=next_row, column=0, columnspan=2, sticky="ew", pady=(px(8), 0))
+            next_row += 1
+
+        HairlineSeam(frame, self.app.colors).grid(
+            row=next_row, column=0, columnspan=2, sticky="ew", pady=(px(12), px(8)),
+        )
+        ttk.Label(frame, text="写入与恢复操作", style="CardSubhead.TLabel").grid(
+            row=next_row + 1, column=0, columnspan=2, sticky="w", pady=(0, px(6)),
+        )
+        apply_row = next_row + 2
         # No key equivalent: an accidental Enter must never trigger an
         # external config change, so the write button is click-only.
         ttk.Button(
@@ -256,15 +376,13 @@ class ClaudePanel:
             text="写入 Claude 配置",
             style="CardPrimary.TButton",
             command=self.dialog.apply_claude,
-        ).grid(row=apply_row, column=0, columnspan=2, sticky="w", pady=(px(10), 0))
-        self.feedback = ttk.Label(
-            frame,
-            style="CardMuted.TLabel",
-            wraplength=px(440),
-            justify="left",
+        ).grid(row=apply_row, column=0, columnspan=2, sticky="w")
+        self.feedback_box = _FeedbackBanner(
+            frame, self.app.colors, self.app.font_family, px(420), px(10), px(6),
         )
-        self.feedback.grid(row=apply_row + 1, column=0, columnspan=2, sticky="w", pady=(px(6), 0))
-        self.feedback.grid_remove()
+        self.feedback_box.grid(row=apply_row + 1, column=0, columnspan=2, sticky="ew", pady=(px(8), 0))
+        self.feedback_box.grid_remove()
+        self.feedback = self.feedback_box.label
 
     def _fill_metered_proxy(self) -> None:
         state = getattr(self.app, "_metered_state", None)
@@ -326,17 +444,27 @@ class ClaudePanel:
         self.dialog._claude_feedback(msg, tone)
 
     def _entry(
-        self, row: int, key: str, label: str, value: str, *, secret: bool = False
+        self, row: int, key: str, label: str, value: str, *, secret: bool = False, hint: str | None = None
     ) -> ttk.Entry:
         px = self.app.px
         ttk.Label(self.frame, text=label, style="Card.TLabel").grid(
-            row=row, column=0, columnspan=2, sticky="w", pady=(px(6), px(5))
+            row=row, column=0, columnspan=2, sticky="w", pady=(px(6), px(2 if hint else 5))
         )
+        entry_row = row + 1
+        if hint:
+            ttk.Label(
+                self.frame,
+                text=hint,
+                style="CardCaption.TLabel",
+                wraplength=px(440),
+                justify="left",
+            ).grid(row=row + 1, column=0, columnspan=2, sticky="w", pady=(0, px(4)))
+            entry_row = row + 2
         field = ttk.Entry(
             self.frame, width=28, show="•" if secret else "", style="Mono.TEntry"
         )
         field.insert(0, value)
-        field.grid(row=row + 1, column=0, columnspan=2, sticky="ew")
+        field.grid(row=entry_row, column=0, columnspan=2, sticky="ew")
         # The error label stays ungridded until the shared validator tags
         # this field; the row below each entry is reserved for it.
         error = ttk.Label(
@@ -443,5 +571,5 @@ class ClaudePanel:
 
     def set_status(self, text: str, tone: str) -> None:
         self.status_label.configure(
-            text=text, style=_STATUS_STYLE.get(tone, "CardMuted.TLabel")
+            text=text, style=_STATUS_STYLE.get(tone, "CardCaption.TLabel")
         )

@@ -24,7 +24,7 @@ from .popup_metered import render_popup_metered_inner
 from .popup_plans import clear_all_plans_overview, render_all_plans_overview, render_plan_switcher
 from .popup_quota import create_quota_cards, layout_ring_grid, render_quota_window
 from .tk_containers import ScrollableBody, SegmentedBar, Tooltip
-from .tk_widgets import RoundedPanel, StatusPill
+from .tk_widgets import HairlineSeam, RoundedPanel, StatusPill
 from .ui_lifecycle import (
     MAIN_VIEW_MINIMUMS,
     main_view_titles,
@@ -83,7 +83,7 @@ class PopupController(UiController):
         self._ui._nav_var = tk.StringVar(popup, "overview")
         self._ui.nav_bar = ttk.Frame(
             popup,
-            padding=(self._ui.px(OUTER_PADDING), self._ui.px(6), self._ui.px(OUTER_PADDING), self._ui.px(6)),
+            padding=(self._ui.px(OUTER_PADDING), self._ui.px(5), self._ui.px(OUTER_PADDING), self._ui.px(5)),
         )
         self._ui.nav_bar.pack(fill="x")
         nav_items = (("overview", "概览"), ("tokens", "Token 统计"), ("history", "用量历史"), ("settings", "设置"))
@@ -100,6 +100,8 @@ class PopupController(UiController):
             proportional=True,
         )
         self._ui.nav_segment.pack(fill="x")
+        self._ui.nav_seam = HairlineSeam(popup, self._ui.colors)
+        self._ui.nav_seam.pack(fill="x")
 
         self._ui._view_stack = ttk.Frame(popup)
         self._ui._view_stack.pack(fill="both", expand=True)
@@ -122,7 +124,7 @@ class PopupController(UiController):
         self._ui.popup_secondary_buttons = ()
         self._ui._tooltips.append(Tooltip(self._ui.theme_button, "切换外观：浅色、深色或跟随系统", lambda: self._ui.colors))
         title_row = ttk.Frame(container)
-        title_row.pack(fill="x")
+        title_row.pack(fill="x", padx=self._ui.px(7))
         self._ui.plan_label = ttk.Label(title_row, text="", style="Title.TLabel", wraplength=self._ui.px(230))
         self._ui.plan_label.pack(side="left", anchor="w")
         self._ui.header_status_pill = StatusPill(title_row, self._ui.colors, self._ui.font_family, bg_key="surface", height=22)
@@ -136,8 +138,10 @@ class PopupController(UiController):
         self._ui.header_status_label = ttk.Label(container, text="", style="Muted.TLabel")
         self._ui.status_banner = RoundedPanel(
             container, radius=8, fill=self._ui.colors.get("status_warning_tint", self._ui.colors["warning_surface"]),
+            outline=self._ui.colors.get("warning", self._ui.colors["border_subtle"]),
             background=self._ui.colors["surface"], padding=(10, 6),
             fill_key="status_warning_tint", bg_key="surface", shadow=False,
+            outline_key="warning",
         )
         self._ui.status_label = ttk.Label(
             self._ui.status_banner.content,
@@ -147,8 +151,25 @@ class PopupController(UiController):
         )
         self._ui.status_label.pack(anchor="w", fill="x")
         self._ui.content_frame = ttk.Frame(container)
-        self._ui.content_frame.pack(fill="both", expand=True, pady=(self._ui.px(8), 0))
-        self._ui.error_details = ttk.Label(container, wraplength=self._ui.px(290), justify="left")
+        self._ui.content_frame.pack(fill="both", expand=True, pady=(self._ui.px(6), 0))
+        self._ui.error_details_panel = RoundedPanel(
+            container,
+            radius=8,
+            fill=self._ui.colors.get("well_inset", self._ui.colors["surface"]),
+            outline=self._ui.colors["border_subtle"],
+            background=self._ui.colors["surface"],
+            padding=(10, 6),
+            fill_key="well_inset",
+            bg_key="surface",
+            shadow=False,
+            outline_key="border_subtle",
+        )
+        self._ui.error_details = ttk.Label(
+            self._ui.error_details_panel.content,
+            wraplength=self._ui.px(290),
+            justify="left",
+        )
+        self._ui.error_details.pack(anchor="w", fill="x")
         self._ui.plan_switcher_frame = ttk.Frame(self._ui.content_frame)
         self._ui.all_plans_frame = ttk.Frame(self._ui.content_frame)
         self._ui.quota_frame = ttk.Frame(self._ui.content_frame)
@@ -156,8 +177,10 @@ class PopupController(UiController):
         self._ui.metered_frame = ttk.Frame(self._ui.content_frame)
         self._create_empty_panel(self._ui.content_frame)
         self._create_agent_panel(self._ui.content_frame)
+        self._ui.footer_seam = HairlineSeam(self._ui._overview_frame, self._ui.colors)
+        self._ui.footer_seam.pack(fill="x")
         self._ui.popup_footer = ttk.Frame(
-            self._ui._overview_frame, padding=(self._ui.px(OUTER_PADDING), self._ui.px(8), self._ui.px(OUTER_PADDING), self._ui.px(10))
+            self._ui._overview_frame, padding=(self._ui.px(OUTER_PADDING), self._ui.px(6), self._ui.px(OUTER_PADDING), self._ui.px(8))
         )
         self._ui.popup_footer.pack(fill="x")
         self._ui.updated_label = ttk.Label(self._ui.popup_footer, text="尚未更新", style="Caption.TLabel")
@@ -168,11 +191,24 @@ class PopupController(UiController):
         self._ui.refresh_button.pack(side="right")
         self._style_popup()
 
+    def _footer_cta_style(self) -> str:
+        prefix = "RingDetail." if getattr(self._ui, "quota_style", "default") == "ring" else ""
+        if getattr(self._ui, "view_mode", "plan") == "metered":
+            m_state = getattr(self._ui, "_metered_state", None)
+            if not (m_state is not None and getattr(m_state, "accounts", ())):
+                return f"{prefix}Secondary.TButton"
+        return f"{prefix}Primary.TButton"
+
+    def _sync_footer_cta_style(self) -> None:
+        btn = getattr(self._ui, "refresh_button", None)
+        if btn is not None:
+            btn.configure(style=self._footer_cta_style())
+
     def _style_popup(self) -> None:
         prefix = "RingDetail." if self._ui.quota_style == "ring" else ""
         self._ui.plan_label.configure(style=f"{prefix}Title.TLabel")
         self._ui.updated_label.configure(style=f"{prefix}Muted.TLabel" if prefix else "Caption.TLabel")
-        self._ui.refresh_button.configure(style=f"{prefix}Primary.TButton")
+        self._ui.refresh_button.configure(style=self._footer_cta_style())
         for button in self._ui.popup_secondary_buttons:
             button.configure(style=f"{prefix}Secondary.TButton")
 
@@ -462,6 +498,7 @@ class PopupController(UiController):
         if frame is None:
             return
         changed = self._render_popup_metered_inner(frame)
+        self._sync_footer_cta_style()
         if changed and self._ui.popup is not None and self._ui.popup.winfo_viewable() and getattr(self._ui, "_active_view", "overview") == "overview":
             flush_view_layout(self._ui._overview_frame)
 
@@ -503,7 +540,11 @@ class PopupController(UiController):
         single_layout_changing = False
         if not want_all:
             new_kinds = tuple(r.kind for r in self._ui._display.readings)
-            banner = getattr(self._ui, "status_banner", None) or getattr(self._ui, "error_details", None)
+            banner = (
+                getattr(self._ui, "status_banner", None)
+                or getattr(self._ui, "error_details_panel", None)
+                or getattr(self._ui, "error_details", None)
+            )
             banner_vis = bool(banner is not None and banner.winfo_manager())
             single_layout_changing = bool(
                 new_kinds != self._ui._visible_quota_kinds
@@ -524,6 +565,7 @@ class PopupController(UiController):
                 flush_view_layout(self._ui._overview_frame)
 
     def _render_popup_plan(self) -> None:
+        self._sync_footer_cta_style()
         state, display = self._ui._state, self._ui._display
         multi_state = getattr(self._ui, "_multi_state", None)
         overview_mode = getattr(
@@ -544,7 +586,7 @@ class PopupController(UiController):
             self._ui.empty_frame.pack_forget()
             if getattr(self._ui, "status_banner", None) is not None:
                 self._ui.status_banner.pack_forget()
-            self._ui.error_details.pack_forget()
+            (getattr(self._ui, "error_details_panel", None) or self._ui.error_details).pack_forget()
             self._ui._visible_quota_kinds = None
             self._ui.plan_label.config(text="全部套餐余量")
             now = datetime.now(UTC)
@@ -583,15 +625,28 @@ class PopupController(UiController):
         self._ui.header_status_label.pack_forget()
         if state.error:
             reason = " ".join(state.error.split())
-            banner_key = "status_error_tint" if state.status == "error" else "status_warning_tint"
-            banner_fg = self._ui.colors.get(
-                "status_error_text" if state.status == "error" else "status_warning_text",
-                self._ui.colors["error"],
-            )
+            if state.status == "error":
+                banner_key = "status_error_tint"
+                outline_key = "error"
+                fg_key = "status_error_text"
+            elif state.status == "warning":
+                banner_key = "status_warning_tint"
+                outline_key = "warning"
+                fg_key = "status_warning_text"
+            else:
+                banner_key = "status_warning_tint"
+                outline_key = "border_subtle"
+                fg_key = "status_warning_text"
+            banner_fg = self._ui.colors.get(fg_key, self._ui.colors["error"])
             if getattr(self._ui, "status_banner", None) is not None:
                 banner_fill = self._ui.colors.get(banner_key, self._ui.colors["surface"])
-                if self._ui.status_banner._fill_key != banner_key or self._ui.status_banner.fill != banner_fill:
+                if (
+                    self._ui.status_banner._fill_key != banner_key
+                    or self._ui.status_banner._outline_key != outline_key
+                    or self._ui.status_banner.fill != banner_fill
+                ):
                     self._ui.status_banner._fill_key = banner_key
+                    self._ui.status_banner._outline_key = outline_key
                     self._ui.status_banner.set_theme(self._ui.colors)
                 self._ui.status_label.configure(
                     text=reason,
@@ -599,19 +654,26 @@ class PopupController(UiController):
                     background=banner_fill,
                 )
                 self._ui.status_banner.pack(
-                    before=self._ui.content_frame, fill="x", padx=7, pady=(self._ui.px(6), 0)
+                    before=self._ui.content_frame, fill="x", padx=self._ui.px(7), pady=(self._ui.px(6), 0)
                 )
-                self._ui.error_details.pack_forget()
+                (getattr(self._ui, "error_details_panel", None) or self._ui.error_details).pack_forget()
             else:
                 status_style = {"error": "Error.TLabel", "warning": "Warning.TLabel"}.get(display.tone, "Muted.TLabel")
                 if self._ui.quota_style == "ring":
                     status_style = "RingDetail." + status_style
                 self._ui.error_details.configure(text=reason, style=status_style)
-                self._ui.error_details.pack(fill="x", pady=(self._ui.px(8), 0))
+                err_panel = getattr(self._ui, "error_details_panel", None)
+                if err_panel is not None:
+                    self._ui.error_details.configure(
+                        background=self._ui.colors.get("well_inset", self._ui.colors["surface"])
+                    )
+                    err_panel.pack(fill="x", padx=self._ui.px(7), pady=(self._ui.px(6), 0))
+                else:
+                    self._ui.error_details.pack(fill="x", pady=(self._ui.px(8), 0))
         else:
             if getattr(self._ui, "status_banner", None) is not None:
                 self._ui.status_banner.pack_forget()
-            self._ui.error_details.pack_forget()
+            (getattr(self._ui, "error_details_panel", None) or self._ui.error_details).pack_forget()
         self._ui.updated_label.config(text=display.updated)
         self._ui.refresh_button.config(text=display.action, state="normal" if display.action_enabled else "disabled")
         unit = get_provider(state.provider).unit_label

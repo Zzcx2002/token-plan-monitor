@@ -36,7 +36,7 @@ from .metered_settings_cards import (
 )
 from .metered_views import CopyPillButton
 from .tk_select import FluentSelect
-from .tk_widgets import RoundedPanel
+from .tk_widgets import HairlineSeam, RoundedPanel, VerticalSeam
 from .win32_effects import flush_view_layout, freeze_widget_redraw
 
 logger = logging.getLogger(__name__)
@@ -71,7 +71,7 @@ class MeteredSettingsPanel:
         cache = getattr(owner, "_metered_secret_cache", None)
         if cache is None:
             cache = {}
-            setattr(owner, "_metered_secret_cache", cache)
+            owner._metered_secret_cache = cache
         return cache
 
     def _load_metered_secret_cached(self, account_id: str, field: str) -> str | None:
@@ -164,19 +164,28 @@ class MeteredSettingsPanel:
             self._selected_id = accounts[0].account_id if accounts else None
         return next((a for a in accounts if a.account_id == self._selected_id), None)
 
-    def _panel(self, title: str) -> tk.Frame:
+    def _panel(self, title: str, *, subtitle: str | None = None) -> tk.Frame:
         app = self.app
         outer = RoundedPanel(
             self.page_frame, radius=14, fill=app.colors["card"],
-            outline=app.colors["border"], background=app.colors["surface"],
-            padding=(12, 10),
+            outline=app.colors["border"], outline_key="border",
+            background=app.colors["surface"], padding=(14, 12),
         )
         outer.pack(fill="x", pady=(0, app.px(10)))
         frame = outer.content
         frame.columnconfigure(0, weight=1)
-        ttk.Label(frame, text=title, style="Section.TLabel").grid(
-            row=0, column=0, columnspan=2, sticky="w", pady=(0, app.px(10)),
-        )
+        header = ttk.Frame(frame, style="Card.TFrame")
+        header.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, app.px(10)))
+        ttk.Label(header, text=title, style="Section.TLabel").pack(anchor="w")
+        if subtitle:
+            ttk.Label(
+                header,
+                text=subtitle,
+                style="CardCaption.TLabel",
+                wraplength=app.px(440),
+                justify="left",
+            ).pack(anchor="w", pady=(app.px(2), 0))
+        HairlineSeam(header, app.colors).pack(fill="x", pady=(app.px(8), 0))
         return frame
 
     def _entry(
@@ -189,13 +198,24 @@ class MeteredSettingsPanel:
         *,
         secret: bool = False,
         style: str = "TEntry",
+        hint: str | None = None,
     ) -> ttk.Entry:
         ttk.Label(frame, text=title, style="Card.TLabel").grid(
-            row=row, column=0, columnspan=2, sticky="w", pady=(self.app.px(6), self.app.px(4)),
+            row=row, column=0, columnspan=2, sticky="w", pady=(self.app.px(6), self.app.px(2 if hint else 4)),
         )
+        entry_row = row + 1
+        if hint:
+            ttk.Label(
+                frame,
+                text=hint,
+                style="CardCaption.TLabel",
+                wraplength=self.app.px(440),
+                justify="left",
+            ).grid(row=row + 1, column=0, columnspan=2, sticky="w", pady=(0, self.app.px(4)))
+            entry_row = row + 2
         field = ttk.Entry(frame, width=28, show="•" if secret else "", style=style)
         field.insert(0, value)
-        field.grid(row=row + 1, column=0, columnspan=2, sticky="ew")
+        field.grid(row=entry_row, column=0, columnspan=2, sticky="ew")
         self.entries[key] = field
         self.errors[key] = ttk.Label(frame, style="FieldError.TLabel", wraplength=self.app.px(440))
         self.dialog.entries[key] = field
@@ -212,14 +232,25 @@ class MeteredSettingsPanel:
         col: int,
         *,
         style: str = "Mono.TEntry",
+        hint: str | None = None,
     ) -> ttk.Entry:
         pad_x = (0, self.app.px(8)) if col == 0 else (0, 0)
         ttk.Label(grid_frame, text=title, style="Card.TLabel").grid(
-            row=row, column=col, sticky="w", padx=pad_x, pady=(self.app.px(6), self.app.px(4)),
+            row=row, column=col, sticky="w", padx=pad_x, pady=(self.app.px(6), self.app.px(2 if hint else 4)),
         )
+        entry_row = row + 1
+        if hint:
+            ttk.Label(
+                grid_frame,
+                text=hint,
+                style="CardCaption.TLabel",
+                wraplength=self.app.px(200),
+                justify="left",
+            ).grid(row=row + 1, column=col, sticky="w", padx=pad_x, pady=(0, self.app.px(4)))
+            entry_row = row + 2
         field = ttk.Entry(grid_frame, width=14, style=style)
         field.insert(0, value)
-        field.grid(row=row + 1, column=col, sticky="ew", padx=pad_x)
+        field.grid(row=entry_row, column=col, sticky="ew", padx=pad_x)
         self.entries[key] = field
         self.errors[key] = ttk.Label(
             grid_frame, style="FieldError.TLabel", wraplength=self.app.px(200),
@@ -240,6 +271,10 @@ class MeteredSettingsPanel:
         px = self.app.px
         frame = self._panel("按量 API 账号")
         row = 1
+        ttk.Label(frame, text="账号管理", style="CardSubhead.TLabel").grid(
+            row=row, column=0, columnspan=2, sticky="w", pady=(0, px(4)),
+        )
+        row += 1
         if accounts:
             ttk.Label(frame, text="已配置账号", style="Card.TLabel").grid(
                 row=row, column=0, columnspan=2, sticky="w", pady=(px(2), px(4)),
@@ -272,17 +307,18 @@ class MeteredSettingsPanel:
             self.account_combo = None
 
         actions = ttk.Frame(frame, style="Card.TFrame")
-        actions.grid(row=row, column=0, columnspan=2, sticky="w", pady=(px(2), px(8)))
+        actions.grid(row=row, column=0, columnspan=2, sticky="w", pady=(px(2), px(6)))
         ttk.Button(actions, text="新增账号", style="CardSecondary.TButton", command=self._new_account).pack(
-            side="left", padx=(0, px(6)),
+            side="left", padx=(0, px(8)),
         )
         self.test_button = ttk.Button(
             actions, text="测试连接", style="CardSecondary.TButton", command=self._test_account,
             state="disabled" if getattr(self.app, "_metered_test_inflight", False) else "normal",
         )
-        self.test_button.pack(side="left", padx=(0, px(6)))
+        self.test_button.pack(side="left")
+        VerticalSeam(actions, self.app.colors).pack(side="left", padx=px(8))
         self.delete_button = ttk.Button(
-            actions, text="删除账号", style="CardSecondary.TButton", command=self._delete_account,
+            actions, text="删除账号", style="CardDanger.TButton", command=self._delete_account,
             state="normal" if current is not None else "disabled",
         )
         self.delete_button.pack(side="left")
@@ -337,14 +373,21 @@ class MeteredSettingsPanel:
         row += 1
 
         id_field = self._entry(
-            frame, "m_id", "账号标识（仅小写字母/数字/-/_）", acct_id_val, row, style="Mono.TEntry",
+            frame, "m_id", "账号标识", acct_id_val, row, style="Mono.TEntry", hint="仅小写字母 / 数字 / - / _",
         )
         if current is not None:
             id_field.configure(state="disabled")
-        row += 3
+        row += 4
 
         self._entry(frame, "m_label", "显示名称", acct_label_val, row)
         row += 3
+
+        HairlineSeam(frame, self.app.colors).grid(row=row, column=0, columnspan=2, sticky="ew", pady=(px(12), px(8)))
+        row += 1
+        ttk.Label(frame, text="认证与上游", style="CardSubhead.TLabel").grid(
+            row=row, column=0, columnspan=2, sticky="w", pady=(0, px(4)),
+        )
+        row += 1
 
         self.reuse_var = None
         if spec.supports_reuse_plan_credentials:
@@ -368,10 +411,10 @@ class MeteredSettingsPanel:
             self._entry(frame, "m_ak", "AccessKey ID", existing_ak, row, style="Mono.TEntry")
             row += 3
             self._entry(
-                frame, "m_sk", "Secret AccessKey（留空保持已有值）", "", row,
-                secret=True, style="Mono.TEntry",
+                frame, "m_sk", "Secret AccessKey", "", row,
+                secret=True, style="Mono.TEntry", hint="留空保持已有值",
             )
-            row += 3
+            row += 4
             self._on_reuse_toggled()
         else:
             has_key = False
@@ -380,28 +423,42 @@ class MeteredSettingsPanel:
                     has_key = bool(self._load_metered_secret_cached(current.account_id, "api_key"))
                 except QueryError:
                     has_key = False
-            key_title = "API Key（已保存，留空保持不变）" if has_key else f"API Key（{spec.key_hint}）"
-            self._entry(frame, "m_api_key", key_title, "", row, secret=True, style="Mono.TEntry")
-            row += 3
+            key_hint = "已保存，留空保持不变" if has_key else spec.key_hint
+            self._entry(frame, "m_api_key", "API Key", "", row, secret=True, style="Mono.TEntry", hint=key_hint)
+            row += 4
 
         self._entry(frame, "m_base_url", "上游 HTTPS Base URL", acct_base_val, row, style="Mono.TEntry")
         row += 3
-        self._entry(frame, "m_currency", "结算币种（如 CNY / USD）", acct_curr_val, row, style="Mono.TEntry")
-        row += 3
+        self._entry(frame, "m_currency", "结算币种", acct_curr_val, row, style="Mono.TEntry", hint="如 CNY / USD")
+        row += 4
+
+        HairlineSeam(frame, self.app.colors).grid(row=row, column=0, columnspan=2, sticky="ew", pady=(px(12), px(8)))
+        row += 1
+        ttk.Label(frame, text="预算上限", style="CardSubhead.TLabel").grid(
+            row=row, column=0, columnspan=2, sticky="w", pady=(0, px(4)),
+        )
+        row += 1
 
         budget_grid = ttk.Frame(frame, style="Card.TFrame")
         budget_grid.grid(row=row, column=0, columnspan=2, sticky="ew")
         budget_grid.columnconfigure(0, weight=1, uniform="budget")
         budget_grid.columnconfigure(1, weight=1, uniform="budget")
         budget_specs = (
-            ("m_daily_budget", f"日预算上限（{acct_curr_val}，留空不限制）", "daily_budget", 0, 0),
-            ("m_monthly_budget", f"月预算上限（{acct_curr_val}，留空不限制）", "monthly_budget", 0, 1),
-            ("m_balance_thresh", f"低余额预警阈值（{acct_curr_val}）", "balance_alert_threshold", 3, 0),
-            ("m_spike_thresh", f"10 分钟消费突增阈值（{acct_curr_val}）", "spike_10m_threshold", 3, 1),
+            ("m_daily_budget", "日预算上限", f"{acct_curr_val}，留空不限制", "daily_budget", 0, 0),
+            ("m_monthly_budget", "月预算上限", f"{acct_curr_val}，留空不限制", "monthly_budget", 0, 1),
+            ("m_balance_thresh", "低余额预警阈值", f"单位：{acct_curr_val}", "balance_alert_threshold", 4, 0),
+            ("m_spike_thresh", "10 分钟突增阈值", f"单位：{acct_curr_val}", "spike_10m_threshold", 4, 1),
         )
-        for key, title, attr, g_row, g_col in budget_specs:
+        for key, title, hint, attr, g_row, g_col in budget_specs:
             val = decimal_to_str(getattr(current, attr)) or "" if current else ""
-            self._grid_entry(budget_grid, key, title, val, g_row, g_col, style="Mono.TEntry")
+            self._grid_entry(budget_grid, key, title, val, g_row, g_col, style="Mono.TEntry", hint=hint)
+        row += 1
+
+        HairlineSeam(frame, self.app.colors).grid(row=row, column=0, columnspan=2, sticky="ew", pady=(px(12), px(8)))
+        row += 1
+        ttk.Label(frame, text="代理路由", style="CardSubhead.TLabel").grid(
+            row=row, column=0, columnspan=2, sticky="w", pady=(0, px(4)),
+        )
         row += 1
 
         self.inject_key_var = tk.BooleanVar(self.dialog.window, acct_inject_val)
@@ -421,10 +478,17 @@ class MeteredSettingsPanel:
         self.passthrough_var = tk.BooleanVar(self.dialog.window, acct_passthrough_val)
         ttk.Checkbutton(
             frame,
-            text="允许本机免令牌透传（兼容无法附带 X-TPM-Proxy-Token 的客户端）",
+            text="允许本机免令牌透传",
             variable=self.passthrough_var,
             style="Card.TCheckbutton",
-        ).grid(row=row, column=0, columnspan=2, sticky="w", pady=(0, px(6)))
+        ).grid(row=row, column=0, columnspan=2, sticky="w", pady=(0, px(2)))
+        row += 1
+        ttk.Label(
+            frame,
+            text="兼容无法附带 X-TPM-Proxy-Token 的客户端",
+            style="CardCaption.TLabel",
+            wraplength=px(440),
+        ).grid(row=row, column=0, columnspan=2, sticky="w", padx=(px(18), 0), pady=(0, px(8)))
         row += 1
 
         proxy_url = build_metered_proxy_url(

@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import tkinter as tk
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from tkinter import ttk
 from typing import Any
+
+from PIL import ImageTk
 
 from ..core.appearance import (
     POPUP_BAR_HEIGHT,
@@ -25,8 +27,9 @@ from ..core.presentation import (
     window_label,
 )
 from ..providers import get_provider
-from .tk_surfaces import mix_color
-from .tk_widgets import QuotaRing, RoundedPanel, RoundedProgress, StatusPill
+from .tk_surfaces import mix_color, pill_photo, shared_font
+from .tk_widgets import HairlineSeam, QuotaRing, RoundedPanel, RoundedProgress, StatusPill
+from .win32_display import dpi_scale
 from .win32_effects import freeze_widget_redraw
 
 
@@ -66,26 +69,154 @@ def clear_all_plans_overview(app: Any) -> None:
     app._all_plans_sig = None
 
 
+class _ActiveBadgePill(tk.Canvas):
+    """Soft rounded pill chip marking the desktop widget's active plan card."""
+
+    def __init__(self, master: tk.Misc, colors: Mapping[str, str], font_family: str) -> None:
+        self._colors = colors
+        scale = dpi_scale(master)
+        font = shared_font(master, font_family, 8, "bold")
+        tw = font.measure("桌面主卡")
+        h = max(18, round(20 * scale))
+        w = max(h, tw + round(14 * scale))
+        super().__init__(
+            master, width=w, height=h, bg=colors["card"], highlightthickness=0, borderwidth=0,
+        )
+        self._pill_w = w
+        self._pill_h = h
+        self._font = font
+        self._photo: ImageTk.PhotoImage | None = None
+        self._bg_item = self.create_image(0, 0, anchor="nw")
+        self._txt_item = self.create_text(w / 2, h / 2, text="桌面主卡", font=font, anchor="center")
+        self.set_theme(colors)
+
+    def set_theme(self, colors: Mapping[str, str]) -> None:
+        self._colors = colors
+        card_bg = colors["card"]
+        fill = colors.get("status_info_tint", colors["info_surface"])
+        fg = colors.get("status_info_text", colors["accent"])
+        self.configure(bg=card_bg)
+        self._photo = pill_photo(self._pill_w, self._pill_h, fill=fill, background=card_bg, master=self)
+        self.itemconfigure(self._bg_item, image=self._photo)
+        self.itemconfigure(self._txt_item, fill=fg)
+
+
+class _FocusPillLink(tk.Canvas):
+    """Hoverable rounded-pill action link to focus a plan card."""
+
+    def __init__(
+        self,
+        master: tk.Misc,
+        colors: Mapping[str, str],
+        font_family: str,
+        command: Callable[[], None],
+    ) -> None:
+        self._colors = colors
+        self._command = command
+        self._hovered = False
+        self._pressed = False
+        self._focused = False
+        self._pill_key: tuple[int, int, str, str | None, str] | None = None
+        self._pill_photo: ImageTk.PhotoImage | None = None
+        scale = dpi_scale(master)
+        font = shared_font(master, font_family, 9, "normal")
+        tw = font.measure("聚焦")
+        h = max(20, round(22 * scale))
+        w = max(h, tw + round(14 * scale))
+        super().__init__(
+            master, width=w, height=h, bg=colors["card"], highlightthickness=0,
+            borderwidth=0, cursor="hand2", takefocus=1,
+        )
+        self._pill_w = w
+        self._pill_h = h
+        self._font = font
+        self._bg_item = self.create_image(0, 0, anchor="nw", state="hidden")
+        self._txt_item = self.create_text(
+            w / 2, h / 2, text="聚焦", font=font, fill=colors["accent"], anchor="center",
+        )
+        self.bind("<Enter>", self._on_enter)
+        self.bind("<Leave>", self._on_leave)
+        self.bind("<FocusIn>", self._on_focus_in)
+        self.bind("<FocusOut>", self._on_focus_out)
+        self.bind("<ButtonPress-1>", self._on_press)
+        self.bind("<ButtonRelease-1>", self._on_release)
+        self.bind("<Return>", lambda _e: self._command())
+        self.bind("<space>", lambda _e: self._command())
+        self._draw()
+
+    def _on_enter(self, _event: tk.Event) -> None:
+        self._hovered = True
+        self._draw()
+
+    def _on_leave(self, _event: tk.Event) -> None:
+        self._hovered = False
+        self._pressed = False
+        self._draw()
+
+    def _on_focus_in(self, _event: tk.Event) -> None:
+        self._focused = True
+        self._draw()
+
+    def _on_focus_out(self, _event: tk.Event) -> None:
+        self._focused = False
+        self._draw()
+
+    def _on_press(self, _event: tk.Event) -> str:
+        self._pressed = True
+        self._draw()
+        return "break"
+
+    def _on_release(self, event: tk.Event) -> str:
+        was_pressed = self._pressed
+        self._pressed = False
+        self._draw()
+        if was_pressed and 0 <= event.x <= self.winfo_width() and 0 <= event.y <= self.winfo_height():
+            self._command()
+        return "break"
+
+    def set_theme(self, colors: Mapping[str, str]) -> None:
+        self._colors = colors
+        self._pill_key = None
+        self.configure(bg=colors["card"])
+        self._draw()
+
+    def _draw(self) -> None:
+        if not self.winfo_exists():
+            return
+        c = self._colors
+        card_bg = c["card"]
+        if self._pressed:
+            fill: str | None = c.get("ghost_pressed", c["pressed"])
+        elif self._hovered:
+            fill = c.get("ghost_hover", c["hover"])
+        elif self._focused:
+            fill = card_bg
+        else:
+            fill = None
+        outline = c["focus"] if self._focused else None
+        if fill is not None or outline is not None:
+            bg_fill = fill if fill is not None else card_bg
+            key = (self._pill_w, self._pill_h, bg_fill, outline, card_bg)
+            if key != self._pill_key or self._pill_photo is None:
+                self._pill_photo = pill_photo(
+                    self._pill_w, self._pill_h, fill=bg_fill, outline=outline, background=card_bg, master=self,
+                )
+                self._pill_key = key
+            self.itemconfigure(self._bg_item, image=self._pill_photo, state="normal")
+        else:
+            self.itemconfigure(self._bg_item, state="hidden")
+        self.itemconfigure(self._txt_item, fill=c["accent"])
+
+
 def _build_active_indicator(
     app: Any, hdr: ttk.Frame, is_active: bool, focus_cb: Callable[[], None]
-) -> tk.Label:
+) -> tk.Widget:
     if is_active:
-        lbl = tk.Label(
-            hdr, text="桌面主卡", bg=app.colors["info_surface"], fg=app.colors["accent"],
-            font=(app.font_family, 8, "bold"), padx=app.px(6), pady=app.px(1), borderwidth=0,
-        )
+        lbl = _ActiveBadgePill(hdr, app.colors, app.font_family)
         lbl.pack(side="left", padx=(app.px(8), 0))
         return lbl
-    focus_link = tk.Label(
-        hdr, text="聚焦", bg=app.colors["card"], fg=app.colors["accent"],
-        font=(app.font_family, 9), cursor="hand2", padx=app.px(4), borderwidth=0, takefocus=1,
-    )
-    focus_link.pack(side="left", padx=(app.px(6), 0))
-    focus_link.bind("<ButtonRelease-1>", lambda _e, cb=focus_cb: cb())
-    focus_link.bind("<Return>", lambda _e, cb=focus_cb: cb())
-    focus_link.bind("<space>", lambda _e, cb=focus_cb: cb())
-    focus_link.bind("<FocusIn>", lambda _e, w=focus_link: w.configure(font=(app.font_family, 9, "underline")))
-    focus_link.bind("<FocusOut>", lambda _e, w=focus_link: w.configure(font=(app.font_family, 9)))
+    focus_link = _FocusPillLink(hdr, app.colors, app.font_family, focus_cb)
+    focus_link.pack(side="right", padx=(0, app.px(8)))
     return focus_link
 
 
@@ -114,13 +245,13 @@ def _render_overview_card(
     title_lbl.pack(side="left")
     title_lbl.bind("<ButtonRelease-1>", lambda _e, cb=focus_cb: cb())
 
-    active_lbl = _build_active_indicator(app, hdr, is_active, focus_cb)
-
     pill = StatusPill(hdr, app.colors, app.font_family, bg_key="card", height=20)
     pill_tone = _resolved_pill_tone(item, display)
     pill.set_status(display.status, pill_tone)
     pill.set_pulsing(pill_tone == "info")
     pill.pack(side="right")
+
+    active_lbl = _build_active_indicator(app, hdr, is_active, focus_cb)
 
     refs: dict[str, Any] = {
         "shape": (id(app.colors), use_rings, tuple(r.kind for r in display.readings)),
@@ -141,7 +272,7 @@ def _render_overview_card(
         empty_lbl.pack(anchor="w")
         refs["empty_lbl"] = empty_lbl
         if item.error:
-            err_style = "CardError.TLabel" if item.status == "error" else "CardWarning.TLabel"
+            err_style = "CardCaptionError.TLabel" if item.status == "error" else "CardCaptionWarning.TLabel"
             err_lbl = ttk.Label(
                 card.content, text=" ".join(item.error.split()), style=err_style,
                 wraplength=app.px(340), justify="left",
@@ -163,12 +294,13 @@ def _render_overview_card(
             slot_key = "hud_slot_active" if reading.kind == lowest_kind else "hud_slot"
             slot_bg = app.colors.get(slot_key, app.colors["card"])
             tile = RoundedPanel(
-                grid, radius=12, fill=slot_bg, background=app.colors["card"],
-                padding=(6, 8), fill_key=slot_key, bg_key="card", shadow=False,
+                grid, radius=12, fill=slot_bg, outline=app.colors["border_subtle"],
+                background=app.colors["card"], padding=(6, 8), fill_key=slot_key,
+                bg_key="card", shadow=False, outline_key="border_subtle",
             )
             tile.grid(row=0, column=idx, sticky="nsew", padx=(0 if idx == 0 else app.px(6), 0))
             lbl_w = tk.Label(
-                tile.content, text=window_label(reading), bg=slot_bg, fg=app.colors["muted"],
+                tile.content, text=window_label(reading), bg=slot_bg, fg=app.colors["text"],
                 font=(app.font_family, 9, "bold"), borderwidth=0,
             )
             lbl_w.pack(anchor="center")
@@ -202,21 +334,24 @@ def _render_overview_card(
                 "tile": tile, "lbl": lbl_w, "ring": ring, "cap_lbl": cap_lbl, "slot_bg": slot_bg,
             })
     else:
+        HairlineSeam(card.content, app.colors).pack(fill="x", pady=(0, app.px(6)))
         for idx, reading in enumerate(display.readings):
+            if idx > 0:
+                HairlineSeam(card.content, app.colors).pack(fill="x", pady=app.px(4))
             row_f = ttk.Frame(card.content, style="Card.TFrame")
-            row_f.pack(fill="x", pady=(0 if idx == 0 else app.px(5), 0))
+            row_f.pack(fill="x")
             row_f.columnconfigure(0, weight=1)
-            lbl_w = ttk.Label(row_f, text=window_label(reading), style="Card.TLabel")
+            lbl_w = ttk.Label(row_f, text=window_label(reading), style="CardSubhead.TLabel")
             lbl_w.grid(row=0, column=0, sticky="w")
-            val_style = {"warning": "CardWarning.TLabel", "error": "CardError.TLabel"}.get(
+            val_style = {"warning": "CardNumericWarning.TLabel", "error": "CardNumericError.TLabel"}.get(
                 reading.tone, "CardNumeric.TLabel",
             )
             val_w = ttk.Label(row_f, text=reading.value, style=val_style)
             val_w.grid(row=0, column=1, sticky="e")
             overview = " · ".join(filter(None, (detail_caption(reading, unit), reading.forecast)))
             cap_style = (
-                "CardError.TLabel" if reading.tone == "error"
-                else "CardWarning.TLabel" if (reading.tone == "warning" or reading.forecast)
+                "CardCaptionError.TLabel" if reading.tone == "error"
+                else "CardCaptionWarning.TLabel" if (reading.tone == "warning" or reading.forecast)
                 else "CardCaption.TLabel"
             )
             cap_lbl = ttk.Label(
@@ -237,7 +372,7 @@ def _render_overview_card(
             )
             refs["readings"].append({"lbl": lbl_w, "val": val_w, "cap_lbl": cap_lbl, "prog": prog})
     if item.error:
-        err_style = "CardError.TLabel" if item.status == "error" else "CardWarning.TLabel"
+        err_style = "CardCaptionError.TLabel" if item.status == "error" else "CardCaptionWarning.TLabel"
         err_lbl = ttk.Label(
             card.content, text=" ".join(item.error.split()), style=err_style,
             wraplength=app.px(340), justify="left",
@@ -260,10 +395,10 @@ def _update_overview_card(
     refs["title_lbl"].configure(text=plan_display_title(item))
     if refs["is_active"] != is_active:
         refs["active_lbl"].destroy()
-        refs["active_lbl"] = _build_active_indicator(app, refs["hdr"], is_active, refs["focus_cb"])
-        refs["is_active"] = is_active
         refs["pill"].pack_forget()
         refs["pill"].pack(side="right")
+        refs["active_lbl"] = _build_active_indicator(app, refs["hdr"], is_active, refs["focus_cb"])
+        refs["is_active"] = is_active
     pill_tone = _resolved_pill_tone(item, display)
     refs["pill"].set_status(display.status, pill_tone)
     refs["pill"].set_pulsing(pill_tone == "info")
@@ -288,10 +423,10 @@ def _update_overview_card(
                     r_ref["slot_bg"] = slot_bg
                     r_ref["tile"]._fill_key = slot_key
                     r_ref["tile"].set_theme(app.colors)
-                    r_ref["lbl"].configure(bg=slot_bg)
+                    r_ref["lbl"].configure(bg=slot_bg, fg=app.colors["text"])
                     r_ref["ring"]._bg_key = slot_key
                     r_ref["ring"].set_theme(app.colors)
-                r_ref["lbl"].configure(text=window_label(reading))
+                r_ref["lbl"].configure(text=window_label(reading), fg=app.colors["text"])
                 r_ref["ring"].set(
                     percent, app.colors["trough"], start_c, end_color=end_c, threshold=threshold,
                     show_ticks=False, show_tip=True, depleted_track=app.colors.get("depleted_trough"),
@@ -312,14 +447,14 @@ def _update_overview_card(
                     r_ref["cap_lbl"].pack_forget()
             else:
                 r_ref["lbl"].configure(text=window_label(reading))
-                val_style = {"warning": "CardWarning.TLabel", "error": "CardError.TLabel"}.get(
+                val_style = {"warning": "CardNumericWarning.TLabel", "error": "CardNumericError.TLabel"}.get(
                     reading.tone, "CardNumeric.TLabel",
                 )
                 r_ref["val"].configure(text=reading.value, style=val_style)
                 overview = " · ".join(filter(None, (detail_caption(reading, unit), reading.forecast)))
                 cap_style = (
-                    "CardError.TLabel" if reading.tone == "error"
-                    else "CardWarning.TLabel" if (reading.tone == "warning" or reading.forecast)
+                    "CardCaptionError.TLabel" if reading.tone == "error"
+                    else "CardCaptionWarning.TLabel" if (reading.tone == "warning" or reading.forecast)
                     else "CardCaption.TLabel"
                 )
                 r_ref["cap_lbl"].configure(text=overview, style=cap_style)
@@ -334,7 +469,7 @@ def _update_overview_card(
                 )
 
     if item.error:
-        err_style = "CardError.TLabel" if item.status == "error" else "CardWarning.TLabel"
+        err_style = "CardCaptionError.TLabel" if item.status == "error" else "CardCaptionWarning.TLabel"
         err_text = " ".join(item.error.split())
         if refs["err_lbl"] is None:
             refs["err_lbl"] = ttk.Label(

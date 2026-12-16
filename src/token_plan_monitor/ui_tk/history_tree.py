@@ -52,9 +52,10 @@ def sort_treeview_column(tree: ttk.Treeview, col: str) -> None:
     ordered = sorted(present, key=_row_key, reverse=desc) + missing
     for idx, iid in enumerate(ordered):
         tree.move(iid, "", idx)
+        tree.item(iid, tags=("zebra",) if idx % 2 == 1 else ())
 
     base_titles: dict[str, str] = getattr(tree, "_base_titles", {})
-    arrow = " ▼" if desc else " ▲"
+    arrow = " · ▼" if desc else " · ▲"
     for key, title in base_titles.items():
         tree.heading(key, text=f"{title}{arrow}" if key == col else title)
 

@@ -201,17 +201,37 @@ def draw_plan_switcher_chip(
     x1 = right_x - pill_w
     y1 = header_y - pill_h / 2.0
 
-    fill = c.get("hud_slot", c["trough"])
+    fill = c.get("seg_track", c.get("hud_slot", c["trough"]))
+    outline = c.get("seg_track_border", c["border"])
     img = card.cached_photo(
-        "switcher-pill", pill_w, pill_h, (fill, c["border"]),
-        lambda: pill_photo(pill_w, pill_h, fill=fill, outline=c["border"], background=None, master=card),
+        "switcher-pill", pill_w, pill_h, (fill, outline),
+        lambda: pill_photo(pill_w, pill_h, fill=fill, outline=outline, background=None, master=card),
     )
     card._pill_images.append(img)
     card.create_image(x1, y1, image=img, anchor="nw")
 
+    div_col = c.get("seam", c.get("border_subtle", c["border"]))
+    div_top = y1 + 4 * s
+    div_bot = y1 + pill_h - 4 * s
+    card.create_line(x1 + arrow_w, div_top, x1 + arrow_w, div_bot, fill=div_col, width=1)
+    card.create_line(right_x - arrow_w, div_top, right_x - arrow_w, div_bot, fill=div_col, width=1)
+
     nav_hover = getattr(card, "_plan_nav_hovered", 0)
-    prev_fg = c["accent"] if nav_hover == -1 else c["muted"]
-    next_fg = c["accent"] if nav_hover == 1 else c["muted"]
+    if nav_hover in (-1, 1):
+        dw = max(10, round(arrow_w - 2 * s))
+        dh = max(10, round(pill_h - 4 * s))
+        disc_fill = c.get("seg_hover", c["hover"])
+        disc_img = card.cached_photo(
+            "switcher-disc", dw, dh, disc_fill,
+            lambda: pill_photo(dw, dh, fill=disc_fill, outline=None, background=None, master=card),
+        )
+        card._pill_images.append(disc_img)
+        disc_cx = (x1 + arrow_w / 2.0) if nav_hover == -1 else (right_x - arrow_w / 2.0)
+        card.create_image(disc_cx, header_y, image=disc_img, anchor="center")
+
+    rest_arrow_fg = c.get("text_secondary", c["muted"])
+    prev_fg = c["accent"] if nav_hover == -1 else rest_arrow_fg
+    next_fg = c["accent"] if nav_hover == 1 else rest_arrow_fg
     card.create_text(x1 + arrow_w / 2.0, header_y - 0.5 * s, text="‹", font=font, fill=prev_fg, anchor="center")
     card.create_text(x1 + arrow_w + count_w / 2.0, header_y, text=counter, font=font, fill=c["text"], anchor="center")
     card.create_text(
@@ -242,9 +262,10 @@ def _draw_stacked_row_pills(
         ph = max(16, round(18 * s))
         px = row_right - pw
         tint = c.get(f"status_{key}_tint", c["trough"])
+        pill_outline = c.get("border_subtle", c["border"]) if key == "muted" else None
         img = card.cached_photo(
-            "pill", pw, ph, tint,
-            lambda: pill_photo(pw, ph, fill=tint, background=None, master=card),
+            "pill", pw, ph, (tint, pill_outline),
+            lambda: pill_photo(pw, ph, fill=tint, outline=pill_outline, background=None, master=card),
         )
         card._pill_images.append(img)
         card.create_image(px, cy - ph / 2.0, image=img, anchor="nw")
@@ -252,13 +273,14 @@ def _draw_stacked_row_pills(
         return px - 6 * s
 
     cursor = row_right
-    ph = max(16, round(19 * s))
+    num_font = getattr(card, "_stacked_num_font", font)
+    ph = max(17, round(20 * s))
     bar_h = max(2, round(2.5 * s))
     gap = round(4 * s)
     threshold = float(item.alert_threshold_percent)
     for reading in reversed(display.readings[:3]):
         label = f"{window_label(reading)} {reading.value}"
-        pw = max(round(42 * s), round(font.measure(label) + 12 * s))
+        pw = max(round(44 * s), round(num_font.measure(label) + 12 * s))
         if row_right - (cursor - pw) > max_w and cursor < row_right:
             break
         px = cursor - pw
@@ -267,20 +289,23 @@ def _draw_stacked_row_pills(
         start_c, end_c = headroom_palette(c, headroom)
         if reading.tone == "error":
             tint, fg = c.get("status_error_tint", c["warning_surface"]), c.get("status_error_text", c["error"])
+            pill_outline = None
         elif reading.tone == "warning":
             tint, fg = c.get("status_warning_tint", c["warning_surface"]), c.get("status_warning_text", c["warning"])
+            pill_outline = None
         else:
             tint, fg = mix_color(c["card"], c.get("well_inset", c["surface"]), 0.35), c["text"]
+            pill_outline = c.get("border_subtle", c["border"])
         rad = round(6 * s)
         img = card.cached_photo(
-            "stacked-pill", pw, ph, (tint, rad),
-            lambda pw=pw, tint=tint, rad=rad: pill_photo(
-                pw, ph, fill=tint, outline=None, background=None, radius=rad, master=card
+            "stacked-pill", pw, ph, (tint, pill_outline, rad),
+            lambda pw=pw, tint=tint, pill_outline=pill_outline, rad=rad: pill_photo(
+                pw, ph, fill=tint, outline=pill_outline, background=None, radius=rad, master=card
             ),
         )
         card._pill_images.append(img)
         card.create_image(px, cy - ph / 2.0, image=img, anchor="nw")
-        card.create_text(px + pw / 2.0, cy - 1.5 * s, text=label, font=font, fill=fg, anchor="center")
+        card.create_text(px + pw / 2.0, cy - 1.5 * s, text=label, font=num_font, fill=fg, anchor="center")
         mini_w = max(8, round(pw - 10 * s))
         q_rem = round(remaining, 1)
         depleted_trough = c.get("depleted_trough")
@@ -348,7 +373,8 @@ def draw_stacked_plans(
     if show_agent_strip:
         draw_agent_strip(card, width, height, inset, show_updated=show_updated)
     if show_updated and card.display.updated:
-        card.create_text(inset, height - 12 * s, text=card.display.updated, font=caption_font, fill=c["muted"], anchor="w")
+        footer_y = min(height - 12 * s, height - caption_font.metrics("linespace") / 2.0 - 2.0)
+        card.create_text(inset, footer_y, text=card.display.updated, font=caption_font, fill=c["muted"], anchor="w")
 
     rows = multi_plan_summary_rows(multi_state, now=now)
     n_total = len(multi_state.items)
@@ -448,11 +474,18 @@ def draw_mode_pill(card: Any, right_x: float, header_y: float) -> float:
         return right_x
     c, s = card.colors, card.scale
     font = card.ring_caption_font if card.quota_style == "ring" else card.label_font
+    active_font = getattr(
+        card,
+        "_ring_caption_bold_font" if card.quota_style == "ring" else "_label_bold_font",
+        font,
+    )
     pill_w, pill_h = round(74 * s), round(20 * s)
     x1, y1 = right_x - pill_w, header_y - pill_h / 2
+    track_fill = c.get("seg_track", c["trough"])
+    track_border = c.get("seg_track_border", c.get("border_subtle", c["border"]))
     trough_img = card.cached_photo(
-        "pill", pill_w, pill_h, c["trough"],
-        lambda: pill_photo(pill_w, pill_h, fill=c["trough"], outline=None, background=None, master=card),
+        "pill", pill_w, pill_h, (track_fill, track_border),
+        lambda: pill_photo(pill_w, pill_h, fill=track_fill, outline=track_border, background=None, master=card),
     )
     card._pill_images.append(trough_img)
     card.create_image(x1, y1, image=trough_img, anchor="nw")
@@ -462,7 +495,7 @@ def draw_mode_pill(card: Any, right_x: float, header_y: float) -> float:
     seg_w, seg_h = max(6, round(half)), max(6, pill_h - 2 * pad)
     if card._mode_pressed is not None and card._mode_pressed != card.view_mode:
         p_idx = 0 if card._mode_pressed == "plan" else 1
-        p_fill = mix_color(c["trough"], c["pressed"], 0.65)
+        p_fill = mix_color(track_fill, c["pressed"], 0.65)
         press_img = card.cached_photo(
             "pill", seg_w, seg_h, p_fill,
             lambda: pill_photo(seg_w, seg_h, fill=p_fill, outline=None, background=None, master=card),
@@ -471,17 +504,19 @@ def draw_mode_pill(card: Any, right_x: float, header_y: float) -> float:
         card.create_image(x1 + pad + p_idx * half, y1 + pad, image=press_img, anchor="nw")
     elif card._mode_hovered is not None and card._mode_hovered != card.view_mode:
         h_idx = 0 if card._mode_hovered == "plan" else 1
-        h_fill = mix_color(c["trough"], c["hover"], 0.60)
+        h_fill = mix_color(track_fill, c.get("seg_hover", c["hover"]), 0.70)
         hov_img = card.cached_photo(
             "pill", seg_w, seg_h, h_fill,
             lambda: pill_photo(seg_w, seg_h, fill=h_fill, outline=None, background=None, master=card),
         )
         card._pill_images.append(hov_img)
         card.create_image(x1 + pad + h_idx * half, y1 + pad, image=hov_img, anchor="nw")
-    thumb_fill = mix_color(c["card"], c["pressed"], 0.45) if card._mode_pressed == card.view_mode else c["card"]
+    thumb_base = c.get("seg_thumb", c["card"])
+    thumb_fill = mix_color(thumb_base, c["pressed"], 0.45) if card._mode_pressed == card.view_mode else thumb_base
+    thumb_border = c.get("seg_thumb_border", c.get("border_subtle", c["border"]))
     thumb_img = card.cached_photo(
-        "pill", seg_w, seg_h, thumb_fill,
-        lambda: pill_photo(seg_w, seg_h, fill=thumb_fill, outline=None, background=None, master=card),
+        "pill", seg_w, seg_h, (thumb_fill, thumb_border),
+        lambda: pill_photo(seg_w, seg_h, fill=thumb_fill, outline=thumb_border, background=None, master=card),
     )
     card._pill_images.append(thumb_img)
     card.create_image(x1 + pad + thumb_t * half, y1 + pad, image=thumb_img, anchor="nw")
@@ -495,7 +530,8 @@ def draw_mode_pill(card: Any, right_x: float, header_y: float) -> float:
             weight = 1.0
         fg = mix_color(c["muted"], c["text"], weight)
         ty = header_y + (0.5 * s if card._mode_pressed == mode else 0.0)
-        card.create_text((sx1 + sx2) / 2, ty, text=text, font=font, fill=fg, anchor="center")
+        seg_font = active_font if mode == card.view_mode else font
+        card.create_text((sx1 + sx2) / 2, ty, text=text, font=seg_font, fill=fg, anchor="center")
         card._mode_rects[mode] = (sx1, y1, sx2, y1 + pill_h)
     return x1 - 6 * s
 

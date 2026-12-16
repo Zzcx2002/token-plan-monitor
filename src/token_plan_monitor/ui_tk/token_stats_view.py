@@ -9,7 +9,7 @@ from datetime import UTC, date, datetime
 from tkinter import filedialog, messagebox, ttk
 from typing import Any
 
-from ..core.appearance import OUTER_PADDING, SECTION_GAP
+from ..core.appearance import OUTER_PADDING, SECTION_GAP, installed_numeric_font
 from ..metered.models import MeteredViewState
 from ..metered.token_presentation import (
     DIMENSION_COLOR_ROLES,
@@ -32,8 +32,8 @@ from ..metered.token_stats import (
 from .metered_views import CopyPillButton, SegmentedPill
 from .tk_containers import ScrollableBody, SegmentedBar
 from .tk_select import FluentSelect
-from .tk_surfaces import shared_font
-from .tk_widgets import RoundedPanel, StatusPill
+from .tk_surfaces import cached_font_families, shared_font
+from .tk_widgets import HairlineSeam, RoundedPanel, StatusPill, VerticalSeam
 from .token_stats_widgets import (
     AnimatedTokenCounter,
     CacheHitRingBadge,
@@ -241,23 +241,30 @@ class TokenStatsView:
         self._model_select = FluentSelect(self._ctrl_row, c, ff, values=("全部模型",), width=13, bg_key="surface", compact=True)
         self._source_select = FluentSelect(self._ctrl_row, c, ff, values=("全部来源",), width=10, bg_key="surface", compact=True)
         self._sort_select = FluentSelect(self._ctrl_row, c, ff, values=sort_vals, width=9, bg_key="surface", compact=True)
-        for sel, init_val, cb, pad_r in (
-            (self._model_select, "全部模型", self._on_model_select, px(6)),
-            (self._source_select, "全部来源", self._on_source_select, px(6)),
-            (self._sort_select, TOKEN_SORT_LABELS[self.sort_key], self._on_sort_select, 0),
-        ):
-            sel.set(init_val)
-            sel.pack(side="left", padx=(0, pad_r))
-            sel.bind("<<ComboboxSelected>>", cb)
+        self._model_select.set("全部模型")
+        self._model_select.pack(side="left", padx=(0, px(6)))
+        self._model_select.bind("<<ComboboxSelected>>", self._on_model_select)
+        self._source_select.set("全部来源")
+        self._source_select.pack(side="left", padx=(0, px(8)))
+        self._source_select.bind("<<ComboboxSelected>>", self._on_source_select)
+        self._ctrl_seam = VerticalSeam(self._ctrl_row, c, height=16)
+        self._ctrl_seam.pack(side="left", padx=(0, px(8)))
+        self._sort_select.set(TOKEN_SORT_LABELS[self.sort_key])
+        self._sort_select.pack(side="left")
+        self._sort_select.bind("<<ComboboxSelected>>", self._on_sort_select)
 
         self._action_row = tk.Frame(self.doc, bg=c["surface"])
-        self._action_row.pack(fill="x", pady=(0, px(SECTION_GAP)))
-        self._reset_btn = ttk.Button(self._action_row, text="重置会话", style="CardSecondary.TButton", command=self._reset_session)
-        self._back_all_btn = ttk.Button(self._action_row, text="返回全部", style="CardSecondary.TButton", command=lambda: self.focus_model(None, toggle=False))
-        self._export_btn = ttk.Button(self._action_row, text="导出 CSV", style="CardSecondary.TButton", command=self._export_csv)
+        self._action_row.pack(fill="x", pady=(0, px(8)))
+        self._reset_btn = ttk.Button(self._action_row, text="重置会话", style="CompactDanger.TButton", command=self._reset_session)
+        self._back_all_btn = ttk.Button(self._action_row, text="返回全部", style="CompactGhost.TButton", command=lambda: self.focus_model(None, toggle=False))
+        self._export_btn = ttk.Button(self._action_row, text="导出 CSV", style="CompactSecondary.TButton", command=self._export_csv)
         self._export_btn.pack(side="right")
-        self._copy_btn = CopyPillButton(self._action_row, "复制摘要", "", style="CardSecondary.TButton")
-        self._copy_btn.pack(side="right", padx=(0, px(6)))
+        self._copy_btn = CopyPillButton(
+            self._action_row, "复制摘要", "", style="CompactSecondary.TButton",
+        )
+        self._copy_btn.pack(side="right", padx=(0, px(8)))
+        self._toolbar_seam = HairlineSeam(self.doc, c)
+        self._toolbar_seam.pack(fill="x", pady=(0, px(SECTION_GAP)))
 
         self._kpi_grid = tk.Frame(self.doc, bg=c["surface"])
         self._kpi_grid.pack(fill="x", pady=(0, px(SECTION_GAP)))
@@ -270,9 +277,13 @@ class TokenStatsView:
         )
         self._global_card.pack(fill="x", pady=(0, px(SECTION_GAP)))
         g_in = self._global_card.content
+        ttk.Label(g_in, text="模型占比", style="CardSubhead.TLabel").pack(anchor="w", pady=(0, px(4)))
         self._share_bar = ModelShareBar(g_in, c, ff, on_select_model=lambda mk: self.focus_model(mk, toggle=True), bg_key="card")
         self._share_bar.pack(fill="x", pady=(0, px(8)))
+        self._global_seam_1 = HairlineSeam(g_in, c)
+        self._global_seam_1.pack(fill="x", pady=(0, px(8)))
 
+        ttk.Label(g_in, text="Token 构成", style="CardSubhead.TLabel").pack(anchor="w", pady=(0, px(4)))
         self._dim_row = tk.Frame(g_in, bg=c["card"])
         self._dim_row.pack(fill="x", pady=(0, px(4)))
         for key, label in _DIM_LEGEND_ITEMS:
@@ -286,10 +297,12 @@ class TokenStatsView:
             self._legend_dots.append((dot, did, wkey, lbl))
 
         self._global_seg_bar = FourSegmentTokenBar(g_in, c, height=8, bg_key="card", font_family=ff)
-        self._global_seg_bar.pack(fill="x", pady=(0, px(10)))
+        self._global_seg_bar.pack(fill="x", pady=(0, px(8)))
+        self._global_seam_2 = HairlineSeam(g_in, c)
+        self._global_seam_2.pack(fill="x", pady=(0, px(8)))
         self._sp_hdr = tk.Frame(g_in, bg=c["card"])
         self._sp_hdr.pack(fill="x", pady=(0, px(4)))
-        self._sp_title = tk.Label(self._sp_hdr, text="活跃趋势", font=shared_font(g_in, ff, 9, "bold"), bg=c["card"], fg=c["text"], anchor="w")
+        self._sp_title = ttk.Label(self._sp_hdr, text="活跃趋势", style="CardSubhead.TLabel")
         self._sp_title.pack(side="left")
         self._spark_toggle = SegmentedPill(
             self._sp_hdr, c, ff, labels=("按维度", "按模型"), selected=0,
@@ -310,27 +323,29 @@ class TokenStatsView:
         self._empty_title_lbl.pack(anchor="w")
         self._empty_sub_lbl = tk.Label(e_in, text="", font=shared_font(e_in, ff, 9), bg=c["card"], fg=c["muted"], anchor="w", justify="left", wraplength=px(440))
         self._empty_sub_lbl.pack(anchor="w", pady=(px(4), px(8)))
-        self._empty_cta_btn = ttk.Button(e_in, text="前往设置 → 按量", style="Primary.TButton", command=lambda: self.app.open_settings("metered"))
+        self._empty_cta_btn = ttk.Button(e_in, text="前往设置 → 按量", style="CardPrimary.TButton", command=lambda: self.app.open_settings("metered"))
         self._relayout_kpis(px(560))
 
     def _build_kpi_cards(self) -> None:
         c, ff, px = self.app.colors, self.app.font_family, self.px
+        num_ff = getattr(self.app, "numeric_font", None) or installed_numeric_font(cached_font_families(self.doc))
+        title_fg = c.get("text_secondary", c["muted"])
         for idx in range(4):
             card = RoundedPanel(self._kpi_grid, radius=12, fill=c["card"], background=c["surface"], outline=c["border_subtle"], padding=(10, 8), fill_key="card", bg_key="surface", shadow=False)
             cin = card.content
-            title_lbl = tk.Label(cin, text="", font=shared_font(cin, ff, 8), bg=c["card"], fg=c["muted"], anchor="w")
+            title_lbl = tk.Label(cin, text="", font=shared_font(cin, ff, 8, "bold"), bg=c["card"], fg=title_fg, anchor="w")
             title_lbl.pack(anchor="w")
             mid = tk.Frame(cin, bg=c["card"])
             mid.pack(fill="x", pady=(px(2), px(2)))
             counter = ring = val_lbl = None
             if idx == 0:
-                counter = AnimatedTokenCounter(mid, c, ff, size=14, bg_key="card")
+                counter = AnimatedTokenCounter(mid, c, num_ff, size=15, bg_key="card")
                 counter.pack(side="left")
             else:
                 if idx == 3:
                     ring = CacheHitRingBadge(mid, c, ff, size=36, stroke=4, bg_key="card")
                     ring.pack(side="right")
-                val_lbl = tk.Label(mid, text="0%" if idx == 3 else "0", font=shared_font(cin, ff, 14 if idx == 3 else 13, "bold"), bg=c["card"], fg=c["text"], anchor="w")
+                val_lbl = tk.Label(mid, text="0%" if idx == 3 else "0", font=shared_font(cin, num_ff, 15, "bold"), bg=c["card"], fg=c["text"], anchor="w")
                 val_lbl.pack(side="left")
             sub_lbl = tk.Label(cin, text="", font=shared_font(cin, ff, 8), bg=c["card"], fg=c["muted"], anchor="w")
             sub_lbl.pack(anchor="w")
@@ -477,9 +492,12 @@ class TokenStatsView:
         finally:
             self._syncing_controls = False
 
-        for btn, show in ((self._reset_btn, snap.range_key == "session"), (self._back_all_btn, snap.model_filter is not None)):
+        for btn, show, pad_r in (
+            (self._reset_btn, snap.range_key == "session", px(8)),
+            (self._back_all_btn, snap.model_filter is not None, 0),
+        ):
             if show and not btn.winfo_manager():
-                btn.pack(side="left", padx=(0, px(6)))
+                btn.pack(side="left", padx=(0, pad_r))
             elif not show and btn.winfo_manager():
                 btn.pack_forget()
 
@@ -568,10 +586,12 @@ class TokenStatsView:
                 ScrollableBody.set_theme(self.body, colors)
             for w in (
                 self._range_bar, self._live_pill, self._model_select, self._source_select,
-                self._sort_select, self._global_card, self._share_bar, self._global_seg_bar,
+                self._ctrl_seam, self._sort_select, self._toolbar_seam, self._global_card,
+                self._share_bar, self._global_seam_1, self._global_seg_bar, self._global_seam_2,
                 self._spark_toggle, self._sparkline, self._empty_card,
             ):
                 w.set_theme(colors)
+        title_fg = colors.get("text_secondary", colors["muted"])
         for w_map in self._kpi_widgets:
             if recursive:
                 w_map["card"].set_theme(colors)
@@ -580,13 +600,12 @@ class TokenStatsView:
                 if w_map["ring"] is not None:
                     w_map["ring"].set_theme(colors)
             w_map["mid"].configure(bg=card_bg)
-            w_map["title"].configure(bg=card_bg, fg=colors["muted"])
+            w_map["title"].configure(bg=card_bg, fg=title_fg)
             w_map["sub"].configure(bg=card_bg, fg=colors["muted"])
             if w_map["val"] is not None:
                 w_map["val"].configure(bg=card_bg, fg=colors["text"])
         self._dim_row.configure(bg=card_bg)
         self._sp_hdr.configure(bg=card_bg)
-        self._sp_title.configure(bg=card_bg, fg=colors["text"])
         for dot, did, wkey, lbl in self._legend_dots:
             dot.configure(bg=card_bg)
             dot.itemconfigure(did, fill=colors.get(wkey, colors["accent"]))

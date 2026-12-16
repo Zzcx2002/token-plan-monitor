@@ -9,6 +9,7 @@ from contextlib import suppress
 from ctypes import wintypes as wt
 
 from .chrome_buttons import ChromeButton, ThemeIconButton
+from .tk_widgets import VerticalSeam
 from .win32_display import (
     MONITORINFO as _MONITORINFO,
 )
@@ -99,8 +100,9 @@ class WindowChrome:
         pad_bottom = round(4 * scale)
         self.header = tk.Frame(window, bg=colors["surface"], borderwidth=0)
         self.header.pack(side="top", fill="x")
-        self.title = tk.Label(self.header, text=title, bg=colors["surface"], fg=colors["text"],
-                              font=(font_family, 11, "bold"), borderwidth=0)
+        self.title = tk.Label(self.header, text=title, bg=colors["surface"],
+                              fg=colors.get("text_secondary", colors["muted"]),
+                              font=(font_family, 10, "bold"), borderwidth=0)
         self.title.pack(side="left", padx=(pad_x + round(4 * scale), 0), pady=(pad_top, pad_bottom))
         self.controls = tk.Frame(self.header, bg=colors["surface"], borderwidth=0)
         self.controls.pack(side="right", padx=(0, pad_x), pady=(pad_top, pad_bottom))
@@ -110,8 +112,12 @@ class WindowChrome:
             button = ChromeButton(self.controls, name, command, colors)
             button.pack(side="left", padx=round(2*scale))
             self.buttons[name] = button
+        self._actions_seam_pad = (round(6 * scale), round(6 * scale))
+        self._actions_seam_pady = (pad_top + round(5 * scale), pad_bottom + round(5 * scale))
+        self.actions_seam = VerticalSeam(self.header, colors, height=14)
         self.actions = tk.Frame(self.header, bg=colors["surface"], borderwidth=0)
-        self.actions.pack(side="right", padx=(0, round(8 * scale)), pady=(pad_top, pad_bottom))
+        self.actions.pack(side="right", padx=(0, round(2 * scale)), pady=(pad_top, pad_bottom))
+        self.actions.bind("<Configure>", lambda _e: self._sync_actions_seam(), add=True)
         for widget in (self.header, self.title, self.actions, self.controls):
             widget.bind("<ButtonPress-1>", self._drag)
             widget.bind("<Double-Button-1>", lambda e: self.toggle_maximize())
@@ -463,12 +469,27 @@ class WindowChrome:
         self.title.configure(text=title)
         self.window.title(title)
 
+    def _sync_actions_seam(self) -> None:
+        if not self.actions.winfo_exists():
+            return
+        has_actions = bool(self.actions.winfo_children())
+        if has_actions and not self.actions_seam.winfo_manager():
+            self.actions_seam.pack(
+                side="right",
+                after=self.controls,
+                padx=self._actions_seam_pad,
+                pady=self._actions_seam_pady,
+            )
+        elif not has_actions and self.actions_seam.winfo_manager():
+            self.actions_seam.pack_forget()
+
     def set_theme(self, colors: Mapping[str, str]) -> None:
         self.colors = colors
         self._update_bg_brush(colors["surface"])
         for widget in (self.header, self.title, self.actions, self.controls):
             widget.configure(background=colors["surface"])
-        self.title.configure(foreground=colors["text"])
+        self.title.configure(foreground=colors.get("text_secondary", colors["muted"]))
+        self.actions_seam.set_theme(colors)
         for button in self.buttons.values():
             button.set_theme(colors)
 

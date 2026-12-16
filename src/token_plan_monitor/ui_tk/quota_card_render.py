@@ -75,7 +75,7 @@ def draw_card_metered(
 
     if card.has_agent_strip:
         card._draw_agent_strip(width, height, inset, show_updated=True)
-    footer_y = height - 12 * s
+    footer_y = min(height - 12 * s, height - caption_font.metrics("linespace") / 2.0 - 2.0)
     card.create_text(inset, footer_y, text=vm.updated_text, font=caption_font, fill=c["muted"], anchor="w")
     if vm.live_rate_pill:
         card.create_text(
@@ -132,7 +132,9 @@ def draw_card_metered(
         val_color = c["text"] if col.tone == "neutral" else c.get(_tone_key, c["text"])
         title_y = slot_top + pad_t + lbl_h / 2.0
         shown_title = card._fit_title(col.title, inner_w, lbl_font)
-        card.create_text(inner_x, title_y, text=shown_title, font=lbl_font, fill=c["muted"], anchor="w")
+        card.create_text(
+            inner_x, title_y, text=shown_title, font=lbl_font, fill=c.get("text_secondary", c["muted"]), anchor="w",
+        )
         shown_val = card._fit_title(col.value, inner_w, val_font)
         col_sub = col.subtitle if show_sub else ""
         if col.progress_ratio is not None:

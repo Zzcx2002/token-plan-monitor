@@ -29,6 +29,7 @@ from ..agent.hook_install import (
 from ..core.claude_code import ClaudeConfigError
 from ..core.models import CacheError, QueryError
 from .metered_views import CopyPillButton
+from .tk_widgets import HairlineSeam, RoundedPanel, StatusPill, VerticalSeam
 
 
 def build_agents_page(dialog: Any) -> None:
@@ -47,7 +48,11 @@ def build_agents_page(dialog: Any) -> None:
         ("待机时也保持显示悬浮胶囊", dialog._agent_island_idle_var),
     ), start=1):
         ttk.Checkbutton(carriers, text=text, variable=var, style="Card.TCheckbutton").grid(
-            row=row_idx, column=0, sticky="w", pady=(app.px(2), app.px(2))
+            row=row_idx,
+            column=0,
+            sticky="w",
+            padx=0 if row_idx == 1 else (app.px(16), 0),
+            pady=(app.px(2), app.px(2)),
         )
 
     notif = dialog._panel("agents", "任务状态通知")
@@ -68,9 +73,12 @@ def build_agents_page(dialog: Any) -> None:
         notif, text="Agent 等待权限确认/审批时提醒",
         variable=dialog._agent_notify_approval_var, style="Card.TCheckbutton",
     ).grid(row=3, column=0, sticky="w", pady=(app.px(2), app.px(2)))
+    HairlineSeam(notif, app.colors).grid(row=4, column=0, sticky="ew", pady=(app.px(8), app.px(4)))
     dialog._entry(
-        notif, "agent_cooldown", "同类通知冷却时间（秒，5–600）",
-        str(prefs.notify_cooldown_seconds), 4,
+        notif, "agent_cooldown", "同类通知冷却时间",
+        str(prefs.notify_cooldown_seconds), 5,
+        style="Mono.TEntry",
+        hint="秒，5–600",
     )
 
     monitored = dialog._panel("agents", "监控的 Agent")
@@ -85,48 +93,91 @@ def build_agents_page(dialog: Any) -> None:
         ttk.Checkbutton(
             grid_frame, text=entry.label, variable=var, style="Card.TCheckbutton"
         ).grid(row=idx // 2, column=idx % 2, sticky="w", padx=(0, app.px(16)), pady=app.px(2))
+    HairlineSeam(monitored, app.colors).grid(row=2, column=0, sticky="ew", pady=(app.px(8), app.px(4)))
     dialog._entry(
-        monitored, "agent_custom", "自定义进程关键字（逗号分隔，例如 aider, goose）",
-        format_custom_patterns(prefs.custom_agents), 2,
+        monitored, "agent_custom", "自定义进程关键字",
+        format_custom_patterns(prefs.custom_agents), 3,
+        style="Mono.TEntry",
+        hint="逗号分隔，例如 aider, goose",
     )
 
-    hooks = dialog._panel("agents", "Hook 精确状态接入（可选）")
-    dialog._agent_hook_status = ttk.Label(
-        hooks, text="", style="CardMuted.TLabel", wraplength=app.px(440), justify="left"
+    hooks = dialog._panel(
+        "agents",
+        "Hook 精确状态接入",
+        subtitle="可选；未安装时通过进程活跃度与本地日志识别",
     )
-    dialog._agent_hook_status.grid(row=1, column=0, sticky="w", pady=(app.px(2), app.px(6)))
+    well_bg = app.colors.get("well_inset", app.colors["surface"])
+    well_border = app.colors.get("border_subtle", app.colors["border"])
+
+    claude_well = RoundedPanel(
+        hooks, radius=10, fill=well_bg, outline=well_border, outline_key="border_subtle",
+        background=app.colors["card"], fill_key="well_inset", bg_key="card",
+        shadow=False, padding=(12, 10),
+    )
+    claude_well.grid(row=1, column=0, sticky="ew", pady=(0, app.px(8)))
+    cw = claude_well.content
+    cw_hdr = ttk.Frame(cw, style="Well.TFrame")
+    cw_hdr.pack(fill="x")
+    ttk.Label(
+        cw_hdr, text="Claude Code", style="Well.TLabel", font=(app.font_family, 10, "bold"),
+    ).pack(side="left")
+    dialog._agent_hook_pill = StatusPill(cw_hdr, app.colors, app.font_family, bg_key="well_inset")
+    dialog._agent_hook_pill.pack(side="right")
+    dialog._agent_hook_status = ttk.Label(
+        cw, text="", style="WellMono.TLabel", wraplength=app.px(400), justify="left",
+    )
+    dialog._agent_hook_status.pack(anchor="w", pady=(app.px(6), 0))
+
     btn_row = ttk.Frame(hooks, style="Card.TFrame")
     btn_row.grid(row=2, column=0, sticky="ew")
     dialog._agent_install_hook_btn = ttk.Button(
         btn_row, text="", style="CardSecondary.TButton", command=lambda: install_claude_hook(dialog)
     )
-    dialog._agent_install_hook_btn.pack(side="left")
+    dialog._agent_install_hook_btn.pack(side="left", padx=(0, app.px(8)))
     dialog._agent_remove_hook_btn = ttk.Button(
-        btn_row, text="移除 Hook", style="CardSecondary.TButton", command=lambda: remove_claude_hook(dialog)
+        btn_row, text="移除 Hook", style="CardDanger.TButton", command=lambda: remove_claude_hook(dialog)
     )
-    dialog._agent_remove_hook_btn.pack(side="left", padx=(app.px(6), 0))
+    dialog._agent_remove_hook_btn.pack(side="left")
+    VerticalSeam(btn_row, app.colors).pack(side="left", padx=app.px(8))
     CopyPillButton(
         btn_row,
         "复制 Codex / 通用命令",
         _agent_hook_snippet(app),
-        style="CardSecondary.TButton",
+        style="CompactCardSecondary.TButton",
         on_copied=lambda: dialog.show_form_message("已复制 Codex / 通用 Hook 命令到剪贴板", "ok"),
-    ).pack(side="left", padx=(app.px(6), 0))
+    ).pack(side="left")
 
-    dialog.agy_hook_status = ttk.Label(
-        hooks, text="", style="CardMuted.TLabel", wraplength=app.px(440), justify="left"
+    HairlineSeam(hooks, app.colors).grid(row=3, column=0, sticky="ew", pady=(app.px(10), app.px(10)))
+
+    agy_well = RoundedPanel(
+        hooks, radius=10, fill=well_bg, outline=well_border, outline_key="border_subtle",
+        background=app.colors["card"], fill_key="well_inset", bg_key="card",
+        shadow=False, padding=(12, 10),
     )
-    dialog.agy_hook_status.grid(row=3, column=0, sticky="w", pady=(app.px(10), app.px(6)))
+    agy_well.grid(row=4, column=0, sticky="ew", pady=(0, app.px(8)))
+    aw = agy_well.content
+    aw_hdr = ttk.Frame(aw, style="Well.TFrame")
+    aw_hdr.pack(fill="x")
+    ttk.Label(
+        aw_hdr, text="Antigravity", style="Well.TLabel", font=(app.font_family, 10, "bold"),
+    ).pack(side="left")
+    dialog.agy_hook_pill = StatusPill(aw_hdr, app.colors, app.font_family, bg_key="well_inset")
+    dialog.agy_hook_pill.pack(side="right")
+    dialog.agy_hook_status = ttk.Label(
+        aw, text="", style="WellMono.TLabel", wraplength=app.px(400), justify="left",
+    )
+    dialog.agy_hook_status.pack(anchor="w", pady=(app.px(6), 0))
+
     agy_row = ttk.Frame(hooks, style="Card.TFrame")
-    agy_row.grid(row=4, column=0, sticky="ew")
+    agy_row.grid(row=5, column=0, sticky="ew")
     dialog.agy_install_hook_btn = ttk.Button(
         agy_row, text="", style="CardSecondary.TButton", command=lambda: install_antigravity_hook(dialog)
     )
-    dialog.agy_install_hook_btn.pack(side="left")
+    dialog.agy_install_hook_btn.pack(side="left", padx=(0, app.px(8)))
     dialog.agy_remove_hook_btn = ttk.Button(
-        agy_row, text="移除 Antigravity Hook", style="CardSecondary.TButton", command=lambda: remove_antigravity_hook(dialog)
+        agy_row, text="移除 Antigravity Hook", style="CardDanger.TButton", command=lambda: remove_antigravity_hook(dialog)
     )
-    dialog.agy_remove_hook_btn.pack(side="left", padx=(app.px(6), 0))
+    dialog.agy_remove_hook_btn.pack(side="left")
     refresh_agent_hook_status(dialog)
 
 
@@ -172,32 +223,34 @@ def refresh_agent_hook_status(dialog: Any) -> None:
     settings_path, _ = dialog.app.resolve_claude_paths()
     installed = inspect_claude_hooks(settings_path)
     sub_ready = installed and claude_hooks_support_subagents(settings_path)
-    if getattr(dialog, "_agent_hook_status", None) is not None:
+    if getattr(dialog, "_agent_hook_pill", None) is not None:
         if sub_ready:
-            status_txt = f"Claude Code Hook：已安装（含 Subagent 追踪）（{settings_path}）"
+            dialog._agent_hook_pill.set_status("已安装 · 含 Subagent", "ok")
         elif installed:
-            status_txt = f"Claude Code Hook：已安装旧版（点击「升级 Hook」可追踪 Subagent）（{settings_path}）"
+            dialog._agent_hook_pill.set_status("旧版（可升级）", "warning")
         else:
-            status_txt = f"Claude Code Hook：未安装（当前通过进程活跃度识别）（{settings_path}）"
-        dialog._agent_hook_status.configure(text=status_txt)
+            dialog._agent_hook_pill.set_status("未安装", "muted")
+    if getattr(dialog, "_agent_hook_status", None) is not None:
+        dialog._agent_hook_status.configure(text=str(settings_path))
     if getattr(dialog, "_agent_install_hook_btn", None) is not None:
         btn_txt = "重装 Hook" if sub_ready else ("升级 Hook" if installed else "安装 Claude Code Hook")
-        dialog._agent_install_hook_btn.configure(text=btn_txt)
+        dialog._agent_install_hook_btn.configure(
+            text=btn_txt,
+            style="CardPrimary.TButton" if not installed else "CardSecondary.TButton",
+        )
     if getattr(dialog, "_agent_remove_hook_btn", None) is not None:
         dialog._agent_remove_hook_btn.configure(state="normal" if installed else "disabled")
 
     agy_path = antigravity_hooks_path()
     agy_installed = inspect_antigravity_hooks(agy_path)
+    if getattr(dialog, "agy_hook_pill", None) is not None:
+        dialog.agy_hook_pill.set_status("已安装" if agy_installed else "未安装", "ok" if agy_installed else "muted")
     if getattr(dialog, "agy_hook_status", None) is not None:
-        agy_txt = (
-            f"Antigravity Hook：已安装（{agy_path}）"
-            if agy_installed
-            else f"Antigravity Hook：未安装（当前通过进程与本地日志识别）（{agy_path}）"
-        )
-        dialog.agy_hook_status.configure(text=agy_txt)
+        dialog.agy_hook_status.configure(text=str(agy_path))
     if getattr(dialog, "agy_install_hook_btn", None) is not None:
         dialog.agy_install_hook_btn.configure(
-            text="重装 Antigravity Hook" if agy_installed else "安装 Antigravity Hook"
+            text="重装 Antigravity Hook" if agy_installed else "安装 Antigravity Hook",
+            style="CardPrimary.TButton" if not agy_installed else "CardSecondary.TButton",
         )
     if getattr(dialog, "agy_remove_hook_btn", None) is not None:
         dialog.agy_remove_hook_btn.configure(state="normal" if agy_installed else "disabled")

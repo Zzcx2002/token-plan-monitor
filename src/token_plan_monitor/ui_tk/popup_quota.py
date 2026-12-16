@@ -33,7 +33,7 @@ def create_quota_cards(app: Any, parent: ttk.Frame) -> None:
         fill=app.colors["card"],
         outline=None,
         background=app.colors["surface"],
-        padding=(10, 2),
+        padding=(12, 10),
     )
     app.quota_panel.pack(fill="x")
     app.ring_grid_frame = ttk.Frame(app.quota_panel.content, style="Card.TFrame")
@@ -45,7 +45,7 @@ def create_quota_cards(app: Any, parent: ttk.Frame) -> None:
         app.row_seams[kind] = HairlineSeam(app.quota_panel.content, app.colors)
         frame = ttk.Frame(app.quota_panel.content, style="Card.TFrame", padding=(app.px(8), app.px(3)))
         frame.columnconfigure(0, weight=1)
-        period = ttk.Label(frame, text=WINDOW_LABELS[kind], style="Section.TLabel")
+        period = ttk.Label(frame, text=WINDOW_LABELS[kind], style="CardSubhead.TLabel")
         period.grid(row=0, column=0, sticky="w", padx=(0, app.px(12)))
         remaining = ttk.Label(frame, text="", style="Remaining.TLabel")
         remaining.grid(row=0, column=1, sticky="e")
@@ -64,17 +64,19 @@ def create_quota_cards(app: Any, parent: ttk.Frame) -> None:
             app.ring_grid_frame,
             radius=12,
             fill=app.colors["hud_slot"],
+            outline=app.colors["border_subtle"],
             background=app.colors["card"],
             padding=(8, 10),
             fill_key="hud_slot",
             bg_key="card",
             shadow=False,
+            outline_key="border_subtle",
         )
         ring_period = tk.Label(
             ring_tile.content,
             text=WINDOW_LABELS[kind],
             bg=app.colors["hud_slot"],
-            fg=app.colors["muted"],
+            fg=app.colors["text"],
             font=(app.font_family, 10, "bold"),
             borderwidth=0,
         )
@@ -133,12 +135,21 @@ def render_quota_window(
     prefix = "RingDetail." if use_rings else ""
     style = {"warning": "WarningRemaining.TLabel", "error": "ErrorRemaining.TLabel"}
     widgets["remaining"].configure(text=row.value, style=prefix + style.get(row.tone, "Remaining.TLabel"))
-    summary_style = {"warning": "CardWarning.TLabel", "error": "CardError.TLabel"}
-    default_summary = "CardMuted.TLabel" if use_rings else "CardCaption.TLabel"
-    tone_style = summary_style.get(row.tone, "CardWarning.TLabel" if row.forecast else default_summary)
+    if use_rings:
+        summary_style = {"warning": "RingDetail.CardWarning.TLabel", "error": "RingDetail.CardError.TLabel"}
+        tone_style = summary_style.get(
+            row.tone,
+            "RingDetail.CardWarning.TLabel" if row.forecast else "RingDetail.CardMuted.TLabel",
+        )
+    else:
+        summary_style = {"warning": "CardCaptionWarning.TLabel", "error": "CardCaptionError.TLabel"}
+        tone_style = summary_style.get(
+            row.tone,
+            "CardCaptionWarning.TLabel" if row.forecast else "CardCaption.TLabel",
+        )
     caption = detail_caption(row, unit)
     overview = "\n".join(filter(None, (caption, row.forecast))) if use_rings else " · ".join(filter(None, (caption, row.forecast)))
-    widgets["summary"].configure(text=overview, style=prefix + tone_style)
+    widgets["summary"].configure(text=overview, style=tone_style)
     if not use_rings:
         if overview:
             widgets["summary"].grid()
@@ -154,11 +165,25 @@ def render_quota_window(
     if use_rings:
         slot_key = "hud_slot_active" if is_lowest else "hud_slot"
         slot_bg = app.colors.get(slot_key, app.colors["card"])
+        target_outline = (
+            mix_color(app.colors["border"], app.colors["accent"], 0.45)
+            if is_lowest
+            else app.colors["border_subtle"]
+        )
         tile = widgets["ring_tile"]
         if tile._fill_key != slot_key or tile.fill != slot_bg:
             tile._fill_key = slot_key
+            tile._outline_key = "border_subtle"
             tile.set_theme(app.colors)
-        widgets["ring_period"].configure(text=label_text, bg=slot_bg, fg=app.colors["muted"])
+        if tile.outline != target_outline:
+            tile.outline = target_outline
+            tile._image_size = (0, 0)
+            if tile.winfo_viewable() and min(tile.winfo_width(), tile.winfo_height()) > 1:
+                tile._redraw()
+            else:
+                tile._background.configure(image="")
+                tile._image = None
+        widgets["ring_period"].configure(text=label_text, bg=slot_bg, fg=app.colors["text"])
         val_color = app.colors["text"] if row.tone == "neutral" else app.colors[row.tone]
         unit_color = mix_color(val_color, app.colors["muted"], 0.35)
         ring_w: QuotaRing = widgets["ring"]

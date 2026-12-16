@@ -33,6 +33,7 @@ from .settings_account_state import (
 from .settings_account_state import _selected_plan_scope as _selected_plan_scope
 from .settings_account_state import update_account_query as update_account_query
 from .tk_select import FluentSelect
+from .tk_widgets import HairlineSeam, RoundedPanel, VerticalSeam
 from .win32_effects import flush_view_layout, freeze_widget_redraw
 
 _SCOPE_PROVIDERS = ("volcengine", "bailian")
@@ -62,20 +63,38 @@ def _schedule_select_account(dialog: Any, chosen_id: str) -> None:
 def _add_help_toggle(
     card: tk.Misc, app: Any, note: str, help_text: str, open_text: str, close_text: str,
 ) -> None:
-    ttk.Label(card, text=note, style="CardMuted.TLabel", wraplength=app.px(440), justify="left").grid(
+    ttk.Label(card, text=note, style="CardCaption.TLabel", wraplength=app.px(440), justify="left").grid(
         row=1, column=0, sticky="w",
     )
-    guidance = ttk.Label(card, text=help_text, style="CardMuted.TLabel", wraplength=app.px(440), justify="left")
+    callout = RoundedPanel(
+        card,
+        radius=10,
+        fill=app.colors.get("well_inset", app.colors["surface"]),
+        outline=app.colors.get("border_subtle", app.colors["border"]),
+        outline_key="border_subtle",
+        background=app.colors["card"],
+        fill_key="well_inset",
+        bg_key="card",
+        shadow=False,
+        padding=(10, 8),
+    )
+    ttk.Label(
+        callout.content,
+        text=help_text,
+        style="WellMuted.TLabel",
+        wraplength=app.px(420),
+        justify="left",
+    ).pack(anchor="w", fill="x")
 
     def toggle() -> None:
-        if guidance.winfo_manager():
-            guidance.grid_remove()
+        if callout.winfo_manager():
+            callout.grid_remove()
             btn.configure(text=open_text)
         else:
-            guidance.grid(row=3, column=0, sticky="w", pady=(app.px(4), 0))
+            callout.grid(row=3, column=0, sticky="ew", pady=(app.px(6), 0))
             btn.configure(text=close_text)
 
-    btn = ttk.Button(card, text=open_text, style="CardSecondary.TButton", command=toggle)
+    btn = ttk.Button(card, text=open_text, style="CompactCardGhost.TButton", command=toggle)
     btn.grid(row=2, column=0, sticky="w", pady=(app.px(6), 0))
 
 
@@ -175,24 +194,27 @@ def _build_account_page_inner(
         dialog._plan_account_ids = []
 
     btn_bar = ttk.Frame(panel, style="Card.TFrame")
-    btn_bar.grid(row=row, column=0, sticky="w", pady=(app.px(8), app.px(6)))
+    btn_bar.grid(row=row, column=0, sticky="w", pady=(app.px(8), app.px(2)))
     dialog.add_account_button = ttk.Button(
         btn_bar, text="新增账号", style="CardSecondary.TButton", command=lambda: _start_new_account(dialog),
     )
-    dialog.add_account_button.pack(side="left", padx=(0, app.px(6)))
+    dialog.add_account_button.pack(side="left", padx=(0, app.px(8)))
     dialog.test_account_button = ttk.Button(
         btn_bar, text="测试连接", style="CardSecondary.TButton", command=lambda: test_account_connection(dialog, app),
     )
-    dialog.test_account_button.pack(side="left", padx=(0, app.px(6)))
+    dialog.test_account_button.pack(side="left")
+    VerticalSeam(btn_bar, app.colors).pack(side="left", padx=app.px(8))
     can_delete = (not creating_new) and current is not None
     dialog.delete_account_button = ttk.Button(
-        btn_bar, text="删除账号", style="CardSecondary.TButton",
+        btn_bar, text="删除账号", style="CardDanger.TButton",
         state="normal" if can_delete else "disabled", command=lambda: delete_selected_account(dialog, app),
     )
     dialog.delete_account_button.pack(side="left")
     row += 1
+    HairlineSeam(panel, app.colors).grid(row=row, column=0, sticky="ew", pady=(app.px(8), app.px(8)))
+    row += 1
 
-    ttk.Label(panel, text="监控服务商", style="Card.TLabel").grid(row=row, column=0, sticky="w", pady=(app.px(4), app.px(4)))
+    ttk.Label(panel, text="监控服务商", style="Card.TLabel").grid(row=row, column=0, sticky="w", pady=(app.px(2), app.px(4)))
     prov_wrap = ttk.Frame(panel, style="Card.TFrame")
     prov_wrap.columnconfigure(0, weight=1)
     prov_wrap.grid(row=row + 1, column=0, sticky="ew")
@@ -200,8 +222,8 @@ def _build_account_page_inner(
     row += 2
 
     label_val = label_override if label_override is not None else ("" if creating_new else (current.label if current else ""))
-    dialog._entry(panel, "account_label", "账号别名（可选）", label_val, row)
-    row += 3
+    dialog._entry(panel, "account_label", "账号别名", label_val, row, hint="可选，用于区分多个同服务商账号")
+    row += 4
 
     enabled_val = enabled_override if enabled_override is not None else (True if creating_new else (current.enabled if current else True))
     dialog.account_enabled_var = tk.BooleanVar(dialog.window, enabled_val)
@@ -263,10 +285,11 @@ def _build_account_page_inner(
             secret = ""
         hint = "留空沿用已保存 Key" if dialog.existing else "必填"
         dialog._entry(
-            credentials, "secret_key", f"{spec.secret_key_label}（{hint}）", secret, 4, secret=True, style="Mono.TEntry",
+            credentials, "secret_key", spec.secret_key_label, secret, 4,
+            secret=True, style="Mono.TEntry", hint=hint,
         )
-        region_label = "地域（Region：cn / sgp / ams）" if resolved_provider == "xiaomi_mimo" else "地域（Region）"
-        dialog._entry(credentials, "region", region_label, region, 7, style="Mono.TEntry")
+        region_hint = "Region：cn / sgp / ams" if resolved_provider == "xiaomi_mimo" else "Region"
+        dialog._entry(credentials, "region", "地域", region, 8, style="Mono.TEntry", hint=region_hint)
         return
     if not creating_new:
         ak, secret, region = dialog.account_drafts.get(resolved_provider, (ak, "", region))
@@ -274,8 +297,11 @@ def _build_account_page_inner(
         secret = ""
     dialog._entry(credentials, "access_key", spec.access_key_label, ak, 4, style="Mono.TEntry")
     hint = "沿用原 AK 时可留空" if dialog.existing else "必填"
-    dialog._entry(credentials, "secret_key", f"{spec.secret_key_label}（{hint}）", secret, 7, secret=True, style="Mono.TEntry")
-    dialog._entry(credentials, "region", "地域（Region）", region, 10, style="Mono.TEntry")
+    dialog._entry(
+        credentials, "secret_key", spec.secret_key_label, secret, 7,
+        secret=True, style="Mono.TEntry", hint=hint,
+    )
+    dialog._entry(credentials, "region", "地域", region, 11, style="Mono.TEntry", hint="Region")
 
 
 def _start_new_account(dialog: Any) -> None:

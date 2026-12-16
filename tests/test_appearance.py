@@ -110,3 +110,20 @@ def test_surface_and_status_pill_wcag_aa_contrast(theme):
         bg = theme.colors[f"status_{role}_tint"]
         first, second = sorted([luminance(fg), luminance(bg)])
         assert (second + 0.05) / (first + 0.05) >= 4.5, (theme.name, role)
+
+
+@pytest.mark.parametrize("theme", [LIGHT, DARK])
+def test_ui_overhaul_tokens_wcag_aa_and_segmented_elevation(theme):
+    c = theme.colors
+    for bg in ("surface", "card", "well_inset", "hud_slot", "hud_slot_active", "island_surface"):
+        first, second = sorted([luminance(c["text_secondary"]), luminance(c[bg])])
+        assert (second + 0.05) / (first + 0.05) >= 4.5, (theme.name, "text_secondary", bg)
+    for pair in (
+        (c["danger_text"], c["danger_bg"]),
+        (c["text"], c["sec_btn_bg"]),
+        (c["text"], c["card_sec_btn_bg"]),
+    ):
+        first, second = sorted([luminance(pair[0]), luminance(pair[1])])
+        assert (second + 0.05) / (first + 0.05) >= 4.5, (theme.name, pair)
+    # Segmented thumb must always be brighter than track so active tab reads elevated in both Light and Dark.
+    assert luminance(c["seg_thumb"]) > luminance(c["seg_track"]), theme.name

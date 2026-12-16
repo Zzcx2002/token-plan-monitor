@@ -149,6 +149,7 @@ class FloatingMenu:
         self._rows: dict[int, _RowVisual] = {}
         self._nav_order: list[str | int] = []
         self._hover_id: str | int | None = None
+        self._keyboard_nav: bool = False
 
     @property
     def window(self) -> tk.Toplevel | None:
@@ -261,7 +262,7 @@ class FloatingMenu:
         row_h, sep_h, show_upd = round(32 * s), round(9 * s), True
 
         def _total(rh: int, sh: int, upd: bool, rows: int, seps: int) -> int:
-            hdr_h = (self._header_height(include_updated=upd) + (round(4 * s) if visible_items else 0)) if self._header else 0
+            hdr_h = (self._header_height(include_updated=upd) + (round(7 * s) if visible_items else 0)) if self._header else 0
             return pad_y * 2 + hdr_h + rows * rh + seps * sh
 
         total_h = _total(row_h, sep_h, show_upd, n_rows, n_seps)
@@ -327,7 +328,7 @@ class FloatingMenu:
         render_menu_canvas(self, width, height, radius, has_icons)
 
     def _bind_events(self, win: tk.Toplevel, canvas: tk.Canvas) -> None:
-        canvas.bind("<Motion>", lambda e: self._set_hover(self._hit_test(e.x, e.y)))
+        canvas.bind("<Motion>", lambda e: self._set_hover(self._hit_test(e.x, e.y), keyboard=False))
         canvas.bind("<Leave>", lambda _e: self._on_leave())
         canvas.bind("<ButtonPress-1>", self._on_press)
         canvas.bind("<B1-Motion>", self._on_press_motion)
@@ -401,8 +402,16 @@ class FloatingMenu:
     def _apply_hover_tint(self, t: float, *, pressed: bool = False) -> None:
         apply_hover_tint(self, t, pressed=pressed)
 
-    def _set_hover(self, target_id: str | int | None) -> None:
+    def _set_hover(self, target_id: str | int | None, *, keyboard: bool = False) -> None:
+        kb_changed = self._keyboard_nav != keyboard
+        self._keyboard_nav = keyboard
         if target_id == self._hover_id:
+            if kb_changed and target_id is not None:
+                self._hover_last_key = None
+                self._apply_hover_tint(
+                    self._hover_t,
+                    pressed=(self._pressed_id is not None and self._pressed_id == target_id),
+                )
             return
         canvas = self._canvas
         if canvas is None or self._closed:
@@ -447,7 +456,8 @@ class FloatingMenu:
         if self._nav_order:
             self._set_hover(
                 self._nav_order[(self._nav_order.index(self._hover_id) + delta) % len(self._nav_order)]
-                if self._hover_id in self._nav_order else self._nav_order[0 if delta > 0 else -1]
+                if self._hover_id in self._nav_order else self._nav_order[0 if delta > 0 else -1],
+                keyboard=True,
             )
         return "break"
 

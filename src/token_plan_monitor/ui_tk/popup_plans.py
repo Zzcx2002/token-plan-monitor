@@ -275,7 +275,7 @@ def render_plan_switcher(
                 bar.pack(fill="x", expand=True)
                 app.plan_switcher_bar = bar
             else:
-                all_style = "Primary.TButton" if overview_mode == "all" else "Secondary.TButton"
+                all_style = "ToggleActive.TButton" if overview_mode == "all" else "ToggleSecondary.TButton"
                 all_btn = ttk.Button(
                     frame,
                     text=f"全部 ({len(items)})",
@@ -309,7 +309,7 @@ def render_plan_switcher(
     elif not use_bar and getattr(app, "plan_switcher_combo", None) is not None:
         all_btn = getattr(app, "plan_switcher_all_btn", None)
         if all_btn is not None:
-            all_style = "Primary.TButton" if overview_mode == "all" else "Secondary.TButton"
+            all_style = "ToggleActive.TButton" if overview_mode == "all" else "ToggleSecondary.TButton"
             if str(all_btn.cget("style")) != all_style:
                 all_btn.configure(style=all_style)
         ids = [it.target_id for it in items]
@@ -319,9 +319,9 @@ def render_plan_switcher(
     if not frame.winfo_manager():
         children = app.content_frame.pack_slaves() if getattr(app, "content_frame", None) is not None else []
         if children:
-            frame.pack(before=children[0], fill="x", pady=(0, app.px(8)))
+            frame.pack(before=children[0], fill="x", padx=app.px(7), pady=(0, app.px(6)))
         else:
-            frame.pack(fill="x", pady=(0, app.px(8)))
+            frame.pack(fill="x", padx=app.px(7), pady=(0, app.px(6)))
     return True
 
 

@@ -96,8 +96,10 @@ def row_colors(colors: Mapping[str, str], item: MenuAction) -> tuple[str, str, s
         dim = mix_color(colors["muted"], colors["card_bottom"], 0.35)
         return dim, dim, dim, dim, None
     if item.danger:
-        err_fg = colors.get("status_error_text", colors["error"])
-        return colors["text"], err_fg, colors["muted"], err_fg, colors.get("status_error_tint", colors["hover"])
+        danger_fg = colors.get("danger_text", colors.get("status_error_text", colors["error"]))
+        rest_fg = mix_color(colors["text"], danger_fg, 0.5)
+        hover_fill = colors.get("danger_bg", colors.get("status_error_tint", colors["hover"]))
+        return rest_fg, danger_fg, danger_fg, danger_fg, hover_fill
     return (
         colors["text"],
         colors["text"],
@@ -127,9 +129,18 @@ def render_menu_canvas(menu: Any, width: int, height: int, radius: int, has_icon
     )
     items = getattr(menu, "_visible_items", menu._items)
     pad_x, y = round(6 * s), round(6 * s)
+    sep_inset = round(12 * s)
     if menu._header is not None:
-        y = draw_menu_header(menu, canvas, pad_x, y, width - pad_x) + (round(4 * s) if items else 0)
-    row_h, sep_h, sep_inset = menu._row_h, menu._sep_h, round(12 * s)
+        y = draw_menu_header(menu, canvas, pad_x, y, width - pad_x)
+        if items:
+            hdr_sep_col = c.get("seam", mix_color(c["border"], c["card_bottom"], 0.25))
+            y += round(3 * s)
+            canvas.create_line(
+                sep_inset, y, width - sep_inset, y,
+                fill=hdr_sep_col, width=1, tags=("fg_layer",),
+            )
+            y += round(4 * s)
+    row_h, sep_h = menu._row_h, menu._sep_h
     sep_col = mix_color(c["border"], c["card_bottom"], 0.25)
     for idx, entry in enumerate(items):
         if isinstance(entry, MenuSeparator):
@@ -149,7 +160,7 @@ def draw_menu_header(menu: Any, canvas: tk.Canvas, x1: int, y1: int, x2: int) ->
     assert hdr is not None
     s, c = menu._scale, menu.colors
     box_w, box_h, rad = max(1, x2 - x1), menu._header_height(include_updated=menu._show_header_updated), round(8 * s)
-    y2, outline = y1 + box_h, c["border"]
+    y2, outline = y1 + box_h, c.get("border_subtle", c["border"])
     slot_fill = mix_color(c.get("hud_slot", c["card"]), c.get("well_inset", c["surface"]), 0.45)
     hover_fill = c.get("hud_slot_active", c["hover"])
     menu._header_slot_fill, menu._header_hover_fill = slot_fill, hover_fill
@@ -167,12 +178,16 @@ def draw_menu_header(menu: Any, canvas: tk.Canvas, x1: int, y1: int, x2: int) ->
     if hdr.status:
         tint, dot_c, fg_c = status_palette(c, hdr.status_tone)
         max_bw, (raw_w, bh), dot_d = (
-            max(round(44 * s), round((ix2 - ix1) * 0.46)),
+            max(round(56 * s), round((ix2 - ix1) * 0.48)),
             menu._badge_size(hdr.status),
             max(6, round(6 * s)),
         )
-        st_text = fit_text(hdr.status, menu._badge_font, max(8.0, min(max_bw, raw_w) - (dot_d + round(19 * s))))
-        bw = min(max_bw, menu._badge_size(st_text)[0])
+        if raw_w <= max_bw:
+            st_text = hdr.status
+            bw = raw_w
+        else:
+            st_text = fit_text(hdr.status, menu._badge_font, max(8.0, max_bw - round(25 * s)))
+            bw = min(max_bw, menu._badge_size(st_text)[0])
         bx1 = ix2 - bw
         menu._put_img(canvas, round(bx1), round(top_cy - bh / 2.0), pill_photo(bw, bh, fill=tint, master=canvas))
         menu._put_img(canvas, round(bx1 + 7 * s), round(top_cy - dot_d / 2.0), to_photo(dot_image(dot_d, dot_c), master=canvas))
@@ -185,7 +200,8 @@ def draw_menu_header(menu: Any, canvas: tk.Canvas, x1: int, y1: int, x2: int) ->
     if hdr.metered_line:
         menu._put_txt(
             canvas, ix1, hy + round(12 * s),
-            fit_text(hdr.metered_line, menu._meta_font, max(12.0, ix2 - ix1)), menu._meta_font, c["muted"],
+            fit_text(hdr.metered_line, menu._meta_font, max(12.0, ix2 - ix1)),
+            menu._meta_font, c.get("text_secondary", c["muted"]),
         )
         hy += round(20 * s)
     if hdr.agent_line:
@@ -308,7 +324,8 @@ def apply_hover_tint(menu: Any, t: float, *, pressed: bool = False) -> None:
     if canvas is None or menu._closed or menu._hover_id is None:
         return
     q = round(max(0.0, min(1.0, float(t))) * 6.0) / 6.0
-    key: tuple[Any, ...] = (menu._hover_id, q, bool(pressed))
+    kb = bool(getattr(menu, "_keyboard_nav", False))
+    key: tuple[Any, ...] = (menu._hover_id, q, bool(pressed), kb)
     if key == menu._hover_last_key:
         return
     menu._hover_last_key = key
@@ -316,16 +333,21 @@ def apply_hover_tint(menu: Any, t: float, *, pressed: bool = False) -> None:
         if menu._hover_id == "__header__" and menu._header_bg_item is not None:
             if menu._hover_item is not None:
                 canvas.itemconfigure(menu._hover_item, state="hidden")
-            if q <= 0.01 and not pressed and menu._header_bg_normal is not None:
+            if not kb and q <= 0.01 and not pressed and menu._header_bg_normal is not None:
                 photo = menu._header_bg_normal
-            elif q >= 0.99 and not pressed and menu._header_bg_hover is not None:
+            elif not kb and q >= 0.99 and not pressed and menu._header_bg_hover is not None:
                 photo = menu._header_bg_hover
             else:
                 box_w, box_h, rad = menu._header_box_spec
                 fill = mix_color(menu._header_slot_fill, menu._header_hover_fill, q)
                 if pressed:
                     fill = mix_color(fill, menu.colors["pressed"], 0.45)
-                photo = rounded_photo(box_w, box_h, radius=rad, fill=fill, outline=menu.colors["border"], master=canvas)
+                outline = (
+                    menu.colors.get("focus", menu.colors["accent"])
+                    if (kb and q > 0.01)
+                    else menu.colors.get("border_subtle", menu.colors["border"])
+                )
+                photo = rounded_photo(box_w, box_h, radius=rad, fill=fill, outline=outline, master=canvas)
                 menu._header_tint_photo = photo
             canvas.itemconfigure(menu._header_bg_item, image=photo)
         elif isinstance(menu._hover_id, int) and menu._hover_id in menu._rows:
@@ -343,7 +365,11 @@ def apply_hover_tint(menu: Any, t: float, *, pressed: bool = False) -> None:
                 else:
                     fill = mix_color(fill, menu.colors["pressed"], 0.55)
             rx1, ry1, rx2, ry2 = row.rect
-            pill = pill_photo(max(1, rx2 - rx1), max(1, ry2 - ry1), radius=round(8 * menu._scale), fill=fill, master=canvas)
+            focus_outline = menu.colors.get("focus", menu.colors["accent"]) if kb else None
+            pill = pill_photo(
+                max(1, rx2 - rx1), max(1, ry2 - ry1),
+                radius=round(8 * menu._scale), fill=fill, outline=focus_outline, master=canvas,
+            )
             menu._hover_row_photo = pill
             if menu._hover_item is None:
                 menu._hover_item = canvas.create_image(rx1, ry1, image=pill, anchor="nw", tags=("hover_layer",))

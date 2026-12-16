@@ -49,7 +49,7 @@ def add_history_export_buttons(win: Any, footer: ttk.Frame) -> None:
         style="Secondary.TButton",
         command=lambda: export_history_file(win, "csv"),
     )
-    win.export_csv_button.pack(side="left", padx=(0, px(6)))
+    win.export_csv_button.pack(side="left", padx=(0, px(8)))
     win.export_json_button = ttk.Button(
         footer,
         text="导出 JSON",
@@ -142,11 +142,11 @@ def export_history_file(win: Any, fmt: str) -> None:
                 currency_code = _resolve_export_currency(win)
                 range_days = _range_days_for(getattr(win, "range_key", None))
                 if fmt == "csv":
-                    exp_csv = getattr(core_export, "export_metered_daily_buckets_csv")
+                    exp_csv = core_export.export_metered_daily_buckets_csv
                     text = exp_csv(items, currency_code=currency_code)
                     atomic_write_text(Path(path), text if text.startswith("\ufeff") else ("\ufeff" + text))
                 else:
-                    exp_json = getattr(core_export, "export_metered_daily_buckets_json")
+                    exp_json = core_export.export_metered_daily_buckets_json
                     text = exp_json(
                         items,
                         range_days=range_days,

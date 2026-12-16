@@ -496,3 +496,60 @@ def test_windows_ui_review_regressions(tk_root, tmp_path):
         assert app_pl._all_plans_sig != sig1
     finally:
         host.destroy()
+
+
+def test_overhaul_primitives_rounded_panel_border_button_variants_and_vertical_seam(tk_root):
+    from tkinter import ttk
+
+    from token_plan_monitor.core.appearance import DARK
+    from token_plan_monitor.ui_tk.tk_ttk_styles import configure_rounded_buttons
+    from token_plan_monitor.ui_tk.tk_widgets import RoundedPanel, VerticalSeam
+
+    win = tk.Toplevel(tk_root)
+    win.withdraw()
+    try:
+        card = RoundedPanel(
+            win,
+            radius=14,
+            fill=LIGHT.colors["card"],
+            outline=LIGHT.colors["border"],
+            background=LIGHT.colors["surface"],
+        )
+        assert card.outline == LIGHT.colors["border"]
+        assert card._explicit_outline == LIGHT.colors["border"]
+        card.set_theme(DARK.colors)
+        assert card.outline == DARK.colors["border"]
+
+        slot = RoundedPanel(
+            win,
+            radius=10,
+            fill=LIGHT.colors["hud_slot"],
+            outline=LIGHT.colors["border_subtle"],
+            background=LIGHT.colors["card"],
+            fill_key="hud_slot",
+            bg_key="card",
+            shadow=False,
+        )
+        assert slot.outline == LIGHT.colors["border_subtle"]
+        slot.set_theme(DARK.colors)
+        assert slot.outline == DARK.colors["border_subtle"]
+
+        seam = VerticalSeam(win, LIGHT.colors, height=16)
+        assert seam.cget("background") == LIGHT.colors["seam"]
+        seam.set_theme(DARK.colors)
+        assert seam.cget("background") == DARK.colors["seam"]
+
+        style = ttk.Style(win)
+        style.theme_use("clam")
+        configure_rounded_buttons(style, LIGHT, scale=1.0)
+        for btn_style in (
+            "Primary.TButton", "Secondary.TButton", "Danger.TButton", "Ghost.TButton",
+            "CardPrimary.TButton", "CardSecondary.TButton", "CardDanger.TButton", "CardGhost.TButton",
+            "CompactPrimary.TButton", "CompactSecondary.TButton", "CompactDanger.TButton", "CompactGhost.TButton",
+            "CompactCardPrimary.TButton", "CompactCardSecondary.TButton", "CompactCardDanger.TButton", "CompactCardGhost.TButton",
+            "CompactWellDanger.TButton", "ToggleActive.TButton", "ToggleSecondary.TButton", "RingCard.Primary.TButton",
+        ):
+            layout = style.layout(btn_style)
+            assert layout and f"{btn_style.removesuffix('.TButton')}.background" in layout[0][0]
+    finally:
+        win.destroy()

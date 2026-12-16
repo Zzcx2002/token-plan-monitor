@@ -59,10 +59,13 @@ class SegmentedPill(tk.Canvas):
         self._thumb_pos = float(self.selected)
         self._trough_photo: ImageTk.PhotoImage | None = None
         self._thumb_photo: ImageTk.PhotoImage | None = None
+        self._hover_photo: ImageTk.PhotoImage | None = None
         self._trough_cache_key: tuple[Any, ...] | None = None
         self._thumb_cache_key: tuple[Any, ...] | None = None
+        self._hover_cache_key: tuple[Any, ...] | None = None
         self._trough_item: int | None = None
         self._thumb_item: int | None = None
+        self._hover_item: int | None = None
         self._label_items: list[int] = []
         super().__init__(
             master,
@@ -100,6 +103,9 @@ class SegmentedPill(tk.Canvas):
 
     def set_theme(self, colors: Mapping[str, str]) -> None:
         self.colors = colors
+        self._trough_cache_key = None
+        self._thumb_cache_key = None
+        self._hover_cache_key = None
         self.configure(bg=colors[self._bg_key])
         self._draw()
 
@@ -164,9 +170,10 @@ class SegmentedPill(tk.Canvas):
             focused = str(self.focus_get()) == str(self)
         except tk.TclError:
             pass
-        focus_outline = c["focus"] if focused else None
+        track_border = c.get("seg_track_border", c.get("border_subtle", c["border"]))
+        focus_outline = c["focus"] if focused else track_border
         bg = c.get(self._bg_key, c["surface"])
-        trough_fill = c.get("well_inset", c["trough"]) if self._bg_key == "card" else c["trough"]
+        trough_fill = c.get("seg_track", c["trough"])
         trough_key = (w, h, trough_fill, focus_outline, bg)
         if trough_key != self._trough_cache_key or self._trough_photo is None:
             self._trough_photo = pill_photo(w, h, fill=trough_fill, outline=focus_outline, background=bg, master=self)
@@ -176,19 +183,35 @@ class SegmentedPill(tk.Canvas):
         sx1 = pad + self._thumb_pos * seg_w
         thumb_w = max(6, round(seg_w))
         thumb_h = max(6, h - 2 * pad)
+        base_thumb = c.get("seg_thumb", c["card"])
         thumb_fill = (
-            mix_color(c["card"], c["pressed"], 0.35)
+            mix_color(base_thumb, c["pressed"], 0.35)
             if self._pressed_idx == self.selected
-            else c["card"]
+            else base_thumb
         )
-        thumb_key = (thumb_w, thumb_h, thumb_fill, None)
+        thumb_outline = c.get("seg_thumb_border", c.get("border_subtle", c["border"]))
+        thumb_key = (thumb_w, thumb_h, thumb_fill, thumb_outline, trough_fill)
         if thumb_key != self._thumb_cache_key or self._thumb_photo is None:
-            self._thumb_photo = pill_photo(thumb_w, thumb_h, fill=thumb_fill, outline=None, background=None, master=self)
+            self._thumb_photo = pill_photo(
+                thumb_w, thumb_h, fill=thumb_fill, outline=thumb_outline, background=trough_fill, master=self,
+            )
             self._thumb_cache_key = thumb_key
 
-        if self._trough_item is None or self._thumb_item is None or len(self._label_items) != len(self.labels):
+        hover_idx = self._hover_idx if (self._hover_idx is not None and self._hover_idx != self.selected) else None
+        hover_x = pad + (hover_idx or 0) * seg_w + 1.0
+        hover_w = max(6, round(seg_w - 2.0))
+        hover_fill = c.get("seg_hover", c["hover"])
+        hover_key = (hover_w, thumb_h, hover_fill, trough_fill)
+        if hover_key != self._hover_cache_key or self._hover_photo is None:
+            self._hover_photo = pill_photo(
+                hover_w, thumb_h, fill=hover_fill, outline=None, background=trough_fill, master=self,
+            )
+            self._hover_cache_key = hover_key
+
+        if self._trough_item is None or self._thumb_item is None or self._hover_item is None or len(self._label_items) != len(self.labels):
             self.delete("all")
             self._trough_item = self.create_image(0, 0, image=self._trough_photo, anchor="nw")
+            self._hover_item = self.create_image(hover_x, pad, image=self._hover_photo, anchor="nw")
             self._thumb_item = self.create_image(sx1, pad, image=self._thumb_photo, anchor="nw")
             self._label_items = []
             for idx, text in enumerate(self.labels):
@@ -200,19 +223,21 @@ class SegmentedPill(tk.Canvas):
                 self._label_items.append(
                     self.create_text(cx, h / 2 + (1 if is_prs else 0), text=text, font=font, fill=fg, anchor="center")
                 )
-            return
-
-        self.itemconfigure(self._trough_item, image=self._trough_photo)
-        self.itemconfigure(self._thumb_item, image=self._thumb_photo)
-        self.coords(self._thumb_item, sx1, pad)
-        for idx, item_id in enumerate(self._label_items):
-            cx = pad + (idx + 0.5) * seg_w
-            is_sel = idx == self.selected
-            is_prs = idx == self._pressed_idx
-            fg = c["text"] if (is_sel or idx == self._hover_idx or is_prs) else c["muted"]
-            font = self._font if is_sel else self._font_normal
-            self.coords(item_id, cx, h / 2 + (1 if is_prs else 0))
-            self.itemconfigure(item_id, fill=fg, font=font)
+        else:
+            self.itemconfigure(self._trough_item, image=self._trough_photo)
+            self.itemconfigure(self._hover_item, image=self._hover_photo)
+            self.coords(self._hover_item, hover_x, pad)
+            self.itemconfigure(self._thumb_item, image=self._thumb_photo)
+            self.coords(self._thumb_item, sx1, pad)
+            for idx, item_id in enumerate(self._label_items):
+                cx = pad + (idx + 0.5) * seg_w
+                is_sel = idx == self.selected
+                is_prs = idx == self._pressed_idx
+                fg = c["text"] if (is_sel or idx == self._hover_idx or is_prs) else c["muted"]
+                font = self._font if is_sel else self._font_normal
+                self.coords(item_id, cx, h / 2 + (1 if is_prs else 0))
+                self.itemconfigure(item_id, fill=fg, font=font)
+        self.itemconfigure(self._hover_item, state="normal" if hover_idx is not None else "hidden")
 
 
 class StackedBreakdownBar(tk.Canvas):
@@ -374,14 +399,17 @@ class CopyPillButton(ttk.Button):
         copy_text: str | Callable[[], str],
         *,
         style: str = "CardSecondary.TButton",
+        success_style: str | None = None,
         on_copied: Callable[[], None] | None = None,
         **kwargs,
     ) -> None:
         self._base_title = title
         self._copy_text = copy_text
         self._base_style = style
+        self._success_style = success_style
         self._on_copied = on_copied
         self._revert_after: str | None = None
+        kwargs.setdefault("cursor", "hand2")
         super().__init__(master, text=title, style=style, command=self._copy, **kwargs)
         self.bind("<Destroy>", self._on_destroy, add=True)
 
@@ -400,9 +428,12 @@ class CopyPillButton(ttk.Button):
             self.clipboard_append(text)
         except tk.TclError:
             return
-        confirm_style = (
-            "CardPrimary.TButton" if "Card" in self._base_style else "Primary.TButton"
-        )
+        if self._success_style is not None:
+            confirm_style = self._success_style
+        elif "Compact" in self._base_style:
+            confirm_style = "CompactCardPrimary.TButton" if "Card" in self._base_style else "CompactPrimary.TButton"
+        else:
+            confirm_style = "CardPrimary.TButton" if "Card" in self._base_style else "Primary.TButton"
         self.configure(text="✓ 已复制", style=confirm_style)
         if self._on_copied is not None:
             self._on_copied()

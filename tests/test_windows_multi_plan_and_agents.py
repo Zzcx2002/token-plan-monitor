@@ -1550,7 +1550,7 @@ def test_value_animator_does_not_restart_same_target_and_plan_switcher_preserves
         assert render_plan_switcher(app, multi, "all", lambda _m: None, lambda _t: None) is True
         assert app.plan_switcher_combo is combo_before
         assert combo_before.winfo_exists()
-        assert str(app.plan_switcher_all_btn.cget("style")) == "Primary.TButton"
+        assert str(app.plan_switcher_all_btn.cget("style")) == "ToggleActive.TButton"
     finally:
         host.destroy()
 

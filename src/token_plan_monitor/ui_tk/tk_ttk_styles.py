@@ -1,6 +1,7 @@
 """ttk style configuration helpers for buttons, checkbuttons, and comboboxes."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 from tkinter import ttk
 
 from PIL import ImageTk
@@ -8,6 +9,73 @@ from PIL import ImageTk
 from ..core.appearance import LIGHT, RING_ACTION_HEIGHT, Theme
 from .tk_surfaces import checkbox_indicator_image, mix_color, rounded_photo
 from .win32_display import dpi_scale
+
+
+def _button_state_colors(
+    colors: Mapping[str, str], kind: str, state: str, bg_key: str
+) -> tuple[str, str, str | None]:
+    """Return (top_fill, bottom_fill, outline) for a ttk button variant and state."""
+    if kind == "primary":
+        top = colors[{
+            "normal": "button_top", "focus": "button_top", "active": "button_hover",
+            "pressed": "button_pressed", "disabled": "button_disabled",
+        }[state]]
+        bottom = colors["button_bottom"] if state in ("normal", "focus", "active") else top
+        return top, bottom, colors["focus"] if state == "focus" else None
+    if kind == "danger":
+        fill = colors[{
+            "normal": "danger_bg", "focus": "danger_bg", "active": "danger_hover",
+            "pressed": "danger_pressed",
+            "disabled": "card_sec_btn_disabled_bg" if bg_key == "card" else "sec_btn_disabled_bg",
+        }[state]]
+        if state == "focus":
+            outline: str | None = colors["focus"]
+        elif state == "disabled":
+            outline = colors.get("border_subtle", colors["border"])
+        else:
+            outline = colors.get("danger_border", colors["error"])
+        return fill, fill, outline
+    if kind == "ghost":
+        host = colors.get(bg_key, colors["surface"])
+        if state in ("normal", "disabled"):
+            return host, host, None
+        if state == "focus":
+            return host, host, colors["focus"]
+        if state == "active":
+            return colors.get("ghost_hover", colors["hover"]), colors.get("ghost_hover", colors["hover"]), colors.get("border_subtle", colors["border"])
+        return colors.get("ghost_pressed", colors["pressed"]), colors.get("ghost_pressed", colors["pressed"]), colors["border"]
+    if kind == "toggle_active":
+        base = colors.get("status_info_tint", colors["info_surface"])
+        if state == "active":
+            fill = mix_color(base, colors["accent"], 0.10)
+        elif state == "pressed":
+            fill = mix_color(base, colors["accent"], 0.18)
+        elif state == "disabled":
+            fill = colors.get("sec_btn_disabled_bg", colors["surface"])
+        else:
+            fill = base
+        outline = colors["focus"] if state == "focus" else (
+            colors.get("border_subtle", colors["border"]) if state == "disabled" else colors["accent"]
+        )
+        return fill, fill, outline
+    # secondary / card_secondary
+    is_card = bg_key == "card"
+    fill = colors[{
+        "normal": "card_sec_btn_bg" if is_card else "sec_btn_bg",
+        "focus": "card_sec_btn_bg" if is_card else "sec_btn_bg",
+        "active": "card_sec_btn_hover" if is_card else "sec_btn_hover",
+        "pressed": "card_sec_btn_pressed" if is_card else "sec_btn_pressed",
+        "disabled": "card_sec_btn_disabled_bg" if is_card else "sec_btn_disabled_bg",
+    }[state]]
+    if state == "focus":
+        outline = colors["focus"]
+    elif state == "disabled":
+        outline = colors.get("border_subtle", colors["border"])
+    elif state == "pressed":
+        outline = colors["border"]
+    else:
+        outline = colors.get("sec_btn_border", colors["border"])
+    return fill, fill, outline
 
 
 def configure_rounded_buttons(style: ttk.Style, theme: Theme = LIGHT, scale: float | None = None) -> None:
@@ -18,40 +86,48 @@ def configure_rounded_buttons(style: ttk.Style, theme: Theme = LIGHT, scale: flo
     tag=f"{theme.name}{round(scale*100)}"
     cache=getattr(style.master,"_mac_button_images",{})
     button_specs = {
-        "Primary": (32, "surface"),
-        "Secondary": (32, "surface"),
-        "CardPrimary": (32, "card"),
-        "CardSecondary": (32, "card"),
-        "RingCard.Primary": (RING_ACTION_HEIGHT, "surface"),
-        "RingDetail.Primary": (RING_ACTION_HEIGHT, "surface"),
-        "RingDetail.Secondary": (RING_ACTION_HEIGHT, "surface"),
+        "Primary": (32, 8, "surface", "primary"),
+        "Secondary": (32, 8, "surface", "secondary"),
+        "Danger": (32, 8, "surface", "danger"),
+        "Ghost": (32, 8, "surface", "ghost"),
+        "CardPrimary": (32, 8, "card", "primary"),
+        "CardSecondary": (32, 8, "card", "secondary"),
+        "CardDanger": (32, 8, "card", "danger"),
+        "CardGhost": (32, 8, "card", "ghost"),
+        "CompactPrimary": (26, 7, "surface", "primary"),
+        "CompactSecondary": (26, 7, "surface", "secondary"),
+        "CompactDanger": (26, 7, "surface", "danger"),
+        "CompactGhost": (26, 7, "surface", "ghost"),
+        "CompactCardPrimary": (26, 7, "card", "primary"),
+        "CompactCardSecondary": (26, 7, "card", "secondary"),
+        "CompactCardDanger": (26, 7, "card", "danger"),
+        "CompactCardGhost": (26, 7, "card", "ghost"),
+        "CompactWellDanger": (26, 7, "well_inset", "danger"),
+        "ToggleActive": (30, 7, "surface", "toggle_active"),
+        "ToggleSecondary": (30, 7, "surface", "secondary"),
+        "RingCard.Primary": (RING_ACTION_HEIGHT, 8, "card_bottom", "primary"),
+        "RingDetail.Primary": (RING_ACTION_HEIGHT, 8, "surface", "primary"),
+        "RingDetail.Secondary": (RING_ACTION_HEIGHT, 8, "surface", "secondary"),
     }
-    for name, (height, bg_key) in button_specs.items():
+    for name, (height, radius, bg_key, kind) in button_specs.items():
         element=f"Mac{tag}{name}.background"
         if element not in style.element_names():
             images=[]
             btn_bg = colors.get(bg_key, colors["surface"])
             for state in ("normal","disabled","pressed","active","focus"):
-                if name.endswith("Primary"):
-                    top=colors[{"normal":"button_top","focus":"button_top","active":"button_hover",
-                                "pressed":"button_pressed","disabled":"button_disabled"}[state]]
-                    bottom=colors["button_bottom"] if state in ("normal","focus","active") else top
-                else:
-                    top=bottom=colors[{"normal":"well_inset","focus":"well_inset","active":"hover",
-                                       "pressed":"pressed","disabled":"surface"}[state]]
-                images.append(rounded_photo(px(88),px(height),radius=px(8),fill=top,end_fill=bottom,
-                    outline=colors["focus"] if state=="focus" else None,
-                    background=btn_bg,shadow=False,master=style.master))
+                top, bottom, outline = _button_state_colors(colors, kind, state, bg_key)
+                images.append(rounded_photo(px(88),px(height),radius=px(radius),fill=top,end_fill=bottom,
+                    outline=outline,background=btn_bg,shadow=False,master=style.master))
             style.element_create(element,"image",images[0],("disabled",images[1]),
                                  ("pressed",images[2]),("active",images[3]),("focus",images[4]),
-                                 border=px(12),padding=0,sticky="nsew")
+                                 border=px(10 if height <= 26 else 12),padding=0,sticky="nsew")
             cache[element]=images
         style.layout(f"{name}.TButton",[(element,{"sticky":"nsew","children":[
             ("Button.padding",{"sticky":"nsew","children":[("Button.label",{"sticky":"nsew"})]})]})])
     entry=f"Mac{tag}.entry"
     if entry not in style.element_names():
         field_bg = colors.get("field", colors["hover"])
-        field_outline = colors.get("border_subtle", colors.get("field_outline", colors["border"]))
+        field_outline = colors.get("field_outline", colors["border"])
         images=[rounded_photo(px(80),px(32),radius=px(7),fill=field_bg,
                               outline=field_outline if key=="border" else colors[key],
                               background=colors["card"],master=style.master) for key in ("border","focus","error")]

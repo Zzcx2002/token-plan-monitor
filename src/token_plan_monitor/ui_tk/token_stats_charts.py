@@ -7,6 +7,7 @@ from math import sqrt
 
 from PIL import Image, ImageDraw, ImageTk
 
+from ..metered.presentation import format_tokens
 from ..metered.token_presentation import (
     ModelShareSegmentSpec,
     TokenSegmentSpec,
@@ -643,6 +644,23 @@ class LiveTokenSparkline(tk.Canvas):
             self.create_text(
                 lx, geom.plot_bottom + 4, text=fit_text(bar.label, self._axis_font, 54.0),
                 font=self._axis_font, fill=self.colors["muted"], anchor=f"n{anchor}" if anchor != "center" else "n",
+            )
+        if geom.max_value > 0:
+            s = self.scale
+            max_txt = format_tokens(geom.max_value)
+            pad_x, pad_y = 3.0 * s, 1.0 * s
+            tw = self._axis_font.measure(max_txt)
+            th = self._axis_font.metrics("linespace")
+            tx = geom.plot_left + 1.0 * s
+            ty = max(1.0 * s, geom.plot_top - 1.0 * s)
+            bg_c = self.colors.get(self._bg_key, self.colors["card"])
+            self.create_rectangle(
+                tx - pad_x, ty, tx + tw + pad_x, ty + th + pad_y,
+                fill=bg_c, outline="",
+            )
+            self.create_text(
+                tx, ty, text=max_txt,
+                font=self._axis_font, fill=self.colors["muted"], anchor="nw",
             )
         self._draw_crosshair()
 

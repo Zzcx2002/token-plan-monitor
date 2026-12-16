@@ -54,7 +54,7 @@ from .metered_views import MeteredChartCanvas, SegmentedPill
 from .popup_plans import handle_history_plan_account_select, resolve_history_plan_state, sync_history_plan_filters
 from .tk_containers import ScrollableBody, SegmentedBar
 from .tk_select import FluentSelect
-from .tk_widgets import RoundedPanel
+from .tk_widgets import HairlineSeam, RoundedPanel, VerticalSeam
 from .win32_display import dpi_scale, window_work_area
 from .win32_effects import (
     flush_view_layout,
@@ -122,6 +122,9 @@ class HistoryWindow:
         self._metered_debounce_after: str | None = None
         self._last_metered_rebuild_at: float = 0.0
         self._scroll_fraction = 0.0
+        self._header_seam: HairlineSeam | None = None
+        self._footer_seam: HairlineSeam | None = None
+        self._footer_assign_seam: VerticalSeam | None = None
 
     def px(self, value: int) -> int:
         app = getattr(self, "app", None)
@@ -173,7 +176,7 @@ class HistoryWindow:
 
         self.header = ttk.Frame(parent)
         self.header.pack(
-            fill="x", padx=self.px(OUTER_PADDING), pady=(self.px(6 if embedded else 12), 0),
+            fill="x", padx=self.px(OUTER_PADDING), pady=(self.px(6 if embedded else 12), self.px(8)),
         )
         title_row = ttk.Frame(self.header)
         title_row.pack(fill="x", pady=(0, self.px(6)) if embedded else (0, 0))
@@ -187,7 +190,7 @@ class HistoryWindow:
             selected=1 if self.view_mode == "metered" else 0,
             on_select=lambda idx: self.set_view_mode("metered" if idx == 1 else "plan"),
             bg_key="surface",
-            width=108, height=24,
+            width=108, height=28,
         )
         if self.metered_state.accounts or self.view_mode == "metered":
             self.mode_pill.pack(side="right")
@@ -252,12 +255,18 @@ class HistoryWindow:
         )
         self.metered_currency_selector.bind("<<ComboboxSelected>>", self._select_metered_currency)
 
+        self._header_seam = HairlineSeam(parent, app.colors)
+        self._header_seam.pack(fill="x")
+
         self.body = ScrollableBody(parent, app.colors)
         self.body.pack(fill="both", expand=True)
+        self.body.set_theme = self._on_body_theme  # type: ignore[method-assign]
         self.doc = ttk.Frame(self.body.content)
         self.doc.pack(fill="x")
         self.body.canvas.bind("<Configure>", self._on_canvas_resize, add=True)
 
+        self._footer_seam = HairlineSeam(parent, app.colors)
+        self._footer_seam.pack(fill="x")
         self.footer = ttk.Frame(
             parent,
             padding=(self.px(OUTER_PADDING), self.px(8), self.px(OUTER_PADDING), self.px(10)),
@@ -268,13 +277,14 @@ class HistoryWindow:
             command=self._assign_legacy_region,
         )
         add_history_export_buttons(self, self.footer)
+        self._footer_assign_seam = VerticalSeam(self.footer, app.colors, height=16)
         self.refresh_button = ttk.Button(
             self.footer, text="立即刷新", style="Primary.TButton",
             command=app._quota_action,
         )
         self.refresh_button.pack(side="right")
         ttk.Button(
-            self.footer, text="关闭", style="Secondary.TButton",
+            self.footer, text="关闭", style="Ghost.TButton",
             command=(lambda: app._show_main_view("overview")) if embedded else self.close,
         ).pack(side="right", padx=(0, self.px(8)))
         if embedded:
@@ -349,6 +359,9 @@ class HistoryWindow:
         self.body = None
         self.doc = None
         self.assign_button = None
+        self._header_seam = None
+        self._footer_seam = None
+        self._footer_assign_seam = None
         self.charts = {}
         self.geometries = {}
         app.history = None
@@ -546,12 +559,18 @@ class HistoryWindow:
             self.context_label.configure(text=history_context_line(state, plan))
         if self.assign_button is not None:
             count = state.unassigned_history
+            assign_seam = getattr(self, "_footer_assign_seam", None)
             if count > 0:
                 self.assign_button.configure(text=f"为 {count} 条旧记录指定地域…")
+                if assign_seam is not None and not assign_seam.winfo_manager():
+                    assign_seam.pack(side="left")
                 if not self.assign_button.winfo_manager():
-                    self.assign_button.pack(side="left")
-            elif self.assign_button.winfo_manager():
-                self.assign_button.pack_forget()
+                    self.assign_button.pack(side="left", padx=(self.px(8), 0))
+            else:
+                if self.assign_button.winfo_manager():
+                    self.assign_button.pack_forget()
+                if assign_seam is not None and assign_seam.winfo_manager():
+                    assign_seam.pack_forget()
         if self.refresh_button is not None:
             display = quota_display(state)
             self.refresh_button.configure(
@@ -665,6 +684,18 @@ class HistoryWindow:
     def _build_table(self, parent: tk.Misc, geometry, unit_label: str) -> None:
         from .history_table import build_plan_table
         build_plan_table(self, parent, geometry, unit_label)
+
+    def _on_body_theme(self, colors) -> None:
+        if self.body is not None:
+            ScrollableBody.set_theme(self.body, colors)
+        self.set_theme(colors)
+
+    def set_theme(self, colors) -> None:
+        for seam_attr in ("_header_seam", "_footer_seam", "_footer_assign_seam"):
+            seam = getattr(self, seam_attr, None)
+            if seam is not None and seam.winfo_exists():
+                seam.set_theme(colors)
+        self._configure_treeview_style()
 
     def _configure_treeview_style(self) -> None:
         from .history_table import configure_treeview_style

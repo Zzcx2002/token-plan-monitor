@@ -8,7 +8,7 @@ from typing import Any
 
 from PIL import ImageTk
 
-from ..core.appearance import installed_numeric_font
+from ..core.appearance import DARK, LIGHT, installed_numeric_font
 from . import motion as motion_tk
 from .tk_icons import dot_image
 from .tk_surfaces import (
@@ -214,7 +214,8 @@ class QuotaRing(tk.Canvas):
 class RoundedPanel(tk.Frame):
     def __init__(self, master: tk.Misc, *, radius: int = 14, fill: str,
                  outline: str | None = None, background: str, padding: int | tuple[int,int] = (16,14),
-                 fill_key: str = "card", bg_key: str = "surface", shadow: bool | None = None):
+                 fill_key: str = "card", bg_key: str = "surface", shadow: bool | None = None,
+                 outline_key: str | None = None):
         super().__init__(master, background=background, borderwidth=0, highlightthickness=0)
         scale = dpi_scale(master)
         self.radius = round(radius * scale)
@@ -222,9 +223,16 @@ class RoundedPanel(tk.Frame):
         self._fill_key = fill_key
         self._bg_key = bg_key
         self._shadow = (fill_key != "well_inset") if shadow is None else shadow
-        # Keep shadowed cards soft/borderless; honor explicit outline on flat surfaces.
-        self._explicit_outline = outline if not self._shadow else None
-        self.outline = self._explicit_outline
+        self._explicit_outline = outline
+        if outline_key is not None:
+            self._outline_key: str | None = outline_key
+        elif fill_key == "card":
+            self._outline_key = "border"
+        elif outline is not None:
+            self._outline_key = "border_subtle"
+        else:
+            self._outline_key = None
+        self.outline = outline if outline is not None else None
         self._image = None
         self._image_size = (0,0)
         self._redraw_after: str | None = None
@@ -282,7 +290,13 @@ class RoundedPanel(tk.Frame):
         self._image_size = size
         is_dark = sum(bytes.fromhex(self.fill[1:])) < 384 if self.fill.startswith("#") and len(self.fill) == 7 else False
         fill_key = getattr(self, "_fill_key", "card")
-        edge = self.outline or (mix_color(self.fill, "#FFFFFF", 0.04) if is_dark and fill_key == "card" else None)
+        outline_key = getattr(self, "_outline_key", "border" if fill_key == "card" else None)
+        if self.outline:
+            edge: str | None = self.outline
+        elif outline_key == "border":
+            edge = DARK.colors["border"] if is_dark else LIGHT.colors["border"]
+        else:
+            edge = None
         self._image = rounded_photo(*size,radius=self.radius,fill=self.fill,outline=edge,
                                     shadow=getattr(self, "_shadow", True),
                                     background=str(self.cget("background")),
@@ -299,7 +313,13 @@ class RoundedPanel(tk.Frame):
         bg_key = getattr(self, "_bg_key", "surface")
         self.fill = colors.get(fill_key, colors["card"])
         bg = colors.get(bg_key, colors["surface"])
-        self.outline = colors.get("border_subtle", colors["border"]) if getattr(self, "_explicit_outline", None) else None
+        outline_key = getattr(self, "_outline_key", None)
+        if outline_key:
+            self.outline = colors.get(outline_key, colors.get("border_subtle", colors["border"]))
+        elif getattr(self, "_explicit_outline", None) is not None:
+            self.outline = colors.get("border_subtle", colors["border"])
+        else:
+            self.outline = None
         self.configure(background=bg)
         self._background.configure(background=bg)
         self.content.configure(background=self.fill)
@@ -423,6 +443,25 @@ class HairlineSeam(tk.Frame):
 
     def set_theme(self, colors: Mapping[str, str]) -> None:
         self.configure(background=colors.get("seam", colors["border"]))
+
+
+class VerticalSeam(tk.Frame):
+    """1px vertical hairline divider separating distinct button or toolbar groups."""
+
+    def __init__(self, master: tk.Misc, colors: Mapping[str, str], *, height: int = 16, seam_key: str = "seam"):
+        self._seam_key = seam_key
+        scale = dpi_scale(master)
+        super().__init__(
+            master,
+            width=1,
+            height=max(8, round(height * scale)),
+            background=colors.get(seam_key, colors["border"]),
+            borderwidth=0,
+            highlightthickness=0,
+        )
+
+    def set_theme(self, colors: Mapping[str, str]) -> None:
+        self.configure(background=colors.get(self._seam_key, colors["border"]))
 
 
 class StatusPill(tk.Canvas):

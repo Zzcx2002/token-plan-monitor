@@ -53,7 +53,9 @@ def draw_expanded_token_section(
     row_h = round(22 * s)
     pad_bottom = round(6 * s)
     sep_y = start_y + 2 * s
-    cy = start_y + 3 * s + (hdr_h - 3 * s) / 2.0
+    bg_y = start_y + 3 * s
+    bg_h = max(14, hdr_h - round(4 * s))
+    cy = bg_y + bg_h / 2.0
 
     # Subtle separator inside top of token section
     win.canvas.create_line(
@@ -61,29 +63,37 @@ def draw_expanded_token_section(
         fill=c.get("seam", c["border_subtle"]), width=1,
     )
 
+    title_font = win._bold_font
+    right_font = getattr(win, "_detail_font", win._meta_font)
+    model_font = win._bold_font
+    total_font = getattr(win, "_num_bold_font", win._bold_font)
+    detail_font = getattr(win, "_detail_font", win._meta_font)
+
     left_txt, right_txt = format_island_token_header(summary)
-    right_w = win._meta_font.measure(right_txt) + 10 * s
-    left_avail = max(40.0, card_w - 8 * s - right_w)
+    right_w = right_font.measure(right_txt) + 12 * s
+    left_avail = max(40.0, card_w - 12 * s - right_w)
     left_id = win.canvas.create_text(
-        x0 + 4 * s, cy,
-        text=fit_text(left_txt, win._badge_font, left_avail),
-        font=win._badge_font,
+        x0 + 6 * s, cy,
+        text=fit_text(left_txt, title_font, left_avail),
+        font=title_font,
         fill=c["text"],
         anchor="w",
     )
-    win.canvas.create_text(
-        x0 + card_w - 4 * s, cy,
+    right_norm = c["accent"] if summary.has_data else c["muted"]
+    right_id = win.canvas.create_text(
+        x0 + card_w - 6 * s, cy,
         text=right_txt,
-        font=win._meta_font,
-        fill=c["accent"] if summary.has_data else c["muted"],
+        font=right_font,
+        fill=right_norm,
         anchor="e",
     )
     win._action_rects["tokens"] = (x0, start_y + 2 * s, x0 + card_w, start_y + hdr_h)
     if hasattr(win, "_footer_action_meta"):
         win._footer_action_meta["tokens"] = (
-            left_id, x0 + 4 * s, cy, x0, start_y + 3 * s,
-            card_w, max(12, hdr_h - round(4 * s)), c["text"], c["accent"], surface,
+            left_id, x0 + 6 * s, cy, x0, bg_y,
+            card_w, bg_h, c["text"], c["accent"], surface,
         )
+    win._token_header_right_meta = (right_id, x0 + card_w - 6 * s, cy, right_norm, c["accent"])
 
     ry = start_y + hdr_h
     rows = format_island_model_rows(summary) if summary.has_data else ()
@@ -116,29 +126,29 @@ def draw_expanded_token_section(
 
         lbl_x = dot_x + 8 * s
         right_x = x0 + card_w - 6 * s
-        tot_w = win._badge_font.measure(total_txt) + 8 * s
+        tot_w = total_font.measure(total_txt) + 8 * s
         space_mid = max(24.0, (right_x - tot_w) - lbl_x)
-        raw_lbl_w = win._badge_font.measure(short_label)
+        raw_lbl_w = model_font.measure(short_label)
         min_lbl = min(raw_lbl_w, max(48.0 * s, space_mid * 0.42))
         detail_avail = space_mid - min_lbl - 8 * s
         shown_detail = (
-            fit_text(detail_txt, win._meta_font, detail_avail)
+            fit_text(detail_txt, detail_font, detail_avail)
             if (detail_txt and detail_avail >= 40.0 * s)
             else ""
         )
-        det_used = (win._meta_font.measure(shown_detail) + 8 * s) if shown_detail else 0.0
+        det_used = (detail_font.measure(shown_detail) + 8 * s) if shown_detail else 0.0
         avail_lbl = max(24.0, space_mid - det_used - 4 * s)
         win.canvas.create_text(
             lbl_x, rcy,
-            text=fit_text(short_label, win._badge_font, avail_lbl),
-            font=win._badge_font,
+            text=fit_text(short_label, model_font, avail_lbl),
+            font=model_font,
             fill=c["text"],
             anchor="w",
         )
         win.canvas.create_text(
             right_x, rcy,
             text=total_txt,
-            font=win._badge_font,
+            font=total_font,
             fill=c["text"],
             anchor="e",
         )
@@ -146,7 +156,7 @@ def draw_expanded_token_section(
             win.canvas.create_text(
                 right_x - tot_w, rcy,
                 text=shown_detail,
-                font=win._meta_font,
+                font=detail_font,
                 fill=c["muted"],
                 anchor="e",
             )

@@ -49,11 +49,15 @@ class SegmentedBar(tk.Canvas):
         self._pressed_idx: int | None = None
         self._trough_photo: ImageTk.PhotoImage | None = None
         self._thumb_photo: ImageTk.PhotoImage | None = None
+        self._hover_photo: ImageTk.PhotoImage | None = None
         self._thumb_photos: dict[tuple[Any, ...], ImageTk.PhotoImage] = {}
         self._trough_cache_key: tuple[Any, ...] | None = None
         self._thumb_cache_key: tuple[Any, ...] | None = None
+        self._hover_cache_key: tuple[Any, ...] | None = None
         self._trough_item: int | None = None
         self._thumb_item: int | None = None
+        self._hover_item: int | None = None
+        self._sep_items: list[int] = []
         self._label_items: list[int] = []
         self._segments: list[tuple[str, float, float]] = []
         self._seg_bounds: list[tuple[float, float]] = []
@@ -237,6 +241,7 @@ class SegmentedBar(tk.Canvas):
         self._thumb_photos.clear()
         self._trough_cache_key = None
         self._thumb_cache_key = None
+        self._hover_cache_key = None
         self.configure(bg=colors.get(self._bg_key, colors["surface"]))
         self._draw()
 
@@ -253,9 +258,10 @@ class SegmentedBar(tk.Canvas):
             focused = str(self.focus_get()) == str(self)
         except tk.TclError:
             pass
-        outline = c["focus"] if focused else None
+        track_border = c.get("seg_track_border", c.get("border_subtle", c["border"]))
+        outline = c["focus"] if focused else track_border
         radius = round((10 if self._variant == "nav" else 8) * s)
-        trough_fill = c.get("well_inset", c["trough"]) if self._bg_key == "card" else c["trough"]
+        trough_fill = c.get("seg_track", c["trough"])
         trough_key = (w, h, trough_fill, outline, bg, radius)
         if trough_key != self._trough_cache_key or self._trough_photo is None:
             self._trough_photo = pill_photo(
@@ -279,27 +285,63 @@ class SegmentedBar(tk.Canvas):
 
         thumb_h = max(8, h - 2 * pad)
         thumb_r = max(4, radius - pad)
+        base_thumb = c.get("seg_thumb", c["card"])
         thumb_fill = (
-            mix_color(c["card"], c["pressed"], 0.45)
+            mix_color(base_thumb, c["pressed"], 0.35)
             if self._pressed_idx is not None
-            else c["card"]
+            else base_thumb
         )
-        thumb_key = (thumb_w, thumb_h, thumb_fill, trough_fill, thumb_r)
+        thumb_outline = c.get("seg_thumb_border", c.get("border_subtle", c["border"]))
+        thumb_key = (thumb_w, thumb_h, thumb_fill, thumb_outline, trough_fill, thumb_r)
         if thumb_key != self._thumb_cache_key or self._thumb_photo is None:
             cached = self._thumb_photos.get(thumb_key)
             if cached is None:
                 if len(self._thumb_photos) >= 32:
                     self._thumb_photos.clear()
                 cached = pill_photo(
-                    thumb_w, thumb_h, fill=thumb_fill, outline=None, background=trough_fill, radius=thumb_r, master=self,
+                    thumb_w, thumb_h, fill=thumb_fill, outline=thumb_outline, background=trough_fill, radius=thumb_r, master=self,
                 )
                 self._thumb_photos[thumb_key] = cached
             self._thumb_photo = cached
             self._thumb_cache_key = thumb_key
 
-        if self._trough_item is None or self._thumb_item is None or len(self._label_items) != len(self.items):
+        hover_idx = self._hover_idx if (self._hover_idx is not None and self._hover_idx != self._selected_idx) else None
+        hover_x = float(pad)
+        hover_w = max(8, round(seg_w))
+        if hover_idx is not None:
+            if self._proportional and hover_idx < len(self._seg_bounds):
+                hx1, hx2 = self._seg_bounds[hover_idx]
+            else:
+                hx1 = pad + hover_idx * seg_w
+                hx2 = hx1 + seg_w
+            hover_x = hx1 + 1.0
+            hover_w = max(8, round(hx2 - hx1 - 2.0))
+        hover_fill = c.get("seg_hover", c["hover"])
+        hover_key = (hover_w, thumb_h, hover_fill, trough_fill, thumb_r)
+        if hover_key != self._hover_cache_key or self._hover_photo is None:
+            self._hover_photo = pill_photo(
+                hover_w, thumb_h, fill=hover_fill, outline=None, background=trough_fill, radius=thumb_r, master=self,
+            )
+            self._hover_cache_key = hover_key
+
+        seam_col = c.get("seam", c["border"])
+        sep_inset = max(pad + 3, round(7 * s))
+        sep_count = max(0, len(self.items) - 1)
+        need_rebuild = (
+            self._trough_item is None
+            or self._thumb_item is None
+            or self._hover_item is None
+            or len(self._label_items) != len(self.items)
+            or len(self._sep_items) != sep_count
+        )
+        if need_rebuild:
             self.delete("all")
             self._trough_item = self.create_image(0, 0, image=self._trough_photo, anchor="nw")
+            self._sep_items = [
+                self.create_line(0, sep_inset, 0, max(sep_inset + 1, h - sep_inset), fill=seam_col, width=1)
+                for _ in range(sep_count)
+            ]
+            self._hover_item = self.create_image(hover_x, pad, image=self._hover_photo, anchor="nw")
             self._thumb_item = self.create_image(tx, pad, image=self._thumb_photo, anchor="nw")
             self._segments = []
             self._label_items = []
@@ -317,26 +359,39 @@ class SegmentedBar(tk.Canvas):
                 self._label_items.append(
                     self.create_text((x1 + x2) / 2, h / 2, text=shown_lbl, font=font, fill=fg, anchor="center")
                 )
-            return
+        else:
+            self.itemconfigure(self._trough_item, image=self._trough_photo)
+            self.itemconfigure(self._hover_item, image=self._hover_photo)
+            self.coords(self._hover_item, hover_x, pad)
+            self.itemconfigure(self._thumb_item, image=self._thumb_photo)
+            self.coords(self._thumb_item, tx, pad)
+            self._segments = []
+            for idx, item_id in enumerate(self._label_items):
+                key, label = self.items[idx]
+                if self._proportional and idx < len(self._seg_bounds):
+                    x1, x2 = self._seg_bounds[idx]
+                else:
+                    x1 = pad + idx * seg_w
+                    x2 = x1 + seg_w
+                self._segments.append((key, x1, x2))
+                is_sel = idx == self._selected_idx
+                fg = c["text"] if (is_sel or idx == self._hover_idx) else c["muted"]
+                font = self._font if is_sel else self._font_normal
+                shown_lbl = fit_text(label, self._font, max(8.0, (x2 - x1) - round(8 * s)))
+                self.coords(item_id, (x1 + x2) / 2, h / 2)
+                self.itemconfigure(item_id, text=shown_lbl, fill=fg, font=font)
 
-        self.itemconfigure(self._trough_item, image=self._trough_photo)
-        self.itemconfigure(self._thumb_item, image=self._thumb_photo)
-        self.coords(self._thumb_item, tx, pad)
-        self._segments = []
-        for idx, item_id in enumerate(self._label_items):
-            key, label = self.items[idx]
-            if self._proportional and idx < len(self._seg_bounds):
-                x1, x2 = self._seg_bounds[idx]
-            else:
-                x1 = pad + idx * seg_w
-                x2 = x1 + seg_w
-            self._segments.append((key, x1, x2))
-            is_sel = idx == self._selected_idx
-            fg = c["text"] if (is_sel or idx == self._hover_idx) else c["muted"]
-            font = self._font if is_sel else self._font_normal
-            shown_lbl = fit_text(label, self._font, max(8.0, (x2 - x1) - round(8 * s)))
-            self.coords(item_id, (x1 + x2) / 2, h / 2)
-            self.itemconfigure(item_id, text=shown_lbl, fill=fg, font=font)
+        self.itemconfigure(self._hover_item, state="normal" if hover_idx is not None else "hidden")
+        for s_idx, sep_id in enumerate(self._sep_items):
+            sx = self._segments[s_idx][2] if s_idx < len(self._segments) else (pad + (s_idx + 1) * seg_w)
+            touches_sel = s_idx == self._selected_idx or (s_idx + 1) == self._selected_idx
+            touches_hover = hover_idx is not None and (s_idx == hover_idx or (s_idx + 1) == hover_idx)
+            self.coords(sep_id, sx, sep_inset, sx, max(sep_inset + 1, h - sep_inset))
+            self.itemconfigure(
+                sep_id,
+                fill=seam_col,
+                state="hidden" if (touches_sel or touches_hover) else "normal",
+            )
 
 
 class Tooltip:

@@ -76,6 +76,9 @@ def render_metered_filters(win: Any) -> None:
         win.context_label.configure(text=f"按量计费 · {len(accts)} 个账户")
     if win.assign_button is not None and win.assign_button.winfo_manager():
         win.assign_button.pack_forget()
+    assign_seam = getattr(win, "_footer_assign_seam", None)
+    if assign_seam is not None and assign_seam.winfo_manager():
+        assign_seam.pack_forget()
 
 
 def build_metered_table(win: Any, parent: tk.Misc, geom: MeteredChartGeometry) -> None:
@@ -84,7 +87,16 @@ def build_metered_table(win: Any, parent: tk.Misc, geom: MeteredChartGeometry) -
     columns = tuple(k for k, _ in col_defs)
     widths = {"bucket": 74, "source": 72, "cost": 84, "tokens": 84, "cache": 80}
     headings = tuple((k, label, widths.get(k, 80)) for k, label in col_defs)
-    holder = ttk.Frame(parent, style="Card.TFrame")
+    border_subtle = win.app.colors.get("border_subtle", win.app.colors["border"])
+    holder = tk.Frame(
+        parent,
+        background=win.app.colors["card"],
+        highlightthickness=1,
+        highlightbackground=border_subtle,
+        highlightcolor=border_subtle,
+        borderwidth=0,
+    )
+    holder._is_history_table_holder = True
     holder.pack(fill="x", pady=(px(8), 0))
     tree = ttk.Treeview(
         holder,
@@ -93,6 +105,8 @@ def build_metered_table(win: Any, parent: tk.Misc, geom: MeteredChartGeometry) -
         style="History.Treeview",
         height=min(8, max(2, len(geom.rows))),
     )
+    zebra_bg = win.app.colors.get("hud_slot", win.app.colors["surface"])
+    tree.tag_configure("zebra", background=zebra_bg)
     for key, label, width in headings:
         anchor = "w" if key in ("bucket", "source") else "e"
         tree.heading(key, text=label, anchor=anchor)
@@ -105,6 +119,7 @@ def build_metered_table(win: Any, parent: tk.Misc, geom: MeteredChartGeometry) -
             "end",
             iid=iid,
             values=(row.bucket_label, row.source_label, row.cost_text, row.tokens_text, row.cache_text),
+            tags=("zebra",) if idx % 2 == 1 else (),
         )
         cost_key = _parse_sort_key(row.cost_text)
         tok_key = _parse_sort_key(row.tokens_text)
@@ -170,6 +185,9 @@ def rebuild_metered_document(win: Any, *, focus_disclosure: bool = False) -> Non
     geom, metric, currency = build_metered_chart_geometry(win, plot_width)
     table_key = f"metered-{metric}"
     win.geometries[table_key] = geom
+    win._last_metered_metric_rendered = metric
+    win._last_metered_account_rendered = getattr(win, "metered_account", None)
+    win._last_metered_currency_rendered = currency
     if geom.empty_reason:
         win._empty_panel(geom.empty_reason)
         return
@@ -197,12 +215,12 @@ def rebuild_metered_document(win: Any, *, focus_disclosure: bool = False) -> Non
         win.disclosure = ttk.Button(
             top,
             text=HISTORY_TABLE_COLLAPSE if expanded else HISTORY_TABLE_TITLE,
-            style="CardSecondary.TButton",
+            style="CompactCardGhost.TButton",
             command=lambda k=table_key: win._toggle_table(k),
         )
         win.disclosure.pack(side="right")
     subtitle = metered_history_subtitle(metric)
-    ttk.Label(frame, text=subtitle, style="CardMuted.TLabel").pack(anchor="w", pady=(px(2), px(8)))
+    ttk.Label(frame, text=subtitle, style="CardCaption.TLabel").pack(anchor="w", pady=(px(2), px(8)))
     chart = MeteredChartCanvas(frame, app.colors, app.font_family)
     chart.pack(fill="x")
     chart.set_chart(geom)
@@ -230,6 +248,9 @@ def schedule_metered_render(win: Any, state: Any) -> None:
         win.doc is None
         or not win.doc.winfo_children()
         or prev is None
+        or getattr(win, "_last_metered_metric_rendered", None) != getattr(win, "metered_metric", None)
+        or getattr(win, "_last_metered_account_rendered", None) != getattr(win, "metered_account", None)
+        or getattr(win, "_last_metered_currency_rendered", None) != getattr(win, "metered_currency", None)
         or len(getattr(prev, "accounts", ())) != len(getattr(state, "accounts", ()))
         or getattr(prev, "proxy_error", None) != getattr(state, "proxy_error", None)
         or bool(getattr(prev, "is_refreshing", False)) != bool(getattr(state, "is_refreshing", False))

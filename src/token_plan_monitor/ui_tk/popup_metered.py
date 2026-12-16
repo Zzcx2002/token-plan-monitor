@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import tkinter as tk
 import tkinter.font as tkfont
+from collections.abc import Mapping
 from dataclasses import replace
 from decimal import Decimal
 from tkinter import ttk
@@ -19,7 +20,7 @@ from ..metered.presentation import (
 from . import motion as motion_tk
 from .metered_views import CopyPillButton, StackedBreakdownBar
 from .tk_surfaces import pill_photo
-from .tk_widgets import RoundedPanel, RoundedProgress, StatusPill
+from .tk_widgets import HairlineSeam, RoundedPanel, RoundedProgress, StatusPill
 from .win32_display import dpi_scale
 from .win32_effects import freeze_widget_redraw
 
@@ -38,6 +39,49 @@ def _shared_chip_font(master: tk.Misc, font_family: str) -> tkfont.Font:
     return font
 
 
+class _PointsChip(tk.Canvas):
+    """Theme-aware rounded 3x supersampled pill chip for metered points."""
+
+    def __init__(
+        self,
+        master: tk.Misc,
+        text: str,
+        colors: Mapping[str, str],
+        font_family: str,
+        *,
+        bg_key: str = "card",
+    ) -> None:
+        self._text = text
+        self._bg_key = bg_key
+        scale = dpi_scale(master)
+        font = _shared_chip_font(master, font_family)
+        tw = font.measure(text) if text else 0
+        h = max(16, round(18 * scale))
+        w = max(h, tw + round(14 * scale))
+        self._w, self._h = w, h
+        self._font = font
+        bg = colors.get(bg_key, colors["card"])
+        super().__init__(master, width=w, height=h, bg=bg, highlightthickness=0, borderwidth=0)
+        self._bg_photo = pill_photo(
+            w, h, fill=colors["metered_points_tint"], background=bg, master=self,
+        )
+        self._img_item = self.create_image(0, 0, image=self._bg_photo, anchor="nw")
+        self._txt_item = self.create_text(
+            w / 2, h / 2, text=text, font=font, fill=colors["metered_points"], anchor="center",
+        )
+
+    def set_theme(self, colors: Mapping[str, str]) -> None:
+        if not self.winfo_exists():
+            return
+        bg = colors.get(self._bg_key, colors["card"])
+        self.configure(bg=bg)
+        self._bg_photo = pill_photo(
+            self._w, self._h, fill=colors["metered_points_tint"], background=bg, master=self,
+        )
+        self.itemconfigure(self._img_item, image=self._bg_photo)
+        self.itemconfigure(self._txt_item, fill=colors["metered_points"])
+
+
 def _create_points_chip(
     master: tk.Misc,
     text: str,
@@ -46,21 +90,17 @@ def _create_points_chip(
     fg: str,
     bg: str,
     font_family: str,
+    colors: Mapping[str, str] | None = None,
 ) -> tk.Canvas:
     """Render a rounded 3x supersampled pill chip for metered points."""
+    if colors is not None:
+        return _PointsChip(master, text, colors, font_family)
     scale = dpi_scale(master)
     font = _shared_chip_font(master, font_family)
     tw = font.measure(text) if text else 0
     h = max(16, round(18 * scale))
     w = max(h, tw + round(14 * scale))
-    canvas = tk.Canvas(
-        master,
-        width=w,
-        height=h,
-        bg=bg,
-        highlightthickness=0,
-        borderwidth=0,
-    )
+    canvas = tk.Canvas(master, width=w, height=h, bg=bg, highlightthickness=0, borderwidth=0)
     bg_photo = pill_photo(w, h, fill=fill, background=bg, master=canvas)
     canvas._bg_photo = bg_photo
     canvas._font = font
@@ -85,17 +125,17 @@ def _pick_proxy_banner_account(metered_state: Any) -> Any:
 
 def _render_kpi_row(app: Any, frame: ttk.Frame, kpis: tuple[Any, ...]) -> list[tuple[ttk.Label, ttk.Label, ttk.Label]]:
     kpi_row = ttk.Frame(frame)
-    kpi_row.pack(fill="x", pady=(0, app.px(8)))
+    kpi_row.pack(fill="x", padx=app.px(7), pady=(0, app.px(8)))
     refs: list[tuple[ttk.Label, ttk.Label, ttk.Label]] = []
     for idx, kpi in enumerate(kpis):
         kpi_row.columnconfigure(idx, weight=1)
         card = RoundedPanel(
             kpi_row, radius=12, fill=app.colors["card"],
-            outline=None, background=app.colors["surface"],
-            padding=(8, 6),
+            outline=app.colors["border"], background=app.colors["surface"],
+            padding=(10, 8), shadow=False, outline_key="border",
         )
-        card.grid(row=0, column=idx, sticky="nsew", padx=(0 if idx == 0 else app.px(6), 0))
-        t_lbl = ttk.Label(card.content, text=kpi.title, style="CardCaption.TLabel")
+        card.grid(row=0, column=idx, sticky="nsew", padx=(0 if idx == 0 else app.px(8), 0))
+        t_lbl = ttk.Label(card.content, text=kpi.title, style="CardMicro.TLabel")
         t_lbl.pack(anchor="w")
         val_style = {
             "ok": "MetricKPIOk.TLabel",
@@ -125,37 +165,63 @@ def _update_kpi_row(refs: list[tuple[ttk.Label, ttk.Label, ttk.Label]], kpis: tu
 def _render_proxy_banner(app: Any, frame: ttk.Frame, vm: Any, metered_state: Any) -> RoundedPanel:
     banner_key = f"status_{vm.proxy_tone}_tint" if vm.proxy_tone in ("info", "ok", "error") else "well_inset"
     banner_bg = app.colors.get(banner_key, app.colors["card"])
+    outline_key = {"info": "accent", "ok": "success", "error": "error"}.get(vm.proxy_tone, "border_subtle")
     banner = RoundedPanel(
         frame, radius=10, fill=banner_bg,
-        outline=None, background=app.colors["surface"],
-        padding=(10, 6), fill_key=banner_key, bg_key="surface", shadow=False,
+        outline=app.colors.get(outline_key, app.colors["border_subtle"]),
+        background=app.colors["surface"],
+        padding=(10, 8), fill_key=banner_key, bg_key="surface", shadow=False,
+        outline_key=outline_key,
     )
-    banner.pack(fill="x", padx=7, pady=(0, app.px(8)))
+    banner.pack(fill="x", padx=app.px(7), pady=(0, app.px(8)))
     fg_key = f"status_{vm.proxy_tone}_text" if vm.proxy_tone in ("info", "ok", "error") else "muted"
     banner_fg = app.colors.get(fg_key, app.colors["muted"])
-    tk.Label(
+    banner_lbl = tk.Label(
         banner.content, text=vm.proxy_banner,
         bg=banner_bg, fg=banner_fg,
         font=(app.font_family, 9, "bold" if vm.proxy_tone == "error" else "normal"),
         wraplength=app.px(320), justify="left", anchor="w",
-    ).pack(anchor="w", fill="x")
+    )
+    banner_lbl.pack(anchor="w", fill="x")
+    orig_banner_set_theme = banner.set_theme
+
+    def _retheme_banner(colors: Mapping[str, str], *, _orig=orig_banner_set_theme, _lbl=banner_lbl, _bk=banner_key, _fk=fg_key) -> None:
+        _orig(colors)
+        if _lbl.winfo_exists():
+            _lbl.configure(
+                bg=colors.get(_bk, colors["card"]),
+                fg=colors.get(_fk, colors["muted"]),
+            )
+
+    banner.set_theme = _retheme_banner  # type: ignore[method-assign]
     banner_acct = _pick_proxy_banner_account(metered_state)
     if metered_state is not None and metered_state.proxy_running and banner_acct is not None:
         proxy_url = build_metered_proxy_url(metered_state.proxy_port, banner_acct)
-        ttk.Label(
+        copy_strip = RoundedPanel(
             banner.content,
+            radius=8,
+            fill=app.colors["card"],
+            outline=app.colors["border_subtle"],
+            background=banner_bg,
+            padding=(8, 6),
+            fill_key="card",
+            bg_key=banner_key,
+            shadow=False,
+            outline_key="border_subtle",
+        )
+        copy_strip.pack(fill="x", pady=(app.px(6), 0))
+        ttk.Label(
+            copy_strip.content,
             text=proxy_url,
             style="CardMono.TLabel",
-            background=banner_bg,
-            foreground=banner_fg,
-            wraplength=app.px(320),
+            wraplength=app.px(304),
             justify="left",
-        ).pack(anchor="w", fill="x", pady=(app.px(2), 0))
-        copy_bar = tk.Frame(banner.content, bg=banner_bg, borderwidth=0, highlightthickness=0)
-        copy_bar.pack(fill="x", pady=(app.px(4), 0))
+        ).pack(anchor="w", fill="x")
+        copy_bar = ttk.Frame(copy_strip.content, style="Card.TFrame")
+        copy_bar.pack(fill="x", pady=(app.px(5), 0))
         CopyPillButton(
-            copy_bar, "复制代理地址", proxy_url, style="CardSecondary.TButton",
-        ).pack(side="left", padx=(0, app.px(6)))
+            copy_bar, "复制代理地址", proxy_url, style="CompactCardSecondary.TButton",
+        ).pack(side="left", padx=(0, app.px(8)))
         token = getattr(metered_state, "proxy_token", None) or (
             app.metered_monitor.get_proxy_token()
             if hasattr(app, "metered_monitor") and app.metered_monitor is not None
@@ -163,7 +229,7 @@ def _render_proxy_banner(app: Any, frame: ttk.Frame, vm: Any, metered_state: Any
         )
         if token:
             CopyPillButton(
-                copy_bar, "复制代理令牌", token, style="CardSecondary.TButton",
+                copy_bar, "复制代理令牌", token, style="CompactCardSecondary.TButton",
             ).pack(side="left")
     return banner
 
@@ -192,20 +258,23 @@ def _format_model_cost(mrow: Any) -> str:
 def _render_account_breakdown(app: Any, acard: RoundedPanel, acct: Any, expanded: set[str]) -> dict[str, Any] | None:
     if not acct.model_rows:
         return None
+    HairlineSeam(acard.content, app.colors).pack(fill="x", pady=(app.px(6), app.px(4)))
     is_open = acct.account_id in expanded
     toggle_text = f"▾ 收起模型拆解 ({len(acct.model_rows)})" if is_open else f"▸ 按模型拆解 ({len(acct.model_rows)})"
     btn = ttk.Button(
-        acard.content, text=toggle_text, style="CardSecondary.TButton",
+        acard.content, text=toggle_text, style="CompactCardGhost.TButton", cursor="hand2",
         command=lambda aid=acct.account_id: app.toggle_metered_account_expand(aid),
     )
-    btn.pack(anchor="w", pady=(app.px(4), 0))
+    btn.pack(anchor="w")
     if not is_open:
         return {"btn": btn, "sbar": None, "rows": []}
     well = RoundedPanel(
         acard.content, radius=10,
         fill=app.colors.get("well_inset", app.colors["surface"]),
+        outline=app.colors["border_subtle"],
         background=app.colors["card"],
         padding=(8, 6), fill_key="well_inset", bg_key="card", shadow=False,
+        outline_key="border_subtle",
     )
     well.pack(fill="x", pady=(app.px(4), 0))
     sbar = StackedBreakdownBar(well.content, app.colors, app.font_family)
@@ -218,7 +287,7 @@ def _render_account_breakdown(app: Any, acard: RoundedPanel, acct: Any, expanded
         name_lbl = ttk.Label(m_row_f, text=mrow.model, style="Well.TLabel")
         name_lbl.pack(side="left")
         m_right = format_metered_model_row_meta(mrow, precise=True)
-        val_lbl = ttk.Label(m_row_f, text=m_right, style="WellMuted.TLabel")
+        val_lbl = ttk.Label(m_row_f, text=m_right, style="WellNumeric.TLabel")
         val_lbl.pack(side="right")
         row_lbls.append((name_lbl, val_lbl))
     return {"btn": btn, "sbar": sbar, "rows": row_lbls}
@@ -257,12 +326,12 @@ def _render_account_card(
     top.pack(fill="x")
     title_lbl = ttk.Label(top, text=acct.title, style="Section.TLabel")
     title_lbl.pack(side="left")
-    bal_lbl = ttk.Label(top, text=acct.balance_value, style="CardNumeric.TLabel")
+    bal_lbl = ttk.Label(top, text=acct.balance_value, style="MetricKPI.TLabel")
     bal_lbl.pack(side="right")
 
     sub = ttk.Frame(acard.content, style="Card.TFrame")
     sub.pack(fill="x", pady=(app.px(2), 0))
-    sub_lbl = ttk.Label(sub, text=f"{acct.provider_label} · {acct.source_badge}", style="CardMuted.TLabel")
+    sub_lbl = ttk.Label(sub, text=f"{acct.provider_label} · {acct.source_badge}", style="CardCaption.TLabel")
     sub_lbl.pack(side="left")
     acct_pill = StatusPill(sub, app.colors, app.font_family, bg_key="card", height=18)
     acct_pill.set_status(acct.status_label, acct.status_tone)
@@ -283,6 +352,7 @@ def _render_account_card(
                 fg=app.colors["metered_points"],
                 bg=app.colors["card"],
                 font_family=app.font_family,
+                colors=app.colors,
             ).pack(side="left", padx=(0, app.px(5)))
     spend_parts = [acct.today_text, acct.month_text]
     if acct.cache_text:
@@ -297,7 +367,7 @@ def _render_account_card(
     bar = None
     if acct.budget_ratio is not None:
         if acct.budget_text:
-            budget_lbl = ttk.Label(acard.content, text=acct.budget_text, style="CardMuted.TLabel")
+            budget_lbl = ttk.Label(acard.content, text=acct.budget_text, style="CardCaption.TLabel")
             budget_lbl.pack(anchor="w", pady=(app.px(2), 0))
         bar = RoundedProgress(
             acard.content,
@@ -461,7 +531,11 @@ def render_popup_metered_inner(app: Any, frame: ttk.Frame, *, focus_account_id: 
     app.header_status_label.pack_forget()
     if getattr(app, "status_banner", None) is not None:
         app.status_banner.pack_forget()
-    app.error_details.pack_forget()
+    err_panel = getattr(app, "error_details_panel", None)
+    if err_panel is not None:
+        err_panel.pack_forget()
+    else:
+        app.error_details.pack_forget()
     app.quota_frame.pack_forget()
     app.empty_frame.pack_forget()
     app.updated_label.configure(text="实时按量遥测" if vm.accounts else "尚未配置按量账号")
@@ -549,9 +623,12 @@ def render_popup_metered_inner(app: Any, frame: ttk.Frame, *, focus_account_id: 
                     )
                     empty_card.pack(fill="x")
                     ttk.Label(
+                        empty_card.content, text="连接按量服务账号", style="EmptyTitle.TLabel",
+                    ).pack(anchor="w")
+                    ttk.Label(
                         empty_card.content, text=vm.empty_hint, style="CardMuted.TLabel",
                         wraplength=app.px(320), justify="left",
-                    ).pack(anchor="w")
+                    ).pack(anchor="w", pady=(app.px(4), 0))
                     ttk.Button(
                         empty_card.content, text="前往按量设置…", style="CardPrimary.TButton",
                         command=lambda: app.open_settings("metered"),

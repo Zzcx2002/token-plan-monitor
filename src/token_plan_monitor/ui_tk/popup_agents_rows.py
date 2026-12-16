@@ -102,8 +102,9 @@ class _ChevronToggleButton(tk.Canvas):
         self._hover = 0.0
         self._press = 0.0
         self._pressed = False
+        self._focused = False
         self._on_click = on_click
-        self._disc_key: tuple[int, str, str] | None = None
+        self._disc_key: tuple[int, str, str, str | None] | None = None
         self._chev_key: tuple[int, str, str, float] | None = None
         self._disc_photo: ImageTk.PhotoImage | None = None
         self._chev_photo: ImageTk.PhotoImage | None = None
@@ -129,8 +130,8 @@ class _ChevronToggleButton(tk.Canvas):
         )
         self.bind("<Enter>", lambda _e: self._hover_driver.set_hover(True))
         self.bind("<Leave>", self._on_leave)
-        self.bind("<FocusIn>", lambda _e: self._hover_driver.set_hover(True))
-        self.bind("<FocusOut>", lambda _e: self._hover_driver.set_hover(False))
+        self.bind("<FocusIn>", self._on_focus_in)
+        self.bind("<FocusOut>", self._on_focus_out)
         self.bind("<ButtonPress-1>", self._on_press)
         self.bind("<ButtonRelease-1>", self._on_release)
         self.bind("<Return>", lambda _e: self._on_click())
@@ -143,6 +144,23 @@ class _ChevronToggleButton(tk.Canvas):
         self._pressed = False
         self._hover_driver.set_hover(False)
         self._hover_driver.set_pressed(False)
+
+    def _on_focus_in(self, _event: tk.Event) -> None:
+        self._focused = True
+        self._hover_driver.set_hover(True)
+        self._draw()
+
+    def _on_focus_out(self, _event: tk.Event) -> None:
+        self._focused = False
+        self._hover_driver.set_hover(False)
+        self._draw()
+
+    def set_theme(self, colors: Mapping[str, str]) -> None:
+        self._colors = colors
+        self._disc_key = None
+        self._chev_key = None
+        self.configure(bg=colors["card"])
+        self._draw()
 
     def _on_press(self, _event: tk.Event) -> str:
         self._pressed = True
@@ -173,13 +191,16 @@ class _ChevronToggleButton(tk.Canvas):
         card_bg = c["card"]
         sz = self._size
         active = max(self._hover, self._press)
-        if active > 0.0:
-            disc_bg = mix_color(card_bg, c["hover"], self._hover)
+        if active > 0.0 or self._focused:
+            disc_bg = mix_color(card_bg, c["hover"], self._hover) if self._hover > 0.0 else card_bg
             if self._press > 0.0:
                 disc_bg = mix_color(disc_bg, c["pressed"], self._press)
-            disc_key = (sz, disc_bg, card_bg)
+            outline = c["focus"] if self._focused else None
+            disc_key = (sz, disc_bg, card_bg, outline)
             if disc_key != self._disc_key or self._disc_photo is None:
-                self._disc_photo = pill_photo(sz, sz, fill=disc_bg, background=card_bg, master=self)
+                self._disc_photo = pill_photo(
+                    sz, sz, fill=disc_bg, outline=outline, background=card_bg, master=self,
+                )
                 self._disc_key = disc_key
             if self._disc_item is None:
                 self._disc_item = self.create_image(0, 0, image=self._disc_photo, anchor="nw")
@@ -410,17 +431,19 @@ def _render_subagent_card(
 ) -> RoundedPanel:
     is_wait = session.phase == "waiting_approval"
     fill_key = "warning_surface" if is_wait else "subagent_surface"
+    outline_key = "border_subtle" if is_wait else "subagent_rail"
     row_fill = app.colors[fill_key]
     card = RoundedPanel(
         parent_frame,
         radius=8,
         fill=row_fill,
-        outline=None,
+        outline=app.colors.get(outline_key, app.colors["border_subtle"]),
         background=app.colors["card"],
         padding=(8, 4),
         fill_key=fill_key,
         bg_key="card",
         shadow=False,
+        outline_key=outline_key,
     )
     inner = card.content
     sub_color = _phase_color(session.phase, app.colors, subagent=True)

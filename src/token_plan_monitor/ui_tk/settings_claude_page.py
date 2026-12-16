@@ -101,12 +101,24 @@ def build_claude_page(dialog: Any, provider: str) -> None:
     panel = dialog._panel("claude", "Claude Code 服务商")
     dialog._provider_selector(panel, dialog.claude_provider_var, "claude", providers=CLAUDE_PROVIDERS)
     region = dialog.settings.region if provider == dialog.settings.provider else spec.default_region
-    dialog._entry(panel, "claude_region", "地域（Region）", dialog.claude_regions.get(provider, region), 2)
+    dialog._entry(
+        panel,
+        "claude_region",
+        "地域",
+        dialog.claude_regions.get(provider, region),
+        2,
+        style="Mono.TEntry",
+        hint="Region，例如 cn-beijing",
+    )
     seed = app.claude_seed(provider)
     state = app._state
     if provider == "volcengine" and not seed["claude_base_url"] and state.provider == provider and state.snapshot:
         seed["claude_base_url"] = spec.default_claude_base_url(region, state.snapshot.plan_type)
-    dialog.claude_panel = ClaudePanel(dialog, dialog._panel("claude", "Claude Code 接入"), seed)
+    dialog.claude_panel = ClaudePanel(
+        dialog,
+        dialog._panel("claude", "Claude Code 接入", subtitle="选择模型后写入 Claude Code 本地配置"),
+        seed,
+    )
 
 
 def claude_form_values(dialog: Any) -> tuple[str, str, str, str, Any]:
@@ -124,6 +136,18 @@ def show_claude_feedback(
     if panel is None:
         return
     label = panel.feedback
+    box = getattr(panel, "feedback_box", None)
+    if box is not None and box.winfo_exists():
+        box.set_tone(tone)
+        label.configure(text=text)
+        if text:
+            box.grid()
+            dialog.window.update_idletasks()
+            offset = box.winfo_rooty() - dialog.body.content.winfo_rooty()
+            dialog.body.canvas.yview_moveto(max(0, offset / max(1, dialog.body.content.winfo_height())))
+        else:
+            box.grid_remove()
+        return
     styles = {"error": "CardError.TLabel", "ok": "CardSuccess.TLabel",
               "warning": "CardWarning.TLabel", "neutral": "CardMuted.TLabel"}
     label.configure(text=text, style=styles[tone])

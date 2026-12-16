@@ -20,7 +20,6 @@ from .popup_agents_rows import (
     _attach_phase_pulse,
     _bind_self_wrap,
     _BranchRailCanvas,
-    _CardLinkButton,
     _ChevronToggleButton,
     _create_pill_chip,
     _phase_color,
@@ -28,13 +27,12 @@ from .popup_agents_rows import (
     cached_phase_photo,
 )
 from .tk_icons import subagent_branch_image
-from .tk_widgets import RoundedPanel, StatusPill
+from .tk_widgets import HairlineSeam, RoundedPanel, StatusPill
 from .win32_display import dpi_scale
 from .win32_effects import freeze_widget_redraw
 
 __all__ = [
     "_BranchRailCanvas",
-    "_CardLinkButton",
     "_ChevronToggleButton",
     "_attach_phase_pulse",
     "_create_pill_chip",
@@ -55,22 +53,23 @@ def create_agent_panel(app: Any, container: tk.Misc) -> None:
         padding=(12, 10),
     )
     agent_head = ttk.Frame(app.agent_panel.content, style="Card.TFrame")
-    agent_head.pack(fill="x", pady=(0, app.px(4)))
+    agent_head.pack(fill="x", pady=(0, app.px(6)))
     ttk.Label(agent_head, text="本地 AI Agent", style="Section.TLabel").pack(side="left")
-    app.agent_config_btn = _CardLinkButton(
+    app.agent_config_btn = ttk.Button(
         agent_head,
-        "配置…",
-        app.colors,
-        app.font_family,
-        lambda: app.open_settings(page="agents"),
+        text="配置…",
+        style="CompactCardGhost.TButton",
+        cursor="hand2",
+        command=lambda: app.open_settings(page="agents"),
     )
-    app.agent_config_btn.pack(side="right", padx=(app.px(6), 0))
+    app.agent_config_btn.pack(side="right", padx=(app.px(8), 0))
     app.agent_status_pill = StatusPill(
         agent_head, app.colors, app.font_family, bg_key="card", height=20
     )
     app.agent_status_pill.pack(side="right")
+    HairlineSeam(app.agent_panel.content, app.colors).pack(fill="x", pady=(0, app.px(6)))
     app.agent_rows_frame = ttk.Frame(app.agent_panel.content, style="Card.TFrame")
-    app.agent_rows_frame.pack(fill="x", pady=(app.px(4), 0))
+    app.agent_rows_frame.pack(fill="x")
 
 
 def _stop_popup_agent_timers(app: Any) -> None:
@@ -167,7 +166,7 @@ def _build_group_widget(
             target_angle=target_angle,
             on_click=lambda gk=g.group_key: app.toggle_agent_group_collapse(gk),
         )
-        btn.pack(side="left", padx=(0, app.px(2)))
+        btn.pack(side="left", padx=(0, app.px(4)))
 
     elevated = bool(
         has_subs
@@ -185,7 +184,7 @@ def _build_group_widget(
             _attach_phase_pulse(phase_lbl, display_phase, dot_sz, p_color, app.colors["card"])
         )
 
-    ttk.Label(row, text=g.parent_title(), style="Card.TLabel").pack(side="left")
+    ttk.Label(row, text=g.parent_title(), style="CardSubhead.TLabel").pack(side="left")
     if has_subs:
         _create_pill_chip(
             row,
@@ -216,7 +215,7 @@ def _build_group_widget(
     )
     full_meta = f"  {meta_txt}"
     meta_lbl = ttk.Label(
-        row, text=full_meta, style="CardMuted.TLabel",
+        row, text=full_meta, style="CardCaption.TLabel",
         wraplength=app.px(180),
     )
     _bind_self_wrap(meta_lbl, app.px(72), app.px(4))
@@ -345,7 +344,6 @@ def render_popup_agents(app: Any) -> None:
                     child.destroy()
 
             next_widgets: dict[str, Any] = {}
-            reordered = False
             visible_groups = groups if expanded_all else groups[:6]
             for g in visible_groups:
                 is_collapsed = g.group_key in collapsed
@@ -387,16 +385,15 @@ def render_popup_agents(app: Any) -> None:
                     pulse_drivers.extend(g_pulses)
                     elapsed_bindings.extend(g_elapsed)
                     next_widgets[g.group_key] = (shape, box, g_icons, g_pulses, g_elapsed)
-                    reordered = True
             for gk, prev in existing_widgets.items():
                 if gk not in next_widgets and prev[1].winfo_exists():
                     prev[1].destroy()
-                    reordered = True
-            if reordered or list(next_widgets) != list(existing_widgets):
-                for entry in next_widgets.values():
-                    entry[1].pack_forget()
-                for entry in next_widgets.values():
-                    entry[1].pack(fill="x")
+            for entry in next_widgets.values():
+                entry[1].pack_forget()
+            for idx, entry in enumerate(next_widgets.values()):
+                if idx > 0:
+                    HairlineSeam(rows_frame, app.colors).pack(fill="x", pady=app.px(4))
+                entry[1].pack(fill="x")
             app._agent_group_widgets = next_widgets
             app._agent_chevron_angles = next_angles
             if len(groups) > 6:
@@ -409,7 +406,8 @@ def render_popup_agents(app: Any) -> None:
                 ttk.Button(
                     rows_frame,
                     text="收起" if expanded_all else f"展开全部 (+{len(groups) - 6})",
-                    style="CardSecondary.TButton",
+                    style="CompactCardGhost.TButton",
+                    cursor="hand2",
                     command=_toggle_expand_all,
                 ).pack(anchor="w", pady=(app.px(4), 0))
     agent_panel.pack(fill="x", pady=(app.px(8), 0))

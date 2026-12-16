@@ -25,7 +25,9 @@ from ..core.export import build_redacted_diagnostics
 from ..core.models import QueryError, Settings
 from ..core.paths import data_directory, log_directory
 from ..core.settings_rules import FieldValidationError, validate_preferences
+from .metered_views import CopyPillButton
 from .tk_containers import SegmentedBar
+from .tk_widgets import HairlineSeam, VerticalSeam
 
 
 def _open_directory(path: Path) -> None:
@@ -36,19 +38,23 @@ def _open_directory(path: Path) -> None:
         subprocess.Popen(["open", str(path)])
 
 
-def _copy_diagnostics(dialog: Any) -> None:
+def _diagnostics_summary(dialog: Any) -> str:
     app = dialog.app
     metered_prefs = (
         app.storage.load_metered_preferences()
         if hasattr(app, "storage") and hasattr(app.storage, "load_metered_preferences")
         else getattr(app, "metered_preferences", None)
     )
-    summary = build_redacted_diagnostics(
+    return build_redacted_diagnostics(
         app.storage,
         dialog.settings,
         metered_prefs,
         getattr(app, "agent_preferences", None),
     )
+
+
+def _copy_diagnostics(dialog: Any) -> None:
+    summary = _diagnostics_summary(dialog)
     dialog.window.clipboard_clear()
     dialog.window.clipboard_append(summary)
     dialog.show_form_message("已复制诊断摘要到剪贴板", "ok")
@@ -73,7 +79,7 @@ def build_preferences_page(dialog: Any) -> None:
         variable=dialog.theme_var,
     ).grid(row=2, column=0, sticky="w")
     ttk.Label(appearance, text=QUOTA_STYLE_LABEL, style="Card.TLabel").grid(
-        row=4, column=0, sticky="w", pady=(app.px(12), app.px(4))
+        row=3, column=0, sticky="w", pady=(app.px(12), app.px(4))
     )
     SegmentedBar(
         appearance,
@@ -84,10 +90,11 @@ def build_preferences_page(dialog: Any) -> None:
         variant="compact",
         bg_key="card",
         variable=dialog.quota_style_var,
-    ).grid(row=5, column=0, sticky="w")
+    ).grid(row=4, column=0, sticky="w")
+    next_row = 5
     if getattr(dialog, "card_plan_mode_var", None) is not None:
         ttk.Label(appearance, text=CARD_PLAN_MODE_LABEL, style="Card.TLabel").grid(
-            row=6, column=0, sticky="w", pady=(app.px(12), app.px(4))
+            row=next_row, column=0, sticky="w", pady=(app.px(12), app.px(4))
         )
         SegmentedBar(
             appearance,
@@ -98,10 +105,11 @@ def build_preferences_page(dialog: Any) -> None:
             variant="compact",
             bg_key="card",
             variable=dialog.card_plan_mode_var,
-        ).grid(row=7, column=0, sticky="w")
+        ).grid(row=next_row + 1, column=0, sticky="w")
+        next_row += 2
     if getattr(dialog, "card_metered_mode_var", None) is not None:
         ttk.Label(appearance, text=CARD_METERED_MODE_LABEL, style="Card.TLabel").grid(
-            row=8, column=0, sticky="w", pady=(app.px(12), app.px(4))
+            row=next_row, column=0, sticky="w", pady=(app.px(12), app.px(4))
         )
         SegmentedBar(
             appearance,
@@ -112,13 +120,15 @@ def build_preferences_page(dialog: Any) -> None:
             variant="compact",
             bg_key="card",
             variable=dialog.card_metered_mode_var,
-        ).grid(row=9, column=0, sticky="w")
+        ).grid(row=next_row + 1, column=0, sticky="w")
     dialog._entry(
         dialog._panel("preferences", "自动刷新"),
         "refresh",
-        "刷新间隔（分钟，5–1440）",
+        "刷新间隔",
         str(current.refresh_minutes),
         1,
+        style="Mono.TEntry",
+        hint="分钟，5–1440",
     )
     alerts = dialog._panel("preferences", "低额度告警")
     dialog.alert_enabled = tk.BooleanVar(dialog.window, current.alert.enabled)
@@ -128,44 +138,51 @@ def build_preferences_page(dialog: Any) -> None:
         text="启用系统通知（托盘提示）",
         variable=dialog.alert_enabled,
         style="Card.TCheckbutton",
-    ).grid(row=1, column=0, sticky="w", pady=(0, app.px(8)))
+    ).grid(row=1, column=0, sticky="w", pady=(0, app.px(6)))
+    indent = (app.px(16), 0)
     dialog._entry(
         alerts,
         "alert_threshold",
-        "低额度阈值（%，1–99）",
+        "低额度阈值",
         str(current.alert.threshold_percent),
-        3,
+        2,
+        style="Mono.TEntry",
+        hint="%，1–99",
+        padx=indent,
     )
     ttk.Checkbutton(
         alerts,
         text="窗口重置时提醒",
         variable=dialog.alert_reset,
         style="Card.TCheckbutton",
-    ).grid(row=7, column=0, sticky="w", pady=(app.px(8), 0))
+    ).grid(row=6, column=0, sticky="w", padx=indent, pady=(app.px(8), 0))
 
     about = dialog._panel("preferences", "关于与诊断")
     ttk.Label(
-        about, text=f"Token Plan Monitor v{__version__}", style="Card.TLabel"
-    ).grid(row=1, column=0, sticky="w", pady=(0, app.px(8)))
+        about, text=f"Token Plan Monitor v{__version__}", style="CardSubhead.TLabel"
+    ).grid(row=1, column=0, sticky="w")
+    HairlineSeam(about, app.colors).grid(row=2, column=0, sticky="ew", pady=(app.px(8), app.px(8)))
     about_btns = ttk.Frame(about, style="Card.TFrame")
-    about_btns.grid(row=2, column=0, sticky="w")
+    about_btns.grid(row=3, column=0, sticky="w")
     ttk.Button(
         about_btns,
         text="打开日志目录",
         style="CardSecondary.TButton",
         command=lambda: _open_directory(log_directory()),
-    ).pack(side="left", padx=(0, app.px(6)))
+    ).pack(side="left", padx=(0, app.px(8)))
     ttk.Button(
         about_btns,
         text="打开数据目录",
         style="CardSecondary.TButton",
         command=lambda: _open_directory(getattr(app.storage, "data_dir", None) or data_directory()),
-    ).pack(side="left", padx=(0, app.px(6)))
-    ttk.Button(
+    ).pack(side="left")
+    VerticalSeam(about_btns, app.colors).pack(side="left", padx=app.px(8))
+    CopyPillButton(
         about_btns,
-        text="复制诊断摘要",
+        "复制诊断摘要",
+        lambda: _diagnostics_summary(dialog),
         style="CardSecondary.TButton",
-        command=lambda: _copy_diagnostics(dialog),
+        on_copied=lambda: dialog.show_form_message("已复制诊断摘要到剪贴板", "ok"),
     ).pack(side="left")
 
 

@@ -79,23 +79,49 @@ class ThemeController(UiController):
         )
         style.configure(
             "Section.TLabel",
+            font=(self._ui.font_family, 11, "bold"),
+            background=self._ui.colors["card"],
+            foreground=self._ui.colors["text"],
+        )
+        style.configure(
+            "CardSubhead.TLabel",
             font=(self._ui.font_family, 10, "bold"),
             background=self._ui.colors["card"],
             foreground=self._ui.colors["text"],
+        )
+        style.configure(
+            "CardSecondaryText.TLabel",
+            font=(self._ui.font_family, 10),
+            background=self._ui.colors["card"],
+            foreground=self._ui.colors.get("text_secondary", self._ui.colors["muted"]),
+        )
+        style.configure(
+            "CardMicro.TLabel",
+            font=(self._ui.font_family, 8, "bold"),
+            background=self._ui.colors["card"],
+            foreground=self._ui.colors.get("text_secondary", self._ui.colors["muted"]),
         )
         style.configure("Muted.TLabel", foreground=self._ui.colors["muted"])
         style.configure("Caption.TLabel", font=(self._ui.font_family, 9), foreground=self._ui.colors["muted"])
         style.configure("Plan.TLabel", font=(self._ui.latin_font, 10), foreground=self._ui.colors["muted"])
         style.configure("CardMuted.TLabel", background=self._ui.colors["card"], foreground=self._ui.colors["muted"])
         style.configure("CardCaption.TLabel", font=(self._ui.font_family, 9), background=self._ui.colors["card"], foreground=self._ui.colors["muted"])
+        style.configure("CardCaptionOk.TLabel", font=(self._ui.font_family, 9), background=self._ui.colors["card"], foreground=self._ui.colors["success"])
+        style.configure("CardCaptionWarning.TLabel", font=(self._ui.font_family, 9), background=self._ui.colors["card"], foreground=self._ui.colors["warning"])
+        style.configure("CardCaptionError.TLabel", font=(self._ui.font_family, 9), background=self._ui.colors["card"], foreground=self._ui.colors["error"])
         style.configure("Well.TFrame", background=self._ui.colors.get("well_inset", self._ui.colors["surface"]), borderwidth=0, relief="flat")
         style.configure("Well.TLabel", background=self._ui.colors.get("well_inset", self._ui.colors["surface"]), foreground=self._ui.colors["text"])
         style.configure("WellMuted.TLabel", font=(self._ui.font_family, 9), background=self._ui.colors.get("well_inset", self._ui.colors["surface"]), foreground=self._ui.colors["muted"])
+        style.configure("WellNumeric.TLabel", font=(numeric_font, 9, "bold"), background=self._ui.colors.get("well_inset", self._ui.colors["surface"]), foreground=self._ui.colors["text"])
+        style.configure("WellMono.TLabel", font=(mono_font, 9), background=self._ui.colors.get("well_inset", self._ui.colors["surface"]), foreground=self._ui.colors["text"])
         style.configure("MetricKPI.TLabel", font=(numeric_font, 15, "bold"), background=self._ui.colors["card"], foreground=self._ui.colors["text"])
         style.configure("MetricKPIOk.TLabel", font=(numeric_font, 15, "bold"), background=self._ui.colors["card"], foreground=self._ui.colors["success"])
         style.configure("MetricKPIWarning.TLabel", font=(numeric_font, 15, "bold"), background=self._ui.colors["card"], foreground=self._ui.colors["warning"])
         style.configure("MetricKPIError.TLabel", font=(numeric_font, 15, "bold"), background=self._ui.colors["card"], foreground=self._ui.colors["error"])
         style.configure("CardNumeric.TLabel", font=(numeric_font, 11, "bold"), background=self._ui.colors["card"], foreground=self._ui.colors["text"])
+        style.configure("CardNumericOk.TLabel", font=(numeric_font, 11, "bold"), background=self._ui.colors["card"], foreground=self._ui.colors["success"])
+        style.configure("CardNumericWarning.TLabel", font=(numeric_font, 11, "bold"), background=self._ui.colors["card"], foreground=self._ui.colors["warning"])
+        style.configure("CardNumericError.TLabel", font=(numeric_font, 11, "bold"), background=self._ui.colors["card"], foreground=self._ui.colors["error"])
         style.configure("CardWarning.TLabel", background=self._ui.colors["card"], foreground=self._ui.colors["warning"])
         style.configure("CardSuccess.TLabel", background=self._ui.colors["card"], foreground=self._ui.colors["success"])
         style.configure("CardSubagent.TLabel", background=self._ui.colors["card"], foreground=self._ui.colors["subagent"])
@@ -140,42 +166,181 @@ class ThemeController(UiController):
         style.configure(
             "InfoBanner.TLabel",
             background=self._ui.colors["info_surface"],
-            foreground=self._ui.colors["accent_active"],
+            foreground=self._ui.colors.get("status_info_text", self._ui.colors["accent_active"]),
             padding=(12, 8),
         )
 
     def _configure_button_styles(self, style: ttk.Style) -> None:
-        style.configure("TButton", padding=(self._ui.px(12), self._ui.px(8)), borderwidth=0, focusthickness=2)
+        colors = self._ui.colors
+        disabled_fg = colors.get("sec_btn_disabled_fg", colors["muted"])
+        text_sec = colors.get("text_secondary", colors["muted"])
+        px = self._ui.px
+        style.configure("TButton", padding=(px(12), px(8)), borderwidth=0, focusthickness=2)
         for primary_name in ("Primary.TButton", "CardPrimary.TButton"):
             style.configure(
                 primary_name,
                 font=(self._ui.font_family, 10, "bold"),
-                foreground=self._ui.colors["button_text"],
-                background=self._ui.colors["accent"],
-                focuscolor=self._ui.colors["accent"],
+                foreground=colors["button_text"],
+                background=colors["accent"],
+                focuscolor=colors["accent"],
+                padding=(px(12), px(7)),
             )
             style.map(
                 primary_name,
                 background=[
-                    ("disabled", self._ui.colors["button_disabled"]),
-                    ("pressed", self._ui.colors["accent_active"]),
-                    ("active", self._ui.colors["accent_active"]),
+                    ("disabled", colors["button_disabled"]),
+                    ("pressed", colors["accent_active"]),
+                    ("active", colors["accent_active"]),
                 ],
-                foreground=[("disabled", self._ui.colors["muted"])],
+                foreground=[("disabled", colors["muted"])],
             )
         for secondary_name in ("Secondary.TButton", "CardSecondary.TButton"):
+            is_card = secondary_name.startswith("Card")
             style.configure(
                 secondary_name,
                 font=(self._ui.font_family, 10),
-                background=self._ui.colors["card"],
-                foreground=self._ui.colors["text"],
-                bordercolor=self._ui.colors["border"],
+                background=colors.get("card_sec_btn_bg" if is_card else "sec_btn_bg", colors["card"]),
+                foreground=colors["text"],
+                bordercolor=colors.get("sec_btn_border", colors["border"]),
                 borderwidth=0,
+                padding=(px(12), px(7)),
             )
             style.map(
                 secondary_name,
-                background=[("pressed", self._ui.colors["pressed"]), ("active", self._ui.colors["hover"])],
+                background=[
+                    ("disabled", colors.get("card_sec_btn_disabled_bg" if is_card else "sec_btn_disabled_bg", colors["surface"])),
+                    ("pressed", colors.get("card_sec_btn_pressed" if is_card else "sec_btn_pressed", colors["pressed"])),
+                    ("active", colors.get("card_sec_btn_hover" if is_card else "sec_btn_hover", colors["hover"])),
+                ],
+                foreground=[("disabled", disabled_fg)],
             )
+        for danger_name in ("Danger.TButton", "CardDanger.TButton"):
+            style.configure(
+                danger_name,
+                font=(self._ui.font_family, 10),
+                background=colors.get("danger_bg", colors["card"]),
+                foreground=colors.get("danger_text", colors["error"]),
+                borderwidth=0,
+                padding=(px(12), px(7)),
+            )
+            style.map(
+                danger_name,
+                background=[
+                    ("pressed", colors.get("danger_pressed", colors["pressed"])),
+                    ("active", colors.get("danger_hover", colors["hover"])),
+                ],
+                foreground=[("disabled", disabled_fg)],
+            )
+        for ghost_name in ("Ghost.TButton", "CardGhost.TButton"):
+            bg_key = "card" if ghost_name.startswith("Card") else "surface"
+            style.configure(
+                ghost_name,
+                font=(self._ui.font_family, 10),
+                background=colors[bg_key],
+                foreground=text_sec,
+                borderwidth=0,
+                padding=(px(10), px(7)),
+            )
+            style.map(
+                ghost_name,
+                background=[
+                    ("pressed", colors.get("ghost_pressed", colors["pressed"])),
+                    ("active", colors.get("ghost_hover", colors["hover"])),
+                ],
+                foreground=[
+                    ("disabled", disabled_fg),
+                    ("pressed", colors["text"]),
+                    ("active", colors["text"]),
+                ],
+            )
+        for compact_primary in ("CompactPrimary.TButton", "CompactCardPrimary.TButton"):
+            style.configure(
+                compact_primary,
+                font=(self._ui.font_family, 9, "bold"),
+                foreground=colors["button_text"],
+                background=colors["accent"],
+                focuscolor=colors["accent"],
+                padding=(px(10), px(4)),
+            )
+            style.map(
+                compact_primary,
+                background=[
+                    ("disabled", colors["button_disabled"]),
+                    ("pressed", colors["accent_active"]),
+                    ("active", colors["accent_active"]),
+                ],
+                foreground=[("disabled", colors["muted"])],
+            )
+        for compact_sec in ("CompactSecondary.TButton", "CompactCardSecondary.TButton", "ToggleSecondary.TButton"):
+            is_card = "Card" in compact_sec
+            style.configure(
+                compact_sec,
+                font=(self._ui.font_family, 9),
+                background=colors.get("card_sec_btn_bg" if is_card else "sec_btn_bg", colors["card"]),
+                foreground=colors["text"],
+                borderwidth=0,
+                padding=(px(10), px(4)),
+            )
+            style.map(
+                compact_sec,
+                background=[
+                    ("disabled", colors.get("card_sec_btn_disabled_bg" if is_card else "sec_btn_disabled_bg", colors["surface"])),
+                    ("pressed", colors.get("card_sec_btn_pressed" if is_card else "sec_btn_pressed", colors["pressed"])),
+                    ("active", colors.get("card_sec_btn_hover" if is_card else "sec_btn_hover", colors["hover"])),
+                ],
+                foreground=[("disabled", disabled_fg)],
+            )
+        for compact_danger in ("CompactDanger.TButton", "CompactCardDanger.TButton", "CompactWellDanger.TButton"):
+            style.configure(
+                compact_danger,
+                font=(self._ui.font_family, 9),
+                background=colors.get("danger_bg", colors["card"]),
+                foreground=colors.get("danger_text", colors["error"]),
+                borderwidth=0,
+                padding=(px(10), px(4)),
+            )
+            style.map(
+                compact_danger,
+                background=[
+                    ("pressed", colors.get("danger_pressed", colors["pressed"])),
+                    ("active", colors.get("danger_hover", colors["hover"])),
+                ],
+                foreground=[("disabled", disabled_fg)],
+            )
+        for compact_ghost in ("CompactGhost.TButton", "CompactCardGhost.TButton"):
+            bg_key = "card" if "Card" in compact_ghost else "surface"
+            style.configure(
+                compact_ghost,
+                font=(self._ui.font_family, 9),
+                background=colors[bg_key],
+                foreground=text_sec,
+                borderwidth=0,
+                padding=(px(8), px(4)),
+            )
+            style.map(
+                compact_ghost,
+                background=[
+                    ("pressed", colors.get("ghost_pressed", colors["pressed"])),
+                    ("active", colors.get("ghost_hover", colors["hover"])),
+                ],
+                foreground=[
+                    ("disabled", disabled_fg),
+                    ("pressed", colors["text"]),
+                    ("active", colors["text"]),
+                ],
+            )
+        style.configure(
+            "ToggleActive.TButton",
+            font=(self._ui.font_family, 9, "bold"),
+            background=colors.get("status_info_tint", colors["info_surface"]),
+            foreground=colors.get("status_info_text", colors["accent"]),
+            borderwidth=0,
+            padding=(px(10), px(4)),
+        )
+        style.map(
+            "ToggleActive.TButton",
+            foreground=[("disabled", disabled_fg)],
+        )
 
     def _configure_input_styles(self, style: ttk.Style) -> None:
         field_bg = self._ui.colors.get("field", self._ui.colors["card"])
@@ -199,7 +364,12 @@ class ThemeController(UiController):
                 lightcolor=[("focus", self._ui.colors["accent"])],
                 darkcolor=[("focus", self._ui.colors["accent"])],
             )
-        style.configure("FieldError.TLabel", background=self._ui.colors["card"], foreground=self._ui.colors["error"])
+        style.configure(
+            "FieldError.TLabel",
+            font=(self._ui.font_family, 9),
+            background=self._ui.colors["card"],
+            foreground=self._ui.colors["error"],
+        )
         style.configure(
             "TCheckbutton",
             background=self._ui.colors["surface"],
@@ -239,7 +409,12 @@ class ThemeController(UiController):
         style.configure(
             "RingDetail.Secondary.TButton",
             font=(self._ui.font_family, 10),
+            foreground=self._ui.colors["text"],
             padding=(self._ui.px(12), self._ui.px(6)),
+        )
+        style.map(
+            "RingDetail.Secondary.TButton",
+            foreground=[("disabled", self._ui.colors.get("sec_btn_disabled_fg", self._ui.colors["muted"]))],
         )
         style.configure(
             "RingCard.Primary.TButton",
