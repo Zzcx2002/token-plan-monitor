@@ -25,12 +25,13 @@ from .popup_agents_rows import (
     _ChevronToggleButton,
     _create_pill_chip,
     _phase_color,
+    _popup_scale,
     _render_subagent_card,
     cached_phase_photo,
 )
 from .tk_icons import subagent_branch_image
 from .tk_widgets import HairlineSeam, RoundedPanel, StatusPill
-from .win32_display import dpi_scale
+from .typography import FontBundle, make_font_bundle
 from .win32_effects import freeze_widget_redraw
 
 __all__ = [
@@ -82,7 +83,9 @@ def _stop_popup_agent_timers(app: Any) -> None:
     app._agent_elapsed_bindings = []
 
 
-def _group_shape(app: Any, g: Any, is_collapsed: bool) -> tuple[Any, ...]:
+def _group_shape(
+    app: Any, g: Any, is_collapsed: bool, *, scale: float | None = None
+) -> tuple[Any, ...]:
     subs = tuple(
         (s.session_key, s.phase, s.label, s.started_at, s.source, s.detail, s.subagent_type)
         for s in g.subagents[:6]
@@ -101,8 +104,14 @@ def _group_shape(app: Any, g: Any, is_collapsed: bool) -> tuple[Any, ...]:
         if g.parent is not None
         else None
     )
+    scale_val = (
+        float(scale)
+        if isinstance(scale, (int, float)) and scale > 0
+        else _popup_scale(app, getattr(app, "agent_rows_frame", None))
+    )
     return (
         id(app.colors),
+        round(scale_val, 3),
         g.group_key,
         g.parent_title(),
         parent_sig,
@@ -131,7 +140,9 @@ def _build_group_widget(
     icon_refs: list[ImageTk.PhotoImage],
     pulse_drivers: list[motion_tk.PulseDriver],
     elapsed_bindings: list[tuple[Any, ...]],
+    bundle: FontBundle | None = None,
 ) -> ttk.Frame:
+    resolved_bundle = bundle if bundle is not None else make_font_bundle(app, rows_frame)
     group_box = ttk.Frame(rows_frame, style="Card.TFrame")
     is_orphan = g.parent is None
     if is_orphan:
@@ -142,6 +153,8 @@ def _build_group_widget(
                 icon_refs=icon_refs, pulse_drivers=pulse_drivers,
                 elapsed_bindings=elapsed_bindings, orphan=True,
                 orphan_title=g.parent_title(),
+                scale=scale,
+                bundle=resolved_bundle,
             )
             orphan_card.pack(fill="x", pady=(0, app.px(3)))
         if len(g.subagents) > 6:
@@ -204,6 +217,8 @@ def _build_group_widget(
             fg=app.colors["muted"],
             bg=app.colors["card"],
             font_family=app.font_family,
+            scale=scale,
+            bundle=resolved_bundle,
         ).pack(side="left", padx=(app.px(5), 0))
         has_wait_sub = any(s.phase == "waiting_approval" for s in g.subagents)
         cnt_fill = app.colors["warning_surface"] if has_wait_sub else app.colors["subagent_surface"]
@@ -217,6 +232,8 @@ def _build_group_widget(
             bg=app.colors["card"],
             font_family=app.font_family,
             icon_img=branch_img,
+            scale=scale,
+            bundle=resolved_bundle,
         ).pack(side="left", padx=(app.px(4), 0))
 
     meta_txt = format_session_meta(
@@ -256,6 +273,8 @@ def _build_group_widget(
                 dot_sz=dot_sz, branch_sz=branch_sz,
                 icon_refs=icon_refs, pulse_drivers=pulse_drivers,
                 elapsed_bindings=elapsed_bindings, orphan=False,
+                scale=scale,
+                bundle=resolved_bundle,
             )
             sub_card.pack(side="left", fill="x", expand=True)
         if len(g.subagents) > 6:
@@ -293,8 +312,10 @@ def render_popup_agents(app: Any) -> None:
         return
     collapsed = getattr(app, "collapsed_agent_groups", set())
     expanded_all = bool(getattr(app, "_agent_groups_expanded_all", False))
+    scale = _popup_scale(app, rows_frame)
     sig = (
         id(app.colors),
+        round(scale, 3),
         snap.sessions,
         tuple(sorted(collapsed)),
         bool(prefs.enabled if prefs else True),
@@ -343,8 +364,8 @@ def render_popup_agents(app: Any) -> None:
             chev_sz = max(10, app.px(11))
             branch_sz = max(10, app.px(11))
             dot_sz = max(8, app.px(9))
-            scale = dpi_scale(rows_frame)
             rail_w = max(14, app.px(16))
+            bundle = make_font_bundle(app, rows_frame)
 
             existing_widgets: dict[str, tuple[tuple[Any, ...], ttk.Frame, list[Any], list[motion_tk.PulseDriver], list[tuple[Any, ...]]]] = dict(
                 getattr(app, "_agent_group_widgets", {})
@@ -358,7 +379,7 @@ def render_popup_agents(app: Any) -> None:
             visible_groups = groups if expanded_all else groups[:6]
             for g in visible_groups:
                 is_collapsed = g.group_key in collapsed
-                shape = _group_shape(app, g, is_collapsed)
+                shape = _group_shape(app, g, is_collapsed, scale=scale)
                 prev = existing_widgets.get(g.group_key)
                 if prev is not None and prev[0] == shape and prev[1].winfo_exists():
                     _, box, g_icons, g_pulses, g_elapsed = prev
@@ -390,6 +411,7 @@ def render_popup_agents(app: Any) -> None:
                         icon_refs=g_icons,
                         pulse_drivers=g_pulses,
                         elapsed_bindings=g_elapsed,
+                        bundle=bundle,
                     )
                     box._is_agent_group_box = True
                     icon_refs.extend(g_icons)

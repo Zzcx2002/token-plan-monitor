@@ -27,6 +27,7 @@ from .history_tree import install_treeview_interactions
 from .tk_scrollbar import FluentScrollbar
 from .tk_select import FluentSelect
 from .tk_widgets import RoundedPanel
+from .typography import font_tuple, make_font_bundle
 from .win32_display import dpi_scale
 from .win32_effects import apply_window_effects
 
@@ -97,7 +98,7 @@ def configure_treeview_style(win: Any) -> None:
     app = win.app
     colors = app.colors
     scale = dpi_scale(win.window)
-    numeric_font = getattr(app, "numeric_font", getattr(app, "latin_font", app.font_family))
+    bundle = make_font_bundle(app, win.window)
     style = ttk.Style(win.window)
     style.configure(
         "History.Treeview",
@@ -105,7 +106,7 @@ def configure_treeview_style(win: Any) -> None:
         fieldbackground=colors["card"],
         foreground=colors["text"],
         bordercolor=colors["border"],
-        font=(numeric_font, 9),
+        font=font_tuple(bundle, "caption_num", scale),
         rowheight=max(28, round(28 * scale)),
     )
     heading_bg = colors.get("hud_slot", colors["hover"])
@@ -116,7 +117,7 @@ def configure_treeview_style(win: Any) -> None:
         background=heading_bg,
         foreground=text_secondary,
         fieldbackground=heading_bg,
-        font=(app.font_family, 9, "bold"),
+        font=font_tuple(bundle, "caption_bold", scale),
         padding=(round(8 * scale), round(6 * scale)),
         relief="flat",
     )

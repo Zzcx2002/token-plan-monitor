@@ -137,7 +137,8 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
             index = urls.index(base_url) if base_url in urls else 0
             y, self._ui.ark_plan_popup = popup_row(
                 body, "方舟套餐地址", y, field_width,
-                ("自定义或选择套餐…", "Agent Plan", "Coding Plan"), index)
+                ("自定义或选择套餐…", "Agent Plan", "Coding Plan"), index,
+                icon_ids=(None, "volcengine", "volcengine"))
             self._ui.ark_plan_popup.setTarget_(self._ui.actions)
             self._ui.ark_plan_popup.setAction_("menuAction:")
             self._ui.ark_plan_popup.setIdentifier_("ark-plan")

@@ -29,10 +29,24 @@ from ..core.presentation import (
 )
 from ..providers import get_provider
 from .brand_icons import make_brand_icon_label
-from .tk_surfaces import mix_color, pill_photo, shared_font
+from .tk_surfaces import pill_photo
 from .tk_widgets import HairlineSeam, QuotaRing, RoundedPanel, RoundedProgress, StatusPill
+from .typography import FontBundle, font_tuple, make_font_bundle, role_font
 from .win32_display import dpi_scale
 from .win32_effects import freeze_widget_redraw
+
+
+def _popup_scale(app: Any, widget: tk.Misc | None = None) -> float:
+    raw = getattr(app, "_popup_scale", None)
+    if isinstance(raw, (int, float)) and raw > 0:
+        return float(raw)
+    target = widget if widget is not None else (getattr(app, "popup", None) or getattr(app, "root", None))
+    if target is not None:
+        try:
+            return float(dpi_scale(target))
+        except (tk.TclError, AttributeError, TypeError, ValueError, RuntimeError):
+            pass
+    return 1.0
 
 
 def _resolved_pill_tone(state: MonitorViewState, display: Any) -> str:
@@ -74,13 +88,22 @@ def clear_all_plans_overview(app: Any) -> None:
 class _ActiveBadgePill(tk.Canvas):
     """Soft rounded pill chip marking the desktop widget's active plan card."""
 
-    def __init__(self, master: tk.Misc, colors: Mapping[str, str], font_family: str) -> None:
+    def __init__(
+        self,
+        master: tk.Misc,
+        colors: Mapping[str, str],
+        font_family: str,
+        *,
+        scale: float | None = None,
+        bundle: FontBundle | None = None,
+    ) -> None:
         self._colors = colors
-        scale = dpi_scale(master)
-        font = shared_font(master, font_family, 8, "bold")
+        s = float(scale) if isinstance(scale, (int, float)) and scale > 0 else dpi_scale(master)
+        resolved_bundle = bundle if bundle is not None else make_font_bundle(font_family, master)
+        font = role_font(master, resolved_bundle, "micro_bold", s)
         tw = font.measure("桌面主卡")
-        h = max(18, round(20 * scale))
-        w = max(h, tw + round(14 * scale))
+        h = max(18, round(20 * s))
+        w = max(h, tw + round(14 * s))
         super().__init__(
             master, width=w, height=h, bg=colors["card"], highlightthickness=0, borderwidth=0,
         )
@@ -112,6 +135,9 @@ class _FocusPillLink(tk.Canvas):
         colors: Mapping[str, str],
         font_family: str,
         command: Callable[[], None],
+        *,
+        scale: float | None = None,
+        bundle: FontBundle | None = None,
     ) -> None:
         self._colors = colors
         self._command = command
@@ -120,11 +146,12 @@ class _FocusPillLink(tk.Canvas):
         self._focused = False
         self._pill_key: tuple[int, int, str, str | None, str] | None = None
         self._pill_photo: ImageTk.PhotoImage | None = None
-        scale = dpi_scale(master)
-        font = shared_font(master, font_family, 9, "normal")
+        s = float(scale) if isinstance(scale, (int, float)) and scale > 0 else dpi_scale(master)
+        resolved_bundle = bundle if bundle is not None else make_font_bundle(font_family, master)
+        font = role_font(master, resolved_bundle, "caption", s)
         tw = font.measure("聚焦")
-        h = max(20, round(22 * scale))
-        w = max(h, tw + round(14 * scale))
+        h = max(20, round(22 * s))
+        w = max(h, tw + round(14 * s))
         super().__init__(
             master, width=w, height=h, bg=colors["card"], highlightthickness=0,
             borderwidth=0, cursor="hand2", takefocus=1,
@@ -213,11 +240,13 @@ class _FocusPillLink(tk.Canvas):
 def _build_active_indicator(
     app: Any, hdr: ttk.Frame, is_active: bool, focus_cb: Callable[[], None]
 ) -> tk.Widget:
+    scale = _popup_scale(app, hdr)
+    bundle = make_font_bundle(app, hdr)
     if is_active:
-        lbl = _ActiveBadgePill(hdr, app.colors, app.font_family)
+        lbl = _ActiveBadgePill(hdr, app.colors, app.font_family, scale=scale, bundle=bundle)
         lbl.pack(side="left", padx=(app.px(8), 0))
         return lbl
-    focus_link = _FocusPillLink(hdr, app.colors, app.font_family, focus_cb)
+    focus_link = _FocusPillLink(hdr, app.colors, app.font_family, focus_cb, scale=scale, bundle=bundle)
     focus_link.pack(side="right", padx=(0, app.px(8)))
     return focus_link
 
@@ -265,8 +294,11 @@ def _render_overview_card(
 
     active_lbl = _build_active_indicator(app, hdr, is_active, focus_cb)
 
+    scale = _popup_scale(app, frame)
+    scale_key = round(scale, 3)
+    bundle = make_font_bundle(app, frame)
     refs: dict[str, Any] = {
-        "shape": (id(app.colors), use_rings, item.provider, tuple(r.kind for r in display.readings)),
+        "shape": (id(app.colors), scale_key, use_rings, item.provider, tuple(r.kind for r in display.readings)),
         "hdr": hdr,
         "title_lbl": title_lbl,
         "icon_refs": icon_refs,
@@ -313,13 +345,14 @@ def _render_overview_card(
             )
             tile.grid(row=0, column=idx, sticky="nsew", padx=(0 if idx == 0 else app.px(6), 0))
             lbl_w = tk.Label(
-                tile.content, text=window_label(reading), bg=slot_bg, fg=app.colors["text"],
-                font=(app.font_family, 9, "bold"), borderwidth=0,
+                tile.content, text=window_label(reading), bg=slot_bg,
+                fg=app.colors.get("text_secondary", app.colors["text"]),
+                font=font_tuple(bundle, "caption_bold", scale), borderwidth=0,
             )
             lbl_w.pack(anchor="center")
             ring = QuotaRing(
                 tile.content, app.px(POPUP_RING_COMPACT_SIZE), app.px(POPUP_RING_COMPACT_STROKE),
-                slot_bg, bg_key=slot_key,
+                slot_bg, bg_key=slot_key, colors=app.colors,
             )
             ring.pack(anchor="center", pady=(app.px(4), app.px(4)))
             percent = display_remaining(reading.window)
@@ -331,7 +364,7 @@ def _render_overview_card(
                 threshold_color=headroom_threshold_color(app.colors, percent, threshold),
             )
             val_color = app.colors["text"] if reading.tone == "neutral" else app.colors[reading.tone]
-            ring.set_value_text(reading.value, val_color, mix_color(val_color, app.colors["muted"], 0.35))
+            ring.set_value_text(reading.value, val_color)
             caption = "\n".join(filter(None, (detail_caption(reading, unit), reading.forecast)))
             sum_fg = (
                 app.colors[reading.tone] if reading.tone in ("warning", "error")
@@ -339,7 +372,7 @@ def _render_overview_card(
             )
             cap_lbl = tk.Label(
                 tile.content, text=caption, bg=slot_bg, fg=sum_fg,
-                font=(app.font_family, 8), justify="center", wraplength=app.px(120), borderwidth=0,
+                font=font_tuple(bundle, "micro", scale), justify="center", wraplength=app.px(120), borderwidth=0,
             )
             if caption:
                 cap_lbl.pack(anchor="center", fill="x")
@@ -436,10 +469,14 @@ def _update_overview_card(
                     r_ref["slot_bg"] = slot_bg
                     r_ref["tile"]._fill_key = slot_key
                     r_ref["tile"].set_theme(app.colors)
-                    r_ref["lbl"].configure(bg=slot_bg, fg=app.colors["text"])
+                    secondary_fg = app.colors.get("text_secondary", app.colors["text"])
+                    r_ref["lbl"].configure(bg=slot_bg, fg=secondary_fg)
                     r_ref["ring"]._bg_key = slot_key
                     r_ref["ring"].set_theme(app.colors)
-                r_ref["lbl"].configure(text=window_label(reading), fg=app.colors["text"])
+                r_ref["lbl"].configure(
+                    text=window_label(reading),
+                    fg=app.colors.get("text_secondary", app.colors["text"]),
+                )
                 r_ref["ring"].set(
                     percent, app.colors["trough"], start_c, end_color=end_c, threshold=threshold,
                     show_ticks=False, show_tip=True, depleted_track=app.colors.get("depleted_trough"),
@@ -447,7 +484,7 @@ def _update_overview_card(
                     threshold_color=headroom_threshold_color(app.colors, percent, threshold),
                 )
                 val_color = app.colors["text"] if reading.tone == "neutral" else app.colors[reading.tone]
-                r_ref["ring"].set_value_text(reading.value, val_color, mix_color(val_color, app.colors["muted"], 0.35))
+                r_ref["ring"].set_value_text(reading.value, val_color)
                 caption = "\n".join(filter(None, (detail_caption(reading, unit), reading.forecast)))
                 sum_fg = (
                     app.colors[reading.tone] if reading.tone in ("warning", "error")
@@ -513,8 +550,10 @@ def render_all_plans_overview(
     active = multi_state.active_state
     active_id = active.target_id if active is not None else multi_state.active_target_id
     displays = [(item, quota_display(item, now=now)) for item in multi_state.items]
+    scale_key = round(_popup_scale(app, frame), 3)
     sig = (
         id(app.colors),
+        scale_key,
         quota_style,
         active_id,
         tuple(
@@ -556,7 +595,7 @@ def render_all_plans_overview(
         kept_ids: set[str] = set()
         reordered = False
         for item, display in displays:
-            shape = (id(app.colors), use_rings, item.provider, tuple(r.kind for r in display.readings))
+            shape = (id(app.colors), scale_key, use_rings, item.provider, tuple(r.kind for r in display.readings))
             prev_card = existing.get(item.target_id)
             if (
                 prev_card is not None

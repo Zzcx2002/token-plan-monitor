@@ -49,6 +49,7 @@ from .win32_effects import (
     hide_from_taskbar,
     install_window_effects,
     set_rounded_region,
+    sync_rounded_region_deferred,
 )
 from .window_geometry import WindowGeometry
 
@@ -115,6 +116,7 @@ class DesktopWidget:
         self._scale = dpi_scale(root)
         self.MIN_WIDTH = round(CARD_MIN_WIDTH * self._scale)
         self._spinner_after = None
+        self._region_after: str | None = None
         self._state = MonitorViewState(status="unconfigured")
         self._display = quota_display(self._state)
         self._multi_state: MultiPlanViewState | None = None
@@ -153,7 +155,7 @@ class DesktopWidget:
         self.window.resizable(False, False)
         self.window.configure(background=colors["surface"])
         self.window.attributes("-topmost", self._preferences.topmost)
-        install_window_effects(self.window, self.colors["surface"], round(16*dpi_scale(self.window)))
+        install_window_effects(self.window, self.colors["surface"], round(16 * dpi_scale(self.window)), glass=False)
         self.geometry = WindowGeometry(self.window, storage, "widget", (
             CARD_MIN_WIDTH, RING_CARD_MIN_HEIGHT if quota_style == "ring" else BAR_CARD_MIN_HEIGHT))
         self._glide_anim = motion_tk.ValueAnimator(
@@ -245,7 +247,12 @@ class DesktopWidget:
             self.card.snap_motion_states()
         if self.visible:
             self.card.draw()
-            apply_window_effects(self.window,colors["surface"])
+            apply_window_effects(self.window, colors["surface"], glass=False)
+            self.window._rounded_region_key = None
+            if min(self._size) > 1:
+                self._sync_rounded_region(self._size[0], self._size[1])
+            else:
+                set_rounded_region(self.window, round(16 * self._scale))
         else:
             self._dirty_render = True
         self._cancel_hover_timers()
@@ -369,8 +376,8 @@ class DesktopWidget:
         self.window.update_idletasks()
         self.window.attributes("-topmost", self._preferences.topmost)
         self.window.deiconify()
-        apply_window_effects(self.window, self.colors["surface"])
-        set_rounded_region(self.window, round(16*dpi_scale(self.window)))
+        apply_window_effects(self.window, self.colors["surface"], glass=False)
+        self._sync_rounded_region(width, height)
         if card_is_refreshing(self) and self._spinner_after is None:
             self._spin()
 
@@ -381,7 +388,9 @@ class DesktopWidget:
         else:
             self._stop_glide()
             self._cancel_spinner()
+            self._cancel_after("_region_after")
             self._cancel_hover()
+            self.window._rounded_region_key = None
             self.window.withdraw()
 
     def toggle_topmost(self) -> None:
@@ -481,6 +490,9 @@ class DesktopWidget:
         )
         self._hover = preview.window
 
+    def _sync_rounded_region(self, width: int, height: int, *, radius: int | None = None, redraw: bool = True, defer: bool = True) -> None:
+        sync_rounded_region_deferred(self, width, height, radius=radius, redraw=redraw, defer=defer, set_region_fn=set_rounded_region)
+
     def _sync_dpi_scale(self) -> bool:
         if self._closed or not self.window.winfo_exists():
             return False
@@ -497,17 +509,22 @@ class DesktopWidget:
         self.render(self._state, self._display)
         radius = round(16 * new_scale)
         self.window._rounded_radius = radius
-        set_rounded_region(self.window, radius)
+        self.window._rounded_region_key = None
+        sz = getattr(self, "_size", (0, 0))
+        if min(sz) > 1:
+            self._sync_rounded_region(sz[0], sz[1], radius=radius)
+        else:
+            set_rounded_region(self.window, radius)
         return True
 
-    def _on_size(self,event:tk.Event) -> None:
+    def _on_size(self, event: tk.Event) -> None:
         # Mapping can deliver a 1×1 placeholder event before the restored size.
         if event.widget != self.window or min(event.width, event.height) <= 1:
             return
-        self._sync_dpi_scale()
-        if self._size != (event.width, event.height):
-            self._size = (event.width, event.height)
-            set_rounded_region(self.window, round(16*self._scale))
+        self._size = (event.width, event.height)
+        if self._sync_dpi_scale():
+            return
+        set_rounded_region(self.window, round(16 * self._scale), width=event.width, height=event.height)
 
     def _edge(self,event:tk.Event) -> str:
         x,y=event.x_root-self.window.winfo_rootx(),event.y_root-self.window.winfo_rooty()
@@ -640,7 +657,7 @@ class DesktopWidget:
         if (new_x, new_y) != (x, y):
             self._cancel_hover()
             self.window.geometry(f"{width}x{height}+{new_x}+{new_y}")
-            set_rounded_region(self.window, round(16 * dpi_scale(self.window)))
+            self._sync_rounded_region(width, height)
             self._save_preferences(replace(self._preferences, x=new_x, y=new_y))
 
     def _default_position(self) -> tuple[int, int]:
@@ -649,10 +666,7 @@ class DesktopWidget:
         user32 = _user32_dll()
         if user32 is not None and user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(rect), 0):
             return rect.right - width - 24, rect.bottom - height - 24
-        return (
-            self.root.winfo_screenwidth() - width - 24,
-            self.root.winfo_screenheight() - height - 80,
-        )
+        return (self.root.winfo_screenwidth() - width - 24, self.root.winfo_screenheight() - height - 80)
 
     def _clamp_position(self, x: int, y: int, width: int, height: int) -> tuple[int, int]:
         left, top, right, bottom = self._work_area(x, y, width, height)
@@ -670,6 +684,7 @@ class DesktopWidget:
         self._closed = True
         self._stop_glide()
         self._cancel_spinner()
+        self._cancel_after("_region_after")
         self._cancel_hover()
         self._destroy_context_menu()
         preview = getattr(self, "_hover_preview", None)

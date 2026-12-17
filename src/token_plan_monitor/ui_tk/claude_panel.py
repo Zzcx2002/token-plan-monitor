@@ -13,6 +13,8 @@ from ..metered.log_reader import LOCAL_LOG_ACCOUNT_IDS
 from ..providers import get_provider
 from .tk_select import FluentSelect
 from .tk_widgets import HairlineSeam
+from .typography import font_tuple, make_font_bundle
+from .win32_display import dpi_scale
 
 #: Combobox sentinel rows; the free-form Entry next to each combobox wins when
 #: its row is selected.
@@ -83,7 +85,7 @@ class _FeedbackBanner(tk.Frame):
         self.label = tk.Label(
             self,
             text="",
-            font=(font_family, 9),
+            font=font_tuple(make_font_bundle(font_family, master), "caption", dpi_scale(master)),
             background=bg,
             foreground=fg,
             wraplength=wraplength,

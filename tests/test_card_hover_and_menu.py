@@ -524,6 +524,8 @@ def test_floating_menu_compacts_to_fit_short_work_area_and_empty_status_is_muted
         assert m.winfo_exists()
         assert m.window is not None
         assert m.window.winfo_height() <= short_work[3] - short_work[1]
+        assert any(isinstance(e, MenuAction) and e.label == "退出" for e in m._visible_items)
+        assert len(m._visible_metered_rows) <= len(header.metered_rows)
     finally:
         FloatingMenu.close_active()
 

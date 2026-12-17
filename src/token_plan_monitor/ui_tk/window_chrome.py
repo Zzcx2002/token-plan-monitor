@@ -10,6 +10,7 @@ from ctypes import wintypes as wt
 
 from .chrome_buttons import ChromeButton, ThemeIconButton
 from .tk_widgets import VerticalSeam
+from .typography import font_tuple, make_font_bundle
 from .win32_display import (
     MONITORINFO as _MONITORINFO,
 )
@@ -94,6 +95,8 @@ class WindowChrome:
         self._subclass_cb = SUBCLASSPROC(self._subclass_proc)  # Retain until HWND is destroyed.
         self._dpi = 0
         scale = dpi_scale(window)
+        self.font_family = font_family
+        self._font_bundle = make_font_bundle(font_family, window)
         self._corner_radius = round(20 * scale)
         pad_x = round(12 * scale)
         pad_top = round(8 * scale)
@@ -102,7 +105,7 @@ class WindowChrome:
         self.header.pack(side="top", fill="x")
         self.title = tk.Label(self.header, text=title, bg=colors["surface"],
                               fg=colors.get("text_secondary", colors["muted"]),
-                              font=(font_family, 10, "bold"), borderwidth=0)
+                              font=font_tuple(self._font_bundle, "subhead", scale), borderwidth=0)
         self.title.pack(side="left", padx=(pad_x + round(4 * scale), 0), pady=(pad_top, pad_bottom))
         self.controls = tk.Frame(self.header, bg=colors["surface"], borderwidth=0)
         self.controls.pack(side="right", padx=(0, pad_x), pady=(pad_top, pad_bottom))
@@ -468,6 +471,10 @@ class WindowChrome:
     def set_title(self, title: str) -> None:
         self.title.configure(text=title)
         self.window.title(title)
+
+    def rescale(self, scale: float) -> None:
+        """Update title font size for a new DPI scale."""
+        self.title.configure(font=font_tuple(self._font_bundle, "subhead", scale))
 
     def _sync_actions_seam(self) -> None:
         if not self.actions.winfo_exists():

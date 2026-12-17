@@ -63,14 +63,17 @@ class WindowGeometry:
     def _changed(self, event: tk.Event) -> None:
         if event.widget != self.window or not self.initialized:
             return
-        if not self.suspend_save and self._is_normal() and min(event.width, event.height) > 1:
-            scale = dpi_scale(self.window)
-            self._last_normal_size = (event.width / scale, event.height / scale)
         if self.pending:
             try:
                 self.window.after_cancel(self.pending)
             except tk.TclError:
                 pass
+            self.pending = None
+        if self.suspend_save:
+            return
+        if self._is_normal() and min(event.width, event.height) > 1:
+            scale = dpi_scale(self.window)
+            self._last_normal_size = (event.width / scale, event.height / scale)
         self.pending = self.window.after(350, self.flush)
 
     def flush(self) -> None:

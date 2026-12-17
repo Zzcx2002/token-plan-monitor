@@ -9,7 +9,7 @@ from datetime import UTC, date, datetime
 from tkinter import filedialog, messagebox, ttk
 from typing import Any
 
-from ..core.appearance import OUTER_PADDING, SECTION_GAP, installed_numeric_font
+from ..core.appearance import OUTER_PADDING, SECTION_GAP
 from ..core.brand_icons import agent_brand_icon, model_brand_icon
 from ..metered.models import MeteredViewState
 from ..metered.token_presentation import (
@@ -33,7 +33,6 @@ from ..metered.token_stats import (
 from .metered_views import CopyPillButton, SegmentedPill
 from .tk_containers import ScrollableBody, SegmentedBar
 from .tk_select import FluentSelect
-from .tk_surfaces import cached_font_families, shared_font
 from .tk_widgets import HairlineSeam, RoundedPanel, StatusPill, VerticalSeam
 from .token_stats_widgets import (
     AnimatedTokenCounter,
@@ -43,6 +42,7 @@ from .token_stats_widgets import (
     ModelShareBar,
     _ModelCardRow,
 )
+from .typography import make_font_bundle, role_font
 from .win32_display import dpi_scale
 
 _DIM_LEGEND_ITEMS: tuple[tuple[str, str], ...] = (
@@ -84,6 +84,10 @@ class TokenStatsView:
         self._kpi_cards: list[RoundedPanel] = []
         self._kpi_widgets: list[dict[str, Any]] = []
         self._legend_dots: list[tuple[tk.Canvas, int, str, tk.Label]] = []
+        self._scale = 1.0
+
+    def _font_bundle(self) -> Any:
+        return make_font_bundle(self.app, self.doc or self.window)
 
     def px(self, value: int) -> int:
         if hasattr(self.app, "px"):
@@ -134,6 +138,7 @@ class TokenStatsView:
         self.body.bind("<Unmap>", self._on_unmap, add=True)
         self.body.bind("<Map>", self._on_map, add=True)
         self.doc = self.body.content
+        self._scale = max(0.75, dpi_scale(self.window or self.doc))
         self._build_layout()
         if not defer_render:
             self.update_state(metered_state)
@@ -164,17 +169,32 @@ class TokenStatsView:
         if not self.winfo_exists():
             return
         s = max(0.75, float(scale))
+        self._scale = s
+        bundle = self._font_bundle()
+        master = self.doc or self.window
+        micro_f = role_font(master, bundle, "micro", s)
+        kpi_f = role_font(master, bundle, "kpi_card", s)
         for chart in (self._sparkline, self._global_seg_bar, self._share_bar):
             chart.scale = s
         self._sparkline.configure(height=max(72, round(104 * s)))
         self._global_seg_bar.configure(height=max(4, round(8 * s)))
         self._share_bar.bar.configure(height=max(8, round(10 * s)))
+        self._share_bar.legend.pack_configure(pady=(max(4, round(5 * s)), 0))
         self._sparkline._rebuild_and_draw(animate=False)
         self._global_seg_bar._redraw()
         self._share_bar._redraw_bar()
+        self._share_bar._rebuild_legend()
+        for _dot, _did, _wkey, lbl in self._legend_dots:
+            lbl.configure(font=micro_f)
+        self._empty_title_lbl.configure(font=role_font(master, bundle, "section", s))
+        self._empty_sub_lbl.configure(font=role_font(master, bundle, "caption", s), wraplength=self.px(440))
         for w_map in self._kpi_widgets:
+            w_map["title"].configure(font=micro_f)
+            w_map["sub"].configure(font=micro_f)
             if w_map["counter"] is not None:
-                w_map["counter"].scale = s
+                w_map["counter"].rescale(s)
+            if w_map["val"] is not None:
+                w_map["val"].configure(font=kpi_f)
             ring = w_map["ring"]
             if ring is not None:
                 ring.scale = s
@@ -184,11 +204,7 @@ class TokenStatsView:
                 ring.configure(width=ring._px_size, height=ring._px_size)
                 ring._draw(ring._ratio)
         for card in self._model_pool.values():
-            card.counter.scale = s
-            card.seg_bar.scale = s
-            card.seg_bar.configure(height=max(4, round(6 * s)))
-            card.seg_bar._redraw()
-            card._refit_name()
+            card.rescale(self.px, s)
 
     def _on_body_theme(self, colors: Mapping[str, str]) -> None:
         ScrollableBody.set_theme(self.body, colors)  # type: ignore[arg-type]
@@ -239,8 +255,8 @@ class TokenStatsView:
         self._ctrl_row = tk.Frame(self.doc, bg=c["surface"])
         self._ctrl_row.pack(fill="x", pady=(0, px(6)))
         sort_vals = tuple(TOKEN_SORT_LABELS[k] for k in TOKEN_SORT_KEYS)
-        self._model_select = FluentSelect(self._ctrl_row, c, ff, values=("全部模型",), width=13, bg_key="surface", compact=True)
-        self._source_select = FluentSelect(self._ctrl_row, c, ff, values=("全部来源",), width=10, bg_key="surface", compact=True)
+        self._model_select = FluentSelect(self._ctrl_row, c, ff, values=("全部模型",), width=15, bg_key="surface", compact=True)
+        self._source_select = FluentSelect(self._ctrl_row, c, ff, values=("全部来源",), width=11, bg_key="surface", compact=True)
         self._sort_select = FluentSelect(self._ctrl_row, c, ff, values=sort_vals, width=9, bg_key="surface", compact=True)
         self._model_select.set("全部模型")
         self._model_select.pack(side="left", padx=(0, px(6)))
@@ -287,13 +303,15 @@ class TokenStatsView:
         ttk.Label(g_in, text="Token 构成", style="CardSubhead.TLabel").pack(anchor="w", pady=(0, px(4)))
         self._dim_row = tk.Frame(g_in, bg=c["card"])
         self._dim_row.pack(fill="x", pady=(0, px(4)))
+        bundle = self._font_bundle()
+        micro_f = role_font(g_in, bundle, "micro", self._scale)
         for key, label in _DIM_LEGEND_ITEMS:
             wkey = DIMENSION_COLOR_ROLES[key][0]
             dot_sz = max(7, px(8))
             dot = tk.Canvas(self._dim_row, width=dot_sz, height=dot_sz, bg=c["card"], highlightthickness=0)
             dot.pack(side="left", padx=(0, 3))
             did = dot.create_oval(1, 1, dot_sz - 1, dot_sz - 1, fill=c.get(wkey, c["accent"]), outline="")
-            lbl = tk.Label(self._dim_row, text=label, font=shared_font(g_in, ff, 8), bg=c["card"], fg=c["muted"])
+            lbl = tk.Label(self._dim_row, text=label, font=micro_f, bg=c["card"], fg=c["muted"])
             lbl.pack(side="left", padx=(0, px(10)))
             self._legend_dots.append((dot, did, wkey, lbl))
 
@@ -320,35 +338,37 @@ class TokenStatsView:
             padding=(16, 14), fill_key="card", bg_key="surface", shadow=False,
         )
         e_in = self._empty_card.content
-        self._empty_title_lbl = tk.Label(e_in, text="", font=shared_font(e_in, ff, 11, "bold"), bg=c["card"], fg=c["text"], anchor="w")
+        self._empty_title_lbl = tk.Label(e_in, text="", font=role_font(e_in, bundle, "section", self._scale), bg=c["card"], fg=c["text"], anchor="w")
         self._empty_title_lbl.pack(anchor="w")
-        self._empty_sub_lbl = tk.Label(e_in, text="", font=shared_font(e_in, ff, 9), bg=c["card"], fg=c["muted"], anchor="w", justify="left", wraplength=px(440))
+        self._empty_sub_lbl = tk.Label(e_in, text="", font=role_font(e_in, bundle, "caption", self._scale), bg=c["card"], fg=c["muted"], anchor="w", justify="left", wraplength=px(440))
         self._empty_sub_lbl.pack(anchor="w", pady=(px(4), px(8)))
         self._empty_cta_btn = ttk.Button(e_in, text="前往设置 → 按量", style="CardPrimary.TButton", command=lambda: self.app.open_settings("metered"))
         self._relayout_kpis(px(560))
 
     def _build_kpi_cards(self) -> None:
         c, ff, px = self.app.colors, self.app.font_family, self.px
-        num_ff = getattr(self.app, "numeric_font", None) or installed_numeric_font(cached_font_families(self.doc))
-        title_fg = c.get("text_secondary", c["muted"])
+        bundle = self._font_bundle()
+        s = self._scale
+        micro_f = role_font(self.doc, bundle, "micro", s)
+        kpi_f = role_font(self.doc, bundle, "kpi_card", s)
         for idx in range(4):
             card = RoundedPanel(self._kpi_grid, radius=12, fill=c["card"], background=c["surface"], outline=c["border_subtle"], padding=(10, 8), fill_key="card", bg_key="surface", shadow=False)
             cin = card.content
-            title_lbl = tk.Label(cin, text="", font=shared_font(cin, ff, 8, "bold"), bg=c["card"], fg=title_fg, anchor="w")
+            title_lbl = tk.Label(cin, text="", font=micro_f, bg=c["card"], fg=c["muted"], anchor="w")
             title_lbl.pack(anchor="w")
             mid = tk.Frame(cin, bg=c["card"])
             mid.pack(fill="x", pady=(px(2), px(2)))
             counter = ring = val_lbl = None
             if idx == 0:
-                counter = AnimatedTokenCounter(mid, c, num_ff, size=15, bg_key="card")
+                counter = AnimatedTokenCounter(mid, c, bundle.ui, numeric_font=bundle.numeric, size=22, scale=s, bg_key="card")
                 counter.pack(side="left")
             else:
                 if idx == 3:
                     ring = CacheHitRingBadge(mid, c, ff, size=36, stroke=4, bg_key="card")
                     ring.pack(side="right")
-                val_lbl = tk.Label(mid, text="0%" if idx == 3 else "0", font=shared_font(cin, num_ff, 15, "bold"), bg=c["card"], fg=c["text"], anchor="w")
+                val_lbl = tk.Label(mid, text="0%" if idx == 3 else "0", font=kpi_f, bg=c["card"], fg=c["text"], anchor="w")
                 val_lbl.pack(side="left")
-            sub_lbl = tk.Label(cin, text="", font=shared_font(cin, ff, 8), bg=c["card"], fg=c["muted"], anchor="w")
+            sub_lbl = tk.Label(cin, text="", font=micro_f, bg=c["card"], fg=c["muted"], anchor="w")
             sub_lbl.pack(anchor="w")
             self._kpi_cards.append(card)
             self._kpi_widgets.append({"card": card, "mid": mid, "title": title_lbl, "counter": counter, "ring": ring, "val": val_lbl, "sub": sub_lbl})
@@ -577,6 +597,7 @@ class TokenStatsView:
                 self._model_pool[m.model_key] = _ModelCardRow(
                     self._models_container, colors, self.app.font_family, m.model_key,
                     lambda mk: self.focus_model(mk, toggle=True), self.px,
+                    scale=self._scale, font_bundle=self._font_bundle(),
                 )
         if want_keys != self._packed_order:
             for card in self._model_pool.values():
@@ -605,7 +626,6 @@ class TokenStatsView:
                 self._spark_toggle, self._sparkline, self._empty_card,
             ):
                 w.set_theme(colors)
-        title_fg = colors.get("text_secondary", colors["muted"])
         for w_map in self._kpi_widgets:
             if recursive:
                 w_map["card"].set_theme(colors)
@@ -614,7 +634,7 @@ class TokenStatsView:
                 if w_map["ring"] is not None:
                     w_map["ring"].set_theme(colors)
             w_map["mid"].configure(bg=card_bg)
-            w_map["title"].configure(bg=card_bg, fg=title_fg)
+            w_map["title"].configure(bg=card_bg, fg=colors["muted"])
             w_map["sub"].configure(bg=card_bg, fg=colors["muted"])
             if w_map["val"] is not None:
                 w_map["val"].configure(bg=card_bg, fg=colors["text"])

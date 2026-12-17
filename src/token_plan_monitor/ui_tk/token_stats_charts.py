@@ -22,7 +22,8 @@ from ..metered.token_stats import TokenStatsSnapshot
 from . import motion as motion_tk
 from .brand_icons import attach_legend_brand_icon
 from .overlay_utils import HoverTooltip
-from .tk_surfaces import fit_text, mix_color, shared_font
+from .tk_surfaces import fit_text, mix_color
+from .typography import make_font_bundle, role_font
 from .win32_display import dpi_scale
 
 
@@ -45,11 +46,12 @@ def show_token_tooltip(
 ) -> tk.Toplevel | None:
     """Show a themed token tooltip anchored to the pointer using HoverTooltip's API."""
     scale = dpi_scale(widget)
+    bundle = make_font_bundle(font_family, widget)
     return tip.show(
         (text,),
         colors=colors,
         scale=scale,
-        header_font=shared_font(widget, font_family, 8),
+        header_font=role_font(widget, bundle, "micro", scale),
         anchor_x=x_root,
         anchor_y=y_root,
         label_padx=round(8 * scale),
@@ -347,7 +349,8 @@ class ModelShareBar(tk.Frame):
         self.legend = tk.Frame(self, bg=bg)
         self.legend.pack(fill="x", pady=(max(4, round(5 * self.scale)), 0))
         self.legend.bind("<Configure>", self._on_legend_configure)
-        self._legend_font = shared_font(master, font_family, 8)
+        self._bundle = make_font_bundle(font_family, master)
+        self._legend_font = role_font(master, self._bundle, "micro", self.scale)
         self._legend_items: list[tuple[tk.Frame, tk.Canvas, tk.Label, ModelShareSegmentSpec]] = []
         self._legend_dot_ids: list[int] = []
         self._legend_brand_photos: list[ImageTk.PhotoImage] = []
@@ -458,6 +461,7 @@ class ModelShareBar(tk.Frame):
         bg = self.colors.get(self._bg_key, self.colors["card"])
         dot_sz = max(7, round(8 * self.scale))
         icon_sz = max(10, round(11 * self.scale))
+        self._legend_font = role_font(self, self._bundle, "micro", self.scale)
         for seg in self._segments[:6]:
             item = tk.Frame(self.legend, bg=bg, cursor="hand2")
             dot = tk.Canvas(item, width=dot_sz, height=dot_sz, bg=bg, highlightthickness=0)
@@ -550,7 +554,8 @@ class LiveTokenSparkline(tk.Canvas):
         self._crosshair_x = 0.0
         self._last_crosshair_x: float | None = None
         self._crosshair_alpha = 0.0
-        self._axis_font = shared_font(master, font_family, 8)
+        self._bundle = make_font_bundle(font_family, master)
+        self._axis_font = role_font(master, self._bundle, "micro", self.scale)
         self._tip = HoverTooltip(self)
 
         self._rise_anim = motion_tk.ValueAnimator(
@@ -626,6 +631,7 @@ class LiveTokenSparkline(tk.Canvas):
     def _draw(self) -> None:
         if not self.winfo_exists():
             return
+        self._axis_font = role_font(self, self._bundle, "micro", self.scale)
         self.delete("all")
         geom = self._geom
         if geom is None or not geom.bars:
@@ -650,14 +656,15 @@ class LiveTokenSparkline(tk.Canvas):
                 self.create_rectangle(bar.x0, y0, bar.x1, y1, fill=fill, outline="")
 
         n = len(geom.bars)
+        tick_fg = self.colors.get("text_tertiary", self.colors["muted"])
         label_indices = sorted({0, n // 2, n - 1}) if n >= 3 else list(range(n))
         for idx in label_indices:
             bar = geom.bars[idx]
             anchor = "w" if idx == 0 else ("e" if idx == n - 1 else "center")
             lx = bar.x0 if idx == 0 else (bar.x1 if idx == n - 1 else (bar.x0 + bar.x1) / 2.0)
             self.create_text(
-                lx, geom.plot_bottom + 4, text=fit_text(bar.label, self._axis_font, 54.0),
-                font=self._axis_font, fill=self.colors["muted"], anchor=f"n{anchor}" if anchor != "center" else "n",
+                lx, geom.plot_bottom + 4, text=fit_text(bar.label, self._axis_font, 54.0 * self.scale),
+                font=self._axis_font, fill=tick_fg, anchor=f"n{anchor}" if anchor != "center" else "n",
             )
         if geom.max_value > 0:
             s = self.scale
@@ -674,7 +681,7 @@ class LiveTokenSparkline(tk.Canvas):
             )
             self.create_text(
                 tx, ty, text=max_txt,
-                font=self._axis_font, fill=self.colors["muted"], anchor="nw",
+                font=self._axis_font, fill=tick_fg, anchor="nw",
             )
         self._draw_crosshair()
 

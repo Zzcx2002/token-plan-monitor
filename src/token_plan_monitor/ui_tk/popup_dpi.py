@@ -6,8 +6,26 @@ from contextlib import suppress
 from typing import Any
 
 from ..core.appearance import OUTER_PADDING
+from .metered_views import SegmentedPill
 from .popup_quota import layout_ring_grid
+from .tk_controls import SegmentedBar
+from .tk_select import FluentSelect
+from .tk_widgets import StatusPill
 from .ui_lifecycle import MAIN_VIEW_MINIMUMS
+
+
+def _rescale_custom_controls(widget: tk.Misc, scale: float) -> None:
+    if not hasattr(widget, "winfo_children"):
+        return
+    try:
+        children = list(widget.winfo_children())
+    except tk.TclError:
+        return
+    for child in children:
+        if isinstance(child, (SegmentedBar, FluentSelect, StatusPill, SegmentedPill)):
+            with suppress(tk.TclError):
+                child.rescale(scale)
+        _rescale_custom_controls(child, scale)
 
 
 def apply_popup_dpi_change(controller: Any, new_dpi: int) -> None:
@@ -29,6 +47,8 @@ def apply_popup_dpi_change(controller: Any, new_dpi: int) -> None:
     if callable(configure_style):
         with suppress(tk.TclError):
             configure_style()
+
+    _rescale_custom_controls(popup, scale)
 
     active_view = getattr(controller, "_active_view", "overview")
     geom = getattr(controller, "popup_geometry", None)
@@ -85,6 +105,9 @@ def apply_popup_dpi_change(controller: Any, new_dpi: int) -> None:
 
     chrome = getattr(popup, "_chrome", None)
     if chrome is not None:
+        if hasattr(chrome, "rescale"):
+            with suppress(tk.TclError):
+                chrome.rescale(scale)
         chrome.sync_region(redraw=False)
     with suppress(tk.TclError):
         popup.update_idletasks()

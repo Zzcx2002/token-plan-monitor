@@ -75,22 +75,25 @@ def render_metered_filters(win: Any) -> None:
             text="刷新中…" if is_ref else "立即刷新",
             state="disabled" if is_ref else "normal",
         )
+    sel_acct = (
+        next((a for a in accts if a.config.account_id == win.metered_account), None)
+        if win.metered_account is not None
+        else (accts[0] if len(accts) == 1 else None)
+    )
+    title_icon = (
+        metered_account_brand_icon(sel_acct.config.provider, sel_acct.config.account_id)
+        if sel_acct is not None
+        else None
+    )
+    win._title_brand_icon = title_icon
+    px_fn = getattr(win, "px", win.app.px)
+    title_lbl = getattr(win, "title_label", None)
+    if title_lbl is not None:
+        set_ttk_label_brand_icon(title_lbl, title_icon, max(14, px_fn(18)), colors=win.app.colors, bg_key="surface")
     if win.context_label is not None:
         win.context_label.configure(text=f"按量计费 · {len(accts)} 个账户")
-        sel_acct = (
-            next((a for a in accts if a.config.account_id == win.metered_account), None)
-            if win.metered_account is not None
-            else (accts[0] if len(accts) == 1 else None)
-        )
-        ctx_icon = (
-            metered_account_brand_icon(sel_acct.config.provider, sel_acct.config.account_id)
-            if sel_acct is not None
-            else None
-        )
-        win._context_brand_icon = ctx_icon
-        set_ttk_label_brand_icon(
-            win.context_label, ctx_icon, max(12, px(14)), colors=win.app.colors, bg_key="surface",
-        )
+        ctx_icon = None if title_lbl is not None else title_icon
+        set_ttk_label_brand_icon(win.context_label, ctx_icon, max(12, px_fn(14)), colors=win.app.colors, bg_key="surface")
     if win.assign_button is not None and win.assign_button.winfo_manager():
         win.assign_button.pack_forget()
     assign_seam = getattr(win, "_footer_assign_seam", None)

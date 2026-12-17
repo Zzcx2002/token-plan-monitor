@@ -7,7 +7,6 @@ from contextlib import suppress
 from tkinter import messagebox, ttk
 
 from ..core.appearance import (
-    RING_CARD_FONTS,
     THEME_LABELS,
     AppearancePreferences,
     resolve_theme,
@@ -23,7 +22,8 @@ from .tk_ttk_styles import (
     configure_rounded_buttons,
     configure_scrollbars,
 )
-from .win32_display import window_work_area
+from .typography import FontBundle, font_tuple, make_font_bundle
+from .win32_display import dpi_scale, window_work_area
 from .win32_effects import (
     apply_window_effects,
     flush_view_layout,
@@ -49,12 +49,23 @@ class ThemeController(UiController):
         self._configure_ring_styles(style)
         self._configure_input_styles(style)
 
+    def _font_context(self) -> tuple[FontBundle, float]:
+        raw_scale = getattr(self._ui, "_popup_scale", None)
+        scale = float(raw_scale) if isinstance(raw_scale, (int, float)) and raw_scale > 0 else dpi_scale(self._ui.root)
+        return make_font_bundle(self._ui, self._ui.root), scale
+
     def _configure_base_styles(self, style: ttk.Style) -> None:
-        numeric_font = getattr(self._ui, "numeric_font", self._ui.latin_font)
-        mono_font = getattr(self._ui, "mono_font", "Consolas")
+        bundle, scale = self._font_context()
+        body_font = font_tuple(bundle, "body", scale)
+        caption_font = font_tuple(bundle, "caption", scale)
+        section_font = font_tuple(bundle, "section", scale)
+        mono_font = font_tuple(bundle, "mono", scale)
+        kpi_card_font = font_tuple(bundle, "kpi_card", scale)
+        metric_inline_font = font_tuple(bundle, "metric_inline", scale)
+        kpi_hero_font = font_tuple(bundle, "kpi_hero", scale)
         style.configure(
             ".",
-            font=(self._ui.font_family, 10),
+            font=body_font,
             background=self._ui.colors["surface"],
             foreground=self._ui.colors["text"],
         )
@@ -68,60 +79,61 @@ class ThemeController(UiController):
         )
         style.configure("TLabel", background=self._ui.colors["surface"], foreground=self._ui.colors["text"])
         style.configure("Card.TLabel", background=self._ui.colors["card"], foreground=self._ui.colors["text"])
-        style.configure("Mono.TLabel", font=(mono_font, 9), background=self._ui.colors["surface"], foreground=self._ui.colors["text"])
-        style.configure("CardMono.TLabel", font=(mono_font, 9), background=self._ui.colors["card"], foreground=self._ui.colors["text"])
-        style.configure("Title.TLabel", font=(self._ui.font_family, 14, "bold"), foreground=self._ui.colors["text"])
+        style.configure("Mono.TLabel", font=mono_font, background=self._ui.colors["surface"], foreground=self._ui.colors["text"])
+        style.configure("CardMono.TLabel", font=mono_font, background=self._ui.colors["card"], foreground=self._ui.colors["text"])
+        style.configure("Title.TLabel", font=font_tuple(bundle, "page_title", scale), foreground=self._ui.colors["text"])
         style.configure(
             "Group.TLabel",
-            font=(self._ui.font_family, 11, "bold"),
+            font=section_font,
             background=self._ui.colors["surface"],
             foreground=self._ui.colors["text"],
         )
         style.configure(
             "Section.TLabel",
-            font=(self._ui.font_family, 11, "bold"),
+            font=section_font,
             background=self._ui.colors["card"],
             foreground=self._ui.colors["text"],
         )
         style.configure(
             "CardSubhead.TLabel",
-            font=(self._ui.font_family, 10, "bold"),
+            font=font_tuple(bundle, "subhead", scale),
             background=self._ui.colors["card"],
             foreground=self._ui.colors["text"],
         )
         style.configure(
             "CardSecondaryText.TLabel",
-            font=(self._ui.font_family, 10),
+            font=body_font,
             background=self._ui.colors["card"],
             foreground=self._ui.colors.get("text_secondary", self._ui.colors["muted"]),
         )
         style.configure(
             "CardMicro.TLabel",
-            font=(self._ui.font_family, 8, "bold"),
+            font=font_tuple(bundle, "micro", scale),
             background=self._ui.colors["card"],
-            foreground=self._ui.colors.get("text_secondary", self._ui.colors["muted"]),
+            foreground=self._ui.colors["muted"],
         )
-        style.configure("Muted.TLabel", foreground=self._ui.colors["muted"])
-        style.configure("Caption.TLabel", font=(self._ui.font_family, 9), foreground=self._ui.colors["muted"])
-        style.configure("Plan.TLabel", font=(self._ui.latin_font, 10), foreground=self._ui.colors["muted"])
-        style.configure("CardMuted.TLabel", background=self._ui.colors["card"], foreground=self._ui.colors["muted"])
-        style.configure("CardCaption.TLabel", font=(self._ui.font_family, 9), background=self._ui.colors["card"], foreground=self._ui.colors["muted"])
-        style.configure("CardCaptionOk.TLabel", font=(self._ui.font_family, 9), background=self._ui.colors["card"], foreground=self._ui.colors["success"])
-        style.configure("CardCaptionWarning.TLabel", font=(self._ui.font_family, 9), background=self._ui.colors["card"], foreground=self._ui.colors["warning"])
-        style.configure("CardCaptionError.TLabel", font=(self._ui.font_family, 9), background=self._ui.colors["card"], foreground=self._ui.colors["error"])
+        style.configure("Muted.TLabel", font=caption_font, foreground=self._ui.colors["muted"])
+        style.configure("Caption.TLabel", font=caption_font, foreground=self._ui.colors["muted"])
+        style.configure("Plan.TLabel", font=font_tuple(bundle, "subhead_latin", scale), foreground=self._ui.colors["muted"])
+        style.configure("CardMuted.TLabel", font=caption_font, background=self._ui.colors["card"], foreground=self._ui.colors["muted"])
+        style.configure("CardCaption.TLabel", font=caption_font, background=self._ui.colors["card"], foreground=self._ui.colors["muted"])
+        style.configure("CardCaptionOk.TLabel", font=caption_font, background=self._ui.colors["card"], foreground=self._ui.colors["success"])
+        style.configure("CardCaptionWarning.TLabel", font=caption_font, background=self._ui.colors["card"], foreground=self._ui.colors["warning"])
+        style.configure("CardCaptionError.TLabel", font=caption_font, background=self._ui.colors["card"], foreground=self._ui.colors["error"])
         style.configure("Well.TFrame", background=self._ui.colors.get("well_inset", self._ui.colors["surface"]), borderwidth=0, relief="flat")
         style.configure("Well.TLabel", background=self._ui.colors.get("well_inset", self._ui.colors["surface"]), foreground=self._ui.colors["text"])
-        style.configure("WellMuted.TLabel", font=(self._ui.font_family, 9), background=self._ui.colors.get("well_inset", self._ui.colors["surface"]), foreground=self._ui.colors["muted"])
-        style.configure("WellNumeric.TLabel", font=(numeric_font, 9, "bold"), background=self._ui.colors.get("well_inset", self._ui.colors["surface"]), foreground=self._ui.colors["text"])
-        style.configure("WellMono.TLabel", font=(mono_font, 9), background=self._ui.colors.get("well_inset", self._ui.colors["surface"]), foreground=self._ui.colors["text"])
-        style.configure("MetricKPI.TLabel", font=(numeric_font, 15, "bold"), background=self._ui.colors["card"], foreground=self._ui.colors["text"])
-        style.configure("MetricKPIOk.TLabel", font=(numeric_font, 15, "bold"), background=self._ui.colors["card"], foreground=self._ui.colors["success"])
-        style.configure("MetricKPIWarning.TLabel", font=(numeric_font, 15, "bold"), background=self._ui.colors["card"], foreground=self._ui.colors["warning"])
-        style.configure("MetricKPIError.TLabel", font=(numeric_font, 15, "bold"), background=self._ui.colors["card"], foreground=self._ui.colors["error"])
-        style.configure("CardNumeric.TLabel", font=(numeric_font, 11, "bold"), background=self._ui.colors["card"], foreground=self._ui.colors["text"])
-        style.configure("CardNumericOk.TLabel", font=(numeric_font, 11, "bold"), background=self._ui.colors["card"], foreground=self._ui.colors["success"])
-        style.configure("CardNumericWarning.TLabel", font=(numeric_font, 11, "bold"), background=self._ui.colors["card"], foreground=self._ui.colors["warning"])
-        style.configure("CardNumericError.TLabel", font=(numeric_font, 11, "bold"), background=self._ui.colors["card"], foreground=self._ui.colors["error"])
+        style.configure("WellSubhead.TLabel", font=font_tuple(bundle, "subhead", scale), background=self._ui.colors.get("well_inset", self._ui.colors["surface"]), foreground=self._ui.colors["text"])
+        style.configure("WellMuted.TLabel", font=caption_font, background=self._ui.colors.get("well_inset", self._ui.colors["surface"]), foreground=self._ui.colors["muted"])
+        style.configure("WellNumeric.TLabel", font=font_tuple(bundle, "caption_num_bold", scale), background=self._ui.colors.get("well_inset", self._ui.colors["surface"]), foreground=self._ui.colors["text"])
+        style.configure("WellMono.TLabel", font=mono_font, background=self._ui.colors.get("well_inset", self._ui.colors["surface"]), foreground=self._ui.colors["text"])
+        style.configure("MetricKPI.TLabel", font=kpi_card_font, background=self._ui.colors["card"], foreground=self._ui.colors["text"])
+        style.configure("MetricKPIOk.TLabel", font=kpi_card_font, background=self._ui.colors["card"], foreground=self._ui.colors["success"])
+        style.configure("MetricKPIWarning.TLabel", font=kpi_card_font, background=self._ui.colors["card"], foreground=self._ui.colors["warning"])
+        style.configure("MetricKPIError.TLabel", font=kpi_card_font, background=self._ui.colors["card"], foreground=self._ui.colors["error"])
+        style.configure("CardNumeric.TLabel", font=metric_inline_font, background=self._ui.colors["card"], foreground=self._ui.colors["text"])
+        style.configure("CardNumericOk.TLabel", font=metric_inline_font, background=self._ui.colors["card"], foreground=self._ui.colors["success"])
+        style.configure("CardNumericWarning.TLabel", font=metric_inline_font, background=self._ui.colors["card"], foreground=self._ui.colors["warning"])
+        style.configure("CardNumericError.TLabel", font=metric_inline_font, background=self._ui.colors["card"], foreground=self._ui.colors["error"])
         style.configure("CardWarning.TLabel", background=self._ui.colors["card"], foreground=self._ui.colors["warning"])
         style.configure("CardSuccess.TLabel", background=self._ui.colors["card"], foreground=self._ui.colors["success"])
         style.configure("CardSubagent.TLabel", background=self._ui.colors["card"], foreground=self._ui.colors["subagent"])
@@ -134,26 +146,26 @@ class ThemeController(UiController):
         style.configure("Warning.TLabel", foreground=self._ui.colors["warning"])
         style.configure(
             "Remaining.TLabel",
-            font=(numeric_font, 18, "bold"),
+            font=kpi_hero_font,
             background=self._ui.colors["card"],
             foreground=self._ui.colors["text"],
         )
         style.configure(
             "WarningRemaining.TLabel",
-            font=(numeric_font, 18, "bold"),
+            font=kpi_hero_font,
             background=self._ui.colors["card"],
             foreground=self._ui.colors["warning"],
         )
         style.configure(
             "ErrorRemaining.TLabel",
-            font=(numeric_font, 18, "bold"),
+            font=kpi_hero_font,
             background=self._ui.colors["card"],
             foreground=self._ui.colors["error"],
         )
         style.configure("CardError.TLabel", background=self._ui.colors["card"], foreground=self._ui.colors["error"])
         style.configure(
             "EmptyTitle.TLabel",
-            font=(self._ui.font_family, 12, "bold"),
+            font=section_font,
             background=self._ui.colors["card"],
             foreground=self._ui.colors["text"],
         )
@@ -175,11 +187,16 @@ class ThemeController(UiController):
         disabled_fg = colors.get("sec_btn_disabled_fg", colors["muted"])
         text_sec = colors.get("text_secondary", colors["muted"])
         px = self._ui.px
+        bundle, scale = self._font_context()
+        body_font = font_tuple(bundle, "body", scale)
+        body_bold_font = font_tuple(bundle, "body_bold", scale)
+        caption_font = font_tuple(bundle, "caption", scale)
+        caption_bold_font = font_tuple(bundle, "caption_bold", scale)
         style.configure("TButton", padding=(px(12), px(8)), borderwidth=0, focusthickness=2)
         for primary_name in ("Primary.TButton", "CardPrimary.TButton"):
             style.configure(
                 primary_name,
-                font=(self._ui.font_family, 10, "bold"),
+                font=body_bold_font,
                 foreground=colors["button_text"],
                 background=colors["accent"],
                 focuscolor=colors["accent"],
@@ -198,7 +215,7 @@ class ThemeController(UiController):
             is_card = secondary_name.startswith("Card")
             style.configure(
                 secondary_name,
-                font=(self._ui.font_family, 10),
+                font=body_font,
                 background=colors.get("card_sec_btn_bg" if is_card else "sec_btn_bg", colors["card"]),
                 foreground=colors["text"],
                 bordercolor=colors.get("sec_btn_border", colors["border"]),
@@ -217,7 +234,7 @@ class ThemeController(UiController):
         for danger_name in ("Danger.TButton", "CardDanger.TButton"):
             style.configure(
                 danger_name,
-                font=(self._ui.font_family, 10),
+                font=body_font,
                 background=colors.get("danger_bg", colors["card"]),
                 foreground=colors.get("danger_text", colors["error"]),
                 borderwidth=0,
@@ -235,7 +252,7 @@ class ThemeController(UiController):
             bg_key = "card" if ghost_name.startswith("Card") else "surface"
             style.configure(
                 ghost_name,
-                font=(self._ui.font_family, 10),
+                font=body_font,
                 background=colors[bg_key],
                 foreground=text_sec,
                 borderwidth=0,
@@ -256,7 +273,7 @@ class ThemeController(UiController):
         for compact_primary in ("CompactPrimary.TButton", "CompactCardPrimary.TButton"):
             style.configure(
                 compact_primary,
-                font=(self._ui.font_family, 9, "bold"),
+                font=caption_bold_font,
                 foreground=colors["button_text"],
                 background=colors["accent"],
                 focuscolor=colors["accent"],
@@ -275,7 +292,7 @@ class ThemeController(UiController):
             is_card = "Card" in compact_sec
             style.configure(
                 compact_sec,
-                font=(self._ui.font_family, 9),
+                font=caption_font,
                 background=colors.get("card_sec_btn_bg" if is_card else "sec_btn_bg", colors["card"]),
                 foreground=colors["text"],
                 borderwidth=0,
@@ -293,7 +310,7 @@ class ThemeController(UiController):
         for compact_danger in ("CompactDanger.TButton", "CompactCardDanger.TButton", "CompactWellDanger.TButton"):
             style.configure(
                 compact_danger,
-                font=(self._ui.font_family, 9),
+                font=caption_font,
                 background=colors.get("danger_bg", colors["card"]),
                 foreground=colors.get("danger_text", colors["error"]),
                 borderwidth=0,
@@ -311,7 +328,7 @@ class ThemeController(UiController):
             bg_key = "card" if "Card" in compact_ghost else "surface"
             style.configure(
                 compact_ghost,
-                font=(self._ui.font_family, 9),
+                font=caption_font,
                 background=colors[bg_key],
                 foreground=text_sec,
                 borderwidth=0,
@@ -331,7 +348,7 @@ class ThemeController(UiController):
             )
         style.configure(
             "ToggleActive.TButton",
-            font=(self._ui.font_family, 9, "bold"),
+            font=caption_bold_font,
             background=colors.get("status_info_tint", colors["info_surface"]),
             foreground=colors.get("status_info_text", colors["accent"]),
             borderwidth=0,
@@ -345,8 +362,11 @@ class ThemeController(UiController):
     def _configure_input_styles(self, style: ttk.Style) -> None:
         field_bg = self._ui.colors.get("field", self._ui.colors["card"])
         field_outline = self._ui.colors.get("field_outline", self._ui.colors["muted"])
-        mono_font = getattr(self._ui, "mono_font", "Consolas")
-        for entry_style, entry_font in (("TEntry", (self._ui.font_family, 10)), ("Mono.TEntry", (mono_font, 10))):
+        bundle, scale = self._font_context()
+        for entry_style, entry_font in (
+            ("TEntry", font_tuple(bundle, "body", scale)),
+            ("Mono.TEntry", font_tuple(bundle, "mono", scale)),
+        ):
             style.configure(
                 entry_style,
                 font=entry_font,
@@ -366,7 +386,7 @@ class ThemeController(UiController):
             )
         style.configure(
             "FieldError.TLabel",
-            font=(self._ui.font_family, 9),
+            font=font_tuple(bundle, "caption", scale),
             background=self._ui.colors["card"],
             foreground=self._ui.colors["error"],
         )
@@ -394,21 +414,23 @@ class ThemeController(UiController):
         )
 
     def _configure_ring_styles(self, style: ttk.Style) -> None:
-        numeric_font = getattr(self._ui, "numeric_font", self._ui.latin_font)
-        style.configure("RingDetail.Title.TLabel", font=(self._ui.font_family, 14, "bold"))
-        style.configure("RingDetail.Section.TLabel", font=(self._ui.font_family, 10, "bold"))
+        bundle, scale = self._font_context()
+        caption_font = font_tuple(bundle, "caption", scale)
+        kpi_hero_font = font_tuple(bundle, "kpi_hero", scale)
+        style.configure("RingDetail.Title.TLabel", font=font_tuple(bundle, "page_title", scale))
+        style.configure("RingDetail.Section.TLabel", font=font_tuple(bundle, "subhead", scale))
         for label in ("Muted", "Error", "Warning", "CardMuted", "CardWarning", "CardError"):
-            style.configure(f"RingDetail.{label}.TLabel", font=(self._ui.font_family, 9))
+            style.configure(f"RingDetail.{label}.TLabel", font=caption_font)
         for label in ("Remaining", "WarningRemaining", "ErrorRemaining"):
-            style.configure(f"RingDetail.{label}.TLabel", font=(numeric_font, 18, "bold"))
+            style.configure(f"RingDetail.{label}.TLabel", font=kpi_hero_font)
         style.configure(
             "RingDetail.Primary.TButton",
-            font=(self._ui.font_family, 10, "bold"),
+            font=font_tuple(bundle, "body_bold", scale),
             padding=(self._ui.px(12), self._ui.px(6)),
         )
         style.configure(
             "RingDetail.Secondary.TButton",
-            font=(self._ui.font_family, 10),
+            font=font_tuple(bundle, "body", scale),
             foreground=self._ui.colors["text"],
             padding=(self._ui.px(12), self._ui.px(6)),
         )
@@ -418,7 +440,7 @@ class ThemeController(UiController):
         )
         style.configure(
             "RingCard.Primary.TButton",
-            font=(self._ui.font_family, -self._ui.px(RING_CARD_FONTS.action)),
+            font=font_tuple(bundle, "caption_bold", scale),
             padding=(self._ui.px(10), self._ui.px(4)),
         )
 

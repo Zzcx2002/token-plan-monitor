@@ -14,9 +14,23 @@ from ..core.brand_icons import agent_brand_icon
 from . import motion as motion_tk
 from .brand_icons import make_brand_icon_label
 from .tk_icons import chevron_image, phase_icon_image, subagent_branch_image
-from .tk_surfaces import mix_color, pill_photo, shared_font
+from .tk_surfaces import mix_color, pill_photo
 from .tk_widgets import RoundedPanel
+from .typography import FontBundle, font_tuple, make_font_bundle, role_font
 from .win32_display import dpi_scale
+
+
+def _popup_scale(app: Any, widget: tk.Misc | None = None) -> float:
+    raw = getattr(app, "_popup_scale", None)
+    if isinstance(raw, (int, float)) and raw > 0:
+        return float(raw)
+    target = widget if widget is not None else (getattr(app, "popup", None) or getattr(app, "root", None))
+    if target is not None:
+        try:
+            return float(dpi_scale(target))
+        except (tk.TclError, AttributeError, TypeError, ValueError, RuntimeError):
+            pass
+    return 1.0
 
 _PHASE_PHOTO_CACHE: dict[Any, OrderedDict[tuple[Any, ...], ImageTk.PhotoImage]] = {}
 _MAX_PHASE_PHOTOS = 256
@@ -240,15 +254,18 @@ def _create_pill_chip(
     bg: str,
     font_family: str,
     icon_img: Image.Image | None = None,
+    scale: float | None = None,
+    bundle: FontBundle | None = None,
 ) -> tk.Canvas:
     """Create a 3x supersampled rounded pill chip canvas matching StatusPill."""
-    scale = dpi_scale(master)
-    font = shared_font(master, font_family, 8, "bold")
+    s = float(scale) if isinstance(scale, (int, float)) and scale > 0 else dpi_scale(master)
+    resolved_bundle = bundle if bundle is not None else make_font_bundle(font_family, master)
+    font = role_font(master, resolved_bundle, "micro_bold", s)
     tw = font.measure(text) if text else 0
-    h = max(16, round(18 * scale))
-    pad_l = round(6 * scale) if icon_img is not None else round(7 * scale)
-    pad_r = round(7 * scale)
-    gap = round(3 * scale) if icon_img is not None else 0
+    h = max(16, round(18 * s))
+    pad_l = round(6 * s) if icon_img is not None else round(7 * s)
+    pad_r = round(7 * s)
+    gap = round(3 * s) if icon_img is not None else 0
     icon_w = icon_img.width if icon_img is not None else 0
     w = max(h, pad_l + icon_w + gap + tw + pad_r)
     canvas = tk.Canvas(
@@ -285,10 +302,16 @@ class _CardLinkButton(tk.Label):
         colors: Mapping[str, str],
         font_family: str,
         command: Callable[[], None],
+        *,
+        scale: float | None = None,
+        bundle: FontBundle | None = None,
     ) -> None:
         self._command = command
-        self._normal_font = (font_family, 9)
-        self._hover_font = (font_family, 9, "underline")
+        s = float(scale) if isinstance(scale, (int, float)) and scale > 0 else dpi_scale(master)
+        resolved_bundle = bundle if bundle is not None else make_font_bundle(font_family, master)
+        normal_font = font_tuple(resolved_bundle, "caption", s)
+        self._normal_font = normal_font
+        self._hover_font = (normal_font[0], normal_font[1], "underline")
         super().__init__(
             master,
             text=text,
@@ -430,7 +453,11 @@ def _render_subagent_card(
     elapsed_bindings: list[tuple[Any, ...]],
     orphan: bool = False,
     orphan_title: str = "",
+    scale: float | None = None,
+    bundle: FontBundle | None = None,
 ) -> RoundedPanel:
+    s = float(scale) if isinstance(scale, (int, float)) and scale > 0 else _popup_scale(app, parent_frame)
+    resolved_bundle = bundle if bundle is not None else make_font_bundle(app, parent_frame)
     is_wait = session.phase == "waiting_approval"
     fill_key = "warning_surface" if is_wait else "subagent_surface"
     outline_key = "border_subtle" if is_wait else "subagent_rail"
@@ -467,7 +494,7 @@ def _render_subagent_card(
             icon_refs.append(brand_res[1])
         tk.Label(
             inner, text=orphan_title or session.label, bg=row_fill, fg=app.colors["text"],
-            font=(app.font_family, 10), borderwidth=0,
+            font=font_tuple(resolved_bundle, "subhead", s), borderwidth=0,
         ).pack(side="left")
         b_photo = ImageTk.PhotoImage(
             subagent_branch_image(branch_sz, role_fg, background=row_fill), master=inner,
@@ -483,6 +510,8 @@ def _render_subagent_card(
         fg=role_fg,
         bg=row_fill,
         font_family=app.font_family,
+        scale=s,
+        bundle=resolved_bundle,
     ).pack(side="left", padx=(0, app.px(6)))
 
     meta_txt = format_session_meta(session, include_source=True)
@@ -491,7 +520,7 @@ def _render_subagent_card(
         text=meta_txt,
         bg=row_fill,
         fg=app.colors["warning"] if is_wait else app.colors["muted"],
-        font=(app.font_family, 9),
+        font=font_tuple(resolved_bundle, "caption_num", s),
         justify="left",
         anchor="w",
         wraplength=app.px(180),

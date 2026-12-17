@@ -570,3 +570,43 @@ def test_model_card_seg_bar_click_focuses_model(tk_root: tk.Tk) -> None:
 
     view.close()
     host.destroy()
+
+
+def test_animated_counter_uses_tabular_numeric_font_and_rescale_refreshes_brand_icons(tk_root: tk.Tk) -> None:
+    import tkinter.font as tkfont
+
+    from token_plan_monitor.core.appearance import installed_numeric_font
+    from token_plan_monitor.ui_tk.token_stats_widgets import AnimatedTokenCounter
+    from token_plan_monitor.ui_tk.typography import px_size
+
+    host = tk.Toplevel(tk_root)
+    host.withdraw()
+    try:
+        ctr = AnimatedTokenCounter(host, LIGHT.colors, "Microsoft YaHei UI", size=16)
+        assert ctr.value_label.cget("font")
+        actual_fam = ctr._font.actual("family")
+        assert actual_fam == installed_numeric_font(tuple(tkfont.families(host)))
+        assert ctr._font.measure("111111") == ctr._font.measure("888888")
+        ctr.rescale(1.5)
+        assert ctr._font.cget("size") == px_size(16, 1.5)
+
+        app = _DummyApp(tk_root)
+        app.font_family = "Microsoft YaHei UI"
+        scale_box = [1.0]
+        app.px = lambda v: round(v * scale_box[0])
+        container = tk.Frame(host)
+        container.pack(fill="both", expand=True)
+        now = datetime.now(UTC)
+        view = TokenStatsView(app)
+        view.open(_make_state(now), container=container, host_window=host)
+        tk_root.update_idletasks()
+        card = view._model_pool["gpt-5-codex"]
+        old_sz = card._brand_sz
+        scale_box[0] = 1.5
+        view.rescale(1.5)
+        tk_root.update_idletasks()
+        assert card._brand_sz > old_sz
+        assert card._brand_photo is not None and card._brand_photo.width() == card._brand_sz
+        view.close()
+    finally:
+        host.destroy()

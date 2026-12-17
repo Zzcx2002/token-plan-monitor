@@ -17,10 +17,10 @@ from ..core.presentation import (
     window_label,
 )
 from ..metered.presentation import metered_card_view_model
-from .brand_icons import draw_card_header_brand_icon
+from .brand_icons import draw_canvas_generic_network_icon, draw_card_header_brand_icon
 from .quota_card_metered import draw_stacked_metered, is_stacked_metered_mode
 from .tk_icons import dot_image
-from .tk_surfaces import mix_color, progress_bar_image, quota_ring_image
+from .tk_surfaces import progress_bar_image, quota_ring_image
 
 
 def draw_card_metered(
@@ -72,12 +72,17 @@ def draw_card_metered(
         right_edge = dot_x - 8 * s
     if right_edge - inset > min_title_span:
         right_edge = card._draw_mode_pill(right_edge, header_y)
-    icon_id = (
-        metered_account_brand_icon(vm.account_rows[0].provider, vm.account_rows[0].account_id)
-        if len(vm.account_rows) == 1
-        else None
-    )
-    title_x = inset + draw_card_header_brand_icon(card, inset, header_y, icon_id, avail_w=right_edge - 8 * s - inset)
+    single_acct = vm.account_rows[0] if len(vm.account_rows) == 1 else None
+    icon_id = metered_account_brand_icon(single_acct.provider, single_acct.account_id) if single_acct is not None else None
+    avail_hdr_w = right_edge - 8 * s - inset
+    if icon_id is not None:
+        title_x = inset + draw_card_header_brand_icon(card, inset, header_y, icon_id, avail_w=avail_hdr_w)
+    elif single_acct is not None and single_acct.provider == "openai_compatible" and avail_hdr_w >= 48.0 * s:
+        title_x = inset + draw_canvas_generic_network_icon(
+            card, card._pill_images, inset, header_y, max(12, round(15 * s)), colors=c, gap=5.0 * s,
+        )
+    else:
+        title_x = inset
     title = card._fit_title(vm.title, right_edge - 8 * s - title_x, title_font)
     card.create_text(title_x, header_y, text=title, font=title_font, fill=c["text"], anchor="w")
 
@@ -354,7 +359,7 @@ def draw_card_rings(
 
         ring_top = block_top + label_h + gap_top_label
         value_color = colors["text" if row.tone == "neutral" else row.tone]
-        unit_color = mix_color(value_color, colors["muted"], 0.35)
+        unit_color = colors.get("text_tertiary", colors["muted"])
         raw_rem = card._animated_values.get(row.kind, display_remaining(row.window))
         remaining = round(raw_rem * 2.0) / 2.0
         headroom = headroom_for_reading(row, threshold)

@@ -14,7 +14,7 @@ from ..metered.presentation import (
     enabled_metered_accounts,
     has_multiple_metered_accounts,
 )
-from .brand_icons import draw_canvas_brand_icon, is_dark_colors
+from .brand_icons import draw_canvas_brand_icon, draw_canvas_generic_network_icon, is_dark_colors
 from .tk_icons import dot_image
 from .tk_surfaces import mix_color, pill_photo, progress_bar_image
 
@@ -238,10 +238,17 @@ def draw_stacked_metered(
             card._progress_images.append(bar_img)
             card.create_image(px + 5 * s, cy + ph / 2.0 - bar_h - 1.5 * s, image=bar_img, anchor="nw")
 
-        icon_adv = draw_canvas_brand_icon(
-            card, card._pill_images, x1 + 18 * s, cy,
-            metered_account_brand_icon(row.provider, row.account_id), icon_sz, dark=dark, gap=4.0 * s,
-        )
+        row_icon = metered_account_brand_icon(row.provider, row.account_id)
+        if row_icon is not None:
+            icon_adv = draw_canvas_brand_icon(
+                card, card._pill_images, x1 + 18 * s, cy, row_icon, icon_sz, dark=dark, gap=4.0 * s,
+            )
+        elif row.provider == "openai_compatible":
+            icon_adv = draw_canvas_generic_network_icon(
+                card, card._pill_images, x1 + 18 * s, cy, icon_sz, colors=c, gap=4.0 * s,
+            )
+        else:
+            icon_adv = 0.0
         name_x = x1 + 18 * s + icon_adv
         left_bound = px - 6 * s
         if row.secondary_text:

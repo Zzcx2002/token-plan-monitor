@@ -553,3 +553,41 @@ def test_overhaul_primitives_rounded_panel_border_button_variants_and_vertical_s
             assert layout and f"{btn_style.removesuffix('.TButton')}.background" in layout[0][0]
     finally:
         win.destroy()
+
+
+def test_windows_type_ramp_monotonic_linespace_and_micro_not_bold(tk_root):
+    from token_plan_monitor.ui_tk.typography import FontBundle, font_tuple
+    from token_plan_monitor.ui_tk.ui_theme import ThemeController
+
+    bundle = FontBundle(
+        ui="Microsoft YaHei UI",
+        numeric="Segoe UI",
+        mono="Cascadia Mono",
+        latin_semibold="Segoe UI Semibold",
+    )
+    roles = ("micro", "caption", "body", "section", "page_title", "kpi_card", "kpi_hero")
+    heights = [tkfont.Font(root=tk_root, font=font_tuple(bundle, r, 1.0)).metrics("linespace") for r in roles]
+    assert heights == sorted(heights)
+    assert heights[0] < heights[2] < heights[3] < heights[4] < heights[6]
+
+    host = tk.Toplevel(tk_root)
+    host.withdraw()
+    try:
+        ui_stub = SimpleNamespace(
+            root=host,
+            theme=LIGHT,
+            colors=dict(LIGHT.colors),
+            font_family="Microsoft YaHei UI",
+            latin_font="Segoe UI Variable Text",
+            numeric_font="Segoe UI",
+            mono_font="Cascadia Mono",
+            _popup_scale=1.0,
+            px=lambda n: n,
+        )
+        ThemeController(ui_stub)._configure_style()
+        style = ttk.Style(host)
+        micro_font_spec = style.lookup("CardMicro.TLabel", "font")
+        micro_actual = tkfont.Font(root=host, font=micro_font_spec).actual()
+        assert micro_actual["weight"] == "normal"
+    finally:
+        host.destroy()

@@ -5,7 +5,7 @@ from collections.abc import Callable
 
 from ..agent.activity import AgentActivitySnapshot
 from ..agent.presentation import agent_chips
-from ..core.brand_icons import agent_brand_icon, provider_brand_icon
+from ..core.brand_icons import agent_brand_icon, metered_account_brand_icon, provider_brand_icon
 from ..core.models import MonitorViewState
 from ..core.plan_presentation import resolved_plan_status
 from ..core.plan_profiles import MultiPlanViewState
@@ -16,8 +16,9 @@ from ..core.presentation import (
     headroom_for_reading,
     window_label,
 )
+from ..metered.log_reader import LOCAL_LOG_ACCOUNT_IDS
 from ..metered.models import MeteredViewState
-from ..metered.presentation import format_currency_pairs
+from ..metered.presentation import format_currency_pairs, format_money, format_points_chip
 from .popup_menu import MenuSummaryHeader, MenuSummaryQuota
 
 
@@ -40,12 +41,32 @@ def build_menu_summary_header(
         for row in display.readings
     )
     metered_line = ""
+    metered_rows: list[tuple[str, str | None]] = []
     if metered_state is not None and metered_state.accounts:
         today_val, today_approx = format_currency_pairs(metered_state.totals_today, approx=metered_state.approx_today)
         month_val, month_approx = format_currency_pairs(metered_state.totals_month, approx=metered_state.approx_month)
         today_text = f"≈{today_val}" if today_approx else today_val
         month_text = f"≈{month_val}" if month_approx else month_val
         metered_line = f"按量 · 今日 {today_text} · 本月 {month_text}"
+        non_log = [
+            acct
+            for acct in metered_state.accounts
+            if acct.config.enabled and acct.config.account_id not in LOCAL_LOG_ACCOUNT_IDS
+        ]
+        for acct in non_log[:4]:
+            avail = acct.balance.effective_available if acct.balance is not None else None
+            if avail is not None and acct.balance is not None:
+                detail = f"余额 {format_money(avail, acct.balance.currency)}"
+            elif acct.balance is not None and acct.balance.points:
+                detail = format_points_chip(acct.balance.points[0])
+            elif acct.today_cost > 0:
+                detail = f"今日 {format_money(acct.today_cost, acct.display_currency)}"
+            else:
+                detail = f"本月 {format_money(acct.month_cost, acct.display_currency)}"
+            icon = metered_account_brand_icon(acct.config.provider, acct.config.account_id) or "__network__"
+            metered_rows.append((f"{acct.config.label} · {detail}", icon))
+        if len(non_log) > 4:
+            metered_rows.append((f"+{len(non_log) - 4} 个按量账户", None))
     agent_line = ""
     agent_tone = "info"
     lead_agent_icon: str | None = None
@@ -82,4 +103,5 @@ def build_menu_summary_header(
         agent_tone=agent_tone, updated=updated_text, on_click=on_click,
         brand_icon=provider_brand_icon(state.provider),
         agent_brand_icon=lead_agent_icon,
+        metered_rows=tuple(metered_rows),
     )

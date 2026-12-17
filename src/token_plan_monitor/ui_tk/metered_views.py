@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import tkinter as tk
-import tkinter.font as tkfont
 from collections.abc import Callable, Mapping, Sequence
 from tkinter import ttk
 from typing import Any, Literal
@@ -15,6 +14,7 @@ from . import motion as motion_tk
 from .metered_chart_view import MeteredChartCanvas
 from .overlay_utils import HoverTooltip
 from .tk_surfaces import mix_color, pill_photo
+from .typography import make_font_bundle, role_font
 from .win32_display import dpi_scale
 
 __all__ = ["CopyPillButton", "MeteredChartCanvas", "SegmentedPill", "StackedBreakdownBar"]
@@ -52,8 +52,9 @@ class SegmentedPill(tk.Canvas):
         self.on_select = on_select
         self._bg_key = bg_key
         self._logical_size = (width, height)
-        self._font = tkfont.Font(root=master, family=font_family, size=9, weight="bold")
-        self._font_normal = tkfont.Font(root=master, family=font_family, size=9, weight="normal")
+        self._font_bundle = make_font_bundle(font_family, master)
+        self._font = role_font(master, self._font_bundle, "caption_bold", self.scale)
+        self._font_normal = role_font(master, self._font_bundle, "caption", self.scale)
         self._hover_idx: int | None = None
         self._pressed_idx: int | None = None
         self._thumb_pos = float(self.selected)
@@ -107,6 +108,27 @@ class SegmentedPill(tk.Canvas):
         self._thumb_cache_key = None
         self._hover_cache_key = None
         self.configure(bg=colors[self._bg_key])
+        self._draw()
+
+    def rescale(self, new_scale: float) -> None:
+        """Update pill fonts and dimensions when DPI scale changes."""
+        if not self.winfo_exists():
+            return
+        scale = max(0.5, float(new_scale))
+        if abs(scale - self.scale) < 1e-3:
+            return
+        self.scale = scale
+        bundle = getattr(self, "_font_bundle", None) or make_font_bundle(self.font_family, self)
+        self._font_bundle = bundle
+        self._font = role_font(self, bundle, "caption_bold", scale)
+        self._font_normal = role_font(self, bundle, "caption", scale)
+        self._trough_cache_key = None
+        self._thumb_cache_key = None
+        self._hover_cache_key = None
+        self.configure(
+            width=round(self._logical_size[0] * scale),
+            height=round(self._logical_size[1] * scale),
+        )
         self._draw()
 
     def _choose(self, idx: int) -> str:
@@ -258,7 +280,7 @@ class StackedBreakdownBar(tk.Canvas):
         self._rows: tuple[ModelCostSummary, ...] = ()
         self._value_mode: Literal["cost", "tokens"] = "cost"
         self._segments: list[tuple[float, float, str]] = []
-        self._tip_font = tkfont.Font(root=master, family=font_family, size=8)
+        self._tip_font = role_font(self, make_font_bundle(font_family, master), "micro", self.scale)
         self._hover_tip = HoverTooltip(self)
         self._tooltip: tk.Toplevel | None = None
         self._hovered_segment_idx: int | None = None

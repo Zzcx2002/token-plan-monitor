@@ -11,20 +11,28 @@ from PIL import Image, ImageTk
 
 from ..agent.activity import AgentActivitySnapshot
 from ..agent.presentation import AgentChip, agent_chips
-from ..core.appearance import headroom_palette, headroom_threshold_color, installed_numeric_font
+from ..core.appearance import headroom_palette, headroom_threshold_color
 from ..core.brand_icons import agent_brand_icon, metered_account_brand_icon, provider_brand_icon
 from ..core.models import APP_DISPLAY_TITLE, MonitorViewState
 from ..core.plan_presentation import PlanSummaryRow, multi_plan_summary_rows, resolved_plan_status
 from ..core.plan_profiles import MultiPlanViewState
-from ..core.presentation import QuotaDisplay, QuotaReading, card_title, display_remaining, headroom_for_reading, window_label
+from ..core.presentation import (
+    QuotaDisplay,
+    QuotaReading,
+    card_title,
+    display_remaining,
+    headroom_for_reading,
+    window_label,
+)
 from ..metered.models import MeteredAccountState, MeteredViewState
 from ..metered.presentation import format_currency_pairs, format_money, format_points_chip, metered_card_view_model
 from . import motion as motion_tk
-from .brand_icons import draw_canvas_brand_icon, is_dark_colors
+from .brand_icons import draw_canvas_brand_icon, draw_canvas_generic_network_icon, is_dark_colors
 from .card_hover_summary import build_menu_summary_header as build_menu_summary_header
 from .tk_icons import dot_image, phase_icon_image, subagent_branch_image
-from .tk_surfaces import cached_font_families, mix_color, pill_photo, progress_bar_image, rounded_photo
 from .tk_surfaces import fit_text as _fit_text
+from .tk_surfaces import mix_color, pill_photo, progress_bar_image, rounded_photo
+from .typography import make_font_bundle, role_font
 from .win32_display import dpi_scale, hide_from_taskbar
 from .win32_effects import apply_window_effects, install_window_effects, set_rounded_region
 
@@ -124,13 +132,8 @@ class CardHoverPreview:
     def __init__(self, root: tk.Tk, colors: Mapping[str, str], font_family: str) -> None:
         self.root, self.colors, self.font_family = root, colors, font_family
         self.scale = dpi_scale(root)
-        numeric_font = installed_numeric_font(cached_font_families(root))
-        self._title_font = tkfont.Font(root=root, family=font_family, size=10, weight="bold")
-        self._value_font = tkfont.Font(root=root, family=numeric_font, size=12, weight="bold")
-        self._label_font = tkfont.Font(root=root, family=font_family, size=9)
-        self._meta_font = tkfont.Font(root=root, family=font_family, size=8)
-        self._badge_font = tkfont.Font(root=root, family=font_family, size=8, weight="bold")
-        self._footer_font = tkfont.Font(root=root, family=font_family, size=8)
+        self._font_bundle = make_font_bundle(font_family, root)
+        self._apply_fonts(self.scale)
         self._win: tk.Toplevel | None = None
         self._canvas: tk.Canvas | None = None
         self._visible = self._closed = False
@@ -177,12 +180,28 @@ class CardHoverPreview:
         self._win, self._canvas, self._surface, self._surface_key = win, canvas, None, None
         return win, canvas
 
+    def _apply_fonts(self, scale: float) -> None:
+        root = getattr(self, "root", None)
+        if not isinstance(root, tk.Misc):
+            return
+        bundle = getattr(self, "_font_bundle", None) or make_font_bundle(
+            getattr(self, "font_family", "Microsoft YaHei UI"), root
+        )
+        self._font_bundle = bundle
+        self._title_font = role_font(root, bundle, "subhead", scale)
+        self._value_font = role_font(root, bundle, "metric_inline", scale)
+        self._label_font = role_font(root, bundle, "caption", scale)
+        self._meta_font = role_font(root, bundle, "micro", scale)
+        self._badge_font = role_font(root, bundle, "micro_bold", scale)
+        self._footer_font = self._meta_font
+
     def _sync_dpi_scale(self) -> bool:
         win = self.window
         new_scale = dpi_scale(win if win is not None else self.root)
         if abs(new_scale - self.scale) < 1e-3:
             return False
         self.scale = new_scale
+        self._apply_fonts(new_scale)
         self._surface = self._surface_key = self._rendered_sig = None
         radius = round(HOVER_CARD_RADIUS * new_scale)
         if win is not None:
@@ -348,10 +367,15 @@ class CardHoverPreview:
         if m_vm is not None:
             status, role = m_vm.status_badge, _status_role(m_vm.status_tone)
             if len(m_vm.account_rows) == 1:
-                header_icon = metered_account_brand_icon(m_vm.account_rows[0].provider, m_vm.account_rows[0].account_id)
+                acct0 = m_vm.account_rows[0]
+                header_icon = metered_account_brand_icon(acct0.provider, acct0.account_id)
+                if header_icon is None and acct0.provider == "openai_compatible":
+                    header_icon = "__network__"
             elif not m_vm.account_rows and metered is not None and len(metered.accounts) == 1:
                 single_cfg = metered.accounts[0].config
                 header_icon = metered_account_brand_icon(single_cfg.provider, single_cfg.account_id)
+                if header_icon is None and single_cfg.provider == "openai_compatible":
+                    header_icon = "__network__"
             else:
                 header_icon = None
         else:
@@ -390,9 +414,14 @@ class CardHoverPreview:
         self._place_img(canvas, pill_photo(pill_w, pill_h, fill=c.get(f"status_{role}_tint", c["trough"]), outline=None, background=None, master=canvas), round(px1), round(cy - pill_h / 2.0))
         self._place_img(canvas, dot_image(dot_d, c.get(f"status_{role}_dot", c["muted"])), round(px1 + 7 * s), round(cy - dot_d / 2.0))
         canvas.create_text(px1 + 7 * s + dot_d + 5 * s, cy - round(0.5 * s), text=status, font=self._badge_font, fill=c.get(f"status_{role}_text", c["text"]), anchor="w")
-        title_x = left_x + draw_canvas_brand_icon(
-            canvas, self._images, left_x, cy, brand_icon, max(12, round(15 * s)), dark=is_dark_colors(c), gap=5.0 * s,
-        )
+        if brand_icon == "__network__":
+            title_x = left_x + draw_canvas_generic_network_icon(
+                canvas, self._images, left_x, cy, max(12, round(15 * s)), colors=c, gap=5.0 * s,
+            )
+        else:
+            title_x = left_x + draw_canvas_brand_icon(
+                canvas, self._images, left_x, cy, brand_icon, max(12, round(15 * s)), dark=is_dark_colors(c), gap=5.0 * s,
+            )
         canvas.create_text(title_x, cy, text=_fit_text(title, self._title_font, px1 - 8 * s - title_x), font=self._title_font, fill=c["text"], anchor="w")
 
     def _reading_row_height(self, row: QuotaReading) -> float:
@@ -522,11 +551,15 @@ class CardHoverPreview:
                 self._place_img(canvas, dot_image(dot_d, dot_col), round(inner_x), round(cy - dot_d / 2.0))
                 canvas.create_text(inner_right, cy, text=right_text, font=self._meta_font, fill=right_col, anchor="e")
                 name_x = inner_x + dot_d + round(6 * s)
-                name_x += draw_canvas_brand_icon(
-                    canvas, self._images, name_x, cy,
-                    metered_account_brand_icon(acct.config.provider, acct.config.account_id),
-                    max(11, round(13 * s)), dark=is_dark_colors(c), gap=4.0 * s,
-                )
+                acct_icon = metered_account_brand_icon(acct.config.provider, acct.config.account_id)
+                if acct_icon is not None:
+                    name_x += draw_canvas_brand_icon(
+                        canvas, self._images, name_x, cy, acct_icon, max(11, round(13 * s)), dark=is_dark_colors(c), gap=4.0 * s,
+                    )
+                elif acct.config.provider == "openai_compatible":
+                    name_x += draw_canvas_generic_network_icon(
+                        canvas, self._images, name_x, cy, max(11, round(13 * s)), colors=c, gap=4.0 * s,
+                    )
                 canvas.create_text(name_x, cy, text=_fit_text(acct.config.label, self._label_font, inner_right - self._meta_font.measure(right_text) - round(8 * s) - name_x), font=self._label_font, fill=c["text"], anchor="w")
                 y += acct_row_h
             if extra > 0:

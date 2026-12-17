@@ -4,24 +4,20 @@ from __future__ import annotations
 import tkinter as tk
 import tkinter.font as tkfont
 from collections.abc import Callable, Mapping
+from contextlib import suppress
 from datetime import UTC, date, datetime
-from typing import Any
+from typing import Any, Literal
 
 from PIL import ImageTk
 
 from ..agent.activity import AgentActivitySnapshot
 from ..agent.presentation import island_headline_info, visible_hud_sessions
 from ..agent.presentation import plan_island_rows as _plan_island_rows  # noqa: F401
-from ..core.appearance import installed_numeric_font
 from ..metered.token_stats import TokenIslandSummary
 from . import agent_island_controller as _ctrl
 from . import agent_island_renderer as _r
 from . import motion as motion_tk
-from .agent_island_renderer import (
-    ISLAND_COMPACT_H,
-    ISLAND_COMPACT_RADIUS,
-    ISLAND_EXPANDED_RADIUS,
-)
+from .agent_island_renderer import ISLAND_COMPACT_H, ISLAND_COMPACT_RADIUS, ISLAND_EXPANDED_RADIUS
 from .agent_island_snap import (
     TOP_MARGIN_DP,
     SnapEvaluation,
@@ -30,7 +26,7 @@ from .agent_island_snap import (
     resolve_island_position,
 )
 from .popup_menu import FloatingMenu
-from .tk_surfaces import cached_font_families
+from .typography import make_font_bundle, px_size
 from .win32_display import dpi_scale, window_work_area, work_area_for_point
 from .win32_effects import apply_window_effects, hide_from_taskbar, install_window_effects, set_rounded_region
 
@@ -67,13 +63,8 @@ class AgentIslandWindow:
         self.on_open_settings, self.on_hide = on_open_settings, on_hide
         self.on_open_tokens = on_open_tokens
         self.scale = dpi_scale(root)
-        num_ff = installed_numeric_font(cached_font_families(root))
-        self._bold_font = tkfont.Font(root=root, family=font_family, size=9, weight="bold")
-        self._meta_font = tkfont.Font(root=root, family=font_family, size=9)
-        self._badge_font = tkfont.Font(root=root, family=font_family, size=8, weight="bold")
-        self._num_font = tkfont.Font(root=root, family=num_ff, size=9)
-        self._num_bold_font = tkfont.Font(root=root, family=num_ff, size=9, weight="bold")
-        self._detail_font = tkfont.Font(root=root, family=font_family, size=8)
+        self._font_bundle = make_font_bundle(font_family, root)
+        self._apply_fonts(self.scale)
         self._pos = initial_pos
         self._drag_press: tuple[int, int, int, int] | None = None
         self._dragged = self._dirty_during_drag = self._visible = self._closed = self._menu_open = False
@@ -355,10 +346,8 @@ class AgentIslandWindow:
             self._redraw()
 
     def _set_window_geometry(self, spec: str) -> None:
-        try:
+        with suppress(tk.TclError):
             self.window.geometry(spec)
-        except tk.TclError:
-            pass
 
     def _on_snap_frame(self, progress: float) -> None:
         if self._closed or self._snap_from_pos is None or self._snap_to_pos is None:
@@ -432,11 +421,9 @@ class AgentIslandWindow:
         self._press_action = None
         self._footer_last_action = None
         self._reset_footer_driver()
-        try:
+        with suppress(tk.TclError):
             if hasattr(self.canvas, "configure"):
                 self.canvas.configure(cursor="")
-        except tk.TclError:
-            pass
         target = _r.compute_target_geometry(self)
         self._begin_morph((target[0], target[1]) if target is not None else None, animate=self._visible)
         self._sync_pulse()
@@ -509,10 +496,8 @@ class AgentIslandWindow:
     def _cancel_after(self, widget: tk.Misc, attr: str) -> None:
         handle = getattr(self, attr, None)
         if handle is not None:
-            try:
+            with suppress(tk.TclError):
                 widget.after_cancel(handle)
-            except tk.TclError:
-                pass
             setattr(self, attr, None)
 
     def _cancel_hover_timers(self) -> None:
@@ -541,11 +526,9 @@ class AgentIslandWindow:
         self._press_action = None
         self._footer_last_action = None
         self._reset_footer_driver()
-        try:
+        with suppress(tk.TclError):
             if hasattr(self.canvas, "configure"):
                 self.canvas.configure(cursor="")
-        except tk.TclError:
-            pass
 
     def hide(self) -> None:
         was_visible = self._visible
@@ -574,10 +557,8 @@ class AgentIslandWindow:
         if hasattr(self, "_hover_step_photos"):
             self._hover_step_photos.clear()
         self._destroy_context_menu()
-        try:
+        with suppress(tk.TclError):
             self.window.destroy()
-        except tk.TclError:
-            pass
 
     def _ensure_positioned(self, w: int | None = None, h: int | None = None, radius: int | None = None) -> None:
         prev_w, prev_h = self._current_size
@@ -617,6 +598,23 @@ class AgentIslandWindow:
         if event.widget == self.window:
             self._sync_dpi_scale()
 
+    def _apply_fonts(self, scale: float) -> None:
+        bundle, root = getattr(self, "_font_bundle", None), getattr(self, "root", None)
+        if bundle is None or root is None:
+            return
+        s = max(0.5, float(scale))
+        font_specs: tuple[tuple[str, str, int, Literal["normal", "bold"]], ...] = (
+            ("_bold_font", bundle.ui, 12, "bold"), ("_meta_font", bundle.ui, 12, "normal"),
+            ("_badge_font", bundle.ui, 11, "bold"), ("_num_font", bundle.numeric, 12, "normal"),
+            ("_num_bold_font", bundle.numeric, 12, "bold"), ("_detail_font", bundle.ui, 11, "normal"),
+        )
+        for attr, fam, px, wt in font_specs:
+            existing = getattr(self, attr, None)
+            if isinstance(existing, tkfont.Font):
+                existing.configure(family=fam, size=px_size(px, s), weight=wt)
+            else:
+                setattr(self, attr, tkfont.Font(root=root, family=fam, size=px_size(px, s), weight=wt))
+
     def _sync_dpi_scale(self) -> bool:
         if self._closed or not self.window.winfo_exists():
             return False
@@ -624,6 +622,13 @@ class AgentIslandWindow:
         if abs(new_scale - self.scale) < 1e-3:
             return False
         self.scale = new_scale
+        self._apply_fonts(new_scale)
+        if hasattr(self, "_hover_step_photos"):
+            self._hover_step_photos.clear()
+        if self._expanded and hasattr(self, "_last_snapshot"):
+            info = island_headline_info(self._last_snapshot, include_idle=self._show_idle)
+            if info.headline:
+                self._last_compact_size = _r.measure_collapsed_size(self, info)
         self._last_state_sig = None
         self.window._rounded_region_key = None
         self._redraw()
@@ -683,10 +688,8 @@ class AgentIslandWindow:
 
     def _destroy_context_menu(self) -> None:
         if self._context_menu is not None:
-            try:
+            with suppress(tk.TclError):
                 self._context_menu.close()
-            except tk.TclError:
-                pass
             self._context_menu = None
 
     def _show_menu(self, event: tk.Event) -> str:

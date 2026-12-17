@@ -14,7 +14,8 @@ from . import motion as motion_tk
 from .brand_icons import cached_brand_photo, is_dark_colors
 from .tk_icons import chevron_image, to_photo
 from .tk_select_popover import _SelectPopover
-from .tk_surfaces import fit_text, mix_color, rounded_photo, shared_font
+from .tk_surfaces import fit_text, mix_color, rounded_photo
+from .typography import make_font_bundle, role_font
 from .win32_display import dpi_scale
 
 _CHEVRON_DOWN_DEG = 90.0
@@ -56,8 +57,9 @@ class FluentSelect(tk.Canvas):
         self._compact = bool(compact)
         self._max_visible_rows = max(1, int(max_visible_rows))
         self._logical_height = 30 if self._compact else 32
-        self._font = shared_font(master, font_family, 9)
-        self._bold_font = shared_font(master, font_family, 9, "bold")
+        self._font_bundle = make_font_bundle(font_family, master)
+        self._font = role_font(master, self._font_bundle, "caption", self.scale)
+        self._bold_font = role_font(master, self._font_bundle, "caption_bold", self.scale)
 
         self._values: tuple[str, ...] = tuple(str(v) for v in values)
         self._icons: tuple[str | None, ...] = tuple((str(i) if i else None) for i in icons) if icons else ()
@@ -142,10 +144,14 @@ class FluentSelect(tk.Canvas):
         self.bind("<Destroy>", self._on_destroy, add=True)
         self._draw()
 
+    def _has_any_icons(self) -> bool:
+        return any(self._icons) or self._icon_resolver is not None
+
     def _compute_req_width(self) -> int:
         if self._char_width is not None:
             zero_w = max(6, self._font.measure("0"))
-            return max(round(56 * self.scale), zero_w * self._char_width + round(34 * self.scale))
+            icon_extra = (max(12, round(14 * self.scale)) + round(6 * self.scale)) if self._has_any_icons() else 0
+            return max(round(56 * self.scale), zero_w * self._char_width + round(40 * self.scale) + icon_extra)
         return round(140 * self.scale)
 
     @property
@@ -220,8 +226,14 @@ class FluentSelect(tk.Canvas):
                 self.close_popover(animate=False)
             raw_vals = opts.pop("values") or ()
             self._values = tuple(str(v) for v in raw_vals)
+            had_icons = bool(self._icons)
             if "icons" not in opts:
                 self._icons = ()
+                if had_icons and self._char_width is not None and "width" not in opts:
+                    req_w = self._compute_req_width()
+                    super().configure(width=req_w)
+                    if not self.winfo_ismapped():
+                        self._cur_w = req_w
             cur_text = self._text
             if not cur_text and self._variable is not None:
                 cur_text = str(self._variable.get())
@@ -237,12 +249,22 @@ class FluentSelect(tk.Canvas):
                 self.close_popover(animate=False)
             raw_icons = opts.pop("icons")
             self._icons = tuple((str(i) if i else None) for i in raw_icons) if raw_icons else ()
+            if self._char_width is not None and "width" not in opts:
+                req_w = self._compute_req_width()
+                super().configure(width=req_w)
+                if not self.winfo_ismapped():
+                    self._cur_w = req_w
             redraw = True
 
         if "icon_resolver" in opts:
             if self.is_open:
                 self.close_popover(animate=False)
             self._icon_resolver = opts.pop("icon_resolver")
+            if self._char_width is not None and "width" not in opts:
+                req_w = self._compute_req_width()
+                super().configure(width=req_w)
+                if not self.winfo_ismapped():
+                    self._cur_w = req_w
             redraw = True
 
         if "state" in opts:
@@ -264,7 +286,10 @@ class FluentSelect(tk.Canvas):
         if "width" in opts:
             w_val = opts.pop("width")
             self._char_width = int(w_val) if w_val is not None else None
-            super().configure(width=self._compute_req_width())
+            req_w = self._compute_req_width()
+            super().configure(width=req_w)
+            if not self.winfo_ismapped():
+                self._cur_w = req_w
             redraw = True
 
         if "textvariable" in opts:
@@ -335,9 +360,39 @@ class FluentSelect(tk.Canvas):
         self.colors = dict(colors)
         self._bg_cache.clear()
         self._chev_cache.clear()
-        if self.winfo_exists():
-            with suppress(tk.TclError):
-                self.configure(bg=self.colors.get(self._bg_key, self.colors["surface"]))
+        if not self.winfo_exists():
+            return
+        bundle = getattr(self, "_font_bundle", None) or make_font_bundle(self.font_family, self)
+        self._font_bundle = bundle
+        self._font = role_font(self, bundle, "caption", self.scale)
+        self._bold_font = role_font(self, bundle, "caption_bold", self.scale)
+        with suppress(tk.TclError):
+            self.configure(bg=self.colors.get(self._bg_key, self.colors["surface"]))
+        self._draw()
+
+    def rescale(self, new_scale: float) -> None:
+        """Update trigger fonts and dimensions when DPI scale changes."""
+        if not self.winfo_exists():
+            return
+        if self.is_open:
+            self.close_popover(animate=False)
+        scale = max(0.5, float(new_scale))
+        if abs(scale - self.scale) < 1e-3:
+            return
+        self.scale = scale
+        bundle = getattr(self, "_font_bundle", None) or make_font_bundle(self.font_family, self)
+        self._font_bundle = bundle
+        self._font = role_font(self, bundle, "caption", scale)
+        self._bold_font = role_font(self, bundle, "caption_bold", scale)
+        self._bg_cache.clear()
+        self._chev_cache.clear()
+        req_w = self._compute_req_width()
+        req_h = max(20, round(self._logical_height * scale))
+        with suppress(tk.TclError):
+            super().configure(width=req_w, height=req_h)
+        if not self.winfo_ismapped():
+            self._cur_w = req_w
+            self._cur_h = req_h
         self._draw()
 
     def open_popover(self) -> None:
@@ -564,6 +619,6 @@ class FluentSelect(tk.Canvas):
         else:
             self.itemconfigure(self._icon_item, state="hidden")
         self.coords(self._text_item, text_x, cy)
-        self.itemconfigure(self._text_item, text=display_txt, fill=text_col)
+        self.itemconfigure(self._text_item, text=display_txt, font=self._font, fill=text_col)
         self.coords(self._chev_item, chev_right, cy)
         self.itemconfigure(self._chev_item, image=chev_photo)

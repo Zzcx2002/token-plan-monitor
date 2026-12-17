@@ -88,6 +88,8 @@ class HistoryWindow:
         self.doc: ttk.Frame | None = None
         self.header: ttk.Frame | None = None
         self.footer: ttk.Frame | None = None
+        self.title_label: ttk.Label | None = None
+        self._title_brand_icon: str | None = None
         self.context_label: ttk.Label | None = None
         self.refresh_button: ttk.Button | None = None
         self.assign_button: ttk.Button | None = None
@@ -183,9 +185,8 @@ class HistoryWindow:
         title_row = ttk.Frame(self.header)
         title_row.pack(fill="x", pady=(0, self.px(6)) if embedded else (0, 0))
         if not embedded:
-            ttk.Label(
-                title_row, text=HISTORY_WINDOW_TITLE, style="Title.TLabel",
-            ).pack(side="left", anchor="w")
+            self.title_label = ttk.Label(title_row, text=HISTORY_WINDOW_TITLE, style="Title.TLabel")
+            self.title_label.pack(side="left", anchor="w")
         self.mode_pill = SegmentedPill(
             title_row, app.colors, app.font_family,
             labels=("套餐", "按量"),
@@ -360,6 +361,8 @@ class HistoryWindow:
         self._embedded = False
         self.body = None
         self.doc = None
+        self.title_label = None
+        self._title_brand_icon = None
         self.assign_button = None
         self._header_seam = None
         self._footer_seam = None
@@ -556,11 +559,16 @@ class HistoryWindow:
                 self.window._chrome.set_title(title_text)
         else:
             self.window.title(title_text)
+        title_icon = provider_brand_icon(state.provider)
+        self._title_brand_icon = title_icon
+        title_lbl = getattr(self, "title_label", None)
+        if title_lbl is not None:
+            set_ttk_label_brand_icon(title_lbl, title_icon, max(14, self.px(18)), colors=self.app.colors, bg_key="surface")
         plan = sync_history_plan_filters(self, state)
         if self.context_label is not None:
             self.context_label.configure(text=history_context_line(state, plan))
-            self._context_brand_icon = provider_brand_icon(state.provider)
-            set_ttk_label_brand_icon(self.context_label, self._context_brand_icon, max(12, self.px(14)), colors=self.app.colors, bg_key="surface")
+            ctx_icon = None if title_lbl is not None else title_icon
+            set_ttk_label_brand_icon(self.context_label, ctx_icon, max(12, self.px(14)), colors=self.app.colors, bg_key="surface")
         if self.assign_button is not None:
             count = state.unassigned_history
             assign_seam = getattr(self, "_footer_assign_seam", None)
@@ -700,8 +708,13 @@ class HistoryWindow:
             if seam is not None and seam.winfo_exists():
                 seam.set_theme(colors)
         self._configure_treeview_style()
+        title_lbl = getattr(self, "title_label", None)
+        icon_id = getattr(self, "_title_brand_icon", None)
+        if title_lbl is not None and title_lbl.winfo_exists():
+            set_ttk_label_brand_icon(title_lbl, icon_id, max(14, self.px(18)), colors=colors, bg_key="surface")
         if self.context_label is not None and self.context_label.winfo_exists():
-            set_ttk_label_brand_icon(self.context_label, getattr(self, "_context_brand_icon", None), max(12, self.px(14)), colors=colors, bg_key="surface")
+            ctx_icon = None if title_lbl is not None else icon_id
+            set_ttk_label_brand_icon(self.context_label, ctx_icon, max(12, self.px(14)), colors=colors, bg_key="surface")
 
     def _configure_treeview_style(self) -> None:
         from .history_table import configure_treeview_style

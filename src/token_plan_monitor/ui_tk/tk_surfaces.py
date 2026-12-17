@@ -20,7 +20,10 @@ def cached_font_families(widget: tk.Misc | None = None) -> tuple[str, ...]:
     global _FONT_FAMILIES_CACHE
     if _FONT_FAMILIES_CACHE is None:
         import tkinter.font as tkfont
-        _FONT_FAMILIES_CACHE = tuple(tkfont.families(widget))
+        fams = tuple(tkfont.families(widget))
+        if fams:
+            _FONT_FAMILIES_CACHE = fams
+        return fams
     return _FONT_FAMILIES_CACHE
 
 

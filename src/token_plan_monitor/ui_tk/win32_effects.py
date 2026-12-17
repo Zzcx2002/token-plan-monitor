@@ -14,8 +14,8 @@ except ModuleNotFoundError:
 from collections.abc import Iterator
 from typing import Any
 
+from .win32_display import dpi_scale, load_win32_dll, native_handle
 from .win32_display import hide_from_taskbar as hide_from_taskbar
-from .win32_display import load_win32_dll, native_handle
 
 
 class _MARGINS(ctypes.Structure):
@@ -383,3 +383,64 @@ def flush_view_layout(root_widget: tk.Misc | None) -> None:
     except tk.TclError:
         return
     visit_panels(root_widget)
+
+
+def sync_rounded_region_deferred(
+    owner: Any,
+    width: int,
+    height: int,
+    *,
+    radius: int | None = None,
+    redraw: bool = True,
+    defer: bool = True,
+    set_region_fn: Any = None,
+) -> None:
+    """Apply rounded region now and re-apply once idle if the window remains visible."""
+    if getattr(owner, "_closed", False) or min(width, height) <= 1:
+        return
+    apply_fn = set_region_fn or set_rounded_region
+    if not getattr(owner, "visible", True):
+        owner._cancel_after("_region_after")
+        owner.window._rounded_region_key = None
+        return
+    win = owner.window
+    scale = dpi_scale(win) if hasattr(win, "tk") else float(getattr(owner, "_scale", 1.0))
+    rad = round(16 * scale) if radius is None else radius
+    win._rounded_radius = rad
+    apply_fn(win, rad, width=width, height=height, redraw=redraw)
+    owner._cancel_after("_region_after")
+    settled = False
+    try:
+        viewable = getattr(win, "winfo_viewable", None)
+        ww, wh = getattr(win, "winfo_width", None), getattr(win, "winfo_height", None)
+        if callable(viewable) and viewable() and callable(ww) and callable(wh):
+            settled = (ww(), wh()) == (width, height)
+    except tk.TclError:
+        settled = False
+    root = getattr(owner, "root", None)
+    if defer and not settled and callable(getattr(root, "after_idle", None)):
+        def _reapply() -> None:
+            owner._region_after = None
+            if getattr(owner, "_closed", False) or not getattr(owner, "visible", True):
+                return
+            try:
+                exists = getattr(win, "winfo_exists", None)
+                if callable(exists) and not exists():
+                    return
+                viewable = getattr(win, "winfo_viewable", None)
+                if callable(viewable) and not viewable():
+                    return
+                winfo_w = getattr(win, "winfo_width", None)
+                winfo_h = getattr(win, "winfo_height", None)
+                cur_w = winfo_w() if callable(winfo_w) else 0
+                cur_h = winfo_h() if callable(winfo_h) else 0
+                w = cur_w if cur_w > 1 else width
+                h = cur_h if cur_h > 1 else height
+                cur_scale = dpi_scale(win) if hasattr(win, "tk") else float(getattr(owner, "_scale", 1.0))
+                cur_rad = round(16 * cur_scale) if radius is None else radius
+                win._rounded_region_key = None
+                apply_fn(win, cur_rad, width=w, height=h, redraw=True)
+            except tk.TclError:
+                return
+
+        owner._region_after = root.after_idle(_reapply)

@@ -6,7 +6,6 @@ import tkinter.font as tkfont
 from collections.abc import Mapping
 from typing import Any
 
-from ..core.appearance import installed_numeric_font
 from ..core.history_chart import PLOT_HEIGHT, X_AXIS_HEIGHT, Y_AXIS_WIDTH
 from ..metered.chart import (
     CostBarGeometry,
@@ -16,7 +15,7 @@ from ..metered.chart import (
 )
 from . import motion as motion_tk
 from .overlay_utils import HoverTooltip
-from .tk_surfaces import cached_font_families
+from .typography import make_font_bundle, px_size, role_font
 from .win32_display import dpi_scale
 
 
@@ -27,10 +26,11 @@ class MeteredChartCanvas(tk.Canvas):
         self.scale = dpi_scale(master)
         self.colors = colors
         self.font_family = font_family
-        self.numeric_font = installed_numeric_font(cached_font_families(master))
-        self.caption_font = tkfont.Font(root=master, family=self.numeric_font, size=8)
-        self._tip_header_font = tkfont.Font(root=master, family=font_family, size=9, weight="bold")
-        self._tip_detail_font = tkfont.Font(root=master, family=self.numeric_font, size=9)
+        self._bundle = make_font_bundle(font_family, master)
+        self.numeric_font = self._bundle.numeric
+        self.caption_font = tkfont.Font(root=master, family=self._bundle.numeric, size=px_size(11, self.scale))
+        self._tip_header_font = role_font(master, self._bundle, "caption_bold", self.scale)
+        self._tip_detail_font = role_font(master, self._bundle, "caption_num", self.scale)
         self.geometry: MeteredChartGeometry | None = None
         self._gutter = round(Y_AXIS_WIDTH * self.scale)
         self._x_scale = 1.0
@@ -153,19 +153,20 @@ class MeteredChartCanvas(tk.Canvas):
         )
 
         grid_color = c.get("chart_grid", c["border"])
+        tick_fg = c.get("text_tertiary", c["muted"])
         for label_text, ly in geom.y_ticks:
             sy = ly * y_scale_f
             self.create_line(gutter, sy, gutter + eff_pw, sy, fill=grid_color, tags="grid")
             self.create_text(
                 gutter - 6 * s, sy, text=label_text, anchor="e",
-                font=self.caption_font, fill=c["muted"], tags="ytick",
+                font=self.caption_font, fill=tick_fg, tags="ytick",
             )
 
         for lx, label_text in geom.x_ticks:
             sx = gutter + lx * x_scale
             self.create_text(
                 sx, ph + 6 * s, text=label_text, anchor="n",
-                font=self.caption_font, fill=c["muted"], tags="xtick",
+                font=self.caption_font, fill=tick_fg, tags="xtick",
             )
 
         if geom.budget_y is not None:

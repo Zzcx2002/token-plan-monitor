@@ -9,7 +9,6 @@ from contextlib import suppress
 
 from PIL import ImageTk
 
-from ..core.appearance import installed_numeric_font
 from . import motion as motion_tk
 from .overlay_utils import (
     DISMISS_POLL_MS as _DISMISS_POLL_MS,  # noqa: F401
@@ -41,7 +40,7 @@ from .popup_menu_render import (
     row_colors,
 )
 from .tk_icons import menu_icon_image, to_photo
-from .tk_surfaces import cached_font_families, shared_font
+from .typography import make_font_bundle, role_font
 from .win32_display import dpi_scale, native_handle, work_area_for_point
 from .win32_effects import apply_window_effects, hide_from_taskbar, install_window_effects, set_rounded_region
 
@@ -49,8 +48,6 @@ __all__ = [
     "FloatingMenu", "MenuAction", "MenuEntry", "MenuSeparator",
     "MenuSummaryHeader", "MenuSummaryQuota", "compute_menu_geometry",
 ]
-
-_LATIN_FONT_CACHE: str | None = None
 
 
 def compute_menu_geometry(
@@ -72,14 +69,6 @@ def compute_menu_geometry(
         max(min_x, min(x, max(min_x, right - width - margin))),
         max(min_y, min(y, max(min_y, bottom - height - margin))),
     )
-
-
-def _resolve_latin_font(root: tk.Misc, fallback: str) -> str:
-    global _LATIN_FONT_CACHE
-    if not _LATIN_FONT_CACHE:
-        with suppress(tk.TclError, RuntimeError):
-            _LATIN_FONT_CACHE = installed_numeric_font(cached_font_families(root))
-    return _LATIN_FONT_CACHE or fallback
 
 
 class FloatingMenu:
@@ -106,18 +95,21 @@ class FloatingMenu:
         self._visible_items: tuple[MenuEntry, ...] = self._items
         self._header, self._min_width, self._max_width = header, min_width, max_width
         self._title, self._on_close, self._scale = title, on_close, dpi_scale(root)
-        numeric = _resolve_latin_font(root, font_family)
-        self._title_font = shared_font(root, font_family, 10, "bold")
-        self._item_font = shared_font(root, font_family, 9)
-        self._bold_font = shared_font(root, font_family, 9, "bold")
-        self._meta_font = shared_font(root, font_family, 8)
-        self._badge_font = shared_font(root, font_family, 8, "bold")
-        self._value_font = shared_font(root, numeric, 9, "bold")
+        bundle = make_font_bundle(font_family, root)
+        self._title_font = role_font(root, bundle, "subhead", self._scale)
+        self._item_font = role_font(root, bundle, "caption", self._scale)
+        self._bold_font = role_font(root, bundle, "caption_bold", self._scale)
+        self._meta_font = role_font(root, bundle, "micro", self._scale)
+        self._badge_font = role_font(root, bundle, "micro_bold", self._scale)
+        self._value_font = role_font(root, bundle, "caption_num_bold", self._scale)
         self._window: tk.Toplevel | None = None
         self._canvas: tk.Canvas | None = None
         self._hwnd, self._bounds = 0, (0, 0, 0, 0)
         self._closed, self._close_notified = False, False
         self._row_h, self._sep_h, self._show_header_updated = round(32 * self._scale), round(9 * self._scale), True
+        self._visible_metered_rows: tuple[tuple[str, str | None], ...] = (
+            self._header.metered_rows if self._header is not None else ()
+        )
         self._focus_after: str | None = None
         self._dismiss_watcher = OutsideDismissWatcher(
             root,
@@ -232,13 +224,16 @@ class FloatingMenu:
         s = self._scale
         return max(round(34 * s), round(25 * s + self._badge_font.measure(text))), round(18 * s)
 
-    def _header_height(self, *, include_updated: bool = True) -> int:
+    def _header_height(self, *, include_updated: bool = True, metered_rows_count: int | None = None) -> int:
         hdr, s = self._header, self._scale
         if hdr is None:
             return 0
+        m_count = len(hdr.metered_rows) if metered_rows_count is None else metered_rows_count
         return (
             round(36 * s) + (round(5 * s) + len(hdr.quotas) * round(21 * s) if hdr.quotas else 0)
-            + (round(20 * s) if hdr.metered_line else 0) + (round(20 * s) if hdr.agent_line else 0)
+            + (round(20 * s) if hdr.metered_line else 0)
+            + (m_count * round(18 * s) if m_count > 0 else 0)
+            + (round(20 * s) if hdr.agent_line else 0)
             + (round(18 * s) if (hdr.updated and include_updated) else 0)
         )
 
@@ -253,6 +248,14 @@ class FloatingMenu:
             bw = self._badge_size(self._header.status)[0] if self._header.status else 0
             hdr_icon_w = (max(12, round(15 * s)) + round(5 * s)) if self._header.brand_icon else 0
             needed_w = max(needed_w, 2 * pad_x + round(20 * s) + hdr_icon_w + self._title_font.measure(self._header.title) + (bw + round(10 * s) if bw else 0))
+            if self._header.metered_line:
+                needed_w = max(needed_w, 2 * pad_x + round(20 * s) + self._meta_font.measure(self._header.metered_line))
+            for row_text, icon_id in self._header.metered_rows:
+                m_icon_w = (max(11, round(13 * s)) + round(5 * s)) if icon_id else 0
+                needed_w = max(
+                    needed_w,
+                    2 * pad_x + round(20 * s) + round(8 * s) + m_icon_w + self._meta_font.measure(row_text),
+                )
             if self._header.agent_line:
                 agent_icon_w = (max(11, round(13 * s)) + round(4 * s)) if self._header.agent_brand_icon else 0
                 needed_w = max(needed_w, 2 * pad_x + round(20 * s) + max(6, round(6 * s)) + round(6 * s) + agent_icon_w + self._meta_font.measure(self._header.agent_line))
@@ -264,27 +267,36 @@ class FloatingMenu:
                 acc_w = (round(38 * s) if e.checked is not None else round(24 * s) if e.radio_selected is not None else 0) + (self._meta_font.measure(e.badge) + round(12 * s) if e.badge else 0)
                 needed_w = max(needed_w, 2 * pad_x + round(26 * s) + icon_reserve + font.measure(e.label) + acc_w)
         visible_items: list[MenuEntry] = list(self._items)
+        visible_metered = list(self._header.metered_rows) if self._header is not None else []
         n_rows = sum(1 for e in visible_items if isinstance(e, MenuAction))
         n_seps = sum(1 for e in visible_items if isinstance(e, MenuSeparator))
         row_h, sep_h, show_upd = round(32 * s), round(9 * s), True
 
-        def _total(rh: int, sh: int, upd: bool, rows: int, seps: int) -> int:
-            hdr_h = (self._header_height(include_updated=upd) + (round(7 * s) if visible_items else 0)) if self._header else 0
+        def _total(rh: int, sh: int, upd: bool, rows: int, seps: int, m_rows: int) -> int:
+            hdr_h = (
+                self._header_height(include_updated=upd, metered_rows_count=m_rows)
+                + (round(7 * s) if visible_items else 0)
+                if self._header
+                else 0
+            )
             return pad_y * 2 + hdr_h + rows * rh + seps * sh
 
-        total_h = _total(row_h, sep_h, show_upd, n_rows, n_seps)
+        total_h = _total(row_h, sep_h, show_upd, n_rows, n_seps, len(visible_metered))
         if max_height is not None and total_h > max_height:
             if self._header is not None and self._header.updated:
                 show_upd = False
-                total_h = _total(row_h, sep_h, show_upd, n_rows, n_seps)
+                total_h = _total(row_h, sep_h, show_upd, n_rows, n_seps, len(visible_metered))
+            while total_h > max_height and visible_metered:
+                visible_metered.pop()
+                total_h = _total(row_h, sep_h, show_upd, n_rows, n_seps, len(visible_metered))
             if total_h > max_height and n_seps:
                 sep_h = max(5, round(6 * s))
-                total_h = _total(row_h, sep_h, show_upd, n_rows, n_seps)
+                total_h = _total(row_h, sep_h, show_upd, n_rows, n_seps, len(visible_metered))
             if total_h > max_height and n_rows:
                 min_rh = max(round(22 * s), self._item_font.metrics("linespace") + round(6 * s))
                 overflow = total_h - max_height
                 row_h = max(min_rh, row_h - (overflow + n_rows - 1) // n_rows)
-                total_h = _total(row_h, sep_h, show_upd, n_rows, n_seps)
+                total_h = _total(row_h, sep_h, show_upd, n_rows, n_seps, len(visible_metered))
             if total_h > max_height:
                 # Cap/collapse secondary (inactive radio) plan rows so menu fits inside work area.
                 secondary_indices = [
@@ -296,7 +308,7 @@ class FloatingMenu:
                     visible_items.pop(drop_idx)
                     n_rows = sum(1 for e in visible_items if isinstance(e, MenuAction))
                     n_seps = sum(1 for e in visible_items if isinstance(e, MenuSeparator))
-                    total_h = _total(row_h, sep_h, show_upd, n_rows, n_seps)
+                    total_h = _total(row_h, sep_h, show_upd, n_rows, n_seps, len(visible_metered))
                 # Drop non-primary, non-danger middle actions if still taller than max_height so bottom items (e.g. 退出) never clip.
                 while total_h > max_height:
                     droppable = [
@@ -317,10 +329,11 @@ class FloatingMenu:
                     visible_items = cleaned
                     n_rows = sum(1 for e in visible_items if isinstance(e, MenuAction))
                     n_seps = sum(1 for e in visible_items if isinstance(e, MenuSeparator))
-                    total_h = _total(row_h, sep_h, show_upd, n_rows, n_seps)
+                    total_h = _total(row_h, sep_h, show_upd, n_rows, n_seps, len(visible_metered))
         if max_height is not None:
             total_h = min(total_h, max_height)
         self._visible_items = tuple(visible_items)
+        self._visible_metered_rows = tuple(visible_metered)
         self._row_h, self._sep_h, self._show_header_updated = row_h, sep_h, show_upd
         return max(min_w, min(max_w, round(needed_w))), max(round(24 * s), total_h)
 

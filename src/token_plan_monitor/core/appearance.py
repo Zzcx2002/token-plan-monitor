@@ -1,7 +1,7 @@
 """Application appearance is independent of account and quota configuration."""
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType, ModuleType
 from typing import Any
@@ -81,7 +81,8 @@ LIGHT = Theme("light", MappingProxyType({
     "seam": "#DFE4ED", "field": "#F8FAFC", "field_outline": "#CBD2DF",
     "well_inset": "#E6EAF1", "hud_slot": "#EDF1F7", "hud_slot_active": "#E4EEFF",
     "island_surface": "#F9FAFC", "island_border": "#DCE2EC",
-    "text": "#17191F", "text_secondary": "#424856", "muted": "#585E6D", "accent": "#007AFF",
+    "text": "#14171F", "text_secondary": "#3D4452", "muted": "#5E6675",
+    "text_tertiary": "#737C8C", "accent": "#007AFF",
     "accent_active": "#0062CC", "accent_start": "#55B2FF",
     "button_top": "#0073E6", "button_hover": "#006BDA", "button_bottom": "#0067D6",
     "button_pressed": "#0062CC", "button_disabled": "#B6CBE5",
@@ -126,7 +127,8 @@ DARK = Theme("dark", MappingProxyType({
     "seam": "#2B303C", "field": "#15171D", "field_outline": "#454C5E",
     "well_inset": "#181A20", "hud_slot": "#262A34", "hud_slot_active": "#243247",
     "island_surface": "#1B1E25", "island_border": "#333845",
-    "text": "#F3F5F8", "text_secondary": "#C8CDD8", "muted": "#A5ACB9", "accent": "#409CFF",
+    "text": "#F5F7FA", "text_secondary": "#BCC4D2", "muted": "#939BA9",
+    "text_tertiary": "#737B8C", "accent": "#409CFF",
     "accent_active": "#2584E6", "accent_start": "#70BEFF",
     "button_top": "#006CE0", "button_hover": "#0062CC", "button_bottom": "#005EC4",
     "button_pressed": "#0052AD", "button_disabled": "#243F5E",
@@ -353,6 +355,21 @@ def installed_numeric_font(families: tuple[str, ...]) -> str:
     """Select a Latin numeric face with tabular digits (avoids Win11 Segoe UI Variable width jitter)."""
     available = {name.casefold(): name for name in families}
     for candidate in ("SF Pro Text", "SF Pro Display", "Segoe UI", "Microsoft YaHei UI"):
+        match = available.get(candidate.casefold())
+        if match is not None:
+            return match
+    return "Segoe UI"
+
+
+def installed_latin_semibold_font(families: Iterable[str]) -> str:
+    """Select a clean Latin semibold family for non-tabular display labels."""
+    available = {name.casefold(): name for name in families}
+    for candidate in (
+        "Segoe UI Variable Text Semibold",
+        "Segoe UI Semibold",
+        "SF Pro Text",
+        "Segoe UI",
+    ):
         match = available.get(candidate.casefold())
         if match is not None:
             return match

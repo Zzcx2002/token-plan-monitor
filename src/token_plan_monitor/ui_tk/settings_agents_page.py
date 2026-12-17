@@ -145,9 +145,7 @@ def build_agents_page(dialog: Any) -> None:
         cw_icon[0].pack(side="left", padx=(0, app.px(6)))
         dialog._agent_brand_photos.append(cw_icon[1])
         brand_widgets.append((cw_icon[0], "claude_code", "well_inset"))
-    ttk.Label(
-        cw_hdr, text="Claude Code", style="Well.TLabel", font=(app.font_family, 10, "bold"),
-    ).pack(side="left")
+    ttk.Label(cw_hdr, text="Claude Code", style="WellSubhead.TLabel").pack(side="left")
     dialog._agent_hook_pill = StatusPill(cw_hdr, app.colors, app.font_family, bg_key="well_inset")
     dialog._agent_hook_pill.pack(side="right")
     dialog._agent_hook_status = ttk.Label(
@@ -192,9 +190,7 @@ def build_agents_page(dialog: Any) -> None:
         aw_icon[0].pack(side="left", padx=(0, app.px(6)))
         dialog._agent_brand_photos.append(aw_icon[1])
         brand_widgets.append((aw_icon[0], "antigravity", "well_inset"))
-    ttk.Label(
-        aw_hdr, text="Antigravity", style="Well.TLabel", font=(app.font_family, 10, "bold"),
-    ).pack(side="left")
+    ttk.Label(aw_hdr, text="Antigravity", style="WellSubhead.TLabel").pack(side="left")
     dialog.agy_hook_pill = StatusPill(aw_hdr, app.colors, app.font_family, bg_key="well_inset")
     dialog.agy_hook_pill.pack(side="right")
     dialog.agy_hook_status = ttk.Label(

@@ -1,6 +1,7 @@
 """Multi-plan and agent-strip Canvas drawing helpers for Windows QuotaCard."""
 from __future__ import annotations
 
+import tkinter as tk
 import tkinter.font as tkfont
 from datetime import UTC, datetime
 from typing import Any
@@ -8,11 +9,7 @@ from typing import Any
 from PIL import ImageTk
 
 from ..agent.presentation import AgentChip, agent_chips
-from ..core.appearance import (
-    RING_CARD_MIN_HEIGHT,
-    headroom_palette,
-    headroom_threshold_color,
-)
+from ..core.appearance import RING_CARD_MIN_HEIGHT, headroom_palette, headroom_threshold_color
 from ..core.brand_icons import agent_brand_icon, provider_brand_icon
 from ..core.models import CARD_MIN_WIDTH
 from ..core.plan_presentation import disambiguate_titles, multi_plan_summary_rows, plan_short_label
@@ -24,6 +21,7 @@ from .quota_card_metered import is_stacked_metered_mode, stacked_metered_card_mi
 from .tk_icons import dot_image, phase_icon_image, subagent_branch_image
 from .tk_surfaces import mix_color, pill_photo, progress_bar_image
 from .win32_display import dpi_scale
+from .win32_effects import set_rounded_region
 
 STACKED_MAX_VISIBLE = 4
 STACKED_ROW_HEIGHT = 36
@@ -75,7 +73,7 @@ def draw_agent_strip(
     cy = height - (32 * s if show_updated else 16 * s)
     x = inset
     right_limit = width - inset
-    font = card.ring_caption_font if card.quota_style == "ring" else card.label_font
+    font = card.ring_caption_font if card.quota_style == "ring" else card._compact_label_font
     icon_sz = max(9, round(10 * s))
     dot_sz = max(5, round(6 * s))
     pill_h = max(14, round(18 * s))
@@ -493,7 +491,11 @@ def draw_mode_pill(card: Any, right_x: float, header_y: float) -> float:
         "_ring_caption_bold_font" if card.quota_style == "ring" else "_label_bold_font",
         font,
     )
-    pill_w, pill_h = round(74 * s), round(20 * s)
+    raw_w = card.winfo_width() if callable(getattr(card, "winfo_width", None)) else 0
+    if raw_w <= 1 and callable(getattr(card, "winfo_reqwidth", None)):
+        raw_w = card.winfo_reqwidth()
+    pill_w = round((64 if (1 < raw_w <= round(336 * s)) else 74) * s)
+    pill_h = round(20 * s)
     x1, y1 = right_x - pill_w, header_y - pill_h / 2
     track_fill = c.get("seg_track", c["trough"])
     track_border = c.get("seg_track_border", c.get("border_subtle", c["border"]))
@@ -560,18 +562,19 @@ def is_stacked_multi_mode(obj: Any) -> bool:
     return bool(view_mode == "plan" and multi is not None and multi.has_multiple and mode == "stacked")
 
 
-def stacked_layout_key(obj: Any) -> tuple[str, int] | None:
-    """Return ``('plan' | 'metered', count)`` for active stacked layout, else None."""
+def stacked_layout_key(obj: Any) -> tuple[str, int, bool] | None:
+    """Return ``('plan' | 'metered', count, show_agents)`` for active stacked layout, else None."""
+    show_agents = bool(getattr(getattr(obj, "card", obj), "has_agent_strip", False))
     if is_stacked_metered_mode(obj):
         metered = getattr(obj, "metered_state", None)
         if metered is None:
             metered = getattr(obj, "_metered_state", None)
-        return ("metered", len(enabled_metered_accounts(metered)))
+        return ("metered", len(enabled_metered_accounts(metered)), show_agents)
     if is_stacked_multi_mode(obj):
         multi = getattr(obj, "multi_state", None)
         if multi is None:
             multi = getattr(obj, "_multi_state", None)
-        return ("plan", len(multi.items) if multi is not None else 0)
+        return ("plan", len(multi.items) if multi is not None else 0, show_agents)
     return None
 
 
@@ -619,7 +622,11 @@ def sync_widget_min_height(widget: Any) -> None:
     min_w, min_h = widget.min_size()
     widget.geometry.set_minimum((min_w, min_h))
     width, height = widget._size
-    target_h = round(min_h * dpi_scale(widget.window))
+    scale = dpi_scale(widget.window)
+    target_w = max(width, round(min_w * scale))
+    target_h = round(min_h * scale)
+    geom = getattr(widget, "geometry", None)
+    geom_initialized = bool(getattr(geom, "initialized", True))
     was_stacked = bool(getattr(widget, "_in_stacked_layout", False))
     prev_key = getattr(widget, "_stacked_layout_key", None)
     next_key = stacked_layout_key(widget)
@@ -628,6 +635,8 @@ def sync_widget_min_height(widget: Any) -> None:
     if now_stacked and not was_stacked:
         if height > 1:
             widget._single_card_height = height
+        elif geom is not None and getattr(geom, "size", None):
+            widget._single_card_height = round(geom.size[1] * scale)
         widget._in_stacked_layout = True
         if height < target_h:
             desired_h = target_h
@@ -643,15 +652,48 @@ def sync_widget_min_height(widget: Any) -> None:
     elif height < target_h:
         desired_h = target_h
     widget._stacked_layout_key = next_key
-    if desired_h is not None:
+    if not geom_initialized:
+        if geom is not None:
+            geom.suspend_save = now_stacked
+        return
+    resized = desired_h is not None or target_w != width
+    if resized:
+        final_w = target_w
+        final_h = desired_h if desired_h is not None else height
         if widget.window.winfo_viewable():
             x, y = widget.window.winfo_x(), widget.window.winfo_y()
         elif widget._preferences.x is not None and widget._preferences.y is not None:
             x, y = widget._preferences.x, widget._preferences.y
         else:
             x, y = widget._default_position()
-        _, top, _, bottom = widget._work_area(x, y, width, height)
-        new_h = min(desired_h, bottom - top)
-        x, y = widget._clamp_position(x, y, width, new_h)
-        widget._size = (width, new_h)
-        widget.window.geometry(f"{width}x{new_h}+{x}+{y}")
+        _, top, _, bottom = widget._work_area(x, y, final_w, height)
+        new_h = min(final_h, bottom - top)
+        x, y = widget._clamp_position(x, y, final_w, new_h)
+        if geom is not None:
+            geom.suspend_save = True
+        widget._size = (final_w, new_h)
+        widget.window.geometry(f"{final_w}x{new_h}+{x}+{y}")
+        if callable(getattr(widget.window, "winfo_viewable", None)) and widget.window.winfo_viewable():
+            if callable(getattr(widget.window, "update_idletasks", None)):
+                widget.window.update_idletasks()
+        if geom is not None and getattr(geom, "pending", None):
+            try:
+                widget.window.after_cancel(geom.pending)
+            except tk.TclError:
+                pass
+            geom.pending = None
+        sync_region = getattr(widget, "_sync_rounded_region", None)
+        if callable(sync_region):
+            sync_region(final_w, new_h)
+        else:
+            set_rounded_region(widget.window, round(16 * scale), width=final_w, height=new_h, redraw=True)
+    if geom is not None:
+        if now_stacked or not resized:
+            geom.suspend_save = now_stacked
+        elif callable(getattr(widget.window, "after_idle", None)):
+            def _release_suspend() -> None:
+                if not getattr(widget, "_closed", False):
+                    geom.suspend_save = bool(getattr(widget, "_in_stacked_layout", False))
+            widget.window.after_idle(_release_suspend)
+        else:
+            geom.suspend_save = False

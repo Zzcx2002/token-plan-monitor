@@ -12,6 +12,7 @@ from . import motion as motion_tk
 from .brand_icons import cached_brand_photo, is_dark_colors
 from .overlay_utils import HoverTooltip
 from .tk_surfaces import fit_text, mix_color, pill_photo
+from .typography import font_tuple, make_font_bundle, role_font
 from .win32_display import dpi_scale
 
 
@@ -48,9 +49,11 @@ class SegmentedBar(tk.Canvas):
             {k: (str(v) if v else None) for k, v in icons.items()} if icons else {}
         )
         self._logical_height = 32 if variant == "nav" else 28
-        font_size = 10 if variant == "nav" else 9
-        self._font = tkfont.Font(root=master, family=font_family, size=font_size, weight="bold")
-        self._font_normal = tkfont.Font(root=master, family=font_family, size=font_size, weight="normal")
+        self._font_bundle = make_font_bundle(font_family, master)
+        bold_role = "body_bold" if variant == "nav" else "caption_bold"
+        norm_role = "body" if variant == "nav" else "caption"
+        self._font = role_font(master, self._font_bundle, bold_role, self.scale)
+        self._font_normal = role_font(master, self._font_bundle, norm_role, self.scale)
         self._hover_idx: int | None = None
         self._pressed_idx: int | None = None
         self._trough_photo: ImageTk.PhotoImage | None = None
@@ -155,6 +158,23 @@ class SegmentedBar(tk.Canvas):
         if normalized == self._icons:
             return
         self._icons = normalized
+        self._rebuild()
+
+    def rescale(self, new_scale: float) -> None:
+        """Update fonts and layout geometry when DPI scale changes."""
+        if not self.winfo_exists():
+            return
+        scale = max(0.5, float(new_scale))
+        if abs(scale - self.scale) < 1e-3:
+            return
+        self.scale = scale
+        bundle = getattr(self, "_font_bundle", None) or make_font_bundle(self.font_family, self)
+        self._font_bundle = bundle
+        bold_role = "body_bold" if self._variant == "nav" else "caption_bold"
+        norm_role = "body" if self._variant == "nav" else "caption"
+        self._font = role_font(self, bundle, bold_role, scale)
+        self._font_normal = role_font(self, bundle, norm_role, scale)
+        self._thumb_photos.clear()
         self._rebuild()
 
     def _rebuild(self) -> None:
@@ -531,11 +551,12 @@ class Tooltip:
                 family = tkfont.nametofont("TkDefaultFont", root=self.widget).actual("family")
             except tk.TclError:
                 family = "Segoe UI"
+        bundle = make_font_bundle(family, self.widget)
         self.window = self._hover_tip.show(
             (self.text,),
             colors=self.colors(),
             scale=s,
-            header_font=(family, 9),
+            header_font=font_tuple(bundle, "caption", s),
             anchor_x=self.widget.winfo_rootx(),
             anchor_y=self.widget.winfo_rooty(),
             label_padx=max(6, round(10 * s)),

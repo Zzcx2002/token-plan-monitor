@@ -53,6 +53,7 @@ from .settings_prefs_page import build_preferences_page
 from .tk_containers import ScrollableBody, SegmentedBar
 from .tk_select import FluentSelect
 from .tk_widgets import HairlineSeam, RoundedPanel
+from .typography import font_tuple, make_font_bundle
 from .win32_display import dpi_scale, window_work_area
 from .win32_effects import (
     flush_view_layout,
@@ -111,7 +112,7 @@ class _BannerFrame(tk.Frame):
         self.label = tk.Label(
             self,
             text="",
-            font=(font_family, 9),
+            font=font_tuple(make_font_bundle(font_family, master), "caption", dpi_scale(master)),
             background=bg,
             foreground=fg,
             wraplength=wraplength,

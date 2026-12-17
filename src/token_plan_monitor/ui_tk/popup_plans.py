@@ -386,12 +386,14 @@ def sync_history_plan_account_selector(win: Any, multi_state: MultiPlanViewState
         return False
     items = multi_state.items
     win.plan_account_choices = [item.target_id for item in items]
-    sel.configure(
-        values=disambiguate_titles(
+    cfg: dict[str, Any] = {
+        "values": disambiguate_titles(
             [plan_display_title(item) for item in items], [item.target_id or item.region for item in items],
         ),
-        icons=[provider_brand_icon(item.provider) for item in items],
-    )
+    }
+    if hasattr(sel, "_icons"):
+        cfg["icons"] = [provider_brand_icon(item.provider) for item in items]
+    sel.configure(**cfg)
     current_tid = win.state.target_id
     idx = win.plan_account_choices.index(current_tid) if current_tid in win.plan_account_choices else 0
     sel.current(idx)

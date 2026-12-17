@@ -1,6 +1,8 @@
 """Tests for multi-account metered balance display on the floating desktop card."""
 from __future__ import annotations
 
+import ctypes
+import sys
 import tkinter as tk
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -9,6 +11,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from token_plan_monitor.agent.activity import AgentActivitySnapshot, AgentSession
 from token_plan_monitor.core.appearance import DARK, LIGHT, AppearancePreferences
 from token_plan_monitor.core.models import MonitorViewState, Settings
 from token_plan_monitor.core.storage import Storage
@@ -25,6 +28,8 @@ from token_plan_monitor.metered.presentation import (
     metered_card_account_rows,
     metered_card_view_model,
 )
+from token_plan_monitor.ui_tk import desktop_widget as dw_mod
+from token_plan_monitor.ui_tk import quota_card_plans as qcp_mod
 from token_plan_monitor.ui_tk.desktop_widget import DesktopWidget
 from token_plan_monitor.ui_tk.desktop_widget_input import handle_widget_press, handle_widget_release
 from token_plan_monitor.ui_tk.popup_plans import (
@@ -38,7 +43,9 @@ from token_plan_monitor.ui_tk.quota_card_metered import (
     is_stacked_metered_mode,
     stacked_metered_card_min_height,
 )
+from token_plan_monitor.ui_tk.quota_card_plans import stacked_layout_key
 from token_plan_monitor.ui_tk.settings_view import SettingsDialog
+from token_plan_monitor.ui_tk.win32_display import RECT, native_handle
 
 
 class _MemKeyring:
@@ -440,3 +447,272 @@ def test_metered_refresh_button_hover_cleanup_and_3_currency_summary(tk_root: tk
         ),
     )
     assert "≈" in hdr.metered_line
+
+
+def _pump_tk(root: tk.Tk, ms: int = 40) -> None:
+    root.update_idletasks()
+    root.after(ms, root.quit)
+    root.mainloop()
+
+
+def _assert_win32_region_matches_rect(widget: DesktopWidget) -> None:
+    if sys.platform != "win32":
+        return
+    hwnd = native_handle(widget.window)
+    win_rect = RECT()
+    rgn_rect = RECT()
+    assert ctypes.windll.user32.GetWindowRect(ctypes.c_void_p(hwnd), ctypes.byref(win_rect))
+    rgn_type = ctypes.windll.user32.GetWindowRgnBox(ctypes.c_void_p(hwnd), ctypes.byref(rgn_rect))
+    assert rgn_type != 0
+    rect_wh = (win_rect.right - win_rect.left, win_rect.bottom - win_rect.top)
+    rgn_wh = (rgn_rect.right - rgn_rect.left, rgn_rect.bottom - rgn_rect.top)
+    assert rgn_wh == rect_wh
+    assert (widget.card.winfo_width(), widget.card.winfo_height()) == rect_wh
+
+
+def test_desktop_widget_metered_region_sync_and_glass_disabled(
+    tk_root: tk.Tk, tmp_path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    storage = Storage(tmp_path, keyring_backend=_MemKeyring())
+    region_calls: list[tuple[int | None, int | None, int]] = []
+    orig_dw_region = dw_mod.set_rounded_region
+    orig_qcp_region = qcp_mod.set_rounded_region
+
+    def _spy_dw_region(win, radius, *, width=None, height=None, redraw=True):
+        region_calls.append((width, height, radius))
+        return orig_dw_region(win, radius, width=width, height=height, redraw=redraw)
+
+    def _spy_qcp_region(win, radius, *, width=None, height=None, redraw=True):
+        region_calls.append((width, height, radius))
+        return orig_qcp_region(win, radius, width=width, height=height, redraw=redraw)
+
+    monkeypatch.setattr(dw_mod, "set_rounded_region", _spy_dw_region)
+    monkeypatch.setattr(qcp_mod, "set_rounded_region", _spy_qcp_region)
+
+    a1 = _make_acct("ds", label="DeepSeek", avail=Decimal("42.00"), today_cost=Decimal("1.20"))
+    a2 = _make_acct("mimo", provider="xiaomi_mimo", label="小米 MiMo", avail=Decimal("18.50"))
+    a3 = _make_acct("bailian", provider="bailian_metered", label="百炼", avail=Decimal("100.00"))
+    a4 = _make_acct("compat1", provider="openai_compatible", label="中转 A", month_cost=Decimal("3.00"))
+
+    widget = DesktopWidget(
+        tk_root,
+        storage,
+        on_open=lambda: None,
+        on_refresh=lambda: None,
+        on_settings=lambda: None,
+        on_exit=lambda: None,
+        on_preferences_changed=lambda: None,
+        colors=dict(DARK.colors),
+        font_family="Microsoft YaHei UI",
+        card_metered_mode="stacked",
+    )
+    try:
+        widget.show()
+        _pump_tk(tk_root)
+        assert widget.window.attributes("-transparentcolor") == ""
+        _assert_win32_region_matches_rect(widget)
+
+        for accts in ((a1, a2), (a1, a2, a3), (a1, a2, a3, a4)):
+            region_calls.clear()
+            widget.set_metered_state(_make_view_state(accts), "metered")
+            _pump_tk(tk_root)
+            assert any(w == widget._size[0] and h == widget._size[1] for w, h, _ in region_calls)
+            _assert_win32_region_matches_rect(widget)
+
+        region_calls.clear()
+        widget.set_card_metered_mode("summary")
+        _pump_tk(tk_root)
+        assert any(w == widget._size[0] and h == widget._size[1] for w, h, _ in region_calls)
+        _assert_win32_region_matches_rect(widget)
+
+        widget.set_card_metered_mode("stacked")
+        _pump_tk(tk_root)
+        _assert_win32_region_matches_rect(widget)
+
+        region_calls.clear()
+        widget.set_metered_state(_make_view_state((a1, a2, a3, a4)), "plan")
+        _pump_tk(tk_root)
+        assert any(w == widget._size[0] and h == widget._size[1] for w, h, _ in region_calls)
+        _assert_win32_region_matches_rect(widget)
+    finally:
+        widget.close()
+
+
+def test_stacked_metered_agent_strip_grows_and_shrinks_with_region(tk_root: tk.Tk, tmp_path) -> None:
+    storage = Storage(tmp_path, keyring_backend=_MemKeyring())
+    a1 = _make_acct("ds", label="DeepSeek", avail=Decimal("42.00"))
+    a2 = _make_acct("mimo", provider="xiaomi_mimo", label="小米 MiMo", avail=Decimal("18.50"))
+    now = datetime.now(UTC)
+    active_snap = AgentActivitySnapshot(
+        sessions=(
+            AgentSession(
+                agent_id="claude_code",
+                label="Claude Code",
+                phase="running",
+                source="hook",
+                session_key="s1",
+                detail="Editing",
+                started_at=now,
+                updated_at=now,
+            ),
+        ),
+    )
+
+    widget = DesktopWidget(
+        tk_root,
+        storage,
+        on_open=lambda: None,
+        on_refresh=lambda: None,
+        on_settings=lambda: None,
+        on_exit=lambda: None,
+        on_preferences_changed=lambda: None,
+        colors=dict(LIGHT.colors),
+        font_family="Microsoft YaHei UI",
+        card_metered_mode="stacked",
+    )
+    try:
+        widget.show()
+        widget.set_metered_state(_make_view_state((a1, a2)), "metered")
+        _pump_tk(tk_root)
+        base_h = widget._size[1]
+        base_key = stacked_layout_key(widget)
+        assert base_key == ("metered", 2, False)
+
+        widget.set_agent_activity(active_snap, show_on_card=True)
+        _pump_tk(tk_root)
+        agent_h = widget._size[1]
+        assert stacked_layout_key(widget) == ("metered", 2, True)
+        assert agent_h > base_h
+        _assert_win32_region_matches_rect(widget)
+
+        widget.set_agent_activity(AgentActivitySnapshot(), show_on_card=True)
+        _pump_tk(tk_root)
+        assert stacked_layout_key(widget) == ("metered", 2, False)
+        assert widget._size[1] == base_h
+        _assert_win32_region_matches_rect(widget)
+    finally:
+        widget.close()
+
+
+def test_stacked_metered_mode_does_not_pollute_saved_window_geometry(tk_root: tk.Tk, tmp_path) -> None:
+    storage = Storage(tmp_path, keyring_backend=_MemKeyring())
+    storage.save_window_size("widget", (304.0, 124.0))
+    a1 = _make_acct("ds", label="DeepSeek", avail=Decimal("42.00"))
+    a2 = _make_acct("mimo", provider="xiaomi_mimo", label="小米 MiMo", avail=Decimal("18.50"))
+    a3 = _make_acct("bailian", provider="bailian_metered", label="百炼", avail=Decimal("100.00"))
+
+    widget = DesktopWidget(
+        tk_root,
+        storage,
+        on_open=lambda: None,
+        on_refresh=lambda: None,
+        on_settings=lambda: None,
+        on_exit=lambda: None,
+        on_preferences_changed=lambda: None,
+        colors=dict(DARK.colors),
+        font_family="Microsoft YaHei UI",
+        card_metered_mode="stacked",
+    )
+    try:
+        widget.show()
+        _pump_tk(tk_root)
+        assert widget.geometry.suspend_save is False
+
+        widget.set_metered_state(_make_view_state((a1, a2, a3)), "metered")
+        _pump_tk(tk_root)
+        assert widget.geometry.suspend_save is True
+        widget.geometry.flush()
+        saved = storage.load_window_size("widget")
+        assert saved is not None
+        assert saved[1] == pytest.approx(124.0, abs=1.0)
+
+        widget.set_card_metered_mode("summary")
+        _pump_tk(tk_root)
+        assert widget.geometry.suspend_save is False
+    finally:
+        widget.close()
+
+
+def test_desktop_widget_on_size_preserves_dpi_synced_size_and_region(monkeypatch: pytest.MonkeyPatch) -> None:
+    widget = object.__new__(DesktopWidget)
+    widget._scale = 1.0
+    widget._size = (320, 160)
+    widget.window = SimpleNamespace()
+    region_calls: list[tuple[int | None, int | None]] = []
+    monkeypatch.setattr(
+        dw_mod,
+        "set_rounded_region",
+        lambda _win, _rad, *, width=None, height=None, redraw=True: region_calls.append((width, height)),
+    )
+
+    def _dpi_resync() -> bool:
+        widget._scale = 1.5
+        widget._size = (480, 240)
+        return True
+
+    widget._sync_dpi_scale = _dpi_resync
+    ev = SimpleNamespace(widget=widget.window, width=320, height=160)
+    widget._on_size(ev)
+    assert widget._size == (480, 240)
+    assert region_calls == []
+
+
+def test_sync_widget_min_height_skips_resize_before_geometry_initialized(monkeypatch: pytest.MonkeyPatch) -> None:
+    a1 = _make_acct("ds", label="DeepSeek", avail=Decimal("42.00"))
+    a2 = _make_acct("mimo", provider="xiaomi_mimo", label="小米 MiMo", avail=Decimal("18.50"))
+    geom_calls: list[str] = []
+    region_calls: list[tuple[int | None, int | None]] = []
+    monkeypatch.setattr(qcp_mod, "dpi_scale", lambda _w: 1.25)
+    monkeypatch.setattr(
+        qcp_mod,
+        "set_rounded_region",
+        lambda _win, _rad, *, width=None, height=None, redraw=True: region_calls.append((width, height)),
+    )
+    win = SimpleNamespace(
+        winfo_viewable=lambda: False,
+        geometry=lambda spec: geom_calls.append(spec),
+    )
+    geom = SimpleNamespace(
+        initialized=False,
+        size=(304.0, 168.0),
+        suspend_save=False,
+        minimum=(304, 124),
+        set_minimum=lambda m: setattr(geom, "minimum", m),
+    )
+    widget = SimpleNamespace(
+        window=win,
+        geometry=geom,
+        card=SimpleNamespace(has_agent_strip=False, quota_style="ring"),
+        _size=(380, 1),
+        _view_mode="metered",
+        _card_metered_mode="stacked",
+        _metered_state=_make_view_state((a1, a2)),
+        min_size=lambda: (304, 165),
+    )
+    qcp_mod.sync_widget_min_height(widget)
+    assert geom_calls == []
+    assert region_calls == []
+    assert widget._size == (380, 1)
+    assert widget._in_stacked_layout is True
+    assert widget._single_card_height == round(168.0 * 1.25)
+    assert geom.suspend_save is True
+    assert geom.minimum == (304, 165)
+
+
+def test_window_geometry_skips_configure_flush_while_suspend_save(tk_root: tk.Tk, tmp_path) -> None:
+    from token_plan_monitor.ui_tk.window_geometry import WindowGeometry
+
+    storage = Storage(tmp_path, keyring_backend=_MemKeyring())
+    storage.save_window_size("widget", (304.0, 124.0))
+    win = tk.Toplevel(tk_root)
+    win.withdraw()
+    try:
+        geom = WindowGeometry(win, storage, "widget", (304, 124))
+        geom.initialized = True
+        geom.pending = win.after(50, geom.flush)
+        geom.suspend_save = True
+        geom._changed(SimpleNamespace(widget=win, width=420, height=340))
+        assert geom.pending is None
+        assert storage.load_window_size("widget") == (304.0, 124.0)
+    finally:
+        win.destroy()

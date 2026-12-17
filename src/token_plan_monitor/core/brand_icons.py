@@ -50,6 +50,7 @@ _PROVIDER_BRAND_MAP: dict[str, str] = {
     "bailian_metered": "bailian",
     PROVIDER_ANTIGRAVITY: "antigravity",
     PROVIDER_XIAOMI_MIMO: "xiaomi_mimo",
+    "mimo": "xiaomi_mimo",
     PROVIDER_CODEX: "codex",
     "deepseek": "deepseek",
 }
@@ -73,12 +74,16 @@ _BOUNDARY_CHARS = frozenset({"-", ".", "_", "/", ":"})
 
 _MODEL_PREFIX_BRANDS: tuple[tuple[str, str], ...] = (
     ("claude", "claude"),
+    ("sonnet", "claude"),
+    ("opus", "claude"),
+    ("haiku", "claude"),
     ("deepseek", "deepseek"),
     ("qwen", "qwen"),
     ("qwq", "qwen"),
     ("qvq", "qwen"),
     ("doubao", "doubao"),
     ("seed", "doubao"),
+    ("ark-code", "volcengine"),
     ("mimo", "xiaomi_mimo"),
     ("xiaomi-mimo", "xiaomi_mimo"),
     ("kimi", "kimi"),

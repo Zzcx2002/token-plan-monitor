@@ -6,7 +6,6 @@ import tkinter.font as tkfont
 from collections.abc import Mapping
 from typing import Any
 
-from ..core.appearance import installed_numeric_font
 from ..core.history_chart import (
     PLOT_HEIGHT,
     SAMPLE_HIT_DISTANCE,
@@ -26,7 +25,7 @@ from ..core.presentation import (
 )
 from . import motion as motion_tk
 from .overlay_utils import HoverTooltip
-from .tk_surfaces import cached_font_families
+from .typography import font_tuple, make_font_bundle, px_size, role_font
 from .win32_display import dpi_scale
 
 #: Chart color role -> Tk theme color key. The Tk palette has no dedicated
@@ -77,13 +76,13 @@ class HistoryChart(tk.Canvas):
             highlightthickness=0,
             borderwidth=0,
         )
-        try:
-            self.numeric_font_family = installed_numeric_font(cached_font_families(self))
-        except tk.TclError:
-            self.numeric_font_family = font_family
-        self.axis_font = tkfont.Font(root=master, family=self.numeric_font_family, size=8)
-        self.caption_font = tkfont.Font(root=master, family=font_family, size=8)
-        self.endpoint_font = tkfont.Font(root=master, family=self.numeric_font_family, size=8, weight="bold")
+        self._bundle = make_font_bundle(font_family, master)
+        self.numeric_font_family = self._bundle.numeric
+        self.axis_font = tkfont.Font(root=master, family=self._bundle.numeric, size=px_size(11, self.scale))
+        self.caption_font = role_font(master, self._bundle, "micro", self.scale)
+        self.endpoint_font = tkfont.Font(
+            root=master, family=self._bundle.numeric, size=px_size(11, self.scale), weight="bold",
+        )
         self._crosshair_anim = motion_tk.ValueAnimator(
             self,
             self._on_crosshair_frame,
@@ -132,13 +131,14 @@ class HistoryChart(tk.Canvas):
         def role(name: str) -> str:
             return c[_ROLE_KEYS[name]]
 
+        tick_fg = c.get("text_tertiary", c["muted"])
         for percent, y in geometry.y_ticks:
             self.create_line(
                 gutter, y, gutter + plot_width, y, fill=role("grid"), tags="grid",
             )
             self.create_text(
                 gutter - 6 * s, y, text=f"{percent:.0f}", anchor="e",
-                font=self.axis_font, fill=c["muted"], tags="ytick",
+                font=self.axis_font, fill=tick_fg, tags="ytick",
             )
         # One line + area pair per cycle; a reset is always a broken path.
         for cycle in geometry.cycles:
@@ -180,7 +180,7 @@ class HistoryChart(tk.Canvas):
             self.create_text(
                 gutter + x, plot_height + 3 * s,
                 text=history_axis_time(moment, geometry.range_key),
-                anchor="n", font=self.axis_font, fill=c["muted"], tags="xtick",
+                anchor="n", font=self.axis_font, fill=tick_fg, tags="xtick",
             )
 
         endpoint_geom: tuple[float, float, float, float, str, str, float] | None = None
@@ -297,8 +297,8 @@ class HistoryChart(tk.Canvas):
             lines,
             colors=self.colors,
             scale=s,
-            header_font=(self.font_family, 9, "bold"),
-            detail_font=(self.numeric_font_family, 9),
+            header_font=font_tuple(self._bundle, "caption_bold", s),
+            detail_font=font_tuple(self._bundle, "caption_num", s),
             anchor_x=anchor_x,
             anchor_y=pointer_y,
             holder_padx=max(6, round(10 * s)),

@@ -5,9 +5,10 @@ import tkinter as tk
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from contextlib import suppress
+from functools import lru_cache
 from typing import Any
 
-from PIL import Image, ImageTk
+from PIL import Image, ImageDraw, ImageTk
 
 from ..core.brand_icons import load_brand_icon_image
 
@@ -154,6 +155,7 @@ def make_brand_icon_label(
         highlightthickness=0,
         cursor=cursor,
     )
+    lbl._brand_photo = photo  # type: ignore[attr-defined]
     return lbl, photo
 
 
@@ -276,7 +278,7 @@ def draw_card_header_brand_icon(
     if not icon_id:
         return 0.0
     s = float(getattr(card, "scale", 1.0))
-    if avail_w is not None and avail_w < 68.0 * s:
+    if avail_w is not None and avail_w < 48.0 * s:
         return 0.0
     size = max(12, round(15 * s))
     return draw_canvas_brand_icon(
@@ -289,3 +291,103 @@ def draw_card_header_brand_icon(
         dark=is_dark_colors(card.colors),
         gap=5.0 * s,
     )
+
+
+@lru_cache(maxsize=64)
+def _generic_network_image(size: int, fg: str, background: str | None = None) -> Image.Image:
+    s = max(8, int(size))
+    scale = 2
+    hi = s * scale
+    canvas = Image.new("RGBA", (hi, hi), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(canvas)
+    pad = max(2, round(hi * 0.12))
+    stroke = max(2, round(hi * 0.085))
+    mid = hi / 2.0
+    draw.ellipse((pad, pad, hi - pad - 1, hi - pad - 1), outline=fg, width=stroke)
+    meridian_inset = round(hi * 0.27)
+    draw.ellipse((pad + meridian_inset, pad, hi - pad - meridian_inset - 1, hi - pad - 1), outline=fg, width=max(1, stroke - 1))
+    draw.line((pad + 1, round(mid), hi - pad - 2, round(mid)), fill=fg, width=max(1, stroke - 1))
+    img = canvas.resize((s, s), Image.Resampling.LANCZOS)
+    if background is not None:
+        backing = Image.new("RGBA", (s, s), background)
+        backing.alpha_composite(img)
+        return backing
+    return img
+
+
+def cached_generic_network_photo(
+    master: tk.Misc,
+    size: int,
+    *,
+    colors: Mapping[str, str],
+    background: str | None = None,
+    pad_right: int = 0,
+) -> ImageTk.PhotoImage | None:
+    """Return a cached generic globe/network fallback ``PhotoImage`` for proxy accounts."""
+    s = max(8, int(size))
+    pad = max(0, int(pad_right))
+    fg = str(colors.get("muted") or colors.get("text_secondary") or "#6b7280")
+    cache = _toplevel_brand_cache(master)
+    key = ("__generic_network__", s, fg, background, pad)
+    cached = cache.get(key)
+    if cached is not None:
+        cache.move_to_end(key)
+        return cached
+    img = _generic_network_image(s, fg, background=background)
+    if pad > 0:
+        padded = Image.new("RGBA", (s + pad, s), background if background is not None else (0, 0, 0, 0))
+        padded.paste(img, (0, 0))
+        img = padded
+    try:
+        photo = ImageTk.PhotoImage(img, master=master)
+    except (tk.TclError, AttributeError, RuntimeError):
+        return None
+    cache[key] = photo
+    while len(cache) > _MAX_BRAND_PHOTOS:
+        cache.popitem(last=False)
+    return photo
+
+
+def make_generic_network_icon_label(
+    parent: tk.Misc,
+    size: int,
+    *,
+    colors: Mapping[str, str],
+    bg_key: str = "card",
+    cursor: str = "",
+) -> tuple[tk.Label, ImageTk.PhotoImage] | None:
+    """Create a borderless ``tk.Label`` displaying the generic network fallback icon."""
+    bg = str(colors.get(bg_key) or colors.get("card") or colors.get("surface") or "#ffffff")
+    photo = cached_generic_network_photo(parent, size, colors=colors, background=bg)
+    if photo is None:
+        return None
+    lbl = tk.Label(
+        parent,
+        image=photo,
+        bg=bg,
+        borderwidth=0,
+        highlightthickness=0,
+        cursor=cursor,
+    )
+    lbl._brand_photo = photo  # type: ignore[attr-defined]
+    return lbl, photo
+
+
+def draw_canvas_generic_network_icon(
+    canvas: tk.Canvas,
+    photo_refs: list[Any],
+    x: float,
+    cy: float,
+    size: int,
+    *,
+    colors: Mapping[str, str],
+    gap: float = 4.0,
+) -> float:
+    """Draw a generic network fallback icon on ``canvas`` and return x-advance."""
+    s = max(8, int(size))
+    photo = cached_generic_network_photo(canvas, s, colors=colors, background=None)
+    if photo is None:
+        return 0.0
+    photo_refs.append(photo)
+    canvas.create_image(x + s / 2.0, cy, image=photo, anchor="center")
+    return float(s) + gap

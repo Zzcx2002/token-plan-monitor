@@ -11,7 +11,12 @@ from PIL import ImageTk
 
 from ..core.appearance import headroom_palette, headroom_threshold_color
 from . import motion as motion_tk
-from .brand_icons import cached_brand_photo, draw_canvas_brand_icon, is_dark_colors
+from .brand_icons import (
+    cached_brand_photo,
+    draw_canvas_brand_icon,
+    draw_canvas_generic_network_icon,
+    is_dark_colors,
+)
 from .tk_icons import dot_image, menu_icon_image, radio_indicator_image, to_photo, toggle_switch_image
 from .tk_surfaces import fit_text, mix_color, pill_photo, progress_bar_image, rounded_photo
 
@@ -45,6 +50,7 @@ class MenuSummaryHeader:
     on_click: Callable[[], None] | None = None
     brand_icon: str | None = None
     agent_brand_icon: str | None = None
+    metered_rows: tuple[tuple[str, str | None], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -164,7 +170,11 @@ def draw_menu_header(menu: Any, canvas: tk.Canvas, x1: int, y1: int, x2: int) ->
     hdr = menu._header
     assert hdr is not None
     s, c = menu._scale, menu.colors
-    box_w, box_h, rad = max(1, x2 - x1), menu._header_height(include_updated=menu._show_header_updated), round(8 * s)
+    menu_h = menu._header_height(
+        include_updated=menu._show_header_updated,
+        metered_rows_count=len(getattr(menu, "_visible_metered_rows", hdr.metered_rows)),
+    )
+    box_w, box_h, rad = max(1, x2 - x1), menu_h, round(8 * s)
     y2, outline = y1 + box_h, c.get("border_subtle", c["border"])
     slot_fill = mix_color(c.get("hud_slot", c["card"]), c.get("well_inset", c["surface"]), 0.45)
     hover_fill = c.get("hud_slot_active", c["hover"])
@@ -221,6 +231,43 @@ def draw_menu_header(menu: Any, canvas: tk.Canvas, x1: int, y1: int, x2: int) ->
             menu._meta_font, c.get("text_secondary", c["muted"]),
         )
         hy += round(20 * s)
+    metered_rows = getattr(menu, "_visible_metered_rows", hdr.metered_rows)
+    if metered_rows:
+        m_icon_sz = max(11, round(13 * s))
+        m_indent = ix1 + round(8 * s)
+        for row_text, icon_id in metered_rows:
+            rcy = hy + round(10 * s)
+            tx = float(m_indent)
+            if icon_id == "__network__":
+                tx += draw_canvas_generic_network_icon(
+                    canvas,
+                    menu._images,
+                    tx,
+                    rcy,
+                    m_icon_sz,
+                    colors=c,
+                    gap=5.0 * s,
+                )
+            elif icon_id:
+                tx += draw_canvas_brand_icon(
+                    canvas,
+                    menu._images,
+                    tx,
+                    rcy,
+                    icon_id,
+                    m_icon_sz,
+                    dark=is_dark_colors(c),
+                    gap=5.0 * s,
+                )
+            menu._put_txt(
+                canvas,
+                tx,
+                rcy,
+                fit_text(row_text, menu._meta_font, max(12.0, ix2 - tx)),
+                menu._meta_font,
+                c.get("text_secondary", c["muted"]) if icon_id else c["muted"],
+            )
+            hy += round(18 * s)
     if hdr.agent_line:
         _, dot_c, fg_c = status_palette(c, hdr.agent_tone)
         dot_d, acy = max(6, round(6 * s)), hy + round(12 * s)

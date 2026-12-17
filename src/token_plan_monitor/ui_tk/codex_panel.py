@@ -12,6 +12,8 @@ from ..providers import get_provider
 from .tk_containers import SegmentedBar
 from .tk_select import FluentSelect
 from .tk_widgets import HairlineSeam
+from .typography import font_tuple, make_font_bundle
+from .win32_display import dpi_scale
 
 _PLAN_PRESETS = {
     "volcengine": (
@@ -60,7 +62,7 @@ class _CodexFeedbackBanner(tk.Frame):
         self.label = tk.Label(
             self,
             text="",
-            font=(font_family, 9),
+            font=font_tuple(make_font_bundle(font_family, master), "caption", dpi_scale(master)),
             background=bg,
             foreground=fg,
             wraplength=wraplength,

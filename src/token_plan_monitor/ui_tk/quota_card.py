@@ -11,12 +11,9 @@ from PIL import ImageTk
 from ..agent.activity import AgentActivitySnapshot
 from ..agent.presentation import visible_hud_sessions
 from ..core.appearance import (
-    RING_CARD_FONTS,
     RING_CARD_HEADER_CENTER,
     RING_CARD_MARGIN,
-    RING_CARD_PERCENT_SIZE,
     RING_CARD_VALUE_WIDTH,
-    installed_numeric_font,
 )
 from ..core.brand_icons import provider_brand_icon
 from ..core.models import MonitorViewState
@@ -43,7 +40,8 @@ from .quota_card_plans import (
 )
 from .quota_card_render import draw_card_bars, draw_card_metered, draw_card_rings
 from .tk_icons import dot_image, refresh_icon_image, spinner_frame_image
-from .tk_surfaces import cached_font_families, fit_text, mix_color, pill_photo, rounded_photo
+from .tk_surfaces import fit_text, mix_color, pill_photo, rounded_photo
+from .typography import apply_quota_card_fonts
 from .win32_display import dpi_scale
 
 BAR_CARD_MIN_HEIGHT = 124
@@ -56,30 +54,8 @@ class QuotaCard(tk.Canvas):
         self.scale=dpi_scale(master)
         self.colors,self.font_family=colors,font_family
         self.quota_style = quota_style
-        self.title_font=tkfont.Font(root=master,family=font_family,size=9,weight="bold")
-        self.label_font=tkfont.Font(root=master,family=font_family,size=9)
-        self._label_bold_font = tkfont.Font(root=master, family=font_family, size=9, weight="bold")
-        self._compact_label_font = tkfont.Font(root=master, family=font_family, size=8)
-        numeric_font = installed_numeric_font(cached_font_families(master))
-        self._stacked_num_font = tkfont.Font(root=master, family=numeric_font, size=9, weight="bold")
-        self.value_font = tkfont.Font(root=master, family=numeric_font, size=18, weight="bold")
-        self._bar_value_font = tkfont.Font(root=master, family=numeric_font, size=18, weight="bold")
-        sizes = RING_CARD_FONTS
-        self.ring_title_font = tkfont.Font(
-            root=master, family=font_family, size=-round(sizes.title * self.scale), weight="bold",
-        )
-        self.ring_period_font = tkfont.Font(root=master, family=font_family, size=-round(sizes.period * self.scale))
-        self.ring_caption_font = tkfont.Font(root=master, family=font_family, size=-round(sizes.caption * self.scale))
-        self._ring_caption_bold_font = tkfont.Font(
-            root=master, family=font_family, size=-round(sizes.caption * self.scale), weight="bold",
-        )
-        self.ring_value_font = tkfont.Font(root=master, family=numeric_font,
-                                           size=-round(sizes.value * self.scale), weight="bold")
-        self.ring_percent_font = tkfont.Font(root=master, family=numeric_font,
-                                             size=-round(RING_CARD_PERCENT_SIZE * self.scale), weight="bold")
-        value_budget = RING_CARD_VALUE_WIDTH * self.scale - self.ring_percent_font.measure("%")
-        while self.ring_value_font.measure("100.0") > value_budget and self.ring_value_font.cget("size") < -1:
-            self.ring_value_font.configure(size=self.ring_value_font.cget("size") + 1)
+        apply_quota_card_fonts(self, master, font_family, self.scale)
+        self._fit_ring_value_font()
         width=max(round(304*self.scale),self.value_font.measure("100.0%")*3+round(52*self.scale))
         super().__init__(master,width=width,height=round(BAR_CARD_MIN_HEIGHT*self.scale),bg=colors["surface"],
                          highlightthickness=0,borderwidth=0)
@@ -127,17 +103,17 @@ class QuotaCard(tk.Canvas):
         self.bind("<Configure>", self._schedule_configure_draw)
         self.bind("<Destroy>", self._on_destroy, add=True)
 
+    def _fit_ring_value_font(self) -> None:
+        value_budget = RING_CARD_VALUE_WIDTH * self.scale - self.ring_percent_font.measure("%")
+        while self.ring_value_font.measure("100.0") > value_budget and self.ring_value_font.cget("size") < -1:
+            self.ring_value_font.configure(size=self.ring_value_font.cget("size") + 1)
+
     def rescale(self, new_scale: float) -> None:
-        """Update pixel-sized ring fonts and reset cached surface/font keys for a new DPI scale."""
+        """Update pixel-sized card fonts and reset cached surface/font keys for a new DPI scale."""
         self.scale = new_scale
-        self._surface_key = self._ring_font_key = self._bar_font_key = None
-        for font, pt in (
-            (self.ring_title_font, RING_CARD_FONTS.title),
-            (self.ring_period_font, RING_CARD_FONTS.period),
-            (self.ring_caption_font, RING_CARD_FONTS.caption),
-            (self._ring_caption_bold_font, RING_CARD_FONTS.caption),
-        ):
-            font.configure(size=-round(pt * new_scale))
+        self._surface_key = None
+        apply_quota_card_fonts(self, self, self.font_family, new_scale)
+        self._fit_ring_value_font()
 
     def _on_destroy(self, event: tk.Event) -> None:
         if event.widget is self:
@@ -571,8 +547,10 @@ class QuotaCard(tk.Canvas):
         if self._bar_font_key == key:
             return font
         self._bar_font_key = key
-        for pt in range(18, 8, -1):
-            font.configure(size=pt)
+        hi_px = max(12, round(22 * self.scale))
+        lo_px = max(10, round(11 * self.scale))
+        for px in range(hi_px, lo_px - 1, -1):
+            font.configure(size=-px)
             if font.metrics("linespace") <= max_h and all(font.measure(v) <= max_w for v in values):
                 return font
         return font
@@ -598,13 +576,14 @@ class QuotaCard(tk.Canvas):
         self.configure(background=c["surface"])
         edge_color = c.get("border_subtle", c["border"])
         rad = round(16 * s)
-        key = width, height, c["card_top"], c["card_bottom"], edge_color, round(s, 3)
+        key = width, height, c["surface"], c["card_top"], c["card_bottom"], edge_color, round(s, 3)
         if key != self._surface_key:
             self._surface = self.cached_photo(
-                "card-bg", width, height, (c["card_top"], c["card_bottom"], edge_color, rad),
+                "card-bg", width, height, (c["surface"], c["card_top"], c["card_bottom"], edge_color, rad),
                 lambda: rounded_photo(
                     width, height, radius=rad, fill=c["card_top"],
-                    end_fill=c["card_bottom"], outline=edge_color, master=self,
+                    end_fill=c["card_bottom"], outline=edge_color,
+                    background=c["surface"], master=self,
                 ),
             )
             self._surface_key = key
@@ -666,9 +645,11 @@ class QuotaCard(tk.Canvas):
             self._pill_images.append(dot_img)
             self.create_image(dot_x, header_y, image=dot_img, anchor="center")
             right_edge = dot_x - 8 * s
-        if right_edge - inset > min_title_span:
+        raw_w = width
+        mode_w = ((64 if (1 < raw_w <= round(336 * s)) else 74) + 6) * s
+        if self.metered_state.accounts and right_edge - mode_w - inset >= min_title_span:
             right_edge = self._draw_mode_pill(right_edge, header_y)
-        if self.multi_state is not None and self.multi_state.has_multiple and right_edge - inset > min_title_span:
+        if self.multi_state is not None and self.multi_state.has_multiple and right_edge - 56 * s - inset >= min_title_span:
             right_edge = draw_plan_switcher_chip(self, right_edge, header_y, self.multi_state, caption_font)
         title_x = inset + draw_card_header_brand_icon(self, inset, header_y, provider_brand_icon(state.provider), avail_w=right_edge - 8 * s - inset)
         title = self._fit_title(card_title(state), right_edge - 8*s - title_x, title_font)

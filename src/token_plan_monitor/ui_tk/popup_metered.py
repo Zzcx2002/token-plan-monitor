@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import tkinter as tk
-import tkinter.font as tkfont
 from collections.abc import Mapping
 from dataclasses import replace
 from decimal import Decimal
@@ -19,26 +18,26 @@ from ..metered.presentation import (
     metered_details_view_model,
 )
 from . import motion as motion_tk
-from .brand_icons import make_brand_icon_label
+from .brand_icons import make_brand_icon_label, make_generic_network_icon_label
 from .metered_views import CopyPillButton, StackedBreakdownBar
 from .tk_surfaces import pill_photo
 from .tk_widgets import HairlineSeam, RoundedPanel, RoundedProgress, StatusPill
+from .typography import FontBundle, font_tuple, make_font_bundle, role_font
 from .win32_display import dpi_scale
 from .win32_effects import freeze_widget_redraw
 
 
-def _shared_chip_font(master: tk.Misc, font_family: str) -> tkfont.Font:
-    host = master.winfo_toplevel()
-    key = (font_family, 8, "bold")
-    cache = getattr(host, "_shared_chip_fonts", None)
-    if cache is None:
-        cache = {}
-        host._shared_chip_fonts = cache
-    font = cache.get(key)
-    if font is None:
-        font = tkfont.Font(root=host, family=font_family, size=8, weight="bold")
-        cache[key] = font
-    return font
+def _popup_scale(app: Any, widget: tk.Misc | None = None) -> float:
+    raw = getattr(app, "_popup_scale", None)
+    if isinstance(raw, (int, float)) and raw > 0:
+        return float(raw)
+    target = widget if widget is not None else (getattr(app, "popup", None) or getattr(app, "root", None))
+    if target is not None:
+        try:
+            return float(dpi_scale(target))
+        except (tk.TclError, AttributeError, TypeError, ValueError, RuntimeError):
+            pass
+    return 1.0
 
 
 class _PointsChip(tk.Canvas):
@@ -52,14 +51,17 @@ class _PointsChip(tk.Canvas):
         font_family: str,
         *,
         bg_key: str = "card",
+        scale: float | None = None,
+        bundle: FontBundle | None = None,
     ) -> None:
         self._text = text
         self._bg_key = bg_key
-        scale = dpi_scale(master)
-        font = _shared_chip_font(master, font_family)
+        s = float(scale) if isinstance(scale, (int, float)) and scale > 0 else dpi_scale(master)
+        resolved_bundle = bundle if bundle is not None else make_font_bundle(font_family, master)
+        font = role_font(master, resolved_bundle, "micro_bold", s)
         tw = font.measure(text) if text else 0
-        h = max(16, round(18 * scale))
-        w = max(h, tw + round(14 * scale))
+        h = max(16, round(18 * s))
+        w = max(h, tw + round(14 * s))
         self._w, self._h = w, h
         self._font = font
         bg = colors.get(bg_key, colors["card"])
@@ -93,15 +95,18 @@ def _create_points_chip(
     bg: str,
     font_family: str,
     colors: Mapping[str, str] | None = None,
+    scale: float | None = None,
+    bundle: FontBundle | None = None,
 ) -> tk.Canvas:
     """Render a rounded 3x supersampled pill chip for metered points."""
     if colors is not None:
-        return _PointsChip(master, text, colors, font_family)
-    scale = dpi_scale(master)
-    font = _shared_chip_font(master, font_family)
+        return _PointsChip(master, text, colors, font_family, scale=scale, bundle=bundle)
+    s = float(scale) if isinstance(scale, (int, float)) and scale > 0 else dpi_scale(master)
+    resolved_bundle = bundle if bundle is not None else make_font_bundle(font_family, master)
+    font = role_font(master, resolved_bundle, "micro_bold", s)
     tw = font.measure(text) if text else 0
-    h = max(16, round(18 * scale))
-    w = max(h, tw + round(14 * scale))
+    h = max(16, round(18 * s))
+    w = max(h, tw + round(14 * s))
     canvas = tk.Canvas(master, width=w, height=h, bg=bg, highlightthickness=0, borderwidth=0)
     bg_photo = pill_photo(w, h, fill=fill, background=bg, master=canvas)
     canvas._bg_photo = bg_photo
@@ -178,10 +183,12 @@ def _render_proxy_banner(app: Any, frame: ttk.Frame, vm: Any, metered_state: Any
     banner.pack(fill="x", padx=app.px(7), pady=(0, app.px(8)))
     fg_key = f"status_{vm.proxy_tone}_text" if vm.proxy_tone in ("info", "ok", "error") else "muted"
     banner_fg = app.colors.get(fg_key, app.colors["muted"])
+    scale = _popup_scale(app, frame)
+    bundle = make_font_bundle(app, frame)
     banner_lbl = tk.Label(
         banner.content, text=vm.proxy_banner,
         bg=banner_bg, fg=banner_fg,
-        font=(app.font_family, 9, "bold" if vm.proxy_tone == "error" else "normal"),
+        font=font_tuple(bundle, "caption_bold" if vm.proxy_tone == "error" else "caption", scale),
         wraplength=app.px(320), justify="left", anchor="w",
     )
     banner_lbl.pack(anchor="w", fill="x")
@@ -303,10 +310,14 @@ def _render_account_breakdown(app: Any, acard: RoundedPanel, acct: Any, expanded
     return {"btn": btn, "sbar": sbar, "rows": row_lbls, "icon_refs": icon_refs}
 
 
-def _account_card_shape(app: Any, acct: Any, expanded: set[str]) -> tuple[Any, ...]:
+def _account_card_shape(
+    app: Any, acct: Any, expanded: set[str], *, scale: float | None = None
+) -> tuple[Any, ...]:
     is_open = acct.account_id in expanded
+    scale_val = float(scale) if isinstance(scale, (int, float)) and scale > 0 else _popup_scale(app)
     return (
         id(app.colors),
+        round(scale_val, 3),
         acct.provider,
         bool(acct.balance_breakdown),
         tuple(acct.points_chips),
@@ -335,11 +346,17 @@ def _render_account_card(
     acard.pack(fill="x", pady=(0, app.px(6)))
     top = ttk.Frame(acard.content, style="Card.TFrame")
     top.pack(fill="x")
+    scale = _popup_scale(app, frame)
+    bundle = make_font_bundle(app, frame)
     card_icon_refs: list[Any] = []
     p_icon = make_brand_icon_label(
         top, metered_account_brand_icon(acct.provider, acct.account_id), max(12, app.px(16)),
         colors=app.colors, bg_key="card",
     )
+    if p_icon is None and getattr(acct, "provider", None) == "openai_compatible":
+        p_icon = make_generic_network_icon_label(
+            top, max(13, app.px(16)), colors=app.colors, bg_key="card",
+        )
     if p_icon is not None:
         p_icon[0].pack(side="left", padx=(0, app.px(6)))
         card_icon_refs.append(p_icon[1])
@@ -372,12 +389,14 @@ def _render_account_card(
                 bg=app.colors["card"],
                 font_family=app.font_family,
                 colors=app.colors,
+                scale=scale,
+                bundle=bundle,
             ).pack(side="left", padx=(0, app.px(5)))
     spend_parts = [acct.today_text, acct.month_text]
     if acct.cache_text:
         spend_parts.append(acct.cache_text)
     spend_lbl = ttk.Label(
-        acard.content, text=" · ".join(spend_parts), style="Card.TLabel",
+        acard.content, text=" · ".join(spend_parts), style="CardSecondaryText.TLabel",
         wraplength=app.px(320),
     )
     spend_lbl.pack(anchor="w", pady=(app.px(4), 0))
@@ -458,7 +477,7 @@ def _render_account_card(
         err_lbl.pack(anchor="w", pady=(app.px(2), 0))
     bd_refs = _render_account_breakdown(app, acard, acct, expanded)
     acard._metered_refs = {
-        "shape": _account_card_shape(app, acct, expanded),
+        "shape": _account_card_shape(app, acct, expanded, scale=scale),
         "title_lbl": title_lbl,
         "bal_lbl": bal_lbl,
         "sub_lbl": sub_lbl,
@@ -524,8 +543,11 @@ def render_popup_metered_inner(app: Any, frame: ttk.Frame, *, focus_account_id: 
         app._focus_metered_account_id = None
     banner_acct = _pick_proxy_banner_account(metered_state)
     banner_acct_id = banner_acct.config.account_id if banner_acct is not None else ""
+    scale = _popup_scale(app, frame)
+    scale_key = round(scale, 3)
     sig = (
         id(app.colors),
+        scale_key,
         vm,
         bool(metered_state and metered_state.proxy_running),
         metered_state.proxy_port if metered_state else 0,
@@ -576,6 +598,7 @@ def render_popup_metered_inner(app: Any, frame: ttk.Frame, *, focus_account_id: 
         can_reconcile = bool(
             vm.accounts
             and getattr(app, "_metered_theme_id", None) == id(app.colors)
+            and getattr(app, "_metered_scale_key", None) == scale_key
             and getattr(app, "_metered_kpi_refs", None)
             and len(getattr(app, "_metered_kpi_refs", ())) == len(vm.kpis)
             and getattr(app, "_metered_banner_panel", None) is not None
@@ -595,7 +618,7 @@ def render_popup_metered_inner(app: Any, frame: ttk.Frame, *, focus_account_id: 
                 next_cards: dict[str, RoundedPanel] = {}
                 reordered = False
                 for acct in vm.accounts:
-                    shape = _account_card_shape(app, acct, expanded)
+                    shape = _account_card_shape(app, acct, expanded, scale=scale)
                     prev_card = existing_cards.get(acct.account_id)
                     if (
                         prev_card is not None
@@ -625,6 +648,7 @@ def render_popup_metered_inner(app: Any, frame: ttk.Frame, *, focus_account_id: 
                 for child in frame.winfo_children():
                     child.destroy()
                 app._metered_theme_id = id(app.colors)
+                app._metered_scale_key = scale_key
                 app._metered_kpi_refs = _render_kpi_row(app, frame, vm.kpis)
                 app._metered_banner_panel = _render_proxy_banner(app, frame, vm, metered_state)
                 app._metered_banner_sig = (

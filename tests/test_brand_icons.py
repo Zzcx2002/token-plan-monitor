@@ -331,3 +331,152 @@ def test_windows_menu_action_and_header_brand_icon_fields() -> None:
     )
     controls_mod.SegmentedBar.set_theme(seg_stub, {"surface": "#111111", "card": "#111111"})
     assert len(seg_stub._icon_photos) == len(seg_stub.items)
+
+
+def test_brand_icon_aliases_and_windows_regressions(tk_root, monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    import tkinter as tk
+
+    from token_plan_monitor.core.appearance import DARK, LIGHT
+    from token_plan_monitor.core.presentation import quota_display
+    from token_plan_monitor.core.storage import Storage
+    from token_plan_monitor.metered.models import METERED_PROVIDER_OPENAI_COMPAT
+    from token_plan_monitor.ui_tk import quota_card as qc_mod
+    from token_plan_monitor.ui_tk.brand_icons import (
+        make_brand_icon_label,
+        make_generic_network_icon_label,
+    )
+    from token_plan_monitor.ui_tk.card_hover_summary import build_menu_summary_header
+    from token_plan_monitor.ui_tk.history_view import HistoryWindow
+    from token_plan_monitor.ui_tk.quota_card import QuotaCard
+    from token_plan_monitor.ui_tk.tk_select import FluentSelect
+
+    # 1) Bare Claude family, ark-code endpoint, and mimo provider alias
+    assert provider_brand_icon("mimo") == "xiaomi_mimo"
+    assert model_brand_icon("sonnet-4-6") == "claude"
+    assert model_brand_icon("opus-4-6") == "claude"
+    assert model_brand_icon("haiku-4-5") == "claude"
+    assert model_brand_icon("ark-code-latest") == "volcengine"
+
+    # 2) QuotaCard 320px minimum width preserves header brand icon even with multi-plan + metered + stale
+    now = datetime.now(UTC)
+    snap = UsageSnapshot(
+        plan_type="agent_plan",
+        queried_at=now,
+        windows=(QuotaWindow(kind="five_hour", used_percent=20.0, reset_at=now + timedelta(hours=2)),),
+    )
+    s1 = MonitorViewState(status="stale", provider="volcengine", account_id="a1", target_id="a1:agent_plan", snapshot=snap, snapshot_from_cache=True)
+    s2 = MonitorViewState(status="ok", provider="bailian", account_id="b1", target_id="b1:coding_plan", snapshot=snap)
+    multi = MultiPlanViewState(items=(s1, s2), active_target_id=s1.target_id)
+    m_compat = MeteredAccountState(
+        config=MeteredAccountConfig(account_id="compat1", provider=METERED_PROVIDER_OPENAI_COMPAT, label="中转 A"),
+        status="ok",
+        balance=MeteredBalance(currency="CNY", total_available=Decimal("10.00")),
+    )
+    m_state = MeteredViewState(accounts=(m_compat,))
+
+    host = tk.Toplevel(tk_root)
+    host.withdraw()
+    try:
+        hdr_advances: list[float] = []
+        orig_hdr_icon = qc_mod.draw_card_header_brand_icon
+
+        def _spy_hdr_icon(c, inset, header_y, icon_id, *, avail_w=None):
+            adv = orig_hdr_icon(c, inset, header_y, icon_id, avail_w=avail_w)
+            hdr_advances.append(adv)
+            return adv
+
+        monkeypatch.setattr(qc_mod, "draw_card_header_brand_icon", _spy_hdr_icon)
+        card = QuotaCard(host, dict(LIGHT.colors), "Microsoft YaHei UI")
+        card.configure(width=round(320 * card.scale), height=round(130 * card.scale))
+        card.pack()
+        host.update_idletasks()
+        card.metered_state = m_state
+        card.view_mode = "plan"
+        card.render(s1, quota_display(s1), multi_state=multi)
+        assert hdr_advances and hdr_advances[-1] > 0.0
+        hdr_advances.clear()
+        card._card_hovered = True
+        card._refresh_reveal_t = 1.0
+        card.draw()
+        assert hdr_advances and hdr_advances[-1] > 0.0
+
+        # 3) FluentSelect reserves brand icon width so trigger text isn't truncated
+        sel = FluentSelect(
+            host,
+            LIGHT.colors,
+            "Microsoft YaHei UI",
+            values=("Claude Code", "Antigravity"),
+            icons=("claude_code", "antigravity"),
+            width=11,
+        )
+        sel.current(0)
+        sel.pack()
+        host.update_idletasks()
+        assert sel.itemcget(sel._text_item, "text") == "Claude Code"
+
+        # 4) Label photo retention and generic network fallback for openai_compatible
+        built_brand = make_brand_icon_label(host, "claude_code", 16, colors=LIGHT.colors)
+        assert built_brand is not None and built_brand[0]._brand_photo is built_brand[1]
+        built_net = make_generic_network_icon_label(host, 16, colors=DARK.colors)
+        assert built_net is not None and built_net[0]._brand_photo is built_net[1]
+
+        # 5) Menu summary header populates per-account metered_rows with icons / __network__ sentinel
+        hdr = build_menu_summary_header(
+            s1,
+            quota_display(s1),
+            metered_state=MeteredViewState(
+                accounts=(
+                    MeteredAccountState(
+                        config=MeteredAccountConfig(account_id="ds", provider="deepseek", label="DeepSeek"),
+                        status="ok",
+                        balance=MeteredBalance(currency="CNY", total_available=Decimal("20.00")),
+                    ),
+                    m_compat,
+                ),
+                totals_today=(("CNY", Decimal("1.50")),),
+                totals_month=(("CNY", Decimal("8.00")),),
+                approx_today=("CNY", Decimal("1.50")),
+            ),
+        )
+        assert "今日 ¥1.50" in hdr.metered_line
+        assert hdr.metered_rows == (
+            ("DeepSeek · 余额 ¥20.00", "deepseek"),
+            ("中转 A · 余额 ¥10.00", "__network__"),
+        )
+
+        # 6) Embedded HistoryWindow attaches brand icon onto context_label in Plan & Metered modes
+        hist_container = tk.Frame(host)
+        hist_container.pack()
+        hist_app = SimpleNamespace(
+            root=tk_root,
+            storage=Storage(tmp_path),
+            colors=dict(LIGHT.colors),
+            theme=LIGHT,
+            font_family="Microsoft YaHei UI",
+            numeric_font="Segoe UI",
+            mono_font="Cascadia Mono",
+            px=lambda n: n,
+            view_mode="plan",
+            _metered_state=MeteredViewState(
+                accounts=(
+                    MeteredAccountState(
+                        config=MeteredAccountConfig(account_id="ds", provider="deepseek", label="DeepSeek"),
+                        status="ok",
+                    ),
+                ),
+            ),
+            multi_state=multi,
+            _popup_scale=1.0,
+            _active_view="history",
+            _quota_action=lambda: None,
+            _show_main_view=lambda _view: None,
+        )
+        hw = HistoryWindow(hist_app)
+        hw.open(s1, container=hist_container, host_window=host)
+        assert hw.title_label is None and hw.context_label is not None
+        assert getattr(hw.context_label, "_brand_photo", None) is not None
+        hw.set_view_mode("metered")
+        assert getattr(hw.context_label, "_brand_photo", None) is not None
+        hw.close()
+    finally:
+        host.destroy()

@@ -115,9 +115,16 @@ def test_surface_and_status_pill_wcag_aa_contrast(theme):
 @pytest.mark.parametrize("theme", [LIGHT, DARK])
 def test_ui_overhaul_tokens_wcag_aa_and_segmented_elevation(theme):
     c = theme.colors
+    assert "text_tertiary" in c
     for bg in ("surface", "card", "well_inset", "hud_slot", "hud_slot_active", "island_surface"):
         first, second = sorted([luminance(c["text_secondary"]), luminance(c[bg])])
         assert (second + 0.05) / (first + 0.05) >= 4.5, (theme.name, "text_secondary", bg)
+    card_lum = luminance(c["card"])
+    c_text = (max(luminance(c["text"]), card_lum) + 0.05) / (min(luminance(c["text"]), card_lum) + 0.05)
+    c_sec = (max(luminance(c["text_secondary"]), card_lum) + 0.05) / (min(luminance(c["text_secondary"]), card_lum) + 0.05)
+    c_muted = (max(luminance(c["muted"]), card_lum) + 0.05) / (min(luminance(c["muted"]), card_lum) + 0.05)
+    assert c_text / c_sec >= 1.5
+    assert c_sec / c_muted >= 1.5
     for pair in (
         (c["danger_text"], c["danger_bg"]),
         (c["text"], c["sec_btn_bg"]),
@@ -127,3 +134,11 @@ def test_ui_overhaul_tokens_wcag_aa_and_segmented_elevation(theme):
         assert (second + 0.05) / (first + 0.05) >= 4.5, (theme.name, pair)
     # Segmented thumb must always be brighter than track so active tab reads elevated in both Light and Dark.
     assert luminance(c["seg_thumb"]) > luminance(c["seg_track"]), theme.name
+
+
+def test_installed_latin_semibold_font_selection():
+    from token_plan_monitor.core.appearance import installed_latin_semibold_font
+
+    assert installed_latin_semibold_font(("Segoe UI", "Segoe UI Semibold", "Segoe UI Variable Text Semibold")) == "Segoe UI Variable Text Semibold"
+    assert installed_latin_semibold_font(("Segoe UI", "Segoe UI Semibold")) == "Segoe UI Semibold"
+    assert installed_latin_semibold_font(()) == "Segoe UI"

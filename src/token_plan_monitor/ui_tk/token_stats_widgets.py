@@ -4,6 +4,7 @@ from __future__ import annotations
 import tkinter as tk
 from collections.abc import Callable, Mapping
 from contextlib import suppress
+from typing import Any
 
 from PIL import ImageTk
 
@@ -24,6 +25,7 @@ from .token_stats_charts import (
 from .token_stats_charts import (
     ModelShareBar as ModelShareBar,
 )
+from .typography import make_font_bundle, px_size, role_font
 from .win32_display import dpi_scale
 
 _PILL_PAD_X = 6
@@ -39,6 +41,8 @@ class AnimatedTokenCounter(tk.Frame):
         font_family: str,
         *,
         size: int = 16,
+        numeric_font: str | None = None,
+        scale: float | None = None,
         bg_key: str = "card",
         fg_key: str = "text",
         formatter: Callable[[int], str] = format_tokens,
@@ -50,15 +54,17 @@ class AnimatedTokenCounter(tk.Frame):
         self._bg_key = bg_key
         self._fg_key = fg_key
         self._formatter = formatter
-        self.scale = dpi_scale(master)
+        self.scale = max(0.5, float(scale)) if scale is not None else dpi_scale(master)
+        self._base_size = max(8, int(size))
         self.current_value = 0
         self.target_value = 0
         self._display_override: str | None = None
         self._delta_text = ""
 
-        num_family = "Segoe UI" if "Segoe" in font_family else font_family
-        self._font = shared_font(master, num_family, size, "bold")
-        self._delta_font = shared_font(master, num_family, max(8, size - 6), "bold")
+        self._num_family = numeric_font or installed_numeric_font(cached_font_families(master))
+        delta_px = 12 if self._base_size >= 20 else 11
+        self._font = shared_font(master, self._num_family, px_size(self._base_size, self.scale), "bold")
+        self._delta_font = shared_font(master, self._num_family, px_size(delta_px, self.scale), "bold")
 
         self.value_label = tk.Label(
             self,
@@ -161,6 +167,18 @@ class AnimatedTokenCounter(tk.Frame):
             )
         except tk.TclError:
             pass
+
+    def rescale(self, scale: float) -> None:
+        s = max(0.5, float(scale))
+        self.scale = s
+        delta_px = 12 if self._base_size >= 20 else 11
+        self._font = shared_font(self, self._num_family, px_size(self._base_size, s), "bold")
+        self._delta_font = shared_font(self, self._num_family, px_size(delta_px, s), "bold")
+        with suppress(tk.TclError):
+            self.value_label.configure(font=self._font)
+            self.delta_label.configure(font=self._delta_font, padx=max(4, round(_PILL_PAD_X * s)))
+            if self.delta_label.winfo_manager():
+                self.delta_label.pack_configure(padx=(max(4, round(6 * s)), 0))
 
     def set_theme(self, colors: Mapping[str, str]) -> None:
         self.colors = dict(colors)
@@ -280,11 +298,16 @@ class _ModelCardRow:
         model_key: str,
         on_toggle: Callable[[str], None],
         px_fn: Callable[[int], int],
+        *,
+        scale: float | None = None,
+        font_bundle: Any = None,
     ) -> None:
         self.model_key = model_key
         self._on_toggle = on_toggle
         self._colors = dict(colors)
         self._px_fn = px_fn
+        self._scale = max(0.5, float(scale)) if scale is not None else dpi_scale(parent)
+        self._bundle = make_font_bundle(font_bundle if font_bundle is not None else font_family, parent)
         self._is_active = False
         self._is_focused = False
         self._pulse_phase = 0.0
@@ -309,10 +332,12 @@ class _ModelCardRow:
         self.dot_canvas.pack(side="left", padx=(0, px_fn(6)))
         self._dot_id = self.dot_canvas.create_oval(1, 1, dot_sz - 1, dot_sz - 1, fill=colors["muted"], outline="")
         self._pulse = motion_tk.PulseDriver(self.dot_canvas, self._on_pulse)
-        self.counter = AnimatedTokenCounter(inner, colors, font_family, size=11, bg_key="card")
+        self.counter = AnimatedTokenCounter(
+            inner, colors, self._bundle.ui, numeric_font=self._bundle.numeric, size=16, scale=self._scale, bg_key="card",
+        )
         self.counter.pack(in_=hdr, side="right", padx=(px_fn(6), 0))
 
-        self._name_font = shared_font(inner, font_family, 10, "bold")
+        self._name_font = role_font(inner, self._bundle, "subhead_latin", self._scale)
         self.brand_lbl = tk.Label(hdr, bg=colors["card"], borderwidth=0, highlightthickness=0, cursor="hand2")
         self.name_lbl = tk.Label(hdr, text="", font=self._name_font, bg=colors["card"], fg=colors["text"], anchor="w", cursor="hand2")
         self.name_lbl.pack(side="left")
@@ -320,15 +345,16 @@ class _ModelCardRow:
         pill_bg = colors.get("hud_slot", colors["field"])
         pill_fg = colors.get("text_secondary", colors.get("status_muted_text", colors["muted"]))
         border_subtle = colors.get("border_subtle", colors["border"])
+        micro_font = role_font(inner, self._bundle, "micro", self._scale)
         self.source_lbl = tk.Label(
-            hdr, text="", font=shared_font(inner, font_family, 8),
+            hdr, text="", font=micro_font,
             bg=pill_bg, fg=pill_fg,
             padx=px_fn(7), pady=px_fn(2),
             highlightthickness=1, highlightbackground=border_subtle, highlightcolor=border_subtle,
             cursor="hand2",
         )
         self.source_lbl.pack(side="left", padx=(px_fn(6), 0))
-        self.share_lbl = tk.Label(hdr, text="", font=shared_font(inner, font_family, 8), bg=colors["card"], fg=colors["muted"], cursor="hand2")
+        self.share_lbl = tk.Label(hdr, text="", font=micro_font, bg=colors["card"], fg=colors["muted"], cursor="hand2")
         self.share_lbl.pack(side="left", padx=(px_fn(6), 0))
 
         self.seg_bar = FourSegmentTokenBar(inner, colors, height=6, bg_key="card", font_family=font_family)
@@ -336,7 +362,7 @@ class _ModelCardRow:
         self.seg_bar.pack(fill="x", pady=(px_fn(6), px_fn(6)))
 
         well_bg = colors.get("well_inset", colors["surface"])
-        num_ff = installed_numeric_font(cached_font_families(inner))
+        val_font = shared_font(inner, self._bundle.numeric, px_size(13, self._scale), "bold")
         grid = tk.Frame(
             inner, bg=well_bg, highlightthickness=1,
             highlightbackground=border_subtle, highlightcolor=border_subtle, borderwidth=0,
@@ -349,9 +375,9 @@ class _ModelCardRow:
             grid.columnconfigure(col * 2, weight=1, uniform="mcol")
             cell = tk.Frame(grid, bg=well_bg, padx=px_fn(8), pady=px_fn(5))
             cell.grid(row=0, column=col * 2, sticky="nsew")
-            k_lbl = tk.Label(cell, text=title, font=shared_font(inner, font_family, 8), bg=well_bg, fg=colors["muted"], anchor="w")
+            k_lbl = tk.Label(cell, text=title, font=micro_font, bg=well_bg, fg=colors["muted"], anchor="w")
             k_lbl.pack(anchor="w")
-            v_lbl = tk.Label(cell, text="0", font=shared_font(inner, num_ff, 10, "bold"), bg=well_bg, fg=colors["text"], anchor="w")
+            v_lbl = tk.Label(cell, text="0", font=val_font, bg=well_bg, fg=colors["text"], anchor="w")
             v_lbl.pack(anchor="w")
             self._cols.append((cell, k_lbl, v_lbl))
             if col < 3:
@@ -465,6 +491,29 @@ class _ModelCardRow:
 
         self._pulse.set_active(model.is_active)
         self._paint_dot()
+
+    def rescale(self, px_fn: Callable[[int], int], scale: float) -> None:
+        s = max(0.5, float(scale))
+        self._px_fn = px_fn
+        self._scale = s
+        self._brand_sz = max(13, px_fn(16))
+        self._brand_key = None
+        self._refresh_brand_icon()
+        inner = self.panel.content
+        self._name_font = role_font(inner, self._bundle, "subhead_latin", s)
+        self.name_lbl.configure(font=self._name_font)
+        self.counter.rescale(s)
+        micro_font = role_font(inner, self._bundle, "micro", s)
+        self.source_lbl.configure(font=micro_font, padx=px_fn(7), pady=px_fn(2))
+        self.share_lbl.configure(font=micro_font)
+        val_font = shared_font(inner, self._bundle.numeric, px_size(13, s), "bold")
+        for _cell, k_lbl, v_lbl in self._cols:
+            k_lbl.configure(font=micro_font)
+            v_lbl.configure(font=val_font)
+        self.seg_bar.scale = s
+        self.seg_bar.configure(height=max(4, round(6 * s)))
+        self.seg_bar._redraw()
+        self._refit_name()
 
     def set_theme(self, colors: Mapping[str, str], *, recursive: bool = True) -> None:
         self._colors = dict(colors)

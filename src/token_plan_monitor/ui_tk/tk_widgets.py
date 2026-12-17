@@ -19,6 +19,7 @@ from .tk_surfaces import (
     quota_ring_image,
     rounded_photo,
 )
+from .typography import make_font_bundle, role_font
 from .win32_display import dpi_scale
 
 
@@ -70,7 +71,7 @@ class QuotaRing(tk.Canvas):
             v_px = max(10, round(self.diameter * 0.22))
             u_px = max(8, round(self.diameter * 0.145))
             self._value_font = tkfont.Font(root=self, family=numeric, size=-v_px, weight="bold")
-            self._unit_font = tkfont.Font(root=self, family=numeric, size=-u_px, weight="bold")
+            self._unit_font = tkfont.Font(root=self, family=numeric, size=-u_px, weight="normal")
         return self._value_font, self._unit_font
 
     def resize(self, diameter: int, stroke: int) -> None:
@@ -89,7 +90,12 @@ class QuotaRing(tk.Canvas):
         self._paint_value_text()
 
     def set_value_text(self, value: str, value_color: str, unit_color: str | None = None) -> None:
-        resolved_unit = unit_color or value_color
+        fallback_unit = (
+            self.colors.get("text_tertiary", self.colors["muted"])
+            if self.colors is not None
+            else value_color
+        )
+        resolved_unit = unit_color or fallback_unit
         if (
             value == getattr(self, "_value_text", None)
             and value_color == getattr(self, "_value_color", None)
@@ -98,6 +104,7 @@ class QuotaRing(tk.Canvas):
             return
         self._value_text = value
         self._value_color = value_color
+        self._explicit_unit_color = unit_color
         self._unit_color = resolved_unit
         self._paint_value_text()
 
@@ -126,7 +133,7 @@ class QuotaRing(tk.Canvas):
                     root=self,
                     family=base_unit_font.actual("family"),
                     size=base_unit_font.cget("size"),
-                    weight="bold",
+                    weight="normal",
                 )
             else:
                 self._fit_value_font.configure(size=base_num_font.cget("size"))
@@ -151,12 +158,17 @@ class QuotaRing(tk.Canvas):
             anchor="nw",
         )
         if unit:
+            fallback_unit = (
+                self.colors.get("text_tertiary", self.colors["muted"])
+                if self.colors is not None
+                else self._value_color
+            )
             self._unit_item = self.create_text(
                 left + num_w,
                 baseline - unit_font.metrics("ascent"),
                 text=unit,
                 font=unit_font,
-                fill=self._unit_color or self._value_color,
+                fill=self._unit_color or fallback_unit,
                 anchor="nw",
             )
 
@@ -209,6 +221,10 @@ class QuotaRing(tk.Canvas):
     def set_theme(self, colors: Mapping[str, str]) -> None:
         self.colors = colors
         self.configure(background=colors.get(self._bg_key, colors["card"]))
+        if getattr(self, "_explicit_unit_color", None) is None and self._unit_item is not None:
+            fallback_unit = colors.get("text_tertiary", colors["muted"])
+            self._unit_color = fallback_unit
+            self.itemconfigure(self._unit_item, fill=fallback_unit)
 
 
 class RoundedPanel(tk.Frame):
@@ -481,7 +497,8 @@ class StatusPill(tk.Canvas):
         self.font_family = font_family
         self._bg_key = bg_key
         self._logical_height = height
-        self._font = tkfont.Font(root=master, family=font_family, size=8, weight="bold")
+        self._font_bundle = make_font_bundle(font_family, master)
+        self._font = role_font(master, self._font_bundle, "micro_bold", self.scale)
         self._text = ""
         self._tone = "muted"
         self._pulse_phase = 0.0
@@ -531,6 +548,19 @@ class StatusPill(tk.Canvas):
     def set_theme(self, colors: Mapping[str, str]) -> None:
         self.colors = colors
         self.configure(bg=colors.get(self._bg_key, colors["surface"]))
+        self._draw()
+
+    def rescale(self, new_scale: float) -> None:
+        """Update pill font and dimensions when DPI scale changes."""
+        if not self.winfo_exists():
+            return
+        scale = max(0.5, float(new_scale))
+        if abs(scale - self.scale) < 1e-3:
+            return
+        self.scale = scale
+        self._font = role_font(self, self._font_bundle, "micro_bold", scale)
+        self._dot_photos.clear()
+        self._dot_key = None
         self._draw()
 
     def _draw_dot(self) -> None:

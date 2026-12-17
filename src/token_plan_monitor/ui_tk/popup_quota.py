@@ -24,6 +24,21 @@ from ..core.presentation import (
 )
 from .tk_surfaces import mix_color
 from .tk_widgets import HairlineSeam, QuotaRing, RoundedPanel, RoundedProgress
+from .typography import font_tuple, make_font_bundle
+from .win32_display import dpi_scale
+
+
+def _popup_scale(app: Any, widget: tk.Misc | None = None) -> float:
+    raw = getattr(app, "_popup_scale", None)
+    if isinstance(raw, (int, float)) and raw > 0:
+        return float(raw)
+    target = widget if widget is not None else (getattr(app, "popup", None) or getattr(app, "root", None))
+    if target is not None:
+        try:
+            return float(dpi_scale(target))
+        except (tk.TclError, AttributeError, TypeError, ValueError, RuntimeError):
+            pass
+    return 1.0
 
 
 def create_quota_cards(app: Any, parent: ttk.Frame) -> None:
@@ -41,6 +56,11 @@ def create_quota_cards(app: Any, parent: ttk.Frame) -> None:
         "<Configure>", lambda event: layout_ring_grid(app, event.width), add=True
     )
     app.row_seams = {}
+    scale = _popup_scale(app, parent)
+    bundle = make_font_bundle(app, parent)
+    secondary_fg = app.colors.get("text_secondary", app.colors["text"])
+    period_font = font_tuple(bundle, "caption_bold", scale)
+    summary_font = font_tuple(bundle, "micro", scale)
     for kind in WINDOW_LABELS:
         app.row_seams[kind] = HairlineSeam(app.quota_panel.content, app.colors)
         frame = ttk.Frame(app.quota_panel.content, style="Card.TFrame", padding=(app.px(8), app.px(3)))
@@ -76,8 +96,8 @@ def create_quota_cards(app: Any, parent: ttk.Frame) -> None:
             ring_tile.content,
             text=WINDOW_LABELS[kind],
             bg=app.colors["hud_slot"],
-            fg=app.colors["text"],
-            font=(app.font_family, 10, "bold"),
+            fg=secondary_fg,
+            font=period_font,
             borderwidth=0,
         )
         ring_period.pack(anchor="center")
@@ -95,7 +115,7 @@ def create_quota_cards(app: Any, parent: ttk.Frame) -> None:
             text="",
             bg=app.colors["hud_slot"],
             fg=app.colors["muted"],
-            font=(app.font_family, 9),
+            font=summary_font,
             justify="center",
             wraplength=app.px(140),
             borderwidth=0,
@@ -183,9 +203,16 @@ def render_quota_window(
             else:
                 tile._background.configure(image="")
                 tile._image = None
-        widgets["ring_period"].configure(text=label_text, bg=slot_bg, fg=app.colors["text"])
+        ring_period_w = widgets["ring_period"]
+        scale = _popup_scale(app, ring_period_w)
+        bundle = make_font_bundle(app, ring_period_w)
+        ring_period_w.configure(
+            text=label_text,
+            bg=slot_bg,
+            fg=app.colors.get("text_secondary", app.colors["text"]),
+            font=font_tuple(bundle, "caption_bold", scale),
+        )
         val_color = app.colors["text"] if row.tone == "neutral" else app.colors[row.tone]
-        unit_color = mix_color(val_color, app.colors["muted"], 0.35)
         ring_w: QuotaRing = widgets["ring"]
         if ring_w._bg_key != slot_key or ring_w.colors is not app.colors:
             ring_w._bg_key = slot_key
@@ -197,12 +224,14 @@ def render_quota_window(
             tick_color=app.colors.get("headroom_tick"),
             threshold_color=thresh_color,
         )
-        ring_w.set_value_text(row.value, val_color, unit_color)
+        ring_w.set_value_text(row.value, val_color)
         sum_fg = (
             app.colors[row.tone] if row.tone in ("warning", "error")
             else (app.colors["warning"] if row.forecast else app.colors["muted"])
         )
-        widgets["ring_summary"].configure(text=overview, bg=slot_bg, fg=sum_fg)
+        widgets["ring_summary"].configure(
+            text=overview, bg=slot_bg, fg=sum_fg, font=font_tuple(bundle, "micro", scale),
+        )
         if overview:
             if not widgets["ring_summary"].winfo_manager():
                 widgets["ring_summary"].pack(anchor="center", fill="x")
