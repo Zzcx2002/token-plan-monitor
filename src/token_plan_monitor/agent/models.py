@@ -90,6 +90,19 @@ AGENT_CATALOG: tuple[AgentCatalogEntry, ...] = (
         brand_icon="antigravity",
     ),
     AgentCatalogEntry(
+        agent_id="mimo_code",
+        label="MiMo Code",
+        short_label="MiMo",
+        sf_symbol="terminal",
+        default_enabled=True,
+        supports_claude_hook=False,
+        process_names=("mimocode", "mimo-code"),
+        arg_markers=("mimocode", "mimo-code"),
+        cpu_active_threshold=3.5,
+        is_ide_host=False,
+        brand_icon="xiaomi_mimo",
+    ),
+    AgentCatalogEntry(
         agent_id="cursor",
         label="Cursor",
         short_label="Cursor",
@@ -291,6 +304,7 @@ class AgentPreferences:
     notify_on_subagent_complete: bool = False
     notify_on_approval: bool = True
     notify_cooldown_seconds: int = 30
+    monitor_orca_sessions: bool = True
     enabled_agents: tuple[str, ...] = DEFAULT_ENABLED_AGENTS
     custom_agents: tuple[CustomAgentSpec, ...] = ()
 
@@ -305,6 +319,7 @@ class AgentPreferences:
             "notify_on_complete",
             "notify_on_subagent_complete",
             "notify_on_approval",
+            "monitor_orca_sessions",
         ):
             if type(getattr(self, flag_name)) is not bool:
                 raise ValueError(f"{flag_name} must be a boolean")
@@ -340,6 +355,7 @@ class AgentPreferences:
             "notify_on_subagent_complete": self.notify_on_subagent_complete,
             "notify_on_approval": self.notify_on_approval,
             "notify_cooldown_seconds": self.notify_cooldown_seconds,
+            "monitor_orca_sessions": self.monitor_orca_sessions,
             "enabled_agents": list(self.enabled_agents),
             "custom_agents": [spec.to_dict() for spec in self.custom_agents],
         }
@@ -356,12 +372,17 @@ class AgentPreferences:
 
         raw_agents = value.get("enabled_agents")
         if isinstance(raw_agents, list):
-            enabled_agents = tuple(
-                dict.fromkeys(
-                    item for item in raw_agents
-                    if isinstance(item, str) and item in AGENT_CATALOG_BY_ID
-                )
-            )
+            enabled_list = [
+                item for item in raw_agents
+                if isinstance(item, str) and item in AGENT_CATALOG_BY_ID
+            ]
+            if (
+                "monitor_orca_sessions" not in value
+                and {"claude_code", "codex", "antigravity"}.issubset(enabled_list)
+                and "mimo_code" not in enabled_list
+            ):
+                enabled_list.append("mimo_code")
+            enabled_agents = tuple(dict.fromkeys(enabled_list))
         else:
             enabled_agents = DEFAULT_ENABLED_AGENTS
 
@@ -394,6 +415,7 @@ class AgentPreferences:
             notify_on_subagent_complete=flag("notify_on_subagent_complete", False),
             notify_on_approval=flag("notify_on_approval", True),
             notify_cooldown_seconds=_clamp_int(value.get("notify_cooldown_seconds"), 30, 5, 600),
+            monitor_orca_sessions=flag("monitor_orca_sessions", True),
             enabled_agents=enabled_agents,
             custom_agents=tuple(custom_specs),
         )
@@ -416,11 +438,13 @@ class AgentSession:
     parent_session_id: str | None = None
     subagent_id: str | None = None
     subagent_type: str = ""
+    host_app: str = ""
+    workspace_label: str = ""
 
     def __post_init__(self) -> None:
         if self.phase not in AGENT_PHASES:
             raise ValueError(f"Unknown agent phase: {self.phase}")
-        if self.source not in ("hook", "state_file", "session_log", "process_active", "process"):
+        if self.source not in ("hook", "state_file", "session_log", "orca_session", "process_active", "process"):
             raise ValueError(f"Unknown agent source: {self.source}")
         object.__setattr__(self, "label", sanitize_detail(self.label, max_length=40) or self.agent_id)
         object.__setattr__(self, "detail", sanitize_detail(self.detail, max_length=60))
@@ -438,6 +462,8 @@ class AgentSession:
         object.__setattr__(self, "parent_session_id", parent_sid)
         object.__setattr__(self, "subagent_id", sub_id)
         object.__setattr__(self, "subagent_type", sanitize_detail(self.subagent_type, max_length=28))
+        object.__setattr__(self, "host_app", sanitize_id(self.host_app, max_length=24).lower())
+        object.__setattr__(self, "workspace_label", sanitize_detail(self.workspace_label, max_length=32))
         updated = self.updated_at.astimezone(UTC) if self.updated_at.tzinfo else self.updated_at.replace(tzinfo=UTC)
         object.__setattr__(self, "updated_at", updated)
         if self.started_at is not None:
@@ -518,6 +544,8 @@ class AgentActivitySnapshot:
                 s.parent_session_id,
                 s.subagent_id,
                 s.subagent_type,
+                s.host_app,
+                s.workspace_label,
                 int(s.started_at.timestamp()) if s.started_at is not None else None,
             )
             for s in self.sessions
@@ -535,3 +563,5 @@ class AgentNotificationEvent:
     detail: str = ""
     is_subagent: bool = False
     subagent_type: str = ""
+    host_app: str = ""
+    workspace_label: str = ""

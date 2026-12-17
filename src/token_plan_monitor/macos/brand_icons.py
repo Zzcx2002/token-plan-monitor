@@ -12,6 +12,7 @@ from ..core.brand_icons import (
     agent_brand_icon,
     load_brand_icon_png_bytes,
     model_brand_icon,
+    token_source_brand_icon,
 )
 from . import theme as T
 
@@ -280,7 +281,7 @@ def token_stats_model_brand_icons(options) -> list[str | None]:
 
 def token_stats_source_brand_icons(options) -> list[str | None]:
     """Resolve source brand icon IDs for ``(key, label)`` token-stats popup options."""
-    return [agent_brand_icon(key) for key, _ in options]
+    return [token_source_brand_icon(key) for key, _ in options]
 
 
 def layout_island_brand_icon(

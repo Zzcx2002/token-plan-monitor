@@ -398,7 +398,7 @@ class DetailsWindowController(UiController):
                     (
                         s.session_key, s.agent_id, s.label, s.phase, s.is_subagent,
                         s.parent_session_id, s.subagent_id, s.subagent_type,
-                        s.source, s.started_at,
+                        s.source, getattr(s, "host_app", ""), getattr(s, "workspace_label", ""), s.started_at,
                     )
                     for s in snap.sessions
                 ),

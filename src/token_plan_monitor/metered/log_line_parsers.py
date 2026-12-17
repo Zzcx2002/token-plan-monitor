@@ -19,10 +19,14 @@ from .pricing import ModelPriceRule, estimate_cost
 CLAUDE_LOG_ACCOUNT_ID = "local_claude_log"
 CODEX_LOG_ACCOUNT_ID = "local_codex_log"
 ANTIGRAVITY_LOG_ACCOUNT_ID = "local_antigravity_log"
+MIMOCODE_LOG_ACCOUNT_ID = "local_mimocode_log"
+OPENCODE_LOG_ACCOUNT_ID = "local_opencode_log"
 LOCAL_LOG_ACCOUNT_IDS = frozenset((
     CLAUDE_LOG_ACCOUNT_ID,
     CODEX_LOG_ACCOUNT_ID,
     ANTIGRAVITY_LOG_ACCOUNT_ID,
+    MIMOCODE_LOG_ACCOUNT_ID,
+    OPENCODE_LOG_ACCOUNT_ID,
 ))
 
 
@@ -33,6 +37,7 @@ def parse_claude_line(
     offset_hint: int,
     overrides: tuple[ModelPriceRule, ...],
     fallback_ts: datetime | None = None,
+    host: str | None = None,
 ) -> MeteredLedgerEvent | None:
     """Parse one Claude Code JSONL line into a ``MeteredLedgerEvent``."""
     try:
@@ -97,6 +102,7 @@ def parse_claude_line(
         latency_ms=0,
         source="local_log",
         request_id=request_id,
+        host=host,
     )
 
 
@@ -127,6 +133,7 @@ def parse_codex_line_with_state(
     fallback_model: str = "",
     last_total_tokens: int = -1,
     fallback_ts: datetime | None = None,
+    host: str | None = None,
 ) -> tuple[MeteredLedgerEvent | None, str, int]:
     """Parse one Codex JSONL line while maintaining model & cumulative token state."""
     try:
@@ -226,6 +233,7 @@ def parse_codex_line_with_state(
         latency_ms=0,
         source="local_log",
         request_id=request_id,
+        host=host,
     )
     return ev, updated_model, next_total
 
@@ -236,10 +244,11 @@ def parse_codex_line(
     path: Path,
     offset_hint: int,
     overrides: tuple[ModelPriceRule, ...],
+    host: str | None = None,
 ) -> MeteredLedgerEvent | None:
     """Parse one stateless Codex JSONL line."""
     ev, _, _ = parse_codex_line_with_state(
-        line, path=path, offset_hint=offset_hint, overrides=overrides
+        line, path=path, offset_hint=offset_hint, overrides=overrides, host=host
     )
     return ev
 
@@ -252,6 +261,7 @@ def parse_antigravity_line(
     offset_hint: int,
     overrides: tuple[ModelPriceRule, ...],
     fallback_ts: datetime | None = None,
+    host: str | None = None,
 ) -> MeteredLedgerEvent | None:
     """Parse one Antigravity ``PLANNER_RESPONSE`` JSONL line."""
     try:
@@ -318,6 +328,7 @@ def parse_antigravity_line(
         status_code=200,
         latency_ms=0,
         source="local_log",
+        host=host,
     )
 
 

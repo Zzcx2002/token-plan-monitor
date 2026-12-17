@@ -18,14 +18,17 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from ..core.agent_log_common import (
     MtimeDirCache,
     codex_date_prefixes,
     default_agent_log_roots,
+    default_sqlite_agent_db_paths,
     is_unsafe_path,
 )
 from ..core.atomic_io import atomic_write_json
+from ..core.orca_discovery import OrcaDiscoveredRoots, OrcaDiscoveryCache, OrcaSessionIndex
 from .log_line_parsers import (
     ANTIGRAVITY_LOG_ACCOUNT_ID as ANTIGRAVITY_LOG_ACCOUNT_ID,
 )
@@ -39,6 +42,12 @@ from .log_line_parsers import (
     LOCAL_LOG_ACCOUNT_IDS as LOCAL_LOG_ACCOUNT_IDS,
 )
 from .log_line_parsers import (
+    MIMOCODE_LOG_ACCOUNT_ID as MIMOCODE_LOG_ACCOUNT_ID,
+)
+from .log_line_parsers import (
+    OPENCODE_LOG_ACCOUNT_ID as OPENCODE_LOG_ACCOUNT_ID,
+)
+from .log_line_parsers import (
     parse_antigravity_line,
     parse_claude_line,
     parse_codex_line,
@@ -50,6 +59,7 @@ from .models import (
     MeteredLogReaderConfig,
 )
 from .pricing import ModelPriceRule
+from .sqlite_log_reader import SqliteDbCursor, SqliteSessionTokenReader
 
 _parse_claude_line = parse_claude_line
 _parse_codex_line = parse_codex_line
@@ -86,19 +96,34 @@ class MeteredLogReader:
         pricing_overrides: Callable[[], tuple[ModelPriceRule, ...]] | None = None,
         cursor_path: Path | None = None,
         dir_cache: MtimeDirCache | None = None,
+        orca_discovery: OrcaDiscoveryCache | None = None,
+        mimocode_db_paths: tuple[Path, ...] | None = None,
+        opencode_db_paths: tuple[Path, ...] | None = None,
     ) -> None:
+        use_auto_discovery = (
+            claude_root is None and codex_root is None and antigravity_root is None
+        )
         default_claude, default_codex, default_antigravity = default_agent_log_roots()
         self.claude_root = claude_root or default_claude
         self.codex_root = codex_root or default_codex
         self.antigravity_root = antigravity_root or default_antigravity
         self._pricing_overrides = pricing_overrides or (lambda: ())
         self._cursor_path = cursor_path
+        self._orca_discovery = (
+            orca_discovery
+            if orca_discovery is not None
+            else (OrcaDiscoveryCache() if use_auto_discovery else None)
+        )
+        self._use_default_sqlite = use_auto_discovery
+        self._explicit_mimocode_dbs = mimocode_db_paths
+        self._explicit_opencode_dbs = opencode_db_paths
+        self._sqlite_reader = SqliteSessionTokenReader()
         self._cursors: CursorLRU[_FileCursor] = CursorLRU(MAX_TRACKED_CURSORS)
         self._dir_cache: dict[tuple[str, Path], tuple[int, float, list[Path]]] = {}
         self._cold_agy_stats: dict[Path, tuple[os.stat_result, float]] = {}
         self._mtime_dir_cache = dir_cache if dir_cache is not None else MtimeDirCache()
-        self._last_codex_full_scan: float = -1.0
-        self._codex_root_mtime_ns: int = -1
+        self._last_codex_full_scan: dict[Path, float] = {}
+        self._codex_root_mtime_ns: dict[Path, int] = {}
         self._cursors_dirty: bool = False
         self._load_cursors()
 
@@ -112,9 +137,9 @@ class MeteredLogReader:
             raw = json.loads(self._cursor_path.read_text(encoding="utf-8"))
         except (FileNotFoundError, OSError, UnicodeError, json.JSONDecodeError):
             return
-        if not isinstance(raw, dict):
-            return
-        entries = raw.get("cursors")
+        if isinstance(raw, dict):
+            self._sqlite_reader.load_cursors(raw.get("sqlite_cursors"))
+        entries = raw.get("cursors") if isinstance(raw, dict) else None
         if not isinstance(entries, dict):
             return
         # Persisted payload is newest-mtime first; insert oldest first so LRU
@@ -163,10 +188,13 @@ class MeteredLogReader:
             }
             for p, cur in self._cursors.items()
         }
-        payload = {
+        payload: dict[str, object] = {
             "v": 1,
             "cursors": merge_cursor_entries(self._cursor_path, current, MAX_PERSISTED_CURSORS),
         }
+        sqlite_cur = self._sqlite_reader.dump_cursors()
+        if sqlite_cur:
+            payload["sqlite_cursors"] = sqlite_cur
         try:
             atomic_write_json(
                 self._cursor_path,
@@ -178,6 +206,50 @@ class MeteredLogReader:
         except OSError:
             logger.warning("Could not persist log reader cursors")
 
+    @staticmethod
+    def _dedup_roots(roots: list[Path]) -> list[Path]:
+        out: list[Path] = []
+        seen: set[str] = set()
+        for r in roots:
+            try:
+                key = str(r.resolve()).replace("\\", "/").lower()
+            except OSError:
+                key = str(r).replace("\\", "/").lower()
+            if key not in seen:
+                seen.add(key)
+                out.append(r)
+        return out
+
+    @staticmethod
+    def _resolve_file_host(
+        path: Path,
+        *,
+        kind: str,
+        orca_index: OrcaSessionIndex | None,
+        root_is_orca: bool,
+    ) -> str | None:
+        if root_is_orca:
+            return "orca"
+        if orca_index is None:
+            return None
+        if orca_index.is_orca_managed_path(path):
+            return "orca"
+        if kind == "claude":
+            sid = path.parent.parent.name if path.parent.name == "subagents" else path.stem
+            if orca_index.lookup_by_native_id("claude_code", sid) is not None:
+                return "orca"
+        elif kind == "codex":
+            stem = path.stem
+            if orca_index.lookup_by_native_id("codex", stem) is not None:
+                return "orca"
+            if len(stem) >= 36 and orca_index.lookup_by_native_id("codex", stem[-36:]) is not None:
+                return "orca"
+        elif kind == "antigravity":
+            conv_id = path.parent.parent.parent.name
+            if orca_index.lookup_by_native_id("antigravity", conv_id) is not None:
+                return "orca"
+        return None
+
     def poll(
         self,
         config: MeteredLogReaderConfig,
@@ -187,20 +259,82 @@ class MeteredLogReader:
         if not config.enabled:
             return []
         overrides = self._pricing_overrides()
+        orca_roots: OrcaDiscoveredRoots | None = None
+        orca_index: OrcaSessionIndex | None = None
+        if config.orca_enabled and self._orca_discovery is not None:
+            orca_roots, orca_index = self._orca_discovery.refresh_index()
+
         events: list[MeteredLedgerEvent] = []
         dirty = False
         if config.claude_enabled:
-            evs, d1 = self._scan_root(self.claude_root, kind="claude", overrides=overrides)
-            events.extend(evs)
-            dirty = dirty or d1
+            c_roots = [self.claude_root]
+            if orca_roots is not None:
+                c_roots.extend(orca_roots.claude_project_roots)
+            for idx, r in enumerate(self._dedup_roots(c_roots)):
+                evs, d1 = self._scan_root(
+                    r, kind="claude", overrides=overrides, orca_index=orca_index, root_is_orca=(idx > 0),
+                )
+                events.extend(evs)
+                dirty = dirty or d1
         if config.codex_enabled:
-            evs, d2 = self._scan_root(self.codex_root, kind="codex", overrides=overrides)
-            events.extend(evs)
-            dirty = dirty or d2
+            x_roots = [self.codex_root]
+            if orca_roots is not None:
+                x_roots.extend(orca_roots.codex_session_roots)
+            for idx, r in enumerate(self._dedup_roots(x_roots)):
+                evs, d2 = self._scan_root(
+                    r, kind="codex", overrides=overrides, orca_index=orca_index, root_is_orca=(idx > 0),
+                )
+                events.extend(evs)
+                dirty = dirty or d2
         if config.antigravity_enabled:
-            evs, d3 = self._scan_antigravity_root(self.antigravity_root, overrides=overrides)
-            events.extend(evs)
-            dirty = dirty or d3
+            a_roots = [self.antigravity_root]
+            if orca_roots is not None:
+                a_roots.extend(orca_roots.antigravity_brain_roots)
+            for idx, r in enumerate(self._dedup_roots(a_roots)):
+                evs, d3 = self._scan_antigravity_root(
+                    r, overrides=overrides, orca_index=orca_index, root_is_orca=(idx > 0),
+                )
+                events.extend(evs)
+                dirty = dirty or d3
+
+        if config.mimocode_enabled:
+            m_dbs: list[Path] = list(self._explicit_mimocode_dbs or ())
+            default_m_keys: set[str] = set()
+            if self._explicit_mimocode_dbs is None:
+                if self._use_default_sqlite:
+                    def_m = default_sqlite_agent_db_paths()[0]
+                    m_dbs.append(def_m)
+                    default_m_keys.add(str(def_m).replace("\\", "/").lower())
+                if orca_roots is not None:
+                    m_dbs.extend(orca_roots.mimocode_db_paths)
+            for db_p in self._dedup_roots(m_dbs):
+                db_key = str(db_p).replace("\\", "/").lower()
+                is_orca_db = self._explicit_mimocode_dbs is None and bool(default_m_keys) and db_key not in default_m_keys
+                evs, dm = self._sqlite_reader.poll_db(
+                    db_p, kind="mimo_code", overrides=overrides, orca_index=orca_index, root_is_orca=is_orca_db,
+                )
+                events.extend(evs)
+                dirty = dirty or dm
+
+        if config.opencode_enabled:
+            o_dbs: list[Path] = list(self._explicit_opencode_dbs or ())
+            default_o_keys: set[str] = set()
+            if self._explicit_opencode_dbs is None:
+                if self._use_default_sqlite:
+                    def_o = default_sqlite_agent_db_paths()[1]
+                    o_dbs.append(def_o)
+                    default_o_keys.add(str(def_o).replace("\\", "/").lower())
+                if orca_roots is not None:
+                    o_dbs.extend(orca_roots.opencode_db_paths)
+            for db_p in self._dedup_roots(o_dbs):
+                db_key = str(db_p).replace("\\", "/").lower()
+                is_orca_db = self._explicit_opencode_dbs is None and bool(default_o_keys) and db_key not in default_o_keys
+                evs, do = self._sqlite_reader.poll_db(
+                    db_p, kind="opencode", overrides=overrides, orca_index=orca_index, root_is_orca=is_orca_db,
+                )
+                events.extend(evs)
+                dirty = dirty or do
+
         if dirty:
             self._cursors_dirty = True
             if commit:
@@ -213,13 +347,17 @@ class MeteredLogReader:
             self._save_cursors()
             self._cursors_dirty = False
 
-    def snapshot_cursors(self) -> OrderedDict[Path, _FileCursor]:
+    def snapshot_cursors(self) -> tuple[OrderedDict[Path, _FileCursor], dict[Path, SqliteDbCursor]]:
         """Return a shallow copy of in-memory cursors for rollback on persist failure."""
-        return self._cursors.snapshot()
+        return self._cursors.snapshot(), self._sqlite_reader.snapshot_cursors()
 
-    def restore_cursors(self, snapshot: OrderedDict[Path, _FileCursor]) -> None:
+    def restore_cursors(self, snapshot: Any) -> None:
         """Restore in-memory cursors after a failed downstream event persist."""
-        self._cursors.restore(snapshot)
+        if isinstance(snapshot, tuple) and len(snapshot) == 2:
+            self._cursors.restore(snapshot[0])
+            self._sqlite_reader.restore_cursors(snapshot[1])
+        else:
+            self._cursors.restore(snapshot)
         self._cursors_dirty = False
 
     def _scan_antigravity_root(
@@ -227,6 +365,8 @@ class MeteredLogReader:
         root: Path,
         *,
         overrides: tuple[ModelPriceRule, ...],
+        orca_index: OrcaSessionIndex | None = None,
+        root_is_orca: bool = False,
     ) -> tuple[list[MeteredLedgerEvent], bool]:
         """Scan only ``<conv_id>/.system_generated/logs/transcript.jsonl`` (never transcript_full.jsonl)."""
         try:
@@ -294,14 +434,16 @@ class MeteredLogReader:
                     except OSError:
                         continue
                 live_paths = set(cached_paths)
-                for stale_path in [p for p in self._cold_agy_stats if p not in live_paths]:
+                for stale_path in [p for p in self._cold_agy_stats if p.is_relative_to(root) and p not in live_paths]:
                     self._cold_agy_stats.pop(stale_path, None)
                 self._dir_cache[("antigravity", root)] = (root_st.st_mtime_ns, now_mono, cached_paths)
             stat_pairs.sort(key=lambda pair: pair[1].st_mtime_ns, reverse=True)
             candidates = stat_pairs[:MAX_FILES_PER_ROOT]
         except OSError:
             return [], False
-        return self._scan_candidates(candidates, kind="antigravity", overrides=overrides)
+        return self._scan_candidates(
+            candidates, kind="antigravity", overrides=overrides, orca_index=orca_index, root_is_orca=root_is_orca,
+        )
 
     def _scan_root(
         self,
@@ -309,6 +451,8 @@ class MeteredLogReader:
         *,
         kind: str,
         overrides: tuple[ModelPriceRule, ...],
+        orca_index: OrcaSessionIndex | None = None,
+        root_is_orca: bool = False,
     ) -> tuple[list[MeteredLedgerEvent], bool]:
         try:
             if not root.is_dir() or is_unsafe_path(root):
@@ -317,23 +461,25 @@ class MeteredLogReader:
             now_mono = time.monotonic()
             prefixes: tuple[str, ...] | None = None
             if kind == "codex":
+                last_full = self._last_codex_full_scan.get(root, -1.0)
+                last_mtime = self._codex_root_mtime_ns.get(root, -1)
                 if (
-                    self._last_codex_full_scan >= 0.0
-                    and (
-                        self._codex_root_mtime_ns == root_st.st_mtime_ns
-                        and (now_mono - self._last_codex_full_scan) < _FULL_CODEX_SCAN_SECONDS
-                    )
+                    last_full >= 0.0
+                    and last_mtime == root_st.st_mtime_ns
+                    and (now_mono - last_full) < _FULL_CODEX_SCAN_SECONDS
                 ):
                     prefixes = codex_date_prefixes(datetime.now(UTC))
                 else:
-                    self._last_codex_full_scan = now_mono
-                    self._codex_root_mtime_ns = root_st.st_mtime_ns
+                    self._last_codex_full_scan[root] = now_mono
+                    self._codex_root_mtime_ns[root] = root_st.st_mtime_ns
             stat_pairs = self._mtime_dir_cache.walk_jsonl(root, allowed_date_prefixes=prefixes)
             stat_pairs.sort(key=lambda pair: pair[1].st_mtime_ns, reverse=True)
             candidates = stat_pairs[:MAX_FILES_PER_ROOT]
         except OSError:
             return [], False
-        return self._scan_candidates(candidates, kind=kind, overrides=overrides)
+        return self._scan_candidates(
+            candidates, kind=kind, overrides=overrides, orca_index=orca_index, root_is_orca=root_is_orca,
+        )
 
     def _scan_candidates(
         self,
@@ -341,6 +487,8 @@ class MeteredLogReader:
         *,
         kind: str,
         overrides: tuple[ModelPriceRule, ...],
+        orca_index: OrcaSessionIndex | None = None,
+        root_is_orca: bool = False,
     ) -> tuple[list[MeteredLedgerEvent], bool]:
 
         events: list[MeteredLedgerEvent] = []
@@ -366,6 +514,11 @@ class MeteredLogReader:
                 last_total = cursor.last_total_tokens
             try:
                 with path.open("rb") as handle:
+                    file_ino = st.st_ino or os.fstat(handle.fileno()).st_ino
+                    if cursor is not None and cursor.inode and file_ino and cursor.inode != file_ino:
+                        start_offset = 0
+                        last_model = ""
+                        last_total = -1
                     handle.seek(start_offset)
                     chunk = handle.read(MAX_READ_BYTES_PER_FILE)
                     new_offset = handle.tell()
@@ -379,7 +532,7 @@ class MeteredLogReader:
                                     offset=start_offset,
                                     last_model=last_model,
                                     last_total_tokens=last_total,
-                                    inode=st.st_ino,
+                                    inode=file_ino,
                                 ),
                             )
                             dirty = True
@@ -408,7 +561,7 @@ class MeteredLogReader:
                                 offset=skipped_to,
                                 last_model=last_model,
                                 last_total_tokens=last_total,
-                                inode=st.st_ino,
+                                inode=file_ino,
                             ),
                         )
                         dirty = True
@@ -420,6 +573,9 @@ class MeteredLogReader:
             consumed_offset = start_offset + len(complete)
 
             fallback_ts = datetime.fromtimestamp(st.st_mtime, tz=UTC)
+            file_host = self._resolve_file_host(
+                path, kind=kind, orca_index=orca_index, root_is_orca=root_is_orca,
+            )
             line_offset = start_offset
             for raw_bytes in complete[:-1].split(b"\n"):
                 line_len = len(raw_bytes) + 1
@@ -432,6 +588,7 @@ class MeteredLogReader:
                             offset_hint=line_offset,
                             overrides=overrides,
                             fallback_ts=fallback_ts,
+                            host=file_host,
                         )
                     elif kind == "antigravity":
                         conv_id = path.parent.parent.parent.name
@@ -442,6 +599,7 @@ class MeteredLogReader:
                             offset_hint=line_offset,
                             overrides=overrides,
                             fallback_ts=fallback_ts,
+                            host=file_host,
                         )
                     else:
                         ev, last_model, last_total = _parse_codex_line_with_state(
@@ -452,6 +610,7 @@ class MeteredLogReader:
                             fallback_model=last_model,
                             last_total_tokens=last_total,
                             fallback_ts=fallback_ts,
+                            host=file_host,
                         )
                     if ev is not None:
                         events.append(ev)
@@ -463,7 +622,7 @@ class MeteredLogReader:
                     offset=min(consumed_offset, new_offset),
                     last_model=last_model,
                     last_total_tokens=last_total,
-                    inode=st.st_ino,
+                    inode=file_ino,
                 ),
             )
             dirty = True

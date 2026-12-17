@@ -106,6 +106,7 @@ class MeteredLedgerEvent:
     # Upstream request identifier used to associate proxy- and log-observed calls.
     # Optional so cached ledger lines written before this field keep loading.
     request_id: str | None = None
+    host: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.event_id, str) or not self.event_id.strip():
@@ -124,31 +125,36 @@ class MeteredLedgerEvent:
         else:
             request_id = None
         object.__setattr__(self, "request_id", request_id)
+        host = self.host
+        if isinstance(host, str):
+            host = host.strip().lower()[:32] or None
+        else:
+            host = None
+        object.__setattr__(self, "host", host)
 
     def to_line(self) -> str:
         import json
 
-        return json.dumps(
-            {
-                "v": METERED_LEDGER_VERSION,
-                "id": self.event_id,
-                "t": datetime_to_iso(self.timestamp),
-                "account_id": self.account_id,
-                "provider": self.provider,
-                "model": self.model,
-                "usage": self.usage.to_dict(),
-                "estimated_cost": decimal_to_str(self.estimated_cost),
-                "cache_saved_cost": decimal_to_str(self.cache_saved_cost),
-                "currency": self.currency,
-                "pricing_rule_id": self.pricing_rule_id,
-                "status_code": self.status_code,
-                "latency_ms": self.latency_ms,
-                "source": self.source,
-                "rid": self.request_id,
-            },
-            ensure_ascii=False,
-            separators=(",", ":"),
-        )
+        payload: dict[str, Any] = {
+            "v": METERED_LEDGER_VERSION,
+            "id": self.event_id,
+            "t": datetime_to_iso(self.timestamp),
+            "account_id": self.account_id,
+            "provider": self.provider,
+            "model": self.model,
+            "usage": self.usage.to_dict(),
+            "estimated_cost": decimal_to_str(self.estimated_cost),
+            "cache_saved_cost": decimal_to_str(self.cache_saved_cost),
+            "currency": self.currency,
+            "pricing_rule_id": self.pricing_rule_id,
+            "status_code": self.status_code,
+            "latency_ms": self.latency_ms,
+            "source": self.source,
+            "rid": self.request_id,
+        }
+        if self.host is not None:
+            payload["host"] = self.host
+        return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
 
     @classmethod
     def from_line(cls, line: str) -> MeteredLedgerEvent | None:
@@ -176,6 +182,7 @@ class MeteredLedgerEvent:
                 latency_ms=max(0, int(raw.get("latency_ms", 0))),
                 source=str(raw.get("source") or "local_proxy"),
                 request_id=raw.get("rid"),
+                host=raw.get("host"),
             )
         except (KeyError, TypeError, ValueError):
             return None

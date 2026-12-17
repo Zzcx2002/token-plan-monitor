@@ -125,6 +125,8 @@ def evaluate_agent_notifications(
                 detail=session.detail,
                 is_subagent=session.is_subagent,
                 subagent_type=session.subagent_type,
+                host_app=session.host_app,
+                workspace_label=session.workspace_label,
             )
         )
         next_cooldowns[key] = now_utc

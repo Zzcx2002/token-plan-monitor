@@ -17,6 +17,8 @@ from .log_reader import (
     CLAUDE_LOG_ACCOUNT_ID,
     CODEX_LOG_ACCOUNT_ID,
     LOCAL_LOG_ACCOUNT_IDS,
+    MIMOCODE_LOG_ACCOUNT_ID,
+    OPENCODE_LOG_ACCOUNT_ID,
 )
 from .models import (
     METERED_PROVIDER_OPENAI_COMPAT,
@@ -320,6 +322,8 @@ def compute_rebuilt_state(
             (CLAUDE_LOG_ACCOUNT_ID, "Claude Code 本地日志"),
             (CODEX_LOG_ACCOUNT_ID, "Codex 本地日志"),
             (ANTIGRAVITY_LOG_ACCOUNT_ID, "Antigravity 本地日志"),
+            (MIMOCODE_LOG_ACCOUNT_ID, "MiMo Code 本地日志"),
+            (OPENCODE_LOG_ACCOUNT_ID, "OpenCode 本地日志"),
         ):
             if log_id in configured_ids:
                 continue

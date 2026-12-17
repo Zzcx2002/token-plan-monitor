@@ -761,7 +761,8 @@ class AgentIslandController(UiController, AgentIslandRowsMixin):
             (s.session_key, s.agent_id, s.label, s.phase, s.detail,
              getattr(s, "is_subagent", False), getattr(s, "subagent_type", ""),
              getattr(s, "parent_session_id", None), getattr(s, "subagent_id", None),
-             getattr(s, "source", ""), getattr(s, "started_at", None))
+             getattr(s, "source", ""), getattr(s, "host_app", ""), getattr(s, "workspace_label", ""),
+             getattr(s, "started_at", None))
             for s in sessions
         )
         prefs = self._ui.agent_preferences

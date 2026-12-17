@@ -278,6 +278,7 @@ def _run_windows_self_check() -> int:
         if sys.platform != "win32":
             raise RuntimeError("self-check is Windows-only")
 
+        import sqlite3
         import tkinter  # noqa: F401
 
         import certifi
@@ -289,12 +290,14 @@ def _run_windows_self_check() -> int:
 
         import token_plan_monitor.agent.monitor  # noqa: F401
         import token_plan_monitor.core.codex_cli  # noqa: F401
+        import token_plan_monitor.core.orca_discovery  # noqa: F401
         import token_plan_monitor.core.plan_monitor_helper  # noqa: F401
         import token_plan_monitor.core.plan_presentation  # noqa: F401
         import token_plan_monitor.core.plan_profiles  # noqa: F401
         import token_plan_monitor.metered.card_presentation  # noqa: F401
         import token_plan_monitor.metered.monitor  # noqa: F401
         import token_plan_monitor.metered.proxy  # noqa: F401
+        import token_plan_monitor.metered.sqlite_log_reader  # noqa: F401
         import token_plan_monitor.metered.token_stats  # noqa: F401
         import token_plan_monitor.providers.codex  # noqa: F401
         import token_plan_monitor.providers.mimo  # noqa: F401
@@ -304,8 +307,10 @@ def _run_windows_self_check() -> int:
         import token_plan_monitor.ui_tk.quota_card_metered  # noqa: F401
         import token_plan_monitor.ui_tk.quota_card_plans  # noqa: F401
         import token_plan_monitor.ui_tk.token_stats_view  # noqa: F401
+        if sqlite3.connect(":memory:").execute("SELECT 1").fetchone() != (1,):
+            raise AssertionError("sqlite3 in-memory probe failed")
         check("imports: pystray._win32, keyring Windows backend, tkinter, "
-              "Pillow, requests, certifi, multi-plan/metered/agent modules")
+              "Pillow, requests, certifi, sqlite3, multi-plan/metered/agent/orca modules")
         active_backend = keyring.get_keyring()
         if not isinstance(active_backend, windows_keyring.WinVaultKeyring):
             raise AssertionError(
@@ -323,14 +328,15 @@ def _run_windows_self_check() -> int:
         icon = resource_path("assets", "app.ico")
         if not icon.is_file():
             raise AssertionError(f"missing bundled icon: {icon}")
-        brand_probe = resource_path("assets", "brand_icons", "claude_code.png")
-        if not brand_probe.is_file():
-            raise AssertionError(f"missing bundled brand icon: {brand_probe}")
+        for icon_file in ("claude_code.png", "orca.png", "orca_dark.png"):
+            brand_probe = resource_path("assets", "brand_icons", icon_file)
+            if not brand_probe.is_file():
+                raise AssertionError(f"missing bundled brand icon: {brand_probe}")
         if not Path(certifi.where()).is_file():
             raise AssertionError(f"missing CA bundle: {certifi.where()}")
         if windows_keyring.WinVaultKeyring.priority <= 0:
             raise AssertionError("Windows Credential Manager backend is not viable")
-        check("bundled icon, CA bundle and keyring backend are present")
+        check("bundled icon, brand icons, CA bundle and keyring backend are present")
 
         configure_logging()
         if not (logs_dir / "app.log").is_file():

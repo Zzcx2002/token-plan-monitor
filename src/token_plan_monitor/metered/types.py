@@ -495,11 +495,18 @@ class MeteredLogReaderConfig:
     claude_enabled: bool = True
     codex_enabled: bool = True
     antigravity_enabled: bool = True
+    mimocode_enabled: bool = True
+    opencode_enabled: bool = True
+    orca_enabled: bool = True
 
     def __post_init__(self) -> None:
         if any(
             type(v) is not bool
-            for v in (self.enabled, self.claude_enabled, self.codex_enabled, self.antigravity_enabled)
+            for v in (
+                self.enabled, self.claude_enabled, self.codex_enabled,
+                self.antigravity_enabled, self.mimocode_enabled, self.opencode_enabled,
+                self.orca_enabled,
+            )
         ):
             raise ConfigurationError("日志读取配置必须是布尔值")
 
@@ -509,6 +516,9 @@ class MeteredLogReaderConfig:
             "claude_enabled": self.claude_enabled,
             "codex_enabled": self.codex_enabled,
             "antigravity_enabled": self.antigravity_enabled,
+            "mimocode_enabled": self.mimocode_enabled,
+            "opencode_enabled": self.opencode_enabled,
+            "orca_enabled": self.orca_enabled,
         }
 
     @classmethod
@@ -520,6 +530,9 @@ class MeteredLogReaderConfig:
             claude_enabled=_bool_field(value, "claude_enabled", True),
             codex_enabled=_bool_field(value, "codex_enabled", True),
             antigravity_enabled=_bool_field(value, "antigravity_enabled", True),
+            mimocode_enabled=_bool_field(value, "mimocode_enabled", True),
+            opencode_enabled=_bool_field(value, "opencode_enabled", True),
+            orca_enabled=_bool_field(value, "orca_enabled", True),
         )
 
 

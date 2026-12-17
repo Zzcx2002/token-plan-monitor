@@ -25,6 +25,7 @@ from token_plan_monitor.core.brand_icons import (
     metered_account_brand_icon,
     model_brand_icon,
     provider_brand_icon,
+    token_source_brand_icon,
 )
 from token_plan_monitor.core.models import MonitorViewState, QuotaWindow, UsageSnapshot
 from token_plan_monitor.core.plan_presentation import multi_plan_menu_entries, multi_plan_menu_lines
@@ -103,7 +104,7 @@ def test_model_brand_icon_resolution() -> None:
 
 def test_bundled_brand_png_assets_are_valid_rgba() -> None:
     expected_files = len(BRAND_ICON_IDS) + len(ADAPTIVE_BRAND_ICONS)
-    assert expected_files == 23
+    assert expected_files == 25
 
     for icon_id in sorted(BRAND_ICON_IDS):
         path = brand_icon_path(icon_id, dark=False)
@@ -206,6 +207,11 @@ def test_metered_account_brand_icon_and_menu_entries() -> None:
     assert metered_account_brand_icon(METERED_PROVIDER_OPENAI_COMPAT, "local_claude_log") == "claude_code"
     assert metered_account_brand_icon(METERED_PROVIDER_OPENAI_COMPAT, "local_codex_log") == "codex"
     assert metered_account_brand_icon(METERED_PROVIDER_OPENAI_COMPAT, "local_antigravity_log") == "antigravity"
+    assert metered_account_brand_icon(METERED_PROVIDER_OPENAI_COMPAT, "local_mimocode_log") == "xiaomi_mimo"
+    assert metered_account_brand_icon(METERED_PROVIDER_OPENAI_COMPAT, "local_opencode_log") == "opencode"
+    assert agent_brand_icon("mimo_code") == "xiaomi_mimo"
+    assert token_source_brand_icon("orca") == "orca"
+    assert token_source_brand_icon("mimo_code") == "xiaomi_mimo"
     assert metered_account_brand_icon(METERED_PROVIDER_OPENAI_COMPAT, "custom-openai-1") is None
     assert metered_account_brand_icon("deepseek", "ds-main") == "deepseek"
     assert metered_account_brand_icon("volcengine_metered", "volc-1") == "volcengine"

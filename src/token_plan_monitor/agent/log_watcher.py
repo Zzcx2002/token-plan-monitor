@@ -17,6 +17,7 @@ from typing import Any, cast
 
 from ..core.agent_log_common import MtimeDirCache, default_agent_log_roots
 from ..core.agent_log_common import is_unsafe_path as _is_unsafe_path
+from ..core.orca_discovery import OrcaDiscoveryCache, OrcaSessionIndex
 from .log_parsers import (
     _LogTailState,
     _SessionLineage,
@@ -27,20 +28,14 @@ from .log_parsers import (
     parse_antigravity_tail,
     parse_codex_head_meta,
 )
-from .log_parsers import (
-    classify_antigravity_tail as _classify_antigravity_tail,
-)
-from .log_parsers import (
-    classify_claude_tail as _classify_claude_tail,
-)
-from .log_parsers import (
-    classify_codex_tail as _classify_codex_tail,
-)
-from .log_scanner import (
+from .log_parsers import classify_antigravity_tail as _classify_antigravity_tail
+from .log_parsers import classify_claude_tail as _classify_claude_tail
+from .log_parsers import classify_codex_tail as _classify_codex_tail
+from .log_scanner import (  # noqa: F401
     AntigravityDirCache,
     _aligned_tail_offset,
     _decode_jsonl_bytes,
-    _read_head_dicts,  # noqa: F401
+    _read_head_dicts,
     _read_raw_tail_bytes,
     _read_tail_dicts,
     _tail_newline_offset,
@@ -50,14 +45,13 @@ from .log_scanner import (
     read_head_dicts_checked,
     read_tail_incremental_bytes,
 )
-from .models import (
-    AgentPreferences,
-    AgentSession,
-    agent_display_label,
-    sanitize_detail,
-    sanitize_id,
-)
+from .models import AgentPreferences, AgentSession, agent_display_label, sanitize_detail, sanitize_id
 from .notifications import id_matches
+from .orca_watcher import OrcaActivityWatcher, create_orca_watcher
+
+
+def _same_inode(st: os.stat_result, c_dev: int, c_ino: int) -> bool:
+    return (st.st_dev, st.st_ino) == (c_dev, c_ino) or (st.st_dev == 0 and st.st_ino == 0) or (c_dev == 0 and c_ino == 0)
 
 
 class AgentLogWatcher:
@@ -86,20 +80,25 @@ class AgentLogWatcher:
         codex_root: Path | None = None,
         antigravity_root: Path | None = None,
         dir_cache: MtimeDirCache | None = None,
+        orca_discovery: OrcaDiscoveryCache | None = None,
+        mimocode_db_paths: tuple[Path, ...] | None = None,
+        opencode_db_paths: tuple[Path, ...] | None = None,
     ) -> None:
         default_claude, default_codex, default_antigravity = default_agent_log_roots()
         self.claude_root = claude_root if claude_root is not None else default_claude
         self.codex_root = codex_root if codex_root is not None else default_codex
-        self.antigravity_root = (
-            antigravity_root
-            if antigravity_root is not None
-            else default_antigravity
+        self.antigravity_root = antigravity_root if antigravity_root is not None else default_antigravity
+        self._orca_watcher: OrcaActivityWatcher = create_orca_watcher(
+            all_default_roots=(claude_root is None and codex_root is None and antigravity_root is None),
+            orca_discovery=orca_discovery,
+            mimocode_db_paths=mimocode_db_paths,
+            opencode_db_paths=opencode_db_paths,
         )
         self._dir_cache = dir_cache
         self._cache: dict[Path, tuple[int, int, int, int, _LogTailState | None]] = {}
         self._head_cache: dict[Path, tuple[int, int, int, int, _SessionLineage]] = {}
         self._meta_cache: dict[Path, tuple[int, int, str]] = {}
-        self._agy_dir_cache = AntigravityDirCache()
+        self._agy_dir_caches: dict[Path, AntigravityDirCache] = {}
         self._agy_invoke_cache: dict[
             Path,
             tuple[int, int, int, int, _LogTailState | None, tuple[tuple[int, str], ...], dict[str, str], dict[str, int]],
@@ -166,7 +165,7 @@ class AgentLogWatcher:
         cached = self._head_cache.get(path)
         if cached is not None:
             c_dev, c_ino, c_mtime_ns, c_size, c_lineage = cached
-            if (st.st_dev, st.st_ino) == (c_dev, c_ino):
+            if _same_inode(st, c_dev, c_ino):
                 if st.st_size == c_size and st.st_mtime_ns == c_mtime_ns:
                     return c_lineage
                 has_meta = (
@@ -176,7 +175,7 @@ class AgentLogWatcher:
                 )
                 if st.st_size > c_size and not (st.st_ino == 0 and c_ino == 0 and st.st_mtime_ns < c_mtime_ns):
                     if has_meta or c_size >= 262144:
-                        self._head_cache[path] = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, c_lineage)
+                        self._head_cache[path] = (st.st_dev or c_dev, st.st_ino or c_ino, st.st_mtime_ns, st.st_size, c_lineage)
                         return c_lineage
         records, _bytes_read, had_error = read_head_dicts_checked(path, head_bytes)
         lineage = parser(records)
@@ -203,10 +202,11 @@ class AgentLogWatcher:
         self, path: Path, st: os.stat_result
     ) -> tuple[_LogTailState | None, tuple[tuple[int, str], ...], dict[str, str], dict[str, int]]:
         cached = self._agy_invoke_cache.get(path)
-        same_inode = cached is not None and (st.st_dev, st.st_ino) == (cached[0], cached[1])
+        same_inode = cached is not None and _same_inode(st, cached[0], cached[1])
         if same_inode:
             assert cached is not None
             _c_dev, _c_ino, c_mtime_ns, c_offset, c_state, c_inv, c_links, c_mentioned = cached
+            keep_dev, keep_ino = (st.st_dev or _c_dev), (st.st_ino or _c_ino)
             if c_mtime_ns == st.st_mtime_ns and c_offset == st.st_size:
                 return c_state, c_inv, c_links, c_mentioned
             if st.st_size > c_offset and st.st_mtime_ns >= c_mtime_ns and (st.st_size - c_offset) < self.TAIL_READ_BYTES:
@@ -220,12 +220,12 @@ class AgentLogWatcher:
                     merged_links = merge_recent_dict(c_links, new_links, 256)
                     merged_mentioned = merge_recent_dict(c_mentioned, new_mentioned, 256)
                     self._agy_invoke_cache[path] = (
-                        st.st_dev, st.st_ino, st.st_mtime_ns, new_offset,
+                        keep_dev, keep_ino, st.st_mtime_ns, new_offset,
                         final_state, merged_inv, merged_links, merged_mentioned,
                     )
                     return final_state, merged_inv, merged_links, merged_mentioned
                 self._agy_invoke_cache[path] = (
-                    st.st_dev, st.st_ino, st.st_mtime_ns, c_offset, c_state, c_inv, c_links, c_mentioned
+                    keep_dev, keep_ino, st.st_mtime_ns, c_offset, c_state, c_inv, c_links, c_mentioned
                 )
                 return c_state, c_inv, c_links, c_mentioned
         raw_tail, actual_size = _read_raw_tail_bytes(path, self.TAIL_READ_BYTES)
@@ -256,10 +256,11 @@ class AgentLogWatcher:
         classifier: Callable[[list[dict[str, Any]]], _LogTailState | None],
     ) -> _LogTailState | None:
         cached = self._cache.get(path)
-        same_inode = cached is not None and (st.st_dev, st.st_ino) == (cached[0], cached[1])
+        same_inode = cached is not None and _same_inode(st, cached[0], cached[1])
         if same_inode:
             assert cached is not None
             _c_dev, _c_ino, c_mtime_ns, c_offset, c_state = cached
+            keep_dev, keep_ino = (st.st_dev or _c_dev), (st.st_ino or _c_ino)
             if c_mtime_ns == st.st_mtime_ns and c_offset == st.st_size:
                 return c_state
             if st.st_size > c_offset and st.st_mtime_ns >= c_mtime_ns and (st.st_size - c_offset) < self.TAIL_READ_BYTES:
@@ -268,9 +269,9 @@ class AgentLogWatcher:
                     records = _decode_jsonl_bytes(chunk, skip_first_partial=False)
                     new_state = classifier(records) if records else None
                     final_state = merge_incremental_tail_state(c_state, new_state)
-                    self._cache[path] = (st.st_dev, st.st_ino, st.st_mtime_ns, new_offset, final_state)
+                    self._cache[path] = (keep_dev, keep_ino, st.st_mtime_ns, new_offset, final_state)
                     return final_state
-                self._cache[path] = (st.st_dev, st.st_ino, st.st_mtime_ns, c_offset, c_state)
+                self._cache[path] = (keep_dev, keep_ino, st.st_mtime_ns, c_offset, c_state)
                 return c_state
         records = _read_tail_dicts(path, self.TAIL_READ_BYTES, fallback_header=False)
         state = classifier(records)
@@ -295,8 +296,18 @@ class AgentLogWatcher:
             dir_cache=self._dir_cache,
         )
 
-    def _iter_recent_antigravity(self, now_utc: datetime) -> list[tuple[str, Path, os.stat_result, float]]:
-        return self._agy_dir_cache.iter_recent(self.antigravity_root, now_utc, self.MAX_LOOKBACK_SECONDS)
+    def _iter_recent_antigravity(
+        self,
+        now_utc: datetime,
+        agy_roots: tuple[Path, ...] | None = None,
+    ) -> list[tuple[str, Path, os.stat_result, float, bool]]:
+        roots = agy_roots or (self.antigravity_root,)
+        entries: list[tuple[str, Path, os.stat_result, float, bool]] = []
+        for idx, root in enumerate(roots):
+            cache = self._agy_dir_caches.setdefault(root, AntigravityDirCache())
+            for conv_id, path, st, age in cache.iter_recent(root, now_utc, self.MAX_LOOKBACK_SECONDS):
+                entries.append((conv_id, path, st, age, idx > 0))
+        return entries
 
     def _emit_from_state(
         self,
@@ -406,26 +417,28 @@ class AgentLogWatcher:
         return False
 
     @staticmethod
-    def _emit_waiting_parent(
-        *,
-        agent_id: str,
-        session_id: str,
-        st: os.stat_result,
-    ) -> AgentSession:
+    def _emit_waiting_parent(*, agent_id: str, session_id: str, st: os.stat_result) -> AgentSession:
         clean_sid = sanitize_id(session_id, max_length=64) or session_id
         mtime_utc = datetime.fromtimestamp(st.st_mtime_ns / 1_000_000_000.0, tz=UTC)
         return AgentSession(
-            agent_id=agent_id,
-            label=agent_display_label(agent_id),
-            phase="idle",
-            source="session_log",
-            session_key=f"log:{agent_id}:{clean_sid}",
-            detail="等待中",
-            started_at=None,
-            updated_at=mtime_utc,
-            pid=None,
-            is_subagent=False,
+            agent_id=agent_id, label=agent_display_label(agent_id), phase="idle",
+            source="session_log", session_key=f"log:{agent_id}:{clean_sid}",
+            detail="等待中", started_at=None, updated_at=mtime_utc, pid=None, is_subagent=False,
         )
+
+    def _append_waiting_parents(
+        self,
+        sessions: list[AgentSession],
+        expired_parents: list[tuple[str, os.stat_result, Path, bool]],
+        agent_id: str,
+        orca_index: OrcaSessionIndex | None,
+    ) -> None:
+        for sid, st, p_path, force_orca in expired_parents:
+            if self._has_active_subagent_for(sessions, agent_id, sid):
+                parent = self._emit_waiting_parent(agent_id=agent_id, session_id=sid, st=st)
+                sessions.append(
+                    self._orca_watcher.enrich_session(parent, orca_index, force_orca=force_orca, source_path=p_path)
+                )
 
     def _poll_claude(
         self,
@@ -433,34 +446,31 @@ class AgentLogWatcher:
         active_keys: set[str],
         seen_paths: set[Path],
         seen_meta_paths: set[Path],
+        claude_roots: tuple[Path, ...] | None = None,
+        orca_index: OrcaSessionIndex | None = None,
     ) -> list[AgentSession]:
         sessions: list[AgentSession] = []
-        expired_parents: list[tuple[str, os.stat_result]] = []
-        for path, st, age in self._iter_recent_jsonl(self.claude_root, now_utc):
-            seen_paths.add(path)
-            state = self._read_cached(path, st, _classify_claude_tail)
-            lineage = self._resolve_claude_lineage(path, state)
-            if lineage.is_subagent:
-                seen_meta_paths.add(path.with_name(f"{path.stem}.meta.json"))
-            sess = self._emit_from_state(
-                agent_id="claude_code",
-                session_id=path.stem,
-                state=state,
-                st=st,
-                age=age,
-                running_ttl=self.CLAUDE_RUNNING_TTL,
-                tool_ttl=self.CLAUDE_TOOL_TTL,
-                completed_ttl=self.CLAUDE_COMPLETED_TTL,
-                active_keys=active_keys,
-                lineage=lineage,
-            )
-            if sess is not None:
-                sessions.append(sess)
-            elif not lineage.is_subagent and state is not None:
-                expired_parents.append((path.stem, st))
-        for sid, st in expired_parents:
-            if self._has_active_subagent_for(sessions, "claude_code", sid):
-                sessions.append(self._emit_waiting_parent(agent_id="claude_code", session_id=sid, st=st))
+        expired_parents: list[tuple[str, os.stat_result, Path, bool]] = []
+        for idx, root in enumerate(claude_roots or (self.claude_root,)):
+            root_orca = idx > 0
+            for path, st, age in self._iter_recent_jsonl(root, now_utc):
+                seen_paths.add(path)
+                state = self._read_cached(path, st, _classify_claude_tail)
+                lineage = self._resolve_claude_lineage(path, state)
+                if lineage.is_subagent:
+                    seen_meta_paths.add(path.with_name(f"{path.stem}.meta.json"))
+                sess = self._emit_from_state(
+                    agent_id="claude_code", session_id=path.stem, state=state, st=st, age=age,
+                    running_ttl=self.CLAUDE_RUNNING_TTL, tool_ttl=self.CLAUDE_TOOL_TTL,
+                    completed_ttl=self.CLAUDE_COMPLETED_TTL, active_keys=active_keys, lineage=lineage,
+                )
+                if sess is not None:
+                    sessions.append(
+                        self._orca_watcher.enrich_session(sess, orca_index, force_orca=root_orca, source_path=path)
+                    )
+                elif not lineage.is_subagent and state is not None:
+                    expired_parents.append((path.stem, st, path, root_orca))
+        self._append_waiting_parents(sessions, expired_parents, "claude_code", orca_index)
         return sessions
 
     def _poll_codex(
@@ -468,37 +478,32 @@ class AgentLogWatcher:
         now_utc: datetime,
         active_keys: set[str],
         seen_paths: set[Path],
+        codex_roots: tuple[Path, ...] | None = None,
+        orca_index: OrcaSessionIndex | None = None,
     ) -> list[AgentSession]:
         sessions: list[AgentSession] = []
-        expired_parents: list[tuple[str, os.stat_result]] = []
+        expired_parents: list[tuple[str, os.stat_result, Path, bool]] = []
         prefixes = codex_date_prefixes(now_utc)
-        for path, st, age in self._iter_recent_jsonl(
-            self.codex_root, now_utc, allowed_date_prefixes=prefixes
-        ):
-            seen_paths.add(path)
-            state = self._read_cached(path, st, _classify_codex_tail)
-            lineage = self._read_codex_head_meta(path, st)
-            sid = lineage.canonical_session_id or path.stem
-            sess = self._emit_from_state(
-                agent_id="codex",
-                session_id=sid,
-                state=state,
-                st=st,
-                age=age,
-                running_ttl=self.CODEX_RUNNING_TTL,
-                tool_ttl=self.CODEX_TOOL_TTL,
-                completed_ttl=self.CODEX_COMPLETED_TTL,
-                message_ttl=self.CODEX_MESSAGE_TTL,
-                active_keys=active_keys,
-                lineage=lineage,
-            )
-            if sess is not None:
-                sessions.append(sess)
-            elif not lineage.is_subagent and state is not None:
-                expired_parents.append((sid, st))
-        for sid, st in expired_parents:
-            if self._has_active_subagent_for(sessions, "codex", sid):
-                sessions.append(self._emit_waiting_parent(agent_id="codex", session_id=sid, st=st))
+        for idx, root in enumerate(codex_roots or (self.codex_root,)):
+            root_orca = idx > 0
+            for path, st, age in self._iter_recent_jsonl(root, now_utc, allowed_date_prefixes=prefixes):
+                seen_paths.add(path)
+                state = self._read_cached(path, st, _classify_codex_tail)
+                lineage = self._read_codex_head_meta(path, st)
+                sid = lineage.canonical_session_id or path.stem
+                sess = self._emit_from_state(
+                    agent_id="codex", session_id=sid, state=state, st=st, age=age,
+                    running_ttl=self.CODEX_RUNNING_TTL, tool_ttl=self.CODEX_TOOL_TTL,
+                    completed_ttl=self.CODEX_COMPLETED_TTL, message_ttl=self.CODEX_MESSAGE_TTL,
+                    active_keys=active_keys, lineage=lineage,
+                )
+                if sess is not None:
+                    sessions.append(
+                        self._orca_watcher.enrich_session(sess, orca_index, force_orca=root_orca, source_path=path)
+                    )
+                elif not lineage.is_subagent and state is not None:
+                    expired_parents.append((sid, st, path, root_orca))
+        self._append_waiting_parents(sessions, expired_parents, "codex", orca_index)
         return sessions
 
     def _poll_antigravity(
@@ -508,16 +513,18 @@ class AgentLogWatcher:
         seen_paths: set[Path],
         active_conv_ids: set[str],
         seen_agy_convs: set[str],
+        agy_roots: tuple[Path, ...] | None = None,
+        orca_index: OrcaSessionIndex | None = None,
     ) -> list[AgentSession]:
-        agy_entries = self._iter_recent_antigravity(now_utc)
+        agy_entries = self._iter_recent_antigravity(now_utc, agy_roots)
         agy_items: list[tuple[Any, ...]] = []
-        for conv_id, path, st, age in agy_entries:
+        for conv_id, path, st, age, root_orca in agy_entries:
             seen_paths.add(path)
             seen_agy_convs.add(conv_id)
             state, invocations, explicit_links, mentioned_convs = self._read_antigravity_tail_cached(path, st)
             lineage = self._read_antigravity_head_meta(path, st, conv_id)
             agy_items.append(
-                (conv_id, path, st, age, state, lineage, invocations, explicit_links, mentioned_convs)
+                (conv_id, path, st, age, state, lineage, invocations, explicit_links, mentioned_convs, root_orca)
             )
 
         # Cross-link active sibling Antigravity transcripts (explicit paired links first, then tail heuristic).
@@ -525,7 +532,7 @@ class AgentLogWatcher:
         invocations_by_conv: dict[str, tuple[tuple[int, str], ...]] = {}
         lineage_by_conv = {item[0]: item[5] for item in agy_items}
         all_conv_ids = [item[0] for item in agy_items]
-        for p_conv, _p_path, _p_st, _age, _state, p_lineage, invocations, explicit_links, _mentions in agy_items:
+        for p_conv, _p_path, _p_st, _age, _state, p_lineage, invocations, explicit_links, _mentions, _ro in agy_items:
             if p_lineage.is_subagent:
                 continue
             if invocations:
@@ -541,7 +548,7 @@ class AgentLogWatcher:
                 self._agy_link_seen_at[sub_conv] = now_utc
 
         if len(all_conv_ids) > 1:
-            for p_conv, _p_path, _p_st, _age, _state, p_lineage, invocations, _explicit, mentioned_convs in agy_items:
+            for p_conv, _p_path, _p_st, _age, _state, p_lineage, invocations, _explicit, mentioned_convs, _ro in agy_items:
                 if p_lineage.is_subagent or not invocations or not mentioned_convs:
                     continue
                 for cand_conv in all_conv_ids:
@@ -571,8 +578,8 @@ class AgentLogWatcher:
                     self._agy_link_seen_at[cand_conv] = now_utc
 
         sessions: list[AgentSession] = []
-        expired_parents: list[tuple[str, os.stat_result]] = []
-        for conv_id, _path, st, age, state, lineage, _inv, _exp, _mentions in agy_items:
+        expired_parents: list[tuple[str, os.stat_result, Path, bool]] = []
+        for conv_id, _path, st, age, state, lineage, _inv, _exp, _mentions, root_orca in agy_items:
             if lineage.has_explicit_user:
                 self._agy_subagent_links.pop(conv_id, None)
                 self._agy_link_seen_at.pop(conv_id, None)
@@ -601,26 +608,19 @@ class AgentLogWatcher:
                             subagent_type=role_hint,
                         )
             sess = self._emit_from_state(
-                agent_id="antigravity",
-                session_id=conv_id,
-                state=state,
-                st=st,
-                age=age,
-                running_ttl=self.ANTIGRAVITY_RUNNING_TTL,
-                tool_ttl=self.ANTIGRAVITY_TOOL_TTL,
-                completed_ttl=self.ANTIGRAVITY_COMPLETED_TTL,
-                active_keys=active_keys,
-                lineage=lineage,
+                agent_id="antigravity", session_id=conv_id, state=state, st=st, age=age,
+                running_ttl=self.ANTIGRAVITY_RUNNING_TTL, tool_ttl=self.ANTIGRAVITY_TOOL_TTL,
+                completed_ttl=self.ANTIGRAVITY_COMPLETED_TTL, active_keys=active_keys, lineage=lineage,
             )
             if sess is not None:
                 if sess.phase == "running":
                     active_conv_ids.add(conv_id)
-                sessions.append(sess)
+                sessions.append(
+                    self._orca_watcher.enrich_session(sess, orca_index, force_orca=root_orca, source_path=_path)
+                )
             elif not lineage.is_subagent and state is not None:
-                expired_parents.append((conv_id, st))
-        for conv_id, st in expired_parents:
-            if self._has_active_subagent_for(sessions, "antigravity", conv_id):
-                sessions.append(self._emit_waiting_parent(agent_id="antigravity", session_id=conv_id, st=st))
+                expired_parents.append((conv_id, st, _path, root_orca))
+        self._append_waiting_parents(sessions, expired_parents, "antigravity", orca_index)
         return sessions
 
     def _prune_caches(
@@ -660,17 +660,26 @@ class AgentLogWatcher:
             self._cache.clear()
             self._head_cache.clear()
             self._meta_cache.clear()
-            self._agy_dir_cache.clear()
+            self._agy_dir_caches.clear()
             self._agy_invoke_cache.clear()
             self._agy_subagent_links.clear()
             self._agy_link_seen_at.clear()
             self._started_at.clear()
             self._started_at_by_conv.clear()
+            self._orca_watcher.clear()
             clear_log_scanner_caches()
             return []
 
         now_utc = now.astimezone(UTC) if now.tzinfo else now.replace(tzinfo=UTC)
         enabled = set(prefs.enabled_agents)
+        _, orca_index = self._orca_watcher.get_index_and_roots(prefs)
+        claude_roots, codex_roots, agy_roots = self._orca_watcher.extra_roots(
+            prefs, self.claude_root, self.codex_root, self.antigravity_root
+        )
+        for stale_root in list(self._agy_dir_caches):
+            if stale_root not in agy_roots:
+                del self._agy_dir_caches[stale_root]
+
         sessions: list[AgentSession] = []
         active_keys: set[str] = set()
         seen_paths: set[Path] = set()
@@ -679,13 +688,13 @@ class AgentLogWatcher:
         seen_agy_convs: set[str] = set()
 
         if "claude_code" in enabled:
-            sessions.extend(self._poll_claude(now_utc, active_keys, seen_paths, seen_meta_paths))
+            sessions.extend(self._poll_claude(now_utc, active_keys, seen_paths, seen_meta_paths, claude_roots, orca_index))
         if "codex" in enabled:
-            sessions.extend(self._poll_codex(now_utc, active_keys, seen_paths))
+            sessions.extend(self._poll_codex(now_utc, active_keys, seen_paths, codex_roots, orca_index))
         if "antigravity" in enabled:
-            sessions.extend(
-                self._poll_antigravity(now_utc, active_keys, seen_paths, active_conv_ids, seen_agy_convs)
-            )
+            sessions.extend(self._poll_antigravity(now_utc, active_keys, seen_paths, active_conv_ids, seen_agy_convs, agy_roots, orca_index))
 
+        sessions.extend(self._orca_watcher.poll_orca_sessions(prefs, now_utc))
+        sessions.extend(self._orca_watcher.poll_sqlite_sessions(prefs, now_utc, orca_index))
         self._prune_caches(now_utc, active_keys, seen_paths, seen_meta_paths, active_conv_ids, seen_agy_convs)
         return sessions

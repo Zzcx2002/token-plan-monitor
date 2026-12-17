@@ -1,7 +1,7 @@
 """Pure status formatting, elapsed time helpers, and conversation-scoped subagent grouping."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 
 from .activity import (
@@ -31,6 +31,7 @@ SOURCE_LABELS: dict[str, str] = {
     "hook": "Hook 精确",
     "state_file": "状态上报",
     "session_log": "会话日志",
+    "orca_session": "Orca 会话",
     "process_active": "进程活跃",
     "process": "进程待机",
 }
@@ -113,6 +114,8 @@ class AgentTreeGroup:
     conversation_id: str = ""
     conversation_tag: str = ""
     parent_waiting_subagents: bool = False
+    host_app: str = ""
+    workspace_label: str = ""
 
     @property
     def has_waiting_subagent(self) -> bool:
@@ -124,6 +127,12 @@ class AgentTreeGroup:
             if short
             else (self.parent.label if self.parent is not None else agent_display_label(self.agent_id, short=False))
         )
+        if self.workspace_label:
+            max_len = 14 if short else 22
+            ws = self.workspace_label
+            if len(ws) > max_len:
+                ws = ws[: max_len - 1].rstrip() + "…"
+            return f"{base} · {ws}"
         return f"{base} · {self.conversation_tag}" if self.conversation_tag else base
 
     def display_phase(self, *, collapsed: bool = False) -> str:
@@ -284,6 +293,8 @@ def group_agent_sessions(
         )
         root_id = root_ids_by_main[m.session_key]
         conv_id = "" if root_id.lower() in _GENERIC_CONV_IDS else root_id
+        host_app = m.host_app or next((s.host_app for s in child_list if s.host_app), "")
+        ws_label = m.workspace_label or next((s.workspace_label for s in child_list if s.workspace_label), "")
         grp = AgentTreeGroup(
             group_key=m.session_key,
             agent_id=m.agent_id,
@@ -292,6 +303,8 @@ def group_agent_sessions(
             effective_phase=eff_phase,
             conversation_id=conv_id,
             parent_waiting_subagents=waiting_subs,
+            host_app=host_app,
+            workspace_label=ws_label,
         )
         groups.append(((PHASE_PRIORITY.get(eff_phase, 99), 0, time_key, m.session_key), grp))
 
@@ -310,6 +323,8 @@ def group_agent_sessions(
                 time_key = -max(s.updated_at.timestamp() for s in sorted_bucket)
             latest_upd = max(s.updated_at for s in sorted_bucket)
             waiting_subs = any(s.phase in ("running", "waiting_approval") for s in sorted_bucket)
+            host_app = next((s.host_app for s in sorted_bucket if s.host_app), "")
+            ws_label = next((s.workspace_label for s in sorted_bucket if s.workspace_label), "")
             virt_parent = AgentSession(
                 agent_id=agent_id,
                 label=sorted_bucket[0].label,
@@ -319,6 +334,8 @@ def group_agent_sessions(
                 detail="等待中",
                 started_at=None,
                 updated_at=latest_upd,
+                host_app=host_app,
+                workspace_label=ws_label,
             )
             grp = AgentTreeGroup(
                 group_key=virt_parent.session_key,
@@ -328,6 +345,8 @@ def group_agent_sessions(
                 effective_phase=eff_phase,
                 conversation_id=parent_sid,
                 parent_waiting_subagents=waiting_subs,
+                host_app=host_app,
+                workspace_label=ws_label,
             )
             groups.append(((PHASE_PRIORITY.get(eff_phase, 99), 0, time_key, virt_parent.session_key), grp))
         else:
@@ -348,6 +367,8 @@ def group_agent_sessions(
             subagents=(sub,),
             effective_phase=sub.phase,
             conversation_id=conv_id,
+            host_app=sub.host_app,
+            workspace_label=sub.workspace_label,
         )
         groups.append((
             (PHASE_PRIORITY.get(sub.phase, 99), 1, sub_time_key, sub.session_key),
@@ -372,18 +393,7 @@ def group_agent_sessions(
     for g in ordered_groups:
         tag = tags_by_agent.get(g.agent_id, {}).get(g.conversation_id, "")
         if tag:
-            tagged.append(
-                AgentTreeGroup(
-                    group_key=g.group_key,
-                    agent_id=g.agent_id,
-                    parent=g.parent,
-                    subagents=g.subagents,
-                    effective_phase=g.effective_phase,
-                    conversation_id=g.conversation_id,
-                    conversation_tag=tag,
-                    parent_waiting_subagents=g.parent_waiting_subagents,
-                )
-            )
+            tagged.append(replace(g, conversation_tag=tag))
         else:
             tagged.append(g)
     return tuple(tagged)

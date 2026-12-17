@@ -69,6 +69,8 @@ class AgentDetailsController(UiController):
                     s.subagent_id,
                     s.subagent_type,
                     s.source,
+                    getattr(s, "host_app", ""),
+                    getattr(s, "workspace_label", ""),
                     s.started_at,
                 )
                 for s in snapshot.sessions
@@ -223,6 +225,20 @@ class AgentDetailsController(UiController):
         content.addSubview_(role_badge)
 
         meta_x = badge_x + rw + 8.0
+        if (getattr(group, "host_app", "") == "orca" or getattr(sub, "host_app", "") == "orca") and (
+            x + width - (badge_x + rw + 6.0)
+        ) >= 100.0:
+            ox_pill = badge_x + rw + 6.0
+            orca_w = 48.0
+            orca_pill = T.surface(
+                content, ox_pill, y + 1.5, orca_w, 17.0,
+                fill="well-inset", corner="pill", border="hairline", border_width=0.5, behind=False,
+            )
+            add_brand_icon(orca_pill, "orca", 4.5, 3.5, 10.0)
+            olbl = text_label(orca_pill, "Orca", 16.5, 1.0, 28.0, size=9.5, color=SECONDARY)
+            olbl.setMaximumNumberOfLines_(1)
+            olbl.setLineBreakMode_(A.NSLineBreakByClipping)
+            meta_x = ox_pill + orca_w + 8.0
         meta_lbl = _add_meta_label(
             content, format_session_meta(sub, include_source=True),
             meta_x, y + 2, x + width - meta_x, _phase_color(sub.phase),
@@ -286,6 +302,26 @@ class AgentDetailsController(UiController):
             if is_live_details and just_toggled == (group.group_key, is_expanded):
                 M.animate_chevron_rotate(sub_badge._chevron.layer(), expanded=is_expanded)
             meta_start_x = toggle_x + bw + 8.0
+        if getattr(group, "host_app", "") == "orca":
+            if not group.subagents:
+                measured_w = min(128.0, max(44.0, measure_label_size(name_lbl, pad_x=4.0)[0]))
+                ox_pill = name_x + measured_w + 6.0
+            else:
+                measured_w = None
+                ox_pill = meta_start_x - 2.0
+            if (x + width - ox_pill) >= 100.0:
+                if measured_w is not None:
+                    name_lbl.setFrameSize_(F.NSMakeSize(measured_w, name_lbl.frame().size.height))
+                orca_w = 48.0
+                orca_pill = T.surface(
+                    content, ox_pill, y + 1.5, orca_w, 17.0,
+                    fill="well-inset", corner="pill", border="hairline", border_width=0.5, behind=False,
+                )
+                add_brand_icon(orca_pill, "orca", 4.5, 3.5, 10.0)
+                olbl = text_label(orca_pill, "Orca", 16.5, 1.0, 28.0, size=9.5, color=SECONDARY)
+                olbl.setMaximumNumberOfLines_(1)
+                olbl.setLineBreakMode_(A.NSLineBreakByClipping)
+                meta_start_x = ox_pill + orca_w + 8.0
 
         meta_lbl = _add_meta_label(
             content, format_session_meta(session, include_source=True, waiting_for_subagents=group.parent_waiting_subagents),

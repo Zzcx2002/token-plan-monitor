@@ -17,7 +17,7 @@ from ..agent.presentation import (
     session_status_text,
     subagent_display_role,
 )
-from ..core.brand_icons import agent_brand_icon
+from ..core.brand_icons import agent_brand_icon, load_brand_icon_image
 from .agent_island_tokens import (
     collapsed_token_suffix,
     draw_expanded_token_section,
@@ -461,6 +461,15 @@ def _draw_orphan_row(
     if label_txt:
         win.canvas.create_text(tx, cy, text=label_txt, font=win._bold_font, fill=label_col, anchor="w")
     sx = tx + (win._bold_font.measure(label_txt) + 6 * s if label_txt else 0.0)
+    if getattr(grp, "host_app", "") == "orca" and (right_limit - sx) >= 98 * s:
+        orca_img = load_brand_icon_image("orca", max(9, round(10 * s)), dark=is_dark_colors(c))
+        ow = draw_pill_badge(
+            win, sx, cy, "Orca",
+            fill=c.get("well_inset", c["surface"]), outline=c.get("border_subtle", c["border"]),
+            text_color=c["muted"], background=card_fill,
+            height=max(14, round(16 * s)), min_w=26, pad_x=7.0, icon=orca_img,
+        )
+        sx += ow + 6 * s
     shown_status = fit_text(status_raw, win._meta_font, right_limit - sx)
     if shown_status:
         status_col = c["warning"] if is_wait else c["muted"]
@@ -501,6 +510,15 @@ def _draw_parent_row(
             icon=subagent_branch_image(max(9, round(10 * s)), c["subagent"]),
         )
         nx += bw + 6 * s
+    if getattr(grp, "host_app", "") == "orca" and (right_limit - nx) >= 98 * s:
+        orca_img = load_brand_icon_image("orca", max(9, round(10 * s)), dark=is_dark_colors(c))
+        ow = draw_pill_badge(
+            win, nx, cy, "Orca",
+            fill=c.get("well_inset", c["surface"]), outline=c.get("border_subtle", c["border"]),
+            text_color=c["muted"], background=card_fill,
+            height=max(14, round(16 * s)), min_w=26, pad_x=7.0, icon=orca_img,
+        )
+        nx += ow + 6 * s
     shown_status = fit_text(
         row_status_text(session, waiting_for_subagents=grp.parent_waiting_subagents),
         win._meta_font,

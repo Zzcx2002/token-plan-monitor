@@ -132,6 +132,8 @@ def deduplicate_events(events: Iterable[MeteredLedgerEvent]) -> tuple[MeteredLed
             )
             if best_idx is not None:
                 consumed_proxy.add(best_idx)
+                if ev.host and proxy_events[best_idx].host is None:
+                    proxy_events[best_idx] = replace(proxy_events[best_idx], host=ev.host)
                 continue
         surviving_logs.append(ev)
 
@@ -155,6 +157,8 @@ def deduplicate_events(events: Iterable[MeteredLedgerEvent]) -> tuple[MeteredLed
         best_idx = _closest_candidate(tolerant, ev.timestamp, consumed_proxy) if tolerant else None
         if best_idx is not None:
             consumed_proxy.add(best_idx)
+            if ev.host and kept[best_idx].host is None:
+                kept[best_idx] = replace(kept[best_idx], host=ev.host)
             continue
         kept.append(ev)
 

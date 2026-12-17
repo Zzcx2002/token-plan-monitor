@@ -281,6 +281,11 @@ class SettingsDialog:
         self._ensure_page_built("agents")
         return self._agent_catalog_vars
 
+    @property
+    def agent_orca_var(self):
+        self._ensure_page_built("agents")
+        return self._agent_orca_var
+
     def open(
         self,
         page: str = "account",

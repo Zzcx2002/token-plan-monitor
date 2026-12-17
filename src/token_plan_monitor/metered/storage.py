@@ -421,15 +421,15 @@ def _rollup_metered_events(events: list[MeteredLedgerEvent]) -> list[MeteredLedg
     from .models import TokenUsageBreakdown
     from .reconciler import billing_tz_for_provider
 
-    groups: dict[tuple[str, str, str, str, str, str, str], list[MeteredLedgerEvent]] = defaultdict(list)
+    groups: dict[tuple[str, str, str, str, str, str, str, str], list[MeteredLedgerEvent]] = defaultdict(list)
     for ev in events:
         utc_month = ev.timestamp.astimezone(UTC).strftime("%Y-%m")
         local_date = ev.timestamp.astimezone(billing_tz_for_provider(ev.provider)).strftime("%Y-%m-%d")
-        key = (utc_month, local_date, ev.account_id, ev.provider, ev.model, ev.currency, ev.source)
+        key = (utc_month, local_date, ev.account_id, ev.provider, ev.model, ev.currency, ev.source, ev.host or "")
         groups[key].append(ev)
 
     rolled: list[MeteredLedgerEvent] = []
-    for (utc_month, local_date, account_id, provider, model, currency, source), group in sorted(groups.items()):
+    for (utc_month, local_date, account_id, provider, model, currency, source, host), group in sorted(groups.items()):
         usage = TokenUsageBreakdown()
         est_cost = Decimal("0")
         has_cost = False
@@ -447,7 +447,7 @@ def _rollup_metered_events(events: list[MeteredLedgerEvent]) -> list[MeteredLedg
             if ev.timestamp > latest_ts:
                 latest_ts = ev.timestamp
         digest = hashlib.sha256(
-            f"{utc_month}|{local_date}|{account_id}|{provider}|{model}|{currency}|{source}".encode()
+            f"{utc_month}|{local_date}|{account_id}|{provider}|{model}|{currency}|{source}|{host}".encode()
         ).hexdigest()[:12]
         rolled.append(
             MeteredLedgerEvent(
@@ -464,6 +464,7 @@ def _rollup_metered_events(events: list[MeteredLedgerEvent]) -> list[MeteredLedg
                 status_code=200,
                 latency_ms=0,
                 source=source,
+                host=host or None,
             )
         )
     return rolled

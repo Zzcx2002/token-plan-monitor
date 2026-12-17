@@ -11,6 +11,7 @@ from .core.claude_controller import ClaudeHookupState
 from .core.codex_controller import CodexHookupState
 from .core.model_catalog import fetch_model_ids
 from .core.monitor import UsageMonitor
+from .core.orca_discovery import OrcaDiscoveryCache
 from .core.storage import Storage
 from .metered.monitor import MeteredMonitor
 
@@ -45,6 +46,7 @@ class AppRuntime:
             self.monitor.notifier = on_quota_alert
 
         shared_dir_cache = MtimeDirCache()
+        shared_orca_discovery = OrcaDiscoveryCache()
         self.metered_monitor = (
             metered_monitor
             if metered_monitor is not None
@@ -53,6 +55,7 @@ class AppRuntime:
                 on_state=on_metered,
                 on_alert=on_metered_alert,
                 dir_cache=shared_dir_cache,
+                orca_discovery=shared_orca_discovery,
             )
         )
         if metered_monitor is not None:
@@ -68,6 +71,7 @@ class AppRuntime:
                 storage,
                 on_notify=on_agent_notify,
                 dir_cache=shared_dir_cache,
+                orca_discovery=shared_orca_discovery,
             )
         )
         if self.agent_monitor is not None:

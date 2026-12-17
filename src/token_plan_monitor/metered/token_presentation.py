@@ -320,7 +320,8 @@ def build_token_stats_view_model(
     for m in snap.models:
         u = m.usage
         m_delta = delta_tracker.observe(f"m:{m.model_key}", u.total_tokens, now_mono) if delta_tracker else 0
-        srcs = " · ".join(TOKEN_SOURCE_LABELS.get(s, s) for s in m.sources)
+        tags = [*m.sources, *(h for h in getattr(m, "hosts", ()) if h not in m.sources)]
+        srcs = " · ".join(TOKEN_SOURCE_LABELS.get(s, s) for s in tags)
         model_cards.append(
             TokenModelCardModel(
                 model=m.model,
@@ -357,7 +358,7 @@ def build_token_stats_view_model(
         show_cta = True
     else:
         empty_title = "当前筛选范围内暂无 Token 记录"
-        empty_sub = "运行 Claude Code / Codex / Antigravity 或切换时间范围后，数字会在此实时增长。"
+        empty_sub = "运行 Claude Code / Codex / Antigravity / MiMo Code / Orca 或切换时间范围后，数字会在此实时增长。"
         show_cta = False
 
     return TokenStatsViewModel(
@@ -524,7 +525,8 @@ def format_token_stats_clipboard(snap: TokenStatsSnapshot) -> str:
         lines.append("分模型明细:")
         for m in snap.models:
             u = m.usage
-            srcs = ", ".join(TOKEN_SOURCE_LABELS.get(s, s) for s in m.sources)
+            tags = [*m.sources, *(h for h in getattr(m, "hosts", ()) if h not in m.sources)]
+            srcs = ", ".join(TOKEN_SOURCE_LABELS.get(s, s) for s in tags)
             lines.append(
                 f"- {m.model} [{srcs}] ({m.share_of_total * 100:.1f}%): "
                 f"总 {u.total_tokens:,} | 入 {u.input_tokens:,} | 出 {u.output_tokens:,} | "
@@ -553,9 +555,10 @@ def format_token_stats_csv(snap: TokenStatsSnapshot) -> str:
     ])
     for m in snap.models:
         u = m.usage
+        tags = [*m.sources, *(h for h in getattr(m, "hosts", ()) if h not in m.sources)]
         writer.writerow([
             sanitize_csv_cell(m.model),
-            sanitize_csv_cell(";".join(m.sources)),
+            sanitize_csv_cell(";".join(tags)),
             u.total_tokens,
             f"{m.share_of_total * 100:.2f}",
             u.input_tokens,

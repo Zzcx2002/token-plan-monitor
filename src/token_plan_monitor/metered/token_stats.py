@@ -7,18 +7,24 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-from .log_line_parsers import (
-    ANTIGRAVITY_LOG_ACCOUNT_ID,
-    CLAUDE_LOG_ACCOUNT_ID,
-    CODEX_LOG_ACCOUNT_ID,
-)
 from .models import (
-    MeteredLedgerEvent,
     MeteredViewState,
     OfficialDailyBill,
     TokenUsageBreakdown,
 )
 from .reconciler import _normalize_model_for_dedup, billing_tz_for_provider
+from .token_sources import (
+    TOKEN_SOURCE_KEYS as TOKEN_SOURCE_KEYS,
+)
+from .token_sources import (
+    TOKEN_SOURCE_LABELS as TOKEN_SOURCE_LABELS,
+)
+from .token_sources import (
+    classify_event_source as classify_event_source,
+)
+from .token_sources import (
+    entry_matches_source,
+)
 
 TOKEN_RANGE_KEYS = ("session", "today", "7d", "30d", "90d")
 TOKEN_RANGE_LABELS: dict[str, str] = {
@@ -27,16 +33,6 @@ TOKEN_RANGE_LABELS: dict[str, str] = {
     "7d": "7 天",
     "30d": "30 天",
     "90d": "90 天",
-}
-
-TOKEN_SOURCE_KEYS = ("all", "claude_code", "codex", "antigravity", "local_proxy", "official_bill")
-TOKEN_SOURCE_LABELS: dict[str, str] = {
-    "all": "全部来源",
-    "claude_code": "Claude Code",
-    "codex": "Codex",
-    "antigravity": "Antigravity",
-    "local_proxy": "本地代理",
-    "official_bill": "官方账单",
 }
 
 TOKEN_SORT_KEYS = ("total", "input", "output", "cache_read", "recent")
@@ -145,17 +141,6 @@ def short_model_label(model: str, max_len: int = 18) -> str:
     return text[: max(1, max_len - 1)] + "…"
 
 
-def classify_event_source(event: MeteredLedgerEvent) -> str:
-    """Classify a ``MeteredLedgerEvent`` into a canonical ``TOKEN_SOURCE_KEYS`` key."""
-    if event.account_id == CLAUDE_LOG_ACCOUNT_ID:
-        return "claude_code"
-    if event.account_id == CODEX_LOG_ACCOUNT_ID:
-        return "codex"
-    if event.account_id == ANTIGRAVITY_LOG_ACCOUNT_ID:
-        return "antigravity"
-    return "local_proxy"
-
-
 @dataclass(frozen=True)
 class ModelTokenStats:
     model: str
@@ -167,6 +152,7 @@ class ModelTokenStats:
     last_event_at: datetime | None
     is_active: bool
     recent_delta_tokens: int
+    hosts: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -238,6 +224,7 @@ class _NormalizedEntry:
     local_date: date
     usage: TokenDimensionCounts
     is_live_stream: bool
+    host: str | None = None
 
 
 def _local_tz() -> Any:
@@ -299,6 +286,7 @@ def _collect_entries(
                 local_date=local_d,
                 usage=normalize_breakdown(ev.usage),
                 is_live_stream=True,
+                host=ev.host,
             )
         )
 
@@ -373,6 +361,7 @@ def _aggregate_models(
     by_key: dict[str, TokenDimensionCounts] = {}
     display_name: dict[str, str] = {}
     sources_map: dict[str, set[str]] = {}
+    hosts_map: dict[str, set[str]] = {}
     last_ts_map: dict[str, datetime] = {}
     recent_map: dict[str, int] = {}
 
@@ -386,6 +375,8 @@ def _aggregate_models(
         if e.model_key not in display_name or len(e.model) > len(display_name[e.model_key]):
             display_name[e.model_key] = e.model
         sources_map.setdefault(e.model_key, set()).add(e.source)
+        if e.host:
+            hosts_map.setdefault(e.model_key, set()).add(e.host)
         if e.is_live_stream:
             prev_ts = last_ts_map.get(e.model_key)
             if prev_ts is None or e.timestamp > prev_ts:
@@ -410,6 +401,7 @@ def _aggregate_models(
                 last_event_at=last_ts,
                 is_active=is_active,
                 recent_delta_tokens=recent_map.get(mkey, 0),
+                hosts=tuple(sorted(hosts_map.get(mkey, ()))),
             )
         )
 
@@ -554,11 +546,15 @@ def build_token_stats(
         session_started_at=sess_start,
     )
     available_sources = tuple(
-        key for key in TOKEN_SOURCE_KEYS if key == "all" or any(e.source == key for e in range_entries)
+        key
+        for key in TOKEN_SOURCE_KEYS
+        if key == "all"
+        or (key == "orca" and any(e.host == "orca" for e in range_entries))
+        or (key != "orca" and any(e.source == key for e in range_entries))
     )
     if sf != "all" and sf not in available_sources:
         sf = "all"
-    src_entries = range_entries if sf == "all" else [e for e in range_entries if e.source == sf]
+    src_entries = [e for e in range_entries if entry_matches_source(e.source, e.host, sf)]
 
     all_totals, all_models = _aggregate_models(
         src_entries,
@@ -590,7 +586,7 @@ def build_token_stats(
         e
         for e in all_entries
         if e.is_live_stream
-        and (sf == "all" or e.source == sf)
+        and entry_matches_source(e.source, e.host, sf)
         and (mf is None or e.model_key == mf)
     ]
     live_tokens_per_min = sum(e.usage.total_tokens for e in live_entries if e.timestamp >= one_min_ago)

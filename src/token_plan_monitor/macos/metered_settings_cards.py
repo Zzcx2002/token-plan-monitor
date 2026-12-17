@@ -111,6 +111,9 @@ def build_metered_pipeline_card(
         ("metered_log_claude_btn", "解析 Claude Code 日志", prefs.log_reader.claude_enabled, "claude_code"),
         ("metered_log_codex_btn", "解析 Codex 日志", prefs.log_reader.codex_enabled, "codex"),
         ("metered_log_antigravity_btn", "解析 Antigravity 日志", prefs.log_reader.antigravity_enabled, "antigravity"),
+        ("metered_log_mimocode_btn", "解析 MiMo Code 日志", prefs.log_reader.mimocode_enabled, "xiaomi_mimo"),
+        ("metered_log_opencode_btn", "解析 OpenCode 日志", prefs.log_reader.opencode_enabled, "opencode"),
+        ("metered_log_orca_btn", "包含 Orca 调用会话", prefs.log_reader.orca_enabled, "orca"),
     ):
         b_icon = add_brand_icon(body, icon_id, T.PAGE_INSET, y + 2, 16)
         cb_x = T.PAGE_INSET + 22 if b_icon is not None else T.PAGE_INSET
@@ -128,8 +131,41 @@ def build_metered_pipeline_card(
             ctrl.metered_log_claude_btn,
             ctrl.metered_log_codex_btn,
             ctrl.metered_log_antigravity_btn,
+            ctrl.metered_log_mimocode_btn,
+            ctrl.metered_log_opencode_btn,
+            ctrl.metered_log_orca_btn,
         ))
     return end_group(body, p_start, y + 4, width)
+
+
+LOG_READER_SWITCH_ATTRS: tuple[str, ...] = (
+    "metered_log_enabled_btn",
+    "metered_log_claude_btn",
+    "metered_log_codex_btn",
+    "metered_log_antigravity_btn",
+    "metered_log_mimocode_btn",
+    "metered_log_opencode_btn",
+    "metered_log_orca_btn",
+)
+
+
+def read_log_reader_form_flags(ui: Any) -> dict[str, bool]:
+    """Read passive log-reader toggle states from the macOS metered settings UI."""
+    import AppKit as A
+
+    def _on(attr: str) -> bool:
+        btn = getattr(ui, attr, None)
+        return btn is not None and btn.state() == A.NSControlStateValueOn
+
+    return {
+        "log_enabled": _on("metered_log_enabled_btn"),
+        "log_claude": _on("metered_log_claude_btn"),
+        "log_codex": _on("metered_log_codex_btn"),
+        "log_antigravity": _on("metered_log_antigravity_btn"),
+        "log_mimocode": _on("metered_log_mimocode_btn"),
+        "log_opencode": _on("metered_log_opencode_btn"),
+        "log_orca": _on("metered_log_orca_btn"),
+    }
 
 
 def build_metered_fx_and_pricing_card(

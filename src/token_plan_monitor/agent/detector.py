@@ -201,6 +201,47 @@ def _is_language_server(exe: str) -> bool:
     return exe == "language_server" or exe.startswith("language_server_")
 
 
+_ORCA_PATH_MARKERS = (
+    "/orca/agy-sessions/",
+    "/orca/codex-runtime-home/",
+    "/orca/workspaces/",
+    "/.orca/",
+)
+
+
+def _is_antigravity_acp(exe: str, args_lower: str) -> bool:
+    if exe not in ("agy", "antigravity"):
+        return False
+    norm = args_lower.replace("\\", "/")
+    if "/orca/agy-sessions/" in norm:
+        return True
+    tokens = _split_cmdline_tokens(norm)
+    return any(tok == "acp" for tok in tokens[1:])
+
+
+def _detect_host_app(
+    pid: int,
+    args_lower: str,
+    sample_by_pid: dict[int, ProcessSample],
+) -> str:
+    norm = args_lower.replace("\\", "/")
+    if any(marker in norm for marker in _ORCA_PATH_MARKERS):
+        return "orca"
+    cur = sample_by_pid.get(pid)
+    cur_ppid = cur.ppid if cur is not None else 0
+    visited = {pid}
+    while cur_ppid > 1 and cur_ppid not in visited:
+        visited.add(cur_ppid)
+        parent = sample_by_pid.get(cur_ppid)
+        if parent is None:
+            break
+        p_exe = _normalize_exe_name(parent.comm)
+        if p_exe == "orca" or parent.comm.strip().lower().startswith("orca helper"):
+            return "orca"
+        cur_ppid = parent.ppid
+    return ""
+
+
 _CURSOR_EXCLUDED_TYPES = (
     "--type=gpu-process",
     "--type=renderer",
@@ -318,6 +359,8 @@ def match_process(
 
     for entry in enabled_entries:
         if _match_entry(sample, exe, args_lower, entry):
+            if entry.agent_id == "antigravity" and _is_antigravity_acp(exe, args_lower):
+                return entry.agent_id, entry.label, 3.5, False
             threshold = (
                 4.0
                 if (
@@ -466,6 +509,7 @@ class ProcessActivityTracker:
                 continue
 
             parent_pid = subagent_parent_by_pid.get(pid)
+            host_app = _detect_host_app(pid, (sample.args or sample.comm).lower(), sample_by_pid)
             is_sub = parent_pid is not None
             if is_sub:
                 session_key = f"proc:{agent_id}:pid:{parent_pid}:sub:{pid}"
@@ -482,6 +526,7 @@ class ProcessActivityTracker:
                     parent_session_id=f"pid:{parent_pid}",
                     subagent_id=f"pid:{pid}",
                     subagent_type="CLI",
+                    host_app=host_app,
                 )
             else:
                 session_key = f"proc:{agent_id}" if is_ide_host else f"proc:{agent_id}:{pid}"
@@ -494,6 +539,7 @@ class ProcessActivityTracker:
                     detail="进程活跃",
                     updated_at=now,
                     pid=pid,
+                    host_app=host_app,
                 )
             existing = best_per_agent_key.get(session_key)
             if existing is None or state.ema_cpu > existing[1]:

@@ -23,42 +23,18 @@ from .models import (
 from .models import (
     PHASE_PRIORITY as PHASE_PRIORITY,
 )
-from .models import (
-    AgentActivitySnapshot as AgentActivitySnapshot,
-)
-from .models import (
-    AgentCatalogEntry as AgentCatalogEntry,
-)
-from .models import (
-    AgentNotificationEvent as AgentNotificationEvent,
-)
-from .models import (
-    AgentPreferences as AgentPreferences,
-)
-from .models import (
-    AgentSession as AgentSession,
-)
-from .models import (
-    CustomAgentSpec as CustomAgentSpec,
-)
-from .models import (
-    agent_display_label as agent_display_label,
-)
-from .models import (
-    agent_sf_symbol as agent_sf_symbol,
-)
-from .models import (
-    catalog_entry_for as catalog_entry_for,
-)
-from .models import (
-    format_custom_patterns as format_custom_patterns,
-)
-from .models import (
-    parse_custom_patterns as parse_custom_patterns,
-)
-from .models import (
-    sanitize_detail as sanitize_detail,
-)
+from .models import AgentActivitySnapshot as AgentActivitySnapshot
+from .models import AgentCatalogEntry as AgentCatalogEntry
+from .models import AgentNotificationEvent as AgentNotificationEvent
+from .models import AgentPreferences as AgentPreferences
+from .models import AgentSession as AgentSession
+from .models import CustomAgentSpec as CustomAgentSpec
+from .models import agent_display_label as agent_display_label
+from .models import agent_sf_symbol as agent_sf_symbol
+from .models import catalog_entry_for as catalog_entry_for
+from .models import format_custom_patterns as format_custom_patterns
+from .models import parse_custom_patterns as parse_custom_patterns
+from .models import sanitize_detail as sanitize_detail
 from .notifications import (
     evaluate_agent_notifications as evaluate_agent_notifications,
 )
@@ -100,6 +76,8 @@ def _clone_session(
     detail: str | None = None,
     started_at: datetime | None = None,
     updated_at: datetime | None = None,
+    host_app: str | None = None,
+    workspace_label: str | None = None,
 ) -> AgentSession:
     return AgentSession(
         agent_id=session.agent_id,
@@ -115,6 +93,8 @@ def _clone_session(
         parent_session_id=session.parent_session_id,
         subagent_id=session.subagent_id,
         subagent_type=session.subagent_type,
+        host_app=host_app if host_app is not None else session.host_app,
+        workspace_label=workspace_label if workspace_label is not None else session.workspace_label,
     )
 
 
@@ -218,6 +198,8 @@ def _promote_hook_subagents(
                 parent_session_id=matched.parent_session_id,
                 subagent_id=matched.subagent_id,
                 subagent_type=h.subagent_type or matched.subagent_type,
+                host_app=h.host_app or matched.host_app,
+                workspace_label=h.workspace_label or matched.workspace_label,
             )
         )
     return promoted_hooks, promoted_hook_keys
@@ -255,6 +237,18 @@ def _merge_hook_sessions(
     return merged
 
 
+def _should_suppress_hook(
+    merged: dict[str, AgentSession], matched_hook: AgentSession, session: AgentSession, flush_skew: timedelta,
+) -> bool:
+    cur = merged[matched_hook.session_key]
+    host, ws = (cur.host_app or session.host_app), (cur.workspace_label or session.workspace_label)
+    if host != cur.host_app or ws != cur.workspace_label:
+        merged[matched_hook.session_key] = _clone_session(cur, host_app=host, workspace_label=ws)
+    return matched_hook.phase in ("running", "waiting_approval") or (
+        session.phase == "completed" or session.updated_at <= matched_hook.updated_at + flush_skew
+    )
+
+
 def _merge_log_sessions(
     logs: list[AgentSession],
     hook_by_sid: dict[tuple[str, str], AgentSession],
@@ -271,11 +265,8 @@ def _merge_log_sessions(
                 if session.subagent_id
                 else None
             )
-            if matched_sub_hook is not None:
-                if matched_sub_hook.phase in ("running", "waiting_approval"):
-                    continue
-                if session.phase == "completed" or session.updated_at <= matched_sub_hook.updated_at + flush_skew:
-                    continue
+            if matched_sub_hook is not None and _should_suppress_hook(merged, matched_sub_hook, session, flush_skew):
+                continue
         else:
             sid = session.session_key.rsplit(":", 1)[-1]
             matched_hook = hook_by_sid.get((session.agent_id, sid))
@@ -285,9 +276,7 @@ def _merge_log_sessions(
                         matched_hook = h_sess
                         break
             if matched_hook is not None:
-                if matched_hook.phase in ("running", "waiting_approval"):
-                    continue
-                if session.phase == "completed" or session.updated_at <= matched_hook.updated_at + flush_skew:
+                if _should_suppress_hook(merged, matched_hook, session, flush_skew):
                     continue
             elif session.agent_id in hook_has_default_sid:
                 continue
@@ -307,6 +296,89 @@ def _merge_log_sessions(
                 updated_at = prev.updated_at
         merged[session.session_key] = _clone_session(
             session, started_at=started_at, updated_at=updated_at,
+        )
+
+
+def _merge_orca_sessions(
+    orca_sessions: list[AgentSession],
+    prev_by_key: dict[str, AgentSession],
+    merged: dict[str, AgentSession],
+) -> None:
+    if not orca_sessions:
+        return
+    mains_by_agent: dict[str, list[tuple[str, str, AgentSession]]] = {}
+    for key, sess in merged.items():
+        if not sess.is_subagent:
+            sid = sess.session_key.rsplit(":", 1)[-1]
+            mains_by_agent.setdefault(sess.agent_id, []).append((key, sid, sess))
+
+    for orca_sess in orca_sessions:
+        orca_sid = orca_sess.session_key.rsplit(":", 1)[-1]
+        matched_key: str | None = None
+        matched_target: AgentSession | None = None
+        if orca_sid and orca_sid != "default":
+            for key, s_sid, target in mains_by_agent.get(orca_sess.agent_id, ()):
+                if s_sid and s_sid != "default" and id_matches(orca_sid, s_sid):
+                    matched_key = key
+                    matched_target = target
+                    break
+        if matched_key is not None and matched_target is not None:
+            ws_label = matched_target.workspace_label or orca_sess.workspace_label
+            if orca_sess.phase == "waiting_approval" and matched_target.phase != "waiting_approval":
+                started_at = matched_target.started_at
+                if started_at is None:
+                    prev_target = prev_by_key.get(matched_key)
+                    if (
+                        prev_target is not None
+                        and prev_target.started_at is not None
+                        and prev_target.phase in ("running", "waiting_approval")
+                    ):
+                        started_at = prev_target.started_at
+                    else:
+                        started_at = orca_sess.started_at or matched_target.updated_at
+                updated_sess = _clone_session(
+                    matched_target,
+                    phase="waiting_approval",
+                    detail=orca_sess.detail or matched_target.detail,
+                    started_at=started_at,
+                    updated_at=max(matched_target.updated_at, orca_sess.updated_at),
+                    host_app="orca",
+                    workspace_label=ws_label,
+                )
+            elif orca_sess.phase == "running" and matched_target.phase in ("completed", "idle"):
+                updated_sess = _clone_session(
+                    matched_target, phase="running", detail=orca_sess.detail or matched_target.detail,
+                    started_at=matched_target.started_at or orca_sess.started_at,
+                    updated_at=max(matched_target.updated_at, orca_sess.updated_at),
+                    host_app="orca", workspace_label=ws_label,
+                )
+            else:
+                updated_sess = _clone_session(
+                    matched_target, started_at=matched_target.started_at, host_app="orca", workspace_label=ws_label,
+                )
+            merged[matched_key] = updated_sess
+            agent_list = mains_by_agent[orca_sess.agent_id]
+            for idx, (k, s_sid, _) in enumerate(agent_list):
+                if k == matched_key:
+                    agent_list[idx] = (k, s_sid, updated_sess)
+                    break
+            continue
+
+        prev = prev_by_key.get(orca_sess.session_key)
+        started_at = orca_sess.started_at
+        updated_at = orca_sess.updated_at
+        if orca_sess.phase in ("running", "waiting_approval"):
+            if prev is not None and prev.started_at is not None and prev.phase in ("running", "waiting_approval"):
+                started_at = prev.started_at
+            elif started_at is None:
+                started_at = orca_sess.updated_at
+        elif orca_sess.phase == "completed" and prev is not None:
+            if prev.started_at is not None:
+                started_at = prev.started_at
+            if prev.phase == "completed":
+                updated_at = prev.updated_at
+        merged[orca_sess.session_key] = _clone_session(
+            orca_sess, started_at=started_at, updated_at=updated_at,
         )
 
 
@@ -450,6 +522,17 @@ def _carry_forward_vanished(
                     continue
             if prev.is_subagent and prev.subagent_id and (prev.agent_id, prev.subagent_id) in hook_by_sub_id:
                 continue
+        if prev.source == "orca_session":
+            prev_root = prev.session_key.rsplit(":", 1)[-1]
+            if (
+                prev.agent_id in hook_has_default_sid
+                or (prev.agent_id, prev_root) in merged_main_sids
+                or (
+                    len(prev_root) >= 8
+                    and any(aid == prev.agent_id and id_matches(sid, prev_root) for aid, sid in merged_main_sids)
+                )
+            ):
+                continue
         if prev.source in ("process", "process_active"):
             if not prev.is_subagent and (
                 (prev.pid is not None and prev.pid in merged_pids)
@@ -502,8 +585,10 @@ def merge_agent_signals(
 
     hooks = [s for s in hook_sessions if _is_enabled(s.agent_id, prefs)]
     logs = [s for s in log_sessions if _is_enabled(s.agent_id, prefs)]
+    native_logs = [s for s in logs if s.source != "orca_session"]
+    orca_sessions = [s for s in logs if s.source == "orca_session"]
     procs = [s for s in process_sessions if _is_enabled(s.agent_id, prefs)]
-    hooks, promoted_hook_keys = _promote_hook_subagents(hooks, logs, prev_by_key)
+    hooks, promoted_hook_keys = _promote_hook_subagents(hooks, native_logs, prev_by_key)
     merged = _merge_hook_sessions(hooks, prev_by_key)
     merged_hooks = tuple(merged.values())
 
@@ -520,13 +605,14 @@ def merge_agent_signals(
         if s.is_subagent and s.subagent_id and s.phase in ACTIVE_PHASES
     }
     _merge_log_sessions(
-        logs,
+        native_logs,
         hook_by_sid,
         hook_by_sub_id,
         hook_has_default_sid,
         prev_by_key,
         merged,
     )
+    _merge_orca_sessions(orca_sessions, prev_by_key, merged)
 
     ide_host_agents = {e.agent_id for e in AGENT_CATALOG if e.is_ide_host}
     merged_pids = {s.pid for s in merged.values() if s.pid is not None}

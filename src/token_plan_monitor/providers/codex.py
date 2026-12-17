@@ -34,11 +34,13 @@ from ..core.models import (
     UsageSnapshot,
     safe_error,
 )
+from ..core.orca_discovery import OrcaDiscoveryCache
 from .codex_parser import extract_latest_rate_limits_from_jsonl_lines, parse_codex_rate_limits
 
 DEFAULT_APP_SERVER_TIMEOUT = 6.0
 MAX_RPC_RESPONSE_BYTES = 4 * 1024 * 1024
 MAX_TAIL_BYTES = 512 * 1024
+_SHARED_ORCA_DISCOVERY = OrcaDiscoveryCache()
 MAX_LOG_FILES_TO_SCAN = 20
 
 _AUTH_MARKERS = ("login", "unauth", "unauthorized", "401", "not authenticated", "not logged in")
@@ -272,22 +274,46 @@ def read_codex_session_rate_limits(
     sessions_root: Path | None = None,
     now: datetime | None = None,
     dir_cache: MtimeDirCache | None = None,
+    orca_discovery: OrcaDiscoveryCache | None = None,
 ) -> tuple[dict[str, Any], datetime | None] | None:
-    """Read-only tail scan of ``~/.codex/sessions`` for the newest ``rate_limits`` snapshot."""
-    root = sessions_root if sessions_root is not None else default_agent_log_roots()[1]
-    if is_unsafe_path(root) or not root.is_dir():
+    """Read-only tail scan of ``~/.codex/sessions`` and Orca Codex roots for ``rate_limits``."""
+    roots: list[Path] = []
+    if sessions_root is not None:
+        roots.append(sessions_root)
+    else:
+        default_codex = default_agent_log_roots()[1]
+        roots.append(default_codex)
+        seen_keys = {str(default_codex).replace("\\", "/").lower()}
+        discovery = orca_discovery or _SHARED_ORCA_DISCOVERY
+        try:
+            extra_roots, _ = discovery.refresh_index()
+            for r in extra_roots.codex_session_roots:
+                key = str(r).replace("\\", "/").lower()
+                if key not in seen_keys:
+                    seen_keys.add(key)
+                    roots.append(r)
+        except Exception:
+            pass
+
+    valid_roots = [r for r in roots if not is_unsafe_path(r) and r.is_dir()]
+    if not valid_roots:
         return None
     cache = dir_cache if dir_cache is not None else MtimeDirCache()
     now_utc = now or datetime.now(UTC)
 
     seen_paths: set[Path] = set()
-    recent = cache.walk_jsonl(root, allowed_date_prefixes=codex_date_prefixes(now_utc))
+    recent: list[tuple[Path, os.stat_result]] = []
+    prefixes = codex_date_prefixes(now_utc)
+    for root in valid_roots:
+        recent.extend(cache.walk_jsonl(root, allowed_date_prefixes=prefixes))
     recent.sort(key=lambda item: item[1].st_mtime_ns, reverse=True)
     hit = _scan_candidates_for_rate_limits(recent, seen_paths=seen_paths, max_files=MAX_LOG_FILES_TO_SCAN)
     if hit is not None or len(seen_paths) >= MAX_LOG_FILES_TO_SCAN:
         return hit
 
-    older = cache.walk_jsonl(root, allowed_date_prefixes=None)
+    older: list[tuple[Path, os.stat_result]] = []
+    for root in valid_roots:
+        older.extend(cache.walk_jsonl(root, allowed_date_prefixes=None))
     older.sort(key=lambda item: item[1].st_mtime_ns, reverse=True)
     return _scan_candidates_for_rate_limits(older, seen_paths=seen_paths, max_files=MAX_LOG_FILES_TO_SCAN)
 

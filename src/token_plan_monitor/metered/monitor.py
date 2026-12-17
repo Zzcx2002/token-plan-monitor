@@ -13,6 +13,7 @@ from typing import Any
 
 from ..core.agent_log_common import MtimeDirCache
 from ..core.models import Credentials
+from ..core.orca_discovery import OrcaDiscoveryCache
 from ..core.storage import Storage
 from . import polling
 from .alerts import MeteredAlertEvent
@@ -70,6 +71,7 @@ class MeteredMonitor:
         client_factory: Callable[..., Any] = create_metered_client,
         clock: Callable[[], datetime] | None = None,
         log_reader: MeteredLogReader | None = None, dir_cache: MtimeDirCache | None = None,
+        orca_discovery: OrcaDiscoveryCache | None = None,
     ) -> None:
         self.storage = storage
         self.on_state = on_state
@@ -127,6 +129,7 @@ class MeteredMonitor:
             pricing_overrides=self._get_pricing_overrides,
             cursor_path=self.storage.metered_dir / "log_cursors.json",
             dir_cache=dir_cache,
+            orca_discovery=orca_discovery,
         )
         self._proxy_token: str | None = None
         self._proxy = MeteredLocalProxy(

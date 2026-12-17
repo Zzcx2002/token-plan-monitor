@@ -10,9 +10,9 @@ from typing import Any
 from PIL import Image, ImageTk
 
 from ..agent.presentation import format_session_meta, subagent_display_role
-from ..core.brand_icons import agent_brand_icon
+from ..core.brand_icons import agent_brand_icon, load_brand_icon_image
 from . import motion as motion_tk
-from .brand_icons import make_brand_icon_label
+from .brand_icons import is_dark_colors, make_brand_icon_label
 from .tk_icons import chevron_image, phase_icon_image, subagent_branch_image
 from .tk_surfaces import mix_color, pill_photo
 from .tk_widgets import RoundedPanel
@@ -441,6 +441,10 @@ def _phase_color(phase: str, colors: Mapping[str, str], *, subagent: bool = Fals
     }.get(phase, colors["muted"])
 
 
+def _cap_title(text: str, limit: int = 24) -> str:
+    return text if len(text) <= limit else text[: max(1, limit - 1)].rstrip() + "…"
+
+
 def _render_subagent_card(
     app: Any,
     parent_frame: tk.Misc,
@@ -492,8 +496,9 @@ def _render_subagent_card(
         if brand_res is not None:
             brand_res[0].pack(side="left", padx=(0, app.px(4)))
             icon_refs.append(brand_res[1])
+        otitle = _cap_title(orphan_title or session.label, 20 if getattr(session, "host_app", "") == "orca" else 26)
         tk.Label(
-            inner, text=orphan_title or session.label, bg=row_fill, fg=app.colors["text"],
+            inner, text=otitle, bg=row_fill, fg=app.colors["text"],
             font=font_tuple(resolved_bundle, "subhead", s), borderwidth=0,
         ).pack(side="left")
         b_photo = ImageTk.PhotoImage(
@@ -513,6 +518,19 @@ def _render_subagent_card(
         scale=s,
         bundle=resolved_bundle,
     ).pack(side="left", padx=(0, app.px(6)))
+    if orphan and getattr(session, "host_app", "") == "orca":
+        orca_img = load_brand_icon_image("orca", max(9, app.px(10)), dark=is_dark_colors(app.colors))
+        _create_pill_chip(
+            inner,
+            "Orca",
+            fill=app.colors["card"],
+            fg=app.colors["muted"],
+            bg=row_fill,
+            font_family=app.font_family,
+            icon_img=orca_img,
+            scale=s,
+            bundle=resolved_bundle,
+        ).pack(side="left", padx=(0, app.px(6)))
 
     meta_txt = format_session_meta(session, include_source=True)
     meta_lbl = tk.Label(

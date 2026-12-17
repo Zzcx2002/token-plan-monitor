@@ -31,9 +31,11 @@ from . import theme as T
 from .controller_base import UiController
 from .layout import FieldValidationError
 from .metered_settings_cards import (
+    LOG_READER_SWITCH_ATTRS,
     build_metered_fx_and_pricing_card,
     build_metered_pipeline_card,
     delete_custom_price_rule,
+    read_log_reader_form_flags,
 )
 from .metered_views import CopyPillButton
 from .settings_cache import cached_cred_get, cached_cred_invalidate
@@ -355,10 +357,7 @@ class MeteredSettingsController(UiController):
             "metered_proxy_enabled_btn",
             "metered_stream_usage_btn",
             "metered_proxy_respect_env_btn",
-            "metered_log_enabled_btn",
-            "metered_log_claude_btn",
-            "metered_log_codex_btn",
-            "metered_log_antigravity_btn",
+            *LOG_READER_SWITCH_ATTRS,
             "metered_alert_enabled_btn",
             "metered_fx_enabled_btn",
         ]
@@ -656,10 +655,7 @@ class MeteredSettingsController(UiController):
                 proxy_respect_env_proxy=(
                     self._ui.metered_proxy_respect_env_btn.state() == A.NSControlStateValueOn
                 ),
-                log_enabled=self._ui.metered_log_enabled_btn.state() == A.NSControlStateValueOn,
-                log_claude=self._ui.metered_log_claude_btn.state() == A.NSControlStateValueOn,
-                log_codex=self._ui.metered_log_codex_btn.state() == A.NSControlStateValueOn,
-                log_antigravity=self._ui.metered_log_antigravity_btn.state() == A.NSControlStateValueOn,
+                **read_log_reader_form_flags(self._ui),
                 fx_enabled=self._ui.metered_fx_enabled_btn.state() == A.NSControlStateValueOn,
                 fx_usd=str(self._ui.fields["m_fx_usd"].stringValue()),
                 alert_enabled=self._ui.metered_alert_enabled_btn.state() == A.NSControlStateValueOn,

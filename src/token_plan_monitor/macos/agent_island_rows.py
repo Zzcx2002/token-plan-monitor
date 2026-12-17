@@ -73,6 +73,26 @@ class AgentIslandRowsMixin:
             sub_badge.setFrame_(rect(badge_x, 5.0, bw, 18.0))
             row_card.addSubview_(sub_badge)
             right_x = badge_x + bw + 6.0
+        if getattr(grp, "host_app", "") == "orca":
+            if not grp.subagents:
+                measured_w = min(title_max_w, max(40.0, measure_label_size(title_lbl, pad_x=4.0)[0]))
+                ox_pill = title_x + measured_w + 4.0
+            else:
+                measured_w = None
+                ox_pill = right_x - 2.0
+            if row_w - ox_pill >= 96.0:
+                if measured_w is not None:
+                    title_lbl.setFrame_(rect(title_x, 5.0, measured_w, 18.0))
+                orca_w = 46.0
+                orca_pill = T.surface(
+                    row_card, ox_pill, 6.0, orca_w, 16.0,
+                    fill="slot-active", corner="pill", border="hairline", border_width=0.5, behind=False,
+                )
+                add_brand_icon(orca_pill, "orca", 4.0, 3.0, 10.0, force_dark=True)
+                olbl = text_label(orca_pill, "Orca", 16.0, 1.0, 27.0, size=9.0, color=SECONDARY)
+                olbl.setMaximumNumberOfLines_(1)
+                olbl.setLineBreakMode_(A.NSLineBreakByClipping)
+                right_x = ox_pill + orca_w + 6.0
 
         meta_lbl = text_label(
             row_card,
@@ -82,6 +102,7 @@ class AgentIslandRowsMixin:
         )
         meta_lbl.setAlignment_(A.NSTextAlignmentRight)
         meta_lbl.setMaximumNumberOfLines_(1)
+        meta_lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
         self._track_row_elapsed(meta_lbl, phase_text, session)
         self._ui._island_rows_views.append(row_card)
         return ry + 32.0
@@ -183,6 +204,21 @@ class AgentIslandRowsMixin:
         title_lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
 
         meta_x = title_x + title_w + 1.0
+        if getattr(grp, "host_app", "") == "orca" or getattr(session, "host_app", "") == "orca":
+            measured_w = min(title_w, max(40.0, measure_label_size(title_lbl, pad_x=4.0)[0]))
+            ox_pill = title_x + measured_w + 4.0
+            if row_w - ox_pill >= 96.0:
+                title_lbl.setFrame_(rect(title_x, 5.0, measured_w, 18.0))
+                orca_w = 46.0
+                orca_pill = T.surface(
+                    row_card, ox_pill, 6.0, orca_w, 16.0,
+                    fill="slot-active", corner="pill", border="hairline", border_width=0.5, behind=False,
+                )
+                add_brand_icon(orca_pill, "orca", 4.0, 3.0, 10.0, force_dark=True)
+                olbl = text_label(orca_pill, "Orca", 16.0, 1.0, 27.0, size=9.0, color=SECONDARY)
+                olbl.setMaximumNumberOfLines_(1)
+                olbl.setLineBreakMode_(A.NSLineBreakByClipping)
+                meta_x = ox_pill + orca_w + 6.0
         meta_lbl = text_label(
             row_card,
             f"{phase_text}" + (f" · {right_lbl_text}" if right_lbl_text else ""),
@@ -191,6 +227,7 @@ class AgentIslandRowsMixin:
         )
         meta_lbl.setAlignment_(A.NSTextAlignmentRight)
         meta_lbl.setMaximumNumberOfLines_(1)
+        meta_lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
         self._track_row_elapsed(meta_lbl, phase_text, session)
         self._ui._island_rows_views.append(row_card)
         return ry + 32.0

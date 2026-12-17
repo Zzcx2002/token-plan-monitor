@@ -109,7 +109,15 @@ class AgentSettingsController(UiController):
             self._ui.agent_catalog_buttons[entry.agent_id] = btn
             order.append(btn)
             y += T.ROW_GAP
-        y += 4
+        orca_icon = add_brand_icon(body, "orca", T.PAGE_INSET, y + 2, 16)
+        orca_x = T.PAGE_INSET + 22 if orca_icon is not None else T.PAGE_INSET
+        orca_w = field_width - 22 if orca_icon is not None else field_width
+        self._ui.agent_orca_btn, y = checkbox(
+            body, "监控 Orca 托管会话（工作区/Bot 识别与审批提醒）",
+            prefs.monitor_orca_sessions, y, orca_w, x=orca_x,
+        )
+        order.append(self._ui.agent_orca_btn)
+        y += T.ROW_GAP + 4
         y, self._ui.fields["agent_custom"], self._ui.field_wells["agent_custom"] = form_row(
             body, "自定义进程关键字（逗号分隔，例如 aider, goose）",
             format_custom_patterns(prefs.custom_agents), False, y, field_width)
@@ -254,6 +262,11 @@ class AgentSettingsController(UiController):
                 notify_cooldown_seconds=current.notify_cooldown_seconds if cooldown is None else cooldown,
                 enabled_agents=enabled_agents,
                 custom_agents=custom_specs,
+                monitor_orca_sessions=(
+                    self._ui.agent_orca_btn.state() == A.NSControlStateValueOn
+                    if getattr(self._ui, "agent_orca_btn", None) is not None
+                    else current.monitor_orca_sessions
+                ),
             )
             self._ui.storage.save_agent_preferences(next_prefs)
             self._ui.agent_preferences = next_prefs
@@ -350,6 +363,7 @@ class AgentSettingsController(UiController):
                     "agent_island_idle_btn", "agent_island_follow_space_btn",
                     "agent_island_fullscreen_btn", "agent_notify_complete_btn",
                     "agent_notify_subagent_complete_btn", "agent_notify_approval_btn",
+                    "agent_orca_btn",
                 )
                 if hasattr(self._ui, attr)
             }

@@ -35,12 +35,13 @@ BRAND_ICON_IDS: frozenset[str] = frozenset(
         "kimi",
         "glm",
         "minimax",
+        "orca",
     }
 )
 
 # Monochrome or dual-ink icons with dedicated light (#181A20) and dark (#F5F7FA) PNGs.
 ADAPTIVE_BRAND_ICONS: frozenset[str] = frozenset(
-    {"xiaomi_mimo", "cursor", "opencode", "openai", "kimi"}
+    {"xiaomi_mimo", "cursor", "opencode", "openai", "kimi", "orca"}
 )
 
 _PROVIDER_BRAND_MAP: dict[str, str] = {
@@ -59,6 +60,7 @@ _AGENT_BRAND_MAP: dict[str, str] = {
     "claude_code": "claude_code",
     "codex": "codex",
     "antigravity": "antigravity",
+    "mimo_code": "xiaomi_mimo",
     "cursor": "cursor",
     "opencode": "opencode",
     "gemini_cli": "gemini_cli",
@@ -68,6 +70,8 @@ _LOCAL_LOG_ACCOUNT_BRAND_MAP: dict[str, str] = {
     "local_claude_log": "claude_code",
     "local_codex_log": "codex",
     "local_antigravity_log": "antigravity",
+    "local_mimocode_log": "xiaomi_mimo",
+    "local_opencode_log": "opencode",
 }
 
 _BOUNDARY_CHARS = frozenset({"-", ".", "_", "/", ":"})
@@ -148,6 +152,16 @@ def agent_brand_icon(agent_id: str | None) -> str | None:
     if not isinstance(agent_id, str):
         return None
     return _AGENT_BRAND_MAP.get(agent_id.strip().lower())
+
+
+def token_source_brand_icon(source_key: str | None) -> str | None:
+    """Return brand icon ID for a token-stats source key (agents + orca)."""
+    if not isinstance(source_key, str):
+        return None
+    key = source_key.strip().lower()
+    if key == "orca":
+        return "orca"
+    return agent_brand_icon(key)
 
 
 def model_brand_icon(model_id: str | None) -> str | None:

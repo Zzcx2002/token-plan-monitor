@@ -58,6 +58,9 @@ class MeteredSettingsFormInput:
     has_entered_secret: bool
     reuse_checked: bool
     proxy_respect_env_proxy: bool | None = None
+    log_mimocode: bool = True
+    log_opencode: bool = True
+    log_orca: bool = True
 
 
 def validate_metered_account_form(
@@ -223,6 +226,9 @@ def save_metered_settings_form(
         claude_enabled=bool(form.log_claude),
         codex_enabled=bool(form.log_codex),
         antigravity_enabled=bool(form.log_antigravity),
+        mimocode_enabled=bool(form.log_mimocode),
+        opencode_enabled=bool(form.log_opencode),
+        orca_enabled=bool(form.log_orca),
     )
     prefs = storage.load_metered_preferences()
     usd_raw = form.fx_usd.strip() or "7.25"

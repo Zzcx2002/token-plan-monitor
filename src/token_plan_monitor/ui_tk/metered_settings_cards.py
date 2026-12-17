@@ -97,12 +97,18 @@ def build_pipeline_card(panel: Any, prefs: MeteredPreferences) -> None:
     panel.log_antigravity_var = tk.BooleanVar(
         panel.dialog.window, prefs.log_reader.antigravity_enabled
     )
+    panel.log_mimocode_var = tk.BooleanVar(panel.dialog.window, prefs.log_reader.mimocode_enabled)
+    panel.log_opencode_var = tk.BooleanVar(panel.dialog.window, prefs.log_reader.opencode_enabled)
+    panel.log_orca_var = tk.BooleanVar(panel.dialog.window, prefs.log_reader.orca_enabled)
     log_icon_sz = max(12, px(15))
     log_checks: list[tuple[ttk.Checkbutton, str, str]] = []
     for row_idx, (var, label_txt, icon_id) in enumerate((
         (panel.log_claude_var, "解析 Claude Code 会话日志", "claude_code"),
         (panel.log_codex_var, "解析 Codex 会话日志", "codex"),
         (panel.log_antigravity_var, "解析 Antigravity 会话日志", "antigravity"),
+        (panel.log_mimocode_var, "解析 MiMo Code 会话日志", "xiaomi_mimo"),
+        (panel.log_opencode_var, "解析 OpenCode 会话日志", "opencode"),
+        (panel.log_orca_var, "包含 Orca 调用会话（agy-sessions、托管账号与来源标记）", "orca"),
     ), start=14):
         cb = ttk.Checkbutton(frame, text=label_txt, variable=var, style="Card.TCheckbutton")
         set_checkbutton_brand_icon(

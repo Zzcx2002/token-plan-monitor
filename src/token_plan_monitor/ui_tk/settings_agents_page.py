@@ -113,10 +113,26 @@ def build_agents_page(dialog: Any) -> None:
         if photo is not None and icon_id is not None:
             dialog._agent_brand_photos.append(photo)
             brand_widgets.append((cb, icon_id, "card"))
-    HairlineSeam(monitored, app.colors).grid(row=2, column=0, sticky="ew", pady=(app.px(8), app.px(4)))
+    dialog._agent_orca_var = tk.BooleanVar(dialog.window, prefs.monitor_orca_sessions)
+    orca_photo = cached_brand_photo(
+        monitored, "orca", icon_sz, dark=is_dark, background=app.colors["card"],
+    )
+    orca_kw: dict[str, Any] = {"image": orca_photo, "compound": "left"} if orca_photo is not None else {}
+    orca_cb = ttk.Checkbutton(
+        monitored,
+        text=" 监控 Orca 托管会话（工作区/Bot 识别与审批提醒）" if orca_photo is not None else "监控 Orca 托管会话（工作区/Bot 识别与审批提醒）",
+        variable=dialog._agent_orca_var,
+        style="Card.TCheckbutton",
+        **orca_kw,
+    )
+    orca_cb.grid(row=2, column=0, sticky="w", pady=(app.px(6), 0))
+    if orca_photo is not None:
+        dialog._agent_brand_photos.append(orca_photo)
+        brand_widgets.append((orca_cb, "orca", "card"))
+    HairlineSeam(monitored, app.colors).grid(row=3, column=0, sticky="ew", pady=(app.px(8), app.px(4)))
     dialog._entry(
         monitored, "agent_custom", "自定义进程关键字",
-        format_custom_patterns(prefs.custom_agents), 3,
+        format_custom_patterns(prefs.custom_agents), 4,
         style="Mono.TEntry",
         hint="逗号分隔，例如 aider, goose",
     )
@@ -373,6 +389,7 @@ def save_agents_page(dialog: Any) -> None:
             notify_cooldown_seconds=current.notify_cooldown_seconds if cooldown is None else cooldown,
             enabled_agents=enabled_agents,
             custom_agents=custom_specs,
+            monitor_orca_sessions=bool(dialog.agent_orca_var.get()),
         )
         app.storage.save_agent_preferences(prefs)
         app.agent_preferences = prefs

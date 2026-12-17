@@ -65,6 +65,17 @@ def default_agent_log_roots() -> tuple[Path, Path, Path]:
     return claude_root, codex_root, antigravity_root
 
 
+def default_sqlite_agent_db_paths() -> tuple[Path, Path]:
+    """Return ``(mimocode_db, opencode_db)`` honoring XDG and env overrides."""
+    xdg_env = (os.environ.get("XDG_DATA_HOME") or "").strip()
+    xdg_data = Path(xdg_env).expanduser() if xdg_env else Path.home() / ".local" / "share"
+    mimo_env = (os.environ.get("MIMOCODE_DATA_DIR") or "").strip()
+    oc_env = (os.environ.get("OPENCODE_DATA_DIR") or "").strip()
+    mimo_dir = Path(mimo_env).expanduser() if mimo_env else xdg_data / "mimocode"
+    oc_dir = Path(oc_env).expanduser() if oc_env else xdg_data / "opencode"
+    return mimo_dir / "mimocode.db", oc_dir / "opencode.db"
+
+
 def _date_prefix_allowed(
     name: str,
     depth: int,

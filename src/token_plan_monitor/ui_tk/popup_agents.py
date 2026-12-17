@@ -15,13 +15,14 @@ from ..agent.presentation import (
     format_session_meta,
     group_agent_sessions,
 )
-from ..core.brand_icons import agent_brand_icon
+from ..core.brand_icons import agent_brand_icon, load_brand_icon_image
 from . import motion as motion_tk
-from .brand_icons import make_brand_icon_label
+from .brand_icons import is_dark_colors, make_brand_icon_label
 from .popup_agents_rows import (
     _attach_phase_pulse,
     _bind_self_wrap,
     _BranchRailCanvas,
+    _cap_title,
     _ChevronToggleButton,
     _create_pill_chip,
     _phase_color,
@@ -86,10 +87,6 @@ def _stop_popup_agent_timers(app: Any) -> None:
 def _group_shape(
     app: Any, g: Any, is_collapsed: bool, *, scale: float | None = None
 ) -> tuple[Any, ...]:
-    subs = tuple(
-        (s.session_key, s.phase, s.label, s.started_at, s.source, s.detail, s.subagent_type)
-        for s in g.subagents[:6]
-    )
     parent_sig = (
         (
             g.parent.session_key,
@@ -100,9 +97,17 @@ def _group_shape(
             g.parent.source,
             g.parent.detail,
             g.parent.subagent_type,
+            getattr(g.parent, "host_app", ""),
         )
         if g.parent is not None
         else None
+    )
+    subs = tuple(
+        (
+            s.session_key, s.phase, s.label, s.started_at, s.source, s.detail, s.subagent_type,
+            getattr(s, "host_app", ""),
+        )
+        for s in g.subagents[:6]
     )
     scale_val = (
         float(scale)
@@ -114,6 +119,7 @@ def _group_shape(
         round(scale_val, 3),
         g.group_key,
         g.parent_title(),
+        getattr(g, "host_app", ""),
         parent_sig,
         subs,
         len(g.subagents),
@@ -208,7 +214,8 @@ def _build_group_widget(
         brand_res[0].pack(side="left", padx=(0, app.px(4)))
         icon_refs.append(brand_res[1])
 
-    ttk.Label(row, text=g.parent_title(), style="CardSubhead.TLabel").pack(side="left")
+    title_cap = 22 if (has_subs or getattr(g, "host_app", "") == "orca") else 28
+    ttk.Label(row, text=_cap_title(g.parent_title(), title_cap), style="CardSubhead.TLabel").pack(side="left")
     if has_subs:
         _create_pill_chip(
             row,
@@ -235,6 +242,19 @@ def _build_group_widget(
             scale=scale,
             bundle=resolved_bundle,
         ).pack(side="left", padx=(app.px(4), 0))
+    if getattr(g, "host_app", "") == "orca":
+        orca_img = load_brand_icon_image("orca", max(9, app.px(10)), dark=is_dark_colors(app.colors))
+        _create_pill_chip(
+            row,
+            "Orca",
+            fill=app.colors.get("well_inset", app.colors["surface"]),
+            fg=app.colors["muted"],
+            bg=app.colors["card"],
+            font_family=app.font_family,
+            icon_img=orca_img,
+            scale=scale,
+            bundle=resolved_bundle,
+        ).pack(side="left", padx=(app.px(5), 0))
 
     meta_txt = format_session_meta(
         lead,

@@ -10,7 +10,7 @@ from tkinter import filedialog, messagebox, ttk
 from typing import Any
 
 from ..core.appearance import OUTER_PADDING, SECTION_GAP
-from ..core.brand_icons import agent_brand_icon, model_brand_icon
+from ..core.brand_icons import model_brand_icon, token_source_brand_icon
 from ..metered.models import MeteredViewState
 from ..metered.token_presentation import (
     DIMENSION_COLOR_ROLES,
@@ -521,7 +521,7 @@ class TokenStatsView:
             self._source_options_map = {lbl: k for k, lbl in vm.available_source_options}
             self._sync_select(
                 self._source_select, vm.available_source_options, snap.source_filter, "全部来源",
-                icons=[agent_brand_icon(k) for k, _lbl in vm.available_source_options],
+                icons=[token_source_brand_icon(k) for k, _lbl in vm.available_source_options],
             )
         finally:
             self._syncing_controls = False

@@ -40,6 +40,8 @@ class IslandHeadlineInfo:
     lead_subagent_type: str = ""
     lead_started_at: datetime | None = None
     lead_agent_id: str = ""
+    host_app: str = ""
+    workspace_label: str = ""
 
 
 @dataclass(frozen=True)
@@ -63,6 +65,8 @@ class AgentChip:
     subagent_summary: str = ""
     lead_is_subagent: bool = False
     brand_icon: str = ""
+    host_app: str = ""
+    workspace_label: str = ""
 
 
 def chip_for_session(
@@ -86,6 +90,8 @@ def chip_for_session(
         subagent_type=session.subagent_type,
         lead_is_subagent=session.is_subagent,
         brand_icon=agent_brand_icon_id(session.agent_id),
+        host_app=session.host_app,
+        workspace_label=session.workspace_label,
     )
 
 
@@ -116,12 +122,14 @@ def _chip_for_group(
             subagent_summary=f"{role}：{session_status_text(sub)}",
             lead_is_subagent=True,
             brand_icon=chip.brand_icon,
+            host_app=group.host_app or chip.host_app,
+            workspace_label=group.workspace_label or chip.workspace_label,
         )
 
     parent = group.parent
     if not group.subagents:
         chip = chip_for_session(parent, now=now)
-        if not group.conversation_tag:
+        if not group.conversation_tag and not group.workspace_label:
             return chip
         return AgentChip(
             agent_id=chip.agent_id,
@@ -136,6 +144,8 @@ def _chip_for_group(
             sf_symbol=chip.sf_symbol,
             is_subagent=False,
             brand_icon=chip.brand_icon,
+            host_app=group.host_app or chip.host_app,
+            workspace_label=group.workspace_label or chip.workspace_label,
         )
 
     waiting_subs = [s for s in group.subagents if s.phase == "waiting_approval"]
@@ -179,6 +189,8 @@ def _chip_for_group(
         subagent_summary="\n".join(sub_lines),
         lead_is_subagent=(lead is not parent),
         brand_icon=agent_brand_icon_id(parent.agent_id),
+        host_app=group.host_app or parent.host_app,
+        workspace_label=group.workspace_label or parent.workspace_label,
     )
 
 
@@ -254,6 +266,8 @@ def island_headline_info(
             lead_subagent_type=role,
             lead_started_at=sub.started_at,
             lead_agent_id=sub.agent_id,
+            host_app=lead_group.host_app or sub.host_app,
+            workspace_label=lead_group.workspace_label or sub.workspace_label,
         )
 
     parent = lead_group.parent
@@ -271,6 +285,8 @@ def island_headline_info(
             lead_subagent_type=role,
             lead_started_at=waiting_sub.started_at,
             lead_agent_id=parent.agent_id,
+            host_app=lead_group.host_app or parent.host_app,
+            workspace_label=lead_group.workspace_label or parent.workspace_label,
         )
 
     running_sub = next((s for s in lead_group.subagents if s.phase == "running"), None)
@@ -287,6 +303,8 @@ def island_headline_info(
             lead_subagent_type=role,
             lead_started_at=running_sub.started_at,
             lead_agent_id=parent.agent_id,
+            host_app=lead_group.host_app or parent.host_app,
+            workspace_label=lead_group.workspace_label or parent.workspace_label,
         )
 
     phase_text = session_status_text(
@@ -305,6 +323,8 @@ def island_headline_info(
         lead_subagent_type="",
         lead_started_at=parent.started_at,
         lead_agent_id=parent.agent_id,
+        host_app=lead_group.host_app or parent.host_app,
+        workspace_label=lead_group.workspace_label or parent.workspace_label,
     )
 
 
@@ -454,22 +474,27 @@ def format_session_meta(
         if elapsed:
             parts.append(elapsed)
     if include_source:
-        parts.append(SOURCE_LABELS.get(session.source, session.source))
+        source_text = SOURCE_LABELS.get(session.source, session.source)
+        if session.host_app == "orca" and session.source != "orca_session":
+            source_text = f"{source_text} · Orca"
+        parts.append(source_text)
     return " · ".join(parts)
 
 
 def agent_notification_copy(event: AgentNotificationEvent) -> tuple[str, str]:
     """Return ``(title, body)`` for macOS/Windows system notifications."""
+    ctx_tag = event.workspace_label or ("Orca" if event.host_app == "orca" else "")
+    ctx_prefix = f" · {ctx_tag}" if ctx_tag else ""
     role_prefix = f" · {event.subagent_type or '子代理'}" if event.is_subagent else ""
     if event.category == "agent_waiting_approval":
-        title = f"{event.label}{role_prefix} 等待审批"
+        title = f"{event.label}{ctx_prefix}{role_prefix} 等待审批"
         raw_detail = (event.detail or "").strip()
         if not raw_detail or raw_detail in _GENERIC_APPROVAL_DETAILS:
             body = "请在终端或编辑器中审批权限请求。"
         else:
             body = raw_detail
         return title, body
-    title = f"{event.label}{role_prefix} 已完成任务"
+    title = f"{event.label}{ctx_prefix}{role_prefix} 已完成任务"
     body = event.detail or "当前回合或运行任务已结束。"
     return title, body
 
