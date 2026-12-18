@@ -16,6 +16,7 @@ from ..core.plan_presentation import disambiguate_titles, multi_plan_summary_row
 from ..core.plan_profiles import MultiPlanViewState
 from ..core.presentation import display_remaining, headroom_for_reading, quota_display, window_label
 from ..metered.presentation import enabled_metered_accounts
+from .aa_text import draw_canvas_text
 from .brand_icons import draw_canvas_brand_icon, is_dark_colors
 from .quota_card_metered import is_stacked_metered_mode, stacked_metered_card_min_height
 from .tk_icons import dot_image, phase_icon_image, subagent_branch_image
@@ -161,7 +162,7 @@ def draw_agent_strip(
             card.create_image(tx + icon_sz / 2.0, cy, image=b_img, anchor="center")
             tx += icon_sz + 4 * s
 
-        card.create_text(tx, cy, text=text, font=font, fill=c["text"], anchor="w")
+        draw_canvas_text(card, card._pill_images, tx, cy, text=text, font=font, fill=c["text"], anchor="w")
 
         if trailing_sub:
             sub_col = c["warning"] if chip.subagent_waiting_count > 0 else c["subagent"]
@@ -172,13 +173,14 @@ def draw_agent_strip(
             )
             card._pill_images.append(b_img)
             card.create_image(bx + icon_sz / 2.0, cy, image=b_img, anchor="center")
-            card.create_text(
+            draw_canvas_text(
+                card, card._pill_images,
                 bx + icon_sz + round(2 * s), cy, text=sub_count_str, font=font, fill=sub_col, anchor="w",
             )
         x += pill_w + 6 * s
 
     if hidden > 0 and x + 2 * s + font.measure(f"+{hidden}") <= right_limit:
-        card.create_text(x + 2 * s, cy, text=f"+{hidden}", font=font, fill=c["muted"], anchor="w")
+        draw_canvas_text(card, card._pill_images, x + 2 * s, cy, text=f"+{hidden}", font=font, fill=c["muted"], anchor="w")
 
 
 def draw_plan_switcher_chip(
@@ -238,9 +240,10 @@ def draw_plan_switcher_chip(
     rest_arrow_fg = c.get("text_secondary", c["muted"])
     prev_fg = c["accent"] if nav_hover == -1 else rest_arrow_fg
     next_fg = c["accent"] if nav_hover == 1 else rest_arrow_fg
-    card.create_text(x1 + arrow_w / 2.0, header_y - 0.5 * s, text="‹", font=font, fill=prev_fg, anchor="center")
-    card.create_text(x1 + arrow_w + count_w / 2.0, header_y, text=counter, font=font, fill=c["text"], anchor="center")
-    card.create_text(
+    draw_canvas_text(card, card._pill_images, x1 + arrow_w / 2.0, header_y - 0.5 * s, text="‹", font=font, fill=prev_fg, anchor="center")
+    draw_canvas_text(card, card._pill_images, x1 + arrow_w + count_w / 2.0, header_y, text=counter, font=font, fill=c["text"], anchor="center")
+    draw_canvas_text(
+        card, card._pill_images,
         right_x - arrow_w / 2.0, header_y - 0.5 * s, text="›", font=font, fill=next_fg, anchor="center",
     )
     card._plan_prev_rect = (x1, y1, x1 + arrow_w, y1 + pill_h)
@@ -275,7 +278,9 @@ def _draw_stacked_row_pills(
         )
         card._pill_images.append(img)
         card.create_image(px, cy - ph / 2.0, image=img, anchor="nw")
-        card.create_text(px + pw / 2.0, cy, text=pill_text, font=font, fill=c.get(f"status_{key}_text", c["muted"]), anchor="center")
+        draw_canvas_text(
+            card, card._pill_images, px + pw / 2.0, cy, text=pill_text, font=font, fill=c.get(f"status_{key}_text", c["muted"]), anchor="center",
+        )
         return px - 6 * s
 
     cursor = row_right
@@ -311,7 +316,7 @@ def _draw_stacked_row_pills(
         )
         card._pill_images.append(img)
         card.create_image(px, cy - ph / 2.0, image=img, anchor="nw")
-        card.create_text(px + pw / 2.0, cy - 1.5 * s, text=label, font=num_font, fill=fg, anchor="center")
+        draw_canvas_text(card, card._pill_images, px + pw / 2.0, cy - 1.5 * s, text=label, font=num_font, fill=fg, anchor="center")
         mini_w = max(8, round(pw - 10 * s))
         q_rem = round(remaining, 1)
         depleted_trough = c.get("depleted_trough")
@@ -368,19 +373,20 @@ def draw_stacked_plans(
     )
     card._pill_images.append(count_img)
     card.create_image(cx1, header_y - ch / 2.0, image=count_img, anchor="nw")
-    card.create_text(
+    draw_canvas_text(
+        card, card._pill_images,
         cx1 + cw / 2.0, header_y, text=count_text, font=caption_font,
         fill=c.get("status_info_text", c["accent"]), anchor="center",
     )
     right_edge = cx1 - 6 * s
     title = card._fit_title("全部套餐", right_edge - 6 * s - inset, title_font)
-    card.create_text(inset, header_y, text=title, font=title_font, fill=c["text"], anchor="w")
+    draw_canvas_text(card, card._pill_images, inset, header_y, text=title, font=title_font, fill=c["text"], anchor="w")
 
     if show_agent_strip:
         draw_agent_strip(card, width, height, inset, show_updated=show_updated)
     if show_updated and card.display.updated:
         footer_y = min(height - 12 * s, height - caption_font.metrics("linespace") / 2.0 - 2.0)
-        card.create_text(inset, footer_y, text=card.display.updated, font=caption_font, fill=c["muted"], anchor="w")
+        draw_canvas_text(card, card._pill_images, inset, footer_y, text=card.display.updated, font=caption_font, fill=c["muted"], anchor="w")
 
     rows = multi_plan_summary_rows(multi_state, now=now)
     n_total = len(multi_state.items)
@@ -439,14 +445,16 @@ def draw_stacked_plans(
         row_font = title_font if summary.is_active else caption_font
         label_str = f"{raw_title} · 缓存" if (item.status == "stale" or item.snapshot_from_cache) else raw_title
         name_text = card._fit_title(label_str, max(24.0, pills_left - name_x), row_font)
-        card.create_text(
+        draw_canvas_text(
+            card, card._pill_images,
             name_x, cy, text=name_text, font=row_font,
             fill=c["text"], anchor="w",
         )
         y = y2 + gap
 
     if extra > 0:
-        card.create_text(
+        draw_canvas_text(
+            card, card._pill_images,
             margin + 2 * s, y + 5 * s, text=f"另有 {extra} 个套餐", font=compact_font, fill=c["muted"], anchor="w",
         )
 
@@ -476,7 +484,7 @@ def draw_status_badge(
     )
     card._pill_images.append(dot_img)
     card.create_image(x1 + 10 * s, header_y, image=dot_img, anchor="center")
-    card.create_text(x1 + 17 * s, header_y, text=text, font=font, fill=fg, anchor="w")
+    draw_canvas_text(card, card._pill_images, x1 + 17 * s, header_y, text=text, font=font, fill=fg, anchor="w")
     return x1 - 6 * s
 
 
@@ -547,7 +555,7 @@ def draw_mode_pill(card: Any, right_x: float, header_y: float) -> float:
         fg = mix_color(c["muted"], c["text"], weight)
         ty = header_y + (0.5 * s if card._mode_pressed == mode else 0.0)
         seg_font = active_font if mode == card.view_mode else font
-        card.create_text((sx1 + sx2) / 2, ty, text=text, font=seg_font, fill=fg, anchor="center")
+        draw_canvas_text(card, card._pill_images, (sx1 + sx2) / 2, ty, text=text, font=seg_font, fill=fg, anchor="center")
         card._mode_rects[mode] = (sx1, y1, sx2, y1 + pill_h)
     return x1 - 6 * s
 

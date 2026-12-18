@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import tkinter as tk
 from contextlib import suppress
+from tkinter import ttk
 from typing import Any
 
 from ..core.appearance import OUTER_PADDING
@@ -11,10 +12,11 @@ from .popup_quota import layout_ring_grid
 from .tk_controls import SegmentedBar
 from .tk_select import FluentSelect
 from .tk_widgets import StatusPill
+from .typography import make_font_bundle, role_font
 from .ui_lifecycle import MAIN_VIEW_MINIMUMS
 
 
-def _rescale_custom_controls(widget: tk.Misc, scale: float) -> None:
+def _rescale_custom_controls(widget: tk.Misc, scale: float, *, bundle: Any = None) -> None:
     if not hasattr(widget, "winfo_children"):
         return
     try:
@@ -25,7 +27,12 @@ def _rescale_custom_controls(widget: tk.Misc, scale: float) -> None:
         if isinstance(child, (SegmentedBar, FluentSelect, StatusPill, SegmentedPill)):
             with suppress(tk.TclError):
                 child.rescale(scale)
-        _rescale_custom_controls(child, scale)
+        elif isinstance(child, ttk.Entry):
+            with suppress(tk.TclError):
+                if str(child.cget("style")) == "Mono.TEntry":
+                    b = bundle or make_font_bundle(child.winfo_toplevel(), child)
+                    child.configure(font=role_font(child, b, "mono", scale))
+        _rescale_custom_controls(child, scale, bundle=bundle)
 
 
 def apply_popup_dpi_change(controller: Any, new_dpi: int) -> None:
@@ -48,7 +55,7 @@ def apply_popup_dpi_change(controller: Any, new_dpi: int) -> None:
         with suppress(tk.TclError):
             configure_style()
 
-    _rescale_custom_controls(popup, scale)
+    _rescale_custom_controls(popup, scale, bundle=getattr(getattr(controller, "_ui", controller), "font_bundle", None))
 
     active_view = getattr(controller, "_active_view", "overview")
     geom = getattr(controller, "popup_geometry", None)

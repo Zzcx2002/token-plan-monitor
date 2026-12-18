@@ -4,10 +4,12 @@ from __future__ import annotations
 import csv
 import io
 import zlib
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 
 from ..core.export import sanitize_csv_cell
+from ..core.model_display import format_model_display_name
 from .presentation import format_tokens
 from .token_stats import (
     TOKEN_RANGE_LABELS,
@@ -121,6 +123,11 @@ class ModelShareSegmentSpec:
     win_color_key: str
     mac_color_key: str
     is_focused: bool
+    display_name: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.display_name:
+            object.__setattr__(self, "display_name", format_model_display_name(self.model))
 
 
 @dataclass(frozen=True)
@@ -154,6 +161,11 @@ class TokenModelCardModel:
     is_focused: bool
     delta_text: str
     segments: tuple[TokenSegmentSpec, ...]
+    display_name: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.display_name:
+            object.__setattr__(self, "display_name", format_model_display_name(self.model))
 
 
 @dataclass(frozen=True)
@@ -258,6 +270,7 @@ def _build_model_share_segments(
                 win_color_key=wkey,
                 mac_color_key=mkey,
                 is_focused=(focused_key == m.model_key),
+                display_name=m.display_name,
             )
         )
     return tuple(out)
@@ -342,14 +355,20 @@ def build_token_stats_view_model(
                 is_focused=(snap.model_filter == m.model_key),
                 delta_text=format_delta_tokens(m_delta),
                 segments=build_dimension_segments(u),
+                display_name=m.display_name,
             )
         )
 
-    model_options = [("__all__", "全部模型")] + [(m.model_key, m.model) for m in snap.all_models]
-    focused_label = next((m.model for m in snap.all_models if m.model_key == snap.model_filter), None)
+    name_counts = Counter(m.display_name for m in snap.all_models)
+    model_options: list[tuple[str, str]] = [("__all__", "全部模型")]
+    for m in snap.all_models:
+        opt_label = f"{m.display_name} ({m.model_key})" if name_counts[m.display_name] > 1 else m.display_name
+        model_options.append((m.model_key, opt_label))
+    focused_label = next((lbl for k, lbl in model_options if k == snap.model_filter), None)
     if snap.model_filter is not None and focused_label is None:
-        model_options.append((snap.model_filter, snap.model_filter))
-        focused_label = snap.model_filter
+        filter_label = format_model_display_name(snap.model_filter)
+        model_options.append((snap.model_filter, filter_label))
+        focused_label = filter_label
     source_options = [(k, TOKEN_SOURCE_LABELS.get(k, k)) for k in snap.available_sources]
 
     if not snap.log_reader_active and not snap.proxy_running and not snap.has_any_data:
@@ -406,6 +425,10 @@ def build_token_sparkline_geometry(
     gap = 0.0 if step <= 2.0 else max(1.0, min(4.0, step * 0.22))
     bar_w = min(step, max(1.0, step - gap))
 
+    display_by_key = {m.model_key: m.display_name for m in snap.all_models}
+    for m_item in snap.models:
+        display_by_key.setdefault(m_item.model_key, m_item.display_name)
+
     bars: list[TokenSparklineBarGeometry] = []
     for idx, b in enumerate(buckets):
         x0 = pad_l + idx * step + (step - bar_w) / 2.0
@@ -426,7 +449,7 @@ def build_token_sparkline_geometry(
                     if u.total_tokens <= 0:
                         continue
                     wk, mk = model_color_roles(mkey)
-                    items.append((mkey, short_model_label(mkey, 16), u.total_tokens, wk, mk))
+                    items.append((mkey, short_model_label(display_by_key.get(mkey, mkey), 16), u.total_tokens, wk, mk))
             for k, lbl, val, wk, mk in items:
                 h_slice = (val / total) * total_h
                 y1 = cur_y
@@ -444,7 +467,10 @@ def build_token_sparkline_geometry(
                 f"缓读 {format_exact_tokens(u.cache_read_tokens)} · 缓写 {format_exact_tokens(u.cache_write_tokens)}"
             )
         else:
-            top_parts = [f"{short_model_label(mk, 14)} {format_tokens(mu.total_tokens)}" for mk, mu in b.by_model[:4]]
+            top_parts = [
+                f"{short_model_label(display_by_key.get(mk, mk), 14)} {format_tokens(mu.total_tokens)}"
+                for mk, mu in b.by_model[:4]
+            ]
             tip = f"{b.label} · 总 {format_exact_tokens(total)}\n" + " · ".join(top_parts)
 
         bars.append(

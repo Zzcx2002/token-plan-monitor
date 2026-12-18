@@ -53,7 +53,7 @@ from .settings_prefs_page import build_preferences_page
 from .tk_containers import ScrollableBody, SegmentedBar
 from .tk_select import FluentSelect
 from .tk_widgets import HairlineSeam, RoundedPanel
-from .typography import font_tuple, make_font_bundle
+from .typography import font_tuple, make_font_bundle, role_font
 from .win32_display import dpi_scale, window_work_area
 from .win32_effects import (
     flush_view_layout,
@@ -493,7 +493,7 @@ class SettingsDialog:
         hint: str | None = None,
         padx: int | tuple[int, int] = 0,
     ):
-        ttk.Label(frame, text=title, style="Card.TLabel").grid(
+        ttk.Label(frame, text=title, style="CardFieldLabel.TLabel").grid(
             row=row, column=0, sticky="w", padx=padx, pady=(self.app.px(6), self.app.px(2 if hint else 5))
         )
         entry_row = row + 1
@@ -506,7 +506,13 @@ class SettingsDialog:
                 justify="left",
             ).grid(row=row + 1, column=0, sticky="w", padx=padx, pady=(0, self.app.px(4)))
             entry_row = row + 2
-        field = ttk.Entry(frame, width=28, show="•" if secret else "", style=style)
+        entry_kw: dict[str, Any] = {"width": 28, "show": "•" if secret else "", "style": style}
+        if style == "Mono.TEntry":
+            scale = getattr(self.app, "_popup_scale", None)
+            s_val = float(scale) if isinstance(scale, (int, float)) and scale > 0 else dpi_scale(frame)
+            bundle = make_font_bundle(self.app, frame)
+            entry_kw["font"] = role_font(frame, bundle, "mono", s_val)
+        field = ttk.Entry(frame, **entry_kw)
         field.insert(0, value)
         field.grid(row=entry_row, column=0, sticky="ew", padx=padx)
         self.entries[key] = field

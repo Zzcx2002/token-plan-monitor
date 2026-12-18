@@ -128,7 +128,7 @@ class CodexPanel:
             row=row, column=0, sticky="w", pady=(0, px(6)),
         )
         row += 1
-        ttk.Label(panel, text="目标模型", style="Card.TLabel").grid(
+        ttk.Label(panel, text="目标模型", style="CardFieldLabel.TLabel").grid(
             row=row, column=0, sticky="w", pady=(0, px(4)),
         )
         row += 1
@@ -189,7 +189,7 @@ class CodexPanel:
         self.plan_combo: FluentSelect | None = None
         presets = _PLAN_PRESETS.get(self.provider)
         if presets:
-            ttk.Label(panel, text="套餐端点预设", style="Card.TLabel").grid(
+            ttk.Label(panel, text="套餐端点预设", style="CardFieldLabel.TLabel").grid(
                 row=row, column=0, sticky="w", pady=(px(4), px(4)),
             )
             row += 1
@@ -224,8 +224,8 @@ class CodexPanel:
         meta_row.columnconfigure(0, weight=1)
         meta_row.columnconfigure(1, weight=1)
         meta_row.grid(row=row, column=0, sticky="ew", pady=(px(6), px(8)))
-        ttk.Label(meta_row, text="Wire API 协议", style="Card.TLabel").grid(row=0, column=0, sticky="w")
-        ttk.Label(meta_row, text="推理强度", style="Card.TLabel").grid(
+        ttk.Label(meta_row, text="Wire API 协议", style="CardFieldLabel.TLabel").grid(row=0, column=0, sticky="w")
+        ttk.Label(meta_row, text="推理强度", style="CardFieldLabel.TLabel").grid(
             row=0, column=1, sticky="w", padx=(px(8), 0),
         )
         self.wire_var = tk.StringVar(dialog.window, seed["codex_wire_api"])
@@ -252,7 +252,7 @@ class CodexPanel:
         self.effort_combo.grid(row=1, column=1, sticky="ew", padx=(px(8), 0), pady=(px(4), 0))
         row += 1
 
-        ttk.Label(panel, text="认证方式", style="Card.TLabel").grid(
+        ttk.Label(panel, text="认证方式", style="CardFieldLabel.TLabel").grid(
             row=row, column=0, sticky="w", pady=(px(4), px(2)),
         )
         row += 1

@@ -502,7 +502,7 @@ def test_filter_sync_on_absent_source_and_model(tk_root: tk.Tk) -> None:
 
     view.focus_model("missing-model", toggle=False)
     assert view.model_filter == "missing-model"
-    assert view._model_select.get() == "missing-model"
+    assert view._model_select.get() == "Missing Model"
 
     view.close()
     host.destroy()
@@ -608,5 +608,110 @@ def test_animated_counter_uses_tabular_numeric_font_and_rescale_refreshes_brand_
         assert card._brand_sz > old_sz
         assert card._brand_photo is not None and card._brand_photo.width() == card._brand_sz
         view.close()
+    finally:
+        host.destroy()
+
+
+def test_token_stats_dots_and_segment_bar_use_antialiased_images(tk_root: tk.Tk) -> None:
+    host = tk.Toplevel(tk_root)
+    host.withdraw()
+    try:
+        app = _DummyApp(tk_root)
+        app.font_family = "Microsoft YaHei UI"
+        container = tk.Frame(host)
+        container.pack(fill="both", expand=True)
+        now = datetime.now(UTC)
+        view = TokenStatsView(app)
+        view.open(_make_state(now), container=container, host_window=host)
+        tk_root.update_idletasks()
+
+        card = view._model_pool["claude-sonnet-4-20250514"]
+        assert card._full_model_name == "Claude Sonnet 4"
+        assert card.name_lbl.cget("text").startswith("Claude Son")
+        dot_types = [card.dot_canvas.type(item) for item in card.dot_canvas.find_all()]
+        assert dot_types == ["image"]
+        assert card._dot_photo is not None and card._dot_photo.width() == card._dot_sz
+
+        old_dot_sz = card._dot_sz
+        view.rescale(1.5)
+        tk_root.update_idletasks()
+        assert card._dot_sz > old_dot_sz
+        assert card._dot_photo is not None and card._dot_photo.width() == card._dot_sz
+
+        # Legend dots and 4-segment bar also render via supersampled images, not raw ovals
+        for dot_canvas, did, _wkey, _lbl in view._legend_dots:
+            assert dot_canvas.type(did) == "image"
+        for _item, dot_canvas, _lbl, _seg in view._share_bar._legend_items:
+            types = [dot_canvas.type(i) for i in dot_canvas.find_all()]
+            assert types == ["image"]
+        seg_types = [view._global_seg_bar.type(i) for i in view._global_seg_bar.find_all()]
+        assert seg_types == ["image"]
+        view.close()
+    finally:
+        host.destroy()
+
+
+def test_aa_text_renderer_produces_2d_alpha_and_island_uses_aa_dots(tk_root: tk.Tk) -> None:
+    import sys
+
+    from token_plan_monitor.ui_tk import aa_text
+    from token_plan_monitor.ui_tk.agent_island_tokens import draw_expanded_token_section
+
+    host = tk.Toplevel(tk_root)
+    host.withdraw()
+    try:
+        canvas = tk.Canvas(host, width=260, height=60, bg="#1D2028", highlightthickness=0)
+        refs: list[object] = []
+        item_id = aa_text.draw_canvas_text(
+            canvas, refs, 8, 24, text="Claude Sonnet 4 · 剩余 85%", font=("Microsoft YaHei UI", -16, "bold"), fill="#F5F7FA",
+        )
+        items = aa_text.canvas_text_items(canvas)
+        assert items == [(item_id, "Claude Sonnet 4 · 剩余 85%")]
+        if sys.platform == "win32":
+            assert canvas.type(item_id) == "image"
+            f_spec = aa_text._resolve_font_file("microsoft yahei ui", "bold")
+            assert f_spec is not None
+            pil_f = aa_text._load_freetype_font(f_spec[0], f_spec[1], 16, "microsoft yahei ui", "bold")
+            assert pil_f is not None
+            img = aa_text._render_aa_text_image(pil_f, "Claude Sonnet 4 · 剩余 85%", (245, 247, 250))
+            alpha_vals = set(img.getchannel("A").get_flattened_data() if hasattr(img, "get_flattened_data") else img.getchannel("A").getdata())
+            assert len(alpha_vals) > 40
+            rgb_colors = {px[:3] for px in (img.get_flattened_data() if hasattr(img, "get_flattened_data") else img.getdata())}
+            assert rgb_colors == {(245, 247, 250)}
+            assert aa_text.update_canvas_text(canvas, refs, item_id, text="GPT 5.3 Codex") is True
+            assert aa_text.canvas_text_items(canvas) == [(item_id, "GPT 5.3 Codex")]
+            multiline_id = aa_text.draw_canvas_text(
+                canvas, refs, 8, 44, text="Line 1\nLine 2", font=("Microsoft YaHei UI", -12), fill="#F5F7FA",
+            )
+            assert canvas.type(multiline_id) == "text"
+            assert (multiline_id, "Line 1\nLine 2") in aa_text.canvas_text_items(canvas)
+
+        # Stub canvas fallback never raises
+        created: list[tuple[tuple[object, ...], dict[str, object]]] = []
+        stub = SimpleNamespace(create_text=lambda *a, **kw: (created.append((a, kw)) or 99))
+        assert aa_text.draw_canvas_text(stub, [], 10, 20, text="Fallback", font=("Segoe UI", -12), fill="#fff") == 99
+        assert created and created[0][1]["text"] == "Fallback"
+
+        # AgentIslandWindow disables chroma-key glass and draws AA token dots (no create_oval)
+        now = datetime.now(UTC)
+        summary = build_token_island_summary(_make_state(now), now=now)
+        island = AgentIslandWindow(
+            tk_root,
+            colors=LIGHT.colors,
+            font_family="Microsoft YaHei UI",
+            on_open=lambda: None,
+            on_save_position=lambda _x, _y: None,
+        )
+        try:
+            assert getattr(island.window, "_material_glass", None) is False
+            island.update_token_summary(summary)
+            aa_text.clear_aa_text_meta(island.canvas)
+            draw_expanded_token_section(island, 0.0, 320.0, 10.0, 10.0, LIGHT.colors["surface"])
+            assert not [i for i in island.canvas.find_all() if island.canvas.type(i) == "oval"]
+            texts = [t for _i, t in aa_text.canvas_text_items(island.canvas)]
+            assert any("今日 Token" in t for t in texts)
+            assert any("Sonnet" in t for t in texts)
+        finally:
+            island.close()
     finally:
         host.destroy()

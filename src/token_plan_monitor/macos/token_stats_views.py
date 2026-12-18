@@ -11,7 +11,6 @@ from __future__ import annotations
 import math
 
 import AppKit as A
-import Foundation as F
 import Quartz
 from objc import python_method, super
 
@@ -27,11 +26,19 @@ from . import theme as T
 from .brand_icons import add_brand_icon
 from .token_stats_card import (
     FourSegmentTokenBarView as FourSegmentTokenBarView,
+)
+from .token_stats_card import (
     TokenModelCardView as TokenModelCardView,
+)
+from .token_stats_card import (
     TokenStatsViewHelper as TokenStatsViewHelper,
+)
+from .token_stats_card import (
     _hide_floating_tooltip,
     _install_tracking_area,
     _show_floating_tooltip,
+)
+from .token_stats_card import (
     format_token_card_summary as format_token_card_summary,
 )
 from .widgets import SECONDARY, rect, text_label
@@ -195,7 +202,7 @@ class ModelShareBarView(A.NSView):
         if seg_hit is None:
             _hide_floating_tooltip(self)
             return
-        text = f"{seg_hit.short_label}  {format_tokens(seg_hit.total_tokens)} ({seg_hit.ratio * 100:.1f}%)"
+        text = f"{seg_hit.display_name}  {format_tokens(seg_hit.total_tokens)} ({seg_hit.ratio * 100:.1f}%)"
         _show_floating_tooltip(self, text, anchor_x, 0.0)
 
     def mouseExited_(self, event):

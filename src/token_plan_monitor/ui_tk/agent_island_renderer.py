@@ -18,6 +18,7 @@ from ..agent.presentation import (
     subagent_display_role,
 )
 from ..core.brand_icons import agent_brand_icon, load_brand_icon_image
+from .aa_text import clear_aa_text_meta, draw_canvas_text, update_canvas_text
 from .agent_island_tokens import (
     collapsed_token_suffix,
     draw_expanded_token_section,
@@ -25,7 +26,7 @@ from .agent_island_tokens import (
     update_token_row_hover,
 )
 from .brand_icons import draw_canvas_brand_icon, is_dark_colors
-from .tk_icons import phase_icon_image, subagent_branch_image
+from .tk_icons import dot_image, phase_icon_image, ring_halo_image, subagent_branch_image
 from .tk_surfaces import fit_text, mix_color, pill_photo, rounded_photo
 from .win32_display import window_work_area
 
@@ -75,18 +76,26 @@ def draw_phase_indicator(
     icon_sz = max(9, round(size * s))
     if phase == "waiting_approval":
         bg = surface or win.colors.get("island_surface", win.colors["card_top"])
-        halo_r = icon_sz * 0.56
         halo_base = mix_color(dot_color, bg, 0.52)
         phase_now = float(getattr(win, "_pulse_phase", 0.0))
         init_fill = mix_color(halo_base, bg, 0.45 * phase_now) if phase_now > 0 else halo_base
-        halo_id = win.canvas.create_oval(
-            cx - halo_r, cy - halo_r, cx + halo_r, cy + halo_r, fill=init_fill, outline="",
-        )
-        inner_r = icon_sz * 0.34
-        win.canvas.create_oval(
-            cx - inner_r, cy - inner_r, cx + inner_r, cy + inner_r, fill=bg, outline="",
-        )
-        win._pulse_dots.append((halo_id, halo_base, bg))
+        if isinstance(win.canvas, tk.Canvas):
+            halo_d = max(6, round(icon_sz * 1.12))
+            inner_d = max(4, round(icon_sz * 0.68))
+            halo_photo = ImageTk.PhotoImage(ring_halo_image(halo_d, inner_d, init_fill), master=win.canvas)
+            win._icon_images.append(halo_photo)
+            halo_id = win.canvas.create_image(cx, cy, image=halo_photo, anchor="center")
+            win._pulse_dots.append((halo_id, halo_base, bg, halo_d, inner_d))
+        else:
+            halo_r = icon_sz * 0.56
+            halo_id = win.canvas.create_oval(
+                cx - halo_r, cy - halo_r, cx + halo_r, cy + halo_r, fill=init_fill, outline="",
+            )
+            inner_r = icon_sz * 0.34
+            win.canvas.create_oval(
+                cx - inner_r, cy - inner_r, cx + inner_r, cy + inner_r, fill=bg, outline="",
+            )
+            win._pulse_dots.append((halo_id, halo_base, bg))
     photo = ImageTk.PhotoImage(phase_icon_image(phase, icon_sz, dot_color), master=win.canvas)
     win._icon_images.append(photo)
     win.canvas.create_image(cx, cy, image=photo, anchor="center")
@@ -113,11 +122,14 @@ def draw_pill_badge(
         icon_photo = ImageTk.PhotoImage(icon, master=win.canvas)
         win._icon_images.append(icon_photo)
         win.canvas.create_image(x1 + (pad_x * s) / 2.0 + icon.width / 2.0, cy, image=icon_photo, anchor="center")
-        win.canvas.create_text(
+        draw_canvas_text(
+            win.canvas, win._pill_images,
             x1 + (pad_x * s) / 2.0 + icon_extra, cy, text=label, font=win._badge_font, fill=text_color, anchor="w",
         )
     else:
-        win.canvas.create_text(x1 + w / 2, cy, text=label, font=win._badge_font, fill=text_color, anchor="center")
+        draw_canvas_text(
+            win.canvas, win._pill_images, x1 + w / 2, cy, text=label, font=win._badge_font, fill=text_color, anchor="center",
+        )
     return float(w)
 
 
@@ -175,7 +187,7 @@ def _subagent_badge_colors(win: Any) -> tuple[str, str | None]:
 
 def _add_elapsed_text(win: Any, x: float, y: float, text: str, started_at: datetime | None, fill: str) -> None:
     num_font = getattr(win, "_num_font", win._meta_font)
-    item_id = win.canvas.create_text(x, y, text=text, font=num_font, fill=fill, anchor="e")
+    item_id = draw_canvas_text(win.canvas, win._pill_images, x, y, text=text, font=num_font, fill=fill, anchor="e")
     if started_at is not None:
         win._elapsed_items.append((item_id, started_at, text))
 
@@ -197,10 +209,12 @@ def _reset_canvas_frame(win: Any, w: int, h: int, radius: int, surface: str, bor
     win._pill_images = []
     win._icon_images = []
     win._brand_images = []
+    win._pulse_dot_photos = []
     win._pulse_dots = []
     win._wave_bars = []
     win._elapsed_items = []
     win.canvas.delete("all")
+    clear_aa_text_meta(win.canvas)
     win.canvas.create_image(0, 0, image=win._photo, anchor="nw")
     _draw_snap_indicator(win, w)
 
@@ -331,21 +345,25 @@ def draw_collapsed_island(win: Any) -> None:
         suffix_w = num_font.measure(suffix_str)
         if avail - suffix_w >= 24 * s:
             shown_head = fit_text(head_text, win._bold_font, avail - suffix_w)
-            win.canvas.create_text(
+            draw_canvas_text(
+                win.canvas, win._pill_images,
                 head_x, cy, text=shown_head, font=win._bold_font, fill=_headline_text_fill(c, info), anchor="w",
             )
             tok_x = head_x + win._bold_font.measure(shown_head)
-            win.canvas.create_text(
+            draw_canvas_text(
+                win.canvas, win._pill_images,
                 tok_x, cy, text=suffix_str, font=num_font, fill=c["muted"], anchor="w",
             )
         else:
             shown = fit_text(head_text, win._bold_font, avail)
-            win.canvas.create_text(
+            draw_canvas_text(
+                win.canvas, win._pill_images,
                 head_x, cy, text=shown, font=win._bold_font, fill=_headline_text_fill(c, info), anchor="w",
             )
     else:
         shown = fit_text(head_text, win._bold_font, avail)
-        win.canvas.create_text(
+        draw_canvas_text(
+            win.canvas, win._pill_images,
             head_x, cy, text=shown, font=win._bold_font, fill=_headline_text_fill(c, info), anchor="w",
         )
     win._ensure_positioned(w, h, radius)
@@ -382,7 +400,8 @@ def _draw_expanded_header(
     )
     head_title = info.headline + (f" +{info.overflow}" if info.overflow > 0 else "")
     shown_head = fit_text(head_title, win._bold_font, max(40 * s, head_right - head_x - 4 * s))
-    win.canvas.create_text(
+    draw_canvas_text(
+        win.canvas, win._pill_images,
         head_x, header_cy, text=shown_head, font=win._bold_font, fill=_headline_text_fill(c, info), anchor="w",
     )
 
@@ -421,7 +440,9 @@ def _draw_subagent_row(
         sub_right -= elapsed_w
     detail_x = bx1 + bw + 6 * s
     shown = fit_text(row_status_text(session), win._meta_font, sub_right - detail_x)
-    win.canvas.create_text(detail_x, cy, text=shown, font=win._meta_font, fill=c["warning"] if is_wait else c["text"], anchor="w")
+    draw_canvas_text(
+        win.canvas, win._pill_images, detail_x, cy, text=shown, font=win._meta_font, fill=c["warning"] if is_wait else c["text"], anchor="w",
+    )
 
 
 def _draw_orphan_row(
@@ -459,7 +480,7 @@ def _draw_orphan_row(
     label_txt = fit_text(grp.parent_title(), win._bold_font, min(avail, label_budget))
     label_col = c["warning"] if is_wait else c["text"]
     if label_txt:
-        win.canvas.create_text(tx, cy, text=label_txt, font=win._bold_font, fill=label_col, anchor="w")
+        draw_canvas_text(win.canvas, win._pill_images, tx, cy, text=label_txt, font=win._bold_font, fill=label_col, anchor="w")
     sx = tx + (win._bold_font.measure(label_txt) + 6 * s if label_txt else 0.0)
     if getattr(grp, "host_app", "") == "orca" and (right_limit - sx) >= 98 * s:
         orca_img = load_brand_icon_image("orca", max(9, round(10 * s)), dark=is_dark_colors(c))
@@ -473,7 +494,7 @@ def _draw_orphan_row(
     shown_status = fit_text(status_raw, win._meta_font, right_limit - sx)
     if shown_status:
         status_col = c["warning"] if is_wait else c["muted"]
-        win.canvas.create_text(sx, cy, text=shown_status, font=win._meta_font, fill=status_col, anchor="w")
+        draw_canvas_text(win.canvas, win._pill_images, sx, cy, text=shown_status, font=win._meta_font, fill=status_col, anchor="w")
 
 
 def _draw_parent_row(
@@ -499,7 +520,7 @@ def _draw_parent_row(
         max(11, round(13 * s)), dark=is_dark_colors(c), gap=4.0 * s,
     )
     label_txt = fit_text(grp.parent_title(), win._bold_font, min(140 * s, max(44 * s, right_limit - lx)))
-    win.canvas.create_text(lx, cy, text=label_txt, font=win._bold_font, fill=c["text"], anchor="w")
+    draw_canvas_text(win.canvas, win._pill_images, lx, cy, text=label_txt, font=win._bold_font, fill=c["text"], anchor="w")
     nx = lx + win._bold_font.measure(label_txt) + 6 * s
     if grp.subagents:
         badge_fill, badge_outline = _subagent_badge_colors(win)
@@ -525,7 +546,7 @@ def _draw_parent_row(
         right_limit - nx,
     )
     if shown_status:
-        win.canvas.create_text(nx, cy, text=shown_status, font=win._meta_font, fill=c["muted"], anchor="w")
+        draw_canvas_text(win.canvas, win._pill_images, nx, cy, text=shown_status, font=win._meta_font, fill=c["muted"], anchor="w")
 
 
 def _draw_expanded_footer(
@@ -537,7 +558,7 @@ def _draw_expanded_footer(
     det_bg_x = ox + pad_x
     det_w = win._meta_font.measure("查看详情") + 14 * s
     det_x = det_bg_x + 7 * s
-    det_id = win.canvas.create_text(det_x, fy, text="查看详情", font=win._meta_font, fill=c["accent"], anchor="w")
+    det_id = draw_canvas_text(win.canvas, win._pill_images, det_x, fy, text="查看详情", font=win._meta_font, fill=c["accent"], anchor="w")
     win._action_rects["details"] = (det_bg_x, footer_y + 2 * s, det_bg_x + det_w, h)
     win._footer_action_meta["details"] = (
         det_id, det_x, fy, det_bg_x, bg_y, round(det_w), pill_h, c["accent"], c["accent"], surface,
@@ -547,7 +568,8 @@ def _draw_expanded_footer(
         cfg_w = win._meta_font.measure("配置…") + 14 * s
         cfg_bg_x = ox + target_w - pad_x - cfg_w
         cfg_x = cfg_bg_x + cfg_w - 7 * s
-        cfg_id = win.canvas.create_text(
+        cfg_id = draw_canvas_text(
+            win.canvas, win._pill_images,
             cfg_x, fy, text="配置…", font=win._meta_font,
             fill=c["text"] if win._hover_action == "settings" else c["muted"], anchor="e",
         )
@@ -559,6 +581,24 @@ def _draw_expanded_footer(
     update_footer_hover(win)
 
 
+def _cached_pulse_photo(
+    win: Any,
+    key: tuple[Any, ...],
+    builder: Any,
+) -> ImageTk.PhotoImage:
+    cache = getattr(win, "_pulse_photo_cache", None)
+    if cache is None:
+        cache = {}
+        win._pulse_photo_cache = cache
+    photo = cache.get(key)
+    if photo is None:
+        photo = builder()
+        if len(cache) >= 64:
+            cache.clear()
+        cache[key] = photo
+    return photo
+
+
 def apply_pulse_frame(win: Any, phase: float) -> None:
     """Update pulsing dots and running wave bars in-place without rebuilding the canvas."""
     pulse_dots = getattr(win, "_pulse_dots", ())
@@ -566,7 +606,41 @@ def apply_pulse_frame(win: Any, phase: float) -> None:
     if not win._visible or win._closed or (not pulse_dots and not wave_bars):
         return
     surface = win.colors.get("island_surface", win.colors["card_top"])
+    q_phase = round(max(0.0, min(1.0, float(phase))) * 8.0) / 8.0
+    pulse_photos: list[ImageTk.PhotoImage] = []
     for entry in pulse_dots:
+        if len(entry) == 5:
+            item_id, base_color, row_bg, outer_d, inner_d = entry
+            color = mix_color(base_color, row_bg, 0.45 * q_phase) if q_phase > 0 else base_color
+            photo = _cached_pulse_photo(
+                win,
+                ("halo", outer_d, inner_d, color),
+                lambda od=outer_d, id_=inner_d, col=color: ImageTk.PhotoImage(
+                    ring_halo_image(od, id_, col), master=win.canvas,
+                ),
+            )
+            pulse_photos.append(photo)
+            try:
+                win.canvas.itemconfigure(item_id, image=photo)
+            except tk.TclError:
+                pass
+            continue
+        if len(entry) == 4:
+            item_id, base_color, row_bg, dot_d = entry
+            color = mix_color(base_color, row_bg, 0.45 * q_phase) if q_phase > 0 else base_color
+            photo = _cached_pulse_photo(
+                win,
+                ("dot", dot_d, color, row_bg),
+                lambda d=dot_d, col=color, bg=row_bg: ImageTk.PhotoImage(
+                    dot_image(d, col, background=bg), master=win.canvas,
+                ),
+            )
+            pulse_photos.append(photo)
+            try:
+                win.canvas.itemconfigure(item_id, image=photo)
+            except tk.TclError:
+                pass
+            continue
         if len(entry) == 3:
             item_id, base_color, row_bg = entry
         else:
@@ -577,6 +651,8 @@ def apply_pulse_frame(win: Any, phase: float) -> None:
             win.canvas.itemconfigure(item_id, fill=color)
         except tk.TclError:
             pass
+    if pulse_photos:
+        win._pulse_dot_photos = pulse_photos
     for item_id, bx, cy, max_half_h, idx in wave_bars:
         amp = 0.36 + 0.64 * (0.5 + 0.5 * sin(2.0 * pi * phase + idx * 2.094))
         hh = max(1.5, max_half_h * amp)
@@ -600,9 +676,13 @@ def tick_elapsed_items(win: Any, now: datetime | None = None) -> None:
             win._redraw()
             return
         updates.append((idx, item_id, started_at, new_text))
+    photo_refs = getattr(win, "_pill_images", None)
+    if not isinstance(photo_refs, list):
+        photo_refs = []
+        win._pill_images = photo_refs
     for idx, item_id, started_at, new_text in updates:
         try:
-            win.canvas.itemconfigure(item_id, text=new_text)
+            update_canvas_text(win.canvas, photo_refs, item_id, text=new_text)
         except tk.TclError:
             win._redraw()
             return
@@ -667,6 +747,10 @@ def update_footer_hover(win: Any) -> None:
     )
     s, c = win.scale, win.colors
     rest_border = c.get("border_subtle", c["border"])
+    photo_refs = getattr(win, "_pill_images", None)
+    if not isinstance(photo_refs, list):
+        photo_refs = []
+        win._pill_images = photo_refs
     for action, entry in meta.items():
         if len(entry) == 10:
             text_id, text_x, text_y, bg_x, bg_y, bg_w, bg_h, normal_fill, hover_fill, surface = entry
@@ -678,8 +762,10 @@ def update_footer_hover(win: Any) -> None:
         p = press_t if (is_hot and (pressed == action or press_t > 0.01)) else 0.0
         is_footer_pill = action in ("details", "settings")
         try:
-            text_color = mix_color(normal_fill, hover_fill, t) if t > 0.01 else normal_fill
-            win.canvas.itemconfigure(text_id, fill=text_color)
+            tq = round(t * 16.0) / 16.0
+            pq = round(p * 16.0) / 16.0
+            text_color = mix_color(normal_fill, hover_fill, tq) if tq > 0.01 else normal_fill
+            update_canvas_text(win.canvas, photo_refs, text_id, fill=text_color)
             if text_x is not None and text_y is not None:
                 dy = round(p * 1.0 * s * 2.0) / 2.0
                 win.canvas.coords(text_id, text_x, text_y + dy)
@@ -687,12 +773,10 @@ def update_footer_hover(win: Any) -> None:
                 right_meta = getattr(win, "_token_header_right_meta", None)
                 if right_meta is not None:
                     r_id, r_x, r_y, r_norm, r_hov = right_meta
-                    r_col = mix_color(r_norm, r_hov, t) if t > 0.01 else r_norm
-                    win.canvas.itemconfigure(r_id, fill=r_col)
+                    r_col = mix_color(r_norm, r_hov, tq) if tq > 0.01 else r_norm
+                    update_canvas_text(win.canvas, photo_refs, r_id, fill=r_col)
                     win.canvas.coords(r_id, r_x, r_y + round(p * 1.0 * s * 2.0) / 2.0)
             if (is_hot and t > 0.01) or is_footer_pill:
-                tq = round(t * 16.0) / 16.0
-                pq = round(p * 16.0) / 16.0
                 if is_hot and t > 0.01:
                     base_fill = mix_color(surface, c["hover"], tq)
                     pill_fill = mix_color(base_fill, c["pressed"], pq) if pq > 0.01 else base_fill
@@ -776,7 +860,8 @@ def draw_expanded_island(win: Any) -> None:
         ry += rh
 
     if overflow > 0 and overflow_y + overflow_h <= h - 4:
-        win.canvas.create_text(
+        draw_canvas_text(
+            win.canvas, win._pill_images,
             ox + pad_x + 2 * s, overflow_y + overflow_h / 2, text=f"另有 {overflow} 个会话未展开",
             font=win._badge_font, fill=c["muted"], anchor="w",
         )

@@ -7,13 +7,14 @@ from tkinter import ttk
 
 from ..core import claude_code
 from ..core.brand_icons import metered_account_brand_icon, model_brand_icon
+from ..core.model_display import format_model_option_label
 from ..core.models import ClaudeProviderPrefs
 from ..core.settings_rules import SettingsDialogHost
 from ..metered.log_reader import LOCAL_LOG_ACCOUNT_IDS
 from ..providers import get_provider
 from .tk_select import FluentSelect
 from .tk_widgets import HairlineSeam
-from .typography import font_tuple, make_font_bundle
+from .typography import font_tuple, make_font_bundle, role_font
 from .win32_display import dpi_scale
 
 #: Combobox sentinel rows; the free-form Entry next to each combobox wins when
@@ -187,11 +188,11 @@ class ClaudePanel:
     def _build_model_selectors(self, frame: ttk.Frame, seed: dict[str, str]) -> None:
         px = self.app.px
         known = [option.id for option in self.options]
-        labels = [option.label for option in self.options]
+        labels = [format_model_option_label(option.id, option.label) for option in self.options]
         option_icons = [model_brand_icon(option.id) for option in self.options]
 
         # --- Main model -----------------------------------------------------
-        ttk.Label(frame, text="模型", style="Card.TLabel").grid(
+        ttk.Label(frame, text="模型", style="CardFieldLabel.TLabel").grid(
             row=3, column=0, columnspan=2, sticky="w", pady=(px(8), px(4))
         )
         model_values = labels + [CUSTOM_MARKER]
@@ -215,7 +216,7 @@ class ClaudePanel:
 
         # --- Auto mode classifier (optional) --------------------------------
         ttk.Label(
-            frame, text="Auto mode 分类模型", style="Card.TLabel",
+            frame, text="Auto mode 分类模型", style="CardFieldLabel.TLabel",
         ).grid(row=9, column=0, columnspan=2, sticky="w", pady=(px(8), px(2)))
         ttk.Label(
             frame,
@@ -246,7 +247,7 @@ class ClaudePanel:
 
         # --- Explicit subagent model (optional) -----------------------------
         ttk.Label(
-            frame, text="Subagent 模型", style="Card.TLabel",
+            frame, text="Subagent 模型", style="CardFieldLabel.TLabel",
         ).grid(row=16, column=0, columnspan=2, sticky="w", pady=(px(8), px(2)))
         ttk.Label(
             frame,
@@ -288,7 +289,7 @@ class ClaudePanel:
         base_row = 25
         if self.dialog.claude_provider == "volcengine":
             urls = ("", *claude_code.ARK_PLAN_URLS.values())
-            ttk.Label(frame, text="方舟套餐地址", style="Card.TLabel").grid(
+            ttk.Label(frame, text="方舟套餐地址", style="CardFieldLabel.TLabel").grid(
                 row=base_row, column=0, columnspan=2, sticky="w", pady=(px(4), px(4))
             )
             plan = FluentSelect(
@@ -459,7 +460,7 @@ class ClaudePanel:
         self, row: int, key: str, label: str, value: str, *, secret: bool = False, hint: str | None = None
     ) -> ttk.Entry:
         px = self.app.px
-        ttk.Label(self.frame, text=label, style="Card.TLabel").grid(
+        ttk.Label(self.frame, text=label, style="CardFieldLabel.TLabel").grid(
             row=row, column=0, columnspan=2, sticky="w", pady=(px(6), px(2 if hint else 5))
         )
         entry_row = row + 1
@@ -472,8 +473,11 @@ class ClaudePanel:
                 justify="left",
             ).grid(row=row + 1, column=0, columnspan=2, sticky="w", pady=(0, px(4)))
             entry_row = row + 2
+        scale = getattr(self.app, "_popup_scale", None)
+        s_val = float(scale) if isinstance(scale, (int, float)) and scale > 0 else dpi_scale(self.frame)
+        mono_font = role_font(self.frame, make_font_bundle(self.app, self.frame), "mono", s_val)
         field = ttk.Entry(
-            self.frame, width=28, show="•" if secret else "", style="Mono.TEntry"
+            self.frame, width=28, show="•" if secret else "", style="Mono.TEntry", font=mono_font
         )
         field.insert(0, value)
         field.grid(row=entry_row, column=0, columnspan=2, sticky="ew")
@@ -526,7 +530,7 @@ class ClaudePanel:
         current_subagent = prefs.subagent_custom_model or prefs.subagent_model
         self.options = options
         known = [option.id for option in options]
-        labels = [option.label for option in options]
+        labels = [format_model_option_label(option.id, option.label) for option in options]
         option_icons = [model_brand_icon(option.id) for option in options]
 
         self.model_combo.configure(values=labels + [CUSTOM_MARKER], icons=option_icons + [None])

@@ -22,7 +22,7 @@ from .tk_ttk_styles import (
     configure_rounded_buttons,
     configure_scrollbars,
 )
-from .typography import FontBundle, font_tuple, make_font_bundle
+from .typography import FontBundle, apply_default_tk_fonts, font_tuple, make_font_bundle
 from .win32_display import dpi_scale, window_work_area
 from .win32_effects import (
     apply_window_effects,
@@ -56,6 +56,7 @@ class ThemeController(UiController):
 
     def _configure_base_styles(self, style: ttk.Style) -> None:
         bundle, scale = self._font_context()
+        apply_default_tk_fonts(self._ui.root, bundle, scale)
         body_font = font_tuple(bundle, "body", scale)
         caption_font = font_tuple(bundle, "caption", scale)
         section_font = font_tuple(bundle, "section", scale)
@@ -102,6 +103,12 @@ class ThemeController(UiController):
         )
         style.configure(
             "CardSecondaryText.TLabel",
+            font=body_font,
+            background=self._ui.colors["card"],
+            foreground=self._ui.colors.get("text_secondary", self._ui.colors["muted"]),
+        )
+        style.configure(
+            "CardFieldLabel.TLabel",
             font=body_font,
             background=self._ui.colors["card"],
             foreground=self._ui.colors.get("text_secondary", self._ui.colors["muted"]),
@@ -418,7 +425,7 @@ class ThemeController(UiController):
         caption_font = font_tuple(bundle, "caption", scale)
         kpi_hero_font = font_tuple(bundle, "kpi_hero", scale)
         style.configure("RingDetail.Title.TLabel", font=font_tuple(bundle, "page_title", scale))
-        style.configure("RingDetail.Section.TLabel", font=font_tuple(bundle, "subhead", scale))
+        style.configure("RingDetail.Section.TLabel", font=font_tuple(bundle, "section", scale))
         for label in ("Muted", "Error", "Warning", "CardMuted", "CardWarning", "CardError"):
             style.configure(f"RingDetail.{label}.TLabel", font=caption_font)
         for label in ("Remaining", "WarningRemaining", "ErrorRemaining"):

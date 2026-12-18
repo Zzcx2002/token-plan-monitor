@@ -18,6 +18,7 @@ from token_plan_monitor.core.appearance import (
 )
 from token_plan_monitor.core.models import CARD_MIN_WIDTH, CacheError
 from token_plan_monitor.core.storage import Storage
+from token_plan_monitor.ui_tk.aa_text import canvas_text_items
 from token_plan_monitor.ui_tk.desktop_widget import BAR_CARD_MIN_HEIGHT
 from token_plan_monitor.ui_tk.ui import MonitorUI
 from token_plan_monitor.ui_tk.win32_display import dpi_scale
@@ -88,10 +89,10 @@ def check_quota_rings(app, storage, mode):
             assert row["ring_tile"].winfo_ismapped()
             assert not row["progress"].winfo_ismapped()
             assert row["ring"]._ring_image is not None
-        for item in card.card.find_all():
-            if card.card.type(item) == "text" or item in rings:
-                left, top, right, bottom = card.card.bbox(item)
-                assert min(left, top) >= 0 and right <= card.card.winfo_width() and bottom <= card.card.winfo_height()
+        text_ids = {item for item, _txt in canvas_text_items(card.card)}
+        for item in (*text_ids, *rings):
+            left, top, right, bottom = card.card.bbox(item)
+            assert min(left, top) >= 0 and right <= card.card.winfo_width() and bottom <= card.card.winfo_height()
 
     app._render_state(edges)
     pump(app)
@@ -191,11 +192,10 @@ def run(mode, scale):
             for width, height in ((280, 124), (320, 124), (520, 240)):
                 card.window.geometry(f"{round(width*factor)}x{round(height*factor)}+700+40")
                 pump(app)
-                for item in card.card.find_all():
-                    if card.card.type(item) == "text":
-                        x1, y1, x2, y2 = card.card.bbox(item)
-                        assert min(x1, y1) >= 0
-                        assert x2 <= card.card.winfo_width() and y2 <= card.card.winfo_height()
+                for item, _txt in canvas_text_items(card.card):
+                    x1, y1, x2, y2 = card.card.bbox(item)
+                    assert min(x1, y1) >= 0
+                    assert x2 <= card.card.winfo_width() and y2 <= card.card.winfo_height()
             card.geometry.flush()
             app.popup_geometry.flush()
             expected = storage.load_window_size("widget")

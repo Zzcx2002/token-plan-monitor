@@ -1,12 +1,12 @@
 """Pure per-model token usage aggregation, time bucketing, and export formatting."""
 from __future__ import annotations
 
-import re
 from bisect import bisect_left
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
+from ..core.model_display import format_model_display_name, format_short_model_label
 from .models import (
     MeteredViewState,
     OfficialDailyBill,
@@ -46,7 +46,6 @@ TOKEN_SORT_LABELS: dict[str, str] = {
 
 LIVE_ACTIVE_WINDOW_SECONDS = 20.0
 LIVE_RATE_WINDOW_SECONDS = 60.0
-_DATE_SUFFIX_RE = re.compile(r"-(?:20\d{6}|20\d{2}-\d{2}-\d{2})$")
 
 
 @dataclass(frozen=True)
@@ -130,15 +129,7 @@ def canonical_model_key(model: str) -> str:
 
 def short_model_label(model: str, max_len: int = 18) -> str:
     """Shorten a model ID for compact capsules and legend chips."""
-    text = (model or "").strip() or "unknown"
-    for prefix in ("anthropic/", "openai/", "google/", "models/", "claude-"):
-        if text.lower().startswith(prefix):
-            text = text[len(prefix) :]
-            break
-    text = _DATE_SUFFIX_RE.sub("", text)
-    if len(text) <= max_len:
-        return text
-    return text[: max(1, max_len - 1)] + "…"
+    return format_short_model_label(model, max_len)
 
 
 @dataclass(frozen=True)
@@ -153,6 +144,11 @@ class ModelTokenStats:
     is_active: bool
     recent_delta_tokens: int
     hosts: tuple[str, ...] = ()
+    display_name: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.display_name:
+            object.__setattr__(self, "display_name", format_model_display_name(self.model))
 
 
 @dataclass(frozen=True)
@@ -372,7 +368,12 @@ def _aggregate_models(
         totals = totals + e.usage
         prev = by_key.get(e.model_key)
         by_key[e.model_key] = e.usage if prev is None else (prev + e.usage)
-        if e.model_key not in display_name or len(e.model) > len(display_name[e.model_key]):
+        prev_raw = display_name.get(e.model_key)
+        if (
+            prev_raw is None
+            or len(e.model) > len(prev_raw)
+            or (len(e.model) == len(prev_raw) and e.model < prev_raw)
+        ):
             display_name[e.model_key] = e.model
         sources_map.setdefault(e.model_key, set()).add(e.source)
         if e.host:
@@ -402,6 +403,7 @@ def _aggregate_models(
                 is_active=is_active,
                 recent_delta_tokens=recent_map.get(mkey, 0),
                 hosts=tuple(sorted(hosts_map.get(mkey, ()))),
+                display_name=format_model_display_name(name),
             )
         )
 

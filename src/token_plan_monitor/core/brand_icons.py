@@ -247,7 +247,13 @@ def _load_brand_icon_image_cached(
     except OSError:
         return None
     if img.size != (s, s):
-        img = img.resize((s, s), Image.Resampling.LANCZOS)
+        if s <= 16:
+            resampling = Image.Resampling.BOX
+        elif s < 32:
+            resampling = Image.Resampling.HAMMING
+        else:
+            resampling = Image.Resampling.LANCZOS
+        img = img.resize((s, s), resampling)
     if background is not None:
         backing = Image.new("RGBA", (s, s), background)
         backing.alpha_composite(img)

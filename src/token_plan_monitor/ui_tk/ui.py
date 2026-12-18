@@ -43,7 +43,7 @@ from .settings_view import SettingsDialog
 from .tk_containers import ScrollableBody
 from .tk_surfaces import cached_font_families
 from .token_stats_view import TokenStatsView
-from .typography import font_tuple, make_font_bundle
+from .typography import apply_default_tk_fonts, make_font_bundle
 from .ui_claude import ClaudeUiController
 from .ui_codex import CodexUiController
 from .ui_events import EventsController
@@ -184,7 +184,7 @@ class MonitorUI:
         self.mono_font = installed_mono_font(families)
         self.latin_semibold_font = installed_latin_semibold_font(families)
         self.font_bundle = make_font_bundle(self, self.root)
-        self.root.option_add("*Font", font_tuple(self.font_bundle, "body", dpi_scale(self.root)))
+        apply_default_tk_fonts(self.root, self.font_bundle, dpi_scale(self.root))
         self.root.withdraw()
         self.root.title(APP_DISPLAY_TITLE)
         self._apply_icon(self.root, default=True)

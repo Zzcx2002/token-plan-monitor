@@ -10,6 +10,7 @@ from typing import Any, Literal
 
 from ..core.appearance import POPUP_BAR_HEIGHT
 from ..core.brand_icons import metered_account_brand_icon, model_brand_icon
+from ..core.model_display import format_model_display_name
 from ..metered import presentation as metered_pres
 from ..metered.log_reader import LOCAL_LOG_ACCOUNT_IDS
 from ..metered.presentation import (
@@ -301,7 +302,7 @@ def _render_account_breakdown(app: Any, acard: RoundedPanel, acct: Any, expanded
         if m_icon is not None:
             m_icon[0].pack(side="left", padx=(0, app.px(4)))
             icon_refs.append(m_icon[1])
-        name_lbl = ttk.Label(m_row_f, text=mrow.model, style="Well.TLabel")
+        name_lbl = ttk.Label(m_row_f, text=format_model_display_name(mrow.model), style="Well.TLabel")
         name_lbl.pack(side="left")
         m_right = format_metered_model_row_meta(mrow, precise=True)
         val_lbl = ttk.Label(m_row_f, text=m_right, style="WellNumeric.TLabel")
@@ -525,7 +526,7 @@ def _update_account_card(
             bd_refs["btn"].configure(text=f"▾ 收起模型拆解 ({len(acct.model_rows)})")
             bd_refs["sbar"].set_rows(acct.model_rows, value_mode=_breakdown_bar_mode(acct.model_rows))
             for (name_lbl, val_lbl), mrow in zip(bd_refs["rows"], acct.model_rows, strict=True):
-                name_lbl.configure(text=mrow.model)
+                name_lbl.configure(text=format_model_display_name(mrow.model))
                 val_lbl.configure(text=format_metered_model_row_meta(mrow, precise=True))
         else:
             bd_refs["btn"].configure(text=f"▸ 按模型拆解 ({len(acct.model_rows)})")

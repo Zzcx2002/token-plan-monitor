@@ -359,7 +359,7 @@ class TokenModelCardView(T.SurfaceView):
         self._active_dot.setHidden_(not card.is_active)
         M.set_pulse_animation(self._active_dot.layer(), bool(card.is_active))
         self._has_brand_icon = self._brand_icon.set_brand(model_brand_icon(card.model), size=16.0)
-        self._name_lbl.setStringValue_(card.model)
+        self._name_lbl.setStringValue_(card.display_name)
         self._src_lbl.setStringValue_(f"{card.sources_text} · {card.requests_text}" if card.sources_text else card.requests_text)
 
         self._total_lbl.setStringValue_(card.total_text)
@@ -406,4 +406,4 @@ class TokenStatsViewHelper:
 
 def format_token_card_summary(card: TokenModelCardModel) -> str:
     """Return single-line accessibility summary for a model card."""
-    return f"{card.model}: {format_tokens(card.total_tokens)} ({card.share_text})"
+    return f"{card.display_name}: {format_tokens(card.total_tokens)} ({card.share_text})"

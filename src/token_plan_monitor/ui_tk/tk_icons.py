@@ -352,6 +352,31 @@ def dot_image(diameter: int, color: str, *, background: str | None = None) -> Im
 
 
 @lru_cache(maxsize=256)
+def ring_halo_image(
+    outer_diameter: int,
+    inner_diameter: int,
+    color: str,
+    *,
+    background: str | None = None,
+) -> Image.Image:
+    """Render a 4x supersampled anti-aliased concentric halo ring."""
+    d = max(4, outer_diameter)
+    inner = max(0, min(d - 2, inner_diameter))
+    ss = 4
+    dim = d * ss
+    mask = Image.new("L", (dim, dim), 0)
+    md = ImageDraw.Draw(mask)
+    md.ellipse((0, 0, dim - 1, dim - 1), fill=255)
+    if inner > 0:
+        inset = (dim - inner * ss) / 2.0
+        md.ellipse((inset, inset, dim - 1 - inset, dim - 1 - inset), fill=0)
+    img = Image.new("RGBA", (dim, dim), color)
+    img.putalpha(mask)
+    img = _composite_bg(img, background)
+    return img.resize((d, d), Image.Resampling.BOX)
+
+
+@lru_cache(maxsize=256)
 def menu_icon_image(
     kind: str,
     size: int,

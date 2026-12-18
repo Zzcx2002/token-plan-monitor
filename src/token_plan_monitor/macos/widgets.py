@@ -6,6 +6,7 @@ import Foundation as F
 import Quartz  # registers CGColor / CALayer bridge metadata
 
 from ..core.brand_icons import model_brand_icon
+from ..core.model_display import format_model_option_label
 from ..core.plan_presentation import disambiguate_titles, status_tone_role
 from . import theme as T
 from .brand_icons import set_popup_brand_icons
@@ -312,7 +313,7 @@ class ModelPopup:
 
     @staticmethod
     def titles(options, placeholder=""):
-        labels = [option.label for option in options]
+        labels = [format_model_option_label(option.id, option.label) for option in options]
         if placeholder:
             labels = [placeholder] + labels
         return labels + [CUSTOM_MODEL_MARKER]

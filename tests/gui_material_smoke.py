@@ -13,6 +13,7 @@ from token_plan_monitor.core.models import MonitorViewState, WindowTrend
 from token_plan_monitor.core.presentation import WINDOW_LABELS, card_title
 from token_plan_monitor.core.storage import Storage
 from token_plan_monitor.providers import get_provider
+from token_plan_monitor.ui_tk.aa_text import canvas_text_items
 from token_plan_monitor.ui_tk.ui import MonitorUI
 from token_plan_monitor.ui_tk.win32_display import native_handle
 
@@ -74,8 +75,7 @@ def main():
             # lowest-remaining column carries the "· 最低" marker, the title
             # names the provider plus plan/tier, and values come from the snapshot.
             canvas = card.card
-            texts = [canvas.itemcget(item, "text") for item in canvas.find_all()
-                     if canvas.type(item) == "text"]
+            texts = [txt for _item, txt in canvas_text_items(canvas)]
             joined = "|".join(texts)
             assert card_title(state) in texts
             for kind in ("five_hour", "weekly", "monthly"):
@@ -91,8 +91,7 @@ def main():
                 ),
             )
             app._render_state(partial)
-            partial_texts = [canvas.itemcget(item, "text") for item in canvas.find_all()
-                             if canvas.type(item) == "text"]
+            partial_texts = [txt for _item, txt in canvas_text_items(canvas)]
             assert "每月" not in partial_texts and "—" not in partial_texts
             app._render_state(state)
             from token_plan_monitor.core.history import QuotaSource

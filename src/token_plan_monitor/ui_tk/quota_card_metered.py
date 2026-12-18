@@ -14,6 +14,7 @@ from ..metered.presentation import (
     enabled_metered_accounts,
     has_multiple_metered_accounts,
 )
+from .aa_text import draw_canvas_text
 from .brand_icons import draw_canvas_brand_icon, draw_canvas_generic_network_icon, is_dark_colors
 from .tk_icons import dot_image
 from .tk_surfaces import mix_color, pill_photo, progress_bar_image
@@ -92,7 +93,8 @@ def _draw_count_pill(card: Any, right_edge: float, header_y: float, count: int, 
     )
     card._pill_images.append(count_img)
     card.create_image(cx1, header_y - ch / 2.0, image=count_img, anchor="nw")
-    card.create_text(
+    draw_canvas_text(
+        card, card._pill_images,
         cx1 + cw / 2.0, header_y, text=count_text, font=font,
         fill=c.get("status_info_text", c["accent"]), anchor="center",
     )
@@ -128,14 +130,15 @@ def draw_stacked_metered(
     if vm.status_badge == "按量正常" and right_edge - inset > min_title_span + 36 * s:
         right_edge = _draw_count_pill(card, right_edge, header_y, len(vm.account_rows), caption_font)
     title = card._fit_title(vm.title, right_edge - 8 * s - inset, title_font)
-    card.create_text(inset, header_y, text=title, font=title_font, fill=c["text"], anchor="w")
+    draw_canvas_text(card, card._pill_images, inset, header_y, text=title, font=title_font, fill=c["text"], anchor="w")
 
     if card.has_agent_strip:
         card._draw_agent_strip(width, height, inset, show_updated=True)
     footer_y = min(height - 12 * s, height - caption_font.metrics("linespace") / 2.0 - 2.0)
-    card.create_text(inset, footer_y, text=vm.updated_text, font=caption_font, fill=c["muted"], anchor="w")
+    draw_canvas_text(card, card._pill_images, inset, footer_y, text=vm.updated_text, font=caption_font, fill=c["muted"], anchor="w")
     if vm.live_rate_pill:
-        card.create_text(
+        draw_canvas_text(
+            card, card._pill_images,
             width - inset, footer_y, text=vm.live_rate_pill,
             font=caption_font, fill=c["metered_official"], anchor="e",
         )
@@ -164,10 +167,10 @@ def draw_stacked_metered(
         cand_w = compact_font.measure(vm.summary_meta)
         if sum_right - sum_left - cand_w >= 110 * s:
             meta_col = c["warning"] if vm.summary_meta_tone == "warning" else c["muted"]
-            card.create_text(sum_right, sum_cy, text=vm.summary_meta, font=compact_font, fill=meta_col, anchor="e")
+            draw_canvas_text(card, card._pill_images, sum_right, sum_cy, text=vm.summary_meta, font=compact_font, fill=meta_col, anchor="e")
             meta_w = cand_w + 8 * s
     sum_text = card._fit_title(vm.summary_strip, max(32.0, sum_right - sum_left - meta_w), compact_font)
-    card.create_text(sum_left, sum_cy, text=sum_text, font=compact_font, fill=c["text"], anchor="w")
+    draw_canvas_text(card, card._pill_images, sum_left, sum_cy, text=sum_text, font=compact_font, fill=c["text"], anchor="w")
 
     rows = vm.account_rows
     visible = rows[:METERED_STACKED_MAX_VISIBLE]
@@ -217,7 +220,7 @@ def draw_stacked_metered(
         card._pill_images.append(p_img)
         card.create_image(px, cy - ph / 2.0, image=p_img, anchor="nw")
         text_y = cy - 1.5 * s if row.budget_ratio is not None else cy
-        card.create_text(px + pw / 2.0, text_y, text=val_txt, font=num_font, fill=fg, anchor="center")
+        draw_canvas_text(card, card._pill_images, px + pw / 2.0, text_y, text=val_txt, font=num_font, fill=fg, anchor="center")
 
         if row.budget_ratio is not None:
             bar_h = max(2, round(2.5 * s))
@@ -254,18 +257,20 @@ def draw_stacked_metered(
         if row.secondary_text:
             sec_w = compact_font.measure(row.secondary_text)
             if left_bound - sec_w - 6 * s - name_x >= 72 * s:
-                card.create_text(
+                draw_canvas_text(
+                    card, card._pill_images,
                     left_bound, cy, text=row.secondary_text,
                     font=compact_font, fill=c["muted"], anchor="e",
                 )
                 left_bound -= sec_w + 6 * s
 
         name_txt = card._fit_title(row.label, max(24.0, left_bound - name_x), caption_font)
-        card.create_text(name_x, cy, text=name_txt, font=caption_font, fill=c["text"], anchor="w")
+        draw_canvas_text(card, card._pill_images, name_x, cy, text=name_txt, font=caption_font, fill=c["text"], anchor="w")
         y = y2 + gap
 
     if extra > 0:
-        card.create_text(
+        draw_canvas_text(
+            card, card._pill_images,
             margin + 2 * s, y + 5 * s, text=f"另有 {extra} 个按量账号",
             font=compact_font, fill=c["muted"], anchor="w",
         )

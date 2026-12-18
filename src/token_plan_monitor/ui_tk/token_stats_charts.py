@@ -8,6 +8,7 @@ from math import sqrt
 from PIL import Image, ImageDraw, ImageTk
 
 from ..core.brand_icons import model_brand_icon
+from ..core.model_display import format_model_display_name
 from ..metered.presentation import format_tokens
 from ..metered.token_presentation import (
     ModelShareSegmentSpec,
@@ -22,6 +23,7 @@ from ..metered.token_stats import TokenStatsSnapshot
 from . import motion as motion_tk
 from .brand_icons import attach_legend_brand_icon
 from .overlay_utils import HoverTooltip
+from .tk_icons import dot_image
 from .tk_surfaces import fit_text, mix_color
 from .typography import make_font_bundle, role_font
 from .win32_display import dpi_scale
@@ -102,15 +104,7 @@ def _capsule_y_bounds(x: float, w: float, h: float, r: float) -> tuple[float, fl
     return 0.0, float(h)
 
 
-def _draw_capsule_slice(
-    canvas: tk.Canvas,
-    x0: float,
-    x1: float,
-    w: float,
-    h: float,
-    r: float,
-    fill: str,
-) -> None:
+def _draw_capsule_slice(canvas: tk.Canvas, x0: float, x1: float, w: float, h: float, r: float, fill: str) -> None:
     """Draw a slice [x0, x1] clipped strictly to the capsule boundary."""
     if x0 >= r and x1 <= w - r:
         canvas.create_rectangle(x0, 0.0, x1, float(h), fill=fill, outline="")
@@ -119,8 +113,7 @@ def _draw_capsule_slice(
     if x0 < r:
         end_left = min(x1, r)
         steps = max(2, int(round(end_left - x0)))
-        for i in range(1, steps):
-            xs.append(x0 + (end_left - x0) * (i / steps))
+        xs.extend(x0 + (end_left - x0) * (i / steps) for i in range(1, steps))
         xs.append(end_left)
     if x1 > r and x0 < w - r:
         mid_end = min(x1, w - r)
@@ -129,8 +122,7 @@ def _draw_capsule_slice(
     if x1 > w - r:
         start_right = max(x0, w - r)
         steps = max(2, int(round(x1 - start_right)))
-        for i in range(1, steps):
-            xs.append(start_right + (x1 - start_right) * (i / steps))
+        xs.extend(start_right + (x1 - start_right) * (i / steps) for i in range(1, steps))
         if x1 > xs[-1] + 1e-6:
             xs.append(x1)
     top_pts: list[float] = []
@@ -138,20 +130,15 @@ def _draw_capsule_slice(
     for px in xs:
         yt, yb = _capsule_y_bounds(px, w, h, r)
         top_pts.extend((px, yt))
-        bot_pts.append(yb)
-        bot_pts.append(px)
+        bot_pts.extend((yb, px))
     bot_pts.reverse()
     canvas.create_polygon(*(top_pts + bot_pts), fill=fill, outline="")
 
 
 def _draw_native_pill_segments(
-    canvas: tk.Canvas,
-    w: int,
-    h: int,
-    trough: str,
-    segments: Sequence[tuple[float, float, str]],
+    canvas: tk.Canvas, w: int, h: int, trough: str, segments: Sequence[tuple[float, float, str]],
 ) -> None:
-    """Draw a rounded-pill segmented bar directly with native Canvas primitives."""
+    """Fallback native Canvas primitive bar for headless/stubbed unit tests without a Tk interpreter."""
     if w <= h:
         canvas.create_oval(0, 0, w, h, fill=trough, outline="")
         for x0, x1, fill in segments:
@@ -163,8 +150,7 @@ def _draw_native_pill_segments(
     canvas.create_oval(w - h, 0, w, h, fill=trough, outline="")
     canvas.create_rectangle(r, 0, w - r, h, fill=trough, outline="")
     for x0, x1, fill in segments:
-        sx0 = max(0.0, float(x0))
-        sx1 = min(float(w), float(x1))
+        sx0, sx1 = max(0.0, float(x0)), min(float(w), float(x1))
         if sx1 > sx0 + 1e-6:
             _draw_capsule_slice(canvas, sx0, sx1, float(w), float(h), r, fill)
 
@@ -198,6 +184,7 @@ class FourSegmentTokenBar(tk.Canvas):
         self._from_ratios: dict[str, float] = {}
         self._to_ratios: dict[str, float] = {}
         self._t = 1.0
+        self._bar_photo: ImageTk.PhotoImage | None = None
         self._rects: list[tuple[float, float, TokenSegmentSpec]] = []
         self._hover_idx: int | None = None
         self._tip = HoverTooltip(self)
@@ -282,7 +269,12 @@ class FourSegmentTokenBar(tk.Canvas):
                     self._rects.append((x, x1, seg))
                     x = x1
 
-        _draw_native_pill_segments(self, w, h, trough, draw_segs)
+        if not hasattr(self, "tk"):
+            _draw_native_pill_segments(self, w, h, trough, draw_segs)
+            return
+        bg = self.colors.get(self._bg_key, self.colors["card"])
+        self._bar_photo = render_pill_segments_photo(self, w, h, trough, bg, draw_segs)
+        self.create_image(0, 0, image=self._bar_photo, anchor="nw")
 
     def _on_motion(self, event: tk.Event) -> None:
         for idx, (x0, x1, seg) in enumerate(self._rects):
@@ -353,6 +345,7 @@ class ModelShareBar(tk.Frame):
         self._legend_font = role_font(master, self._bundle, "micro", self.scale)
         self._legend_items: list[tuple[tk.Frame, tk.Canvas, tk.Label, ModelShareSegmentSpec]] = []
         self._legend_dot_ids: list[int] = []
+        self._legend_dot_photos: list[ImageTk.PhotoImage] = []
         self._legend_brand_photos: list[ImageTk.PhotoImage] = []
 
         self.bind("<Unmap>", lambda _e: self._hide_tooltip())
@@ -381,10 +374,16 @@ class ModelShareBar(tk.Frame):
             and len(self._legend_dot_ids) == len(self._legend_items)
             and [s.model_key for s in top] == [seg.model_key for _i, _d, _l, seg in self._legend_items]
         ):
+            bg = self.colors.get(self._bg_key, self.colors["card"])
+            dot_sz = max(7, round(8 * self.scale))
+            self._legend_dot_photos.clear()
             for idx, seg in enumerate(top):
                 item, dot, lbl, _old = self._legend_items[idx]
                 dot_id = self._legend_dot_ids[idx]
-                dot.itemconfigure(dot_id, fill=self.colors.get(seg.win_color_key, self.colors["accent"]))
+                c = self.colors.get(seg.win_color_key, self.colors["accent"])
+                dot_photo = ImageTk.PhotoImage(dot_image(dot_sz, c, background=bg), master=dot)
+                self._legend_dot_photos.append(dot_photo)
+                dot.itemconfigure(dot_id, image=dot_photo)
                 fg = self.colors["accent"] if seg.is_focused else self.colors["muted"]
                 lbl.configure(text=f"{seg.short_label} {format_pct(seg.ratio)}", fg=fg)
                 self._legend_items[idx] = (item, dot, lbl, seg)
@@ -456,6 +455,7 @@ class ModelShareBar(tk.Frame):
             child.destroy()
         self._legend_items.clear()
         self._legend_dot_ids.clear()
+        self._legend_dot_photos.clear()
         self._legend_brand_photos.clear()
         self._legend_cols = 0
         bg = self.colors.get(self._bg_key, self.colors["card"])
@@ -467,7 +467,9 @@ class ModelShareBar(tk.Frame):
             dot = tk.Canvas(item, width=dot_sz, height=dot_sz, bg=bg, highlightthickness=0)
             dot.pack(side="left", padx=(0, 3))
             c = self.colors.get(seg.win_color_key, self.colors["accent"])
-            dot_id = dot.create_oval(1, 1, dot_sz - 1, dot_sz - 1, fill=c, outline="")
+            dot_photo = ImageTk.PhotoImage(dot_image(dot_sz, c, background=bg), master=dot)
+            self._legend_dot_photos.append(dot_photo)
+            dot_id = dot.create_image(0, 0, image=dot_photo, anchor="nw")
             attach_legend_brand_icon(
                 item,
                 model_brand_icon(seg.model_key),
@@ -504,7 +506,8 @@ class ModelShareBar(tk.Frame):
                 if idx == self._hover_idx and self._tip.is_visible():
                     return
                 self._hover_idx = idx
-                tip = f"{seg.model}: {format_exact_tokens(seg.total_tokens)} ({format_pct(seg.ratio)})"
+                shown_name = seg.display_name or format_model_display_name(seg.model)
+                tip = f"{shown_name}: {format_exact_tokens(seg.total_tokens)} ({format_pct(seg.ratio)})"
                 show_token_tooltip(
                     self._tip, tip, colors=self.colors, widget=self.bar,
                     x_root=event.x_root, y_root=event.y_root, font_family=self.font_family,

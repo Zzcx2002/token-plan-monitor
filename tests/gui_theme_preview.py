@@ -13,6 +13,7 @@ import gui_smoke
 from gui_preview import ARTIFACTS, EmptyKeyring, FakeMonitor, scenarios
 from token_plan_monitor.core.appearance import AppearancePreferences
 from token_plan_monitor.core.storage import Storage
+from token_plan_monitor.ui_tk.aa_text import canvas_text_items
 from token_plan_monitor.ui_tk.ui import MonitorUI
 
 
@@ -67,10 +68,9 @@ def render(mode:str,scale:float) -> None:
                         row=app.rows[window.kind]
                         assert row["progress"].value==window.remaining_percent
                 card=app.desktop_widget.card
-                for item in card.find_all():
-                    if card.type(item)=="text":
-                        x1,y1,x2,y2=card.bbox(item)
-                        assert min(x1,y1)>=0 and x2<=card.winfo_width() and y2<=card.winfo_height()
+                for item, _txt in canvas_text_items(card):
+                    x1,y1,x2,y2=card.bbox(item)
+                    assert min(x1,y1)>=0 and x2<=card.winfo_width() and y2<=card.winfo_height()
                 suffix=f"{mode}-{round(scale*100)}-{name}"
                 app.desktop_widget.window.withdraw()
                 app.popup.geometry("+40+40")

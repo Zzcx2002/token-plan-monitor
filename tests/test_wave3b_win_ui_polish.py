@@ -26,6 +26,7 @@ from token_plan_monitor.metered.models import (  # noqa: E402
     ModelCostSummary,
     TokenUsageBreakdown,
 )
+from token_plan_monitor.ui_tk.aa_text import canvas_text_items  # noqa: E402
 from token_plan_monitor.ui_tk.card_hover import CardHoverPreview  # noqa: E402
 from token_plan_monitor.ui_tk.popup_agents import render_popup_agents  # noqa: E402
 from token_plan_monitor.ui_tk.popup_agents_rows import _PHASE_PHOTO_CACHE, cached_phase_photo  # noqa: E402
@@ -269,7 +270,7 @@ def test_stacked_plans_sliding_window_and_empty_metered_consistency(tk_root) -> 
     card.view_mode = "metered"
     card.metered_state = MeteredViewState()
     card.draw()
-    texts = [card.itemcget(item, "text") for item in card.find_all() if card.type(item) == "text"]
+    texts = [txt for _item, txt in canvas_text_items(card)]
     assert "在「按量」设置页添加 API 账号" in texts
 
     preview = CardHoverPreview(tk_root, colors, "Segoe UI")
@@ -286,5 +287,5 @@ def test_stacked_plans_sliding_window_and_empty_metered_consistency(tk_root) -> 
         view_mode="metered",
     )
     preview._render(c, payload)
-    hover_texts = [c.itemcget(item, "text") for item in c.find_all() if c.type(item) == "text"]
+    hover_texts = [txt for _item, txt in canvas_text_items(c)]
     assert "在「按量」设置页添加 API 账号" in hover_texts

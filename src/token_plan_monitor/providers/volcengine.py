@@ -98,6 +98,8 @@ class VolcengineClient:
             return None
         plan_type = result.get("PlanType")
         suffix = plan_type.strip() if isinstance(plan_type, str) else ""
+        if suffix and suffix.isascii() and suffix.islower():
+            suffix = suffix.capitalize()
         plan_name = f"Agent Plan {suffix}".strip()
         return UsageSnapshot(
             plan_type="agent_plan",

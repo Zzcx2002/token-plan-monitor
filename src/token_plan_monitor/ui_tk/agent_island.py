@@ -17,6 +17,7 @@ from ..metered.token_stats import TokenIslandSummary
 from . import agent_island_controller as _ctrl
 from . import agent_island_renderer as _r
 from . import motion as motion_tk
+from .aa_text import clear_aa_text_meta
 from .agent_island_renderer import ISLAND_COMPACT_H, ISLAND_COMPACT_RADIUS, ISLAND_EXPANDED_RADIUS
 from .agent_island_snap import (
     TOP_MARGIN_DP,
@@ -88,6 +89,7 @@ class AgentIslandWindow:
         self._pill_images: list[ImageTk.PhotoImage] = []
         self._icon_images: list[ImageTk.PhotoImage] = []
         self._brand_images: list[ImageTk.PhotoImage] = []
+        self._pulse_dot_photos: list[ImageTk.PhotoImage] = []
         self._last_snapshot = AgentActivitySnapshot()
         self._last_state_sig: tuple[Any, ...] | None = None
         self._token_summary: TokenIslandSummary | None = None
@@ -107,7 +109,7 @@ class AgentIslandWindow:
         self._snap_indicator_t = 0.0
         self._snap_indicator_strength = 0.0
         self._snap_indicator_dirty = False
-        self._pulse_dots: list[tuple[int, str] | tuple[int, str, str]] = []
+        self._pulse_dots: list[tuple[Any, ...]] = []
         self._wave_bars: list[tuple[int, float, float, float, int]] = []
         self._elapsed_items: list[tuple[int, datetime | None, str]] = []
         self._last_subagent_count = 0
@@ -126,7 +128,7 @@ class AgentIslandWindow:
             self.window, width=init_w, height=init_h, bg=colors["surface"], highlightthickness=0, borderwidth=0,
         )
         self.canvas.pack(fill="both", expand=True)
-        install_window_effects(self.window, colors["surface"], init_rad)
+        install_window_effects(self.window, colors["surface"], init_rad, glass=False)
         self.window.bind("<Configure>", self._on_configure, add=True)
         for seq, cb in (
             ("<Enter>", self._on_enter), ("<Leave>", self._on_leave), ("<Motion>", self._on_motion),
@@ -170,6 +172,8 @@ class AgentIslandWindow:
         self._last_state_sig = None
         if hasattr(self, "_hover_step_photos"):
             self._hover_step_photos.clear()
+        if hasattr(self, "_pulse_photo_cache"):
+            self._pulse_photo_cache.clear()
         self._reset_footer_driver(
             1.0 if self._hover_action else 0.0,
             1.0 if getattr(self, "_press_action", None) else 0.0,
@@ -177,7 +181,7 @@ class AgentIslandWindow:
         if self._visible:
             self._redraw()
             radius = round((ISLAND_EXPANDED_RADIUS if self._expanded else ISLAND_COMPACT_RADIUS) * self.scale)
-            apply_window_effects(self.window, colors["surface"])
+            apply_window_effects(self.window, colors["surface"], glass=False)
             set_rounded_region(self.window, radius, width=self._current_size[0], height=self._current_size[1])
 
     def needs_token_clock_tick(self, now: datetime | None = None) -> bool:
@@ -522,9 +526,7 @@ class AgentIslandWindow:
         self._pulse.set_active(False)
         self._reset_snap_state()
         self._badge_flash_anim.stop()
-        self._hover_action = None
-        self._press_action = None
-        self._footer_last_action = None
+        self._hover_action = self._press_action = self._footer_last_action = None
         self._reset_footer_driver()
         with suppress(tk.TclError):
             if hasattr(self.canvas, "configure"):
@@ -532,15 +534,12 @@ class AgentIslandWindow:
 
     def hide(self) -> None:
         was_visible = self._visible
-        self._visible = False
-        self._drag_press = None
-        self._dragged = False
-        self._press_snap_target = None
+        self._visible = self._dragged = False
+        self._drag_press = self._press_snap_target = None
         self._stop_runtime()
-        self._badge_flash = 0.0
+        self._badge_flash = self._morph_progress = 0.0
         self._morph_anim.stop()
         self._morph_anim.current = self._morph_anim.target = 0.0
-        self._morph_progress = 0.0
         self._morph_from_size = self._morph_target_size = None
         self._morph_from_val = self._morph_to_val = 0.0
         self._anchor_cx = self._anchor_top = None
@@ -554,8 +553,11 @@ class AgentIslandWindow:
         self._closed = True
         self._stop_runtime()
         self._morph_anim.stop()
-        if hasattr(self, "_hover_step_photos"):
-            self._hover_step_photos.clear()
+        for attr in ("_hover_step_photos", "_pulse_photo_cache", "_pill_images", "_icon_images", "_brand_images", "_pulse_dot_photos"):
+            obj = getattr(self, attr, None)
+            if obj is not None:
+                obj.clear()
+        clear_aa_text_meta(getattr(self, "canvas", None))
         self._destroy_context_menu()
         with suppress(tk.TclError):
             self.window.destroy()
@@ -625,6 +627,8 @@ class AgentIslandWindow:
         self._apply_fonts(new_scale)
         if hasattr(self, "_hover_step_photos"):
             self._hover_step_photos.clear()
+        if hasattr(self, "_pulse_photo_cache"):
+            self._pulse_photo_cache.clear()
         if self._expanded and hasattr(self, "_last_snapshot"):
             info = island_headline_info(self._last_snapshot, include_idle=self._show_idle)
             if info.headline:

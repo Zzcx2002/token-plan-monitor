@@ -17,6 +17,7 @@ from ..core.presentation import (
     window_label,
 )
 from ..metered.presentation import metered_card_view_model
+from .aa_text import draw_canvas_text
 from .brand_icons import draw_canvas_generic_network_icon, draw_card_header_brand_icon
 from .quota_card_metered import draw_stacked_metered, is_stacked_metered_mode
 from .tk_icons import dot_image
@@ -84,14 +85,15 @@ def draw_card_metered(
     else:
         title_x = inset
     title = card._fit_title(vm.title, right_edge - 8 * s - title_x, title_font)
-    card.create_text(title_x, header_y, text=title, font=title_font, fill=c["text"], anchor="w")
+    draw_canvas_text(card, card._pill_images, title_x, header_y, text=title, font=title_font, fill=c["text"], anchor="w")
 
     if card.has_agent_strip:
         card._draw_agent_strip(width, height, inset, show_updated=True)
     footer_y = min(height - 12 * s, height - caption_font.metrics("linespace") / 2.0 - 2.0)
-    card.create_text(inset, footer_y, text=vm.updated_text, font=caption_font, fill=c["muted"], anchor="w")
+    draw_canvas_text(card, card._pill_images, inset, footer_y, text=vm.updated_text, font=caption_font, fill=c["muted"], anchor="w")
     if vm.live_rate_pill:
-        card.create_text(
+        draw_canvas_text(
+            card, card._pill_images,
             width - inset,
             footer_y,
             text=vm.live_rate_pill,
@@ -102,7 +104,8 @@ def draw_card_metered(
 
     card._progress_images = []
     if not vm.columns or not card.metered_state.accounts:
-        card.create_text(
+        draw_canvas_text(
+            card, card._pill_images,
             inset,
             height / 2,
             text="在「按量」设置页添加 API 账号",
@@ -145,7 +148,8 @@ def draw_card_metered(
         val_color = c["text"] if col.tone == "neutral" else c.get(_tone_key, c["text"])
         title_y = slot_top + pad_t + lbl_h / 2.0
         shown_title = card._fit_title(col.title, inner_w, lbl_font)
-        card.create_text(
+        draw_canvas_text(
+            card, card._pill_images,
             inner_x, title_y, text=shown_title, font=lbl_font, fill=c.get("text_secondary", c["muted"]), anchor="w",
         )
         shown_val = card._fit_title(col.value, inner_w, val_font)
@@ -158,7 +162,9 @@ def draw_card_metered(
                 slot_top + pad_t + lbl_h + 1 * s,
                 min(slot_top + slot_h * 0.48 - val_h / 2.0, bar_y - val_h - 2 * s),
             )
-            card.create_text(inner_x, val_top + val_h / 2.0, text=shown_val, font=val_font, fill=val_color, anchor="w")
+            draw_canvas_text(
+                card, card._pill_images, inner_x, val_top + val_h / 2.0, text=shown_val, font=val_font, fill=val_color, anchor="w",
+            )
             key = f"{idx}:{col.title}"
             raw_pct = max(0.0, min(100.0, col.progress_ratio * 100.0))
             pct = card._metered_anim_values.get(key, raw_pct)
@@ -174,7 +180,8 @@ def draw_card_metered(
             card.create_image(inner_x, bar_y, image=image, anchor="nw")
             if col_sub:
                 shown_sub = card._fit_title(col_sub, inner_w, sub_font)
-                card.create_text(
+                draw_canvas_text(
+                    card, card._pill_images,
                     inner_x, slot_bottom - sub_h / 2.0 - 2 * s, text=shown_sub,
                     font=sub_font, fill=c["muted"], anchor="w",
                 )
@@ -184,10 +191,13 @@ def draw_card_metered(
                 slot_top + pad_t + lbl_h + 1 * s,
                 min(slot_top + slot_h * 0.50 - val_h / 2.0, slot_bottom - sub_space - val_h - 2 * s),
             )
-            card.create_text(inner_x, val_top + val_h / 2.0, text=shown_val, font=val_font, fill=val_color, anchor="w")
+            draw_canvas_text(
+                card, card._pill_images, inner_x, val_top + val_h / 2.0, text=shown_val, font=val_font, fill=val_color, anchor="w",
+            )
             if col_sub:
                 shown_sub = card._fit_title(col_sub, inner_w, sub_font)
-                card.create_text(
+                draw_canvas_text(
+                    card, card._pill_images,
                     inner_x, slot_bottom - sub_h / 2.0 - 2 * s, text=shown_sub,
                     font=sub_font, fill=c["muted"], anchor="w",
                 )
@@ -242,12 +252,14 @@ def draw_card_bars(card: Any, width: float, height: float, *, show_updated: bool
             risk_txt = card._fit_title(row.risk, inner_w * 0.55, risk_font)
             risk_w = risk_font.measure(risk_txt)
             label_txt = card._fit_title(label, max(8.0, inner_w - risk_w - 4 * s), lbl_font)
-            card.create_text(inner_x, label_cy, text=label_txt, font=lbl_font, fill=c["muted"], anchor="w")
+            draw_canvas_text(card, card._pill_images, inner_x, label_cy, text=label_txt, font=lbl_font, fill=c["muted"], anchor="w")
             if risk_txt:
-                card.create_text(inner_x + inner_w, label_cy, text=risk_txt, font=risk_font, fill=value_color, anchor="e")
+                draw_canvas_text(
+                    card, card._pill_images, inner_x + inner_w, label_cy, text=risk_txt, font=risk_font, fill=value_color, anchor="e",
+                )
         else:
             label_txt = card._fit_title(label, inner_w, lbl_font)
-            card.create_text(inner_x, label_cy, text=label_txt, font=lbl_font, fill=c["muted"], anchor="w")
+            draw_canvas_text(card, card._pill_images, inner_x, label_cy, text=label_txt, font=lbl_font, fill=c["muted"], anchor="w")
 
         content_top = slot_top + pad_t + lbl_h + 1 * s
         if row.risk and stack_risk:
@@ -255,14 +267,14 @@ def draw_card_bars(card: Any, width: float, height: float, *, show_updated: bool
             val_max_cy = risk_cy - risk_h / 2.0 - 1 * s - val_h / 2.0
             val_cy = max(content_top + val_h / 2.0, min(val_max_cy, (content_top + (risk_cy - risk_h / 2.0)) / 2.0))
             risk_txt = card._fit_title(row.risk, inner_w, risk_font)
-            card.create_text(inner_x, risk_cy, text=risk_txt, font=risk_font, fill=value_color, anchor="w")
+            draw_canvas_text(card, card._pill_images, inner_x, risk_cy, text=risk_txt, font=risk_font, fill=value_color, anchor="w")
         else:
             val_zone_bottom = bar_y - 2 * s
             desired_cy = slot_top + max(lbl_h + val_h / 2.0 + pad_t, slot_h * 0.48)
             val_cy = max(content_top + val_h / 2.0, min(val_zone_bottom - val_h / 2.0, desired_cy))
 
         shown_val = card._fit_title(row.value, inner_w, val_font)
-        card.create_text(inner_x, val_cy, text=shown_val, font=val_font, fill=value_color, anchor="w")
+        draw_canvas_text(card, card._pill_images, inner_x, val_cy, text=shown_val, font=val_font, fill=value_color, anchor="w")
 
         thresh_color = headroom_threshold_color(c, remaining, state.alert_threshold_percent)
         q_rem = round(remaining, 1)
@@ -330,14 +342,14 @@ def draw_card_rings(
     unit_font = card.ring_percent_font
     if card._ring_font_key != (diameter, stroke):
         card._ring_font_key = (diameter, stroke)
-        num_size = max(10, round(diameter * 0.21))
-        unit_size = max(8, round(diameter * 0.14))
+        num_size = max(11, round(diameter * 0.21))
+        unit_size = max(9, round(diameter * 0.14))
         number_font.configure(size=-num_size)
         unit_font.configure(size=-unit_size)
         value_budget = max(16.0, diameter - 2 * (stroke + 5 * s))
-        while number_font.measure("100.0") + unit_font.measure("%") > value_budget and number_font.cget("size") < -7:
+        while number_font.measure("100.0") + unit_font.measure("%") > value_budget and number_font.cget("size") < -9:
             number_font.configure(size=number_font.cget("size") + 1)
-            if unit_font.cget("size") < -6:
+            if unit_font.cget("size") < -8:
                 unit_font.configure(size=unit_font.cget("size") + 1)
 
     for idx, row in enumerate(readings):
@@ -352,7 +364,8 @@ def draw_card_rings(
 
         period_y = block_top + label_h / 2.0
         period_txt = card._fit_title(window_label(row), col_w - 12 * s, card.ring_period_font)
-        card.create_text(
+        draw_canvas_text(
+            card, card._pill_images,
             cx, period_y, text=period_txt,
             font=card.ring_period_font, fill=colors["muted"], anchor="center",
         )
@@ -390,18 +403,21 @@ def draw_card_rings(
         number, unit = (row.value[:-1], "%") if row.value.endswith("%") else (row.value, "")
         number_width = number_font.measure(number)
         left = cx - (number_width + unit_font.measure(unit)) / 2.0
-        card.create_text(
+        draw_canvas_text(
+            card, card._pill_images,
             left, baseline - number_font.metrics("ascent"), text=number,
             font=number_font, fill=value_color, anchor="nw", tags=("quota-ring-value", row.kind),
         )
         if unit:
-            card.create_text(
+            draw_canvas_text(
+                card, card._pill_images,
                 left + number_width, baseline - unit_font.metrics("ascent"), text=unit,
                 font=unit_font, fill=unit_color, anchor="nw", tags=("quota-ring-unit", row.kind),
             )
         if row.risk:
             risk_y = ring_top + diameter + 4 * s + risk_line_h / 2.0
-            card.create_text(
+            draw_canvas_text(
+                card, card._pill_images,
                 cx, risk_y, text=row.risk,
                 font=card.ring_caption_font, fill=value_color, anchor="center",
             )

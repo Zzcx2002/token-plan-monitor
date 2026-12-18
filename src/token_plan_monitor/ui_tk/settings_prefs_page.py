@@ -64,7 +64,7 @@ def build_preferences_page(dialog: Any) -> None:
     app = dialog.app
     current = dialog.settings
     appearance = dialog._panel("preferences", "外观")
-    ttk.Label(appearance, text="主题模式", style="Card.TLabel").grid(
+    ttk.Label(appearance, text="主题模式", style="CardFieldLabel.TLabel").grid(
         row=1, column=0, sticky="w", pady=(0, app.px(4))
     )
     SegmentedBar(
@@ -78,7 +78,7 @@ def build_preferences_page(dialog: Any) -> None:
         bg_key="card",
         variable=dialog.theme_var,
     ).grid(row=2, column=0, sticky="w")
-    ttk.Label(appearance, text=QUOTA_STYLE_LABEL, style="Card.TLabel").grid(
+    ttk.Label(appearance, text=QUOTA_STYLE_LABEL, style="CardFieldLabel.TLabel").grid(
         row=3, column=0, sticky="w", pady=(app.px(12), app.px(4))
     )
     SegmentedBar(
@@ -93,7 +93,7 @@ def build_preferences_page(dialog: Any) -> None:
     ).grid(row=4, column=0, sticky="w")
     next_row = 5
     if getattr(dialog, "card_plan_mode_var", None) is not None:
-        ttk.Label(appearance, text=CARD_PLAN_MODE_LABEL, style="Card.TLabel").grid(
+        ttk.Label(appearance, text=CARD_PLAN_MODE_LABEL, style="CardFieldLabel.TLabel").grid(
             row=next_row, column=0, sticky="w", pady=(app.px(12), app.px(4))
         )
         SegmentedBar(
@@ -108,7 +108,7 @@ def build_preferences_page(dialog: Any) -> None:
         ).grid(row=next_row + 1, column=0, sticky="w")
         next_row += 2
     if getattr(dialog, "card_metered_mode_var", None) is not None:
-        ttk.Label(appearance, text=CARD_METERED_MODE_LABEL, style="Card.TLabel").grid(
+        ttk.Label(appearance, text=CARD_METERED_MODE_LABEL, style="CardFieldLabel.TLabel").grid(
             row=next_row, column=0, sticky="w", pady=(app.px(12), app.px(4))
         )
         SegmentedBar(

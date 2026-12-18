@@ -1,7 +1,10 @@
 """Token usage rendering helpers for collapsed and expanded AgentIslandWindow."""
 from __future__ import annotations
 
+import tkinter as tk
 from typing import Any
+
+from PIL import ImageTk
 
 from ..core.brand_icons import model_brand_icon
 from ..metered.token_presentation import (
@@ -10,7 +13,9 @@ from ..metered.token_presentation import (
     format_island_token_header,
 )
 from ..metered.token_stats import TokenIslandSummary
+from .aa_text import draw_canvas_text
 from .brand_icons import draw_canvas_brand_icon, is_dark_colors
+from .tk_icons import dot_image
 from .tk_surfaces import fit_text, mix_color, rounded_photo
 
 
@@ -74,7 +79,8 @@ def draw_expanded_token_section(
     left_txt, right_txt = format_island_token_header(summary)
     right_w = right_font.measure(right_txt) + 12 * s
     left_avail = max(40.0, card_w - 12 * s - right_w)
-    left_id = win.canvas.create_text(
+    left_id = draw_canvas_text(
+        win.canvas, win._pill_images,
         x0 + 6 * s, cy,
         text=fit_text(left_txt, title_font, left_avail),
         font=title_font,
@@ -82,7 +88,8 @@ def draw_expanded_token_section(
         anchor="w",
     )
     right_norm = c["accent"] if summary.has_data else c["muted"]
-    right_id = win.canvas.create_text(
+    right_id = draw_canvas_text(
+        win.canvas, win._pill_images,
         x0 + card_w - 6 * s, cy,
         text=right_txt,
         font=right_font,
@@ -121,12 +128,20 @@ def draw_expanded_token_section(
         rcy = ry + row_h / 2.0
         dot_x = x0 + 10 * s
         dot_c = c.get("status_ok_dot", c["success"]) if is_active else c["muted"]
-        dot_id = win.canvas.create_oval(
-            dot_x - dot_r, rcy - dot_r, dot_x + dot_r, rcy + dot_r,
-            fill=dot_c, outline="",
-        )
-        if is_active and hasattr(win, "_pulse_dots"):
-            win._pulse_dots.append((dot_id, dot_c, row_bg))
+        dot_d = max(5, round(dot_r * 2.0))
+        if isinstance(win.canvas, tk.Canvas):
+            dot_photo = ImageTk.PhotoImage(dot_image(dot_d, dot_c, background=row_bg), master=win.canvas)
+            win._pill_images.append(dot_photo)
+            dot_id = win.canvas.create_image(dot_x, rcy, image=dot_photo, anchor="center")
+            if is_active and hasattr(win, "_pulse_dots"):
+                win._pulse_dots.append((dot_id, dot_c, row_bg, dot_d))
+        else:
+            dot_id = win.canvas.create_oval(
+                dot_x - dot_r, rcy - dot_r, dot_x + dot_r, rcy + dot_r,
+                fill=dot_c, outline="",
+            )
+            if is_active and hasattr(win, "_pulse_dots"):
+                win._pulse_dots.append((dot_id, dot_c, row_bg))
 
         lbl_x = dot_x + 8 * s
         lbl_x += draw_canvas_brand_icon(
@@ -146,14 +161,16 @@ def draw_expanded_token_section(
         )
         det_used = (detail_font.measure(shown_detail) + 8 * s) if shown_detail else 0.0
         avail_lbl = max(24.0, space_mid - det_used - 4 * s)
-        win.canvas.create_text(
+        draw_canvas_text(
+            win.canvas, win._pill_images,
             lbl_x, rcy,
             text=fit_text(short_label, model_font, avail_lbl),
             font=model_font,
             fill=c["text"],
             anchor="w",
         )
-        win.canvas.create_text(
+        draw_canvas_text(
+            win.canvas, win._pill_images,
             right_x, rcy,
             text=total_txt,
             font=total_font,
@@ -161,7 +178,8 @@ def draw_expanded_token_section(
             anchor="e",
         )
         if shown_detail:
-            win.canvas.create_text(
+            draw_canvas_text(
+                win.canvas, win._pill_images,
                 right_x - tot_w, rcy,
                 text=shown_detail,
                 font=detail_font,

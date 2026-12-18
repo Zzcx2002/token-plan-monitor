@@ -10,10 +10,12 @@ from PIL import ImageTk
 
 from ..core.appearance import installed_numeric_font
 from ..core.brand_icons import model_brand_icon
+from ..core.model_display import format_model_display_name
 from ..metered.presentation import format_tokens
 from ..metered.token_presentation import TokenModelCardModel
 from . import motion as motion_tk
 from .brand_icons import cached_brand_photo, is_dark_colors
+from .tk_icons import dot_image
 from .tk_surfaces import cached_font_families, fit_text, mix_color, quota_ring_image, shared_font
 from .tk_widgets import RoundedPanel, VerticalSeam
 from .token_stats_charts import (
@@ -328,9 +330,13 @@ class _ModelCardRow:
         hdr = tk.Frame(inner, bg=colors["card"], cursor="hand2")
         hdr.pack(fill="x")
         dot_sz = max(8, px_fn(10))
+        self._dot_sz = dot_sz
+        self._dot_photos: dict[tuple[int, str, str], ImageTk.PhotoImage] = {}
+        self._dot_photo: ImageTk.PhotoImage | None = None
         self.dot_canvas = tk.Canvas(hdr, width=dot_sz, height=dot_sz, bg=colors["card"], highlightthickness=0)
         self.dot_canvas.pack(side="left", padx=(0, px_fn(6)))
-        self._dot_id = self.dot_canvas.create_oval(1, 1, dot_sz - 1, dot_sz - 1, fill=colors["muted"], outline="")
+        self._dot_id = self.dot_canvas.create_image(0, 0, anchor="nw")
+        self._paint_dot()
         self._pulse = motion_tk.PulseDriver(self.dot_canvas, self._on_pulse)
         self.counter = AnimatedTokenCounter(
             inner, colors, self._bundle.ui, numeric_font=self._bundle.numeric, size=16, scale=self._scale, bg_key="card",
@@ -402,13 +408,26 @@ class _ModelCardRow:
     def _paint_dot(self) -> None:
         if not self.dot_canvas.winfo_exists():
             return
+        card_bg = str(self._colors["card"])
         if self._is_active:
             base = self._colors.get("status_ok_dot", self._colors["success"])
-            fill = mix_color(base, self._colors["card"], 0.45 * self._pulse_phase) if self._pulse_phase > 0 else base
+            step = round(self._pulse_phase * 10.0) / 10.0
+            fill = mix_color(base, card_bg, 0.45 * step) if step > 0 else base
         else:
             fill = self._colors["muted"]
+        key = (self._dot_sz, str(fill), card_bg)
+        photo = self._dot_photos.get(key)
+        if photo is None:
+            if len(self._dot_photos) >= 32:
+                self._dot_photos.clear()
+            photo = ImageTk.PhotoImage(
+                dot_image(self._dot_sz, str(fill), background=card_bg),
+                master=self.dot_canvas,
+            )
+            self._dot_photos[key] = photo
+        self._dot_photo = photo
         with suppress(tk.TclError):
-            self.dot_canvas.itemconfigure(self._dot_id, fill=fill)
+            self.dot_canvas.itemconfigure(self._dot_id, image=photo)
 
     def _apply_panel_outline(self, colors: Mapping[str, str]) -> None:
         want = colors["accent"] if self._is_focused else colors["border_subtle"]
@@ -471,7 +490,7 @@ class _ModelCardRow:
         self._is_focused = model.is_focused
         self._apply_panel_outline(colors)
 
-        self._full_model_name = model.model
+        self._full_model_name = model.display_name or format_model_display_name(model.model)
         self._brand_icon_id = model_brand_icon(model.model)
         self._refresh_brand_icon()
         self.source_lbl.configure(text=model.sources_text or "本地日志")
@@ -497,6 +516,11 @@ class _ModelCardRow:
         self._px_fn = px_fn
         self._scale = s
         self._brand_sz = max(13, px_fn(16))
+        self._dot_sz = max(8, px_fn(10))
+        self._dot_photos.clear()
+        with suppress(tk.TclError):
+            self.dot_canvas.configure(width=self._dot_sz, height=self._dot_sz)
+        self._paint_dot()
         self._brand_key = None
         self._refresh_brand_icon()
         inner = self.panel.content
@@ -544,4 +568,5 @@ class _ModelCardRow:
         if recursive:
             self.counter.set_theme(colors)
             self.seg_bar.set_theme(colors)
+        self._dot_photos.clear()
         self._paint_dot()

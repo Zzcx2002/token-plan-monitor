@@ -591,3 +591,62 @@ def test_windows_type_ramp_monotonic_linespace_and_micro_not_bold(tk_root):
         assert micro_actual["weight"] == "normal"
     finally:
         host.destroy()
+
+
+def test_ttk_label_hierarchy_not_flattened_and_rescales_with_dpi(tk_root):
+    from token_plan_monitor.ui_tk.typography import apply_default_tk_fonts, make_font_bundle, role_font
+    from token_plan_monitor.ui_tk.ui_theme import ThemeController
+
+    host = tk.Toplevel(tk_root)
+    host.withdraw()
+    try:
+        bundle = make_font_bundle(None, host)
+        apply_default_tk_fonts(host, bundle, 1.0)
+        ui_stub = SimpleNamespace(
+            root=host,
+            theme=LIGHT,
+            colors=dict(LIGHT.colors),
+            font_family=bundle.ui,
+            latin_font="Segoe UI Variable Text",
+            numeric_font=bundle.numeric,
+            mono_font=bundle.mono,
+            latin_semibold_font=bundle.latin_semibold,
+            _popup_scale=1.0,
+            px=lambda n: n,
+        )
+        ctrl = ThemeController(ui_stub)
+        ctrl._configure_style()
+        style = ttk.Style(host)
+
+        title = ttk.Label(host, text="订阅用量", style="Title.TLabel")
+        section = ttk.Label(host, text="外观", style="Section.TLabel")
+        subhead = ttk.Label(host, text="账号管理", style="CardSubhead.TLabel")
+        body = ttk.Label(host, text="正文说明", style="Card.TLabel")
+        field_lbl = ttk.Label(host, text="主题模式", style="CardFieldLabel.TLabel")
+        caption = ttk.Label(host, text="分钟，5–1440", style="CardCaption.TLabel")
+        micro = ttk.Label(host, text="缓存", style="CardMicro.TLabel")
+        mono_entry = ttk.Entry(host, style="Mono.TEntry", font=role_font(host, bundle, "mono", 1.0))
+
+        for lbl in (title, section, subhead, body, field_lbl, caption, micro):
+            assert str(lbl.cget("font")) == ""
+
+        host.update_idletasks()
+        assert title.winfo_reqheight() > section.winfo_reqheight()
+        assert section.winfo_reqheight() > subhead.winfo_reqheight()
+        assert subhead.winfo_reqheight() >= body.winfo_reqheight()
+
+        section_actual = tkfont.Font(root=host, font=style.lookup("Section.TLabel", "font")).actual()
+        subhead_actual = tkfont.Font(root=host, font=style.lookup("CardSubhead.TLabel", "font")).actual()
+        assert section_actual["weight"] == "bold"
+        assert subhead_actual["weight"] == "bold"
+        assert abs(section_actual["size"]) > abs(subhead_actual["size"]) > abs(tkfont.Font(root=host, font=style.lookup(".", "font")).actual()["size"])
+        assert style.lookup("CardFieldLabel.TLabel", "foreground") == LIGHT.colors["text_secondary"]
+        assert tkfont.Font(root=host, font=mono_entry.cget("font")).actual("family") == bundle.mono
+
+        before_h = section.winfo_reqheight()
+        ui_stub._popup_scale = 1.5
+        ctrl._configure_style()
+        host.update_idletasks()
+        assert section.winfo_reqheight() > before_h
+    finally:
+        host.destroy()

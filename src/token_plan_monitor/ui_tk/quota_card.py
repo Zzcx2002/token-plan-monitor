@@ -29,6 +29,7 @@ from ..core.presentation import (
 from ..metered.models import MeteredViewState
 from ..metered.presentation import metered_card_view_model
 from . import motion as motion_tk
+from .aa_text import clear_aa_text_meta, draw_canvas_text
 from .brand_icons import draw_card_header_brand_icon
 from .quota_card_plans import (
     card_is_refreshing,
@@ -125,8 +126,10 @@ class QuotaCard(tk.Canvas):
                     pass
                 self._configure_after = None
             self._photo_cache.clear()
-            self._surface = None
-            self._surface_key = None
+            for attr in ("_pill_images", "_slot_images", "_progress_images"):
+                getattr(self, attr).clear()
+            clear_aa_text_meta(self)
+            self._surface = self._surface_key = None
 
     def _schedule_configure_draw(self, _event: tk.Event) -> None:
         if self._configure_after is not None:
@@ -595,6 +598,7 @@ class QuotaCard(tk.Canvas):
         self._plan_row_rects = []
         self._metered_row_rects = []
         self.delete("all")
+        clear_aa_text_meta(self)
         self.create_image(0,0,image=self._surface,anchor="nw")
         extra=max(0,height-BAR_CARD_MIN_HEIGHT*s)
         state=self.state
@@ -653,17 +657,19 @@ class QuotaCard(tk.Canvas):
             right_edge = draw_plan_switcher_chip(self, right_edge, header_y, self.multi_state, caption_font)
         title_x = inset + draw_card_header_brand_icon(self, inset, header_y, provider_brand_icon(state.provider), avail_w=right_edge - 8 * s - inset)
         title = self._fit_title(card_title(state), right_edge - 8*s - title_x, title_font)
-        self.create_text(title_x, header_y, text=title, font=title_font, fill=c["text"], anchor="w")
+        draw_canvas_text(self, self._pill_images, title_x, header_y, text=title, font=title_font, fill=c["text"], anchor="w")
         agent_reserve = 24 * s if self.has_agent_strip else 0
         if self.has_agent_strip:
             self._draw_agent_strip(width, height, inset, show_updated=show_updated)
         if show_updated:
             footer_y = min(height - 12 * s, height - caption_font.metrics("linespace") / 2.0 - 2.0)
-            self.create_text(inset, footer_y, text=display.updated, font=caption_font, fill=c["muted"], anchor="w")
+            draw_canvas_text(self, self._pill_images, inset, footer_y, text=display.updated, font=caption_font, fill=c["muted"], anchor="w")
         if not display.readings:
             empty = "连接账号后查看套餐余量" if state.status == "unconfigured" else "尚无套餐余量记录"
-            self.create_text(inset, height/2 if use_rings else 55*s+extra/2, text=empty,
-                             font=caption_font, fill=c["muted"], anchor="w")
+            draw_canvas_text(
+                self, self._pill_images, inset, height/2 if use_rings else 55*s+extra/2, text=empty,
+                font=caption_font, fill=c["muted"], anchor="w",
+            )
             return
         if use_rings:
             self._draw_rings(width, height, show_updated=show_updated, agent_reserve=agent_reserve)

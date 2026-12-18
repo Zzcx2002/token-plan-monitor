@@ -35,6 +35,7 @@ from token_plan_monitor.core.models import (  # noqa: E402
 from token_plan_monitor.core.plan_profiles import MultiPlanViewState, PlanAccountConfig  # noqa: E402
 from token_plan_monitor.core.presentation import quota_display  # noqa: E402
 from token_plan_monitor.core.storage import Storage  # noqa: E402
+from token_plan_monitor.ui_tk.aa_text import canvas_text_items  # noqa: E402
 from token_plan_monitor.ui_tk.card_hover import CardHoverPreview, build_menu_summary_header  # noqa: E402
 from token_plan_monitor.ui_tk.desktop_widget import DesktopWidget  # noqa: E402
 from token_plan_monitor.ui_tk.history_view import HistoryWindow  # noqa: E402
@@ -155,9 +156,8 @@ def _make_multi_state(count: int = 2, *, active_index: int = 0, overview_mode: s
 def _collect_texts(widget: tk.Misc) -> list[str]:
     texts: list[str] = []
     if isinstance(widget, tk.Canvas):
-        for item in widget.find_all():
-            if widget.type(item) == "text":
-                texts.append(str(widget.itemcget(item, "text")))
+        for _item, txt in canvas_text_items(widget):
+            texts.append(txt)
     else:
         try:
             txt = widget.cget("text")

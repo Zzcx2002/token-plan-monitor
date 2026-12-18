@@ -38,6 +38,8 @@ from .metered_settings_cards import (
 from .metered_views import CopyPillButton
 from .tk_select import FluentSelect
 from .tk_widgets import HairlineSeam, RoundedPanel, VerticalSeam
+from .typography import make_font_bundle, role_font
+from .win32_display import dpi_scale
 from .win32_effects import flush_view_layout, freeze_widget_redraw
 
 logger = logging.getLogger(__name__)
@@ -201,7 +203,7 @@ class MeteredSettingsPanel:
         style: str = "TEntry",
         hint: str | None = None,
     ) -> ttk.Entry:
-        ttk.Label(frame, text=title, style="Card.TLabel").grid(
+        ttk.Label(frame, text=title, style="CardFieldLabel.TLabel").grid(
             row=row, column=0, columnspan=2, sticky="w", pady=(self.app.px(6), self.app.px(2 if hint else 4)),
         )
         entry_row = row + 1
@@ -214,7 +216,12 @@ class MeteredSettingsPanel:
                 justify="left",
             ).grid(row=row + 1, column=0, columnspan=2, sticky="w", pady=(0, self.app.px(4)))
             entry_row = row + 2
-        field = ttk.Entry(frame, width=28, show="•" if secret else "", style=style)
+        entry_kw: dict[str, object] = {"width": 28, "show": "•" if secret else "", "style": style}
+        if style == "Mono.TEntry":
+            scale = getattr(self.app, "_popup_scale", None)
+            s_val = float(scale) if isinstance(scale, (int, float)) and scale > 0 else dpi_scale(frame)
+            entry_kw["font"] = role_font(frame, make_font_bundle(self.app, frame), "mono", s_val)
+        field = ttk.Entry(frame, **entry_kw)  # type: ignore[arg-type]
         field.insert(0, value)
         field.grid(row=entry_row, column=0, columnspan=2, sticky="ew")
         self.entries[key] = field
@@ -236,7 +243,7 @@ class MeteredSettingsPanel:
         hint: str | None = None,
     ) -> ttk.Entry:
         pad_x = (0, self.app.px(8)) if col == 0 else (0, 0)
-        ttk.Label(grid_frame, text=title, style="Card.TLabel").grid(
+        ttk.Label(grid_frame, text=title, style="CardFieldLabel.TLabel").grid(
             row=row, column=col, sticky="w", padx=pad_x, pady=(self.app.px(6), self.app.px(2 if hint else 4)),
         )
         entry_row = row + 1
@@ -249,7 +256,12 @@ class MeteredSettingsPanel:
                 justify="left",
             ).grid(row=row + 1, column=col, sticky="w", padx=pad_x, pady=(0, self.app.px(4)))
             entry_row = row + 2
-        field = ttk.Entry(grid_frame, width=14, style=style)
+        entry_kw: dict[str, object] = {"width": 14, "style": style}
+        if style == "Mono.TEntry":
+            scale = getattr(self.app, "_popup_scale", None)
+            s_val = float(scale) if isinstance(scale, (int, float)) and scale > 0 else dpi_scale(grid_frame)
+            entry_kw["font"] = role_font(grid_frame, make_font_bundle(self.app, grid_frame), "mono", s_val)
+        field = ttk.Entry(grid_frame, **entry_kw)  # type: ignore[arg-type]
         field.insert(0, value)
         field.grid(row=entry_row, column=col, sticky="ew", padx=pad_x)
         self.entries[key] = field
@@ -277,7 +289,7 @@ class MeteredSettingsPanel:
         )
         row += 1
         if accounts:
-            ttk.Label(frame, text="已配置账号", style="Card.TLabel").grid(
+            ttk.Label(frame, text="已配置账号", style="CardFieldLabel.TLabel").grid(
                 row=row, column=0, columnspan=2, sticky="w", pady=(px(2), px(4)),
             )
             raw_titles = [
@@ -328,7 +340,7 @@ class MeteredSettingsPanel:
         self.delete_button.pack(side="left")
         row += 1
 
-        ttk.Label(frame, text="服务商", style="Card.TLabel").grid(
+        ttk.Label(frame, text="服务商", style="CardFieldLabel.TLabel").grid(
             row=row, column=0, columnspan=2, sticky="w", pady=(px(4), px(4)),
         )
         self.provider_var = tk.StringVar(self.dialog.window)

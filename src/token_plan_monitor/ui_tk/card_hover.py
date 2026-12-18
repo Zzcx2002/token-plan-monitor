@@ -27,6 +27,7 @@ from ..core.presentation import (
 from ..metered.models import MeteredAccountState, MeteredViewState
 from ..metered.presentation import format_currency_pairs, format_money, format_points_chip, metered_card_view_model
 from . import motion as motion_tk
+from .aa_text import clear_aa_text_meta, draw_canvas_text
 from .brand_icons import draw_canvas_brand_icon, draw_canvas_generic_network_icon, is_dark_colors
 from .card_hover_summary import build_menu_summary_header as build_menu_summary_header
 from .tk_icons import dot_image, phase_icon_image, subagent_branch_image
@@ -354,6 +355,7 @@ class CardHoverPreview:
 
         canvas.configure(width=w, height=h, background=c["surface"])
         canvas.delete("all")
+        clear_aa_text_meta(canvas)
         self._images = []
         radius, outline = round(HOVER_CARD_RADIUS * s), c["border"]
         surface_key = (w, h, radius, c["card_top"], c["card_bottom"], outline, c["surface"])
@@ -413,7 +415,7 @@ class CardHoverPreview:
         pill_h, px1 = self._lh(self._badge_font, 18, 4), right_x - pill_w
         self._place_img(canvas, pill_photo(pill_w, pill_h, fill=c.get(f"status_{role}_tint", c["trough"]), outline=None, background=None, master=canvas), round(px1), round(cy - pill_h / 2.0))
         self._place_img(canvas, dot_image(dot_d, c.get(f"status_{role}_dot", c["muted"])), round(px1 + 7 * s), round(cy - dot_d / 2.0))
-        canvas.create_text(px1 + 7 * s + dot_d + 5 * s, cy - round(0.5 * s), text=status, font=self._badge_font, fill=c.get(f"status_{role}_text", c["text"]), anchor="w")
+        draw_canvas_text(canvas, self._images, px1 + 7 * s + dot_d + 5 * s, cy - round(0.5 * s), text=status, font=self._badge_font, fill=c.get(f"status_{role}_text", c["text"]), anchor="w")
         if brand_icon == "__network__":
             title_x = left_x + draw_canvas_generic_network_icon(
                 canvas, self._images, left_x, cy, max(12, round(15 * s)), colors=c, gap=5.0 * s,
@@ -422,7 +424,7 @@ class CardHoverPreview:
             title_x = left_x + draw_canvas_brand_icon(
                 canvas, self._images, left_x, cy, brand_icon, max(12, round(15 * s)), dark=is_dark_colors(c), gap=5.0 * s,
             )
-        canvas.create_text(title_x, cy, text=_fit_text(title, self._title_font, px1 - 8 * s - title_x), font=self._title_font, fill=c["text"], anchor="w")
+        draw_canvas_text(canvas, self._images, title_x, cy, text=_fit_text(title, self._title_font, px1 - 8 * s - title_x), font=self._title_font, fill=c["text"], anchor="w")
 
     def _reading_row_height(self, row: QuotaReading) -> float:
         s = self.scale
@@ -449,8 +451,8 @@ class CardHoverPreview:
             cy1 = start_y + l1_h / 2.0
             self._place_img(canvas, dot_image(dot_d, c.get(f"status_{role}_dot", c["muted"])), round(inner_x), round(cy1 - dot_d / 2.0))
             tx, avail_w = inner_x + dot_d + round(7 * s), max(20.0, inner_right - (inner_x + dot_d + round(7 * s)))
-            canvas.create_text(tx, cy1, text=_fit_text(primary, self._label_font, avail_w), font=self._label_font, fill=c["text"], anchor="w")
-            canvas.create_text(tx, start_y + l1_h + round(4 * s) + l2_h / 2.0, text=_fit_text(hint, self._meta_font, avail_w), font=self._meta_font, fill=c["muted"], anchor="w")
+            draw_canvas_text(canvas, self._images, tx, cy1, text=_fit_text(primary, self._label_font, avail_w), font=self._label_font, fill=c["text"], anchor="w")
+            draw_canvas_text(canvas, self._images, tx, start_y + l1_h + round(4 * s) + l2_h / 2.0, text=_fit_text(hint, self._meta_font, avail_w), font=self._meta_font, fill=c["muted"], anchor="w")
             return top_y + body_h
 
         threshold = float(state.alert_threshold_percent)
@@ -462,19 +464,19 @@ class CardHoverPreview:
                 canvas.create_line(inner_x, y + sep_half, inner_right, y + sep_half, fill=div_col, width=1)
                 y += sep_half * 2 + 1
             top_cy, used_text = y + top_h / 2.0, f"已用 {row.window.used_percent:.1f}%"
-            canvas.create_text(inner_right, top_cy, text=used_text, font=self._meta_font, fill=c["muted"], anchor="e")
+            draw_canvas_text(canvas, self._images, inner_right, top_cy, text=used_text, font=self._meta_font, fill=c["muted"], anchor="e")
             val_x = inner_right - self._meta_font.measure(used_text) - round(7 * s)
             val_col = c["text"] if row.tone == "neutral" else c.get(row.tone, c["text"])
-            canvas.create_text(val_x, top_cy, text=row.value, font=self._value_font, fill=val_col, anchor="e")
+            draw_canvas_text(canvas, self._images, val_x, top_cy, text=row.value, font=self._value_font, fill=val_col, anchor="e")
             left_limit = val_x - self._value_font.measure(row.value) - round(8 * s)
 
             r_w = max(round(24 * s), round(self._badge_font.measure(row.risk) + 10 * s)) if row.risk else 0
             label = _fit_text(window_label(row), self._label_font, left_limit - inner_x - (r_w + round(5 * s) if row.risk else 0))
-            canvas.create_text(inner_x, top_cy, text=label, font=self._label_font, fill=c["text"], anchor="w")
+            draw_canvas_text(canvas, self._images, inner_x, top_cy, text=label, font=self._label_font, fill=c["text"], anchor="w")
             if row.risk and (rx := inner_x + self._label_font.measure(label) + round(5 * s)) + r_w <= left_limit + round(2 * s):
                 r_role, r_h = ("error" if row.tone == "error" else "warning"), self._lh(self._badge_font, 15, 2)
                 self._place_img(canvas, pill_photo(r_w, r_h, fill=c.get(f"status_{r_role}_tint", c["warning_surface"]), outline=None, background=None, master=canvas), rx, top_cy - r_h / 2.0)
-                canvas.create_text(rx + r_w / 2.0, top_cy, text=row.risk, font=self._badge_font, fill=c.get(f"status_{r_role}_text", c.get(r_role, c["warning"])), anchor="center")
+                draw_canvas_text(canvas, self._images, rx + r_w / 2.0, top_cy, text=row.risk, font=self._badge_font, fill=c.get(f"status_{r_role}_text", c.get(r_role, c["warning"])), anchor="center")
 
             bar_y, remaining = y + top_h + round(5 * s), display_remaining(row.window)
             start_col, end_col = headroom_palette(c, headroom_for_reading(row, threshold))
@@ -489,11 +491,11 @@ class CardHoverPreview:
                 meta_cy, f_col = bar_y + bar_h + round(5 * s) + meta_h / 2.0, c["error"] if row.tone == "error" else c["warning"]
                 if row.reset and row.forecast:
                     f_text = _fit_text(row.forecast, self._meta_font, inner_w * 0.58)
-                    canvas.create_text(inner_right, meta_cy, text=f_text, font=self._meta_font, fill=f_col, anchor="e")
-                    canvas.create_text(inner_x, meta_cy, text=_fit_text(row.reset, self._meta_font, inner_w - self._meta_font.measure(f_text) - round(8 * s)), font=self._meta_font, fill=c["muted"], anchor="w")
+                    draw_canvas_text(canvas, self._images, inner_right, meta_cy, text=f_text, font=self._meta_font, fill=f_col, anchor="e")
+                    draw_canvas_text(canvas, self._images, inner_x, meta_cy, text=_fit_text(row.reset, self._meta_font, inner_w - self._meta_font.measure(f_text) - round(8 * s)), font=self._meta_font, fill=c["muted"], anchor="w")
                 else:
                     txt, col = (row.reset, c["muted"]) if row.reset else (row.forecast, f_col)
-                    canvas.create_text(inner_x, meta_cy, text=_fit_text(txt, self._meta_font, inner_w), font=self._meta_font, fill=col, anchor="w")
+                    draw_canvas_text(canvas, self._images, inner_x, meta_cy, text=_fit_text(txt, self._meta_font, inner_w), font=self._meta_font, fill=col, anchor="w")
             y += self._reading_row_height(row)
         return top_y + body_h
 
@@ -518,13 +520,9 @@ class CardHoverPreview:
         self._draw_slot(canvas, left_x, top_y, right_x, top_y + slot_h)
         inner_x, inner_right = left_x + round(10 * s), right_x - round(10 * s)
         if not metered_state.accounts:
-            canvas.create_text(
-                inner_x,
-                top_y + slot_h / 2.0,
-                text="在「按量」设置页添加 API 账号",
-                font=self._label_font,
-                fill=c["muted"],
-                anchor="w",
+            draw_canvas_text(
+                canvas, self._images, inner_x, top_y + slot_h / 2.0,
+                text="在「按量」设置页添加 API 账号", font=self._label_font, fill=c["muted"], anchor="w",
             )
             return top_y + total_h
         mid_x, label_lh = (inner_x + inner_right) / 2.0, self._meta_font.metrics("linespace")
@@ -533,12 +531,12 @@ class CardHoverPreview:
 
         div_col = self._slot_divider()
         y = top_y + round(9 * s)
-        canvas.create_text(inner_x, y, text="今日花费", font=self._meta_font, fill=c["muted"], anchor="nw")
-        canvas.create_text(inner_x, y + label_lh + round(2 * s), text=_fit_text(today_text, self._value_font, max(20.0, mid_x - inner_x - round(6 * s))), font=self._value_font, fill=c["metered_official"], anchor="nw")
+        draw_canvas_text(canvas, self._images, inner_x, y, text="今日花费", font=self._meta_font, fill=c["muted"], anchor="nw")
+        draw_canvas_text(canvas, self._images, inner_x, y + label_lh + round(2 * s), text=_fit_text(today_text, self._value_font, max(20.0, mid_x - inner_x - round(6 * s))), font=self._value_font, fill=c["metered_official"], anchor="nw")
         canvas.create_line(mid_x, y + round(2 * s), mid_x, y + kpi_h - round(2 * s), fill=div_col, width=1)
         col2_x = mid_x + round(8 * s)
-        canvas.create_text(col2_x, y, text="本月累计", font=self._meta_font, fill=c["muted"], anchor="nw")
-        canvas.create_text(col2_x, y + label_lh + round(2 * s), text=_fit_text(month_text, self._value_font, max(20.0, inner_right - col2_x)), font=self._value_font, fill=c["text"], anchor="nw")
+        draw_canvas_text(canvas, self._images, col2_x, y, text="本月累计", font=self._meta_font, fill=c["muted"], anchor="nw")
+        draw_canvas_text(canvas, self._images, col2_x, y + label_lh + round(2 * s), text=_fit_text(month_text, self._value_font, max(20.0, inner_right - col2_x)), font=self._value_font, fill=c["text"], anchor="nw")
         y += kpi_h
 
         if shown:
@@ -549,7 +547,7 @@ class CardHoverPreview:
                 cy = y + acct_row_h / 2.0
                 dot_col, right_text, right_col = _metered_account_row_info(acct, c)
                 self._place_img(canvas, dot_image(dot_d, dot_col), round(inner_x), round(cy - dot_d / 2.0))
-                canvas.create_text(inner_right, cy, text=right_text, font=self._meta_font, fill=right_col, anchor="e")
+                draw_canvas_text(canvas, self._images, inner_right, cy, text=right_text, font=self._meta_font, fill=right_col, anchor="e")
                 name_x = inner_x + dot_d + round(6 * s)
                 acct_icon = metered_account_brand_icon(acct.config.provider, acct.config.account_id)
                 if acct_icon is not None:
@@ -560,14 +558,14 @@ class CardHoverPreview:
                     name_x += draw_canvas_generic_network_icon(
                         canvas, self._images, name_x, cy, max(11, round(13 * s)), colors=c, gap=4.0 * s,
                     )
-                canvas.create_text(name_x, cy, text=_fit_text(acct.config.label, self._label_font, inner_right - self._meta_font.measure(right_text) - round(8 * s) - name_x), font=self._label_font, fill=c["text"], anchor="w")
+                draw_canvas_text(canvas, self._images, name_x, cy, text=_fit_text(acct.config.label, self._label_font, inner_right - self._meta_font.measure(right_text) - round(8 * s) - name_x), font=self._label_font, fill=c["text"], anchor="w")
                 y += acct_row_h
             if extra > 0:
-                canvas.create_text(inner_x, y + round(2 * s), text=f"另有 {extra} 个按量账号", font=self._meta_font, fill=c["muted"], anchor="nw")
+                draw_canvas_text(canvas, self._images, inner_x, y + round(2 * s), text=f"另有 {extra} 个按量账号", font=self._meta_font, fill=c["muted"], anchor="nw")
         if display.readings:
             strip_y = top_y + slot_h + round(7 * s) + self._lh(self._meta_font, 15) / 2.0
             parts = " · ".join(f"{window_label(row)} {row.value}" for row in display.readings)
-            canvas.create_text(left_x, strip_y, text=_fit_text(f"套餐 · {parts}", self._meta_font, right_x - left_x), font=self._meta_font, fill=c["muted"], anchor="w")
+            draw_canvas_text(canvas, self._images, left_x, strip_y, text=_fit_text(f"套餐 · {parts}", self._meta_font, right_x - left_x), font=self._meta_font, fill=c["muted"], anchor="w")
         return top_y + total_h
 
     def _measure_other_plans(self, rows: tuple[PlanSummaryRow, ...]) -> float:
@@ -590,7 +588,7 @@ class CardHoverPreview:
         inner_x, inner_right = left_x + round(10 * s), right_x - round(10 * s)
         title_h, row_h, dot_d = self._lh(self._meta_font, 14), self._lh(self._label_font, 18, 2), max(6, round(6 * s))
         y = top_y + round(8 * s)
-        canvas.create_text(inner_x, y + title_h / 2.0, text="其他监控套餐", font=self._meta_font, fill=c["muted"], anchor="w")
+        draw_canvas_text(canvas, self._images, inner_x, y + title_h / 2.0, text="其他监控套餐", font=self._meta_font, fill=c["muted"], anchor="w")
         y += title_h + round(4 * s)
         for row in rows[:4]:
             cy = y + row_h / 2.0
@@ -602,7 +600,7 @@ class CardHoverPreview:
             if self._meta_font.measure(raw_summary) > avail_w * 0.44 and row.lowest_text:
                 raw_summary = row.lowest_text
             summary = _fit_text(raw_summary, self._meta_font, avail_w * 0.48)
-            canvas.create_text(inner_right, cy, text=summary, font=self._meta_font, fill=val_col, anchor="e")
+            draw_canvas_text(canvas, self._images, inner_right, cy, text=summary, font=self._meta_font, fill=val_col, anchor="e")
             name_x = inner_x + dot_d + round(6 * s)
             name_x += draw_canvas_brand_icon(
                 canvas, self._images, name_x, cy,
@@ -610,20 +608,20 @@ class CardHoverPreview:
                 max(11, round(13 * s)), dark=is_dark_colors(c), gap=4.0 * s,
             )
             name_w = max(20.0, inner_right - self._meta_font.measure(summary) - round(8 * s) - name_x)
-            canvas.create_text(name_x, cy, text=_fit_text(row.short_label, self._label_font, name_w), font=self._label_font, fill=c["text"], anchor="w")
+            draw_canvas_text(canvas, self._images, name_x, cy, text=_fit_text(row.short_label, self._label_font, name_w), font=self._label_font, fill=c["text"], anchor="w")
             y += row_h
         if len(rows) > 4:
-            canvas.create_text(inner_x, y + round(2 * s), text=f"另有 {len(rows) - 4} 个套餐", font=self._meta_font, fill=c["muted"], anchor="nw")
+            draw_canvas_text(canvas, self._images, inner_x, y + round(2 * s), text=f"另有 {len(rows) - 4} 个套餐", font=self._meta_font, fill=c["muted"], anchor="nw")
         return top_y + slot_h
 
     def _draw_metered_strip(self, canvas: tk.Canvas, left_x: float, right_x: float, cy: float, metered_state: MeteredViewState) -> None:
         c, s = self.colors, self.scale
         label = "按量 API"
-        canvas.create_text(left_x, cy, text=label, font=self._meta_font, fill=c["muted"], anchor="w")
+        draw_canvas_text(canvas, self._images, left_x, cy, text=label, font=self._meta_font, fill=c["muted"], anchor="w")
         today_text, _ = format_currency_pairs(metered_state.totals_today, approx=metered_state.approx_today)
         month_text, _ = format_currency_pairs(metered_state.totals_month, approx=metered_state.approx_month)
         summary = _fit_text(f"今日 {today_text} · 本月 {month_text}", self._meta_font, (right_x - left_x) - self._meta_font.measure(label) - round(8 * s))
-        canvas.create_text(right_x, cy, text=summary, font=self._meta_font, fill=c["metered_official"], anchor="e")
+        draw_canvas_text(canvas, self._images, right_x, cy, text=summary, font=self._meta_font, fill=c["metered_official"], anchor="e")
 
     def _draw_agent_strip(self, canvas: tk.Canvas, left_x: float, right_x: float, cy: float, pill_h: int, chips: tuple[AgentChip, ...], overflow: int) -> None:
         c, s = self.colors, self.scale
@@ -680,20 +678,20 @@ class CardHoverPreview:
                 b_col = c["warning"] if chip.phase == "waiting_approval" else c["subagent"]
                 self._place_img(canvas, subagent_branch_image(icon_sz, b_col), round(tx), round(cy - icon_sz / 2.0))
                 tx += icon_sz + 4 * s
-            canvas.create_text(tx, text_cy, text=text, font=self._badge_font, fill=c["text"], anchor="w")
+            draw_canvas_text(canvas, self._images, tx, text_cy, text=text, font=self._badge_font, fill=c["text"], anchor="w")
             if trailing_sub:
                 sub_col = c["warning"] if chip.subagent_waiting_count > 0 else c["subagent"]
                 bx = tx + text_w + round(5 * s)
                 self._place_img(canvas, subagent_branch_image(icon_sz, sub_col), round(bx), round(cy - icon_sz / 2.0))
-                canvas.create_text(bx + icon_sz + round(1 * s), text_cy, text=str(chip.subagent_count), font=self._badge_font, fill=sub_col, anchor="w")
+                draw_canvas_text(canvas, self._images, bx + icon_sz + round(1 * s), text_cy, text=str(chip.subagent_count), font=self._badge_font, fill=sub_col, anchor="w")
             x += pill_w + 6 * s
         if hidden > 0 and x + 2 * s + self._badge_font.measure(f"+{hidden}") <= right_x:
-            canvas.create_text(x + 2 * s, cy - round(0.5 * s), text=f"+{hidden}", font=self._badge_font, fill=c["muted"], anchor="w")
+            draw_canvas_text(canvas, self._images, x + 2 * s, cy - round(0.5 * s), text=f"+{hidden}", font=self._badge_font, fill=c["muted"], anchor="w")
 
     def _draw_footer(self, canvas: tk.Canvas, left_x: float, right_x: float, cy: float, updated: str) -> None:
         c, s = self.colors, self.scale
         hint = "点击详情 · 右键更多"
-        canvas.create_text(right_x, cy, text=hint, font=self._footer_font, fill=c["muted"], anchor="e")
+        draw_canvas_text(canvas, self._images, right_x, cy, text=hint, font=self._footer_font, fill=c["muted"], anchor="e")
         if updated:
             budget = (right_x - left_x) - self._footer_font.measure(hint) - round(8 * s)
-            canvas.create_text(left_x, cy, text=_fit_text(updated, self._footer_font, budget), font=self._footer_font, fill=c["muted"], anchor="w")
+            draw_canvas_text(canvas, self._images, left_x, cy, text=_fit_text(updated, self._footer_font, budget), font=self._footer_font, fill=c["muted"], anchor="w")

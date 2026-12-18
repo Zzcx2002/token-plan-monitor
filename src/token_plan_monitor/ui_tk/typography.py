@@ -4,6 +4,7 @@ from __future__ import annotations
 import tkinter as tk
 import tkinter.font as tkfont
 from collections.abc import Mapping
+from contextlib import suppress
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Literal
@@ -29,10 +30,10 @@ WINDOWS_TYPE_RAMP: Mapping[str, FontSpec] = MappingProxyType({
     "kpi_hero": FontSpec(26, "bold", "numeric"),
     "kpi_card": FontSpec(22, "bold", "numeric"),
     "page_title": FontSpec(20, "bold", "ui"),
-    "section": FontSpec(16, "bold", "ui"),
+    "section": FontSpec(17, "bold", "ui"),
     "metric_inline": FontSpec(16, "bold", "numeric"),
-    "subhead": FontSpec(13, "bold", "ui"),
-    "subhead_latin": FontSpec(13, "normal", "latin_semibold"),
+    "subhead": FontSpec(14, "bold", "ui"),
+    "subhead_latin": FontSpec(14, "normal", "latin_semibold"),
     "body": FontSpec(13, "normal", "ui"),
     "body_bold": FontSpec(13, "bold", "ui"),
     "caption": FontSpec(12, "normal", "ui"),
@@ -124,6 +125,16 @@ def role_font(master: tk.Misc, bundle: FontBundle, role: str, scale: float = 1.0
     spec = WINDOWS_TYPE_RAMP[role]
     fam, weight = _resolve_family_weight(bundle, spec)
     return shared_font(master, fam, px_size(spec.px, scale), weight)
+
+
+def apply_default_tk_fonts(root: tk.Misc, bundle: FontBundle, scale: float = 1.0) -> None:
+    """Configure Tk's named default fonts without overriding ``ttk.Label`` styles via ``*Font``."""
+    if not isinstance(root, tk.Misc):
+        return
+    sz = px_size(WINDOWS_TYPE_RAMP["body"].px, scale)
+    for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkCaptionFont"):
+        with suppress(tk.TclError, RuntimeError):
+            tkfont.nametofont(name, root=root).configure(family=bundle.ui, size=sz, weight="normal")
 
 
 def _set_card_font(

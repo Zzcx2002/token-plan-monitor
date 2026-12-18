@@ -165,7 +165,7 @@ def _build_account_page_inner(
     panel = dialog._panel("account", "监控账号")
     row = 1
     if accounts:
-        ttk.Label(panel, text="已配置账号", style="Card.TLabel").grid(row=row, column=0, sticky="w", pady=(0, app.px(4)))
+        ttk.Label(panel, text="已配置账号", style="CardFieldLabel.TLabel").grid(row=row, column=0, sticky="w", pady=(0, app.px(4)))
         dialog.account_var = tk.StringVar(dialog.window)
         acct_combo = FluentSelect(
             panel, app.colors, app.font_family, textvariable=dialog.account_var, state="readonly", bg_key="card",
@@ -214,7 +214,7 @@ def _build_account_page_inner(
     HairlineSeam(panel, app.colors).grid(row=row, column=0, sticky="ew", pady=(app.px(8), app.px(8)))
     row += 1
 
-    ttk.Label(panel, text="监控服务商", style="Card.TLabel").grid(row=row, column=0, sticky="w", pady=(app.px(2), app.px(4)))
+    ttk.Label(panel, text="监控服务商", style="CardFieldLabel.TLabel").grid(row=row, column=0, sticky="w", pady=(app.px(2), app.px(4)))
     prov_wrap = ttk.Frame(panel, style="Card.TFrame")
     prov_wrap.columnconfigure(0, weight=1)
     prov_wrap.grid(row=row + 1, column=0, sticky="ew")
@@ -240,7 +240,7 @@ def _build_account_page_inner(
             if (current is not None and current.provider == resolved_provider and current.plan_scope in scopes)
             else "all"
         )
-        ttk.Label(panel, text="监控套餐范围", style="Card.TLabel").grid(row=row, column=0, sticky="w", pady=(app.px(8), app.px(4)))
+        ttk.Label(panel, text="监控套餐范围", style="CardFieldLabel.TLabel").grid(row=row, column=0, sticky="w", pady=(app.px(8), app.px(4)))
         dialog.plan_scope_var = tk.StringVar(dialog.window, PLAN_SCOPE_LABELS.get(cur_scope, cur_scope))
         scope_combo = FluentSelect(
             panel, app.colors, app.font_family, textvariable=dialog.plan_scope_var, state="readonly",

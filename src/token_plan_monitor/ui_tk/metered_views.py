@@ -8,6 +8,7 @@ from typing import Any, Literal
 
 from PIL import Image, ImageDraw, ImageTk
 
+from ..core.model_display import format_model_display_name
 from ..metered.models import ModelCostSummary
 from ..metered.presentation import format_money, format_tokens
 from . import motion as motion_tk
@@ -280,7 +281,7 @@ class StackedBreakdownBar(tk.Canvas):
         self._rows: tuple[ModelCostSummary, ...] = ()
         self._value_mode: Literal["cost", "tokens"] = "cost"
         self._segments: list[tuple[float, float, str]] = []
-        self._tip_font = role_font(self, make_font_bundle(font_family, master), "micro", self.scale)
+        self._tip_font = role_font(master, make_font_bundle(font_family, master), "micro", self.scale)
         self._hover_tip = HoverTooltip(self)
         self._tooltip: tk.Toplevel | None = None
         self._hovered_segment_idx: int | None = None
@@ -361,7 +362,7 @@ class StackedBreakdownBar(tk.Canvas):
                 draw.rectangle((round(x * ss), 0, round(x2 * ss), sh - 1), fill=color)
                 pct = (val / total) * 100.0
                 val_text = format_tokens(row.usage.total_tokens) if is_tokens else format_money(row.cost, row.currency)
-                tip = f"{row.model} · {val_text} ({pct:.0f}%)"
+                tip = f"{format_model_display_name(row.model)} · {val_text} ({pct:.0f}%)"
                 self._segments.append((x, x2, tip))
                 x = x2
 

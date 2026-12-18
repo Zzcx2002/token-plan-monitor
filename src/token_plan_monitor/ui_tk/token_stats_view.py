@@ -9,6 +9,8 @@ from datetime import UTC, date, datetime
 from tkinter import filedialog, messagebox, ttk
 from typing import Any
 
+from PIL import ImageTk
+
 from ..core.appearance import OUTER_PADDING, SECTION_GAP
 from ..core.brand_icons import model_brand_icon, token_source_brand_icon
 from ..metered.models import MeteredViewState
@@ -32,6 +34,7 @@ from ..metered.token_stats import (
 )
 from .metered_views import CopyPillButton, SegmentedPill
 from .tk_containers import ScrollableBody, SegmentedBar
+from .tk_icons import dot_image
 from .tk_select import FluentSelect
 from .tk_widgets import HairlineSeam, RoundedPanel, StatusPill, VerticalSeam
 from .token_stats_widgets import (
@@ -76,6 +79,7 @@ class TokenStatsView:
         self._last_vm: TokenStatsViewModel | None = None
         self._last_cols_mode = 0
         self._model_options_map: dict[str, str | None] = {"全部模型": None}
+        self._model_option_keys: list[str | None] = [None]
         self._source_options_map: dict[str, str] = {"全部来源": "all"}
         self._sort_options_map: dict[str, str] = {TOKEN_SORT_LABELS[k]: k for k in TOKEN_SORT_KEYS}
         self._syncing_controls = False
@@ -84,12 +88,16 @@ class TokenStatsView:
         self._kpi_cards: list[RoundedPanel] = []
         self._kpi_widgets: list[dict[str, Any]] = []
         self._legend_dots: list[tuple[tk.Canvas, int, str, tk.Label]] = []
+        self._legend_dot_photos: list[ImageTk.PhotoImage] = []
         self._scale = 1.0
+        self._scale_ready = False
 
     def _font_bundle(self) -> Any:
         return make_font_bundle(self.app, self.doc or self.window)
 
     def px(self, value: int) -> int:
+        if self._scale_ready and not isinstance(getattr(self.app, "_popup_scale", None), (int, float)):
+            return max(1, round(value * self._scale)) if value > 0 else round(value * self._scale)
         if hasattr(self.app, "px"):
             return int(self.app.px(value))
         win = self.window or self.container
@@ -139,6 +147,7 @@ class TokenStatsView:
         self.body.bind("<Map>", self._on_map, add=True)
         self.doc = self.body.content
         self._scale = max(0.75, dpi_scale(self.window or self.doc))
+        self._scale_ready = True
         self._build_layout()
         if not defer_render:
             self.update_state(metered_state)
@@ -155,6 +164,7 @@ class TokenStatsView:
         self._kpi_cards.clear()
         self._kpi_widgets.clear()
         self._legend_dots.clear()
+        self._legend_dot_photos.clear()
         self._last_cols_mode = 0
         self._last_snap = None
         self._last_vm = None
@@ -165,11 +175,22 @@ class TokenStatsView:
     def resume_pulses(self) -> None:
         self._on_map(None)
 
+    def _sync_legend_dots(self, colors: Mapping[str, str], *, font: Any = None) -> None:
+        dot_sz, card_bg = max(7, self.px(8)), colors["card"]
+        self._legend_dot_photos.clear()
+        for dot, did, wkey, lbl in self._legend_dots:
+            dot.configure(bg=card_bg, width=dot_sz, height=dot_sz)
+            photo = ImageTk.PhotoImage(dot_image(dot_sz, colors.get(wkey, colors["accent"]), background=card_bg), master=dot)
+            self._legend_dot_photos.append(photo)
+            dot.itemconfigure(did, image=photo)
+            lbl.configure(bg=card_bg, fg=colors["muted"], **({"font": font} if font is not None else {}))
+
     def rescale(self, scale: float) -> None:
         if not self.winfo_exists():
             return
         s = max(0.75, float(scale))
         self._scale = s
+        self._scale_ready = True
         bundle = self._font_bundle()
         master = self.doc or self.window
         micro_f = role_font(master, bundle, "micro", s)
@@ -184,8 +205,7 @@ class TokenStatsView:
         self._global_seg_bar._redraw()
         self._share_bar._redraw_bar()
         self._share_bar._rebuild_legend()
-        for _dot, _did, _wkey, lbl in self._legend_dots:
-            lbl.configure(font=micro_f)
+        self._sync_legend_dots(self.app.colors, font=micro_f)
         self._empty_title_lbl.configure(font=role_font(master, bundle, "section", s))
         self._empty_sub_lbl.configure(font=role_font(master, bundle, "caption", s), wraplength=self.px(440))
         for w_map in self._kpi_widgets:
@@ -305,12 +325,18 @@ class TokenStatsView:
         self._dim_row.pack(fill="x", pady=(0, px(4)))
         bundle = self._font_bundle()
         micro_f = role_font(g_in, bundle, "micro", self._scale)
+        self._legend_dot_photos.clear()
         for key, label in _DIM_LEGEND_ITEMS:
             wkey = DIMENSION_COLOR_ROLES[key][0]
             dot_sz = max(7, px(8))
             dot = tk.Canvas(self._dim_row, width=dot_sz, height=dot_sz, bg=c["card"], highlightthickness=0)
             dot.pack(side="left", padx=(0, 3))
-            did = dot.create_oval(1, 1, dot_sz - 1, dot_sz - 1, fill=c.get(wkey, c["accent"]), outline="")
+            dot_photo = ImageTk.PhotoImage(
+                dot_image(dot_sz, c.get(wkey, c["accent"]), background=c["card"]),
+                master=dot,
+            )
+            self._legend_dot_photos.append(dot_photo)
+            did = dot.create_image(0, 0, image=dot_photo, anchor="nw")
             lbl = tk.Label(self._dim_row, text=label, font=micro_f, bg=c["card"], fg=c["muted"])
             lbl.pack(side="left", padx=(0, px(10)))
             self._legend_dots.append((dot, did, wkey, lbl))
@@ -399,7 +425,10 @@ class TokenStatsView:
 
     def _on_model_select(self, _event: Any = None) -> None:
         if not self._syncing_controls:
-            self.focus_model(self._model_options_map.get(self._model_select.get()), toggle=False)
+            cur_fn = getattr(self._model_select, "current", None)
+            idx = cur_fn() if callable(cur_fn) else -1
+            key = self._model_option_keys[idx] if 0 <= idx < len(self._model_option_keys) else self._model_options_map.get(self._model_select.get())
+            self.focus_model(key, toggle=False)
 
     def _on_source_select(self, _event: Any = None) -> None:
         if not self._syncing_controls:
@@ -492,17 +521,20 @@ class TokenStatsView:
 
     @staticmethod
     def _sync_select(
-        sel: FluentSelect,
-        opts: Sequence[tuple[str, str]],
-        cur_key: str | None,
-        fallback: str,
-        icons: Sequence[str | None] | None = None,
+        sel: FluentSelect, opts: Sequence[tuple[str, str]], cur_key: str | None,
+        fallback: str, icons: Sequence[str | None] | None = None,
     ) -> None:
         vals = tuple(lbl for _k, lbl in opts)
         icon_tuple = tuple(icons) if icons is not None else ()
         if vals != tuple(sel.cget("values")) or icon_tuple != tuple(sel.cget("icons")):
             sel.configure(values=vals, icons=icon_tuple)
-        target = next((lbl for k, lbl in opts if k == cur_key), fallback)
+        idx = next((i for i, (k, _lbl) in enumerate(opts) if k == cur_key), None)
+        cur_fn = getattr(sel, "current", None)
+        if idx is not None and callable(cur_fn):
+            if cur_fn() != idx:
+                cur_fn(idx)
+            return
+        target = opts[idx][1] if idx is not None else fallback
         if sel.get() != target:
             sel.set(target)
 
@@ -513,9 +545,10 @@ class TokenStatsView:
 
         self._syncing_controls = True
         try:
+            self._model_option_keys = [None if k == "__all__" else k for k, _lbl in vm.available_model_options]
             self._model_options_map = {lbl: (None if k == "__all__" else k) for k, lbl in vm.available_model_options}
             self._sync_select(
-                self._model_select, vm.available_model_options, snap.model_filter, "全部模型",
+                self._model_select, vm.available_model_options, snap.model_filter or "__all__", "全部模型",
                 icons=[None if k == "__all__" else (model_brand_icon(k) or model_brand_icon(lbl)) for k, lbl in vm.available_model_options],
             )
             self._source_options_map = {lbl: k for k, lbl in vm.available_source_options}
@@ -538,10 +571,7 @@ class TokenStatsView:
         has_models = bool(snap.models)
         self._export_btn.configure(state="normal" if has_models else "disabled")
         self._copy_btn.configure(state="normal" if has_models else "disabled")
-        self._copy_btn.configure_copy(
-            "复制摘要",
-            (lambda s=snap: format_token_stats_clipboard(s)) if has_models else "",
-        )
+        self._copy_btn.configure_copy("复制摘要", (lambda s=snap: format_token_stats_clipboard(s)) if has_models else "")
 
         for kpi, w_map in zip(vm.kpis, self._kpi_widgets):
             w_map["title"].configure(text=kpi.title)
@@ -640,10 +670,7 @@ class TokenStatsView:
                 w_map["val"].configure(bg=card_bg, fg=colors["text"])
         self._dim_row.configure(bg=card_bg)
         self._sp_hdr.configure(bg=card_bg)
-        for dot, did, wkey, lbl in self._legend_dots:
-            dot.configure(bg=card_bg)
-            dot.itemconfigure(did, fill=colors.get(wkey, colors["accent"]))
-            lbl.configure(bg=card_bg, fg=colors["muted"])
+        self._sync_legend_dots(colors)
         for card in self._model_pool.values():
             card.set_theme(colors, recursive=recursive)
         self._empty_title_lbl.configure(bg=card_bg, fg=colors["text"])
@@ -656,6 +683,8 @@ class TokenStatsView:
             card._pulse.set_active(False)
         self._hide_tooltips()
         self._model_pool.clear()
+        self._legend_dots.clear()
+        self._legend_dot_photos.clear()
         self._packed_order = ()
         target = self.window if not self._embedded else self.body
         if target is not None:

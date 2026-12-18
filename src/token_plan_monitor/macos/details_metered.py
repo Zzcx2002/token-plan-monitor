@@ -5,6 +5,7 @@ import AppKit as A
 import Foundation as F
 
 from ..core.brand_icons import metered_account_brand_icon, model_brand_icon
+from ..core.model_display import format_model_display_name
 from ..metered.presentation import (
     build_metered_proxy_url,
     format_metered_model_row_meta,
@@ -237,7 +238,7 @@ def render_metered_details_document(
                     m_icon = add_brand_icon(detail_box, model_brand_icon(m_row.model), 10, box_y + 2, 12)
                     row_x = 26 if m_icon is not None else 10
                     row_lbl = text_label(
-                        detail_box, f"{m_row.model}", row_x, box_y, max(1, width - 150 - row_x),
+                        detail_box, format_model_display_name(m_row.model), row_x, box_y, max(1, width - 150 - row_x),
                         role="caption", color=TEXT,
                     )
                     row_lbl.setMaximumNumberOfLines_(1)

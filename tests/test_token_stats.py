@@ -343,7 +343,7 @@ def test_island_summary_and_formatting() -> None:
     assert "命中" in hdr_r
     rows = format_island_model_rows(summary)
     assert len(rows) == 2
-    assert short_model_label("claude-sonnet-4-6-20260514") == "sonnet-4-6"
+    assert short_model_label("claude-sonnet-4-6-20260514") == "Sonnet 4.6"
     assert canonical_model_key("  GPT-5.3-Codex ") == "gpt-5.3-codex"
 
 
