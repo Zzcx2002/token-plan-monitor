@@ -292,7 +292,7 @@ def test_macos_details_cycle_theme_and_pricing_delete(tmp_path: Path, monkeypatc
     monkeypatch.setitem(sys.modules, "AppKit", fake_appkit)
     monkeypatch.setitem(sys.modules, "Foundation", fake_foundation)
     monkeypatch.setitem(sys.modules, "Quartz", SimpleNamespace())
-    monkeypatch.setitem(sys.modules, "objc", SimpleNamespace(super=super))
+    monkeypatch.setitem(sys.modules, "objc", SimpleNamespace(super=super, python_method=lambda fn: fn))
     monkeypatch.setitem(
         sys.modules,
         "token_plan_monitor.macos.theme",
@@ -307,7 +307,7 @@ def test_macos_details_cycle_theme_and_pricing_delete(tmp_path: Path, monkeypatc
         sys.modules,
         "token_plan_monitor.macos.widgets",
         SimpleNamespace(
-            SECONDARY=None, TITLE=None, DetailsWindow=object, StatusPill=object,
+            SECONDARY=None, TITLE=None, DetailsWindow=object, FocusButton=object, StatusPill=object,
             _stretch=lambda v: v, alert=lambda *a, **kw: None, button=lambda *a, **kw: None,
             card_surface=lambda *a, **kw: None, checkbox=lambda *a, **kw: (None, 0),
             document_begin=lambda *a, **kw: None, document_end=lambda *a, **kw: None,
@@ -322,7 +322,21 @@ def test_macos_details_cycle_theme_and_pricing_delete(tmp_path: Path, monkeypatc
     monkeypatch.setitem(
         sys.modules,
         "token_plan_monitor.macos.controller_base",
-        SimpleNamespace(UiController=object),
+        SimpleNamespace(UiController=object, resolve_running_proxy_token=lambda _ui: ""),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "token_plan_monitor.macos.brand_icons",
+        SimpleNamespace(
+            BrandIconView=object,
+            add_brand_icon=lambda *a, **kw: None,
+            set_popup_brand_icons=lambda *a, **kw: None,
+        ),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "token_plan_monitor.macos.controls",
+        SimpleNamespace(FocusButton=object),
     )
     monkeypatch.setitem(
         sys.modules,

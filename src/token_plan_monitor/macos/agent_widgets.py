@@ -71,6 +71,7 @@ class ActivityWaveView(A.NSView):
             layer.setPath_(path)
             self.layer().addSublayer_(layer)
             self._bars.append(layer)
+        T.apply_layer_scale(self.layer(), T.backing_scale(self))
         return self
 
     def isFlipped(self):
@@ -92,6 +93,15 @@ class ActivityWaveView(A.NSView):
     def viewDidChangeEffectiveAppearance(self):
         self.setNeedsDisplay_(True)
         super().viewDidChangeEffectiveAppearance()
+
+    def viewDidMoveToWindow(self):
+        super().viewDidMoveToWindow()
+        T.apply_layer_scale(self.layer(), T.backing_scale(self))
+
+    def viewDidChangeBackingProperties(self):
+        super().viewDidChangeBackingProperties()
+        T.apply_layer_scale(self.layer(), T.backing_scale(self))
+        self.setNeedsDisplay_(True)
 
     @python_method
     def set_active(self, active: bool, *, tone_role: str = "info") -> None:
@@ -138,6 +148,7 @@ class PhaseIndicatorView(A.NSView):
         self._idle_ring.setLineWidth_(1.25)
         self._idle_ring.setHidden_(True)
         self.layer().addSublayer_(self._idle_ring)
+        T.apply_layer_scale(self.layer(), T.backing_scale(self))
         return self
 
     def isFlipped(self):
@@ -158,6 +169,15 @@ class PhaseIndicatorView(A.NSView):
     def viewDidChangeEffectiveAppearance(self):
         self.setNeedsDisplay_(True)
         super().viewDidChangeEffectiveAppearance()
+
+    def viewDidMoveToWindow(self):
+        super().viewDidMoveToWindow()
+        T.apply_layer_scale(self.layer(), T.backing_scale(self))
+
+    def viewDidChangeBackingProperties(self):
+        super().viewDidChangeBackingProperties()
+        T.apply_layer_scale(self.layer(), T.backing_scale(self))
+        self.setNeedsDisplay_(True)
 
     @python_method
     def set_phase(
@@ -230,6 +250,7 @@ class SubagentBranchRailView(A.NSView):
         self._rail_layer.setLineJoin_(Quartz.kCALineJoinRound)
         self.layer().addSublayer_(self._rail_layer)
         self._rebuild_path()
+        T.apply_layer_scale(self.layer(), T.backing_scale(self))
         return self
 
     def isFlipped(self):
@@ -249,6 +270,16 @@ class SubagentBranchRailView(A.NSView):
     def viewDidChangeEffectiveAppearance(self):
         self.setNeedsDisplay_(True)
         super().viewDidChangeEffectiveAppearance()
+
+    def viewDidMoveToWindow(self):
+        super().viewDidMoveToWindow()
+        T.apply_layer_scale(self.layer(), T.backing_scale(self))
+
+    def viewDidChangeBackingProperties(self):
+        super().viewDidChangeBackingProperties()
+        T.apply_layer_scale(self.layer(), T.backing_scale(self))
+        self._rebuild_path()
+        self.setNeedsDisplay_(True)
 
     @python_method
     def configure(self, *, has_more_siblings: bool = False, elbow_y: float | None = None) -> None:

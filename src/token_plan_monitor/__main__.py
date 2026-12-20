@@ -181,7 +181,7 @@ def configure_logging() -> None:
             new_handle = fatal_log.open("a", encoding="utf-8", buffering=1)
             faulthandler.enable(file=new_handle, all_threads=True)
             _FATAL_LOG_HANDLE = new_handle
-            if sys.platform == "win32" and (getattr(sys, "frozen", False) or sys.stderr is None):
+            if sys.platform in ("win32", "darwin") and (getattr(sys, "frozen", False) or sys.stderr is None):
                 try:
                     _redirect_native_stderr(new_handle)
                 except OSError:

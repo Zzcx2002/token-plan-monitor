@@ -8,7 +8,9 @@ import AppKit as A
 from ..agent.presentation import agent_menu_entries
 from ..core.brand_icons import provider_brand_icon
 from ..core.plan_presentation import (
+    latest_plan_updated_text,
     multi_plan_menu_entries,
+    multi_plan_summary_rows,
     plan_aggregate_status_meta,
     plan_display_title,
     plan_short_label,
@@ -16,6 +18,7 @@ from ..core.plan_presentation import (
     resolved_plan_status,
 )
 from ..core.presentation import display_remaining, format_datetime, lowest_windows, menu_lines, quota_display
+from ..core.provider_constants import is_keyless_auth_mode
 from ..metered.presentation import has_multiple_metered_accounts, metered_menu_entries
 from ..providers import get_provider
 from . import theme as T
@@ -24,6 +27,7 @@ from .details_quota import render_bar_row, render_ring_grid
 from .widgets import (
     SECONDARY,
     TITLE,
+    FocusButton,
     KeyboardSegments,
     StatusPill,
     button,
@@ -45,6 +49,9 @@ def plan_overview_header_meta(multi_state, active_state, now: datetime | None = 
     pill_text, pill_tone = plan_aggregate_status_meta(multi_state, now=now)
     focus_label = plan_short_label(active_state) if active_state is not None else "—"
     updated_text = f"共监控 {multi_state.item_count} 个套餐 · 当前聚焦：{focus_label}"
+    freshest = latest_plan_updated_text(multi_state)
+    if freshest:
+        updated_text = f"{updated_text} · {freshest}"
     has_configured = any(item.status != "unconfigured" for item in multi_state.items)
     return title, pill_text, pill_tone, updated_text, (has_configured and not multi_state.is_refreshing)
 
@@ -70,7 +77,10 @@ def render_plan_switcher(ctrl, content, y: float, card_width: float, multi_state
         )
 
     if len(items) <= MAX_SEGMENTS_PLANS:
-        labels = [f"全部 ({len(items)})", *(plan_short_label(item) for item in items)]
+        labels = disambiguate_titles(
+            [f"全部 ({len(items)})", *(plan_short_label(item) for item in items)],
+            [None, *(item.account_id or item.target_id for item in items)],
+        )
         switcher = KeyboardSegments.alloc().initWithFrame_(rect(T.PAGE_INSET, y, card_width, 28))
         switcher.setSegmentCount_(len(labels))
         seg_w = max(24.0, (card_width - 8.0) / len(labels))
@@ -153,19 +163,30 @@ def render_all_plans_document(
         title = plan_display_title(item)
         status_text, status_role = resolved_plan_status(item, item_display)
 
-        focus_w = 54.0
-        focus_x = x + width - focus_w
-        focus_btn = button(
-            content, "聚焦", focus_x, y - 1, focus_w,
-            ctrl.actions, f"focus-plan:{item.target_id}",
-            bezel="recessed", height=22,
-        )
-        focus_btn.setFont_(T.sized_font(11.5, "medium"))
-        focus_btn.setAccessibilityLabel_(f"聚焦查看 {title}")
+        right_edge = x + width
+        if is_active:
+            badge_w = 58.0
+            badge_x = right_edge - badge_w
+            badge = T.surface(content, badge_x, y + 1, badge_w, 18, fill="info-tint", corner="pill", behind=False)
+            b_lbl = text_label(badge, "桌面主卡", 0, 1, badge_w, size=10.0, bold=True, color=T.tone("info"))
+            b_lbl.setAlignment_(A.NSTextAlignmentCenter)
+            b_lbl.setMaximumNumberOfLines_(1)
+            right_edge = badge_x - 6.0
+        else:
+            focus_w = 54.0
+            focus_x = right_edge - focus_w
+            focus_btn = button(
+                content, "聚焦", focus_x, y - 1, focus_w,
+                ctrl.actions, f"focus-plan:{item.target_id}",
+                view_type=FocusButton, bezel="recessed", height=22,
+            )
+            focus_btn.setFont_(T.sized_font(11.5, "medium"))
+            focus_btn.setAccessibilityLabel_(f"聚焦查看 {title}")
+            right_edge = focus_x - 6.0
 
-        pill = StatusPill.alloc().initWithFrame_(rect(focus_x - 86, y, 80, 20))
+        pill = StatusPill.alloc().initWithFrame_(rect(right_edge - 80, y, 80, 20))
         pill_w = pill.set_status(status_text, status_role)
-        pill_x = max(x + 90.0, focus_x - pill_w - 6.0)
+        pill_x = max(x + 90.0, right_edge - pill_w)
         pill.setFrame_(rect(pill_x, y, pill_w, 20))
         content.addSubview_(pill)
         pill.set_pulsing(status_role == "info" and is_visible)
@@ -174,23 +195,26 @@ def render_all_plans_document(
         ctrl._details_document_pills.append(pill)
 
         title_right = pill_x - 6.0
-        if is_active:
-            badge_w = 38.0
-            badge_x = max(x + 70.0, pill_x - badge_w - 6.0)
-            badge = T.surface(content, badge_x, y + 1, badge_w, 18, fill="info-tint", corner="pill", behind=False)
-            b_lbl = text_label(badge, "当前", 0, 1, badge_w, size=10.5, bold=True, color=T.tone("info"))
-            b_lbl.setAlignment_(A.NSTextAlignmentCenter)
-            b_lbl.setMaximumNumberOfLines_(1)
-            title_right = badge_x - 6.0
-
         p_icon = add_brand_icon(content, provider_brand_icon(item.provider), x, y + 2, 16)
         title_x = x + 22 if p_icon is not None else x
+        title_w = max(1.0, title_right - title_x)
         title_lbl = text_label(
-            content, title, title_x, y, max(1.0, title_right - title_x), role="kind", bold=True,
+            content, title, title_x, y, title_w, role="kind", bold=True,
         )
         title_lbl.setMaximumNumberOfLines_(1)
         title_lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
         title_lbl.setToolTip_(title)
+        if item.target_id:
+            hit_btn = FocusButton.alloc().initWithFrame_(rect(x, y - 1, max(24.0, title_right - x), 22.0))
+            hit_btn.setTitle_("")
+            hit_btn.setBordered_(False)
+            hit_btn.setTransparent_(True)
+            hit_btn.setTarget_(ctrl.actions)
+            hit_btn.setAction_("menuAction:")
+            hit_btn.setIdentifier_(f"focus-plan:{item.target_id}")
+            hit_btn.setToolTip_(f"点击聚焦查看 {title}")
+            hit_btn.setAccessibilityLabel_(f"聚焦查看 {title}")
+            content.addSubview_(hit_btn)
         y += max(22.0, title_lbl.frame().size.height) + 4.0
 
         if item.error:
@@ -232,10 +256,23 @@ def render_all_plans_document(
                     )
                     new_rings[f"{key_prefix}{row.kind}"] = display_remaining(row.window)
         else:
-            empty_text = (
-                "连接服务商账号后即可查看套餐余量。" if item.status == "unconfigured"
-                else "正在查询套餐余量…" if item.is_refreshing else "尚未获取套餐余量。"
-            )
+            if item.status == "unconfigured":
+                if is_keyless_auth_mode(spec.auth_mode):
+                    empty_text = (
+                        "确保 Codex CLI 已登录，或点击下方「立即刷新」重新探测。"
+                        if spec.auth_mode == "local_cli"
+                        else f"确保 {item.provider_label} 本地客户端已运行并登录，或点击下方「立即刷新」重新探测。"
+                    )
+                elif spec.auth_mode == "api_key":
+                    empty_text = f"添加{item.provider_label}的 Token Plan API Key 后即可查看套餐余量。"
+                else:
+                    empty_text = f"添加{item.provider_label}账号的 AK/SK 后即可查看套餐余量。"
+            elif item.status == "error":
+                empty_text = "暂时无法获取用量，可使用下方操作恢复查询。"
+            elif item.is_refreshing:
+                empty_text = "正在查询套餐余量…"
+            else:
+                empty_text = "尚未获取套餐余量。"
             y += label(content, empty_text, x, y, width, role="detail", color=SECONDARY) + 4.0
 
         if item_display.updated:
@@ -264,22 +301,30 @@ def build_status_menu(ui, *, include_details: bool = True):
     """Build native macOS status-bar / desktop-card context menu."""
     menu = A.NSMenu.alloc().initWithTitle_(TITLE)
     menu.setAutoenablesItems_(False)
+    agent_prefs = getattr(ui, "agent_preferences", None)
+    agent_enabled = bool(agent_prefs is not None and getattr(agent_prefs, "enabled", False))
+    agent_snap = getattr(ui, "agent_snapshot", None) if agent_enabled else None
     if ui.multi_state.has_multiple:
-        summary_entries = multi_plan_menu_entries(ui.multi_state, agent_snapshot=ui.agent_snapshot)
+        summary_entries = multi_plan_menu_entries(ui.multi_state, agent_snapshot=agent_snap)
     else:
         plan_lines = menu_lines(ui.state)
         summary_entries = [
             *((line, provider_brand_icon(ui.state.provider) if idx == 0 else None) for idx, line in enumerate(plan_lines)),
-            *agent_menu_entries(ui.agent_snapshot),
+            *(agent_menu_entries(agent_snap) if agent_snap is not None else ()),
         ]
     for line, brand_id in summary_entries:
         item = menu.addItemWithTitle_action_keyEquivalent_(line, None, "")
         item.setEnabled_(False)
         set_menu_item_brand_icon(item, brand_id, size=14.0)
-    for line, brand_id in metered_menu_entries(ui.metered_state):
+    for idx, (line, brand_id) in enumerate(metered_menu_entries(ui.metered_state)):
         item = menu.addItemWithTitle_action_keyEquivalent_(line, None, "")
         item.setEnabled_(False)
-        set_menu_item_brand_icon(item, brand_id, size=14.0)
+        set_menu_item_brand_icon(
+            item,
+            brand_id,
+            size=14.0,
+            fallback_symbol="network" if (idx > 0 and not brand_id) else None,
+        )
     menu.addItem_(A.NSMenuItem.separatorItem())
     add_multi_plan_menu_items(menu, ui)
     add_multi_metered_menu_items(menu, ui)
@@ -391,9 +436,13 @@ def add_multi_plan_menu_items(menu, ui) -> None:
     switch_item = menu.addItemWithTitle_action_keyEquivalent_("切换套餐", None, "")
     sub = A.NSMenu.alloc().initWithTitle_("切换套餐")
     sub.setAutoenablesItems_(False)
+    summary_by_id = {row.target_id: row for row in multi_plan_summary_rows(multi)}
     for item in multi.items:
+        base_title = plan_display_title(item)
+        row = summary_by_id.get(item.target_id)
+        entry_title = f"{base_title} · {row.lowest_text}" if (row is not None and row.lowest_text) else base_title
         entry = sub.addItemWithTitle_action_keyEquivalent_(
-            plan_display_title(item), "selectPlanTarget:", "",
+            entry_title, "selectPlanTarget:", "",
         )
         entry.setTarget_(ui.actions)
         entry.setRepresentedObject_(item.target_id)

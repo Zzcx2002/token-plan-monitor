@@ -157,7 +157,21 @@ def check_metered_ui(ui, storage, artifacts):
     assert "metered-tokens" in ui._history_charts
     ui.history.orderOut_(None)
 
-    # 4. Settings metered page & zero-account non-ghost save & Claude proxy fill
+    # 4. Settings metered page (with custom pricing rule) & zero-account non-ghost save & Claude proxy fill
+    from decimal import Decimal as _D
+
+    from token_plan_monitor.metered.pricing import ModelPriceRule
+
+    pricing_rule = ModelPriceRule(
+        rule_id="custom.deepseek.deepseek-reasoner",
+        provider="deepseek",
+        model_prefix="deepseek-reasoner",
+        input_per_m=_D("4.00"),
+        output_per_m=_D("16.00"),
+        cache_read_per_m=_D("1.00"),
+        currency="CNY",
+    )
+    storage.save_pricing_overrides((pricing_rule,))
     prefs = MeteredPreferences(
         accounts=(ds_cfg, mimo_cfg),
         proxy=MeteredProxyConfig(enabled=False, port=18765),
@@ -169,8 +183,23 @@ def check_metered_ui(ui, storage, artifacts):
     ui.settings.displayIfNeeded()
     capture(ui.settings, artifacts / "settings-metered.png")
     ui.close_settings()
+    storage.save_pricing_overrides(())
 
     ui.open_settings("claude")
+    if getattr(ui, "hookup_target_segments", None) is not None:
+        ui.hookup_target_segments.setSelectedSegment_(1)
+        ui.handle_hookup_target_change()
+    else:
+        ui.hookup_target = "codex"
+        ui.open_settings("claude")
+    ui.settings.displayIfNeeded()
+    capture(ui.settings, artifacts / "settings-codex.png")
+    if getattr(ui, "hookup_target_segments", None) is not None:
+        ui.hookup_target_segments.setSelectedSegment_(0)
+        ui.handle_hookup_target_change()
+    else:
+        ui.hookup_target = "claude"
+        ui.open_settings("claude")
     ui.metered_monitor.get_proxy_token = lambda: "test-proxy-tok"
     inj_cfg = MeteredAccountConfig(
         account_id="inj", provider="deepseek", label="Inject", proxy_inject_key=True
@@ -184,6 +213,13 @@ def check_metered_ui(ui, storage, artifacts):
     ui.fill_claude_metered_proxy()
     assert ui.fields["api_key"].stringValue() == "test-proxy-tok"
     ui.close_settings()
+
+    # 5. Token Stats window capture
+    ui.show_token_stats()
+    if getattr(ui, "token_stats_window", None) is not None:
+        ui.token_stats_window.displayIfNeeded()
+        capture(ui.token_stats_window, artifacts / "token-stats.png")
+        ui.token_stats_window.orderOut_(None)
 
     storage.save_metered_preferences(MeteredPreferences())
     ui.open_settings("metered")
@@ -210,6 +246,15 @@ def check_agent_indicators(ui, storage, artifacts):
     ui.agent_island.displayIfNeeded()
     capture(ui.card, artifacts / "card-agent-running.png")
     capture(ui.agent_island, artifacts / "island-compact.png")
+    from token_plan_monitor.macos.card_hover import CardHoverPreviewPanel
+
+    hover_panel = getattr(ui, "_card_hover_panel", None) or CardHoverPreviewPanel()
+    ui._card_hover_panel = hover_panel
+    hover_panel.show_for_card(ui)
+    if hover_panel._panel is not None:
+        hover_panel._panel.displayIfNeeded()
+        capture(hover_panel._panel, artifacts / "card-hover.png")
+    hover_panel.hide(animate=False)
 
     ui.render_agents(snaps["waiting"])
     assert ui.make_menu().numberOfItems() >= 10

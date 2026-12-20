@@ -36,6 +36,7 @@ class CardHeaderGeometry:
     pager_x: float | None
     title_x: float
     title_w: float
+    status_as_dot: bool = False
 
 
 def compute_card_header_layout(
@@ -51,31 +52,40 @@ def compute_card_header_layout(
     mode_w: float = 84.0,
     show_pager: bool = False,
     pager_w: float = 66.0,
+    min_title_span: float = 0.0,
 ) -> CardHeaderGeometry:
     """Compute a single-pass right-to-left header budget with zero accessory overlap."""
     btn_x = width - margin - btn_size
-    right_edge = (btn_x - 6.0) if not show_text else (width - margin)
-    pill_x: float | None = None
-    if show_pill:
-        pill_x = right_edge - pill_w
-        right_edge = pill_x - title_gap
-    mode_x: float | None = None
-    if show_mode_pill:
-        mode_x = right_edge - mode_w
-        right_edge = mode_x - 6.0
-    pager_x: float | None = None
-    if show_pager:
-        pager_x = right_edge - pager_w
-        right_edge = pager_x - 6.0
-    title_x = margin
-    title_w = max(1.0, right_edge - margin)
+
+    def _compute(eff_pill_w: float) -> tuple[float | None, float | None, float | None, float]:
+        right_edge = (btn_x - 6.0) if not show_text else (width - margin)
+        pill_x: float | None = None
+        if show_pill:
+            pill_x = right_edge - eff_pill_w
+            right_edge = pill_x - title_gap
+        mode_x: float | None = None
+        if show_mode_pill:
+            mode_x = right_edge - mode_w
+            right_edge = mode_x - 6.0
+        pager_x: float | None = None
+        if show_pager:
+            pager_x = right_edge - pager_w
+            right_edge = pager_x - 6.0
+        return pill_x, mode_x, pager_x, max(1.0, right_edge - margin)
+
+    pill_x, mode_x, pager_x, title_w = _compute(pill_w)
+    status_as_dot = False
+    if min_title_span > 0.0 and show_pill and pill_w > 6.0 and title_w < min_title_span:
+        pill_x, mode_x, pager_x, title_w = _compute(6.0)
+        status_as_dot = True
     return CardHeaderGeometry(
         btn_x=btn_x,
         pill_x=pill_x,
         mode_x=mode_x,
         pager_x=pager_x,
-        title_x=title_x,
+        title_x=margin,
         title_w=title_w,
+        status_as_dot=status_as_dot,
     )
 
 
@@ -105,17 +115,45 @@ class CardLayoutMixin:
             mode_w=mode_w,
             show_pager=show_pager,
             pager_w=66.0,
+            min_title_span=72.0,
         )
         if not show_text:
             if header_center_y is None:
                 self._ui.card_refresh_button.setFrame_(rect(geom.btn_x, 8, btn_size, btn_size))
             else:
                 center_view_at_y(self._ui.card_refresh_button, geom.btn_x, header_center_y - 2, btn_size, btn_size)
+            health_dot = getattr(self._ui, "card_health_dot", None)
+            if health_dot is not None:
+                dot_x = geom.btn_x + (btn_size - 6.0) / 2.0
+                dot_y = (8 + (btn_size - 6.0) / 2.0) if header_center_y is None else (header_center_y - 2 - 3.0)
+                health_dot.setFrame_(rect(dot_x, dot_y, 6.0, 6.0))
+        status_dot = getattr(self._ui, "card_status_dot", None)
         if show_pill and geom.pill_x is not None:
-            if header_center_y is None:
-                self._ui.card_status_pill.setFrame_(rect(geom.pill_x, 10, pill_w, pill_h))
+            if geom.status_as_dot:
+                self._ui.card_status_pill.setHidden_(True)
+                if status_dot is None and hasattr(self._ui, "card_view"):
+                    status_dot = T.surface(self._ui.card_view, geom.pill_x, 17, 6.0, 6.0, fill="info-dot", corner="pill", behind=False)
+                    status_dot.setAccessibilityElement_(False)
+                    self._ui.card_status_dot = status_dot
+                if status_dot is not None:
+                    tone_role = getattr(self._ui, "_card_status_tone_role", "info")
+                    dot_role = f"{tone_role}-dot" if tone_role in ("ok", "warning", "error", "info") else "muted-dot"
+                    status_dot.fill = dot_role
+                    status_dot.setToolTip_(str(self._ui.card_status.stringValue()) or None)
+                    dot_y = 17.0 if header_center_y is None else (header_center_y - 6.0)
+                    status_dot.setFrame_(rect(geom.pill_x, dot_y, 6.0, 6.0))
+                    status_dot.setHidden_(False)
+                    status_dot.setNeedsDisplay_(True)
             else:
-                center_view_at_y(self._ui.card_status_pill, geom.pill_x, header_center_y - 3, pill_w, pill_h)
+                if status_dot is not None:
+                    status_dot.setHidden_(True)
+                self._ui.card_status_pill.setHidden_(False)
+                if header_center_y is None:
+                    self._ui.card_status_pill.setFrame_(rect(geom.pill_x, 10, pill_w, pill_h))
+                else:
+                    center_view_at_y(self._ui.card_status_pill, geom.pill_x, header_center_y - 3, pill_w, pill_h)
+        elif status_dot is not None:
+            status_dot.setHidden_(True)
         if show_mode and geom.mode_x is not None:
             if header_center_y is None:
                 self._ui.card_mode_pill.setFrame_(rect(geom.mode_x, 10, mode_w, 20.0))
@@ -202,10 +240,26 @@ class CardLayoutMixin:
             self._ui.card_slots[kind].setFrame_(rect(x, slot_top, column_width, slot_height))
             inner_x = x + 8
             inner_w = max(1, column_width - 16)
-            self._ui.card_titles[kind].setFrame_(rect(inner_x, inner_top, inner_w, caption_height))
+            risk_lbl = self._ui.card_risks[kind]
+            risk_text = reading.risk or ""
+            inline_risk = False
+            if risk_text and inner_w >= 86.0:
+                t_w = float(self._ui.card_titles[kind].intrinsicContentSize().width)
+                r_w = float(risk_lbl.intrinsicContentSize().width)
+                if t_w + r_w + 6.0 <= inner_w:
+                    inline_risk = True
+            if inline_risk:
+                r_w = min(inner_w * 0.55, float(risk_lbl.intrinsicContentSize().width) + 2.0)
+                t_w = max(1.0, inner_w - r_w - 4.0)
+                self._ui.card_titles[kind].setFrame_(rect(inner_x, inner_top, t_w, caption_height))
+                risk_lbl.setAlignment_(A.NSTextAlignmentRight)
+                risk_lbl.setFrame_(rect(inner_x + inner_w - r_w, inner_top, r_w, caption_height))
+            else:
+                self._ui.card_titles[kind].setFrame_(rect(inner_x, inner_top, inner_w, caption_height))
+                risk_lbl.setAlignment_(A.NSTextAlignmentLeft)
+                risk_lbl.setFrame_(rect(inner_x, bar_y + bar_h + 1, inner_w, caption_height))
             self._ui.card_values[kind].setFrame_(rect(inner_x, inner_top + 12, inner_w, self._ui.card_metric_height))
             self._ui.card_bars[kind].setFrame_(rect(inner_x, bar_y, inner_w, bar_h))
-            self._ui.card_risks[kind].setFrame_(rect(inner_x, bar_y + bar_h + 1, inner_w, caption_height))
         self._ui.card_empty_slot.setFrame_(rect(margin, slot_top, size.width - 2 * margin, slot_height))
         center_view_at_y(self._ui.card_empty, margin + 8, slot_top + slot_height / 2,
                          max(1, size.width - 2 * (margin + 8)), 20)

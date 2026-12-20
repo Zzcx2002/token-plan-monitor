@@ -10,14 +10,15 @@ from ..metered.presentation import (
     build_metered_proxy_url,
     format_metered_model_row_meta,
     metered_details_view_model,
-    select_primary_proxy_account,
+    select_proxy_banner_account,
 )
 from . import motion as M
 from . import theme as T
 from .agent_widgets import measure_label_size
 from .brand_icons import add_brand_icon
+from .controller_base import resolve_running_proxy_token
 from .metered_views import CopyPillButton, StackedBreakdownBar
-from .widgets import SECONDARY, TEXT, StatusPill, button, card_surface, label, rect, text_label
+from .widgets import SECONDARY, TEXT, FocusButton, StatusPill, button, card_surface, label, rect, text_label
 
 
 def render_metered_details_document(
@@ -57,31 +58,31 @@ def render_metered_details_document(
 
     # 2. Proxy / Passive Log Reader Status Banner
     banner_fill = f"{vm.proxy_tone}-tint" if vm.proxy_tone in ("info", "ok", "error") else "well-inset"
-    banner_h = 28 if ctrl.metered_state.proxy_running else 26
+    proxy_acct = (
+        select_proxy_banner_account(ctrl.metered_state.accounts)
+        if (ctrl.metered_state.proxy_running and ctrl.metered_state.proxy_port)
+        else None
+    )
+    proxy_url = (
+        build_metered_proxy_url(ctrl.metered_state.proxy_port, proxy_acct)
+        if (proxy_acct is not None and ctrl.metered_state.proxy_port)
+        else ""
+    )
+    banner_h = 46 if proxy_url else (28 if ctrl.metered_state.proxy_running else 26)
     T.surface(content, T.PAGE_INSET, y, card_w, banner_h, fill=banner_fill, corner=7, behind=True)
     banner_color = SECONDARY if vm.proxy_tone == "neutral" else T.tone(vm.proxy_tone)
     copy_right = T.PAGE_INSET + card_w - 8
-    if ctrl.metered_state.proxy_running and ctrl.metered_state.proxy_port:
-        proxy_acct = select_primary_proxy_account(ctrl.metered_state.accounts)
-        proxy_url = build_metered_proxy_url(ctrl.metered_state.proxy_port, proxy_acct)
-        proxy_token = getattr(ctrl.metered_state, "proxy_token", None)
-        if proxy_token is None and hasattr(ctrl, "metered_monitor") and ctrl.metered_monitor is not None:
-            mon = ctrl.metered_monitor
-            proxy_token = getattr(mon, "_proxy_token", None)
-            if proxy_token is None and not hasattr(mon, "_proxy_sync_lock") and hasattr(mon, "get_proxy_token"):
-                try:
-                    proxy_token = mon.get_proxy_token()
-                except Exception:
-                    proxy_token = None
+    if proxy_acct is not None and proxy_url:
+        proxy_token = resolve_running_proxy_token(ctrl) or None
         if proxy_token:
             tok_btn = CopyPillButton.alloc().initWithFrame_(rect(copy_right - 72, y + 4, 72, 20))
-            tok_btn.setBezelStyle_(A.NSBezelStyleRounded)
+            tok_btn.setBezelStyle_(A.NSBezelStyleRecessed)
             tok_btn.setFont_(T.sized_font(10.5, "medium"))
             tok_btn.configure("复制令牌", proxy_token)
             content.addSubview_(tok_btn)
             copy_right -= 78
         url_btn = CopyPillButton.alloc().initWithFrame_(rect(copy_right - 72, y + 4, 72, 20))
-        url_btn.setBezelStyle_(A.NSBezelStyleRounded)
+        url_btn.setBezelStyle_(A.NSBezelStyleRecessed)
         url_btn.setFont_(T.sized_font(10.5, "medium"))
         url_btn.configure("复制地址", proxy_url)
         content.addSubview_(url_btn)
@@ -93,6 +94,15 @@ def render_metered_details_document(
     )
     b_lbl.setMaximumNumberOfLines_(1)
     b_lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
+    if proxy_url:
+        url_lbl = text_label(
+            content, proxy_url, T.PAGE_INSET + 10, y + 25, max(1, card_w - 20),
+            size=10.5, color=SECONDARY,
+        )
+        url_lbl.setFont_(T.mono_font(10.5))
+        url_lbl.setSelectable_(True)
+        url_lbl.setMaximumNumberOfLines_(1)
+        url_lbl.setLineBreakMode_(A.NSLineBreakByTruncatingMiddle)
     y += banner_h + T.GUTTER
 
     # 3. Empty state or Per-account Cards
@@ -221,9 +231,9 @@ def render_metered_details_document(
             is_open = acct.account_id in expanded
             arrow = "▾" if is_open else "▸"
             exp_btn = button(
-                content, f"模型成本分布 {arrow}", x, y, 124,
+                content, f"模型成本分布 ({len(acct.model_rows)}) {arrow}", x, y, 148,
                 ctrl.actions, f"metered-expand:{acct.account_id}",
-                bezel="recessed", height=22,
+                view_type=FocusButton, bezel="recessed", height=22,
             )
             exp_btn.setFont_(T.sized_font(11.5, "medium"))
             y += 26
@@ -232,7 +242,7 @@ def render_metered_details_document(
                 box_y = 8
                 bar = StackedBreakdownBar.alloc().initWithFrame_(rect(10, box_y, max(1, width - 20), 8))
                 detail_box.addSubview_(bar)
-                bar.set_rows(acct.model_rows)
+                bar.set_rows(acct.model_rows, value_mode="cost")
                 box_y += 14
                 for m_row in acct.model_rows:
                     m_icon = add_brand_icon(detail_box, model_brand_icon(m_row.model), 10, box_y + 2, 12)

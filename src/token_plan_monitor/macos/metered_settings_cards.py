@@ -10,6 +10,8 @@ from ..core.brand_icons import model_brand_icon, provider_brand_icon
 from ..metered.models import MeteredPreferences, decimal_to_str, parse_decimal
 from . import theme as T
 from .brand_icons import add_brand_icon
+from .controller_base import resolve_running_proxy_token
+from .controls import FocusButton
 from .metered_views import CopyPillButton
 from .widgets import (
     SECONDARY,
@@ -82,14 +84,9 @@ def build_metered_pipeline_card(
         body, "遵守系统 HTTPS_PROXY（尊重环境变量代理）", prefs.proxy_respect_env_proxy, y, field_width,
     )
     y += 4
-    proxy_token = None
-    if hasattr(ctrl, "metered_monitor") and ctrl.metered_monitor is not None:
-        try:
-            proxy_token = ctrl.metered_monitor.get_proxy_token()
-        except Exception:
-            proxy_token = None
+    proxy_token = resolve_running_proxy_token(ctrl) or None
     tok_btn = CopyPillButton.alloc().initWithFrame_(rect(T.PAGE_INSET, y, 168, 26))
-    tok_btn.setBezelStyle_(A.NSBezelStyleRounded)
+    tok_btn.setBezelStyle_(A.NSBezelStyleRecessed)
     tok_btn.setFont_(T.sized_font(12, "medium"))
     tok_btn.configure("复制本地代理令牌", proxy_token or "")
     tok_btn.setEnabled_(bool(proxy_token))
@@ -113,7 +110,7 @@ def build_metered_pipeline_card(
         ("metered_log_antigravity_btn", "解析 Antigravity 日志", prefs.log_reader.antigravity_enabled, "antigravity"),
         ("metered_log_mimocode_btn", "解析 MiMo Code 日志", prefs.log_reader.mimocode_enabled, "xiaomi_mimo"),
         ("metered_log_opencode_btn", "解析 OpenCode 日志", prefs.log_reader.opencode_enabled, "opencode"),
-        ("metered_log_orca_btn", "包含 Orca 调用会话", prefs.log_reader.orca_enabled, "orca"),
+        ("metered_log_orca_btn", "包含 Orca 调用会话（agy-sessions、托管账号与来源标记）", prefs.log_reader.orca_enabled, "orca"),
     ):
         b_icon = add_brand_icon(body, icon_id, T.PAGE_INSET, y + 2, 16)
         cb_x = T.PAGE_INSET + 22 if b_icon is not None else T.PAGE_INSET
@@ -200,6 +197,8 @@ def build_metered_fx_and_pricing_card(
     y, ctrl.fields["m_price_prefix"], ctrl.field_wells["m_price_prefix"] = form_row(
         body, "补充/覆盖模型单价 · 模型前缀（如 deepseek-chat）", "", False, y, field_width,
     )
+    if hasattr(ctrl.fields["m_price_prefix"], "setFont_"):
+        ctrl.fields["m_price_prefix"].setFont_(T.mono_font(12.0))
     y += T.ROW_GAP
     y, ctrl.fields["m_price_in"], ctrl.field_wells["m_price_in"] = kv_numeric_row(
         body, "输入单价（每百万 Token）", "", y, field_width, unit=acct_curr_val,
@@ -231,38 +230,59 @@ def build_metered_fx_and_pricing_card(
     y += 32
 
     ctrl._metered_price_delete_targets = []
-    for rule in overrides:
-        in_str = decimal_to_str(rule.input_per_m) or "0"
-        out_str = decimal_to_str(rule.output_per_m) or "0"
-        summary = f"{rule.provider} · {rule.model_prefix}（{rule.currency} 入 {in_str} / 出 {out_str} /M）"
-        r_icon = add_brand_icon(
-            body,
-            model_brand_icon(rule.model_prefix) or provider_brand_icon(rule.provider),
-            T.PAGE_INSET,
-            y + 4,
-            14,
-        )
-        lbl_x = T.PAGE_INSET + 20 if r_icon is not None else T.PAGE_INSET
-        lbl_w = max(80, field_width - 64 - (20 if r_icon is not None else 0))
-        lbl = _stretch(text_label(
-            body, summary, lbl_x, y + 3, lbl_w,
-            role="caption", color=SECONDARY,
+    if overrides:
+        row_h = 44.0
+        list_h = len(overrides) * row_h
+        inset = _stretch(T.surface(
+            body, T.PAGE_INSET, y, field_width, list_h,
+            fill="well-inset", corner=8, behind=False, border="hairline", border_width=1.0,
         ))
-        lbl.setMaximumNumberOfLines_(1)
-        lbl.setToolTip_(summary)
-        target = _MeteredPriceDeleteTarget.alloc().initWithCallback_ruleId_prefix_(
-            ctrl.metered_delete_price_action, rule.rule_id, rule.model_prefix,
-        )
-        ctrl._metered_price_delete_targets.append(target)
-        del_btn = A.NSButton.alloc().initWithFrame_(rect(T.PAGE_INSET + field_width - 54, y, 54, 22))
-        del_btn.setAutoresizingMask_(A.NSViewMinXMargin)
-        del_btn.setTitle_("删除")
-        del_btn.setBezelStyle_(A.NSBezelStyleRounded)
-        del_btn.setFont_(T.sized_font(11.5, "medium"))
-        del_btn.setTarget_(target)
-        del_btn.setAction_("deletePrice:")
-        body.addSubview_(del_btn)
-        if key_views is not None:
-            key_views.append(del_btn)
-        y += 26
+        ry = 0.0
+        for idx, rule in enumerate(overrides):
+            if idx > 0:
+                _stretch(T.surface(inset, 10, ry, max(1.0, field_width - 20), T.SEAM_HEIGHT, fill="seam"))
+            in_str = decimal_to_str(rule.input_per_m) or "0"
+            out_str = decimal_to_str(rule.output_per_m) or "0"
+            rate_text = f"{rule.provider} · {rule.currency} 入 {in_str} / 出 {out_str} /M"
+            tooltip = f"{rule.provider} · {rule.model_prefix}（{rule.currency} 入 {in_str} / 出 {out_str} /M）"
+            icon_x = 10.0
+            p_icon_id = provider_brand_icon(rule.provider)
+            m_icon_id = model_brand_icon(rule.model_prefix)
+            if p_icon_id and add_brand_icon(inset, p_icon_id, icon_x, ry + 14, 15) is not None:
+                icon_x += 20.0
+            if m_icon_id and add_brand_icon(inset, m_icon_id, icon_x, ry + 14, 15) is not None:
+                icon_x += 20.0
+            text_w = max(80.0, field_width - icon_x - 66.0)
+            model_lbl = _stretch(text_label(
+                inset, rule.model_prefix, icon_x, ry + 6, text_w, 11.5,
+            ))
+            model_lbl.setFont_(T.mono_font(11.5))
+            model_lbl.setMaximumNumberOfLines_(1)
+            model_lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
+            model_lbl.setToolTip_(tooltip)
+            rate_lbl = _stretch(text_label(
+                inset, rate_text, icon_x, ry + 23, text_w, 11.0,
+                color=SECONDARY, numeric=True,
+            ))
+            rate_lbl.setMaximumNumberOfLines_(1)
+            rate_lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
+            rate_lbl.setToolTip_(tooltip)
+            target = _MeteredPriceDeleteTarget.alloc().initWithCallback_ruleId_prefix_(
+                ctrl.metered_delete_price_action, rule.rule_id, rule.model_prefix,
+            )
+            ctrl._metered_price_delete_targets.append(target)
+            del_btn = FocusButton.alloc().initWithFrame_(rect(field_width - 58, ry + 11, 50, 22))
+            del_btn.setAutoresizingMask_(A.NSViewMinXMargin)
+            del_btn.setTitle_("删除")
+            del_btn.setBezelStyle_(A.NSBezelStyleRecessed)
+            del_btn.setButtonType_(A.NSButtonTypeMomentaryPushIn)
+            del_btn.setFont_(T.sized_font(11.5, "medium"))
+            del_btn.setTarget_(target)
+            del_btn.setAction_("deletePrice:")
+            del_btn.setAccessibilityLabel_(f"删除 {rule.model_prefix} 单价覆盖")
+            inset.addSubview_(del_btn)
+            if key_views is not None:
+                key_views.append(del_btn)
+            ry += row_h
+        y += list_h + T.ROW_GAP
     return end_group(body, f_start, y, width)

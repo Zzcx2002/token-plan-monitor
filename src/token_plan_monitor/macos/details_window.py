@@ -12,7 +12,9 @@ from ..core.brand_icons import provider_brand_icon
 from ..core.models import QueryError
 from ..core.plan_presentation import plan_display_title, resolved_plan_status
 from ..core.presentation import display_remaining, format_datetime, quota_display
+from ..core.provider_constants import is_keyless_auth_mode
 from ..metered.presentation import metered_details_view_model
+from ..providers import get_provider
 from . import theme as T
 from .brand_icons import BrandIconView
 from .controller_base import UiController
@@ -30,7 +32,9 @@ from .widgets import (
     SECONDARY,
     TITLE,
     DetailsWindow,
+    FocusButton,
     StatusPill,
+    alert,
     button,
     card_surface,
     document_begin,
@@ -117,8 +121,8 @@ class DetailsWindowController(UiController):
         self._ui.details_mode_pill.setHidden_(True)
         self._ui.details_header.addSubview_(self._ui.details_mode_pill)
         self._ui._details_theme_target = _DetailsThemeTarget.alloc().initWithController_(self)
-        self._ui.details_theme_button = A.NSButton.alloc().initWithFrame_(rect(176, 12, 26, 22))
-        self._ui.details_theme_button.setBezelStyle_(A.NSBezelStyleRounded)
+        self._ui.details_theme_button = FocusButton.alloc().initWithFrame_(rect(176, 12, 26, 22))
+        self._ui.details_theme_button.setBezelStyle_(A.NSBezelStyleRecessed)
         self._ui.details_theme_button.setTarget_(self._ui._details_theme_target)
         self._ui.details_theme_button.setAction_("toggleTheme:")
         self._ui.details_header.addSubview_(self._ui.details_theme_button)
@@ -243,8 +247,9 @@ class DetailsWindowController(UiController):
         try:
             appearance = replace(ui.storage.load_appearance(), theme=mode)
             ui.storage.save_appearance(appearance)
-        except QueryError:
-            pass
+        except QueryError as exc:
+            alert(exc.message)
+            return
         ui._saved_theme_mode = mode
         ui.apply_appearance_theme(mode)
         self._sync_details_theme_button()
@@ -304,11 +309,18 @@ class DetailsWindowController(UiController):
             self._ui.header_reason_banner.setNeedsDisplay_(True)
             self._ui.header_reason.setTextColor_(T.tone("error") if m_state.proxy_error else SECONDARY)
             self.layout_details()
-            self._ui.header_status_pill.set_pulsing(False)
+            self._ui.header_status_pill.set_pulsing(
+                bool(m_state.proxy_running and not m_state.proxy_error and is_visible)
+            )
             m_refreshing = bool(getattr(m_state, "is_refreshing", False))
-            self._ui.primary_button.setTitle_("正在刷新…" if m_refreshing else "立即刷新")
-            self._ui.primary_button.setIdentifier_("metered-refresh")
-            self._ui.primary_button.setEnabled_(not m_refreshing)
+            if not m_state.accounts:
+                self._ui.primary_button.setTitle_("配置按量 API")
+                self._ui.primary_button.setIdentifier_("open-metered-settings")
+                self._ui.primary_button.setEnabled_(True)
+            else:
+                self._ui.primary_button.setTitle_("正在刷新…" if m_refreshing else "立即刷新")
+                self._ui.primary_button.setIdentifier_("metered-refresh")
+                self._ui.primary_button.setEnabled_(not m_refreshing)
             self.render_details_document(animate_rings=False, visible=is_visible)
             return
 
@@ -389,11 +401,18 @@ class DetailsWindowController(UiController):
         clip_w = round(float(self._ui.details_scroll.contentView().bounds().size.width), 1)
         collapsed = getattr(self._ui, "collapsed_agent_groups", ())
         agent_ctrl = getattr(self._ui, "agent_details_ctrl", None)
+        expanded_all = bool(getattr(self._ui, "_agent_groups_expanded_all", False))
         if snap is not None and agent_ctrl is not None and hasattr(agent_ctrl, "_agent_details_signature"):
-            agent_sig = agent_ctrl._agent_details_signature(snap, collapsed, enabled=agent_enabled)
+            try:
+                agent_sig = agent_ctrl._agent_details_signature(
+                    snap, collapsed, enabled=agent_enabled, expanded_all=expanded_all,
+                )
+            except TypeError:
+                agent_sig = agent_ctrl._agent_details_signature(snap, collapsed, enabled=agent_enabled)
         elif snap is not None:
             agent_sig = (
                 agent_enabled,
+                expanded_all,
                 tuple(
                     (
                         s.session_key, s.agent_id, s.label, s.phase, s.is_subagent,
@@ -561,8 +580,25 @@ class DetailsWindowController(UiController):
         else:
             start_y = y
             y += T.CARD_PAD
-            text = ("连接服务商账号后即可查看套餐余量。" if self._ui.state.status == "unconfigured"
-                    else "正在查询套餐余量…" if self._ui.state.is_refreshing else "尚未获取套餐余量。")
+            state = self._ui.state
+            if state.status == "unconfigured":
+                spec = get_provider(state.provider)
+                if is_keyless_auth_mode(spec.auth_mode):
+                    text = (
+                        "确保 Codex CLI 已登录，或点击下方「立即刷新」重新探测。"
+                        if spec.auth_mode == "local_cli"
+                        else f"确保 {state.provider_label} 本地客户端已运行并登录，或点击下方「立即刷新」重新探测。"
+                    )
+                elif spec.auth_mode == "api_key":
+                    text = f"添加{state.provider_label}的 Token Plan API Key 后即可查看套餐余量。"
+                else:
+                    text = f"添加{state.provider_label}账号的 AK/SK 后即可查看套餐余量。"
+            elif state.status == "error":
+                text = "暂时无法获取用量，可使用下方操作恢复查询。"
+            elif state.is_refreshing:
+                text = "正在查询套餐余量，查询成功后会在这里显示服务商提供的周期。"
+            else:
+                text = "尚无套餐余量记录，可立即刷新查询。"
             y += label(content, text, T.PAGE_INSET + T.GUTTER, y, width,
                        role="body") + T.CARD_PAD
             card_surface(content, start_y, max(1, content_width - 24), y - start_y,

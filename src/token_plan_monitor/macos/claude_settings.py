@@ -17,9 +17,9 @@ from ..metered.log_reader import LOCAL_LOG_ACCOUNT_IDS
 from ..providers import CLAUDE_PROVIDERS, get_provider
 from . import motion as M
 from . import theme as T
-from .brand_icons import is_appearance_dark, set_segment_brand_icon
+from .brand_icons import is_appearance_dark, set_popup_brand_icons, set_segment_brand_icon
 from .claude_catalog import ClaudeCatalogMixin
-from .controller_base import UiController
+from .controller_base import UiController, resolve_running_proxy_token
 from .layout import (
     FieldValidationError,
     model_popup_index,
@@ -163,6 +163,8 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
         ):
             y, self._ui.fields[key], self._ui.field_wells[key] = form_row(
                 body, title, value, secure, y, field_width)
+            if hasattr(self._ui.fields[key], "setFont_"):
+                self._ui.fields[key].setFont_(T.mono_font(12.0))
             if key == "api_key":
                 self._ui.claude_api_key_label = next(
                     (
@@ -181,6 +183,7 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
                                y, field_width, 12,
                                color=T.tone("warning")) + T.ROW_GAP
         self._ui._claude_proxy_visible = None
+        self._ui._claude_proxy_popup_visible = None
         self._ui._claude_proxy_account_ids = []
         self._ui.claude_proxy_btn = button(
             body, "通过本地计量代理路由", T.PAGE_INSET, y, 168,
@@ -196,6 +199,7 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
         self._ui._claude_conn_key_views = list(key_views)
         visible = self._refresh_claude_proxy_button()
         self._ui._claude_proxy_visible = visible
+        self._ui._claude_proxy_popup_visible = bool(visible and not self._ui.claude_proxy_account_popup.isHidden())
         if visible:
             key_views.append(self._ui.claude_proxy_btn)
             if not self._ui.claude_proxy_account_popup.isHidden():
@@ -223,6 +227,7 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
         btn.setHidden_(not visible)
         popup = getattr(self._ui, "claude_proxy_account_popup", None)
         self._ui._claude_proxy_account_ids = [a.config.account_id for a in real_accounts]
+        popup_visible = False
         if popup is not None:
             if visible and len(real_accounts) > 1:
                 titles = disambiguate_titles(
@@ -230,20 +235,26 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
                     [acct.config.account_id for acct in real_accounts],
                 )
                 default_idx = next((i for i, a in enumerate(real_accounts) if a.config.enabled), 0)
-                set_popup_titles(
+                set_popup_titles(popup, titles, default_idx)
+                set_popup_brand_icons(
                     popup,
-                    titles,
-                    default_idx,
-                    icon_ids=[
+                    [
                         metered_account_brand_icon(a.config.provider, a.config.account_id)
                         for a in real_accounts
                     ],
+                    size=14.0,
+                    dark=is_appearance_dark(popup),
+                    fallback_symbols="network",
                 )
                 popup.setHidden_(False)
+                popup_visible = True
             else:
                 popup.setHidden_(True)
         prev = getattr(self._ui, "_claude_proxy_visible", None)
-        if prev is not None and prev != visible:
+        prev_popup = getattr(self._ui, "_claude_proxy_popup_visible", None)
+        layout_changed = prev is not None and prev != visible
+        popup_changed = prev_popup is not None and prev_popup != popup_visible
+        if layout_changed:
             delta = 28 if visible else -28
             card = getattr(self._ui, "_claude_conn_card", None)
             if card is not None:
@@ -252,19 +263,24 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
             for v in getattr(self._ui, "_claude_post_conn_views", ()):
                 f = v.frame()
                 v.setFrameOrigin_(F.NSMakePoint(f.origin.x, f.origin.y + delta))
-            self._ui._claude_proxy_visible = visible
+        self._ui._claude_proxy_visible = visible
+        self._ui._claude_proxy_popup_visible = popup_visible
+        if layout_changed or popup_changed:
             if hasattr(self._ui, "_claude_conn_key_views") and hasattr(self._ui, "_claude_tail_key_views"):
                 extra = [btn] if visible else []
-                if visible and popup is not None and not popup.isHidden():
+                if popup_visible and popup is not None:
                     extra.append(popup)
+                switcher = getattr(self._ui, "hookup_target_segments", None)
+                prefix = [switcher] if switcher is not None else []
                 self._ui.settings_key_order["claude"] = [
+                    *prefix,
                     *self._ui._claude_conn_key_views,
                     *extra,
                     *self._ui._claude_tail_key_views,
                 ]
                 if hasattr(self._ui, "update_settings_key_order"):
                     self._ui.update_settings_key_order()
-            if hasattr(self, "_layout_claude_advanced"):
+            if layout_changed and hasattr(self, "_layout_claude_advanced"):
                 self._layout_claude_advanced()
         return visible
 
@@ -295,12 +311,28 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
         url = claude_code.metered_proxy_anthropic_url(state.proxy_port, acct.config.account_id)
         self._ui.fields["base_url"].setStringValue_(url)
         msg = f"已填入按量代理路由：{acct.config.label}"
-        if acct.config.proxy_inject_key and "api_key" in self._ui.fields and getattr(self._ui, "metered_monitor", None) is not None:
-            token = self._ui.metered_monitor.get_proxy_token()
-            if token:
-                self._ui.fields["api_key"].setStringValue_(token)
+        tone = "ok"
+        key_field = self._ui.fields.get("api_key")
+        has_entered_key = bool(key_field is not None and str(key_field.stringValue()).strip())
+        has_stored_key = bool(self.stored_inference_key(self._ui.claude_provider))
+        if acct.config.proxy_inject_key:
+            token = resolve_running_proxy_token(self._ui)
+            if token and key_field is not None:
+                key_field.setStringValue_(token)
                 msg += "（已填入本地代理令牌）"
-        self._ui.show_form_message(msg, "ok")
+            elif not token:
+                msg = f"{msg}；本地代理令牌尚未就绪，直接请求可能返回 401"
+                tone = "warning"
+        elif acct.config.allow_unauthenticated_passthrough:
+            if not has_entered_key and not has_stored_key:
+                msg = f"{msg}；该账号已关闭密钥注入，请填写上游 API Key（否则将返回 401）"
+                tone = "warning"
+            else:
+                msg += "（透传模式）"
+        else:
+            msg = f"{msg}；该账号未开启密钥注入且未允许无鉴权透传，未携带有效密钥将返回 401"
+            tone = "warning"
+        self._ui.show_form_message(msg, tone)
 
     def _build_model_rows(self, body, y, width, key, title, custom_title,
                           model_id, custom, placeholder=""):
@@ -316,6 +348,8 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
         self._ui._model_popups[key] = ModelPopup(popup, key, offset, placeholder)
         y, self._ui.fields[key], self._ui.field_wells[key] = form_row(
             body, custom_title, custom, False, y + T.ROW_GAP, width)
+        if hasattr(self._ui.fields[key], "setFont_"):
+            self._ui.fields[key].setFont_(T.mono_font(12.0))
         return y + T.ROW_GAP, popup
 
     def _build_main_model(self, body, y, width, field_width, provider, seed):
@@ -426,8 +460,6 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
             plan_type = self._active_ark_plan_type(provider)
             if plan_type:
                 seed["claude_base_url"] = spec.default_claude_base_url("", plan_type)
-        elif not seed["claude_base_url"]:
-            seed["claude_base_url"] = spec.default_claude_base_url(region or spec.default_region)
         self._ui._claude_options = self._effective_claude_options(provider, base_url=seed["claude_base_url"])
         y, connection_views = self._build_claude_connection(
             body, width, field_width, provider, spec, region, seed["claude_base_url"], top_y=48)
@@ -439,7 +471,7 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
             self._ui.model_popup, self._ui.fields["model"],
             self._ui.model_refresh_button, self._ui.claude_advanced_button,
         ]
-        self._ui.settings_key_order["claude"] = [*connection_views, *self._ui._claude_tail_key_views]
+        self._ui.settings_key_order["claude"] = [switcher, *connection_views, *self._ui._claude_tail_key_views]
         self._ui.claude_feedback.setStringValue_("")
         self._layout_claude_advanced()
 
@@ -523,8 +555,9 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
         self._ui.update_settings_key_order()
 
     def confirm_claude_write(self, lines, *, title: str = "写入 Claude Code 配置？"):
-        if self._ui._confirm_override is not None:
-            return bool(self._ui._confirm_override)
+        override = self._ui._confirm_override
+        if override is not None:
+            return bool(override(lines)) if callable(override) else bool(override)
         box = A.NSAlert.alloc().init()
         box.setMessageText_(title)
         box.setInformativeText_("\n".join(lines))
@@ -539,6 +572,8 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
             return
         self._ui._applying_claude = True
         try:
+            if hasattr(self._ui, "clear_field_errors"):
+                self._ui.clear_field_errors()
             self._ui.show_form_message("", "neutral")
             self.show_claude_message("", "neutral")
             provider = self._ui.claude_provider
@@ -553,7 +588,10 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
                     prefs.subagent_model, prefs.subagent_custom_model)
             except FieldValidationError as exc:
                 self._ui.show_form_message(exc.message, "error")
-                self._ui.focus_settings_field("claude_region" if exc.field == "region" else exc.field, shake=True)
+                target_field = "claude_region" if exc.field == "region" else exc.field
+                if hasattr(self._ui, "show_field_error"):
+                    self._ui.show_field_error(target_field, exc.message)
+                self._ui.focus_settings_field(target_field, shake=True)
                 return
             except QueryError as exc:
                 self.show_claude_message(exc.message)
@@ -573,6 +611,16 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
                 changes = claude_code.describe_changes(request, patch, document, settings_path, had_comments)
                 if not self.confirm_claude_write(changes):
                     self.show_claude_message("已取消本次写入。", "neutral")
+                    return
+                _ht = getattr(self._ui, "hookup_target", "claude")
+                if (
+                    self._ui.settings is not None
+                    and (
+                        not bool(self._ui.settings.isVisible())
+                        or (isinstance(_ht, str) and _ht != "claude")
+                        or self._ui.claude_provider != provider
+                    )
+                ):
                     return
                 try:
                     result = claude_code.apply_request(request, settings_path, expected_version=digest)
@@ -607,9 +655,15 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
                         cached_cred_set(self._ui, ("inference_key", provider), request.api_key)
                     self._ui.inference_key = request.api_key
                     self._ui._claude_key_drafts.pop(provider, None)
+                    codex_key_drafts = getattr(self._ui, "_codex_key_drafts", None)
+                    if isinstance(codex_key_drafts, dict):
+                        codex_key_drafts.pop(provider, None)
                     runtime = getattr(self._ui, "runtime", None)
                     if runtime is not None and getattr(runtime, "codex_state", None) is not None:
                         runtime.codex_state.key_drafts.pop(provider, None)
+                    codex_ctrl = getattr(self._ui, "codex_ctrl", None)
+                    if codex_ctrl is not None and hasattr(codex_ctrl, "_codex_ctrl"):
+                        codex_ctrl._codex_ctrl().key_drafts.pop(provider, None)
                     self._ui.fields["api_key"].setStringValue_("")
                     if getattr(self._ui, "claude_api_key_label", None) is not None:
                         self._ui.claude_api_key_label.setStringValue_("推理 API Key（已保存，留空保持不变）")

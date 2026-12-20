@@ -150,7 +150,7 @@ def test_wave2a_presentation_dedup_in_macos_modules():
     assert "aggregate_tray_tone" not in plans_src
 
     metered_src = _read("details_metered.py")
-    assert "select_primary_proxy_account" in metered_src
+    assert "select_proxy_banner_account" in metered_src
     assert "build_metered_proxy_url" in metered_src
     assert "format_metered_model_row_meta" in metered_src
     assert "LOCAL_LOG_ACCOUNT_IDS" not in metered_src

@@ -274,6 +274,8 @@ def test_open_switch_and_cancel_send_no_custom_catalog_requests():
     from token_plan_monitor.macos.ui import MonitorUI
 
     ui = Mock()
+    ui.runtime = None
+    ui._claude_controller = None
     ui._catalog_inflight = set()
     ui.claude_provider = "bailian"
     ui._catalog_fetch_target.return_value = ("https://proxy.example:8443/apps/anthropic", "test-key")

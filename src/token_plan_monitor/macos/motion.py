@@ -411,7 +411,7 @@ def fade_out_window(window: A.NSWindow, *, duration: float = DUR_FAST,
 
     def _animate(ctx):
         ctx.setDuration_(duration)
-        ctx.setTimingFunction_(curve_enter())
+        ctx.setTimingFunction_(curve_exit())
         window.animator().setAlphaValue_(0.0)
 
     A.NSAnimationContext.runAnimationGroup_completionHandler_(_animate, _finish)

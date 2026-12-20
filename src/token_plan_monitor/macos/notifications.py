@@ -377,6 +377,7 @@ class MacNotifier:
                 "daily_budget_100",
                 "monthly_budget_100",
                 "spend_spike",
+                "agent_waiting_approval",
             ):
                 # Running out of quota mid-session is time-sensitive: under
                 # Focus/DND a default-level alert is silently stored (seen

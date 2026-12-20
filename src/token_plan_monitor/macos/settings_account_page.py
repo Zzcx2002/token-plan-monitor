@@ -52,8 +52,10 @@ def invalidate_plan_test(shell) -> None:
     shell._plan_test_seq = getattr(shell, "_plan_test_seq", 0) + 1
     shell._plan_test_inflight = False
     btn = getattr(shell, "plan_test_btn", None)
-    if btn is not None and getattr(shell, "_account_query", None) is None:
-        btn.setEnabled_(True)
+    if btn is not None:
+        btn.setTitle_("测试连接")
+        if getattr(shell, "_account_query", None) is None:
+            btn.setEnabled_(True)
 
 
 def refresh_plan_account_popup(shell, current=None, accounts=None) -> None:
@@ -167,10 +169,11 @@ def build_account_page(
                     ),
                 )
             elif not creating_new and len(accounts) <= 1:
+                acct_id = default_account_id(resolved_provider)
                 shell.existing = cached_cred_get(
                     shell,
-                    ("plan_creds", resolved_provider, None),
-                    lambda: shell.storage.load_credentials(resolved_provider),
+                    ("plan_creds", resolved_provider, acct_id),
+                    lambda: shell.storage.load_credentials(resolved_provider, account_id=acct_id),
                 )
             else:
                 shell.existing = None
@@ -221,12 +224,13 @@ def build_account_page(
         body, "新增账号", T.PAGE_INSET, y, 88,
         shell.actions, "plan-new-account", bezel="recessed", height=26,
     )
+    test_busy = bool(getattr(shell, "_plan_test_inflight", False))
     shell.plan_test_btn = button(
-        body, "测试连接", T.PAGE_INSET + 96, y, 88,
+        body, "测试中…" if test_busy else "测试连接", T.PAGE_INSET + 96, y, 88,
         shell.actions, "plan-test-account", bezel="recessed", height=26,
     )
     shell.plan_test_btn.setEnabled_(
-        not getattr(shell, "_plan_test_inflight", False) and getattr(shell, "_account_query", None) is None
+        not test_busy and getattr(shell, "_account_query", None) is None
     )
     shell.plan_delete_btn = button(
         body, "删除账号", T.PAGE_INSET + 192, y, 88,
@@ -337,6 +341,8 @@ def build_account_page(
         )
     for key, title, value, secure in cred_rows:
         y, shell.fields[key], shell.field_wells[key] = form_row(body, title, value, secure, y, field_width)
+        if key in ("ak", "sk") and hasattr(shell.fields[key], "setFont_"):
+            shell.fields[key].setFont_(T.mono_font(12.0))
         key_views.append(shell.fields[key])
         y += T.ROW_GAP
     y += stretch_label(body, spec.credential_note.format(store=shell.storage.credential_store_name),
@@ -487,9 +493,11 @@ def save_plan_account_settings(shell) -> None:
     shell._plan_creating_new = False
     refreshed = shell.storage.load_settings()
     shell._settings_current = refreshed
+    shell.existing = creds
     if creds is not None:
-        shell.existing = creds
         cached_cred_set(shell, ("plan_creds", acct.provider, acct.account_id), creds)
+    else:
+        cached_cred_invalidate(shell, key=("plan_creds", acct.provider, acct.account_id))
     for did in deleted_ids:
         cached_cred_invalidate(shell, prefix=("plan_creds", acct.provider, did))
         cached_cred_invalidate(shell, key=("plan_creds", acct.provider, None))
@@ -510,10 +518,16 @@ def save_plan_account_settings(shell) -> None:
 
 def format_plan_test_result(snapshots) -> str:
     """Format a user-facing summary string from plan test query snapshots."""
-    if not snapshots:
-        return "连接成功"
-    names = [PLAN_LABELS.get(s.plan_type, s.plan_name or s.plan_type) for s in snapshots]
-    return f"连接成功：检测到 {'、'.join(names)}"
+    names = list(
+        dict.fromkeys(
+            PLAN_LABELS.get(s.plan_type, s.plan_name or s.plan_type)
+            for s in (snapshots or ())
+            if getattr(s, "plan_type", "") or getattr(s, "plan_name", "")
+        )
+    )
+    if not names:
+        return "连接成功：账号有效，当前暂无活跃套餐"
+    return f"连接成功：已发现 {'、'.join(names)}"
 
 
 def delete_plan_account_action(shell) -> None:
@@ -538,7 +552,9 @@ def delete_plan_account_action(shell) -> None:
         else:
             shell.storage.delete_credentials(target.provider, account_id=sel_id, include_legacy=True)
     except QueryError as exc:
-        shell.show_form_message(exc.message, "error")
+        shell.settings_messages["account"] = (exc.message, "error")
+        if getattr(shell, "settings_page", None) == "account":
+            shell.render_settings_message()
         return
     cached_cred_invalidate(shell, key=("plan_creds", target.provider, sel_id))
     cached_cred_invalidate(shell, key=("plan_creds", target.provider, None))
@@ -547,12 +563,18 @@ def delete_plan_account_action(shell) -> None:
     refreshed = shell.storage.load_settings()
     shell._settings_current = refreshed
     shell._build_account_page(None, refreshed)
-    shell.show_settings_page("account")
-    shell.show_form_message("已删除套餐账号", "ok")
+    shell.settings_messages["account"] = ("已删除套餐账号", "ok")
+    if getattr(shell, "settings_page", None) == "account":
+        shell.show_settings_page("account")
+    shell.render_settings_message()
 
 
 def test_plan_account_action(shell) -> None:
     """Run an asynchronous connection test for the plan account form."""
+    if getattr(shell, "_plan_test_inflight", False) or getattr(shell, "_account_query", None) is not None:
+        return
+    if hasattr(shell, "clear_field_errors"):
+        shell.clear_field_errors()
     try:
         existing_ids = {a.account_id for a in shell.storage.load_settings().effective_accounts()}
         sel_id = None if getattr(shell, "_plan_creating_new", False) else getattr(shell, "_plan_selected_id", None)
@@ -561,6 +583,8 @@ def test_plan_account_action(shell) -> None:
         )
     except FieldValidationError as exc:
         shell.show_form_message(exc.message, "error")
+        if hasattr(shell, "show_field_error"):
+            shell.show_field_error(exc.field, exc.message)
         shell.focus_settings_field(exc.field, shake=True)
         return
     except QueryError as exc:
@@ -575,8 +599,11 @@ def test_plan_account_action(shell) -> None:
     seq = shell._plan_test_seq
     shell._plan_test_inflight = True
     if getattr(shell, "plan_test_btn", None) is not None:
+        shell.plan_test_btn.setTitle_("测试中…")
         shell.plan_test_btn.setEnabled_(False)
-    shell.show_form_message("正在测试连接…", "neutral")
+    shell.settings_messages["account"] = ("正在测试连接…", "neutral")
+    if getattr(shell, "settings_page", None) == "account":
+        shell.render_settings_message()
 
     def worker():
         try:
@@ -608,11 +635,15 @@ def drain_plan_test_events(shell) -> None:
     if seq != getattr(shell, "_plan_test_seq", 0):
         return
     shell._plan_test_inflight = False
-    if getattr(shell, "plan_test_btn", None) is not None and getattr(shell, "_account_query", None) is None:
-        shell.plan_test_btn.setEnabled_(True)
+    btn = getattr(shell, "plan_test_btn", None)
+    if btn is not None:
+        btn.setTitle_("测试连接")
+        if getattr(shell, "_account_query", None) is None:
+            btn.setEnabled_(True)
+    shell.settings_messages["account"] = (message, "ok" if ok else "error")
     if (
         shell.settings is not None
         and shell.settings.isVisible()
         and getattr(shell, "settings_page", None) == "account"
     ):
-        shell.show_form_message(message, "ok" if ok else "error")
+        shell.render_settings_message()

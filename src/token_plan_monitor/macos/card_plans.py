@@ -13,6 +13,8 @@ from ..core.appearance import stacked_card_min_height as _core_stacked_card_min_
 from ..core.brand_icons import provider_brand_icon
 from ..core.models import CARD_MIN_HEIGHT, CARD_MIN_WIDTH, WINDOW_ORDER, QueryError
 from ..core.plan_presentation import (
+    disambiguate_titles,
+    latest_plan_updated_text,
     multi_plan_hover_summary,
     plan_aggregate_status_meta,
     plan_display_title,
@@ -50,7 +52,7 @@ def stacked_card_min_height(item_count: int) -> int:
         row_height=int(STACKED_ROW_HEIGHT),
         row_gap=int(STACKED_ROW_GAP),
         header_height=38,
-        footer_height=16,
+        footer_height=28,
         extra_caption_height=18,
         min_height=CARD_MIN_HEIGHT,
     )
@@ -58,7 +60,12 @@ def stacked_card_min_height(item_count: int) -> int:
 
 def card_tooltip_text(shell, display) -> str:
     multi = getattr(shell, "multi_state", None)
-    agent_snap = getattr(shell, "agent_snapshot", None)
+    agent_prefs = getattr(shell, "agent_preferences", None)
+    agent_snap = (
+        getattr(shell, "agent_snapshot", None)
+        if (agent_prefs is not None and getattr(agent_prefs, "enabled", False))
+        else None
+    )
     if multi is not None and multi.has_multiple:
         return (
             multi_plan_hover_summary(multi, agent_snapshot=agent_snap)
@@ -280,13 +287,22 @@ class StackedPlanRowView(T.SurfaceView):
 
     @python_method
     def configure_plan(
-        self, state, display, *, is_active: bool, on_select, on_open_details=None, animate: bool = False,
+        self,
+        state,
+        display,
+        *,
+        is_active: bool,
+        on_select,
+        on_open_details=None,
+        animate: bool = False,
+        title_override: str | None = None,
     ) -> None:
         self._target_id = state.target_id
         self._is_active = bool(is_active)
         self._on_select = on_select
         self._on_open_details = on_open_details
         status_text, tone = resolved_plan_status(state, display)
+        is_cached = bool(getattr(state, "snapshot_from_cache", False) or getattr(state, "status", None) == "stale")
         dot_role = f"{tone}-dot" if tone in ("ok", "warning", "error", "info") else "neutral-dot"
         self._dot.fill = dot_role
         self._dot.setNeedsDisplay_(True)
@@ -295,18 +311,22 @@ class StackedPlanRowView(T.SurfaceView):
         self.border_role = "accent" if is_active else None
         self.border_width = 1.0 if is_active else 0.0
         self.setNeedsDisplay_(True)
-        short_title = plan_short_label(state)
+        short_title = title_override if title_override is not None else plan_short_label(state)
+        if is_cached:
+            short_title = f"{short_title} · 缓存"
         self._title.setStringValue_(short_title)
-        self._title.setToolTip_(plan_display_title(state))
+        tip_title = f"{plan_display_title(state)} · 缓存" if is_cached else plan_display_title(state)
+        self._title.setToolTip_(tip_title)
         self.setAccessibilityElement_(True)
         self.setAccessibilityRole_(A.NSAccessibilityButtonRole)
-        self.setAccessibilityLabel_(f"{plan_display_title(state)}，{status_text}")
+        self.setAccessibilityLabel_(f"{tip_title}，{status_text}")
 
         readings = display.readings[:3]
         self._visible_windows = len(readings)
         threshold = float(state.alert_threshold_percent)
         if not readings:
-            self._status.setStringValue_(status_text)
+            shown_status = f"{status_text} · 缓存" if (is_cached and "缓存" not in status_text) else status_text
+            self._status.setStringValue_(shown_status)
             self._status.setTextColor_(
                 T.tone(tone) if tone in ("error", "warning") else SECONDARY
             )
@@ -325,15 +345,25 @@ class StackedPlanRowView(T.SurfaceView):
                     continue
                 row = readings[idx]
                 fg = TEXT if row.tone == "neutral" else T.tone(row.tone)
+                win_lbl = window_label(row)
+                short_prefix = {"five_hour": "5h", "weekly": "周", "monthly": "月"}.get(row.kind, "")
                 val.setTextColor_(fg)
-                val.setStringValue_(row.value)
-                val.setToolTip_(f"{window_label(row)} 剩余 {row.value}")
+                val.setStringValue_(f"{short_prefix} {row.value}" if short_prefix else row.value)
+                val.setLineBreakMode_(A.NSLineBreakByClipping)
+                val.setToolTip_(f"{win_lbl} 剩余 {row.value}")
                 val.setHidden_(False)
                 bar.set_reading(
                     row, threshold_percent=threshold, animate=animate,
                     show_ticks=False, show_tip=False,
                 )
                 bar.setHidden_(False)
+            self._reading_texts = tuple(
+                (
+                    {"five_hour": "5h", "weekly": "周", "monthly": "月"}.get(r.kind, ""),
+                    r.value,
+                )
+                for r in readings
+            )
         self.layout_row()
 
     @python_method
@@ -354,16 +384,25 @@ class StackedPlanRowView(T.SurfaceView):
             return
         n = self._visible_windows
         cell_gap = 6.0
-        min_title_w = 72.0 if w <= 300.0 else 52.0
+        min_title_w = 64.0 if w <= 300.0 else 56.0
         max_metrics_w = max(100.0, w - title_x - min_title_w - 14.0)
-        cell_w = min(56.0, max(34.0, (min(w * 0.54, max_metrics_w) - (n - 1) * cell_gap) / n))
+        cell_w = min(78.0, max(40.0, (min(w * 0.58, max_metrics_w) - (n - 1) * cell_gap) / n))
         metrics_w = n * cell_w + (n - 1) * cell_gap
         title_w = max(min_title_w, w - title_x - metrics_w - 14.0)
         self._title.setFrame_(rect(title_x, (h - 16.0) / 2.0, title_w, 16.0))
         start_x = w - 8.0 - metrics_w
+        reading_texts = getattr(self, "_reading_texts", ())
         for idx in range(n):
             cx = start_x + idx * (cell_w + cell_gap)
-            self._win_vals[idx].setFrame_(rect(cx, 3.0, cell_w, 15.0))
+            val = self._win_vals[idx]
+            if idx < len(reading_texts):
+                short_prefix, raw_val = reading_texts[idx]
+                prefixed = f"{short_prefix} {raw_val}" if short_prefix else raw_val
+                val.setStringValue_(prefixed)
+                needed_w = val.cell().cellSizeForBounds_(rect(0, 0, 10000, 10000)).width
+                if short_prefix and needed_w > cell_w + 0.5:
+                    val.setStringValue_(raw_val)
+            val.setFrame_(rect(cx, 3.0, cell_w, 15.0))
             self._win_bars[idx].setFrame_(rect(cx, 21.0, cell_w, 4.0))
 
 
@@ -508,7 +547,7 @@ def layout_stacked_card(shell, size) -> None:
     if show_agents and hasattr(shell, "card_agent_strip"):
         strip_y = size.height - (64 if has_footer else 34)
         shell._layout_card_agent_strip(size, margin, strip_y)
-    shell.card_updated.setFrame_(rect(margin, size.height - 29, max(1.0, size.width - 2 * margin), updated_height))
+    shell.card_updated.setFrame_(rect(margin, size.height - 23, max(1.0, size.width - 2 * margin), updated_height))
 
 
 def render_stacked_card(shell, had_values: bool) -> None:
@@ -534,6 +573,8 @@ def render_stacked_card(shell, had_values: bool) -> None:
     shell.card_title.setStringValue_(f"多套餐监控（{len(items)}）")
     pill_text, pill_role = plan_aggregate_status_meta(multi)
     shell.card_status_pill.set_status(pill_text, pill_role)
+    shell._card_status_text = pill_text
+    shell._card_status_tone_role = pill_role
     show_pill = pill_role != "ok" or multi.is_refreshing
     shell._card_show_pill = show_pill
     shell.card_status_pill.setHidden_(not show_pill)
@@ -545,6 +586,10 @@ def render_stacked_card(shell, had_values: bool) -> None:
     else:
         window_start = max(0, min(len(items) - MAX_STACKED_PLANS, active_idx - MAX_STACKED_PLANS + 1))
     visible_items = items[window_start:window_start + MAX_STACKED_PLANS]
+    row_titles = disambiguate_titles(
+        [plan_short_label(it) for it in visible_items],
+        [it.target_id or it.region for it in visible_items],
+    )
     for idx, row_view in enumerate(shell.card_stacked_rows):
         if idx >= len(visible_items):
             row_view.setHidden_(True)
@@ -558,6 +603,7 @@ def render_stacked_card(shell, had_values: bool) -> None:
             on_select=shell.select_plan_target,
             on_open_details=shell.show_details,
             animate=animate_data,
+            title_override=row_titles[idx],
         )
 
     extra_count = max(0, len(items) - MAX_STACKED_PLANS)
@@ -566,9 +612,10 @@ def render_stacked_card(shell, had_values: bool) -> None:
         shell.card_stacked_overflow.setStringValue_(f"+{extra_count} 个套餐（点击托盘或详情查看）")
 
     shell._card_show_text = False
-    shell._card_show_updated = False
-    shell.card_updated.setStringValue_("")
-    shell.card_updated.setHidden_(True)
+    updated_text = latest_plan_updated_text(multi)
+    shell._card_show_updated = bool(updated_text)
+    shell.card_updated.setStringValue_(updated_text)
+    shell.card_updated.setHidden_(not updated_text)
     shell.card_refresh_button.setTitle_("")
     shell.card_refresh_button.setImage_(shell.card_refresh_image)
     shell.card_refresh_button.setImagePosition_(A.NSImageOnly)

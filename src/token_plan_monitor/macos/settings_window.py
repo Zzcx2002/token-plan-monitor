@@ -6,6 +6,7 @@ from math import ceil
 
 import AppKit as A
 import Foundation as F
+import Quartz
 
 from ..core.appearance import QUOTA_STYLES, THEME_MODES
 from ..core.models import QueryError, is_keyless_auth_mode
@@ -133,6 +134,11 @@ class SettingsWindowController(UiController):
             if 0 <= idx < len(acct_ids):
                 picked_id = acct_ids[idx]
                 if picked_id is None:
+                    return
+                if (
+                    picked_id == getattr(self._ui, "_plan_selected_id", None)
+                    and not getattr(self._ui, "_plan_creating_new", False)
+                ):
                     return
                 invalidate_plan_test(self._ui)
                 self._ui.account_drafts.clear()
@@ -286,6 +292,7 @@ class SettingsWindowController(UiController):
         self.layout_settings()
 
     def settings_document(self, page):
+        self.clear_field_errors(page=page)
         width = self._ui.settings_root.bounds().size.width
         body = FlippedView.alloc().initWithFrame_(rect(0, 0, width, 1))
         body.setAutoresizingMask_(A.NSViewWidthSizable)
@@ -314,8 +321,9 @@ class SettingsWindowController(UiController):
             getattr(self._ui, "focus_settings_field", self.focus_settings_field)("plan_label")
 
     def _confirm_delete_plan_account(self, title: str) -> bool:
-        if getattr(self._ui, "_confirm_override", None) is not None:
-            return bool(self._ui._confirm_override)
+        override = getattr(self._ui, "_confirm_override", None)
+        if override is not None:
+            return bool(override([title])) if callable(override) else bool(override)
         box = A.NSAlert.alloc().init()
         box.setMessageText_(f"删除套餐账号「{title}」？")
         box.setInformativeText_("将移除该账号的套餐监控配置与保存的凭据。")
@@ -342,6 +350,8 @@ class SettingsWindowController(UiController):
         for key, card in getattr(self._ui, "quota_style_cards", {}).items():
             selected = key == selected_key
             card.fill = "info-tint" if selected else "well-inset"
+            card.border_role = "accent" if selected else "hairline"
+            card.border_width = 1.5 if selected else 1.0
             card.setNeedsDisplay_(True)
 
     def select_quota_style_card(self, key):
@@ -462,12 +472,133 @@ class SettingsWindowController(UiController):
         frame = view.convertRect_toView_(view.bounds(), self._ui.settings_body)
         self._ui.settings_body.scrollRectToVisible_(F.NSInsetRect(frame, 0, -T.ROW_GAP))
 
-    def focus_settings_field(self, key, *, shake=False):
+    def clear_field_errors(self, key: str | None = None, *, page: str | None = None) -> None:
+        """Clear inline validation border & caption for one field, one page, or all fields."""
+        states = getattr(self._ui, "_field_error_states", None)
+        if not states:
+            return
+        targets = (
+            [key] if key is not None
+            else [k for k, st in states.items() if page is None or st.get("page") == page]
+        )
+        for target_key in targets:
+            st = states.pop(target_key, None)
+            if not st:
+                continue
+            err_layer = st.get("layer")
+            if err_layer is not None:
+                try:
+                    err_layer.removeFromSuperlayer()
+                except Exception:
+                    pass
+            lbl = st.get("label")
+            if lbl is not None:
+                try:
+                    lbl.removeFromSuperview()
+                except Exception:
+                    pass
+            delta = st.get("delta", 0.0)
+            if delta:
+                for v in st.get("shifted", ()):
+                    try:
+                        f = v.frame()
+                        v.setFrameOrigin_(F.NSMakePoint(f.origin.x, f.origin.y - delta))
+                    except Exception:
+                        pass
+                for v in st.get("expanded", ()):
+                    try:
+                        f = v.frame()
+                        v.setFrameSize_(F.NSMakeSize(f.size.width, max(1.0, f.size.height - delta)))
+                    except Exception:
+                        pass
+
+    def show_field_error(self, key: str, message: str) -> None:
+        """Highlight an invalid field well and render a persistent caption below it."""
+        self.clear_field_errors()
+        if not message or not key:
+            return
+        wells = getattr(self._ui, "field_wells", None) or {}
+        well = wells.get(key)
+        if well is None:
+            return
+        states = getattr(self._ui, "_field_error_states", None)
+        if states is None:
+            states = {}
+            self._ui._field_error_states = states
+        err_layer = None
+        try:
+            host_layer = M.ensure_layer(well)
+            if host_layer is not None:
+                err_layer = Quartz.CALayer.layer()
+                radius = host_layer.cornerRadius() or T.RADIUS_FIELD
+                err_layer.setCornerRadius_(radius)
+                if hasattr(err_layer, "setCornerCurve_"):
+                    err_layer.setCornerCurve_(T.CORNER_CURVE)
+                err_layer.setBorderWidth_(1.5)
+                err_c = T.tone("error")
+                captured: list = []
+                app = well.effectiveAppearance() if hasattr(well, "effectiveAppearance") else None
+                if app is not None and hasattr(app, "performAsCurrentDrawingAppearance_"):
+                    app.performAsCurrentDrawingAppearance_(lambda: captured.append(err_c.CGColor()))
+                err_layer.setBorderColor_(captured[0] if captured else err_c.CGColor())
+                err_layer.setFrame_(well.bounds())
+                err_layer.setAutoresizingMask_(
+                    Quartz.kCALayerWidthSizable | Quartz.kCALayerHeightSizable
+                )
+                host_layer.addSublayer_(err_layer)
+        except Exception:
+            err_layer = None
+        parent = well.superview() if hasattr(well, "superview") else None
+        lbl = None
+        shifted: list = []
+        expanded: list = []
+        delta = 0.0
+        if parent is not None and hasattr(well, "frame") and hasattr(parent, "subviews"):
+            wf = well.frame()
+            well_bottom = float(F.NSMaxY(wf))
+            lbl = _stretch(text_label(
+                parent, message, wf.origin.x, well_bottom + 2.0,
+                max(60.0, wf.size.width), role="caption", color=T.tone("error"),
+            ))
+            lbl.setMaximumNumberOfLines_(2)
+            lbl_h = max(14.0, float(self.settings_message_height(lbl)))
+            lbl.setFrameSize_(F.NSMakeSize(max(60.0, wf.size.width), lbl_h))
+            delta = lbl_h + 2.0
+            for sib in list(parent.subviews()):
+                if sib is lbl or sib is well:
+                    continue
+                sf = sib.frame()
+                if float(sf.origin.y) >= well_bottom - 0.5:
+                    sib.setFrameOrigin_(F.NSMakePoint(sf.origin.x, sf.origin.y + delta))
+                    shifted.append(sib)
+                elif float(sf.origin.y) <= float(wf.origin.y) + 0.5 and float(F.NSMaxY(sf)) >= well_bottom - 0.5:
+                    sib.setFrameSize_(F.NSMakeSize(sf.size.width, sf.size.height + delta))
+                    expanded.append(sib)
+            pf = parent.frame()
+            parent.setFrameSize_(F.NSMakeSize(pf.size.width, pf.size.height + delta))
+            expanded.append(parent)
+            body = getattr(self._ui, "settings_body", None)
+            if body is not None and body is not parent:
+                bf = body.frame()
+                body.setFrameSize_(F.NSMakeSize(bf.size.width, bf.size.height + delta))
+                expanded.append(body)
+        states[key] = {
+            "page": getattr(self._ui, "settings_page", None),
+            "layer": err_layer,
+            "label": lbl,
+            "shifted": shifted,
+            "expanded": expanded,
+            "delta": delta,
+        }
+
+    def focus_settings_field(self, key, *, shake=False, error_message: str | None = None):
         if (self._ui.settings_page == "claude" and not self._ui.claude_advanced_expanded
                 and key in ("auto_model", "subagent_model")):
             self._ui.claude_advanced_expanded = True
             self._ui._layout_claude_advanced()
             self.update_settings_key_order()
+        if error_message:
+            self.show_field_error(key, error_message)
         if key not in self._ui.field_wells or key not in self._ui.fields:
             return
         self.reveal_setting(self._ui.field_wells[key])
@@ -577,15 +708,18 @@ class SettingsWindowController(UiController):
         if self._ui.settings_page != "account" or self._ui._account_query is not None:
             return
         invalidate_plan_test(self._ui)
+        self.clear_field_errors()
         try:
             save_plan_account_settings(self._ui)
         except FieldValidationError as exc:
             self.show_form_message(exc.message)
+            self.show_field_error(exc.field, exc.message)
             getattr(self._ui, "focus_settings_field", self.focus_settings_field)(exc.field, shake=True)
         except QueryError as exc:
             self.show_form_message(exc.message)
 
     def save_monitor_preferences(self):
+        self.clear_field_errors()
         try:
             interval, alerts = validate_preferences(
                 str(self._ui.fields["interval"].stringValue()),
@@ -603,6 +737,7 @@ class SettingsWindowController(UiController):
             save_preferences_appearance(self._ui)
         except FieldValidationError as exc:
             self.show_form_message(exc.message)
+            self.show_field_error(exc.field, exc.message)
             getattr(self._ui, "focus_settings_field", self.focus_settings_field)(exc.field, shake=True)
             return
         except QueryError as exc:

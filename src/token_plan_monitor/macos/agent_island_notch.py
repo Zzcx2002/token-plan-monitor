@@ -10,6 +10,8 @@ from dataclasses import dataclass
 
 import Quartz
 
+from ..core.island_snap import clamp_island_position
+
 ISLAND_WINDOW_LEVEL_OFFSET = 3  # Above NSMainMenuWindowLevel (24) & NSStatusWindowLevel (25)
 ISLAND_COMPACT_HEIGHT = 32.0
 ISLAND_EXPANDED_MIN_WIDTH = 380.0
@@ -18,10 +20,14 @@ ISLAND_EXPANDED_MAX_WIDTH = 460.0
 CANVAS_PAD_X = 36.0
 CANVAS_PAD_BOTTOM = 36.0
 CANVAS_MIN_HEIGHT = 340.0
+FLOATING_CANVAS_PAD_TOP = 24.0
+DOCKED_NO_NOTCH_TOP_GAP = 6.0
 
 NOTCH_WING_GAP = 4.0
 NOTCH_WING_MIN_W = 72.0
 NOTCH_WING_MAX_W = 132.0
+NOTCH_WING_DYNAMIC_MAX_W = 208.0
+NOTCH_WING_SAFE_PAD = 24.0
 
 COMPACT_NO_NOTCH_MIN_W = 184.0
 COMPACT_NO_NOTCH_MAX_W = 344.0
@@ -84,6 +90,8 @@ class IslandShapeSpec:
     r_bot: float
     shadow_opacity: float
     rim_opacity: float
+    top_offset: float = 0.0
+    floating: bool = False
 
 
 @dataclass(frozen=True)
@@ -105,6 +113,42 @@ class NotchLayoutPlan:
     content_top_y: float
     notch_dead_x0: float
     notch_dead_x1: float
+    is_floating: bool = False
+    top_offset: float = 0.0
+
+
+def appkit_rect_to_top_left_work_area(
+    visible_frame: tuple[float, float, float, float],
+    primary_height: float,
+) -> tuple[int, int, int, int]:
+    """Convert an AppKit bottom-left ``(x, y, w, h)`` rect to top-left ``(l, t, r, b)``."""
+    vx, vy, vw, vh = visible_frame
+    ph = float(primary_height)
+    left = round(vx)
+    top = round(ph - (vy + vh))
+    right = round(vx + vw)
+    bottom = round(ph - vy)
+    return (left, top, right, bottom)
+
+
+def top_left_pos_to_appkit_origin(
+    tl_x: float,
+    tl_y: float,
+    height: float,
+    primary_height: float,
+) -> tuple[float, float]:
+    """Convert top-left window corner ``(tl_x, tl_y)`` to AppKit bottom-left origin."""
+    return (float(tl_x), float(primary_height) - float(tl_y) - float(height))
+
+
+def appkit_origin_to_top_left_pos(
+    ax: float,
+    ay: float,
+    height: float,
+    primary_height: float,
+) -> tuple[int, int]:
+    """Convert AppKit bottom-left window origin ``(ax, ay)`` to top-left integer position."""
+    return (round(ax), round(float(primary_height) - (float(ay) + float(height))))
 
 
 def screen_display_key(metrics: NotchScreenMetrics) -> str:
@@ -293,6 +337,61 @@ def build_notch_cgpath(spec: IslandShapeSpec, *, closed: bool = True):
     return path
 
 
+def build_floating_cgpath(spec: IslandShapeSpec, *, closed: bool = True):
+    """Build a free-floating rounded pill/card CGPath without concave bezel ears.
+
+    Coordinate system: flipped (``y=0`` at panel top edge, ``+y`` downward).
+    """
+    _ = closed
+    cx = float(spec.cx)
+    w = max(0.0, float(spec.width))
+    h = max(0.0, float(spec.height))
+    y0 = max(0.0, float(spec.top_offset))
+    y1 = y0 + h
+    if h <= 0.01 or w <= 0.01:
+        r_t = 0.0
+        r_b = 0.0
+    else:
+        r_t = max(0.0, min(float(spec.r_top), h * 0.5, w * 0.5))
+        r_b = max(0.0, min(float(spec.r_bot), h * 0.5, w * 0.5))
+
+    x0 = cx - w * 0.5
+    x1 = cx + w * 0.5
+    k = _KAPPA
+    path = Quartz.CGPathCreateMutable()
+
+    Quartz.CGPathMoveToPoint(path, None, x0, y0 + r_t)
+    Quartz.CGPathAddCurveToPoint(
+        path, None,
+        x0, y0 + r_t * (1.0 - k),
+        x0 + r_t * (1.0 - k), y0,
+        x0 + r_t, y0,
+    )
+    Quartz.CGPathAddLineToPoint(path, None, x1 - r_t, y0)
+    Quartz.CGPathAddCurveToPoint(
+        path, None,
+        x1 - r_t * (1.0 - k), y0,
+        x1, y0 + r_t * (1.0 - k),
+        x1, y0 + r_t,
+    )
+    Quartz.CGPathAddLineToPoint(path, None, x1, y1 - r_b)
+    Quartz.CGPathAddCurveToPoint(
+        path, None,
+        x1, y1 - r_b * (1.0 - k),
+        x1 - r_b * (1.0 - k), y1,
+        x1 - r_b, y1,
+    )
+    Quartz.CGPathAddLineToPoint(path, None, x0 + r_b, y1)
+    Quartz.CGPathAddCurveToPoint(
+        path, None,
+        x0 + r_b * (1.0 - k), y1,
+        x0, y1 - r_b * (1.0 - k),
+        x0, y1 - r_b,
+    )
+    Quartz.CGPathCloseSubpath(path)
+    return path
+
+
 def build_dormant_shape_for_metrics(
     metrics: NotchScreenMetrics,
     canvas_width: float,
@@ -317,6 +416,8 @@ def build_dormant_shape_for_metrics(
         r_bot=0.0,
         shadow_opacity=0.0,
         rim_opacity=0.0,
+        top_offset=0.0,
+        floating=True,
     )
 
 
@@ -330,32 +431,53 @@ def compute_notch_layout(
     expanded_content_h: float,
     canvas_min_w: float = 0.0,
     canvas_min_h: float = CANVAS_MIN_HEIGHT,
+    floating_pos: tuple[int | None, int | None] | None = None,
+    primary_height: float | None = None,
 ) -> NotchLayoutPlan:
     """Compute overscan panel frame, GPU silhouette, wing zones, and hit/wake rects."""
     fx, fy, fw, fh = metrics.frame
     screen_top = fy + fh
+    has_floating_coords = (
+        not metrics.has_notch
+        and floating_pos is not None
+        and floating_pos[0] is not None
+        and floating_pos[1] is not None
+    )
+    is_floating = bool(has_floating_coords and state in ("compact", "expanded"))
 
     if metrics.has_notch:
-        wing_cap = min(
-            NOTCH_WING_MAX_W,
-            max(NOTCH_WING_MIN_W, min(metrics.aux_left_width, metrics.aux_right_width) - 18.0),
+        avail_wing = max(
+            NOTCH_WING_MIN_W,
+            min(metrics.aux_left_width, metrics.aux_right_width) - NOTCH_WING_SAFE_PAD,
         )
+        wing_cap = min(NOTCH_WING_DYNAMIC_MAX_W, avail_wing)
         wing_w = max(NOTCH_WING_MIN_W, min(wing_cap, max(left_wing_need, right_wing_need)))
         compact_w = metrics.notch_width + 2.0 * wing_w
         compact_h = max(metrics.notch_height, ISLAND_COMPACT_HEIGHT)
     else:
-        wing_cap = NOTCH_WING_MAX_W
         compact_w = max(COMPACT_NO_NOTCH_MIN_W, min(COMPACT_NO_NOTCH_MAX_W, compact_single_need))
         compact_h = max(metrics.notch_height, ISLAND_COMPACT_HEIGHT)
 
-    max_exp_w = max(ISLAND_EXPANDED_MIN_WIDTH, min(ISLAND_EXPANDED_MAX_WIDTH, fw - 48.0))
     if metrics.has_notch:
         exp_min = max(ISLAND_EXPANDED_MIN_WIDTH, compact_w + 16.0)
+        max_exp_w = max(ISLAND_EXPANDED_MIN_WIDTH, min(max(ISLAND_EXPANDED_MAX_WIDTH, exp_min), fw - 48.0))
+        top_offset = 0.0
+    elif state in ("hidden", "dormant"):
+        exp_min = max(ISLAND_EXPANDED_MIN_WIDTH, compact_w + 24.0)
+        max_exp_w = max(ISLAND_EXPANDED_MIN_WIDTH, min(ISLAND_EXPANDED_MAX_WIDTH, fw - 48.0))
+        top_offset = FLOATING_CANVAS_PAD_TOP if has_floating_coords else (metrics.menu_bar_height + DOCKED_NO_NOTCH_TOP_GAP)
+    elif is_floating:
+        exp_min = max(ISLAND_EXPANDED_MIN_WIDTH, compact_w + 24.0)
+        max_exp_w = max(ISLAND_EXPANDED_MIN_WIDTH, min(ISLAND_EXPANDED_MAX_WIDTH, fw - 48.0))
+        top_offset = FLOATING_CANVAS_PAD_TOP
     else:
         exp_min = max(ISLAND_EXPANDED_MIN_WIDTH, compact_w + 24.0)
+        max_exp_w = max(ISLAND_EXPANDED_MIN_WIDTH, min(ISLAND_EXPANDED_MAX_WIDTH, fw - 48.0))
+        top_offset = metrics.menu_bar_height + DOCKED_NO_NOTCH_TOP_GAP
+
     expanded_w = min(max_exp_w, max(ISLAND_EXPANDED_MIN_WIDTH, exp_min))
-    content_top_y = (metrics.notch_height + 6.0) if metrics.has_notch else 10.0
-    expanded_h = content_top_y + max(60.0, expanded_content_h)
+    content_top_y = (metrics.notch_height + 6.0) if metrics.has_notch else (top_offset + 10.0)
+    expanded_h = ((metrics.notch_height + 6.0) if metrics.has_notch else 10.0) + max(60.0, expanded_content_h)
 
     if state in ("hidden", "dormant"):
         body_w = metrics.notch_width if metrics.has_notch else 160.0
@@ -364,31 +486,68 @@ def compute_notch_layout(
         r_bot = 10.0 if metrics.has_notch else 0.0
         shadow_op = 0.0
         rim_op = 0.0
+        pill_mode = not metrics.has_notch
     elif state == "compact":
         body_w = compact_w
         body_h = compact_h
-        r_top = 8.0
-        r_bot = 12.0 if metrics.has_notch else 13.0
-        shadow_op = 0.22 if metrics.has_notch else 0.25
-        rim_op = 0.08
+        if metrics.has_notch:
+            r_top = 8.0
+            r_bot = 12.0
+            shadow_op = 0.22
+            rim_op = 0.08
+            pill_mode = False
+        else:
+            r_top = body_h * 0.5
+            r_bot = body_h * 0.5
+            shadow_op = 0.30
+            rim_op = 0.14
+            pill_mode = True
     else:
         body_w = expanded_w
         body_h = expanded_h
-        r_top = 14.0
-        r_bot = 22.0
-        shadow_op = 0.44
-        rim_op = 0.12
+        if metrics.has_notch:
+            r_top = 14.0
+            r_bot = 22.0
+            shadow_op = 0.44
+            rim_op = 0.12
+            pill_mode = False
+        else:
+            r_top = 18.0
+            r_bot = 20.0
+            shadow_op = 0.44
+            rim_op = 0.14
+            pill_mode = True
 
     canvas_w = max(
         float(canvas_min_w),
         ISLAND_EXPANDED_MAX_WIDTH + 2.0 * CANVAS_PAD_X,
         body_w + 2.0 * CANVAS_PAD_X,
     )
-    canvas_h = max(float(canvas_min_h), expanded_h + CANVAS_PAD_BOTTOM, body_h + CANVAS_PAD_BOTTOM)
+    canvas_h = max(
+        float(canvas_min_h),
+        top_offset + expanded_h + CANVAS_PAD_BOTTOM,
+        top_offset + body_h + CANVAS_PAD_BOTTOM,
+    )
 
-    panel_x = round(metrics.notch_center_x - canvas_w * 0.5)
-    panel_y = round(screen_top - canvas_h)
-    cx = float(metrics.notch_center_x - panel_x)
+    if is_floating and floating_pos is not None:
+        ph = float(primary_height) if primary_height is not None else screen_top
+        work_area = appkit_rect_to_top_left_work_area(metrics.visible_frame, ph)
+        clamped_tl_x, clamped_tl_y = clamp_island_position(
+            int(floating_pos[0]),
+            int(floating_pos[1]),
+            round(body_w),
+            round(body_h),
+            work_area,
+        )
+        body_ax, body_ay = top_left_pos_to_appkit_origin(clamped_tl_x, clamped_tl_y, body_h, ph)
+        body_cx_screen = body_ax + body_w * 0.5
+        panel_x = round(body_cx_screen - canvas_w * 0.5)
+        panel_y = round(body_ay + body_h + top_offset - canvas_h)
+        cx = float(body_cx_screen - panel_x)
+    else:
+        panel_x = round(metrics.notch_center_x - canvas_w * 0.5)
+        panel_y = round(screen_top - canvas_h)
+        cx = float(metrics.notch_center_x - panel_x)
 
     shape = IslandShapeSpec(
         cx=cx,
@@ -398,17 +557,28 @@ def compute_notch_layout(
         r_bot=r_bot,
         shadow_opacity=shadow_op,
         rim_opacity=rim_op,
+        top_offset=top_offset,
+        floating=pill_mode,
     )
 
     body_x = cx - body_w * 0.5
     if body_h > 0.0:
-        active_local_rect = (body_x - r_top, 0.0, body_w + 2.0 * r_top, body_h)
-        active_screen_rect = (
-            metrics.notch_center_x - body_w * 0.5 - r_top,
-            screen_top - body_h,
-            body_w + 2.0 * r_top,
-            body_h,
-        )
+        if pill_mode:
+            active_local_rect = (body_x, top_offset, body_w, body_h)
+            active_screen_rect = (
+                panel_x + body_x,
+                panel_y + (canvas_h - top_offset - body_h),
+                body_w,
+                body_h,
+            )
+        else:
+            active_local_rect = (body_x - r_top, 0.0, body_w + 2.0 * r_top, body_h)
+            active_screen_rect = (
+                metrics.notch_center_x - body_w * 0.5 - r_top,
+                screen_top - body_h,
+                body_w + 2.0 * r_top,
+                body_h,
+            )
     else:
         active_local_rect = (cx, 0.0, 0.0, 0.0)
         active_screen_rect = (metrics.notch_center_x, screen_top, 0.0, 0.0)
@@ -433,8 +603,8 @@ def compute_notch_layout(
         )
         dead_x0 = cx
         dead_x1 = cx
-        left_wing_rect = (body_x, 0.0, body_w * 0.5, body_h)
-        right_wing_rect = (cx, 0.0, body_w * 0.5, body_h)
+        left_wing_rect = (body_x, top_offset, body_w * 0.5, body_h)
+        right_wing_rect = (cx, top_offset, body_w * 0.5, body_h)
 
     return NotchLayoutPlan(
         state=state,
@@ -452,6 +622,8 @@ def compute_notch_layout(
         content_top_y=content_top_y,
         notch_dead_x0=dead_x0,
         notch_dead_x1=dead_x1,
+        is_floating=is_floating,
+        top_offset=top_offset,
     )
 
 

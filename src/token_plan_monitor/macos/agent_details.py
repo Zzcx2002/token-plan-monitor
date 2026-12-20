@@ -27,6 +27,7 @@ from .controller_base import UiController
 from .widgets import (
     SECONDARY,
     FlippedView,
+    FocusButton,
     StatusPill,
     button,
     card_surface,
@@ -42,19 +43,48 @@ def _phase_color(phase: str):
 
 
 def _add_meta_label(parent, text: str, x: float, y: float, width: float, fg):
+    safe_w = max(1.0, float(width))
     lbl = text_label(
-        parent, text, x, y, max(1, width),
+        parent, text, x, y, safe_w,
         role="caption", color=fg, numeric=True,
     )
     lbl.setAlignment_(A.NSTextAlignmentRight)
-    lbl.setMaximumNumberOfLines_(1)
-    lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
+    lbl.setUsesSingleLineMode_(False)
+    lbl.setMaximumNumberOfLines_(0)
+    lbl.setLineBreakMode_(A.NSLineBreakByWordWrapping)
+    bounds = lbl.attributedStringValue().boundingRectWithSize_options_(
+        F.NSMakeSize(safe_w, 100000.0),
+        A.NSStringDrawingUsesLineFragmentOrigin | A.NSStringDrawingUsesFontLeading,
+    )
+    h = max(15.0, float(bounds.size.height) + 4.0)
+    lbl.setFrame_(rect(x, y, safe_w, h))
     return lbl
+
+
+class _AgentGroupsToggleTarget(F.NSObject):
+    """Objective-C action target toggling expanded state for >6 agent session groups."""
+
+    def initWithController_(self, ctrl):
+        self = self.init()
+        if self is None:
+            return None
+        self._ctrl = ctrl
+        return self
+
+    def toggleAllGroups_(self, _sender):
+        if self._ctrl is not None:
+            self._ctrl.toggle_all_agent_groups()
 
 
 class AgentDetailsController(UiController):
     @staticmethod
-    def _agent_details_signature(snapshot, collapsed_groups, *, enabled: bool = True):
+    def _agent_details_signature(
+        snapshot,
+        collapsed_groups,
+        *,
+        enabled: bool = True,
+        expanded_all: bool = False,
+    ):
         if snapshot is None:
             return None
         return (
@@ -76,7 +106,30 @@ class AgentDetailsController(UiController):
                 for s in snapshot.sessions
             ),
             tuple(sorted(collapsed_groups)),
+            bool(expanded_all),
         )
+
+    def toggle_all_agent_groups(self) -> None:
+        current = bool(getattr(self._ui, "_agent_groups_expanded_all", False))
+        self._ui._agent_groups_expanded_all = not current
+        scroll = getattr(self._ui, "details_scroll", None)
+        saved_origin = None
+        if scroll is not None and hasattr(scroll, "contentView"):
+            clip = scroll.contentView()
+            if clip is not None:
+                orig = clip.bounds().origin
+                saved_origin = (float(orig.x), float(orig.y))
+        if hasattr(self._ui, "render_details_document"):
+            self._ui.render_details_document(focus="toggle-agent-groups")
+        elif hasattr(self._ui, "render_details"):
+            self._ui.render_details()
+        if saved_origin is not None and scroll is not None and hasattr(scroll, "contentView"):
+            clip = scroll.contentView()
+            doc = scroll.documentView()
+            if clip is not None and doc is not None:
+                max_y = max(0.0, float(doc.frame().size.height) - float(clip.bounds().size.height))
+                clip.scrollToPoint_(F.NSMakePoint(saved_origin[0], min(saved_origin[1], max_y)))
+                scroll.reflectScrolledClipView_(clip)
 
     def stop_details_agent_animations(self):
         for ind in getattr(self._ui, "_details_agent_indicators", ()):
@@ -159,7 +212,9 @@ class AgentDetailsController(UiController):
                 x, y, width, role="detail", color=SECONDARY,
             ) + T.GUTTER
         else:
-            for index, group in enumerate(groups[:6]):
+            expanded_all = bool(getattr(self._ui, "_agent_groups_expanded_all", False))
+            visible_groups = groups if expanded_all else groups[:6]
+            for index, group in enumerate(visible_groups):
                 if index:
                     T.surface(content, x, y, width, T.SEAM_HEIGHT, fill="seam")
                     y += T.SEAM_HEIGHT + 6
@@ -188,10 +243,22 @@ class AgentDetailsController(UiController):
                     y += 2
 
             if len(groups) > 6:
-                y += label(
-                    content, f"另有 {len(groups) - 6} 组会话未展开", x, y, width,
-                    role="caption", color=SECONDARY,
-                ) + 4
+                toggle_target = getattr(self._ui, "_agent_groups_toggle_target", None)
+                if toggle_target is None:
+                    toggle_target = _AgentGroupsToggleTarget.alloc().initWithController_(self)
+                    self._ui._agent_groups_toggle_target = toggle_target
+                toggle_title = "收起" if expanded_all else f"展开全部 (+{len(groups) - 6})"
+                toggle_w = 72.0 if expanded_all else 128.0
+                toggle_btn = FocusButton.alloc().initWithFrame_(rect(x, y + 2, toggle_w, 24))
+                toggle_btn.setTitle_(toggle_title)
+                toggle_btn.setFont_(T.sized_font(11.5, "medium"))
+                toggle_btn.setBezelStyle_(A.NSBezelStyleRecessed)
+                toggle_btn.setTarget_(toggle_target)
+                toggle_btn.setAction_("toggleAllGroups:")
+                toggle_btn.setIdentifier_("toggle-agent-groups")
+                toggle_btn.setAccessibilityLabel_(toggle_title)
+                content.addSubview_(toggle_btn)
+                y += 30
             y += 4
 
         card = card_surface(content, start_y, max(1, content_width - T.PAGE_INSET), y - start_y, x=T.PAGE_INSET)

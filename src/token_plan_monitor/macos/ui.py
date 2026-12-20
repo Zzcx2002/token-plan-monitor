@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import inspect
+import logging
 import queue
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -230,6 +231,19 @@ class MonitorUI:
         self.claude_paths_override = None
         self._claude_drafts = self.runtime.claude_state.drafts
         self._claude_key_drafts = self.runtime.claude_state.key_drafts
+        self.codex_path_override = None
+        self.codex_inference_key = None
+        self._applying_codex = False
+        self._codex_options = ()
+        self._codex_model_popups = {}
+        codex_state = getattr(self.runtime, "codex_state", None)
+        self._codex_drafts = codex_state.drafts if codex_state is not None else {}
+        self._codex_key_drafts = codex_state.key_drafts if codex_state is not None else {}
+        self._pending_codex_writes = codex_state.pending_writes if codex_state is not None else {}
+        self._codex_catalog_events = codex_state.catalog_events if codex_state is not None else queue.Queue()
+        self._codex_catalog_inflight = codex_state.catalog_inflight if codex_state is not None else None
+        self._codex_catalog_status = codex_state.catalog_status if codex_state is not None else {}
+        self._fetch_codex_model_ids = codex_state.fetch_model_ids_fn if codex_state is not None else None
 
     def __getattr__(self, name):
         try:
@@ -476,18 +490,33 @@ class MonitorUI:
                 return latest
 
     def drain_events(self):
-        latest_multi = self._drain_latest(self.multi_events)
-        latest = self._drain_latest(self.events)
-        if latest_multi is not None:
-            self.render(latest_multi)
-        elif latest is not None:
-            self.render(latest)
-        latest_agent = self._drain_latest(self.agent_events)
-        if latest_agent is not None:
-            self.render_agents(latest_agent)
-        latest_metered = self._drain_latest(self.metered_events)
-        if latest_metered is not None:
-            self.render_metered(latest_metered)
+        try:
+            latest_multi = self._drain_latest(self.multi_events)
+            latest = self._drain_latest(self.events)
+            if latest_multi is not None:
+                self.render(latest_multi)
+            elif latest is not None:
+                self.render(latest)
+        except Exception:
+            logging.getLogger(__name__).exception("drain_events plan render failed")
+        try:
+            latest_agent = self._drain_latest(self.agent_events)
+            if latest_agent is not None:
+                self.render_agents(latest_agent)
+        except Exception:
+            logging.getLogger(__name__).exception("drain_events agent render failed")
+        try:
+            latest_metered = self._drain_latest(self.metered_events)
+            if latest_metered is not None:
+                self.render_metered(latest_metered)
+        except Exception:
+            logging.getLogger(__name__).exception("drain_events metered render failed")
+
+    def show_field_error(self, key: str, message: str) -> None:
+        self.settings_ctrl.show_field_error(key, message)
+
+    def clear_field_errors(self, key: str | None = None, *, page: str | None = None) -> None:
+        self.settings_ctrl.clear_field_errors(key, page=page)
 
     def refresh_active_mode(self):
         self.runtime.request_refresh()

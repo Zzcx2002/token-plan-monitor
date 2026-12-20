@@ -172,7 +172,7 @@ def test_macos_history_export_account_filter_and_alerts():
     export_history(ctrl, "csv")
 
     assert exported == [([ev2], "/tmp/metered-history.csv")]
-    assert alerts == [(("已导出到 /tmp/metered-history.csv",), {"title": "导出成功"})]
+    assert alerts == [(("已导出 1 条记录至：\n/tmp/metered-history.csv",), {"title": "导出成功"})]
 
     alerts.clear()
     ns["export_metered_csv"] = MagicMock(side_effect=OSError("disk full"))

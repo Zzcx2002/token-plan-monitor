@@ -146,6 +146,13 @@ class BrandIconView(A.NSImageView):
         if self._fallback_symbol:
             sym = A.NSImage.imageWithSystemSymbolName_accessibilityDescription_(self._fallback_symbol, None)
             if sym is not None:
+                if hasattr(A, "NSImageSymbolConfiguration") and hasattr(sym, "imageWithSymbolConfiguration_"):
+                    cfg = A.NSImageSymbolConfiguration.configurationWithPointSize_weight_(
+                        max(10.0, self._icon_size * 0.82), A.NSFontWeightMedium
+                    )
+                    configured = sym.imageWithSymbolConfiguration_(cfg)
+                    if configured is not None:
+                        sym = configured
                 self.setImage_(sym)
                 if hasattr(self, "setContentTintColor_"):
                     self.setContentTintColor_(self._fallback_tint)
@@ -217,11 +224,27 @@ def set_segment_brand_icon(
     if segments is None or not hasattr(segments, "setImage_forSegment_"):
         return
     img = ns_adaptive_brand_image(icon_id, size, dark=dark) if icon_id else None
-    if img is None:
-        return
     segments.setImage_forSegment_(img, index)
-    if hasattr(segments, "setImageScaling_forSegment_"):
+    if img is not None and hasattr(segments, "setImageScaling_forSegment_"):
         segments.setImageScaling_forSegment_(A.NSImageScaleProportionallyDown, index)
+
+
+def _fallback_symbol_image(symbol_name: str, size: float = 14.0):
+    if not symbol_name or not hasattr(A.NSImage, "imageWithSystemSymbolName_accessibilityDescription_"):
+        return None
+    sym = A.NSImage.imageWithSystemSymbolName_accessibilityDescription_(symbol_name, None)
+    if sym is None:
+        return None
+    if hasattr(A, "NSImageSymbolConfiguration") and hasattr(sym, "imageWithSymbolConfiguration_"):
+        cfg = A.NSImageSymbolConfiguration.configurationWithPointSize_weight_(
+            max(10.0, float(size) * 0.82), A.NSFontWeightMedium
+        )
+        configured = sym.imageWithSymbolConfiguration_(cfg)
+        if configured is not None:
+            sym = configured
+    if hasattr(sym, "setTemplate_"):
+        sym.setTemplate_(True)
+    return sym
 
 
 def set_menu_item_brand_icon(
@@ -230,11 +253,14 @@ def set_menu_item_brand_icon(
     size: float = 14.0,
     *,
     dark: bool = False,
+    fallback_symbol: str | None = None,
 ) -> None:
-    """Assign an adaptive brand icon to an ``NSMenuItem`` when supported."""
+    """Assign an adaptive brand icon (or SF Symbol fallback) to an ``NSMenuItem``."""
     if item is None or not hasattr(item, "setImage_"):
         return
     img = ns_adaptive_brand_image(icon_id, size, dark=dark) if icon_id else None
+    if img is None and fallback_symbol:
+        img = _fallback_symbol_image(fallback_symbol, size=size)
     item.setImage_(img)
 
 
@@ -244,8 +270,9 @@ def set_popup_brand_icons(
     size: float = 14.0,
     *,
     dark: bool = False,
+    fallback_symbols=None,
 ) -> None:
-    """Assign brand icons to items of an ``NSPopUpButton`` by index."""
+    """Assign brand icons (and optional per-item fallback SF Symbols) to an ``NSPopUpButton``."""
     if popup is None or icon_ids is None:
         return
     menu = popup.menu() if hasattr(popup, "menu") else None
@@ -268,13 +295,18 @@ def set_popup_brand_icons(
             item = get_item(idx)
         except Exception:
             break
-        set_menu_item_brand_icon(item, icon_id, size=size, dark=dark)
+        fb = None
+        if isinstance(fallback_symbols, str):
+            fb = fallback_symbols if not icon_id else None
+        elif fallback_symbols is not None and idx < len(fallback_symbols):
+            fb = fallback_symbols[idx]
+        set_menu_item_brand_icon(item, icon_id, size=size, dark=dark, fallback_symbol=fb)
 
 
 def token_stats_model_brand_icons(options) -> list[str | None]:
     """Resolve model brand icon IDs for ``(key, label)`` token-stats popup options."""
     return [
-        None if key == "__all__" else (model_brand_icon(label) or model_brand_icon(key))
+        None if key == "__all__" else (model_brand_icon(key) or model_brand_icon(label))
         for key, label in options
     ]
 

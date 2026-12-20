@@ -59,6 +59,7 @@ class QuotaBar(A.NSView):
         self.setAccessibilityElement_(True)
         self.setAccessibilityRole_(A.NSAccessibilityProgressIndicatorRole)
         self._sync_geometry()
+        T.apply_layer_scale(root, T.backing_scale(self))
         return self
 
     def isFlipped(self):
@@ -234,4 +235,14 @@ class QuotaBar(A.NSView):
 
     def viewDidChangeEffectiveAppearance(self):
         super().viewDidChangeEffectiveAppearance()
+        self.setNeedsDisplay_(True)
+
+    def viewDidMoveToWindow(self):
+        super().viewDidMoveToWindow()
+        T.apply_layer_scale(self.layer(), T.backing_scale(self))
+
+    def viewDidChangeBackingProperties(self):
+        super().viewDidChangeBackingProperties()
+        T.apply_layer_scale(self.layer(), T.backing_scale(self))
+        self._sync_geometry()
         self.setNeedsDisplay_(True)

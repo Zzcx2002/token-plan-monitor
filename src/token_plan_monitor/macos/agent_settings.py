@@ -4,6 +4,8 @@ from __future__ import annotations
 import AppKit as A
 import Foundation as F
 
+from objc import python_method, super
+
 from ..agent.activity import (
     AGENT_CATALOG,
     AgentPreferences,
@@ -44,6 +46,20 @@ from .widgets import (
     stretch_label,
     text_label,
 )
+
+
+class _CopySnippetButton(CopyPillButton):
+    """CopyPillButton variant that triggers a confirmation callback on copy."""
+
+    @python_method
+    def set_on_copied(self, callback) -> None:
+        self._on_copied = callback
+
+    def copyPressed_(self, sender):
+        super().copyPressed_(sender)
+        cb = getattr(self, "_on_copied", None)
+        if callable(cb):
+            cb()
 
 
 class AgentSettingsController(UiController):
@@ -129,15 +145,19 @@ class AgentSettingsController(UiController):
         settings_path, _ = self._ui.resolve_claude_paths()
         installed = inspect_claude_hooks(settings_path)
         has_sub = claude_hooks_support_subagents(settings_path) if installed else False
+        outdated = installed and not has_sub
         if installed and has_sub:
-            status_text = "Claude Code Hook：已接入（含主会话与子代理实时追踪）"
+            status_text = f"Claude Code Hook：已接入（含主会话与子代理实时追踪 · {settings_path}）"
             status_color = T.tone("ok")
-        elif installed:
-            status_text = "Claude Code Hook：已接入（建议重新写入以启用 Subagent 精确追踪）"
+            install_title = "重装 Hook"
+        elif outdated:
+            status_text = f"Claude Code Hook：已接入（建议升级以启用 Subagent 精确追踪 · {settings_path}）"
             status_color = T.tone("warning")
+            install_title = "升级 Hook"
         else:
-            status_text = "Claude Code Hook：未接入（当前通过本机进程活跃度兜底检测）"
+            status_text = f"Claude Code Hook：未接入（当前通过本机进程活跃度兜底检测 · {settings_path}）"
             status_color = SECONDARY
+            install_title = "安装 Claude Code Hook"
         c_icon = add_brand_icon(body, agent_brand_icon("claude_code"), T.PAGE_INSET, y + 1, 16)
         c_x = T.PAGE_INSET + 22 if c_icon is not None else T.PAGE_INSET
         c_w = field_width - 22 if c_icon is not None else field_width
@@ -148,49 +168,56 @@ class AgentSettingsController(UiController):
         y += self._ui.agent_hook_status_label.frame().size.height + T.ROW_GAP
 
         self._ui.agent_install_hook_btn = button(
-            body, "重新写入 Hook…" if installed else "配置 Claude Code Hook…",
+            body, install_title,
             T.PAGE_INSET, y, 168, self._ui.actions, "install-claude-hook",
+            accent=outdated,
+            bezel="rounded" if outdated else "recessed",
         )
         self._ui.agent_remove_hook_btn = button(
             body, "移除 Hook", T.PAGE_INSET + 178, y, 92,
-            self._ui.actions, "remove-claude-hook",
+            self._ui.actions, "remove-claude-hook", bezel="recessed",
         )
         self._ui.agent_remove_hook_btn.setEnabled_(installed)
         y += T.BUTTON_HEIGHT + T.ROW_GAP
         agent_mon = getattr(self._ui, "agent_monitor", None)
-        hook_snippet = codex_hook_snippet() + "\n\n" + generic_hook_guide(getattr(agent_mon, "state_dir", None))
-        copy_btn = CopyPillButton.alloc().initWithFrame_(rect(T.PAGE_INSET, y, 216, 26))
-        copy_btn.setBezelStyle_(A.NSBezelStyleRounded)
+        state_dir = getattr(agent_mon, "state_dir", None)
+        hook_snippet = codex_hook_snippet() + "\n\n# 通用 CLI 接入指南:\n" + generic_hook_guide(state_dir)
+        copy_btn = _CopySnippetButton.alloc().initWithFrame_(rect(T.PAGE_INSET, y, 216, 26))
+        copy_btn.setBezelStyle_(A.NSBezelStyleRecessed)
         copy_btn.setFont_(T.sized_font(12, "medium"))
         copy_btn.configure("复制 Codex / 通用接入命令", hook_snippet)
+        copy_btn.set_on_copied(
+            lambda: self._ui.show_form_message("已复制 Codex / 通用 Hook 接入命令", "ok")
+        )
         copy_btn.setAccessibilityLabel_("复制 Codex 或通用 Hook 接入命令")
         body.addSubview_(copy_btn)
         self._ui.agent_copy_hook_btn = copy_btn
         y += T.BUTTON_HEIGHT + T.ROW_GAP
         y += stretch_label(
             body,
-            generic_hook_guide(getattr(agent_mon, "state_dir", None)),
+            generic_hook_guide(state_dir),
             y, field_width, role="caption", color=SECONDARY,
         )
         y += T.ROW_GAP
-        agy_installed = inspect_antigravity_hooks(antigravity_hooks_path())
+        agy_path = antigravity_hooks_path()
+        agy_installed = inspect_antigravity_hooks(agy_path)
         a_icon = add_brand_icon(body, agent_brand_icon("antigravity"), T.PAGE_INSET, y + 1, 16)
         a_x = T.PAGE_INSET + 22 if a_icon is not None else T.PAGE_INSET
         a_w = field_width - 22 if a_icon is not None else field_width
         self._ui.agy_hook_status_label = _stretch(text_label(
             body,
-            "Antigravity Hook：已接入（~/.gemini/config/hooks.json）" if agy_installed else "Antigravity Hook：未接入",
+            f"Antigravity Hook：已接入（{agy_path}）" if agy_installed else f"Antigravity Hook：未接入（{agy_path}）",
             a_x, y, a_w, role="detail",
             color=T.tone("ok") if agy_installed else SECONDARY,
         ))
         y += self._ui.agy_hook_status_label.frame().size.height + T.ROW_GAP
         self._ui.agy_install_hook_btn = button(
-            body, "重新写入 Antigravity Hook…" if agy_installed else "配置 Antigravity Hook…",
-            T.PAGE_INSET, y, 188, self._ui.actions, "install-antigravity-hook",
+            body, "重装 Antigravity Hook" if agy_installed else "安装 Antigravity Hook",
+            T.PAGE_INSET, y, 188, self._ui.actions, "install-antigravity-hook", bezel="recessed",
         )
         self._ui.agy_remove_hook_btn = button(
             body, "移除 Antigravity Hook", T.PAGE_INSET + 196, y, 148,
-            self._ui.actions, "remove-antigravity-hook",
+            self._ui.actions, "remove-antigravity-hook", bezel="recessed",
         )
         self._ui.agy_remove_hook_btn.setEnabled_(agy_installed)
         y += T.BUTTON_HEIGHT + T.ROW_GAP
@@ -210,6 +237,8 @@ class AgentSettingsController(UiController):
         ]
 
     def save_agent_preferences(self):
+        if hasattr(self._ui, "clear_field_errors"):
+            self._ui.clear_field_errors()
         raw_cooldown = (
             str(self._ui.fields["agent_cooldown"].stringValue()).strip()
             if "agent_cooldown" in self._ui.fields
@@ -220,11 +249,17 @@ class AgentSettingsController(UiController):
             try:
                 parsed = int(raw_cooldown)
             except ValueError:
-                self._ui.show_form_message("通知冷却时间必须是 5–600 之间的整数秒")
+                msg = "通知冷却时间必须是 5–600 之间的整数秒"
+                self._ui.show_form_message(msg)
+                if hasattr(self._ui, "show_field_error"):
+                    self._ui.show_field_error("agent_cooldown", msg)
                 self._ui.focus_settings_field("agent_cooldown", shake=True)
                 return
             if not 5 <= parsed <= 600:
-                self._ui.show_form_message("通知冷却时间必须在 5–600 秒之间")
+                msg = "通知冷却时间必须在 5–600 秒之间"
+                self._ui.show_form_message(msg)
+                if hasattr(self._ui, "show_field_error"):
+                    self._ui.show_field_error("agent_cooldown", msg)
                 self._ui.focus_settings_field("agent_cooldown", shake=True)
                 return
             cooldown = parsed
@@ -281,6 +316,8 @@ class AgentSettingsController(UiController):
             self._ui.render_agents(self._ui.agent_snapshot)
         except ValueError as exc:
             self._ui.show_form_message(str(exc))
+            if hasattr(self._ui, "show_field_error"):
+                self._ui.show_field_error("agent_custom", str(exc))
             self._ui.focus_settings_field("agent_custom", shake=True)
             return
         except QueryError as exc:
@@ -387,30 +424,41 @@ class AgentSettingsController(UiController):
         settings_path, _ = self._ui.resolve_claude_paths()
         installed = inspect_claude_hooks(settings_path)
         has_sub = claude_hooks_support_subagents(settings_path) if installed else False
+        outdated = installed and not has_sub
         if installed and has_sub:
             self._ui.agent_hook_status_label.setStringValue_(
-                "Claude Code Hook：已接入（含主会话与子代理实时追踪）"
+                f"Claude Code Hook：已接入（含主会话与子代理实时追踪 · {settings_path}）"
             )
             self._ui.agent_hook_status_label.setTextColor_(T.tone("ok"))
-        elif installed:
+            install_title = "重装 Hook"
+        elif outdated:
             self._ui.agent_hook_status_label.setStringValue_(
-                "Claude Code Hook：已接入（建议重新写入以启用 Subagent 精确追踪）"
+                f"Claude Code Hook：已接入（建议升级以启用 Subagent 精确追踪 · {settings_path}）"
             )
             self._ui.agent_hook_status_label.setTextColor_(T.tone("warning"))
+            install_title = "升级 Hook"
         else:
             self._ui.agent_hook_status_label.setStringValue_(
-                "Claude Code Hook：未接入（当前通过本机进程活跃度兜底检测）"
+                f"Claude Code Hook：未接入（当前通过本机进程活跃度兜底检测 · {settings_path}）"
             )
             self._ui.agent_hook_status_label.setTextColor_(SECONDARY)
-        self._ui.agent_install_hook_btn.setTitle_("重新写入 Hook…" if installed else "配置 Claude Code Hook…")
+            install_title = "安装 Claude Code Hook"
+        self._ui.agent_install_hook_btn.setTitle_(install_title)
+        if hasattr(self._ui.agent_install_hook_btn, "setBezelStyle_"):
+            self._ui.agent_install_hook_btn.setBezelStyle_(
+                A.NSBezelStyleRounded if outdated else A.NSBezelStyleRecessed
+            )
+        if hasattr(self._ui.agent_install_hook_btn, "setContentTintColor_"):
+            self._ui.agent_install_hook_btn.setContentTintColor_(T.ACCENT if outdated else None)
         self._ui.agent_remove_hook_btn.setEnabled_(installed)
         if hasattr(self._ui, "agy_hook_status_label"):
-            agy_installed = inspect_antigravity_hooks(antigravity_hooks_path())
+            agy_path = antigravity_hooks_path()
+            agy_installed = inspect_antigravity_hooks(agy_path)
             self._ui.agy_hook_status_label.setStringValue_(
-                "Antigravity Hook：已接入（~/.gemini/config/hooks.json）" if agy_installed else "Antigravity Hook：未接入"
+                f"Antigravity Hook：已接入（{agy_path}）" if agy_installed else f"Antigravity Hook：未接入（{agy_path}）"
             )
             self._ui.agy_hook_status_label.setTextColor_(T.tone("ok") if agy_installed else SECONDARY)
             self._ui.agy_install_hook_btn.setTitle_(
-                "重新写入 Antigravity Hook…" if agy_installed else "配置 Antigravity Hook…"
+                "重装 Antigravity Hook" if agy_installed else "安装 Antigravity Hook"
             )
             self._ui.agy_remove_hook_btn.setEnabled_(agy_installed)

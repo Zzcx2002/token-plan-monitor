@@ -148,6 +148,7 @@ class ChartView(A.NSView):
         try:
             self._build_layers()
             self._build_labels()
+            T.apply_layer_scale(self.layer(), T.backing_scale(self))
         finally:
             Quartz.CATransaction.commit()
         if animate and not M.prefers_reduced_motion():
@@ -286,30 +287,56 @@ class ChartView(A.NSView):
             left = max(Y_AXIS_WIDTH, Y_AXIS_WIDTH + x - width - 3)
             _axis_label(self, HISTORY_RESET_LABEL, left, plot_height - caption_height - 2,
                         width, align="right", name=f"reset-caption-{index}")
+        # The single direct value label: the latest sample, beside its dot.
+        # Compute endpoint geometry first so threshold-label avoids overlap.
+        endpoint_geom = None
+        if geometry.latest is not None:
+            remaining = remaining_percent(geometry.latest.used_percent)
+            ep_text = f"{remaining:.1f}%"
+            ep_font = T.label_font(role="caption", bold=True, numeric=True)
+            ep_width = _text_width(ep_text, ep_font) + 4
+            cx = Y_AXIS_WIDTH + x_scale(
+                geometry.latest.queried_at, geometry.range_start, geometry.range_end, plot_width)
+            cy = y_scale(remaining, plot_height)
+            ep_left = cx + 8 if cx + 8 + ep_width <= view_width else max(Y_AXIS_WIDTH, cx - ep_width - 8)
+            # Above the dot, never centered on the line it names; a dot at the
+            # very top flips the label below instead of clipping it.
+            ep_top = cy - caption_height - 4
+            if ep_top < 0:
+                ep_top = min(cy + 8, plot_height - caption_height)
+            ep_right_edge = max(cx + 6.0, ep_left + ep_width)
+            endpoint_geom = (cx, cy, ep_left, ep_top, ep_width, ep_text, ep_font, ep_right_edge)
+
         # Threshold label: text wears a text token, never the series color.
         text = history_threshold_label(geometry.threshold_percent)
         font = T.label_font(role="caption", numeric=True)
         width = _text_width(text, font) + 4
         left = max(Y_AXIS_WIDTH, view_width - width - 2)
-        top = max(0.0, geometry.threshold_y - caption_height - 1)
+        above_y = max(0.0, geometry.threshold_y - caption_height - 1)
+        below_y = min(max(0.0, plot_height - caption_height), geometry.threshold_y + 3.0)
+        top = above_y
+        if endpoint_geom is not None:
+            _cx, cy, _ep_left, ep_top, _ep_width, _ep_text, _ep_font, ep_right_edge = endpoint_geom
+            near_right = ep_right_edge >= view_width - width - 6.0
+            if near_right:
+                min_gap = caption_height + 1.0
+                above_center = above_y + caption_height * 0.5
+                if abs(above_center - ep_top) < min_gap or abs(above_center - cy) < min_gap:
+                    cand_below = min(max(0.0, plot_height - caption_height), max(below_y, cy + 8.0))
+                    cand_high = max(0.0, min(ep_top, cy) - caption_height - 4.0)
+                    candidates = (above_y, below_y, cand_below, cand_high)
+                    top = max(
+                        candidates,
+                        key=lambda y_pos: min(
+                            abs((y_pos + caption_height * 0.5) - ep_top),
+                            abs((y_pos + caption_height * 0.5) - cy),
+                        ),
+                    )
         _axis_label(self, text, left, top, width, align="right", name="threshold-label")
-        # The single direct value label: the latest sample, beside its dot.
-        if geometry.latest is not None:
-            remaining = remaining_percent(geometry.latest.used_percent)
-            text = f"{remaining:.1f}%"
-            font = T.label_font(role="caption", bold=True, numeric=True)
-            width = _text_width(text, font) + 4
-            x = Y_AXIS_WIDTH + x_scale(
-                geometry.latest.queried_at, geometry.range_start, geometry.range_end, plot_width)
-            y = y_scale(remaining, plot_height)
-            left = x + 8 if x + 8 + width <= view_width else max(Y_AXIS_WIDTH, x - width - 8)
-            # Above the dot, never centered on the line it names; a dot at the
-            # very top flips the label below instead of clipping it.
-            top = y - caption_height - 4
-            if top < 0:
-                top = min(y + 8, plot_height - caption_height)
-            view = _axis_label(self, text, left, top, width, color=T.TEXT, name="endpoint-label")
-            view.setFont_(font)
+        if endpoint_geom is not None:
+            _cx, _cy, ep_left, ep_top, ep_width, ep_text, ep_font, _ep_right_edge = endpoint_geom
+            view = _axis_label(self, ep_text, ep_left, ep_top, ep_width, color=T.TEXT, name="endpoint-label")
+            view.setFont_(ep_font)
 
     # --- appearance ----------------------------------------------------------
 
@@ -332,6 +359,15 @@ class ChartView(A.NSView):
     def viewDidChangeEffectiveAppearance(self):
         self.setNeedsDisplay_(True)
         super(ChartView, self).viewDidChangeEffectiveAppearance()
+
+    def viewDidMoveToWindow(self):
+        super(ChartView, self).viewDidMoveToWindow()
+        T.apply_layer_scale(self.layer(), T.backing_scale(self))
+
+    def viewDidChangeBackingProperties(self):
+        super(ChartView, self).viewDidChangeBackingProperties()
+        T.apply_layer_scale(self.layer(), T.backing_scale(self))
+        self.setNeedsDisplay_(True)
 
     # --- hover ---------------------------------------------------------------
 
@@ -466,7 +502,7 @@ _NUMERIC_SORT_RE = re.compile(
     r"^\s*([+-]?(?:\d+(?:,\d{3})*(?:\.\d+)?|\.\d+))\s*([kmbKMB%])?\s*$"
 )
 _UNIT_MULTIPLIERS = {"k": 1_000.0, "m": 1_000_000.0, "b": 1_000_000_000.0}
-_CURRENCY_PREFIX_RE = re.compile(r"^\s*(?:CNY|USD|EUR|GBP|[¥$€£])\s*", re.IGNORECASE)
+_CURRENCY_PREFIX_RE = re.compile(r"^\s*(?:[≈~]\s*)?(?:(?:CNY|USD|EUR|GBP|[¥$€£])\s*)?", re.IGNORECASE)
 
 
 def parse_sort_key(text: str) -> tuple[int, float, str]:
@@ -531,8 +567,9 @@ class HistoryTableDataSource(F.NSObject):
         if key == "time":
             self._rows.sort(key=lambda e: e.queried_at, reverse=not ascending)
         else:
-            self._rows.sort(
-                key=lambda e: parse_sort_key(self._cell_value(e, key)),
-                reverse=not ascending,
-            )
+            keyed = [(parse_sort_key(self._cell_value(e, key)), e) for e in self._rows]
+            present = [pair for pair in keyed if pair[0][0] != 2]
+            missing = [pair[1] for pair in keyed if pair[0][0] == 2]
+            present.sort(key=lambda pair: pair[0], reverse=not ascending)
+            self._rows = [pair[1] for pair in present] + missing
         table.reloadData()

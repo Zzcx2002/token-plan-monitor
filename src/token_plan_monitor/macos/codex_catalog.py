@@ -10,10 +10,12 @@ from ..core.model_catalog import (
     merge_model_options,
     volcengine_plan_catalog_action,
 )
+from ..core.model_display import format_model_option_label
 from ..core.models import QueryError
 from ..providers import get_provider
 from . import theme as T
 from .claude_catalog import _is_event_tracking_mode
+from .controller_base import resolve_running_proxy_token
 from .widgets import SECONDARY, set_popup_titles
 
 _CODEX_PLAN_PRESETS = {
@@ -38,9 +40,8 @@ class CodexCatalogMixin:
         port = getattr(state, "proxy_port", None)
         if running is not True or isinstance(port, bool) or not isinstance(port, int) or port <= 0:
             return None, ""
-        mon = getattr(self._ui, "metered_monitor", None)
-        token = mon.get_proxy_token() if mon is not None and callable(getattr(mon, "get_proxy_token", None)) else ""
-        return port, str(token or "").strip()
+        token = resolve_running_proxy_token(self._ui)
+        return port, token.strip()
 
     def _sync_codex_refresh_button(self, provider: str | None = None) -> None:
         btn = getattr(self._ui, "codex_refresh_btn", None)
@@ -194,6 +195,7 @@ class CodexCatalogMixin:
         cur_id = old_opts[cur_idx].id if 0 <= cur_idx < len(old_opts) else ""
         self._ui._codex_options = opts
         names = [o.id for o in opts]
+        labels = [format_model_option_label(o.id, o.label) for o in opts]
         custom_field = self._ui.fields.get("codex_model")
         custom_val = str(custom_field.stringValue()).strip() if custom_field is not None else ""
         if cur_id and cur_id in names:
@@ -202,7 +204,7 @@ class CodexCatalogMixin:
             if cur_id and not custom_val and custom_field is not None:
                 custom_field.setStringValue_(cur_id)
             sel = 0
-        set_popup_titles(popup, names, sel, icon_ids=[model_brand_icon(n) for n in names])
+        set_popup_titles(popup, labels, sel, icon_ids=[model_brand_icon(n) for n in names])
 
     def drain_codex_model_catalog(self) -> None:
         ctrl = self._codex_ctrl()

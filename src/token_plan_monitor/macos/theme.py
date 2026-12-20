@@ -199,6 +199,7 @@ TONE_DOT_VALUES = {
     "info": ((0.0, 0.48, 1.0), (0.25, 0.61, 1.0)),
     "subagent": ((0.48, 0.24, 0.80), (0.78, 0.64, 1.00)),
     "neutral": ((0.0, 0.48, 1.0), (0.25, 0.61, 1.0)),
+    "muted": ((0.45, 0.47, 0.50), (0.62, 0.64, 0.68)),
 }
 SUBAGENT_RAIL = dynamic(
     "subagent-rail",
@@ -300,6 +301,18 @@ HUD_SLOT = dynamic(
 HUD_SLOT_ACTIVE = dynamic(
     "hud-slot-active",
     A.NSColor.colorWithSRGBRed_green_blue_alpha_(1.0, 1.0, 1.0, 0.84),
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(1.0, 1.0, 1.0, 0.12),
+)
+# Opaque-card nested tiles (Details / Overview bento rings sit on solid white
+# CARD in Light mode, where white-alpha HUD_SLOT is invisible).
+CARD_SLOT = dynamic(
+    "card-slot",
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.0, 0.0, 0.0, 0.032),
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(1.0, 1.0, 1.0, 0.065),
+)
+CARD_SLOT_ACTIVE = dynamic(
+    "card-slot-active",
+    A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.0, 0.42, 0.88, 0.075),
     A.NSColor.colorWithSRGBRed_green_blue_alpha_(1.0, 1.0, 1.0, 0.12),
 )
 HOVER_PILL = dynamic(
@@ -448,6 +461,11 @@ ROLES = {
     "metric": (20, "semibold"),
     # remaining-percentage figures on the desktop card
     "metric_large": (22, "semibold"),
+    # KPI hero numbers in Token Stats and summary cards
+    "kpi_hero": (20, "semibold"),
+    # monospace roles for keys, URLs, prefixes, and env identifiers
+    "mono": (12, "regular"),
+    "mono_caption": (11, "regular"),
 }
 
 
@@ -508,6 +526,63 @@ def metric_sized(size, weight="semibold"):
         A.NSFont.monospacedDigitSystemFontOfSize_weight_(size, _WEIGHTS[weight]), size)
 
 
+def mono_font(size=12.0, bold=False):
+    """Monospace system face (SF Mono) for URLs, keys, model IDs, and prefixes."""
+    weight = _WEIGHTS["semibold" if bold else "regular"]
+    if hasattr(A.NSFont, "monospacedSystemFontOfSize_weight_"):
+        return A.NSFont.monospacedSystemFontOfSize_weight_(float(size), weight)
+    return A.NSFont.userFixedPitchFontOfSize_(float(size))
+
+
+def backing_scale(view) -> float:
+    """Resolve backing scale factor for a view (2.0 default for Retina when detached)."""
+    if view is not None:
+        win = view.window() if hasattr(view, "window") else None
+        if win is not None and hasattr(win, "backingScaleFactor"):
+            try:
+                scale = float(win.backingScaleFactor())
+                if scale > 0:
+                    return max(1.0, scale)
+            except Exception:
+                pass
+    screen = A.NSScreen.mainScreen() if hasattr(A, "NSScreen") and hasattr(A.NSScreen, "mainScreen") else None
+    if screen is not None and hasattr(screen, "backingScaleFactor"):
+        try:
+            scale = float(screen.backingScaleFactor())
+            if scale > 0:
+                return max(1.0, scale)
+        except Exception:
+            pass
+    return 2.0
+
+
+def apply_layer_scale(layer, scale: float) -> None:
+    """Recursively apply ``contentsScale`` to a CALayer tree and its masks."""
+    if layer is None:
+        return
+    resolved = max(1.0, float(scale))
+    stack = [layer]
+    seen: set[int] = set()
+    while stack:
+        current = stack.pop()
+        if current is None:
+            continue
+        ident = id(current)
+        if ident in seen:
+            continue
+        seen.add(ident)
+        if hasattr(current, "setContentsScale_"):
+            current.setContentsScale_(resolved)
+        if hasattr(current, "mask"):
+            mask = current.mask()
+            if mask is not None:
+                stack.append(mask)
+        if hasattr(current, "sublayers"):
+            subs = current.sublayers() or ()
+            for sub in subs:
+                stack.append(sub)
+
+
 def role_size(role):
     return ROLES[role][0]
 
@@ -523,6 +598,12 @@ def _surface_fill_color(role):
         return HUD_SLOT
     if role == "slot-active":
         return HUD_SLOT_ACTIVE
+    if role == "card-slot":
+        return CARD_SLOT
+    if role == "card-slot-active":
+        return CARD_SLOT_ACTIVE
+    if role == "card-hover":
+        return HOVER_PILL
     if role == "well-inset":
         return WELL_INSET
     if role == "island":

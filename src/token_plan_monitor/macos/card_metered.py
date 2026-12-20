@@ -216,9 +216,13 @@ class StackedMeteredRowView(T.SurfaceView):
         dot_role = f"{row.dot_tone}-dot" if row.dot_tone in ("ok", "warning", "error", "info") else "neutral-dot"
         self._dot.fill = dot_role
         self._dot.setNeedsDisplay_(True)
+        acct_icon = metered_account_brand_icon(getattr(row, "provider", ""), getattr(row, "account_id", ""))
+        acct_fb = "network" if (acct_icon is None and getattr(row, "provider", "") == "openai_compatible") else None
         self._has_brand_icon = self._brand_icon.set_brand(
-            metered_account_brand_icon(getattr(row, "provider", ""), getattr(row, "account_id", "")),
+            acct_icon,
             size=13.0,
+            fallback_symbol=acct_fb,
+            fallback_tint=SECONDARY,
         )
         self.fill = f"{row.primary_tone}-tint" if row.primary_tone in ("warning", "error") else "slot"
         self.setNeedsDisplay_(True)
@@ -250,9 +254,8 @@ class StackedMeteredRowView(T.SurfaceView):
         self._dot.setFrame_(rect(8.0, (h - 6.0) / 2.0, 6.0, 6.0))
         if getattr(self, "_has_brand_icon", False):
             self._brand_icon.setFrame_(rect(18.0, (h - 13.0) / 2.0, 13.0, 13.0))
-            title_x = 35.0
-        else:
-            title_x = 19.0
+        # Keep uniform title x-offset across rows whether icon is brand PNG or SF Symbol fallback.
+        title_x = 35.0
         val_w = min(98.0, max(62.0, w * 0.34))
         val_x = w - 8.0 - val_w
         if self._budget_ratio is not None:
@@ -432,6 +435,8 @@ def layout_metered_card(shell, size):
         agent_reserve = 26 if show_agents else 0
         bottom_pad = (38 if has_footer else 14) + agent_reserve
         slot_height = max(54, size.height - slot_top - bottom_pad)
+        shell.card_empty_slot.setFrame_(rect(margin, slot_top, max(1.0, size.width - 2 * margin), slot_height))
+        shell.card_empty.setFrame_(rect(margin + 8, slot_top + max(0.0, (slot_height - 20.0) / 2.0), max(1.0, size.width - 2 * (margin + 8)), 20.0))
         inner_top = slot_top + max(2, (slot_height - 58) / 2)
         for idx in range(3):
             x = margin + idx * (column_width + gutter)
@@ -468,16 +473,36 @@ def render_metered_card(shell, had_values):
         if title_icon is not None:
             single_row = vm.account_rows[0] if (not is_stacked_metered_card_active(shell) and len(vm.account_rows) == 1) else None
             single_icon = metered_account_brand_icon(single_row.provider, single_row.account_id) if single_row is not None else None
-            shell._has_card_title_icon = bool(title_icon.set_brand(single_icon, size=14.0))
+            single_fb = (
+                "network"
+                if (single_row is not None and single_icon is None and single_row.provider == "openai_compatible")
+                else None
+            )
+            shell._has_card_title_icon = bool(
+                title_icon.set_brand(single_icon, size=14.0, fallback_symbol=single_fb, fallback_tint=SECONDARY)
+            )
         shell.card_title.setFont_(shell.card_default_fonts[0])
         shell.card_title.setStringValue_(vm.title)
         shell.card_status_pill.set_status(vm.status_badge, vm.status_tone)
+        shell._card_status_text = vm.status_badge
+        shell._card_status_tone_role = vm.status_tone
         show_pill = vm.status_badge != "按量正常"
         shell._card_show_pill = show_pill
         shell.card_status_pill.setHidden_(not show_pill)
 
         animate_tick = had_values and shell.card.isVisible() and not M.prefers_reduced_motion()
-        if is_stacked_metered_card_active(shell):
+        if not shell.metered_state.accounts:
+            _hide_metered_stacked_subviews(shell)
+            for idx in range(len(getattr(shell, "card_metered_slots", ()))):
+                shell.card_metered_slots[idx].setHidden_(True)
+                shell.card_metered_titles[idx].setHidden_(True)
+                shell.card_metered_values[idx].setHidden_(True)
+                shell.card_metered_subs[idx].setHidden_(True)
+                shell.card_metered_bars[idx].setHidden_(True)
+            shell.card_empty_slot.setHidden_(False)
+            shell.card_empty.setStringValue_("在「按量」设置页添加 API 账号")
+            shell.card_empty.setHidden_(False)
+        elif is_stacked_metered_card_active(shell):
             for idx in range(len(getattr(shell, "card_metered_slots", ()))):
                 shell.card_metered_slots[idx].setHidden_(True)
                 shell.card_metered_titles[idx].setHidden_(True)

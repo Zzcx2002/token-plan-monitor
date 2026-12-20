@@ -94,6 +94,7 @@ class QuotaRing(A.NSView):
 
         self.setAccessibilityElement_(False)
         self._rebuild_geometry()
+        T.apply_layer_scale(root, T.backing_scale(self))
         return self
 
     @python_method
@@ -285,4 +286,14 @@ class QuotaRing(A.NSView):
 
     def viewDidChangeEffectiveAppearance(self):
         super().viewDidChangeEffectiveAppearance()
+        self.setNeedsDisplay_(True)
+
+    def viewDidMoveToWindow(self):
+        super().viewDidMoveToWindow()
+        T.apply_layer_scale(self.layer(), T.backing_scale(self))
+
+    def viewDidChangeBackingProperties(self):
+        super().viewDidChangeBackingProperties()
+        T.apply_layer_scale(self.layer(), T.backing_scale(self))
+        self._rebuild_geometry(force=True)
         self.setNeedsDisplay_(True)

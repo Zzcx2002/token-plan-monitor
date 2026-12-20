@@ -6,15 +6,14 @@ import AppKit as A
 from ..core import claude_code
 from ..core.model_catalog import (
     catalog_cache_url_key,
-    catalog_origin,
     is_own_local_proxy_url,
     merge_model_options,
-    official_catalog,
     volcengine_plan_catalog_action,
 )
 from ..core.models import QueryError
 from ..providers import get_provider
 from . import theme as T
+from .controller_base import resolve_running_proxy_token
 from .widgets import SECONDARY
 
 
@@ -37,9 +36,8 @@ class ClaudeCatalogMixin:
         port = getattr(state, "proxy_port", None)
         if running is not True or isinstance(port, bool) or not isinstance(port, int) or port <= 0:
             return None, ""
-        mon = getattr(self._ui, "metered_monitor", None)
-        token = mon.get_proxy_token() if mon is not None and callable(getattr(mon, "get_proxy_token", None)) else ""
-        return port, str(token or "").strip()
+        token = resolve_running_proxy_token(self._ui)
+        return port, token.strip()
 
     def _has_active_volcengine_snapshot(self, provider: str) -> bool:
         if provider != "volcengine":
@@ -140,13 +138,13 @@ class ClaudeCatalogMixin:
         )
         if not key and not volc_plan:
             return
+        ctrl = self._claude_ctrl()
         try:
-            origin = catalog_origin(base_url)
+            _origin, is_official = ctrl.check_catalog_origin(provider, base_url)
         except QueryError:
             return
-        if not official_catalog(provider, base_url, origin):
+        if not is_official:
             return
-        ctrl = self._claude_ctrl()
         if hasattr(ctrl, "should_auto_fetch") and not ctrl.should_auto_fetch(provider, base_url):
             return
         self._start_model_fetch(provider, base_url, key)
@@ -166,12 +164,13 @@ class ClaudeCatalogMixin:
         if not key and not (own_proxy and proxy_token) and not volc_plan:
             self._set_catalog_status(provider, "请先填写推理 API Key", "warning", base_url=base_url)
             return
+        ctrl = self._claude_ctrl()
         try:
-            origin = catalog_origin(base_url)
+            origin, is_official = ctrl.check_catalog_origin(provider, base_url)
         except QueryError as exc:
             self._set_catalog_status(provider, exc.message, "warning", base_url=base_url)
             return
-        if not own_proxy and not official_catalog(provider, base_url, origin):
+        if not own_proxy and not is_official:
             if not self.confirm_catalog_origin(provider, origin):
                 self._set_catalog_status(provider, "已取消在线刷新", "neutral", base_url=base_url)
                 return

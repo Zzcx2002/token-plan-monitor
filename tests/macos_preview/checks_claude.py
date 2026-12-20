@@ -23,9 +23,11 @@ def check_claude_and_catalog(ui, storage, claude_home, artifacts):
     capture(ui.settings, artifacts / "settings-claude-default.png")
     assert_centered_field(ui, "base_url", "https://preview.example/" + "long-path/" * 13,
                           scrolls=True)
+    from token_plan_monitor.core.model_display import format_model_option_label
+
     catalog = get_provider("bailian").claude_models
     titles = [item.title() for item in ui.model_popup.itemArray()]
-    assert titles == [option.label for option in catalog] + ["自定义模型 ID…"]
+    assert titles == [format_model_option_label(option.id, option.label) for option in catalog] + ["自定义模型 ID…"]
     assert ui.fields["base_url"].stringValue() == ""      # nothing live yet
     assert ui.fields["api_key"].stringValue() == ""
     ui.model_popup.selectItemAtIndex_(1)                  # qwen3.8-max
@@ -87,7 +89,7 @@ def check_claude_and_catalog(ui, storage, claude_home, artifacts):
     ui.settings.orderOut_(None)
     ui.open_settings("claude")
     assert ui.fields["base_url"].stringValue().endswith("qianwenaiapi.com/apps/anthropic")
-    assert titles[ui.model_popup.indexOfSelectedItem()].startswith("auto")
+    assert titles[ui.model_popup.indexOfSelectedItem()].lower().startswith("auto")
     assert ui.fields["api_key"].stringValue() == ""
     assert ui.inference_key == "sk-sp-preview"
     ui.model_popup.selectItemAtIndex_(1)
@@ -173,13 +175,14 @@ def check_claude_and_catalog(ui, storage, claude_home, artifacts):
     ui.model_popup.selectItemAtIndex_(known_static.index("qwen3.8-max"))
     ui._fetch_model_ids = lambda base_url, api_key: (
         "auto", "qwen3.8-max", "qwen3.8-flash", "qwen4-max", "qwen4-flash")
+    cur_url = str(ui.fields["base_url"].stringValue()) or "https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic"
     ui._claude_ctrl()._fetch_worker(
         "bailian",
-        "https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic",
+        cur_url,
         "sk-sp-preview")
     ui.drain_model_catalog()
     titles = [item.title() for item in ui.model_popup.itemArray()]
-    assert "qwen4-max" in titles and "qwen4-flash" in titles
+    assert any("qwen4-max" in t for t in titles) and any("qwen4-flash" in t for t in titles)
     assert ui.model_status_label.stringValue().startswith("已在线更新")
     known_now = [o.id for o in ui._claude_options]
     assert known_now[ui.model_popup.indexOfSelectedItem()] == "qwen3.8-max"
@@ -191,7 +194,7 @@ def check_claude_and_catalog(ui, storage, claude_home, artifacts):
     ui._fetch_model_ids = lambda base_url, api_key: ("auto", "qwen3.8-max", "qwen4-max")
     ui._claude_ctrl()._fetch_worker(
         "bailian",
-        "https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic",
+        cur_url,
         "sk-sp-preview")
     ui.drain_model_catalog()
     assert ui.fields["model"].stringValue() == "qwen3.8-flash"

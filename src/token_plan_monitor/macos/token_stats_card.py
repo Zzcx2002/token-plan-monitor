@@ -54,7 +54,14 @@ def _install_tracking_area(view):
 
 
 def _show_floating_tooltip(view, text: str, local_x: float, local_y: float = 0.0, *, min_x: float = 4.0) -> None:
-    host = view.superview() if (view.superview() is not None and view.bounds().size.height < 48.0) else view
+    win = view.window() if hasattr(view, "window") else None
+    win_content = win.contentView() if (win is not None and hasattr(win, "contentView")) else None
+    if win_content is not None:
+        host = win_content
+    elif view.superview() is not None and view.bounds().size.height < 48.0:
+        host = view.superview()
+    else:
+        host = view
     if host is None:
         return
     if host is not view and hasattr(view, "convertPoint_toView_"):
@@ -71,6 +78,7 @@ def _show_floating_tooltip(view, text: str, local_x: float, local_y: float = 0.0
     if tip is None:
         tip = T.SurfaceView.alloc().initWithFrame_(rect(0.0, 0.0, 140.0, 26.0))
         tip.setWantsLayer_(True)
+        tip.layer().setZPosition_(999.0)
         tip.fill = "card"
         tip.corner = T.RADIUS_FIELD
         tip.border_role = "hairline"
@@ -100,8 +108,21 @@ def _show_floating_tooltip(view, text: str, local_x: float, local_y: float = 0.0
     tx = max(min_x, min(host_w - tw - 4.0, ax - tw / 2.0 if host is not view else ax + 10.0))
     if host is view and tx + tw > host_w - 4.0:
         tx = max(min_x, ax - tw - 10.0)
-    ty = (ay - th - 6.0) if (host is not view and ay >= th + 8.0) else (ay + 14.0 if host is not view else 4.0)
-    ty = max(2.0, min(host_h - th - 2.0, ty))
+    if host is view:
+        ty = 4.0
+    else:
+        host_flipped = bool(host.isFlipped()) if hasattr(host, "isFlipped") else False
+        if host_flipped:
+            # Prefer above anchor; flip below if clipped near top edge
+            ty = ay - th - 6.0
+            if ty < 4.0:
+                ty = ay + 14.0
+        else:
+            # Non-flipped window contentView: Y increases upward
+            ty = ay + 6.0
+            if ty + th > host_h - 4.0:
+                ty = ay - th - 14.0
+    ty = max(4.0, min(host_h - th - 4.0, ty))
     tip.setFrame_(rect(tx, ty, tw, th))
     tip._label.setFrame_(rect(9.0, 5.0, tw - 18.0, th - 10.0))
     tip.setHidden_(False)
@@ -273,8 +294,17 @@ class TokenModelCardView(T.SurfaceView):
         self._brand_icon.setHidden_(True)
         self.addSubview_(self._brand_icon)
 
-        self._name_lbl = text_label(self, "", 12.0, 10.0, 220.0, size=13, bold=True)
-        self._src_lbl = text_label(self, "", 12.0, 28.0, 240.0, size=10.5, color=SECONDARY)
+        self._name_lbl = text_label(self, "", 24.0, 10.0, 220.0, size=13, bold=True)
+        self._src_pill = T.SurfaceView.alloc().initWithFrame_(rect(24.0, 29.0, 60.0, 16.0))
+        self._src_pill.setWantsLayer_(True)
+        self._src_pill.fill = "well-inset"
+        self._src_pill.corner = "pill"
+        self._src_pill.border_role = "hairline"
+        self._src_pill.border_width = 0.75
+        self._src_pill.setHidden_(True)
+        self.addSubview_(self._src_pill)
+        self._src_lbl = text_label(self._src_pill, "", 6.0, 1.0, 48.0, size=9.5, color=SECONDARY)
+        self._req_lbl = text_label(self, "", 90.0, 29.0, 120.0, size=10.5, color=SECONDARY, numeric=True)
         self._delta_pill = StatusPill.alloc().initWithFrame_(rect(260.0, 10.0, 56.0, 20.0))
         self._delta_pill.setHidden_(True)
         self.addSubview_(self._delta_pill)
@@ -285,20 +315,29 @@ class TokenModelCardView(T.SurfaceView):
 
         self._share_lbl = text_label(self, "", 320.0, 28.0, 120.0, size=10.5, color=SECONDARY, numeric=True)
         self._share_lbl.setAlignment_(A.NSTextAlignmentRight)
-        for lbl in (self._name_lbl, self._src_lbl, self._total_lbl, self._share_lbl):
+        for lbl in (self._name_lbl, self._src_lbl, self._req_lbl, self._total_lbl, self._share_lbl):
             lbl.setMaximumNumberOfLines_(1)
             lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
 
-        self._bar = FourSegmentTokenBarView.alloc().initWithFrame_(rect(12.0, 48.0, max(60.0, frame.size.width - 24.0), 7.0))
+        self._bar = FourSegmentTokenBarView.alloc().initWithFrame_(rect(12.0, 50.0, max(60.0, frame.size.width - 24.0), 7.0))
         self.addSubview_(self._bar)
+
+        self._cols_well = T.surface(
+            self, 12.0, 63.0, max(60.0, frame.size.width - 24.0), 49.0,
+            fill="well-inset", corner=8, behind=False, border="hairline", border_width=0.5,
+        )
+        self._col_dividers = [
+            T.surface(self._cols_well, 0.0, 8.0, 1.0, 33.0, fill="seam", behind=False)
+            for _ in range(3)
+        ]
 
         self._cols: list[tuple[object, object, object]] = []
         titles = ("输入", "输出", "缓存读", "缓存写")
         for title in titles:
-            t_lbl = text_label(self, title, 12.0, 62.0, 90.0, size=10.0, color=SECONDARY)
-            v_lbl = text_label(self, "0", 12.0, 76.0, 90.0, size=12.0, bold=True, numeric=True)
+            t_lbl = text_label(self._cols_well, title, 8.0, 5.0, 90.0, size=10.0, color=SECONDARY)
+            v_lbl = text_label(self._cols_well, "0", 8.0, 18.0, 90.0, size=12.0, bold=True, numeric=True)
             v_lbl.setFont_(T.metric_sized(12, "medium"))
-            n_lbl = text_label(self, "", 12.0, 93.0, 90.0, size=9.5, color=SECONDARY, numeric=True)
+            n_lbl = text_label(self._cols_well, "", 8.0, 34.0, 90.0, size=9.5, color=SECONDARY, numeric=True)
             for lbl in (t_lbl, v_lbl, n_lbl):
                 lbl.setMaximumNumberOfLines_(1)
                 lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
@@ -306,10 +345,15 @@ class TokenModelCardView(T.SurfaceView):
         return self
 
     @python_method
+    def set_display_total_text(self, text: str) -> None:
+        self._total_lbl.setStringValue_(text)
+
+    @python_method
     def layout_for_width(self, width: float) -> None:
         w = max(200.0, float(width))
         self._last_width = w
-        name_x = 24.0 if self._is_active else 12.0
+        # Fixed active-dot column prevents 12pt horizontal jump when active state toggles
+        name_x = 24.0
         if getattr(self, "_has_brand_icon", False):
             self._brand_icon.setFrame_(rect(name_x, 11.0, 16.0, 16.0))
             label_x = name_x + 21.0
@@ -320,16 +364,34 @@ class TokenModelCardView(T.SurfaceView):
             pw = float(self._delta_pill.frame().size.width)
             self._delta_pill.setFrame_(rect(max(label_x + 60.0, w - 132.0 - pw - 6.0), 10.0, pw, 20.0))
         self._name_lbl.setFrame_(rect(label_x, 10.0, max(56.0, w - label_x - 132.0 - reserve), 18.0))
-        self._src_lbl.setFrame_(rect(label_x, 28.0, max(60.0, w - label_x - 138.0), 14.0))
+        row2_max_w = max(60.0, w - label_x - 138.0)
+        if not self._src_pill.isHidden():
+            src_font = T.label_font(9.5)
+            src_txt = str(self._src_lbl.stringValue() or "")
+            raw_sw = float(F.NSString.stringWithString_(src_txt).sizeWithAttributes_(
+                {A.NSFontAttributeName: src_font}).width) if src_txt else 0.0
+            pill_w = min(max(36.0, row2_max_w * 0.65), max(28.0, raw_sw + 14.0))
+            self._src_pill.setFrame_(rect(label_x, 28.0, pill_w, 16.0))
+            self._src_lbl.setFrame_(rect(6.0, 1.0, max(12.0, pill_w - 12.0), 14.0))
+            req_x = label_x + pill_w + 6.0
+            req_w = max(0.0, w - req_x - 138.0)
+            self._req_lbl.setFrame_(rect(req_x, 29.0, req_w, 14.0))
+        else:
+            self._req_lbl.setFrame_(rect(label_x, 29.0, row2_max_w, 14.0))
         self._total_lbl.setFrame_(rect(w - 132.0, 8.0, 120.0, 20.0))
         self._share_lbl.setFrame_(rect(w - 132.0, 28.0, 120.0, 14.0))
-        self._bar.setFrame_(rect(12.0, 48.0, max(60.0, w - 24.0), 7.0))
-        col_w = max(50.0, (w - 24.0) / 4.0)
+        inner_w = max(60.0, w - 24.0)
+        self._bar.setFrame_(rect(12.0, 50.0, inner_w, 7.0))
+        self._cols_well.setFrame_(rect(12.0, 63.0, inner_w, 49.0))
+        col_w = max(44.0, inner_w / 4.0)
+        for div_idx, divider in enumerate(self._col_dividers):
+            divider.setFrame_(rect((div_idx + 1) * col_w, 8.0, 1.0, 33.0))
         for idx, (t_lbl, v_lbl, n_lbl) in enumerate(self._cols):
-            cx = 12.0 + idx * col_w
-            t_lbl.setFrame_(rect(cx, 62.0, col_w - 6.0, 13.0))
-            v_lbl.setFrame_(rect(cx, 76.0, col_w - 6.0, 16.0))
-            n_lbl.setFrame_(rect(cx, 93.0, col_w - 6.0, 13.0))
+            cx = idx * col_w + 8.0
+            cw = max(24.0, col_w - 14.0)
+            t_lbl.setFrame_(rect(cx, 5.0, cw, 13.0))
+            v_lbl.setFrame_(rect(cx, 18.0, cw, 16.0))
+            n_lbl.setFrame_(rect(cx, 34.0, cw, 12.0))
 
     def setFrameSize_(self, size):
         super().setFrameSize_(size)
@@ -360,7 +422,13 @@ class TokenModelCardView(T.SurfaceView):
         M.set_pulse_animation(self._active_dot.layer(), bool(card.is_active))
         self._has_brand_icon = self._brand_icon.set_brand(model_brand_icon(card.model), size=16.0)
         self._name_lbl.setStringValue_(card.display_name)
-        self._src_lbl.setStringValue_(f"{card.sources_text} · {card.requests_text}" if card.sources_text else card.requests_text)
+        if card.sources_text:
+            self._src_lbl.setStringValue_(card.sources_text)
+            self._src_pill.setHidden_(False)
+        else:
+            self._src_lbl.setStringValue_("")
+            self._src_pill.setHidden_(True)
+        self._req_lbl.setStringValue_(card.requests_text)
 
         self._total_lbl.setStringValue_(card.total_text)
         if animate and card.total_tokens > self._prev_total and self._prev_total > 0:
@@ -401,7 +469,7 @@ class TokenModelCardView(T.SurfaceView):
 class TokenStatsViewHelper:
     """Namespace marker for view helper constants."""
 
-    CARD_HEIGHT = 114.0
+    CARD_HEIGHT = 122.0
 
 
 def format_token_card_summary(card: TokenModelCardModel) -> str:

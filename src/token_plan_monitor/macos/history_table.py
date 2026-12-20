@@ -5,12 +5,14 @@ import AppKit as A
 import Foundation as F
 from objc import super
 
+from ..core.history_chart import PLOT_HEIGHT, X_AXIS_HEIGHT, Y_AXIS_WIDTH, build_chart
 from ..core.presentation import (
     HISTORY_TABLE_HEADERS,
     WINDOW_LABELS,
     history_absolute_header,
     window_labels_for_state,
 )
+from ..metered.chart import build_metered_chart
 from ..providers import get_provider
 from . import motion as M
 from . import theme as T
@@ -22,6 +24,8 @@ from .widgets import (
     HISTORY_TABLE_ROW_HEIGHT,
     rect,
 )
+
+_NUMERIC_COLUMNS = frozenset({"remaining", "percent", "absolute", "cost", "tokens", "cache"})
 
 
 class CopyableTableView(A.NSTableView):
@@ -129,6 +133,105 @@ class HistoryTableMixin:
         self._ui.history_context.setFrameSize_(F.NSMakeSize(
             size.width - 2 * T.PAGE_INSET, self._ui.history_context.frame().size.height))
 
+    def resize_history_charts_in_place(self) -> bool:
+        """Resize mounted history charts, card frames, and table width in place.
+
+        Preserves ``CopyableTableView``, active ``sortDescriptors``, and selection.
+        Returns ``False`` when no chart is mounted so callers can rebuild instead.
+        """
+        scroll = getattr(self._ui, "history_scroll", None)
+        charts = getattr(self._ui, "_history_charts", None) or {}
+        if scroll is None or not charts:
+            return False
+        doc = scroll.documentView()
+        if doc is None:
+            return False
+        clip_w = float(scroll.contentView().bounds().size.width)
+        content_width = max(1.0, clip_w - T.PAGE_INSET)
+        width = max(1.0, content_width - 2 * T.PAGE_INSET)
+        is_metered = getattr(self._ui, "view_mode", "plan") == "metered"
+        plot_w = max(1.0, width - Y_AXIS_WIDTH)
+
+        for chart_key, chart in charts.items():
+            old_frame = chart.frame()
+            chart.setFrame_(rect(old_frame.origin.x, old_frame.origin.y, width, PLOT_HEIGHT + X_AXIS_HEIGHT))
+            if is_metered:
+                metric = getattr(self._ui, "metered_history_metric", "cost")
+                sel_acct = getattr(self._ui, "metered_history_account", None)
+                m_state = getattr(self._ui, "metered_state", None)
+                accounts = getattr(m_state, "accounts", ()) or ()
+                acct_obj = next((a for a in accounts if a.config.account_id == sel_acct), None)
+                enabled_accts = [a for a in accounts if a.config.enabled]
+                currencies = tuple(dict.fromkeys(
+                    c for a in enabled_accts if (c := getattr(a.config, "currency", ""))
+                ))
+                if acct_obj is not None:
+                    currency = acct_obj.config.currency
+                elif len(currencies) > 1:
+                    curr = getattr(self._ui, "metered_history_currency", None)
+                    currency = curr if curr in currencies else currencies[0]
+                elif currencies:
+                    currency = currencies[0]
+                else:
+                    currency = "CNY"
+                daily_budget = acct_obj.config.daily_budget if acct_obj is not None else None
+                geom = build_metered_chart(
+                    getattr(m_state, "daily_buckets", ()),
+                    getattr(m_state, "events", ()),
+                    self._ui.history_range,
+                    metric,
+                    plot_w,
+                    account_id=sel_acct,
+                    daily_budget=daily_budget,
+                    currency=currency,
+                    now=self._ui.history_end,
+                )
+                self._ui._history_geometries[f"metered:{metric}"] = geom
+                chart.set_chart(geom, animate=False)
+            else:
+                target = self._history_target_state()
+                plan = (
+                    self._ui.history_plan_choices[0]
+                    if self._ui.history_plan not in self._ui.history_plan_choices and self._ui.history_plan_choices
+                    else self._ui.history_plan
+                )
+                geom = build_chart(
+                    target.history, chart_key, now=self._ui.history_end, range_key=self._ui.history_range,
+                    plot_width=plot_w, alert_threshold_percent=target.alert_threshold_percent, plan_type=plan,
+                )
+                self._ui._history_geometries[chart_key] = geom
+                chart.set_chart(geom, get_provider(target.provider).unit_label, animate=False)
+
+        card_w = max(1.0, content_width - T.PAGE_INSET)
+        disclosure = getattr(self._ui, "history_disclosure", None)
+        if disclosure is not None:
+            df = disclosure.frame()
+            disclosure.setFrameOrigin_(F.NSMakePoint(T.PAGE_INSET + T.GUTTER + width - df.size.width, df.origin.y))
+
+        for sub in list(doc.subviews() or ()):
+            if isinstance(sub, T.SurfaceView) and abs(sub.frame().origin.x - T.PAGE_INSET) < 2.0:
+                sf = sub.frame()
+                if sf.size.height > 70.0:
+                    sub.setFrame_(rect(sf.origin.x, sf.origin.y, card_w, sf.size.height))
+
+        table = getattr(self._ui, "history_data_table", None)
+        if table is not None:
+            t_scroll = table.enclosingScrollView()
+            if t_scroll is not None:
+                tsf = t_scroll.frame()
+                t_scroll.setFrame_(rect(tsf.origin.x, tsf.origin.y, width, tsf.size.height))
+            cols = list(table.tableColumns() or ())
+            if cols:
+                fixed_w = sum(float(c.width()) for c in cols[:-1])
+                cols[-1].setWidth_(max(60.0, width - fixed_w))
+            tf = table.frame()
+            table.setFrameSize_(F.NSMakeSize(width, tf.size.height))
+            table.tile()
+
+        doc_size = doc.frame().size
+        doc.setFrameSize_(F.NSMakeSize(content_width, doc_size.height))
+        return True
+
     def _mount_history_table(
         self, content, y, width, identifier, columns, source, row_count, *, animate=False, accessibility=None,
     ):
@@ -148,12 +251,19 @@ class HistoryTableMixin:
         if hasattr(table, "setAllowsMultipleSelection_"):
             table.setAllowsMultipleSelection_(True)
         table.setHeaderView_(A.NSTableHeaderView.alloc().initWithFrame_(rect(0, 0, width, 24)))
+        numeric_font = T.label_font(role="caption", numeric=True)
         for key, title, col_w in columns:
             col = A.NSTableColumn.alloc().initWithIdentifier_(key)
             col.setTitle_(title)
             col.setWidth_(col_w)
             col.setMinWidth_(40)
-            col.setDataCell_(A.NSTextFieldCell.alloc().init())
+            cell = A.NSTextFieldCell.alloc().init()
+            cell.setFont_(numeric_font)
+            if key in _NUMERIC_COLUMNS:
+                cell.setAlignment_(A.NSTextAlignmentRight)
+                if hasattr(col, "headerCell") and col.headerCell() is not None:
+                    col.headerCell().setAlignment_(A.NSTextAlignmentRight)
+            col.setDataCell_(cell)
             if hasattr(F, "NSSortDescriptor") and hasattr(col, "setSortDescriptorPrototype_"):
                 col.setSortDescriptorPrototype_(
                     F.NSSortDescriptor.sortDescriptorWithKey_ascending_(key, True)

@@ -742,7 +742,14 @@ def test_anti_jank_guards_and_minor_fixes(monkeypatch):
         alert_enabled=False,
     )
     build_metered_fx_and_pricing_card(p_card_ui, p_body, 440.0, 408.0, 10.0, p_prefs, "USD")
-    del_btns = [v for v in p_body.subviews() if isinstance(v, A.NSButton) and str(v.title()) == "删除"]
+    def _walk_views(root):
+        out = []
+        for sub in root.subviews():
+            out.append(sub)
+            out.extend(_walk_views(sub))
+        return out
+
+    del_btns = [v for v in _walk_views(p_body) if isinstance(v, A.NSButton) and str(v.title()) == "删除"]
     assert del_btns and (del_btns[0].autoresizingMask() & A.NSViewMinXMargin)
 
     del_storage = Mock()

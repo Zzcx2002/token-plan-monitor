@@ -129,13 +129,70 @@ def set_overview_plan_mode(ui, mode: str) -> None:
         ui.render_details()
 
 
+def _metered_structural_sig(ui, state):
+    accts = tuple(getattr(state, "accounts", ()) or ())
+    return (
+        len(accts),
+        tuple(getattr(getattr(a, "config", None), "account_id", "") for a in accts),
+        bool(getattr(state, "is_refreshing", False)),
+        bool(getattr(state, "proxy_error", None)),
+        getattr(ui, "metered_history_account", None),
+        getattr(ui, "metered_history_metric", None),
+    )
+
+
+def _agent_card_sig(snapshot, prefs) -> tuple:
+    enabled = bool(getattr(prefs, "enabled", True))
+    show = bool(getattr(prefs, "show_on_card", True))
+    if not enabled or not show or snapshot is None:
+        return (enabled, show, False)
+    sessions = getattr(snapshot, "sessions", ()) or ()
+    return (
+        enabled,
+        show,
+        True,
+        getattr(snapshot, "tray_activity", "none"),
+        tuple(
+            (
+                getattr(s, "session_key", ""),
+                getattr(s, "agent_id", ""),
+                getattr(s, "phase", ""),
+                getattr(s, "label", ""),
+                getattr(s, "detail", ""),
+                bool(getattr(s, "is_subagent", False)),
+                getattr(s, "subagent_type", ""),
+                getattr(s, "host_app", ""),
+                getattr(s, "workspace_label", ""),
+                getattr(s, "source", ""),
+            )
+            for s in sessions
+        ),
+    )
+
+
+def _multi_state_render_sig(multi):
+    if multi is None:
+        return None
+    return (
+        getattr(multi, "active_target_id", None),
+        getattr(multi, "overview_mode", None),
+        getattr(multi, "revision", 0),
+        getattr(multi, "is_refreshing", False),
+        tuple(getattr(multi, "items", ()) or ()),
+        tuple(getattr(multi, "accounts", ()) or ()),
+    )
+
+
 def render_metered(ui, state) -> None:
-    prev_has_metered = bool(getattr(ui, "metered_state", None) and ui.metered_state.accounts)
+    prev_state = getattr(ui, "metered_state", None)
+    prev_has_metered = bool(prev_state and prev_state.accounts)
+    prev_struct = _metered_structural_sig(ui, prev_state) if prev_state is not None else None
     ui.metered_state = state
     ui._update_status_item()
     ui.token_stats_ctrl.refresh_if_visible(animate=True)
     ui.render_agent_island(animate=True)
     has_metered = bool(state and state.accounts)
+    new_struct = _metered_structural_sig(ui, state)
     if ui.view_mode != "metered":
         if has_metered != prev_has_metered:
             if ui.card is not None and ui.card.isVisible():
@@ -152,7 +209,8 @@ def render_metered(ui, state) -> None:
     if ui.history is not None and ui.history.isVisible():
         now_m = time.monotonic()
         last_m = getattr(ui, "_last_metered_history_render_mono", 0.0)
-        if now_m - last_m >= 2.0:
+        structural_change = prev_struct is not None and new_struct != prev_struct
+        if structural_change or (now_m - last_m) >= 2.0:
             ui._last_metered_history_render_mono = now_m
             ui._metered_history_pending = False
             ui.render_history(animate_chart=False)
@@ -163,8 +221,15 @@ def render_metered(ui, state) -> None:
 def render_plan_state(ui, state) -> None:
     multi = ui._wrap_multi_state(state)
     active = multi.active_state or MonitorViewState()
+    prev_sig = getattr(ui, "_last_multi_state_render_sig", None)
+    new_sig = _multi_state_render_sig(multi)
     ui.multi_state = multi
     ui.state = active
+    if prev_sig is not None and new_sig == prev_sig:
+        ui.update_account_query(active)
+        ui._maybe_open_first_run_settings()
+        return
+    ui._last_multi_state_render_sig = new_sig
     ui.render_quota(quota_display(active))
     if ui.history is not None and ui.history.isVisible() and ui.view_mode != "metered":
         ui.render_history()
@@ -175,17 +240,23 @@ def render_plan_state(ui, state) -> None:
 def render_agents(ui, snapshot) -> None:
     ui.agent_snapshot = snapshot
     ui._update_status_item()
+    card_sig = _agent_card_sig(snapshot, getattr(ui, "agent_preferences", None))
     if (
         ui.card is not None
         and ui.card.isVisible()
         and bool(getattr(ui.agent_preferences, "show_on_card", True))
+        and card_sig != getattr(ui, "_last_agent_card_sig", None)
     ):
+        ui._last_agent_card_sig = card_sig
         ui.render_card()
+    else:
+        ui._last_agent_card_sig = card_sig
     if ui.details is not None and ui.details.isVisible():
         sig = ui.agent_details_ctrl._agent_details_signature(
             snapshot,
             ui.collapsed_agent_groups,
             enabled=bool(ui.agent_preferences.enabled),
+            expanded_all=bool(getattr(ui.agent_details_ctrl, "_agent_groups_expanded_all", False)),
         )
         if sig != getattr(ui, "_last_agent_details_sig", None):
             ui._last_agent_details_sig = sig
@@ -224,6 +295,9 @@ def refresh_display_clock(ui) -> None:
     ui.refresh_agent_island_clock()
     ui.agent_details_ctrl.refresh_agent_details_clock(now)
     ui.token_stats_ctrl.refresh_token_stats_clock(now)
+    hover_panel = getattr(ui, "_card_hover_panel", None)
+    if hover_panel is not None and hasattr(hover_panel, "refresh_if_visible"):
+        hover_panel.refresh_if_visible(ui)
     if (
         getattr(ui, "_metered_history_pending", False)
         and ui.history is not None
@@ -251,10 +325,11 @@ def update_status_item(ui) -> None:
     if image is not ui.status_image:
         ui.status_image = image
         ui.status_item.button().setImage_(image)
+    active_agent_snap = ui.agent_snapshot if getattr(ui.agent_preferences, "enabled", True) else None
     tip = (
-        multi_plan_hover_summary(ui.multi_state, agent_snapshot=ui.agent_snapshot)
+        multi_plan_hover_summary(ui.multi_state, agent_snapshot=active_agent_snap)
         if ui.multi_state.has_multiple
-        else hover_summary(ui.state, ui.display, agent_snapshot=ui.agent_snapshot)
+        else hover_summary(ui.state, ui.display, agent_snapshot=active_agent_snap)
     )
     m_line = metered_hover_line(ui.metered_state)
     ui.status_item.button().setToolTip_(f"{tip}\n{m_line}" if m_line else tip)
@@ -280,6 +355,15 @@ def shutdown_ui(ui) -> None:
     if ui.closed:
         return
     ui.closed = True
+    save_geom = getattr(ui, "save_window_geometry", None)
+    if callable(save_geom):
+        for win_attr in ("details", "history", "settings", "token_stats_window"):
+            win = getattr(ui, win_attr, None)
+            if win is not None:
+                try:
+                    save_geom(win)
+                except Exception:
+                    pass
     # Never leave a drafted inference key reachable past this process.
     ui._claude_key_drafts.clear()
     ui._claude_drafts.clear()

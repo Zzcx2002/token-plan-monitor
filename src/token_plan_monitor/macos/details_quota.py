@@ -139,12 +139,18 @@ def render_ring_grid(
             is_lowest = row.kind in lowest and count > 1
             if row.tone != "neutral":
                 fill = f"{row.tone}-tint"
+                border = row.tone
             elif is_lowest:
-                fill = "slot-active"
+                fill = "card-slot-active"
+                border = "accent"
             else:
-                fill = "slot"
+                fill = "card-slot"
+                border = "hairline"
 
-            tile = T.surface(content, tx, ty, tile_w, tile_h, fill=fill, corner=T.RADIUS_BENTO, behind=False)
+            tile = T.surface(
+                content, tx, ty, tile_w, tile_h, fill=fill, corner=T.RADIUS_BENTO,
+                behind=False, border=border, border_width=1.0,
+            )
             tile.setAccessibilityElement_(False)
 
             title_text = window_label(row)

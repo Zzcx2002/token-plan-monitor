@@ -9,6 +9,7 @@ import AppKit as A
 import Foundation as F
 
 from ..core import export as core_export
+from ..core.atomic_io import atomic_write_text
 from ..core.brand_icons import provider_brand_icon
 from ..core.export import (
     export_metered_csv,
@@ -292,14 +293,17 @@ class HistoryWindowController(UiController, HistoryMeteredMixin, HistoryTableMix
 
     def _metered_export_currency(self) -> str:
         sel_acct = getattr(self._ui, "metered_history_account", None)
-        accounts = getattr(getattr(self._ui, "metered_state", None), "accounts", ()) or ()
+        accounts = [
+            a for a in (getattr(getattr(self._ui, "metered_state", None), "accounts", ()) or ())
+            if a.config.enabled
+        ]
         acct_obj = next((a for a in accounts if a.config.account_id == sel_acct), None)
         if acct_obj is not None:
             return acct_obj.config.currency
         curr = getattr(self._ui, "metered_history_currency", None)
         if curr:
             return curr
-        return accounts[0].config.currency if accounts else "USD"
+        return accounts[0].config.currency if accounts else "CNY"
 
     def export_history(self, fmt: str):
         is_metered = getattr(self._ui, "view_mode", "plan") == "metered"
@@ -338,7 +342,7 @@ class HistoryWindowController(UiController, HistoryMeteredMixin, HistoryTableMix
                         content = fn_csv(items, currency_code=currency) if callable(fn_csv) else ""
                         if isinstance(content, str) and not content.startswith("\ufeff"):
                             content = "\ufeff" + content
-                        Path(path).write_text(str(content), encoding="utf-8")
+                        atomic_write_text(Path(path), str(content))
                     else:
                         fn_json = getattr(core_export, "export_metered_daily_buckets_json", None)
                         content = (
@@ -351,7 +355,7 @@ class HistoryWindowController(UiController, HistoryMeteredMixin, HistoryTableMix
                             if callable(fn_json)
                             else "[]"
                         )
-                        Path(path).write_text(str(content), encoding="utf-8")
+                        atomic_write_text(Path(path), str(content))
                 elif fmt == "csv":
                     export_metered_csv(items, path)
                 else:
@@ -361,7 +365,7 @@ class HistoryWindowController(UiController, HistoryMeteredMixin, HistoryTableMix
                     export_plan_history_csv(items, path)
                 else:
                     export_plan_history_json(items, path)
-            alert(f"已导出到 {path}", title="导出成功")
+            alert(f"已导出 {len(items)} 条记录至：\n{path}", title="导出成功")
         except OSError as exc:
             alert(str(exc), title="导出失败")
 
@@ -554,6 +558,11 @@ class HistoryWindowController(UiController, HistoryMeteredMixin, HistoryTableMix
             day=datetime.now(UTC).astimezone().date(),
         )
 
+    def handle_history_resize(self) -> None:
+        self.layout_history()
+        if not self.resize_history_charts_in_place():
+            self.render_history_document()
+
     def render_history_document(self, focus=None, *, animate_chart=False, animate_table=False):
         if not hasattr(self._ui, "history_scroll"):
             return
@@ -566,16 +575,25 @@ class HistoryWindowController(UiController, HistoryMeteredMixin, HistoryTableMix
         content, origin, content_width, width = document_begin(self._ui.history_scroll)
         old_table = getattr(self._ui, "history_data_table", None)
         responder = self._ui.history.firstResponder()
-        selected_at = None
+        selected_key = None
+        old_sort_descs = None
         table_scroll = None
         if old_table is not None:
             table_scroll = old_table.enclosingScrollView().contentView().bounds().origin
+            old_sort_descs = list(old_table.sortDescriptors() or ())
             index = old_table.selectedRow()
             sources = getattr(self._ui, "_history_table_sources", ())
-            if index >= 0 and sources and hasattr(sources[0], "_rows"):
-                rows = sources[0]._rows
-                if index < len(rows):
-                    selected_at = rows[index].queried_at
+            if index >= 0 and sources:
+                src = sources[0]
+                if hasattr(src, "_rows"):
+                    rows = src._rows
+                    if index < len(rows):
+                        selected_key = ("plan", rows[index].queried_at)
+                elif hasattr(src, "rows"):
+                    rows = src.rows
+                    if index < len(rows):
+                        row = rows[index]
+                        selected_key = ("metered", getattr(row, "bucket_label", ""), getattr(row, "source_label", ""))
             old_table.setDataSource_(None)
         if focus is None and isinstance(responder, A.NSView):
             focus = responder.identifier()
@@ -642,9 +660,23 @@ class HistoryWindowController(UiController, HistoryMeteredMixin, HistoryTableMix
         for current, following in zip(order, order[1:] + order[:1]):
             current.setNextKeyView_(following)
         if table is not None and old_table is not None and table.identifier() == old_table.identifier():
-            if selected_at is not None and not is_metered:
-                rows = self._ui._history_table_sources[0]._rows
-                match = next((i for i, row in enumerate(rows) if row.queried_at == selected_at), None)
+            if old_sort_descs:
+                table.setSortDescriptors_(old_sort_descs)
+            if selected_key is not None and self._ui._history_table_sources:
+                src = self._ui._history_table_sources[0]
+                match = None
+                if selected_key[0] == "plan" and hasattr(src, "_rows"):
+                    match = next((i for i, row in enumerate(src._rows) if row.queried_at == selected_key[1]), None)
+                elif selected_key[0] == "metered" and hasattr(src, "rows"):
+                    _, bucket_lbl, source_lbl = selected_key
+                    match = next(
+                        (
+                            i for i, row in enumerate(src.rows)
+                            if getattr(row, "bucket_label", "") == bucket_lbl
+                            and getattr(row, "source_label", "") == source_lbl
+                        ),
+                        None,
+                    )
                 if match is not None:
                     table.selectRowIndexes_byExtendingSelection_(F.NSIndexSet.indexSetWithIndex_(match), False)
             scroll = table.enclosingScrollView()

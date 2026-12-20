@@ -14,6 +14,7 @@ from ..metered.presentation import (
     metered_history_subtitle,
 )
 from . import theme as T
+from .brand_icons import set_popup_brand_icons
 from .metered_views import MeteredChartView, MeteredTableDataSource
 from .widgets import (
     HISTORY_WIDTH,
@@ -96,7 +97,13 @@ class HistoryMeteredMixin:
         )
         if (acct_choices, acct_titles) != getattr(self._ui, "_metered_history_account_state", None):
             acct_icons = [None, *(metered_account_brand_icon(a.config.provider, a.config.account_id) for a in enabled_accts)]
-            set_popup_titles(self._ui.history_metered_account_control, acct_titles, icon_ids=acct_icons)
+            set_popup_titles(self._ui.history_metered_account_control, acct_titles)
+            set_popup_brand_icons(
+                self._ui.history_metered_account_control,
+                acct_icons,
+                size=14.0,
+                fallback_symbols="network",
+            )
         self._ui._metered_history_account_state = (acct_choices, acct_titles)
         self._ui._metered_history_account_choices = acct_choices
         sel_id = getattr(self._ui, "metered_history_account", None)
@@ -106,10 +113,17 @@ class HistoryMeteredMixin:
         self._ui.history_metered_account_control.selectItemAtIndex_(acct_choices.index(sel_id))
         title_icon = getattr(self._ui, "history_title_icon", None)
         if title_icon is not None:
-            sel_acct = next((a for a in enabled_accts if a.config.account_id == sel_id), None) if sel_id is not None else None
+            if sel_id is not None:
+                sel_acct = next((a for a in enabled_accts if a.config.account_id == sel_id), None)
+            elif len(enabled_accts) == 1:
+                sel_acct = enabled_accts[0]
+            else:
+                sel_acct = None
             title_icon.set_brand(
                 metered_account_brand_icon(sel_acct.config.provider, sel_acct.config.account_id) if sel_acct is not None else None,
                 size=18.0,
+                fallback_symbol="network",
+                fallback_tint=T.SECONDARY,
             )
 
         currencies = metered_history_currencies(enabled_accts)
@@ -206,7 +220,8 @@ class HistoryMeteredMixin:
         table_key = f"metered-{metric}"
         expanded = table_key in self._ui.history_table_expanded
         btn_w = 132
-        if geom.rows:
+        show_table_toggle = bool(geom.rows and not geom.empty_reason)
+        if show_table_toggle:
             self._ui.history_disclosure = button(
                 content, HISTORY_TABLE_COLLAPSE if expanded else HISTORY_TABLE_TITLE,
                 x + width - btn_w, y - 2, btn_w, self._ui.actions, f"history-table:{table_key}",
@@ -214,7 +229,7 @@ class HistoryMeteredMixin:
             )
             self._ui.history_disclosure.setImage_(disclosure_image(expanded, 10))
             self._ui.history_disclosure.setImagePosition_(A.NSImageRight)
-        title_w = max(1, width - (btn_w + 10 if geom.rows else 0))
+        title_w = max(1, width - (btn_w + 10 if show_table_toggle else 0))
         y += label(content, f"按量 · {METERED_METRIC_LABELS.get(metric, metric)}（{currency}）",
                    x, y, title_w, role="kind", bold=True)
         subtitle = metered_history_subtitle(metric)

@@ -6,6 +6,8 @@ every silhouette, ambient shadow, rim highlight, and content mask is driven by
 """
 from __future__ import annotations
 
+import math
+
 import AppKit as A
 import Foundation as F
 import Quartz
@@ -15,12 +17,13 @@ from . import motion as M
 from . import theme as T
 from .agent_island_notch import (
     IslandShapeSpec,
+    build_floating_cgpath,
     build_notch_cgpath,
-    screen_display_key,
 )
 from .widgets import FlippedView, rect, text_label
 
 _WHITE_FG = A.NSColor.colorWithSRGBRed_green_blue_alpha_(1.0, 1.0, 1.0, 0.94)
+_DRAG_THRESHOLD_PT = 4.0
 
 
 class AgentIslandPanel(A.NSPanel):
@@ -166,9 +169,16 @@ class AgentIslandView(A.NSView):
         self._last_shape_spec = None
         self._island_tracking_area = None
         self._press_point = None
+        self._press_screen_point = None
+        self._press_panel_origin = None
+        self._dragging = False
+        self._snap_highlight = False
+        self._contrast_boost = False
 
         black_cg = A.NSColor.blackColor().CGColor()
         white_cg = A.NSColor.colorWithSRGBRed_green_blue_alpha_(1.0, 1.0, 1.0, 1.0).CGColor()
+        self._default_white_cg = white_cg
+        self._semantic_rim_cgcolor = white_cg
         bounds = self.bounds()
 
         self._shadow_layer = Quartz.CAShapeLayer.layer()
@@ -202,6 +212,8 @@ class AgentIslandView(A.NSView):
         self.content_view.setAutoresizingMask_(A.NSViewWidthSizable | A.NSViewHeightSizable)
         self.content_view.layer().setMask_(self._content_mask_layer)
         self.addSubview_(self.content_view)
+        T.apply_layer_scale(self.layer(), T.backing_scale(self))
+        T.apply_layer_scale(self._content_mask_layer, T.backing_scale(self))
         return self
 
     def isFlipped(self):
@@ -217,6 +229,113 @@ class AgentIslandView(A.NSView):
     def setFrameSize_(self, size):
         super().setFrameSize_(size)
         self._sync_layer_bounds()
+
+    def viewWillMoveToWindow_(self, new_window):
+        if new_window is None:
+            self._press_point = None
+            self._press_screen_point = None
+            self._press_panel_origin = None
+            self._dragging = False
+        super().viewWillMoveToWindow_(new_window)
+
+    def viewDidMoveToWindow(self):
+        super().viewDidMoveToWindow()
+        scale = T.backing_scale(self)
+        T.apply_layer_scale(self.layer(), scale)
+        T.apply_layer_scale(self._content_mask_layer, scale)
+
+    def viewDidChangeBackingProperties(self):
+        super().viewDidChangeBackingProperties()
+        scale = T.backing_scale(self)
+        T.apply_layer_scale(self.layer(), scale)
+        T.apply_layer_scale(self._content_mask_layer, scale)
+        self._sync_layer_bounds()
+
+    @python_method
+    def _is_notched_mode(self) -> bool:
+        owner = getattr(self, "owner", None)
+        plan = getattr(owner, "_island_layout_plan", None) if owner is not None else None
+        if plan is not None:
+            return bool(getattr(plan, "has_notch", False))
+        spec = getattr(self, "_last_shape_spec", None)
+        if spec is not None:
+            return not bool(getattr(spec, "floating", False))
+        return False
+
+    @python_method
+    def _refresh_rim_layer(self) -> None:
+        rim = getattr(self, "_rim_layer", None)
+        if rim is None:
+            return
+        spec = getattr(self, "_last_shape_spec", None)
+        base_rim = float(getattr(spec, "rim_opacity", 0.0)) if spec is not None else 0.0
+        def _capture_dark_cg(color):
+            if color is None:
+                return None
+            out = []
+            dark_app = (
+                A.NSAppearance.appearanceNamed_(A.NSAppearanceNameDarkAqua)
+                if hasattr(A, "NSAppearance") and hasattr(A.NSAppearance, "appearanceNamed_")
+                else None
+            )
+            if dark_app is not None and hasattr(dark_app, "performAsCurrentDrawingAppearance_"):
+                dark_app.performAsCurrentDrawingAppearance_(lambda: out.append(color.CGColor()))
+                if out:
+                    return out[0]
+            return color.CGColor()
+
+        if getattr(self, "_snap_highlight", False):
+            accent_cg = _capture_dark_cg(T.ACCENT)
+            Quartz.CATransaction.begin()
+            Quartz.CATransaction.setDisableActions_(True)
+            try:
+                rim.setStrokeColor_(accent_cg)
+                rim.setLineWidth_(1.5)
+                rim.setOpacity_(0.85)
+            finally:
+                Quartz.CATransaction.commit()
+            return
+        color_cg = getattr(self, "_semantic_rim_cgcolor", None)
+        default_white_cg = getattr(self, "_default_white_cg", None)
+        is_tinted = color_cg is not None and color_cg is not default_white_cg
+        target_rim = min(0.38, base_rim * (1.8 if getattr(self, "_contrast_boost", False) else 1.0))
+        if is_tinted and base_rim > 0.0:
+            target_rim = max(target_rim, min(0.55, base_rim * 3.0))
+        Quartz.CATransaction.begin()
+        Quartz.CATransaction.setDisableActions_(True)
+        try:
+            if color_cg is not None:
+                rim.setStrokeColor_(color_cg)
+            rim.setLineWidth_(0.85 if is_tinted else 0.5)
+            rim.setOpacity_(target_rim)
+        finally:
+            Quartz.CATransaction.commit()
+
+    @python_method
+    def set_rim_tint(self, color) -> None:
+        """Apply semantic stroke tint (e.g., warning amber, subagent purple, or white)."""
+        if color is None:
+            self._semantic_rim_cgcolor = getattr(self, "_default_white_cg", None) or A.NSColor.colorWithSRGBRed_green_blue_alpha_(1.0, 1.0, 1.0, 1.0).CGColor()
+        else:
+            dark_app = (
+                A.NSAppearance.appearanceNamed_(A.NSAppearanceNameDarkAqua)
+                if hasattr(A, "NSAppearance") and hasattr(A.NSAppearance, "appearanceNamed_")
+                else None
+            )
+            captured = []
+            if dark_app is not None and hasattr(dark_app, "performAsCurrentDrawingAppearance_"):
+                dark_app.performAsCurrentDrawingAppearance_(lambda: captured.append(color.CGColor()))
+            self._semantic_rim_cgcolor = captured[0] if captured else color.CGColor()
+        self._refresh_rim_layer()
+
+    @python_method
+    def set_snap_highlight(self, engaged: bool) -> None:
+        """Toggle magnetic top-center snap accent rim feedback during drag."""
+        engaged = bool(engaged)
+        if engaged == bool(getattr(self, "_snap_highlight", False)):
+            return
+        self._snap_highlight = engaged
+        self._refresh_rim_layer()
 
     @python_method
     def _sync_layer_bounds(self) -> None:
@@ -243,23 +362,35 @@ class AgentIslandView(A.NSView):
         spring: tuple[float, float, float] | None = None,
         contrast_boost: bool = False,
     ) -> float:
-        """Apply GPU silhouette path, ambient shadow, open-top rim, and content mask."""
+        """Apply GPU silhouette path, ambient shadow, rim highlight, and content mask."""
         self._has_notch_shape = True
         self._last_shape_spec = spec
+        self._contrast_boost = bool(contrast_boost)
+        top_y = max(0.0, float(getattr(spec, "top_offset", 0.0)))
+        is_floating = bool(getattr(spec, "floating", False))
         if spec.height > 0.01:
-            r_top = max(0.0, min(spec.r_top, spec.height * 0.5, spec.width * 0.25))
-            self._active_island_rect = F.NSMakeRect(
-                spec.cx - spec.width * 0.5 - r_top,
-                0.0,
-                spec.width + 2.0 * r_top,
-                spec.height,
-            )
+            if is_floating:
+                self._active_island_rect = F.NSMakeRect(
+                    spec.cx - spec.width * 0.5,
+                    top_y,
+                    spec.width,
+                    spec.height,
+                )
+            else:
+                r_top = max(0.0, min(spec.r_top, spec.height * 0.5, spec.width * 0.25))
+                self._active_island_rect = F.NSMakeRect(
+                    spec.cx - spec.width * 0.5 - r_top,
+                    top_y,
+                    spec.width + 2.0 * r_top,
+                    spec.height,
+                )
         else:
             self._active_island_rect = F.NSMakeRect(spec.cx, 0.0, 0.0, 0.0)
         self.updateTrackingAreas()
 
-        closed_path = build_notch_cgpath(spec, closed=True)
-        rim_path = build_notch_cgpath(spec, closed=False)
+        path_builder = build_floating_cgpath if is_floating else build_notch_cgpath
+        closed_path = path_builder(spec, closed=True)
+        rim_path = path_builder(spec, closed=False)
         use_spring = spring or M.ISLAND_SPRING_EXPAND
 
         s1 = M.animate_notch_path(
@@ -283,15 +414,18 @@ class AgentIslandView(A.NSView):
             key_path="shadowPath", key="motion.island-shadow-path", spring=use_spring, animate=animate,
         )
 
-        target_rim = min(0.28, float(spec.rim_opacity) * (1.8 if contrast_boost else 1.0))
+        target_rim = (
+            0.85 if getattr(self, "_snap_highlight", False)
+            else min(0.38, float(spec.rim_opacity) * (1.8 if contrast_boost else 1.0))
+        )
         target_shadow = float(spec.shadow_opacity)
         prev_rim = float(self._rim_layer.opacity()) if hasattr(self._rim_layer, "opacity") else target_rim
         prev_shadow = float(self._shadow_layer.shadowOpacity()) if hasattr(self._shadow_layer, "shadowOpacity") else target_shadow
 
+        self._refresh_rim_layer()
         Quartz.CATransaction.begin()
         Quartz.CATransaction.setDisableActions_(True)
         try:
-            self._rim_layer.setOpacity_(target_rim)
             self._shadow_layer.setShadowOpacity_(target_shadow)
         finally:
             Quartz.CATransaction.commit()
@@ -356,19 +490,80 @@ class AgentIslandView(A.NSView):
         if owner is not None:
             owner._on_island_mouse_exited()
 
+    @python_method
+    def _event_screen_point(self, event) -> tuple[float, float]:
+        win = self.window() if hasattr(self, "window") else None
+        if win is not None and hasattr(win, "convertPointToScreen_") and hasattr(event, "locationInWindow"):
+            pt = win.convertPointToScreen_(event.locationInWindow())
+            return float(pt.x), float(pt.y)
+        pt = A.NSEvent.mouseLocation()
+        return float(pt.x), float(pt.y)
+
     def mouseDown_(self, event):
         mods = event.modifierFlags() if hasattr(event, "modifierFlags") else 0
         if mods & A.NSEventModifierFlagControl:
             self._press_point = None
+            self._press_screen_point = None
+            self._press_panel_origin = None
+            self._dragging = False
             self.rightMouseDown_(event)
             return
         self._press_point = self.convertPoint_fromView_(event.locationInWindow(), None)
+        self._dragging = False
+        if not self._is_notched_mode():
+            self._press_screen_point = self._event_screen_point(event)
+            win = self.window() if hasattr(self, "window") else None
+            if win is not None:
+                orig = win.frame().origin
+                self._press_panel_origin = (float(orig.x), float(orig.y))
+            else:
+                self._press_panel_origin = None
+        else:
+            self._press_screen_point = None
+            self._press_panel_origin = None
+
+    @python_method
+    def _drag_delegate(self):
+        owner = getattr(self, "owner", None)
+        if owner is None:
+            return None
+        if hasattr(owner, "_on_island_drag_move"):
+            return owner
+        return getattr(owner, "island_ctrl", None)
+
+    def mouseDragged_(self, event):
+        delegate = self._drag_delegate()
+        if delegate is None or getattr(self, "_press_point", None) is None:
+            return
+        if self._is_notched_mode():
+            return
+        start_sp = getattr(self, "_press_screen_point", None)
+        start_orig = getattr(self, "_press_panel_origin", None)
+        if start_sp is None or start_orig is None:
+            return
+        cur_sx, cur_sy = self._event_screen_point(event)
+        dx = cur_sx - start_sp[0]
+        dy = cur_sy - start_sp[1]
+        if not getattr(self, "_dragging", False) and math.hypot(dx, dy) < _DRAG_THRESHOLD_PT:
+            return
+        self._dragging = True
+        if hasattr(delegate, "_on_island_drag_move"):
+            delegate._on_island_drag_move(start_orig[0] + dx, start_orig[1] + dy)
 
     def mouseUp_(self, event):
         owner = getattr(self, "owner", None)
         if owner is None or getattr(self, "_press_point", None) is None:
             return
+        was_dragging = bool(getattr(self, "_dragging", False))
         self._press_point = None
+        self._press_screen_point = None
+        self._press_panel_origin = None
+        self._dragging = False
+        if was_dragging:
+            delegate = self._drag_delegate()
+            if delegate is not None and hasattr(delegate, "_on_island_drag_end"):
+                delegate._on_island_drag_end()
+            return
         local = self.convertPoint_fromView_(event.locationInWindow(), None)
         active = getattr(self, "_active_island_rect", None)
         if getattr(self, "_has_notch_shape", False) and active is not None:
@@ -405,8 +600,10 @@ class AgentIslandView(A.NSView):
                 checked=hide_fs, menu_item_cls=A.NSMenuItem, on_state=on_state, off_state=off_state,
             )
             cfg_item = _make_island_menu_item("Agent 监控设置…", "open-agents-settings", owner, menu_item_cls=A.NSMenuItem)
+            hide_item = _make_island_menu_item("隐藏灵动岛", "hide-agent-island", owner, menu_item_cls=A.NSMenuItem)
 
             menu.insertItem_atIndex_(A.NSMenuItem.separatorItem(), 0)
+            menu.insertItem_atIndex_(hide_item, 0)
             menu.insertItem_atIndex_(cfg_item, 0)
             menu.insertItem_atIndex_(fs_item, 0)
             menu.insertItem_atIndex_(follow_item, 0)

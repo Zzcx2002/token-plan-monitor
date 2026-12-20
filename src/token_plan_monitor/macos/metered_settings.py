@@ -28,6 +28,7 @@ from ..metered.settings_rules import (
     validate_metered_account_form,
 )
 from . import theme as T
+from .brand_icons import is_appearance_dark, set_popup_brand_icons
 from .controller_base import UiController
 from .layout import FieldValidationError
 from .metered_settings_cards import (
@@ -40,7 +41,6 @@ from .metered_settings_cards import (
 from .metered_views import CopyPillButton
 from .settings_cache import cached_cred_get, cached_cred_invalidate
 from .widgets import (
-    alert,
     button,
     checkbox,
     disambiguate_titles,
@@ -80,6 +80,7 @@ class MeteredSettingsController(UiController):
         self._ui._metered_test_inflight = False
         btn = getattr(self._ui, "metered_test_btn", None)
         if btn is not None:
+            btn.setTitle_("测试连接")
             btn.setEnabled_(True)
 
     def _build_metered_page(
@@ -152,7 +153,11 @@ class MeteredSettingsController(UiController):
         y = card_start + T.CARD_PAD
         if accounts:
             raw_titles = disambiguate_titles(
-                [f"{a.label}（{get_metered_provider(a.provider).short_label}）" for a in accounts],
+                [
+                    f"{a.label}（{get_metered_provider(a.provider).short_label}）"
+                    + ("" if a.enabled else " (已停用)")
+                    for a in accounts
+                ],
                 [a.account_id for a in accounts],
             )
             titles, account_ids, sel_idx = metered_account_popup_items(
@@ -166,7 +171,14 @@ class MeteredSettingsController(UiController):
             if getattr(self._ui, "_metered_creating_new", False):
                 acct_icons.append(None)
             y, self._ui.metered_account_popup = popup_kv_row(
-                body, "已配置账号", y, field_width, titles, sel_idx, popup_width=190, icon_ids=acct_icons,
+                body, "已配置账号", y, field_width, titles, sel_idx, popup_width=190,
+            )
+            set_popup_brand_icons(
+                self._ui.metered_account_popup,
+                acct_icons,
+                size=14.0,
+                dark=is_appearance_dark(self._ui.metered_account_popup),
+                fallback_symbols="network",
             )
             self._ui.metered_account_popup.setTarget_(self._ui.actions)
             self._ui.metered_account_popup.setAction_("menuAction:")
@@ -177,9 +189,13 @@ class MeteredSettingsController(UiController):
             self._ui.metered_account_popup = None
             self._ui._metered_account_ids = []
 
+        test_busy = bool(getattr(self._ui, "_metered_test_inflight", False))
         new_btn = button(body, "新增账号", T.PAGE_INSET, y, 88, self._ui.actions, "metered-new-account", bezel="recessed", height=26)
-        btn_test = button(body, "测试连接", T.PAGE_INSET + 96, y, 88, self._ui.actions, "metered-test-account", bezel="recessed", height=26)
-        btn_test.setEnabled_(not getattr(self._ui, "_metered_test_inflight", False))
+        btn_test = button(
+            body, "测试中…" if test_busy else "测试连接",
+            T.PAGE_INSET + 96, y, 88, self._ui.actions, "metered-test-account", bezel="recessed", height=26,
+        )
+        btn_test.setEnabled_(not test_busy)
         self._ui.metered_test_btn = btn_test
         btn_del = button(body, "删除账号", T.PAGE_INSET + 192, y, 88, self._ui.actions, "metered-delete-account", bezel="recessed", height=26)
         btn_del.setEnabled_(current_acct is not None)
@@ -190,7 +206,13 @@ class MeteredSettingsController(UiController):
         prov_idx = prov_ids.index(provider)
         y, self._ui.metered_provider_popup = popup_kv_row(
             body, "服务商", y, field_width, [s.label for s in METERED_PROVIDERS], prov_idx, popup_width=210,
-            icon_ids=[provider_brand_icon(s.id) for s in METERED_PROVIDERS],
+        )
+        set_popup_brand_icons(
+            self._ui.metered_provider_popup,
+            [provider_brand_icon(s.id) for s in METERED_PROVIDERS],
+            size=14.0,
+            dark=is_appearance_dark(self._ui.metered_provider_popup),
+            fallback_symbols="network",
         )
         self._ui.metered_provider_popup.setTarget_(self._ui.actions)
         self._ui.metered_provider_popup.setAction_("menuAction:")
@@ -234,6 +256,8 @@ class MeteredSettingsController(UiController):
 
         y, self._ui.fields["m_id"], self._ui.field_wells["m_id"] = form_row(
             body, "账号标识（仅小写字母/数字/-/_）", acct_id_val, False, y, field_width)
+        if hasattr(self._ui.fields["m_id"], "setFont_"):
+            self._ui.fields["m_id"].setFont_(T.mono_font(12.0))
         if current_acct is not None:
             self._ui.fields["m_id"].setEnabled_(False)
         key_views.append(self._ui.fields["m_id"])
@@ -258,6 +282,8 @@ class MeteredSettingsController(UiController):
 
         y, self._ui.fields["m_base_url"], self._ui.field_wells["m_base_url"] = form_row(
             body, "上游 HTTPS Base URL", acct_base_val, False, y, field_width)
+        if hasattr(self._ui.fields["m_base_url"], "setFont_"):
+            self._ui.fields["m_base_url"].setFont_(T.mono_font(12.0))
         key_views.append(self._ui.fields["m_base_url"])
         y += T.ROW_GAP
 
@@ -298,7 +324,7 @@ class MeteredSettingsController(UiController):
             SimpleNamespace(account_id=acct_id_val, base_url=acct_base_val),
         )
         copy_btn = CopyPillButton.alloc().initWithFrame_(rect(T.PAGE_INSET, y, 168, 26))
-        copy_btn.setBezelStyle_(A.NSBezelStyleRounded)
+        copy_btn.setBezelStyle_(A.NSBezelStyleRecessed)
         copy_btn.setFont_(T.sized_font(12, "medium"))
         copy_btn.configure("复制本地代理地址", proxy_url)
         body.addSubview_(copy_btn)
@@ -325,10 +351,14 @@ class MeteredSettingsController(UiController):
                     existing_ak = ""
             y, self._ui.fields["m_ak"], self._ui.field_wells["m_ak"] = form_row(
                 body, "AccessKey ID", existing_ak, False, y, field_width)
+            if hasattr(self._ui.fields["m_ak"], "setFont_"):
+                self._ui.fields["m_ak"].setFont_(T.mono_font(12.0))
             key_views.append(self._ui.fields["m_ak"])
             y += T.ROW_GAP
             y, self._ui.fields["m_sk"], self._ui.field_wells["m_sk"] = form_row(
                 body, "Secret AccessKey（留空保持已有值）", "", True, y, field_width)
+            if hasattr(self._ui.fields["m_sk"], "setFont_"):
+                self._ui.fields["m_sk"].setFont_(T.mono_font(12.0))
             key_views.append(self._ui.fields["m_sk"])
             y += T.ROW_GAP
             self.metered_reuse_toggled()
@@ -343,6 +373,8 @@ class MeteredSettingsController(UiController):
         key_title = "API Key（已保存，留空保持不变）" if has_key else f"API Key（{spec.key_hint}）"
         y, self._ui.fields["m_api_key"], self._ui.field_wells["m_api_key"] = form_row(
             body, key_title, "", True, y, field_width)
+        if hasattr(self._ui.fields["m_api_key"], "setFont_"):
+            self._ui.fields["m_api_key"].setFont_(T.mono_font(12.0))
         key_views.append(self._ui.fields["m_api_key"])
         return y + T.ROW_GAP
 
@@ -446,8 +478,9 @@ class MeteredSettingsController(UiController):
         self._ui.focus_settings_field("m_id")
 
     def _confirm_delete_metered_account(self, account_id: str) -> bool:
-        if getattr(self._ui, "_confirm_override", None) is not None:
-            return bool(self._ui._confirm_override)
+        override = getattr(self._ui, "_confirm_override", None)
+        if override is not None:
+            return bool(override([account_id])) if callable(override) else bool(override)
         box = A.NSAlert.alloc().init()
         box.setMessageText_(f"删除按量账号「{account_id}」？")
         box.setInformativeText_("将删除该账号保存的凭据、官方账单缓存和本地事件记录。")
@@ -474,7 +507,7 @@ class MeteredSettingsController(UiController):
             cached_cred_invalidate(self._ui, prefix=("metered_secret", sel_id))
             self._ui.storage.delete_metered_account_data(sel_id)
         except QueryError as exc:
-            alert(str(exc), title="删除按量账号失败")
+            self._ui.show_form_message(f"删除按量账号失败：{exc}", "error")
             return
         if getattr(self._ui, "metered_monitor", None) is not None:
             self._ui.metered_monitor.update_preferences(next_prefs)
@@ -529,10 +562,16 @@ class MeteredSettingsController(UiController):
         )
 
     def metered_test_account_action(self):
+        if getattr(self._ui, "_metered_test_inflight", False):
+            return
+        if hasattr(self._ui, "clear_field_errors"):
+            self._ui.clear_field_errors()
         try:
             acct, api_key, creds = self._collect_metered_account_from_form()
         except FieldValidationError as exc:
             self._ui.show_form_message(exc.message, "error")
+            if hasattr(self._ui, "show_field_error"):
+                self._ui.show_field_error(exc.field, exc.message)
             self._ui.focus_settings_field(exc.field, shake=True)
             return
         except QueryError as exc:
@@ -547,8 +586,11 @@ class MeteredSettingsController(UiController):
         seq = self._ui._metered_test_seq
         self._ui._metered_test_inflight = True
         if getattr(self._ui, "metered_test_btn", None) is not None:
+            self._ui.metered_test_btn.setTitle_("测试中…")
             self._ui.metered_test_btn.setEnabled_(False)
-        self._ui.show_form_message("正在测试连接…", "neutral")
+        self._ui.settings_messages["metered"] = ("正在测试连接…", "neutral")
+        if getattr(self._ui, "settings_page", None) == "metered":
+            self._ui.render_settings_message()
 
         def worker():
             try:
@@ -578,16 +620,21 @@ class MeteredSettingsController(UiController):
         if seq != getattr(self._ui, "_metered_test_seq", 0):
             return
         self._ui._metered_test_inflight = False
-        if getattr(self._ui, "metered_test_btn", None) is not None:
-            self._ui.metered_test_btn.setEnabled_(True)
+        btn = getattr(self._ui, "metered_test_btn", None)
+        if btn is not None:
+            btn.setTitle_("测试连接")
+            btn.setEnabled_(True)
+        self._ui.settings_messages["metered"] = (message, "ok" if ok else "error")
         if (
             self._ui.settings is not None
             and self._ui.settings.isVisible()
             and getattr(self._ui, "settings_page", None) == "metered"
         ):
-            self._ui.show_form_message(message, "ok" if ok else "error")
+            self._ui.render_settings_message()
 
     def metered_add_price_action(self):
+        if hasattr(self._ui, "clear_field_errors"):
+            self._ui.clear_field_errors()
         try:
             rule = build_custom_price_rule(
                 getattr(self._ui, "_metered_form_provider", "*"),
@@ -598,13 +645,15 @@ class MeteredSettingsController(UiController):
             )
         except FieldValidationError as exc:
             self._ui.show_form_message(exc.message, "error")
+            if hasattr(self._ui, "show_field_error"):
+                self._ui.show_field_error(exc.field, exc.message)
             self._ui.focus_settings_field(exc.field, shake=True)
             return
         try:
             updated = save_custom_price_rule(self._ui.storage, rule)
             prefs = self._ui.storage.load_metered_preferences()
         except QueryError as exc:
-            alert(str(exc), title="保存自定义单价失败")
+            self._ui.show_form_message(f"保存自定义单价失败：{exc}", "error")
             return
         if getattr(self._ui, "metered_monitor", None) is not None:
             self._ui.metered_monitor.update_preferences(prefs, pricing_overrides=updated)
@@ -623,7 +672,7 @@ class MeteredSettingsController(UiController):
             updated = delete_custom_price_rule(self._ui.storage, rule_id)
             prefs = self._ui.storage.load_metered_preferences()
         except QueryError as exc:
-            alert(str(exc), title="删除自定义单价失败")
+            self._ui.show_form_message(f"删除自定义单价失败：{exc}", "error")
             return
         if getattr(self._ui, "metered_monitor", None) is not None:
             self._ui.metered_monitor.update_preferences(prefs, pricing_overrides=updated)
@@ -639,6 +688,8 @@ class MeteredSettingsController(UiController):
         self._ui.show_form_message(f"已删除{label}单价覆盖", "ok")
 
     def save_metered_settings(self):
+        if hasattr(self._ui, "clear_field_errors"):
+            self._ui.clear_field_errors()
         try:
             has_entered_secret = any(
                 k in self._ui.fields and bool(str(self._ui.fields[k].stringValue()).strip())
@@ -677,6 +728,8 @@ class MeteredSettingsController(UiController):
             self._ui.show_form_message("按量配置已保存", "ok")
         except FieldValidationError as exc:
             self._ui.show_form_message(exc.message, "error")
+            if hasattr(self._ui, "show_field_error"):
+                self._ui.show_field_error(exc.field, exc.message)
             self._ui.focus_settings_field(exc.field, shake=True)
         except QueryError as exc:
             self._ui.show_form_message(exc.message, "error")

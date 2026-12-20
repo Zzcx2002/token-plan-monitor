@@ -121,6 +121,11 @@ class CardWindowController(UiController, CardLayoutMixin):
         if self._ui.details is not None and self._ui.details.isVisible():
             self._ui.render_details()
 
+    def _refresh_hover_preview(self) -> None:
+        panel = getattr(self._ui, "_card_hover_panel", None)
+        if panel is not None:
+            panel.refresh_if_visible(self._ui)
+
     def render_card(self):
         if self._ui.card is None:
             return
@@ -128,8 +133,10 @@ class CardWindowController(UiController, CardLayoutMixin):
         if not had_values:
             self._ensure_card_subviews()
         if self._sync_card_mode(had_values):
+            self._refresh_hover_preview()
             return
         if sync_card_plan_mode(self._ui, had_values):
+            self._refresh_hover_preview()
             return
         display = self._ui.display
         use_rings = self._ui.quota_style == "ring"
@@ -137,6 +144,7 @@ class CardWindowController(UiController, CardLayoutMixin):
         tone_role = self._render_card_header(display, use_rings)
         self._render_card_slots(display, use_rings, animate_data)
         self._render_card_footer_and_agents(display, use_rings, had_values, tone_role)
+        self._refresh_hover_preview()
 
     def _ensure_card_subviews(self):
         effect = AppearanceEffectView.alloc().initWithFrame_(self._ui.card_view.bounds())
@@ -148,7 +156,8 @@ class CardWindowController(UiController, CardLayoutMixin):
         effect.layer().setCornerRadius_(T.RADIUS_HUD)
         effect.layer().setCornerCurve_(T.CORNER_CURVE)
         effect.layer().setMasksToBounds_(True)
-        effect.layer().setBorderWidth_(0.0)
+        effect.layer().setBorderWidth_(1.0)
+        effect.layer().setBorderColor_(_capture_cgcolor(effect, T.HUD_BORDER))
         self._ui.card_view.addSubview_(effect)
         self._ui.materials = [effect]
         self._ui.card_title_icon = BrandIconView.alloc().initWithFrame_(rect(16, 13, 14, 14))
@@ -228,6 +237,11 @@ class CardWindowController(UiController, CardLayoutMixin):
         self._ui.card_refresh_button.setImagePosition_(A.NSImageOnly)
         self._ui.card_refresh_button.setAccessibilityLabel_("立即刷新")
         self._ui.card_refresh_button.setToolTip_("立即刷新")
+        self._ui.card_health_dot = T.surface(
+            self._ui.card_view, 314, 18, 6, 6, fill="ok-dot", corner="pill", behind=False
+        )
+        self._ui.card_health_dot.setAccessibilityElement_(False)
+        self._ui.card_health_dot.setHidden_(True)
         self._ui.card.setInitialFirstResponder_(self._ui.card_refresh_button)
         self._ui.card_agent_strip = AgentStripView.alloc().initWithFrame_(rect(14, 100, 320, 24))
         self._ui.card_agent_strip.setHidden_(True)
@@ -274,10 +288,36 @@ class CardWindowController(UiController, CardLayoutMixin):
         for view, font in zip((self._ui.card_title, self._ui.card_status, self._ui.card_updated, self._ui.card_refresh_button), fonts):
             view.setFont_(font)
         self._ui.card_status_pill.set_status(text, tone_role)
+        self._ui._card_status_tone_role = tone_role
+        self._ui._card_status_text = text
         show_pill = text != "数据正常" or self._ui.state.is_refreshing
         self._ui._card_show_pill = show_pill
         self._ui.card_status_pill.setHidden_(not show_pill)
         return tone_role
+
+    def _fit_bar_value_font(self, values: tuple[str, ...], max_w: float):
+        if not values or max_w <= 12.0:
+            return self._ui.card_metric_font
+        key = (values, round(max_w))
+        if getattr(self._ui, "_card_bar_font_key", None) == key:
+            return self._ui._card_bar_metric_font
+        chosen = T.metric_sized(12.0, "bold")
+        for pt in range(20, 11, -1):
+            candidate = T.metric_sized(float(pt), "bold")
+            fits = True
+            for text in values:
+                attr = F.NSAttributedString.alloc().initWithString_attributes_(
+                    text, {A.NSFontAttributeName: candidate},
+                )
+                if float(attr.size().width) > max_w:
+                    fits = False
+                    break
+            if fits:
+                chosen = candidate
+                break
+        self._ui._card_bar_font_key = key
+        self._ui._card_bar_metric_font = chosen
+        return chosen
 
     def _render_card_slots(self, display, use_rings: bool, animate_data: bool) -> None:
         readings = {row.kind: row for row in display.readings}
@@ -286,6 +326,12 @@ class CardWindowController(UiController, CardLayoutMixin):
         caption_font = T.sized_font(RING_CARD_FONTS.caption) if use_rings else T.label_font(role="caption")
         alignment = A.NSTextAlignmentCenter if use_rings else A.NSTextAlignmentLeft
         threshold = float(self._ui.state.alert_threshold_percent)
+        bar_metric_font = self._ui.card_metric_font
+        if not use_rings and readings:
+            card_w = float(self._ui.card_view.bounds().size.width) or float(self._ui.preferences.width)
+            col_count = max(1, len(readings))
+            inner_w = max(16.0, (card_w - 28.0 - 8.0 * (col_count - 1)) / col_count - 16.0)
+            bar_metric_font = self._fit_bar_value_font(tuple(r.value for r in display.readings), inner_w)
 
         for kind in WINDOW_ORDER:
             row = readings.get(kind)
@@ -324,7 +370,7 @@ class CardWindowController(UiController, CardLayoutMixin):
             if use_rings:
                 value.setAttributedStringValue_(self.ring_card_value(row.value, tone))
             else:
-                value.setFont_(self._ui.card_metric_font)
+                value.setFont_(bar_metric_font)
                 value.setStringValue_(row.value)
                 value.setTextColor_(tone)
             value.setAccessibilityValue_("，".join(filter(None, (row.value, row.risk))))
@@ -446,6 +492,44 @@ class CardWindowController(UiController, CardLayoutMixin):
             or focused
         )
         self._ui.card_refresh_button.set_revealed(revealed, animate=animate)
+        health_dot = getattr(self._ui, "card_health_dot", None)
+        if health_dot is not None:
+            status_text = getattr(self._ui, "_card_status_text", "")
+            is_normal = (
+                status_text == "数据正常"
+                and not getattr(self._ui, "_card_show_pill", False)
+                and not getattr(self._ui, "_card_show_text", False)
+            )
+            show_dot = is_normal and not revealed
+            if animate and not M.prefers_reduced_motion() and self._ui.card.isVisible():
+                if show_dot and health_dot.isHidden():
+                    health_dot.setAlphaValue_(0.0)
+                    health_dot.setHidden_(False)
+                layer = health_dot.layer()
+                if layer is not None and hasattr(layer, "removeAnimationForKey_"):
+                    layer.removeAnimationForKey_("opacity")
+                if hasattr(A, "NSAnimationContext"):
+                    token = getattr(self._ui, "_health_dot_anim_token", 0) + 1
+                    self._ui._health_dot_anim_token = token
+
+                    def _apply(ctx):
+                        ctx.setDuration_(M.DUR_FAST)
+                        ctx.setTimingFunction_(M.curve_enter() if show_dot else M.curve_exit())
+                        health_dot.animator().setAlphaValue_(0.85 if show_dot else 0.0)
+
+                    def _done():
+                        if getattr(self._ui, "_health_dot_anim_token", 0) != token:
+                            return
+                        if not show_dot:
+                            health_dot.setHidden_(True)
+
+                    A.NSAnimationContext.runAnimationGroup_completionHandler_(_apply, _done)
+                else:
+                    health_dot.setAlphaValue_(0.85 if show_dot else 0.0)
+                    health_dot.setHidden_(not show_dot)
+            else:
+                health_dot.setAlphaValue_(0.85 if show_dot else 0.0)
+                health_dot.setHidden_(not show_dot)
 
     def apply_materials(self):
         reduced = A.NSWorkspace.sharedWorkspace().accessibilityDisplayShouldReduceTransparency()
@@ -459,7 +543,8 @@ class CardWindowController(UiController, CardLayoutMixin):
                 # that AppKit no longer tints: capture it inside the view's own
                 # appearance or a light-mode white box survives the switch to dark.
                 effect.layer().setBackgroundColor_(_capture_cgcolor(effect, color))
-                effect.layer().setBorderWidth_(0.0)
+                effect.layer().setBorderWidth_(1.0)
+                effect.layer().setBorderColor_(_capture_cgcolor(effect, T.HUD_BORDER))
         finally:
             Quartz.CATransaction.commit()
 

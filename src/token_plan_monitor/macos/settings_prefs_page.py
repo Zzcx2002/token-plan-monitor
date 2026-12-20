@@ -5,6 +5,7 @@ from dataclasses import replace
 
 import AppKit as A
 import Foundation as F
+from objc import super
 
 from .. import __version__
 from ..core.appearance import (
@@ -20,9 +21,12 @@ from ..core.appearance import (
     THEME_LABELS,
     THEME_MODES,
 )
+from ..core.export import build_redacted_diagnostics
 from ..core.models import QuotaWindow
 from ..core.presentation import QuotaReading
 from . import theme as T
+from .controls import FocusButton
+from .metered_views import CopyPillButton
 from .quota_bar import QuotaBar
 from .quota_ring import QuotaRing
 from .widgets import (
@@ -39,6 +43,50 @@ from .widgets import (
     rect,
     text_label,
 )
+
+
+class _QuotaStyleCardButton(FocusButton):
+    """Focusable hit target that drives hover feedback on its parent quota-style card."""
+
+    def initWithFrame_(self, frame):
+        self = super().initWithFrame_(frame)
+        if self is None:
+            return None
+        self._style_key = ""
+        self._tracking_area = None
+        return self
+
+    def updateTrackingAreas(self):
+        super().updateTrackingAreas()
+        old = getattr(self, "_tracking_area", None)
+        if old is not None:
+            self.removeTrackingArea_(old)
+        opts = (
+            A.NSTrackingMouseEnteredAndExited
+            | A.NSTrackingActiveAlways
+            | A.NSTrackingInVisibleRect
+        )
+        area = A.NSTrackingArea.alloc().initWithRect_options_owner_userInfo_(
+            self.bounds(), opts, self, None
+        )
+        self.addTrackingArea_(area)
+        self._tracking_area = area
+
+    def mouseEntered_(self, event):
+        card = self.superview()
+        if card is not None and getattr(card, "fill", None) != "info-tint":
+            card.fill = "card-hover"
+            card.border_role = "accent"
+            card.border_width = 1.0
+            card.setNeedsDisplay_(True)
+
+    def mouseExited_(self, event):
+        card = self.superview()
+        if card is not None and getattr(card, "fill", None) != "info-tint":
+            card.fill = "well-inset"
+            card.border_role = "hairline"
+            card.border_width = 1.0
+            card.setNeedsDisplay_(True)
 
 
 def build_alert_group(shell, body, y, field_width, width, enabled, threshold, reset):
@@ -82,6 +130,7 @@ def build_preferences_page(shell, current):
     y += T.ROW_GAP + 2
     # Visual style preview cards synced with quota_style_popup
     shell.quota_style_cards = {}
+    quota_card_buttons = []
     card_gap = 10
     card_w = max(120, (field_width - card_gap) / 2)
     card_h = 56
@@ -98,7 +147,9 @@ def build_preferences_page(shell, current):
         card_bg = T.surface(
             body, cx, y, card_w, card_h,
             fill="info-tint" if selected else "well-inset",
-            corner=10, behind=False)
+            corner=10, behind=False,
+            border="accent" if selected else "hairline",
+            border_width=1.5 if selected else 1.0)
         shell.quota_style_cards[style_key] = card_bg
         if style_key == "ring":
             mini_ring = QuotaRing.alloc().initWithFrame_(rect(10, 13, 30, 30))
@@ -115,11 +166,19 @@ def build_preferences_page(shell, current):
             card_bg.addSubview_(mini_bottom)
         _stretch(text_label(card_bg, title, 48, 10, max(1, card_w - 56), role="status"))
         _stretch(text_label(card_bg, desc, 48, 28, max(1, card_w - 56), role="caption", color=SECONDARY))
-        hit = button(card_bg, "", 0, 0, card_w, shell.actions, f"quota-style-card:{style_key}", bezel="recessed", height=card_h)
+        hit = _QuotaStyleCardButton.alloc().initWithFrame_(rect(0, 0, card_w, card_h))
+        hit._style_key = style_key
+        hit.setTitle_("")
+        hit.setTarget_(shell.actions)
+        hit.setAction_("menuAction:")
+        hit.setIdentifier_(f"quota-style-card:{style_key}")
         hit.setAutoresizingMask_(A.NSViewWidthSizable | A.NSViewHeightSizable)
         hit.setBordered_(False)
         hit.setTransparent_(True)
         hit.setAccessibilityLabel_(f"选择{title}")
+        card_bg.addSubview_(hit)
+        card_bg._hit_button = hit
+        quota_card_buttons.append(hit)
     shell._quota_style_cards_y = y
     y += card_h + T.ROW_GAP + 2
     _stretch(T.surface(body, T.PAGE_INSET, y, field_width, T.SEAM_HEIGHT, fill="seam"))
@@ -189,18 +248,32 @@ def build_preferences_page(shell, current):
     _stretch(text_label(body, f"Token Plan Monitor v{__version__}", T.PAGE_INSET, y, field_width, role="body"))
     y += 22 + T.ROW_GAP
     shell.open_logs_button = button(
-        body, "打开日志目录", T.PAGE_INSET, y, 112, shell.actions, "open-logs-dir",
+        body, "打开日志目录", T.PAGE_INSET, y, 112, shell.actions, "open-logs-dir", bezel="recessed",
     )
     shell.open_data_button = button(
-        body, "打开数据目录", T.PAGE_INSET + 120, y, 112, shell.actions, "open-data-dir",
+        body, "打开数据目录", T.PAGE_INSET + 120, y, 112, shell.actions, "open-data-dir", bezel="recessed",
     )
-    shell.copy_diagnostics_button = button(
-        body, "复制诊断摘要", T.PAGE_INSET + 240, y, 118, shell.actions, "copy-diagnostics",
+    copy_btn = CopyPillButton.alloc().initWithFrame_(rect(T.PAGE_INSET + 240, y, 118, T.BUTTON_HEIGHT))
+    copy_btn.setBezelStyle_(A.NSBezelStyleRecessed)
+    copy_btn.setButtonType_(A.NSButtonTypeMomentaryPushIn)
+    copy_btn.setFont_(T.sized_font(12.0, "medium"))
+    copy_btn.setIdentifier_("copy-diagnostics")
+    copy_btn.setAccessibilityLabel_("复制诊断摘要")
+    copy_btn.configure(
+        "复制诊断摘要",
+        lambda: build_redacted_diagnostics(
+            shell.storage,
+            shell.storage.load_settings(),
+            getattr(shell, "metered_preferences", None),
+            getattr(shell, "agent_preferences", None),
+        ),
     )
+    body.addSubview_(copy_btn)
+    shell.copy_diagnostics_button = copy_btn
     y = end_group(body, start, y + T.BUTTON_HEIGHT + T.ROW_GAP, width)
     body.setFrameSize_(F.NSMakeSize(width, y))
     shell.settings_key_order["preferences"] = [
-        shell.quota_style_popup, shell.theme_segments,
+        shell.quota_style_popup, *quota_card_buttons, shell.theme_segments,
         shell.card_plan_mode_segments, shell.card_metered_mode_segments,
         shell.fields["interval"], shell.alert_enabled_button,
         shell.fields["alert_threshold"], shell.alert_reset_button,

@@ -1,10 +1,14 @@
 """Objective-C delegate and action target for the macOS AppKit shell."""
 from __future__ import annotations
 
+import logging
+
 import AppKit as A
 import Foundation as F
 
 from .widgets import status_tone_role
+
+logger = logging.getLogger(__name__)
 
 
 class Actions(F.NSObject):
@@ -62,9 +66,10 @@ class Actions(F.NSObject):
         elif notification.object() == getattr(self.owner, "settings", None):
             self.owner.layout_settings()
         elif notification.object() == getattr(self.owner, "history", None):
-            self.owner.layout_history()
-            if not live:
-                self.owner.render_history_document()
+            if not live and hasattr(self.owner, "handle_history_resize"):
+                self.owner.handle_history_resize()
+            else:
+                self.owner.layout_history()
         elif notification.object() == getattr(self.owner, "token_stats_window", None):
             try:
                 self.owner.layout_token_stats(rebuild_charts=not live)
@@ -72,15 +77,23 @@ class Actions(F.NSObject):
                 self.owner.layout_token_stats()
 
     def tick_(self, timer):
-        self.owner.drain_events()
-        self.owner.refresh_display_clock()
-        if hasattr(self.owner, "poll_island_hover_state"):
-            self.owner.poll_island_hover_state()
-        self.owner.flush_settings_rebuild()
-        self.owner.drain_model_catalog()
-        self.owner.drain_codex_model_catalog()
-        self.owner.drain_metered_test()
-        self.owner.drain_plan_test()
+        steps = (
+            ("drain_events", self.owner.drain_events),
+            ("refresh_display_clock", self.owner.refresh_display_clock),
+            ("poll_island_hover_state", getattr(self.owner, "poll_island_hover_state", None)),
+            ("flush_settings_rebuild", self.owner.flush_settings_rebuild),
+            ("drain_model_catalog", self.owner.drain_model_catalog),
+            ("drain_codex_model_catalog", self.owner.drain_codex_model_catalog),
+            ("drain_metered_test", self.owner.drain_metered_test),
+            ("drain_plan_test", self.owner.drain_plan_test),
+        )
+        for name, fn in steps:
+            if not callable(fn):
+                continue
+            try:
+                fn()
+            except Exception:
+                logger.exception("tick step %s failed", name)
 
     def activeSpaceChanged_(self, notification):
         if hasattr(self.owner, "on_island_space_changed"):
