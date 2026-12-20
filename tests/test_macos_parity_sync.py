@@ -454,3 +454,18 @@ def test_waiting_approval_notification_is_time_sensitive():
     notifier._deliver_un(event)
     content = mock_un.UNMutableNotificationContent.alloc.return_value.init.return_value
     content.setInterruptionLevel_.assert_called_once_with("TIME_SENSITIVE")
+
+
+def test_redirect_native_stderr_does_not_import_msvcrt_on_darwin(tmp_path):
+    from token_plan_monitor import __main__ as main_mod
+
+    log_path = tmp_path / "fatal.log"
+    orig_fd = main_mod._ORIG_STDERR_FD
+    handle = log_path.open("a", encoding="utf-8", buffering=1)
+    try:
+        main_mod._redirect_native_stderr(handle)
+        assert "msvcrt" not in sys.modules
+    finally:
+        main_mod._release_previous_fatal_handle(handle)
+        main_mod._ORIG_STDERR_FD = orig_fd
+

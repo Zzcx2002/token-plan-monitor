@@ -85,7 +85,8 @@ def _redirect_native_stderr(handle) -> None:
             _ORIG_STDERR_FD = -1
     fd = handle.fileno()
     os.dup2(fd, 2)
-    _set_win32_std_error_handle()
+    if sys.platform == "win32":
+        _set_win32_std_error_handle()
     if sys.stderr is None:
         sys.stderr = handle
 
@@ -102,7 +103,7 @@ def _release_previous_fatal_handle(prev_handle) -> None:
         pass
     if sys.stderr is prev_handle:
         sys.stderr = sys.__stderr__
-    if sys.platform == "win32":
+    if sys.platform in ("win32", "darwin"):
         try:
             if _ORIG_STDERR_FD is not None and _ORIG_STDERR_FD >= 0:
                 os.dup2(_ORIG_STDERR_FD, 2)
@@ -112,10 +113,11 @@ def _release_previous_fatal_handle(prev_handle) -> None:
                     os.dup2(devnull_fd, 2)
                 finally:
                     os.close(devnull_fd)
-            try:
-                _set_win32_std_error_handle()
-            except (ImportError, OSError):
-                pass
+            if sys.platform == "win32":
+                try:
+                    _set_win32_std_error_handle()
+                except (ImportError, OSError):
+                    pass
         except OSError:
             pass
     try:
