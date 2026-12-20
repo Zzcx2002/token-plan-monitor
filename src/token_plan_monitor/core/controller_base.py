@@ -9,8 +9,9 @@ import time
 from typing import Any
 
 from ..providers import get_provider
-from .model_catalog import catalog_cache_url_key
-from .models import QueryError
+from .model_catalog import catalog_cache_url_key, volcengine_plan_catalog_action
+from .models import PROVIDER_VOLCENGINE, ConfigurationError, QueryError
+from .plan_profiles import default_account_id, split_target_id
 
 logger = logging.getLogger(__name__)
 AUTO_FETCH_COOLDOWN_SECONDS = 120.0
@@ -53,6 +54,8 @@ def _invoke_fetch_fn(
     base_url: str,
     key: str,
     proxy_token: str,
+    credentials: Any = None,
+    region: str = "",
 ) -> Any:
     try:
         params = inspect.signature(fetch_fn).parameters
@@ -64,6 +67,10 @@ def _invoke_fetch_fn(
         kwargs["provider"] = provider
     if proxy_token and (has_varkw or "proxy_token" in params):
         kwargs["proxy_token"] = proxy_token
+    if credentials is not None and (has_varkw or "credentials" in params):
+        kwargs["credentials"] = credentials
+    if region and (has_varkw or "region" in params):
+        kwargs["region"] = region
     return fetch_fn(base_url, key, **kwargs)
 
 
@@ -179,6 +186,106 @@ class HookupCatalogMixin:
             return False
         return True
 
+    def resolve_control_plane_credentials(self, provider: str, base_url: str) -> tuple[Any, str]:
+        """Resolve control-plane AK/SK and region for Volcengine Plan catalog OpenAPIs."""
+        if provider != PROVIDER_VOLCENGINE:
+            return None, ""
+        plan_action = volcengine_plan_catalog_action(base_url)
+        if plan_action is None:
+            return None, ""
+        action, host_region = plan_action
+        preferred_scope = "agent_plan" if action == "ListArkAgentPlanModel" else "coding_plan"
+        storage = getattr(self, "storage", None)
+        if storage is None:
+            return None, host_region
+
+        settings = None
+        load_settings = getattr(storage, "load_settings", None)
+        if callable(load_settings):
+            try:
+                settings = load_settings()
+            except Exception:
+                settings = None
+
+        load_creds = getattr(storage, "load_credentials", None)
+        if not callable(load_creds):
+            return None, host_region
+
+        accounts = ()
+        eff = getattr(settings, "effective_accounts", None) if settings is not None else None
+        if callable(eff):
+            try:
+                accounts = tuple(acct for acct in eff() if getattr(acct, "provider", "") == provider)
+            except Exception:
+                accounts = ()
+
+        enabled_accounts = [
+            acct for acct in accounts if getattr(acct, "enabled", True)
+        ]
+        active_acct_id, _ = split_target_id(
+            (getattr(settings, "active_target_id", "") or "") if settings is not None else ""
+        )
+
+        def _acct_sort_key(acct: Any) -> tuple[int, int]:
+            scope = getattr(acct, "plan_scope", "")
+            scope_rank = 0 if scope == preferred_scope else (1 if scope == "all" else 2)
+            active_rank = 0 if (active_acct_id and getattr(acct, "account_id", "") == active_acct_id) else 1
+            return (scope_rank, active_rank)
+
+        default_id = default_account_id(provider)
+        queried_default = False
+        vault_error: ConfigurationError | None = None
+
+        for acct in sorted(enabled_accounts, key=_acct_sort_key):
+            acct_id = getattr(acct, "account_id", None)
+            if acct_id == default_id:
+                queried_default = True
+            try:
+                creds = load_creds(provider, account_id=acct_id) if acct_id else load_creds(provider)
+            except TypeError:
+                try:
+                    creds = load_creds(provider)
+                except ConfigurationError as exc:
+                    logger.warning("Failed to read vault credentials for %s: %s", provider, exc.message)
+                    vault_error = exc
+                    break
+                except Exception:
+                    creds = None
+            except ConfigurationError as exc:
+                logger.warning("Failed to read vault credentials for %s: %s", provider, exc.message)
+                vault_error = exc
+                break
+            except Exception:
+                creds = None
+            ak = (getattr(creds, "access_key_id", "") or "").strip() if creds is not None else ""
+            sk = (getattr(creds, "secret_access_key", "") or "").strip() if creds is not None else ""
+            if ak and sk:
+                return creds, (getattr(acct, "region", "") or "").strip() or host_region
+
+        has_configured_accounts = bool(getattr(settings, "accounts", ())) if settings is not None else False
+        if vault_error is None and not has_configured_accounts and not queried_default:
+            try:
+                creds = load_creds(provider)
+            except ConfigurationError as exc:
+                logger.warning("Failed to read legacy vault credentials for %s: %s", provider, exc.message)
+                vault_error = exc
+                creds = None
+            except Exception:
+                creds = None
+            ak = (getattr(creds, "access_key_id", "") or "").strip() if creds is not None else ""
+            sk = (getattr(creds, "secret_access_key", "") or "").strip() if creds is not None else ""
+            if ak and sk:
+                settings_region = (
+                    (getattr(settings, "region", "") or "").strip()
+                    if settings is not None and getattr(settings, "provider", "") == provider
+                    else ""
+                )
+                return creds, settings_region or host_region
+
+        if vault_error is not None:
+            raise vault_error
+        return None, host_region
+
     def _fetch_worker(
         self,
         provider: str,
@@ -190,7 +297,16 @@ class HookupCatalogMixin:
     ) -> None:
         fn = fetch_fn if fetch_fn is not None else self.fetch_model_ids_fn
         try:
-            ids = _invoke_fetch_fn(fn, provider, base_url, key, proxy_token)
+            creds, region = self.resolve_control_plane_credentials(provider, base_url)
+            ids = _invoke_fetch_fn(
+                fn,
+                provider,
+                base_url,
+                key,
+                proxy_token,
+                credentials=creds,
+                region=region,
+            )
             self.catalog_events.put((provider, seq, base_url, ids, None))
         except QueryError as exc:
             self.catalog_events.put((provider, seq, base_url, None, exc.message))

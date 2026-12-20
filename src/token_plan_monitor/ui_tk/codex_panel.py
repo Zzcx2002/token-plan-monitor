@@ -356,6 +356,34 @@ class CodexPanel:
             entry.delete(0, "end")
             entry.insert(0, url)
         self.wire_var.set(self.spec.default_codex_wire_api(pkey))
+        if url:
+            opts = self.app.effective_codex_options(self.provider, base_url=url)
+            self.apply_catalog_options(opts)
+            text, tone = self.app.codex_catalog_status_for(self.provider, base_url=url)
+            self.app.set_codex_catalog_status(self.provider, text, tone, base_url=url)
+            if hasattr(self.app, "codex_ctrl") and hasattr(self.app.codex_ctrl, "maybe_auto_fetch_codex"):
+                self.app.codex_ctrl.maybe_auto_fetch_codex(self.provider)
+
+    def apply_catalog_options(self, opts) -> None:
+        self.options = opts
+        if not self.model_combo.winfo_exists():
+            return
+        names = [o.id for o in opts]
+        cur_id = self.model_var.get().strip()
+        self.model_combo.configure(values=names)
+        custom_entry = self.dialog.entries.get("codex_custom_model")
+        custom_val = (
+            custom_entry.get().strip()
+            if custom_entry is not None and custom_entry.winfo_exists()
+            else ""
+        )
+        if cur_id and cur_id in names:
+            self.model_var.set(cur_id)
+        else:
+            if cur_id and not custom_val and custom_entry is not None and custom_entry.winfo_exists():
+                custom_entry.delete(0, "end")
+                custom_entry.insert(0, cur_id)
+            self.model_var.set(names[0] if names else "")
 
     def _sync_auth_fields(self, style: str | None = None) -> None:
         is_bearer = (style or self.auth_style_var.get()) == "bearer"

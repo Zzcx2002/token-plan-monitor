@@ -308,9 +308,18 @@ class ClaudePanel:
             plan.grid(row=base_row + 1, column=0, columnspan=2, sticky="ew")
 
             def select_plan(event):
+                idx = plan.current()
+                new_url = urls[idx] if 0 <= idx < len(urls) else ""
                 field = self.entries["base_url"]
                 field.delete(0, "end")
-                field.insert(0, urls[plan.current()])
+                field.insert(0, new_url)
+                provider = self.dialog.claude_provider
+                options = self.app.effective_claude_options(provider, base_url=new_url)
+                self.apply_catalog_options(options)
+                text, tone = self.app.catalog_status_for(provider, base_url=new_url)
+                self.app.set_catalog_status(provider, text, tone, base_url=new_url)
+                if new_url:
+                    self.app.maybe_auto_fetch(provider)
 
             plan.bind("<<ComboboxSelected>>", select_plan)
             self.ark_plan_combo = plan

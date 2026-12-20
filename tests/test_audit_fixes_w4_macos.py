@@ -624,4 +624,58 @@ def test_macos_catalog_parity_env_key_demotion_proxy_protection_and_draft_cleanu
     ui.drain_model_catalog()
     assert getattr(ui, "_pending_claude_popup_apply", None) is None
     assert "qwen4-deferred" in [o.id for o in ui._claude_options]
+
+    # Volcengine Agent Plan manual refresh proceeds without inference api_key or confirm prompt
+    ui.hookup_target = "claude"
+    ui._build_claude_page("volcengine", storage.load_settings())
+    ui.fields["base_url"].setStringValue_("https://ark.cn-beijing.volces.com/api/plan")
+    ui.fields["api_key"].setStringValue_("")
+    ui.inference_key = None
+    ui._claude_key_drafts.pop("volcengine", None)
+    ui._confirm_override = lambda _o: (_ for _ in ()).throw(AssertionError("unexpected confirm"))
+    cl_started = []
+    ui.claude_ctrl._claude_ctrl().start_model_fetch = (
+        lambda p, u, k, **kw: cl_started.append((p, u, k, kw.get("manual"), kw.get("proxy_token"))) or True
+    )
+    ui.claude_ctrl.refresh_models()
+    assert cl_started == [("volcengine", "https://ark.cn-beijing.volces.com/api/plan", "", True, "")]
+
+    # Blank base_url warns about URL instead of inference API Key
+    ui.fields["base_url"].setStringValue_("")
+    ui.ark_plan_popup.selectItemAtIndex_(0)
+    ui.claude_ctrl.refresh_models()
+    assert "Base URL" in str(ui.model_status_label.stringValue())
+
+    # Claude maybe_auto_fetch without inference key requires active Volcengine snapshot
+    ui.fields["base_url"].setStringValue_("https://ark.cn-beijing.volces.com/api/plan")
+    ui.ark_plan_popup.selectItemAtIndex_(1)
+    cl_started.clear()
+    orig_state = ui.state
+    ui.state = None
+    ui.multi_state = None
+    ui.claude_ctrl._maybe_auto_fetch("volcengine")
+    assert cl_started == []
+    ui.state = orig_state
+    ui.claude_ctrl._claude_ctrl().should_auto_fetch = lambda *_a, **_kw: True
+    ui.claude_ctrl._maybe_auto_fetch("volcengine")
+    assert len(cl_started) == 1
+
+    # Codex manual refresh & auto-fetch without inference key / unset env_key
+    monkeypatch.delenv("ARK_API_KEY", raising=False)
+    ui.hookup_target = "codex"
+    ui._build_claude_page("volcengine", storage.load_settings())
+    ui.codex_auth_segments.setSelectedSegment_(1)
+    ui.codex_ctrl.sync_codex_auth_style()
+    ui.fields["codex_base_url"].setStringValue_("https://ark.cn-beijing.volces.com/api/plan/v3")
+    codex_started = []
+    ui.codex_ctrl._codex_ctrl().start_model_fetch = (
+        lambda p, u, k, **kw: codex_started.append((p, u, k, kw.get("manual"))) or True
+    )
+    ui.codex_ctrl._codex_ctrl().should_auto_fetch = lambda *_a, **_kw: True
+    ui.codex_ctrl.refresh_codex_models()
+    assert codex_started == [("volcengine", "https://ark.cn-beijing.volces.com/api/plan/v3", "", True)]
+    codex_started.clear()
+    ui.codex_ctrl.maybe_auto_fetch_codex("volcengine")
+    assert codex_started == [("volcengine", "https://ark.cn-beijing.volces.com/api/plan/v3", "", False)]
+
     ui.shutdown()

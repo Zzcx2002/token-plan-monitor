@@ -42,6 +42,7 @@ from .models import (
     PROVIDER_BAILIAN,
     PROVIDER_VOLCENGINE,
     PROVIDER_XIAOMI_MIMO,
+    REGION_PATTERN,
     QueryError,
 )
 
@@ -62,6 +63,16 @@ _NON_CHAT_BOUNDARY_RE = re.compile(
     r"(?:^|[-_/.])(?:wanx?\d*|tts|asr|sora|flux|embed|decision)(?:[-_/.]|$)"
 )
 _NON_CHAT_ITEM_TYPES = frozenset(("embedding", "image", "audio", "video", "moderation", "tts", "asr", "rerank"))
+_NON_CHAT_DOMAINS = frozenset(("imagegeneration", "videogeneration", "3dgeneration", "audio", "embedding"))
+_VOLC_AUTH_ERROR_MARKERS = (
+    "auth", "signature", "accessdenied", "denied", "unauthorized",
+    "forbidden", "credential", "invalidaccesskey", "token",
+)
+
+
+def _is_volc_auth_error(code: str) -> bool:
+    lowered = (code or "").lower()
+    return bool(lowered and any(marker in lowered for marker in _VOLC_AUTH_ERROR_MARKERS))
 _TRAILING_ENDPOINT_SUFFIXES = ("/v1/messages", "/messages", "/responses", "/chat/completions")
 
 
@@ -266,10 +277,114 @@ def is_chat_model(model_id: str, item: Mapping[str, Any] | None = None) -> bool:
         item_type = item.get("type")
         if isinstance(item_type, str) and item_type.strip().lower() in _NON_CHAT_ITEM_TYPES:
             return False
+        domain = item.get("domain")
+        if isinstance(domain, str) and domain.strip().lower() in _NON_CHAT_DOMAINS:
+            return False
+        modalities = item.get("modalities")
+        if isinstance(modalities, Mapping):
+            outputs = modalities.get("output_modalities")
+            if isinstance(outputs, list) and outputs:
+                lowered_outputs = {
+                    entry.strip().lower() for entry in outputs if isinstance(entry, str) and entry.strip()
+                }
+                if lowered_outputs and "text" not in lowered_outputs:
+                    return False
     lowered = model_id.lower()
     if any(marker in lowered for marker in _NON_CHAT_SUBSTRINGS):
         return False
     return _NON_CHAT_BOUNDARY_RE.search(lowered) is None
+
+
+def volcengine_plan_catalog_action(base_url: str) -> tuple[str, str] | None:
+    """Return ``(OpenAPI action, host_region)`` for Volcengine Plan URLs, else None."""
+    try:
+        parsed = urlsplit((base_url or "").strip())
+    except ValueError:
+        return None
+    if parsed.scheme != "https":
+        return None
+    host = (parsed.hostname or "").lower()
+    if not (host.endswith(".volces.com") and host.startswith("ark.")):
+        return None
+    parts = host.split(".")
+    host_region = (
+        parts[1]
+        if (
+            len(parts) == 4
+            and parts[0] == "ark"
+            and parts[2] == "volces"
+            and parts[3] == "com"
+            and REGION_PATTERN.fullmatch(parts[1]) is not None
+        )
+        else ""
+    )
+    path = _strip_endpoint_suffixes(parsed.path.rstrip("/"))
+    if path in ("/api/plan", "/api/plan/v3", "/api/plan/v3/models"):
+        return ("ListArkAgentPlanModel", host_region)
+    if path in ("/api/coding", "/api/coding/v3", "/api/coding/v3/models"):
+        return ("ListArkCodingPlanModel", host_region)
+    return None
+
+
+def _extract_volcengine_openapi_error(payload: Mapping[str, Any]) -> tuple[str, str] | None:
+    metadata = payload.get("ResponseMetadata")
+    err = metadata.get("Error") if isinstance(metadata, Mapping) else None
+    if err is None:
+        err = payload.get("Error")
+    if not isinstance(err, Mapping):
+        return None
+    code = _sanitize_error_snippet(err.get("Code"), limit=80) if isinstance(err.get("Code"), str) else ""
+    message = _sanitize_error_snippet(err.get("Message"), limit=120) if isinstance(err.get("Message"), str) else ""
+    if not code and not message:
+        return None
+    return code, message
+
+
+def parse_volcengine_plan_model_ids(
+    payload: Any,
+    *,
+    include_auto_alias: bool = True,
+) -> tuple[str, ...]:
+    """Extract chat model IDs from a Volcengine ``ListArk*PlanModel`` OpenAPI response."""
+    if not isinstance(payload, dict):
+        raise ModelCatalogError("火山方舟套餐模型响应不是 JSON 对象")
+    openapi_err = _extract_volcengine_openapi_error(payload)
+    if openapi_err is not None:
+        code, message = openapi_err
+        detail = f"{code}: {message}" if code and message else (code or message)
+        if _is_volc_auth_error(code):
+            raise ModelCatalogError(f"火山方舟 AK/SK 鉴权失败，请检查「账号」页凭据：{detail}")
+        raise ModelCatalogError(f"火山方舟 OpenAPI 错误：{detail}")
+    result = payload.get("Result", payload)
+    if not isinstance(result, dict):
+        raise ModelCatalogError("火山方舟套餐模型响应缺少 Result 对象")
+    datas = result.get("Datas")
+    if not isinstance(datas, list):
+        raise ModelCatalogError("火山方舟套餐模型响应缺少 Datas 数组")
+    seen: set[str] = set()
+    ids: list[str] = []
+    for item in datas:
+        if not isinstance(item, dict):
+            continue
+        raw_id = item.get("ModelID")
+        if not isinstance(raw_id, str):
+            raw_id = item.get("model_id")
+        if not isinstance(raw_id, str):
+            raw_id = item.get("id")
+        if not isinstance(raw_id, str):
+            continue
+        model_id = raw_id.strip()
+        if not model_id or MODEL_ID_PATTERN.fullmatch(model_id) is None:
+            continue
+        if not is_chat_model(model_id, item) or model_id in seen:
+            continue
+        seen.add(model_id)
+        ids.append(model_id)
+    if not ids:
+        raise ModelCatalogError("模型列表为空")
+    if include_auto_alias and "ark-code-latest" not in seen:
+        ids.insert(0, "ark-code-latest")
+    return tuple(ids)
 
 
 def _sanitize_error_snippet(raw: Any, limit: int = 120) -> str:
@@ -583,6 +698,183 @@ def _fetch_model_ids_at_url(
     return tuple(all_ids)
 
 
+def fetch_volcengine_plan_model_ids(
+    action: str,
+    access_key_id: str,
+    secret_access_key: str,
+    region: str = "cn-beijing",
+    session: Any = None,
+    timeout: float = 15,
+    *,
+    body: bytes = b"{}",
+) -> tuple[str, ...]:
+    """Query Volcengine Ark Plan models via control-plane OpenAPI (VolcSignatureV4)."""
+    from ..providers.volcengine_signer import OPENAPI_HOST, sign_request
+
+    ak = (access_key_id or "").strip()
+    sk = (secret_access_key or "").strip()
+    if not ak or not sk:
+        raise ModelCatalogError("需使用火山方舟 AK/SK 查询套餐模型，请先在「账号」页配置")
+    clean_region = (region or "").strip() or "cn-beijing"
+    if (
+        any(ord(ch) < 33 or ord(ch) > 126 for ch in ak)
+        or any(ord(ch) < 33 or ord(ch) > 126 for ch in clean_region)
+        or any(ord(ch) < 32 or ord(ch) == 127 for ch in sk)
+    ):
+        raise ModelCatalogError("火山方舟 AK/SK 或 Region 包含非法或非 ASCII 字符，请检查「账号」页凭据")
+    try:
+        signed = sign_request(ak, sk, action, clean_region, body=body)
+    except QueryError as exc:
+        raise ModelCatalogError(exc.message) from exc
+    if not signed.url.startswith(f"https://{OPENAPI_HOST}/"):
+        raise ModelCatalogError("拒绝访问非官方火山方舟 OpenAPI 地址")
+
+    owned_session = session is None
+    http = session if session is not None else requests.Session()
+    if owned_session:
+        http.verify = True
+        http.trust_env = False
+    is_real_session = isinstance(http, requests.Session)
+    timeout_val = float(timeout) if isinstance(timeout, (int, float)) else 15.0
+    effective_timeout: Any = (min(5.0, timeout_val), timeout_val) if is_real_session else timeout
+    deadline = time.monotonic() + max(timeout_val, 15.0)
+    try:
+        response = None
+        try:
+            post_kwargs: dict[str, Any] = {
+                "headers": signed.headers,
+                "data": signed.body,
+                "timeout": effective_timeout,
+                "allow_redirects": False,
+            }
+            if is_real_session:
+                post_kwargs["stream"] = True
+            if owned_session:
+                proxies = _resolve_proxies_for_url(signed.url)
+                if proxies is not None:
+                    post_kwargs["proxies"] = proxies
+            response = http.post(signed.url, **post_kwargs)
+            if response.status_code != 200:
+                code = ""
+                message = ""
+                detail = ""
+                err_payload: Any = None
+                try:
+                    if callable(getattr(response, "iter_content", None)):
+                        raw_err = _read_bounded_bytes(
+                            response, max_bytes=8192, deadline=deadline, truncate_on_limit=True
+                        )
+                        if raw_err:
+                            err_payload = json.loads(raw_err.decode("utf-8-sig"))
+                    elif callable(getattr(response, "json", None)):
+                        err_payload = response.json()
+                except Exception:
+                    err_payload = None
+                if isinstance(err_payload, Mapping):
+                    openapi_err = _extract_volcengine_openapi_error(err_payload)
+                    if openapi_err is not None:
+                        code, message = openapi_err
+                        detail = f"{code}: {message}" if code and message else (code or message)
+                    else:
+                        detail = _extract_payload_error(err_payload)
+                if response.status_code in (401, 403) or _is_volc_auth_error(code):
+                    suffix = f"：{detail}" if detail else ""
+                    raise ModelCatalogError(
+                        f"火山方舟 AK/SK 鉴权失败（HTTP {response.status_code}），请检查「账号」页凭据{suffix}"
+                    )
+                if detail:
+                    raise ModelCatalogError(f"火山方舟 OpenAPI 错误（HTTP {response.status_code}）：{detail}")
+                if 300 <= response.status_code < 400:
+                    raise ModelCatalogError(
+                        f"火山方舟 OpenAPI 触发重定向（HTTP {response.status_code}），已拒绝转发凭据"
+                    )
+                raise _http_status_error(response.status_code, "")
+            if callable(getattr(response, "iter_content", None)):
+                raw_bytes = _read_bounded_bytes(
+                    response, max_bytes=MAX_CATALOG_BYTES, deadline=deadline
+                )
+                payload = _decode_json_payload(response, raw_bytes)
+            else:
+                try:
+                    payload = response.json()
+                except ValueError as exc:
+                    raise ModelCatalogError("模型列表响应不是有效 JSON") from exc
+        except UnicodeEncodeError as exc:
+            raise ModelCatalogError("火山方舟 AK/SK 或 Region 包含非 ASCII 字符，请检查「账号」页凭据") from exc
+        except requests.Timeout as exc:
+            raise ModelCatalogError("获取模型列表超时，请检查网络或代理设置") from exc
+        except requests.exceptions.SSLError as exc:
+            raise ModelCatalogError("TLS/SSL 证书校验失败，请检查网络或代理设置") from exc
+        except requests.exceptions.ProxyError as exc:
+            raise ModelCatalogError("系统代理连接失败，请检查代理设置") from exc
+        except requests.RequestException as exc:
+            raise ModelCatalogError("无法连接模型列表接口") from exc
+        finally:
+            if response is not None and callable(getattr(response, "close", None)):
+                response.close()
+    finally:
+        if owned_session:
+            http.close()
+
+    return parse_volcengine_plan_model_ids(payload)
+
+
+def _fetch_catalog(
+    base_url: str,
+    api_key: str,
+    *,
+    scope: str,
+    session: Any = None,
+    timeout: float = 15,
+    provider: str = "",
+    proxy_token: str = "",
+    credentials: Any = None,
+    region: str = "",
+) -> tuple[str, ...]:
+    ep = resolve_catalog_endpoint(base_url, provider=provider, scope=scope)
+    effective_proxy_token = proxy_token if ep.is_local_proxy else ""
+    plan_action = volcengine_plan_catalog_action(base_url)
+    if plan_action is not None and provider in ("", PROVIDER_VOLCENGINE):
+        action, host_region = plan_action
+        ak = (getattr(credentials, "access_key_id", "") or "").strip() if credentials is not None else ""
+        sk = (getattr(credentials, "secret_access_key", "") or "").strip() if credentials is not None else ""
+        if ak and sk:
+            return fetch_volcengine_plan_model_ids(
+                action,
+                ak,
+                sk,
+                region=(region or "").strip() or host_region or "cn-beijing",
+                session=session,
+                timeout=timeout,
+            )
+        if provider == PROVIDER_VOLCENGINE and not (api_key or "").strip():
+            raise ModelCatalogError("需使用火山方舟 AK/SK 查询套餐模型，请先在「账号」页配置")
+        try:
+            return _fetch_model_ids_at_url(
+                ep.models_url,
+                api_key,
+                session=session,
+                timeout=timeout,
+                protocol=ep.protocol,
+                proxy_token=effective_proxy_token,
+            )
+        except ModelCatalogError as exc:
+            for code in ("401", "403", "404"):
+                if f"HTTP {code}" in exc.message:
+                    raise ModelCatalogError(
+                        f"火山方舟套餐需用 AK/SK 获取模型（HTTP {code}），请先在「账号」页配置"
+                    ) from exc
+            raise
+    return _fetch_model_ids_at_url(
+        ep.models_url,
+        api_key,
+        session=session,
+        timeout=timeout,
+        protocol=ep.protocol,
+        proxy_token=effective_proxy_token,
+    )
+
+
 def fetch_model_ids(
     base_url: str,
     api_key: str,
@@ -591,16 +883,20 @@ def fetch_model_ids(
     *,
     provider: str = "",
     proxy_token: str = "",
+    credentials: Any = None,
+    region: str = "",
 ) -> tuple[str, ...]:
-    """GET the live model list with the inference key; return chat-model ids."""
-    ep = resolve_catalog_endpoint(base_url, provider=provider, scope="claude")
-    return _fetch_model_ids_at_url(
-        ep.models_url,
+    """GET the live model list with the inference key (or AK/SK for Ark Plan)."""
+    return _fetch_catalog(
+        base_url,
         api_key,
+        scope="claude",
         session=session,
         timeout=timeout,
-        protocol=ep.protocol,
+        provider=provider,
         proxy_token=proxy_token,
+        credentials=credentials,
+        region=region,
     )
 
 
@@ -612,16 +908,20 @@ def fetch_openai_model_ids(
     *,
     provider: str = "",
     proxy_token: str = "",
+    credentials: Any = None,
+    region: str = "",
 ) -> tuple[str, ...]:
-    """GET the live OpenAI-compatible ``/models`` list for Codex CLI hookup."""
-    ep = resolve_catalog_endpoint(base_url, provider=provider, scope="codex")
-    return _fetch_model_ids_at_url(
-        ep.models_url,
+    """GET the live OpenAI-compatible ``/models`` list (or AK/SK for Ark Plan)."""
+    return _fetch_catalog(
+        base_url,
         api_key,
+        scope="codex",
         session=session,
         timeout=timeout,
-        protocol=ep.protocol,
+        provider=provider,
         proxy_token=proxy_token,
+        credentials=credentials,
+        region=region,
     )
 
 

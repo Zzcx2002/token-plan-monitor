@@ -705,3 +705,36 @@ def test_tk_codex_modal_close_claude_region_guard_and_env_key_refresh(monkeypatc
     cl_ui._drain_model_catalog()
     cl_panel.set_status.assert_not_called()
     cl_panel.apply_catalog_options.assert_not_called()
+
+    # 5. Volcengine Agent Plan manual refresh proceeds without inference api_key; blank base_url warns URL
+    cl_state.start_model_fetch.reset_mock()
+    cl_dialog.claude_provider = "volcengine"
+    cl_panel.entries["base_url"] = SimpleNamespace(
+        winfo_exists=lambda: True, get=lambda: "https://ark.cn-beijing.volces.com/api/plan"
+    )
+    cl_panel.entries["api_key"] = SimpleNamespace(winfo_exists=lambda: True, get=lambda: "")
+    cl_ui.refresh_models("volcengine")
+    cl_state.start_model_fetch.assert_called_once_with(
+        "volcengine", "https://ark.cn-beijing.volces.com/api/plan", "", manual=True, proxy_token=""
+    )
+    cl_state.start_model_fetch.reset_mock()
+    cl_panel.entries["base_url"] = SimpleNamespace(winfo_exists=lambda: True, get=lambda: "")
+    cl_ui.refresh_models("volcengine")
+    cl_state.start_model_fetch.assert_not_called()
+    assert "Base URL" in cl_state.set_catalog_status_entry.call_args[0][1]
+
+    # 6. Codex manual refresh & auto-fetch bypass missing env_key / api_key for Volcengine Plan
+    codex_ctrl_state.start_model_fetch.reset_mock()
+    codex_ctrl_state.should_auto_fetch = lambda *_a, **_kw: True
+    monkeypatch.delenv("TEST_ARK_ENV_KEY", raising=False)
+    ui_host._state = SimpleNamespace(provider="volcengine", snapshot=object())
+    ui_host._multi_state = None
+    codex_ui.refresh_codex_models("volcengine")
+    codex_ctrl_state.start_model_fetch.assert_called_once_with(
+        "volcengine", "https://ark.cn-beijing.volces.com/api/plan/v3", "", manual=True, proxy_token=""
+    )
+    codex_ctrl_state.start_model_fetch.reset_mock()
+    codex_ui.maybe_auto_fetch_codex("volcengine")
+    codex_ctrl_state.start_model_fetch.assert_called_once_with(
+        "volcengine", "https://ark.cn-beijing.volces.com/api/plan/v3", "", manual=False
+    )

@@ -10,6 +10,7 @@ from ..core.model_catalog import (
     is_own_local_proxy_url,
     merge_model_options,
     official_catalog,
+    volcengine_plan_catalog_action,
 )
 from ..core.models import QueryError
 from ..providers import get_provider
@@ -40,14 +41,32 @@ class ClaudeCatalogMixin:
         token = mon.get_proxy_token() if mon is not None and callable(getattr(mon, "get_proxy_token", None)) else ""
         return port, str(token or "").strip()
 
+    def _has_active_volcengine_snapshot(self, provider: str) -> bool:
+        if provider != "volcengine":
+            return False
+        multi = getattr(self._ui, "multi_state", None)
+        candidates = (getattr(self._ui, "state", None), *(getattr(multi, "items", ()) or ()))
+        return any(
+            it is not None
+            and getattr(it, "provider", "") == provider
+            and getattr(it, "snapshot", None) is not None
+            for it in candidates
+        )
+
     def _active_ark_plan_type(self, provider: str) -> str:
         if provider != "volcengine":
             return ""
         popup = getattr(self._ui, "ark_plan_popup", None)
-        if popup is not None and "base_url" in getattr(self._ui, "fields", {}):
+        if (
+            popup is not None
+            and getattr(self._ui, "claude_provider", "") == provider
+            and "base_url" in getattr(self._ui, "fields", {})
+        ):
             idx = int(popup.indexOfSelectedItem())
             keys = ("", *claude_code.ARK_PLAN_URLS.keys())
-            if 0 <= idx < len(keys) and keys[idx]:
+            if idx == 0:
+                return ""
+            if 0 < idx < len(keys):
                 return keys[idx]
         multi = getattr(self._ui, "multi_state", None)
         candidates = (getattr(self._ui, "state", None), *(getattr(multi, "items", ()) or ()))
@@ -112,7 +131,14 @@ class ClaudeCatalogMixin:
         if provider in self._ui._catalog_inflight and getattr(self._ui, "settings", None) is None:
             return
         base_url, key = self._catalog_fetch_target(provider)
-        if not key:
+        if not base_url:
+            return
+        volc_plan = (
+            provider == "volcengine"
+            and volcengine_plan_catalog_action(base_url) is not None
+            and self._has_active_volcengine_snapshot(provider)
+        )
+        if not key and not volc_plan:
             return
         try:
             origin = catalog_origin(base_url)
@@ -131,9 +157,13 @@ class ClaudeCatalogMixin:
         if provider in self._ui._catalog_inflight and getattr(self._ui, "settings", None) is None:
             return
         base_url, key = self._catalog_fetch_target(provider)
+        if not base_url:
+            self._set_catalog_status(provider, "请先填写或选择 Base URL 再刷新模型", "warning", base_url=base_url)
+            return
         proxy_port, proxy_token = self._running_proxy_info()
         own_proxy = is_own_local_proxy_url(base_url, proxy_port)
-        if not key and not (own_proxy and proxy_token):
+        volc_plan = provider == "volcengine" and volcengine_plan_catalog_action(base_url) is not None
+        if not key and not (own_proxy and proxy_token) and not volc_plan:
             self._set_catalog_status(provider, "请先填写推理 API Key", "warning", base_url=base_url)
             return
         try:

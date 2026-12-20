@@ -13,6 +13,7 @@ from ..core.model_catalog import (
     catalog_cache_url_key,
     is_own_local_proxy_url,
     merge_model_options,
+    volcengine_plan_catalog_action,
 )
 from ..core.models import QueryError
 from ..metered.log_reader import LOCAL_LOG_ACCOUNT_IDS
@@ -171,12 +172,31 @@ class CodexUiController(UiController):
         ) or (self.stored_codex_inference_key(provider) or "")
         return base_url, key, ""
 
+    def _has_active_volcengine_snapshot(self, provider: str) -> bool:
+        if provider != "volcengine":
+            return False
+        multi = getattr(self._ui, "_multi_state", None)
+        candidates = (getattr(self._ui, "_state", None), *(getattr(multi, "items", ()) or ()))
+        return any(
+            it is not None
+            and getattr(it, "provider", "") == provider
+            and getattr(it, "snapshot", None) is not None
+            for it in candidates
+        )
+
     def maybe_auto_fetch_codex(self, provider: str) -> None:
         if not provider:
             return
         ctrl = self._codex_ctrl()
         base_url, key, err = self._codex_fetch_target(provider)
-        if err or not base_url or not key:
+        if not base_url:
+            return
+        volc_plan = (
+            provider == "volcengine"
+            and volcengine_plan_catalog_action(base_url) is not None
+            and self._has_active_volcengine_snapshot(provider)
+        )
+        if (err or not key) and not volc_plan:
             return
         try:
             _origin, is_official = ctrl.check_catalog_origin(provider, base_url)
@@ -195,13 +215,14 @@ class CodexUiController(UiController):
         base_url, key, target_err = self._codex_fetch_target(provider)
         proxy_port, proxy_token = self._running_proxy_info()
         own_proxy = is_own_local_proxy_url(base_url, proxy_port)
+        volc_plan = provider == "volcengine" and volcengine_plan_catalog_action(base_url) is not None
         if not base_url:
             self.set_codex_catalog_status(provider, "请先填写 Base URL 再刷新模型", "warning", base_url=base_url)
             return
-        if target_err and not (own_proxy and proxy_token):
+        if target_err and not (own_proxy and proxy_token) and not volc_plan:
             self.set_codex_catalog_status(provider, target_err, "warning", base_url=base_url)
             return
-        if not key and not (own_proxy and proxy_token):
+        if not key and not (own_proxy and proxy_token) and not volc_plan:
             self.set_codex_catalog_status(provider, "请先填写推理 API Key 再刷新模型", "warning", base_url=base_url)
             return
         try:

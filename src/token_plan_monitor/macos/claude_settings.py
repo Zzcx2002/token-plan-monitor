@@ -108,7 +108,15 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
     def select_ark_plan(self):
         index = self._ui.ark_plan_popup.indexOfSelectedItem()
         values = ("", *claude_code.ARK_PLAN_URLS.values())
-        self._ui.fields["base_url"].setStringValue_(values[index])
+        new_url = values[index] if 0 <= index < len(values) else ""
+        self._ui.fields["base_url"].setStringValue_(new_url)
+        provider = self._ui.claude_provider
+        options = self._effective_claude_options(provider, base_url=new_url)
+        self._apply_catalog_options(options)
+        text, tone = self._catalog_status_for(provider, base_url=new_url)
+        self._set_catalog_status(provider, text, tone, base_url=new_url)
+        if new_url:
+            self._maybe_auto_fetch(provider)
 
     def _build_claude_connection(self, body, width, field_width, provider, spec, region, base_url, top_y=T.GUTTER):
         card_start = group_title(body, "连接", top_y, field_width)
@@ -391,6 +399,7 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
         if target == "codex":
             self._ui.model_popup = self._ui.auto_popup = self._ui.subagent_popup = None
             self._ui.model_status_label = self._ui.model_refresh_button = None
+            self._ui.ark_plan_popup = None
             codex_prov = provider if get_provider(provider).supports_codex_hookup else (
                 getattr(self._ui, "codex_provider", "") or "volcengine"
             )
@@ -398,6 +407,8 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
             return
 
         self._ui.codex_model_popup = self._ui.codex_status_label = self._ui.codex_refresh_btn = None
+        if provider != "volcengine":
+            self._ui.ark_plan_popup = None
         self._ui.claude_provider = provider
         spec = get_provider(provider)
         try:

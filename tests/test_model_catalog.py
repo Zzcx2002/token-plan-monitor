@@ -613,3 +613,453 @@ def test_storage_url_isolation_ttl_clear_and_controller_races(tmp_path):
     assert "bailian" not in ctrl.catalog_inflight
     err_events = ctrl.drain_catalog_events()
     assert len(err_events) == 1 and "线程" in (err_events[0][2] or "")
+
+
+def test_volcengine_plan_openapi_catalog_and_controller_aksk(tmp_path):
+    import json
+    import time
+    from urllib.parse import parse_qs, urlsplit
+
+    import requests
+
+    from token_plan_monitor.core.claude_controller import ClaudeHookupState
+    from token_plan_monitor.core.codex_controller import CodexHookupState
+    from token_plan_monitor.core.model_catalog import (
+        fetch_openai_model_ids,
+        parse_volcengine_plan_model_ids,
+        volcengine_plan_catalog_action,
+    )
+    from token_plan_monitor.core.models import Credentials, PlanAccountConfig, Settings
+    from token_plan_monitor.core.storage import Storage
+
+    # 1. Action routing
+    assert volcengine_plan_catalog_action("https://ark.cn-beijing.volces.com/api/plan") == (
+        "ListArkAgentPlanModel", "cn-beijing"
+    )
+    assert volcengine_plan_catalog_action("https://ark.cn-beijing.volces.com/api/plan/v3") == (
+        "ListArkAgentPlanModel", "cn-beijing"
+    )
+    assert volcengine_plan_catalog_action("https://ark.cn-shanghai.volces.com/api/coding") == (
+        "ListArkCodingPlanModel", "cn-shanghai"
+    )
+    assert volcengine_plan_catalog_action("https://ark.cn-shanghai.volces.com/api/coding/v3") == (
+        "ListArkCodingPlanModel", "cn-shanghai"
+    )
+    assert volcengine_plan_catalog_action("https://ark.cn-beijing.volces.com/api/compatible") is None
+    assert volcengine_plan_catalog_action("https://ark.cn-beijing.volces.com/api/v3") is None
+    assert volcengine_plan_catalog_action("https://custom.example.com/api/plan") is None
+    assert volcengine_plan_catalog_action("http://ark.cn-beijing.volces.com/api/plan") is None
+
+    # 2. domain / output_modalities chat model filter
+    assert is_chat_model("foo-model", {"domain": "ImageGeneration"}) is False
+    assert is_chat_model("foo-model", {"domain": "VideoGeneration"}) is False
+    assert is_chat_model("foo-model", {"domain": "Embedding"}) is False
+    assert is_chat_model("foo-model", {"modalities": {"output_modalities": ["image"]}}) is False
+    assert is_chat_model("foo-model", {"modalities": {"output_modalities": ["text", "image"]}}) is True
+    assert is_chat_model("foo-model", {"domain": "LLM", "modalities": {"output_modalities": ["text"]}}) is True
+
+    # 3. Parser: deduplication, non-chat filtering, ark-code-latest prepend, errors
+    parsed = parse_volcengine_plan_model_ids({
+        "ResponseMetadata": {"RequestId": "r1"},
+        "Result": {
+            "Datas": [
+                {"ModelID": "doubao-seed-2.1-pro"},
+                {"ModelID": "doubao-seed-2.1-pro"},
+                {"ModelID": "doubao-embedding-vision"},
+                {"ModelID": "doubao-seedream-5-0-pro"},
+                {"ModelID": "doubao-seedance-2.0"},
+                {"ModelID": "doubao-seed-tts-2.0"},
+                {"ModelID": "doubao-seed-asr-2.0"},
+                {"ModelID": "deepseek-v4-pro"},
+            ]
+        },
+    })
+    assert parsed == ("ark-code-latest", "doubao-seed-2.1-pro", "deepseek-v4-pro")
+    parsed_with_alias = parse_volcengine_plan_model_ids({
+        "Result": {"Datas": [{"ModelID": "doubao-seed-evolving"}, {"ModelID": "ark-code-latest"}]}
+    })
+    assert parsed_with_alias == ("doubao-seed-evolving", "ark-code-latest")
+    with pytest.raises(ModelCatalogError, match="InvalidAccessKey"):
+        parse_volcengine_plan_model_ids({
+            "ResponseMetadata": {"Error": {"Code": "InvalidAccessKey", "Message": "bad ak"}},
+        })
+    with pytest.raises(ModelCatalogError, match="空"):
+        parse_volcengine_plan_model_ids({"Result": {"Datas": []}})
+
+    # 4. Signed OpenAPI fetch for Agent Plan & Coding Plan
+    class _PostSession(requests.Session):
+        def __init__(self, status=200, payload=None):
+            super().__init__()
+            self.status = status
+            self.payload = payload if payload is not None else {
+                "Result": {"Datas": [{"ModelID": "doubao-seed-2.1-pro"}]}
+            }
+            self.calls = []
+
+        def post(self, url, **kwargs):
+            self.calls.append((url, kwargs))
+            raw = json.dumps(self.payload).encode("utf-8")
+            status = self.status
+
+            class _Resp:
+                status_code = status
+                headers = {"Content-Type": "application/json"}
+
+                def iter_content(self, chunk_size=65536):
+                    yield raw
+
+                def close(self):
+                    pass
+
+            return _Resp()
+
+    agent_sess = _PostSession()
+    ids = fetch_model_ids(
+        "https://ark.cn-beijing.volces.com/api/plan",
+        "",
+        provider="volcengine",
+        credentials=Credentials("AKLTtest", "sktest"),
+        session=agent_sess,
+    )
+    assert ids == ("ark-code-latest", "doubao-seed-2.1-pro")
+    u_agent, kw_agent = agent_sess.calls[0]
+    parts_agent = urlsplit(u_agent)
+    qs_agent = parse_qs(parts_agent.query)
+    assert f"{parts_agent.scheme}://{parts_agent.netloc}" == "https://open.volcengineapi.com"
+    assert qs_agent["Action"] == ["ListArkAgentPlanModel"]
+    assert qs_agent["Region"] == ["cn-beijing"]
+    assert qs_agent["Version"] == ["2024-01-01"]
+    assert kw_agent["headers"]["Authorization"].startswith("HMAC-SHA256 ")
+    assert kw_agent["data"] == b"{}"
+    assert kw_agent["allow_redirects"] is False
+
+    coding_sess = _PostSession()
+    coding_ids = fetch_openai_model_ids(
+        "https://ark.cn-shanghai.volces.com/api/coding/v3",
+        "",
+        provider="volcengine",
+        credentials=Credentials("AKLTtest", "sktest"),
+        session=coding_sess,
+    )
+    assert coding_ids == ("ark-code-latest", "doubao-seed-2.1-pro")
+    u_coding, kw_coding = coding_sess.calls[0]
+    qs_coding = parse_qs(urlsplit(u_coding).query)
+    assert qs_coding["Action"] == ["ListArkCodingPlanModel"]
+    assert qs_coding["Region"] == ["cn-shanghai"]
+    assert kw_coding["headers"]["Authorization"].startswith("HMAC-SHA256 ")
+    assert kw_coding["data"] == b"{}"
+
+    err_sess = _PostSession(
+        status=401,
+        payload={"ResponseMetadata": {"Error": {"Code": "InvalidAccessKey", "Message": "invalid token"}}},
+    )
+    with pytest.raises(ModelCatalogError, match="AK/SK 鉴权失败（HTTP 401）"):
+        fetch_model_ids(
+            "https://ark.cn-beijing.volces.com/api/plan",
+            "",
+            provider="volcengine",
+            credentials=Credentials("AKLTbad", "skbad"),
+            session=err_sess,
+        )
+
+    # 5. Missing AK/SK guidance
+    with pytest.raises(ModelCatalogError, match="AK/SK"):
+        fetch_model_ids("https://ark.cn-beijing.volces.com/api/plan", "", provider="volcengine", credentials=None)
+
+    class _Http401Session(requests.Session):
+        def get(self, url, **kwargs):
+            class _Resp:
+                status_code = 401
+                headers = {"Content-Type": "application/json"}
+
+                def iter_content(self, chunk_size=65536):
+                    yield b'{"error":{"message":"bad key"}}'
+
+                def close(self):
+                    pass
+
+            return _Resp()
+
+    with pytest.raises(ModelCatalogError, match=r"AK/SK.*401"):
+        fetch_model_ids(
+            "https://ark.cn-beijing.volces.com/api/plan",
+            "dummy-key",
+            provider="volcengine",
+            credentials=None,
+            session=_Http401Session(),
+        )
+
+    # 6. Controller resolves legacy default and multi-account scoped AK/SK
+    class _MemVault:
+        def __init__(self):
+            self.data = {}
+
+        def get_password(self, service, user):
+            return self.data.get((service, user))
+
+        def set_password(self, service, user, val):
+            self.data[(service, user)] = val
+
+        def delete_password(self, service, user):
+            self.data.pop((service, user), None)
+
+    storage = Storage(tmp_path, keyring_backend=_MemVault())
+    storage.save_settings(Settings(provider="volcengine", region="cn-beijing"))
+    storage.save_credentials(Credentials("ak-legacy", "sk-legacy"), "volcengine")
+    captured = []
+
+    def _spy(base_url, api_key, *, provider="", proxy_token="", credentials=None, region=""):
+        captured.append((provider, base_url, api_key, credentials, region))
+        return ("ark-code-latest", "doubao-seed-2.1-pro")
+
+    c_state = ClaudeHookupState(storage, fetch_model_ids_fn=_spy)
+    assert c_state.start_model_fetch("volcengine", "https://ark.cn-beijing.volces.com/api/plan", "", manual=True)
+    deadline = time.monotonic() + 2.0
+    drained = []
+    while time.monotonic() < deadline and not drained:
+        drained.extend(c_state.drain_catalog_events())
+        time.sleep(0.01)
+    assert drained[0][1] == ("ark-code-latest", "doubao-seed-2.1-pro")
+    assert captured[-1][3] == Credentials("ak-legacy", "sk-legacy")
+    assert captured[-1][4] == "cn-beijing"
+
+    # Multi-account scoped entry matching coding_plan preferred over legacy
+    storage.save_settings(Settings(
+        provider="volcengine",
+        region="cn-beijing",
+        accounts=(
+            PlanAccountConfig(account_id="acct-agent", provider="volcengine", region="cn-beijing", plan_scope="agent_plan"),
+            PlanAccountConfig(account_id="acct-coding", provider="volcengine", region="cn-shanghai", plan_scope="coding_plan"),
+        ),
+    ))
+    storage.save_credentials(Credentials("ak-agent", "sk-agent"), "volcengine", account_id="acct-agent")
+    storage.save_credentials(Credentials("ak-coding", "sk-coding"), "volcengine", account_id="acct-coding")
+    x_state = CodexHookupState(storage, fetch_model_ids_fn=_spy)
+    assert x_state.start_model_fetch("volcengine", "https://ark.cn-beijing.volces.com/api/coding/v3", "", manual=True)
+    deadline = time.monotonic() + 2.0
+    drained = []
+    while time.monotonic() < deadline and not drained:
+        drained.extend(x_state.drain_catalog_events())
+        time.sleep(0.01)
+    assert captured[-1][3] == Credentials("ak-coding", "sk-coding")
+    assert captured[-1][4] == "cn-shanghai"
+
+
+def test_volcengine_plan_review_regressions(tmp_path, monkeypatch):
+    import json
+    import time
+    from urllib.parse import parse_qs, urlsplit
+
+    import requests
+
+    from token_plan_monitor.core.claude_controller import ClaudeHookupState
+    from token_plan_monitor.core.codex_controller import CodexHookupState
+    from token_plan_monitor.core.model_catalog import (
+        fetch_volcengine_plan_model_ids,
+        parse_volcengine_plan_model_ids,
+        volcengine_plan_catalog_action,
+    )
+    from token_plan_monitor.core.models import (
+        ConfigurationError,
+        Credentials,
+        PlanAccountConfig,
+        Settings,
+    )
+    from token_plan_monitor.core.storage import Storage
+
+    # 1. host_region validates REGION_PATTERN; redundant host checks cleaned
+    assert volcengine_plan_catalog_action("https://ark.test.volces.com/api/plan") == (
+        "ListArkAgentPlanModel", ""
+    )
+
+    # 2. AK/SK/Region ASCII & CRLF rejection
+    with pytest.raises(ModelCatalogError, match="ASCII"):
+        fetch_volcengine_plan_model_ids("ListArkAgentPlanModel", "AK中文", "sk", "cn-beijing")
+    with pytest.raises(ModelCatalogError, match="ASCII"):
+        fetch_volcengine_plan_model_ids("ListArkAgentPlanModel", "AK\r\nBad", "sk", "cn-beijing")
+    with pytest.raises(ModelCatalogError, match="ASCII"):
+        fetch_volcengine_plan_model_ids("ListArkAgentPlanModel", "AK", "sk\nbad", "cn-beijing")
+    with pytest.raises(ModelCatalogError, match="ASCII"):
+        fetch_volcengine_plan_model_ids("ListArkAgentPlanModel", "AK", "sk", "cn-北京")
+
+    # 3. HTTP 200 auth error classification (including "token") and Code sanitization
+    with pytest.raises(ModelCatalogError, match="AK/SK 鉴权失败"):
+        parse_volcengine_plan_model_ids({
+            "ResponseMetadata": {"Error": {"Code": "InvalidToken\nBad", "Message": "expired"}},
+        })
+
+    # 4. HTTP 404 ResourceNotFound.Plan preserves detail; Timeout/SSLError handled
+    class _PostMock(requests.Session):
+        def __init__(self, status=404, payload=None, exc=None):
+            super().__init__()
+            self.status = status
+            self.payload = payload
+            self.exc = exc
+
+        def post(self, url, **kwargs):
+            if self.exc is not None:
+                raise self.exc
+            raw = json.dumps(self.payload).encode("utf-8")
+            status = self.status
+
+            class _Resp:
+                status_code = status
+                headers = {"Content-Type": "application/json"}
+
+                def iter_content(self, chunk_size=65536):
+                    yield raw
+
+                def close(self):
+                    pass
+
+            return _Resp()
+
+    with pytest.raises(ModelCatalogError, match="ResourceNotFound\\.Plan"):
+        fetch_volcengine_plan_model_ids(
+            "ListArkAgentPlanModel",
+            "AKLTtest",
+            "sktest",
+            "cn-beijing",
+            session=_PostMock(
+                status=404,
+                payload={"ResponseMetadata": {"Error": {"Code": "ResourceNotFound.Plan", "Message": "no plan"}}},
+            ),
+        )
+    with pytest.raises(ModelCatalogError, match="超时"):
+        fetch_volcengine_plan_model_ids(
+            "ListArkAgentPlanModel", "AKLTtest", "sktest", session=_PostMock(exc=requests.Timeout())
+        )
+    with pytest.raises(ModelCatalogError, match="SSL"):
+        fetch_volcengine_plan_model_ids(
+            "ListArkAgentPlanModel", "AKLTtest", "sktest", session=_PostMock(exc=requests.exceptions.SSLError())
+        )
+
+    # 5. Foreign-provider credentials NOT sent to Volcengine OpenAPI; proxy_token NOT leaked to remote
+    seen_get = []
+
+    class _SpySession(requests.Session):
+        def get(self, url, **kwargs):
+            seen_get.append((url, kwargs))
+
+            class _Resp:
+                status_code = 200
+                headers = {"Content-Type": "application/json"}
+
+                def iter_content(self, chunk_size=65536):
+                    yield b'{"data":[{"id":"gpt-5"}]}'
+
+                def close(self):
+                    pass
+
+            return _Resp()
+
+        def post(self, url, **kwargs):
+            raise AssertionError("must not POST foreign-provider credentials to Volcengine OpenAPI")
+
+    fetch_model_ids(
+        "https://ark.cn-beijing.volces.com/api/plan",
+        "sk-foreign",
+        provider="bailian",
+        proxy_token="secret-proxy-tok",
+        credentials=Credentials("ak-bailian", "sk-bailian"),
+        session=_SpySession(),
+    )
+    assert "X-TPM-Proxy-Token" not in seen_get[0][1]["headers"]
+
+    # 6. Real end-to-end CodexHookupState -> fetch_openai_model_ids honors account region (cn-shanghai)
+    class _MemVault:
+        def __init__(self):
+            self.data = {}
+
+        def get_password(self, service, user):
+            return self.data.get((service, user))
+
+        def set_password(self, service, user, val):
+            self.data[(service, user)] = val
+
+        def delete_password(self, service, user):
+            self.data.pop((service, user), None)
+
+    storage = Storage(tmp_path, keyring_backend=_MemVault())
+    storage.save_settings(Settings(
+        provider="volcengine",
+        region="cn-beijing",
+        accounts=(
+            PlanAccountConfig(account_id="acct-all", provider="volcengine", region="cn-beijing", plan_scope="all"),
+            PlanAccountConfig(account_id="acct-coding", provider="volcengine", region="cn-shanghai", plan_scope="coding_plan"),
+        ),
+    ))
+    storage.save_credentials(Credentials("ak-all", "sk-all"), "volcengine", account_id="acct-all")
+    storage.save_credentials(Credentials("ak-coding", "sk-coding"), "volcengine", account_id="acct-coding")
+    posted = []
+
+    def _fake_post(self, url, **kwargs):
+        posted.append((url, kwargs))
+
+        class _Resp:
+            status_code = 200
+            headers = {"Content-Type": "application/json"}
+
+            def iter_content(self, chunk_size=65536):
+                yield b'{"Result":{"Datas":[{"ModelID":"doubao-seed-evolving"}]}}'
+
+            def close(self):
+                pass
+
+        return _Resp()
+
+    monkeypatch.setattr(requests.Session, "post", _fake_post)
+    x_state = CodexHookupState(storage)
+    assert x_state.start_model_fetch("volcengine", "https://ark.cn-beijing.volces.com/api/coding/v3", "", manual=True)
+    deadline = time.monotonic() + 2.0
+    drained = []
+    while time.monotonic() < deadline and not drained:
+        drained.extend(x_state.drain_catalog_events())
+        time.sleep(0.01)
+    assert drained[0][1] == ("ark-code-latest", "doubao-seed-evolving")
+    qs = parse_qs(urlsplit(posted[-1][0]).query)
+    assert qs["Action"] == ["ListArkCodingPlanModel"]
+    assert qs["Region"] == ["cn-shanghai"]
+
+    # 7. Disabled account skipped and multi-account mode does NOT fall back to legacy vault
+    storage2 = Storage(tmp_path / "s2", keyring_backend=_MemVault())
+    storage2.save_credentials(Credentials("ak-legacy", "sk-legacy"), "volcengine")
+    storage2.save_settings(Settings(
+        provider="volcengine",
+        region="cn-beijing",
+        accounts=(
+            PlanAccountConfig(
+                account_id="acct-disabled",
+                provider="volcengine",
+                region="cn-shanghai",
+                plan_scope="agent_plan",
+                enabled=False,
+            ),
+        ),
+    ))
+    storage2.save_credentials(Credentials("ak-dis", "sk-dis"), "volcengine", account_id="acct-disabled")
+    c_state2 = ClaudeHookupState(storage2)
+    assert c_state2.resolve_control_plane_credentials("volcengine", "https://ark.cn-beijing.volces.com/api/plan") == (
+        None, "cn-beijing"
+    )
+
+    # 8. Cross-provider settings.region does NOT bleed into Volcengine legacy fallback
+    storage3 = Storage(tmp_path / "s3", keyring_backend=_MemVault())
+    storage3.save_credentials(Credentials("ak-volc", "sk-volc"), "volcengine")
+    storage3.save_settings(Settings(provider="xiaomi_mimo", region="cn"))
+    c_state3 = ClaudeHookupState(storage3)
+    assert c_state3.resolve_control_plane_credentials("volcengine", "https://ark.cn-beijing.volces.com/api/plan") == (
+        Credentials("ak-volc", "sk-volc"), "cn-beijing"
+    )
+
+    # 9. Keychain ConfigurationError propagates instead of being swallowed
+    class _LockedStorage:
+        def load_settings(self):
+            return Settings(provider="volcengine", region="cn-beijing")
+
+        def load_credentials(self, provider, account_id=None):
+            raise ConfigurationError("钥匙串已锁定")
+
+    c_locked = ClaudeHookupState(_LockedStorage())
+    with pytest.raises(ConfigurationError, match="钥匙串已锁定"):
+        c_locked.resolve_control_plane_credentials("volcengine", "https://ark.cn-beijing.volces.com/api/plan")

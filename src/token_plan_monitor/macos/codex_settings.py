@@ -354,6 +354,12 @@ class CodexSettingsController(UiController, CodexCatalogMixin):
             w = spec.default_codex_wire_api(pkey)
             if w in _WIRE_APIS:
                 wire_popup.selectItemAtIndex_(_WIRE_APIS.index(w))
+        if url:
+            opts = self._codex_ctrl().effective_codex_options(provider, base_url=url)
+            self._apply_codex_popup_options(opts)
+            text, tone = self._codex_ctrl().catalog_status_for(provider, base_url=url)
+            self._set_codex_catalog_status(provider, text, tone, base_url=url)
+            self.maybe_auto_fetch_codex(provider)
 
     def _confirm_codex_write(self, title: str, lines: list[str]) -> bool:
         override = getattr(self._ui, "_confirm_override", None)
