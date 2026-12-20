@@ -130,9 +130,12 @@ class EventsController(UiController):
                 logger.exception("Failed to refresh display clock")
             try:
                 ui._drain_model_catalog()
+            except Exception:
+                logger.exception("Failed to drain Claude model catalog updates")
+            try:
                 ui.codex_ctrl._drain_codex_model_catalog()
             except Exception:
-                logger.exception("Failed to drain model catalog updates")
+                logger.exception("Failed to drain Codex model catalog updates")
             if ui._settings_dialog is not None and getattr(ui._settings_dialog, "metered_panel", None) is not None:
                 try:
                     ui._settings_dialog.metered_panel.drain_test_events()

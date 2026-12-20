@@ -8,12 +8,14 @@ from ..core import codex_cli
 from ..core.brand_icons import model_brand_icon, provider_brand_icon
 from ..core.codex_cli import CodexConfigError
 from ..core.codex_controller import CodexHookupState, CodexProviderPrefs
-from ..core.model_catalog import merge_model_options
+from ..core.model_catalog import is_own_local_proxy_url
 from ..core.models import QueryError
 from ..core.settings_rules import FieldValidationError, validate_codex_configuration
 from ..metered.log_reader import LOCAL_LOG_ACCOUNT_IDS
 from ..providers import CODEX_PROVIDERS, get_provider
 from . import theme as T
+from .codex_catalog import _CODEX_PLAN_PRESETS as _PLAN_PRESETS
+from .codex_catalog import CodexCatalogMixin
 from .controller_base import UiController
 from .settings_cache import cached_cred_get, cached_cred_set
 from .widgets import (
@@ -31,23 +33,12 @@ from .widgets import (
     text_label,
 )
 
-_PLAN_PRESETS = {
-    "volcengine": (
-        ("自定义或选择套餐…", ""),
-        ("Agent Plan (/api/plan/v3)", "agent_plan"),
-        ("Coding Plan (/api/coding/v3)", "coding_plan"),
-    ),
-    "bailian": (
-        ("Token Plan (responses)", "token_plan"),
-        ("Coding Plan (chat)", "coding_plan"),
-    ),
-}
 _WIRE_APIS = ("responses", "chat")
 _EFFORTS = ("", "low", "medium", "high")
 _EFFORT_LABELS = ("默认", "low", "medium", "high")
 
 
-class CodexSettingsController(UiController):
+class CodexSettingsController(UiController, CodexCatalogMixin):
     def _codex_ctrl(self) -> CodexHookupState:
         runtime = getattr(self._ui, "runtime", None)
         if runtime is not None and getattr(runtime, "codex_state", None) is not None:
@@ -95,9 +86,10 @@ class CodexSettingsController(UiController):
         )
         auth_seg = getattr(self._ui, "codex_auth_segments", None)
         auth_style = "env_key" if (auth_seg is not None and auth_seg.selectedSegment() == 1) else "bearer"
+        custom_val = str(fields["codex_model"].stringValue()).strip() if "codex_model" in fields else ""
         prefs = CodexProviderPrefs(
-            model=model_id,
-            custom_model=str(fields["codex_model"].stringValue()).strip() if "codex_model" in fields else "",
+            model="" if custom_val else model_id,
+            custom_model=custom_val,
             base_url=str(fields["codex_base_url"].stringValue()).strip(),
             wire_api=wire_api,
             auth_style=auth_style,
@@ -187,7 +179,7 @@ class CodexSettingsController(UiController):
                 seed["codex_base_url"] = spec.default_codex_base_url(region, volc_state.snapshot.plan_type)
         elif not seed["codex_base_url"]:
             seed["codex_base_url"] = spec.default_codex_base_url(region)
-        options = ctrl.effective_codex_options(provider)
+        options = ctrl.effective_codex_options(provider, base_url=seed["codex_base_url"])
         self._ui._codex_options = options
 
         card_start = group_title(body, "Codex CLI 接入（不含 Gemini）", y, field_width)
@@ -302,18 +294,23 @@ class CodexSettingsController(UiController):
                 body, "刷新模型", T.PAGE_INSET + field_width - 92, y - 2, 92, self._ui.actions, "refresh-codex-models", bezel="recessed",
             )
         )
+        self._sync_codex_refresh_button(provider)
         y += T.BUTTON_HEIGHT + T.ROW_GAP
 
         y, self._ui.fields["codex_model"], self._ui.field_wells["codex_model"] = form_row(
             body, "自定义模型 ID（填写后优先）", seed["codex_custom"], False, y, field_width,
         )
         y += T.ROW_GAP
-        status_text, status_tone = ctrl.catalog_status_for(provider)
+        status_text, status_tone = ctrl.catalog_status_for(provider, base_url=seed["codex_base_url"])
         status_color = SECONDARY if status_tone == "neutral" else T.tone(status_tone)
         self._ui.codex_status_label = _stretch(
             text_label(body, status_text, T.PAGE_INSET, y, field_width, role="detail", color=status_color)
         )
-        y += 22
+        self._ui.codex_status_label.setFrameSize_(F.NSMakeSize(field_width, 32))
+        self._ui.codex_status_label.setMaximumNumberOfLines_(2)
+        self._ui.codex_status_label.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
+        self._ui.codex_status_label.setToolTip_(status_text)
+        y += 34
         end = end_group(body, card_start, y, width)
         body.setFrameSize_(F.NSMakeSize(width, end))
         self._ui.settings_key_order["claude"] = [
@@ -369,59 +366,6 @@ class CodexSettingsController(UiController):
         alert.addButtonWithTitle_("取消")
         return alert.runModal() == A.NSAlertFirstButtonReturn
 
-    def refresh_codex_models(self) -> None:
-        provider = self._ui.codex_provider
-        ctrl = self._codex_ctrl()
-        if provider in ctrl.catalog_inflight:
-            return
-        base_url = str(self._ui.fields["codex_base_url"].stringValue()).strip()
-        key = str(self._ui.fields["codex_api_key"].stringValue()).strip() or (self.stored_codex_inference_key(provider) or "")
-        if not base_url:
-            self._ui.show_form_message("请先填写 Base URL 再刷新模型")
-            return
-        if not key:
-            self._ui.show_form_message("请先填写推理 API Key 再刷新模型")
-            return
-        try:
-            origin, is_official = ctrl.check_catalog_origin(provider, base_url)
-        except QueryError as exc:
-            self._ui.show_form_message(exc.message)
-            return
-        if not is_official and not self._confirm_codex_write("向第三方接口获取模型？", [f"将携带 API Key 访问 {origin} 获取可用模型列表。"]):
-            return
-        ctrl.start_model_fetch(provider, base_url, key)
-        if getattr(self._ui, "codex_status_label", None) is not None:
-            self._ui.codex_status_label.setTextColor_(SECONDARY)
-            self._ui.codex_status_label.setStringValue_("正在获取模型列表…")
-
-    def drain_codex_model_catalog(self) -> None:
-        ctrl = self._codex_ctrl()
-        for provider, ids, error in ctrl.drain_catalog_events():
-            tone = "error" if error is not None or ids is None else "ok"
-            text = (error or "模型列表获取失败") if tone == "error" else f"已获取 {len(ids)} 个在线模型"
-            ctrl.catalog_status[provider] = (text, tone)
-            if not (
-                self._ui.settings is not None
-                and self._ui.settings.isVisible()
-                and getattr(self._ui, "hookup_target", "claude") == "codex"
-                and getattr(self._ui, "codex_provider", "") == provider
-                and not getattr(self._ui, "_applying_codex", False)
-            ):
-                continue
-            label = getattr(self._ui, "codex_status_label", None)
-            if label is not None:
-                label.setTextColor_(T.tone(tone))
-                label.setStringValue_(text)
-            if tone == "ok" and ids is not None and getattr(self._ui, "codex_model_popup", None) is not None:
-                opts = merge_model_options(get_provider(provider).codex_models, ids)
-                old_opts = getattr(self._ui, "_codex_options", ())
-                cur_idx = self._ui.codex_model_popup.indexOfSelectedItem()
-                cur_id = old_opts[cur_idx].id if 0 <= cur_idx < len(old_opts) else ""
-                self._ui._codex_options = opts
-                names = [o.id for o in opts]
-                sel = names.index(cur_id) if cur_id in names else 0
-                set_popup_titles(self._ui.codex_model_popup, names, sel, icon_ids=[model_brand_icon(n) for n in names])
-
     def fill_codex_metered_proxy(self) -> None:
         metered_state = getattr(self._ui, "metered_state", None)
         port = getattr(metered_state, "proxy_port", None)
@@ -449,6 +393,10 @@ class CodexSettingsController(UiController):
         if target.config.proxy_inject_key and "codex_api_key" in self._ui.fields:
             tok = getattr(self._ui.metered_monitor, "get_proxy_token", lambda: None)()
             if tok:
+                seg = getattr(self._ui, "codex_auth_segments", None)
+                if seg is not None:
+                    seg.setSelectedSegment_(0)
+                    self.sync_codex_auth_style()
                 self._ui.fields["codex_api_key"].setStringValue_(tok)
         self._ui.show_form_message(f"已填入本地代理：{url}", "ok")
 
@@ -514,7 +462,13 @@ class CodexSettingsController(UiController):
                 result = codex_cli.apply_codex_request(config_path, request, expected_version=digest)
                 ctrl.pending_writes[provider] = (request, result)
 
-            if request.auth_style == "bearer" and request.api_key:
+            proxy_port, running_token = self._running_proxy_info()
+            is_ephemeral_proxy_token = bool(
+                running_token
+                and request.api_key == running_token
+                and is_own_local_proxy_url(request.base_url, proxy_port)
+            )
+            if request.auth_style == "bearer" and request.api_key and not is_ephemeral_proxy_token:
                 stored_key = cached_cred_get(
                     self._ui,
                     ("inference_key", provider),
@@ -525,10 +479,16 @@ class CodexSettingsController(UiController):
                     cached_cred_set(self._ui, ("inference_key", provider), request.api_key)
                 self._ui.codex_inference_key = request.api_key
                 ctrl.key_drafts.pop(provider, None)
+                runtime = getattr(self._ui, "runtime", None)
+                if runtime is not None and getattr(runtime, "claude_state", None) is not None:
+                    runtime.claude_state.key_drafts.pop(provider, None)
+            elif is_ephemeral_proxy_token:
+                ctrl.key_drafts.pop(provider, None)
+            custom_val = str(fields["codex_model"].stringValue()).strip()
             self._ui.storage.save_codex_prefs(
                 CodexProviderPrefs(
-                    model=popup_model,
-                    custom_model=str(fields["codex_model"].stringValue()).strip(),
+                    model="" if custom_val else popup_model,
+                    custom_model=custom_val,
                     base_url=request.base_url,
                     wire_api=request.wire_api,
                     auth_style=request.auth_style,

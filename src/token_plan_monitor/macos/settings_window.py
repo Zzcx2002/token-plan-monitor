@@ -89,6 +89,8 @@ class SettingsWindowController(UiController):
             self._ui.apply_appearance_theme(saved_theme)
         self._ui._account_query = self._ui._account_query_id = None
         self._ui.account_drafts.clear()
+        if hasattr(self._ui, "claude_ctrl"):
+            self._ui.claude_ctrl.clear_settings_key_drafts()
         for key in ("sk", "api_key", "codex_api_key", "m_sk", "m_api_key"):
             if key in self._ui.fields:
                 self._ui.fields[key].setStringValue_("")
@@ -420,10 +422,13 @@ class SettingsWindowController(UiController):
         self.update_settings_key_order()
         self._ui._last_focus_state = None
         self.refresh_field_focus()
-        if page == "claude" and getattr(self._ui, "hookup_target", "claude") == "claude":
-            if hasattr(self._ui, "_refresh_claude_proxy_button"):
-                self._ui._refresh_claude_proxy_button()
-            self._ui._maybe_auto_fetch(self._ui.claude_provider)
+        if page == "claude":
+            if getattr(self._ui, "hookup_target", "claude") == "claude":
+                if hasattr(self._ui, "_refresh_claude_proxy_button"):
+                    self._ui._refresh_claude_proxy_button()
+                self._ui._maybe_auto_fetch(self._ui.claude_provider)
+            elif getattr(self._ui, "hookup_target", "claude") == "codex":
+                self._ui.codex_ctrl.maybe_auto_fetch_codex(getattr(self._ui, "codex_provider", ""))
 
     def update_settings_key_order(self):
         order = [self._ui.settings_tabs, *self._ui.settings_key_order[self._ui.settings_page]]

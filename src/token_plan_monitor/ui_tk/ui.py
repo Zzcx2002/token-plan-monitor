@@ -169,7 +169,7 @@ class MonitorUI:
         self._catalog_events = self.runtime.claude_state.catalog_events
         self._catalog_inflight = self.runtime.claude_state.catalog_inflight
         self._catalog_status = self.runtime.claude_state.catalog_status
-        self._fetch_model_ids = fetch_model_ids
+        self._fetch_model_ids = self.runtime.claude_state.fetch_model_ids_fn
         self._confirm_override: Any = None
         self.claude_paths_override: tuple[Path, Path] | None = None
         self.inference_key: str | None = None

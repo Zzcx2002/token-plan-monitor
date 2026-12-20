@@ -32,7 +32,6 @@ from .history import (
 )
 from .models import (
     DEFAULT_PROVIDER,
-    MODEL_ID_PATTERN,
     SCHEMA_VERSION,
     CacheError,
     ClaudeProviderPrefs,
@@ -43,6 +42,7 @@ from .models import (
     WidgetPreferences,
     is_keyless_auth_mode,
 )
+from .storage_catalog import delete_catalog_entry, read_catalog_entry, write_catalog_entry
 from .paths import data_directory
 from .plan_profiles import default_account_id, validate_account_id
 from .secrets_keys import KEYRING_SERVICE
@@ -579,60 +579,72 @@ class Storage(HistoryStorageMixin, MeteredStorageMixin):
                 {"schema_version": SCHEMA_VERSION, "providers": providers},
             )
 
-    def load_model_catalog(self, provider: str, *, scope: str = "claude") -> tuple[str, ...]:
-        """Cached live model ids for a provider; empty when absent or corrupt.
-
-        Non-secret by construction (model ids only), so unlike the inference key
-        this lives in a plain JSON file. A malformed cache is ignored, never
-        repaired by writing: the caller refetches and overwrites it.
-        """
-        if scope not in ("claude", "codex"):
-            raise ValueError(f"Unknown model catalog scope: {scope}")
-        key = "codex_providers" if scope == "codex" else "providers"
+    def load_model_catalog_entry(
+        self,
+        provider: str,
+        *,
+        scope: str = "claude",
+        base_url: str = "",
+        max_age_seconds: float | None = None,
+    ) -> tuple[tuple[str, ...], float | None]:
+        """Cached ``(model_ids, fetched_at)`` for ``(scope, provider, base_url)``."""
         with self._lock_for("config"):
             value = self._read_json(self.models_path)
         if value is None:
-            return ()
+            return (), None
         try:
-            if value.get("schema_version") != SCHEMA_VERSION:
-                return ()
-            providers = value.get(key)
-            entry = providers.get(provider) if isinstance(providers, dict) else None
-            if not isinstance(entry, dict) and scope == "codex":
-                fallback = value.get("providers")
-                if isinstance(fallback, dict):
-                    entry = fallback.get(provider)
-            if not isinstance(entry, dict):
-                return ()
-            ids = entry.get("ids")
-            if not isinstance(ids, list):
-                return ()
-        except (KeyError, TypeError, ValueError):
-            return ()
-        clean = []
-        for model_id in ids:
-            if (isinstance(model_id, str) and model_id
-                    and MODEL_ID_PATTERN.fullmatch(model_id) is not None
-                    and model_id not in clean):
-                clean.append(model_id)
-        return tuple(clean)
+            return read_catalog_entry(
+                value, provider, scope=scope, base_url=base_url, max_age_seconds=max_age_seconds
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            if isinstance(exc, ValueError) and str(exc).startswith("Unknown model catalog scope"):
+                raise
+            return (), None
 
-    def save_model_catalog(self, provider: str, ids: tuple[str, ...], *, scope: str = "claude") -> None:
+    def load_model_catalog(
+        self,
+        provider: str,
+        *,
+        scope: str = "claude",
+        base_url: str = "",
+        max_age_seconds: float | None = None,
+    ) -> tuple[str, ...]:
+        """Cached live model ids for ``(scope, provider, base_url)``; empty when absent."""
+        ids, _ = self.load_model_catalog_entry(
+            provider, scope=scope, base_url=base_url, max_age_seconds=max_age_seconds
+        )
+        return ids
+
+    def save_model_catalog(
+        self,
+        provider: str,
+        ids: tuple[str, ...],
+        *,
+        scope: str = "claude",
+        base_url: str = "",
+    ) -> None:
         if scope not in ("claude", "codex"):
             raise ValueError(f"Unknown model catalog scope: {scope}")
-        get_provider(provider)  # reject an unknown id before touching the file
-        key = "codex_providers" if scope == "codex" else "providers"
+        get_provider(provider)
         with self._lock_for("config"):
             stored = self._read_json(self.models_path, strict=True, recover_corrupt=True) or {}
-            existing = stored.get(key)
-            providers = dict(existing) if isinstance(existing, dict) else {}
-            providers[provider] = {"ids": list(ids)}
-            payload: dict[str, Any] = {
-                k: v for k, v in stored.items() if k in ("providers", "codex_providers")
-            }
-            payload["schema_version"] = SCHEMA_VERSION
-            payload[key] = providers
+            payload = write_catalog_entry(stored, provider, ids, scope=scope, base_url=base_url)
             self._write_json(self.models_path, payload)
+
+    def clear_model_catalog(
+        self,
+        provider: str,
+        *,
+        scope: str = "claude",
+        base_url: str = "",
+    ) -> None:
+        if scope not in ("claude", "codex"):
+            raise ValueError(f"Unknown model catalog scope: {scope}")
+        with self._lock_for("config"):
+            stored = self._read_json(self.models_path, strict=True, recover_corrupt=True)
+            payload = delete_catalog_entry(stored, provider, scope=scope, base_url=base_url)
+            if payload is not None:
+                self._write_json(self.models_path, payload)
 
     def _read_json(
         self, path: Path, *, strict: bool = False, recover_corrupt: bool = False

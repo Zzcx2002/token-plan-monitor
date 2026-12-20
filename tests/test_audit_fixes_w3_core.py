@@ -686,9 +686,9 @@ def test_storage_and_controllers_scope_model_catalog(tmp_path: Path) -> None:
     assert storage.load_model_catalog("bailian", scope="claude") == ("claude-a",)
     assert storage.load_model_catalog("bailian", scope="codex") == ("codex-b",)
 
-    # Fallback to "providers" when "codex_providers" lacks an entry
-    storage.save_model_catalog("volcengine", ("claude-fallback",), scope="claude")
-    assert storage.load_model_catalog("volcengine", scope="codex") == ("claude-fallback",)
+    # Codex never bleeds Claude's cached models when codex_providers lacks an entry
+    storage.save_model_catalog("volcengine", ("claude-only",), scope="claude")
+    assert storage.load_model_catalog("volcengine", scope="codex") == ()
 
     # CodexHookupState uses scope="codex" on Storage and tolerates legacy 1-arg mocks
     codex_ctrl = CodexHookupState(storage)

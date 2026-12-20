@@ -360,6 +360,20 @@ def test_generic_openai_client_uses_pinned_dns_and_anthropic_headers(monkeypatch
     assert recorded[0]["headers"]["anthropic-version"] == "2023-06-01"
     assert "Authorization" not in recorded[0]["headers"]
 
+    # OpenAI root / trailing /models / Bailian /apps/anthropic all map without double /models
+    for raw_url, expected_url in (
+        ("https://api.openai.com", "https://api.openai.com/v1/models"),
+        ("https://api.openai.com/v1/models", "https://api.openai.com/v1/models"),
+        ("https://dashscope.aliyuncs.com/apps/anthropic", "https://dashscope.aliyuncs.com/compatible-mode/v1/models"),
+    ):
+        recorded.clear()
+        cfg_other = MeteredAccountConfig(
+            account_id="o", provider="openai_compatible", label="Compat", base_url=raw_url
+        )
+        GenericOpenAIMeteredClient(cfg_other, api_key="sk-o-1", session=_FakeSess()).test_connection()
+        assert recorded[0]["url"] == expected_url
+        assert recorded[0]["headers"]["Authorization"] == "Bearer sk-o-1"
+
 
 def test_reconciler_model_level_log_suppression_preserves_other_models():
     now = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)

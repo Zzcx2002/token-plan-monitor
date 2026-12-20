@@ -6,6 +6,7 @@ from typing import Any
 
 from ..core import codex_cli
 from ..core.codex_cli import CodexConfigError
+from ..core.model_catalog import is_own_local_proxy_url
 from ..core.models import QueryError
 from ..core.settings_rules import FieldValidationError, validate_codex_configuration
 from ..providers import CODEX_PROVIDERS, get_provider
@@ -48,9 +49,14 @@ def build_codex_section(dialog: Any, provider: str) -> None:
     )
     seed = app.codex_seed(provider)
     if provider == "volcengine" and not seed["codex_base_url"]:
-        state = app._state
-        if state.provider == provider and state.snapshot:
-            seed["codex_base_url"] = spec.default_codex_base_url(region, state.snapshot.plan_type)
+        multi = getattr(app, "_multi_state", None)
+        candidates = (getattr(app, "_state", None), *(getattr(multi, "items", ()) or ()))
+        volc_state = next(
+            (it for it in candidates if it is not None and it.provider == provider and it.snapshot),
+            None,
+        )
+        if volc_state is not None:
+            seed["codex_base_url"] = spec.default_codex_base_url(region, volc_state.snapshot.plan_type)
     elif not seed["codex_base_url"]:
         seed["codex_base_url"] = spec.default_codex_base_url(dialog.codex_regions.get(provider, region))
     dialog.codex_panel = CodexPanel(
@@ -71,6 +77,8 @@ def handle_codex_provider_change(dialog: Any) -> None:
         dialog.codex_regions[dialog.codex_provider] = dialog.entries["codex_region"].get()
     dialog.messages.pop("claude", None)
     dialog._build_claude(provider)
+    if getattr(dialog, "page", "") == "claude":
+        dialog.app.codex_ctrl.maybe_auto_fetch_codex(provider)
 
 
 def show_codex_feedback(dialog: Any, text: str, tone: str = "error") -> None:
@@ -159,12 +167,22 @@ def apply_codex_config(dialog: Any, app: Any, provider: str) -> None:
             app._pending_codex_writes[provider] = (request, result)
 
         saved_prefs = replace(prefs, base_url=request.base_url)
+        proxy_port, running_token = app.codex_ctrl._running_proxy_info()
+        is_ephemeral_proxy_token = bool(
+            running_token
+            and request.api_key == running_token
+            and is_own_local_proxy_url(request.base_url, proxy_port)
+        )
         try:
-            if request.auth_style == "bearer" and request.api_key:
+            if request.auth_style == "bearer" and request.api_key and not is_ephemeral_proxy_token:
                 if load_inference_key_cached(dialog, app.storage, provider) != request.api_key:
                     app.storage.save_inference_key(request.api_key, provider)
                 set_inference_key_cached(dialog, provider, request.api_key)
                 app.codex_inference_key = request.api_key
+                app._codex_key_drafts.pop(provider, None)
+                if hasattr(app, "_claude_key_drafts"):
+                    app._claude_key_drafts.pop(provider, None)
+            elif is_ephemeral_proxy_token:
                 app._codex_key_drafts.pop(provider, None)
             app.storage.save_codex_prefs(saved_prefs, provider)
         except QueryError as exc:

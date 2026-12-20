@@ -528,3 +528,100 @@ def test_p2_11_to_p2_18_polish_and_safety_fixes(tmp_path, monkeypatch):
         assert None in detached
 
     ui.shutdown()
+
+
+def test_macos_catalog_parity_env_key_demotion_proxy_protection_and_draft_cleanup(tmp_path, monkeypatch):
+    from tests.macos_preview.fixtures import FakeAgentMonitor, FakeMonitor, states
+    from token_plan_monitor.core.models import Settings
+    from token_plan_monitor.macos.ui import MonitorUI
+    from token_plan_monitor.runtime import AppRuntime
+
+    custom_fetcher = lambda _url, _key: ("fetched-x",)
+    storage = _memory_storage(tmp_path)
+    storage.save_credentials(Credentials("ak", "sk"))
+    storage.save_settings(Settings(provider="volcengine", region="cn-beijing"))
+    storage.save_inference_key("real-cloud-key", "volcengine")
+    mon = FakeMonitor(states()["agent"], storage)
+    rt = AppRuntime(
+        storage=storage,
+        monitor=mon,
+        agent_monitor=FakeAgentMonitor(),
+        fetch_model_ids_fn=custom_fetcher,
+    )
+    ui = MonitorUI(mon, storage, runtime=rt)
+    assert ui._fetch_model_ids is custom_fetcher
+
+    ui.open_settings("claude")
+    ui.hookup_target = "codex"
+    ui._build_claude_page("volcengine", storage.load_settings())
+    ui.settings.makeKeyAndOrderFront_(None)
+
+    # 1. Codex env_key refresh resolves os.environ[env_key]
+    monkeypatch.setenv("ARK_API_KEY", "sk-env-ark")
+    ui.codex_auth_segments.setSelectedSegment_(1)
+    ui.codex_ctrl.sync_codex_auth_style()
+    ui.fields["codex_base_url"].setStringValue_("https://ark.cn-beijing.volces.com/api/plan/v3")
+    started = []
+    ui.codex_ctrl._codex_ctrl().start_model_fetch = lambda p, u, k, **_kw: started.append((p, u, k)) or True
+    ui.codex_ctrl.refresh_codex_models()
+    assert started == [("volcengine", "https://ark.cn-beijing.volces.com/api/plan/v3", "sk-env-ark")]
+
+    # 2. Retired Codex model selection demotes to custom model field instead of index 0 overwrite
+    from token_plan_monitor.providers import ClaudeModelOption
+    ui._codex_options = (ClaudeModelOption("old-codex-model", "old"),)
+    from token_plan_monitor.macos.widgets import set_popup_titles
+    set_popup_titles(ui.codex_model_popup, ["old-codex-model"], 0)
+    ui.fields["codex_model"].setStringValue_("")
+    ui.codex_ctrl._codex_ctrl().drain_catalog_events = lambda: [("volcengine", ("new-codex-1",), None)]
+    ui.codex_ctrl._codex_ctrl().last_fetched_url["volcengine"] = "https://ark.cn-beijing.volces.com/api/plan/v3"
+    ui.drain_codex_model_catalog()
+    assert str(ui.fields["codex_model"].stringValue()) == "old-codex-model"
+
+    # 3. Local proxy token does NOT overwrite real provider keyring key on apply
+    from dataclasses import replace as dc_replace
+    ui.metered_state = dc_replace(ui.metered_state, proxy_running=True, proxy_port=18123)
+    ui.metered_monitor.get_proxy_token = lambda: "local-proxy-tok"
+    ui.codex_auth_segments.setSelectedSegment_(0)
+    ui.codex_ctrl.sync_codex_auth_style()
+    ui.fields["codex_base_url"].setStringValue_("http://127.0.0.1:18123/p/acct1/v1")
+    ui.fields["codex_api_key"].setStringValue_("local-proxy-tok")
+    ui.fields["codex_model"].setStringValue_("gpt-5-codex")
+    ui.codex_path_override = tmp_path / "codex.toml"
+    ui._confirm_override = True
+    ui.codex_ctrl.apply_codex_config()
+    assert storage.load_inference_key("volcengine") == "real-cloud-key"
+
+    # 4. Closing settings clears key_drafts for both Claude and Codex
+    ui.runtime.claude_state.key_drafts["bailian"] = "unsaved-claude"
+    ui.runtime.codex_state.key_drafts["bailian"] = "unsaved-codex"
+    ui.close_settings()
+    assert ui.runtime.claude_state.key_drafts == {}
+    assert ui.runtime.codex_state.key_drafts == {}
+
+    # 5. NSEventTrackingRunLoopMode defers popup mutation until normal mode & skips stale URL status overwrite
+    ui.open_settings("claude")
+    ui.hookup_target = "codex"
+    ui._build_claude_page("volcengine", storage.load_settings())
+    ui.settings.makeKeyAndOrderFront_(None)
+    ui.fields["codex_base_url"].setStringValue_("https://ark.cn-beijing.volces.com/api/plan/v3")
+    ui.codex_status_label.setStringValue_("current-url-status")
+    ui.codex_ctrl._codex_ctrl().drain_catalog_events = lambda: [("volcengine", ("stale-coding-m",), None)]
+    ui.codex_ctrl._codex_ctrl().last_fetched_url["volcengine"] = "https://ark.cn-beijing.volces.com/api/coding/v3"
+    ui.drain_codex_model_catalog()
+    assert str(ui.codex_status_label.stringValue()) == "current-url-status"
+
+    # Tracking-mode deferral on Claude popup
+    ui.hookup_target = "claude"
+    ui._build_claude_page("bailian", storage.load_settings())
+    monkeypatch.setattr("token_plan_monitor.macos.claude_catalog._is_event_tracking_mode", lambda: True)
+    ui.claude_ctrl._claude_ctrl().drain_catalog_events = lambda: [("bailian", ("qwen4-deferred",), None)]
+    ui.claude_ctrl._claude_ctrl().last_fetched_url["bailian"] = ""
+    ui.drain_model_catalog()
+    assert getattr(ui, "_pending_claude_popup_apply", None) is not None
+    assert "qwen4-deferred" not in [o.id for o in ui._claude_options]
+    monkeypatch.setattr("token_plan_monitor.macos.claude_catalog._is_event_tracking_mode", lambda: False)
+    ui.claude_ctrl._claude_ctrl().drain_catalog_events = lambda: []
+    ui.drain_model_catalog()
+    assert getattr(ui, "_pending_claude_popup_apply", None) is None
+    assert "qwen4-deferred" in [o.id for o in ui._claude_options]
+    ui.shutdown()

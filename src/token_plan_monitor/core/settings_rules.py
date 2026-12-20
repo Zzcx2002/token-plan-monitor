@@ -330,9 +330,11 @@ def validate_claude_configuration(provider: str, region: str, popup_model: str,
 
 
 def _normalize_model_pair(model_id: str, custom_id: str, known: list[str]) -> tuple[str, str]:
+    if custom_id:
+        return "", custom_id
     if model_id and model_id not in known:
         return "", model_id
-    return model_id, custom_id
+    return model_id, ""
 
 
 def resolve_claude_seed(spec, draft, prefs, live_base_url="", live_model="",

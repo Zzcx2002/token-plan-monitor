@@ -18,19 +18,29 @@ and key explicitly so every path stays testable.
 
 from __future__ import annotations
 
+import ipaddress
 import json
+import re
+import time
+import urllib.request
+from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import requests
 
 from ..providers import ClaudeModelOption
-from .claude_code import ANTHROPIC_PATH, url_transport_error
+from .claude_code import (
+    ANTHROPIC_PATH,
+    MIMO_TOKEN_PLAN_HOSTS,
+    parse_validated_base_url,
+)
 from .models import (
     HEAVY_ID_MARKS,
     MODEL_ID_PATTERN,
     PROVIDER_BAILIAN,
-    PROVIDER_REGIONS,
+    PROVIDER_VOLCENGINE,
     PROVIDER_XIAOMI_MIMO,
     QueryError,
 )
@@ -39,118 +49,293 @@ from .models import (
 #: Verified live against both official Token Plan hosts (aliyuncs / qianwenaiapi).
 MODELS_PATH = "/compatible-mode/v1/models"
 MAX_CATALOG_BYTES = 4 * 1024 * 1024
+MAX_CATALOG_PAGES = 5
+_ANTHROPIC_VERSION = "2023-06-01"
+_LOOPBACK_HOSTS = frozenset(("localhost", "127.0.0.1", "::1"))
 
-#: Substrings marking a model Claude Code cannot chat with: image, video, speech
-#: and decision-only models. Mirrors the exclusion documented on
-#: BAILIAN_CLAUDE_MODELS; "wan" is the visual-generation family, whose members
-#: may not carry an explicit image/video token (e.g. a future t2v variant).
-_NON_CHAT_MARKERS = (
-    "image", "video", "audio", "tts", "asr", "speech", "decision", "wan",
+_NON_CHAT_SUBSTRINGS = (
+    "image", "video", "audio", "speech", "embedding", "rerank", "moderation",
+    "dall-e", "whisper", "seedream", "seedance", "cosyvoice", "paraformer",
+    "sambert", "stable-diffusion", "realtime", "babbage-002", "davinci-002",
 )
+_NON_CHAT_BOUNDARY_RE = re.compile(
+    r"(?:^|[-_/.])(?:wanx?\d*|tts|asr|sora|flux|embed|decision)(?:[-_/.]|$)"
+)
+_NON_CHAT_ITEM_TYPES = frozenset(("embedding", "image", "audio", "video", "moderation", "tts", "asr", "rerank"))
+_TRAILING_ENDPOINT_SUFFIXES = ("/v1/messages", "/messages", "/responses", "/chat/completions")
 
 
 class ModelCatalogError(QueryError):
     """The live model list could not be fetched or parsed."""
 
 
-def models_url_for(base_url: str) -> str:
-    """Derive the compatible-mode model-list URL from an Anthropic base URL.
+@dataclass(frozen=True)
+class CatalogEndpoint:
+    """Resolved model-list endpoint, display origin, protocol, and trust flags."""
 
-    Both live on the same host; only the path differs. The Anthropic path (and
-    anything after it) is stripped back to the host root before hanging the
-    model-list path off it, so a region subdomain or a proxy host is preserved.
-    """
-    trimmed = (base_url or "").strip().rstrip("/")
-    if not trimmed:
-        raise ModelCatalogError("Base URL 不能为空")
+    models_url: str
+    origin: str
+    protocol: str
+    is_official: bool
+    is_local_proxy: bool
+
+
+def _is_loopback_host(host: str) -> bool:
+    clean = (host or "").strip().lower().strip("[]")
+    if not clean:
+        return False
+    if clean in _LOOPBACK_HOSTS:
+        return True
     try:
-        parsed = urlsplit(trimmed)
-    except ValueError as exc:
-        raise ModelCatalogError("Base URL 格式无效") from exc
-    if not parsed.netloc:
-        raise ModelCatalogError("Base URL 缺少主机名")
-    # Same transport policy as the apply path (claude_code.normalize_base_url):
-    # the Bearer key below must never ride plaintext HTTP or a userinfo-smuggled
-    # host. Proxy hosts stay allowed -- the user typed them deliberately.
-    transport_error = url_transport_error(parsed)
-    if transport_error is not None:
-        raise ModelCatalogError(transport_error)
-    path_stripped = parsed.path.rstrip("/")
-    if not path_stripped.endswith(ANTHROPIC_PATH) and path_stripped.endswith("/anthropic"):
-        root_path = path_stripped[: -len("/anthropic")]
-        return f"{parsed.scheme}://{parsed.netloc}{root_path}/v1/models"
-    index = parsed.path.find(ANTHROPIC_PATH)
-    root_path = parsed.path[:index] if index >= 0 else parsed.path
-    root = f"{parsed.scheme}://{parsed.netloc}{root_path}".rstrip("/")
-    return root + MODELS_PATH
+        return ipaddress.ip_address(clean).is_loopback
+    except ValueError:
+        return False
 
 
-def catalog_origin(base_url: str) -> str:
-    """Return the actual origin shown before a manual catalogue request."""
-    url = urlsplit(models_url_for(base_url))
-    source = urlsplit(base_url.strip())
-    source_path = source.path.rstrip("/")
-    if (
-        source.query
-        or source.fragment
-        or url.scheme not in ("http", "https")
-        or not (source_path.endswith(ANTHROPIC_PATH) or source_path.endswith("/anthropic"))
-    ):
-        raise ModelCatalogError("该 Base URL 不支持在线获取模型")
+def _canonical_origin(parsed: Any) -> str:
     try:
-        port = url.port
+        port = parsed.port
     except ValueError as exc:
         raise ModelCatalogError("Base URL 端口无效") from exc
-    host = url.hostname
+    host = parsed.hostname
     if not host:
         raise ModelCatalogError("Base URL 缺少主机名")
     if ":" in host:
         host = f"[{host}]"
-    default_port = 443 if url.scheme == "https" else 80
-    return f"{url.scheme}://{host}" + (f":{port}" if port not in (None, default_port) else "")
+    default_port = 443 if parsed.scheme == "https" else 80
+    return f"{parsed.scheme}://{host}" + (f":{port}" if port not in (None, default_port) else "")
+
+
+def is_own_local_proxy_url(base_url: str, proxy_port: int | None) -> bool:
+    """Return True when ``base_url`` points to this app's running local proxy."""
+    if not base_url or not proxy_port or proxy_port <= 0:
+        return False
+    try:
+        parsed = urlsplit(base_url.strip())
+    except ValueError:
+        return False
+    if parsed.scheme != "http" or not _is_loopback_host(parsed.hostname or ""):
+        return False
+    try:
+        port = parsed.port
+    except ValueError:
+        return False
+    return port == proxy_port and parsed.path.startswith("/p/")
+
+
+def _strip_endpoint_suffixes(path: str) -> str:
+    clean = path.rstrip("/")
+    for suffix in _TRAILING_ENDPOINT_SUFFIXES:
+        if clean.endswith(suffix):
+            return clean[: -len(suffix)]
+    return clean
+
+
+def resolve_catalog_endpoint(
+    base_url: str,
+    *,
+    provider: str = "",
+    scope: str = "claude",
+) -> CatalogEndpoint:
+    """Resolve ``base_url`` into a normalized model-list endpoint and protocol."""
+    try:
+        _trimmed, parsed = parse_validated_base_url(base_url)
+    except QueryError as exc:
+        raise ModelCatalogError(exc.message) from exc
+
+    origin = _canonical_origin(parsed)
+    host = (parsed.hostname or "").lower()
+    path = _strip_endpoint_suffixes(parsed.path.rstrip("/"))
+    base_prefix = f"{parsed.scheme}://{parsed.netloc}"
+
+    def _ep(
+        derived_path: str,
+        *,
+        protocol: str = "openai",
+        is_official: bool = False,
+        is_local_proxy: bool = False,
+    ) -> CatalogEndpoint:
+        return CatalogEndpoint(
+            models_url=f"{base_prefix}{derived_path}",
+            origin=origin,
+            protocol=protocol,
+            is_official=is_official,
+            is_local_proxy=is_local_proxy,
+        )
+
+    # Local loopback metering proxy (/p/<account_id>/anthropic or /p/<account_id>/v1)
+    if _is_loopback_host(host) and path.startswith("/p/"):
+        parts = [part for part in path.split("/") if part]
+        if len(parts) < 2:
+            raise ModelCatalogError("本地代理地址缺少按量账号 ID")
+        return _ep(f"/p/{parts[1]}/v1/models", is_local_proxy=True)
+
+    # Anthropic native API
+    if host == "api.anthropic.com" or host.endswith(".anthropic.com"):
+        if path in ("", "/v1"):
+            return _ep("/v1/models", protocol="anthropic")
+        return _ep(path if path.endswith("/models") else f"{path}/models", protocol="anthropic")
+
+    # Volcengine Ark (Agent Plan / Coding Plan / Compatible)
+    if host.endswith(".volces.com") and (host.startswith("ark.") or host == "ark.cn-beijing.volces.com"):
+        official_ok = provider == PROVIDER_VOLCENGINE and parsed.scheme == "https"
+        if path in ("/api/plan", "/api/plan/v3", "/api/plan/v3/models"):
+            return _ep("/api/plan/v3/models", is_official=official_ok)
+        if path in ("/api/coding", "/api/coding/v3", "/api/coding/v3/models"):
+            return _ep("/api/coding/v3/models", is_official=official_ok)
+        if path in ("/api/compatible", "/api/v3", "/api/v3/models"):
+            return _ep("/api/v3/models", is_official=official_ok)
+        return _ep(path if path.endswith("/models") else (f"{path}/models" if path else "/api/v3/models"))
+
+    # Bailian / DashScope / Qianwen
+    is_bailian_host = host.endswith((".aliyuncs.com", ".qianwenaiapi.com")) and (
+        host.startswith(("token-plan.", "dashscope.", "dashscope-", "coding.", "coding-"))
+        or ".dashscope." in host
+        or ".maas." in host
+    )
+    if is_bailian_host:
+        is_coding_host = host.startswith(("coding.", "coding-"))
+        official_ok = provider == PROVIDER_BAILIAN and parsed.scheme == "https"
+        if is_coding_host:
+            if path in ("", ANTHROPIC_PATH, f"{ANTHROPIC_PATH}/v1", "/v1", "/v1/models"):
+                return _ep("/v1/models", is_official=official_ok)
+        else:
+            if path in (
+                "", ANTHROPIC_PATH, f"{ANTHROPIC_PATH}/v1",
+                "/compatible-mode/v1", "/compatible-mode/v1/models",
+            ):
+                return _ep("/compatible-mode/v1/models", is_official=official_ok)
+            if ANTHROPIC_PATH in path:
+                root_path = path[: path.find(ANTHROPIC_PATH)]
+                return _ep(f"{root_path}/compatible-mode/v1/models")
+        return _ep(path if path.endswith("/models") else f"{path}/models")
+
+    # Xiaomi MiMo
+    if host in MIMO_TOKEN_PLAN_HOSTS or host == "api.xiaomimimo.com":
+        official_ok = (
+            provider == PROVIDER_XIAOMI_MIMO
+            and parsed.scheme == "https"
+            and host in MIMO_TOKEN_PLAN_HOSTS
+        )
+        if path in ("", "/anthropic", "/anthropic/v1", "/v1", "/v1/models"):
+            return _ep("/v1/models", is_official=official_ok)
+        return _ep(path if path.endswith("/models") else f"{path}/models")
+
+    # Generic / custom proxy hosts
+    if ANTHROPIC_PATH in path:
+        root_path = path[: path.find(ANTHROPIC_PATH)]
+        derived_path = f"{root_path}{MODELS_PATH}"
+    elif path.endswith("/anthropic/v1"):
+        root_path = path[: -len("/anthropic/v1")]
+        derived_path = f"{root_path}/v1/models"
+    elif path.endswith("/anthropic"):
+        root_path = path[: -len("/anthropic")]
+        derived_path = f"{root_path}/v1/models"
+    elif path.endswith("/models"):
+        derived_path = path
+    elif path.endswith("/compatible-mode/v1") or re.search(r"/v\d+$", path):
+        derived_path = f"{path}/models"
+    elif scope == "codex":
+        derived_path = f"{path}/models" if path else "/v1/models"
+    else:
+        raise ModelCatalogError("该 Base URL 不支持在线获取模型")
+    return _ep(derived_path)
+
+
+def models_url_for(base_url: str) -> str:
+    """Derive the compatible-mode model-list URL from an Anthropic base URL."""
+    return resolve_catalog_endpoint(base_url, scope="claude").models_url
+
+
+def catalog_origin(base_url: str) -> str:
+    """Return the actual origin shown before a manual catalogue request."""
+    return resolve_catalog_endpoint(base_url, scope="claude").origin
 
 
 def official_catalog(provider: str, base_url: str, origin: str) -> bool:
-    path = urlsplit(base_url).path.rstrip("/")
-    if provider == PROVIDER_BAILIAN and path == ANTHROPIC_PATH:
-        regions = PROVIDER_REGIONS[PROVIDER_BAILIAN] or ()
-        return any(origin == f"https://token-plan.{region}.maas.aliyuncs.com" for region in regions)
-    if provider == PROVIDER_XIAOMI_MIMO and path == "/anthropic":
-        regions = PROVIDER_REGIONS[PROVIDER_XIAOMI_MIMO] or ()
-        return any(origin == f"https://token-plan-{region}.xiaomimimo.com" for region in regions)
-    return False
+    try:
+        ep = resolve_catalog_endpoint(base_url, provider=provider, scope="claude")
+    except ModelCatalogError:
+        return False
+    return ep.is_official and origin == ep.origin
 
 
-def is_chat_model(model_id: str) -> bool:
-    """True when Claude Code can route a conversation to this model."""
+def is_chat_model(model_id: str, item: Mapping[str, Any] | None = None) -> bool:
+    """True when Claude Code / Codex can route a conversation to this model."""
+    if item is not None:
+        item_type = item.get("type")
+        if isinstance(item_type, str) and item_type.strip().lower() in _NON_CHAT_ITEM_TYPES:
+            return False
     lowered = model_id.lower()
-    return not any(marker in lowered for marker in _NON_CHAT_MARKERS)
+    if any(marker in lowered for marker in _NON_CHAT_SUBSTRINGS):
+        return False
+    return _NON_CHAT_BOUNDARY_RE.search(lowered) is None
+
+
+def _sanitize_error_snippet(raw: Any, limit: int = 120) -> str:
+    if not isinstance(raw, str):
+        return ""
+    clean = " ".join(raw.split())
+    return clean[:limit]
+
+
+def _extract_payload_error(payload: Mapping[str, Any]) -> str:
+    err = payload.get("error")
+    if isinstance(err, Mapping):
+        msg = _sanitize_error_snippet(err.get("message") or err.get("msg") or err.get("code"))
+        if msg:
+            return msg
+    elif isinstance(err, str) and err.strip():
+        return _sanitize_error_snippet(err)
+    if payload.get("success") is False:
+        msg = _sanitize_error_snippet(payload.get("message") or payload.get("msg"))
+        if msg:
+            return msg
+    code = payload.get("code")
+    if code not in (None, 0, "0", 200, "200") and not any(
+        k in payload for k in ("data", "models", "items")
+    ):
+        msg = _sanitize_error_snippet(payload.get("message") or payload.get("msg") or str(code))
+        if msg:
+            return msg
+    return ""
 
 
 def parse_model_ids(payload: Any) -> tuple[str, ...]:
-    """Extract chat-model ids from an OpenAI `/v1/models` response.
-
-    Untrusted input: every id is shape-checked against MODEL_ID_PATTERN and
-    filtered to chat models, deduped while preserving the server's order. A
-    malformed envelope raises rather than yielding a silently empty catalogue.
-    """
+    """Extract chat-model ids from a `/models` JSON response."""
     if not isinstance(payload, dict):
         raise ModelCatalogError("模型列表响应不是 JSON 对象")
-    data = payload.get("data")
-    if not isinstance(data, list):
+    err_msg = _extract_payload_error(payload)
+    if err_msg:
+        raise ModelCatalogError(f"模型列表接口返回错误：{err_msg}")
+    if "data" in payload:
+        items_raw = payload.get("data")
+        if not isinstance(items_raw, list):
+            raise ModelCatalogError("模型列表响应缺少 data 数组")
+        allow_name_fallback = False
+    elif isinstance(payload.get("models"), list):
+        items_raw = payload["models"]
+        allow_name_fallback = True
+    elif isinstance(payload.get("items"), list):
+        items_raw = payload["items"]
+        allow_name_fallback = True
+    else:
         raise ModelCatalogError("模型列表响应缺少 data 数组")
+
     seen: set[str] = set()
     ids: list[str] = []
-    for item in data:
+    for item in items_raw:
         if not isinstance(item, dict):
             continue
-        model_id = item.get("id")
-        if not isinstance(model_id, str):
+        raw_id = item.get("id")
+        if not isinstance(raw_id, str) and allow_name_fallback:
+            raw_id = item.get("name")
+        if not isinstance(raw_id, str):
             continue
-        model_id = model_id.strip()
+        model_id = raw_id.strip()
         if not model_id or MODEL_ID_PATTERN.fullmatch(model_id) is None:
             continue
-        if not is_chat_model(model_id) or model_id in seen:
+        if not is_chat_model(model_id, item) or model_id in seen:
             continue
         seen.add(model_id)
         ids.append(model_id)
@@ -159,66 +344,133 @@ def parse_model_ids(payload: Any) -> tuple[str, ...]:
 
 def openai_models_url_for(base_url: str) -> str:
     """Derive an OpenAI ``/models`` URL from a Codex-compatible ``base_url``."""
-    trimmed = (base_url or "").strip().rstrip("/")
-    if not trimmed:
-        raise ModelCatalogError("Base URL 不能为空")
-    try:
-        parsed = urlsplit(trimmed)
-    except ValueError as exc:
-        raise ModelCatalogError("Base URL 格式无效") from exc
-    if not parsed.netloc:
-        raise ModelCatalogError("Base URL 缺少主机名")
-    transport_error = url_transport_error(parsed)
-    if transport_error is not None:
-        raise ModelCatalogError(transport_error)
-    path = parsed.path.rstrip("/")
-    for suffix in ("/responses", "/chat/completions"):
-        if path.endswith(suffix):
-            path = path[: -len(suffix)]
-            break
-    if path.endswith("/apps/anthropic"):
-        path = path[: -len("/apps/anthropic")] + "/compatible-mode/v1"
-    elif path.endswith("/anthropic"):
-        path = path[: -len("/anthropic")] + "/v1"
-    if not path:
-        path = "/v1"
-    return f"{parsed.scheme}://{parsed.netloc}{path}/models"
+    return resolve_catalog_endpoint(base_url, scope="codex").models_url
 
 
 def openai_catalog_origin(base_url: str) -> str:
     """Return the origin shown before a manual Codex-provider catalogue request."""
-    url = urlsplit(openai_models_url_for(base_url))
-    source = urlsplit(base_url.strip())
-    if source.query or source.fragment or url.scheme not in ("http", "https"):
-        raise ModelCatalogError("该 Base URL 不支持在线获取模型")
-    try:
-        port = url.port
-    except ValueError as exc:
-        raise ModelCatalogError("Base URL 端口无效") from exc
-    host = url.hostname
-    if not host:
-        raise ModelCatalogError("Base URL 缺少主机名")
-    if ":" in host:
-        host = f"[{host}]"
-    default_port = 443 if url.scheme == "https" else 80
-    return f"{url.scheme}://{host}" + (f":{port}" if port not in (None, default_port) else "")
+    return resolve_catalog_endpoint(base_url, scope="codex").origin
 
 
 def official_openai_catalog(provider: str, base_url: str, origin: str) -> bool:
-    path = urlsplit(base_url).path.rstrip("/")
-    if provider == PROVIDER_BAILIAN:
-        regions = PROVIDER_REGIONS[PROVIDER_BAILIAN] or ()
-        if path == "/compatible-mode/v1":
-            return any(origin == f"https://token-plan.{region}.maas.aliyuncs.com" for region in regions)
-        if path == "/v1":
-            return origin == "https://coding.dashscope.aliyuncs.com"
+    try:
+        ep = resolve_catalog_endpoint(base_url, provider=provider, scope="codex")
+    except ModelCatalogError:
         return False
-    if provider == PROVIDER_XIAOMI_MIMO and path == "/v1":
-        regions = PROVIDER_REGIONS[PROVIDER_XIAOMI_MIMO] or ()
-        return any(origin == f"https://token-plan-{region}.xiaomimimo.com" for region in regions)
-    if provider == "volcengine":
-        return origin == "https://ark.cn-beijing.volces.com" and path in ("/api/plan/v3", "/api/coding/v3")
-    return False
+    return ep.is_official and origin == ep.origin
+
+
+def _validate_api_key(api_key: str) -> str:
+    clean = (api_key or "").strip()
+    if not clean:
+        raise ModelCatalogError("请先填写推理 API Key")
+    if any(ord(ch) < 33 or ord(ch) > 126 for ch in clean):
+        raise ModelCatalogError("推理 API Key 包含非法或非 ASCII 字符，请检查后重试")
+    return clean
+
+
+def _resolve_proxies_for_url(url: str) -> dict[str, str] | None:
+    try:
+        host = (urlsplit(url).hostname or "").strip()
+    except ValueError:
+        return None
+    if not host or _is_loopback_host(host) or urllib.request.proxy_bypass(host):
+        return None
+    raw = urllib.request.getproxies()
+    proxies = {
+        scheme.lower(): proxy_url.strip()
+        for scheme, proxy_url in raw.items()
+        if scheme.lower() != "no" and isinstance(proxy_url, str) and proxy_url.strip()
+    }
+    return proxies or None
+
+
+def _looks_like_html(response: Any, raw_bytes: bytes) -> bool:
+    headers = getattr(response, "headers", None)
+    if isinstance(headers, Mapping):
+        ctype = str(headers.get("Content-Type") or headers.get("content-type") or "").lower()
+        if "text/html" in ctype:
+            return True
+    head = raw_bytes[:256].lstrip().lower()
+    return head.startswith((b"<!doctype", b"<html"))
+
+
+def _read_bounded_bytes(
+    response: Any,
+    *,
+    max_bytes: int,
+    deadline: float | None,
+    truncate_on_limit: bool = False,
+) -> bytes:
+    iter_content = getattr(response, "iter_content", None)
+    if not callable(iter_content):
+        return b""
+    chunks: list[bytes] = []
+    total = 0
+    for chunk in iter_content(chunk_size=65536):
+        if deadline is not None and time.monotonic() > deadline:
+            raise ModelCatalogError("获取模型列表超时，请检查网络或代理设置")
+        if not chunk:
+            continue
+        total += len(chunk)
+        if total > max_bytes:
+            if truncate_on_limit:
+                chunks.append(chunk)
+                return b"".join(chunks)[:max_bytes]
+            raise ModelCatalogError("模型列表响应体过大")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _decode_json_payload(response: Any, raw_bytes: bytes) -> Any:
+    if _looks_like_html(response, raw_bytes):
+        raise ModelCatalogError("接口返回了网页而非 JSON，请检查 Base URL 是否正确")
+    try:
+        text = raw_bytes.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise ModelCatalogError("模型列表响应编码无效，无法解析 JSON") from exc
+    try:
+        return json.loads(text)
+    except ValueError as exc:
+        raise ModelCatalogError("模型列表响应不是有效 JSON") from exc
+
+
+def _extract_http_error_detail(response: Any) -> str:
+    try:
+        if callable(getattr(response, "iter_content", None)):
+            raw_bytes = _read_bounded_bytes(
+                response, max_bytes=8192, deadline=None, truncate_on_limit=True
+            )
+            if not raw_bytes:
+                return ""
+            payload = json.loads(raw_bytes.decode("utf-8-sig"))
+        elif callable(getattr(response, "json", None)):
+            payload = response.json()
+        else:
+            return ""
+    except Exception:
+        return ""
+    return _extract_payload_error(payload) if isinstance(payload, Mapping) else ""
+
+
+def _http_status_error(status: int, detail: str) -> ModelCatalogError:
+    suffix = f"：{detail}" if detail else ""
+    if 300 <= status < 400:
+        return ModelCatalogError(f"模型列表接口触发重定向（HTTP {status}），已拒绝转发密钥，请检查 Base URL")
+    if status in (401, 403):
+        return ModelCatalogError(f"鉴权失败（HTTP {status}），请检查推理 API Key 或权限{suffix}")
+    if status == 404:
+        return ModelCatalogError("该地址不支持在线获取模型列表（HTTP 404）")
+    if status == 429:
+        return ModelCatalogError(f"请求过于频繁（HTTP 429），请稍后重试{suffix}")
+    if 500 <= status < 600:
+        return ModelCatalogError(f"服务端异常（HTTP {status}），请稍后重试{suffix}")
+    return ModelCatalogError(f"模型列表接口返回 HTTP {status}{suffix}")
+
+
+def _append_query_param(url: str, key: str, value: str) -> str:
+    sep = "&" if "?" in url else "?"
+    return f"{url}{sep}{key}={quote(value, safe='')}"
 
 
 def _fetch_model_ids_at_url(
@@ -226,57 +478,109 @@ def _fetch_model_ids_at_url(
     api_key: str,
     session: Any = None,
     timeout: float = 15,
+    *,
+    protocol: str = "openai",
+    proxy_token: str = "",
 ) -> tuple[str, ...]:
+    clean_proxy_token = (proxy_token or "").strip()
+    raw_key = (api_key or "").strip()
+    clean_key = _validate_api_key(api_key) if (raw_key or not clean_proxy_token) else ""
     owned_session = session is None
     http = session if session is not None else requests.Session()
-    response = None
+    if owned_session:
+        http.verify = True
+        http.trust_env = False
+    headers: dict[str, str] = {"Accept": "application/json"}
+    if clean_key:
+        if protocol == "anthropic":
+            headers["x-api-key"] = clean_key
+            headers["anthropic-version"] = _ANTHROPIC_VERSION
+        else:
+            headers["Authorization"] = f"Bearer {clean_key}"
+    if clean_proxy_token:
+        headers["X-TPM-Proxy-Token"] = clean_proxy_token
+
+    is_real_session = isinstance(http, requests.Session)
+    timeout_val = float(timeout) if isinstance(timeout, (int, float)) else 15.0
+    effective_timeout: Any = (min(5.0, timeout_val), timeout_val) if is_real_session else timeout
+    deadline = time.monotonic() + max(timeout_val, 15.0)
+    remaining_bytes = MAX_CATALOG_BYTES
+
+    next_url = _append_query_param(url, "limit", "100") if protocol == "anthropic" else url
+    seen_cursors: set[str] = set()
+    all_ids: list[str] = []
+    seen_ids: set[str] = set()
+
     try:
-        get_kwargs: dict[str, Any] = {
-            "headers": {"Authorization": f"Bearer {api_key}"},
-            "timeout": timeout,
-            # A redirect could forward the Bearer key to another host; the
-            # control-plane clients already refuse redirects for this reason.
-            "allow_redirects": False,
-        }
-        if isinstance(http, requests.Session):
-            get_kwargs["stream"] = True
-        try:
-            response = http.get(url, **get_kwargs)
-            if response.status_code != 200:
-                raise ModelCatalogError(f"模型列表接口返回 HTTP {response.status_code}")
-            iter_content = getattr(response, "iter_content", None)
-            if callable(iter_content):
-                chunks: list[bytes] = []
-                total = 0
-                for chunk in iter_content(chunk_size=65536):
-                    if not chunk:
-                        continue
-                    total += len(chunk)
-                    if total > MAX_CATALOG_BYTES:
-                        raise ModelCatalogError("模型列表响应体过大")
-                    chunks.append(chunk)
-                try:
-                    payload = json.loads(b"".join(chunks).decode("utf-8-sig", errors="replace"))
-                except ValueError as exc:
-                    raise ModelCatalogError("模型列表响应不是有效 JSON") from exc
-            else:
-                try:
-                    payload = response.json()
-                except ValueError as exc:
-                    raise ModelCatalogError("模型列表响应不是有效 JSON") from exc
-        except UnicodeEncodeError as exc:
-            raise ModelCatalogError("推理 API Key 包含非 ASCII 字符，请检查后重试") from exc
-        except requests.RequestException as exc:
-            raise ModelCatalogError("无法连接模型列表接口") from exc
+        for _page in range(MAX_CATALOG_PAGES):
+            response = None
+            try:
+                get_kwargs: dict[str, Any] = {
+                    "headers": headers,
+                    "timeout": effective_timeout,
+                    # A redirect could forward the inference key to another host.
+                    "allow_redirects": False,
+                }
+                if is_real_session:
+                    get_kwargs["stream"] = True
+                if owned_session:
+                    proxies = _resolve_proxies_for_url(next_url)
+                    if proxies is not None:
+                        get_kwargs["proxies"] = proxies
+                response = http.get(next_url, **get_kwargs)
+                if response.status_code != 200:
+                    raise _http_status_error(response.status_code, _extract_http_error_detail(response))
+                if callable(getattr(response, "iter_content", None)):
+                    raw_bytes = _read_bounded_bytes(
+                        response, max_bytes=remaining_bytes, deadline=deadline
+                    )
+                    remaining_bytes -= len(raw_bytes)
+                    payload = _decode_json_payload(response, raw_bytes)
+                else:
+                    try:
+                        payload = response.json()
+                    except ValueError as exc:
+                        raise ModelCatalogError("模型列表响应不是有效 JSON") from exc
+            except UnicodeEncodeError as exc:
+                raise ModelCatalogError("推理 API Key 包含非 ASCII 字符，请检查后重试") from exc
+            except requests.Timeout as exc:
+                raise ModelCatalogError("获取模型列表超时，请检查网络或代理设置") from exc
+            except requests.exceptions.SSLError as exc:
+                raise ModelCatalogError("TLS/SSL 证书校验失败，请检查网络或代理设置") from exc
+            except requests.exceptions.ProxyError as exc:
+                raise ModelCatalogError("系统代理连接失败，请检查代理设置") from exc
+            except requests.RequestException as exc:
+                raise ModelCatalogError("无法连接模型列表接口") from exc
+            finally:
+                if response is not None and callable(getattr(response, "close", None)):
+                    response.close()
+
+            page_ids = parse_model_ids(payload)
+            for model_id in page_ids:
+                if model_id not in seen_ids:
+                    seen_ids.add(model_id)
+                    all_ids.append(model_id)
+
+            if not (
+                protocol == "anthropic"
+                and isinstance(payload, Mapping)
+                and payload.get("has_more") is True
+                and isinstance(payload.get("last_id"), str)
+                and payload["last_id"].strip()
+            ):
+                break
+            cursor = payload["last_id"].strip()
+            if cursor in seen_cursors or remaining_bytes <= 0 or time.monotonic() >= deadline:
+                break
+            seen_cursors.add(cursor)
+            next_url = _append_query_param(_append_query_param(url, "limit", "100"), "after_id", cursor)
     finally:
-        if response is not None and callable(getattr(response, "close", None)):
-            response.close()
         if owned_session:
             http.close()
-    ids = parse_model_ids(payload)
-    if not ids:
+
+    if not all_ids:
         raise ModelCatalogError("模型列表为空")
-    return ids
+    return tuple(all_ids)
 
 
 def fetch_model_ids(
@@ -284,9 +588,20 @@ def fetch_model_ids(
     api_key: str,
     session: Any = None,
     timeout: float = 15,
+    *,
+    provider: str = "",
+    proxy_token: str = "",
 ) -> tuple[str, ...]:
     """GET the live model list with the inference key; return chat-model ids."""
-    return _fetch_model_ids_at_url(models_url_for(base_url), api_key, session=session, timeout=timeout)
+    ep = resolve_catalog_endpoint(base_url, provider=provider, scope="claude")
+    return _fetch_model_ids_at_url(
+        ep.models_url,
+        api_key,
+        session=session,
+        timeout=timeout,
+        protocol=ep.protocol,
+        proxy_token=proxy_token,
+    )
 
 
 def fetch_openai_model_ids(
@@ -294,9 +609,41 @@ def fetch_openai_model_ids(
     api_key: str,
     session: Any = None,
     timeout: float = 15,
+    *,
+    provider: str = "",
+    proxy_token: str = "",
 ) -> tuple[str, ...]:
     """GET the live OpenAI-compatible ``/models`` list for Codex CLI hookup."""
-    return _fetch_model_ids_at_url(openai_models_url_for(base_url), api_key, session=session, timeout=timeout)
+    ep = resolve_catalog_endpoint(base_url, provider=provider, scope="codex")
+    return _fetch_model_ids_at_url(
+        ep.models_url,
+        api_key,
+        session=session,
+        timeout=timeout,
+        protocol=ep.protocol,
+        proxy_token=proxy_token,
+    )
+
+
+def catalog_cache_url_key(base_url: str, *, scope: str = "claude") -> str:
+    """Return normalized models URL used as the storage cache bucket key."""
+    trimmed = (base_url or "").strip()
+    if not trimmed:
+        return ""
+    try:
+        return resolve_catalog_endpoint(trimmed, scope=scope).models_url
+    except ModelCatalogError:
+        return trimmed.rstrip("/")
+
+
+def is_official_catalog_url(provider: str, base_url: str, *, scope: str = "claude") -> bool:
+    """True when ``base_url`` resolves to an official catalog endpoint for ``provider``."""
+    if not provider or not (base_url or "").strip():
+        return False
+    try:
+        return resolve_catalog_endpoint(base_url, provider=provider, scope=scope).is_official
+    except ModelCatalogError:
+        return False
 
 
 def _infer_lightweight(model_id: str) -> bool:

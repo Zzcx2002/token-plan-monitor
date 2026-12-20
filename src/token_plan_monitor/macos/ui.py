@@ -225,7 +225,7 @@ class MonitorUI:
         self._catalog_status = self.runtime.claude_state.catalog_status
         self.model_refresh_button = None
         self.model_status_label = None
-        self._fetch_model_ids = fetch_model_ids
+        self._fetch_model_ids = self.runtime.claude_state.fetch_model_ids_fn
         self._confirm_override = None
         self.claude_paths_override = None
         self._claude_drafts = self.runtime.claude_state.drafts

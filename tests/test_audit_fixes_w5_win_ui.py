@@ -567,3 +567,141 @@ def test_p2_13_fill_codex_metered_proxy_switches_to_bearer(monkeypatch) -> None:
         ("delete", (0, "end")),
         ("insert", (0, "tok-123")),
     ]
+
+
+def test_tk_codex_modal_close_claude_region_guard_and_env_key_refresh(monkeypatch) -> None:
+    from token_plan_monitor.ui_tk.ui_claude import ClaudeUiController
+
+    # 1. Codex refresh aborts cleanly without AttributeError if dialog closes during confirmation modal
+    codex_ctrl_state = SimpleNamespace(
+        catalog_inflight=set(),
+        catalog_status={},
+        set_catalog_status_entry=MagicMock(),
+        check_catalog_origin=lambda _p, _u: ("https://proxy.example.com", False),
+        start_model_fetch=MagicMock(return_value=True),
+        catalog_status_for=lambda _p, **_kw: ("ok", "neutral"),
+    )
+    panel = SimpleNamespace(
+        auth_style_var=SimpleNamespace(get=lambda: "bearer"),
+        plan_combo=None,
+        catalog_status_label=SimpleNamespace(winfo_exists=lambda: True, configure=MagicMock()),
+        set_status=MagicMock(),
+        set_refreshing=MagicMock(),
+    )
+    entries = {
+        "codex_base_url": SimpleNamespace(winfo_exists=lambda: True, get=lambda: "https://proxy.example.com/v1"),
+        "codex_api_key": SimpleNamespace(winfo_exists=lambda: True, get=lambda: "sk-custom"),
+        "codex_region": SimpleNamespace(winfo_exists=lambda: True, get=lambda: "cn-beijing"),
+        "codex_env_key": SimpleNamespace(winfo_exists=lambda: True, get=lambda: ""),
+    }
+    dialog = SimpleNamespace(
+        window=SimpleNamespace(winfo_exists=lambda: True),
+        hookup_target="codex",
+        codex_provider="volcengine",
+        codex_panel=panel,
+        entries=entries,
+    )
+    ui_host = SimpleNamespace(
+        _settings_dialog=dialog,
+        _metered_state=None,
+        _codex_key_drafts={},
+        codex_inference_key=None,
+        codex_path_override=None,
+        settings_window=None,
+        root=None,
+        runtime=SimpleNamespace(codex_state=codex_ctrl_state, metered_monitor=None),
+    )
+
+    def _confirm_and_close(_lines, **_kw):
+        dialog.codex_panel = None
+        ui_host._settings_dialog = None
+        return True
+
+    codex_ui = CodexUiController(ui_host)
+    codex_ui.confirm_codex_write = _confirm_and_close
+    codex_ui.refresh_codex_models("volcengine")
+    codex_ctrl_state.start_model_fetch.assert_not_called()
+
+    # 2. Codex env_key mode reads os.environ[env_key]
+    dialog.codex_panel = panel
+    ui_host._settings_dialog = dialog
+    panel.auth_style_var = SimpleNamespace(get=lambda: "env_key")
+    entries["codex_env_key"] = SimpleNamespace(winfo_exists=lambda: True, get=lambda: "TEST_ARK_ENV_KEY")
+    entries["codex_base_url"] = SimpleNamespace(winfo_exists=lambda: True, get=lambda: "https://ark.cn-beijing.volces.com/api/plan/v3")
+    codex_ctrl_state.check_catalog_origin = lambda _p, _u: ("https://ark.cn-beijing.volces.com", True)
+    monkeypatch.setenv("TEST_ARK_ENV_KEY", "sk-from-env")
+    codex_ui.refresh_codex_models("volcengine")
+    codex_ctrl_state.start_model_fetch.assert_called_once_with(
+        "volcengine", "https://ark.cn-beijing.volces.com/api/plan/v3", "sk-from-env", manual=True, proxy_token=""
+    )
+
+    # 3. Claude catalog_fetch_target does not KeyError on claude_region when hookup_target == "codex"
+    c_dialog = SimpleNamespace(
+        window=SimpleNamespace(winfo_exists=lambda: True),
+        hookup_target="codex",
+        claude_provider="bailian",
+        claude_panel=None,
+        entries={},
+    )
+    c_ui_host = SimpleNamespace(
+        _settings_dialog=c_dialog,
+        _claude_key_drafts={},
+        inference_key=None,
+        _fetch_model_ids=lambda *_a: (),
+        claude_paths_override=None,
+        storage=SimpleNamespace(),
+        runtime=None,
+    )
+    c_ui = ClaudeUiController(c_ui_host)
+    base_url, key = c_ui.catalog_fetch_target("bailian")
+    assert "maas.aliyuncs.com" in base_url
+    assert key == ""
+
+    # 4. Own local proxy bypasses confirmation, allows empty api_key with proxy_token, and skips stale URL status
+    cl_panel = SimpleNamespace(
+        entries={
+            "base_url": SimpleNamespace(winfo_exists=lambda: True, get=lambda: "http://127.0.0.1:18123/p/acct1/anthropic"),
+            "api_key": SimpleNamespace(winfo_exists=lambda: True, get=lambda: ""),
+        },
+        ark_plan_combo=None,
+        set_status=MagicMock(),
+        set_refreshing=MagicMock(),
+        apply_catalog_options=MagicMock(),
+    )
+    cl_dialog = SimpleNamespace(
+        window=SimpleNamespace(winfo_exists=lambda: True),
+        hookup_target="claude",
+        claude_provider="bailian",
+        claude_panel=cl_panel,
+        entries={"claude_region": SimpleNamespace(winfo_exists=lambda: True, get=lambda: "cn-beijing")},
+    )
+    cl_state = SimpleNamespace(
+        catalog_inflight=set(),
+        catalog_status={},
+        last_fetched_url={"bailian": "https://other-url.example.com/apps/anthropic"},
+        set_catalog_status_entry=MagicMock(),
+        start_model_fetch=MagicMock(return_value=True),
+        drain_catalog_events=lambda: [("bailian", ("m1",), None)],
+    )
+    cl_host = SimpleNamespace(
+        _settings_dialog=cl_dialog,
+        _metered_state=SimpleNamespace(proxy_running=True, proxy_port=18123, proxy_token="ptok-xyz"),
+        _claude_key_drafts={},
+        _catalog_inflight=set(),
+        _applying_claude=False,
+        inference_key=None,
+        _fetch_model_ids=lambda *_a: (),
+        claude_paths_override=None,
+        storage=SimpleNamespace(),
+        runtime=SimpleNamespace(claude_state=cl_state, metered_monitor=None),
+    )
+    cl_ui = ClaudeUiController(cl_host)
+    cl_ui._confirm_catalog_origin = MagicMock(side_effect=AssertionError("must not prompt for own proxy"))
+    cl_ui.refresh_models("bailian")
+    cl_state.start_model_fetch.assert_called_once_with(
+        "bailian", "http://127.0.0.1:18123/p/acct1/anthropic", "", manual=True, proxy_token="ptok-xyz"
+    )
+    cl_panel.set_status.reset_mock()
+    cl_ui._drain_model_catalog()
+    cl_panel.set_status.assert_not_called()
+    cl_panel.apply_catalog_options.assert_not_called()

@@ -1259,3 +1259,55 @@ def test_proxy_spool_rotates_at_size_boundary_and_replays_in_order(tmp_path, mon
 
     assert [e.event_id for e in batches] == [first.event_id, second.event_id]
     assert not rotated.exists() and not current.exists()
+
+
+def test_proxy_injects_anthropic_headers_for_v1_models():
+    recorded: list[dict] = []
+
+    class _ModelResp:
+        status_code = 200
+        headers = {"Content-Type": "application/json"}
+
+        def iter_content(self, chunk_size=8192):
+            yield b'{"data":[{"id":"claude-sonnet-4"}]}'
+
+        def close(self):
+            pass
+
+    class _ModelSess:
+        def request(self, **kwargs):
+            recorded.append(kwargs)
+            return _ModelResp()
+
+        def close(self):
+            pass
+
+    proxy = MeteredLocalProxy(
+        on_event=lambda _ev: None,
+        session_factory=lambda: _ModelSess(),
+    )
+    proxy.update_routes(
+        (
+            MeteredAccountConfig(
+                account_id="ant1",
+                provider="openai_compatible",
+                label="Anthropic",
+                base_url="https://api.anthropic.com",
+                proxy_inject_key=True,
+            ),
+        ),
+        {"ant1": "sk-ant-real"},
+    )
+    proxy.set_proxy_token("test-ant-token")
+    resp = _dispatch_via_socketpair(
+        proxy,
+        (
+            "GET /p/ant1/v1/models HTTP/1.1\r\n"
+            "Host: 127.0.0.1\r\n"
+            "X-TPM-Proxy-Token: test-ant-token\r\n\r\n"
+        ).encode("ascii"),
+    )
+    assert "HTTP/1.1 200" in resp
+    assert recorded[0]["headers"]["x-api-key"] == "sk-ant-real"
+    assert recorded[0]["headers"]["anthropic-version"] == "2023-06-01"
+    assert "Authorization" not in recorded[0]["headers"]

@@ -152,14 +152,17 @@ class ClaudePanel:
         # Mirrored into dialog.entries so the shared field-tagged validation
         # can focus a Claude entry exactly like a credential entry.
         self.entries: dict[str, ttk.Entry] = {}
-        self.options = self.app.effective_claude_options(dialog.claude_provider)
+        self.ark_plan_combo: FluentSelect | None = None
+        self.options = self.app.effective_claude_options(
+            dialog.claude_provider, base_url=seed.get("claude_base_url", "")
+        )
         spec = get_provider(dialog.claude_provider)
 
-        self._build_catalog_row(frame)
+        self._build_catalog_row(frame, seed.get("claude_base_url", ""))
         self._build_model_selectors(frame, seed)
         self._build_endpoint_and_actions(frame, seed, spec)
 
-    def _build_catalog_row(self, frame: ttk.Frame) -> None:
+    def _build_catalog_row(self, frame: ttk.Frame, base_url: str = "") -> None:
         px = self.app.px
         ttk.Label(frame, text="模型与目录", style="CardSubhead.TLabel").grid(
             row=1, column=0, columnspan=2, sticky="w", pady=(0, px(6)),
@@ -169,14 +172,17 @@ class ClaudePanel:
         catalog_row.grid(row=2, column=0, columnspan=2, sticky="ew")
         catalog_row.columnconfigure(0, weight=0)
         catalog_row.columnconfigure(1, weight=1)
-        refresh = ttk.Button(
+        self.refresh_btn = ttk.Button(
             catalog_row,
             text="刷新模型列表",
             style="CardSecondary.TButton",
             command=lambda: self.app.refresh_models(self.dialog.claude_provider),
         )
-        refresh.grid(row=0, column=0, sticky="w")
-        status_text, status_tone = self.app.catalog_status_for(self.dialog.claude_provider)
+        self.refresh_btn.grid(row=0, column=0, sticky="w")
+        self.set_refreshing(self.dialog.claude_provider in getattr(self.app, "_catalog_inflight", ()))
+        status_text, status_tone = self.app.catalog_status_for(
+            self.dialog.claude_provider, base_url=base_url
+        )
         self.status_label = ttk.Label(
             catalog_row,
             text=status_text,
@@ -189,7 +195,7 @@ class ClaudePanel:
         px = self.app.px
         known = [option.id for option in self.options]
         labels = [format_model_option_label(option.id, option.label) for option in self.options]
-        option_icons = [model_brand_icon(option.id) for option in self.options]
+        model_icons = [model_brand_icon(oid) for oid in known]
 
         # --- Main model -----------------------------------------------------
         ttk.Label(frame, text="模型", style="CardFieldLabel.TLabel").grid(
@@ -198,7 +204,7 @@ class ClaudePanel:
         model_values = labels + [CUSTOM_MARKER]
         self.model_combo = FluentSelect(
             frame, self.app.colors, self.app.font_family, state="readonly", values=model_values,
-            icons=option_icons + [None], bg_key="card",
+            icons=model_icons + [None], bg_key="card",
         )
         model_index = (
             known.index(seed["claude_model"])
@@ -227,7 +233,7 @@ class ClaudePanel:
         auto_values = [AUTO_UNSET] + labels + [CUSTOM_MARKER]
         self.auto_combo = FluentSelect(
             frame, self.app.colors, self.app.font_family, state="readonly", values=auto_values,
-            icons=[None] + option_icons + [None], bg_key="card",
+            icons=[None] + model_icons + [None], bg_key="card",
         )
         if seed["claude_auto_custom"]:
             auto_index = len(auto_values) - 1
@@ -258,7 +264,7 @@ class ClaudePanel:
         subagent_values = [SUBAGENT_DEFAULT] + labels + [CUSTOM_MARKER]
         self.subagent_combo = FluentSelect(
             frame, self.app.colors, self.app.font_family, state="readonly", values=subagent_values,
-            icons=[None] + option_icons + [None], bg_key="card",
+            icons=[None] + model_icons + [None], bg_key="card",
         )
         if seed["claude_subagent_custom"]:
             subagent_index = len(subagent_values) - 1
@@ -307,6 +313,7 @@ class ClaudePanel:
                 field.insert(0, urls[plan.current()])
 
             plan.bind("<<ComboboxSelected>>", select_plan)
+            self.ark_plan_combo = plan
             base_row += 2
 
         self._entry(
@@ -348,10 +355,7 @@ class ClaudePanel:
                     self.app.font_family,
                     state="readonly",
                     values=tuple(f"{a.config.label} ({a.config.provider})" for a in routed_accounts),
-                    icons=tuple(
-                        metered_account_brand_icon(a.config.provider, a.config.account_id)
-                        for a in routed_accounts
-                    ),
+                    icons=[metered_account_brand_icon(a.config.provider, a.config.account_id) for a in routed_accounts],
                     bg_key="card",
                 )
                 default_idx = next((i for i, a in enumerate(routed_accounts) if a.config.enabled), 0)
@@ -531,9 +535,9 @@ class ClaudePanel:
         self.options = options
         known = [option.id for option in options]
         labels = [format_model_option_label(option.id, option.label) for option in options]
-        option_icons = [model_brand_icon(option.id) for option in options]
+        model_icons = [model_brand_icon(oid) for oid in known]
 
-        self.model_combo.configure(values=labels + [CUSTOM_MARKER], icons=option_icons + [None])
+        self.model_combo.configure(values=labels + [CUSTOM_MARKER], icons=model_icons + [None])
         if custom:
             self.model_combo.current(len(known))
         elif popup in known:
@@ -553,7 +557,6 @@ class ClaudePanel:
             prefs.auto_mode_custom_model,
             current_auto,
             "claude_auto_model",
-            option_icons,
         )
         self._restore_optional_combo(
             self.subagent_combo,
@@ -563,7 +566,6 @@ class ClaudePanel:
             prefs.subagent_custom_model,
             current_subagent,
             "claude_subagent_model",
-            option_icons,
         )
 
     def _restore_optional_combo(
@@ -575,10 +577,11 @@ class ClaudePanel:
         custom_value: str,
         current_value: str,
         entry_key: str,
-        option_icons: list[str | None] | None = None,
     ) -> None:
-        icons = ([None] + option_icons + [None]) if option_icons is not None else None
-        combo.configure(values=[placeholder] + labels + [CUSTOM_MARKER], icons=icons)
+        combo.configure(
+            values=[placeholder] + labels + [CUSTOM_MARKER],
+            icons=[None] + [model_brand_icon(oid) for oid in known] + [None],
+        )
         if custom_value:
             combo.current(len(known) + 1)
         elif current_value in known:
@@ -590,7 +593,16 @@ class ClaudePanel:
         else:
             combo.current(0)
 
+    def set_refreshing(self, busy: bool) -> None:
+        btn = getattr(self, "refresh_btn", None)
+        if btn is not None and btn.winfo_exists():
+            btn.configure(
+                state="disabled" if busy else "normal",
+                text="刷新中…" if busy else "刷新模型列表",
+            )
+
     def set_status(self, text: str, tone: str) -> None:
-        self.status_label.configure(
-            text=text, style=_STATUS_STYLE.get(tone, "CardCaption.TLabel")
-        )
+        if self.status_label.winfo_exists():
+            self.status_label.configure(
+                text=text, style=_STATUS_STYLE.get(tone, "CardCaption.TLabel")
+            )

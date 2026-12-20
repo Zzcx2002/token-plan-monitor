@@ -11,6 +11,7 @@ from ..core import claude_code
 from ..core.brand_icons import metered_account_brand_icon
 from ..core.claude_code import ClaudeConfigError
 from ..core.claude_controller import ClaudeHookupState
+from ..core.model_catalog import is_own_local_proxy_url
 from ..core.models import ClaudeProviderPrefs, QueryError
 from ..metered.log_reader import LOCAL_LOG_ACCOUNT_IDS
 from ..providers import CLAUDE_PROVIDERS, get_provider
@@ -74,9 +75,9 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
         """Initial Claude section values for one provider: draft → live → prefs."""
         return self._claude_ctrl().claude_seed(provider)
 
-    def _effective_claude_options(self, provider):
+    def _effective_claude_options(self, provider, base_url: str = ""):
         """Static catalogue merged with any cached live models for this provider."""
-        return self._claude_ctrl().effective_claude_options(provider)
+        return self._claude_ctrl().effective_claude_options(provider, base_url=base_url)
 
     def stored_inference_key(self, provider):
         """Best-known inference key for "leave blank to keep" semantics."""
@@ -318,7 +319,8 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
             body, "刷新模型列表", T.PAGE_INSET, y, 106,
             self._ui.actions, "refresh-models", bezel="recessed")
         self._ui.model_refresh_button.setAccessibilityLabel_("在线刷新模型列表")
-        status_text, status_tone = self._catalog_status_for(provider)
+        self._sync_claude_refresh_button(provider)
+        status_text, status_tone = self._catalog_status_for(provider, base_url=seed["claude_base_url"])
         status_color = SECONDARY if status_tone == "neutral" else T.tone(status_tone)
         status_x = 106 + T.GUTTER
         self._ui.model_status_label = _stretch(text_label(
@@ -387,13 +389,15 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
         body.addSubview_(switcher)
         self._ui.hookup_target_segments = switcher
         if target == "codex":
-            self._ui.model_popup = self._ui.auto_popup = self._ui.subagent_popup = self._ui.model_status_label = None
+            self._ui.model_popup = self._ui.auto_popup = self._ui.subagent_popup = None
+            self._ui.model_status_label = self._ui.model_refresh_button = None
             codex_prov = provider if get_provider(provider).supports_codex_hookup else (
                 getattr(self._ui, "codex_provider", "") or "volcengine"
             )
             self._ui.codex_ctrl._build_codex_page(codex_prov, current, body, width, field_width, 48)
             return
 
+        self._ui.codex_model_popup = self._ui.codex_status_label = self._ui.codex_refresh_btn = None
         self._ui.claude_provider = provider
         spec = get_provider(provider)
         try:
@@ -407,7 +411,13 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
             self._ui.settings_messages["claude"] = (exc.message, "error")
         region = self._ui.claude_regions.get(provider, current.region if current.provider == provider else spec.default_region)
         seed = self.claude_seed(provider)
-        self._ui._claude_options = self._effective_claude_options(provider)
+        if provider == "volcengine" and not seed["claude_base_url"]:
+            plan_type = self._active_ark_plan_type(provider)
+            if plan_type:
+                seed["claude_base_url"] = spec.default_claude_base_url("", plan_type)
+        elif not seed["claude_base_url"]:
+            seed["claude_base_url"] = spec.default_claude_base_url(region or spec.default_region)
+        self._ui._claude_options = self._effective_claude_options(provider, base_url=seed["claude_base_url"])
         y, connection_views = self._build_claude_connection(
             body, width, field_width, provider, spec, region, seed["claude_base_url"], top_y=48)
         conn_views_set = set(body.subviews())
@@ -564,23 +574,37 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
             if result.backup_path:
                 notes.append(f"原文件备份：{result.backup_path}")
             failures = []
-            try:
-                stored_key = cached_cred_get(
-                    self._ui,
-                    ("inference_key", provider),
-                    lambda: self._ui.storage.load_inference_key(provider),
-                )
-                if stored_key != request.api_key:
-                    self._ui.storage.save_inference_key(request.api_key, provider)
-                    cached_cred_set(self._ui, ("inference_key", provider), request.api_key)
-                self._ui.inference_key = request.api_key
+            proxy_port, running_token = self._running_proxy_info()
+            is_ephemeral_proxy_token = bool(
+                running_token
+                and request.api_key == running_token
+                and is_own_local_proxy_url(request.base_url, proxy_port)
+            )
+            if is_ephemeral_proxy_token:
                 self._ui._claude_key_drafts.pop(provider, None)
                 self._ui.fields["api_key"].setStringValue_("")
-                if getattr(self._ui, "claude_api_key_label", None) is not None:
-                    self._ui.claude_api_key_label.setStringValue_("推理 API Key（已保存，留空保持不变）")
-                notes.append("钥匙串已保存")
-            except QueryError as exc:
-                failures.append(f"钥匙串待保存：{exc.message}")
+                notes.append("本地代理令牌已写入（未覆盖服务商钥匙串）")
+            else:
+                try:
+                    stored_key = cached_cred_get(
+                        self._ui,
+                        ("inference_key", provider),
+                        lambda: self._ui.storage.load_inference_key(provider),
+                    )
+                    if stored_key != request.api_key:
+                        self._ui.storage.save_inference_key(request.api_key, provider)
+                        cached_cred_set(self._ui, ("inference_key", provider), request.api_key)
+                    self._ui.inference_key = request.api_key
+                    self._ui._claude_key_drafts.pop(provider, None)
+                    runtime = getattr(self._ui, "runtime", None)
+                    if runtime is not None and getattr(runtime, "codex_state", None) is not None:
+                        runtime.codex_state.key_drafts.pop(provider, None)
+                    self._ui.fields["api_key"].setStringValue_("")
+                    if getattr(self._ui, "claude_api_key_label", None) is not None:
+                        self._ui.claude_api_key_label.setStringValue_("推理 API Key（已保存，留空保持不变）")
+                    notes.append("钥匙串已保存")
+                except QueryError as exc:
+                    failures.append(f"钥匙串待保存：{exc.message}")
             try:
                 applied = replace(prefs, base_url=request.base_url)
                 if self._ui.storage.load_claude_prefs(provider) != applied:

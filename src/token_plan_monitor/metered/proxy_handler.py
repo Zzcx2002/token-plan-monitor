@@ -338,7 +338,13 @@ class _ProxyRequestHandler(http.server.BaseHTTPRequestHandler):
                 fwd_headers[existing_k] = f"{fwd_headers[existing_k]}{sep}{v}"
         fwd_headers["Accept-Encoding"] = "identity"
         if route.config.proxy_inject_key and route.api_key:
-            is_anthropic = self._is_anthropic_protocol(rest_path, fwd_headers)
+            upstream_host = (urlsplit(route.upstream_url).hostname or "").lower()
+            is_anthropic = (
+                self._is_anthropic_protocol(rest_path, fwd_headers)
+                or route.config.provider == "anthropic"
+                or upstream_host == "api.anthropic.com"
+                or upstream_host.endswith(".anthropic.com")
+            )
             fwd_headers = {
                 k: v
                 for k, v in fwd_headers.items()
@@ -346,6 +352,8 @@ class _ProxyRequestHandler(http.server.BaseHTTPRequestHandler):
             }
             if is_anthropic:
                 fwd_headers["x-api-key"] = route.api_key
+                if not any(k.lower() == "anthropic-version" for k in fwd_headers):
+                    fwd_headers["anthropic-version"] = "2023-06-01"
             else:
                 fwd_headers["Authorization"] = f"Bearer {route.api_key}"
         return fwd_headers

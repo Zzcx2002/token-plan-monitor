@@ -144,7 +144,7 @@ def url_transport_error(parsed: SplitResult) -> str | None:
     through userinfo.
     """
     if parsed.scheme != "https" and not (
-        parsed.scheme == "http" and parsed.hostname in ("localhost", "127.0.0.1")
+        parsed.scheme == "http" and parsed.hostname in ("localhost", "127.0.0.1", "::1")
     ):
         return "Base URL 必须使用 https（本机调试可用 http://localhost）"
     if "@" in parsed.netloc:
@@ -159,13 +159,15 @@ def url_transport_error(parsed: SplitResult) -> str | None:
 def provider_for_base_url(base_url: str) -> str | None:
     """Recognize official hosts while allowing custom proxy URLs."""
     try:
-        host = urlsplit(base_url).hostname or ""
+        host = (urlsplit(base_url).hostname or "").lower()
     except ValueError:
         return None
-    if host in {urlsplit(url).hostname for url in ARK_PLAN_URLS.values()}:
+    if not host:
+        return None
+    if host.endswith(".volces.com") and (host.startswith("ark.") or host == "ark.cn-beijing.volces.com"):
         return PROVIDER_VOLCENGINE
     if host.endswith((".aliyuncs.com", ".qianwenaiapi.com")) and (
-        host.startswith(("token-plan.", "dashscope.", "dashscope-"))
+        host.startswith(("token-plan.", "dashscope.", "dashscope-", "coding.", "coding-"))
         or ".dashscope." in host
         or ".maas." in host
     ):

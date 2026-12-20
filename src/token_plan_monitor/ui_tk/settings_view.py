@@ -449,8 +449,11 @@ class SettingsDialog:
             self.body.canvas.yview_moveto(0)
             if not self._embedded or (self.container is not None and bool(self.container.winfo_manager())):
                 flush_view_layout(target)
-        if page == "claude" and self.hookup_target == "claude":
-            self.app.maybe_auto_fetch(self.claude_provider)
+        if page == "claude":
+            if self.hookup_target == "claude":
+                self.app.maybe_auto_fetch(self.claude_provider)
+            elif self.hookup_target == "codex":
+                self.app.codex_ctrl.maybe_auto_fetch_codex(self.codex_provider)
 
     def _panel(self, page: str, title: str, *, subtitle: str | None = None) -> tk.Frame:
         app = self.app
@@ -771,6 +774,8 @@ class SettingsDialog:
         dismiss = getattr(self.app, "dismiss_onboarding", None)
         if callable(dismiss):
             dismiss()
+        if hasattr(self.app, "claude_ctrl") and hasattr(self.app.claude_ctrl, "clear_settings_key_drafts"):
+            self.app.claude_ctrl.clear_settings_key_drafts()
         original = self.original_mode
         self.original_mode = None
         self._appearance_committed = False

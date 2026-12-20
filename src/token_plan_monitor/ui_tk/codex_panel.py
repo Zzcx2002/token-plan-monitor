@@ -120,7 +120,9 @@ class CodexPanel:
         self.panel = panel
         self.provider = dialog.codex_provider
         self.spec = get_provider(self.provider)
-        self.options = self.app.effective_codex_options(self.provider)
+        self.options = self.app.effective_codex_options(
+            self.provider, base_url=seed.get("codex_base_url", "")
+        )
 
         px = self.app.px
         row = 1
@@ -154,9 +156,14 @@ class CodexPanel:
             command=lambda: self.app.refresh_codex_models(self.provider),
         )
         self.refresh_btn.grid(row=0, column=1, padx=(px(8), 0))
+        codex_ctrl = getattr(self.app, "codex_ctrl", None)
+        inflight = getattr(codex_ctrl._codex_ctrl(), "catalog_inflight", ()) if codex_ctrl is not None else ()
+        self.set_refreshing(self.provider in inflight)
         row += 1
 
-        status_text, status_tone = self.app.codex_catalog_status_for(self.provider)
+        status_text, status_tone = self.app.codex_catalog_status_for(
+            self.provider, base_url=seed.get("codex_base_url", "")
+        )
         self.catalog_status_label = ttk.Label(
             panel,
             text=status_text,
@@ -359,6 +366,22 @@ class CodexPanel:
         if env_entry is not None and env_entry.winfo_exists():
             env_entry.configure(state="disabled" if is_bearer else "normal")
 
+    def set_refreshing(self, busy: bool) -> None:
+        btn = getattr(self, "refresh_btn", None)
+        if btn is not None and btn.winfo_exists():
+            btn.configure(
+                state="disabled" if busy else "normal",
+                text="刷新中…" if busy else "刷新模型",
+            )
+
+    def set_status(self, text: str, tone: str) -> None:
+        lbl = getattr(self, "catalog_status_label", None)
+        if lbl is not None and lbl.winfo_exists():
+            lbl.configure(
+                text=text,
+                style=_CODEX_STATUS_STYLE.get(tone, "CardCaption.TLabel"),
+            )
+
     def form_values(self) -> tuple[str, str, str, str, str, str, str, CodexProviderPrefs]:
         popup_model = self.model_var.get().strip()
         custom_model = self.dialog.entries["codex_custom_model"].get().strip() if "codex_custom_model" in self.dialog.entries else ""
@@ -370,7 +393,7 @@ class CodexPanel:
         raw_effort = self.effort_var.get().strip()
         effort = "" if raw_effort in ("", "默认") else raw_effort
         prefs = CodexProviderPrefs(
-            model=popup_model,
+            model="" if custom_model else popup_model,
             custom_model=custom_model,
             base_url=base_url,
             wire_api=wire_api,

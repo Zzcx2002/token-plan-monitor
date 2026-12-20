@@ -358,3 +358,258 @@ def test_fetch_model_ids_stream_request_exception_and_utf8_bom():
             return Resp()
 
     assert fetch_model_ids("https://example.com/apps/anthropic", "sk-test", session=BomSession()) == ("qwen3-max",)
+
+
+def test_resolve_endpoint_all_providers_and_idempotency():
+    from token_plan_monitor.core.model_catalog import (
+        catalog_origin,
+        official_catalog,
+        official_openai_catalog,
+        openai_catalog_origin,
+        openai_models_url_for,
+        resolve_catalog_endpoint,
+    )
+
+    # Volcengine Ark Claude & Codex
+    ep_plan = resolve_catalog_endpoint("https://ark.cn-beijing.volces.com/api/plan", provider="volcengine")
+    assert ep_plan.models_url == "https://ark.cn-beijing.volces.com/api/plan/v3/models"
+    assert ep_plan.origin == "https://ark.cn-beijing.volces.com"
+    assert ep_plan.is_official is True
+    assert official_catalog("volcengine", "https://ark.cn-beijing.volces.com/api/plan", ep_plan.origin) is True
+    assert official_catalog("bailian", "https://ark.cn-beijing.volces.com/api/plan", ep_plan.origin) is False
+
+    ep_coding = resolve_catalog_endpoint("https://ark.cn-shanghai.volces.com/api/coding", provider="volcengine")
+    assert ep_coding.models_url == "https://ark.cn-shanghai.volces.com/api/coding/v3/models"
+    assert ep_coding.is_official is True
+    assert official_openai_catalog("volcengine", "https://ark.cn-shanghai.volces.com/api/coding/v3", ep_coding.origin) is True
+
+    ep_compat = resolve_catalog_endpoint("https://ark.cn-beijing.volces.com/api/compatible", provider="volcengine")
+    assert ep_compat.models_url == "https://ark.cn-beijing.volces.com/api/v3/models"
+    assert ep_compat.is_official is True
+
+    # Bailian Coding Plan -> /v1/models (not /compatible-mode/v1/models)
+    ep_bl_coding = resolve_catalog_endpoint("https://coding.dashscope.aliyuncs.com/apps/anthropic", provider="bailian")
+    assert ep_bl_coding.models_url == "https://coding.dashscope.aliyuncs.com/v1/models"
+    assert ep_bl_coding.is_official is True
+    assert models_url_for("https://coding.dashscope.aliyuncs.com/apps/anthropic") == "https://coding.dashscope.aliyuncs.com/v1/models"
+    assert openai_models_url_for("https://coding.dashscope.aliyuncs.com/apps/anthropic") == "https://coding.dashscope.aliyuncs.com/v1/models"
+
+    # Bailian qianwenaiapi.com & dashscope.aliyuncs.com official
+    q_origin = catalog_origin("https://token-plan.maas.qianwenaiapi.com/apps/anthropic")
+    assert official_catalog("bailian", "https://token-plan.maas.qianwenaiapi.com/apps/anthropic", q_origin) is True
+    assert official_openai_catalog(
+        "bailian",
+        "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+        openai_catalog_origin("https://dashscope-intl.aliyuncs.com/compatible-mode/v1"),
+    ) is True
+
+    # MiMo /anthropic/v1 & Anthropic native
+    assert models_url_for("https://token-plan-cn.xiaomimimo.com/anthropic/v1") == "https://token-plan-cn.xiaomimimo.com/v1/models"
+    ep_ant = resolve_catalog_endpoint("https://api.anthropic.com")
+    assert ep_ant.models_url == "https://api.anthropic.com/v1/models"
+    assert ep_ant.protocol == "anthropic"
+    assert ep_ant.is_official is False
+
+    # Idempotent /models & suffix stripping + local proxy + IPv6 loopback
+    assert openai_models_url_for("https://api.openai.com/v1/models") == "https://api.openai.com/v1/models"
+    assert openai_models_url_for("https://api.openai.com/v1/responses") == "https://api.openai.com/v1/models"
+    assert models_url_for("https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1") == (
+        "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/models"
+    )
+    ep_proxy = resolve_catalog_endpoint("http://127.0.0.1:9000/p/acct1/anthropic")
+    assert ep_proxy.models_url == "http://127.0.0.1:9000/p/acct1/v1/models"
+    assert ep_proxy.is_local_proxy is True
+    assert models_url_for("http://[::1]:8080/apps/anthropic") == "http://[::1]:8080/compatible-mode/v1/models"
+
+    for bad in ("https://:443/v1", "https://example.com:99999/v1", "https://example.com/v1?x=1", "https://example.com/a b"):
+        with pytest.raises(ModelCatalogError):
+            openai_models_url_for(bad)
+
+
+def test_fetch_anthropic_headers_pagination_proxy_token_and_errors():
+    class _AntSession(requests.Session):
+        def __init__(self):
+            super().__init__()
+            self.requests = []
+
+        def get(self, url, **kwargs):
+            self.requests.append((url, dict(kwargs)))
+            page = 2 if "after_id=m2" in url else 1
+
+            class _Resp:
+                status_code = 200
+                headers = {"Content-Type": "application/json"}
+
+                def iter_content(self, chunk_size=65536):
+                    if page == 1:
+                        yield b'{"data":[{"id":"claude-sonnet-4"},{"id":"m2"}],"has_more":true,"last_id":"m2"}'
+                    else:
+                        yield b'{"data":[{"id":"claude-opus-4"}],"has_more":false}'
+
+                def close(self):
+                    pass
+
+            return _Resp()
+
+    sess = _AntSession()
+    ids = fetch_model_ids("https://api.anthropic.com", "sk-ant-1", session=sess)
+    assert ids == ("claude-sonnet-4", "m2", "claude-opus-4")
+    assert len(sess.requests) == 2
+    _, kw1 = sess.requests[0]
+    assert kw1["headers"]["x-api-key"] == "sk-ant-1"
+    assert kw1["headers"]["anthropic-version"] == "2023-06-01"
+    assert "Authorization" not in kw1["headers"]
+    assert kw1["stream"] is True
+
+    # Local proxy with empty key + proxy_token sends X-TPM-Proxy-Token only
+    proxy_sess = _AntSession()
+    fetch_model_ids("http://127.0.0.1:9123/p/a1/anthropic", "", session=proxy_sess, proxy_token="ptok-1")
+    assert proxy_sess.requests[0][1]["headers"]["X-TPM-Proxy-Token"] == "ptok-1"
+    assert "Authorization" not in proxy_sess.requests[0][1]["headers"]
+
+    # Invalid API key checks
+    with pytest.raises(ModelCatalogError, match="API Key"):
+        fetch_model_ids("https://ark.cn-beijing.volces.com/api/plan", "", session=sess)
+    with pytest.raises(ModelCatalogError, match="ASCII"):
+        fetch_model_ids("https://ark.cn-beijing.volces.com/api/plan", "sk-\ncrlf", session=sess)
+
+    # HTTP 200 error payload, HTML, 401/404/302, Timeout/SSLError
+    class _ErrSess(requests.Session):
+        def __init__(self, status=200, body=b"{}", ctype="application/json", exc=None):
+            super().__init__()
+            self._status = status
+            self._body = body
+            self._ctype = ctype
+            self._exc = exc
+
+        def get(self, url, **kwargs):
+            if self._exc is not None:
+                raise self._exc
+
+            status, body, ctype = self._status, self._body, self._ctype
+
+            class _Resp:
+                status_code = status
+                headers = {"Content-Type": ctype}
+
+                def iter_content(self, chunk_size=65536):
+                    yield body
+
+                def close(self):
+                    pass
+
+            return _Resp()
+
+    with pytest.raises(ModelCatalogError, match="invalid key"):
+        fetch_model_ids("https://ark.cn-beijing.volces.com/api/plan", "k", session=_ErrSess(200, b'{"error":{"message":"invalid key"}}'))
+    with pytest.raises(ModelCatalogError, match="网页"):
+        fetch_model_ids("https://ark.cn-beijing.volces.com/api/plan", "k", session=_ErrSess(200, b"<!DOCTYPE html><html></html>", "text/html"))
+    with pytest.raises(ModelCatalogError, match="401"):
+        fetch_model_ids("https://ark.cn-beijing.volces.com/api/plan", "k", session=_ErrSess(401, b'{"error":{"message":"bad token"}}'))
+    with pytest.raises(ModelCatalogError, match="404"):
+        fetch_model_ids("https://ark.cn-beijing.volces.com/api/plan", "k", session=_ErrSess(404, b""))
+    with pytest.raises(ModelCatalogError, match="重定向"):
+        fetch_model_ids("https://ark.cn-beijing.volces.com/api/plan", "k", session=_ErrSess(302, b""))
+    with pytest.raises(ModelCatalogError, match="超时"):
+        fetch_model_ids("https://ark.cn-beijing.volces.com/api/plan", "k", session=_ErrSess(exc=requests.Timeout()))
+    with pytest.raises(ModelCatalogError, match="SSL"):
+        fetch_model_ids("https://ark.cn-beijing.volces.com/api/plan", "k", session=_ErrSess(exc=requests.exceptions.SSLError()))
+
+
+def test_chat_model_filter_precision():
+    for kept in ("swan-v1", "taiwan-llm-7b", "kwan-chat", "doubao-seed-2.0-code", "ark-code-latest"):
+        assert is_chat_model(kept) is True
+    for excluded in (
+        "text-embedding-3-large", "doubao-embedding-large", "gte-rerank-v2",
+        "omni-moderation-latest", "doubao-seedream-3.0-t2i", "doubao-seedance-1.0-pro",
+        "cosyvoice-v2", "paraformer-v2", "dall-e-3", "whisper-1", "sora-2", "wanx2.1-t2v",
+    ):
+        assert is_chat_model(excluded) is False
+    assert is_chat_model("custom-m", {"id": "custom-m", "type": "embedding"}) is False
+
+
+def test_storage_url_isolation_ttl_clear_and_controller_races(tmp_path):
+    import threading
+    import time
+    from token_plan_monitor.core.claude_controller import ClaudeHookupState
+    from token_plan_monitor.core.codex_controller import CodexHookupState
+
+    storage = Storage(tmp_path, FakeKeyring())
+    plan_url = "https://ark.cn-beijing.volces.com/api/plan"
+    coding_url = "https://ark.cn-beijing.volces.com/api/coding"
+    storage.save_model_catalog("volcengine", ("plan-m1",), scope="claude", base_url=plan_url)
+    storage.save_model_catalog("volcengine", ("coding-m1",), scope="claude", base_url=coding_url)
+    assert storage.load_model_catalog("volcengine", scope="claude", base_url=plan_url) == ("plan-m1",)
+    assert storage.load_model_catalog("volcengine", scope="claude", base_url=coding_url) == ("coding-m1",)
+    # Codex does not bleed Claude entries
+    assert storage.load_model_catalog("volcengine", scope="codex", base_url=plan_url) == ()
+    # TTL expiry
+    assert storage.load_model_catalog("volcengine", scope="claude", base_url=plan_url, max_age_seconds=-1) == ()
+    storage.clear_model_catalog("volcengine", scope="claude", base_url=plan_url)
+    assert storage.load_model_catalog("volcengine", scope="claude", base_url=plan_url) == ()
+    assert storage.load_model_catalog("volcengine", scope="claude", base_url=coding_url) == ("coding-m1",)
+
+    # Controller seq correlation: slow auto-fetch is superseded by manual refresh
+    gate_first = threading.Event()
+    started_first = threading.Event()
+
+    def fake_fetch(url, _key):
+        if "plan" in url:
+            started_first.set()
+            gate_first.wait(timeout=2)
+            return ("stale-plan",)
+        return ("fresh-coding",)
+
+    ctrl = ClaudeHookupState(storage, fetch_model_ids_fn=fake_fetch)
+    assert ctrl.start_model_fetch("volcengine", plan_url, "k", manual=False) is True
+    assert started_first.wait(timeout=1)
+    assert ctrl.should_auto_fetch("volcengine", plan_url) is False
+    # Manual refresh on new URL supersedes the in-flight auto-fetch
+    assert ctrl.start_model_fetch("volcengine", coding_url, "k", manual=True) is True
+    # Wait for coding fetch to finish first, then release stale plan fetch
+    deadline = time.monotonic() + 2.0
+    drained = []
+    while time.monotonic() < deadline and not drained:
+        drained.extend(ctrl.drain_catalog_events())
+        time.sleep(0.01)
+    assert drained == [("volcengine", ("fresh-coding",), None)]
+    gate_first.set()
+    time.sleep(0.05)
+    assert ctrl.drain_catalog_events() == []
+    assert storage.load_model_catalog("volcengine", scope="claude", base_url=coding_url) == ("fresh-coding",)
+    # Plan cache must not have been overwritten by the stale slow response
+    assert storage.load_model_catalog("volcengine", scope="claude", base_url=plan_url) == ()
+
+    # CodexHookupState empty result turns into error and is not saved
+    c_ctrl = CodexHookupState(storage, fetch_model_ids_fn=lambda _u, _k: ())
+    assert c_ctrl.start_model_fetch("volcengine", "https://ark.cn-beijing.volces.com/api/plan/v3", "k", manual=True)
+    deadline = time.monotonic() + 2.0
+    c_drained = []
+    while time.monotonic() < deadline and not c_drained:
+        c_drained.extend(c_ctrl.drain_catalog_events())
+        time.sleep(0.01)
+    assert c_drained[0][1] is None and "空" in (c_drained[0][2] or "")
+
+    # 120s cooldown check & Thread.start() failure rollback
+    from token_plan_monitor.core.controller_base import AUTO_FETCH_COOLDOWN_SECONDS
+    t_now = time.monotonic()
+    assert ctrl.should_auto_fetch("volcengine", coding_url, now=t_now) is False
+    assert ctrl.should_auto_fetch("volcengine", coding_url, now=t_now + AUTO_FETCH_COOLDOWN_SECONDS + 1.0) is True
+
+    class _BoomThread:
+        def __init__(self, *a, **kw):
+            pass
+
+        def start(self):
+            raise RuntimeError("cannot start thread")
+
+    import token_plan_monitor.core.controller_base as cb_mod
+    orig_thread = cb_mod.threading.Thread
+    cb_mod.threading.Thread = _BoomThread
+    try:
+        assert ctrl.start_model_fetch("bailian", "https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic", "k", manual=True) is False
+    finally:
+        cb_mod.threading.Thread = orig_thread
+    assert "bailian" not in ctrl.catalog_inflight
+    err_events = ctrl.drain_catalog_events()
+    assert len(err_events) == 1 and "线程" in (err_events[0][2] or "")

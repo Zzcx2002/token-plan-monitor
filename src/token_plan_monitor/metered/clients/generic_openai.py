@@ -6,6 +6,7 @@ from decimal import Decimal
 from typing import Any
 from urllib.parse import urlsplit
 
+from ...core.model_catalog import ModelCatalogError, resolve_catalog_endpoint
 from ...core.models import QueryError
 from ..models import (
     MeteredAccountConfig,
@@ -113,12 +114,18 @@ class GenericOpenAIMeteredClient(BaseHttpMeteredClient):
     def test_connection(self) -> str:
         host = urlsplit(self._upstream_url).hostname or ""
         resolved_ips = validate_resolved_host(host, respect_env_proxy=self._respect_env_proxy)
-        is_anthropic = self._is_anthropic_upstream()
-        if is_anthropic:
+        is_anthropic_upstream = self._is_anthropic_upstream()
+        try:
+            ep = resolve_catalog_endpoint(self._upstream_url, scope="codex")
+            url = ep.models_url
+            use_anthropic_headers = ep.protocol == "anthropic"
+        except ModelCatalogError:
             base = self._upstream_url.rstrip("/")
-            url = f"{base}/models" if base.endswith("/v1") else f"{base}/v1/models"
-        else:
-            url = f"{self._upstream_url}/models"
+            if is_anthropic_upstream:
+                url = f"{base}/models" if base.endswith("/v1") else f"{base}/v1/models"
+            else:
+                url = base if base.endswith("/models") else f"{base}/models"
+            use_anthropic_headers = is_anthropic_upstream
         proxies = resolve_safe_env_proxies(
             url,
             listen_port=None,
@@ -129,11 +136,15 @@ class GenericOpenAIMeteredClient(BaseHttpMeteredClient):
                 self._request_json(
                     "GET",
                     url,
-                    headers=self._headers(anthropic=is_anthropic),
+                    headers=self._headers(anthropic=use_anthropic_headers),
                     proxies=proxies or None,
                     auth_hint="上游 API Key 鉴权失败",
                 )
-            return "上游网关连通正常（已校验 Anthropic /v1/models）" if is_anthropic else "上游网关连通正常（已校验 /models）"
+            return (
+                "上游网关连通正常（已校验 Anthropic /v1/models）"
+                if use_anthropic_headers
+                else "上游网关连通正常（已校验 /models）"
+            )
         except QueryError:
             with pinned_dns_target(host, resolved_ips):
                 bal = self.fetch_balance()

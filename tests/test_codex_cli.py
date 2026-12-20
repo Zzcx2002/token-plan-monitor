@@ -161,6 +161,16 @@ def test_validate_codex_configuration_seed_prefs_and_openai_catalog(tmp_path: Pa
     assert seed["codex_model"] == "mimo-v2-pro"
     assert seed["codex_auth_style"] == "env_key"
 
+    # Retired popup model never overwrites an existing custom model ID
+    seed_custom = resolve_codex_seed(
+        get_provider(PROVIDER_XIAOMI_MIMO),
+        None,
+        CodexProviderPrefs(model="retired-model-id", custom_model="my-custom-model"),
+        model_options=(),
+    )
+    assert seed_custom["codex_model"] == ""
+    assert seed_custom["codex_custom"] == "my-custom-model"
+
     storage = Storage(data_dir=tmp_path)
     prefs = CodexProviderPrefs(model="auto", base_url="https://coding.dashscope.aliyuncs.com/v1", wire_api="chat", auth_style="env_key", env_key="DASHSCOPE_API_KEY", reasoning_effort="medium")
     storage.save_codex_prefs(prefs, PROVIDER_BAILIAN)

@@ -6,6 +6,7 @@ from typing import Any
 
 from ..core import claude_code
 from ..core.claude_code import ClaudeConfigError
+from ..core.model_catalog import is_own_local_proxy_url
 from ..core.models import QueryError
 from ..core.settings_rules import FieldValidationError, validate_claude_configuration
 from ..providers import CLAUDE_PROVIDERS, CODEX_PROVIDERS, get_provider
@@ -70,7 +71,16 @@ def build_claude_page(dialog: Any, provider: str) -> None:
             else getattr(dialog, "claude_provider", "") or CLAUDE_PROVIDERS[0].id
         )
         if dialog.window is not None and dialog.window.winfo_exists():
-            dialog.window.after_idle(lambda p=next_prov: build_claude_page(dialog, p) if dialog.window is not None and dialog.window.winfo_exists() else None)
+            def _finish_target_switch(p=next_prov, t=new_target):
+                if dialog.window is not None and dialog.window.winfo_exists():
+                    build_claude_page(dialog, p)
+                    if getattr(dialog, "page", "") == "claude":
+                        if t == "claude":
+                            app.maybe_auto_fetch(p)
+                        else:
+                            app.codex_ctrl.maybe_auto_fetch_codex(p)
+
+            dialog.window.after_idle(_finish_target_switch)
 
     seg = SegmentedBar(
         switcher_wrap,
@@ -112,9 +122,15 @@ def build_claude_page(dialog: Any, provider: str) -> None:
         hint="Region，例如 cn-beijing",
     )
     seed = app.claude_seed(provider)
-    state = app._state
-    if provider == "volcengine" and not seed["claude_base_url"] and state.provider == provider and state.snapshot:
-        seed["claude_base_url"] = spec.default_claude_base_url(region, state.snapshot.plan_type)
+    if provider == "volcengine" and not seed["claude_base_url"]:
+        multi = getattr(app, "_multi_state", None)
+        candidates = (getattr(app, "_state", None), *(getattr(multi, "items", ()) or ()))
+        volc_state = next(
+            (it for it in candidates if it is not None and it.provider == provider and it.snapshot),
+            None,
+        )
+        if volc_state is not None:
+            seed["claude_base_url"] = spec.default_claude_base_url(region, volc_state.snapshot.plan_type)
     dialog.claude_panel = ClaudePanel(
         dialog,
         dialog._panel("claude", "Claude Code 接入", subtitle="选择模型后写入 Claude Code 本地配置"),
@@ -230,15 +246,28 @@ def apply_claude_config(dialog: Any) -> None:
         if result.backup_path is not None:
             notes.append(f"原文件已备份为 {result.backup_path.name}")
         failures = []
-        try:
-            if load_inference_key_cached(dialog, app.storage, provider) != request.api_key:
-                app.storage.save_inference_key(request.api_key, provider)
-            set_inference_key_cached(dialog, provider, request.api_key)
-            app.inference_key = request.api_key
+        proxy_port, running_token = app.claude_ctrl._running_proxy_info()
+        is_ephemeral_proxy_token = bool(
+            running_token
+            and request.api_key == running_token
+            and is_own_local_proxy_url(request.base_url, proxy_port)
+        )
+        if is_ephemeral_proxy_token:
             app._claude_key_drafts.pop(provider, None)
             panel.entries["api_key"].delete(0, "end")
-        except QueryError as exc:
-            failures.append(f"{app.storage.credential_store_name}保存失败：{exc.message}")
+            notes.append("本地代理令牌已写入（未覆盖服务商钥匙串）")
+        else:
+            try:
+                if load_inference_key_cached(dialog, app.storage, provider) != request.api_key:
+                    app.storage.save_inference_key(request.api_key, provider)
+                set_inference_key_cached(dialog, provider, request.api_key)
+                app.inference_key = request.api_key
+                app._claude_key_drafts.pop(provider, None)
+                if hasattr(app, "_codex_key_drafts"):
+                    app._codex_key_drafts.pop(provider, None)
+                panel.entries["api_key"].delete(0, "end")
+            except QueryError as exc:
+                failures.append(f"{app.storage.credential_store_name}保存失败：{exc.message}")
         try:
             applied = replace(prefs, base_url=request.base_url)
             if app.storage.load_claude_prefs(provider) != applied:

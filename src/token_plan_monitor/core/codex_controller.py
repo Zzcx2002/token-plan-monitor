@@ -3,8 +3,6 @@ from __future__ import annotations
 
 import logging
 import os
-import queue
-import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,12 +11,8 @@ from typing import Any
 from ..providers import get_provider
 from . import codex_cli
 from .codex_cli import CodexConfigError
-from .controller_base import call_scoped_catalog
-from .model_catalog import (
-    merge_model_options,
-    official_openai_catalog,
-    openai_catalog_origin,
-)
+from .controller_base import HookupCatalogMixin, call_scoped_catalog
+from .model_catalog import merge_model_options, resolve_catalog_endpoint
 from .models import QueryError
 from .settings_rules import resolve_codex_seed
 
@@ -76,14 +70,14 @@ class CodexProviderPrefs:
         return cls(**strings)
 
 
-class CodexHookupState:
+class CodexHookupState(HookupCatalogMixin):
     """Shared Codex CLI draft state and background model-catalog coordinator."""
 
     def __init__(
         self,
         storage: Any,
         *,
-        fetch_model_ids_fn: Callable[[str, str], tuple[str, ...]] | None = None,
+        fetch_model_ids_fn: Callable[..., tuple[str, ...]] | None = None,
     ) -> None:
         from .model_catalog import fetch_openai_model_ids
 
@@ -91,26 +85,26 @@ class CodexHookupState:
         self.drafts: dict[str, CodexProviderPrefs] = {}
         self.key_drafts: dict[str, str] = {}
         self.pending_writes: dict[str, tuple[Any, Any]] = {}
-        self.catalog_events: queue.SimpleQueue = queue.SimpleQueue()
-        self.catalog_inflight: set[str] = set()
-        self.catalog_status: dict[str, tuple[str, str]] = {}
-        self.fetch_model_ids_fn = fetch_model_ids_fn or fetch_openai_model_ids
+        self._init_catalog("codex", fetch_model_ids_fn or fetch_openai_model_ids)
         self.path_override: Path | None = None
 
     def clear_secrets(self) -> None:
         self.key_drafts.clear()
         self.drafts.clear()
         self.pending_writes.clear()
+        self._clear_catalog_runtime()
 
     def resolve_codex_path(self) -> Path:
         if self.path_override is not None:
             return self.path_override
         return codex_cli.resolve_codex_config_path(dict(os.environ), Path.home())
 
-    def effective_codex_options(self, provider: str):
+    def effective_codex_options(self, provider: str, base_url: str = ""):
         spec = get_provider(provider)
         try:
-            fetched = call_scoped_catalog(self.storage.load_model_catalog, provider, scope="codex")
+            fetched = call_scoped_catalog(
+                self.storage.load_model_catalog, provider, scope="codex", base_url=base_url
+            )
         except QueryError:
             fetched = ()
         if fetched:
@@ -142,9 +136,11 @@ class CodexHookupState:
                     live_env_key = str(entry.get("env_key") or "").strip()
                 elif entry.get("experimental_bearer_token"):
                     live_auth_style = "bearer"
+        draft = self.drafts.get(provider)
+        seed_base_url = (draft.base_url if draft else "") or live_base_url or (prefs.base_url if prefs else "")
         return resolve_codex_seed(
             spec,
-            self.drafts.get(provider),
+            draft,
             prefs,
             live_base_url=live_base_url,
             live_model=live_model,
@@ -152,58 +148,10 @@ class CodexHookupState:
             live_auth_style=live_auth_style,
             live_env_key=live_env_key,
             live_reasoning_effort=live_effort,
-            model_options=self.effective_codex_options(provider),
+            model_options=self.effective_codex_options(provider, base_url=seed_base_url),
         )
-
-    def catalog_status_for(self, provider: str) -> tuple[str, str]:
-        if provider in self.catalog_status:
-            return self.catalog_status[provider]
-        try:
-            fetched = call_scoped_catalog(self.storage.load_model_catalog, provider, scope="codex")
-        except QueryError:
-            fetched = ()
-        if fetched:
-            return (f"已缓存 {len(fetched)} 个在线模型", "neutral")
-        return ("使用内置模型清单，可在线刷新", "neutral")
-
-    def start_model_fetch(self, provider: str, base_url: str, key: str) -> None:
-        if provider in self.catalog_inflight:
-            return
-        self.catalog_inflight.add(provider)
-        threading.Thread(
-            target=self._fetch_worker,
-            args=(provider, base_url, key),
-            name=f"codex-model-catalog-{provider}",
-            daemon=True,
-        ).start()
-
-    def _fetch_worker(self, provider: str, base_url: str, key: str) -> None:
-        try:
-            ids = self.fetch_model_ids_fn(base_url, key)
-            self.catalog_events.put((provider, ids, None))
-        except QueryError as exc:
-            self.catalog_events.put((provider, None, exc.message))
-        except Exception:
-            logger.exception("Unexpected Codex model catalogue fetch failure")
-            self.catalog_events.put((provider, None, "模型列表获取失败"))
-
-    def drain_catalog_events(self) -> list[tuple[str, tuple[str, ...] | None, str | None]]:
-        results: list[tuple[str, tuple[str, ...] | None, str | None]] = []
-        while True:
-            try:
-                provider, ids, error = self.catalog_events.get_nowait()
-            except queue.Empty:
-                break
-            self.catalog_inflight.discard(provider)
-            if error is None and ids is not None:
-                try:
-                    call_scoped_catalog(self.storage.save_model_catalog, provider, ids, scope="codex")
-                except QueryError:
-                    pass
-            results.append((provider, ids, error))
-        return results
 
     @staticmethod
     def check_catalog_origin(provider: str, base_url: str) -> tuple[str, bool]:
-        origin = openai_catalog_origin(base_url)
-        return origin, official_openai_catalog(provider, base_url, origin)
+        ep = resolve_catalog_endpoint(base_url, provider=provider, scope="codex")
+        return ep.origin, ep.is_official
