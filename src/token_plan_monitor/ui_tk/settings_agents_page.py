@@ -87,8 +87,8 @@ def build_agents_page(dialog: Any) -> None:
     monitored = dialog._panel("agents", "监控的 Agent")
     grid_frame = ttk.Frame(monitored, style="Card.TFrame")
     grid_frame.grid(row=1, column=0, sticky="ew")
-    grid_frame.columnconfigure(0, weight=1)
-    grid_frame.columnconfigure(1, weight=1)
+    grid_frame.columnconfigure(0, weight=1, uniform="agent_col")
+    grid_frame.columnconfigure(1, weight=1, uniform="agent_col")
     dialog._agent_catalog_vars = {}
     icon_sz = max(13, app.px(16))
     dialog._agent_brand_photos = []
@@ -109,7 +109,13 @@ def build_agents_page(dialog: Any) -> None:
             style="Card.TCheckbutton",
             **cb_kwargs,
         )
-        cb.grid(row=idx // 2, column=idx % 2, sticky="w", padx=(0, app.px(16)), pady=app.px(2))
+        cb.grid(
+            row=idx // 2,
+            column=idx % 2,
+            sticky="w",
+            padx=(0, app.px(16)) if idx % 2 == 0 else (0, 0),
+            pady=app.px(2),
+        )
         if photo is not None and icon_id is not None:
             dialog._agent_brand_photos.append(photo)
             brand_widgets.append((cb, icon_id, "card"))
@@ -389,7 +395,11 @@ def save_agents_page(dialog: Any) -> None:
             notify_cooldown_seconds=current.notify_cooldown_seconds if cooldown is None else cooldown,
             enabled_agents=enabled_agents,
             custom_agents=custom_specs,
-            monitor_orca_sessions=bool(dialog.agent_orca_var.get()),
+            monitor_orca_sessions=(
+                bool(dialog.agent_orca_var.get())
+                if getattr(dialog, "agent_orca_var", None) is not None
+                else current.monitor_orca_sessions
+            ),
         )
         app.storage.save_agent_preferences(prefs)
         app.agent_preferences = prefs

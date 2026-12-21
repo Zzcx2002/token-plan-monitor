@@ -18,6 +18,7 @@ from typing import Any, cast
 from ..core.agent_log_common import MtimeDirCache, default_agent_log_roots
 from ..core.agent_log_common import is_unsafe_path as _is_unsafe_path
 from ..core.orca_discovery import OrcaDiscoveryCache, OrcaSessionIndex
+from .extra_watchers import ExtraAgentWatchers, create_extra_watchers
 from .log_parsers import (
     _LogTailState,
     _SessionLineage,
@@ -83,16 +84,39 @@ class AgentLogWatcher:
         orca_discovery: OrcaDiscoveryCache | None = None,
         mimocode_db_paths: tuple[Path, ...] | None = None,
         opencode_db_paths: tuple[Path, ...] | None = None,
+        hermes_db_paths: tuple[Path, ...] | None = None,
+        trae_db_paths: tuple[Path, ...] | None = None,
+        qoder_log_roots: tuple[Path, ...] | None = None,
+        openclaw_roots: tuple[Path, ...] | None = None,
     ) -> None:
         default_claude, default_codex, default_antigravity = default_agent_log_roots()
         self.claude_root = claude_root if claude_root is not None else default_claude
         self.codex_root = codex_root if codex_root is not None else default_codex
         self.antigravity_root = antigravity_root if antigravity_root is not None else default_antigravity
+        all_default_roots = (
+            claude_root is None
+            and codex_root is None
+            and antigravity_root is None
+            and mimocode_db_paths is None
+            and opencode_db_paths is None
+            and hermes_db_paths is None
+            and trae_db_paths is None
+            and qoder_log_roots is None
+            and openclaw_roots is None
+        )
         self._orca_watcher: OrcaActivityWatcher = create_orca_watcher(
-            all_default_roots=(claude_root is None and codex_root is None and antigravity_root is None),
+            all_default_roots=all_default_roots,
             orca_discovery=orca_discovery,
             mimocode_db_paths=mimocode_db_paths,
             opencode_db_paths=opencode_db_paths,
+        )
+        self._extra_watchers: ExtraAgentWatchers = create_extra_watchers(
+            all_default_roots=all_default_roots,
+            dir_cache=dir_cache,
+            hermes_db_paths=hermes_db_paths,
+            trae_db_paths=trae_db_paths,
+            qoder_log_roots=qoder_log_roots,
+            openclaw_roots=openclaw_roots,
         )
         self._dir_cache = dir_cache
         self._cache: dict[Path, tuple[int, int, int, int, _LogTailState | None]] = {}
@@ -667,12 +691,13 @@ class AgentLogWatcher:
             self._started_at.clear()
             self._started_at_by_conv.clear()
             self._orca_watcher.clear()
+            self._extra_watchers.clear()
             clear_log_scanner_caches()
             return []
 
         now_utc = now.astimezone(UTC) if now.tzinfo else now.replace(tzinfo=UTC)
         enabled = set(prefs.enabled_agents)
-        _, orca_index = self._orca_watcher.get_index_and_roots(prefs)
+        orca_roots, orca_index = self._orca_watcher.get_index_and_roots(prefs)
         claude_roots, codex_roots, agy_roots = self._orca_watcher.extra_roots(
             prefs, self.claude_root, self.codex_root, self.antigravity_root
         )
@@ -696,5 +721,14 @@ class AgentLogWatcher:
 
         sessions.extend(self._orca_watcher.poll_orca_sessions(prefs, now_utc))
         sessions.extend(self._orca_watcher.poll_sqlite_sessions(prefs, now_utc, orca_index))
+        sessions.extend(
+            self._extra_watchers.poll(
+                prefs,
+                now_utc,
+                orca_roots=orca_roots,
+                orca_index=orca_index,
+                enrich=self._orca_watcher.enrich_session,
+            )
+        )
         self._prune_caches(now_utc, active_keys, seen_paths, seen_meta_paths, active_conv_ids, seen_agy_convs)
         return sessions

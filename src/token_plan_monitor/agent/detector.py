@@ -242,7 +242,7 @@ def _detect_host_app(
     return ""
 
 
-_CURSOR_EXCLUDED_TYPES = (
+_IDE_EXCLUDED_TYPES = (
     "--type=gpu-process",
     "--type=renderer",
     "--type=crashpad-handler",
@@ -250,7 +250,8 @@ _CURSOR_EXCLUDED_TYPES = (
     "--type=ppapi",
     "--type=broker",
 )
-_CURSOR_WORKER_MARKERS = (
+_CURSOR_EXCLUDED_TYPES = _IDE_EXCLUDED_TYPES
+_IDE_WORKER_MARKERS = (
     "--type=extensionhost",
     "--type=extension-host",
     "extensionhost",
@@ -259,23 +260,88 @@ _CURSOR_WORKER_MARKERS = (
     "cursor-agent",
     "node.mojom.nodeservice",
 )
+_CURSOR_WORKER_MARKERS = _IDE_WORKER_MARKERS
+
+_IDE_WORKER_SPECS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "cursor": (("cursor",), ("cursor",)),
+    "trae": (("trae", "trae cn"), ("trae",)),
+    "qoder": (("qoder", "qoder cn"), ("qoder",)),
+    "windsurf": (("windsurf",), ("windsurf", "codeium")),
+    "kiro": (("kiro",), ("kiro",)),
+}
+_TRAE_CLI_NAMES = frozenset(("traex", "traex-code-mode-host", "trae-cli", "traecli", "trae-agent"))
+_QODER_CLI_NAMES = frozenset(("qodercli", "qoderclicn"))
+_QODER_CLI_PREFIXES = ("qodercli-", "qoderclicn-")
+_KIRO_CLI_NAMES = frozenset(("kiro-cli",))
+
+
+def _is_qoder_cli_name(name: str) -> bool:
+    return name in _QODER_CLI_NAMES or name.startswith(_QODER_CLI_PREFIXES)
+
+
+def _is_ide_cli_variant(agent_id: str, exe: str, args_lower: str) -> bool:
+    """Return True when a hybrid IDE/CLI agent is running as a standalone CLI binary."""
+    if agent_id == "trae":
+        if exe in _TRAE_CLI_NAMES:
+            return True
+        if exe in _INTERPRETER_NAMES:
+            tokens = [t for t in _split_cmdline_tokens(args_lower)[1:] if not t.startswith("-")][:5]
+            for token in tokens:
+                base = _strip_script_ext(_normalize_exe_name(token.replace("\\", "/")))
+                if base in _TRAE_CLI_NAMES:
+                    return True
+        return False
+    if agent_id == "qoder":
+        if _is_qoder_cli_name(exe):
+            return True
+        if exe in _INTERPRETER_NAMES:
+            tokens = [t for t in _split_cmdline_tokens(args_lower)[1:] if not t.startswith("-")][:5]
+            for token in tokens:
+                tok_norm = token.replace("\\", "/")
+                base = _strip_script_ext(_normalize_exe_name(tok_norm))
+                if _is_qoder_cli_name(base) or "@qoder/" in tok_norm:
+                    return True
+        return False
+    if agent_id == "kiro":
+        if exe in _KIRO_CLI_NAMES:
+            return True
+        if exe in _INTERPRETER_NAMES:
+            tokens = [t for t in _split_cmdline_tokens(args_lower)[1:] if not t.startswith("-")][:5]
+            for token in tokens:
+                base = _strip_script_ext(_normalize_exe_name(token.replace("\\", "/")))
+                if base in _KIRO_CLI_NAMES:
+                    return True
+        return False
+    return False
+
+
+def _is_ide_worker(agent_id: str, exe: str, args_lower: str) -> bool:
+    """Match Electron IDE extension-host / AI worker child processes, excluding GPU/renderer/crashpad."""
+    spec = _IDE_WORKER_SPECS.get(agent_id)
+    if spec is None:
+        return False
+    if "crashpad" in exe or "shipit" in exe or "gpu" in exe or "renderer" in exe:
+        return False
+    if any(excluded in args_lower for excluded in _IDE_EXCLUDED_TYPES):
+        return False
+    ide_exes, brand_tokens = spec
+    if "helper" in exe:
+        return any(tok in exe for tok in brand_tokens) and "(plugin)" in exe
+    if exe in ide_exes:
+        if "--type=" not in args_lower:
+            return False
+        return any(marker in args_lower for marker in _IDE_WORKER_MARKERS)
+    if exe in _INTERPRETER_NAMES:
+        return (
+            any(tok in args_lower for tok in brand_tokens)
+            and any(marker in args_lower for marker in _IDE_WORKER_MARKERS)
+        )
+    return False
 
 
 def _is_cursor_worker(exe: str, args_lower: str) -> bool:
     """Match Cursor extension-host / AI worker child processes, excluding GPU/renderer/crashpad."""
-    if "crashpad" in exe or "shipit" in exe or "gpu" in exe or "renderer" in exe:
-        return False
-    if any(excluded in args_lower for excluded in _CURSOR_EXCLUDED_TYPES):
-        return False
-    if "helper" in exe:
-        return "cursor" in exe and "(plugin)" in exe
-    if exe == "cursor":
-        if "--type=" not in args_lower:
-            return False
-        return any(marker in args_lower for marker in _CURSOR_WORKER_MARKERS)
-    if exe in _INTERPRETER_NAMES:
-        return "cursor" in args_lower and any(marker in args_lower for marker in _CURSOR_WORKER_MARKERS)
-    return False
+    return _is_ide_worker("cursor", exe, args_lower)
 
 
 def _is_explicit_subagent_cli(agent_id: str, args_lower: str) -> bool:
@@ -308,16 +374,26 @@ def _match_entry(
     args_lower: str,
     entry: AgentCatalogEntry,
 ) -> bool:
-    if entry.agent_id == "cursor" and _is_cursor_worker(exe, args_lower):
+    if entry.agent_id in _IDE_WORKER_SPECS and _is_ide_worker(entry.agent_id, exe, args_lower):
         return True
     if "helper" in exe or "crashpad" in exe or "shipit" in exe:
         return False
-    if entry.agent_id == "antigravity" and _is_language_server(exe):
-        return "antigravity" in args_lower or "agy" in args_lower
+    if _is_language_server(exe):
+        if entry.agent_id == "antigravity":
+            return "antigravity" in args_lower or "agy" in args_lower
+        if entry.agent_id == "windsurf":
+            return "windsurf" in args_lower or "codeium" in args_lower
+        return False
+    if entry.agent_id == "qoder" and _is_qoder_cli_name(exe):
+        return True
     if exe in entry.process_names:
         if entry.agent_id == "codex" and _is_codex_daemon(args_lower):
             return False
-        if entry.is_ide_host and "--type=" in args_lower:
+        if (
+            entry.is_ide_host
+            and not _is_ide_cli_variant(entry.agent_id, exe, args_lower)
+            and "--type=" in args_lower
+        ):
             return False
         return True
     if exe in _INTERPRETER_NAMES:
@@ -325,13 +401,23 @@ def _match_entry(
         for token in tokens:
             tok_norm = token.replace("\\", "/")
             token_base = _normalize_exe_name(tok_norm)
-            if token_base in entry.process_names or _strip_script_ext(token_base) in entry.process_names:
+            stripped_base = _strip_script_ext(token_base)
+            if (
+                token_base in entry.process_names
+                or stripped_base in entry.process_names
+                or (entry.agent_id == "qoder" and _is_qoder_cli_name(stripped_base))
+            ):
                 if entry.agent_id == "codex" and _is_codex_daemon(args_lower):
                     return False
                 return True
             for marker in entry.arg_markers:
                 m_norm = marker.replace("\\", "/")
-                if tok_norm == m_norm or tok_norm.endswith(m_norm) or f"{m_norm}/" in tok_norm:
+                matched_marker = (
+                    tok_norm == m_norm
+                    or tok_norm.endswith(m_norm)
+                    or (m_norm in tok_norm if m_norm.endswith("/") else f"{m_norm}/" in tok_norm)
+                )
+                if matched_marker:
                     if entry.agent_id == "codex" and _is_codex_daemon(args_lower):
                         return False
                     return True
@@ -361,11 +447,13 @@ def match_process(
         if _match_entry(sample, exe, args_lower, entry):
             if entry.agent_id == "antigravity" and _is_antigravity_acp(exe, args_lower):
                 return entry.agent_id, entry.label, 3.5, False
+            if _is_ide_cli_variant(entry.agent_id, exe, args_lower):
+                return entry.agent_id, entry.label, 3.5, False
             threshold = (
                 4.0
                 if (
-                    (entry.agent_id == "antigravity" and _is_language_server(exe))
-                    or (entry.agent_id == "cursor" and _is_cursor_worker(exe, args_lower))
+                    (entry.agent_id in ("antigravity", "windsurf") and _is_language_server(exe))
+                    or (entry.agent_id in _IDE_WORKER_SPECS and _is_ide_worker(entry.agent_id, exe, args_lower))
                 )
                 else entry.cpu_active_threshold
             )

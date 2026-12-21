@@ -37,6 +37,21 @@ _PROVIDER_TO_AGENT_ID: dict[str, str] = {
     "gemini": "gemini_cli",
     "gemini-cli": "gemini_cli",
     "gemini_cli": "gemini_cli",
+    "hermes": "hermes",
+    "hermes-agent": "hermes",
+    "hermes-acp": "hermes",
+    "trae": "trae",
+    "trae-cli": "trae",
+    "traex": "trae",
+    "qoder": "qoder",
+    "qodercli": "qoder",
+    "qoderclicn": "qoder",
+    "openclaw": "openclaw",
+    "windsurf": "windsurf",
+    "kiro": "kiro",
+    "qwen": "qwen_code",
+    "qwen-code": "qwen_code",
+    "qwen_code": "qwen_code",
 }
 
 

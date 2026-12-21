@@ -368,3 +368,132 @@ def test_windows_cpu_estimator_resets_on_pid_reuse():
     assert est.update(42, 6_000_000, 11.0, creation_time_100ns=100) > 0.0
     # Same PID but different creation_time_100ns -> PID reused, must reset baseline to 0.0
     assert est.update(42, 12_000_000, 12.0, creation_time_100ns=200) == 0.0
+
+
+def test_new_agent_catalog_defaults_and_cli_vs_ide_matching():
+    from token_plan_monitor.agent.models import DEFAULT_ENABLED_AGENTS
+
+    assert len(AGENT_CATALOG) == 14
+    for aid in ("hermes", "trae", "qoder", "openclaw"):
+        assert aid in DEFAULT_ENABLED_AGENTS
+    for aid in ("windsurf", "kiro", "qwen_code"):
+        assert aid not in DEFAULT_ENABLED_AGENTS
+
+    # Hermes direct & python -m hermes_cli
+    for sample in (
+        ProcessSample(1001, 1, 6.0, "hermes.exe", r"C:\Users\demo\.local\bin\hermes.exe"),
+        ProcessSample(1002, 1, 6.0, "hermes-acp", "hermes-acp --stdio"),
+        ProcessSample(1003, 1, 6.0, "python3", "python3 -m hermes_cli"),
+    ):
+        m = match_process(sample, AGENT_CATALOG, ())
+        assert m == ("hermes", "Hermes", 3.5, False), f"Failed for {sample}: {m}"
+
+    # Trae CLI vs IDE host vs extension-host worker vs GPU/renderer exclusion
+    for sample in (
+        ProcessSample(1010, 1, 5.0, "traex.exe", r"C:\Users\demo\traex.exe"),
+        ProcessSample(1011, 1, 5.0, "trae-cli", "trae-cli run"),
+        ProcessSample(1012, 1, 5.0, "traex-code-mode-host", "traex-code-mode-host --type=worker"),
+    ):
+        m = match_process(sample, AGENT_CATALOG, ())
+        assert m == ("trae", "Trae", 3.5, False), f"Failed for {sample}: {m}"
+
+    assert match_process(
+        ProcessSample(1013, 1, 15.0, "Trae CN.exe", r"C:\Program Files\Trae CN\Trae CN.exe"),
+        AGENT_CATALOG,
+        (),
+    ) == ("trae", "Trae", 12.0, True)
+    assert match_process(
+        ProcessSample(1014, 1013, 6.0, "Trae.exe", r"C:\Program Files\Trae\Trae.exe --type=extensionHost"),
+        AGENT_CATALOG,
+        (),
+    ) == ("trae", "Trae", 4.0, True)
+    for bad in (
+        ProcessSample(1015, 1013, 30.0, "Trae.exe", r"C:\Program Files\Trae\Trae.exe --type=renderer"),
+        ProcessSample(1016, 1013, 30.0, "Trae.exe", r"C:\Program Files\Trae\Trae.exe --type=gpu-process"),
+        ProcessSample(1017, 1013, 30.0, "Trae.exe", r"C:\Program Files\Trae\Trae.exe --type=crashpad-handler"),
+    ):
+        assert match_process(bad, AGENT_CATALOG, ()) is None
+
+    # Qoder CLI including versioned binary qoderclicn-1.2.0.exe vs IDE host & renderer exclusion
+    for sample in (
+        ProcessSample(1020, 1, 5.0, "qodercli.exe", "qodercli.exe"),
+        ProcessSample(1021, 1, 5.0, "qoderclicn-1.2.0.exe", r"C:\Users\demo\.qoder\bin\qoderclicn-1.2.0.exe"),
+        ProcessSample(1022, 1, 5.0, "qodercli-2.1.0", "/usr/local/bin/qodercli-2.1.0 --chat"),
+    ):
+        m = match_process(sample, AGENT_CATALOG, ())
+        assert m == ("qoder", "Qoder", 3.5, False), f"Failed for {sample}: {m}"
+
+    assert match_process(
+        ProcessSample(1023, 1, 14.0, "Qoder CN.exe", r"C:\Program Files\Qoder CN\Qoder CN.exe"),
+        AGENT_CATALOG,
+        (),
+    ) == ("qoder", "Qoder", 12.0, True)
+    assert match_process(
+        ProcessSample(1024, 1023, 6.0, "Qoder.exe", r"C:\Program Files\Qoder\Qoder.exe --type=extensionHost"),
+        AGENT_CATALOG,
+        (),
+    ) == ("qoder", "Qoder", 4.0, True)
+    assert match_process(
+        ProcessSample(1025, 1023, 25.0, "Qoder.exe", r"C:\Program Files\Qoder\Qoder.exe --type=renderer"),
+        AGENT_CATALOG,
+        (),
+    ) is None
+
+    # OpenClaw
+    for sample in (
+        ProcessSample(1030, 1, 5.0, "openclaw", "openclaw agent"),
+        ProcessSample(1031, 1, 5.0, "openclaw-gateway.exe", "openclaw-gateway.exe"),
+        ProcessSample(1032, 1, 5.0, "node", "node /usr/lib/node_modules/@openclaw/cli/index.js"),
+    ):
+        m = match_process(sample, AGENT_CATALOG, ())
+        assert m == ("openclaw", "OpenClaw", 3.5, False), f"Failed for {sample}: {m}"
+
+    # Windsurf language_server* & IDE worker vs GPU/renderer exclusion
+    assert match_process(
+        ProcessSample(
+            1040, 1, 6.0, "language_server_windows_x64.exe",
+            r"C:\Users\demo\AppData\Local\Programs\Windsurf\resources\app\extensions\windsurf\bin\language_server_windows_x64.exe --ide_name windsurf",
+        ),
+        AGENT_CATALOG,
+        (),
+    ) == ("windsurf", "Windsurf", 4.0, True)
+    assert match_process(
+        ProcessSample(1041, 1, 6.0, "Windsurf.exe", r"C:\Windsurf\Windsurf.exe --type=extensionHost"),
+        AGENT_CATALOG,
+        (),
+    ) == ("windsurf", "Windsurf", 4.0, True)
+    assert match_process(
+        ProcessSample(1042, 1, 20.0, "Windsurf.exe", r"C:\Windsurf\Windsurf.exe --type=gpu-process"),
+        AGENT_CATALOG,
+        (),
+    ) is None
+
+    # Kiro CLI vs IDE host & worker vs renderer exclusion
+    assert match_process(
+        ProcessSample(1050, 1, 5.0, "kiro-cli", "kiro-cli chat"),
+        AGENT_CATALOG,
+        (),
+    ) == ("kiro", "Kiro", 3.5, False)
+    assert match_process(
+        ProcessSample(1051, 1, 15.0, "Kiro.exe", r"C:\Program Files\Kiro\Kiro.exe"),
+        AGENT_CATALOG,
+        (),
+    ) == ("kiro", "Kiro", 12.0, True)
+    assert match_process(
+        ProcessSample(1052, 1051, 6.0, "Kiro.exe", r"C:\Program Files\Kiro\Kiro.exe --type=extensionHost"),
+        AGENT_CATALOG,
+        (),
+    ) == ("kiro", "Kiro", 4.0, True)
+    assert match_process(
+        ProcessSample(1053, 1051, 20.0, "Kiro.exe", r"C:\Program Files\Kiro\Kiro.exe --type=renderer"),
+        AGENT_CATALOG,
+        (),
+    ) is None
+
+    # Qwen Code
+    for sample in (
+        ProcessSample(1060, 1, 5.0, "qwen.exe", r"C:\Users\demo\bin\qwen.exe"),
+        ProcessSample(1061, 1, 5.0, "node", "node /usr/local/lib/node_modules/@qwen-code/qwen-code/dist/cli.js"),
+    ):
+        m = match_process(sample, AGENT_CATALOG, ())
+        assert m == ("qwen_code", "Qwen Code", 3.5, False), f"Failed for {sample}: {m}"

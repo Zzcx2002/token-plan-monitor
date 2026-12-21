@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import stat
+import sys
 import threading
 import time
 from collections.abc import Iterator
@@ -74,6 +75,72 @@ def default_sqlite_agent_db_paths() -> tuple[Path, Path]:
     mimo_dir = Path(mimo_env).expanduser() if mimo_env else xdg_data / "mimocode"
     oc_dir = Path(oc_env).expanduser() if oc_env else xdg_data / "opencode"
     return mimo_dir / "mimocode.db", oc_dir / "opencode.db"
+
+
+def _dedup_safe_paths(candidates: list[Path]) -> tuple[Path, ...]:
+    out: list[Path] = []
+    seen: set[str] = set()
+    for p in candidates:
+        if is_unsafe_path(p) or is_unsafe_path(p.parent):
+            continue
+        key = os.path.normcase(str(p)).replace("\\", "/").rstrip("/")
+        if key and key not in seen:
+            seen.add(key)
+            out.append(p)
+    return tuple(out)
+
+
+def default_hermes_db_paths() -> tuple[Path, ...]:
+    """Return candidate Hermes ``state.db`` paths honoring ``HERMES_HOME`` and symlink safety."""
+    home = Path.home()
+    candidates: list[Path] = []
+    hermes_env = (os.environ.get("HERMES_HOME") or "").strip()
+    if hermes_env:
+        candidates.append(Path(hermes_env).expanduser() / "state.db")
+    if sys.platform == "win32":
+        local_app = (os.environ.get("LOCALAPPDATA") or "").strip()
+        base = Path(local_app).expanduser() if local_app else home / "AppData" / "Local"
+        candidates.append(base / "hermes" / "state.db")
+    candidates.append(home / ".hermes" / "state.db")
+    return _dedup_safe_paths(candidates)
+
+
+def default_trae_db_paths() -> tuple[Path, ...]:
+    """Return candidate Trae CLI ``state_5.sqlite`` paths honoring ``TRAE_HOME`` and symlink safety."""
+    trae_env = (os.environ.get("TRAE_HOME") or "").strip()
+    if trae_env:
+        candidates = [Path(trae_env).expanduser() / "cli" / "state_5.sqlite"]
+    else:
+        home = Path.home()
+        candidates = [
+            home / ".trae" / "cli" / "state_5.sqlite",
+            home / ".trae-cn" / "cli" / "state_5.sqlite",
+        ]
+    return _dedup_safe_paths(candidates)
+
+
+def default_qoder_log_roots() -> tuple[Path, ...]:
+    """Return candidate Qoder ``logs/sessions`` directories honoring ``QODER_HOME`` and symlink safety."""
+    qoder_env = (os.environ.get("QODER_HOME") or "").strip()
+    if qoder_env:
+        candidates = [Path(qoder_env).expanduser() / "logs" / "sessions"]
+    else:
+        home = Path.home()
+        candidates = [
+            home / ".qoder" / "logs" / "sessions",
+            home / ".qoder-cn" / "logs" / "sessions",
+        ]
+    return _dedup_safe_paths(candidates)
+
+
+def default_openclaw_roots() -> tuple[Path, ...]:
+    """Return candidate OpenClaw ``agents`` directories honoring ``OPENCLAW_HOME`` and symlink safety."""
+    oc_env = (os.environ.get("OPENCLAW_HOME") or "").strip()
+    if oc_env:
+        candidates = [Path(oc_env).expanduser() / "agents"]
+    else:
+        candidates = [Path.home() / ".openclaw" / "agents"]
+    return _dedup_safe_paths(candidates)
 
 
 def _date_prefix_allowed(
