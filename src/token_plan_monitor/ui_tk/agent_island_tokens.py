@@ -13,10 +13,10 @@ from ..metered.token_presentation import (
     format_island_token_header,
 )
 from ..metered.token_stats import TokenIslandSummary
-from .aa_text import draw_canvas_text
+from .aa_text import draw_canvas_text, fit_canvas_text, measure_canvas_text
 from .brand_icons import draw_canvas_brand_icon, is_dark_colors
 from .tk_icons import dot_image
-from .tk_surfaces import fit_text, mix_color, rounded_photo
+from .tk_surfaces import mix_color, rounded_photo
 
 
 def collapsed_token_suffix(win: Any, info: Any) -> str:
@@ -77,12 +77,12 @@ def draw_expanded_token_section(
     detail_font = getattr(win, "_detail_font", win._meta_font)
 
     left_txt, right_txt = format_island_token_header(summary)
-    right_w = right_font.measure(right_txt) + 12 * s
+    right_w = measure_canvas_text(win.canvas, right_txt, right_font) + 12 * s
     left_avail = max(40.0, card_w - 12 * s - right_w)
     left_id = draw_canvas_text(
         win.canvas, win._pill_images,
         x0 + 6 * s, cy,
-        text=fit_text(left_txt, title_font, left_avail),
+        text=fit_canvas_text(win.canvas, left_txt, title_font, left_avail),
         font=title_font,
         fill=c["text"],
         anchor="w",
@@ -149,22 +149,22 @@ def draw_expanded_token_section(
             model_brand_icon(model), model_icon_sz, dark=is_dark, gap=4.0 * s,
         )
         right_x = x0 + card_w - 6 * s
-        tot_w = total_font.measure(total_txt) + 8 * s
+        tot_w = measure_canvas_text(win.canvas, total_txt, total_font) + 8 * s
         space_mid = max(24.0, (right_x - tot_w) - lbl_x)
-        raw_lbl_w = model_font.measure(short_label)
+        raw_lbl_w = measure_canvas_text(win.canvas, short_label, model_font)
         min_lbl = min(raw_lbl_w, max(48.0 * s, space_mid * 0.42))
         detail_avail = space_mid - min_lbl - 8 * s
         shown_detail = (
-            fit_text(detail_txt, detail_font, detail_avail)
+            fit_canvas_text(win.canvas, detail_txt, detail_font, detail_avail)
             if (detail_txt and detail_avail >= 40.0 * s)
             else ""
         )
-        det_used = (detail_font.measure(shown_detail) + 8 * s) if shown_detail else 0.0
+        det_used = (measure_canvas_text(win.canvas, shown_detail, detail_font) + 8 * s) if shown_detail else 0.0
         avail_lbl = max(24.0, space_mid - det_used - 4 * s)
         draw_canvas_text(
             win.canvas, win._pill_images,
             lbl_x, rcy,
-            text=fit_text(short_label, model_font, avail_lbl),
+            text=fit_canvas_text(win.canvas, short_label, model_font, avail_lbl),
             font=model_font,
             fill=c["text"],
             anchor="w",

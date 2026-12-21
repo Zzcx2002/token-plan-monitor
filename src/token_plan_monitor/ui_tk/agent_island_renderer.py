@@ -18,7 +18,7 @@ from ..agent.presentation import (
     subagent_display_role,
 )
 from ..core.brand_icons import agent_brand_icon, load_brand_icon_image
-from .aa_text import clear_aa_text_meta, draw_canvas_text, update_canvas_text
+from .aa_text import clear_aa_text_meta, draw_canvas_text, fit_canvas_text, measure_canvas_text, update_canvas_text
 from .agent_island_tokens import (
     collapsed_token_suffix,
     draw_expanded_token_section,
@@ -27,13 +27,13 @@ from .agent_island_tokens import (
 )
 from .brand_icons import draw_canvas_brand_icon, is_dark_colors
 from .tk_icons import dot_image, phase_icon_image, ring_halo_image, subagent_branch_image
-from .tk_surfaces import fit_text, mix_color, pill_photo, rounded_photo
+from .tk_surfaces import mix_color, pill_photo, rounded_photo
 from .win32_display import window_work_area
 
 ISLAND_MAX_ROWS = 6
 ISLAND_COMPACT_MIN_W = 168
-ISLAND_COMPACT_MAX_W = 300
-ISLAND_COMPACT_TOKEN_MAX_W = 340
+ISLAND_COMPACT_MAX_W = 328
+ISLAND_COMPACT_TOKEN_MAX_W = 372
 ISLAND_COMPACT_H = 32
 ISLAND_EXPANDED_MIN_W = 344
 ISLAND_EXPANDED_EXTRA_W = 36
@@ -109,10 +109,10 @@ def draw_pill_badge(
     s = win.scale
     icon_extra = (icon.width + round(3 * s)) if icon is not None else 0
     label = (
-        fit_text(text, win._badge_font, max(12.0, max_w - pad_x * s - icon_extra))
+        fit_canvas_text(win.canvas, text, win._badge_font, max(12.0, max_w - pad_x * s - icon_extra))
         if max_w is not None else text
     )
-    w = max(round(min_w * s), round(win._badge_font.measure(label) + pad_x * s + icon_extra))
+    w = max(round(min_w * s), round(measure_canvas_text(win.canvas, label, win._badge_font) + pad_x * s + icon_extra))
     if max_w is not None:
         w = min(round(max_w), w)
     img = pill_photo(max(18, w), height, fill=fill, outline=outline, background=background, master=win.canvas)
@@ -233,11 +233,11 @@ def measure_collapsed_size(win: Any, info: Any) -> tuple[int, int]:
     num_font = getattr(win, "_num_font", win._meta_font)
     tok_suffix = collapsed_token_suffix(win, info)
     head_part = info.headline + (f" +{info.overflow}" if info.overflow > 0 else "")
-    tok_w = num_font.measure(f" · {tok_suffix}") if tok_suffix else 0
+    tok_w = measure_canvas_text(win.canvas, f" · {tok_suffix}", num_font) if tok_suffix else 0.0
     sub_tag = f"{info.subagent_count}" if info.subagent_count > 0 else ""
     branch_sz = max(9, round(10 * s))
-    elapsed_w = (num_font.measure(info.elapsed) + 10 * s) if info.elapsed else 0
-    pill_w = max(round(28 * s), win._badge_font.measure(sub_tag) + branch_sz + round(14 * s)) if sub_tag else 0
+    elapsed_w = (measure_canvas_text(win.canvas, info.elapsed, num_font) + 10 * s) if info.elapsed else 0.0
+    pill_w = max(round(28 * s), round(measure_canvas_text(win.canvas, sub_tag, win._badge_font) + branch_sz + 14 * s)) if sub_tag else 0
     sub_extra = (pill_w + 6 * s) if sub_tag else 0
     brand_sz = max(10, round(12 * s))
     brand_w = (brand_sz + 4 * s) if agent_brand_icon(getattr(info, "lead_agent_id", "")) else 0.0
@@ -246,7 +246,10 @@ def measure_collapsed_size(win: Any, info: Any) -> tuple[int, int]:
         round(ISLAND_COMPACT_MIN_W * s),
         min(
             round(max_compact_w * s),
-            round(26 * s + brand_w + win._bold_font.measure(head_part) + tok_w + 8 * s + sub_extra + elapsed_w + 10 * s),
+            round(
+                26 * s + brand_w + measure_canvas_text(win.canvas, head_part, win._bold_font)
+                + tok_w + 8 * s + sub_extra + elapsed_w + 10 * s
+            ),
         ),
     )
     return target_w, round(ISLAND_COMPACT_H * s)
@@ -302,8 +305,8 @@ def draw_collapsed_island(win: Any) -> None:
     head_text = info.headline + (f" +{info.overflow}" if info.overflow > 0 else "")
     sub_tag = f"{info.subagent_count}" if info.subagent_count > 0 else ""
     branch_sz = max(9, round(10 * s))
-    elapsed_w = (num_font.measure(info.elapsed) + 10 * s) if info.elapsed else 0
-    pill_w = max(round(28 * s), win._badge_font.measure(sub_tag) + branch_sz + round(14 * s)) if sub_tag else 0
+    elapsed_w = (measure_canvas_text(win.canvas, info.elapsed, num_font) + 10 * s) if info.elapsed else 0.0
+    pill_w = max(round(28 * s), round(measure_canvas_text(win.canvas, sub_tag, win._badge_font) + branch_sz + 14 * s)) if sub_tag else 0
     target_w, target_h = measure_collapsed_size(win, info)
     win._last_compact_size = (target_w, target_h)
     w, h, radius = win._interpolate_morph(target_w, target_h, round(ISLAND_COMPACT_RADIUS * s))
@@ -342,26 +345,26 @@ def draw_collapsed_island(win: Any) -> None:
     avail = max(40 * s, right_edge - head_x - 4 * s)
     if tok_suffix:
         suffix_str = f" · {tok_suffix}"
-        suffix_w = num_font.measure(suffix_str)
+        suffix_w = measure_canvas_text(win.canvas, suffix_str, num_font)
         if avail - suffix_w >= 24 * s:
-            shown_head = fit_text(head_text, win._bold_font, avail - suffix_w)
+            shown_head = fit_canvas_text(win.canvas, head_text, win._bold_font, avail - suffix_w)
             draw_canvas_text(
                 win.canvas, win._pill_images,
                 head_x, cy, text=shown_head, font=win._bold_font, fill=_headline_text_fill(c, info), anchor="w",
             )
-            tok_x = head_x + win._bold_font.measure(shown_head)
+            tok_x = head_x + measure_canvas_text(win.canvas, shown_head, win._bold_font)
             draw_canvas_text(
                 win.canvas, win._pill_images,
                 tok_x, cy, text=suffix_str, font=num_font, fill=c["muted"], anchor="w",
             )
         else:
-            shown = fit_text(head_text, win._bold_font, avail)
+            shown = fit_canvas_text(win.canvas, head_text, win._bold_font, avail)
             draw_canvas_text(
                 win.canvas, win._pill_images,
                 head_x, cy, text=shown, font=win._bold_font, fill=_headline_text_fill(c, info), anchor="w",
             )
     else:
-        shown = fit_text(head_text, win._bold_font, avail)
+        shown = fit_canvas_text(win.canvas, head_text, win._bold_font, avail)
         draw_canvas_text(
             win.canvas, win._pill_images,
             head_x, cy, text=shown, font=win._bold_font, fill=_headline_text_fill(c, info), anchor="w",
@@ -379,11 +382,11 @@ def _draw_expanded_header(
     head_right = ox + target_w - pad_x
     if info.elapsed:
         _add_elapsed_text(win, head_right, header_cy, info.elapsed, started_at, c["muted"])
-        head_right -= num_font.measure(info.elapsed) + 8 * s
+        head_right -= measure_canvas_text(win.canvas, info.elapsed, num_font) + 8 * s
     if info.subagent_count > 0:
         sub_txt = f"{info.subagent_count} 子"
         branch_sz = max(9, round(10 * s))
-        sub_pw = max(round(36 * s), round(win._badge_font.measure(sub_txt) + branch_sz + 14 * s))
+        sub_pw = max(round(36 * s), round(measure_canvas_text(win.canvas, sub_txt, win._badge_font) + branch_sz + 14 * s))
         badge_fill, badge_outline = _subagent_badge_colors(win)
         draw_pill_badge(
             win, head_right - sub_pw, header_cy, sub_txt,
@@ -399,7 +402,7 @@ def _draw_expanded_header(
         max(11, round(13 * s)), dark=is_dark_colors(c), gap=4.0 * s,
     )
     head_title = info.headline + (f" +{info.overflow}" if info.overflow > 0 else "")
-    shown_head = fit_text(head_title, win._bold_font, max(40 * s, head_right - head_x - 4 * s))
+    shown_head = fit_canvas_text(win.canvas, head_title, win._bold_font, max(40 * s, head_right - head_x - 4 * s))
     draw_canvas_text(
         win.canvas, win._pill_images,
         head_x, header_cy, text=shown_head, font=win._bold_font, fill=_headline_text_fill(c, info), anchor="w",
@@ -439,7 +442,7 @@ def _draw_subagent_row(
         _add_elapsed_text(win, sub_right, cy, elapsed, session.started_at, c["warning"] if is_wait else c["muted"])
         sub_right -= elapsed_w
     detail_x = bx1 + bw + 6 * s
-    shown = fit_text(row_status_text(session), win._meta_font, sub_right - detail_x)
+    shown = fit_canvas_text(win.canvas, row_status_text(session), win._meta_font, sub_right - detail_x)
     draw_canvas_text(
         win.canvas, win._pill_images, detail_x, cy, text=shown, font=win._meta_font, fill=c["warning"] if is_wait else c["text"], anchor="w",
     )
@@ -477,11 +480,11 @@ def _draw_orphan_row(
     avail = right_limit - tx
     status_raw = row_status_text(session)
     label_budget = min(110 * s, max(44 * s, avail)) if status_raw else avail
-    label_txt = fit_text(grp.parent_title(), win._bold_font, min(avail, label_budget))
+    label_txt = fit_canvas_text(win.canvas, grp.parent_title(), win._bold_font, min(avail, label_budget))
     label_col = c["warning"] if is_wait else c["text"]
     if label_txt:
         draw_canvas_text(win.canvas, win._pill_images, tx, cy, text=label_txt, font=win._bold_font, fill=label_col, anchor="w")
-    sx = tx + (win._bold_font.measure(label_txt) + 6 * s if label_txt else 0.0)
+    sx = tx + (measure_canvas_text(win.canvas, label_txt, win._bold_font) + 6 * s if label_txt else 0.0)
     if getattr(grp, "host_app", "") == "orca" and (right_limit - sx) >= 98 * s:
         orca_img = load_brand_icon_image("orca", max(9, round(10 * s)), dark=is_dark_colors(c))
         ow = draw_pill_badge(
@@ -491,7 +494,7 @@ def _draw_orphan_row(
             height=max(14, round(16 * s)), min_w=26, pad_x=7.0, icon=orca_img,
         )
         sx += ow + 6 * s
-    shown_status = fit_text(status_raw, win._meta_font, right_limit - sx)
+    shown_status = fit_canvas_text(win.canvas, status_raw, win._meta_font, right_limit - sx)
     if shown_status:
         status_col = c["warning"] if is_wait else c["muted"]
         draw_canvas_text(win.canvas, win._pill_images, sx, cy, text=shown_status, font=win._meta_font, fill=status_col, anchor="w")
@@ -519,9 +522,9 @@ def _draw_parent_row(
         win.canvas, _brand_refs(win), lx, cy, agent_brand_icon(session.agent_id),
         max(11, round(13 * s)), dark=is_dark_colors(c), gap=4.0 * s,
     )
-    label_txt = fit_text(grp.parent_title(), win._bold_font, min(140 * s, max(44 * s, right_limit - lx)))
+    label_txt = fit_canvas_text(win.canvas, grp.parent_title(), win._bold_font, min(140 * s, max(44 * s, right_limit - lx)))
     draw_canvas_text(win.canvas, win._pill_images, lx, cy, text=label_txt, font=win._bold_font, fill=c["text"], anchor="w")
-    nx = lx + win._bold_font.measure(label_txt) + 6 * s
+    nx = lx + measure_canvas_text(win.canvas, label_txt, win._bold_font) + 6 * s
     if grp.subagents:
         badge_fill, badge_outline = _subagent_badge_colors(win)
         bw = draw_pill_badge(
@@ -540,7 +543,8 @@ def _draw_parent_row(
             height=max(14, round(16 * s)), min_w=26, pad_x=7.0, icon=orca_img,
         )
         nx += ow + 6 * s
-    shown_status = fit_text(
+    shown_status = fit_canvas_text(
+        win.canvas,
         row_status_text(session, waiting_for_subagents=grp.parent_waiting_subagents),
         win._meta_font,
         right_limit - nx,
@@ -556,7 +560,7 @@ def _draw_expanded_footer(
     fy, pill_h = footer_y + footer_h / 2 + 1 * s, round(20 * s)
     bg_y = fy - pill_h / 2.0
     det_bg_x = ox + pad_x
-    det_w = win._meta_font.measure("查看详情") + 14 * s
+    det_w = measure_canvas_text(win.canvas, "查看详情", win._meta_font) + 14 * s
     det_x = det_bg_x + 7 * s
     det_id = draw_canvas_text(win.canvas, win._pill_images, det_x, fy, text="查看详情", font=win._meta_font, fill=c["accent"], anchor="w")
     win._action_rects["details"] = (det_bg_x, footer_y + 2 * s, det_bg_x + det_w, h)
@@ -565,7 +569,7 @@ def _draw_expanded_footer(
     )
 
     if win.on_open_settings is not None:
-        cfg_w = win._meta_font.measure("配置…") + 14 * s
+        cfg_w = measure_canvas_text(win.canvas, "配置…", win._meta_font) + 14 * s
         cfg_bg_x = ox + target_w - pad_x - cfg_w
         cfg_x = cfg_bg_x + cfg_w - 7 * s
         cfg_id = draw_canvas_text(
@@ -850,7 +854,7 @@ def draw_expanded_island(win: Any) -> None:
         if ry + rh > h - 4:
             break
         elapsed = format_elapsed(session.started_at) if session.phase in ("running", "waiting_approval") else ""
-        elapsed_w = (num_font.measure(elapsed) + 8 * s) if elapsed else 0
+        elapsed_w = (measure_canvas_text(win.canvas, elapsed, num_font) + 8 * s) if elapsed else 0.0
         if kind == "sub":
             _draw_subagent_row(win, session, has_next, ry, rh, ox, pad_x, target_w, surface, elapsed, elapsed_w)
         elif kind == "orphan":

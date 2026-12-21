@@ -14,11 +14,11 @@ from typing import Any
 
 from PIL import Image, ImageColor, ImageDraw, ImageFont, ImageTk
 
+from .tk_surfaces import fit_text
+
 _MAX_AA_PHOTOS = 512
 _AA_PHOTO_CACHE: dict[Any, OrderedDict[tuple[Any, ...], ImageTk.PhotoImage]] = {}
 _FONTS_DIR = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
-
-_LATIN_ONLY_FONT_PREFIXES = ("segoe", "cascadia", "consola")
 
 
 def _normalize_weight(weight: str, family_cf: str) -> str:
@@ -30,11 +30,20 @@ def _normalize_weight(weight: str, family_cf: str) -> str:
     return "normal"
 
 
+def _is_mono_family(family_cf: str) -> bool:
+    return family_cf == "consolas" or any(k in family_cf for k in ("cascadia", "mono", "courier", "menlo"))
+
+
 def _font_candidates(family_cf: str, weight: str) -> tuple[tuple[str, int], ...]:
+    is_heavy = weight in ("bold", "semibold")
     if family_cf == "microsoft yahei ui":
-        return (("msyhbd.ttc", 1), ("msyh.ttc", 1)) if weight == "bold" else (("msyh.ttc", 1),)
+        return (
+            (("msyhbd.ttc", 1), ("msyhbd.ttc", 0), ("msyh.ttc", 1), ("msyh.ttc", 0))
+            if is_heavy
+            else (("msyh.ttc", 1), ("msyh.ttc", 0))
+        )
     if family_cf == "microsoft yahei":
-        return (("msyhbd.ttc", 0), ("msyh.ttc", 0)) if weight == "bold" else (("msyh.ttc", 0),)
+        return (("msyhbd.ttc", 0), ("msyh.ttc", 0)) if is_heavy else (("msyh.ttc", 0),)
     if "segoe ui" in family_cf:
         is_var = "variable" in family_cf
         if weight == "semibold" or "semibold" in family_cf:
@@ -47,12 +56,16 @@ def _font_candidates(family_cf: str, weight: str) -> tuple[tuple[str, int], ...]
             return (("segoeuib.ttf", 0), ("SegUIVar.ttf", 0), ("segoeui.ttf", 0))
         return (("SegUIVar.ttf", 0), ("segoeui.ttf", 0)) if is_var else (("segoeui.ttf", 0), ("SegUIVar.ttf", 0))
     if family_cf == "consolas":
-        return (("consolab.ttf", 0), ("consola.ttf", 0)) if weight == "bold" else (("consola.ttf", 0),)
+        return (("consolab.ttf", 0), ("consola.ttf", 0)) if is_heavy else (("consola.ttf", 0),)
     if any(k in family_cf for k in ("cascadia", "mono", "courier", "menlo")):
-        if weight == "bold":
+        if is_heavy:
             return (("CascadiaMono.ttf", 0), ("consolab.ttf", 0), ("consola.ttf", 0))
         return (("CascadiaMono.ttf", 0), ("consola.ttf", 0))
-    return (("msyhbd.ttc", 1), ("msyh.ttc", 1)) if weight == "bold" else (("msyh.ttc", 1),)
+    return (
+        (("msyhbd.ttc", 1), ("msyhbd.ttc", 0), ("msyh.ttc", 1), ("msyh.ttc", 0))
+        if is_heavy
+        else (("msyh.ttc", 1), ("msyh.ttc", 0))
+    )
 
 
 @lru_cache(maxsize=64)
@@ -63,12 +76,40 @@ def _resolve_font_file(family_cf: str, weight: str) -> tuple[str, int] | None:
         candidate = _FONTS_DIR / filename
         if candidate.is_file():
             return str(candidate), index
-    fallback = ("msyhbd.ttc", 1) if weight == "bold" else ("msyh.ttc", 1)
-    for filename, index in (fallback, ("msyh.ttc", 1)):
+    fallback = ("msyhbd.ttc", 1) if weight in ("bold", "semibold") else ("msyh.ttc", 1)
+    for filename, index in (fallback, ("msyh.ttc", 1), ("msyh.ttc", 0)):
         candidate = _FONTS_DIR / filename
         if candidate.is_file():
             return str(candidate), index
     return None
+
+
+def _apply_variation_axes(font: ImageFont.FreeTypeFont, px: int, family_cf: str, weight: str) -> bool:
+    axes = font.get_variation_axes()
+    if not axes:
+        return False
+    target_weight = 600 if (weight == "semibold" or "semibold" in family_cf) else (700 if weight == "bold" else 400)
+    values: list[float] = []
+    for axis in axes:
+        raw_name = axis.get("name", "")
+        name = (raw_name.decode("utf-8", errors="ignore") if isinstance(raw_name, bytes) else str(raw_name)).casefold()
+        raw_lo = axis.get("minimum")
+        raw_hi = axis.get("maximum")
+        raw_default = axis.get("default")
+        lo = float(raw_lo) if raw_lo is not None else 0.0
+        hi = float(raw_hi) if raw_hi is not None else 1000.0
+        default = float(raw_default) if raw_default is not None else lo
+        if "weight" in name:
+            val = max(lo, min(hi, float(target_weight)))
+        elif "optical" in name or "opsz" in name:
+            val = max(lo, min(hi, float(px)))
+        else:
+            val = max(lo, min(hi, default))
+        values.append(val)
+    if len(values) != len(axes):
+        return False
+    font.set_variation_by_axes(values)
+    return True
 
 
 @lru_cache(maxsize=128)
@@ -82,20 +123,99 @@ def _load_freetype_font(
     try:
         font = ImageFont.truetype(path, px, index=index)
     except OSError:
-        return None
+        if index != 0:
+            try:
+                font = ImageFont.truetype(path, px, index=0)
+            except OSError:
+                return None
+        else:
+            return None
     if path.casefold().endswith("seguivar.ttf"):
-        axis_weight = 600 if (weight == "semibold" or "semibold" in family_cf) else (700 if weight == "bold" else 400)
         with suppress(Exception):
-            font.set_variation_by_axes([axis_weight])
+            _apply_variation_axes(font, px, family_cf, weight)
     return font
 
 
-def _needs_cjk_fallback(text: str, path: str) -> bool:
-    name = Path(path).name.casefold()
-    if not name.startswith(_LATIN_ONLY_FONT_PREFIXES):
-        return False
-    # U+2100+ covers arrows (e.g. ↳), CJK symbols/punctuation, and Han ideographs absent in Segoe/Consolas.
-    return any(ord(ch) >= 0x2100 for ch in text)
+def _is_cjk_or_symbol(ch: str) -> bool:
+    # U+2100+ covers arrows (e.g. ↳), CJK symbols/punctuation, Han ideographs, and fullwidth forms.
+    # Latin, digits, ASCII spaces, middle dot '·' (U+00B7), and ellipsis '…' (U+2026) stay in Latin runs.
+    return ord(ch) >= 0x2100
+
+
+def _split_script_runs(text: str) -> list[tuple[str, bool]]:
+    """Group consecutive characters into ``(run_text, is_cjk_or_symbol)`` segments."""
+    if not text:
+        return []
+    runs: list[tuple[str, bool]] = []
+    start = 0
+    cur_cjk = _is_cjk_or_symbol(text[0])
+    for idx in range(1, len(text)):
+        flag = _is_cjk_or_symbol(text[idx])
+        if flag != cur_cjk:
+            runs.append((text[start:idx], cur_cjk))
+            start = idx
+            cur_cjk = flag
+    runs.append((text[start:], cur_cjk))
+    return runs
+
+
+def _resolve_run_font_spec(family_cf: str, weight: str, is_cjk: bool) -> tuple[str, int, str, str] | None:
+    """Resolve ``(path, index, run_family_cf, run_weight)`` for a script run."""
+    if is_cjk:
+        cjk_weight = "bold" if weight in ("bold", "semibold") else "normal"
+        cjk_family = "microsoft yahei" if family_cf == "microsoft yahei" else "microsoft yahei ui"
+        resolved = _resolve_font_file(cjk_family, cjk_weight)
+        if resolved is None:
+            return None
+        return resolved[0], resolved[1], cjk_family, cjk_weight
+
+    if _is_mono_family(family_cf):
+        resolved = _resolve_font_file(family_cf, weight)
+        if resolved is None:
+            return None
+        return resolved[0], resolved[1], family_cf, weight
+
+    if "segoe ui" in family_cf and "variable" in family_cf:
+        resolved = _resolve_font_file(family_cf, weight)
+        if resolved is not None:
+            return resolved[0], resolved[1], family_cf, weight
+
+    # UI faces (Microsoft YaHei UI / Microsoft YaHei / Segoe UI / fallback):
+    # Use Segoe UI (seguisb.ttf for bold/semibold, segoeui.ttf for normal) for crisp Latin shaping.
+    latin_weight = "semibold" if weight in ("bold", "semibold") else "normal"
+    resolved = _resolve_font_file("segoe ui", latin_weight)
+    if resolved is None:
+        return None
+    return resolved[0], resolved[1], "segoe ui", latin_weight
+
+
+def _resolve_segmented_run_specs(
+    text: str,
+    family_cf: str,
+    weight: str,
+) -> list[tuple[str, tuple[str, int, str, str]]] | None:
+    if not text:
+        return []
+    out: list[tuple[str, tuple[str, int, str, str]]] = []
+    for run_text, is_cjk in _split_script_runs(text):
+        spec = _resolve_run_font_spec(family_cf, weight, is_cjk)
+        if spec is None:
+            return None
+        out.append((run_text, spec))
+    return out
+
+
+def _load_segmented_runs(
+    run_specs: list[tuple[str, tuple[str, int, str, str]]],
+    px: int,
+) -> list[tuple[str, ImageFont.FreeTypeFont]] | None:
+    loaded: list[tuple[str, ImageFont.FreeTypeFont]] = []
+    for run_text, (path, index, run_family, run_weight) in run_specs:
+        pil_font = _load_freetype_font(path, index, px, run_family, run_weight)
+        if pil_font is None:
+            return None
+        loaded.append((run_text, pil_font))
+    return loaded
 
 
 def _extract_font_spec(canvas: tk.Canvas, font: Any) -> tuple[str, int, str]:
@@ -177,20 +297,65 @@ def _parse_rgb(canvas: tk.Canvas, fill: str) -> tuple[int, int, int]:
         return (r >> 8, g >> 8, b >> 8)
 
 
-def _render_aa_text_image(pil_font: ImageFont.FreeTypeFont, text: str, rgb: tuple[int, int, int]) -> Image.Image:
-    if not text:
+def _measure_runs_layout(
+    runs: list[tuple[str, ImageFont.FreeTypeFont]],
+) -> tuple[int, int, int, int, list[tuple[float, str, ImageFont.FreeTypeFont]]]:
+    """Compute ``(w, h, x_off, baseline_y, run_positions)`` aligned on a common baseline."""
+    if not runs:
+        return 1, 1, 0, 0, []
+    base_ascent = 0
+    base_descent = 0
+    for _run_text, pil_font in runs:
+        asc, desc = pil_font.getmetrics()
+        if asc > base_ascent:
+            base_ascent = asc
+        if desc > base_descent:
+            base_descent = desc
+    pen_x = 0.0
+    min_x = 0.0
+    max_x = 0.0
+    min_y = float(base_ascent)
+    max_y = float(base_ascent)
+    positions: list[tuple[float, str, ImageFont.FreeTypeFont]] = []
+    for run_text, pil_font in runs:
+        bb = pil_font.getbbox(run_text, anchor="ls")
+        if bb is not None:
+            min_x = min(min_x, pen_x + bb[0])
+            max_x = max(max_x, pen_x + bb[2])
+            min_y = min(min_y, base_ascent + bb[1])
+            max_y = max(max_y, base_ascent + bb[3])
+        positions.append((pen_x, run_text, pil_font))
+        pen_x += float(pil_font.getlength(run_text))
+    x_off = max(0, ceil(-min_x))
+    pad_top = max(0, ceil(-min_y))
+    pad_bot = max(0, ceil(max_y - (base_ascent + base_descent)))
+    pad_v = max(pad_top, pad_bot)
+    h = max(1, base_ascent + base_descent + 2 * pad_v)
+    baseline_y = base_ascent + pad_v
+    w = max(1, ceil(max_x + x_off), ceil(pen_x + x_off))
+    return w, h, x_off, baseline_y, positions
+
+
+def _render_aa_text_runs(
+    runs: list[tuple[str, ImageFont.FreeTypeFont]],
+    rgb: tuple[int, int, int],
+) -> Image.Image:
+    if not runs:
         return Image.new("RGBA", (1, 1), (0, 0, 0, 0))
-    ascent, descent = pil_font.getmetrics()
-    h = max(1, ascent + descent)
-    bbox = pil_font.getbbox(text, anchor="lt")
-    x_off = max(0, ceil(-bbox[0])) if bbox is not None else 0
-    bbox_w = ceil(bbox[2] + x_off) if bbox is not None else 0
-    w = max(1, bbox_w, round(pil_font.getlength(text)))
+    w, h, x_off, baseline_y, positions = _measure_runs_layout(runs)
     mask = Image.new("L", (w, h), 0)
-    ImageDraw.Draw(mask).text((x_off, ascent), text, fill=255, font=pil_font, anchor="ls")
+    draw = ImageDraw.Draw(mask)
+    for pen_x, run_text, pil_font in positions:
+        draw.text((round(pen_x + x_off), baseline_y), run_text, fill=255, font=pil_font, anchor="ls")
     img = Image.new("RGBA", (w, h), (*rgb, 255))
     img.putalpha(mask)
     return img
+
+
+def _render_aa_text_image(pil_font: ImageFont.FreeTypeFont, text: str, rgb: tuple[int, int, int]) -> Image.Image:
+    if not text:
+        return Image.new("RGBA", (1, 1), (0, 0, 0, 0))
+    return _render_aa_text_runs([(text, pil_font)], rgb)
 
 
 def _cached_aa_text_photo(
@@ -203,31 +368,26 @@ def _cached_aa_text_photo(
         return None
     try:
         family_cf, px, weight = _extract_font_spec(canvas, font)
-        resolved = _resolve_font_file(family_cf, weight)
-        if resolved is None:
+        run_specs = _resolve_segmented_run_specs(text, family_cf, weight)
+        if run_specs is None:
             return None
-        path, index = resolved
-        if text and _needs_cjk_fallback(text, path):
-            cjk_resolved = _resolve_font_file("microsoft yahei ui", weight)
-            if cjk_resolved is not None:
-                path, index = cjk_resolved
-                family_cf = "microsoft yahei ui"
         rgb = _parse_rgb(canvas, fill)
     except (tk.TclError, ValueError, TypeError):
         return None
 
+    run_sig = tuple(spec for _rt, spec in run_specs)
     cache = _toplevel_aa_cache(canvas)
-    key = (text, path, index, px, weight, rgb)
+    key = (text, px, run_sig, rgb)
     cached = cache.get(key)
     if cached is not None:
         cache.move_to_end(key)
         return cached
 
-    pil_font = _load_freetype_font(path, index, px, family_cf, weight)
-    if pil_font is None:
+    loaded_runs = _load_segmented_runs(run_specs, px)
+    if loaded_runs is None:
         return None
     try:
-        img = _render_aa_text_image(pil_font, text, rgb)
+        img = _render_aa_text_runs(loaded_runs, rgb)
     except (OSError, ValueError, TypeError):
         return None
     try:
@@ -238,6 +398,61 @@ def _cached_aa_text_photo(
     while len(cache) > _MAX_AA_PHOTOS:
         cache.popitem(last=False)
     return photo
+
+
+def measure_canvas_text(canvas: Any, text: str, font: Any) -> float:
+    """Measure pixel width matching ``draw_canvas_text`` (segmented FreeType AA on Windows)."""
+    if not text:
+        return 0.0
+    if sys.platform == "win32" and isinstance(canvas, tk.Canvas) and "\n" not in text and "\r" not in text:
+        try:
+            family_cf, px, weight = _extract_font_spec(canvas, font)
+            run_specs = _resolve_segmented_run_specs(text, family_cf, weight)
+            if run_specs is not None:
+                loaded_runs = _load_segmented_runs(run_specs, px)
+                if loaded_runs is not None:
+                    w, _h, _x_off, _by, _pos = _measure_runs_layout(loaded_runs)
+                    return float(w)
+        except (tk.TclError, ValueError, TypeError, OSError):
+            pass
+    if hasattr(font, "measure"):
+        try:
+            return float(font.measure(text))
+        except (tk.TclError, ValueError, TypeError):
+            pass
+    if isinstance(canvas, tk.Canvas):
+        try:
+            return float(tkfont.Font(root=canvas, font=font).measure(text))
+        except (tk.TclError, ValueError, TypeError):
+            pass
+    return 0.0
+
+
+def fit_canvas_text(canvas: Any, text: str, font: Any, max_width: float) -> str:
+    """Truncate ``text`` with ``…`` so ``measure_canvas_text`` fits inside ``max_width``."""
+    if not text or max_width <= 0:
+        return ""
+    if not (sys.platform == "win32" and isinstance(canvas, tk.Canvas)):
+        return fit_text(text, font, max_width)
+    if measure_canvas_text(canvas, text, font) <= max_width:
+        return text
+    ellipsis = "…"
+    ell_w = measure_canvas_text(canvas, ellipsis, font)
+    if ell_w > max_width:
+        return ""
+    if ell_w == max_width:
+        return ellipsis
+    lo, hi = 0, len(text)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        prefix = text[:mid].rstrip()
+        candidate = (prefix + ellipsis) if prefix else ellipsis
+        if measure_canvas_text(canvas, candidate, font) <= max_width:
+            lo = mid
+        else:
+            hi = mid - 1
+    prefix = text[:lo].rstrip()
+    return (prefix + ellipsis) if prefix else ellipsis
 
 
 def clear_aa_text_meta(canvas: Any) -> None:
