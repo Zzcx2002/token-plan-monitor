@@ -5,7 +5,8 @@ import inspect
 import logging
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 from typing import Any
 
@@ -42,6 +43,7 @@ from .reconciler import (
     build_view_state,
     deduplicate_events,
 )
+from .token_stats import build_token_island_summary
 
 logger = logging.getLogger(__name__)
 
@@ -121,6 +123,86 @@ def merge_incremental_events(
     return live_base[:lo] + mid + live_base[hi:], dropped
 
 
+def _group_events_by_account(
+    events: Sequence[MeteredLedgerEvent],
+) -> dict[str, tuple[MeteredLedgerEvent, ...]]:
+    grouped: dict[str, list[MeteredLedgerEvent]] = defaultdict(list)
+    for ev in events:
+        grouped[ev.account_id].append(ev)
+    return {aid: tuple(evs) for aid, evs in grouped.items()}
+
+
+def _update_events_by_account(
+    prev_by_account: Mapping[str, tuple[MeteredLedgerEvent, ...]] | None,
+    *,
+    base: tuple[MeteredLedgerEvent, ...],
+    pending: Sequence[MeteredLedgerEvent],
+    merged: tuple[MeteredLedgerEvent, ...],
+    dropped: tuple[MeteredLedgerEvent, ...],
+    retention_cutoff: datetime,
+    has_rank_upgrade: bool,
+) -> dict[str, tuple[MeteredLedgerEvent, ...]] | None:
+    """Update per-account event tuples in O(1) for unchanged accounts."""
+    if prev_by_account is None:
+        return None
+    if not pending and not dropped:
+        if not merged:
+            return {}
+        if prev_by_account and sum(len(v) for v in prev_by_account.values()) == len(merged):
+            return dict(prev_by_account)
+        return _group_events_by_account(merged)
+    if (not prev_by_account and base) or has_rank_upgrade:
+        fresh = _group_events_by_account(merged)
+        return {
+            aid: (prev_by_account[aid] if aid in prev_by_account and prev_by_account[aid] == evs else evs)
+            for aid, evs in fresh.items()
+        }
+
+    affected: set[str] = {ev.account_id for ev in dropped}
+    live_pending: list[MeteredLedgerEvent] = []
+    for ev in pending:
+        affected.add(ev.account_id)
+        if ev.timestamp >= retention_cutoff:
+            live_pending.append(ev)
+
+    if live_pending and base:
+        if base[0].timestamp < retention_cutoff:
+            cutoff_idx = bisect_left(base, retention_cutoff, key=lambda e: e.timestamp)
+            live_base = base[cutoff_idx:]
+        else:
+            live_base = base
+        if live_base:
+            min_ts = min(e.timestamp for e in live_pending)
+            max_ts = max(e.timestamp for e in live_pending)
+            window_sec = (
+                REQUEST_ID_DEDUP_WINDOW_SECONDS
+                if any(e.request_id for e in live_pending)
+                else DEDUP_WINDOW_SECONDS
+            )
+            window = timedelta(seconds=window_sec)
+            lo = bisect_left(live_base, min_ts - window, key=lambda e: e.timestamp)
+            hi = bisect_right(live_base, max_ts + window, key=lambda e: e.timestamp)
+            for ev in live_base[lo:hi]:
+                affected.add(ev.account_id)
+
+    next_map = dict(prev_by_account)
+    if not affected:
+        return next_map
+    rebuilt: dict[str, list[MeteredLedgerEvent]] = {aid: [] for aid in affected}
+    for ev in merged:
+        bucket = rebuilt.get(ev.account_id)
+        if bucket is not None:
+            bucket.append(ev)
+    for aid, ev_list in rebuilt.items():
+        if not ev_list:
+            next_map.pop(aid, None)
+        else:
+            new_tup = tuple(ev_list)
+            old_tup = prev_by_account.get(aid)
+            next_map[aid] = old_tup if (old_tup is not None and old_tup == new_tup) else new_tup
+    return next_map
+
+
 def run_incremental_rebuild(
     *,
     now_dt: datetime,
@@ -128,6 +210,7 @@ def run_incremental_rebuild(
     evaluate_alerts: bool,
     reconcile_cache: ReconcileCache | None = None,
     prior_bucket_cache: dict[str, tuple[tuple[Any, ...], tuple[DailyCostBucket, ...]]] | None = None,
+    session_started_at: datetime | None = None,
 ) -> tuple[
     tuple[MeteredLedgerEvent, ...],
     MeteredViewState,
@@ -145,6 +228,17 @@ def run_incremental_rebuild(
         retention_cutoff=cutoff,
         has_rank_upgrade=snap["has_rank_upgrade"],
     )
+    next_events_by_account = _update_events_by_account(
+        snap.get("events_by_account"),
+        base=snap["events"],
+        pending=snap["pending_events"],
+        merged=merged,
+        dropped=dropped,
+        retention_cutoff=cutoff,
+        has_rank_upgrade=snap["has_rank_upgrade"],
+    )
+    if next_events_by_account is not None:
+        snap["next_events_by_account"] = next_events_by_account
     working_cache = dict(prior_bucket_cache) if prior_bucket_cache is not None else {}
     if working_cache and (snap["pending_events"] or dropped):
         acct_providers = {a.account_id: a.provider for a in snap["prefs"].accounts}
@@ -159,24 +253,55 @@ def run_incremental_rebuild(
                 today_by_aid[aid] = t_str
             return ev.timestamp.astimezone(btz).strftime("%Y-%m-%d") < t_str
 
+        has_prior_input = False
         for ev in (*snap["pending_events"], *dropped):
             if _is_prior(ev):
+                has_prior_input = True
                 working_cache.pop(ev.account_id, None)
                 if ev.source == "local_proxy":
                     for log_aid in LOCAL_LOG_ACCOUNT_IDS:
                         working_cache.pop(log_aid, None)
         if working_cache:
-            before_prior: dict[str, list[MeteredLedgerEvent]] = {aid: [] for aid in working_cache}
-            after_prior: dict[str, list[MeteredLedgerEvent]] = {aid: [] for aid in working_cache}
-            for ev in snap["events"]:
-                if ev.account_id in before_prior and _is_prior(ev):
-                    before_prior[ev.account_id].append(ev)
-            for ev in merged:
-                if ev.account_id in after_prior and _is_prior(ev):
-                    after_prior[ev.account_id].append(ev)
-            for aid, prev_evs in before_prior.items():
-                if prev_evs != after_prior[aid]:
-                    working_cache.pop(aid, None)
+            skip_prior_diff = False
+            if not has_prior_input and not snap["has_rank_upgrade"]:
+                live_pending = [ev for ev in snap["pending_events"] if ev.timestamp >= cutoff]
+                if not live_pending:
+                    skip_prior_diff = True
+                else:
+                    min_ts = min(e.timestamp for e in live_pending)
+                    window_sec = (
+                        REQUEST_ID_DEDUP_WINDOW_SECONDS
+                        if any(e.request_id for e in live_pending)
+                        else DEDUP_WINDOW_SECONDS
+                    )
+                    window_start = min_ts - timedelta(seconds=window_sec)
+                    skip_prior_diff = True
+                    for aid, (cache_key, _buckets) in working_cache.items():
+                        prov = acct_providers.get(
+                            aid,
+                            cache_key[0]
+                            if isinstance(cache_key, tuple) and cache_key
+                            else METERED_PROVIDER_OPENAI_COMPAT,
+                        )
+                        btz = billing_tz_for_provider(prov)
+                        today_start = now_dt.astimezone(btz).replace(
+                            hour=0, minute=0, second=0, microsecond=0,
+                        )
+                        if window_start.astimezone(btz) < today_start:
+                            skip_prior_diff = False
+                            break
+            if not skip_prior_diff:
+                before_prior: dict[str, list[MeteredLedgerEvent]] = {aid: [] for aid in working_cache}
+                after_prior: dict[str, list[MeteredLedgerEvent]] = {aid: [] for aid in working_cache}
+                for ev in snap["events"]:
+                    if ev.account_id in before_prior and _is_prior(ev):
+                        before_prior[ev.account_id].append(ev)
+                for ev in merged:
+                    if ev.account_id in after_prior and _is_prior(ev):
+                        after_prior[ev.account_id].append(ev)
+                for aid, prev_evs in before_prior.items():
+                    if prev_evs != after_prior[aid]:
+                        working_cache.pop(aid, None)
     deduped, new_state, alerts, next_armed, next_cd = compute_rebuilt_state(
         now_dt=now_dt,
         prefs=snap["prefs"],
@@ -198,6 +323,8 @@ def run_incremental_rebuild(
         already_deduped=True,
         reconcile_cache=reconcile_cache,
         prior_bucket_cache=working_cache,
+        events_by_account=next_events_by_account,
+        session_started_at=session_started_at,
     )
     return deduped, new_state, alerts, next_armed, next_cd, dropped, working_cache
 
@@ -224,6 +351,8 @@ def compute_rebuilt_state(
     already_deduped: bool = False,
     reconcile_cache: ReconcileCache | None = None,
     prior_bucket_cache: dict[str, tuple[tuple[Any, ...], tuple[DailyCostBucket, ...]]] | None = None,
+    events_by_account: Mapping[str, tuple[MeteredLedgerEvent, ...]] | None = None,
+    session_started_at: datetime | None = None,
 ) -> tuple[
     tuple[MeteredLedgerEvent, ...],
     MeteredViewState,
@@ -238,9 +367,9 @@ def compute_rebuilt_state(
         pruned_events = [e for e in events if e.timestamp >= retention_cutoff]
         deduped = deduplicate_events(pruned_events)
     cache = _DEFAULT_RECONCILE_CACHE if reconcile_cache is None else reconcile_cache
-    events_by_account: dict[str, list[MeteredLedgerEvent]] = defaultdict(list)
-    for ev in deduped:
-        events_by_account[ev.account_id].append(ev)
+    by_account: Mapping[str, Sequence[MeteredLedgerEvent]] = (
+        events_by_account if events_by_account is not None else _group_events_by_account(deduped)
+    )
 
     account_states: list[MeteredAccountState] = []
     all_bills: list[OfficialDailyBill] = []
@@ -290,7 +419,7 @@ def compute_rebuilt_state(
         bal = balances_by_id.get(acct.account_id)
         err_msg, err_cat = errors_by_id.get(acct.account_id, (None, None))
         synced_at = last_sync_by_id.get(acct.account_id)
-        acct_events = events_by_account.get(acct.account_id, ())
+        acct_events = by_account.get(acct.account_id, ())
 
         if not acct.enabled:
             st = "disabled"
@@ -327,7 +456,7 @@ def compute_rebuilt_state(
         ):
             if log_id in configured_ids:
                 continue
-            acct_events = events_by_account.get(log_id, ())
+            acct_events = by_account.get(log_id, ())
             if acct_events:
                 synth_cfg = MeteredAccountConfig(
                     account_id=log_id,
@@ -342,7 +471,7 @@ def compute_rebuilt_state(
                         bills=(),
                         acct_events=acct_events,
                         status="ok",
-                        last_synced_at=now_dt,
+                        last_synced_at=acct_events[-1].timestamp,
                     )
                 )
 
@@ -360,6 +489,14 @@ def compute_rebuilt_state(
         revision=revision,
         already_deduped=True,
         now=now_dt,
+    )
+    new_state = replace(
+        new_state,
+        island_summary=build_token_island_summary(
+            new_state,
+            now=now_dt,
+            session_started_at=session_started_at,
+        ),
     )
 
     if not evaluate_alerts:

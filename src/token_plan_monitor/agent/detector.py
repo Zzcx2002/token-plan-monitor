@@ -59,32 +59,51 @@ _CANDIDATE_CMDLINE_MARKERS: frozenset[str] = frozenset(
 
 
 def candidate_exes_for(prefs: AgentPreferences | None = None) -> frozenset[str]:
-    """Return Windows candidate executable names including user custom agent patterns."""
-    if prefs is None or not prefs.custom_agents:
+    """Return Windows candidate executable names scoped to enabled + custom agents."""
+    if prefs is None:
         return _CANDIDATE_WIN_EXES
-    extra: set[str] = set()
-    for spec in prefs.custom_agents:
-        pat = (spec.pattern or "").strip().lower()
-        if not pat:
+    exes: set[str] = set()
+    needs_interpreters = False
+    for aid in prefs.enabled_agents:
+        entry = AGENT_CATALOG_BY_ID.get(aid)
+        if entry is None:
             continue
-        tokens = _split_cmdline_tokens(pat)
-        first_tok = tokens[0] if tokens else ""
-        norm = _normalize_exe_name(first_tok)
-        if norm:
-            extra.add(norm)
-    return _CANDIDATE_WIN_EXES | frozenset(extra) if extra else _CANDIDATE_WIN_EXES
+        exes.update(entry.process_names)
+        if not entry.is_ide_host:
+            needs_interpreters = True
+    if prefs.custom_agents:
+        needs_interpreters = True
+        for spec in prefs.custom_agents:
+            pat = (spec.pattern or "").strip().lower()
+            if not pat:
+                continue
+            tokens = _split_cmdline_tokens(pat)
+            first_tok = tokens[0] if tokens else ""
+            norm = _normalize_exe_name(first_tok)
+            if norm:
+                exes.add(norm)
+    if needs_interpreters:
+        exes.update(_INTERPRETER_NAMES)
+    return frozenset(exes)
 
 
 def candidate_markers_for(prefs: AgentPreferences | None = None) -> frozenset[str]:
-    """Return lowercase command-line markers including user custom agent patterns."""
-    if prefs is None or not prefs.custom_agents:
+    """Return lowercase command-line markers scoped to enabled + custom agents."""
+    if prefs is None:
         return _CANDIDATE_CMDLINE_MARKERS
-    extra = {
-        m
-        for spec in prefs.custom_agents
-        if (m := (spec.pattern or "").strip().strip("\"'").lower().replace("\\", "/").removesuffix(".exe"))
-    }
-    return _CANDIDATE_CMDLINE_MARKERS | frozenset(extra) if extra else _CANDIDATE_CMDLINE_MARKERS
+    markers: set[str] = set()
+    for aid in prefs.enabled_agents:
+        entry = AGENT_CATALOG_BY_ID.get(aid)
+        if entry is None:
+            continue
+        for token in (*entry.process_names, *entry.arg_markers):
+            if token:
+                markers.add(token.lower().replace("\\", "/"))
+    for spec in prefs.custom_agents:
+        m = (spec.pattern or "").strip().strip("\"'").lower().replace("\\", "/").removesuffix(".exe")
+        if m:
+            markers.add(m)
+    return frozenset(markers)
 
 
 def sample_processes_windows(
@@ -93,7 +112,7 @@ def sample_processes_windows(
     cmdline_markers: frozenset[str] | None = None,
 ) -> list[ProcessSample] | None:
     return _raw_sample_processes_windows(
-        candidate_exes=candidate_exes or _CANDIDATE_WIN_EXES,
+        candidate_exes=candidate_exes if candidate_exes is not None else _CANDIDATE_WIN_EXES,
         cmdline_markers=cmdline_markers if cmdline_markers is not None else _CANDIDATE_CMDLINE_MARKERS,
     )
 
@@ -106,7 +125,7 @@ def sample_processes(
 ) -> list[ProcessSample] | None:
     return _raw_sample_processes(
         platform,
-        candidate_exes=candidate_exes or _CANDIDATE_WIN_EXES,
+        candidate_exes=candidate_exes if candidate_exes is not None else _CANDIDATE_WIN_EXES,
         cmdline_markers=cmdline_markers if cmdline_markers is not None else _CANDIDATE_CMDLINE_MARKERS,
     )
 _IGNORED_BINARIES = frozenset((

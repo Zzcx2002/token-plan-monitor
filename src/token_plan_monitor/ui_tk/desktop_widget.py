@@ -528,6 +528,31 @@ class DesktopWidget:
             set_rounded_region(self.window, radius)
         return True
 
+    def _schedule_size_region(self, width: int, height: int) -> None:
+        self._cancel_after("_region_after")
+        root = getattr(self, "root", None)
+        if root is None or not hasattr(root, "after"):
+            set_rounded_region(self.window, round(16 * self._scale), width=width, height=height, redraw=False)
+            return
+
+        def _apply() -> None:
+            self._region_after = None
+            if self._closed or not self.visible:
+                return
+            try:
+                if not self.window.winfo_exists():
+                    return
+            except tk.TclError:
+                return
+            w, h = self._size
+            if min(w, h) > 1:
+                set_rounded_region(self.window, round(16 * self._scale), width=w, height=h, redraw=False)
+
+        try:
+            self._region_after = root.after(16, _apply)
+        except tk.TclError:
+            self._region_after = None
+
     def _on_size(self, event: tk.Event) -> None:
         # Mapping can deliver a 1×1 placeholder event before the restored size.
         if event.widget != self.window or min(event.width, event.height) <= 1:
@@ -535,7 +560,7 @@ class DesktopWidget:
         self._size = (event.width, event.height)
         if self._sync_dpi_scale():
             return
-        set_rounded_region(self.window, round(16 * self._scale), width=event.width, height=event.height)
+        self._schedule_size_region(event.width, event.height)
 
     def _edge(self, event: tk.Event) -> str:
         width, height = self.window.winfo_width(), self.window.winfo_height()

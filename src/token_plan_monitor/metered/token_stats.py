@@ -12,6 +12,12 @@ from .models import (
     OfficialDailyBill,
     TokenUsageBreakdown,
 )
+from .models import (
+    TokenIslandModelRow as TokenIslandModelRow,
+)
+from .models import (
+    TokenIslandSummary as TokenIslandSummary,
+)
 from .reconciler import _normalize_model_for_dedup, billing_tz_for_provider
 from .token_sources import (
     TOKEN_SOURCE_KEYS as TOKEN_SOURCE_KEYS,
@@ -183,32 +189,6 @@ class TokenStatsSnapshot:
     has_any_data: bool
     log_reader_active: bool
     proxy_running: bool
-
-
-@dataclass(frozen=True)
-class TokenIslandModelRow:
-    model: str
-    short_label: str
-    total_tokens: int
-    input_tokens: int
-    output_tokens: int
-    cache_tokens: int
-    is_active: bool
-    recent_delta: int
-
-
-@dataclass(frozen=True)
-class TokenIslandSummary:
-    today_total: int
-    session_total: int
-    live_tokens_per_min: int
-    recent_delta: int
-    active_model: str | None
-    active_model_short: str
-    cache_hit_ratio: float
-    is_live: bool
-    has_data: bool
-    top_models: tuple[TokenIslandModelRow, ...] = ()
 
 
 @dataclass(frozen=True)

@@ -26,9 +26,10 @@ from .agent_island_snap import (
     evaluate_top_center_snap,
     resolve_island_position,
 )
+from .agent_island_tokens import collapsed_token_render_unchanged
 from .popup_menu import FloatingMenu
 from .typography import make_font_bundle, px_size
-from .win32_display import dpi_scale, window_work_area, work_area_for_point
+from .win32_display import dpi_scale, native_handle, window_work_area, work_area_for_point
 from .win32_effects import apply_window_effects, hide_from_taskbar, install_window_effects, set_rounded_region
 
 ISLAND_MAX_ROWS = _r.ISLAND_MAX_ROWS
@@ -224,14 +225,20 @@ class AgentIslandWindow:
 
     def update_token_summary(self, summary: TokenIslandSummary | None) -> None:
         self._token_summary_date = datetime.now().astimezone().date()
-        if self._closed or summary == self._token_summary:
+        prev = self._token_summary
+        if self._closed or summary == prev:
             return
-        self._token_summary = summary
+        if self._visible and not self._expanded and not self._dragged:
+            info = island_headline_info(self._last_snapshot, include_idle=self._show_idle)
+            if collapsed_token_render_unchanged(self, info, prev, summary):
+                self._sync_pulse()
+                return
+        else:
+            self._token_summary = summary
         if self._visible and self._dragged:
             self._dirty_during_drag = True
-        elif self._visible and not self._dragged:
-            if not self._refresh_visible_geometry():
-                self._redraw()
+        elif self._visible and not self._dragged and not self._refresh_visible_geometry():
+            self._redraw()
         self._sync_pulse()
 
     def update_state(self, snapshot: AgentActivitySnapshot, *, enabled: bool, show_idle: bool) -> None:
@@ -563,13 +570,13 @@ class AgentIslandWindow:
             self.window.destroy()
 
     def _ensure_positioned(self, w: int | None = None, h: int | None = None, radius: int | None = None) -> None:
-        prev_w, prev_h = self._current_size
+        prev_size, prev_pos = self._current_size, self._current_pos
         if w is None or h is None:
             w, h = self.canvas.winfo_reqwidth(), self.canvas.winfo_reqheight()
         if radius is None:
             radius = round((ISLAND_EXPANDED_RADIUS if self._expanded else ISLAND_COMPACT_RADIUS) * self.scale)
-        if (self._dragged or self._snap_from_pos is not None) and self._current_pos is not None:
-            px, py = self._current_pos
+        if (self._dragged or self._snap_from_pos is not None) and prev_pos is not None:
+            px, py = prev_pos
         else:
             work_area, _ = self._work_area_for_layout(w, h)
             px, py = resolve_island_position(
@@ -577,12 +584,14 @@ class AgentIslandWindow:
                 use_anchor=self._anchor_cx is not None and self._anchor_top is not None,
                 w=w, h=h, work_area=work_area, scale=self.scale,
             )
-
         self._current_size, self._current_pos = (w, h), (px, py)
         self.window._rounded_radius = radius
-        expanded = w > prev_w or h > prev_h
+        if (w, h) == prev_size and (px, py) == prev_pos:
+            with suppress(AttributeError, OSError, tk.TclError):
+                if getattr(self.window, "_rounded_region_key", None) == (native_handle(self.window), w, h, int(radius)):
+                    return
         self._set_window_geometry(f"{w}x{h}+{px}+{py}")
-        if expanded:
+        if w > prev_size[0] or h > prev_size[1]:
             set_rounded_region(self.window, radius, width=w, height=h, redraw=True)
         self._cancel_after(self.window, "_region_after")
 
@@ -649,17 +658,14 @@ class AgentIslandWindow:
     def _redraw_expanded(self) -> None:
         _r.draw_expanded_island(self)
 
-    def _on_enter(self, event: tk.Event) -> None:
-        _ctrl.on_enter(self, event)
-
-    def _on_leave(self, event: tk.Event) -> None:
-        _ctrl.on_leave(self, event)
-
+    def _on_enter(self, event: tk.Event) -> None: _ctrl.on_enter(self, event)
+    def _on_leave(self, event: tk.Event) -> None: _ctrl.on_leave(self, event)
     def _hit_action(self, x: float, y: float) -> str | None:
         return next((a for a, (x1, y1, x2, y2) in self._action_rects.items() if x1 <= x <= x2 and y1 <= y <= y2), None)
-
-    def _on_motion(self, event: tk.Event) -> None:
-        _ctrl.on_motion(self, event)
+    def _on_motion(self, event: tk.Event) -> None: _ctrl.on_motion(self, event)
+    def _on_press(self, event: tk.Event) -> None: _ctrl.on_press(self, event)
+    def _on_drag(self, event: tk.Event) -> None: _ctrl.on_drag(self, event)
+    def _show_menu(self, event: tk.Event) -> str: return _ctrl.show_menu(self, event)
 
     def _hover_expand(self) -> None:
         self._hover_enter_after = None
@@ -670,12 +676,6 @@ class AgentIslandWindow:
         self._hover_leave_after = None
         if not self._closed and self._visible and self._expanded and not self._pinned and not self._dragged:
             self._set_expanded(False)
-
-    def _on_press(self, event: tk.Event) -> None:
-        _ctrl.on_press(self, event)
-
-    def _on_drag(self, event: tk.Event) -> None:
-        _ctrl.on_drag(self, event)
 
     def _sync_after_drag(self) -> None:
         if getattr(self, "_dirty_during_drag", False) and not self._snap_anim.is_running:
@@ -695,6 +695,3 @@ class AgentIslandWindow:
             with suppress(tk.TclError):
                 self._context_menu.close()
             self._context_menu = None
-
-    def _show_menu(self, event: tk.Event) -> str:
-        return _ctrl.show_menu(self, event)

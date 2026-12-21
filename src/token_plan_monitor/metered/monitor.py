@@ -48,6 +48,7 @@ from .state_builder import (
     run_incremental_rebuild,
 )
 from .storage import event_rank
+from .token_stats import build_token_island_summary
 
 logger = logging.getLogger(__name__)
 
@@ -56,7 +57,7 @@ class MeteredMonitor:
     """Thread-safe coordinator for pay-as-you-go API accounts, local proxy, and log reader."""
 
     LOG_POLL_ACTIVE_SECONDS = 1.0
-    LOG_POLL_IDLE_SECONDS = 2.5
+    LOG_POLL_IDLE_SECONDS = 3.5
     LOG_POLL_SECONDS = 1.0
     LIVE_BOOST_HOLD_SECONDS = 30.0
     LIVE_RATE_DECAY_SECONDS = 60.0
@@ -72,12 +73,14 @@ class MeteredMonitor:
         clock: Callable[[], datetime] | None = None,
         log_reader: MeteredLogReader | None = None, dir_cache: MtimeDirCache | None = None,
         orca_discovery: OrcaDiscoveryCache | None = None,
+        session_started_at: datetime | None = None,
     ) -> None:
         self.storage = storage
         self.on_state = on_state
         self.on_alert = on_alert
         self.client_factory = client_factory
         self.clock = clock or (lambda: datetime.now(UTC))
+        self._session_started_at: datetime | None = session_started_at
 
         self._lock = threading.RLock()
         self._publish_lock = threading.RLock()
@@ -93,6 +96,7 @@ class MeteredMonitor:
         self._bills: dict[str, list[OfficialDailyBill]] = {}
         self._bills_truncated: dict[str, bool] = {}
         self._events: Sequence[MeteredLedgerEvent] = ()
+        self._events_by_account: dict[str, tuple[MeteredLedgerEvent, ...]] = {}
         self._pending_events: list[MeteredLedgerEvent] = []
         self._has_rank_upgrade = False
         self._known_event_ids: set[str] = set()
@@ -166,6 +170,7 @@ class MeteredMonitor:
             else:
                 self._events = loaded_events
             self._has_rank_upgrade = False
+            self._events_by_account = self._group_events_by_account(self._events)
             self._known_event_ids, self._known_ranks = rebuild_known_event_maps(self._events, ())
             self._mutation_gen += 1
 
@@ -212,6 +217,37 @@ class MeteredMonitor:
             self._wake.set()
         self._publish()
 
+    @staticmethod
+    def _group_events_by_account(
+        events: Sequence[MeteredLedgerEvent],
+    ) -> dict[str, tuple[MeteredLedgerEvent, ...]]:
+        grouped: dict[str, list[MeteredLedgerEvent]] = {}
+        for ev in events:
+            grouped.setdefault(ev.account_id, []).append(ev)
+        return {aid: tuple(evs) for aid, evs in grouped.items()}
+
+    def set_session_started_at(self, session_started_at: datetime | None) -> None:
+        with self._lock:
+            self._session_started_at = session_started_at
+
+    def _flush_log_cursors_sync(self) -> None:
+        reader = getattr(self, "_log_reader", None)
+        if reader is None:
+            return
+        try:
+            close_fn = getattr(reader, "close", None)
+            if callable(close_fn):
+                close_fn()
+                return
+            commit_fn = getattr(reader, "commit_cursors", None)
+            if callable(commit_fn):
+                try:
+                    commit_fn(force=True)
+                except TypeError:
+                    commit_fn()
+        except Exception:
+            logger.exception("Failed flushing log reader cursors on shutdown")
+
     def stop(self, timeout: float = 2.5) -> None:
         self._stop.set()
         self._wake.set()
@@ -219,6 +255,7 @@ class MeteredMonitor:
         thread = self._thread
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout=timeout)
+        self._flush_log_cursors_sync()
         with self._lock:
             if self._thread is not None and not self._thread.is_alive():
                 self._thread = None
@@ -251,16 +288,25 @@ class MeteredMonitor:
                 return
             if now_mono < self._next_decay_at:
                 return
+            now_dt = self.clock()
             live_now, _ = compute_live_rate_and_decay_wait(
-                self._events, self.clock(), self.LIVE_RATE_DECAY_SECONDS
+                self._events, now_dt, self.LIVE_RATE_DECAY_SECONDS
             )
             if live_now == self._state.live_tokens_per_min:
                 return
             self._revision += 1
-            self._state = replace(
+            updated_state = replace(
                 self._state,
                 revision=self._revision,
                 live_tokens_per_min=live_now,
+            )
+            self._state = replace(
+                updated_state,
+                island_summary=build_token_island_summary(
+                    updated_state,
+                    now=now_dt,
+                    session_started_at=self._session_started_at,
+                ),
             )
             self._next_decay_at = now_mono + 1.0 if live_now > 0 else 0.0
         self._publish()
@@ -319,6 +365,8 @@ class MeteredMonitor:
                     armed_alerts=self._armed_alerts,
                 )
                 self._events = tuple(e for e in self._events if e.account_id not in removed_ids)
+                for rid in removed_ids:
+                    self._events_by_account.pop(rid, None)
                 self._pending_events = [e for e in self._pending_events if e.account_id not in removed_ids]
                 self._known_event_ids, self._known_ranks = rebuild_known_event_maps(
                     self._events, self._pending_events,
@@ -494,6 +542,7 @@ class MeteredMonitor:
                     self._stop.wait(0.5)
         finally:
             self._proxy.stop()
+            self._flush_log_cursors_sync()
 
     # Polling workers live in polling.py (split for the 700-line cap); these
     # thin wrappers preserve the method names the tests and _run() call.
@@ -524,6 +573,7 @@ class MeteredMonitor:
     def _snapshot_rebuild_inputs_locked(self) -> dict[str, Any]:
         return {
             "gen": self._mutation_gen, "prefs": self._prefs, "events": self._events,
+            "events_by_account": dict(self._events_by_account),
             "pending_events": list(self._pending_events), "has_rank_upgrade": self._has_rank_upgrade,
             "bills_by_id": {k: list(v) for k, v in self._bills.items()},
             "balances_by_id": dict(self._balances), "errors_by_id": dict(self._errors),
@@ -543,6 +593,9 @@ class MeteredMonitor:
         next_prior_cache: dict[str, tuple[tuple[Any, ...], tuple[DailyCostBucket, ...]]],
     ) -> None:
         self._events, self._has_rank_upgrade = deduped, False
+        next_by_acct = getattr(self._rebuild_tls, "next_events_by_account", None)
+        if next_by_acct is not None:
+            self._events_by_account = next_by_acct
         self._pending_events.clear()
         for ev in dropped:
             self._known_event_ids.discard(ev.event_id)
@@ -555,8 +608,10 @@ class MeteredMonitor:
             now_dt=self.clock(), snap=snap, evaluate_alerts=evaluate_alerts,
             reconcile_cache=self._reconcile_cache,
             prior_bucket_cache=snap.get("prior_bucket_cache"),
+            session_started_at=self._session_started_at,
         )
         self._rebuild_tls.dropped, self._rebuild_tls.next_prior_cache = dropped, next_prior_cache
+        self._rebuild_tls.next_events_by_account = snap.get("next_events_by_account")
         return deduped, new_state, alerts, next_armed, next_cd
 
     def _rebuild_state(self, *, evaluate_alerts: bool) -> list[MeteredAlertEvent]:

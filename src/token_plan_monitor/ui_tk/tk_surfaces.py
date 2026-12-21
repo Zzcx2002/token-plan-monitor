@@ -175,18 +175,56 @@ def _rounded_tile_rgb(
     return backing.convert("RGB")
 
 
+def _assemble_h3slice(
+    tile: Image.Image, width: int, lx: int, rx: int
+) -> Image.Image:
+    tile_w, height = tile.size
+    out = Image.new(tile.mode, (width, height))
+    out.paste(tile.crop((0, 0, lx, height)), (0, 0))
+    out.paste(tile.crop((tile_w - rx, 0, tile_w, height)), (width - rx, 0))
+    inner_w = width - lx - rx
+    if inner_w > 0:
+        out.paste(tile.crop((lx, 0, lx + 1, height)).resize((inner_w, height), Image.Resampling.NEAREST), (lx, 0))
+    return out
+
+
+def _vgradient_3slice_spec(width: int, radius: int) -> tuple[int, int, int] | None:
+    cap_x = max(1, radius + 3)
+    tile_w = 2 * cap_x + 4
+    if width <= tile_w:
+        return None
+    return tile_w, cap_x, cap_x
+
+
+@lru_cache(maxsize=64)
+def _rounded_vgrad_tile_rgb(
+    tile_w: int, height: int, radius: int, fill: str, end_fill: str, outline: str | None, background: str
+) -> Image.Image:
+    tile = _render_rounded_direct(tile_w, height, radius, fill, end_fill, outline, False)
+    backing = Image.new("RGBA", tile.size, background)
+    backing.alpha_composite(tile)
+    return backing.convert("RGB")
+
+
 @lru_cache(maxsize=128)
 def rounded_image(width: int, height: int, radius: int, fill: str,
                   end_fill: str | None = None, outline: str | None = None,
                   shadow: bool = False) -> Image.Image:
     w, h = max(1, width), max(1, height)
+    eff_shadow = bool(shadow and w > 15 and h > 17)
     if end_fill is None or end_fill == fill:
-        spec = _rounded_tile_spec(w, h, radius, shadow)
+        spec = _rounded_tile_spec(w, h, radius, eff_shadow)
         if spec is not None:
             tile_w, tile_h, lx, rx, ty, by = spec
-            tile = _render_rounded_direct(tile_w, tile_h, radius, fill, None, outline, shadow)
+            tile = _render_rounded_direct(tile_w, tile_h, radius, fill, None, outline, eff_shadow)
             return _assemble_9slice(tile, w, h, lx, rx, ty, by, fill)
-    return _render_rounded_direct(w, h, radius, fill, end_fill, outline, shadow)
+    elif not eff_shadow:
+        hspec = _vgradient_3slice_spec(w, radius)
+        if hspec is not None:
+            tile_w, lx, rx = hspec
+            tile = _render_rounded_direct(tile_w, h, radius, fill, end_fill, outline, False)
+            return _assemble_h3slice(tile, w, lx, rx)
+    return _render_rounded_direct(w, h, radius, fill, end_fill, outline, eff_shadow)
 
 
 def rounded_photo(width: int, height: int, *, radius: int, fill: str,
@@ -194,22 +232,35 @@ def rounded_photo(width: int, height: int, *, radius: int, fill: str,
                   end_fill: str | None = None, shadow: bool = False,
                   master: tk.Misc | None = None, cache: bool = True) -> ImageTk.PhotoImage:
     w, h = max(1, width), max(1, height)
+    eff_shadow = bool(shadow and w > 15 and h > 17)
     if background is not None and (end_fill is None or end_fill == fill):
-        spec = _rounded_tile_spec(w, h, radius, shadow)
+        spec = _rounded_tile_spec(w, h, radius, eff_shadow)
         if spec is not None:
             tile_w, tile_h, lx, rx, ty, by = spec
             if cache:
-                tile = _rounded_tile_rgb(tile_w, tile_h, radius, fill, outline, shadow, background)
+                tile = _rounded_tile_rgb(tile_w, tile_h, radius, fill, outline, eff_shadow, background)
             else:
-                raw_tile = _render_rounded_direct(tile_w, tile_h, radius, fill, None, outline, shadow)
+                raw_tile = _render_rounded_direct(tile_w, tile_h, radius, fill, None, outline, eff_shadow)
                 backing = Image.new("RGBA", raw_tile.size, background)
                 backing.alpha_composite(raw_tile)
                 tile = backing.convert("RGB")
             return ImageTk.PhotoImage(_assemble_9slice(tile, w, h, lx, rx, ty, by, fill), master=master)
+    if background is not None and not eff_shadow and end_fill is not None and end_fill != fill:
+        hspec = _vgradient_3slice_spec(w, radius)
+        if hspec is not None:
+            tile_w, lx, rx = hspec
+            if cache:
+                tile = _rounded_vgrad_tile_rgb(tile_w, h, radius, fill, end_fill, outline, background)
+            else:
+                raw_tile = _render_rounded_direct(tile_w, h, radius, fill, end_fill, outline, False)
+                backing = Image.new("RGBA", raw_tile.size, background)
+                backing.alpha_composite(raw_tile)
+                tile = backing.convert("RGB")
+            return ImageTk.PhotoImage(_assemble_h3slice(tile, w, lx, rx), master=master)
     if cache:
-        image = rounded_image(w, h, radius, fill, end_fill, outline, shadow)
+        image = rounded_image(w, h, radius, fill, end_fill, outline, eff_shadow)
     else:
-        image = _render_rounded_direct(w, h, radius, fill, end_fill, outline, shadow)
+        image = _render_rounded_direct(w, h, radius, fill, end_fill, outline, eff_shadow)
     if background is not None:
         backing = Image.new("RGBA", image.size, background)
         backing.alpha_composite(image)

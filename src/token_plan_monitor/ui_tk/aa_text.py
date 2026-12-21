@@ -16,7 +16,7 @@ from PIL import Image, ImageColor, ImageDraw, ImageFont, ImageTk
 
 from .tk_surfaces import fit_text
 
-_MAX_AA_PHOTOS = 512
+_MAX_AA_PHOTOS = 256
 _AA_PHOTO_CACHE: dict[Any, OrderedDict[tuple[Any, ...], ImageTk.PhotoImage]] = {}
 _FONTS_DIR = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
 
@@ -405,6 +405,25 @@ def _cached_aa_text_photo(
     return photo
 
 
+@lru_cache(maxsize=1024)
+def _measure_freetype_width(
+    text: str,
+    px: int,
+    run_sig: tuple[tuple[str, int, str, str], ...],
+) -> float | None:
+    runs_text = _split_script_runs(text)
+    if len(runs_text) != len(run_sig):
+        return None
+    loaded: list[tuple[str, ImageFont.FreeTypeFont]] = []
+    for (run_text, _is_cjk), (path, index, run_family, run_weight) in zip(runs_text, run_sig, strict=True):
+        pil_font = _load_freetype_font(path, index, px, run_family, run_weight)
+        if pil_font is None:
+            return None
+        loaded.append((run_text, pil_font))
+    w, _h, _x_off, _by, _pos = _measure_runs_layout(loaded)
+    return float(w)
+
+
 def measure_canvas_text(canvas: Any, text: str, font: Any) -> float:
     """Measure pixel width matching ``draw_canvas_text`` (segmented FreeType AA on Windows)."""
     if not text:
@@ -414,10 +433,10 @@ def measure_canvas_text(canvas: Any, text: str, font: Any) -> float:
             family_cf, px, weight = _extract_font_spec(canvas, font)
             run_specs = _resolve_segmented_run_specs(text, family_cf, weight)
             if run_specs is not None:
-                loaded_runs = _load_segmented_runs(run_specs, px)
-                if loaded_runs is not None:
-                    w, _h, _x_off, _by, _pos = _measure_runs_layout(loaded_runs)
-                    return float(w)
+                run_sig = tuple(spec for _rt, spec in run_specs)
+                cached_w = _measure_freetype_width(text, px, run_sig)
+                if cached_w is not None:
+                    return cached_w
         except (tk.TclError, ValueError, TypeError, OSError):
             pass
     if hasattr(font, "measure"):
@@ -474,6 +493,24 @@ def clear_aa_text_meta(canvas: Any) -> None:
         canvas._aa_text_photos = {}
 
 
+def _ensure_aa_text_photos(canvas: Any) -> dict[int, ImageTk.PhotoImage]:
+    photos = getattr(canvas, "_aa_text_photos", None)
+    if not isinstance(photos, dict):
+        photos = {}
+        canvas._aa_text_photos = photos
+    if not getattr(canvas, "_aa_text_destroy_bound", False) and hasattr(canvas, "bind"):
+        with suppress(tk.TclError):
+            canvas.bind(
+                "<Destroy>",
+                lambda e, c=canvas: clear_aa_text_meta(c)
+                if getattr(e, "widget", None) in (None, c)
+                else None,
+                add=True,
+            )
+            canvas._aa_text_destroy_bound = True
+    return photos
+
+
 def draw_canvas_text(
     canvas: Any,
     photo_refs: list[Any],
@@ -491,7 +528,6 @@ def draw_canvas_text(
     if sys.platform == "win32" and isinstance(canvas, tk.Canvas):
         photo = _cached_aa_text_photo(canvas, text, font, fill)
         if photo is not None:
-            photo_refs.append(photo)
             final_tags = tags_tuple if "aa_text" in tags_tuple else (*tags_tuple, "aa_text")
             item_id = canvas.create_image(x, y, image=photo, anchor=anchor, tags=final_tags)
             canvas_any: Any = canvas
@@ -500,11 +536,7 @@ def draw_canvas_text(
                 meta = {}
                 canvas_any._aa_text_meta = meta
             meta[item_id] = (text, font, fill, anchor, x, y)
-            photos = getattr(canvas, "_aa_text_photos", None)
-            if not isinstance(photos, dict):
-                photos = {}
-                canvas_any._aa_text_photos = photos
-            photos[item_id] = photo
+            _ensure_aa_text_photos(canvas_any)[item_id] = photo
             return item_id
 
     kw: dict[str, Any] = {"text": text, "font": font, "fill": fill, "anchor": anchor}
@@ -534,14 +566,7 @@ def update_canvas_text(
         if sys.platform == "win32" and isinstance(canvas, tk.Canvas):
             photo = _cached_aa_text_photo(canvas, new_text, font, new_fill)
             if photo is not None:
-                canvas_any: Any = canvas
-                photos = getattr(canvas, "_aa_text_photos", None)
-                if not isinstance(photos, dict):
-                    photos = {}
-                    canvas_any._aa_text_photos = photos
-                photos[item_id] = photo
-                if photo not in photo_refs:
-                    photo_refs.append(photo)
+                _ensure_aa_text_photos(canvas)[item_id] = photo
                 canvas.itemconfigure(item_id, image=photo)
                 meta[item_id] = (new_text, font, new_fill, anchor, x, y)
                 return True

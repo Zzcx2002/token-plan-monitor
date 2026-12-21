@@ -108,7 +108,7 @@ class ScrollableBody(tk.Frame):
                 self.after_cancel(self._wrap_pending)
             except tk.TclError:
                 pass
-        self._wrap_pending = self.after(16, self._apply_wrap)
+        self._wrap_pending = self.after(50, self._apply_wrap)
 
     def _apply_wrap(self, *, force: bool = False) -> None:
         self._wrap_pending = None
@@ -128,18 +128,25 @@ class ScrollableBody(tk.Frame):
             return
         self._wrapping = True
         try:
-            try:
-                self.update_idletasks()
-            except tk.TclError:
-                return
-            if not self.winfo_exists():
-                return
-            measured_w = self.content.winfo_width()
-            if measured_w <= 1:
-                measured_w = self.canvas.winfo_width()
+            did_idle = False
+            if cur_w <= 1:
+                try:
+                    self.update_idletasks()
+                    did_idle = True
+                except tk.TclError:
+                    return
+                if not self.winfo_exists():
+                    return
+                measured_w = self.content.winfo_width()
+                if measured_w <= 1:
+                    measured_w = self.canvas.winfo_width()
+            else:
+                measured_w = cur_w
             self._last_wrap_width = measured_w
             self._last_wrap_child_count = len(self.content.winfo_children())
             scale = dpi_scale(self)
+            master_w_cache: dict[int, int] = {}
+            managed_cache: dict[int, list[tk.Misc]] = {}
 
             def _hpad(widget: tk.Misc, manager: str) -> int:
                 try:
@@ -166,11 +173,16 @@ class ScrollableBody(tk.Frame):
                         and getattr(child, "_wrap_to_parent", True)
                         and float(child.cget("wraplength") or 0) > 0
                     ):
-                        master_w = child.master.winfo_width()
+                        master = child.master
+                        mid = id(master)
+                        master_w = master_w_cache.get(mid)
+                        if master_w is None:
+                            master_w = master.winfo_width()
+                            master_w_cache[mid] = master_w
                         if master_w < 100:
                             skipped_narrow = True
                             continue
-                        inset = 64 if child.master == self.content else 24
+                        inset = 64 if master == self.content else 24
                         available = max(40, master_w - round(inset * scale))
                         grid_info = child.grid_info()
                         allocated = child.winfo_width()
@@ -185,7 +197,10 @@ class ScrollableBody(tk.Frame):
                         ):
                             available = min(available, allocated)
                         else:
-                            managed = [w for w in child.master.winfo_children() if w.winfo_manager()]
+                            managed = managed_cache.get(mid)
+                            if managed is None:
+                                managed = [w for w in master.winfo_children() if w.winfo_manager()]
+                                managed_cache[mid] = managed
                             if len(managed) > 1:
                                 mgr = child.winfo_manager()
                                 row_siblings: list[tk.Misc] = []
@@ -215,7 +230,7 @@ class ScrollableBody(tk.Frame):
                                     ) + _hpad(child, mgr)
                                     row_room = max(40, master_w - sib_w - round(4 * scale))
                                     available = min(available, row_room)
-                        if int(float(child.cget("wraplength"))) != available:
+                        if cur_wrap != available:
                             child.configure(wraplength=available)
                             changed = True
                     visit(child)
@@ -224,7 +239,8 @@ class ScrollableBody(tk.Frame):
             self._wrap_dirty = skipped_narrow
             if changed and self.winfo_exists():
                 try:
-                    self.update_idletasks()
+                    if not did_idle:
+                        self.update_idletasks()
                     self.canvas.configure(scrollregion=self.canvas.bbox("all"))
                     self._update_scrollbar()
                 except tk.TclError:

@@ -307,6 +307,32 @@ class MeteredAccountState:
 
 
 @dataclass(frozen=True)
+class TokenIslandModelRow:
+    model: str
+    short_label: str
+    total_tokens: int
+    input_tokens: int
+    output_tokens: int
+    cache_tokens: int
+    is_active: bool
+    recent_delta: int
+
+
+@dataclass(frozen=True)
+class TokenIslandSummary:
+    today_total: int
+    session_total: int
+    live_tokens_per_min: int
+    recent_delta: int
+    active_model: str | None
+    active_model_short: str
+    cache_hit_ratio: float
+    is_live: bool
+    has_data: bool
+    top_models: tuple[TokenIslandModelRow, ...] = ()
+
+
+@dataclass(frozen=True)
 class MeteredViewState:
     """Complete read-only state published by ``MeteredMonitor`` to UI shells."""
 
@@ -331,3 +357,4 @@ class MeteredViewState:
     fx_config: FxConversionConfig = field(default_factory=FxConversionConfig)
     is_refreshing: bool = False
     proxy_token: str | None = field(default=None, repr=False)
+    island_summary: TokenIslandSummary | None = None

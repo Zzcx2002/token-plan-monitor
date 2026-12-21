@@ -137,6 +137,7 @@ def create_quota_cards(app: Any, parent: ttk.Frame) -> None:
             "style": "default",
         }
     app._visible_quota_kinds = None
+    app._ring_grid_layout_sig = None
 
 
 def render_quota_window(
@@ -206,12 +207,20 @@ def render_quota_window(
         ring_period_w = widgets["ring_period"]
         scale = _popup_scale(app, ring_period_w)
         bundle = make_font_bundle(app, ring_period_w)
-        ring_period_w.configure(
-            text=label_text,
-            bg=slot_bg,
-            fg=app.colors.get("text_secondary", app.colors["text"]),
-            font=font_tuple(bundle, "caption_bold", scale),
+        period_cfg = (
+            label_text,
+            slot_bg,
+            app.colors.get("text_secondary", app.colors["text"]),
+            font_tuple(bundle, "caption_bold", scale),
         )
+        if getattr(ring_period_w, "_last_cfg", None) != period_cfg:
+            ring_period_w._last_cfg = period_cfg
+            ring_period_w.configure(
+                text=period_cfg[0],
+                bg=period_cfg[1],
+                fg=period_cfg[2],
+                font=period_cfg[3],
+            )
         val_color = app.colors["text"] if row.tone == "neutral" else app.colors[row.tone]
         ring_w: QuotaRing = widgets["ring"]
         if ring_w._bg_key != slot_key or ring_w.colors is not app.colors:
@@ -229,14 +238,18 @@ def render_quota_window(
             app.colors[row.tone] if row.tone in ("warning", "error")
             else (app.colors["warning"] if row.forecast else app.colors["muted"])
         )
-        widgets["ring_summary"].configure(
-            text=overview, bg=slot_bg, fg=sum_fg, font=font_tuple(bundle, "micro", scale),
-        )
+        ring_summary_w = widgets["ring_summary"]
+        summary_cfg = (overview, slot_bg, sum_fg, font_tuple(bundle, "micro", scale))
+        if getattr(ring_summary_w, "_last_cfg", None) != summary_cfg:
+            ring_summary_w._last_cfg = summary_cfg
+            ring_summary_w.configure(
+                text=summary_cfg[0], bg=summary_cfg[1], fg=summary_cfg[2], font=summary_cfg[3],
+            )
         if overview:
-            if not widgets["ring_summary"].winfo_manager():
-                widgets["ring_summary"].pack(anchor="center", fill="x")
-        elif widgets["ring_summary"].winfo_manager():
-            widgets["ring_summary"].pack_forget()
+            if not ring_summary_w.winfo_manager():
+                ring_summary_w.pack(anchor="center", fill="x")
+        elif ring_summary_w.winfo_manager():
+            ring_summary_w.pack_forget()
     else:
         widgets["progress"].set(
             percent, end, start,
@@ -255,6 +268,10 @@ def layout_ring_grid(app: Any, width: int) -> None:
     stroke = app.px(POPUP_RING_COMPACT_STROKE if compact else POPUP_RING_STROKE)
     cols = max(1, len(app._visible_quota_kinds or ()))
     col_w = max(app.px(80), (width - (cols - 1) * app.px(8)) // cols - app.px(20))
+    sig = (d, stroke, col_w)
+    if getattr(app, "_ring_grid_layout_sig", None) == sig:
+        return
+    app._ring_grid_layout_sig = sig
     for row in app.rows.values():
         row["ring"].resize(d, stroke)
         row["ring_summary"].configure(wraplength=col_w)

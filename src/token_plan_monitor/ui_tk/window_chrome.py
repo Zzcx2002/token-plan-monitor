@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import sys
 import tkinter as tk
 from collections.abc import Callable, Mapping
 from contextlib import suppress
@@ -108,6 +109,15 @@ def resize_hit(
     return 14 if near_top else 17 if near_bottom else 11
 
 
+def _win_build_number() -> int:
+    if sys.platform != "win32":
+        return 0
+    try:
+        return int(sys.getwindowsversion().build)
+    except (AttributeError, OSError):
+        return 0
+
+
 __all__ = ["ChromeButton", "ThemeIconButton", "WindowChrome", "resize_hit"]
 
 
@@ -125,6 +135,9 @@ class WindowChrome:
         self.pending: str | None = None
         self._dpi_pending: str | None = None
         self.last_region: tuple[int, int, bool, int] | None = None
+        self._use_dwm_round = False
+        self._cached_rect: tuple[int, int, int, int] | None = None
+        self._cached_zoomed: bool | None = None
         self._bg_brush: int = 0
         self._subclass_cb = SUBCLASSPROC(self._subclass_proc)  # Retain until HWND is destroyed.
         self._dpi = 0
@@ -271,11 +284,30 @@ class WindowChrome:
             self.old_proc = old
         self.hwnd = hwnd
         self.last_region = None
+        self._cached_rect = None
+        self._cached_zoomed = None
+        self._use_dwm_round = self._probe_dwm_round(hwnd)
         style = self.user.GetWindowLongPtrW(hwnd, -16)
         self.user.SetWindowLongPtrW(hwnd, -16, style & ~0x00C00000)  # WS_CAPTION
         # FRAMECHANGED causes NCCALCSIZE to replace the non-client area now.
         self.user.SetWindowPos(hwnd, None, 0, 0, 0, 0, 0x37)
         self._attach_resize_subtree(self.window)
+
+    def _probe_dwm_round(self, hwnd: int) -> bool:
+        if _win_build_number() < 22000:
+            return False
+        dwmapi = load_win32_dll("dwmapi")
+        if dwmapi is None:
+            return False
+        try:
+            pref = ctypes.c_uint32(2)  # DWMWCP_ROUND
+            return bool(
+                dwmapi.DwmSetWindowAttribute(
+                    ctypes.c_void_p(hwnd), 33, ctypes.byref(pref), ctypes.sizeof(pref)
+                ) == 0
+            )
+        except (AttributeError, OSError):
+            return False
 
     def _subclass_proc(
         self,
@@ -330,6 +362,7 @@ class WindowChrome:
                             self.user.SetWindowPos(
                                 hwnd, None, suggested.left, suggested.top, w, h, 0x0014
                             )  # SWP_NOZORDER | SWP_NOACTIVATE
+                            self._cached_rect = (suggested.left, suggested.top, suggested.right, suggested.bottom)
                     self.sync_region(redraw=False)
                     dpi_cb = getattr(self, "_on_dpi_change", None)
                     if dpi_cb is not None:
@@ -338,10 +371,30 @@ class WindowChrome:
                     if disp_cb is not None:
                         disp_cb()
                 return 0
+            if message == 0x0047:  # WM_WINDOWPOSCHANGED: cache window rect and zoomed state for hit-testing
+                result = self._previous(hwnd, message, wparam, lparam)
+                forwarded = True
+                if lparam:
+                    pos = ctypes.cast(lparam, ctypes.POINTER(_WINDOWPOS)).contents
+                    if not (pos.flags & 0x0080) and pos.cx > 0 and pos.cy > 0:
+                        self._cached_rect = (pos.x, pos.y, pos.x + pos.cx, pos.y + pos.cy)
+                    else:
+                        self._cached_rect = None
+                if self.user is not None:
+                    self._cached_zoomed = bool(self.user.IsZoomed(hwnd) or self.user.IsIconic(hwnd))
+                return result
             if message == 0x0005:  # WM_SIZE: keep rounded region in sync without waiting for idle
                 result = self._previous(hwnd, message, wparam, lparam)
                 forwarded = True
-                if wparam != 1 and self.hwnd:  # Ignore SIZE_MINIMIZED (1)
+                self._cached_zoomed = wparam in (1, 2)  # SIZE_MINIMIZED or SIZE_MAXIMIZED
+                if wparam == 1:
+                    self._cached_rect = None
+                elif getattr(self, "_cached_rect", None) is not None:
+                    cw, ch = lparam & 0xFFFF, (lparam >> 16) & 0xFFFF
+                    if cw > 0 and ch > 0:
+                        cl, ct, _cr, _cb = self._cached_rect
+                        self._cached_rect = (cl, ct, cl + cw, ct + ch)
+                if wparam != 1 and self.hwnd and not getattr(self, "_use_dwm_round", False):
                     self.sync_region(redraw=False)
                 return result
             if message == 0x24:  # WM_GETMINMAXINFO; native maximization uses the work area
@@ -372,6 +425,8 @@ class WindowChrome:
                 old = getattr(self, "old_proc", 0)
                 self._uninstall_subclass(hwnd, force=True)
                 self.hwnd = 0
+                self._cached_rect = None
+                self._cached_zoomed = None
                 forwarded = True
                 if was_subclassed and getattr(self, "_comctl32", None) is not None:
                     return self._comctl32.DefSubclassProc(hwnd, message, wparam, lparam)
@@ -469,21 +524,29 @@ class WindowChrome:
         hwnd = getattr(self, "hwnd", 0)
         if not hwnd or user is None:
             return 1
-        try:
-            if not self.normal:
+        cached_zoomed = getattr(self, "_cached_zoomed", None)
+        cached_rect = getattr(self, "_cached_rect", None)
+        if cached_zoomed is not None and cached_rect is not None:
+            if cached_zoomed:
                 return 1
-            rect = wt.RECT()
-            if not user.GetWindowRect(hwnd, ctypes.byref(rect)):
+            left, top, right, bottom = cached_rect
+        else:
+            try:
+                if not self.normal:
+                    return 1
+                rect = wt.RECT()
+                if not user.GetWindowRect(hwnd, ctypes.byref(rect)):
+                    return 1
+                left, top, right, bottom = rect.left, rect.top, rect.right, rect.bottom
+            except (AttributeError, OSError):
                 return 1
-        except (AttributeError, OSError):
-            return 1
-        width = rect.right - rect.left
-        height = rect.bottom - rect.top
+        width = right - left
+        height = bottom - top
         if width <= 0 or height <= 0:
             return 1
         edge = getattr(self, "_resize_edge", 7)
         corner = getattr(self, "_corner_hit", None)
-        return resize_hit(x_root - rect.left, y_root - rect.top, width, height, edge, corner=corner)
+        return resize_hit(x_root - left, y_root - top, width, height, edge, corner=corner)
 
     def _restore_widget_cursor(self, widget: Any) -> None:
         if widget is None:
@@ -605,6 +668,9 @@ class WindowChrome:
         radius = self._corner_radius
         key = (width, height, zoomed, radius)
         if key == self.last_region or min(width, height) <= 1:
+            return
+        if getattr(self, "_use_dwm_round", False):
+            self.last_region = key
             return
         region = None if zoomed else gdi.CreateRoundRectRgn(0, 0, width + 1, height + 1, radius * 2, radius * 2)
         if not zoomed and not region:

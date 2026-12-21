@@ -106,7 +106,7 @@ class AgentActivityMonitor:
     PROCESS_IDLE_SECONDS = 2.5
     PROCESS_MACOS_IDLE_SECONDS = 4.5
     PROCESS_ACTIVE_SECONDS = 1.5
-    LOG_IDLE_SECONDS = 1.25
+    LOG_IDLE_SECONDS = 2.5
     LOG_ACTIVE_SECONDS = 0.75
 
     def __init__(

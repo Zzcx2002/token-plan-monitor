@@ -87,6 +87,8 @@ class _FileCursor:
 class MeteredLogReader:
     """Incrementally tails Claude Code and Codex JSONL session logs for token usage."""
 
+    CURSOR_SAVE_MIN_INTERVAL_SECONDS = 12.0
+
     def __init__(
         self,
         *,
@@ -125,6 +127,7 @@ class MeteredLogReader:
         self._last_codex_full_scan: dict[Path, float] = {}
         self._codex_root_mtime_ns: dict[Path, int] = {}
         self._cursors_dirty: bool = False
+        self._last_cursor_save_mono: float = -1e9
         self._load_cursors()
 
     def _set_cursor(self, path: Path, cursor: _FileCursor) -> None:
@@ -338,14 +341,23 @@ class MeteredLogReader:
         if dirty:
             self._cursors_dirty = True
             if commit:
-                self.commit_cursors()
+                self.commit_cursors(force=True)
         return events
 
-    def commit_cursors(self) -> None:
-        """Persist updated cursors to disk when dirty."""
-        if self._cursors_dirty:
-            self._save_cursors()
-            self._cursors_dirty = False
+    def commit_cursors(self, *, force: bool = False) -> None:
+        """Persist updated cursors to disk when dirty, throttled unless ``force=True``."""
+        if not self._cursors_dirty:
+            return
+        now_mono = time.monotonic()
+        if not force and (now_mono - self._last_cursor_save_mono) < self.CURSOR_SAVE_MIN_INTERVAL_SECONDS:
+            return
+        self._save_cursors()
+        self._cursors_dirty = False
+        self._last_cursor_save_mono = now_mono
+
+    def close(self) -> None:
+        """Flush any dirty cursors synchronously on monitor shutdown."""
+        self.commit_cursors(force=True)
 
     def snapshot_cursors(self) -> tuple[OrderedDict[Path, _FileCursor], dict[Path, SqliteDbCursor]]:
         """Return a shallow copy of in-memory cursors for rollback on persist failure."""
@@ -380,16 +392,16 @@ class MeteredLogReader:
             if cached is not None and cached[0] == root_st.st_mtime_ns and (now_mono - cached[1]) < _DIR_CACHE_TTL_SECONDS:
                 for transcript in cached[2]:
                     try:
+                        cold_entry = self._cold_agy_stats.get(transcript)
+                        if cold_entry is not None and (now_mono - cold_entry[1]) < _FULL_CODEX_SCAN_SECONDS:
+                            stat_pairs.append((transcript, cold_entry[0]))
+                            continue
                         if (
                             is_unsafe_path(transcript.parent.parent.parent)
                             or is_unsafe_path(transcript.parent.parent)
                             or is_unsafe_path(transcript.parent)
                             or is_unsafe_path(transcript)
                         ):
-                            continue
-                        cold_entry = self._cold_agy_stats.get(transcript)
-                        if cold_entry is not None and (now_mono - cold_entry[1]) < _FULL_CODEX_SCAN_SECONDS:
-                            stat_pairs.append((transcript, cold_entry[0]))
                             continue
                         if not transcript.is_file():
                             self._cold_agy_stats.pop(transcript, None)
@@ -406,11 +418,16 @@ class MeteredLogReader:
                 cached_paths: list[Path] = []
                 for entry in root.iterdir():
                     try:
-                        if is_unsafe_path(entry) or not entry.is_dir():
-                            continue
                         sys_gen = entry / ".system_generated"
                         logs_dir = sys_gen / "logs"
                         transcript = logs_dir / "transcript.jsonl"
+                        cold_entry = self._cold_agy_stats.get(transcript)
+                        if cold_entry is not None and (now_mono - cold_entry[1]) < _FULL_CODEX_SCAN_SECONDS:
+                            cached_paths.append(transcript)
+                            stat_pairs.append((transcript, cold_entry[0]))
+                            continue
+                        if is_unsafe_path(entry) or not entry.is_dir():
+                            continue
                         if (
                             is_unsafe_path(sys_gen)
                             or is_unsafe_path(logs_dir)
@@ -418,10 +435,6 @@ class MeteredLogReader:
                         ):
                             continue
                         cached_paths.append(transcript)
-                        cold_entry = self._cold_agy_stats.get(transcript)
-                        if cold_entry is not None and (now_mono - cold_entry[1]) < _FULL_CODEX_SCAN_SECONDS:
-                            stat_pairs.append((transcript, cold_entry[0]))
-                            continue
                         if not transcript.is_file():
                             self._cold_agy_stats.pop(transcript, None)
                             continue
@@ -434,8 +447,17 @@ class MeteredLogReader:
                     except OSError:
                         continue
                 live_paths = set(cached_paths)
-                for stale_path in [p for p in self._cold_agy_stats if p.is_relative_to(root) and p not in live_paths]:
-                    self._cold_agy_stats.pop(stale_path, None)
+                if self._cold_agy_stats:
+                    root_prefix = os.path.normcase(os.path.normpath(str(root)))
+                    if not root_prefix.endswith(os.sep):
+                        root_prefix += os.sep
+                    stale_paths = [
+                        p
+                        for p in self._cold_agy_stats
+                        if p not in live_paths and os.path.normcase(str(p)).startswith(root_prefix)
+                    ]
+                    for stale_path in stale_paths:
+                        self._cold_agy_stats.pop(stale_path, None)
                 self._dir_cache[("antigravity", root)] = (root_st.st_mtime_ns, now_mono, cached_paths)
             stat_pairs.sort(key=lambda pair: pair[1].st_mtime_ns, reverse=True)
             candidates = stat_pairs[:MAX_FILES_PER_ROOT]
@@ -512,6 +534,8 @@ class MeteredLogReader:
                 start_offset = cursor.offset
                 last_model = cursor.last_model
                 last_total = cursor.last_total_tokens
+            if is_unsafe_path(path):
+                continue
             try:
                 with path.open("rb") as handle:
                     file_ino = st.st_ino or os.fstat(handle.fileno()).st_ino

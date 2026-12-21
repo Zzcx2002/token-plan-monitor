@@ -176,6 +176,16 @@ class AgentIslandTokenRowButton(A.NSButton):
 def current_island_token_summary(ui, *, now: datetime | None = None) -> TokenIslandSummary:
     """Build the current ``TokenIslandSummary`` from ``ui.metered_state``."""
     state = getattr(ui, "metered_state", None) or MeteredViewState()
+    precomputed = getattr(state, "island_summary", None)
+    if (
+        now is None
+        and precomputed is not None
+        and not precomputed.is_live
+        and precomputed.recent_delta == 0
+        and state.updated_at is not None
+        and state.updated_at.astimezone().date() == datetime.now(UTC).astimezone().date()
+    ):
+        return precomputed
     rt = getattr(ui, "runtime", None)
     sess_start = getattr(rt, "session_started_at", None) if rt is not None else None
     return build_token_island_summary(

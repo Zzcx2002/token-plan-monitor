@@ -38,7 +38,7 @@ from .motion_core import prefers_reduced_motion as prefers_reduced_motion
 from .motion_core import set_reduced_motion_override as set_reduced_motion_override
 from .motion_core import suppress_transitions as suppress_transitions
 
-_PULSE_FRAME_MS = 33
+_PULSE_FRAME_MS = 66
 _PULSE_HIDDEN_POLL_MS = 500
 
 

@@ -309,37 +309,60 @@ def _read_hermes_db(db_path: Path) -> _HermesDbSnapshot | None:
                 except sqlite3.Error:
                     pass
 
-            msg_order = []
-            if "timestamp" in msg_cols:
-                msg_order.append("COALESCE(timestamp, 0) DESC")
-            if "id" in msg_cols:
-                msg_order.append("id DESC")
-            else:
-                msg_order.append("rowid DESC")
-            msg_sql = (
-                "SELECT "
-                f"{'role' if 'role' in msg_cols else 'NULL'}, "
-                f"{'tool_name' if 'tool_name' in msg_cols else 'NULL'}, "
-                f"{'finish_reason' if 'finish_reason' in msg_cols else 'NULL'}, "
-                f"{'timestamp' if 'timestamp' in msg_cols else 'NULL'} "
-                f"FROM messages WHERE session_id = ? ORDER BY {', '.join(msg_order)} LIMIT 1"
-            )
+            latest_msgs: dict[str, tuple[Any, ...]] = {}
+            if has_messages and raw_rows:
+                msg_order = []
+                if "timestamp" in msg_cols:
+                    msg_order.append("COALESCE(timestamp, 0) DESC")
+                if "id" in msg_cols:
+                    msg_order.append("id DESC")
+                else:
+                    msg_order.append("rowid DESC")
+                role_col = "role" if "role" in msg_cols else "NULL"
+                tool_col = "tool_name" if "tool_name" in msg_cols else "NULL"
+                finish_col = "finish_reason" if "finish_reason" in msg_cols else "NULL"
+                ts_col = "timestamp" if "timestamp" in msg_cols else "NULL"
+                sids = list(raw_rows)
+                placeholders = ",".join("?" for _ in sids)
+                batch_sql = (
+                    "SELECT session_id, role_v, tool_v, finish_v, ts_v FROM ("
+                    f"SELECT session_id, {role_col} AS role_v, {tool_col} AS tool_v, "
+                    f"{finish_col} AS finish_v, {ts_col} AS ts_v, "
+                    f"ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY {', '.join(msg_order)}) AS rn "
+                    f"FROM messages WHERE session_id IN ({placeholders})"
+                    ") WHERE rn = 1"
+                )
+                try:
+                    for m in conn.execute(batch_sql, sids):
+                        msid = str(m[0] or "").strip()
+                        if msid:
+                            latest_msgs[msid] = (m[1], m[2], m[3], m[4])
+                except sqlite3.OperationalError:
+                    msg_sql = (
+                        f"SELECT {role_col}, {tool_col}, {finish_col}, {ts_col} "
+                        f"FROM messages WHERE session_id = ? ORDER BY {', '.join(msg_order)} LIMIT 1"
+                    )
+                    for sid in sids:
+                        try:
+                            m = conn.execute(msg_sql, (sid,)).fetchone()
+                            if m is not None:
+                                latest_msgs[sid] = m
+                        except sqlite3.Error:
+                            pass
+                except sqlite3.Error:
+                    pass
 
             for sid, row in raw_rows.items():
                 msg_role = ""
                 msg_tool = ""
                 msg_finish = ""
                 msg_ts: datetime | None = None
-                if has_messages:
-                    try:
-                        m = conn.execute(msg_sql, (sid,)).fetchone()
-                        if m is not None:
-                            msg_role = str(m[0] or "").strip().lower()
-                            msg_tool = sanitize_detail(m[1], max_length=24) if isinstance(m[1], str) else ""
-                            msg_finish = str(m[2] or "").strip().lower()
-                            msg_ts = _parse_ts(m[3])
-                    except sqlite3.Error:
-                        pass
+                m = latest_msgs.get(sid)
+                if m is not None:
+                    msg_role = str(m[0] or "").strip().lower()
+                    msg_tool = sanitize_detail(m[1], max_length=24) if isinstance(m[1], str) else ""
+                    msg_finish = str(m[2] or "").strip().lower()
+                    msg_ts = _parse_ts(m[3])
                 sessions.append(
                     _HermesSessionRow(
                         session_id=sid,

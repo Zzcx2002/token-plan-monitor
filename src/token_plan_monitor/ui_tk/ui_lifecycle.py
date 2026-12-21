@@ -374,10 +374,13 @@ def sync_token_views(app: Any, *, now: datetime | None = None, tick: bool = Fals
         if tick and hasattr(island, "needs_token_clock_tick") and not island.needs_token_clock_tick(now):
             return
         app._island_tokens_dirty = False
-        sess_at = getattr(getattr(app, "runtime", None), "session_started_at", None)
-        island.update_token_summary(
-            build_token_island_summary(app._metered_state, now=now, session_started_at=sess_at)
-        )
+        precomputed = getattr(app._metered_state, "island_summary", None)
+        if not tick and precomputed is not None:
+            summary = precomputed
+        else:
+            sess_at = getattr(getattr(app, "runtime", None), "session_started_at", None)
+            summary = build_token_island_summary(app._metered_state, now=now, session_started_at=sess_at)
+        island.update_token_summary(summary)
 
 
 def popup_view_visible(app: Any, view: str) -> bool:

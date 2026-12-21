@@ -445,7 +445,7 @@ def sample_processes_windows(
                 is_candidate = (
                     candidate_exes is None
                     or norm in candidate_exes
-                    or norm.startswith("language_server")
+                    or ("language_server" in candidate_exes and norm.startswith("language_server"))
                     or ("-" in norm and any(norm.startswith(pat + "-") for pat in candidate_exes))
                 )
                 if is_candidate:

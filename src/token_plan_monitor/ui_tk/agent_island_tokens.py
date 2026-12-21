@@ -28,6 +28,21 @@ def collapsed_token_suffix(win: Any, info: Any) -> str:
     return format_island_compact_token_text(summary, working=working)
 
 
+def collapsed_token_render_unchanged(
+    win: Any,
+    info: Any,
+    prev: TokenIslandSummary | None,
+    summary: TokenIslandSummary | None,
+) -> bool:
+    """Return True if updating ``win._token_summary`` leaves collapsed suffix & live state unchanged."""
+    old_txt = collapsed_token_suffix(win, info)
+    win._token_summary = summary
+    return (
+        collapsed_token_suffix(win, info) == old_txt
+        and bool(getattr(summary, "is_live", False)) == bool(getattr(prev, "is_live", False))
+    )
+
+
 def expanded_token_section_height(win: Any) -> int:
     """Return pixel height needed for the expanded island's token summary section."""
     summary: TokenIslandSummary | None = getattr(win, "_token_summary", None)

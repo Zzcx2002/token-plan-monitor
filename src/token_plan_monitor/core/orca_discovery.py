@@ -169,27 +169,189 @@ class OrcaDiscoveryCache:
         *,
         user_data_dir: Path | None = None,
         index_ttl_seconds: float = 8.0,
+        min_refresh_cooldown_seconds: float = 2.5,
     ) -> None:
         self._user_data_dir = user_data_dir
         self._index_ttl_seconds = index_ttl_seconds
+        self._min_refresh_cooldown_seconds = float(min_refresh_cooldown_seconds)
         self._lock = threading.RLock()
+        self._reset_locked(include_live=True)
+
+    def _reset_locked(self, *, include_live: bool = False) -> None:
+        self._cached_base: str | None = None
         self._cached_sig: tuple[Any, ...] | None = None
         self._cached_at_mono: float = -1.0
         self._cached_roots = OrcaDiscoveredRoots()
         self._cached_index = OrcaSessionIndex()
-        self._cached_live_sig: tuple[Any, ...] | None = None
-        self._cached_live_at_utc: float = -1.0
-        self._cached_live: list[OrcaLiveActivity] = []
+        self._profile_sig: tuple[Any, ...] | None = None
+        self._profile_maps: tuple[dict[str, str], dict[str, str], tuple[Path, ...]] = ({}, {}, ())
+        self._agy_sig: tuple[Any, ...] | None = None
+        self._agy_roots: tuple[Path, ...] = ()
+        self._domain_sig: tuple[Any, ...] | None = None
+        self._domain_refreshed_at_mono: float = -1e9
+        self._sessions_by_id: dict[str, OrcaSessionInfo] = {}
+        self._seen_domain_sids: set[str] = set()
+        self._session_row_count: int = 0
+        self._session_max_updated_at: int = 0
+        if include_live:
+            self._cached_live_sig: tuple[Any, ...] | None = None
+            self._cached_live_at_utc: float = -1.0
+            self._cached_live: list[OrcaLiveActivity] = []
 
     def clear(self) -> None:
         with self._lock:
-            self._cached_sig = None
-            self._cached_at_mono = -1.0
-            self._cached_roots = OrcaDiscoveredRoots()
-            self._cached_index = OrcaSessionIndex()
-            self._cached_live_sig = None
-            self._cached_live_at_utc = -1.0
-            self._cached_live = []
+            self._reset_locked(include_live=True)
+
+    @staticmethod
+    def _parse_session_row(
+        sid: Any,
+        adopted: Any,
+        rec_json: Any,
+        folder_labels: dict[str, str],
+        worktree_labels: dict[str, str],
+    ) -> OrcaSessionInfo | None:
+        try:
+            rec = json.loads(rec_json)
+        except (TypeError, json.JSONDecodeError):
+            return None
+        if not isinstance(rec, dict):
+            return None
+        agent_id = normalize_orca_provider(rec.get("provider"))
+        if not agent_id:
+            return None
+        native_ids = extract_native_ids(adopted, rec)
+        raw_loc = rec.get("location")
+        loc: dict[str, Any] = raw_loc if isinstance(raw_loc, dict) else {}
+        ws_id = str(loc.get("workspaceId") or "")
+        ws_label, ws_path = extract_workspace_info(ws_id, folder_labels, worktree_labels)
+        ah_var, ah_path = extract_account_home(rec)
+        raw_lease = rec.get("lease")
+        lease: dict[str, Any] = raw_lease if isinstance(raw_lease, dict) else {}
+        lease_live = str(lease.get("claimStatus") or "") == "live"
+        raw_last_turn = rec.get("lastTurn")
+        last_turn: dict[str, Any] = raw_last_turn if isinstance(raw_last_turn, dict) else {}
+        lt_state = str(last_turn.get("state") or "")
+        lt_at = int(last_turn.get("at") or 0) if isinstance(last_turn.get("at"), (int, float)) else 0
+        upd = int(rec.get("updatedAt") or 0) if isinstance(rec.get("updatedAt"), (int, float)) else 0
+        return OrcaSessionInfo(
+            orca_session_id=str(sid),
+            agent_id=agent_id,
+            native_session_ids=native_ids,
+            workspace_label=ws_label,
+            workspace_path=ws_path,
+            account_home_var=ah_var,
+            account_home_path=ah_path,
+            lease_live=lease_live,
+            last_turn_state=lt_state,
+            last_turn_at_ms=lt_at,
+            updated_at_ms=upd,
+        )
+
+    @staticmethod
+    def _scan_agy_roots(agy_dir: Path) -> tuple[Path, ...]:
+        agy_roots: list[Path] = []
+        if safe_dir(agy_dir) is not None:
+            try:
+                with os.scandir(agy_dir) as it:
+                    for entry in it:
+                        try:
+                            if entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
+                                continue
+                            brain = safe_dir(Path(entry.path) / "brain")
+                            if brain is not None:
+                                agy_roots.append(brain)
+                        except OSError:
+                            continue
+            except OSError:
+                pass
+        return tuple(sorted(agy_roots, key=lambda p: str(p)))
+
+    def _reload_domain_sessions(
+        self,
+        domain_db: Path,
+        folder_labels: dict[str, str],
+        worktree_labels: dict[str, str],
+        *,
+        force_full: bool,
+    ) -> tuple[dict[str, OrcaSessionInfo], set[str], int, int]:
+        with self._lock:
+            prev_sessions = dict(self._sessions_by_id)
+            prev_seen = set(self._seen_domain_sids)
+            prev_count = self._session_row_count
+            prev_max_upd = self._session_max_updated_at
+            has_prev = self._domain_sig is not None
+
+        conn = open_sqlite_readonly(domain_db)
+        if conn is None:
+            return {}, set(), 0, 0
+        try:
+            cols = {
+                str(r[1])
+                for r in conn.execute("PRAGMA table_info(agent_session_records)")
+                if len(r) > 1 and r[1]
+            }
+            upd_col = "updatedAt" if "updatedAt" in cols else ("updated_at" if "updated_at" in cols else None)
+            count_row = conn.execute("SELECT COUNT(*) FROM agent_session_records").fetchone()
+            row_count = int(count_row[0]) if count_row else 0
+
+            def _do_full() -> tuple[dict[str, OrcaSessionInfo], set[str], int, int]:
+                new_sessions: dict[str, OrcaSessionInfo] = {}
+                seen_sids: set[str] = set()
+                max_upd = 0
+                select_sql = (
+                    f"SELECT session_id, adopted_native_id, record_json, {upd_col} FROM agent_session_records"
+                    if upd_col is not None
+                    else "SELECT session_id, adopted_native_id, record_json FROM agent_session_records"
+                )
+                for row in conn.execute(select_sql):
+                    sid = str(row[0])
+                    seen_sids.add(sid)
+                    if upd_col is not None and isinstance(row[3], (int, float)):
+                        max_upd = max(max_upd, int(row[3]))
+                    info = self._parse_session_row(row[0], row[1], row[2], folder_labels, worktree_labels)
+                    if info is not None:
+                        new_sessions[info.orca_session_id] = info
+                        max_upd = max(max_upd, info.updated_at_ms)
+                return new_sessions, seen_sids, row_count, max_upd
+
+            can_incremental = (
+                not force_full
+                and has_prev
+                and upd_col is not None
+                and row_count >= prev_count
+                and prev_max_upd > 0
+            )
+            if not can_incremental:
+                return _do_full()
+
+            merged = prev_sessions
+            seen_sids = prev_seen
+            max_upd = prev_max_upd
+            new_sids_found = 0
+            inc_sql = (
+                f"SELECT session_id, adopted_native_id, record_json, {upd_col} "
+                f"FROM agent_session_records WHERE {upd_col} >= ?"
+            )
+            for row in conn.execute(inc_sql, (prev_max_upd,)):
+                sid = str(row[0])
+                if sid not in seen_sids:
+                    seen_sids.add(sid)
+                    new_sids_found += 1
+                if isinstance(row[3], (int, float)):
+                    max_upd = max(max_upd, int(row[3]))
+                info = self._parse_session_row(row[0], row[1], row[2], folder_labels, worktree_labels)
+                if info is not None:
+                    merged[info.orca_session_id] = info
+                    max_upd = max(max_upd, info.updated_at_ms)
+                else:
+                    merged.pop(sid, None)
+            if row_count > prev_count and new_sids_found < (row_count - prev_count):
+                return _do_full()
+            return merged, seen_sids, row_count, max_upd
+        except sqlite3.Error:
+            return prev_sessions, prev_seen, prev_count, prev_max_upd
+        finally:
+            conn.close()
 
     def _resolve_base_dir(self) -> Path | None:
         base = self._user_data_dir if self._user_data_dir is not None else default_orca_user_data_dir()
@@ -204,13 +366,11 @@ class OrcaDiscoveryCache:
         mono = time.monotonic() if now_mono is None else now_mono
         base = self._resolve_base_dir()
         if base is None:
+            self.clear()
             with self._lock:
-                self._cached_sig = None
-                self._cached_at_mono = -1.0
-                self._cached_roots = OrcaDiscoveredRoots()
-                self._cached_index = OrcaSessionIndex()
                 return self._cached_roots, self._cached_index
 
+        base_str = str(base)
         domain_db = base / "agent-session-domain.db"
         profile_id = read_active_profile_id(base)
         profiles_dir = base / "profiles"
@@ -225,24 +385,79 @@ class OrcaDiscoveryCache:
         except OSError:
             agy_mtime = 0
 
-        sig = (
-            str(base),
-            sqlite_mtime_signature(domain_db),
-            sqlite_mtime_signature(profile_db),
-            agy_mtime,
-        )
+        domain_db_sig = sqlite_mtime_signature(domain_db)
+        profile_db_sig = sqlite_mtime_signature(profile_db)
+        domain_sig = (str(domain_db), domain_db_sig)
+        profile_sig = (str(profile_db), profile_db_sig)
+        agy_sig = (str(agy_dir), agy_mtime)
+        sig = (base_str, domain_db_sig, profile_db_sig, agy_mtime)
+
         with self._lock:
+            if self._cached_base != base_str:
+                self._reset_locked(include_live=False)
+                self._cached_base = base_str
             if (
                 self._cached_sig == sig
                 and self._cached_at_mono >= 0.0
                 and 0.0 <= (mono - self._cached_at_mono) < self._index_ttl_seconds
             ):
                 return self._cached_roots, self._cached_index
+            profile_changed = self._profile_sig != profile_sig
+            agy_changed = self._agy_sig != agy_sig
+            domain_changed = self._domain_sig != domain_sig
+            domain_cooldown_ok = (
+                self._domain_sig is None
+                or (mono - self._domain_refreshed_at_mono) >= self._min_refresh_cooldown_seconds
+            )
+            if (
+                not profile_changed
+                and not agy_changed
+                and domain_changed
+                and not domain_cooldown_ok
+                and self._cached_sig is not None
+            ):
+                return self._cached_roots, self._cached_index
+            cached_profile_maps = self._profile_maps
+            cached_agy_roots = self._agy_roots
+            cached_sessions = dict(self._sessions_by_id)
+            effective_domain_db_sig = self._domain_sig[1] if self._domain_sig is not None else domain_db_sig
 
-        folder_labels, worktree_labels, ws_paths_tuple = load_profile_workspace_maps(profile_db)
+        if profile_changed:
+            folder_labels, worktree_labels, ws_paths_tuple = load_profile_workspace_maps(profile_db)
+            with self._lock:
+                self._profile_sig = profile_sig
+                self._profile_maps = (folder_labels, worktree_labels, ws_paths_tuple)
+        else:
+            folder_labels, worktree_labels, ws_paths_tuple = cached_profile_maps
+
+        if agy_changed:
+            agy_roots = self._scan_agy_roots(agy_dir)
+            with self._lock:
+                self._agy_sig = agy_sig
+                self._agy_roots = agy_roots
+        else:
+            agy_roots = cached_agy_roots
+
+        need_domain_reload = (domain_changed and domain_cooldown_ok) or profile_changed
+        if need_domain_reload:
+            sessions_by_id, seen_sids, row_count, max_upd = self._reload_domain_sessions(
+                domain_db,
+                folder_labels,
+                worktree_labels,
+                force_full=profile_changed,
+            )
+            effective_domain_db_sig = domain_db_sig
+            with self._lock:
+                self._sessions_by_id = sessions_by_id
+                self._seen_domain_sids = seen_sids
+                self._session_row_count = row_count
+                self._session_max_updated_at = max_upd
+                self._domain_sig = domain_sig
+                self._domain_refreshed_at_mono = mono
+        else:
+            sessions_by_id = cached_sessions
+
         ws_paths = list(ws_paths_tuple)
-
-        sessions: list[OrcaSessionInfo] = []
         claude_roots: list[Path] = []
         codex_roots: list[Path] = []
         mimo_dbs: list[Path] = []
@@ -259,88 +474,25 @@ class OrcaDiscoveryCache:
                 seen_paths.add(key)
                 target.append(cand)
 
-        conn = open_sqlite_readonly(domain_db)
-        if conn is not None:
-            try:
-                for sid, adopted, rec_json in conn.execute(
-                    "SELECT session_id, adopted_native_id, record_json FROM agent_session_records"
-                ):
-                    try:
-                        rec = json.loads(rec_json)
-                    except (TypeError, json.JSONDecodeError):
-                        continue
-                    if not isinstance(rec, dict):
-                        continue
-                    agent_id = normalize_orca_provider(rec.get("provider"))
-                    if not agent_id:
-                        continue
-                    native_ids = extract_native_ids(adopted, rec)
-                    raw_loc = rec.get("location")
-                    loc: dict[str, Any] = raw_loc if isinstance(raw_loc, dict) else {}
-                    ws_id = str(loc.get("workspaceId") or "")
-                    ws_label, ws_path = extract_workspace_info(ws_id, folder_labels, worktree_labels)
-                    if ws_path:
-                        wnorm = norm_path_key(ws_path)
-                        if "/.orca/" in wnorm or wnorm.endswith("/.orca") or "/orca/workspaces/" in wnorm:
-                            ws_paths.append(Path(ws_path))
-                        if ws_label:
-                            ws_labels_by_path[wnorm] = ws_label
-                    ah_var, ah_path = extract_account_home(rec)
-                    if ah_path is not None and not is_unsafe_path(ah_path):
-                        if ah_var == "CLAUDE_CONFIG_DIR":
-                            _add_unique(claude_roots, safe_dir(ah_path / "projects"))
-                        elif ah_var == "CODEX_HOME":
-                            _add_unique(codex_roots, safe_dir(ah_path / "sessions"))
-                        elif ah_var == "XDG_DATA_HOME":
-                            _add_unique(mimo_dbs, safe_file(ah_path / "mimocode" / "mimocode.db"))
-                            _add_unique(oc_dbs, safe_file(ah_path / "opencode" / "opencode.db"))
-                        elif ah_var == "HERMES_HOME":
-                            _add_unique(hermes_dbs, safe_file(ah_path / "state.db"))
-
-                    raw_lease = rec.get("lease")
-                    lease: dict[str, Any] = raw_lease if isinstance(raw_lease, dict) else {}
-                    lease_live = str(lease.get("claimStatus") or "") == "live"
-                    raw_last_turn = rec.get("lastTurn")
-                    last_turn: dict[str, Any] = raw_last_turn if isinstance(raw_last_turn, dict) else {}
-                    lt_state = str(last_turn.get("state") or "")
-                    lt_at = int(last_turn.get("at") or 0) if isinstance(last_turn.get("at"), (int, float)) else 0
-                    upd = int(rec.get("updatedAt") or 0) if isinstance(rec.get("updatedAt"), (int, float)) else 0
-                    sessions.append(
-                        OrcaSessionInfo(
-                            orca_session_id=str(sid),
-                            agent_id=agent_id,
-                            native_session_ids=native_ids,
-                            workspace_label=ws_label,
-                            workspace_path=ws_path,
-                            account_home_var=ah_var,
-                            account_home_path=ah_path,
-                            lease_live=lease_live,
-                            last_turn_state=lt_state,
-                            last_turn_at_ms=lt_at,
-                            updated_at_ms=upd,
-                        )
-                    )
-            except sqlite3.Error:
-                pass
-            finally:
-                conn.close()
-
-        # Antigravity agy-sessions/*/brain
-        agy_roots: list[Path] = []
-        if safe_dir(agy_dir) is not None:
-            try:
-                with os.scandir(agy_dir) as it:
-                    for entry in it:
-                        try:
-                            if entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
-                                continue
-                            brain = safe_dir(Path(entry.path) / "brain")
-                            if brain is not None:
-                                agy_roots.append(brain)
-                        except OSError:
-                            continue
-            except OSError:
-                pass
+        sessions = list(sessions_by_id.values())
+        for info in sessions:
+            if info.workspace_path:
+                wnorm = norm_path_key(info.workspace_path)
+                if "/.orca/" in wnorm or wnorm.endswith("/.orca") or "/orca/workspaces/" in wnorm:
+                    ws_paths.append(Path(info.workspace_path))
+                if info.workspace_label:
+                    ws_labels_by_path[wnorm] = info.workspace_label
+            ah_path = info.account_home_path
+            if ah_path is not None and not is_unsafe_path(ah_path):
+                if info.account_home_var == "CLAUDE_CONFIG_DIR":
+                    _add_unique(claude_roots, safe_dir(ah_path / "projects"))
+                elif info.account_home_var == "CODEX_HOME":
+                    _add_unique(codex_roots, safe_dir(ah_path / "sessions"))
+                elif info.account_home_var == "XDG_DATA_HOME":
+                    _add_unique(mimo_dbs, safe_file(ah_path / "mimocode" / "mimocode.db"))
+                    _add_unique(oc_dbs, safe_file(ah_path / "opencode" / "opencode.db"))
+                elif info.account_home_var == "HERMES_HOME":
+                    _add_unique(hermes_dbs, safe_file(ah_path / "state.db"))
 
         # Codex runtime home under Orca userData
         _add_unique(codex_roots, safe_dir(base / "codex-runtime-home" / "home" / "sessions"))
@@ -363,7 +515,7 @@ class OrcaDiscoveryCache:
             dedup_ws.append(wp)
 
         roots = OrcaDiscoveredRoots(
-            antigravity_brain_roots=tuple(sorted(agy_roots, key=lambda p: str(p))),
+            antigravity_brain_roots=agy_roots,
             claude_project_roots=tuple(claude_roots),
             codex_session_roots=tuple(codex_roots),
             mimocode_db_paths=tuple(mimo_dbs),
@@ -378,7 +530,7 @@ class OrcaDiscoveryCache:
             workspace_labels_by_path=ws_labels_by_path,
         )
         with self._lock:
-            self._cached_sig = sig
+            self._cached_sig = (base_str, effective_domain_db_sig, profile_db_sig, agy_mtime)
             self._cached_at_mono = mono
             self._cached_roots = roots
             self._cached_index = index

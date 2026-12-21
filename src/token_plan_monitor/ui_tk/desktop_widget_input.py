@@ -181,9 +181,12 @@ def handle_widget_press(widget: Any, event: tk.Event) -> None:
     widget._plan_nav_press = 0
     edge = widget._edge(event)
     if edge:
+        x, y = widget.window.winfo_x(), widget.window.winfo_y()
+        w, h = widget.window.winfo_width(), widget.window.winfo_height()
+        work_area = widget._work_area(x, y, w, h)
+        scale = dpi_scale(widget.window)
         widget._resize_press = (
-            edge, event.x_root, event.y_root, widget.window.winfo_x(),
-            widget.window.winfo_y(), widget.window.winfo_width(), widget.window.winfo_height(),
+            edge, event.x_root, event.y_root, x, y, w, h, scale, work_area,
         )
         return
     widget._press = (event.x_root, event.y_root, widget.window.winfo_x(), widget.window.winfo_y())
@@ -218,16 +221,20 @@ def handle_widget_drag(widget: Any, event: tk.Event) -> None:
                 pass
         return
     if widget._resize_press is not None:
-        edge, sx, sy, x, y, w, h = widget._resize_press
+        if len(widget._resize_press) >= 9:
+            edge, sx, sy, x, y, w, h, scale, (left, top, right, bottom) = widget._resize_press[:9]
+        else:
+            edge, sx, sy, x, y, w, h = widget._resize_press
+            left, top, right, bottom = widget._work_area(x, y, w, h)
+            scale = dpi_scale(widget.window)
         dx, dy = event.x_root - sx, event.y_root - sy
-        left, top, right, bottom = widget._work_area(x, y, w, h)
-        scale = dpi_scale(widget.window)
         minw, minh = (round(n * scale) for n in widget.geometry.minimum)
         nw = min(max(minw, w + dx if "e" in edge else w - dx if "w" in edge else w), right - left)
         nh = min(max(minh, h + dy if "s" in edge else h - dy if "n" in edge else h), bottom - top)
         nx = x + w - nw if "w" in edge else x
         ny = y + h - nh if "n" in edge else y
-        nx, ny = widget._clamp_position(nx, ny, nw, nh)
+        max_x, max_y = max(left, right - nw), max(top, bottom - nh)
+        nx, ny = min(max(nx, left), max_x), min(max(ny, top), max_y)
         widget.window.geometry(f"{nw}x{nh}+{nx}+{ny}")
         return
     if widget._press is None:
@@ -280,6 +287,9 @@ def handle_widget_release(widget: Any, event: tk.Event) -> None:
     if widget._resize_press is not None:
         widget._resize_press = None
         widget.geometry.flush()
+        sync_region = getattr(widget, "_sync_rounded_region", None)
+        if callable(sync_region):
+            sync_region(widget.window.winfo_width(), widget.window.winfo_height(), redraw=True, defer=False)
         widget._save_preferences(replace(widget._preferences, x=widget.window.winfo_x(), y=widget.window.winfo_y()))
         return
     if widget._press is None:

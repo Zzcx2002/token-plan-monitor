@@ -47,6 +47,7 @@ class AppRuntime:
 
         shared_dir_cache = MtimeDirCache()
         shared_orca_discovery = OrcaDiscoveryCache()
+        self.session_started_at: datetime = datetime.now(UTC)
         self.metered_monitor = (
             metered_monitor
             if metered_monitor is not None
@@ -56,6 +57,7 @@ class AppRuntime:
                 on_alert=on_metered_alert,
                 dir_cache=shared_dir_cache,
                 orca_discovery=shared_orca_discovery,
+                session_started_at=self.session_started_at,
             )
         )
         if metered_monitor is not None:
@@ -84,7 +86,6 @@ class AppRuntime:
             storage,
             fetch_model_ids_fn=fetch_openai_model_ids_fn,
         )
-        self.session_started_at: datetime = datetime.now(UTC)
         self.view_mode: str = "plan"
         self.metered_expanded_accounts: set[str] = set()
         self.collapsed_agent_groups: set[str] = set()
@@ -112,6 +113,9 @@ class AppRuntime:
     def reset_token_session(self) -> datetime:
         """Reset the in-memory token statistics session start timestamp."""
         self.session_started_at = datetime.now(UTC)
+        setter = getattr(self.metered_monitor, "set_session_started_at", None)
+        if callable(setter):
+            setter(self.session_started_at)
         return self.session_started_at
 
     def start_all(self) -> None:
