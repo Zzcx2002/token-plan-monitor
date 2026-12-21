@@ -495,17 +495,8 @@ def main() -> None:
         raise SystemExit(_dispatch_agent_hook_fast(sys.argv[2:]))
     if sys.platform == "win32" and "--self-check" in sys.argv:
         raise SystemExit(_run_windows_self_check())
-    if sys.platform == "darwin" and ("--preview" in sys.argv or "--smoke-test" in sys.argv):
-        try:
-            from tests.macos_preview import main as preview
-        except ModuleNotFoundError as exc:
-            raise SystemExit(
-                "Offline preview is part of tests.macos_preview and is only available in a source checkout."
-            ) from exc
-        preview([arg for arg in sys.argv[1:] if arg != "--preview"])
-        return
     if sys.platform == "darwin" and "--notify-probe" in sys.argv:
-        # Dev entry, same class as --preview: needs a LaunchServices launch
+        # Dev entry: needs a LaunchServices launch
         # (open -W ... --args --notify-probe) for authorization prompts to work.
         from .macos.notify_probe import run as notify_probe
         raise SystemExit(notify_probe())

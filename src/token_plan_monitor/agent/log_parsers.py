@@ -114,23 +114,6 @@ def _find_turn_started_with_boundary(
     return earliest, has_boundary
 
 
-def _find_turn_started_at(
-    records: list[dict[str, Any]],
-    *,
-    is_boundary: Callable[[dict[str, Any]], bool],
-    is_turn_start: Callable[[dict[str, Any]], bool] | None = None,
-    is_ignored: Callable[[dict[str, Any]], bool] | None = None,
-) -> datetime | None:
-    """Walk backwards through recent records to locate the earliest timestamp of the current turn."""
-    earliest, _ = _find_turn_started_with_boundary(
-        records,
-        is_boundary=is_boundary,
-        is_turn_start=is_turn_start,
-        is_ignored=is_ignored,
-    )
-    return earliest
-
-
 @dataclass(frozen=True)
 class _SessionLineage:
     is_subagent: bool = False

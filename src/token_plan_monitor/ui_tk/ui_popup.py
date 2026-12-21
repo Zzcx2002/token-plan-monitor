@@ -8,6 +8,7 @@ from typing import Any
 
 from ..core.appearance import OUTER_PADDING, RING_DETAIL_MAX_HEIGHT
 from ..core.brand_icons import provider_brand_icon
+from ..core.controller_base import UiController
 from ..core.models import MonitorViewState, is_keyless_auth_mode
 from ..core.plan_presentation import (
     latest_plan_updated_text,
@@ -19,7 +20,6 @@ from ..core.presentation import QuotaReading, display_remaining
 from ..providers import get_provider
 from . import motion as motion_tk
 from .brand_icons import set_ttk_label_brand_icon
-from .controller_base import UiController
 from .metered_views import SegmentedPill
 from .popup_agents import _stop_popup_agent_timers, create_agent_panel, render_popup_agents
 from .popup_metered import render_popup_metered_inner

@@ -292,53 +292,6 @@ def _create_pill_chip(
     return canvas
 
 
-class _CardLinkButton(tk.Label):
-    """Subtle clickable action link inside a card header that recolors on theme change."""
-
-    def __init__(
-        self,
-        master: tk.Misc,
-        text: str,
-        colors: Mapping[str, str],
-        font_family: str,
-        command: Callable[[], None],
-        *,
-        scale: float | None = None,
-        bundle: FontBundle | None = None,
-    ) -> None:
-        self._command = command
-        s = float(scale) if isinstance(scale, (int, float)) and scale > 0 else dpi_scale(master)
-        resolved_bundle = bundle if bundle is not None else make_font_bundle(font_family, master)
-        normal_font = font_tuple(resolved_bundle, "caption", s)
-        self._normal_font = normal_font
-        self._hover_font = (normal_font[0], normal_font[1], "underline")
-        super().__init__(
-            master,
-            text=text,
-            bg=colors["card"],
-            fg=colors["accent"],
-            font=self._normal_font,
-            cursor="hand2",
-            borderwidth=0,
-            takefocus=1,
-            padx=2,
-            pady=0,
-        )
-        self.bind("<Enter>", lambda _e: self.configure(font=self._hover_font))
-        self.bind("<Leave>", lambda _e: self.configure(font=self._normal_font))
-        self.bind("<FocusIn>", lambda _e: self.configure(font=self._hover_font))
-        self.bind("<FocusOut>", lambda _e: self.configure(font=self._normal_font))
-        self.bind("<ButtonRelease-1>", lambda _e: self.invoke())
-        self.bind("<Return>", lambda _e: self.invoke())
-        self.bind("<space>", lambda _e: self.invoke())
-
-    def invoke(self) -> None:
-        self._command()
-
-    def set_theme(self, colors: Mapping[str, str]) -> None:
-        self.configure(bg=colors["card"], fg=colors["accent"])
-
-
 class _BranchRailCanvas(tk.Canvas):
     """Per-row L-shaped subagent branch connector matching the floating island."""
 

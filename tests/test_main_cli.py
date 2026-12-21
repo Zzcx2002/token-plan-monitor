@@ -83,9 +83,9 @@ def test_subprocess_module_agent_hook_antigravity_always_prints_empty_json(tmp_p
     assert len(state_files) == 1
 
 
-def test_subprocess_windows_launcher_agent_hook_antigravity(tmp_path):
+def test_subprocess_app_launcher_agent_hook_antigravity(tmp_path):
     repo_root = Path(__file__).resolve().parents[1]
-    launcher = repo_root / "scripts" / "windows_launcher.py"
+    launcher = repo_root / "scripts" / "app_launcher.py"
     env = dict(os.environ)
     src_root = str(repo_root / "src")
     env["PYTHONPATH"] = src_root + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")

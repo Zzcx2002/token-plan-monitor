@@ -8,10 +8,10 @@ from dataclasses import replace
 from datetime import datetime
 from typing import Any
 
+from ..core.controller_base import UiController
 from ..metered.log_reader import LOCAL_LOG_ACCOUNT_IDS
 from ..metered.token_stats import build_token_island_summary
 from .agent_island import AgentIslandWindow
-from .controller_base import UiController
 from .desktop_widget import DesktopWidget
 from .popup_plans import wrap_multi_state
 

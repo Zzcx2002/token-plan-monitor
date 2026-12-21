@@ -8,8 +8,8 @@ from contextlib import suppress
 from datetime import UTC, datetime
 from typing import Any
 
+from ..core.controller_base import UiController
 from ..core.presentation import quota_display
-from .controller_base import UiController
 from .popup_agents import tick_popup_agent_clocks
 from .popup_dpi import apply_popup_dpi_change
 from .ui_lifecycle import dispatch_ui_command, sync_token_views

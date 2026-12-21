@@ -18,6 +18,7 @@ except ModuleNotFoundError:  # pragma: no cover - non-Windows / headless CI with
 from ..agent.activity import AgentNotificationEvent
 from ..agent.presentation import agent_menu_lines, agent_notification_copy
 from ..core.assets import make_tray_icon
+from ..core.controller_base import UiController
 from ..core.models import APP_DISPLAY_TITLE, provider_label
 from ..core.plan_presentation import (
     aggregate_tray_tone,
@@ -33,7 +34,6 @@ from ..core.presentation import (
 from ..metered.alerts import MeteredAlertEvent
 from ..metered.presentation import metered_alert_notification, metered_menu_lines
 from .card_hover import build_menu_summary_header
-from .controller_base import UiController
 from .popup_menu import FloatingMenu, MenuAction, MenuEntry, MenuSeparator
 from .popup_plans import (
     build_metered_card_menu_items,

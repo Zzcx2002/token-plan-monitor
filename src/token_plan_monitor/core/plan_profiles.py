@@ -30,7 +30,6 @@ from .provider_constants import (
 
 logger = logging.getLogger(__name__)
 
-PLAN_SCOPES = ("all", "agent_plan", "coding_plan", "token_plan", "antigravity_plan", "codex_plan")
 PLAN_SCOPE_LABELS: dict[str, str] = {
     "all": "全部套餐",
     "agent_plan": "仅 Agent Plan",

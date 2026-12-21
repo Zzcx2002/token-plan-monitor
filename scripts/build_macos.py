@@ -420,7 +420,7 @@ def main():
     make_brand_icon(1024).save(icon, format="ICNS")
     env = dict(os.environ, MACOSX_DEPLOYMENT_TARGET="14.0", PYTHONNOUSERSITE="1")
     run(sys.executable, "setup_macos.py", "py2app", env=env)
-    generated = ROOT / "dist/macos_launcher.app"
+    generated = ROOT / "dist/app_launcher.app"
     if generated.exists():
         generated.rename(APP)
     bundle_executable = APP / "Contents/MacOS/TokenPlanMonitor"

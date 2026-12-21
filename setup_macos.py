@@ -24,7 +24,7 @@ class StandaloneBundle(py2app):
 setup(
     name="TokenPlanMonitor",
     cmdclass={"py2app": StandaloneBundle},
-    app=["scripts/macos_launcher.py"],
+    app=["scripts/app_launcher.py"],
     data_files=[
         (
             "assets/brand_icons",

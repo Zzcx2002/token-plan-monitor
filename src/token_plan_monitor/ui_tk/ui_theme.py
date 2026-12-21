@@ -11,10 +11,10 @@ from ..core.appearance import (
     AppearancePreferences,
     resolve_theme,
 )
+from ..core.controller_base import UiController
 from ..core.models import QueryError
 from ..core.paths import resource_path
 from . import motion as motion_tk
-from .controller_base import UiController
 from .popup_menu import FloatingMenu, MenuAction
 from .tk_select import FluentSelect
 from .tk_ttk_styles import (

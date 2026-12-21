@@ -672,7 +672,7 @@ def default_hook_argv(agent_id: str = "claude_code") -> list[str]:
                         candidates.append(bundle_exec.strip())
                 except (OSError, plistlib.InvalidFileException, ValueError):
                     pass
-            for fallback_name in ("TokenPlanMonitor", "macos_launcher"):
+            for fallback_name in ("TokenPlanMonitor", "app_launcher", "macos_launcher"):
                 if fallback_name not in candidates:
                     candidates.append(fallback_name)
             for name in candidates:

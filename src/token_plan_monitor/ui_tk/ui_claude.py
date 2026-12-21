@@ -9,6 +9,7 @@ from tkinter import messagebox
 
 from ..core import claude_code
 from ..core.claude_controller import ClaudeHookupState
+from ..core.controller_base import UiController
 from ..core.model_catalog import (
     catalog_cache_url_key,
     is_own_local_proxy_url,
@@ -17,7 +18,6 @@ from ..core.model_catalog import (
 )
 from ..core.models import QueryError
 from ..providers import get_provider
-from .controller_base import UiController
 
 logger = logging.getLogger(__name__)
 

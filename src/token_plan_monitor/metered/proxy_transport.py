@@ -167,11 +167,6 @@ def _get_pinned_ips(host: str) -> list[str] | None:
     return mapping.get(host.strip().lower())
 
 
-def _get_pinned_ip(host: str) -> str | None:
-    ips = _get_pinned_ips(host)
-    return ips[0] if ips else None
-
-
 @contextlib.contextmanager
 def pinned_dns_target(host: str, ips: list[str]) -> Iterator[None]:
     """Bind ``host`` to its pre-validated IPs on the current thread for this request."""

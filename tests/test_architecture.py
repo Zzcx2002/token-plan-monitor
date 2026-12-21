@@ -105,6 +105,8 @@ def test_strict_layer_boundaries() -> None:
 
             for target in targets:
                 top = target.split(".")[0]
+                if top == "tests":
+                    violations.append(f"{mod} -> {target}")
                 target_pkg = _subpackage(target) if target.startswith("token_plan_monitor.") else ""
                 if pkg in non_ui_pkgs or mod == "token_plan_monitor.runtime":
                     if target_pkg in {"ui_tk", "macos"} or top in {
@@ -270,7 +272,7 @@ def test_monitor_ui_uses_composition_not_mixins() -> None:
 
 
 def test_ui_controller_delegation_semantics() -> None:
-    from token_plan_monitor.ui_tk.controller_base import UiController
+    from token_plan_monitor.core.controller_base import UiController
 
     assert "__getattribute__" not in UiController.__dict__
 

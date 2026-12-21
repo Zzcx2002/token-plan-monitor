@@ -9,6 +9,7 @@ from tkinter import messagebox
 
 from ..core.codex_cli import metered_proxy_openai_url
 from ..core.codex_controller import CodexHookupState
+from ..core.controller_base import UiController
 from ..core.model_catalog import (
     catalog_cache_url_key,
     is_own_local_proxy_url,
@@ -19,7 +20,6 @@ from ..core.models import QueryError
 from ..metered.log_reader import LOCAL_LOG_ACCOUNT_IDS
 from ..providers import get_provider
 from .codex_panel import _PLAN_PRESETS
-from .controller_base import UiController
 from .settings_codex_page import apply_codex_config, restore_codex_default, show_codex_feedback
 
 

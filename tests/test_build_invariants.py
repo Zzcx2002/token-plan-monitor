@@ -123,11 +123,15 @@ def test_bundle_notices_and_verify_resources_match_python_major_minor(tmp_path, 
 
 
 def test_launchers_use_shared_try_dispatch_cli_hook_without_duplication() -> None:
-    for rel in ("scripts/windows_launcher.py", "scripts/macos_launcher.py"):
+    assert not (ROOT / "scripts/windows_launcher.py").exists()
+    assert not (ROOT / "scripts/macos_launcher.py").exists()
+    for rel in ("scripts/app_launcher.py",):
         text = (ROOT / rel).read_text(encoding="utf-8")
         assert "try_dispatch_cli_hook" in text
         assert "_is_antigravity" not in text
         assert "_dispatch_agent_hook" not in text
+        assert "antigravity" not in text.lower()
+        assert "{}" not in text
 
 
 def test_try_dispatch_cli_hook_behavior(tmp_path, monkeypatch) -> None:

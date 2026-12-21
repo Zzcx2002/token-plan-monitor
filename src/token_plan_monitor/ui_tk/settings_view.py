@@ -63,21 +63,6 @@ from .win32_effects import (
 from .window_chrome import WindowChrome
 from .window_geometry import WindowGeometry
 
-#: Field ids raised by the shared validator map to the dialog's entry keys.
-_FIELD_TO_ENTRY = {
-    "ak": "access_key",
-    "sk": "secret_key",
-    "label": "account_label",
-    "interval": "refresh",
-    "region": "region",
-    "alert_threshold": "alert_threshold",
-    "model": "claude_model",
-    "auto_model": "claude_auto_model",
-    "subagent_model": "claude_subagent_model",
-    "base_url": "base_url",
-    "api_key": "api_key",
-}
-
 #: The Claude panel's full-width hint labels need ~480 logical pixels and the
 #: whole form requests ~560; a smaller window would clip them, so the geometry
 #: floor matches the form's natural width instead of an arbitrary 400px.

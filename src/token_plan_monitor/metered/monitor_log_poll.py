@@ -6,7 +6,7 @@ import secrets
 import threading
 from bisect import bisect_left
 from collections.abc import Callable, Sequence
-from datetime import date, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from ..core.models import CacheError, ConfigurationError
@@ -267,68 +267,6 @@ def prune_removed_accounts_from_stores(
         refreshing_accounts.discard(removed)
         for key in [k for k in armed_alerts if k[0] == removed]:
             armed_alerts.pop(key, None)
-
-
-def apply_account_poll_result(
-    *,
-    account_id: str,
-    refresh_minutes: int,
-    now_dt: datetime,
-    now_mono: float,
-    start_d: date,
-    billing_today: date,
-    cutoff_d: date,
-    balance: Any,
-    bills: list[Any] | None,
-    truncated: bool,
-    err_msg: str | None,
-    err_cat: str | None,
-    transient_categories: frozenset[str],
-    consecutive_errors: dict[str, int],
-    errors: dict[str, tuple[str | None, str | None]],
-    last_sync: dict[str, datetime],
-    next_poll: dict[str, float],
-    balances: dict[str, Any],
-    bills_map: dict[str, list[Any]],
-    bills_truncated: dict[str, bool],
-    prior_bucket_cache: dict[str, Any],
-    merge_bills_fn: Callable[..., list[Any]],
-) -> tuple[list[Any] | None, Any]:
-    """Update per-account poll state maps and return ``(bills_to_save, balance_to_save)``."""
-    if err_msg is None:
-        consecutive_errors.pop(account_id, None)
-        delay_s = float(refresh_minutes * 60)
-        errors.pop(account_id, None)
-        last_sync[account_id] = now_dt
-    else:
-        delay_s = compute_poll_delay_seconds(
-            err_cat=err_cat,
-            consecutive_errors=consecutive_errors,
-            account_id=account_id,
-            refresh_minutes=refresh_minutes,
-            transient_categories=transient_categories,
-        )
-        errors[account_id] = (err_msg, err_cat)
-    next_poll[account_id] = now_mono + delay_s
-
-    if balance is not None:
-        balances[account_id] = balance
-    if bills is not None:
-        bills_map[account_id] = merge_bills_fn(
-            bills_map.get(account_id, ()),
-            bills,
-            start_d,
-            billing_today,
-            cutoff_d,
-        )
-        bills_truncated[account_id] = truncated
-        prior_bucket_cache.pop(account_id, None)
-    saved_bills = (
-        bills_map.get(account_id, [])
-        if (balance is not None or bills is not None)
-        else None
-    )
-    return saved_bills, balances.get(account_id)
 
 
 def mark_changed_accounts_pending(

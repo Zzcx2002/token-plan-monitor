@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 APP_NAME = "TokenPlanMonitor"
 # A package-external launcher: PyInstaller otherwise runs __main__.py as a
 # top-level script and its relative imports fail with no known parent package.
-ENTRY = ROOT / "scripts" / "windows_launcher.py"
+ENTRY = ROOT / "scripts" / "app_launcher.py"
 # Replaces PyInstaller's default manifest, so it must carry the common-controls
 # dependency and the PerMonitorV2 DPI declaration itself.
 MANIFEST = ROOT / "assets" / "TokenPlanMonitor.manifest"

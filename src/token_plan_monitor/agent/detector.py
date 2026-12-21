@@ -269,7 +269,6 @@ _IDE_EXCLUDED_TYPES = (
     "--type=ppapi",
     "--type=broker",
 )
-_CURSOR_EXCLUDED_TYPES = _IDE_EXCLUDED_TYPES
 _IDE_WORKER_MARKERS = (
     "--type=extensionhost",
     "--type=extension-host",
@@ -279,7 +278,6 @@ _IDE_WORKER_MARKERS = (
     "cursor-agent",
     "node.mojom.nodeservice",
 )
-_CURSOR_WORKER_MARKERS = _IDE_WORKER_MARKERS
 
 _IDE_WORKER_SPECS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "cursor": (("cursor",), ("cursor",)),
@@ -356,11 +354,6 @@ def _is_ide_worker(agent_id: str, exe: str, args_lower: str) -> bool:
             and any(marker in args_lower for marker in _IDE_WORKER_MARKERS)
         )
     return False
-
-
-def _is_cursor_worker(exe: str, args_lower: str) -> bool:
-    """Match Cursor extension-host / AI worker child processes, excluding GPU/renderer/crashpad."""
-    return _is_ide_worker("cursor", exe, args_lower)
 
 
 def _is_explicit_subagent_cli(agent_id: str, args_lower: str) -> bool:

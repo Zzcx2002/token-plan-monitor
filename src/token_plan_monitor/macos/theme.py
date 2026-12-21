@@ -278,11 +278,6 @@ DEPLETED_TRACK = dynamic(
     A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.76, 0.16, 0.12, 0.12),
     A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.98, 0.45, 0.45, 0.19),
 )
-DEPLETED_TRACK_BORDER = dynamic(
-    "depleted-track-border",
-    A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.76, 0.16, 0.12, 0.36),
-    A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.98, 0.45, 0.45, 0.48),
-)
 CARD_BORDER = dynamic(
     "card-border",
     A.NSColor.colorWithSRGBRed_green_blue_alpha_(0.0, 0.0, 0.0, 0.08),
