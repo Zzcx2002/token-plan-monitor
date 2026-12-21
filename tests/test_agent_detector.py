@@ -497,3 +497,14 @@ def test_new_agent_catalog_defaults_and_cli_vs_ide_matching():
     ):
         m = match_process(sample, AGENT_CATALOG, ())
         assert m == ("qwen_code", "Qwen Code", 3.5, False), f"Failed for {sample}: {m}"
+
+
+def test_win_ide_host_exes_and_normalized_cmdline_markers():
+    from token_plan_monitor.agent.detector import _CANDIDATE_CMDLINE_MARKERS
+    from token_plan_monitor.core.process_utils import _WIN_IDE_HOST_EXES
+
+    expected_hosts = {"trae", "trae cn", "qoder", "qoder cn", "windsurf", "kiro"}
+    assert expected_hosts.issubset(_WIN_IDE_HOST_EXES)
+
+    assert {"/hermes.exe", "/openclaw.ps1", "/qwen.exe"}.issubset(_CANDIDATE_CMDLINE_MARKERS)
+    assert all("\\" not in marker for marker in _CANDIDATE_CMDLINE_MARKERS)

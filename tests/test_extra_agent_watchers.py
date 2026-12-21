@@ -224,6 +224,63 @@ def test_hermes_watcher_handles_missing_optional_tables(tmp_path: Path) -> None:
     assert sessions[0].detail == "思考中"
 
 
+def test_hermes_watcher_turn_started_at_and_tool_vs_assistant_detail(tmp_path: Path) -> None:
+    now = datetime(2026, 12, 21, 10, 0, 0, tzinfo=UTC)
+    now_ts = now.timestamp()
+    db_path = tmp_path / "hermes_turn.db"
+    conn = _create_hermes_db(db_path)
+    try:
+        # 1. Multi-hour session whose latest message is a returned tool result
+        conn.execute(
+            "INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            ("sess-long-tool", "feishu", None, now_ts - 7200, None, None, str(tmp_path), now_ts - 3, ""),
+        )
+        conn.execute(
+            "INSERT INTO messages (session_id, role, content, tool_name, finish_reason, timestamp) VALUES (?, ?, ?, ?, ?, ?)",
+            ("sess-long-tool", "tool", "ok", "terminal", None, now_ts - 4),
+        )
+        # 2. Multi-hour session whose latest message is an assistant tool call
+        conn.execute(
+            "INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            ("sess-long-asst", "acp", None, now_ts - 3600, None, None, str(tmp_path), now_ts - 2, ""),
+        )
+        conn.execute(
+            "INSERT INTO messages (session_id, role, content, tool_name, finish_reason, timestamp) VALUES (?, ?, ?, ?, ?, ?)",
+            ("sess-long-asst", "assistant", "", "web_search", "tool_calls", now_ts - 5),
+        )
+        # 3. Fresh session started within lookback window keeps row.started_at
+        conn.execute(
+            "INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            ("sess-fresh", "cli", None, now_ts - 30, None, None, str(tmp_path), now_ts - 2, ""),
+        )
+        conn.execute(
+            "INSERT INTO messages (session_id, role, content, tool_name, finish_reason, timestamp) VALUES (?, ?, ?, ?, ?, ?)",
+            ("sess-fresh", "assistant", "", None, "tool_calls", now_ts - 3),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    watcher = ExtraAgentWatchers(hermes_db_paths=(db_path,))
+    sessions = watcher.poll(AgentPreferences(enabled_agents=("hermes",)), now)
+    by_key = {s.session_key: s for s in sessions}
+
+    long_tool = by_key["log:hermes:sess-long-tool"]
+    assert long_tool.phase == "running"
+    assert long_tool.detail == "思考中"
+    assert long_tool.started_at == datetime.fromtimestamp(now_ts - 4, tz=UTC)
+
+    long_asst = by_key["log:hermes:sess-long-asst"]
+    assert long_asst.phase == "running"
+    assert long_asst.detail == "执行 web_search"
+    assert long_asst.started_at == datetime.fromtimestamp(now_ts - 5, tz=UTC)
+
+    fresh = by_key["log:hermes:sess-fresh"]
+    assert fresh.phase == "running"
+    assert fresh.detail == "执行工具"
+    assert fresh.started_at == datetime.fromtimestamp(now_ts - 30, tz=UTC)
+
+
 def test_orca_discovery_discovers_hermes_home_and_enriches_session(tmp_path: Path) -> None:
     now = datetime(2026, 12, 21, 10, 0, 0, tzinfo=UTC)
     now_ts = now.timestamp()

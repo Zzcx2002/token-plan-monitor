@@ -254,6 +254,8 @@ AGENT_CATALOG_BY_ID: dict[str, AgentCatalogEntry] = {
 DEFAULT_ENABLED_AGENTS: tuple[str, ...] = tuple(
     entry.agent_id for entry in AGENT_CATALOG if entry.default_enabled
 )
+AGENT_CATALOG_VERSION = 2
+V2_AUTO_ENABLED_AGENTS: tuple[str, ...] = ("hermes", "trae", "qoder", "openclaw")
 
 
 def sanitize_detail(text: Any, *, max_length: int = 60) -> str:
@@ -412,6 +414,7 @@ class AgentPreferences:
     monitor_orca_sessions: bool = True
     enabled_agents: tuple[str, ...] = DEFAULT_ENABLED_AGENTS
     custom_agents: tuple[CustomAgentSpec, ...] = ()
+    catalog_version: int = AGENT_CATALOG_VERSION
 
     def __post_init__(self) -> None:
         for flag_name in (
@@ -437,6 +440,12 @@ class AgentPreferences:
         if cooldown < 0:
             raise ValueError("notify_cooldown_seconds must be an integer")
         object.__setattr__(self, "notify_cooldown_seconds", cooldown)
+        if (
+            not isinstance(self.catalog_version, int)
+            or isinstance(self.catalog_version, bool)
+            or self.catalog_version < 1
+        ):
+            raise ValueError("catalog_version must be a positive integer")
         valid_ids = tuple(
             dict.fromkeys(
                 agent_id for agent_id in self.enabled_agents if agent_id in AGENT_CATALOG_BY_ID
@@ -463,6 +472,7 @@ class AgentPreferences:
             "monitor_orca_sessions": self.monitor_orca_sessions,
             "enabled_agents": list(self.enabled_agents),
             "custom_agents": [spec.to_dict() for spec in self.custom_agents],
+            "catalog_version": self.catalog_version,
         }
 
     @classmethod
@@ -474,6 +484,13 @@ class AgentPreferences:
         def flag(key: str, default: bool) -> bool:
             raw = value.get(key, default)
             return raw if type(raw) is bool else default
+
+        raw_ver = value.get("catalog_version")
+        stored_ver = (
+            raw_ver
+            if (isinstance(raw_ver, int) and not isinstance(raw_ver, bool) and raw_ver >= 1)
+            else 1
+        )
 
         raw_agents = value.get("enabled_agents")
         if isinstance(raw_agents, list):
@@ -487,6 +504,13 @@ class AgentPreferences:
                 and "mimo_code" not in enabled_list
             ):
                 enabled_list.append("mimo_code")
+            if (
+                stored_ver < 2
+                and {"claude_code", "codex", "antigravity"}.issubset(enabled_list)
+            ):
+                for agent_id in V2_AUTO_ENABLED_AGENTS:
+                    if agent_id not in enabled_list:
+                        enabled_list.append(agent_id)
             enabled_agents = tuple(dict.fromkeys(enabled_list))
         else:
             enabled_agents = DEFAULT_ENABLED_AGENTS
@@ -523,6 +547,7 @@ class AgentPreferences:
             monitor_orca_sessions=flag("monitor_orca_sessions", True),
             enabled_agents=enabled_agents,
             custom_agents=tuple(custom_specs),
+            catalog_version=max(stored_ver, AGENT_CATALOG_VERSION),
         )
 
 

@@ -51,7 +51,7 @@ _CANDIDATE_WIN_EXES: frozenset[str] = frozenset(
     | set(_INTERPRETER_NAMES)
 )
 _CANDIDATE_CMDLINE_MARKERS: frozenset[str] = frozenset(
-    token.lower()
+    token.lower().replace("\\", "/")
     for entry in AGENT_CATALOG_BY_ID.values()
     for token in (*entry.process_names, *entry.arg_markers)
     if token

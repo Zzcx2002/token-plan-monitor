@@ -652,9 +652,11 @@ class ExtraAgentWatchers:
                 updated_at = row.last_activity_at or row.msg_ts or row.ended_at or row.started_at or now_utc
                 if has_active_lease or (row.ended_at is None and is_recent_activity and msg_indicates_running):
                     phase = "running"
-                    if row.msg_tool_name:
+                    if row.msg_role == "tool":
+                        detail = "思考中"
+                    elif row.msg_role == "assistant" and row.msg_tool_name:
                         detail = f"执行 {row.msg_tool_name}"
-                    elif row.msg_finish_reason == "tool_calls":
+                    elif row.msg_role == "assistant" and row.msg_finish_reason == "tool_calls":
                         detail = "执行工具"
                     else:
                         detail = "思考中"
@@ -669,6 +671,15 @@ class ExtraAgentWatchers:
                     updated_at = comp_dt
                 else:
                     continue
+
+                turn_started_at: datetime | None
+                if (
+                    row.started_at is not None
+                    and 0 <= (updated_at - row.started_at).total_seconds() <= _LOOKBACK_SECONDS
+                ):
+                    turn_started_at = row.started_at
+                else:
+                    turn_started_at = row.msg_ts or row.last_activity_at or row.started_at
 
                 clean_sid = sanitize_id(row.session_id, max_length=64) or row.session_id
                 clean_parent = sanitize_id(row.parent_session_id, max_length=64) if row.parent_session_id else ""
@@ -690,7 +701,7 @@ class ExtraAgentWatchers:
                         source="session_log",
                         session_key=session_key,
                         detail=detail,
-                        started_at=row.started_at,
+                        started_at=turn_started_at,
                         updated_at=updated_at,
                         pid=None,
                         is_subagent=is_sub,
