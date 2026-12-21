@@ -166,9 +166,39 @@ def test_core_to_metered_dependency_contract() -> None:
     )
 
 
+def test_core_never_imports_agent() -> None:
+    """core is the lower layer: core/**/*.py must have ZERO imports to agent/agent.*."""
+    edges: set[tuple[str, str]] = set()
+    for path in _all_source_files():
+        mod = _module_name(path)
+        if _subpackage(mod) != "core":
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            targets: list[str] = []
+            if isinstance(node, ast.ImportFrom):
+                resolved = _resolve_import_from(mod, path, node)
+                if resolved:
+                    targets.append(resolved)
+                    for alias in node.names:
+                        if alias.name != "*":
+                            targets.append(f"{resolved}.{alias.name}")
+            elif isinstance(node, ast.Import):
+                targets.extend(alias.name for alias in node.names)
+            for target in targets:
+                if (
+                    target == "token_plan_monitor.agent"
+                    or target.startswith("token_plan_monitor.agent.")
+                    or target == "agent"
+                    or target.startswith("agent.")
+                ):
+                    edges.add((mod, target))
+    assert edges == set(), f"Forbidden core -> agent imports: {sorted(edges)}"
+
+
 def test_stdlib_only_low_level_core_modules() -> None:
     stdlib = sys.stdlib_module_names
-    for rel in ("core/process_utils.py", "core/agent_log_common.py"):
+    for rel in ("core/process_utils.py", "core/agent_log_common.py", "core/agent_prefs.py"):
         path = SRC_ROOT / rel
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         bad: list[str] = []

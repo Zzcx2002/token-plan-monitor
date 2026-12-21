@@ -7,7 +7,7 @@ import AppKit as A
 import Foundation as F
 from objc import python_method, super
 
-from ..agent.presentation import visible_hud_sessions
+from ..agent.presentation import agent_hover_line, visible_hud_sessions
 from ..core.appearance import CARD_PLAN_MODES
 from ..core.appearance import stacked_card_min_height as _core_stacked_card_min_height
 from ..core.brand_icons import provider_brand_icon
@@ -66,13 +66,14 @@ def card_tooltip_text(shell, display) -> str:
         if (agent_prefs is not None and getattr(agent_prefs, "enabled", False))
         else None
     )
+    agent_line = agent_hover_line(agent_snap)
     if multi is not None and multi.has_multiple:
         return (
-            multi_plan_hover_summary(multi, agent_snapshot=agent_snap)
+            multi_plan_hover_summary(multi, agent_line=agent_line)
             + "\n拖动移动，滚轮切换套餐，边缘或角落调整大小"
         )
     return (
-        hover_summary(shell.state, display, agent_snapshot=agent_snap)
+        hover_summary(shell.state, display, agent_line=agent_line)
         + "\n拖动移动，边缘或角落调整大小"
     )
 

@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from ..providers import create_client
+from .agent_log_common import MtimeDirCache
 from .alerts import AlertEvent
 from .history import QuotaSource
 from .models import (
@@ -20,6 +21,7 @@ from .models import (
     Settings,
     UsageSnapshot,
 )
+from .orca_discovery import OrcaDiscoveryCache
 from .plan_account_sync import (
     DebouncedSettingsSaver,
     apply_slot_outcomes,
@@ -46,6 +48,7 @@ from .plan_monitor_helper import (
     retire_clients,
 )
 from .plan_poll_runner import (
+    bind_client_factory,
     cleanup_monitor_run,
     commit_monitor_snapshot,
     deliver_poll_outcomes,
@@ -80,9 +83,17 @@ class UsageMonitor:
         notifier: Callable[[AlertEvent], None] | None = None,
         *,
         on_multi_state: Callable[[MultiPlanViewState], None] | None = None,
+        orca_discovery: OrcaDiscoveryCache | None = None,
+        dir_cache: MtimeDirCache | None = None,
     ):
         self.storage = storage
-        self.client_factory = client_factory
+        self._orca_discovery = orca_discovery
+        self._dir_cache = dir_cache
+        self.client_factory = bind_client_factory(
+            client_factory,
+            orca_discovery=orca_discovery,
+            dir_cache=dir_cache,
+        )
         self.on_state = on_state
         self.on_multi_state = on_multi_state
         self.clock = clock or (lambda: datetime.now(UTC))

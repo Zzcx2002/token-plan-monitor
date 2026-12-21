@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 import AppKit as A
 import Foundation as F
 
+from ..agent.presentation import agent_hover_line
 from ..core.assets import make_tray_icon
 from ..core.models import MonitorViewState, QueryError
 from ..core.plan_presentation import aggregate_tray_tone, multi_plan_hover_summary
@@ -326,10 +327,11 @@ def update_status_item(ui) -> None:
         ui.status_image = image
         ui.status_item.button().setImage_(image)
     active_agent_snap = ui.agent_snapshot if getattr(ui.agent_preferences, "enabled", True) else None
+    agent_line = agent_hover_line(active_agent_snap)
     tip = (
-        multi_plan_hover_summary(ui.multi_state, agent_snapshot=active_agent_snap)
+        multi_plan_hover_summary(ui.multi_state, agent_line=agent_line)
         if ui.multi_state.has_multiple
-        else hover_summary(ui.state, ui.display, agent_snapshot=active_agent_snap)
+        else hover_summary(ui.state, ui.display, agent_line=agent_line)
     )
     m_line = metered_hover_line(ui.metered_state)
     ui.status_item.button().setToolTip_(f"{tip}\n{m_line}" if m_line else tip)

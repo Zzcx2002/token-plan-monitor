@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from ..core.agent_log_common import MtimeDirCache
 from ..core.claude_code import ARK_PLAN_URLS
 from ..core.codex_cli import ARK_CODEX_PLAN_URLS, BAILIAN_CODEX_PLAN_URLS, BAILIAN_CODEX_WIRE_APIS
 from ..core.models import (
@@ -25,6 +26,7 @@ from ..core.models import (
     UsageSnapshot,
     validate_region,
 )
+from ..core.orca_discovery import OrcaDiscoveryCache
 from .antigravity import AntigravityClient
 from .bailian import BailianClient
 from .codex import CodexClient
@@ -337,13 +339,27 @@ def get_provider(provider: str) -> ProviderSpec:
     return spec
 
 
-def create_client(settings: Settings, credentials: Credentials | None) -> Any:
+def create_client(
+    settings: Settings,
+    credentials: Credentials | None,
+    *,
+    orca_discovery: OrcaDiscoveryCache | None = None,
+    dir_cache: MtimeDirCache | None = None,
+) -> Any:
     """Build the quota client for `settings.provider`.
 
     Keeps the historical `(settings, credentials)` call signature so the monitor
     and its tests can inject a stub without knowing about providers.
     """
-    return get_provider(settings.provider).client(settings, credentials)
+    client_cls = get_provider(settings.provider).client
+    if client_cls is CodexClient:
+        return client_cls(
+            settings,
+            credentials,
+            orca_discovery=orca_discovery,
+            dir_cache=dir_cache,
+        )
+    return client_cls(settings, credentials)
 
 
 def query_client_plans(

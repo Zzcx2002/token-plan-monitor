@@ -47,11 +47,6 @@ from .token_stats import build_token_island_summary
 
 logger = logging.getLogger(__name__)
 
-# Production rebuilds arrive through monitor.py, which holds no cache handle.
-# One process-wide bounded cache (one slot per account id) keeps repeated
-# rebuilds cheap; tests and callers may inject their own instance instead.
-_DEFAULT_RECONCILE_CACHE = ReconcileCache()
-
 
 def merge_incremental_events(
     base: tuple[MeteredLedgerEvent, ...],
@@ -366,7 +361,7 @@ def compute_rebuilt_state(
         retention_cutoff = now_dt - timedelta(days=METERED_RETENTION_DAYS)
         pruned_events = [e for e in events if e.timestamp >= retention_cutoff]
         deduped = deduplicate_events(pruned_events)
-    cache = _DEFAULT_RECONCILE_CACHE if reconcile_cache is None else reconcile_cache
+    cache = reconcile_cache if reconcile_cache is not None else ReconcileCache()
     by_account: Mapping[str, Sequence[MeteredLedgerEvent]] = (
         events_by_account if events_by_account is not None else _group_events_by_account(deduped)
     )

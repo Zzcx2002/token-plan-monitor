@@ -262,8 +262,10 @@ def test_metered_account_brand_icon_and_menu_entries() -> None:
     st1 = MonitorViewState(target_id="p1", account_id="a1", account_label="百炼", provider="bailian", status="ok", snapshot=snap1)
     st2 = MonitorViewState(target_id="p2", account_id="a2", account_label="Codex", provider="codex", status="ok", snapshot=snap2)
     multi = MultiPlanViewState(items=(st1, st2), active_target_id="p1")
-    p_entries = multi_plan_menu_entries(multi, now=now, agent_snapshot=agent_snap)
-    assert [text for text, _ in p_entries] == multi_plan_menu_lines(multi, now=now, agent_snapshot=agent_snap)
+    p_entries = multi_plan_menu_entries(multi, now=now, extra_entries=agent_menu_entries(agent_snap))
+    assert [text for text, _ in p_entries] == multi_plan_menu_lines(
+        multi, now=now, extra_lines=agent_menu_lines(agent_snap)
+    )
     assert p_entries[0][1] == "bailian"
     assert p_entries[1][1] == "codex"
     assert p_entries[-1][1] == "codex"

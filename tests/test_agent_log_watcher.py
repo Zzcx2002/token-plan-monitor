@@ -1048,26 +1048,37 @@ def test_log_scanner_codex_plus_1d_retains_multiday_and_agy_ttl(tmp_path):
     assert "2026/12/09" in prefixes
 
     # Previously discovered Codex path remains visible across day rollover
-    log_scanner._KNOWN_RECENT_PATHS.clear()
-    log_scanner._LAST_FULL_SCAN_TS.clear()
+    scanner_state = log_scanner.LogScannerState()
     codex_root = tmp_path / "codex_rollover"
     day1_file = codex_root / "2026" / "12" / "08" / "rollout-1.jsonl"
     _write_jsonl(day1_file, [{"type": "session_meta", "payload": {"id": "multi-1"}}], mtime=datetime(2026, 12, 8, 12, 0, tzinfo=UTC))
     p1 = log_scanner.codex_date_prefixes(datetime(2026, 12, 8, 12, 0, tzinfo=UTC))
-    found1 = log_scanner.iter_recent_jsonl(codex_root, datetime(2026, 12, 8, 12, 0, tzinfo=UTC), 3600.0, allowed_date_prefixes=p1)
+    found1 = log_scanner.iter_recent_jsonl(
+        codex_root,
+        datetime(2026, 12, 8, 12, 0, tzinfo=UTC),
+        3600.0,
+        allowed_date_prefixes=p1,
+        state=scanner_state,
+    )
     assert any(p == day1_file for p, _, _ in found1)
 
-    # 3 days later, file is touched again; retained in _KNOWN_RECENT_PATHS even though 2026/12/08 is outside prefixes
+    # 3 days later, file is touched again; retained in scanner_state.known_recent_paths even though 2026/12/08 is outside prefixes
     t_resumed = datetime(2026, 12, 11, 12, 0, tzinfo=UTC)
     os.utime(day1_file, (t_resumed.timestamp(), t_resumed.timestamp()))
     p2 = log_scanner.codex_date_prefixes(t_resumed)
-    found2 = log_scanner.iter_recent_jsonl(codex_root, t_resumed, 3600.0, allowed_date_prefixes=p2)
+    found2 = log_scanner.iter_recent_jsonl(
+        codex_root,
+        t_resumed,
+        3600.0,
+        allowed_date_prefixes=p2,
+        state=scanner_state,
+    )
     assert any(p == day1_file for p, _, _ in found2)
 
     # AntigravityDirCache rescans after TTL even if root mtime_ns is unchanged
     agy_root = tmp_path / "agy_ttl"
     agy_root.mkdir()
-    cache = log_scanner.AntigravityDirCache(rescan_ttl=5.0)
+    cache = log_scanner.AntigravityDirCache(rescan_ttl=5.0, state=scanner_state)
     t0 = datetime(2026, 12, 10, 12, 0, 0, tzinfo=UTC)
     assert cache.iter_recent(agy_root, t0, 300.0) == []
     root_st = agy_root.stat()

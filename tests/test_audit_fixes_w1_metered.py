@@ -67,7 +67,6 @@ from token_plan_monitor.metered.settings_rules import (
     validate_metered_account_form,
 )
 from token_plan_monitor.metered.state_builder import (
-    _DEFAULT_RECONCILE_CACHE,
     merge_incremental_events,
     run_incremental_rebuild,
 )
@@ -151,7 +150,6 @@ def test_p0_1_reconcile_cache_isolation_and_snapshot_prior_buckets(tmp_path: Pat
     m1 = MeteredMonitor(Storage(data_dir=tmp_path / "m1"))
     m2 = MeteredMonitor(Storage(data_dir=tmp_path / "m2"))
     assert m1._reconcile_cache is not m2._reconcile_cache
-    assert m1._reconcile_cache is not _DEFAULT_RECONCILE_CACHE
 
 
 def test_p0_1_incremental_rebuild_invalidates_prior_cache_on_cross_account_dedup() -> None:

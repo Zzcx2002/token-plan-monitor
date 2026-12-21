@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import logging
 import threading
 import time
@@ -11,6 +12,7 @@ from functools import partial
 from typing import Any
 
 from ..providers.registry import get_provider, query_client_plans
+from .agent_log_common import MtimeDirCache
 from .atomic_io import atomic_replace
 from .models import (
     ConfigurationError,
@@ -20,6 +22,7 @@ from .models import (
     UsageSnapshot,
     is_keyless_auth_mode,
 )
+from .orca_discovery import OrcaDiscoveryCache
 from .plan_monitor_helper import (
     PollJob,
     account_client_key,
@@ -34,6 +37,28 @@ from .plan_profiles import PlanAccountConfig
 from .storage import Storage
 
 logger = logging.getLogger(__name__)
+
+
+def bind_client_factory(
+    client_factory: Callable[..., Any],
+    *,
+    orca_discovery: OrcaDiscoveryCache | None = None,
+    dir_cache: MtimeDirCache | None = None,
+) -> Callable[..., Any]:
+    """Bind optional shared caches onto ``client_factory`` when its signature accepts them."""
+    if orca_discovery is None and dir_cache is None:
+        return client_factory
+    try:
+        params = inspect.signature(client_factory).parameters
+    except (TypeError, ValueError):
+        return client_factory
+    has_varkw = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+    extra: dict[str, Any] = {}
+    if orca_discovery is not None and (has_varkw or "orca_discovery" in params):
+        extra["orca_discovery"] = orca_discovery
+    if dir_cache is not None and (has_varkw or "dir_cache" in params):
+        extra["dir_cache"] = dir_cache
+    return partial(client_factory, **extra) if extra else client_factory
 
 
 def run_test_plan_account(

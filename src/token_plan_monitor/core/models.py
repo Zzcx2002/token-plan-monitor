@@ -8,21 +8,24 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, cast
 
-from .plan_profiles import (
-    OVERVIEW_MODES as OVERVIEW_MODES,
-)
-from .plan_profiles import (
-    PlanAccountConfig as PlanAccountConfig,
-)
-from .plan_profiles import (
-    default_account_for as default_account_for,
-)
-from .plan_profiles import (
-    normalize_accounts_tuple as normalize_accounts_tuple,
-)
-from .plan_profiles import (
-    parse_accounts_list as parse_accounts_list,
-)
+from .errors import AuthenticationError as AuthenticationError
+from .errors import CacheError as CacheError
+from .errors import ConfigurationError as ConfigurationError
+from .errors import NetworkError as NetworkError
+from .errors import NoActivePlanError as NoActivePlanError
+from .errors import ParseError as ParseError
+from .errors import ProviderError as ProviderError
+from .errors import QueryError as QueryError
+from .errors import TransientProviderError as TransientProviderError
+from .errors import classify_http_error as classify_http_error
+from .errors import decode_json as decode_json
+from .errors import is_auth_error as is_auth_error
+from .errors import safe_error as safe_error
+from .plan_profiles import OVERVIEW_MODES as OVERVIEW_MODES
+from .plan_profiles import PlanAccountConfig as PlanAccountConfig
+from .plan_profiles import default_account_for as default_account_for
+from .plan_profiles import normalize_accounts_tuple as normalize_accounts_tuple
+from .plan_profiles import parse_accounts_list as parse_accounts_list
 from .provider_constants import CONTROL_CHARS as _CONTROL_CHARS
 from .provider_constants import DEFAULT_PROVIDER as DEFAULT_PROVIDER
 from .provider_constants import DEFAULT_REGION as DEFAULT_REGION
@@ -58,111 +61,6 @@ MODEL_ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/+\-]{0,199}")
 #: warning copy, it never blocks a write. Shared by the form validator and the
 #: online catalogue so a newly fetched model is judged by the same rule.
 HEAVY_ID_MARKS = ("-max", "-pro", "preview")
-
-
-class QueryError(Exception):
-    """An expected failure with a message safe to show in the UI."""
-
-    category = "query"
-
-    def __init__(self, message: str, *, retry_after: float | None = None):
-        super().__init__(message)
-        self.message = message
-        self.retry_after = retry_after
-
-
-class ConfigurationError(QueryError):
-    category = "configuration"
-
-
-class AuthenticationError(QueryError):
-    category = "authentication"
-
-
-class NetworkError(QueryError):
-    category = "network"
-
-
-class TransientProviderError(QueryError):
-    category = "transient_provider"
-
-
-class ProviderError(QueryError):
-    category = "provider"
-
-
-class ParseError(QueryError):
-    category = "parse"
-
-
-class NoActivePlanError(QueryError):
-    category = "no_active_plan"
-
-
-class CacheError(QueryError):
-    category = "cache"
-
-
-# ----------------------------------------------------------------------
-# Shared provider error helpers. The sanitization and status-mapping RULES
-# live here once; the user-facing copy stays with each provider, whose
-# wording differs deliberately.
-# ----------------------------------------------------------------------
-
-
-def safe_error(code: str, message: str) -> str:
-    """The last sanitization gate before provider error text reaches the UI.
-
-    Control characters are stripped from the code and spaced out of the
-    message; both are length-bounded so a hostile server response cannot
-    smuggle terminal escapes or unbounded text into dialogs and logs.
-    """
-    code = _CONTROL_CHARS.sub("", code)[:80]
-    message = _CONTROL_CHARS.sub(" ", message)[:240]
-    return f"{code}: {message}" if code else message or "未知错误"
-
-
-def is_auth_error(code: str, auth_parts: tuple[str, ...]) -> bool:
-    """True when a provider error code marks an authentication failure.
-
-    Each provider keeps its own marker list (they genuinely differ); the
-    substring rule itself is shared.
-    """
-    lowered = code.lower()
-    return any(part in lowered for part in auth_parts)
-
-
-def classify_http_error(
-    status: int, code: str = "", *, auth_parts: tuple[str, ...] = ()
-) -> type[QueryError]:
-    """The one HTTP-status -> error-category rule every provider ladder uses.
-
-    401/403 or an auth-marked code -> AuthenticationError; 429/5xx ->
-    TransientProviderError; anything else -> ProviderError. Callers raise the
-    returned class with their own copy. One rule in one place is what keeps a
-    missed ladder edit from misclassifying 401 as a generic interface error.
-    """
-    if status in (401, 403) or (code and is_auth_error(code, auth_parts)):
-        return AuthenticationError
-    if status == 429 or status >= 500:
-        return TransientProviderError
-    return ProviderError
-
-
-def decode_json(response: Any, *, service: str, what: str, auth_hint: str, retry_after: float | None = None) -> Any:
-    """response.json() with the shared status ladder on decode failure."""
-    try:
-        return response.json()
-    except ValueError as exc:
-        status = response.status_code
-        category = classify_http_error(status)
-        if category is AuthenticationError:
-            raise AuthenticationError(auth_hint) from exc
-        if category is TransientProviderError:
-            raise TransientProviderError(f"{service}暂时不可用（HTTP {status}）", retry_after=retry_after) from exc
-        if not 200 <= status < 300:
-            raise ProviderError(f"{what}返回非 JSON 响应（HTTP {status}）") from exc
-        raise ParseError(f"{what}成功响应不是有效 JSON") from exc
 
 
 @dataclass(frozen=True)
@@ -387,6 +285,57 @@ class ClaudeProviderPrefs:
             if not isinstance(item, str) or len(item) > 500:
                 raise ValueError(f"Claude preference {key} must be a short string")
             strings[key] = item
+        return cls(**strings)
+
+
+@dataclass(frozen=True)
+class CodexProviderPrefs:
+    """Per-provider Codex CLI hookup choices (non-secret; keys live in OS vault)."""
+
+    model: str = ""
+    custom_model: str = ""
+    base_url: str = ""
+    wire_api: str = ""
+    auth_style: str = "bearer"
+    env_key: str = ""
+    reasoning_effort: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "model": self.model,
+            "custom_model": self.custom_model,
+            "base_url": self.base_url,
+            "wire_api": self.wire_api,
+            "auth_style": self.auth_style,
+            "env_key": self.env_key,
+            "reasoning_effort": self.reasoning_effort,
+        }
+
+    @classmethod
+    def from_dict(cls, value: Any) -> CodexProviderPrefs:
+        if not isinstance(value, dict):
+            raise ValueError("Codex preferences must be an object")
+        strings: dict[str, str] = {}
+        for key in (
+            "model",
+            "custom_model",
+            "base_url",
+            "wire_api",
+            "auth_style",
+            "env_key",
+            "reasoning_effort",
+        ):
+            default = "bearer" if key == "auth_style" else ""
+            item = value.get(key, default)
+            if not isinstance(item, str) or len(item) > 500:
+                raise ValueError(f"Codex preference {key} must be a short string")
+            strings[key] = item
+        if strings["wire_api"] not in ("", "responses", "chat"):
+            strings["wire_api"] = ""
+        if strings["auth_style"] not in ("bearer", "env_key"):
+            strings["auth_style"] = "bearer"
+        if strings["reasoning_effort"] not in ("", "low", "medium", "high"):
+            strings["reasoning_effort"] = ""
         return cls(**strings)
 
 

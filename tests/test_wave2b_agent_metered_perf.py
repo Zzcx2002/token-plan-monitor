@@ -138,10 +138,12 @@ def test_log_watcher_incremental_tail_and_clear_on_disable(tmp_path, monkeypatch
     )
     os.utime(jsonl, (now.timestamp(), now.timestamp()))
 
+    scanner_state = log_scanner.LogScannerState()
     watcher = AgentLogWatcher(
         claude_root=tmp_path / "claude",
         codex_root=tmp_path / "codex",
         antigravity_root=tmp_path / "agy",
+        scanner_state=scanner_state,
     )
     s1 = watcher.poll(AgentPreferences(), now)
     assert len(s1) == 1
@@ -177,7 +179,8 @@ def test_log_watcher_incremental_tail_and_clear_on_disable(tmp_path, monkeypatch
     assert full_tail_calls == 0
 
     watcher.poll(AgentPreferences(enabled=False), now + timedelta(seconds=2))
-    assert len(log_scanner._CLAUDE_PROJ_DIR_CACHE) == 0
+    assert len(scanner_state.claude_proj_dir_cache) == 0
+    assert len(scanner_state.known_recent_paths) == 0
 
 
 def test_metered_log_reader_lru_cursors_and_unsafe_agy_skip(tmp_path, monkeypatch):

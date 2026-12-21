@@ -68,8 +68,8 @@ def test_summary_pill_hover_menu_and_notifications():
     assert len(lines) == 3
 
     state = MonitorViewState(status="empty")
-    assert "Agent：" in hover_summary(state, agent_snapshot=snap)
-    assert any(line.startswith("Agent：") for line in menu_lines(state, agent_snapshot=snap))
+    assert "Agent：" in hover_summary(state, agent_line=agent_hover_line(snap))
+    assert any(line.startswith("Agent：") for line in menu_lines(state, extra_lines=agent_menu_lines(snap)))
 
     title, body = agent_notification_copy(
         AgentNotificationEvent("agent_completed", "claude_code", "Claude Code", "k2", "任务已完成")

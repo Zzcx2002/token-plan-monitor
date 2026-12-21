@@ -1,17 +1,13 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
 
-from ..agent.presentation import agent_hover_line, agent_menu_lines
 from .alerts import AlertEvent
 from .history_chart import ChartGeometry, ChartSample
 from .models import WINDOW_ORDER, MonitorViewState, QuotaWindow, WindowTrend
 from .trends import MIN_RATE_PERCENT_PER_HOUR
-
-if TYPE_CHECKING:
-    from ..agent.activity import AgentActivitySnapshot
 
 WINDOW_LABELS = {"five_hour": "5 小时", "weekly": "每周", "monthly": "每月"}
 STATUS_LABELS = {
@@ -247,7 +243,7 @@ def hover_summary(
     state: MonitorViewState,
     display: QuotaDisplay | None = None,
     *,
-    agent_snapshot: AgentActivitySnapshot | None = None,
+    agent_line: str = "",
 ) -> str:
     display = display or quota_display(state)
     heading = f"{card_title(state)} · {display.status}"
@@ -265,7 +261,6 @@ def hover_summary(
         text = f"{heading}\n可右键重试或打开详情"
     else:
         text = f"{heading}\n尚未获取容量数据"
-    agent_line = agent_hover_line(agent_snapshot)
     return f"{text}\n{agent_line}" if agent_line else text
 
 
@@ -280,9 +275,9 @@ def tray_tooltip(
     state: MonitorViewState,
     display: QuotaDisplay | None = None,
     *,
-    agent_snapshot: AgentActivitySnapshot | None = None,
+    agent_line: str = "",
 ) -> str:
-    return truncate_utf16(hover_summary(state, display, agent_snapshot=agent_snapshot))
+    return truncate_utf16(hover_summary(state, display, agent_line=agent_line))
 
 
 def menu_context_line(state: MonitorViewState, display: QuotaDisplay | None = None) -> str:
@@ -303,11 +298,11 @@ def menu_window_line(row: QuotaReading) -> str:
 def menu_lines(
     state: MonitorViewState,
     *,
-    agent_snapshot: AgentActivitySnapshot | None = None,
+    extra_lines: Sequence[str] = (),
 ) -> tuple[str, ...]:
     display = quota_display(state)
     lines = [menu_context_line(state, display), *(menu_window_line(row) for row in display.readings)]
-    lines.extend(agent_menu_lines(agent_snapshot))
+    lines.extend(extra_lines)
     return tuple(lines)
 
 

@@ -4,7 +4,6 @@ from __future__ import annotations
 import logging
 import os
 from collections.abc import Callable
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -13,61 +12,11 @@ from . import codex_cli
 from .codex_cli import CodexConfigError
 from .controller_base import HookupCatalogMixin, call_scoped_catalog
 from .model_catalog import merge_model_options, resolve_catalog_endpoint
+from .models import CodexProviderPrefs as CodexProviderPrefs
 from .models import QueryError
 from .settings_rules import resolve_codex_seed
 
 logger = logging.getLogger(__name__)
-
-
-@dataclass(frozen=True)
-class CodexProviderPrefs:
-    """Per-provider Codex CLI hookup choices (non-secret; keys live in OS vault)."""
-
-    model: str = ""
-    custom_model: str = ""
-    base_url: str = ""
-    wire_api: str = ""
-    auth_style: str = "bearer"
-    env_key: str = ""
-    reasoning_effort: str = ""
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "model": self.model,
-            "custom_model": self.custom_model,
-            "base_url": self.base_url,
-            "wire_api": self.wire_api,
-            "auth_style": self.auth_style,
-            "env_key": self.env_key,
-            "reasoning_effort": self.reasoning_effort,
-        }
-
-    @classmethod
-    def from_dict(cls, value: Any) -> CodexProviderPrefs:
-        if not isinstance(value, dict):
-            raise ValueError("Codex preferences must be an object")
-        strings: dict[str, str] = {}
-        for key in (
-            "model",
-            "custom_model",
-            "base_url",
-            "wire_api",
-            "auth_style",
-            "env_key",
-            "reasoning_effort",
-        ):
-            default = "bearer" if key == "auth_style" else ""
-            item = value.get(key, default)
-            if not isinstance(item, str) or len(item) > 500:
-                raise ValueError(f"Codex preference {key} must be a short string")
-            strings[key] = item
-        if strings["wire_api"] not in ("", "responses", "chat"):
-            strings["wire_api"] = ""
-        if strings["auth_style"] not in ("bearer", "env_key"):
-            strings["auth_style"] = "bearer"
-        if strings["reasoning_effort"] not in ("", "low", "medium", "high"):
-            strings["reasoning_effort"] = ""
-        return cls(**strings)
 
 
 class CodexHookupState(HookupCatalogMixin):

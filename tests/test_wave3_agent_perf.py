@@ -152,7 +152,7 @@ def test_codex_date_prefixes_dedup_and_mtime_dir_cache_avoids_blind_rescans(tmp_
 
 
 def test_log_scanner_and_metered_reader_skip_ttl_rescans_when_mtime_unchanged(tmp_path: Path, monkeypatch):
-    log_scanner.clear_log_scanner_caches()
+    scanner_state = log_scanner.LogScannerState()
     now = datetime(2026, 12, 14, 12, 0, 0, tzinfo=UTC)
 
     claude_root = tmp_path / "claude"
@@ -162,7 +162,7 @@ def test_log_scanner_and_metered_reader_skip_ttl_rescans_when_mtime_unchanged(tm
     _write_jsonl(proj / "s1.jsonl", [{"type": "user"}], mtime=now)
     os.utime(proj, (now.timestamp(), now.timestamp()))
 
-    found1 = log_scanner.iter_recent_jsonl(claude_root, now, 300.0)
+    found1 = log_scanner.iter_recent_jsonl(claude_root, now, 300.0, state=scanner_state)
     assert len(found1) == 1
 
     # Within _DIR_RESCAN_TTL_SECONDS (8s); mtime_ns unchanged -> no os.scandir rescans
@@ -174,7 +174,9 @@ def test_log_scanner_and_metered_reader_skip_ttl_rescans_when_mtime_unchanged(tm
         return orig_scandir(p)
 
     monkeypatch.setattr(agent_log_common.os, "scandir", spy_claude_scandir)
-    found2 = log_scanner.iter_recent_jsonl(claude_root, now + timedelta(seconds=4), 300.0)
+    found2 = log_scanner.iter_recent_jsonl(
+        claude_root, now + timedelta(seconds=4), 300.0, state=scanner_state
+    )
     assert len(found2) == 1
     assert scandir_calls == []
 
@@ -183,7 +185,9 @@ def test_log_scanner_and_metered_reader_skip_ttl_rescans_when_mtime_unchanged(tm
     _write_jsonl(sub_dir / "agent-1.jsonl", [{"type": "user"}], mtime=now + timedelta(seconds=5))
     if sub_dir.stat().st_mtime_ns == prev_sub_st.st_mtime_ns:
         os.utime(sub_dir, ns=(prev_sub_st.st_atime_ns, prev_sub_st.st_mtime_ns + 1_000_000))
-    found3 = log_scanner.iter_recent_jsonl(claude_root, now + timedelta(seconds=6), 300.0)
+    found3 = log_scanner.iter_recent_jsonl(
+        claude_root, now + timedelta(seconds=6), 300.0, state=scanner_state
+    )
     assert len(found3) == 2
     monkeypatch.setattr(agent_log_common.os, "scandir", orig_scandir)
 
@@ -315,7 +319,7 @@ def test_sample_processes_windows_filters_unrelated_and_skips_cached_electron_he
 
 
 def test_r1_codex_periodic_full_walk_and_agy_ttl_rescan(tmp_path: Path, monkeypatch):
-    log_scanner.clear_log_scanner_caches()
+    scanner_state = log_scanner.LogScannerState()
     now = datetime(2026, 12, 14, 12, 0, 0, tzinfo=UTC)
 
     codex_root = tmp_path / "codex"
@@ -326,7 +330,11 @@ def test_r1_codex_periodic_full_walk_and_agy_ttl_rescan(tmp_path: Path, monkeypa
 
     # First scan with date prefixes misses older day
     found1 = log_scanner.iter_recent_jsonl(
-        codex_root, now, 300.0, allowed_date_prefixes=(now.strftime("%Y/%m/%d"),)
+        codex_root,
+        now,
+        300.0,
+        allowed_date_prefixes=(now.strftime("%Y/%m/%d"),),
+        state=scanner_state,
     )
     assert [p.name for p, _, _ in found1] == ["rollout-today.jsonl"]
 
@@ -338,6 +346,7 @@ def test_r1_codex_periodic_full_walk_and_agy_ttl_rescan(tmp_path: Path, monkeypa
         now + timedelta(seconds=35),
         300.0,
         allowed_date_prefixes=(now.strftime("%Y/%m/%d"),),
+        state=scanner_state,
     )
     assert {p.name for p, _, _ in found2} == {"rollout-today.jsonl", "rollout-old.jsonl"}
 

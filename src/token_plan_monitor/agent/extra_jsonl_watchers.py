@@ -117,7 +117,13 @@ def poll_qoder(
         return []
     by_key: dict[str, AgentSession] = {}
     for root in roots:
-        for path, st, age in iter_recent_jsonl(root, now_utc, _LOOKBACK_SECONDS, dir_cache=watcher._dir_cache):
+        for path, st, age in iter_recent_jsonl(
+            root,
+            now_utc,
+            _LOOKBACK_SECONDS,
+            dir_cache=watcher._dir_cache,
+            state=getattr(watcher, "_scanner_state", None),
+        ):
             try:
                 rel_parts = path.relative_to(root).parts
             except ValueError:
@@ -185,7 +191,13 @@ def poll_openclaw(
         return []
     by_key: dict[str, AgentSession] = {}
     for root in roots:
-        for path, st, age in iter_recent_jsonl(root, now_utc, _LOOKBACK_SECONDS, dir_cache=watcher._dir_cache):
+        for path, st, age in iter_recent_jsonl(
+            root,
+            now_utc,
+            _LOOKBACK_SECONDS,
+            dir_cache=watcher._dir_cache,
+            state=getattr(watcher, "_scanner_state", None),
+        ):
             try:
                 rel_parts = path.relative_to(root).parts
             except ValueError:

@@ -305,7 +305,9 @@ def build_status_menu(ui, *, include_details: bool = True):
     agent_enabled = bool(agent_prefs is not None and getattr(agent_prefs, "enabled", False))
     agent_snap = getattr(ui, "agent_snapshot", None) if agent_enabled else None
     if ui.multi_state.has_multiple:
-        summary_entries = multi_plan_menu_entries(ui.multi_state, agent_snapshot=agent_snap)
+        summary_entries = multi_plan_menu_entries(
+            ui.multi_state, extra_entries=agent_menu_entries(agent_snap)
+        )
     else:
         plan_lines = menu_lines(ui.state)
         summary_entries = [

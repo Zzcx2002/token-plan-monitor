@@ -36,6 +36,7 @@ from .log_parsers import classify_claude_tail as _classify_claude_tail
 from .log_parsers import classify_codex_tail as _classify_codex_tail
 from .log_scanner import (  # noqa: F401
     AntigravityDirCache,
+    LogScannerState,
     _aligned_tail_offset,
     _decode_jsonl_bytes,
     _read_head_dicts,
@@ -84,6 +85,7 @@ class AgentLogWatcher:
         antigravity_root: Path | None = None,
         dir_cache: MtimeDirCache | None = None,
         orca_discovery: OrcaDiscoveryCache | None = None,
+        scanner_state: LogScannerState | None = None,
         mimocode_db_paths: tuple[Path, ...] | None = None,
         opencode_db_paths: tuple[Path, ...] | None = None,
         hermes_db_paths: tuple[Path, ...] | None = None,
@@ -112,9 +114,13 @@ class AgentLogWatcher:
             mimocode_db_paths=mimocode_db_paths,
             opencode_db_paths=opencode_db_paths,
         )
+        self._scanner_state: LogScannerState = (
+            scanner_state if scanner_state is not None else LogScannerState(dir_cache=dir_cache)
+        )
         self._extra_watchers: ExtraAgentWatchers = create_extra_watchers(
             all_default_roots=all_default_roots,
             dir_cache=dir_cache,
+            scanner_state=self._scanner_state,
             hermes_db_paths=hermes_db_paths,
             trae_db_paths=trae_db_paths,
             qoder_log_roots=qoder_log_roots,
@@ -203,7 +209,9 @@ class AgentLogWatcher:
                     if has_meta or c_size >= 262144:
                         self._head_cache[path] = (st.st_dev or c_dev, st.st_ino or c_ino, st.st_mtime_ns, st.st_size, c_lineage)
                         return c_lineage
-        records, _bytes_read, had_error = read_head_dicts_checked(path, head_bytes)
+        records, _bytes_read, had_error = read_head_dicts_checked(
+            path, head_bytes, state=self._scanner_state
+        )
         lineage = parser(records)
         has_meta = (
             lineage.canonical_session_id is not None
@@ -246,21 +254,29 @@ class AgentLogWatcher:
             if c_mtime_ns == st.st_mtime_ns and c_offset == st.st_size:
                 return c_state
             if st.st_size > c_offset and st.st_mtime_ns >= c_mtime_ns and (st.st_size - c_offset) < self.TAIL_READ_BYTES:
-                chunk, new_offset = read_tail_incremental_bytes(path, c_offset, self.TAIL_READ_BYTES)
+                chunk, new_offset = read_tail_incremental_bytes(
+                    path, c_offset, self.TAIL_READ_BYTES, state=self._scanner_state
+                )
                 if chunk:
-                    records = _decode_jsonl_bytes(chunk, skip_first_partial=False)
+                    records = _decode_jsonl_bytes(
+                        chunk, skip_first_partial=False, state=self._scanner_state
+                    )
                     new_state = classifier(records) if records else None
                     final_state = merge_incremental_tail_state(c_state, new_state)
                     self._cache[path] = (keep_dev, keep_ino, st.st_mtime_ns, new_offset, final_state)
                     return final_state
                 self._cache[path] = (keep_dev, keep_ino, st.st_mtime_ns, c_offset, c_state)
                 return c_state
-        records = _read_tail_dicts(path, self.TAIL_READ_BYTES, fallback_header=False)
+        records = _read_tail_dicts(
+            path, self.TAIL_READ_BYTES, fallback_header=False, state=self._scanner_state
+        )
         state = classifier(records)
         read_limit = self.TAIL_READ_BYTES
         if state is None and st.st_size > self.TAIL_READ_BYTES:
             read_limit = self.TAIL_READ_BYTES * 8
-            records = _read_tail_dicts(path, read_limit, fallback_header=True)
+            records = _read_tail_dicts(
+                path, read_limit, fallback_header=True, state=self._scanner_state
+            )
             state = classifier(records)
         if state is None and same_inode and cached is not None and cached[4] is not None:
             state = cached[4]
@@ -276,6 +292,7 @@ class AgentLogWatcher:
             self.MAX_LOOKBACK_SECONDS,
             allowed_date_prefixes=allowed_date_prefixes,
             dir_cache=self._dir_cache,
+            state=self._scanner_state,
         )
 
     def _iter_recent_antigravity(
@@ -286,7 +303,9 @@ class AgentLogWatcher:
         roots = agy_roots or (self.antigravity_root,)
         entries: list[tuple[str, Path, os.stat_result, float, bool]] = []
         for idx, root in enumerate(roots):
-            cache = self._agy_dir_caches.setdefault(root, AntigravityDirCache())
+            cache = self._agy_dir_caches.setdefault(
+                root, AntigravityDirCache(state=self._scanner_state)
+            )
             for conv_id, path, st, age in cache.iter_recent(root, now_utc, self.MAX_LOOKBACK_SECONDS):
                 entries.append((conv_id, path, st, age, idx > 0))
         return entries
@@ -554,7 +573,7 @@ class AgentLogWatcher:
             self._started_at_by_conv.clear()
             self._orca_watcher.clear()
             self._extra_watchers.clear()
-            clear_log_scanner_caches()
+            self._scanner_state.clear()
             return []
 
         now_utc = now.astimezone(UTC) if now.tzinfo else now.replace(tzinfo=UTC)

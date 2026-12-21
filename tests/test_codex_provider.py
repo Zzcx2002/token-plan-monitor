@@ -388,3 +388,31 @@ def test_rpc_once_terminates_hung_child_without_deadlock(monkeypatch):
     with pytest.raises(ProviderError):
         query_codex_app_server(timeout=0.6, codex_bin="codex")
     assert events.index("stdin_closed") < events.index("terminated") < events.index("stdout_closed")
+
+
+def test_codex_client_uses_injected_caches_without_module_singleton(tmp_path):
+    from token_plan_monitor.core.agent_log_common import MtimeDirCache
+    from token_plan_monitor.core.orca_discovery import OrcaDiscoveryCache
+    from token_plan_monitor.core.storage import Storage
+    from token_plan_monitor.providers import codex as codex_mod
+    from token_plan_monitor.runtime import AppRuntime
+
+    assert not hasattr(codex_mod, "_SHARED_ORCA_DISCOVERY")
+
+    disc = OrcaDiscoveryCache()
+    dcache = MtimeDirCache()
+    client = CodexClient(
+        Settings(provider=PROVIDER_CODEX, region="local"),
+        orca_discovery=disc,
+        dir_cache=dcache,
+    )
+    assert client._orca_discovery is disc
+    assert client._dir_cache is dcache
+
+    rt = AppRuntime(Storage(data_dir=tmp_path / "rt"))
+    created = rt.monitor.client_factory(Settings(provider=PROVIDER_CODEX, region="local"), None)
+    assert isinstance(created, CodexClient)
+    assert created._orca_discovery is rt.monitor._orca_discovery
+    assert created._dir_cache is rt.monitor._dir_cache
+    assert created._orca_discovery is not None
+    assert created._dir_cache is not None

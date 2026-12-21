@@ -37,7 +37,17 @@ class AppRuntime:
         fetch_openai_model_ids_fn: Callable[..., tuple[str, ...]] | None = None,
     ) -> None:
         self.storage = storage
-        self.monitor = monitor if monitor is not None else UsageMonitor(storage)
+        shared_dir_cache = MtimeDirCache()
+        shared_orca_discovery = OrcaDiscoveryCache()
+        self.monitor = (
+            monitor
+            if monitor is not None
+            else UsageMonitor(
+                storage,
+                orca_discovery=shared_orca_discovery,
+                dir_cache=shared_dir_cache,
+            )
+        )
         if on_state is not None:
             self.monitor.on_state = on_state
         if on_multi_state is not None:
@@ -45,8 +55,6 @@ class AppRuntime:
         if on_quota_alert is not None and getattr(self.monitor, "notifier", None) is None:
             self.monitor.notifier = on_quota_alert
 
-        shared_dir_cache = MtimeDirCache()
-        shared_orca_discovery = OrcaDiscoveryCache()
         self.session_started_at: datetime = datetime.now(UTC)
         self.metered_monitor = (
             metered_monitor

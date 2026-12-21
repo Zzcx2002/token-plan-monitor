@@ -16,7 +16,7 @@ except ModuleNotFoundError:  # pragma: no cover - non-Windows / headless CI with
     pystray = None  # type: ignore[assignment]
 
 from ..agent.activity import AgentNotificationEvent
-from ..agent.presentation import agent_menu_lines, agent_notification_copy
+from ..agent.presentation import agent_hover_line, agent_menu_lines, agent_notification_copy
 from ..core.assets import make_tray_icon
 from ..core.controller_base import UiController
 from ..core.models import APP_DISPLAY_TITLE, provider_label
@@ -130,9 +130,10 @@ class TrayController(UiController):
         return primary_quota_menu_action(self._ui._display, multi, overview_mode=overview_mode)
 
     def _tray_tooltip_text(self, multi_state: Any, agent_snap: Any) -> str:
+        agent_line = agent_hover_line(agent_snap)
         if multi_state is not None and multi_state.has_multiple:
-            return truncate_utf16(multi_plan_hover_summary(multi_state, agent_snapshot=agent_snap), 127)
-        return tray_tooltip(self._ui._state, self._ui._display, agent_snapshot=agent_snap)
+            return truncate_utf16(multi_plan_hover_summary(multi_state, agent_line=agent_line), 127)
+        return tray_tooltip(self._ui._state, self._ui._display, agent_line=agent_line)
 
     def _tray_icon_for(self, tone: str, agent_activity: str = "none") -> Any:
         key = (tone, agent_activity) if agent_activity != "none" else tone
@@ -280,7 +281,7 @@ class TrayController(UiController):
         key = (
             self._tray_tooltip_text(multi_state, agent_snap),
             menu_context_line(self._ui._state, self._ui._display),
-            tuple(multi_plan_menu_lines(multi_state, agent_snapshot=None))
+            tuple(multi_plan_menu_lines(multi_state))
             if (multi_state is not None and multi_state.has_multiple)
             else (),
             agent_menu_lines(agent_snap) if agent_snap is not None else (),

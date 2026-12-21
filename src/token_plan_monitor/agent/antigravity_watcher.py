@@ -40,6 +40,7 @@ def _read_antigravity_tail_cached(
     *,
     read_raw_tail_bytes: Callable[[Path, int], tuple[bytes, int]] = _read_raw_tail_bytes,
 ) -> tuple[_LogTailState | None, tuple[tuple[int, str], ...], dict[str, str], dict[str, int]]:
+    scanner_state = getattr(watcher, "_scanner_state", None)
     cached = watcher._agy_invoke_cache.get(path)
     same_inode = cached is not None and _same_inode(st, cached[0], cached[1])
     if same_inode:
@@ -49,7 +50,9 @@ def _read_antigravity_tail_cached(
         if c_mtime_ns == st.st_mtime_ns and c_offset == st.st_size:
             return c_state, c_inv, c_links, c_mentioned
         if st.st_size > c_offset and st.st_mtime_ns >= c_mtime_ns and (st.st_size - c_offset) < watcher.TAIL_READ_BYTES:
-            chunk, new_offset = read_tail_incremental_bytes(path, c_offset, watcher.TAIL_READ_BYTES)
+            chunk, new_offset = read_tail_incremental_bytes(
+                path, c_offset, watcher.TAIL_READ_BYTES, state=scanner_state
+            )
             if chunk:
                 records, new_inv, new_links, new_mentioned = parse_antigravity_tail(
                     chunk, skip_first_partial=False, base_offset=c_offset
@@ -67,13 +70,21 @@ def _read_antigravity_tail_cached(
                 keep_dev, keep_ino, st.st_mtime_ns, c_offset, c_state, c_inv, c_links, c_mentioned
             )
             return c_state, c_inv, c_links, c_mentioned
-    raw_tail, actual_size = read_raw_tail_bytes(path, watcher.TAIL_READ_BYTES)
+    raw_tail, actual_size = (
+        _read_raw_tail_bytes(path, watcher.TAIL_READ_BYTES, state=scanner_state)
+        if read_raw_tail_bytes is _read_raw_tail_bytes
+        else read_raw_tail_bytes(path, watcher.TAIL_READ_BYTES)
+    )
     records, inv_tuple, explicit_links, mentioned_convs = parse_antigravity_tail(
         raw_tail, skip_first_partial=actual_size > watcher.TAIL_READ_BYTES, base_offset=max(0, actual_size - len(raw_tail)),
     )
     state = _classify_antigravity_tail(records)
     if state is None and actual_size > watcher.TAIL_READ_BYTES:
-        raw_tail, actual_size = read_raw_tail_bytes(path, watcher.TAIL_READ_BYTES * 8)
+        raw_tail, actual_size = (
+            _read_raw_tail_bytes(path, watcher.TAIL_READ_BYTES * 8, state=scanner_state)
+            if read_raw_tail_bytes is _read_raw_tail_bytes
+            else read_raw_tail_bytes(path, watcher.TAIL_READ_BYTES * 8)
+        )
         records, inv_tuple, explicit_links, mentioned_convs = parse_antigravity_tail(
             raw_tail, skip_first_partial=actual_size > watcher.TAIL_READ_BYTES * 8, base_offset=max(0, actual_size - len(raw_tail)),
         )

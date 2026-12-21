@@ -40,7 +40,6 @@ from .codex_parser import extract_latest_rate_limits_from_jsonl_lines, parse_cod
 DEFAULT_APP_SERVER_TIMEOUT = 6.0
 MAX_RPC_RESPONSE_BYTES = 4 * 1024 * 1024
 MAX_TAIL_BYTES = 512 * 1024
-_SHARED_ORCA_DISCOVERY = OrcaDiscoveryCache()
 MAX_LOG_FILES_TO_SCAN = 20
 
 _AUTH_MARKERS = ("login", "unauth", "unauthorized", "401", "not authenticated", "not logged in")
@@ -284,7 +283,7 @@ def read_codex_session_rate_limits(
         default_codex = default_agent_log_roots()[1]
         roots.append(default_codex)
         seen_keys = {str(default_codex).replace("\\", "/").lower()}
-        discovery = orca_discovery or _SHARED_ORCA_DISCOVERY
+        discovery = orca_discovery if orca_discovery is not None else OrcaDiscoveryCache()
         try:
             extra_roots, _ = discovery.refresh_index()
             for r in extra_roots.codex_session_roots:
@@ -330,6 +329,8 @@ class CodexClient:
         sessions_root: Path | None = None,
         clock: Callable[[], datetime] | None = None,
         timeout: float = DEFAULT_APP_SERVER_TIMEOUT,
+        orca_discovery: OrcaDiscoveryCache | None = None,
+        dir_cache: MtimeDirCache | None = None,
     ) -> None:
         self.settings = settings
         self.credentials = credentials
@@ -337,7 +338,8 @@ class CodexClient:
         self._sessions_root = sessions_root
         self.clock = clock or (lambda: datetime.now(UTC))
         self.timeout = timeout
-        self._dir_cache = MtimeDirCache()
+        self._orca_discovery = orca_discovery
+        self._dir_cache = dir_cache if dir_cache is not None else MtimeDirCache()
         self._last_live_queried_at: datetime | None = None
 
     def close(self) -> None:
@@ -370,6 +372,7 @@ class CodexClient:
             sessions_root=self._sessions_root,
             now=now,
             dir_cache=self._dir_cache,
+            orca_discovery=self._orca_discovery,
         )
         if hit is not None:
             rl, _ts = hit

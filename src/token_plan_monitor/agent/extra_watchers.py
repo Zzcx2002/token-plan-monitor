@@ -51,7 +51,7 @@ from .extra_jsonl_watchers import (  # noqa: F401
     poll_openclaw,
     poll_qoder,
 )
-from .log_scanner import _read_tail_dicts
+from .log_scanner import LogScannerState, _read_tail_dicts
 from .models import AgentPreferences, AgentSession
 
 _TAIL_READ_BYTES = 65536
@@ -69,6 +69,7 @@ def create_extra_watchers(
     *,
     all_default_roots: bool,
     dir_cache: MtimeDirCache | None = None,
+    scanner_state: LogScannerState | None = None,
     hermes_db_paths: tuple[Path, ...] | None = None,
     trae_db_paths: tuple[Path, ...] | None = None,
     qoder_log_roots: tuple[Path, ...] | None = None,
@@ -97,6 +98,7 @@ def create_extra_watchers(
             else (default_openclaw_roots() if all_default_roots else ())
         ),
         dir_cache=dir_cache,
+        scanner_state=scanner_state,
     )
 
 
@@ -111,12 +113,16 @@ class ExtraAgentWatchers:
         qoder_log_roots: tuple[Path, ...] = (),
         openclaw_roots: tuple[Path, ...] = (),
         dir_cache: MtimeDirCache | None = None,
+        scanner_state: LogScannerState | None = None,
     ) -> None:
         self._hermes_db_paths: tuple[Path, ...] = tuple(hermes_db_paths)
         self._trae_db_paths: tuple[Path, ...] = tuple(trae_db_paths)
         self._qoder_log_roots: tuple[Path, ...] = tuple(qoder_log_roots)
         self._openclaw_roots: tuple[Path, ...] = tuple(openclaw_roots)
         self._dir_cache = dir_cache
+        self._scanner_state: LogScannerState = (
+            scanner_state if scanner_state is not None else LogScannerState(dir_cache=dir_cache)
+        )
         self._hermes_cache: dict[Path, tuple[tuple[int, int, int, int], _HermesDbSnapshot]] = {}
         self._trae_cache: dict[Path, tuple[tuple[int, int, int, int], _TraeDbSnapshot]] = {}
         self._jsonl_cache: dict[Path, tuple[int, int, int, int, _ExtraTailState | None]] = {}
@@ -170,7 +176,9 @@ class ExtraAgentWatchers:
             )
             if same_inode and c_mtime_ns == st.st_mtime_ns and c_size == st.st_size:
                 return c_state
-        records = _read_tail_dicts(path, _TAIL_READ_BYTES, fallback_header=False)
+        records = _read_tail_dicts(
+            path, _TAIL_READ_BYTES, fallback_header=False, state=self._scanner_state
+        )
         state = classifier(records)
         self._jsonl_cache[path] = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, state)
         return state

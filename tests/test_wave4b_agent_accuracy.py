@@ -19,9 +19,8 @@ from token_plan_monitor.agent.hooks import (
     write_hook_event,
 )
 from token_plan_monitor.agent.log_scanner import (
+    LogScannerState,
     _read_tail_dicts,
-    clear_log_scanner_caches,
-    get_log_scanner_error_counts,
 )
 from token_plan_monitor.agent.log_watcher import AgentLogWatcher
 from token_plan_monitor.agent.models import (
@@ -168,7 +167,7 @@ def test_read_hook_sessions_keeps_alive_pid_running_and_waiting_until_cap(tmp_pa
 
 
 def test_oversized_jsonl_line_preserves_state_and_extracts_header(tmp_path: Path):
-    clear_log_scanner_caches()
+    scanner_state = LogScannerState()
     claude_dir = tmp_path / "claude"
     proj = claude_dir / "proj"
     proj.mkdir(parents=True)
@@ -183,6 +182,7 @@ def test_oversized_jsonl_line_preserves_state_and_extracts_header(tmp_path: Path
         claude_root=claude_dir,
         codex_root=tmp_path / "codex",
         antigravity_root=tmp_path / "agy",
+        scanner_state=scanner_state,
     )
     s1 = watcher.poll(AgentPreferences(), now=datetime.now(UTC))
     assert len(s1) == 1
@@ -193,7 +193,7 @@ def test_oversized_jsonl_line_preserves_state_and_extracts_header(tmp_path: Path
         fh.write(huge_line)
 
     # _read_tail_dicts extracts header fields even when line > max_bytes
-    dicts = _read_tail_dicts(log_file, 65536)
+    dicts = _read_tail_dicts(log_file, 65536, state=scanner_state)
     assert len(dicts) == 1
     assert dicts[0]["type"] == "user"
 
@@ -237,24 +237,24 @@ def test_log_watcher_advances_started_at_across_consecutive_turns(tmp_path: Path
 
 
 def test_log_scanner_records_error_counters(tmp_path: Path):
-    clear_log_scanner_caches()
+    scanner_state = LogScannerState()
     bad_file = tmp_path / "bad.jsonl"
     bad_file.write_text("{not valid json\n", encoding="utf-8")
     # Trigger json_decode_error via read_head_dicts_checked
     from token_plan_monitor.agent.log_scanner import read_head_dicts_checked
 
-    _, _, had_err = read_head_dicts_checked(bad_file)
+    _, _, had_err = read_head_dicts_checked(bad_file, state=scanner_state)
     assert had_err is True
-    counts = get_log_scanner_error_counts()
+    counts = scanner_state.error_counts_snapshot()
     assert counts["json_decode_error"] >= 1
 
     # Trigger os_error on missing file
-    _read_tail_dicts(tmp_path / "does_not_exist.jsonl", 4096)
-    counts2 = get_log_scanner_error_counts()
+    _read_tail_dicts(tmp_path / "does_not_exist.jsonl", 4096, state=scanner_state)
+    counts2 = scanner_state.error_counts_snapshot()
     assert counts2["os_error"] >= 1
 
-    clear_log_scanner_caches()
-    assert get_log_scanner_error_counts() == {"os_error": 0, "json_decode_error": 0}
+    scanner_state.clear()
+    assert scanner_state.error_counts_snapshot() == {"os_error": 0, "json_decode_error": 0}
 
 
 def test_codex_fallback_hook_merges_with_log_session():

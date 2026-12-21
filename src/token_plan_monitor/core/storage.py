@@ -11,19 +11,20 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-import keyring
-
-from ..agent.activity import AgentPreferences
-
 # D6 sanctioned seam: the ONLY core -> metered import edge, pinned by
 # tests/test_architecture.py::test_core_to_metered_dependency_contract. The
 # mixin composes metered storage behavior into Storage; every other metered
 # need reaches core, never the reverse.
 from ..metered.storage import MeteredStorageMixin
 from ..providers import get_provider
+from .agent_prefs import AgentPreferences
 from .appearance import AppearancePreferences
 from .atomic_io import atomic_replace, atomic_write_json, backup_corrupt_json
-from .codex_controller import CodexProviderPrefs
+from .credential_vault import (
+    CredentialVault,
+    select_keyring_backend,
+)
+from .credential_vault import _UnavailableKeyring as _UnavailableKeyring
 from .history import (
     HISTORY_MAX_ROWS as HISTORY_MAX_ROWS,
 )
@@ -35,67 +36,28 @@ from .models import (
     SCHEMA_VERSION,
     CacheError,
     ClaudeProviderPrefs,
+    CodexProviderPrefs,
     ConfigurationError,
     Credentials,
     Settings,
     UsageSnapshot,
     WidgetPreferences,
-    is_keyless_auth_mode,
 )
-from .storage_catalog import delete_catalog_entry, read_catalog_entry, write_catalog_entry
 from .paths import data_directory
-from .plan_profiles import default_account_id, validate_account_id
-from .secrets_keys import KEYRING_SERVICE
+from .secrets_keys import KEYRING_SERVICE as KEYRING_SERVICE
+from .storage_catalog import delete_catalog_entry, read_catalog_entry, write_catalog_entry
 from .storage_history import HistoryStorageMixin
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_DATA_DIR: Path
+_select_keyring_backend = select_keyring_backend
 
 
 def __getattr__(name: str) -> Any:
     if name == "DEFAULT_DATA_DIR":
         return data_directory()
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-
-class _UnavailableKeyring:
-    """Fallback stub that refuses credential I/O instead of using plaintext."""
-
-    def __init__(self, reason: str):
-        self.reason = reason
-
-    def get_password(self, service: str, username: str) -> None:
-        raise RuntimeError(self.reason)
-
-    def set_password(self, service: str, username: str, value: str) -> None:
-        raise RuntimeError(self.reason)
-
-
-def _select_keyring_backend() -> tuple[Any, str]:
-    if sys.platform == "darwin":
-        try:
-            from .macos_keychain import AtomicKeyring
-            return AtomicKeyring(), "macOS 钥匙串"
-        except Exception as exc:
-            return _UnavailableKeyring(f"macOS 钥匙串不可用：{exc}"), "macOS 钥匙串"
-    if sys.platform == "win32":
-        try:
-            from keyring.backends.Windows import WinVaultKeyring
-            return WinVaultKeyring(), "Windows 凭据管理器"
-        except Exception as exc:
-            return _UnavailableKeyring(f"Windows 凭据管理器不可用：{exc}"), "Windows 凭据管理器"
-    backend = keyring.get_keyring()
-    cls_name = type(backend).__name__.lower()
-    mod_name = type(backend).__module__.lower()
-    if (
-        "plaintext" in cls_name
-        or "null" in cls_name
-        or "fail" in cls_name
-        or "keyrings.alt" in mod_name
-    ):
-        return _UnavailableKeyring("当前系统未配置安全的系统凭据库"), "系统凭据库"
-    return backend, "系统凭据库"
 
 
 class Storage(HistoryStorageMixin, MeteredStorageMixin):
@@ -126,15 +88,27 @@ class Storage(HistoryStorageMixin, MeteredStorageMixin):
         }
         self._domain_locks_guard = threading.Lock()
         # Explicitly select the OS backend: never silently use a plaintext plugin.
-        if keyring_backend is None:
-            self._keyring, self.credential_store_name = _select_keyring_backend()
-        else:
-            self._keyring = keyring_backend
-            self.credential_store_name = (
-                "macOS 钥匙串" if sys.platform == "darwin"
-                else "Windows 凭据管理器" if sys.platform == "win32"
-                else "系统凭据库"
-            )
+        self._vault = CredentialVault(
+            keyring_backend=keyring_backend,
+            lock_getter=self._lock_for,
+            backend_selector=lambda: _select_keyring_backend(),
+        )
+
+    @property
+    def _keyring(self) -> Any:
+        return self._vault._keyring
+
+    @_keyring.setter
+    def _keyring(self, value: Any) -> None:
+        self._vault._keyring = value
+
+    @property
+    def credential_store_name(self) -> str:
+        return self._vault.credential_store_name
+
+    @credential_store_name.setter
+    def credential_store_name(self, value: str) -> None:
+        self._vault.credential_store_name = value
 
     def _lock_for(self, domain: str) -> threading.RLock:
         lock = self._domain_locks.get(domain)
@@ -317,114 +291,10 @@ class Storage(HistoryStorageMixin, MeteredStorageMixin):
             except OSError as exc:
                 raise CacheError("无法清除旧用量缓存") from exc
 
-    @staticmethod
-    def _safe_plan_account_id(account_id: str) -> str:
-        try:
-            return validate_account_id(account_id)
-        except ValueError as exc:
-            raise ConfigurationError(str(exc)) from exc
-
-    def _load_scoped_credentials(self, safe_id: str) -> Credentials | None:
-        with self._lock_for("vault"):
-            if sys.platform in ("darwin", "win32"):
-                try:
-                    pair = self._keyring.get_password(KEYRING_SERVICE, f"plan:{safe_id}:credentials")
-                except Exception as exc:
-                    raise ConfigurationError(f"无法读取{self.credential_store_name}") from exc
-                if pair is not None:
-                    try:
-                        record = json.loads(pair)
-                        ak = record["ak"]
-                        sk = record["sk"]
-                    except (json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
-                        raise ConfigurationError(f"{self.credential_store_name}中的凭据格式已损坏") from exc
-                    if not ak or not sk:
-                        return None
-                    return Credentials(ak, sk)
-                if sys.platform == "darwin":
-                    return None
-            try:
-                ak = self._keyring.get_password(KEYRING_SERVICE, f"plan:{safe_id}:ak")
-                sk = self._keyring.get_password(KEYRING_SERVICE, f"plan:{safe_id}:sk")
-            except Exception as exc:
-                raise ConfigurationError(f"无法读取{self.credential_store_name}") from exc
-        if not ak or not sk:
-            return None
-        return Credentials(access_key_id=ak, secret_access_key=sk)
-
-    def _save_scoped_credentials(self, credentials: Credentials, safe_id: str) -> None:
-        with self._lock_for("vault"):
-            try:
-                if sys.platform in ("darwin", "win32"):
-                    pair = json.dumps({"ak": credentials.access_key_id, "sk": credentials.secret_access_key})
-                    self._keyring.set_password(KEYRING_SERVICE, f"plan:{safe_id}:credentials", pair)
-                    return
-                self._keyring.set_password(
-                    KEYRING_SERVICE, f"plan:{safe_id}:sk", credentials.secret_access_key
-                )
-                self._keyring.set_password(
-                    KEYRING_SERVICE, f"plan:{safe_id}:ak", credentials.access_key_id
-                )
-            except Exception as exc:
-                raise ConfigurationError(f"无法保存到{self.credential_store_name}") from exc
-
-    def _load_legacy_credentials(self, provider: str) -> Credentials | None:
-        ak_name, sk_name = self._credential_entries(provider)
-        with self._lock_for("vault"):
-            if sys.platform == "darwin":
-                try:
-                    pair = self._keyring.get_password(KEYRING_SERVICE, f"{provider}_credentials")
-                except Exception as exc:
-                    raise ConfigurationError(f"无法读取{self.credential_store_name}") from exc
-                if pair is not None:
-                    try:
-                        record = json.loads(pair)
-                        ak = record["ak"]
-                        sk = record["sk"]
-                    except (json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
-                        raise ConfigurationError(f"{self.credential_store_name}中的凭据格式已损坏") from exc
-                    if not ak or not sk:
-                        return None
-                    return Credentials(ak, sk)
-            try:
-                ak = self._keyring.get_password(KEYRING_SERVICE, ak_name)
-                sk = self._keyring.get_password(KEYRING_SERVICE, sk_name)
-            except Exception as exc:
-                raise ConfigurationError(f"无法读取{self.credential_store_name}") from exc
-        if not ak or not sk:
-            return None
-        return Credentials(access_key_id=ak, secret_access_key=sk)
-
-    def _save_legacy_credentials(self, credentials: Credentials, provider: str) -> None:
-        ak_name, sk_name = self._credential_entries(provider)
-        try:
-            if sys.platform == "darwin":
-                pair = json.dumps({"ak": credentials.access_key_id, "sk": credentials.secret_access_key})
-                self._keyring.set_password(KEYRING_SERVICE, f"{provider}_credentials", pair)
-                return
-            # Secret first: a partial write then leaves the pair unusable rather
-            # than pairing a new AccessKey ID with a stale secret.
-            self._keyring.set_password(
-                KEYRING_SERVICE, sk_name, credentials.secret_access_key
-            )
-            self._keyring.set_password(KEYRING_SERVICE, ak_name, credentials.access_key_id)
-        except Exception as exc:
-            raise ConfigurationError(f"无法保存到{self.credential_store_name}") from exc
-
     def load_credentials(
         self, provider: str = DEFAULT_PROVIDER, *, account_id: str | None = None
     ) -> Credentials | None:
-        if is_keyless_auth_mode(get_provider(provider).auth_mode):
-            return None
-        with self._lock_for("vault"):
-            if account_id is not None:
-                safe_id = self._safe_plan_account_id(account_id)
-                scoped = self._load_scoped_credentials(safe_id)
-                if scoped is not None:
-                    return scoped
-                if safe_id != default_account_id(provider):
-                    return None
-            return self._load_legacy_credentials(provider)
+        return self._vault.load_credentials(provider, account_id=account_id)
 
     def save_credentials(
         self,
@@ -434,23 +304,7 @@ class Storage(HistoryStorageMixin, MeteredStorageMixin):
         account_id: str | None = None,
     ) -> None:
         """Commit a macOS pair as one vault item, with read-only legacy fallback."""
-        if is_keyless_auth_mode(get_provider(provider).auth_mode) or credentials is None:
-            return
-        with self._lock_for("vault"):
-            if account_id is not None:
-                safe_id = self._safe_plan_account_id(account_id)
-                self._save_scoped_credentials(credentials, safe_id)
-                if safe_id == default_account_id(provider):
-                    self._save_legacy_credentials(credentials, provider)
-                return
-            self._save_legacy_credentials(credentials, provider)
-            default_id = default_account_id(provider)
-            try:
-                has_scoped = self._load_scoped_credentials(default_id) is not None
-            except ConfigurationError:
-                has_scoped = False
-            if has_scoped:
-                self._save_scoped_credentials(credentials, default_id)
+        self._vault.save_credentials(credentials, provider, account_id=account_id)
 
     def delete_credentials(
         self,
@@ -460,68 +314,19 @@ class Storage(HistoryStorageMixin, MeteredStorageMixin):
         include_legacy: bool = False,
         include_scoped: bool = True,
     ) -> None:
-        get_provider(provider)
-        safe_id = self._safe_plan_account_id(account_id)
-        with self._lock_for("vault"):
-            deleter = getattr(self._keyring, "delete_password", None)
-            if not callable(deleter):
-                return
-            usernames: list[str] = []
-            if include_scoped:
-                if sys.platform in ("darwin", "win32"):
-                    usernames.append(f"plan:{safe_id}:credentials")
-                if sys.platform != "darwin":
-                    usernames.extend((f"plan:{safe_id}:ak", f"plan:{safe_id}:sk"))
-            if include_legacy and safe_id == default_account_id(provider):
-                ak_name, sk_name = self._credential_entries(provider)
-                if sys.platform == "darwin" and (ak_name or sk_name):
-                    usernames.append(f"{provider}_credentials")
-                if ak_name:
-                    usernames.append(ak_name)
-                if sk_name:
-                    usernames.append(sk_name)
-            delete_err = getattr(getattr(keyring, "errors", None), "PasswordDeleteError", None)
-            for username in usernames:
-                try:
-                    deleter(KEYRING_SERVICE, username)
-                except Exception as exc:
-                    if (delete_err is not None and isinstance(exc, delete_err)) or type(exc).__name__ == "PasswordDeleteError":
-                        continue
-                    logger.warning("Failed to delete credential entry %s (%s)", username, type(exc).__name__)
-
-    @staticmethod
-    def _credential_entries(provider: str) -> tuple[str, str]:
-        spec = get_provider(provider)
-        return spec.access_key_username, spec.secret_key_username
+        self._vault.delete_credentials(
+            provider,
+            account_id=account_id,
+            include_legacy=include_legacy,
+            include_scoped=include_scoped,
+        )
 
     def load_inference_key(self, provider: str = DEFAULT_PROVIDER) -> str | None:
-        """Read the vault entry holding the inference key, if any.
-
-        Kept separate from `load_credentials`: control-plane AK/SK cannot call
-        the model API, and an inference key must never be sent to the OpenAPI.
-        """
-        username = get_provider(provider).inference_key_username
-        if not username:
-            raise ConfigurationError(f"{provider} 不支持推理 API Key")
-        with self._lock_for("vault"):
-            try:
-                value = self._keyring.get_password(KEYRING_SERVICE, username)
-            except Exception as exc:
-                raise ConfigurationError(f"无法读取{self.credential_store_name}") from exc
-        return value.strip() if isinstance(value, str) and value.strip() else None
+        """Read the vault entry holding the inference key, if any."""
+        return self._vault.load_inference_key(provider)
 
     def save_inference_key(self, api_key: str, provider: str = DEFAULT_PROVIDER) -> None:
-        username = get_provider(provider).inference_key_username
-        if not username:
-            raise ConfigurationError(f"{provider} 不支持推理 API Key")
-        secret = api_key.strip()
-        if not secret:
-            raise ConfigurationError("推理 API Key 不能为空")
-        with self._lock_for("vault"):
-            try:
-                self._keyring.set_password(KEYRING_SERVICE, username, secret)
-            except Exception as exc:
-                raise ConfigurationError(f"无法保存到{self.credential_store_name}") from exc
+        self._vault.save_inference_key(api_key, provider)
 
     def load_claude_prefs(self, provider: str) -> ClaudeProviderPrefs:
         with self._lock_for("config"):

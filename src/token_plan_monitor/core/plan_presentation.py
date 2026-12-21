@@ -9,7 +9,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from ..agent.presentation import agent_hover_line, agent_menu_entries
 from .brand_icons import provider_brand_icon
 from .models import (
     PROVIDER_ANTIGRAVITY,
@@ -168,14 +167,14 @@ def multi_plan_hover_summary(
     multi: MultiPlanViewState,
     now: datetime | None = None,
     *,
-    agent_snapshot: Any = None,
+    agent_line: str = "",
 ) -> str:
     """Concise multi-plan tooltip / hover text; delegates single-target states directly."""
     now = now or datetime.now(UTC)
     if len(multi.items) <= 1:
         active = multi.active_state
         if active is not None:
-            return hover_summary(active, quota_display(active, now=now), agent_snapshot=agent_snapshot)
+            return hover_summary(active, quota_display(active, now=now), agent_line=agent_line)
         return "尚未连接"
     rows = multi_plan_summary_rows(multi, now=now)
     lines = [f"已监控 {len(rows)} 个套餐"]
@@ -183,7 +182,6 @@ def multi_plan_hover_summary(
         lines.append(f"{row.short_label} · {row.lowest_text}")
     if len(rows) > 4:
         lines.append(f"…另 {len(rows) - 4} 个套餐")
-    agent_line = agent_hover_line(agent_snapshot)
     if agent_line:
         lines.append(agent_line)
     return "\n".join(lines)
@@ -193,7 +191,7 @@ def multi_plan_menu_entries(
     multi: MultiPlanViewState,
     now: datetime | None = None,
     *,
-    agent_snapshot: Any = None,
+    extra_entries: Sequence[tuple[str, str | None]] = (),
 ) -> list[tuple[str, str | None]]:
     """Tray/context-menu summary entries ``(text, brand_icon_id)`` across monitored plan targets."""
     now = now or datetime.now(UTC)
@@ -205,7 +203,7 @@ def multi_plan_menu_entries(
                 (menu_context_line(active, display), provider_brand_icon(active.provider)),
                 *((menu_window_line(row), None) for row in display.readings),
             ]
-            entries.extend(agent_menu_entries(agent_snapshot))
+            entries.extend(extra_entries)
             return entries
         return [("状态：尚未连接", None)]
     rows = multi_plan_summary_rows(multi, now=now)
@@ -213,7 +211,7 @@ def multi_plan_menu_entries(
         (f"{'● ' if row.is_active else ''}{row.title}：{row.readings_summary}", provider_brand_icon(row.provider))
         for row in rows
     ]
-    entries.extend(agent_menu_entries(agent_snapshot))
+    entries.extend(extra_entries)
     return entries
 
 
@@ -221,10 +219,12 @@ def multi_plan_menu_lines(
     multi: MultiPlanViewState,
     now: datetime | None = None,
     *,
-    agent_snapshot: Any = None,
+    extra_lines: Sequence[str] = (),
 ) -> list[str]:
     """Tray/context-menu summary lines across all monitored plan targets."""
-    return [text for text, _ in multi_plan_menu_entries(multi, now=now, agent_snapshot=agent_snapshot)]
+    lines = [text for text, _ in multi_plan_menu_entries(multi, now=now)]
+    lines.extend(extra_lines)
+    return lines
 
 
 def aggregate_tray_tone(

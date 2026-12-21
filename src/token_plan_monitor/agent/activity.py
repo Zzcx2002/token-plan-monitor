@@ -15,6 +15,9 @@ from .models import (
     AGENT_CATALOG_BY_ID as AGENT_CATALOG_BY_ID,
 )
 from .models import (
+    AGENT_CATALOG_VERSION as AGENT_CATALOG_VERSION,
+)
+from .models import (
     AGENT_PHASES as AGENT_PHASES,
 )
 from .models import (
@@ -22,6 +25,9 @@ from .models import (
 )
 from .models import (
     PHASE_PRIORITY as PHASE_PRIORITY,
+)
+from .models import (
+    V2_AUTO_ENABLED_AGENTS as V2_AUTO_ENABLED_AGENTS,
 )
 from .models import AgentActivitySnapshot as AgentActivitySnapshot
 from .models import AgentCatalogEntry as AgentCatalogEntry
