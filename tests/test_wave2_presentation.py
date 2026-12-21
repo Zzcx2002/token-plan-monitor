@@ -13,7 +13,6 @@ from token_plan_monitor.core.plan_presentation import (
     status_tone_role,
 )
 from token_plan_monitor.core.plan_profiles import MultiPlanViewState
-from token_plan_monitor.metered.log_reader import LOCAL_LOG_ACCOUNT_IDS
 from token_plan_monitor.metered.models import (
     MeteredAccountConfig,
     MeteredAccountState,
@@ -25,7 +24,6 @@ from token_plan_monitor.metered.presentation import (
     format_metered_model_row_meta,
     metered_history_columns,
     metered_history_subtitle,
-    select_primary_proxy_account,
 )
 
 
@@ -180,24 +178,6 @@ def test_build_metered_proxy_url_handles_v1_and_account_types():
     state = MeteredAccountState(config=v1_cfg)
     assert build_metered_proxy_url(9000, state) == "http://127.0.0.1:9000/p/acct-v1/v1"
     assert build_metered_proxy_url(9000, None) == "http://127.0.0.1:9000/p/default"
-
-
-def test_select_primary_proxy_account_from_configs_and_states():
-    log_id = next(iter(LOCAL_LOG_ACCOUNT_IDS))
-    log_cfg = MeteredAccountConfig(account_id=log_id, provider="openai_compatible", label="本地日志")
-    disabled_cfg = MeteredAccountConfig(
-        account_id="ds-off", provider="deepseek", label="Disabled", enabled=False
-    )
-    no_url_cfg = MeteredAccountConfig(
-        account_id="compat-empty", provider="openai_compatible", label="Empty"
-    )
-    valid_cfg = MeteredAccountConfig(account_id="ds-on", provider="deepseek", label="DeepSeek")
-
-    assert select_primary_proxy_account([log_cfg, disabled_cfg, no_url_cfg]) is None
-    assert select_primary_proxy_account([log_cfg, disabled_cfg, no_url_cfg, valid_cfg]) is valid_cfg
-
-    states = [MeteredAccountState(config=log_cfg), MeteredAccountState(config=valid_cfg)]
-    assert select_primary_proxy_account(states) is valid_cfg
 
 
 def test_metered_model_row_meta_and_history_exports():

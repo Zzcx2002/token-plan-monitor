@@ -10,8 +10,7 @@ from token_plan_monitor.core.codex_cli import CodexApplyRequest, CodexConfigErro
 from token_plan_monitor.core.codex_controller import CodexProviderPrefs
 from token_plan_monitor.core.model_catalog import (
     fetch_openai_model_ids,
-    openai_catalog_origin,
-    openai_models_url_for,
+    resolve_catalog_endpoint,
 )
 from token_plan_monitor.core.models import (
     PROVIDER_BAILIAN,
@@ -176,8 +175,9 @@ def test_validate_codex_configuration_seed_prefs_and_openai_catalog(tmp_path: Pa
     storage.save_codex_prefs(prefs, PROVIDER_BAILIAN)
     assert storage.load_codex_prefs(PROVIDER_BAILIAN) == prefs
 
-    assert openai_models_url_for("https://token-plan-cn.xiaomimimo.com/v1") == "https://token-plan-cn.xiaomimimo.com/v1/models"
-    assert openai_catalog_origin("https://token-plan-cn.xiaomimimo.com/v1") == "https://token-plan-cn.xiaomimimo.com"
+    ep_mimo = resolve_catalog_endpoint("https://token-plan-cn.xiaomimimo.com/v1", scope="codex")
+    assert ep_mimo.models_url == "https://token-plan-cn.xiaomimimo.com/v1/models"
+    assert ep_mimo.origin == "https://token-plan-cn.xiaomimimo.com"
 
     class _Resp:
         status_code = 200

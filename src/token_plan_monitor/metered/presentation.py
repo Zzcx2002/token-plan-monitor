@@ -287,16 +287,6 @@ def select_proxy_banner_account(
     return None
 
 
-def select_primary_proxy_account(
-    accounts: Sequence[MeteredAccountConfig | MeteredAccountState],
-) -> MeteredAccountConfig | None:
-    """Return the first enabled proxy-capable account config excluding local-log synthetic accounts."""
-    match = select_proxy_banner_account(accounts)
-    if match is None:
-        return None
-    return cast(MeteredAccountConfig | None, getattr(match, "config", match))
-
-
 def build_metered_proxy_url(
     port: int,
     account: MeteredAccountConfig | MeteredAccountState | None = None,

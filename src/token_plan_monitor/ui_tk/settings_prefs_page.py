@@ -53,13 +53,6 @@ def _diagnostics_summary(dialog: Any) -> str:
     )
 
 
-def _copy_diagnostics(dialog: Any) -> None:
-    summary = _diagnostics_summary(dialog)
-    dialog.window.clipboard_clear()
-    dialog.window.clipboard_append(summary)
-    dialog.show_form_message("已复制诊断摘要到剪贴板", "ok")
-
-
 def build_preferences_page(dialog: Any) -> None:
     app = dialog.app
     current = dialog.settings

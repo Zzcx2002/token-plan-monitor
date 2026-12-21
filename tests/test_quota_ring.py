@@ -1,6 +1,6 @@
 from PIL import ImageColor
 
-from token_plan_monitor.core.appearance import CARD_RING_SIZE, RING_ACTION_HEIGHT, ring_card_layout
+from token_plan_monitor.core.appearance import RING_ACTION_HEIGHT, adaptive_ring_card_layout
 from token_plan_monitor.ui_tk.tk_surfaces import quota_ring_image
 
 
@@ -19,15 +19,15 @@ def test_ring_image_fills_clockwise_from_the_top_and_has_a_clear_center():
 
 
 def test_card_keeps_ring_columns_together_and_reserves_the_action_row():
-    compact = ring_card_layout(320, 168, 3)
-    assert compact.centers[1] == 160
-    assert compact.centers[0] - CARD_RING_SIZE / 2 >= 16
-    assert compact.ring_top + CARD_RING_SIZE + 15 <= compact.footer_center - RING_ACTION_HEIGHT / 2
+    compact = adaptive_ring_card_layout(320, 168, 3, has_footer=True, show_agents=False, has_any_risk=False)
+    assert compact.centers[1] == 160.0
+    assert compact.centers[0] - compact.diameter / 2 >= 16
+    assert compact.slot_top + compact.diameter + compact.label_height <= compact.footer_center - RING_ACTION_HEIGHT / 2
 
-    wide = ring_card_layout(560, 210, 2)
-    assert wide.column_width == 104
-    assert wide.centers == (224, 336)
-    assert ring_card_layout(560, 210, 1).centers == (280,)
+    wide = adaptive_ring_card_layout(560, 210, 2, has_footer=True, show_agents=False, has_any_risk=False)
+    assert len(wide.centers) == 2
+    assert wide.centers[0] < 280 < wide.centers[1]
+    assert adaptive_ring_card_layout(560, 210, 1, has_footer=True, show_agents=False, has_any_risk=False).centers == (280.0,)
 
 
 def test_ring_image_renders_gradient_threshold_and_depleted_track():

@@ -315,18 +315,6 @@ def stacked_card_min_height(
     return max(min_height, header_height + rows_h + footer_height + 8)
 
 
-def ring_card_layout(width: float, height: float, count: int) -> RingCardLayout:
-    columns = max(1, count)
-    gaps = (columns - 1) * RING_GAP
-    column_width = min(104, (width - 2 * RING_CARD_MARGIN - gaps) / columns)
-    start = (width - columns * column_width - gaps) / 2
-    centers = tuple(start + column_width / 2 + index * (column_width + RING_GAP)
-                    for index in range(count))
-    ring_top = 47 + max(0, height - RING_CARD_MIN_HEIGHT) / 2
-    footer_center = height - RING_CARD_FOOTER_INSET - RING_ACTION_HEIGHT / 2
-    return RingCardLayout(column_width, centers, ring_top, footer_center)
-
-
 def installed_fonts(families: tuple[str, ...]) -> tuple[str, str]:
     """Select local Chinese body and Latin numeric families without downloads."""
     available = {name.casefold(): name for name in families}

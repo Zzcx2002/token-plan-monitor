@@ -5,19 +5,15 @@ import logging
 import queue
 import threading
 from dataclasses import replace
-from types import SimpleNamespace
 
 import AppKit as A
 import Foundation as F
 
-from ..core.brand_icons import metered_account_brand_icon, provider_brand_icon
 from ..core.models import Credentials, QueryError
 from ..metered.models import (
     MeteredAccountConfig,
     MeteredPreferences,
-    decimal_to_str,
 )
-from ..metered.presentation import build_metered_proxy_url
 from ..metered.providers import METERED_PROVIDERS, get_metered_provider
 from ..metered.settings_rules import (
     MeteredAccountFormInput,
@@ -27,50 +23,21 @@ from ..metered.settings_rules import (
     save_metered_settings_form,
     validate_metered_account_form,
 )
-from . import theme as T
-from .brand_icons import is_appearance_dark, set_popup_brand_icons
 from .controller_base import UiController
 from .layout import FieldValidationError
 from .metered_settings_cards import (
     LOG_READER_SWITCH_ATTRS,
+    build_metered_account_card,
+    build_metered_auth_fields,
     build_metered_fx_and_pricing_card,
     build_metered_pipeline_card,
     delete_custom_price_rule,
+    metered_account_popup_items,
     read_log_reader_form_flags,
 )
-from .metered_views import CopyPillButton
 from .settings_cache import cached_cred_get, cached_cred_invalidate
-from .widgets import (
-    button,
-    checkbox,
-    disambiguate_titles,
-    end_group,
-    form_row,
-    group_title,
-    kv_numeric_row,
-    popup_kv_row,
-    rect,
-)
 
-
-def metered_account_popup_items(
-    accounts,
-    titles: list[str],
-    creating_new: bool,
-    selected_id: str | None,
-) -> tuple[list[str], list[str | None], int]:
-    """Build popup titles, IDs, and selected index, appending a sentinel when creating new."""
-    account_ids: list[str | None] = [a.account_id for a in accounts]
-    out_titles = list(titles)
-    if creating_new:
-        out_titles.append("（新增账号）")
-        account_ids.append(None)
-        sel_idx = len(out_titles) - 1
-    elif selected_id in account_ids:
-        sel_idx = account_ids.index(selected_id)
-    else:
-        sel_idx = 0
-    return out_titles, account_ids, sel_idx
+__all__ = ["MeteredSettingsController", "metered_account_popup_items"]
 
 
 class MeteredSettingsController(UiController):
@@ -149,190 +116,9 @@ class MeteredSettingsController(UiController):
         spec,
         key_views: list,
     ):
-        card_start = group_title(body, "按量 API 账号", T.GUTTER, field_width)
-        y = card_start + T.CARD_PAD
-        if accounts:
-            raw_titles = disambiguate_titles(
-                [
-                    f"{a.label}（{get_metered_provider(a.provider).short_label}）"
-                    + ("" if a.enabled else " (已停用)")
-                    for a in accounts
-                ],
-                [a.account_id for a in accounts],
-            )
-            titles, account_ids, sel_idx = metered_account_popup_items(
-                accounts,
-                raw_titles,
-                bool(getattr(self._ui, "_metered_creating_new", False)),
-                current_acct.account_id if current_acct is not None else None,
-            )
-            self._ui._metered_account_ids = account_ids
-            acct_icons = [metered_account_brand_icon(a.provider, a.account_id) for a in accounts]
-            if getattr(self._ui, "_metered_creating_new", False):
-                acct_icons.append(None)
-            y, self._ui.metered_account_popup = popup_kv_row(
-                body, "已配置账号", y, field_width, titles, sel_idx, popup_width=190,
-            )
-            set_popup_brand_icons(
-                self._ui.metered_account_popup,
-                acct_icons,
-                size=14.0,
-                dark=is_appearance_dark(self._ui.metered_account_popup),
-                fallback_symbols="network",
-            )
-            self._ui.metered_account_popup.setTarget_(self._ui.actions)
-            self._ui.metered_account_popup.setAction_("menuAction:")
-            self._ui.metered_account_popup.setIdentifier_("metered-account-popup")
-            key_views.append(self._ui.metered_account_popup)
-            y += T.ROW_GAP
-        else:
-            self._ui.metered_account_popup = None
-            self._ui._metered_account_ids = []
-
-        test_busy = bool(getattr(self._ui, "_metered_test_inflight", False))
-        new_btn = button(body, "新增账号", T.PAGE_INSET, y, 88, self._ui.actions, "metered-new-account", bezel="recessed", height=26)
-        btn_test = button(
-            body, "测试中…" if test_busy else "测试连接",
-            T.PAGE_INSET + 96, y, 88, self._ui.actions, "metered-test-account", bezel="recessed", height=26,
+        return build_metered_account_card(
+            self, body, width, field_width, prefs, accounts, current_acct, provider, spec, key_views
         )
-        btn_test.setEnabled_(not test_busy)
-        self._ui.metered_test_btn = btn_test
-        btn_del = button(body, "删除账号", T.PAGE_INSET + 192, y, 88, self._ui.actions, "metered-delete-account", bezel="recessed", height=26)
-        btn_del.setEnabled_(current_acct is not None)
-        key_views.extend((new_btn, btn_test, btn_del))
-        y += 32
-
-        prov_ids = [s.id for s in METERED_PROVIDERS]
-        prov_idx = prov_ids.index(provider)
-        y, self._ui.metered_provider_popup = popup_kv_row(
-            body, "服务商", y, field_width, [s.label for s in METERED_PROVIDERS], prov_idx, popup_width=210,
-        )
-        set_popup_brand_icons(
-            self._ui.metered_provider_popup,
-            [provider_brand_icon(s.id) for s in METERED_PROVIDERS],
-            size=14.0,
-            dark=is_appearance_dark(self._ui.metered_provider_popup),
-            fallback_symbols="network",
-        )
-        self._ui.metered_provider_popup.setTarget_(self._ui.actions)
-        self._ui.metered_provider_popup.setAction_("menuAction:")
-        self._ui.metered_provider_popup.setIdentifier_("metered-provider-popup")
-        key_views.append(self._ui.metered_provider_popup)
-        y += T.ROW_GAP
-
-        creating_new = bool(getattr(self._ui, "_metered_creating_new", False))
-        provider_changed = (
-            current_acct is not None
-            and provider != current_acct.provider
-        )
-        acct_id_val = current_acct.account_id if current_acct else f"{provider.split('_')[0]}-main"
-        acct_label_val = (
-            spec.short_label if provider_changed
-            else (current_acct.label if current_acct else spec.short_label)
-        )
-        acct_curr_val = (
-            spec.default_currency if provider_changed
-            else (current_acct.currency if current_acct else spec.default_currency)
-        )
-        acct_base_val = (
-            spec.default_upstream_url if provider_changed
-            else (current_acct.base_url if current_acct else spec.default_upstream_url)
-        )
-        acct_enabled_val = current_acct.enabled if current_acct else True
-        if provider_changed:
-            acct_reuse_val = spec.supports_reuse_plan_credentials
-        elif current_acct is not None:
-            acct_reuse_val = current_acct.reuse_plan_credentials
-        else:
-            acct_reuse_val = spec.supports_reuse_plan_credentials if creating_new else False
-        acct_inject_val = (
-            False if spec.auth_kind == "ak_sk" or provider_changed
-            else (current_acct.proxy_inject_key if current_acct else False)
-        )
-
-        self._ui.metered_enabled_btn, y = checkbox(body, "启用此按量账号监控", acct_enabled_val, y, field_width)
-        key_views.append(self._ui.metered_enabled_btn)
-        y += 4
-
-        y, self._ui.fields["m_id"], self._ui.field_wells["m_id"] = form_row(
-            body, "账号标识（仅小写字母/数字/-/_）", acct_id_val, False, y, field_width)
-        if hasattr(self._ui.fields["m_id"], "setFont_"):
-            self._ui.fields["m_id"].setFont_(T.mono_font(12.0))
-        if current_acct is not None:
-            self._ui.fields["m_id"].setEnabled_(False)
-        key_views.append(self._ui.fields["m_id"])
-        y += T.ROW_GAP
-
-        y, self._ui.fields["m_label"], self._ui.field_wells["m_label"] = form_row(
-            body, "显示名称", acct_label_val, False, y, field_width)
-        key_views.append(self._ui.fields["m_label"])
-        y += T.ROW_GAP
-
-        self._ui.metered_reuse_btn = None
-        if spec.supports_reuse_plan_credentials:
-            self._ui.metered_reuse_btn, y = checkbox(
-                body, "复用同服务商套餐监控的 AK/SK（免重复输入）", acct_reuse_val, y, field_width)
-            self._ui.metered_reuse_btn.setTarget_(self._ui.actions)
-            self._ui.metered_reuse_btn.setAction_("menuAction:")
-            self._ui.metered_reuse_btn.setIdentifier_("metered-reuse-toggle")
-            key_views.append(self._ui.metered_reuse_btn)
-            y += 4
-
-        y = self._build_metered_auth_fields(body, y, field_width, current_acct, spec, key_views)
-
-        y, self._ui.fields["m_base_url"], self._ui.field_wells["m_base_url"] = form_row(
-            body, "上游 HTTPS Base URL", acct_base_val, False, y, field_width)
-        if hasattr(self._ui.fields["m_base_url"], "setFont_"):
-            self._ui.fields["m_base_url"].setFont_(T.mono_font(12.0))
-        key_views.append(self._ui.fields["m_base_url"])
-        y += T.ROW_GAP
-
-        y, self._ui.fields["m_currency"], self._ui.field_wells["m_currency"] = form_row(
-            body, "结算币种（如 CNY / USD）", acct_curr_val, False, y, field_width)
-        key_views.append(self._ui.fields["m_currency"])
-        y += T.ROW_GAP
-
-        for key, title, attr in (
-            ("m_daily_budget", "日预算上限（留空不限制）", "daily_budget"),
-            ("m_monthly_budget", "月预算上限（留空不限制）", "monthly_budget"),
-            ("m_balance_thresh", "低余额预警阈值", "balance_alert_threshold"),
-            ("m_spike_thresh", "10 分钟消费突增阈值", "spike_10m_threshold"),
-        ):
-            val = decimal_to_str(getattr(current_acct, attr)) or "" if current_acct else ""
-            y, self._ui.fields[key], self._ui.field_wells[key] = kv_numeric_row(
-                body, title, val, y, field_width, unit=acct_curr_val)
-            key_views.append(self._ui.fields[key])
-            y += T.ROW_GAP
-
-        self._ui.metered_inject_key_btn, y = checkbox(
-            body, "通过本地代理自动注入该账号 API Key", acct_inject_val, y, field_width)
-        if spec.auth_kind == "ak_sk":
-            self._ui.metered_inject_key_btn.setState_(A.NSControlStateValueOff)
-            self._ui.metered_inject_key_btn.setEnabled_(False)
-        key_views.append(self._ui.metered_inject_key_btn)
-        y += 4
-
-        acct_passthrough_val = current_acct.allow_unauthenticated_passthrough if current_acct else False
-        self._ui.metered_passthrough_btn, y = checkbox(
-            body, "允许本机免令牌透传（兼容无法附带 X-TPM-Proxy-Token 的客户端）",
-            acct_passthrough_val, y, field_width)
-        key_views.append(self._ui.metered_passthrough_btn)
-        y += 4
-
-        proxy_url = build_metered_proxy_url(
-            prefs.proxy.port,
-            SimpleNamespace(account_id=acct_id_val, base_url=acct_base_val),
-        )
-        copy_btn = CopyPillButton.alloc().initWithFrame_(rect(T.PAGE_INSET, y, 168, 26))
-        copy_btn.setBezelStyle_(A.NSBezelStyleRecessed)
-        copy_btn.setFont_(T.sized_font(12, "medium"))
-        copy_btn.configure("复制本地代理地址", proxy_url)
-        body.addSubview_(copy_btn)
-        self._ui.metered_copy_proxy_btn = copy_btn
-        key_views.append(copy_btn)
-        y += 30
-
-        return end_group(body, card_start, y, width), acct_curr_val
 
     def _load_metered_secret_cached(self, account_id: str, key_name: str):
         return cached_cred_get(
@@ -342,41 +128,7 @@ class MeteredSettingsController(UiController):
         )
 
     def _build_metered_auth_fields(self, body, y, field_width, current_acct, spec, key_views):
-        if spec.auth_kind == "ak_sk":
-            existing_ak = ""
-            if current_acct is not None:
-                try:
-                    existing_ak = self._load_metered_secret_cached(current_acct.account_id, "access_key_id") or ""
-                except QueryError:
-                    existing_ak = ""
-            y, self._ui.fields["m_ak"], self._ui.field_wells["m_ak"] = form_row(
-                body, "AccessKey ID", existing_ak, False, y, field_width)
-            if hasattr(self._ui.fields["m_ak"], "setFont_"):
-                self._ui.fields["m_ak"].setFont_(T.mono_font(12.0))
-            key_views.append(self._ui.fields["m_ak"])
-            y += T.ROW_GAP
-            y, self._ui.fields["m_sk"], self._ui.field_wells["m_sk"] = form_row(
-                body, "Secret AccessKey（留空保持已有值）", "", True, y, field_width)
-            if hasattr(self._ui.fields["m_sk"], "setFont_"):
-                self._ui.fields["m_sk"].setFont_(T.mono_font(12.0))
-            key_views.append(self._ui.fields["m_sk"])
-            y += T.ROW_GAP
-            self.metered_reuse_toggled()
-            return y
-
-        has_key = False
-        if current_acct is not None:
-            try:
-                has_key = bool(self._load_metered_secret_cached(current_acct.account_id, "api_key"))
-            except QueryError:
-                has_key = False
-        key_title = "API Key（已保存，留空保持不变）" if has_key else f"API Key（{spec.key_hint}）"
-        y, self._ui.fields["m_api_key"], self._ui.field_wells["m_api_key"] = form_row(
-            body, key_title, "", True, y, field_width)
-        if hasattr(self._ui.fields["m_api_key"], "setFont_"):
-            self._ui.fields["m_api_key"].setFont_(T.mono_font(12.0))
-        key_views.append(self._ui.fields["m_api_key"])
-        return y + T.ROW_GAP
+        return build_metered_auth_fields(self, body, y, field_width, current_acct, spec, key_views)
 
     def _snapshot_metered_draft(
         self,

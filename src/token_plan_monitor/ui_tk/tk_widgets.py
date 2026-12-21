@@ -19,7 +19,7 @@ from .tk_surfaces import (
     quota_ring_image,
     rounded_photo,
 )
-from .typography import make_font_bundle, role_font
+from .typography import font_tuple, make_font_bundle, role_font
 from .win32_display import dpi_scale
 
 
@@ -449,13 +449,7 @@ class HairlineSeam(tk.Frame):
     """1px macOS-style hairline divider between sections or rows."""
 
     def __init__(self, master: tk.Misc, colors: Mapping[str, str]):
-        super().__init__(
-            master,
-            height=1,
-            background=colors.get("seam", colors["border"]),
-            borderwidth=0,
-            highlightthickness=0,
-        )
+        super().__init__(master, height=1, background=colors.get("seam", colors["border"]), borderwidth=0, highlightthickness=0)
 
     def set_theme(self, colors: Mapping[str, str]) -> None:
         self.configure(background=colors.get("seam", colors["border"]))
@@ -466,14 +460,9 @@ class VerticalSeam(tk.Frame):
 
     def __init__(self, master: tk.Misc, colors: Mapping[str, str], *, height: int = 16, seam_key: str = "seam"):
         self._seam_key = seam_key
-        scale = dpi_scale(master)
         super().__init__(
-            master,
-            width=1,
-            height=max(8, round(height * scale)),
-            background=colors.get(seam_key, colors["border"]),
-            borderwidth=0,
-            highlightthickness=0,
+            master, width=1, height=max(8, round(height * dpi_scale(master))),
+            background=colors.get(seam_key, colors["border"]), borderwidth=0, highlightthickness=0,
         )
 
     def set_theme(self, colors: Mapping[str, str]) -> None:
@@ -594,8 +583,7 @@ class StatusPill(tk.Canvas):
             self._dot_item = self.create_image(x1 + d / 2, h / 2, image=photo, anchor="center", tags="dot")
 
     def _draw(self) -> None:
-        s = self.scale
-        c = self.colors
+        s, c = self.scale, self.colors
         h = round(self._logical_height * s)
         tw = self._font.measure(self._text) if self._text else 0
         w = max(round(36 * s), round(8 * s + 6 * s + 5 * s + tw + 9 * s))
@@ -603,12 +591,50 @@ class StatusPill(tk.Canvas):
         bg = c.get(self._bg_key, c["surface"])
         self.configure(width=w, height=h, bg=bg)
         self._bg_photo = pill_photo(w, h, fill=tint, background=bg, master=self)
-        self._dot_key = None
-        self._dot_item = None
+        self._dot_key = self._dot_item = None
         self.delete("all")
         self.create_image(0, 0, image=self._bg_photo, anchor="nw")
         self._draw_dot()
-        self.create_text(
-            round(19 * s), h / 2, text=self._text,
-            font=self._font, fill=fg, anchor="w",
+        self.create_text(round(19 * s), h / 2, text=self._text, font=self._font, fill=fg, anchor="w")
+
+
+class FeedbackBanner(tk.Frame):
+    """1px-bordered semantic tinted banner frame that re-themes cleanly."""
+
+    _TONE_KEYS = {
+        "ok": (("status_ok_tint", "card"), ("status_ok_dot", "success"), ("status_ok_text", "success")),
+        "warning": (("status_warning_tint", "warning_surface"), ("status_warning_dot", "warning"), ("status_warning_text", "warning")),
+        "neutral": (("status_muted_tint", "card"), ("border_subtle", "border"), ("status_muted_text", "muted")),
+        "error": (("status_error_tint", "warning_surface"), ("danger_border", "error"), ("status_error_text", "error")),
+    }
+
+    def __init__(
+        self, master: tk.Misc, colors: Mapping[str, str], font_family: str,
+        wraplength: int, padx: int, pady: int, *, tone: str = "error",
+    ) -> None:
+        self._colors, self._tone = colors, tone
+        bg, border, fg = self._palette(colors, tone)
+        super().__init__(master, background=bg, highlightbackground=border, highlightcolor=border, highlightthickness=1, borderwidth=0)
+        self.label = tk.Label(
+            self, text="", font=font_tuple(make_font_bundle(font_family, master), "caption", dpi_scale(master)),
+            background=bg, foreground=fg, wraplength=wraplength, justify="left", anchor="w",
         )
+        self.label.pack(fill="x", padx=padx, pady=pady)
+
+    @classmethod
+    def _palette(cls, colors: Mapping[str, str], tone: str) -> tuple[str, str, str]:
+        bg_k, bd_k, fg_k = cls._TONE_KEYS.get(tone, cls._TONE_KEYS["error"])
+        return colors.get(bg_k[0], colors[bg_k[1]]), colors.get(bd_k[0], colors[bd_k[1]]), colors.get(fg_k[0], colors[fg_k[1]])
+
+    def set_tone(self, tone: str) -> None:
+        self._tone = tone
+        self._apply()
+
+    def set_theme(self, colors: Mapping[str, str]) -> None:
+        self._colors = colors
+        self._apply()
+
+    def _apply(self) -> None:
+        bg, border, fg = self._palette(self._colors, self._tone)
+        self.configure(background=bg, highlightbackground=border, highlightcolor=border)
+        self.label.configure(background=bg, foreground=fg)

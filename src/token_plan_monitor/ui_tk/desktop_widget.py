@@ -25,6 +25,15 @@ from ..core.storage import Storage
 from ..metered.models import MeteredViewState
 from . import motion as motion_tk
 from .card_hover import CardHoverPreview, build_menu_summary_header
+from .desktop_widget_hover import (
+    cancel_widget_hover,
+    destroy_widget_context_menu,
+    handle_widget_enter,
+    hide_hover_if_outside,
+    run_widget_quota_action,
+    show_widget_hover,
+    show_widget_menu,
+)
 from .desktop_widget_input import (
     apply_widget_agent_activity,
     apply_widget_metered_state,
@@ -418,88 +427,24 @@ class DesktopWidget:
         self.on_preferences_changed()
 
     def _on_enter(self, event: tk.Event) -> None:
-        if self._closed:
-            return
-        self._cancel_hover()
-        if hasattr(self.card, "set_card_hovered"):
-            self.card.set_card_hovered(True)
-        elif not self.card._card_hovered:
-            self.card._card_hovered = True
-            self.card.draw()
-        if self.visible and FloatingMenu.active() is None:
-            self._hover_after = self.root.after(350, self._show_hover)
+        handle_widget_enter(self, floating_menu_cls=FloatingMenu)
 
     def _on_leave(self, event: tk.Event) -> None:
         self._cancel_after("_hover_leave_after")
         self._hover_leave_after = self.root.after(60, self._hide_hover_if_outside)
 
     def _hide_hover_if_outside(self) -> None:
-        self._hover_leave_after = None
-        if self._closed:
-            return
-        try:
-            containing = self.root.winfo_containing(
-                self.root.winfo_pointerx(), self.root.winfo_pointery()
-            )
-        except (KeyError, tk.TclError):
-            containing = None
-        while containing is not None:
-            if containing == self.window:
-                return
-            containing = getattr(containing, "master", None)
-        self._refresh_press = False
-        self._mode_press = None
-        self._plan_nav_press = 0
-        self._plan_row_press = None
-        for setter, arg in (("set_refresh_pressed", False), ("set_refresh_hovered", False), ("set_mode_pressed", None), ("set_mode_hovered", None), ("set_plan_nav_hovered", 0), ("set_plan_row_hovered", None), ("set_metered_row_hovered", None)):
-            if hasattr(self.card, setter):
-                getattr(self.card, setter)(arg)
-        if hasattr(self.card, "set_card_hovered"):
-            self.card.set_card_hovered(False)
-        elif self.card._card_hovered or self.card._refresh_hovered:
-            self.card._card_hovered = False
-            self.card._refresh_hovered = False
-            self.card.draw()
-        self._cancel_hover()
+        hide_hover_if_outside(self)
 
     def _cancel_hover_timers(self) -> None:
         self._cancel_after("_hover_after")
         self._cancel_after("_hover_leave_after")
 
     def _cancel_hover(self) -> None:
-        self._cancel_hover_timers()
-        preview = getattr(self, "_hover_preview", None)
-        if preview is not None:
-            preview.hide()
-            self._hover = preview.window
+        cancel_widget_hover(self)
 
     def _show_hover(self) -> None:
-        self._hover_after = None
-        if self._closed or not self.visible or FloatingMenu.active() is not None:
-            return
-        try:
-            if not self.window.winfo_viewable():
-                return
-        except tk.TclError:
-            return
-        preview = getattr(self, "_hover_preview", None)
-        if preview is None:
-            preview = CardHoverPreview(self.root, self.colors, self.font_family)
-            self._hover_preview = preview
-        ax, ay = self.window.winfo_x(), self.window.winfo_y()
-        aw, ah = max(1, self.window.winfo_width()), max(1, self.window.winfo_height())
-        work_area = self._work_area(ax, ay, aw, ah)
-        preview.show(
-            anchor_rect=(ax, ay, aw, ah),
-            work_area=work_area,
-            state=self._state,
-            display=self._display,
-            metered_state=getattr(self, "_metered_state", None),
-            agent_snapshot=getattr(self, "_agent_snapshot", None) if getattr(self, "_show_agents", True) else None,
-            view_mode=getattr(self, "_view_mode", "plan"),
-            multi_state=getattr(self, "_multi_state", None),
-        )
-        self._hover = preview.window
+        show_widget_hover(self, hover_preview_cls=CardHoverPreview, floating_menu_cls=FloatingMenu)
 
     def _sync_rounded_region(self, width: int, height: int, *, radius: int | None = None, redraw: bool = True, defer: bool = True) -> None:
         sync_rounded_region_deferred(self, width, height, radius=radius, redraw=redraw, defer=defer, set_region_fn=set_rounded_region)
@@ -630,59 +575,22 @@ class DesktopWidget:
         handle_widget_release(self, event)
 
     def _destroy_context_menu(self) -> None:
-        if self._context_menu is not None:
-            try:
-                self._context_menu.close()
-            except tk.TclError:
-                pass
-            self._context_menu = None
+        destroy_widget_context_menu(self)
 
     def _on_menu_closed(self) -> None:
         self._menu_open, self._context_menu = False, None
 
     def _show_menu(self, event: tk.Event) -> str:
-        if self._closed or getattr(self, "_menu_opening", False):
-            return "break"
-        self._cancel_hover()
-        self._destroy_context_menu()
-        metered_state = getattr(self, "_metered_state", None)
-        agent_snap = getattr(self, "_agent_snapshot", None) if getattr(self, "_show_agents", True) else None
-        header = build_menu_summary_header(
-            self._state, self._display, metered_state=metered_state,
-            agent_snapshot=agent_snap, multi_state=getattr(self, "_multi_state", None), on_click=self.on_open,
+        return show_widget_menu(
+            self,
+            event,
+            floating_menu_cls=FloatingMenu,
+            header_fn=build_menu_summary_header,
+            items_fn=build_desktop_widget_menu_items,
         )
-        items = build_desktop_widget_menu_items(self)
-        menu = FloatingMenu(
-            self.root, colors=self.colors, font_family=self.font_family,
-            items=items, header=header, min_width=244, on_close=self._on_menu_closed,
-        )
-        self._context_menu = menu
-        self._menu_open = True
-        self._menu_opening = True
-        try:
-            menu.popup(event.x_root, event.y_root, align_x="left", align_y="below")
-        except Exception:
-            self._menu_open = False
-            raise
-        finally:
-            self._menu_opening = False
-        return "break"
 
     def _quota_action(self) -> None:
-        if getattr(self, "_view_mode", "plan") == "metered":
-            m_state = getattr(self, "_metered_state", None)
-            has_accounts = bool(m_state is not None and getattr(m_state, "accounts", ()))
-            if not has_accounts:
-                cb = getattr(self, "on_metered_settings", None) or self.on_settings
-                cb()
-                return
-            cb = getattr(self, "on_metered_refresh", None) or self.on_refresh
-            cb()
-            return
-        if self._display.command == "check-credentials":
-            self.on_settings()
-        else:
-            self.on_refresh()
+        run_widget_quota_action(self)
 
     def reclamp(self) -> None:
         if self._closed or not self.visible or not self.window.winfo_exists():

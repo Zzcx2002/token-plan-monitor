@@ -9,7 +9,6 @@ import json
 import os
 import sys
 import threading
-import time
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -73,15 +72,14 @@ from token_plan_monitor.metered.monitor import MeteredMonitor
 from token_plan_monitor.metered.monitor_log_poll import (
     collect_proxy_secrets,
     compute_live_rate_and_decay_wait,
-    compute_monitor_wait_timeout,
     compute_poll_delay_seconds,
     get_or_create_proxy_token,
     poll_and_persist_local_logs,
 )
+from token_plan_monitor.metered.polling import next_wait_timeout
 from token_plan_monitor.metered.providers import _is_forbidden_host
 from token_plan_monitor.metered.proxy_transport import _ThreadedHTTPServer
 from token_plan_monitor.metered.reconciler import (
-    CN_BILLING_TZ,
     build_view_state,
     deduplicate_events,
 )
@@ -888,12 +886,25 @@ def test_monitor_log_poll_helpers_and_cursor_rollback(tmp_path: Path) -> None:
     live, wait_s = compute_live_rate_and_decay_wait((ev,), now, 60.0)
     assert live == 150 and wait_s is not None and wait_s >= 49.0
 
-    assert compute_monitor_wait_timeout(
-        pending_accounts=False, dirty_reconcile=False, dirty_deadline=None,
-        log_enabled=False, next_log_poll=0.0, live_tokens_per_min=150,
-        events=(ev,), now_dt=now + timedelta(seconds=55), decay_window_seconds=60.0,
-        accounts=(), next_poll={}, now_mono=10.0, next_decay_at=11.0,
-    ) == pytest.approx(1.0)
+    mon_stub = SimpleNamespace(
+        _lock=threading.RLock(),
+        _pending_accounts=set(),
+        _prefs_dirty=False,
+        _pending_hydrate=False,
+        _dirty_reconcile=False,
+        _dirty_deadline=None,
+        _prefs=SimpleNamespace(log_reader=SimpleNamespace(enabled=False), accounts=()),
+        _next_log_poll=0.0,
+        _state=SimpleNamespace(live_tokens_per_min=150),
+        _next_decay_at=11.0,
+        _events=(ev,),
+        clock=lambda: now + timedelta(seconds=55),
+        LIVE_RATE_DECAY_SECONDS=60.0,
+        _next_poll={},
+        _idle_streak=0,
+    )
+    with patch("token_plan_monitor.metered.polling.time.monotonic", return_value=10.0):
+        assert next_wait_timeout(mon_stub) == pytest.approx(1.0)
 
     # Cursor rollback when storage append fails
     restored: list[str] = []

@@ -18,7 +18,6 @@ from token_plan_monitor.core.presentation import (
     alert_notification,
     card_shows_updated,
     card_title,
-    compact_remaining,
     detail_caption,
     format_datetime,
     headroom_level,
@@ -35,7 +34,6 @@ from token_plan_monitor.core.presentation import (
     menu_lines,
     quota_display,
     reset_countdown,
-    state_tone,
     tray_tooltip,
     trend_line,
     truncate_utf16,
@@ -77,13 +75,13 @@ def test_display_clamps_out_of_range_remaining_but_keeps_reported_used():
     over = replace(state.snapshot.windows[0], used_percent=103.2)
     assert over.remaining_percent < 0
     state = replace(state, snapshot=replace(state.snapshot, windows=(over,)))
-    assert compact_remaining(state, "five_hour") == "0.0%"
+    assert quota_display(state).readings[0].value == "0.0%"
     line = menu_lines(state)[1]
     assert "剩余 0.0%" in line
     assert "已用 103.2%" in line
     negative = replace(state.snapshot.windows[0], used_percent=-5.0)
     state = replace(state, snapshot=replace(state.snapshot, windows=(negative,)))
-    assert compact_remaining(state, "five_hour") == "100.0%"
+    assert quota_display(state).readings[0].value == "100.0%"
 
 
 def test_history_context_line_labels_data_age_not_failed_attempt():
@@ -107,8 +105,7 @@ def test_missing_windows_and_empty_states_are_explicit():
         state,
         snapshot=replace(state.snapshot, windows=(state.snapshot.windows[0],)),
     )
-    assert compact_remaining(state, "five_hour") == "75.4%"
-    assert compact_remaining(state, "weekly") == "—"
+    assert [r.value for r in quota_display(state).readings] == ["75.4%"]
     assert len(menu_lines(state)) == 2
     monthly = replace(state, provider="bailian", snapshot=replace(
         state.snapshot, plan_type="token_plan", windows=(QuotaWindow("monthly", 37.5),)))
@@ -129,16 +126,16 @@ def test_refreshing_stale_and_error_states_remain_textual():
     stale = replace(state, status="stale", error="网络超时")
     assert "刷新失败" in hover_summary(stale)
     assert "上次记录" in hover_summary(replace(stale, is_refreshing=True))
-    assert state_tone(stale) == "warning"
+    assert quota_display(stale).tone == "warning"
 
     error = MonitorViewState(status="error", error="网络超时")
     assert hover_summary(error) == "火山方舟 · 查询失败\n可右键重试或打开详情"
-    assert state_tone(error) == "error"
+    assert quota_display(error).tone == "error"
 
 
 def test_low_quota_and_unconfigured_tones():
-    assert state_tone(sample_state()) == "warning"
-    assert state_tone(MonitorViewState(status="unconfigured")) == "unconfigured"
+    assert quota_display(sample_state()).tone == "warning"
+    assert quota_display(MonitorViewState(status="unconfigured")).tone == "unconfigured"
 
 
 def test_cache_and_expired_cycles_keep_the_record_without_forecasting():
@@ -172,16 +169,16 @@ def test_quota_risk_distinguishes_empty_equal_and_almost_equal():
 def test_low_quota_tone_follows_the_configured_threshold():
     # sample_state's monthly window has 8.6% remaining.
     state = sample_state()
-    assert state_tone(replace(state, alert_threshold_percent=5)) == "ok"
-    assert state_tone(replace(state, alert_threshold_percent=50)) == "warning"
+    assert quota_display(replace(state, alert_threshold_percent=5)).tone == "ok"
+    assert quota_display(replace(state, alert_threshold_percent=50)).tone == "warning"
     healthy = replace(
         state,
         snapshot=replace(
             state.snapshot, windows=(QuotaWindow(kind="five_hour", used_percent=10),)
         ),
     )
-    assert state_tone(healthy) == "ok"
-    assert state_tone(replace(healthy, alert_threshold_percent=95)) == "warning"
+    assert quota_display(healthy).tone == "ok"
+    assert quota_display(replace(healthy, alert_threshold_percent=95)).tone == "warning"
 
 
 def test_trend_line_is_honest_about_evidence_and_predictions():

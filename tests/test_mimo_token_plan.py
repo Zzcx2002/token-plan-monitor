@@ -281,7 +281,7 @@ def test_api_key_credentials_validation_and_storage_roundtrip(tmp_path):
 
 
 def test_mimo_401_not_found_and_500_token_error_classification_and_catalog():
-    from token_plan_monitor.core.model_catalog import catalog_origin, models_url_for, official_catalog
+    from token_plan_monitor.core.model_catalog import resolve_catalog_endpoint
 
     settings = Settings(provider=PROVIDER_XIAOMI_MIMO, region="cn")
     creds = api_key_credentials("tp-secret-token")
@@ -300,7 +300,7 @@ def test_mimo_401_not_found_and_500_token_error_classification_and_catalog():
             session=_FakeSession(lambda _kw: _FakeResponse(500, {"error": {"code": "token_plan_internal_error", "message": "boom"}})),
         ).query()
 
-    assert models_url_for("https://token-plan-cn.xiaomimimo.com/anthropic") == "https://token-plan-cn.xiaomimimo.com/v1/models"
-    origin = catalog_origin("https://token-plan-cn.xiaomimimo.com/anthropic")
-    assert origin == "https://token-plan-cn.xiaomimimo.com"
-    assert official_catalog(PROVIDER_XIAOMI_MIMO, "https://token-plan-cn.xiaomimimo.com/anthropic", origin) is True
+    ep = resolve_catalog_endpoint("https://token-plan-cn.xiaomimimo.com/anthropic", provider=PROVIDER_XIAOMI_MIMO, scope="claude")
+    assert ep.models_url == "https://token-plan-cn.xiaomimimo.com/v1/models"
+    assert ep.origin == "https://token-plan-cn.xiaomimimo.com"
+    assert ep.is_official is True

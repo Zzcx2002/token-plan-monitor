@@ -32,19 +32,17 @@ from ..core.history_chart import (
 )
 from ..core.models import MonitorViewState
 from ..core.presentation import (
-    HISTORY_RANGE_LABELS,
     HISTORY_WINDOW_TITLE,
     history_context_line,
     history_empty_text,
     quota_display,
 )
-from ..metered.chart import METERED_METRIC_KEYS, METERED_METRIC_LABELS, MeteredChartGeometry
+from ..metered.chart import METERED_METRIC_KEYS, MeteredChartGeometry
 from ..metered.models import MeteredViewState
 from ..providers import get_provider
 from . import motion as motion_tk
 from .brand_icons import set_ttk_label_brand_icon
 from .history_chart_view import HistoryChart
-from .history_export import add_history_export_buttons, bind_history_shortcuts
 from .history_metered import (
     build_history_render_signature,
     build_metered_table,
@@ -52,19 +50,21 @@ from .history_metered import (
     render_metered_filters,
     schedule_metered_render,
 )
+from .history_shell import (
+    first_history_layout,
+    fit_history_window,
+    open_history_window,
+)
 from .metered_views import MeteredChartCanvas, SegmentedPill
-from .popup_plans import handle_history_plan_account_select, resolve_history_plan_state, sync_history_plan_filters
-from .tk_containers import ScrollableBody, SegmentedBar
+from .popup_plans import resolve_history_plan_state, sync_history_plan_filters
+from .tk_containers import ScrollableBody
 from .tk_select import FluentSelect
 from .tk_widgets import HairlineSeam, RoundedPanel, VerticalSeam
-from .win32_display import dpi_scale, window_work_area
+from .win32_display import dpi_scale
 from .win32_effects import (
     flush_view_layout,
     freeze_widget_redraw,
-    install_window_effects,
 )
-from .window_chrome import WindowChrome
-from .window_geometry import WindowGeometry
 
 #: RoundedPanel(radius=14, padding=(12, 10)) reserves a 7px shadow margin plus 12dp padding per side.
 _PANEL_CHROME_X = 2 * (7 + 12)
@@ -148,186 +148,16 @@ class HistoryWindow:
         host_window: tk.Toplevel | None = None,
         defer_render: bool = False,
     ) -> tk.Toplevel:
-        app = self.app
-        self.state = state
-        self.view_mode = getattr(app, "view_mode", "plan")
-        self.metered_state = getattr(app, "_metered_state", MeteredViewState())
-        embedded = container is not None and host_window is not None
-        self._embedded = embedded
-        self.container = container if embedded else None
-        if embedded:
-            window = host_window
-            parent: tk.Misc = container
-            self.window = window
-        else:
-            window = tk.Toplevel(app.root)
-            window.withdraw()
-            window.configure(background=app.colors["surface"])
-            window.resizable(True, True)
-            window.title(HISTORY_WINDOW_TITLE)
-            app._apply_icon(window)
-            install_window_effects(window, app.colors["surface"], glass=False)
-            self.window = window
-            window._geometry = WindowGeometry(window, app.storage, "history", (480, 420))
-            window._chrome = WindowChrome(
-                window, HISTORY_WINDOW_TITLE, app.colors, app.font_family, self.close
-            )
-            window.protocol("WM_DELETE_WINDOW", self.close)
-            window.bind("<Escape>", lambda event: self.close())
-            window.bind("<Return>", self._activate_shortcut)
-            bind_history_shortcuts(self, window)
-            parent = window
-
-        self.header = ttk.Frame(parent)
-        self.header.pack(
-            fill="x", padx=self.px(OUTER_PADDING), pady=(self.px(6 if embedded else 12), self.px(8)),
+        return open_history_window(
+            self,
+            state,
+            container=container,
+            host_window=host_window,
+            defer_render=defer_render,
         )
-        title_row = ttk.Frame(self.header)
-        title_row.pack(fill="x", pady=(0, self.px(6)) if embedded else (0, 0))
-        if not embedded:
-            self.title_label = ttk.Label(title_row, text=HISTORY_WINDOW_TITLE, style="Title.TLabel")
-            self.title_label.pack(side="left", anchor="w")
-        self.mode_pill = SegmentedPill(
-            title_row, app.colors, app.font_family,
-            labels=("套餐", "按量"),
-            selected=1 if self.view_mode == "metered" else 0,
-            on_select=lambda idx: self.set_view_mode("metered" if idx == 1 else "plan"),
-            bg_key="surface",
-            width=108, height=28,
-        )
-        if self.metered_state.accounts or self.view_mode == "metered":
-            self.mode_pill.pack(side="right")
-        if embedded:
-            self.context_label = ttk.Label(title_row, style="Caption.TLabel")
-            self.context_label.pack(side="left", anchor="w")
-        else:
-            self.context_label = ttk.Label(self.header, style="Caption.TLabel")
-            self.context_label.pack(anchor="w", pady=(self.px(4), self.px(8)))
-        range_row = ttk.Frame(self.header)
-        range_row.pack(anchor="w")
-        self.range_var = tk.StringVar(window, self.range_key)
-        self.range_segment = SegmentedBar(
-            range_row,
-            app.colors,
-            app.font_family,
-            [(key, HISTORY_RANGE_LABELS[key]) for key in RANGE_KEYS],
-            selected_key=self.range_key,
-            on_select=self._on_range_selected,
-            variant="compact",
-            bg_key="surface",
-            variable=self.range_var,
-        )
-        self.range_segment.pack(side="left")
-
-        class _RangeButtonProxy:
-            def __init__(self, seg: SegmentedBar, k: str):
-                self._seg = seg
-                self._k = k
-            def invoke(self) -> None:
-                self._seg.invoke_key(self._k)
-            def focus_set(self) -> None:
-                self._seg.focus_set()
-
-        self.range_buttons = {key: _RangeButtonProxy(self.range_segment, key) for key in RANGE_KEYS}
-
-        self.filters = ttk.Frame(self.header)
-        self.plan_account_selector = FluentSelect(
-            self.filters, app.colors, app.font_family, state="readonly", width=18, bg_key="surface", compact=True,
-        )
-        self.plan_account_selector.bind("<<ComboboxSelected>>", lambda _e: handle_history_plan_account_select(self))
-        self.plan_selector = FluentSelect(
-            self.filters, app.colors, app.font_family, state="readonly", width=14, bg_key="surface", compact=True,
-        )
-        self.plan_selector.bind("<<ComboboxSelected>>", self._select_plan)
-        self.kind_selector = FluentSelect(
-            self.filters, app.colors, app.font_family, state="readonly", width=9, bg_key="surface", compact=True,
-        )
-        self.kind_selector.bind("<<ComboboxSelected>>", self._select_kind)
-        self.metered_acct_selector = FluentSelect(
-            self.filters, app.colors, app.font_family, state="readonly", width=16, bg_key="surface", compact=True,
-        )
-        self.metered_acct_selector.bind("<<ComboboxSelected>>", self._select_metered_account)
-        self.metered_metric_selector = FluentSelect(
-            self.filters, app.colors, app.font_family, state="readonly", width=12, bg_key="surface", compact=True,
-            values=[METERED_METRIC_LABELS[k] for k in METERED_METRIC_KEYS],
-        )
-        self.metered_metric_selector.current(METERED_METRIC_KEYS.index(self.metered_metric))
-        self.metered_metric_selector.bind("<<ComboboxSelected>>", self._select_metered_metric)
-        self.metered_currency_selector = FluentSelect(
-            self.filters, app.colors, app.font_family, state="readonly", width=7, bg_key="surface", compact=True,
-        )
-        self.metered_currency_selector.bind("<<ComboboxSelected>>", self._select_metered_currency)
-
-        self._header_seam = HairlineSeam(parent, app.colors)
-        self._header_seam.pack(fill="x")
-
-        self.body = ScrollableBody(parent, app.colors)
-        self.body.pack(fill="both", expand=True)
-        self.body.set_theme = self._on_body_theme  # type: ignore[method-assign]
-        self.doc = ttk.Frame(self.body.content)
-        self.doc.pack(fill="x")
-        self.body.canvas.bind("<Configure>", self._on_canvas_resize, add=True)
-
-        self._footer_seam = HairlineSeam(parent, app.colors)
-        self._footer_seam.pack(fill="x")
-        self.footer = ttk.Frame(
-            parent,
-            padding=(self.px(OUTER_PADDING), self.px(8), self.px(OUTER_PADDING), self.px(10)),
-        )
-        self.footer.pack(fill="x")
-        self.assign_button = ttk.Button(
-            self.footer, text="", style="Secondary.TButton",
-            command=self._assign_legacy_region,
-        )
-        add_history_export_buttons(self, self.footer)
-        self._footer_assign_seam = VerticalSeam(self.footer, app.colors, height=16)
-        self.refresh_button = ttk.Button(
-            self.footer, text="立即刷新", style="Primary.TButton",
-            command=app._quota_action,
-        )
-        self.refresh_button.pack(side="right")
-        ttk.Button(
-            self.footer, text="关闭", style="Ghost.TButton",
-            command=(lambda: app._show_main_view("overview")) if embedded else self.close,
-        ).pack(side="right", padx=(0, self.px(8)))
-        if embedded:
-            self._laid_out = True
-            if not defer_render:
-                self.render(self.state)
-        else:
-            window.after_idle(self._first_layout)
-        return window
 
     def _first_layout(self) -> None:
-        if self._laid_out or self.window is None:
-            return
-        self._laid_out = True
-        if not getattr(self, "_embedded", False):
-            self._fit()
-        self.render(self.state)
-        if not getattr(self, "_embedded", False):
-            # A tray dispatch opens from behind other windows; raise explicitly
-            # like the popup does instead of relying on implicit Toplevel focus.
-            hid_alpha = False
-            if not motion_tk.prefers_reduced_motion():
-                try:
-                    self.window.attributes("-alpha", 0.0)
-                    hid_alpha = True
-                except tk.TclError:
-                    pass
-            try:
-                self.window.deiconify()
-                self.window.lift()
-                self.window.focus_force()
-                motion_tk.fade_in_window(self.window, duration_ms=motion_tk.DUR_FAST)
-                hid_alpha = False
-            except Exception:
-                if hid_alpha and self.window.winfo_exists():
-                    try:
-                        self.window.attributes("-alpha", 1.0)
-                    except tk.TclError:
-                        pass
-                raise
+        first_history_layout(self)
 
     def focus(self) -> None:
         if getattr(self, "_embedded", False) and hasattr(self.app, "_show_main_view"):
@@ -375,28 +205,7 @@ class HistoryWindow:
 
     # ---------------------------------------------------------------- layout
     def _fit(self) -> None:
-        window = self.window
-        if window is None or window._geometry.initialized:
-            return
-        window.update_idletasks()
-        scale = dpi_scale(window)
-        width = max(
-            round(480 * scale),
-            self.header.winfo_reqwidth(),
-            self.doc.winfo_reqwidth(),
-        )
-        left, top, right, bottom = window_work_area(window)
-        width = min(width, right - left - 40)
-        fixed = (
-            self.footer.winfo_reqheight()
-            + self.header.winfo_reqheight()
-            + window._chrome.header.winfo_reqheight()
-            + self.app.px(8)
-        )
-        work_area_limit = max(_MIN_BODY_HEIGHT, bottom - top - 70 - fixed)
-        default_limit = max(_MIN_BODY_HEIGHT, round(_DEFAULT_HEIGHT * scale) - fixed)
-        height = self.body.fit(min(work_area_limit, default_limit))
-        window._geometry.fit((width, height + fixed))
+        fit_history_window(self, default_height=_DEFAULT_HEIGHT, min_body_height=_MIN_BODY_HEIGHT)
 
     def _cancel_resize_timer(self) -> None:
         if self._resize_after is not None and self.window is not None:

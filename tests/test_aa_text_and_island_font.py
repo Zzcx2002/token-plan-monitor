@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 from PIL import Image, ImageDraw, ImageFont
+from tests.tk_test_helpers import canvas_text_items
 
 from token_plan_monitor.agent.models import AgentActivitySnapshot, AgentSession
 from token_plan_monitor.core.appearance import LIGHT
@@ -107,8 +108,8 @@ def test_seguivar_variation_axes_succeed_without_exception() -> None:
     bold_font = aa_text._load_freetype_font(str(seg_var), 0, 15, "segoe ui variable text", "bold")
     assert normal_font is not None and bold_font is not None
     # Bold variation must render noticeably more ink than normal variation.
-    img_n = aa_text._render_aa_text_image(normal_font, "Antigravity", (255, 255, 255))
-    img_b = aa_text._render_aa_text_image(bold_font, "Antigravity", (255, 255, 255))
+    img_n = aa_text._render_aa_text_runs([("Antigravity", normal_font)], (255, 255, 255))
+    img_b = aa_text._render_aa_text_runs([("Antigravity", bold_font)], (255, 255, 255))
     sum_n = sum(img_n.getchannel("A").tobytes())
     sum_b = sum(img_b.getchannel("A").tobytes())
     assert sum_b > sum_n
@@ -117,7 +118,7 @@ def test_seguivar_variation_axes_succeed_without_exception() -> None:
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows FreeType fonts required")
 @pytest.mark.parametrize("px", _TEST_SIZES)
 def test_zero_pixel_clipping_single_and_segmented(px: int) -> None:
-    # 1. Single-font _render_aa_text_image across YaHei and Segoe faces
+    # 1. Single-font _render_aa_text_runs across YaHei and Segoe faces
     for family_cf, weight in (
         ("microsoft yahei ui", "normal"),
         ("microsoft yahei ui", "bold"),
@@ -129,8 +130,8 @@ def test_zero_pixel_clipping_single_and_segmented(px: int) -> None:
         pil_f = aa_text._load_freetype_font(f_spec[0], f_spec[1], px, family_cf, weight)
         assert pil_f is not None
         for text in _TEST_STRINGS:
-            img = aa_text._render_aa_text_image(pil_f, text, (240, 242, 245))
             runs = [(text, pil_f)]
+            img = aa_text._render_aa_text_runs(runs, (240, 242, 245))
             w, h, x_off, baseline_y, _pos = aa_text._measure_runs_layout(runs)
             assert img.size == (w, h)
             bb = pil_f.getbbox(text, anchor="ls")
@@ -303,7 +304,7 @@ def _assert_no_island_text_overlaps(island: AgentIslandWindow) -> None:
     canvas = island.canvas
     cw = int(float(canvas.cget("width")))
     ch = int(float(canvas.cget("height")))
-    text_entries = aa_text.canvas_text_items(canvas)
+    text_entries = canvas_text_items(canvas)
     assert text_entries, "Expected rendered text items on island canvas"
 
     text_boxes: list[tuple[int, str, tuple[int, int, int, int]]] = []

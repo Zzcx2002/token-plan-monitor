@@ -12,7 +12,6 @@ widget is never destroyed while its own event is still being dispatched.
 from __future__ import annotations
 
 import tkinter as tk
-from collections.abc import Mapping
 from tkinter import ttk
 from typing import Any
 
@@ -33,7 +32,6 @@ from .claude_panel import ClaudePanel
 from .metered_settings import MeteredSettingsPanel
 from .settings_account_page import (
     build_account_page,
-    handle_account_provider_change,
     save_account_page,
     set_account_editable,
 )
@@ -49,12 +47,19 @@ from .settings_agents_page import (
     remove_antigravity_hook,
     remove_claude_hook,
 )
+from .settings_form_helpers import (
+    close_settings_dialog,
+    fit_settings_window,
+    flush_settings_rebuild,
+    render_settings_message,
+    show_settings_validation_error,
+)
 from .settings_prefs_page import build_preferences_page
 from .tk_containers import ScrollableBody, SegmentedBar
 from .tk_select import FluentSelect
-from .tk_widgets import HairlineSeam, RoundedPanel
-from .typography import font_tuple, make_font_bundle, role_font
-from .win32_display import dpi_scale, window_work_area
+from .tk_widgets import FeedbackBanner, HairlineSeam, RoundedPanel
+from .typography import make_font_bundle, role_font
+from .win32_display import dpi_scale
 from .win32_effects import (
     flush_view_layout,
     freeze_widget_redraw,
@@ -67,83 +72,6 @@ from .window_geometry import WindowGeometry
 #: whole form requests ~560; a smaller window would clip them, so the geometry
 #: floor matches the form's natural width instead of an arbitrary 400px.
 SETTINGS_MINIMUM_SIZE = (600, 260)
-
-
-class _BannerFrame(tk.Frame):
-    """1px-bordered semantic tinted banner frame that re-themes cleanly."""
-
-    def __init__(
-        self,
-        master: tk.Misc,
-        colors: Mapping[str, str],
-        font_family: str,
-        wraplength: int,
-        padx: int,
-        pady: int,
-        *,
-        tone: str = "error",
-    ) -> None:
-        self._colors = colors
-        self._tone = tone
-        bg, border, fg = self._palette(colors, tone)
-        super().__init__(
-            master,
-            background=bg,
-            highlightbackground=border,
-            highlightcolor=border,
-            highlightthickness=1,
-            borderwidth=0,
-        )
-        self.label = tk.Label(
-            self,
-            text="",
-            font=font_tuple(make_font_bundle(font_family, master), "caption", dpi_scale(master)),
-            background=bg,
-            foreground=fg,
-            wraplength=wraplength,
-            justify="left",
-            anchor="w",
-        )
-        self.label.pack(fill="x", padx=padx, pady=pady)
-
-    @staticmethod
-    def _palette(colors: Mapping[str, str], tone: str) -> tuple[str, str, str]:
-        if tone == "ok":
-            return (
-                colors.get("status_ok_tint", colors["card"]),
-                colors.get("status_ok_dot", colors["success"]),
-                colors.get("status_ok_text", colors["success"]),
-            )
-        if tone == "warning":
-            return (
-                colors.get("status_warning_tint", colors["warning_surface"]),
-                colors.get("status_warning_dot", colors["warning"]),
-                colors.get("status_warning_text", colors["warning"]),
-            )
-        if tone == "neutral":
-            return (
-                colors.get("status_muted_tint", colors["card"]),
-                colors.get("border_subtle", colors["border"]),
-                colors.get("status_muted_text", colors["muted"]),
-            )
-        return (
-            colors.get("status_error_tint", colors["warning_surface"]),
-            colors.get("danger_border", colors["error"]),
-            colors.get("status_error_text", colors["error"]),
-        )
-
-    def set_tone(self, tone: str) -> None:
-        self._tone = tone
-        self._apply()
-
-    def set_theme(self, colors: Mapping[str, str]) -> None:
-        self._colors = colors
-        self._apply()
-
-    def _apply(self) -> None:
-        bg, border, fg = self._palette(self._colors, self._tone)
-        self.configure(background=bg, highlightbackground=border, highlightcolor=border)
-        self.label.configure(background=bg, foreground=fg)
 
 
 class SettingsDialog:
@@ -174,7 +102,7 @@ class SettingsDialog:
         self.codex_panel: Any = None
         self.settings: Settings | None = None
         self.existing: Credentials | None = None
-        self._general_error_frame: _BannerFrame | None = None
+        self._general_error_frame: FeedbackBanner | None = None
         self._general_error: tk.Label | None = None
         self._tabs_seam: HairlineSeam | None = None
         self._footer: ttk.Frame | None = None
@@ -334,7 +262,7 @@ class SettingsDialog:
         self._tabs_seam = HairlineSeam(parent, app.colors)
         self._tabs_seam.pack(fill="x")
 
-        self._general_error_frame = _BannerFrame(
+        self._general_error_frame = FeedbackBanner(
             parent,
             app.colors,
             app.font_family,
@@ -536,32 +464,7 @@ class SettingsDialog:
             self._rebuild_after = self.window.after_idle(self._flush_rebuild)
 
     def _flush_rebuild(self) -> None:
-        self._rebuild_after = None
-        page = self._rebuild_pending
-        if page is None or self.window is None:
-            return
-        if self.app._applying_claude or getattr(self.app, "_applying_codex", False):
-            self._rebuild_after = self.window.after(100, self._flush_rebuild)
-            return
-        self._rebuild_pending = None
-        if page == "account":
-            handle_account_provider_change(self)
-        elif page == "codex":
-            from .settings_codex_page import handle_codex_provider_change
-            handle_codex_provider_change(self)
-        else:
-            if self.hookup_target != "claude":
-                return
-            provider = self._label_to_id.get(self.claude_provider_var.get())
-            if not provider or provider == self.claude_provider:
-                return
-            self.app.stash_claude_draft(self.claude_provider)
-            self.claude_regions[self.claude_provider] = self.entries["claude_region"].get()
-            self.messages.pop(page, None)
-            self._build_claude(provider)
-            if self.page == page:
-                self.app.maybe_auto_fetch(provider)
-        self._render_message()
+        flush_settings_rebuild(self)
 
     # ----------------------------------------------------------------- helpers
     def focus(self) -> None:
@@ -574,60 +477,10 @@ class SettingsDialog:
             self.window.focus_force()
 
     def _fit(self) -> None:
-        if getattr(self, "_embedded", False):
-            return
-        window = self.window
-        if window is None or not window.winfo_exists() or window._geometry.initialized:
-            return
-        window.update_idletasks()
-        content = self.body.content
-        width = max(round(460 * dpi_scale(window)), content.winfo_reqwidth())
-        left, top, right, bottom = window_work_area(window)
-        width = min(width, right - left - 40)
-        err_h = (
-            self._general_error_frame.winfo_reqheight() + self.app.px(6)
-            if self._general_error_frame is not None and self._general_error_frame.winfo_manager()
-            else 0
-        )
-        seam_h = self._tabs_seam.winfo_reqheight() if self._tabs_seam is not None else 0
-        fixed = (
-            self._footer.winfo_reqheight()
-            + window._chrome.header.winfo_reqheight() + self.tabs.winfo_reqheight()
-            + seam_h + err_h + self.app.px(8)
-        )
-        height = self.body.fit(max(200, bottom - top - 70 - fixed))
-        window._geometry.fit((width, height + fixed))
+        fit_settings_window(self)
 
     def _show_validation_error(self, message: str, field: str | None = None) -> None:
-        if field is None or field not in self.entries:
-            self.show_form_message(message)
-        else:
-            widget = self.entries[field]
-            widget.state(["invalid"])
-            label = self.errors[field]
-            label.configure(text=message)
-            info = widget.grid_info()
-            padx = info.get("padx")
-            if padx not in (None, "", 0, "0"):
-                label.grid(
-                    row=int(info["row"]) + 1, column=int(info["column"]),
-                    sticky="w", padx=padx, pady=(self.app.px(4), 0),
-                )
-            else:
-                label.grid(
-                    row=int(info["row"]) + 1, column=int(info["column"]),
-                    sticky="w", pady=(self.app.px(4), 0),
-                )
-            widget.focus_set()
-            widget.selection_range(0, "end")
-            motion_tk.shake_widget(widget)
-        self._fit()
-        if field is not None and field in self.entries:
-            self.window.update_idletasks()
-            target = self.entries[field].winfo_rooty() - self.body.content.winfo_rooty()
-            self.body.canvas.yview_moveto(
-                max(0, (target - 80) / max(1, self.body.content.winfo_height()))
-            )
+        show_settings_validation_error(self, message, field)
 
     def focus_account(self) -> None:
         if (
@@ -731,21 +584,7 @@ class SettingsDialog:
         self._render_message()
 
     def _render_message(self) -> None:
-        text, tone = self.messages.get(self.page, ("", "neutral"))
-        if self._general_error_frame is None or self._general_error is None:
-            return
-        self._general_error_frame.set_tone(tone)
-        self._general_error.configure(text=text)
-        if text:
-            self._general_error_frame.pack(
-                before=self.body,
-                fill="x",
-                padx=self.app.px(OUTER_PADDING),
-                pady=(self.app.px(6), 0),
-            )
-        else:
-            self._general_error_frame.pack_forget()
-        self._fit()
+        render_settings_message(self)
 
     def _claude_feedback(self, text: str, tone: str = "error") -> None:
         from .settings_claude_page import show_claude_feedback
@@ -756,63 +595,4 @@ class SettingsDialog:
         apply_claude_config(self)
 
     def close(self, *, commit: bool = False, return_to_overview: bool = True) -> None:
-        dismiss = getattr(self.app, "dismiss_onboarding", None)
-        if callable(dismiss):
-            dismiss()
-        if hasattr(self.app, "claude_ctrl") and hasattr(self.app.claude_ctrl, "clear_settings_key_drafts"):
-            self.app.claude_ctrl.clear_settings_key_drafts()
-        original = self.original_mode
-        self.original_mode = None
-        self._appearance_committed = False
-        app = self.app
-        embedded = getattr(self, "_embedded", False)
-        container = getattr(self, "container", None)
-        app.settings_window = None
-        app.settings_body = None
-        app._settings_dialog = None
-        self._plan_test_seq = getattr(self, "_plan_test_seq", 0) + 1
-        self._plan_test_inflight = False
-        for cache_attr in ("_metered_secret_cache", "_account_cred_cache", "_inference_key_cache"):
-            cache = getattr(self, cache_attr, None)
-            if isinstance(cache, dict):
-                cache.clear()
-        window = self.window
-        if self.metered_panel is not None and hasattr(self.metered_panel, "_bump_metered_test_seq"):
-            self.metered_panel._bump_metered_test_seq()
-        if window is not None and window.winfo_exists():
-            for attr in ("_rebuild_after", "_account_select_after", "_metered_rebuild_after", "_plan_test_after"):
-                token = getattr(self, attr, None)
-                if token is not None:
-                    try:
-                        window.after_cancel(token)
-                    except tk.TclError:
-                        pass
-                    setattr(self, attr, None)
-            if not embedded:
-                motion_tk.cancel_window_fade(window)
-                window._geometry.flush()
-                window.destroy()
-        if embedded and container is not None and container.winfo_exists():
-            for child in list(container.winfo_children()):
-                child.destroy()
-        self.window = None
-        self.container = None
-        self._embedded = False
-        self.body = None
-        self.pages = {}
-        self._built_pages.clear()
-        self.metered_panel = None
-        self.claude_panel = None
-        self.codex_panel = None
-        self._rebuild_after = None
-        self._account_select_after = None
-        self._plan_test_after = None
-        self._rebuild_pending = None
-        if original is not None and app.theme_mode != original and not getattr(app, "_closing", False):
-            app._set_theme(original)
-        if embedded:
-            if return_to_overview and getattr(app, "_active_view", None) == "settings":
-                app._show_main_view("overview")
-            return
-        if app.popup is not None and app.popup.winfo_viewable():
-            app.popup.focus_set()
+        close_settings_dialog(self, commit=commit, return_to_overview=return_to_overview)

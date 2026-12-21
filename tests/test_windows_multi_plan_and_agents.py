@@ -14,6 +14,8 @@ if sys.platform != "win32":
     pytest.skip("Windows Tk GUI", allow_module_level=True)
 pytest.importorskip("pystray")
 
+from tests.tk_test_helpers import canvas_text_items  # noqa: E402
+
 from token_plan_monitor.agent.activity import (  # noqa: E402
     AgentActivitySnapshot,
     AgentNotificationEvent,
@@ -35,7 +37,6 @@ from token_plan_monitor.core.models import (  # noqa: E402
 from token_plan_monitor.core.plan_profiles import MultiPlanViewState, PlanAccountConfig  # noqa: E402
 from token_plan_monitor.core.presentation import quota_display  # noqa: E402
 from token_plan_monitor.core.storage import Storage  # noqa: E402
-from token_plan_monitor.ui_tk.aa_text import canvas_text_items  # noqa: E402
 from token_plan_monitor.ui_tk.card_hover import CardHoverPreview, build_menu_summary_header  # noqa: E402
 from token_plan_monitor.ui_tk.desktop_widget import DesktopWidget  # noqa: E402
 from token_plan_monitor.ui_tk.history_view import HistoryWindow  # noqa: E402

@@ -2,27 +2,24 @@
 from __future__ import annotations
 
 import tkinter as tk
-from datetime import UTC, datetime
 from tkinter import ttk
 from typing import Any
 
 from ..core.appearance import OUTER_PADDING, RING_DETAIL_MAX_HEIGHT
-from ..core.brand_icons import provider_brand_icon
 from ..core.controller_base import UiController
-from ..core.models import MonitorViewState, is_keyless_auth_mode
-from ..core.plan_presentation import (
-    latest_plan_updated_text,
-    plan_aggregate_status_meta,
-    plan_display_title,
-    resolved_plan_status,
-)
-from ..core.presentation import QuotaReading, display_remaining
-from ..providers import get_provider
+from ..core.models import MonitorViewState
+from ..core.presentation import QuotaReading
 from . import motion as motion_tk
 from .brand_icons import set_ttk_label_brand_icon
 from .metered_views import SegmentedPill
 from .popup_agents import _stop_popup_agent_timers, create_agent_panel, render_popup_agents
 from .popup_metered import render_popup_metered_inner
+from .popup_plan_render import (
+    create_empty_panel,
+    quota_action,
+    render_empty_state,
+    render_popup_plan,
+)
 from .popup_plans import clear_all_plans_overview, render_all_plans_overview, render_plan_switcher
 from .popup_quota import create_quota_cards, layout_ring_grid, render_quota_window
 from .tk_containers import ScrollableBody, SegmentedBar, Tooltip
@@ -220,55 +217,13 @@ class PopupController(UiController):
         create_quota_cards(self._ui, parent)
 
     def _create_empty_panel(self, parent: ttk.Frame) -> None:
-        panel = RoundedPanel(
-            parent,
-            radius=14,
-            fill=self._ui.colors["card"],
-            outline=None,
-            background=self._ui.colors["surface"],
-            padding=(12, 8),
-        )
-        self._ui.empty_frame = panel
-        frame = panel.content
-        self._ui.empty_title_label = ttk.Label(
-            frame,
-            text="尚未配置用量查询",
-            style="EmptyTitle.TLabel",
-        )
-        self._ui.empty_title_label.pack(anchor="w")
-        self._ui.empty_text_label = ttk.Label(
-            frame, text="", style="CardMuted.TLabel",
-            wraplength=self._ui.px(POPUP_WIDTH - 112), justify="left",
-        )
-        self._ui.empty_text_label.pack(anchor="w", fill="x", pady=(self._ui.px(7), self._ui.px(14)))
+        create_empty_panel(self._ui, parent, popup_width=POPUP_WIDTH)
 
     def _create_agent_panel(self, container: tk.Misc) -> None:
         create_agent_panel(self._ui, container)
 
     def _quota_action(self) -> None:
-        if getattr(self._ui, "view_mode", "plan") == "metered":
-            m_state = getattr(self._ui, "_metered_state", None)
-            if not (m_state is not None and getattr(m_state, "accounts", ())):
-                self._ui.open_settings("metered")
-                return
-            if getattr(self._ui, "metered_monitor", None) is not None:
-                self._ui.metered_monitor.request_refresh()
-            return
-        multi = getattr(self._ui, "_multi_state", None)
-        overview_mode = getattr(
-            self._ui, "_overview_mode",
-            multi.overview_mode if multi is not None else "single",
-        )
-        if multi is not None and multi.has_multiple and overview_mode == "all":
-            if any(it.status != "unconfigured" for it in multi.items):
-                self._ui._request_refresh()
-            else:
-                self._ui.open_settings("account")
-            return
-        if self._ui._display.command == "check-credentials":
-            self._ui.open_settings("account")
-        else:
-            self._ui._request_refresh()
+        quota_action(self._ui)
 
     def _navigate_main_view(self, view: str) -> None:
         if view == "tokens":
@@ -627,201 +582,14 @@ class PopupController(UiController):
                 flush_view_layout(self._ui._overview_frame)
 
     def _render_popup_plan(self) -> None:
-        self._sync_footer_cta_style()
-        state, display = self._ui._state, self._ui._display
-        multi_state = getattr(self._ui, "_multi_state", None)
-        overview_mode = getattr(
-            self._ui, "_overview_mode",
-            multi_state.overview_mode if multi_state is not None else "single",
+        render_popup_plan(
+            self,
+            plan_switcher=render_plan_switcher,
+            all_plans_overview=render_all_plans_overview,
         )
-        render_plan_switcher(
-            self._ui,
-            multi_state,
-            overview_mode,
-            self._ui.set_overview_plan_mode,
-            lambda tid: self._ui.select_plan_target(tid, switch_overview_to_single=True),
-        )
-        all_frame = getattr(self._ui, "all_plans_frame", None)
-        agent_panel = getattr(self._ui, "agent_panel", None)
-        if multi_state is not None and multi_state.has_multiple and overview_mode == "all" and all_frame is not None:
-            self._ui.quota_frame.pack_forget()
-            self._ui.empty_frame.pack_forget()
-            if getattr(self._ui, "status_banner", None) is not None:
-                self._ui.status_banner.pack_forget()
-            (getattr(self._ui, "error_details_panel", None) or self._ui.error_details).pack_forget()
-            self._ui._visible_quota_kinds = None
-            ui_colors = getattr(self._ui, "colors", None)
-            px_fn = getattr(self._ui, "px", None)
-            icon_sz = max(14, px_fn(18)) if callable(px_fn) else 18
-            set_ttk_label_brand_icon(self._ui.plan_label, None, icon_sz, colors=ui_colors)
-            self._ui.plan_label.config(text="全部套餐余量")
-            now = datetime.now(UTC)
-            pill_text, pill_tone = plan_aggregate_status_meta(multi_state, now=now)
-            if getattr(self._ui, "header_status_pill", None) is not None:
-                self._ui.header_status_pill.set_status(pill_text, pill_tone)
-                self._ui.header_status_pill.set_pulsing(pill_tone == "info")
-            self._ui.header_status_label.pack_forget()
-            # One pass over all plans; never reuse the active plan's older timestamp.
-            self._ui.updated_label.config(text=latest_plan_updated_text(multi_state))
-            any_cfg = any(it.status != "unconfigured" for it in multi_state.items)
-            self._ui.refresh_button.config(
-                text="刷新中…" if multi_state.is_refreshing else ("立即刷新" if any_cfg else "连接账号"),
-                state="disabled" if multi_state.is_refreshing else "normal",
-            )
-            render_all_plans_overview(
-                self._ui,
-                multi_state,
-                now,
-                quota_style=self._ui.quota_style,
-                on_focus_plan=lambda tid: self._ui.select_plan_target(tid, switch_overview_to_single=True),
-            )
-            if agent_panel is not None and agent_panel.winfo_manager():
-                all_frame.pack(before=agent_panel, fill="x")
-            else:
-                all_frame.pack(fill="x")
-            return
-        if all_frame is not None and (all_frame.winfo_manager() or all_frame.winfo_children()):
-            all_frame.pack_forget()
-            clear_all_plans_overview(self._ui)
-        ui_colors = getattr(self._ui, "colors", None)
-        px_fn = getattr(self._ui, "px", None)
-        icon_sz = max(14, px_fn(18)) if callable(px_fn) else 18
-        set_ttk_label_brand_icon(
-            self._ui.plan_label,
-            provider_brand_icon(state.provider),
-            icon_sz,
-            colors=ui_colors,
-        )
-        self._ui.plan_label.config(text=plan_display_title(state))
-        if getattr(self._ui, "header_status_pill", None) is not None:
-            pill_text, pill_tone = resolved_plan_status(state, display)
-            self._ui.header_status_pill.set_status(pill_text, pill_tone)
-            self._ui.header_status_pill.set_pulsing(pill_tone == "info")
-        self._ui.header_status_label.pack_forget()
-        if state.error:
-            reason = " ".join(state.error.split())
-            if state.status == "error":
-                banner_key = "status_error_tint"
-                outline_key = "error"
-                fg_key = "status_error_text"
-            elif state.status == "warning":
-                banner_key = "status_warning_tint"
-                outline_key = "warning"
-                fg_key = "status_warning_text"
-            else:
-                banner_key = "status_warning_tint"
-                outline_key = "border_subtle"
-                fg_key = "status_warning_text"
-            banner_fg = self._ui.colors.get(fg_key, self._ui.colors["error"])
-            if getattr(self._ui, "status_banner", None) is not None:
-                banner_fill = self._ui.colors.get(banner_key, self._ui.colors["surface"])
-                if (
-                    self._ui.status_banner._fill_key != banner_key
-                    or self._ui.status_banner._outline_key != outline_key
-                    or self._ui.status_banner.fill != banner_fill
-                ):
-                    self._ui.status_banner._fill_key = banner_key
-                    self._ui.status_banner._outline_key = outline_key
-                    self._ui.status_banner.set_theme(self._ui.colors)
-                self._ui.status_label.configure(
-                    text=reason,
-                    foreground=banner_fg,
-                    background=banner_fill,
-                )
-                self._ui.status_banner.pack(
-                    before=self._ui.content_frame, fill="x", padx=self._ui.px(7), pady=(self._ui.px(6), 0)
-                )
-                (getattr(self._ui, "error_details_panel", None) or self._ui.error_details).pack_forget()
-            else:
-                status_style = {"error": "Error.TLabel", "warning": "Warning.TLabel"}.get(display.tone, "Muted.TLabel")
-                if self._ui.quota_style == "ring":
-                    status_style = "RingDetail." + status_style
-                self._ui.error_details.configure(text=reason, style=status_style)
-                err_panel = getattr(self._ui, "error_details_panel", None)
-                if err_panel is not None:
-                    self._ui.error_details.configure(
-                        background=self._ui.colors.get("well_inset", self._ui.colors["surface"])
-                    )
-                    err_panel.pack(fill="x", padx=self._ui.px(7), pady=(self._ui.px(6), 0))
-                else:
-                    self._ui.error_details.pack(fill="x", pady=(self._ui.px(8), 0))
-        else:
-            if getattr(self._ui, "status_banner", None) is not None:
-                self._ui.status_banner.pack_forget()
-            (getattr(self._ui, "error_details_panel", None) or self._ui.error_details).pack_forget()
-        self._ui.updated_label.config(text=display.updated)
-        self._ui.refresh_button.config(text=display.action, state="normal" if display.action_enabled else "disabled")
-        unit = get_provider(state.provider).unit_label
-        use_rings = self._ui.quota_style == "ring"
-        lowest_kind = (
-            min(display.readings, key=lambda r: display_remaining(r.window)).kind
-            if len(display.readings) > 1 else None
-        )
-        for reading in display.readings:
-            self._render_window(self._ui.rows[reading.kind], reading, unit, is_lowest=(reading.kind == lowest_kind))
-        kinds = tuple(reading.kind for reading in display.readings)
-        if not kinds:
-            self._render_empty_state(state)
-        if kinds != self._ui._visible_quota_kinds:
-            self._ui._visible_quota_kinds = kinds
-            if kinds:
-                self._ui.empty_frame.pack_forget()
-                if agent_panel is not None and agent_panel.winfo_manager():
-                    self._ui.quota_frame.pack(before=agent_panel, fill="x")
-                else:
-                    self._ui.quota_frame.pack(fill="x")
-                for seam in getattr(self._ui, "row_seams", {}).values():
-                    seam.pack_forget()
-                for _kind, row in self._ui.rows.items():
-                    row["frame"].pack_forget()
-                    row["ring_tile"].grid_forget()
-                if use_rings:
-                    self._ui.ring_grid_frame.pack(fill="x")
-                    for idx, kind in enumerate(kinds):
-                        self._ui.ring_grid_frame.columnconfigure(idx, weight=1, uniform="ring")
-                        self._ui.rows[kind]["ring_tile"].grid(
-                            row=0, column=idx, sticky="nsew",
-                            padx=(0 if idx == 0 else self._ui.px(8), 0),
-                        )
-                    for col in range(len(kinds), len(self._ui.rows)):
-                        self._ui.ring_grid_frame.columnconfigure(col, weight=0, uniform="")
-                    grid_w = self._ui.ring_grid_frame.winfo_width()
-                    if grid_w > 1:
-                        layout_ring_grid(self._ui, grid_w)
-                else:
-                    self._ui.ring_grid_frame.pack_forget()
-                    for idx, kind in enumerate(kinds):
-                        if idx > 0 and kind in getattr(self._ui, "row_seams", {}):
-                            self._ui.row_seams[kind].pack(fill="x", padx=self._ui.px(12), pady=self._ui.px(2))
-                        self._ui.rows[kind]["frame"].pack(fill="x")
-            else:
-                self._ui.quota_frame.pack_forget()
-                if agent_panel is not None and agent_panel.winfo_manager():
-                    self._ui.empty_frame.pack(before=agent_panel, fill="x")
-                else:
-                    self._ui.empty_frame.pack(fill="x")
 
     def _render_empty_state(self, state: MonitorViewState) -> None:
-        if state.status == "unconfigured":
-            spec = get_provider(state.provider)
-            title = "连接服务商账号"
-            if is_keyless_auth_mode(spec.auth_mode):
-                text = "确保 Codex CLI 已登录，或点击下方「立即刷新」重新探测。" if spec.auth_mode == "local_cli" else f"确保 {state.provider_label} 本地客户端已运行并登录，或点击下方「立即刷新」重新探测。"
-            elif spec.auth_mode == "api_key":
-                text = f"添加{state.provider_label}的 Token Plan API Key 后即可查看套餐余量。"
-            else:
-                text = f"添加{state.provider_label}账号的 AK/SK 后即可查看套餐余量。"
-        elif state.status == "error":
-            title = "暂时无法获取用量"
-            text = "可使用下方操作恢复查询。"
-        elif state.is_refreshing:
-            title = "正在查询套餐余量"
-            text = "查询成功后会在这里显示服务商提供的周期。"
-        else:
-            title = "尚无套餐余量记录"
-            text = "可立即刷新查询。"
-        self._ui.empty_title_label.config(text=title)
-        self._ui.empty_text_label.config(text=text)
+        render_empty_state(self._ui, state)
 
     def _render_window(self, widgets: dict[str, Any], row: QuotaReading, unit: str, *, is_lowest: bool = False) -> None:
         render_quota_window(self._ui, widgets, row, unit, is_lowest=is_lowest)

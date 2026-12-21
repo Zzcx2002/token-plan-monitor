@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 import gui_smoke
 from gui_preview import ARTIFACTS, EmptyKeyring, FakeMonitor, scenarios
 from gui_theme_preview import assert_layout, capture_screen, pump
+from tk_test_helpers import canvas_text_items
 from token_plan_monitor.core.appearance import (
     RING_ACTION_HEIGHT,
     RING_CARD_MIN_HEIGHT,
@@ -18,7 +19,6 @@ from token_plan_monitor.core.appearance import (
 )
 from token_plan_monitor.core.models import CARD_MIN_WIDTH, CacheError
 from token_plan_monitor.core.storage import Storage
-from token_plan_monitor.ui_tk.aa_text import canvas_text_items
 from token_plan_monitor.ui_tk.desktop_widget import BAR_CARD_MIN_HEIGHT
 from token_plan_monitor.ui_tk.ui import MonitorUI
 from token_plan_monitor.ui_tk.win32_display import dpi_scale

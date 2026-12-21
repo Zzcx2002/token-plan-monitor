@@ -4,13 +4,245 @@ from __future__ import annotations
 import tkinter as tk
 from collections.abc import Mapping
 from tkinter import ttk
+from types import SimpleNamespace
 from typing import Any
 
-from ..core.brand_icons import model_brand_icon, provider_brand_icon
+from ..core.brand_icons import metered_account_brand_icon, model_brand_icon, provider_brand_icon
+from ..core.models import QueryError
+from ..core.plan_presentation import disambiguate_titles
 from ..metered.models import MeteredAccountConfig, MeteredPreferences, decimal_to_str, parse_decimal
+from ..metered.presentation import build_metered_proxy_url
+from ..metered.providers import METERED_PROVIDERS, get_metered_provider
 from .brand_icons import cached_brand_photo, is_dark_colors, make_brand_icon_label, set_checkbutton_brand_icon
 from .metered_views import CopyPillButton
-from .tk_widgets import HairlineSeam, RoundedPanel
+from .tk_select import FluentSelect
+from .tk_widgets import HairlineSeam, RoundedPanel, VerticalSeam
+
+
+def build_account_card(
+    panel: Any,
+    prefs: MeteredPreferences,
+    accounts: list[MeteredAccountConfig],
+    current: MeteredAccountConfig | None,
+    provider: str,
+    spec: Any,
+) -> None:
+    """Build the metered API account management, auth, budget, and proxy card."""
+    px = panel.app.px
+    frame = panel._panel("按量 API 账号")
+    row = 1
+    ttk.Label(frame, text="账号管理", style="CardSubhead.TLabel").grid(
+        row=row, column=0, columnspan=2, sticky="w", pady=(0, px(4)),
+    )
+    row += 1
+    if accounts:
+        ttk.Label(frame, text="已配置账号", style="CardFieldLabel.TLabel").grid(
+            row=row, column=0, columnspan=2, sticky="w", pady=(px(2), px(4)),
+        )
+        raw_titles = [
+            f"{a.label}（{get_metered_provider(a.provider).short_label}）"
+            + ("" if a.enabled else " (已停用)")
+            for a in accounts
+        ]
+        titles = disambiguate_titles(raw_titles, [a.account_id for a in accounts])
+        panel._acct_ids = [a.account_id for a in accounts]
+        if current is None:
+            titles.append("（新增账号）")
+            panel._acct_ids.append("__new__")
+            idx = len(titles) - 1
+        else:
+            idx = panel._acct_ids.index(current.account_id)
+        panel.account_var = tk.StringVar(panel.dialog.window)
+        acct_icons = [metered_account_brand_icon(a.provider, a.account_id) for a in accounts] + (
+            [None] if current is None else []
+        )
+        combo = FluentSelect(
+            frame, panel.app.colors, panel.app.font_family, state="readonly", values=titles,
+            icons=acct_icons, textvariable=panel.account_var, bg_key="card",
+        )
+        combo.current(idx)
+        combo.grid(row=row + 1, column=0, columnspan=2, sticky="ew", pady=(0, px(6)))
+        combo.bind("<<ComboboxSelected>>", panel._on_account_selected)
+        panel.account_combo = combo
+        row += 2
+    else:
+        panel._acct_ids = []
+        panel.account_combo = None
+
+    actions = ttk.Frame(frame, style="Card.TFrame")
+    actions.grid(row=row, column=0, columnspan=2, sticky="w", pady=(px(2), px(6)))
+    ttk.Button(actions, text="新增账号", style="CardSecondary.TButton", command=panel._new_account).pack(
+        side="left", padx=(0, px(8)),
+    )
+    panel.test_button = ttk.Button(
+        actions, text="测试连接", style="CardSecondary.TButton", command=panel._test_account,
+        state="disabled" if getattr(panel.app, "_metered_test_inflight", False) else "normal",
+    )
+    panel.test_button.pack(side="left")
+    VerticalSeam(actions, panel.app.colors).pack(side="left", padx=px(8))
+    panel.delete_button = ttk.Button(
+        actions, text="删除账号", style="CardDanger.TButton", command=panel._delete_account,
+        state="normal" if current is not None else "disabled",
+    )
+    panel.delete_button.pack(side="left")
+    row += 1
+
+    ttk.Label(frame, text="服务商", style="CardFieldLabel.TLabel").grid(
+        row=row, column=0, columnspan=2, sticky="w", pady=(px(4), px(4)),
+    )
+    panel.provider_var = tk.StringVar(panel.dialog.window)
+    prov_combo = FluentSelect(
+        frame, panel.app.colors, panel.app.font_family, state="readonly",
+        values=[s.label for s in METERED_PROVIDERS],
+        icons=[provider_brand_icon(s.id) for s in METERED_PROVIDERS],
+        textvariable=panel.provider_var, bg_key="card",
+    )
+    prov_ids = [s.id for s in METERED_PROVIDERS]
+    prov_combo.current(prov_ids.index(provider))
+    prov_combo.grid(row=row + 1, column=0, columnspan=2, sticky="ew", pady=(0, px(6)))
+    prov_combo.bind("<<ComboboxSelected>>", panel._on_provider_selected)
+    panel.provider_combo = prov_combo
+    row += 2
+
+    provider_changed = current is not None and provider != current.provider
+    acct_id_val = current.account_id if current else f"{provider.split('_')[0]}-main"
+    acct_label_val = spec.short_label if provider_changed else (current.label if current else spec.short_label)
+    acct_curr_val = spec.default_currency if provider_changed else (current.currency if current else spec.default_currency)
+    acct_base_val = spec.default_upstream_url if provider_changed else (current.base_url if current else spec.default_upstream_url)
+    acct_enabled_val = current.enabled if current else True
+    if provider_changed:
+        acct_reuse_val = spec.supports_reuse_plan_credentials
+    elif current is not None:
+        acct_reuse_val = current.reuse_plan_credentials
+    else:
+        acct_reuse_val = spec.supports_reuse_plan_credentials if panel._creating_new else False
+    acct_inject_val = (
+        False if spec.auth_kind == "ak_sk" or provider_changed
+        else (current.proxy_inject_key if current else False)
+    )
+
+    panel.enabled_var = tk.BooleanVar(panel.dialog.window, acct_enabled_val)
+    ttk.Checkbutton(
+        frame, text="启用此按量账号监控", variable=panel.enabled_var, style="Card.TCheckbutton",
+    ).grid(row=row, column=0, columnspan=2, sticky="w", pady=(px(2), px(4)))
+    row += 1
+
+    id_field = panel._entry(
+        frame, "m_id", "账号标识", acct_id_val, row, style="Mono.TEntry", hint="仅小写字母 / 数字 / - / _",
+    )
+    if current is not None:
+        id_field.configure(state="disabled")
+    row += 4
+
+    panel._entry(frame, "m_label", "显示名称", acct_label_val, row)
+    row += 3
+
+    HairlineSeam(frame, panel.app.colors).grid(row=row, column=0, columnspan=2, sticky="ew", pady=(px(12), px(8)))
+    row += 1
+    ttk.Label(frame, text="认证与上游", style="CardSubhead.TLabel").grid(
+        row=row, column=0, columnspan=2, sticky="w", pady=(0, px(4)),
+    )
+    row += 1
+
+    panel.reuse_var = None
+    if spec.supports_reuse_plan_credentials:
+        panel.reuse_var = tk.BooleanVar(panel.dialog.window, acct_reuse_val)
+        ttk.Checkbutton(
+            frame, text="复用同服务商套餐监控的 AK/SK（免重复输入）",
+            variable=panel.reuse_var, style="Card.TCheckbutton", command=panel._on_reuse_toggled,
+        ).grid(row=row, column=0, columnspan=2, sticky="w", pady=(px(4), px(4)))
+        row += 1
+
+    if spec.auth_kind == "ak_sk":
+        existing_ak = ""
+        if current is not None:
+            try:
+                existing_ak = panel._load_metered_secret_cached(current.account_id, "access_key_id") or ""
+            except QueryError:
+                existing_ak = ""
+        panel._entry(frame, "m_ak", "AccessKey ID", existing_ak, row, style="Mono.TEntry")
+        row += 3
+        panel._entry(
+            frame, "m_sk", "Secret AccessKey", "", row,
+            secret=True, style="Mono.TEntry", hint="留空保持已有值",
+        )
+        row += 4
+        panel._on_reuse_toggled()
+    else:
+        has_key = False
+        if current is not None:
+            try:
+                has_key = bool(panel._load_metered_secret_cached(current.account_id, "api_key"))
+            except QueryError:
+                has_key = False
+        key_hint = "已保存，留空保持不变" if has_key else spec.key_hint
+        panel._entry(frame, "m_api_key", "API Key", "", row, secret=True, style="Mono.TEntry", hint=key_hint)
+        row += 4
+
+    panel._entry(frame, "m_base_url", "上游 HTTPS Base URL", acct_base_val, row, style="Mono.TEntry")
+    row += 3
+    panel._entry(frame, "m_currency", "结算币种", acct_curr_val, row, style="Mono.TEntry", hint="如 CNY / USD")
+    row += 4
+
+    HairlineSeam(frame, panel.app.colors).grid(row=row, column=0, columnspan=2, sticky="ew", pady=(px(12), px(8)))
+    row += 1
+    ttk.Label(frame, text="预算上限", style="CardSubhead.TLabel").grid(
+        row=row, column=0, columnspan=2, sticky="w", pady=(0, px(4)),
+    )
+    row += 1
+
+    budget_grid = ttk.Frame(frame, style="Card.TFrame")
+    budget_grid.grid(row=row, column=0, columnspan=2, sticky="ew")
+    budget_grid.columnconfigure(0, weight=1, uniform="budget")
+    budget_grid.columnconfigure(1, weight=1, uniform="budget")
+    budget_specs = (
+        ("m_daily_budget", "日预算上限", f"{acct_curr_val}，留空不限制", "daily_budget", 0, 0),
+        ("m_monthly_budget", "月预算上限", f"{acct_curr_val}，留空不限制", "monthly_budget", 0, 1),
+        ("m_balance_thresh", "低余额预警阈值", f"单位：{acct_curr_val}", "balance_alert_threshold", 4, 0),
+        ("m_spike_thresh", "10 分钟突增阈值", f"单位：{acct_curr_val}", "spike_10m_threshold", 4, 1),
+    )
+    for key, title, hint, attr, g_row, g_col in budget_specs:
+        val = decimal_to_str(getattr(current, attr)) or "" if current else ""
+        panel._grid_entry(budget_grid, key, title, val, g_row, g_col, style="Mono.TEntry", hint=hint)
+    row += 1
+
+    HairlineSeam(frame, panel.app.colors).grid(row=row, column=0, columnspan=2, sticky="ew", pady=(px(12), px(8)))
+    row += 1
+    ttk.Label(frame, text="代理路由", style="CardSubhead.TLabel").grid(
+        row=row, column=0, columnspan=2, sticky="w", pady=(0, px(4)),
+    )
+    row += 1
+
+    panel.inject_key_var = tk.BooleanVar(panel.dialog.window, acct_inject_val)
+    inject_chk = ttk.Checkbutton(
+        frame, text="通过本地代理自动注入该账号 API Key",
+        variable=panel.inject_key_var, style="Card.TCheckbutton",
+    )
+    if spec.auth_kind == "ak_sk":
+        panel.inject_key_var.set(False)
+        inject_chk.configure(state="disabled")
+    inject_chk.grid(row=row, column=0, columnspan=2, sticky="w", pady=(px(4), px(6)))
+    row += 1
+
+    acct_passthrough_val = current.allow_unauthenticated_passthrough if current else False
+    panel.passthrough_var = tk.BooleanVar(panel.dialog.window, acct_passthrough_val)
+    ttk.Checkbutton(
+        frame, text="允许本机免令牌透传",
+        variable=panel.passthrough_var, style="Card.TCheckbutton",
+    ).grid(row=row, column=0, columnspan=2, sticky="w", pady=(0, px(2)))
+    row += 1
+    ttk.Label(
+        frame, text="兼容无法附带 X-TPM-Proxy-Token 的客户端",
+        style="CardCaption.TLabel", wraplength=px(440),
+    ).grid(row=row, column=0, columnspan=2, sticky="w", padx=(px(18), 0), pady=(0, px(8)))
+    row += 1
+
+    proxy_url = build_metered_proxy_url(
+        prefs.proxy.port, SimpleNamespace(account_id=acct_id_val, base_url=acct_base_val),
+    )
+    CopyPillButton(frame, "复制本地代理地址", proxy_url, style="CardSecondary.TButton").grid(
+        row=row, column=0, sticky="w", pady=(px(2), px(2)),
+    )
 
 
 def build_pipeline_card(panel: Any, prefs: MeteredPreferences) -> None:

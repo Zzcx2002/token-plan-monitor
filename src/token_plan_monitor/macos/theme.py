@@ -35,9 +35,7 @@ rule still holds everywhere, keeping the shell's all-native-controls rule.
 from __future__ import annotations
 
 import AppKit as A
-import Foundation as F
 import Quartz
-from objc import super
 
 # --- Metrics -----------------------------------------------------------------
 # Content sits PAGE_INSET from the window edge and GUTTER inside the card behind
@@ -529,176 +527,49 @@ def mono_font(size=12.0, bold=False):
     return A.NSFont.userFixedPitchFontOfSize_(float(size))
 
 
-def backing_scale(view) -> float:
-    """Resolve backing scale factor for a view (2.0 default for Retina when detached)."""
-    if view is not None:
-        win = view.window() if hasattr(view, "window") else None
-        if win is not None and hasattr(win, "backingScaleFactor"):
-            try:
-                scale = float(win.backingScaleFactor())
-                if scale > 0:
-                    return max(1.0, scale)
-            except Exception:
-                pass
-    screen = A.NSScreen.mainScreen() if hasattr(A, "NSScreen") and hasattr(A.NSScreen, "mainScreen") else None
-    if screen is not None and hasattr(screen, "backingScaleFactor"):
-        try:
-            scale = float(screen.backingScaleFactor())
-            if scale > 0:
-                return max(1.0, scale)
-        except Exception:
-            pass
-    return 2.0
-
-
-def apply_layer_scale(layer, scale: float) -> None:
-    """Recursively apply ``contentsScale`` to a CALayer tree and its masks."""
-    if layer is None:
-        return
-    resolved = max(1.0, float(scale))
-    stack = [layer]
-    seen: set[int] = set()
-    while stack:
-        current = stack.pop()
-        if current is None:
-            continue
-        ident = id(current)
-        if ident in seen:
-            continue
-        seen.add(ident)
-        if hasattr(current, "setContentsScale_"):
-            current.setContentsScale_(resolved)
-        if hasattr(current, "mask"):
-            mask = current.mask()
-            if mask is not None:
-                stack.append(mask)
-        if hasattr(current, "sublayers"):
-            subs = current.sublayers() or ()
-            for sub in subs:
-                stack.append(sub)
-
-
 def role_size(role):
     return ROLES[role][0]
 
 
-def _surface_fill_color(role):
-    if role == "seam":
-        return SEPARATOR
-    if role == "field":
-        return FIELD
-    if role == "page":
-        return PAGE
-    if role == "slot":
-        return HUD_SLOT
-    if role == "slot-active":
-        return HUD_SLOT_ACTIVE
-    if role == "card-slot":
-        return CARD_SLOT
-    if role == "card-slot-active":
-        return CARD_SLOT_ACTIVE
-    if role == "card-hover":
-        return HOVER_PILL
-    if role == "well-inset":
-        return WELL_INSET
-    if role == "island":
-        return ISLAND_SURFACE
-    if role == "clear":
-        return CLEAR
-    if role and role.startswith("metered-"):
-        sub = role[len("metered-"):]
-        if sub.endswith("-tint"):
-            return metered_tint(sub[:-5])
-        if sub in _METERED_TONES:
-            return metered_tone(sub)
-    if role and role.endswith("-tint"):
-        return tone_tint(role[:-5])
-    if role and role.endswith("-dot"):
-        return tone_dot(role[:-4])
-    return CARD
+from .theme_surface import (  # noqa: E402, F401
+    SurfaceView,
+    _surface_border_color,
+    _surface_fill_color,
+    apply_layer_scale,
+    backing_scale,
+    register_surface_palette,
+    surface,
+)
 
-
-def _surface_border_color(role):
-    if role == "hairline":
-        return CARD_BORDER
-    if role == "hud":
-        return HUD_BORDER
-    if role == "island":
-        return ISLAND_BORDER
-    if role == "accent":
-        return ACCENT
-    if role == "seam":
-        return SEPARATOR
-    if role in _TONES or role == "neutral":
-        return tone_dot(role)
-    return None
-
-
-class SurfaceView(A.NSView):
-    """A rounded panel: the inset-grouped / Bento card the shell draws with."""
-
-    fill = "card"
-    corner = None
-    border_role = None
-    border_width = 1.0
-
-    def isFlipped(self):
-        return True
-
-    def wantsUpdateLayer(self):
-        # Opt in explicitly rather than relying on AppKit inferring it from the
-        # presence of updateLayer: without this, setNeedsDisplay_ routes to
-        # drawRect_ (which this class has none of) and a state change like a
-        # focus ring never reaches the layer.
-        return True
-
-    def updateLayer(self):
-        # Every fill is a dynamic color, and updateLayer runs with this view's
-        # appearance current, so CGColor() resolves to the right half of each
-        # pair. viewDidChangeEffectiveAppearance below re-runs this on a switch.
-        layer = self.layer()
-        color = _surface_fill_color(self.fill)
-        layer.setBackgroundColor_(color.CGColor())
-        if self.corner == "pill":
-            radius = self.bounds().size.height / 2.0
-        elif self.corner is not None:
-            radius = self.corner
-        else:
-            radius = _RADII.get(self.fill, RADIUS_CARD)
-        layer.setCornerRadius_(radius)
-        layer.setCornerCurve_(CORNER_CURVE)
-        border_color = _surface_border_color(self.border_role)
-        if border_color is not None and self.border_width > 0:
-            layer.setBorderWidth_(self.border_width)
-            layer.setBorderColor_(border_color.CGColor())
-        else:
-            layer.setBorderWidth_(0.0)
-
-    def viewDidChangeEffectiveAppearance(self):
-        # Re-resolve the stored CGColor for the new appearance. AppKit runs
-        # updateLayer again once the view is marked for display.
-        self.setNeedsDisplay_(True)
-        super().viewDidChangeEffectiveAppearance()
-
-
-def surface(parent, x, y, width, height, fill="card", corner=None, behind=True,
-            cls=None, border=None, border_width=1.0):
-    """Add a surface panel at ``x, y``.
-
-    ``behind=True`` (the default) pushes the panel under every sibling, which is
-    how the details window already places card backgrounds after laying their
-    text. Input wells pass ``behind=False`` instead: they are added just before
-    the field that sits on top of them, so normal sibling order is enough and
-    they stay above the group card behind them.
-    """
-    view = (cls or SurfaceView).alloc().initWithFrame_(F.NSMakeRect(x, y, width, height))
-    view.setWantsLayer_(True)
-    view.fill = fill
-    view.corner = corner
-    view.border_role = border
-    view.border_width = border_width
-    if behind:
-        parent.addSubview_positioned_relativeTo_(view, A.NSWindowBelow, None)
-    else:
-        parent.addSubview_(view)
-    return view
+register_surface_palette(
+    fills={
+        "seam": SEPARATOR,
+        "field": FIELD,
+        "page": PAGE,
+        "slot": HUD_SLOT,
+        "slot-active": HUD_SLOT_ACTIVE,
+        "card-slot": CARD_SLOT,
+        "card-slot-active": CARD_SLOT_ACTIVE,
+        "card-hover": HOVER_PILL,
+        "well-inset": WELL_INSET,
+        "island": ISLAND_SURFACE,
+        "clear": CLEAR,
+    },
+    borders={
+        "hairline": CARD_BORDER,
+        "hud": HUD_BORDER,
+        "island": ISLAND_BORDER,
+        "accent": ACCENT,
+        "seam": SEPARATOR,
+    },
+    card=CARD,
+    tones=_TONES,
+    metered_tones=_METERED_TONES,
+    metered_tone=metered_tone,
+    metered_tint=metered_tint,
+    tone_tint=tone_tint,
+    tone_dot=tone_dot,
+    radii=_RADII,
+    radius_card=RADIUS_CARD,
+    corner_curve=CORNER_CURVE,
+)

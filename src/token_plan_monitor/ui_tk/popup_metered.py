@@ -3,8 +3,6 @@ from __future__ import annotations
 
 import tkinter as tk
 from collections.abc import Mapping
-from dataclasses import replace
-from decimal import Decimal
 from tkinter import ttk
 from typing import Any, Literal
 
@@ -244,25 +242,10 @@ def _render_proxy_banner(app: Any, frame: ttk.Frame, vm: Any, metered_state: Any
     return banner
 
 
-def _breakdown_bar_rows(model_rows: tuple[Any, ...]) -> list[Any]:
-    if all(float(r.cost or 0) <= 0 for r in model_rows) and any(r.usage.total_tokens > 0 for r in model_rows):
-        return [replace(r, cost=Decimal(max(0, r.usage.total_tokens))) for r in model_rows]
-    return list(model_rows)
-
-
 def _breakdown_bar_mode(model_rows: tuple[Any, ...]) -> Literal["cost", "tokens"]:
     if all(float(r.cost or 0) <= 0 for r in model_rows) and any(r.usage.total_tokens > 0 for r in model_rows):
         return "tokens"
     return "cost"
-
-
-def _format_model_cost(mrow: Any) -> str:
-    target = (
-        replace(mrow, has_unpriced=True)
-        if Decimal(mrow.cost or 0) <= 0 and mrow.usage.total_tokens > 0
-        else mrow
-    )
-    return format_metered_model_row_meta(target, precise=True).split(" · ", 1)[-1]
 
 
 def _render_account_breakdown(app: Any, acard: RoundedPanel, acct: Any, expanded: set[str]) -> dict[str, Any] | None:

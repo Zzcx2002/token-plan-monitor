@@ -16,7 +16,6 @@ from token_plan_monitor.core.plan_presentation import MultiPlanViewState
 from token_plan_monitor.metered.models import (
     MeteredAccountConfig,
     MeteredAccountState,
-    MeteredPreferences,
     MeteredViewState,
     ModelCostSummary,
     TokenUsageBreakdown,
@@ -33,7 +32,6 @@ from token_plan_monitor.ui_tk.history_view import HistoryWindow
 from token_plan_monitor.ui_tk.metered_settings import MeteredSettingsPanel
 from token_plan_monitor.ui_tk.popup_metered import render_popup_metered_inner
 from token_plan_monitor.ui_tk.popup_plans import build_desktop_widget_menu_items
-from token_plan_monitor.ui_tk.settings_prefs_page import _copy_diagnostics
 from token_plan_monitor.ui_tk.settings_view import SettingsDialog
 from token_plan_monitor.ui_tk.ui import MonitorUI
 from token_plan_monitor.ui_tk.ui_popup import PopupController
@@ -264,27 +262,6 @@ def test_desktop_widget_metered_menu_items_and_quota_action() -> None:
     assert "刷新按量数据" in labels_ready
     widget._quota_action()
     on_m_refresh.assert_called_once()
-
-
-def test_copy_diagnostics_loads_metered_preferences_from_storage(monkeypatch: pytest.MonkeyPatch) -> None:
-    captured: list[object] = []
-    loaded_prefs = MeteredPreferences()
-
-    def _fake_diag(_storage, _settings, metered_prefs, _agent_prefs) -> str:
-        captured.append(metered_prefs)
-        return "diag"
-
-    monkeypatch.setattr("token_plan_monitor.ui_tk.settings_prefs_page.build_redacted_diagnostics", _fake_diag)
-    storage = SimpleNamespace(load_metered_preferences=MagicMock(return_value=loaded_prefs))
-    dialog = SimpleNamespace(
-        app=SimpleNamespace(storage=storage, agent_preferences=None),
-        settings=SimpleNamespace(),
-        window=SimpleNamespace(clipboard_clear=MagicMock(), clipboard_append=MagicMock()),
-        show_form_message=MagicMock(),
-    )
-    _copy_diagnostics(dialog)
-    storage.load_metered_preferences.assert_called_once()
-    assert captured == [loaded_prefs]
 
 
 def test_history_metered_reuses_shared_columns_and_subtitles(tk_root: tk.Tk, monkeypatch: pytest.MonkeyPatch) -> None:

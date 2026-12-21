@@ -9,11 +9,11 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from gui_preview import FakeMonitor, snapshot
+from tk_test_helpers import canvas_text_items
 from token_plan_monitor.core.models import MonitorViewState, WindowTrend
 from token_plan_monitor.core.presentation import WINDOW_LABELS, card_title
 from token_plan_monitor.core.storage import Storage
 from token_plan_monitor.providers import get_provider
-from token_plan_monitor.ui_tk.aa_text import canvas_text_items
 from token_plan_monitor.ui_tk.ui import MonitorUI
 from token_plan_monitor.ui_tk.win32_display import native_handle
 

@@ -357,12 +357,6 @@ def _render_aa_text_runs(
     return img
 
 
-def _render_aa_text_image(pil_font: ImageFont.FreeTypeFont, text: str, rgb: tuple[int, int, int]) -> Image.Image:
-    if not text:
-        return Image.new("RGBA", (1, 1), (0, 0, 0, 0))
-    return _render_aa_text_runs([(text, pil_font)], rgb)
-
-
 def _cached_aa_text_photo(
     canvas: tk.Canvas,
     text: str,
@@ -580,16 +574,3 @@ def update_canvas_text(
         return False
     canvas.itemconfigure(item_id, **kw)
     return True
-
-
-def canvas_text_items(canvas: Any) -> list[tuple[int, str]]:
-    """Return ``(item_id, text)`` pairs for both native ``text`` and ``aa_text`` items."""
-    meta = getattr(canvas, "_aa_text_meta", None)
-    aa_meta = meta if isinstance(meta, dict) else {}
-    items: list[tuple[int, str]] = []
-    for item_id in canvas.find_all():
-        if item_id in aa_meta:
-            items.append((item_id, str(aa_meta[item_id][0])))
-        elif canvas.type(item_id) == "text":
-            items.append((item_id, str(canvas.itemcget(item_id, "text"))))
-    return items

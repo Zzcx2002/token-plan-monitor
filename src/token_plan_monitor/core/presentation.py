@@ -49,10 +49,6 @@ def status_text(state: MonitorViewState) -> str:
     return STATUS_LABELS.get(state.status, state.status)
 
 
-def state_tone(state: MonitorViewState) -> str:
-    return quota_display(state).tone
-
-
 def _windows(state: MonitorViewState) -> dict[str, QuotaWindow]:
     if state.snapshot is None:
         return {}
@@ -71,11 +67,6 @@ def display_remaining(window: QuotaWindow) -> float:
 
 def remaining_percent(used_percent: float) -> float:
     return max(0.0, min(100.0, 100 - used_percent))
-
-
-def compact_remaining(state: MonitorViewState, kind: str) -> str:
-    window = _windows(state).get(kind)
-    return f"{display_remaining(window):.1f}%" if window is not None else "—"
 
 
 def primary_action(state: MonitorViewState) -> tuple[str, str]:

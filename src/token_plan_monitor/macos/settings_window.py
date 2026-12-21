@@ -6,11 +6,10 @@ from math import ceil
 
 import AppKit as A
 import Foundation as F
-import Quartz
 
 from ..core.appearance import QUOTA_STYLES, THEME_MODES
 from ..core.models import QueryError, is_keyless_auth_mode
-from ..core.settings_rules import account_query_result, validate_preferences
+from ..core.settings_rules import validate_preferences
 from ..providers import CLAUDE_PROVIDERS, PROVIDERS, get_provider
 from . import motion as M
 from . import theme as T
@@ -21,12 +20,23 @@ from .settings_account_page import (
     delete_plan_account_action,
     drain_plan_test_events,
     invalidate_plan_test,
-    refresh_plan_account_popup,
     save_plan_account_settings,
     test_plan_account_action,
 )
 from .settings_cache import clear_settings_cred_cache, init_settings_cred_cache
 from .settings_prefs_page import build_preferences_page
+from .settings_validation import (
+    clear_field_errors as _clear_field_errors,
+)
+from .settings_validation import (
+    layout_settings as _layout_settings,
+)
+from .settings_validation import (
+    show_field_error as _show_field_error,
+)
+from .settings_validation import (
+    update_account_query as _update_account_query,
+)
 from .widgets import (
     SECONDARY,
     SETTINGS_FOOTER_HEIGHT,
@@ -473,123 +483,10 @@ class SettingsWindowController(UiController):
         self._ui.settings_body.scrollRectToVisible_(F.NSInsetRect(frame, 0, -T.ROW_GAP))
 
     def clear_field_errors(self, key: str | None = None, *, page: str | None = None) -> None:
-        """Clear inline validation border & caption for one field, one page, or all fields."""
-        states = getattr(self._ui, "_field_error_states", None)
-        if not states:
-            return
-        targets = (
-            [key] if key is not None
-            else [k for k, st in states.items() if page is None or st.get("page") == page]
-        )
-        for target_key in targets:
-            st = states.pop(target_key, None)
-            if not st:
-                continue
-            err_layer = st.get("layer")
-            if err_layer is not None:
-                try:
-                    err_layer.removeFromSuperlayer()
-                except Exception:
-                    pass
-            lbl = st.get("label")
-            if lbl is not None:
-                try:
-                    lbl.removeFromSuperview()
-                except Exception:
-                    pass
-            delta = st.get("delta", 0.0)
-            if delta:
-                for v in st.get("shifted", ()):
-                    try:
-                        f = v.frame()
-                        v.setFrameOrigin_(F.NSMakePoint(f.origin.x, f.origin.y - delta))
-                    except Exception:
-                        pass
-                for v in st.get("expanded", ()):
-                    try:
-                        f = v.frame()
-                        v.setFrameSize_(F.NSMakeSize(f.size.width, max(1.0, f.size.height - delta)))
-                    except Exception:
-                        pass
+        _clear_field_errors(self, key, page=page)
 
     def show_field_error(self, key: str, message: str) -> None:
-        """Highlight an invalid field well and render a persistent caption below it."""
-        self.clear_field_errors()
-        if not message or not key:
-            return
-        wells = getattr(self._ui, "field_wells", None) or {}
-        well = wells.get(key)
-        if well is None:
-            return
-        states = getattr(self._ui, "_field_error_states", None)
-        if states is None:
-            states = {}
-            self._ui._field_error_states = states
-        err_layer = None
-        try:
-            host_layer = M.ensure_layer(well)
-            if host_layer is not None:
-                err_layer = Quartz.CALayer.layer()
-                radius = host_layer.cornerRadius() or T.RADIUS_FIELD
-                err_layer.setCornerRadius_(radius)
-                if hasattr(err_layer, "setCornerCurve_"):
-                    err_layer.setCornerCurve_(T.CORNER_CURVE)
-                err_layer.setBorderWidth_(1.5)
-                err_c = T.tone("error")
-                captured: list = []
-                app = well.effectiveAppearance() if hasattr(well, "effectiveAppearance") else None
-                if app is not None and hasattr(app, "performAsCurrentDrawingAppearance_"):
-                    app.performAsCurrentDrawingAppearance_(lambda: captured.append(err_c.CGColor()))
-                err_layer.setBorderColor_(captured[0] if captured else err_c.CGColor())
-                err_layer.setFrame_(well.bounds())
-                err_layer.setAutoresizingMask_(
-                    Quartz.kCALayerWidthSizable | Quartz.kCALayerHeightSizable
-                )
-                host_layer.addSublayer_(err_layer)
-        except Exception:
-            err_layer = None
-        parent = well.superview() if hasattr(well, "superview") else None
-        lbl = None
-        shifted: list = []
-        expanded: list = []
-        delta = 0.0
-        if parent is not None and hasattr(well, "frame") and hasattr(parent, "subviews"):
-            wf = well.frame()
-            well_bottom = float(F.NSMaxY(wf))
-            lbl = _stretch(text_label(
-                parent, message, wf.origin.x, well_bottom + 2.0,
-                max(60.0, wf.size.width), role="caption", color=T.tone("error"),
-            ))
-            lbl.setMaximumNumberOfLines_(2)
-            lbl_h = max(14.0, float(self.settings_message_height(lbl)))
-            lbl.setFrameSize_(F.NSMakeSize(max(60.0, wf.size.width), lbl_h))
-            delta = lbl_h + 2.0
-            for sib in list(parent.subviews()):
-                if sib is lbl or sib is well:
-                    continue
-                sf = sib.frame()
-                if float(sf.origin.y) >= well_bottom - 0.5:
-                    sib.setFrameOrigin_(F.NSMakePoint(sf.origin.x, sf.origin.y + delta))
-                    shifted.append(sib)
-                elif float(sf.origin.y) <= float(wf.origin.y) + 0.5 and float(F.NSMaxY(sf)) >= well_bottom - 0.5:
-                    sib.setFrameSize_(F.NSMakeSize(sf.size.width, sf.size.height + delta))
-                    expanded.append(sib)
-            pf = parent.frame()
-            parent.setFrameSize_(F.NSMakeSize(pf.size.width, pf.size.height + delta))
-            expanded.append(parent)
-            body = getattr(self._ui, "settings_body", None)
-            if body is not None and body is not parent:
-                bf = body.frame()
-                body.setFrameSize_(F.NSMakeSize(bf.size.width, bf.size.height + delta))
-                expanded.append(body)
-        states[key] = {
-            "page": getattr(self._ui, "settings_page", None),
-            "layer": err_layer,
-            "label": lbl,
-            "shifted": shifted,
-            "expanded": expanded,
-            "delta": delta,
-        }
+        _show_field_error(self, key, message)
 
     def focus_settings_field(self, key, *, shake=False, error_message: str | None = None):
         if (self._ui.settings_page == "claude" and not self._ui.claude_advanced_expanded
@@ -623,51 +520,7 @@ class SettingsWindowController(UiController):
             wells[key].set_focused(lit and responder is field.currentEditor())
 
     def layout_settings(self):
-        """Follow the window's size without rebuilding, which would lose input.
-
-        Width is carried by autoresizing masks; this only resizes the scroll
-        document and re-pins the footer. The window may grow wider but never
-        narrower than SETTINGS_WIDTH: label heights were all measured at that
-        width, so shrinking would clip wrapped text.
-        """
-        # The views are built early in build_settings but the two height fields
-        # only near its end, so guard on all of them: a resize arriving before the
-        # first build completes must be a no-op, not an AttributeError.
-        if not all(hasattr(self._ui, name) for name in (
-                "settings_root", "settings_scroll", "settings_footer", "settings_body",
-                "settings_header_height", "claude_feedback_scroll")):
-            return
-        size = self._ui.settings_root.bounds().size
-        feedback_height = self._ui._layout_claude_feedback(size.width)
-        footer_height = SETTINGS_FOOTER_HEIGHT + feedback_height
-        footer_top = size.height - footer_height
-        self._ui.settings_header.setFrame_(rect(0, 0, size.width, self._ui.settings_header_height))
-        if hasattr(self._ui, "settings_header_seam"):
-            self._ui.settings_header_seam.setFrame_(rect(
-                0, self._ui.settings_header_height - T.SEAM_HEIGHT, size.width, T.SEAM_HEIGHT))
-        self._ui.settings_footer.setFrame_(rect(0, footer_top, size.width, footer_height))
-        action_width = 146 if self._ui.settings_page == "claude" else 112
-        action_x = size.width - T.PAGE_INSET - action_width
-        button_y = feedback_height + 12
-        self._ui.save_button.setFrame_(rect(action_x, button_y, action_width, T.BUTTON_HEIGHT))
-        self._ui.cancel_button.setFrame_(rect(action_x - T.GUTTER - 86, button_y, 86, T.BUTTON_HEIGHT))
-        self._ui.settings_scroll.setFrame_(rect(
-            0, self._ui.settings_header_height, size.width,
-            max(0, footer_top - self._ui.settings_header_height)))
-        clip_width = self._ui.settings_scroll.contentView().bounds().size.width
-        self._ui.settings_body.setFrameSize_(F.NSMakeSize(
-            max(1, clip_width), self._ui.settings_body.frame().size.height))
-        if self._ui.settings_page == "account":
-            self._layout_credential_help()
-        elif self._ui.settings_page == "preferences" and getattr(self._ui, "quota_style_cards", None):
-            field_width = max(1, clip_width - 2 * T.PAGE_INSET)
-            card_gap = 10
-            card_w = max(120, (field_width - card_gap) / 2)
-            card_y = getattr(self._ui, "_quota_style_cards_y", 0)
-            for idx, style_key in enumerate(("ring", "default")):
-                card = self._ui.quota_style_cards.get(style_key)
-                if card is not None:
-                    card.setFrame_(rect(T.PAGE_INSET + idx * (card_w + card_gap), card_y, card_w, 56))
+        _layout_settings(self)
 
     def _layout_credential_help(self):
         bottom = F.NSMaxY(self._ui.help_button.frame())
@@ -765,51 +618,7 @@ class SettingsWindowController(UiController):
         self.update_settings_save_button()
 
     def update_account_query(self, state):
-        if self._ui._account_query is None:
-            return
-        query_acct_id = getattr(self._ui, "_account_query_id", None)
-        target_state = state
-        if query_acct_id and getattr(self._ui, "multi_state", None) is not None:
-            matched = next(
-                (item for item in self._ui.multi_state.items if item.account_id == query_acct_id),
-                None,
-            )
-            if matched is not None:
-                target_state = matched
-        result = account_query_result(target_state, self._ui._account_query)
-        if result is None:
-            return
-        self._ui._account_query = None
-        self._ui._account_query_id = None
-        if not self._ui.settings.isVisible():
-            return
-        self.set_account_editable(True)
-        if result == "success":
-            if "sk" in self._ui.fields:
-                self._ui.fields["sk"].setStringValue_("")
-            self._ui.settings_messages["account"] = ("连接成功", "ok")
-            if self._ui.storage.load_settings().alert.enabled:
-                self._ui.notifier.request_authorization()
-            if self._ui.settings_page == "account":
-                self.close_settings()
-                self._ui.show_details()
-            else:
-                refresh_plan_account_popup(self._ui)
-            return
-        refresh_plan_account_popup(self._ui)
-        message = "查询来源已切换，请再次查询。" if result == "superseded" else (
-            f"已保存，查询失败。{target_state.error or '请稍后重试。'}")
-        self._ui.settings_messages["account"] = (message, "error")
-        if self._ui.settings_page == "account":
-            self.render_settings_message()
-            if target_state.error_category in ("authentication", "configuration"):
-                target_field = "ak" if "ak" in self._ui.fields else ("sk" if "sk" in self._ui.fields else None)
-                if target_field is not None:
-                    getattr(self._ui, "focus_settings_field", self.focus_settings_field)(target_field)
-            elif target_state.error_category == "no_active_plan" and "region" in self._ui.fields:
-                getattr(self._ui, "focus_settings_field", self.focus_settings_field)("region")
-            else:
-                self._ui.settings.makeFirstResponder_(self._ui.save_button)
+        _update_account_query(self, state)
 
     def show_form_message(self, text, tone="error"):
         self._ui.settings_messages[self._ui.settings_page] = (text, tone)

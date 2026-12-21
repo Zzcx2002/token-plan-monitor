@@ -15,6 +15,8 @@ pytest.importorskip("pystray")
 
 import tkinter as tk  # noqa: E402
 
+from tests.tk_test_helpers import canvas_text_items  # noqa: E402
+
 from token_plan_monitor.agent.activity import AgentActivitySnapshot, AgentSession  # noqa: E402
 from token_plan_monitor.core.appearance import resolve_theme  # noqa: E402
 from token_plan_monitor.core.models import PLAN_TYPES, MonitorViewState, QuotaWindow, UsageSnapshot  # noqa: E402
@@ -26,14 +28,13 @@ from token_plan_monitor.metered.models import (  # noqa: E402
     ModelCostSummary,
     TokenUsageBreakdown,
 )
-from token_plan_monitor.ui_tk.aa_text import canvas_text_items  # noqa: E402
+from token_plan_monitor.metered.presentation import format_metered_model_row_meta  # noqa: E402
 from token_plan_monitor.ui_tk.card_hover import CardHoverPreview  # noqa: E402
 from token_plan_monitor.ui_tk.popup_agents import render_popup_agents  # noqa: E402
 from token_plan_monitor.ui_tk.popup_agents_rows import _PHASE_PHOTO_CACHE, cached_phase_photo  # noqa: E402
 from token_plan_monitor.ui_tk.popup_menu import FloatingMenu, MenuAction, MenuSeparator  # noqa: E402
 from token_plan_monitor.ui_tk.popup_metered import (  # noqa: E402
-    _breakdown_bar_rows,
-    _format_model_cost,
+    _breakdown_bar_mode,
     _pick_proxy_banner_account,
 )
 from token_plan_monitor.ui_tk.popup_plans_overview import render_all_plans_overview  # noqa: E402
@@ -198,17 +199,18 @@ def test_popup_metered_helpers_and_zero_cost_token_fallback() -> None:
         usage=TokenUsageBreakdown(input_tokens=100, output_tokens=200),
         cost=Decimal("0"),
         currency="USD",
+        has_unpriced=True,
     )
-    assert _format_model_cost(m1) == "未配置单价"
+    assert format_metered_model_row_meta(m1, precise=True).endswith("未配置单价")
     m2 = ModelCostSummary(
         model="claude-3-7",
         usage=TokenUsageBreakdown(input_tokens=50, output_tokens=50),
         cost=Decimal("0.0042"),
         currency="USD",
     )
-    assert "0.0042" in _format_model_cost(m2)
-    bar_rows = _breakdown_bar_rows((m1,))
-    assert bar_rows[0].cost == Decimal("300")
+    assert "0.0042" in format_metered_model_row_meta(m2, precise=True)
+    assert _breakdown_bar_mode((m1,)) == "tokens"
+    assert _breakdown_bar_mode((m2,)) == "cost"
 
 
 def test_popup_agents_renders_all_orphans_and_shares_phase_cache(tk_root) -> None:

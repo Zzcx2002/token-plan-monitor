@@ -11,9 +11,9 @@ from PIL import ImageGrab
 
 import gui_smoke
 from gui_preview import ARTIFACTS, EmptyKeyring, FakeMonitor, scenarios
+from tk_test_helpers import canvas_text_items
 from token_plan_monitor.core.appearance import AppearancePreferences
 from token_plan_monitor.core.storage import Storage
-from token_plan_monitor.ui_tk.aa_text import canvas_text_items
 from token_plan_monitor.ui_tk.ui import MonitorUI
 
 

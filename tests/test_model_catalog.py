@@ -8,8 +8,8 @@ from token_plan_monitor.core.model_catalog import (
     fetch_model_ids,
     is_chat_model,
     merge_model_options,
-    models_url_for,
     parse_model_ids,
+    resolve_catalog_endpoint,
 )
 from token_plan_monitor.core.models import ConfigurationError
 from token_plan_monitor.core.storage import Storage
@@ -56,24 +56,24 @@ class FakeSession:
 # --- URL derivation ---------------------------------------------------------
 
 def test_models_url_derives_same_host_compatible_mode():
-    assert models_url_for("https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic") == (
+    assert resolve_catalog_endpoint("https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic", scope="claude").models_url == (
         "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/models")
-    assert models_url_for("https://token-plan.maas.qianwenaiapi.com/apps/anthropic") == (
+    assert resolve_catalog_endpoint("https://token-plan.maas.qianwenaiapi.com/apps/anthropic", scope="claude").models_url == (
         "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1/models")
 
 
 def test_models_url_strips_trailing_slash_and_anything_after_anthropic_path():
-    assert models_url_for("https://token-plan.maas.aliyuncs.com/apps/anthropic/") == (
+    assert resolve_catalog_endpoint("https://token-plan.maas.aliyuncs.com/apps/anthropic/", scope="claude").models_url == (
         "https://token-plan.maas.aliyuncs.com/compatible-mode/v1/models")
-    assert models_url_for("https://proxy.example.com/apps/anthropic/v1") == (
+    assert resolve_catalog_endpoint("https://proxy.example.com/apps/anthropic/v1", scope="claude").models_url == (
         "https://proxy.example.com/compatible-mode/v1/models")
 
 
 def test_models_url_rejects_empty_or_hostless():
     with pytest.raises(ModelCatalogError):
-        models_url_for("")
+        resolve_catalog_endpoint("", scope="claude")
     with pytest.raises(ModelCatalogError):
-        models_url_for("not-a-url")
+        resolve_catalog_endpoint("not-a-url", scope="claude")
 
 
 @pytest.mark.parametrize("base_url", [
@@ -87,7 +87,7 @@ def test_models_url_rejects_empty_or_hostless():
 ])
 def test_models_url_rejects_plaintext_http_and_userinfo(base_url):
     with pytest.raises(ModelCatalogError):
-        models_url_for(base_url)
+        resolve_catalog_endpoint(base_url, scope="claude")
 
 
 @pytest.mark.parametrize("base_url", [
@@ -96,8 +96,9 @@ def test_models_url_rejects_plaintext_http_and_userinfo(base_url):
 ])
 def test_models_url_allows_local_debug_http(base_url):
     # Same localhost exception as the apply path (normalize_base_url).
-    assert models_url_for(base_url).endswith("/compatible-mode/v1/models")
-    assert models_url_for(base_url).startswith("http://")
+    url = resolve_catalog_endpoint(base_url, scope="claude").models_url
+    assert url.endswith("/compatible-mode/v1/models")
+    assert url.startswith("http://")
 
 
 # --- Chat-model filtering ---------------------------------------------------
@@ -363,27 +364,17 @@ def test_fetch_model_ids_stream_request_exception_and_utf8_bom():
 
 
 def test_resolve_endpoint_all_providers_and_idempotency():
-    from token_plan_monitor.core.model_catalog import (
-        catalog_origin,
-        official_catalog,
-        official_openai_catalog,
-        openai_catalog_origin,
-        openai_models_url_for,
-        resolve_catalog_endpoint,
-    )
-
     # Volcengine Ark Claude & Codex
     ep_plan = resolve_catalog_endpoint("https://ark.cn-beijing.volces.com/api/plan", provider="volcengine")
     assert ep_plan.models_url == "https://ark.cn-beijing.volces.com/api/plan/v3/models"
     assert ep_plan.origin == "https://ark.cn-beijing.volces.com"
     assert ep_plan.is_official is True
-    assert official_catalog("volcengine", "https://ark.cn-beijing.volces.com/api/plan", ep_plan.origin) is True
-    assert official_catalog("bailian", "https://ark.cn-beijing.volces.com/api/plan", ep_plan.origin) is False
+    assert resolve_catalog_endpoint("https://ark.cn-beijing.volces.com/api/plan", provider="bailian", scope="claude").is_official is False
 
     ep_coding = resolve_catalog_endpoint("https://ark.cn-shanghai.volces.com/api/coding", provider="volcengine")
     assert ep_coding.models_url == "https://ark.cn-shanghai.volces.com/api/coding/v3/models"
     assert ep_coding.is_official is True
-    assert official_openai_catalog("volcengine", "https://ark.cn-shanghai.volces.com/api/coding/v3", ep_coding.origin) is True
+    assert resolve_catalog_endpoint("https://ark.cn-shanghai.volces.com/api/coding/v3", provider="volcengine", scope="codex").is_official is True
 
     ep_compat = resolve_catalog_endpoint("https://ark.cn-beijing.volces.com/api/compatible", provider="volcengine")
     assert ep_compat.models_url == "https://ark.cn-beijing.volces.com/api/v3/models"
@@ -393,39 +384,38 @@ def test_resolve_endpoint_all_providers_and_idempotency():
     ep_bl_coding = resolve_catalog_endpoint("https://coding.dashscope.aliyuncs.com/apps/anthropic", provider="bailian")
     assert ep_bl_coding.models_url == "https://coding.dashscope.aliyuncs.com/v1/models"
     assert ep_bl_coding.is_official is True
-    assert models_url_for("https://coding.dashscope.aliyuncs.com/apps/anthropic") == "https://coding.dashscope.aliyuncs.com/v1/models"
-    assert openai_models_url_for("https://coding.dashscope.aliyuncs.com/apps/anthropic") == "https://coding.dashscope.aliyuncs.com/v1/models"
+    assert resolve_catalog_endpoint("https://coding.dashscope.aliyuncs.com/apps/anthropic", scope="claude").models_url == "https://coding.dashscope.aliyuncs.com/v1/models"
+    assert resolve_catalog_endpoint("https://coding.dashscope.aliyuncs.com/apps/anthropic", scope="codex").models_url == "https://coding.dashscope.aliyuncs.com/v1/models"
 
     # Bailian qianwenaiapi.com & dashscope.aliyuncs.com official
-    q_origin = catalog_origin("https://token-plan.maas.qianwenaiapi.com/apps/anthropic")
-    assert official_catalog("bailian", "https://token-plan.maas.qianwenaiapi.com/apps/anthropic", q_origin) is True
-    assert official_openai_catalog(
-        "bailian",
-        "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
-        openai_catalog_origin("https://dashscope-intl.aliyuncs.com/compatible-mode/v1"),
-    ) is True
+    ep_q = resolve_catalog_endpoint("https://token-plan.maas.qianwenaiapi.com/apps/anthropic", provider="bailian", scope="claude")
+    assert ep_q.origin == "https://token-plan.maas.qianwenaiapi.com"
+    assert ep_q.is_official is True
+    ep_ds = resolve_catalog_endpoint("https://dashscope-intl.aliyuncs.com/compatible-mode/v1", provider="bailian", scope="codex")
+    assert ep_ds.origin == "https://dashscope-intl.aliyuncs.com"
+    assert ep_ds.is_official is True
 
     # MiMo /anthropic/v1 & Anthropic native
-    assert models_url_for("https://token-plan-cn.xiaomimimo.com/anthropic/v1") == "https://token-plan-cn.xiaomimimo.com/v1/models"
+    assert resolve_catalog_endpoint("https://token-plan-cn.xiaomimimo.com/anthropic/v1", scope="claude").models_url == "https://token-plan-cn.xiaomimimo.com/v1/models"
     ep_ant = resolve_catalog_endpoint("https://api.anthropic.com")
     assert ep_ant.models_url == "https://api.anthropic.com/v1/models"
     assert ep_ant.protocol == "anthropic"
     assert ep_ant.is_official is False
 
     # Idempotent /models & suffix stripping + local proxy + IPv6 loopback
-    assert openai_models_url_for("https://api.openai.com/v1/models") == "https://api.openai.com/v1/models"
-    assert openai_models_url_for("https://api.openai.com/v1/responses") == "https://api.openai.com/v1/models"
-    assert models_url_for("https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1") == (
+    assert resolve_catalog_endpoint("https://api.openai.com/v1/models", scope="codex").models_url == "https://api.openai.com/v1/models"
+    assert resolve_catalog_endpoint("https://api.openai.com/v1/responses", scope="codex").models_url == "https://api.openai.com/v1/models"
+    assert resolve_catalog_endpoint("https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1", scope="claude").models_url == (
         "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/models"
     )
     ep_proxy = resolve_catalog_endpoint("http://127.0.0.1:9000/p/acct1/anthropic")
     assert ep_proxy.models_url == "http://127.0.0.1:9000/p/acct1/v1/models"
     assert ep_proxy.is_local_proxy is True
-    assert models_url_for("http://[::1]:8080/apps/anthropic") == "http://[::1]:8080/compatible-mode/v1/models"
+    assert resolve_catalog_endpoint("http://[::1]:8080/apps/anthropic", scope="claude").models_url == "http://[::1]:8080/compatible-mode/v1/models"
 
     for bad in ("https://:443/v1", "https://example.com:99999/v1", "https://example.com/v1?x=1", "https://example.com/a b"):
         with pytest.raises(ModelCatalogError):
-            openai_models_url_for(bad)
+            resolve_catalog_endpoint(bad, scope="codex")
 
 
 def test_fetch_anthropic_headers_pagination_proxy_token_and_errors():
@@ -533,6 +523,7 @@ def test_chat_model_filter_precision():
 def test_storage_url_isolation_ttl_clear_and_controller_races(tmp_path):
     import threading
     import time
+
     from token_plan_monitor.core.claude_controller import ClaudeHookupState
     from token_plan_monitor.core.codex_controller import CodexHookupState
 

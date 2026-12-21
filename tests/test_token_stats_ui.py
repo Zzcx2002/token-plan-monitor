@@ -654,6 +654,8 @@ def test_token_stats_dots_and_segment_bar_use_antialiased_images(tk_root: tk.Tk)
 def test_aa_text_renderer_produces_2d_alpha_and_island_uses_aa_dots(tk_root: tk.Tk) -> None:
     import sys
 
+    from tests.tk_test_helpers import canvas_text_items
+
     from token_plan_monitor.ui_tk import aa_text
     from token_plan_monitor.ui_tk.agent_island_tokens import draw_expanded_token_section
 
@@ -665,7 +667,7 @@ def test_aa_text_renderer_produces_2d_alpha_and_island_uses_aa_dots(tk_root: tk.
         item_id = aa_text.draw_canvas_text(
             canvas, refs, 8, 24, text="Claude Sonnet 4 · 剩余 85%", font=("Microsoft YaHei UI", -16, "bold"), fill="#F5F7FA",
         )
-        items = aa_text.canvas_text_items(canvas)
+        items = canvas_text_items(canvas)
         assert items == [(item_id, "Claude Sonnet 4 · 剩余 85%")]
         if sys.platform == "win32":
             assert canvas.type(item_id) == "image"
@@ -673,18 +675,18 @@ def test_aa_text_renderer_produces_2d_alpha_and_island_uses_aa_dots(tk_root: tk.
             assert f_spec is not None
             pil_f = aa_text._load_freetype_font(f_spec[0], f_spec[1], 16, "microsoft yahei ui", "bold")
             assert pil_f is not None
-            img = aa_text._render_aa_text_image(pil_f, "Claude Sonnet 4 · 剩余 85%", (245, 247, 250))
+            img = aa_text._render_aa_text_runs([("Claude Sonnet 4 · 剩余 85%", pil_f)], (245, 247, 250))
             alpha_vals = set(img.getchannel("A").get_flattened_data() if hasattr(img, "get_flattened_data") else img.getchannel("A").getdata())
             assert len(alpha_vals) > 40
             rgb_colors = {px[:3] for px in (img.get_flattened_data() if hasattr(img, "get_flattened_data") else img.getdata())}
             assert rgb_colors == {(245, 247, 250)}
             assert aa_text.update_canvas_text(canvas, refs, item_id, text="GPT 5.3 Codex") is True
-            assert aa_text.canvas_text_items(canvas) == [(item_id, "GPT 5.3 Codex")]
+            assert canvas_text_items(canvas) == [(item_id, "GPT 5.3 Codex")]
             multiline_id = aa_text.draw_canvas_text(
                 canvas, refs, 8, 44, text="Line 1\nLine 2", font=("Microsoft YaHei UI", -12), fill="#F5F7FA",
             )
             assert canvas.type(multiline_id) == "text"
-            assert (multiline_id, "Line 1\nLine 2") in aa_text.canvas_text_items(canvas)
+            assert (multiline_id, "Line 1\nLine 2") in canvas_text_items(canvas)
 
         # Stub canvas fallback never raises
         created: list[tuple[tuple[object, ...], dict[str, object]]] = []
@@ -708,7 +710,7 @@ def test_aa_text_renderer_produces_2d_alpha_and_island_uses_aa_dots(tk_root: tk.
             aa_text.clear_aa_text_meta(island.canvas)
             draw_expanded_token_section(island, 0.0, 320.0, 10.0, 10.0, LIGHT.colors["surface"])
             assert not [i for i in island.canvas.find_all() if island.canvas.type(i) == "oval"]
-            texts = [t for _i, t in aa_text.canvas_text_items(island.canvas)]
+            texts = [t for _i, t in canvas_text_items(island.canvas)]
             assert any("今日 Token" in t for t in texts)
             assert any("Sonnet" in t for t in texts)
         finally:

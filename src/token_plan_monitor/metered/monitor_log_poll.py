@@ -54,46 +54,6 @@ def get_or_create_proxy_token(storage: Any) -> str | None:
     return token
 
 
-def compute_monitor_wait_timeout(
-    *,
-    pending_accounts: bool,
-    dirty_reconcile: bool,
-    dirty_deadline: float | None,
-    log_enabled: bool,
-    next_log_poll: float,
-    live_tokens_per_min: int,
-    events: Sequence[MeteredLedgerEvent],
-    now_dt: datetime,
-    decay_window_seconds: float,
-    accounts: Sequence[Any],
-    next_poll: dict[str, float],
-    now_mono: float,
-    prefs_dirty: bool = False,
-    pending_hydrate: bool = False,
-    next_decay_at: float = 0.0,
-) -> float:
-    """Compute sleep timeout until the next due poll, coalesce, or rate-decay event."""
-    if pending_accounts or prefs_dirty or pending_hydrate:
-        return 0.0
-    candidates: list[float] = []
-    if dirty_reconcile and dirty_deadline is not None:
-        candidates.append(max(0.0, dirty_deadline - now_mono))
-    if log_enabled:
-        candidates.append(max(0.0, next_log_poll - now_mono))
-    if live_tokens_per_min > 0:
-        live_now, decay_wait = compute_live_rate_and_decay_wait(events, now_dt, decay_window_seconds)
-        if live_now != live_tokens_per_min:
-            if now_mono >= next_decay_at:
-                return 0.0
-            candidates.append(max(0.0, next_decay_at - now_mono))
-        elif decay_wait is not None:
-            candidates.append(max(decay_wait, max(0.0, next_decay_at - now_mono)))
-    for acct in accounts:
-        if acct.enabled:
-            candidates.append(max(0.0, next_poll.get(acct.account_id, now_mono + 60.0) - now_mono))
-    return min(candidates) if candidates else 5.0
-
-
 def compute_poll_delay_seconds(
     *,
     err_cat: str | None,
