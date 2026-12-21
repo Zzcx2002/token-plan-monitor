@@ -16,7 +16,7 @@
 | **官网部署** | `https://zzcx2002.github.io/token-plan-monitor/`（`/` 中文，`/en/` 英文，Astro 静态站） |
 | **文档路径** | `docs/PRD.md`（与 `docs/development.md` 平级） |
 | **维护与审校角色** | 主编：产品经理（PM）；联合审校：架构师（Architect-Designer）、核心研发（Coder）、双端 UI/官网设计（UI Designer）；最终裁定：项目主人（Owner） |
-| **最后核验日期** | `2026-12-21` |
+| **最后核验日期** | `2026-12-22` |
 
 ### 1.2 生命周期状态图例
 
@@ -35,6 +35,7 @@
 | 版本 | 日期 | 变更摘要 | 基线 / 审校 |
 | :--- | :--- | :--- | :--- |
 | `v1.0` | `2026-12-21` | 首版主 PRD 与官网单一信息源落盘：完整整合全仓只读盘点、架构分层与 SLA、双端运行态基线、UI/UX 与官网 8 组信息源字段，以及 Hermes / OpenClaw 三态冻结契约；校准既有文档/代码漂移（含 `pyproject.toml` 实测 `ui_tk/` 24 模块 + `macos/` 5 模块、凭据键与卸载说明偏差）。 | `main @ 6ffca67` · 全角色输入对齐 |
+| `v1.1` | `2026-12-22` | 写入主人三项拍板决策（`D-09` / `D-10` / `D-11`），收口 `A-01` / `A-02` / `A-03` / `A-05` 开放假设，并 fast-forward 合入本地 `main`。 | Owner 拍板（Item 45） |
 
 ---
 
@@ -67,11 +68,11 @@
 
 | 能力项 | 当前状态 | 说明 |
 | :--- | :--- | :--- |
-| 开机自启（Login Item / 注册表启动项） | 不包含 | 明确不自动注册开机启动项，保持便携与低侵入原则。 |
+| 开机自启（Login Item / 注册表启动项） | 不包含 | 明确不自动注册开机启动项，保持便携与低侵入原则；已确认为远期候选规划（`Planned`，见 `D-11`）。 |
 | 内置自动更新检查与下载器 | 不包含 | 通过 GitHub Releases 与官网下载页发布，并提供 `.sha256` 校验文件。 |
-| 多语言 UI（英文等 i18n） | 不包含 | 应用界面目前**仅支持简体中文**；英文官网与 `README.en.md` 附中英词汇表，不改变应用内语言。 |
+| 多语言 UI（英文等 i18n） | 不包含 | 应用界面目前**仅支持简体中文**；英文官网与 `README.en.md` 附中英词汇表，不改变应用内语言；英文界面已确认为远期候选规划（`Planned`，见 `D-11`）。 |
 | macOS Intel（`x86_64`）与旧系统 | 不包含 | macOS 仅支持 Apple Silicon（`arm64`）且最低 **macOS 14.0**。 |
-| 商业代码签名与 Apple 公证 | 不包含 | macOS 仅本地 ad-hoc 签名（首次触发 Gatekeeper）；Windows 未购买代码签名证书（首次触发 SmartScreen）。 |
+| 商业代码签名与 Apple 公证 | 不包含 | macOS 仅本地 ad-hoc 签名（首次触发 Gatekeeper）；Windows 未购买代码签名证书（首次触发 SmartScreen）；商业代码签名与 Apple 公证视社区规模与成本再定（见 `D-11`）。 |
 
 ---
 
@@ -120,13 +121,13 @@
 | :--- | :--- | :--- | :--- |
 | **主窗口形态** | 统一 4-Tab 主窗（默认 `600×500`，顶栏：`概览` / `Token 统计` / `用量历史` / `设置`，切页自动扩缩） | 独立多窗体系：菜单栏左键开**用量详情**（`480×520`），**Token 统计**（`580×600`，`⌘T`）、**用量历史**（`600×500`）、**设置**（宽 `500pt`）均为独立原生窗 | 遵循各 OS 交互范式，功能对等 |
 | **桌面悬浮卡交互** | **单击打开主窗口**（拖动防误触）；八方向缩放、置顶开关；实色渐变 Canvas + GDI 圆角（Win11 `DWMWCP_ROUND` / Win10 回退 HRGN） | **单击不打开窗口**；`Esc` 隐藏、右下角独立刷新钮；`NSVisualEffectMaterialPopover` 原生材质；独有**「显示模式：悬浮卡片 / 桌面组件」**（桌面组件落桌面层、全屏不显示、禁用置顶） | 平台特性差异，文档与官网均如实说明 |
-| **灵动岛 / 悬浮胶囊** | 独立顶置可自由拖动胶囊（高 `32dp`、顶部居中磁吸、浅/深随主题）；右键菜单：打开详细用量 / 吸附到顶部中央 / Agent 监控设置… / 隐藏悬浮胶囊 | 硬件刘海凹耳双翼融合（强制纯黑 `#000000`、`CAShapeLayer` 弹簧形变、休眠悬停 180ms 唤醒）；独有「切换桌面空间跟随」「全屏自动隐藏」「显示屏幕选择」 | 命名现状：macOS 称「Agent 灵动岛」，Win 托盘称「Agent 悬浮胶囊」（见 A-02 `[待确认]`） |
+| **灵动岛 / 悬浮胶囊** | 独立顶置可自由拖动胶囊（高 `32dp`、顶部居中磁吸、浅/深随主题）；右键菜单：打开详细用量 / 吸附到顶部中央 / Agent 监控设置… / 隐藏悬浮胶囊 | 硬件刘海凹耳双翼融合（强制纯黑 `#000000`、`CAShapeLayer` 弹簧形变、休眠悬停 180ms 唤醒）；独有「切换桌面空间跟随」「全屏自动隐藏」「显示屏幕选择」 | 文档保持「macOS 灵动岛 / Windows 悬浮胶囊」客观标注，Batch 2 统一设置页签空格（见 `D-10`） |
 | **系统通知通道** | `pystray` 托盘气泡（8 条去重）；受 `pystray 0.19.5` 限制，**点击气泡无法唤起应用** | `UNUserNotificationCenter`（低额度 `timeSensitive` 穿透专注模式、8 条未授权缓冲、**点击直达详情**；被拒降级 legacy API 并实报授权状态） | Windows 气泡无点击回调为上游库固有限制 |
 | **设置页签命名** | `账号` / `按量` / `偏好` / `Agent 监控` / `Agent 接入`（带空格） | `套餐` / `按量` / `偏好` / `Agent` / `Agent接入`（无空格） | 语义 1:1 对应；偏好页 macOS 额外提供条形/圆环卡片预览 |
 | **外观与 DPI / 缩放** | 每 2s 轮询注册表跟随系统主题；`PerMonitorV2` DPI + FreeType 2D AA 混排；系统关透明时退回实心背景 | 原生动态 `NSColor`（`TokenPlanMonitor.<name>`）与系统强调色、遵循「降低透明度」与「减弱动态效果」 | 视觉语言原生适配 |
 | **历史窗特有功能** | 24h/7d/30d/90d、套餐/按量双视图、重置断点、数据列表、导出 CSV/JSON | 全部同左，**额外支持**为当前账号旧版无地域历史记录一次性指派地域 | macOS 历史兼容功能 |
 | **单实例锁与唤起** | Windows 命名互斥锁 `Local\TokenPlanMonitor.SingleInstance.<hash>` + `Raise` 事件（失败弹 `MessageBoxW`） | 非阻塞 `fcntl.flock`（`instance-<hash>.lock`，退出不 unlink）+ `NSDistributedNotificationCenter` | 均按 `data_dir` SHA-256 前 16 位隔离 |
-| **公开 Release 状态** | `site/src/data/release.json` 当前公开便携 zip 仍为 **`v0.3.0`**（2026-11-17，未签名）；源码与清单已升至 `0.4.0` | 公开 DMG 为 **`v0.4.0`**（2026-12-02，arm64-only，ad-hoc 签名）；`6ffca67` 合入后待真机重打与回归 | 存在双端公开包版本滞后，需排期同步发版（见 A-03） |
+| **公开 Release 状态** | `site/src/data/release.json` 当前公开便携 zip 仍为 **`v0.3.0`**（2026-11-17，未签名）；源码与清单已升至 `0.4.0` | 公开 DMG 为 **`v0.4.0`**（2026-12-02，arm64-only，ad-hoc 签名）；`6ffca67` 合入后待真机重打与回归 | 已拍板：待 Batch 1 合入与 macOS 真机收尾后双端同步发版并刷新 `release.json`（见 `D-10`） |
 | **工程收尾债** | `ui_tk/ui.py` 已清零 `__getattr__` | `macos/ui.py` 暂留 `__getattr__` 兼容垫片（仅服务于 Windows CI 跳过的约 24 项 macOS-only 测试，源码零依赖） | 待 macOS 真机环境迁移测试后删除垫片并重跑 `macos_preview --smoke-test` 与 `build_macos.py` |
 
 ---
@@ -378,8 +379,8 @@
 | **Hermes / OpenClaw 批次 1** | `In-Flight (Batch 1)` | 7 源声明表 `log_sources.py` + `hermes_sqlite_reader.py` + OpenClaw 非 trajectory 解析 + `OPENCLAW_HOME`；`openclaw` 暗底微底托；`agent_discovery_probe.py` 2×7 发现点与微标；2×4 本机日志设置网格；官网 `AgentsWallSection.astro` 14 Agent 墙与双语 README `6 → 14` 纠偏 | 12/12 架构守卫、新增全覆盖单测、全量 `pytest`/`mypy`/`ruff`/`compileall`、`site/` `check` + `build` + Playwright/axe 全绿、README 零残留旧数字 `6` |
 | **Hermes / OpenClaw 批次 2** | `Contract Frozen (Batch 2)` | 统一声明式 4-CLI 切源（`HookupTargetSpec`/`AgentHookupState`/`hookup_prefs.json`）、零 PyYAML `hermes_cli.py`（Rung 3 具名 `providers.tpm-*` 禁改 `.env`）、三文件合并 `openclaw_cli.py`（`models.mode="merge"` 禁碰 OAuth profile）、双端 4 段动态切源面板 | Batch 1 验收合入后启动；全量单测 + 双端 UI/隐私边界验收 + 官网写配置例外同步 |
 | **macOS 真机收尾** | `Planned` | 迁移 Windows CI 跳过的约 24 项 macOS-only 测试（335 处调用）→ 删除 `macos/ui.py::__getattr__` 兼容垫片；真机跑全量 `pytest`、`python -m tests.macos_preview --smoke-test`、`verify_macos_notifications.py` 与 `scripts/build_macos.py` | macOS 14+ Apple Silicon 真机全绿，产出最新 DMG 并同步 `release.json` |
-| **Windows 公开包追平与视觉刷新** | `Planned` `[待确认]` | 同步发布最新 Windows 便携 ZIP（追平当前公开 `v0.3.0` 滞后），补全 Token 统计、按量多余额、灵动岛、14 Agent 设置页双主题预览图 | 随 Batch 1 合并后版本（如 `v0.4.1` 或 `v0.5.0`）同步发布 |
-| **远期方向（多语言 / 开机自启 / 代码签名）** | `Planned` `[待确认]` | 评估英文 UI 本地化、可选开机自启开关及开源/商业签名方案 | 需主人确认优先级与成本边界（见 A-05） |
+| **Windows 公开包追平与视觉刷新** | `Planned` | 已拍板（见 `D-10`）：待 Batch 1 合入与 macOS 真机收尾后双端同步发版，刷新 `release.json` 与全量截图（补全 Token 统计、按量多余额、灵动岛、14 Agent 设置页双主题预览图），并在 Batch 2 统一设置页签空格 | Batch 1 合入 + macOS 真机收尾完成后双端同步发布并完成截图替换 |
+| **远期方向（多语言 / 开机自启 / 代码签名）** | `Planned` | 已拍板（见 `D-11`）：英文界面与开机自启列为远期候选规划；商业代码签名与 Apple 公证视社区规模与成本再定 | 独立立项前需评估维护成本与社区需求 |
 
 ### 8.2 既有文档与官网漂移纠偏清单（相对 `main @ 6ffca67`）
 
@@ -570,13 +571,14 @@ hero_showcase_scripts:
 | **D-06** | `2026-12-21` | Batch 2 采用 `HookupTargetSpec` 统一声明式架构 + 下拉选择器（`0=claude, 1=codex, 2=hermes, 3=openclaw`）；Hermes 零 PyYAML 写 Rung 3 具名 `providers.tpm-*` 禁改 `.env`；OpenClaw 三文件合并保持 `models.mode="merge"` 禁碰 OAuth profile。 | 避免复制 4 套 UI 代码、避免引入新三方依赖及规避目标 CLI 已知配置陷阱。 | Architect-Designer & UI 冻结契约 |
 | **D-07** | `2026-12-21` | 全仓严守 `tests/test_architecture.py` 12 项硬守卫（含单文件 `<=700 LOC`、0 环、`core->metered` 仅 `storage.py` 唯一白名单）。 | 防止功能迭代回退至超长巨型文件与跨层耦合。 | `main @ 6ffca67` 架构基线 |
 | **D-08** | `2026-12-21` | 本机代理端口冲突时不自动静默换口，改由 `MeteredViewState.proxy_error` 告警；未命中单价诚实返回 `None`。 | 静默换口会破坏已写入 CLI 的本地代理 URL，编造单价违背诚实数据原则。 | Coder 运行态基线 |
+| **D-09** | `2026-12-22` | 确立 `docs/PRD.md` 直接合入 `main` 并纳入后续每次发版与官网更新的必检活文档。 | 将产品规格与官网单一信息源固化在主分支，消除跨分支与跨文档口径漂移。 | Owner 拍板（Item 45） |
+| **D-10** | `2026-12-22` | 待 Batch 1 合入与 macOS 真机收尾后双端同步发版、刷新 `release.json` 与全量截图，并在 Batch 2 统一设置页签空格；文档保持「macOS 灵动岛 / Windows 悬浮胶囊」客观标注。 | 避免零散补发导致双端版本持续错位，兼顾双端原生载体差异与页签排版一致性。 | Owner 拍板（Item 45） |
+| **D-11** | `2026-12-22` | 英文界面与开机自启定位为远期候选规划，商业代码签名与 Apple 公证视社区规模与成本再定。 | 明确当前版本聚焦本地核心能力与零成本开源可持续性，同时为后续演进留出清晰轨道。 | Owner 拍板（Item 45） |
 
 ### 10.2 待确认假设清单（Open Assumptions）
 
+> `A-01`（主 PRD 路径与必检机制，已固化为 `D-09`）、`A-02`（双端术语与页签空格，已固化为 `D-10`）、`A-03`（Windows 追平发版与截图刷新，已固化为 `D-10`）与 `A-05`（英文界面 / 开机自启 / 商业签名定位，已固化为 `D-11`）均已获主人拍板收口。当前仅保留以下待确认项：
+
 | ID | 状态 | 待主人拍板事项 | 建议选项 |
-| :-: | :-: | :--- | :--- |
-| **A-01** | `[待确认]` | **主 PRD 维护路径与更新节奏**：当前落盘为 `docs/PRD.md`，后续每次 Batch 合并或发版是否将更新 `docs/PRD.md`（及第 9 章官网信息源）纳入合入前必检清单？ | 建议确立 `docs/PRD.md` 为单一入口，并在发版清单中同步更新。 |
-| **A-02** | `[待确认]` | **双端术语收敛**：macOS 已用「Agent 灵动岛」「套餐」「Agent」「Agent接入」，Windows 仍用「Agent 悬浮胶囊」「账号」「Agent 监控」「Agent 接入（带空格）」。是否计划双端统一文案（如统一「Agent 灵动岛」与页签空格）？ | 建议在 Batch 2 或下个 UI 整理窗口统一页签空格，载体名在文档标明「macOS 灵动岛 / Win 悬浮胶囊」。 |
-| **A-03** | `[待确认]` | **Windows `v0.4.0` 同步发版与截图刷新节奏**：公开 Windows 便携包仍停在 `v0.3.0`，且 `docs/images/` 缺少 Token 统计、按量多余额与灵动岛截图。是否待 Batch 1 合入与 macOS 真机收尾后统一打 `v0.5.0`（或 `v0.4.1`）双端同步发版并刷新全部截图？ | 建议 Batch 1 合入 + macOS 真机收尾后双端同步发版并一次性更新 `release.json` 与截图。 |
-| **A-04** | `[待确认]` | **Batch 2 启动时机与上线口径**：Batch 2 契约已冻结，是否严格在 Batch 1 合并 `main` 并完成验收后立即启动，且官网第 9 章在 Batch 2 合入前不对外宣称「4 CLI 一键切源」？ | 建议严格按 Batch 1 验收 → 启动 Batch 2 → 合入后刷新官网数字执行。 |
-| **A-05** | `[待确认]` | **国际化（英文 UI）、开机自启与商业代码签名的长期定位**：这三项目前属于「明确不包含能力」，是作为产品长期 Non-Goals 固化，还是列入 `v0.6+` 远期规划？ | 建议明确优先级：开机自启与英文 UI 可列远期候选，商业签名视社区规模与成本再定。 |
+| :-: | :--- | :--- | :--- |
+| **A-04** | `[待确认]` | **Batch 2 启动时机与上线口径**：Batch 1 已在隔离分支 `Zzcx2002/hermes-openclaw-batch1` 完成提交等待合入验收；是否严格在 Batch 1 合入 `main` 并通过验收后立即启动 Batch 2，且官网第 9 章在 Batch 2 合入前不对外宣称「4 CLI 一键切源」？ | 建议严格按 Batch 1 验收合入 → 启动 Batch 2 → 合入后刷新官网数字执行。 |
