@@ -128,6 +128,18 @@ class ProviderSpec:
             return BAILIAN_CODEX_WIRE_APIS[plan_type]
         return self.codex_wire_api or "responses"
 
+    def default_openai_base_url(self, region: str, plan_type: str = "") -> str:
+        """Return the official OpenAI-compatible base URL for generic CLI hookups."""
+        return self.default_codex_base_url(region, plan_type)
+
+    def default_hookup_base_url(
+        self, region: str, *, api_mode: str = "chat_completions", plan_type: str = ""
+    ) -> str:
+        """Return protocol-matched base URL for Anthropic vs OpenAI-compatible modes."""
+        if api_mode in ("anthropic_messages", "anthropic-messages"):
+            return self.default_claude_base_url(region, plan_type)
+        return self.default_openai_base_url(region, plan_type)
+
 
 #: Token Plan supported text/multimodal chat models, transcribed from the
 #: official 百炼 Token Plan 个人版 overview table. Image, video, speech and
@@ -328,6 +340,7 @@ CLAUDE_PROVIDERS: tuple[ProviderSpec, ...] = tuple(
 CODEX_PROVIDERS: tuple[ProviderSpec, ...] = tuple(
     spec for spec in PROVIDERS if spec.supports_codex_hookup
 )
+HOOKUP_PROVIDERS: tuple[ProviderSpec, ...] = CODEX_PROVIDERS
 
 _BY_ID = {spec.id: spec for spec in PROVIDERS}
 

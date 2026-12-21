@@ -84,6 +84,7 @@ class Actions(F.NSObject):
             ("flush_settings_rebuild", self.owner.settings_ctrl.flush_settings_rebuild),
             ("drain_model_catalog", self.owner.claude_ctrl.drain_model_catalog),
             ("drain_codex_model_catalog", self.owner.codex_ctrl.drain_codex_model_catalog),
+            ("drain_hookup_model_catalog", self.owner.hookup_ctrl.drain_model_catalog),
             ("drain_metered_test", self.owner.metered_settings_ctrl.drain_metered_test),
             ("drain_plan_test", self.owner.settings_ctrl.drain_plan_test),
         )

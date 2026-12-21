@@ -6,14 +6,15 @@ from typing import Any
 
 from ..core import claude_code
 from ..core.claude_code import ClaudeConfigError
+from ..core.hookup_targets import GENERIC_HOOKUP_TARGET_IDS, HOOKUP_TARGET_ORDER
 from ..core.model_catalog import is_own_local_proxy_url
 from ..core.models import QueryError
 from ..core.settings_rules import FieldValidationError, validate_claude_configuration
-from ..providers import CLAUDE_PROVIDERS, CODEX_PROVIDERS, get_provider
+from ..providers import CLAUDE_PROVIDERS, CODEX_PROVIDERS, HOOKUP_PROVIDERS, get_provider
+from .agent_hookup_page import build_hookup_section, build_hookup_target_switcher
 from .claude_panel import ClaudePanel
 from .settings_account_state import load_inference_key_cached, set_inference_key_cached
 from .settings_codex_page import build_codex_section
-from .tk_containers import SegmentedBar
 
 _CLAUDE_FIELD_TO_ENTRY = {
     "region": "claude_region",
@@ -31,6 +32,7 @@ def build_claude_page(dialog: Any, provider: str) -> None:
         child.destroy()
     dialog.claude_panel = None
     dialog.codex_panel = None
+    dialog.hookup_panel = None
     for stale_key in (
         "claude_region",
         "base_url",
@@ -43,33 +45,46 @@ def build_claude_page(dialog: Any, provider: str) -> None:
         "codex_api_key",
         "codex_env_key",
         "codex_custom_model",
+        "hookup_region",
+        "hookup_base_url",
+        "hookup_api_key",
+        "hookup_env_key",
+        "hookup_custom_model",
     ):
         dialog.entries.pop(stale_key, None)
         dialog.errors.pop(stale_key, None)
 
     switcher_wrap = dialog._panel("claude", "目标 CLI")
     target = getattr(dialog, "hookup_target", "claude")
-    if target not in ("claude", "codex"):
+    if target not in HOOKUP_TARGET_ORDER:
         target = "claude"
     dialog.hookup_target = target
 
     def _on_switch_target(new_target: str) -> None:
-        if new_target == getattr(dialog, "hookup_target", "claude"):
+        prev_target = getattr(dialog, "hookup_target", "claude")
+        if new_target == prev_target:
             return
-        if getattr(dialog, "hookup_target", "claude") == "claude" and getattr(dialog, "claude_provider", ""):
+        if prev_target == "claude" and getattr(dialog, "claude_provider", ""):
             app.claude_ctrl.stash_claude_draft(dialog.claude_provider)
             if "claude_region" in dialog.entries:
                 dialog.claude_regions[dialog.claude_provider] = dialog.entries["claude_region"].get()
-        elif getattr(dialog, "hookup_target", "claude") == "codex" and getattr(dialog, "codex_provider", ""):
+        elif prev_target == "codex" and getattr(dialog, "codex_provider", ""):
             app.codex_ctrl.stash_codex_draft(dialog.codex_provider)
             if "codex_region" in dialog.entries:
                 dialog.codex_regions[dialog.codex_provider] = dialog.entries["codex_region"].get()
+        elif prev_target in GENERIC_HOOKUP_TARGET_IDS:
+            prev_prov = dialog.hookup_provider.get(prev_target, "")
+            if prev_prov:
+                app.hookup_ctrl.stash_draft(prev_target, prev_prov)
+                if "hookup_region" in dialog.entries:
+                    dialog.hookup_regions[(prev_target, prev_prov)] = dialog.entries["hookup_region"].get()
         dialog.hookup_target = new_target
-        next_prov = (
-            getattr(dialog, "codex_provider", "") or CODEX_PROVIDERS[0].id
-            if new_target == "codex"
-            else getattr(dialog, "claude_provider", "") or CLAUDE_PROVIDERS[0].id
-        )
+        if new_target == "codex":
+            next_prov = getattr(dialog, "codex_provider", "") or CODEX_PROVIDERS[0].id
+        elif new_target in GENERIC_HOOKUP_TARGET_IDS:
+            next_prov = dialog.hookup_provider.get(new_target, "") or HOOKUP_PROVIDERS[0].id
+        else:
+            next_prov = getattr(dialog, "claude_provider", "") or CLAUDE_PROVIDERS[0].id
         if dialog.window is not None and dialog.window.winfo_exists():
             def _finish_target_switch(p=next_prov, t=new_target):
                 if dialog.window is not None and dialog.window.winfo_exists():
@@ -77,28 +92,22 @@ def build_claude_page(dialog: Any, provider: str) -> None:
                     if getattr(dialog, "page", "") == "claude":
                         if t == "claude":
                             app.claude_ctrl.maybe_auto_fetch(p)
-                        else:
+                        elif t == "codex":
                             app.codex_ctrl.maybe_auto_fetch_codex(p)
+                        else:
+                            app.hookup_ctrl.maybe_auto_fetch(t, p)
 
             dialog.window.after_idle(_finish_target_switch)
 
-    seg = SegmentedBar(
-        switcher_wrap,
-        app.colors,
-        app.font_family,
-        (("claude", "Claude Code"), ("codex", "Codex")),
-        selected_key=target,
-        on_select=_on_switch_target,
-        variant="compact",
-        bg_key="card",
-        proportional=True,
-        icons={"claude": "claude_code", "codex": "codex"},
-    )
-    seg.grid(row=1, column=0, sticky="w", pady=(0, app.px(2)))
+    build_hookup_target_switcher(dialog, switcher_wrap, target, _on_switch_target)
 
     if target == "codex":
         codex_prov = provider if get_provider(provider).supports_codex_hookup else (getattr(dialog, "codex_provider", "") or CODEX_PROVIDERS[0].id)
         build_codex_section(dialog, codex_prov)
+        return
+    if target in GENERIC_HOOKUP_TARGET_IDS:
+        gen_prov = provider if get_provider(provider).supports_codex_hookup else (dialog.hookup_provider.get(target, "") or HOOKUP_PROVIDERS[0].id)
+        build_hookup_section(dialog, target, gen_prov)
         return
 
     spec = get_provider(provider)

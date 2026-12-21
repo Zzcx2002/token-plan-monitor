@@ -31,6 +31,7 @@ from .codex_settings import CodexSettingsController
 from .details_plans import build_status_menu, dispatch_macos_command
 from .details_window import DetailsWindowController
 from .history_window import HistoryWindowController
+from .hookup_settings import GenericHookupSettingsController
 from .metered_settings import MeteredSettingsController
 from .notifications import MacNotifier
 from .settings_window import SettingsWindowController
@@ -105,6 +106,7 @@ class MonitorUI:
         self.metered_settings_ctrl = MeteredSettingsController(self)
         self.claude_ctrl = ClaudeSettingsController(self)
         self.codex_ctrl = CodexSettingsController(self)
+        self.hookup_ctrl = GenericHookupSettingsController(self)
         self.token_stats_ctrl = TokenStatsWindowController(self)
         self._controllers = (
             self.island_ctrl,
@@ -117,6 +119,7 @@ class MonitorUI:
             self.metered_settings_ctrl,
             self.claude_ctrl,
             self.codex_ctrl,
+            self.hookup_ctrl,
             self.token_stats_ctrl,
         )
 

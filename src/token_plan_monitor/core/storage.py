@@ -39,6 +39,7 @@ from .models import (
     CodexProviderPrefs,
     ConfigurationError,
     Credentials,
+    GenericHookupPrefs,
     Settings,
     UsageSnapshot,
     WidgetPreferences,
@@ -69,6 +70,7 @@ class Storage(HistoryStorageMixin, MeteredStorageMixin):
         self.appearance_path = self.data_dir / "appearance.json"
         self.claude_path = self.data_dir / "claude.json"
         self.codex_path = self.data_dir / "codex.json"
+        self.hookup_prefs_path = self.data_dir / "hookup_prefs.json"
         self.models_path = self.data_dir / "models.json"
         self.agents_path = self.data_dir / "agents.json"
         self.metered_path = self.data_dir / "metered.json"
@@ -392,6 +394,36 @@ class Storage(HistoryStorageMixin, MeteredStorageMixin):
                 {"schema_version": SCHEMA_VERSION, "providers": providers},
             )
 
+    def load_hookup_prefs(self, target_id: str, provider: str) -> GenericHookupPrefs:
+        with self._lock_for("config"):
+            value = self._read_json(self.hookup_prefs_path)
+        if value is None:
+            return GenericHookupPrefs()
+        try:
+            if value.get("schema_version") != SCHEMA_VERSION:
+                return GenericHookupPrefs()
+            targets = value.get("targets")
+            target_map = targets.get(target_id) if isinstance(targets, dict) else None
+            entry = target_map.get(provider, {}) if isinstance(target_map, dict) else {}
+            return GenericHookupPrefs.from_dict(entry if entry is not None else {})
+        except (KeyError, TypeError, ValueError):
+            return GenericHookupPrefs()
+
+    def save_hookup_prefs(self, prefs: GenericHookupPrefs, target_id: str, provider: str) -> None:
+        get_provider(provider)
+        with self._lock_for("config"):
+            stored = self._read_json(self.hookup_prefs_path, strict=True, recover_corrupt=True) or {}
+            existing_targets = stored.get("targets")
+            targets = dict(existing_targets) if isinstance(existing_targets, dict) else {}
+            existing_provs = targets.get(target_id)
+            provs = dict(existing_provs) if isinstance(existing_provs, dict) else {}
+            provs[provider] = prefs.to_dict()
+            targets[target_id] = provs
+            self._write_json(
+                self.hookup_prefs_path,
+                {"schema_version": SCHEMA_VERSION, "targets": targets},
+            )
+
     def load_model_catalog_entry(
         self,
         provider: str,
@@ -436,7 +468,7 @@ class Storage(HistoryStorageMixin, MeteredStorageMixin):
         scope: str = "claude",
         base_url: str = "",
     ) -> None:
-        if scope not in ("claude", "codex"):
+        if scope not in ("claude", "anthropic", "codex", "openai"):
             raise ValueError(f"Unknown model catalog scope: {scope}")
         get_provider(provider)
         with self._lock_for("config"):
@@ -451,7 +483,7 @@ class Storage(HistoryStorageMixin, MeteredStorageMixin):
         scope: str = "claude",
         base_url: str = "",
     ) -> None:
-        if scope not in ("claude", "codex"):
+        if scope not in ("claude", "anthropic", "codex", "openai"):
             raise ValueError(f"Unknown model catalog scope: {scope}")
         with self._lock_for("config"):
             stored = self._read_json(self.models_path, strict=True, recover_corrupt=True)

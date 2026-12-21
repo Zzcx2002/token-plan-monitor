@@ -21,6 +21,7 @@ from .errors import classify_http_error as classify_http_error
 from .errors import decode_json as decode_json
 from .errors import is_auth_error as is_auth_error
 from .errors import safe_error as safe_error
+from .hookup_targets import GenericHookupPrefs as GenericHookupPrefs
 from .plan_profiles import OVERVIEW_MODES as OVERVIEW_MODES
 from .plan_profiles import PlanAccountConfig as PlanAccountConfig
 from .plan_profiles import default_account_for as default_account_for

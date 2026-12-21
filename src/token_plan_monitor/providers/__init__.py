@@ -2,6 +2,7 @@
 from .registry import (
     CLAUDE_PROVIDERS,
     CODEX_PROVIDERS,
+    HOOKUP_PROVIDERS,
     PROVIDERS,
     ClaudeModelOption,
     ProviderSpec,
@@ -12,6 +13,7 @@ from .registry import (
 __all__ = [
     "CLAUDE_PROVIDERS",
     "CODEX_PROVIDERS",
+    "HOOKUP_PROVIDERS",
     "ClaudeModelOption",
     "PROVIDERS",
     "ProviderSpec",

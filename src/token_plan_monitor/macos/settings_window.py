@@ -13,6 +13,7 @@ from ..core.settings_rules import validate_preferences
 from ..providers import CLAUDE_PROVIDERS, PROVIDERS, get_provider
 from . import motion as M
 from . import theme as T
+from .agent_hookup_page import confirm_hookup_alert, hookup_save_button_meta
 from .controller_base import UiController
 from .layout import FieldValidationError
 from .settings_account_page import (
@@ -102,7 +103,9 @@ class SettingsWindowController(UiController):
         self._ui.account_drafts.clear()
         if hasattr(self._ui, "claude_ctrl"):
             self._ui.claude_ctrl.clear_settings_key_drafts()
-        for key in ("sk", "api_key", "codex_api_key", "m_sk", "m_api_key"):
+        if hasattr(self._ui, "hookup_ctrl"):
+            self._ui.hookup_ctrl.clear_settings_key_drafts()
+        for key in ("sk", "api_key", "codex_api_key", "hookup_api_key", "m_sk", "m_api_key"):
             if key in self._ui.fields:
                 self._ui.fields[key].setStringValue_("")
         clear_settings_cred_cache(self._ui)
@@ -126,7 +129,7 @@ class SettingsWindowController(UiController):
         # The confirm alert spins a nested modal loop, so the 0.1s tick keeps
         # firing while apply_claude_config still holds references to self.fields.
         # Rebuilding now would detach those views mid-write; keep the flag raised.
-        if self._ui._applying_claude or getattr(self._ui, "_applying_codex", False):
+        if self._ui._applying_claude or getattr(self._ui, "_applying_codex", False) or getattr(self._ui, "_applying_hookup", False):
             return
         page = self._ui._settings_dirty
         self._ui._settings_dirty = None
@@ -157,8 +160,12 @@ class SettingsWindowController(UiController):
                 if self._ui.settings_page == "account":
                     self.show_settings_page("account")
             return
-        if page in ("codex", "hookup-target"):
-            fn = self._ui.codex_ctrl.handle_codex_provider_change if page == "codex" else self._ui.codex_ctrl.handle_hookup_target_change
+        if page in ("codex", "hookup-target", "hookup-provider"):
+            fn = {
+                "codex": self._ui.codex_ctrl.handle_codex_provider_change,
+                "hookup-target": self._ui.hookup_ctrl.handle_hookup_target_change,
+                "hookup-provider": self._ui.hookup_ctrl.handle_provider_change,
+            }[page]
             fn()
             return
         providers = PROVIDERS if page == "account" else CLAUDE_PROVIDERS
@@ -262,6 +269,8 @@ class SettingsWindowController(UiController):
         self._ui.codex_regions = {}
         self._ui.hookup_target = "claude"
         self._ui.codex_provider = ""
+        self._ui.hookup_provider = {}
+        self._ui.hookup_regions = {}
         self._ui.claude_advanced_expanded = False
         self._ui.fields, self._ui.field_wells = {}, {}
 
@@ -331,16 +340,7 @@ class SettingsWindowController(UiController):
             (self._ui.__dict__.get("focus_settings_field") or self.focus_settings_field)("plan_label")
 
     def _confirm_delete_plan_account(self, title: str) -> bool:
-        override = getattr(self._ui, "_confirm_override", None)
-        if override is not None:
-            return bool(override([title])) if callable(override) else bool(override)
-        box = A.NSAlert.alloc().init()
-        box.setMessageText_(f"删除套餐账号「{title}」？")
-        box.setInformativeText_("将移除该账号的套餐监控配置与保存的凭据。")
-        box.addButtonWithTitle_("删除")
-        box.addButtonWithTitle_("取消")
-        box.setAlertStyle_(A.NSAlertStyleWarning)
-        return box.runModal() == A.NSAlertFirstButtonReturn
+        return confirm_hookup_alert(self._ui, ["将移除该账号的套餐监控配置与保存的凭据。"], title=f"删除套餐账号「{title}」？")
 
     def plan_delete_account_action(self):
         delete_plan_account_action(self._ui)
@@ -449,6 +449,9 @@ class SettingsWindowController(UiController):
                 self._ui.claude_ctrl._maybe_auto_fetch(self._ui.claude_provider)
             elif getattr(self._ui, "hookup_target", "claude") == "codex":
                 self._ui.codex_ctrl.maybe_auto_fetch_codex(getattr(self._ui, "codex_provider", ""))
+            elif hasattr(self._ui, "hookup_ctrl"):
+                tid = getattr(self._ui, "hookup_target", "")
+                self._ui.hookup_ctrl.maybe_auto_fetch(tid, getattr(self._ui, "hookup_provider", {}).get(tid, ""))
 
     def update_settings_key_order(self):
         order = [self._ui.settings_tabs, *self._ui.settings_key_order[self._ui.settings_page]]
@@ -464,16 +467,16 @@ class SettingsWindowController(UiController):
 
     def update_settings_save_button(self):
         claude = self._ui.settings_page == "claude"
-        codex_target = claude and getattr(self._ui, "hookup_target", "claude") == "codex"
         account = self._ui.settings_page == "account"
         pending = account and self._ui._account_query is not None
+        h_title, h_cmd = hookup_save_button_meta(self._ui)
         title = {
-            "claude": "写入 Codex 配置" if codex_target else "写入 Claude 配置",
+            "claude": h_title,
             "account": "正在查询…" if pending else "保存并查询",
             "metered": "保存按量设置",
         }.get(self._ui.settings_page, "保存 Agent 配置" if self._ui.settings_page == "agents" else "保存偏好")
         self._ui.save_button.setTitle_(title)
-        self._ui.save_button.setIdentifier_("apply-codex" if codex_target else ("apply-claude" if claude else "save"))
+        self._ui.save_button.setIdentifier_(h_cmd if claude else "save")
         self._ui.save_button.setAccessibilityLabel_(title)
         self._ui.save_button.setKeyEquivalent_("" if claude else "\r")
         self._ui.save_button.setEnabled_(not pending)

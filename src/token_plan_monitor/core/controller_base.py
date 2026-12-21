@@ -85,7 +85,7 @@ class HookupCatalogMixin:
         if fetched:
             return (f"已缓存 {len(fetched)} 个在线模型", "neutral")
         spec = get_provider(provider)
-        static = spec.codex_models if self._catalog_scope == "codex" else spec.claude_models
+        static = spec.codex_models if self._catalog_scope in ("codex", "openai") else spec.claude_models
         if not static:
             return ("暂无内置模型清单，请在线刷新", "neutral")
         return ("使用内置模型清单，可在线刷新", "neutral")

@@ -49,6 +49,7 @@ class FluentSelect(tk.Canvas):
         max_visible_rows: int = 8,
         icons: Sequence[str | None] | None = None,
         icon_resolver: Callable[[str], str | None] | None = None,
+        icon_size: int = 14,
     ) -> None:
         self.scale = dpi_scale(master)
         self.colors: dict[str, str] = dict(colors)
@@ -64,6 +65,7 @@ class FluentSelect(tk.Canvas):
         self._values: tuple[str, ...] = tuple(str(v) for v in values)
         self._icons: tuple[str | None, ...] = tuple((str(i) if i else None) for i in icons) if icons else ()
         self._icon_resolver: Callable[[str], str | None] | None = icon_resolver
+        self._icon_size: int = max(12, int(icon_size))
         self._char_width: int | None = int(width) if width is not None else None
         self._disabled = str(state) == "disabled"
         self._variable: tk.StringVar | None = textvariable
@@ -588,7 +590,7 @@ class FluentSelect(tk.Canvas):
 
         pad_left = round(10 * s)
         icon_id = self._selected_icon()
-        icon_sz = max(12, round(14 * s))
+        icon_sz = max(12, round(self._icon_size * s))
         icon_photo = (
             cached_brand_photo(self, icon_id, icon_sz, dark=is_dark_colors(c), background=None)
             if icon_id

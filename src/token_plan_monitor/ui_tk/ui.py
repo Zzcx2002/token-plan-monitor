@@ -47,6 +47,7 @@ from .typography import apply_default_tk_fonts, make_font_bundle
 from .ui_claude import ClaudeUiController
 from .ui_codex import CodexUiController
 from .ui_events import EventsController
+from .ui_hookup import GenericHookupUiController
 from .ui_lifecycle import (
     LifecycleController,
     dismiss_onboarding,
@@ -76,9 +77,10 @@ class MonitorUI:
         self.theme_ctrl, self.popup_ctrl = ThemeController(self), PopupController(self)
         self.claude_ctrl, self.tray_ctrl = ClaudeUiController(self), TrayController(self)
         self.codex_ctrl = CodexUiController(self)
+        self.hookup_ctrl = GenericHookupUiController(self)
         self.events_ctrl, self.lifecycle_ctrl = EventsController(self), LifecycleController(self)
         self._controllers = (
-            self.theme_ctrl, self.popup_ctrl, self.claude_ctrl, self.codex_ctrl,
+            self.theme_ctrl, self.popup_ctrl, self.claude_ctrl, self.codex_ctrl, self.hookup_ctrl,
             self.tray_ctrl, self.events_ctrl, self.lifecycle_ctrl,
         )
         self.runtime = runtime if runtime is not None else AppRuntime(
@@ -149,6 +151,7 @@ class MonitorUI:
         self.codex_path_override: Path | None = None
         self.codex_inference_key: str | None = None
         self._applying_codex = False
+        self._applying_hookup = False
         self._catalog_events = self.runtime.claude_state.catalog_events
         self._catalog_inflight = self.runtime.claude_state.catalog_inflight
         self._catalog_status = self.runtime.claude_state.catalog_status

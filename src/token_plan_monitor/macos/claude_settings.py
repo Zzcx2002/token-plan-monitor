@@ -11,13 +11,15 @@ from ..core import claude_code
 from ..core.brand_icons import metered_account_brand_icon
 from ..core.claude_code import ClaudeConfigError
 from ..core.claude_controller import ClaudeHookupState
+from ..core.hookup_targets import GENERIC_HOOKUP_TARGET_IDS, HOOKUP_TARGET_ORDER
 from ..core.model_catalog import is_own_local_proxy_url
 from ..core.models import ClaudeProviderPrefs, QueryError
 from ..metered.log_reader import LOCAL_LOG_ACCOUNT_IDS
-from ..providers import CLAUDE_PROVIDERS, get_provider
+from ..providers import CLAUDE_PROVIDERS, HOOKUP_PROVIDERS, get_provider
 from . import motion as M
 from . import theme as T
-from .brand_icons import is_appearance_dark, set_popup_brand_icons, set_segment_brand_icon
+from .agent_hookup_page import build_hookup_target_switcher, confirm_hookup_alert
+from .brand_icons import is_appearance_dark, set_popup_brand_icons
 from .claude_catalog import ClaudeCatalogMixin
 from .controller_base import UiController, resolve_running_proxy_token
 from .layout import (
@@ -32,7 +34,6 @@ from .widgets import (
     SETTINGS_FEEDBACK_MAX_HEIGHT,
     SUBAGENT_MODEL_PLACEHOLDER,
     FlippedView,
-    KeyboardSegments,
     ModelPopup,
     _stretch,
     button,
@@ -60,18 +61,13 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
             ctrl = getattr(self._ui, "_claude_controller", None)
             if ctrl is None:
                 ctrl = ClaudeHookupState(self._ui.storage, fetch_model_ids_fn=self._ui._fetch_model_ids)
-                if hasattr(self._ui, "_claude_drafts"):
-                    ctrl.drafts = self._ui._claude_drafts
-                if hasattr(self._ui, "_claude_key_drafts"):
-                    ctrl.key_drafts = self._ui._claude_key_drafts
-                if hasattr(self._ui, "_pending_claude_writes"):
-                    ctrl.pending_writes = self._ui._pending_claude_writes
-                if hasattr(self._ui, "_catalog_events"):
-                    ctrl.catalog_events = self._ui._catalog_events
-                if hasattr(self._ui, "_catalog_inflight"):
-                    ctrl.catalog_inflight = self._ui._catalog_inflight
-                if hasattr(self._ui, "_catalog_status"):
-                    ctrl.catalog_status = self._ui._catalog_status
+                for ui_attr, ctrl_attr in (
+                    ("_claude_drafts", "drafts"), ("_claude_key_drafts", "key_drafts"),
+                    ("_pending_claude_writes", "pending_writes"), ("_catalog_events", "catalog_events"),
+                    ("_catalog_inflight", "catalog_inflight"), ("_catalog_status", "catalog_status"),
+                ):
+                    if hasattr(self._ui, ui_attr):
+                        setattr(ctrl, ctrl_attr, getattr(self._ui, ui_attr))
                 self._ui._claude_controller = ctrl
         ctrl.fetch_model_ids_fn = self._ui._fetch_model_ids
         ctrl.paths_override = self._ui.claude_paths_override
@@ -142,53 +138,38 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
         if provider == "volcengine":
             if not base_url:
                 multi = getattr(self._ui, "multi_state", None)
-                candidates = (self._ui.state, *(multi.items if multi is not None else ()))
-                volc_state = next(
-                    (it for it in candidates if it is not None and it.provider == provider and it.snapshot),
-                    None,
-                )
-                if volc_state is not None:
-                    base_url = spec.default_claude_base_url("", volc_state.snapshot.plan_type)
+                cands = (self._ui.state, *(multi.items if multi is not None else ()))
+                volc = next((it for it in cands if it is not None and it.provider == provider and it.snapshot), None)
+                if volc is not None:
+                    base_url = spec.default_claude_base_url("", volc.snapshot.plan_type)
             urls = ("", *claude_code.ARK_PLAN_URLS.values())
-            index = urls.index(base_url) if base_url in urls else 0
             y, self._ui.ark_plan_popup = popup_row(
                 body, "方舟套餐地址", y, field_width,
-                ("自定义或选择套餐…", "Agent Plan", "Coding Plan"), index,
+                ("自定义或选择套餐…", "Agent Plan", "Coding Plan"), urls.index(base_url) if base_url in urls else 0,
                 icon_ids=(None, "volcengine", "volcengine"))
             self._ui.ark_plan_popup.setTarget_(self._ui.actions)
             self._ui.ark_plan_popup.setAction_("menuAction:")
             self._ui.ark_plan_popup.setIdentifier_("ark-plan")
             key_views.append(self._ui.ark_plan_popup)
             y += T.ROW_GAP
-        # A remembered key changes the label but is never echoed into the field.
         key_title = ("推理 API Key（已保存，留空保持不变）" if self.stored_inference_key(provider)
                      else f"推理 API Key（必填{spec.inference_key_hint}）")
         for key, title, value, secure in (
-            ("base_url", ("Anthropic Base URL" if provider == "volcengine" else
-                          "Anthropic Base URL（留空使用服务商默认地址）"), base_url, False),
+            ("base_url", "Anthropic Base URL" if provider == "volcengine" else "Anthropic Base URL（留空使用服务商默认地址）", base_url, False),
             ("api_key", key_title, "", True),
         ):
-            y, self._ui.fields[key], self._ui.field_wells[key] = form_row(
-                body, title, value, secure, y, field_width)
+            y, self._ui.fields[key], self._ui.field_wells[key] = form_row(body, title, value, secure, y, field_width)
             if hasattr(self._ui.fields[key], "setFont_"):
                 self._ui.fields[key].setFont_(T.mono_font(12.0))
             if key == "api_key":
                 self._ui.claude_api_key_label = next(
-                    (
-                        v for v in reversed(list(body.subviews()))
-                        if isinstance(v, A.NSTextField)
-                        and v is not self._ui.fields[key]
-                        and str(v.stringValue()) == key_title
-                    ),
+                    (v for v in reversed(list(body.subviews())) if isinstance(v, A.NSTextField) and v is not self._ui.fields[key] and str(v.stringValue()) == key_title),
                     None,
                 )
             key_views.append(self._ui.fields[key])
             y += T.ROW_GAP
         if not spec.claude_base_url_verified:
-            y += stretch_label(body,
-                               "⚠ 该服务商的 Anthropic 兼容端点未经验证，请填写服务商提供的地址并自行确认。",
-                               y, field_width, 12,
-                               color=T.tone("warning")) + T.ROW_GAP
+            y += stretch_label(body, "⚠ 该服务商的 Anthropic 兼容端点未经验证，请填写服务商提供的地址并自行确认。", y, field_width, 12, color=T.tone("warning")) + T.ROW_GAP
         self._ui._claude_proxy_visible = None
         self._ui._claude_proxy_popup_visible = None
         self._ui._claude_proxy_account_ids = []
@@ -410,41 +391,32 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
 
     def _build_claude_page(self, provider, current):
         body, width, field_width = self._ui.settings_ctrl.settings_document("claude")
-        for stale in ("claude_region", "base_url", "api_key", "model", "auto_model", "subagent_model",
-                      "codex_region", "codex_base_url", "codex_api_key", "codex_env_key", "codex_model"):
+        for stale in (
+            "claude_region", "base_url", "api_key", "model", "auto_model", "subagent_model",
+            "codex_region", "codex_base_url", "codex_api_key", "codex_env_key", "codex_model",
+            "hookup_region", "hookup_base_url", "hookup_api_key", "hookup_env_key", "hookup_model",
+        ):
             self._ui.fields.pop(stale, None)
             self._ui.field_wells.pop(stale, None)
         if getattr(self._ui, "claude_feedback", None) is not None:
             self._ui.claude_feedback.setStringValue_("")
         target = getattr(self._ui, "hookup_target", "claude")
-        if target not in ("claude", "codex"):
+        if target not in HOOKUP_TARGET_ORDER:
             target = "claude"
         self._ui.hookup_target = target
-        switcher = KeyboardSegments.alloc().initWithFrame_(F.NSMakeRect(T.PAGE_INSET, 12, field_width, 28))
-        switcher.setSegmentCount_(2)
-        seg_w = round(field_width / 2)
-        dark = is_appearance_dark(body)
-        switcher.setLabel_forSegment_("Claude Code", 0)
-        set_segment_brand_icon(switcher, 0, "claude_code", size=13.0, dark=dark)
-        switcher.setWidth_forSegment_(seg_w, 0)
-        switcher.setLabel_forSegment_("Codex", 1)
-        set_segment_brand_icon(switcher, 1, "codex", size=13.0, dark=dark)
-        switcher.setWidth_forSegment_(field_width - seg_w, 1)
-        switcher.setSelectedSegment_(1 if target == "codex" else 0)
-        switcher.setTarget_(self._ui.actions)
-        switcher.setAction_("menuAction:")
-        switcher.setIdentifier_("hookup-target")
-        _stretch(switcher)
-        body.addSubview_(switcher)
-        self._ui.hookup_target_segments = switcher
+        switcher, top_y = build_hookup_target_switcher(self._ui, body, field_width, target)
         if target == "codex":
             self._ui.model_popup = self._ui.auto_popup = self._ui.subagent_popup = None
-            self._ui.model_status_label = self._ui.model_refresh_button = None
-            self._ui.ark_plan_popup = None
-            codex_prov = provider if get_provider(provider).supports_codex_hookup else (
-                getattr(self._ui, "codex_provider", "") or "volcengine"
-            )
-            self._ui.codex_ctrl._build_codex_page(codex_prov, current, body, width, field_width, 48)
+            self._ui.model_status_label = self._ui.model_refresh_button = self._ui.ark_plan_popup = None
+            codex_prov = provider if get_provider(provider).supports_codex_hookup else (getattr(self._ui, "codex_provider", "") or "volcengine")
+            self._ui.codex_ctrl._build_codex_page(codex_prov, current, body, width, field_width, top_y)
+            return
+        if target in GENERIC_HOOKUP_TARGET_IDS:
+            self._ui.model_popup = self._ui.auto_popup = self._ui.subagent_popup = None
+            self._ui.model_status_label = self._ui.model_refresh_button = self._ui.ark_plan_popup = None
+            self._ui.codex_model_popup = self._ui.codex_status_label = self._ui.codex_refresh_btn = None
+            gen_prov = provider if get_provider(provider).supports_codex_hookup else (getattr(self._ui, "hookup_provider", {}).get(target, "") or HOOKUP_PROVIDERS[0].id)
+            self._ui.hookup_ctrl._build_hookup_page(target, gen_prov, current, body, width, field_width, top_y)
             return
 
         self._ui.codex_model_popup = self._ui.codex_status_label = self._ui.codex_refresh_btn = None
@@ -562,16 +534,7 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
         self._ui.settings_ctrl.update_settings_key_order()
 
     def confirm_claude_write(self, lines, *, title: str = "写入 Claude Code 配置？"):
-        override = self._ui._confirm_override
-        if override is not None:
-            return bool(override(lines)) if callable(override) else bool(override)
-        box = A.NSAlert.alloc().init()
-        box.setMessageText_(title)
-        box.setInformativeText_("\n".join(lines))
-        box.addButtonWithTitle_("确认写入")
-        box.addButtonWithTitle_("取消")
-        box.setAlertStyle_(A.NSAlertStyleWarning)
-        return box.runModal() == A.NSAlertFirstButtonReturn
+        return confirm_hookup_alert(self._ui, lines, title=title)
 
     def apply_claude_config(self):
         """Validate, confirm, then write the provider + model into Claude Code."""
@@ -620,14 +583,7 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
                     self.show_claude_message("已取消本次写入。", "neutral")
                     return
                 _ht = getattr(self._ui, "hookup_target", "claude")
-                if (
-                    self._ui.settings is not None
-                    and (
-                        not bool(self._ui.settings.isVisible())
-                        or (isinstance(_ht, str) and _ht != "claude")
-                        or self._ui.claude_provider != provider
-                    )
-                ):
+                if self._ui.settings is not None and (not bool(self._ui.settings.isVisible()) or (isinstance(_ht, str) and _ht != "claude") or self._ui.claude_provider != provider):
                     return
                 try:
                     result = claude_code.apply_request(request, settings_path, expected_version=digest)
@@ -636,16 +592,11 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
                     return
                 self._ui._pending_claude_writes[provider] = (request, result)
 
-            notes = [f"配置已就绪：{settings_path}"]
+            notes, failures = [f"配置已就绪：{settings_path}"], []
             if result.backup_path:
                 notes.append(f"原文件备份：{result.backup_path}")
-            failures = []
             proxy_port, running_token = self._running_proxy_info()
-            is_ephemeral_proxy_token = bool(
-                running_token
-                and request.api_key == running_token
-                and is_own_local_proxy_url(request.base_url, proxy_port)
-            )
+            is_ephemeral_proxy_token = bool(running_token and request.api_key == running_token and is_own_local_proxy_url(request.base_url, proxy_port))
             claude_state = self._claude_ctrl()
             if is_ephemeral_proxy_token:
                 claude_state.key_drafts.pop(provider, None)
@@ -653,11 +604,7 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
                 notes.append("本地代理令牌已写入（未覆盖服务商钥匙串）")
             else:
                 try:
-                    stored_key = cached_cred_get(
-                        self._ui,
-                        ("inference_key", provider),
-                        lambda: self._ui.storage.load_inference_key(provider),
-                    )
+                    stored_key = cached_cred_get(self._ui, ("inference_key", provider), lambda: self._ui.storage.load_inference_key(provider))
                     if stored_key != request.api_key:
                         self._ui.storage.save_inference_key(request.api_key, provider)
                         cached_cred_set(self._ui, ("inference_key", provider), request.api_key)
@@ -666,9 +613,8 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
                     runtime = getattr(self._ui, "runtime", None)
                     if runtime is not None and getattr(runtime, "codex_state", None) is not None:
                         runtime.codex_state.key_drafts.pop(provider, None)
-                    codex_ctrl = getattr(self._ui, "codex_ctrl", None)
-                    if codex_ctrl is not None and hasattr(codex_ctrl, "_codex_ctrl"):
-                        codex_ctrl._codex_ctrl().key_drafts.pop(provider, None)
+                    if (cc := getattr(self._ui, "codex_ctrl", None)) is not None and hasattr(cc, "_codex_ctrl"):
+                        cc._codex_ctrl().key_drafts.pop(provider, None)
                     self._ui.fields["api_key"].setStringValue_("")
                     if getattr(self._ui, "claude_api_key_label", None) is not None:
                         self._ui.claude_api_key_label.setStringValue_("推理 API Key（已保存，留空保持不变）")
