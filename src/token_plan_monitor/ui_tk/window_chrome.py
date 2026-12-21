@@ -7,6 +7,7 @@ import tkinter as tk
 from collections.abc import Callable, Mapping
 from contextlib import suppress
 from ctypes import wintypes as wt
+from typing import Any
 
 from .chrome_buttons import ChromeButton, ThemeIconButton
 from .tk_widgets import VerticalSeam
@@ -64,14 +65,47 @@ def _colorref_from_hex(color: str) -> int | None:
     return (blue << 16) | (green << 8) | red
 
 
-def resize_hit(x: int, y: int, width: int, height: int, edge: int) -> int:
+_RESIZE_CURSORS: dict[int, str] = {
+    10: "size_we",
+    11: "size_we",
+    12: "size_ns",
+    15: "size_ns",
+    13: "size_nw_se",
+    17: "size_nw_se",
+    14: "size_ne_sw",
+    16: "size_ne_sw",
+}
+
+
+def resize_hit(
+    x: int,
+    y: int,
+    width: int,
+    height: int,
+    edge: int,
+    corner: int | None = None,
+) -> int:
     """Return native HT* codes; the interior is ordinary client content."""
-    left, right, top, bottom = x < edge, x >= width-edge, y < edge, y >= height-edge
-    if top:
-        return 13 if left else 14 if right else 12
-    if bottom:
-        return 16 if left else 17 if right else 15
-    return 10 if left else 11 if right else 1
+    on_left, on_right = x < edge, x >= width - edge
+    on_top, on_bottom = y < edge, y >= height - edge
+    if corner is None:
+        if on_top:
+            return 13 if on_left else 14 if on_right else 12
+        if on_bottom:
+            return 16 if on_left else 17 if on_right else 15
+        return 10 if on_left else 11 if on_right else 1
+    if not (on_left or on_right or on_top or on_bottom):
+        return 1
+    c = max(edge, corner)
+    near_left, near_right = x < c, x >= width - c
+    near_top, near_bottom = y < c, y >= height - c
+    if on_top:
+        return 13 if near_left else 14 if near_right else 12
+    if on_bottom:
+        return 16 if near_left else 17 if near_right else 15
+    if on_left:
+        return 13 if near_top else 16 if near_bottom else 10
+    return 14 if near_top else 17 if near_bottom else 11
 
 
 __all__ = ["ChromeButton", "ThemeIconButton", "WindowChrome", "resize_hit"]
@@ -143,7 +177,15 @@ class WindowChrome:
             for a in ("SetWindowSubclass", "DefSubclassProc", "RemoveWindowSubclass")
         ):
             self._comctl32 = None
-        self._resize_edge = max(4, round(6 * scale))
+        self._resize_edge = max(6, round(7 * scale))
+        self._corner_hit = max(16, round(18 * scale))
+        self._resize_tag = f"tpm_chrome_resize_{id(self)}"
+        self._tagged_widgets: set[tk.Misc] = set()
+        self._saved_cursors: dict[tk.Misc, str] = {}
+        window.bind_class(self._resize_tag, "<Motion>", self._on_resize_motion, add=True)
+        window.bind_class(self._resize_tag, "<Leave>", self._on_resize_leave, add=True)
+        window.bind_class(self._resize_tag, "<ButtonPress-1>", self._on_resize_press, add=True)
+        self._attach_resize_subtree(self.window)
         self._update_bg_brush(colors["surface"])
         try:
             root_hwnd = int(native_handle(self.window))
@@ -233,6 +275,7 @@ class WindowChrome:
         self.user.SetWindowLongPtrW(hwnd, -16, style & ~0x00C00000)  # WS_CAPTION
         # FRAMECHANGED causes NCCALCSIZE to replace the non-client area now.
         self.user.SetWindowPos(hwnd, None, 0, 0, 0, 0, 0x37)
+        self._attach_resize_subtree(self.window)
 
     def _subclass_proc(
         self,
@@ -264,13 +307,20 @@ class WindowChrome:
                 x, y = ctypes.c_short(lparam & 0xffff).value, ctypes.c_short((lparam >> 16) & 0xffff).value
                 if self.user.IsZoomed(hwnd):
                     return 1
-                return resize_hit(x - rect.left, y - rect.top, rect.right - rect.left,
-                                  rect.bottom - rect.top, self._resize_edge)
+                return resize_hit(
+                    x - rect.left,
+                    y - rect.top,
+                    rect.right - rect.left,
+                    rect.bottom - rect.top,
+                    self._resize_edge,
+                    corner=getattr(self, "_corner_hit", None),
+                )
             if message == 0x02E0:  # WM_DPICHANGED
                 new_dpi = (wparam & 0xFFFF) or ((wparam >> 16) & 0xFFFF)
                 if new_dpi > 0:
                     self._dpi = new_dpi
-                    self._resize_edge = max(4, round(6 * new_dpi / 96))
+                    self._resize_edge = max(6, round(7 * new_dpi / 96))
+                    self._corner_hit = max(16, round(18 * new_dpi / 96))
                     self._corner_radius = round(20 * new_dpi / 96)
                     if lparam and self.user is not None:
                         suggested = ctypes.cast(lparam, ctypes.POINTER(wt.RECT)).contents
@@ -378,6 +428,119 @@ class WindowChrome:
         self.window.state("normal" if zoomed else "zoomed")
         self._schedule()
 
+    def _attach_resize_tag(self, widget: tk.Misc) -> None:
+        tag = getattr(self, "_resize_tag", None)
+        if not tag:
+            return
+        tagged = getattr(self, "_tagged_widgets", None)
+        if tagged is not None:
+            try:
+                if widget in tagged:
+                    return
+            except TypeError:
+                return
+        try:
+            tags = widget.bindtags()
+            if tag not in tags:
+                widget.bindtags((tag, *tags))
+        except (AttributeError, TypeError, tk.TclError):
+            return
+        if tagged is not None:
+            with suppress(TypeError):
+                tagged.add(widget)
+
+    def _attach_resize_subtree(self, root: tk.Misc) -> None:
+        tag = getattr(self, "_resize_tag", None)
+        if not tag:
+            return
+        stack: list[tk.Misc] = [root]
+        while stack:
+            widget = stack.pop()
+            self._attach_resize_tag(widget)
+            try:
+                children = widget.winfo_children()
+                if isinstance(children, (list, tuple)):
+                    stack.extend(children)
+            except (AttributeError, TypeError, tk.TclError):
+                continue
+
+    def _hit_from_root_xy(self, x_root: int, y_root: int) -> int:
+        user = getattr(self, "user", None)
+        hwnd = getattr(self, "hwnd", 0)
+        if not hwnd or user is None:
+            return 1
+        try:
+            if not self.normal:
+                return 1
+            rect = wt.RECT()
+            if not user.GetWindowRect(hwnd, ctypes.byref(rect)):
+                return 1
+        except (AttributeError, OSError):
+            return 1
+        width = rect.right - rect.left
+        height = rect.bottom - rect.top
+        if width <= 0 or height <= 0:
+            return 1
+        edge = getattr(self, "_resize_edge", 7)
+        corner = getattr(self, "_corner_hit", None)
+        return resize_hit(x_root - rect.left, y_root - rect.top, width, height, edge, corner=corner)
+
+    def _restore_widget_cursor(self, widget: Any) -> None:
+        if widget is None:
+            return
+        saved = getattr(self, "_saved_cursors", None)
+        if not saved:
+            return
+        try:
+            if widget not in saved:
+                return
+            prev_cursor = saved.pop(widget)
+        except TypeError:
+            return
+        try:
+            if widget.winfo_exists():
+                widget.configure(cursor=prev_cursor)
+        except (AttributeError, tk.TclError):
+            pass
+
+    def _on_resize_motion(self, event: tk.Event) -> str | None:
+        widget = getattr(event, "widget", None)
+        ht = self._hit_from_root_xy(event.x_root, event.y_root)
+        if ht != 1:
+            cursor = _RESIZE_CURSORS.get(ht)
+            if cursor and widget is not None:
+                saved = getattr(self, "_saved_cursors", None)
+                try:
+                    current_cursor = str(widget.cget("cursor"))
+                    if saved is not None and widget not in saved:
+                        saved[widget] = current_cursor
+                    if current_cursor != cursor:
+                        widget.configure(cursor=cursor)
+                except (AttributeError, TypeError, tk.TclError):
+                    pass
+            return "break"
+        self._restore_widget_cursor(widget)
+        return None
+
+    def _on_resize_leave(self, event: tk.Event) -> None:
+        self._restore_widget_cursor(getattr(event, "widget", None))
+
+    def _on_resize_press(self, event: tk.Event) -> str | None:
+        ht = self._hit_from_root_xy(event.x_root, event.y_root)
+        if ht == 1:
+            return None
+        self._restore_widget_cursor(getattr(event, "widget", None))
+        user = getattr(self, "user", None)
+        hwnd = getattr(self, "hwnd", 0)
+        if user is not None and hwnd:
+            try:
+                user.ReleaseCapture()
+                pos = ((event.y_root & 0xFFFF) << 16) | (event.x_root & 0xFFFF)
+                user.PostMessageW(hwnd, 0x00A1, ht, pos)
+            except (AttributeError, OSError):
+                pass
+        return "break"
+
     def _drag(self, event: tk.Event) -> None:
         if not self.window.winfo_exists():
             return
@@ -386,6 +549,8 @@ class WindowChrome:
                 self._install()
                 if not self.hwnd:
                     return
+            if self._hit_from_root_xy(event.x_root, event.y_root) != 1:
+                return
             self.user.ReleaseCapture()
             position = ((event.y_root & 0xffff) << 16) | (event.x_root & 0xffff)
             self.user.PostMessageW(self.hwnd, 0x00A1, 2, position)  # Native caption move loop
@@ -395,8 +560,11 @@ class WindowChrome:
     def _mapped(self, event: tk.Event) -> None:
         if event.widget == self.window:
             self._install()
+            self._attach_resize_subtree(self.window)
             self.sync_region(redraw=False)
             self._schedule()
+        elif event.widget is not None:
+            self._attach_resize_tag(event.widget)
 
     def _configure(self, event: tk.Event) -> None:
         if event.widget == self.window:
@@ -502,7 +670,26 @@ class WindowChrome:
 
     def _destroy(self, event: tk.Event) -> None:
         if event.widget != self.window:
+            tagged = getattr(self, "_tagged_widgets", None)
+            if tagged is not None:
+                with suppress(TypeError):
+                    tagged.discard(event.widget)
+            saved = getattr(self, "_saved_cursors", None)
+            if saved is not None:
+                with suppress(TypeError):
+                    saved.pop(event.widget, None)
             return
+        resize_tag = getattr(self, "_resize_tag", None)
+        if resize_tag:
+            for seq in ("<Motion>", "<Leave>", "<ButtonPress-1>"):
+                with suppress(AttributeError, tk.TclError):
+                    self.window.unbind_class(resize_tag, seq)
+        tagged = getattr(self, "_tagged_widgets", None)
+        if tagged is not None:
+            tagged.clear()
+        saved = getattr(self, "_saved_cursors", None)
+        if saved is not None:
+            saved.clear()
         for attr in ("pending", "_dpi_pending"):
             token = getattr(self, attr, None)
             if token:

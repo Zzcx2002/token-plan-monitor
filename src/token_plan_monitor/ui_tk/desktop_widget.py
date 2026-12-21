@@ -51,10 +51,21 @@ from .win32_effects import (
     set_rounded_region,
     sync_rounded_region_deferred,
 )
+from .window_chrome import resize_hit
 from .window_geometry import WindowGeometry
 
 logger = logging.getLogger(__name__)
 BAR_CARD_MIN_HEIGHT = 124
+_HT_TO_EDGE: dict[int, str] = {
+    10: "w",
+    11: "e",
+    12: "n",
+    13: "nw",
+    14: "ne",
+    15: "s",
+    16: "sw",
+    17: "se",
+}
 
 def _user32_dll():
     """Return cached user32 WinDLL with SystemParametersInfoW signature configured."""
@@ -526,11 +537,17 @@ class DesktopWidget:
             return
         set_rounded_region(self.window, round(16 * self._scale), width=event.width, height=event.height)
 
-    def _edge(self,event:tk.Event) -> str:
-        x,y=event.x_root-self.window.winfo_rootx(),event.y_root-self.window.winfo_rooty()
-        edge=round(7*dpi_scale(self.window))
-        return ("n" if y<edge else "s" if y>=self.window.winfo_height()-edge else "") + (
-            "w" if x<edge else "e" if x>=self.window.winfo_width()-edge else "")
+    def _edge(self, event: tk.Event) -> str:
+        width, height = self.window.winfo_width(), self.window.winfo_height()
+        if width <= 0 or height <= 0:
+            return ""
+        x = event.x_root - self.window.winfo_rootx()
+        y = event.y_root - self.window.winfo_rooty()
+        scale = dpi_scale(self.window)
+        edge = max(6, round(7 * scale))
+        corner = max(16, round(18 * scale))
+        hit = resize_hit(x, y, width, height, edge, corner=corner)
+        return _HT_TO_EDGE.get(hit, "")
 
     def _stop_glide(self) -> None:
         anim = getattr(self, "_glide_anim", None)
