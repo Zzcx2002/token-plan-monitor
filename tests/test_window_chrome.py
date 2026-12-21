@@ -334,6 +334,16 @@ def test_child_resize_motion_cursor_and_press_posts_nclbuttondown(x, y, expected
     chrome._on_resize_leave(SimpleNamespace(widget=widget))
     assert state["cursor"] == "hand2"
 
+    # Motion on edge while Button1 is held (e.g. scrollbar/text drag) restores cursor and returns None
+    assert chrome._on_resize_motion(SimpleNamespace(widget=widget, x_root=x_root, y_root=y_root)) == "break"
+    assert state["cursor"] == expected_cursor
+    assert (
+        chrome._on_resize_motion(SimpleNamespace(widget=widget, x_root=x_root, y_root=y_root, state=0x0100))
+        is None
+    )
+    assert state["cursor"] == "hand2"
+    assert widget not in chrome._saved_cursors
+
     # Press on edge restores cursor, posts WM_NCLBUTTONDOWN (0x00A1) with exact HT*, returns "break"
     assert chrome._on_resize_motion(SimpleNamespace(widget=widget, x_root=x_root, y_root=y_root)) == "break"
     assert chrome._on_resize_press(SimpleNamespace(widget=widget, x_root=x_root, y_root=y_root)) == "break"

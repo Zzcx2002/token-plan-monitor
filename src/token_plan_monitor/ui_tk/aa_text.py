@@ -180,9 +180,14 @@ def _resolve_run_font_spec(family_cf: str, weight: str, is_cjk: bool) -> tuple[s
         if resolved is not None:
             return resolved[0], resolved[1], family_cf, weight
 
-    # UI faces (Microsoft YaHei UI / Microsoft YaHei / Segoe UI / fallback):
-    # Use Segoe UI (seguisb.ttf for bold/semibold, segoeui.ttf for normal) for crisp Latin shaping.
-    latin_weight = "semibold" if weight in ("bold", "semibold") else "normal"
+    # Explicit Segoe UI bold keeps segoeuib.ttf (e.g., large KPI numbers);
+    # heavy Chinese UI faces map Latin runs to crisp semibold (seguisb.ttf).
+    if "segoe ui" in family_cf and "semibold" not in family_cf and weight == "bold":
+        latin_weight = "bold"
+    elif weight in ("bold", "semibold") or "semibold" in family_cf:
+        latin_weight = "semibold"
+    else:
+        latin_weight = "normal"
     resolved = _resolve_font_file("segoe ui", latin_weight)
     if resolved is None:
         return None

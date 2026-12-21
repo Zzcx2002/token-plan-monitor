@@ -215,6 +215,28 @@ def test_mixed_latin_cjk_selects_segoe_and_yahei_and_preserves_mono() -> None:
     assert by_mono["执行中"] == "msyh.ttc"
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows FreeType fonts required")
+def test_resolve_run_font_spec_preserves_explicit_segoe_ui_bold() -> None:
+    segoe_bold = aa_text._resolve_run_font_spec("segoe ui", "bold", False)
+    assert segoe_bold is not None
+    assert segoe_bold[3] == "bold"
+    if (aa_text._FONTS_DIR / "segoeuib.ttf").is_file():
+        assert Path(segoe_bold[0]).name.casefold() == "segoeuib.ttf"
+
+    yahei_bold_latin = aa_text._resolve_run_font_spec("microsoft yahei ui", "bold", False)
+    assert yahei_bold_latin is not None
+    assert yahei_bold_latin[3] == "semibold"
+    if (aa_text._FONTS_DIR / "seguisb.ttf").is_file():
+        assert Path(yahei_bold_latin[0]).name.casefold() == "seguisb.ttf"
+
+    segoe_semi = aa_text._resolve_run_font_spec("segoe ui", "semibold", False)
+    assert segoe_semi is not None
+    assert segoe_semi[3] == "semibold"
+    segoe_norm = aa_text._resolve_run_font_spec("segoe ui", "normal", False)
+    assert segoe_norm is not None
+    assert segoe_norm[3] == "normal"
+
+
 def test_measure_and_fit_canvas_text_matches_rendered_photo_and_falls_back(tk_root: tk.Tk) -> None:
     host = tk.Toplevel(tk_root)
     host.withdraw()

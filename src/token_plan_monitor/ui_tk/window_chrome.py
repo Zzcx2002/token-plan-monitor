@@ -505,6 +505,9 @@ class WindowChrome:
 
     def _on_resize_motion(self, event: tk.Event) -> str | None:
         widget = getattr(event, "widget", None)
+        if int(getattr(event, "state", 0) or 0) & 0x0700:
+            self._restore_widget_cursor(widget)
+            return None
         ht = self._hit_from_root_xy(event.x_root, event.y_root)
         if ht != 1:
             cursor = _RESIZE_CURSORS.get(ht)

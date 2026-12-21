@@ -52,6 +52,45 @@ def test_agent_preferences_defensive_round_trip(tmp_path):
     assert corrupt.enabled_agents == ("claude_code",)
     assert corrupt.island_x is None
     assert AgentPreferences.from_dict("not-a-dict").enabled_agents == DEFAULT_ENABLED_AGENTS
+    assert prefs.to_dict()["catalog_version"] == 2
+    assert storage.load_agent_preferences().catalog_version == 2
+
+
+def test_agent_preferences_v2_catalog_auto_migration():
+    # v1 legacy config (no catalog_version) with default trio auto-enables v2 agents
+    migrated = AgentPreferences.from_dict({
+        "monitor_orca_sessions": True,
+        "enabled_agents": ["claude_code", "codex", "antigravity"],
+    })
+    assert migrated.catalog_version == 2
+    for agent_id in ("hermes", "trae", "qoder", "openclaw"):
+        assert agent_id in migrated.enabled_agents
+
+    # v2 config with v2 agents manually unchecked stays unchecked
+    v2_unchecked = AgentPreferences.from_dict({
+        "catalog_version": 2,
+        "monitor_orca_sessions": True,
+        "enabled_agents": ["claude_code", "codex", "antigravity"],
+    })
+    assert v2_unchecked.catalog_version == 2
+    assert v2_unchecked.enabled_agents == ("claude_code", "codex", "antigravity")
+
+    # Partial legacy config is NOT altered by v2 migration
+    partial = AgentPreferences.from_dict({
+        "enabled_agents": ["claude_code"],
+    })
+    assert partial.catalog_version == 2
+    assert partial.enabled_agents == ("claude_code",)
+
+    # Round-trip preserves catalog_version == 2 and keeps manual unchecks
+    round_tripped = AgentPreferences.from_dict(v2_unchecked.to_dict())
+    assert round_tripped == v2_unchecked
+    assert round_tripped.catalog_version == 2
+
+    with pytest.raises(ValueError):
+        AgentPreferences(catalog_version=0)
+    with pytest.raises(ValueError):
+        AgentPreferences(catalog_version=True)
 
 
 def test_parse_custom_patterns_validates_and_dedupes():

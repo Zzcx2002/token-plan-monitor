@@ -265,7 +265,7 @@ def _get_win32_process_apis() -> tuple[Any, Any]:
         return _WIN32_APIS
 
 
-_WIN_IDE_HOST_EXES = frozenset(("cursor", "antigravity", "agy"))
+_WIN_IDE_HOST_EXES = frozenset(("cursor", "antigravity", "agy", "trae", "trae cn", "qoder", "qoder cn", "windsurf", "kiro"))
 _EXCLUDED_ELECTRON_HELPER_TYPES = (
     "--type=gpu-process", "--type=renderer", "--type=crashpad-handler",
     "--type=zygote", "--type=ppapi", "--type=broker",

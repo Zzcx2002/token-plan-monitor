@@ -126,13 +126,14 @@ class AgentSettingsController(UiController):
                 entry = AGENT_CATALOG[item_idx]
                 col_x = T.PAGE_INSET + col_idx * (col_w + col_gap)
                 b_icon = add_brand_icon(body, agent_brand_icon(entry.agent_id), col_x, row_y + 2, 16)
+                if b_icon is not None and hasattr(b_icon, "setAutoresizingMask_"):
+                    b_icon.setAutoresizingMask_(A.NSViewMaxXMargin)
                 cb_x = col_x + 22 if b_icon is not None else col_x
                 cb_w = col_w - 22 if b_icon is not None else col_w
                 btn, next_y = checkbox(
-                    body, entry.label, entry.agent_id in prefs.enabled_agents, row_y, cb_w, x=cb_x,
+                    body, entry.label, entry.agent_id in prefs.enabled_agents, row_y, cb_w,
+                    x=cb_x, stretch=False,
                 )
-                if hasattr(btn, "setAutoresizingMask_"):
-                    btn.setAutoresizingMask_(A.NSViewMaxXMargin if col_idx == 0 else A.NSViewMinXMargin)
                 self._ui.agent_catalog_buttons[entry.agent_id] = btn
                 order.append(btn)
                 row_bottom = max(row_bottom, next_y)

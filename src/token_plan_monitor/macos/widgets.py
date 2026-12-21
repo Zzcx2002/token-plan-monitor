@@ -428,7 +428,7 @@ def text_field(parent, value, secure, x, y, width, label_text, autoresize):
     return field, well
 
 
-def checkbox(parent, title, on, y, width, *, subtitle=None, x=T.PAGE_INSET):
+def checkbox(parent, title, on, y, width, *, subtitle=None, x=T.PAGE_INSET, stretch: bool = True):
     """Native macOS NSSwitch row (visible in both Aqua and DarkAqua).
 
     Exposes ``.state()`` / ``.setState_()`` compatible with NSControlStateValueOn/Off.
@@ -441,17 +441,19 @@ def checkbox(parent, title, on, y, width, *, subtitle=None, x=T.PAGE_INSET):
     sw_w = max(38, switch_size.width)
     sw_h = max(22, switch_size.height)
     label_w = max(1, width - sw_w - T.GUTTER)
+    label_mask = A.NSViewWidthSizable if stretch else A.NSViewMaxXMargin
+    switch_mask = A.NSViewMinXMargin if stretch else A.NSViewMaxXMargin
     caption = text_label(parent, title, x, y, label_w, role="body")
-    caption.setAutoresizingMask_(A.NSViewWidthSizable)
+    caption.setAutoresizingMask_(label_mask)
     bottom = F.NSMaxY(caption.frame())
     if subtitle:
         sub = text_label(parent, subtitle, x, bottom + 2, label_w,
                          role="caption", color=SECONDARY)
-        sub.setAutoresizingMask_(A.NSViewWidthSizable)
+        sub.setAutoresizingMask_(label_mask)
         bottom = F.NSMaxY(sub.frame())
     row_h = max(sw_h, bottom - y)
     switch.setFrame_(rect(x + width - sw_w, y + (row_h - sw_h) / 2, sw_w, sw_h))
-    switch.setAutoresizingMask_(A.NSViewMinXMargin)
+    switch.setAutoresizingMask_(switch_mask)
     parent.addSubview_(switch)
     return switch, y + row_h
 
