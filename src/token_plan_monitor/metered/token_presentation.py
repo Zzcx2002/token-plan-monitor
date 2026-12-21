@@ -377,7 +377,7 @@ def build_token_stats_view_model(
         show_cta = True
     else:
         empty_title = "当前筛选范围内暂无 Token 记录"
-        empty_sub = "运行 Claude Code / Codex / Antigravity / MiMo Code / Orca 或切换时间范围后，数字会在此实时增长。"
+        empty_sub = "运行 Claude Code / Codex / Antigravity / MiMo Code / OpenCode / Hermes / OpenClaw / Orca 或切换时间范围后，数字会在此实时增长。"
         show_cta = False
 
     return TokenStatsViewModel(

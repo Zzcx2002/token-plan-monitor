@@ -1,0 +1,35 @@
+---
+import type { LandingContent } from '../content/types';
+import BrandIcon from './BrandIcon.astro';
+
+interface Props { content: LandingContent }
+const { content } = Astro.props;
+const wall = content.agentsWall;
+---
+<section class="section agents-wall-section" id="agents" aria-labelledby="agents-title">
+  <div class="container">
+    <div class="section-heading agents-wall-heading">
+      <p class="eyebrow">{wall.eyebrow}</p>
+      <h2 id="agents-title">{wall.title}</h2>
+      <p>{wall.description}</p>
+    </div>
+    <div class="agents-wall-grid" data-agents-wall>
+      {wall.items.map((item) => (
+        <article class="agent-badge-card" data-agent-badge>
+          <div class="agent-badge-head">
+            <span class="agent-badge-icon" aria-hidden="true">
+              <BrandIcon name={item.brand} size={20} />
+            </span>
+            <h3>{item.name}</h3>
+          </div>
+          <div class="agent-badge-tags">
+            <span class="agent-tag agent-tag-source">{item.sourceBadge}</span>
+            {item.tokenStats && <span class="agent-tag agent-tag-token">{wall.tokenStatsLabel}</span>}
+            {item.subagents && <span class="agent-tag agent-tag-sub">{wall.subagentsLabel}</span>}
+          </div>
+        </article>
+      ))}
+    </div>
+    <p class="pricing-note">{wall.footnote}</p>
+  </div>
+</section>

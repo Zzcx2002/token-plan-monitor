@@ -14,7 +14,7 @@ import logging
 import os
 import time
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -24,36 +24,46 @@ from ..core.agent_log_common import (
     MtimeDirCache,
     codex_date_prefixes,
     default_agent_log_roots,
+    default_hermes_db_paths,
+    default_openclaw_roots,
     default_sqlite_agent_db_paths,
     is_unsafe_path,
 )
 from ..core.atomic_io import atomic_write_json
 from ..core.orca_discovery import OrcaDiscoveredRoots, OrcaDiscoveryCache, OrcaSessionIndex
-from .log_line_parsers import (
-    ANTIGRAVITY_LOG_ACCOUNT_ID as ANTIGRAVITY_LOG_ACCOUNT_ID,
-)
-from .log_line_parsers import (
-    CLAUDE_LOG_ACCOUNT_ID as CLAUDE_LOG_ACCOUNT_ID,
-)
-from .log_line_parsers import (
-    CODEX_LOG_ACCOUNT_ID as CODEX_LOG_ACCOUNT_ID,
-)
-from .log_line_parsers import (
-    LOCAL_LOG_ACCOUNT_IDS as LOCAL_LOG_ACCOUNT_IDS,
-)
-from .log_line_parsers import (
-    MIMOCODE_LOG_ACCOUNT_ID as MIMOCODE_LOG_ACCOUNT_ID,
-)
-from .log_line_parsers import (
-    OPENCODE_LOG_ACCOUNT_ID as OPENCODE_LOG_ACCOUNT_ID,
-)
+from .hermes_sqlite_reader import HermesDbCursor, HermesSqliteTokenReader
 from .log_line_parsers import (
     parse_antigravity_line,
     parse_claude_line,
     parse_codex_line,
     parse_codex_line_with_state,
+    parse_openclaw_line,
 )
 from .log_scan_state import CursorLRU, merge_cursor_entries
+from .log_sources import (
+    ANTIGRAVITY_LOG_ACCOUNT_ID as ANTIGRAVITY_LOG_ACCOUNT_ID,
+)
+from .log_sources import (
+    CLAUDE_LOG_ACCOUNT_ID as CLAUDE_LOG_ACCOUNT_ID,
+)
+from .log_sources import (
+    CODEX_LOG_ACCOUNT_ID as CODEX_LOG_ACCOUNT_ID,
+)
+from .log_sources import (
+    HERMES_LOG_ACCOUNT_ID as HERMES_LOG_ACCOUNT_ID,
+)
+from .log_sources import (
+    LOCAL_LOG_ACCOUNT_IDS as LOCAL_LOG_ACCOUNT_IDS,
+)
+from .log_sources import (
+    MIMOCODE_LOG_ACCOUNT_ID as MIMOCODE_LOG_ACCOUNT_ID,
+)
+from .log_sources import (
+    OPENCLAW_LOG_ACCOUNT_ID as OPENCLAW_LOG_ACCOUNT_ID,
+)
+from .log_sources import (
+    OPENCODE_LOG_ACCOUNT_ID as OPENCODE_LOG_ACCOUNT_ID,
+)
 from .models import (
     MeteredLedgerEvent,
     MeteredLogReaderConfig,
@@ -65,6 +75,7 @@ _parse_claude_line = parse_claude_line
 _parse_codex_line = parse_codex_line
 _parse_codex_line_with_state = parse_codex_line_with_state
 _parse_antigravity_line = parse_antigravity_line
+_parse_openclaw_line = parse_openclaw_line
 
 logger = logging.getLogger(__name__)
 MAX_FILES_PER_ROOT = 200
@@ -101,9 +112,13 @@ class MeteredLogReader:
         orca_discovery: OrcaDiscoveryCache | None = None,
         mimocode_db_paths: tuple[Path, ...] | None = None,
         opencode_db_paths: tuple[Path, ...] | None = None,
+        hermes_db_paths: tuple[Path, ...] | None = None,
+        openclaw_roots: tuple[Path, ...] | None = None,
+        local_proxy_ports: Callable[[], Collection[int]] | None = None,
     ) -> None:
         use_auto_discovery = (
             claude_root is None and codex_root is None and antigravity_root is None
+            and openclaw_roots is None and hermes_db_paths is None
         )
         default_claude, default_codex, default_antigravity = default_agent_log_roots()
         self.claude_root = claude_root or default_claude
@@ -119,7 +134,11 @@ class MeteredLogReader:
         self._use_default_sqlite = use_auto_discovery
         self._explicit_mimocode_dbs = mimocode_db_paths
         self._explicit_opencode_dbs = opencode_db_paths
+        self._explicit_hermes_dbs = hermes_db_paths
+        self._explicit_openclaw_roots = openclaw_roots
+        self._local_proxy_ports = local_proxy_ports or (lambda: ())
         self._sqlite_reader = SqliteSessionTokenReader()
+        self._hermes_reader = HermesSqliteTokenReader()
         self._cursors: CursorLRU[_FileCursor] = CursorLRU(MAX_TRACKED_CURSORS)
         self._dir_cache: dict[tuple[str, Path], tuple[int, float, list[Path]]] = {}
         self._cold_agy_stats: dict[Path, tuple[os.stat_result, float]] = {}
@@ -140,41 +159,31 @@ class MeteredLogReader:
             raw = json.loads(self._cursor_path.read_text(encoding="utf-8"))
         except (FileNotFoundError, OSError, UnicodeError, json.JSONDecodeError):
             return
-        if isinstance(raw, dict):
-            self._sqlite_reader.load_cursors(raw.get("sqlite_cursors"))
-        entries = raw.get("cursors") if isinstance(raw, dict) else None
+        if not isinstance(raw, dict):
+            return
+        self._sqlite_reader.load_cursors(raw.get("sqlite_cursors"))
+        self._hermes_reader.load_cursors(raw.get("hermes_cursors"))
+        entries = raw.get("cursors")
         if not isinstance(entries, dict):
             return
-        # Persisted payload is newest-mtime first; insert oldest first so LRU
-        # eviction (if the disk cap exceeds MAX_TRACKED_CURSORS) drops oldest.
         for raw_path, info in reversed(list(entries.items())):
             if not isinstance(raw_path, str) or not isinstance(info, dict):
                 continue
-            mtime_ns = info.get("mtime_ns")
-            offset = info.get("offset")
+            mtime_ns, offset = info.get("mtime_ns"), info.get("offset")
             if (
                 isinstance(mtime_ns, int) and not isinstance(mtime_ns, bool) and mtime_ns >= 0
                 and isinstance(offset, int) and not isinstance(offset, bool) and offset >= 0
             ):
                 last_model = info.get("last_model")
-                last_total = info.get("last_total_tokens")
-                inode = info.get("inode")
+                last_total, inode = info.get("last_total_tokens"), info.get("inode")
                 self._set_cursor(
                     Path(raw_path),
                     _FileCursor(
                         mtime_ns=mtime_ns,
                         offset=offset,
                         last_model=last_model if isinstance(last_model, str) else "",
-                        last_total_tokens=(
-                            last_total
-                            if isinstance(last_total, int) and not isinstance(last_total, bool)
-                            else -1
-                        ),
-                        inode=(
-                            inode
-                            if isinstance(inode, int) and not isinstance(inode, bool) and inode >= 0
-                            else 0
-                        ),
+                        last_total_tokens=last_total if isinstance(last_total, int) and not isinstance(last_total, bool) else -1,
+                        inode=inode if isinstance(inode, int) and not isinstance(inode, bool) and inode >= 0 else 0,
                     ),
                 )
 
@@ -183,29 +192,21 @@ class MeteredLogReader:
             return
         current = {
             str(p): {
-                "mtime_ns": cur.mtime_ns,
-                "offset": cur.offset,
-                "last_model": cur.last_model,
-                "last_total_tokens": cur.last_total_tokens,
-                "inode": cur.inode,
+                "mtime_ns": c.mtime_ns, "offset": c.offset, "last_model": c.last_model,
+                "last_total_tokens": c.last_total_tokens, "inode": c.inode,
             }
-            for p, cur in self._cursors.items()
+            for p, c in self._cursors.items()
         }
         payload: dict[str, object] = {
             "v": 1,
             "cursors": merge_cursor_entries(self._cursor_path, current, MAX_PERSISTED_CURSORS),
         }
-        sqlite_cur = self._sqlite_reader.dump_cursors()
-        if sqlite_cur:
+        if sqlite_cur := self._sqlite_reader.dump_cursors():
             payload["sqlite_cursors"] = sqlite_cur
+        if hermes_cur := self._hermes_reader.dump_cursors():
+            payload["hermes_cursors"] = hermes_cur
         try:
-            atomic_write_json(
-                self._cursor_path,
-                payload,
-                indent=None,
-                separators=(",", ":"),
-                fsync=False,
-            )
+            atomic_write_json(self._cursor_path, payload, indent=None, separators=(",", ":"), fsync=False)
         except OSError:
             logger.warning("Could not persist log reader cursors")
 
@@ -251,13 +252,34 @@ class MeteredLogReader:
             conv_id = path.parent.parent.parent.name
             if orca_index.lookup_by_native_id("antigravity", conv_id) is not None:
                 return "orca"
+        elif kind == "openclaw":
+            if orca_index.lookup_by_native_id("openclaw", path.stem) is not None:
+                return "orca"
         return None
+
+    def _collect_db_paths(
+        self,
+        explicit: tuple[Path, ...] | None,
+        defaults: tuple[Path, ...],
+        orca_paths: tuple[Path, ...],
+    ) -> tuple[list[Path], set[str]]:
+        if explicit is not None:
+            return self._dedup_roots(list(explicit)), set()
+        dbs: list[Path] = []
+        default_keys: set[str] = set()
+        if self._use_default_sqlite:
+            for p in defaults:
+                dbs.append(p)
+                default_keys.add(str(p).replace("\\", "/").lower())
+        dbs.extend(orca_paths)
+        return self._dedup_roots(dbs), default_keys
 
     def poll(
         self,
         config: MeteredLogReaderConfig,
         *,
         commit: bool = True,
+        proxy_ports: Collection[int] | None = None,
     ) -> list[MeteredLedgerEvent]:
         if not config.enabled:
             return []
@@ -270,73 +292,61 @@ class MeteredLogReader:
         events: list[MeteredLedgerEvent] = []
         dirty = False
         if config.claude_enabled:
-            c_roots = [self.claude_root]
-            if orca_roots is not None:
-                c_roots.extend(orca_roots.claude_project_roots)
+            c_roots = [self.claude_root, *(orca_roots.claude_project_roots if orca_roots else ())]
             for idx, r in enumerate(self._dedup_roots(c_roots)):
-                evs, d1 = self._scan_root(
-                    r, kind="claude", overrides=overrides, orca_index=orca_index, root_is_orca=(idx > 0),
-                )
+                evs, d1 = self._scan_root(r, kind="claude", overrides=overrides, orca_index=orca_index, root_is_orca=(idx > 0))
                 events.extend(evs)
                 dirty = dirty or d1
         if config.codex_enabled:
-            x_roots = [self.codex_root]
-            if orca_roots is not None:
-                x_roots.extend(orca_roots.codex_session_roots)
+            x_roots = [self.codex_root, *(orca_roots.codex_session_roots if orca_roots else ())]
             for idx, r in enumerate(self._dedup_roots(x_roots)):
-                evs, d2 = self._scan_root(
-                    r, kind="codex", overrides=overrides, orca_index=orca_index, root_is_orca=(idx > 0),
-                )
+                evs, d2 = self._scan_root(r, kind="codex", overrides=overrides, orca_index=orca_index, root_is_orca=(idx > 0))
                 events.extend(evs)
                 dirty = dirty or d2
         if config.antigravity_enabled:
-            a_roots = [self.antigravity_root]
-            if orca_roots is not None:
-                a_roots.extend(orca_roots.antigravity_brain_roots)
+            a_roots = [self.antigravity_root, *(orca_roots.antigravity_brain_roots if orca_roots else ())]
             for idx, r in enumerate(self._dedup_roots(a_roots)):
-                evs, d3 = self._scan_antigravity_root(
-                    r, overrides=overrides, orca_index=orca_index, root_is_orca=(idx > 0),
-                )
+                evs, d3 = self._scan_antigravity_root(r, overrides=overrides, orca_index=orca_index, root_is_orca=(idx > 0))
                 events.extend(evs)
                 dirty = dirty or d3
+        if config.openclaw_enabled:
+            base_oc = list(self._explicit_openclaw_roots) if self._explicit_openclaw_roots is not None else (
+                list(default_openclaw_roots()) if self._use_default_sqlite else []
+            )
+            oc_base_keys = {str(p).replace("\\", "/").lower() for p in base_oc}
+            oc_roots = [*base_oc, *(orca_roots.openclaw_roots if (orca_roots and self._explicit_openclaw_roots is None) else ())]
+            for r in self._dedup_roots(oc_roots):
+                is_orca_oc = self._explicit_openclaw_roots is None and str(r).replace("\\", "/").lower() not in oc_base_keys
+                evs, d4 = self._scan_root(r, kind="openclaw", overrides=overrides, orca_index=orca_index, root_is_orca=is_orca_oc)
+                events.extend(evs)
+                dirty = dirty or d4
 
-        if config.mimocode_enabled:
-            m_dbs: list[Path] = list(self._explicit_mimocode_dbs or ())
-            default_m_keys: set[str] = set()
-            if self._explicit_mimocode_dbs is None:
-                if self._use_default_sqlite:
-                    def_m = default_sqlite_agent_db_paths()[0]
-                    m_dbs.append(def_m)
-                    default_m_keys.add(str(def_m).replace("\\", "/").lower())
-                if orca_roots is not None:
-                    m_dbs.extend(orca_roots.mimocode_db_paths)
-            for db_p in self._dedup_roots(m_dbs):
-                db_key = str(db_p).replace("\\", "/").lower()
-                is_orca_db = self._explicit_mimocode_dbs is None and bool(default_m_keys) and db_key not in default_m_keys
-                evs, dm = self._sqlite_reader.poll_db(
-                    db_p, kind="mimo_code", overrides=overrides, orca_index=orca_index, root_is_orca=is_orca_db,
+        def_m, def_o = default_sqlite_agent_db_paths()
+        for enabled, explicit, defaults, orca_dbs, kind in (
+            (config.mimocode_enabled, self._explicit_mimocode_dbs, (def_m,), orca_roots.mimocode_db_paths if orca_roots else (), "mimo_code"),
+            (config.opencode_enabled, self._explicit_opencode_dbs, (def_o,), orca_roots.opencode_db_paths if orca_roots else (), "opencode"),
+        ):
+            if not enabled:
+                continue
+            dbs, def_keys = self._collect_db_paths(explicit, defaults, orca_dbs)
+            for db_p in dbs:
+                is_orca_db = explicit is None and bool(def_keys) and str(db_p).replace("\\", "/").lower() not in def_keys
+                evs, ds = self._sqlite_reader.poll_db(db_p, kind=kind, overrides=overrides, orca_index=orca_index, root_is_orca=is_orca_db)
+                events.extend(evs)
+                dirty = dirty or ds
+
+        if config.hermes_enabled:
+            h_dbs, h_def_keys = self._collect_db_paths(
+                self._explicit_hermes_dbs, default_hermes_db_paths(), orca_roots.hermes_db_paths if orca_roots else (),
+            )
+            ports = proxy_ports if proxy_ports is not None else self._local_proxy_ports()
+            for db_p in h_dbs:
+                is_orca_db = self._explicit_hermes_dbs is None and bool(h_def_keys) and str(db_p).replace("\\", "/").lower() not in h_def_keys
+                evs, dh = self._hermes_reader.poll_db(
+                    db_p, overrides=overrides, orca_index=orca_index, root_is_orca=is_orca_db, local_proxy_ports=ports,
                 )
                 events.extend(evs)
-                dirty = dirty or dm
-
-        if config.opencode_enabled:
-            o_dbs: list[Path] = list(self._explicit_opencode_dbs or ())
-            default_o_keys: set[str] = set()
-            if self._explicit_opencode_dbs is None:
-                if self._use_default_sqlite:
-                    def_o = default_sqlite_agent_db_paths()[1]
-                    o_dbs.append(def_o)
-                    default_o_keys.add(str(def_o).replace("\\", "/").lower())
-                if orca_roots is not None:
-                    o_dbs.extend(orca_roots.opencode_db_paths)
-            for db_p in self._dedup_roots(o_dbs):
-                db_key = str(db_p).replace("\\", "/").lower()
-                is_orca_db = self._explicit_opencode_dbs is None and bool(default_o_keys) and db_key not in default_o_keys
-                evs, do = self._sqlite_reader.poll_db(
-                    db_p, kind="opencode", overrides=overrides, orca_index=orca_index, root_is_orca=is_orca_db,
-                )
-                events.extend(evs)
-                dirty = dirty or do
+                dirty = dirty or dh
 
         if dirty:
             self._cursors_dirty = True
@@ -359,13 +369,23 @@ class MeteredLogReader:
         """Flush any dirty cursors synchronously on monitor shutdown."""
         self.commit_cursors(force=True)
 
-    def snapshot_cursors(self) -> tuple[OrderedDict[Path, _FileCursor], dict[Path, SqliteDbCursor]]:
+    def snapshot_cursors(
+        self,
+    ) -> tuple[OrderedDict[Path, _FileCursor], dict[Path, SqliteDbCursor], dict[Path, HermesDbCursor]]:
         """Return a shallow copy of in-memory cursors for rollback on persist failure."""
-        return self._cursors.snapshot(), self._sqlite_reader.snapshot_cursors()
+        return (
+            self._cursors.snapshot(),
+            self._sqlite_reader.snapshot_cursors(),
+            self._hermes_reader.snapshot_cursors(),
+        )
 
     def restore_cursors(self, snapshot: Any) -> None:
         """Restore in-memory cursors after a failed downstream event persist."""
-        if isinstance(snapshot, tuple) and len(snapshot) == 2:
+        if isinstance(snapshot, tuple) and len(snapshot) == 3:
+            self._cursors.restore(snapshot[0])
+            self._sqlite_reader.restore_cursors(snapshot[1])
+            self._hermes_reader.restore_cursors(snapshot[2])
+        elif isinstance(snapshot, tuple) and len(snapshot) == 2:
             self._cursors.restore(snapshot[0])
             self._sqlite_reader.restore_cursors(snapshot[1])
         else:
@@ -495,6 +515,12 @@ class MeteredLogReader:
                     self._last_codex_full_scan[root] = now_mono
                     self._codex_root_mtime_ns[root] = root_st.st_mtime_ns
             stat_pairs = self._mtime_dir_cache.walk_jsonl(root, allowed_date_prefixes=prefixes)
+            if kind == "openclaw":
+                stat_pairs = [
+                    (p, s)
+                    for p, s in stat_pairs
+                    if p.parent.name == "sessions" and not p.name.endswith(".trajectory.jsonl")
+                ]
             stat_pairs.sort(key=lambda pair: pair[1].st_mtime_ns, reverse=True)
             candidates = stat_pairs[:MAX_FILES_PER_ROOT]
         except OSError:
@@ -606,48 +632,19 @@ class MeteredLogReader:
                 raw_line = raw_bytes.decode("utf-8", errors="replace").rstrip("\r")
                 if raw_line.strip():
                     if kind == "claude":
-                        ev = _parse_claude_line(
-                            raw_line,
-                            path=path,
-                            offset_hint=line_offset,
-                            overrides=overrides,
-                            fallback_ts=fallback_ts,
-                            host=file_host,
-                        )
+                        ev = _parse_claude_line(raw_line, path=path, offset_hint=line_offset, overrides=overrides, fallback_ts=fallback_ts, host=file_host)
                     elif kind == "antigravity":
-                        conv_id = path.parent.parent.parent.name
-                        ev = _parse_antigravity_line(
-                            raw_line,
-                            path=path,
-                            conv_id=conv_id,
-                            offset_hint=line_offset,
-                            overrides=overrides,
-                            fallback_ts=fallback_ts,
-                            host=file_host,
-                        )
+                        ev = _parse_antigravity_line(raw_line, path=path, conv_id=path.parent.parent.parent.name, offset_hint=line_offset, overrides=overrides, fallback_ts=fallback_ts, host=file_host)
+                    elif kind == "openclaw":
+                        ev = _parse_openclaw_line(raw_line, path=path, offset_hint=line_offset, overrides=overrides, fallback_ts=fallback_ts, host=file_host)
                     else:
                         ev, last_model, last_total = _parse_codex_line_with_state(
-                            raw_line,
-                            path=path,
-                            offset_hint=line_offset,
-                            overrides=overrides,
-                            fallback_model=last_model,
-                            last_total_tokens=last_total,
-                            fallback_ts=fallback_ts,
-                            host=file_host,
+                            raw_line, path=path, offset_hint=line_offset, overrides=overrides,
+                            fallback_model=last_model, last_total_tokens=last_total, fallback_ts=fallback_ts, host=file_host,
                         )
                     if ev is not None:
                         events.append(ev)
                 line_offset += line_len
-            self._set_cursor(
-                path,
-                _FileCursor(
-                    mtime_ns=st.st_mtime_ns,
-                    offset=min(consumed_offset, new_offset),
-                    last_model=last_model,
-                    last_total_tokens=last_total,
-                    inode=file_ino,
-                ),
-            )
+            self._set_cursor(path, _FileCursor(st.st_mtime_ns, min(consumed_offset, new_offset), last_model, last_total, file_ino))
             dirty = True
         return events, dirty

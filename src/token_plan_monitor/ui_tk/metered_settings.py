@@ -519,6 +519,8 @@ class MeteredSettingsPanel:
                 log_antigravity=bool(self.log_antigravity_var.get()),
                 log_mimocode=bool(self.log_mimocode_var.get()),
                 log_opencode=bool(self.log_opencode_var.get()),
+                log_hermes=bool(self.log_hermes_var.get()),
+                log_openclaw=bool(self.log_openclaw_var.get()),
                 log_orca=bool(self.log_orca_var.get()),
                 fx_enabled=bool(self.fx_enabled_var.get()),
                 fx_usd=self.entries["m_fx_usd"].get(),

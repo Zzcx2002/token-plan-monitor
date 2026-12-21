@@ -26,6 +26,7 @@ from ..agent.hook_install import (
     remove_antigravity_hook_install,
     remove_claude_hook_install,
 )
+from ..core.agent_discovery_probe import AgentProbeStatus, probe_local_agents
 from ..core.brand_icons import agent_brand_icon
 from ..core.models import QueryError
 from . import theme as T
@@ -112,10 +113,28 @@ class AgentSettingsController(UiController):
         y = group_title(body, "监控的 Agent", y, field_width)
         start = y
         y += T.CARD_PAD
+        settings_path, _ = self._ui.claude_ctrl.resolve_claude_paths()
+        installed = inspect_claude_hooks(settings_path)
+        agy_path = antigravity_hooks_path()
+        agy_installed = inspect_antigravity_hooks(agy_path)
+        snap = getattr(self._ui, "agent_snapshot", None)
+        active_ids = {
+            s.agent_id
+            for s in getattr(snap, "sessions", ())
+            if getattr(s, "phase", "") in ("running", "waiting_approval")
+        }
+        extra_detected: set[str] = set()
+        if installed:
+            extra_detected.add("claude_code")
+        if agy_installed:
+            extra_detected.add("antigravity")
+        probe_map = probe_local_agents(active_ids, extra_detected_ids=extra_detected)
+        self._ui._agent_probe_cache = probe_map
+
         self._ui.agent_catalog_buttons = {}
         order = []
-        col_gap = 20
-        col_w = max(120, (field_width - col_gap) // 2)
+        col_gap = 16
+        col_w = max(216, (field_width - col_gap) // 2)
         for row_start in range(0, len(AGENT_CATALOG), 2):
             row_y = y
             row_bottom = row_y
@@ -124,16 +143,31 @@ class AgentSettingsController(UiController):
                 if item_idx >= len(AGENT_CATALOG):
                     break
                 entry = AGENT_CATALOG[item_idx]
+                status = probe_map.get(entry.agent_id, AgentProbeStatus(False, "进程", "未发现"))
                 col_x = T.PAGE_INSET + col_idx * (col_w + col_gap)
-                b_icon = add_brand_icon(body, agent_brand_icon(entry.agent_id), col_x, row_y + 2, 16)
+                T.surface(
+                    body, col_x, row_y + 7, 6, 6,
+                    fill="ok-dot" if status.detected else "muted-dot",
+                    corner="pill", behind=False,
+                )
+                b_icon = add_brand_icon(body, agent_brand_icon(entry.agent_id), col_x + 10, row_y + 2, 16)
                 if b_icon is not None and hasattr(b_icon, "setAutoresizingMask_"):
                     b_icon.setAutoresizingMask_(A.NSViewMaxXMargin)
-                cb_x = col_x + 22 if b_icon is not None else col_x
-                cb_w = col_w - 22 if b_icon is not None else col_w
                 btn, next_y = checkbox(
-                    body, entry.label, entry.agent_id in prefs.enabled_agents, row_y, cb_w,
-                    x=cb_x, stretch=False,
+                    body, entry.label, entry.agent_id in prefs.enabled_agents, row_y, 126,
+                    x=col_x + 30, stretch=False,
                 )
+                pill = T.surface(
+                    body, col_x + 160, row_y + 2, 54, 16,
+                    fill="well-inset", corner="pill", behind=False,
+                    border="hairline", border_width=0.5,
+                )
+                badge_lbl = text_label(
+                    pill, status.badge, 0, 1.5, 54, 9.5,
+                    color=T.tone("ok") if status.detected else SECONDARY,
+                )
+                if hasattr(badge_lbl, "setAlignment_"):
+                    badge_lbl.setAlignment_(A.NSTextAlignmentCenter)
                 self._ui.agent_catalog_buttons[entry.agent_id] = btn
                 order.append(btn)
                 row_bottom = max(row_bottom, next_y)
@@ -155,8 +189,6 @@ class AgentSettingsController(UiController):
         y = group_title(body, "Hook 精确状态接入（可选）", y, field_width)
         start = y
         y += T.CARD_PAD
-        settings_path, _ = self._ui.claude_ctrl.resolve_claude_paths()
-        installed = inspect_claude_hooks(settings_path)
         has_sub = claude_hooks_support_subagents(settings_path) if installed else False
         outdated = installed and not has_sub
         if installed and has_sub:
@@ -212,8 +244,6 @@ class AgentSettingsController(UiController):
             y, field_width, role="caption", color=SECONDARY,
         )
         y += T.ROW_GAP
-        agy_path = antigravity_hooks_path()
-        agy_installed = inspect_antigravity_hooks(agy_path)
         a_icon = add_brand_icon(body, agent_brand_icon("antigravity"), T.PAGE_INSET, y + 1, 16)
         a_x = T.PAGE_INSET + 22 if a_icon is not None else T.PAGE_INSET
         a_w = field_width - 22 if a_icon is not None else field_width
@@ -234,6 +264,11 @@ class AgentSettingsController(UiController):
         )
         self._ui.agy_remove_hook_btn.setEnabled_(agy_installed)
         y += T.BUTTON_HEIGHT + T.ROW_GAP
+        y += stretch_label(
+            body,
+            "注：Codex、MiMo Code、OpenCode、Hermes、Trae、Qoder、OpenClaw 等通过本地日志或数据库免 Hook 自动识别，无需额外配置。",
+            y, field_width, role="caption", color=SECONDARY,
+        )
         y = end_group(body, start, y + T.ROW_GAP, width)
 
         body.setFrameSize_(F.NSMakeSize(width, y))

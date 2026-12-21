@@ -1,10 +1,11 @@
 """Canonical official brand icon resolution and Pillow/PNG asset loading."""
 from __future__ import annotations
 
+import io
 from functools import lru_cache
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from .paths import resource_path
 from .provider_constants import (
@@ -50,6 +51,9 @@ ADAPTIVE_BRAND_ICONS: frozenset[str] = frozenset(
     {"xiaomi_mimo", "cursor", "opencode", "openai", "kimi", "orca", "hermes", "windsurf"}
 )
 
+# Color icons that receive a lightweight translucent dark-mode micro-backing in Pillow.
+DARK_BACKED_BRAND_ICONS: frozenset[str] = frozenset({"openclaw"})
+
 _PROVIDER_BRAND_MAP: dict[str, str] = {
     PROVIDER_VOLCENGINE: "volcengine",
     "volcengine_metered": "volcengine",
@@ -85,6 +89,8 @@ _LOCAL_LOG_ACCOUNT_BRAND_MAP: dict[str, str] = {
     "local_antigravity_log": "antigravity",
     "local_mimocode_log": "xiaomi_mimo",
     "local_opencode_log": "opencode",
+    "local_hermes_log": "hermes",
+    "local_openclaw_log": "openclaw",
 }
 
 _BOUNDARY_CHARS = frozenset({"-", ".", "_", "/", ":"})
@@ -219,12 +225,49 @@ def brand_icon_path(icon_id: str | None, *, dark: bool = False) -> Path | None:
     return None
 
 
+def _composite_dark_micro_backing(src: Image.Image, size: int) -> Image.Image:
+    """Composite a subtle rounded micro-backing (rgba(255,255,255,0.14) + 1px 0.18 rim) for dark surfaces."""
+    s = max(8, int(size))
+    scale = 4
+    hi = s * scale
+    plate = Image.new("RGBA", (hi, hi), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(plate)
+    pad = scale // 2
+    radius = int(round(hi * 0.28))
+    draw.rounded_rectangle(
+        (pad, pad, hi - pad - 1, hi - pad - 1),
+        radius=radius,
+        fill=(255, 255, 255, 36),
+        outline=(255, 255, 255, 46),
+        width=scale,
+    )
+    backed = plate.resize((s, s), Image.Resampling.LANCZOS)
+    inner = max(8, int(round(s * 0.80)))
+    resampling = (
+        Image.Resampling.BOX if inner <= 16
+        else (Image.Resampling.HAMMING if inner < 32 else Image.Resampling.LANCZOS)
+    )
+    icon_scaled = src.resize((inner, inner), resampling)
+    offset = (s - inner) // 2
+    backed.alpha_composite(icon_scaled, (offset, offset))
+    return backed
+
+
 @lru_cache(maxsize=64)
 def load_brand_icon_png_bytes(icon_id: str, *, dark: bool = False) -> bytes | None:
-    """Read and cache raw PNG bytes for ``icon_id``."""
+    """Read and cache raw PNG bytes for ``icon_id`` (with dark-mode micro-backing when applicable)."""
     path = brand_icon_path(icon_id, dark=dark)
     if path is None:
         return None
+    if dark and icon_id in DARK_BACKED_BRAND_ICONS:
+        try:
+            with Image.open(path) as opened:
+                backed = _composite_dark_micro_backing(opened.convert("RGBA"), 64)
+            buf = io.BytesIO()
+            backed.save(buf, format="PNG")
+            return buf.getvalue()
+        except OSError:
+            return None
     try:
         return path.read_bytes()
     except OSError:
@@ -259,7 +302,9 @@ def _load_brand_icon_image_cached(
             img = opened.convert("RGBA")
     except OSError:
         return None
-    if img.size != (s, s):
+    if dark and icon_id in DARK_BACKED_BRAND_ICONS:
+        img = _composite_dark_micro_backing(img, s)
+    elif img.size != (s, s):
         if s <= 16:
             resampling = Image.Resampling.BOX
         elif s < 32:

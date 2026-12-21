@@ -63,6 +63,8 @@ class MeteredSettingsFormInput:
     proxy_respect_env_proxy: bool | None = None
     log_mimocode: bool = True
     log_opencode: bool = True
+    log_hermes: bool = True
+    log_openclaw: bool = True
     log_orca: bool = True
 
 
@@ -231,6 +233,8 @@ def save_metered_settings_form(
         antigravity_enabled=bool(form.log_antigravity),
         mimocode_enabled=bool(form.log_mimocode),
         opencode_enabled=bool(form.log_opencode),
+        hermes_enabled=bool(form.log_hermes),
+        openclaw_enabled=bool(form.log_openclaw),
         orca_enabled=bool(form.log_orca),
     )
     prefs = storage.load_metered_preferences()

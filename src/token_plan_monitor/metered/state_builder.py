@@ -13,14 +13,7 @@ from typing import Any
 from ..core.models import PROVIDER_BAILIAN, PROVIDER_VOLCENGINE, Credentials, QueryError
 from ..core.plan_profiles import split_target_id
 from .alerts import MeteredAlertEvent, evaluate_metered_alerts
-from .log_reader import (
-    ANTIGRAVITY_LOG_ACCOUNT_ID,
-    CLAUDE_LOG_ACCOUNT_ID,
-    CODEX_LOG_ACCOUNT_ID,
-    LOCAL_LOG_ACCOUNT_IDS,
-    MIMOCODE_LOG_ACCOUNT_ID,
-    OPENCODE_LOG_ACCOUNT_ID,
-)
+from .log_sources import LOCAL_LOG_ACCOUNT_IDS, LOG_SOURCES
 from .models import (
     METERED_PROVIDER_OPENAI_COMPAT,
     METERED_PROVIDER_VOLCENGINE,
@@ -442,13 +435,8 @@ def compute_rebuilt_state(
         )
 
     if prefs.log_reader.enabled:
-        for log_id, label in (
-            (CLAUDE_LOG_ACCOUNT_ID, "Claude Code 本地日志"),
-            (CODEX_LOG_ACCOUNT_ID, "Codex 本地日志"),
-            (ANTIGRAVITY_LOG_ACCOUNT_ID, "Antigravity 本地日志"),
-            (MIMOCODE_LOG_ACCOUNT_ID, "MiMo Code 本地日志"),
-            (OPENCODE_LOG_ACCOUNT_ID, "OpenCode 本地日志"),
-        ):
+        for spec in LOG_SOURCES:
+            log_id = spec.account_id
             if log_id in configured_ids:
                 continue
             acct_events = by_account.get(log_id, ())
@@ -456,7 +444,7 @@ def compute_rebuilt_state(
                 synth_cfg = MeteredAccountConfig(
                     account_id=log_id,
                     provider=METERED_PROVIDER_OPENAI_COMPAT,
-                    label=label,
+                    label=spec.synthetic_account_label,
                     currency="USD",
                 )
                 account_states.append(

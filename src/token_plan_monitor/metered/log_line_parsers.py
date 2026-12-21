@@ -9,25 +9,36 @@ from typing import Any
 
 from ..core.models import datetime_from_iso
 from .log_scan_state import content_fingerprint
+from .log_sources import (
+    ANTIGRAVITY_LOG_ACCOUNT_ID as ANTIGRAVITY_LOG_ACCOUNT_ID,
+)
+from .log_sources import (
+    CLAUDE_LOG_ACCOUNT_ID as CLAUDE_LOG_ACCOUNT_ID,
+)
+from .log_sources import (
+    CODEX_LOG_ACCOUNT_ID as CODEX_LOG_ACCOUNT_ID,
+)
+from .log_sources import (
+    HERMES_LOG_ACCOUNT_ID as HERMES_LOG_ACCOUNT_ID,
+)
+from .log_sources import (
+    LOCAL_LOG_ACCOUNT_IDS as LOCAL_LOG_ACCOUNT_IDS,
+)
+from .log_sources import (
+    MIMOCODE_LOG_ACCOUNT_ID as MIMOCODE_LOG_ACCOUNT_ID,
+)
+from .log_sources import (
+    OPENCLAW_LOG_ACCOUNT_ID as OPENCLAW_LOG_ACCOUNT_ID,
+)
+from .log_sources import (
+    OPENCODE_LOG_ACCOUNT_ID as OPENCODE_LOG_ACCOUNT_ID,
+)
 from .models import (
     METERED_PROVIDER_OPENAI_COMPAT,
     MeteredLedgerEvent,
     TokenUsageBreakdown,
 )
 from .pricing import ModelPriceRule, estimate_cost
-
-CLAUDE_LOG_ACCOUNT_ID = "local_claude_log"
-CODEX_LOG_ACCOUNT_ID = "local_codex_log"
-ANTIGRAVITY_LOG_ACCOUNT_ID = "local_antigravity_log"
-MIMOCODE_LOG_ACCOUNT_ID = "local_mimocode_log"
-OPENCODE_LOG_ACCOUNT_ID = "local_opencode_log"
-LOCAL_LOG_ACCOUNT_IDS = frozenset((
-    CLAUDE_LOG_ACCOUNT_ID,
-    CODEX_LOG_ACCOUNT_ID,
-    ANTIGRAVITY_LOG_ACCOUNT_ID,
-    MIMOCODE_LOG_ACCOUNT_ID,
-    OPENCODE_LOG_ACCOUNT_ID,
-))
 
 
 def parse_claude_line(
@@ -328,6 +339,85 @@ def parse_antigravity_line(
         status_code=200,
         latency_ms=0,
         source="local_log",
+        host=host,
+    )
+
+
+def parse_openclaw_line(
+    line: str,
+    *,
+    path: Path,
+    offset_hint: int,
+    overrides: tuple[ModelPriceRule, ...],
+    fallback_ts: datetime | None = None,
+    host: str | None = None,
+) -> MeteredLedgerEvent | None:
+    """Parse one OpenClaw session JSONL line (never ``*.trajectory.jsonl``)."""
+    if path.name.endswith(".trajectory.jsonl"):
+        return None
+    try:
+        obj = json.loads(line)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(obj, dict) or obj.get("type") != "message":
+        return None
+    message = obj.get("message")
+    if not isinstance(message, dict) or str(message.get("role") or "").strip().lower() != "assistant":
+        return None
+    usage_obj = message.get("usage")
+    if not isinstance(usage_obj, dict):
+        return None
+
+    in_tok = non_neg(usage_obj.get("input", 0))
+    out_tok = non_neg(usage_obj.get("output", 0))
+    cache_read = non_neg(usage_obj.get("cacheRead", 0))
+    cache_write = non_neg(usage_obj.get("cacheWrite", 0))
+    if in_tok + out_tok + cache_read + cache_write == 0:
+        return None
+
+    raw_model = message.get("model") or obj.get("model")
+    raw_provider = message.get("provider") or obj.get("provider")
+    model = str(raw_model).strip() if isinstance(raw_model, str) and raw_model.strip() else ""
+    if not model and isinstance(raw_provider, str) and raw_provider.strip():
+        model = raw_provider.strip()
+    model = model or "openclaw"
+
+    ts = parse_log_timestamp(obj.get("timestamp") or message.get("timestamp"), fallback_ts=fallback_ts)
+    resp_id = message.get("responseId")
+    clean_resp_id = str(resp_id).strip() if isinstance(resp_id, str) and resp_id.strip() else None
+    raw_id = clean_resp_id or obj.get("id") or f"{path.name}:{content_fingerprint(line)}"
+    event_id = "ocl-" + hashlib.sha256(str(raw_id).encode("utf-8")).hexdigest()[:16]
+    usage = TokenUsageBreakdown(
+        input_tokens=in_tok,
+        output_tokens=out_tok,
+        cache_read_tokens=cache_read,
+        cache_write_tokens=cache_write,
+        requests=1,
+        reasoning_included_in_output=False,
+    )
+    est = estimate_cost(
+        METERED_PROVIDER_OPENAI_COMPAT,
+        model,
+        usage,
+        ts,
+        overrides=overrides,
+        fallback_currency="USD",
+    )
+    return MeteredLedgerEvent(
+        event_id=event_id,
+        timestamp=ts,
+        account_id=OPENCLAW_LOG_ACCOUNT_ID,
+        provider=METERED_PROVIDER_OPENAI_COMPAT,
+        model=model,
+        usage=usage,
+        estimated_cost=est.cost,
+        cache_saved_cost=est.cache_saved,
+        currency=est.currency,
+        pricing_rule_id=est.rule_id,
+        status_code=200,
+        latency_ms=0,
+        source="local_log",
+        request_id=clean_resp_id,
         host=host,
     )
 
