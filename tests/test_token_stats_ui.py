@@ -87,6 +87,7 @@ class _DummyApp:
         self._active_view = "overview"
         self.opened_settings: list[str] = []
         self.shown_views: list[str] = []
+        self.popup_ctrl = SimpleNamespace(_fit_popup=self._fit_popup, _show_main_view=self._show_main_view)
 
     def px(self, value: int) -> int:
         return value

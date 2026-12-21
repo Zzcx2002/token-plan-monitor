@@ -31,12 +31,18 @@ class ClaudeUiController(UiController):
             ctrl = getattr(self._ui, "_claude_controller", None)
             if ctrl is None:
                 ctrl = ClaudeHookupState(self._ui.storage, fetch_model_ids_fn=self._ui._fetch_model_ids)
-                ctrl.drafts = self._ui._claude_drafts
-                ctrl.key_drafts = self._ui._claude_key_drafts
-                ctrl.pending_writes = self._ui._pending_claude_writes
-                ctrl.catalog_events = self._ui._catalog_events
-                ctrl.catalog_inflight = self._ui._catalog_inflight
-                ctrl.catalog_status = self._ui._catalog_status
+                if hasattr(self._ui, "_claude_drafts"):
+                    ctrl.drafts = self._ui._claude_drafts
+                if hasattr(self._ui, "_claude_key_drafts"):
+                    ctrl.key_drafts = self._ui._claude_key_drafts
+                if hasattr(self._ui, "_pending_claude_writes"):
+                    ctrl.pending_writes = self._ui._pending_claude_writes
+                if hasattr(self._ui, "_catalog_events"):
+                    ctrl.catalog_events = self._ui._catalog_events
+                if hasattr(self._ui, "_catalog_inflight"):
+                    ctrl.catalog_inflight = self._ui._catalog_inflight
+                if hasattr(self._ui, "_catalog_status"):
+                    ctrl.catalog_status = self._ui._catalog_status
                 self._ui._claude_controller = ctrl
         ctrl.fetch_model_ids_fn = self._ui._fetch_model_ids
         ctrl.paths_override = self._ui.claude_paths_override
@@ -53,7 +59,7 @@ class ClaudeUiController(UiController):
     def stored_inference_key(self, provider: str) -> str | None:
         """Best-known inference key for the "leave blank to keep" semantics."""
         dialog = self._ui._settings_dialog
-        return self._ui._claude_key_drafts.get(provider) or (
+        return self._claude_ctrl().key_drafts.get(provider) or (
             self._ui.inference_key if dialog is not None and dialog.claude_provider == provider else None
         )
 
@@ -63,9 +69,10 @@ class ClaudeUiController(UiController):
         if dialog is None or dialog.claude_panel is None or dialog.claude_provider != provider:
             return
         _popup, _custom, _base, key_text, prefs = dialog.claude_form_values()
-        self._ui._claude_drafts[provider] = prefs
+        ctrl = self._claude_ctrl()
+        ctrl.drafts[provider] = prefs
         if key_text.strip():
-            self._ui._claude_key_drafts[provider] = key_text.strip()
+            ctrl.key_drafts[provider] = key_text.strip()
         try:
             self._ui.storage.save_claude_prefs(prefs, provider)
         except QueryError:

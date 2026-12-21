@@ -650,6 +650,7 @@ def test_scan_candidates_uses_live_eof_not_stale_stat_size(tmp_path: Path) -> No
 
 def test_antigravity_has_no_global_warnings_lock_and_filters_only_loopback_urllib3() -> None:
     import importlib
+
     from urllib3.exceptions import InsecureRequestWarning
 
     import token_plan_monitor.providers.antigravity as agy
@@ -696,7 +697,7 @@ def test_storage_and_controllers_scope_model_catalog(tmp_path: Path) -> None:
     claude_ctrl = ClaudeHookupState(storage)
     assert any(opt.id == "claude-a" for opt in claude_ctrl.effective_claude_options("bailian"))
 
-    legacy_storage = SimpleNamespace(load_model_catalog=lambda _p: ("legacy-m",))
+    legacy_storage = SimpleNamespace(load_model_catalog=lambda _p, **_kw: ("legacy-m",))
     legacy_codex = CodexHookupState(legacy_storage)
     assert any(opt.id == "legacy-m" for opt in legacy_codex.effective_codex_options("bailian"))
 

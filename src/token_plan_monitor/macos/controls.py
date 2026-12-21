@@ -14,6 +14,35 @@ def _rect(x, y, w, h):
     return F.NSMakeRect(x, y, w, h)
 
 
+def install_tracking_area(
+    view,
+    options=None,
+    *,
+    attr: str = "_tracking_area",
+    enabled: bool = True,
+):
+    """Replace an ``NSTrackingArea`` stored at ``attr`` on ``view``."""
+    old = getattr(view, attr, None)
+    if old is not None:
+        view.removeTrackingArea_(old)
+        setattr(view, attr, None)
+    if not enabled:
+        return None
+    opts = (
+        A.NSTrackingMouseEnteredAndExited
+        | A.NSTrackingActiveAlways
+        | A.NSTrackingInVisibleRect
+        if options is None
+        else options
+    )
+    area = A.NSTrackingArea.alloc().initWithRect_options_owner_userInfo_(
+        view.bounds(), opts, view, None
+    )
+    view.addTrackingArea_(area)
+    setattr(view, attr, area)
+    return area
+
+
 class FlippedView(A.NSView):
     def isFlipped(self):
         return True
@@ -212,15 +241,12 @@ class AccentButton(FocusButton):
         return True
 
     def updateTrackingAreas(self):
-        if getattr(self, "_tracking_area", None) is not None:
-            self.removeTrackingArea_(self._tracking_area)
-        self._tracking_area = A.NSTrackingArea.alloc().initWithRect_options_owner_userInfo_(
-            self.bounds(),
-            A.NSTrackingMouseEnteredAndExited | A.NSTrackingActiveInKeyWindow | A.NSTrackingInVisibleRect,
+        install_tracking_area(
             self,
-            None,
+            A.NSTrackingMouseEnteredAndExited
+            | A.NSTrackingActiveInKeyWindow
+            | A.NSTrackingInVisibleRect,
         )
-        self.addTrackingArea_(self._tracking_area)
         super().updateTrackingAreas()
 
     def mouseEntered_(self, event):
@@ -327,15 +353,7 @@ class CardRefreshButton(FocusButton):
         return True
 
     def updateTrackingAreas(self):
-        if getattr(self, "_tracking_area", None) is not None:
-            self.removeTrackingArea_(self._tracking_area)
-        self._tracking_area = A.NSTrackingArea.alloc().initWithRect_options_owner_userInfo_(
-            self.bounds(),
-            A.NSTrackingMouseEnteredAndExited | A.NSTrackingActiveAlways | A.NSTrackingInVisibleRect,
-            self,
-            None,
-        )
-        self.addTrackingArea_(self._tracking_area)
+        install_tracking_area(self)
         super().updateTrackingAreas()
 
     def mouseEntered_(self, event):
@@ -357,8 +375,8 @@ class CardRefreshButton(FocusButton):
         if accepted:
             parent = self.superview()
             owner = getattr(parent, "owner", None) if parent is not None else None
-            if owner is not None and hasattr(owner, "update_refresh_visibility"):
-                owner.update_refresh_visibility(animate=True)
+            if owner is not None and hasattr(owner, "card_ctrl"):
+                owner.card_ctrl.update_refresh_visibility(animate=True)
         return accepted
 
     def resignFirstResponder(self):
@@ -366,8 +384,8 @@ class CardRefreshButton(FocusButton):
         if resigned:
             parent = self.superview()
             owner = getattr(parent, "owner", None) if parent is not None else None
-            if owner is not None and hasattr(owner, "update_refresh_visibility"):
-                owner.update_refresh_visibility(animate=True)
+            if owner is not None and hasattr(owner, "card_ctrl"):
+                owner.card_ctrl.update_refresh_visibility(animate=True)
         return resigned
 
     def updateLayer(self):

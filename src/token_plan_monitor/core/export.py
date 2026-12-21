@@ -4,6 +4,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import logging
 import platform
 import sys
 from collections.abc import Iterable, Sequence
@@ -18,6 +19,8 @@ from .history_chart import RANGE_DELTAS, RANGE_KEYS
 from .models import datetime_to_iso
 from .paths import data_directory, log_directory
 
+logger = logging.getLogger(__name__)
+
 
 def _safe_load_metered_prefs(storage: Any) -> Any:
     loader = getattr(storage, "load_metered_preferences", None)
@@ -26,6 +29,7 @@ def _safe_load_metered_prefs(storage: Any) -> Any:
     try:
         return loader()
     except Exception:
+        logger.debug("Failed to load metered preferences for diagnostics export", exc_info=True)
         return None
 
 
@@ -36,6 +40,7 @@ def _safe_load_agent_prefs(storage: Any) -> Any:
     try:
         return loader()
     except Exception:
+        logger.debug("Failed to load agent preferences for diagnostics export", exc_info=True)
         return None
 
 

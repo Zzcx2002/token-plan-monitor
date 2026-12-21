@@ -260,8 +260,8 @@ def test_windows_monitor_ui_and_settings_card_metered_mode_persistence(tk_root: 
         font_family="Microsoft YaHei UI",
         desktop_widget=MagicMock(),
         _settings_dialog=None,
-        _update_tray_menu=MagicMock(),
-        _set_quota_style=MagicMock(),
+        tray_ctrl=SimpleNamespace(_update_tray_menu=MagicMock()),
+        theme_ctrl=SimpleNamespace(_set_quota_style=MagicMock()),
     )
     app.set_card_plan_mode = lambda m, persist=True: set_card_plan_mode_action(app, m, persist=persist)
     app.set_card_metered_mode = lambda m, persist=True: set_card_metered_mode_action(app, m, persist=persist)

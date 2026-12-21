@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import logging
 import re
 import time
 import urllib.request
@@ -11,6 +12,8 @@ from typing import Any
 from urllib.parse import quote, urlsplit
 
 from .models import QueryError
+
+logger = logging.getLogger(__name__)
 
 MAX_CATALOG_BYTES = 4 * 1024 * 1024
 _LOOPBACK_HOSTS = frozenset(("localhost", "127.0.0.1", "::1"))
@@ -184,7 +187,8 @@ def _extract_http_error_detail(response: Any) -> str:
             payload = response.json()
         else:
             return ""
-    except Exception:
+    except (ValueError, OSError, TypeError, AttributeError, QueryError):
+        logger.debug("Failed to extract error detail from model catalog HTTP response", exc_info=True)
         return ""
     return _extract_payload_error(payload) if isinstance(payload, Mapping) else ""
 

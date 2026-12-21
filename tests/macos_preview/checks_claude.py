@@ -173,7 +173,7 @@ def check_claude_and_catalog(ui, storage, claude_home, artifacts):
     assert "qwen4-max" not in static_titles
     known_static = [o.id for o in ui._claude_options]
     ui.model_popup.selectItemAtIndex_(known_static.index("qwen3.8-max"))
-    ui._fetch_model_ids = lambda base_url, api_key: (
+    ui._fetch_model_ids = lambda base_url, api_key, **_kw: (
         "auto", "qwen3.8-max", "qwen3.8-flash", "qwen4-max", "qwen4-flash")
     cur_url = str(ui.fields["base_url"].stringValue()) or "https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic"
     ui._claude_ctrl()._fetch_worker(
@@ -191,7 +191,7 @@ def check_claude_and_catalog(ui, storage, claude_home, artifacts):
     ui.settings.displayIfNeeded()
     capture(ui.settings, artifacts / "settings-models-live.png")
     ui.model_popup.selectItemAtIndex_(known_now.index("qwen3.8-flash"))
-    ui._fetch_model_ids = lambda base_url, api_key: ("auto", "qwen3.8-max", "qwen4-max")
+    ui._fetch_model_ids = lambda base_url, api_key, **_kw: ("auto", "qwen3.8-max", "qwen4-max")
     ui._claude_ctrl()._fetch_worker(
         "bailian",
         cur_url,

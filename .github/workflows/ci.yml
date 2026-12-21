@@ -56,9 +56,9 @@ jobs:
       - name: Run Windows GUI smoke checks
         shell: cmd
         env:
-          PYTHONPATH: src;tests
+          PYTHONPATH: src;tests;tests/manual_gui
           CI: "true"
-        run: python tests/gui_chrome_smoke.py && python tests/gui_history_smoke.py && python tests/gui_claude_smoke.py
+        run: python tests/manual_gui/gui_chrome_smoke.py && python tests/manual_gui/gui_history_smoke.py && python tests/manual_gui/gui_claude_smoke.py
 
   test-macos:
     runs-on: macos-14

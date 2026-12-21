@@ -109,6 +109,7 @@ def test_set_theme_passes_multi_state_to_render_state() -> None:
         _agents_render_sig=None,
     )
     ctrl = ThemeController(app)
+    ctrl._configure_style = MagicMock()
     with (
         patch("token_plan_monitor.ui_tk.ui_theme.resolve_theme", return_value=DARK),
         patch("token_plan_monitor.ui_tk.ui_theme.FloatingMenu.close_active"),
@@ -146,13 +147,16 @@ def test_monitor_ui_popup_dirty_defers_hidden_poll_and_flushes_on_show() -> None
     app._metered_state = SimpleNamespace(accounts=())
     app.agent_preferences = SimpleNamespace(enabled=False, show_on_card=False, show_floating_island=False, island_show_idle=False)
     app.root = SimpleNamespace(after=lambda _ms, _fn: "after-ev")
-    app._update_tray_icon = MagicMock()
+    app.tray_ctrl = SimpleNamespace(_update_tray_icon=MagicMock())
     app._maybe_open_first_run_settings = MagicMock()
-    app._drain_model_catalog = MagicMock()
+    app.claude_ctrl = SimpleNamespace(_drain_model_catalog=MagicMock())
+    app.codex_ctrl = SimpleNamespace(_drain_codex_model_catalog=MagicMock())
+    from token_plan_monitor.ui_tk.ui_events import EventsController
+    app.events_ctrl = EventsController(app)
 
     app._events.put(("state", MonitorViewState(provider="volcengine", status="ok")))
     app._events.put(("agent", AgentActivitySnapshot()))
-    app._process_events()
+    app.events_ctrl._process_events()
 
     assert app._popup_dirty is True
     app.popup_ctrl._render_popup.assert_not_called()

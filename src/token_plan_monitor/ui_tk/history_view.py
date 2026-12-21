@@ -160,8 +160,8 @@ class HistoryWindow:
         first_history_layout(self)
 
     def focus(self) -> None:
-        if getattr(self, "_embedded", False) and hasattr(self.app, "_show_main_view"):
-            self.app._show_main_view("history", show_window=True)
+        if getattr(self, "_embedded", False) and hasattr(self.app, "popup_ctrl"):
+            self.app.popup_ctrl._show_main_view("history", show_window=True)
             return
         if self.window is not None and self.window.winfo_exists():
             self.window.deiconify()
@@ -201,7 +201,7 @@ class HistoryWindow:
         self.geometries = {}
         app.history = None
         if embedded and return_to_overview and getattr(app, "_active_view", None) == "history":
-            app._show_main_view("overview")
+            app.popup_ctrl._show_main_view("overview")
 
     # ---------------------------------------------------------------- layout
     def _fit(self) -> None:
@@ -246,7 +246,7 @@ class HistoryWindow:
 
     def _activate_shortcut(self, event) -> None:
         if not isinstance(event.widget, (ttk.Button, ttk.Radiobutton, ttk.Combobox, ttk.Treeview, FluentSelect)):
-            self.app._quota_action()
+            self.app.popup_ctrl._quota_action()
 
     def _select_plan(self, event) -> None:
         self.plan = self.plan_selector.selected_value(self.plan, values=self.plan_choices)

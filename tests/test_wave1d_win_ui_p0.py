@@ -33,8 +33,7 @@ def _make_settings_dialog_stub(*, theme_mode: str = "light") -> tuple[SettingsDi
         _settings_dialog=None,
         storage=MagicMock(),
         monitor=MagicMock(),
-        _set_theme=MagicMock(),
-        _set_quota_style=MagicMock(),
+        theme_ctrl=SimpleNamespace(_set_theme=MagicMock(), _set_quota_style=MagicMock()),
         set_card_plan_mode=MagicMock(),
         px=lambda v: v,
     )
@@ -65,7 +64,7 @@ def test_settings_close_reverts_uncommitted_theme_even_when_commit_true():
 
     dialog.close(commit=True)
 
-    app._set_theme.assert_called_once_with("light")
+    app.theme_ctrl._set_theme.assert_called_once_with("light")
 
 
 def test_settings_save_preferences_commits_appearance_and_delegates_settings_to_monitor():
@@ -97,7 +96,7 @@ def test_settings_save_preferences_commits_appearance_and_delegates_settings_to_
     assert dialog._appearance_committed is True
 
     dialog.close(commit=True)
-    app._set_theme.assert_not_called()
+    app.theme_ctrl._set_theme.assert_not_called()
 
 
 def test_tray_primary_quota_action_metered_modes():

@@ -30,12 +30,12 @@ def flush_settings_rebuild(dialog: Any) -> None:
         provider = dialog._label_to_id.get(dialog.claude_provider_var.get())
         if not provider or provider == dialog.claude_provider:
             return
-        dialog.app.stash_claude_draft(dialog.claude_provider)
+        dialog.app.claude_ctrl.stash_claude_draft(dialog.claude_provider)
         dialog.claude_regions[dialog.claude_provider] = dialog.entries["claude_region"].get()
         dialog.messages.pop(page, None)
         dialog._build_claude(provider)
         if dialog.page == page:
-            dialog.app.maybe_auto_fetch(provider)
+            dialog.app.claude_ctrl.maybe_auto_fetch(provider)
     dialog._render_message()
 
 
@@ -169,10 +169,10 @@ def close_settings_dialog(dialog: Any, *, commit: bool = False, return_to_overvi
     dialog._plan_test_after = None
     dialog._rebuild_pending = None
     if original is not None and app.theme_mode != original and not getattr(app, "_closing", False):
-        app._set_theme(original)
+        app.theme_ctrl._set_theme(original)
     if embedded:
         if return_to_overview and getattr(app, "_active_view", None) == "settings":
-            app._show_main_view("overview")
+            app.popup_ctrl._show_main_view("overview")
         return
     if app.popup is not None and app.popup.winfo_viewable():
         app.popup.focus_set()

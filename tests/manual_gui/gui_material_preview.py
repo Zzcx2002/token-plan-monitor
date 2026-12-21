@@ -4,11 +4,11 @@ import tempfile
 import tkinter as tk
 from pathlib import Path
 
-from PIL import ImageGrab
-
 import gui_smoke
 from gui_preview import ARTIFACTS, EmptyKeyring, FakeMonitor, snapshot
 from gui_theme_preview import assert_layout, pump
+from PIL import ImageGrab
+
 from token_plan_monitor.core.appearance import AppearancePreferences
 from token_plan_monitor.core.models import MonitorViewState
 from token_plan_monitor.core.storage import Storage
@@ -28,9 +28,9 @@ def render(mode):
         canvas.pack(fill="both",expand=True)
         try:
             app.root.tk.call("tk","scaling",96/72)
-            app._configure_style()
+            app.theme_ctrl._configure_style()
             app._create_popup()
-            app._create_desktop_widget()
+            app.lifecycle_ctrl._create_desktop_widget()
             state=MonitorViewState(status="ok",snapshot=snapshot("agent_plan"))
             monitor.state=app._state=state
             app._render_state(state)

@@ -13,8 +13,8 @@ from ..core.settings_rules import SettingsDialogHost
 from ..metered.log_reader import LOCAL_LOG_ACCOUNT_IDS
 from ..providers import get_provider
 from .tk_select import FluentSelect
-from .tk_widgets import HairlineSeam
-from .typography import font_tuple, make_font_bundle, role_font
+from .tk_widgets import FeedbackBanner, HairlineSeam
+from .typography import make_font_bundle, role_font
 from .win32_display import dpi_scale
 
 #: Combobox sentinel rows; the free-form Entry next to each combobox wins when
@@ -60,81 +60,6 @@ class _WarningBannerFrame(tk.Frame):
         self.configure(background=bg, highlightbackground=border, highlightcolor=border)
 
 
-class _FeedbackBanner(tk.Frame):
-    """1px-bordered semantic feedback banner that re-themes cleanly."""
-
-    def __init__(
-        self,
-        master: tk.Misc,
-        colors: Mapping[str, str],
-        font_family: str,
-        wraplength: int,
-        padx: int,
-        pady: int,
-    ) -> None:
-        self._colors = colors
-        self._tone = "neutral"
-        bg, border, fg = self._palette(colors, self._tone)
-        super().__init__(
-            master,
-            background=bg,
-            highlightbackground=border,
-            highlightcolor=border,
-            highlightthickness=1,
-            borderwidth=0,
-        )
-        self.label = tk.Label(
-            self,
-            text="",
-            font=font_tuple(make_font_bundle(font_family, master), "caption", dpi_scale(master)),
-            background=bg,
-            foreground=fg,
-            wraplength=wraplength,
-            justify="left",
-            anchor="w",
-        )
-        self.label.pack(fill="x", padx=padx, pady=pady)
-
-    @staticmethod
-    def _palette(colors: Mapping[str, str], tone: str) -> tuple[str, str, str]:
-        if tone == "ok":
-            return (
-                colors.get("status_ok_tint", colors["card"]),
-                colors.get("status_ok_dot", colors["success"]),
-                colors.get("status_ok_text", colors["success"]),
-            )
-        if tone == "warning":
-            return (
-                colors.get("status_warning_tint", colors["warning_surface"]),
-                colors.get("status_warning_dot", colors["warning"]),
-                colors.get("status_warning_text", colors["warning"]),
-            )
-        if tone == "error":
-            return (
-                colors.get("status_error_tint", colors["warning_surface"]),
-                colors.get("danger_border", colors["error"]),
-                colors.get("status_error_text", colors["error"]),
-            )
-        return (
-            colors.get("status_muted_tint", colors["card"]),
-            colors.get("border_subtle", colors["border"]),
-            colors.get("status_muted_text", colors["muted"]),
-        )
-
-    def set_tone(self, tone: str) -> None:
-        self._tone = tone
-        self._apply()
-
-    def set_theme(self, colors: Mapping[str, str]) -> None:
-        self._colors = colors
-        self._apply()
-
-    def _apply(self) -> None:
-        bg, border, fg = self._palette(self._colors, self._tone)
-        self.configure(background=bg, highlightbackground=border, highlightcolor=border)
-        self.label.configure(background=bg, foreground=fg)
-
-
 class ClaudePanel:
     """The Claude Code hookup card inside the settings dialog.
 
@@ -153,7 +78,7 @@ class ClaudePanel:
         # can focus a Claude entry exactly like a credential entry.
         self.entries: dict[str, ttk.Entry] = {}
         self.ark_plan_combo: FluentSelect | None = None
-        self.options = self.app.effective_claude_options(
+        self.options = self.app.claude_ctrl.effective_claude_options(
             dialog.claude_provider, base_url=seed.get("claude_base_url", "")
         )
         spec = get_provider(dialog.claude_provider)
@@ -176,11 +101,11 @@ class ClaudePanel:
             catalog_row,
             text="刷新模型列表",
             style="CardSecondary.TButton",
-            command=lambda: self.app.refresh_models(self.dialog.claude_provider),
+            command=lambda: self.app.claude_ctrl.refresh_models(self.dialog.claude_provider),
         )
         self.refresh_btn.grid(row=0, column=0, sticky="w")
         self.set_refreshing(self.dialog.claude_provider in getattr(self.app, "_catalog_inflight", ()))
-        status_text, status_tone = self.app.catalog_status_for(
+        status_text, status_tone = self.app.claude_ctrl.catalog_status_for(
             self.dialog.claude_provider, base_url=base_url
         )
         self.status_label = ttk.Label(
@@ -314,12 +239,12 @@ class ClaudePanel:
                 field.delete(0, "end")
                 field.insert(0, new_url)
                 provider = self.dialog.claude_provider
-                options = self.app.effective_claude_options(provider, base_url=new_url)
+                options = self.app.claude_ctrl.effective_claude_options(provider, base_url=new_url)
                 self.apply_catalog_options(options)
-                text, tone = self.app.catalog_status_for(provider, base_url=new_url)
-                self.app.set_catalog_status(provider, text, tone, base_url=new_url)
+                text, tone = self.app.claude_ctrl.catalog_status_for(provider, base_url=new_url)
+                self.app.claude_ctrl.set_catalog_status(provider, text, tone, base_url=new_url)
                 if new_url:
-                    self.app.maybe_auto_fetch(provider)
+                    self.app.claude_ctrl.maybe_auto_fetch(provider)
 
             plan.bind("<<ComboboxSelected>>", select_plan)
             self.ark_plan_combo = plan
@@ -332,7 +257,7 @@ class ClaudePanel:
             seed["claude_base_url"],
             hint="留空使用服务商默认地址",
         )
-        has_key = bool(self.app.stored_inference_key(self.dialog.claude_provider))
+        has_key = bool(self.app.claude_ctrl.stored_inference_key(self.dialog.claude_provider))
         key_hint = "已保存，留空保持不变" if has_key else f"必填{spec.inference_key_hint}"
         self._entry(base_row + 4, "api_key", "推理 API Key", "", secret=True, hint=key_hint)
 
@@ -403,8 +328,8 @@ class ClaudePanel:
             style="CardPrimary.TButton",
             command=self.dialog.apply_claude,
         ).grid(row=apply_row, column=0, columnspan=2, sticky="w")
-        self.feedback_box = _FeedbackBanner(
-            frame, self.app.colors, self.app.font_family, px(420), px(10), px(6),
+        self.feedback_box = FeedbackBanner(
+            frame, self.app.colors, self.app.font_family, px(420), px(10), px(6), tone="neutral",
         )
         self.feedback_box.grid(row=apply_row + 1, column=0, columnspan=2, sticky="ew", pady=(px(8), 0))
         self.feedback_box.grid_remove()
@@ -444,7 +369,7 @@ class ClaudePanel:
         tone = "ok"
         key_entry = self.entries.get("api_key")
         has_entered_key = bool(key_entry is not None and key_entry.get().strip())
-        has_stored_key = bool(self.app.stored_inference_key(self.dialog.claude_provider))
+        has_stored_key = bool(self.app.claude_ctrl.stored_inference_key(self.dialog.claude_provider))
         if acct.config.proxy_inject_key:
             token = getattr(getattr(self.app, "_metered_state", None), "proxy_token", None) or (
                 self.app.metered_monitor.get_proxy_token()

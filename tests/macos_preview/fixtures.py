@@ -26,7 +26,7 @@ class MemoryKeyring:
         self.values.pop((service, username), None)
 
 
-def offline_fetch(base_url, api_key):
+def offline_fetch(base_url, api_key, **_kw):
     raise ModelCatalogError("离线（smoke 桩）")
 
 

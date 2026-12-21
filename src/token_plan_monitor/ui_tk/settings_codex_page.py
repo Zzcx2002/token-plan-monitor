@@ -47,7 +47,7 @@ def build_codex_section(dialog: Any, provider: str) -> None:
         style="Mono.TEntry",
         hint="Region，例如 cn-beijing",
     )
-    seed = app.codex_seed(provider)
+    seed = app.codex_ctrl.codex_seed(provider)
     if provider == "volcengine" and not seed["codex_base_url"]:
         multi = getattr(app, "_multi_state", None)
         candidates = (getattr(app, "_state", None), *(getattr(multi, "items", ()) or ()))
@@ -123,7 +123,7 @@ def apply_codex_config(dialog: Any, app: Any, provider: str) -> None:
         dialog.codex_panel.form_values()
     )
     region_text = dialog.entries["codex_region"].get() if "codex_region" in dialog.entries else ""
-    existing_key = app.stored_codex_inference_key(provider)
+    existing_key = app.codex_ctrl.stored_codex_inference_key(provider)
     try:
         request = validate_codex_configuration(
             provider,
@@ -144,10 +144,12 @@ def apply_codex_config(dialog: Any, app: Any, provider: str) -> None:
         return
 
     config_path = app.codex_ctrl.resolve_codex_path()
+    codex_state = app.runtime.codex_state
+    claude_state = getattr(app.runtime, "claude_state", None)
     app._applying_codex = True
     try:
         doc, _, digest = codex_cli.read_codex_document_version(config_path)
-        pending = app._pending_codex_writes.get(provider)
+        pending = codex_state.pending_writes.get(provider)
         if (
             pending is not None
             and pending[0] == request
@@ -164,7 +166,7 @@ def apply_codex_config(dialog: Any, app: Any, provider: str) -> None:
             if dialog.window is None or not dialog.window.winfo_exists():
                 return
             result = codex_cli.apply_codex_request(config_path, request, expected_version=digest)
-            app._pending_codex_writes[provider] = (request, result)
+            codex_state.pending_writes[provider] = (request, result)
 
         saved_prefs = replace(prefs, base_url=request.base_url)
         proxy_port, running_token = app.codex_ctrl._running_proxy_info()
@@ -179,11 +181,11 @@ def apply_codex_config(dialog: Any, app: Any, provider: str) -> None:
                     app.storage.save_inference_key(request.api_key, provider)
                 set_inference_key_cached(dialog, provider, request.api_key)
                 app.codex_inference_key = request.api_key
-                app._codex_key_drafts.pop(provider, None)
-                if hasattr(app, "_claude_key_drafts"):
-                    app._claude_key_drafts.pop(provider, None)
+                codex_state.key_drafts.pop(provider, None)
+                if claude_state is not None:
+                    claude_state.key_drafts.pop(provider, None)
             elif is_ephemeral_proxy_token:
-                app._codex_key_drafts.pop(provider, None)
+                codex_state.key_drafts.pop(provider, None)
             app.storage.save_codex_prefs(saved_prefs, provider)
         except QueryError as exc:
             backup_note = f"（已备份 {result.backup_path.name}）" if result.backup_path else ""
@@ -194,8 +196,8 @@ def apply_codex_config(dialog: Any, app: Any, provider: str) -> None:
             )
             return
 
-        app._pending_codex_writes.pop(provider, None)
-        app._codex_drafts.pop(provider, None)
+        codex_state.pending_writes.pop(provider, None)
+        codex_state.drafts.pop(provider, None)
         if "codex_api_key" in dialog.entries and dialog.entries["codex_api_key"].winfo_exists():
             dialog.entries["codex_api_key"].delete(0, "end")
         msg = f"已写入 {config_path.name}"

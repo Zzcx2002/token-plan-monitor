@@ -4,6 +4,7 @@ from pathlib import Path
 from tkinter import ttk
 
 from gui_preview import FakeMonitor
+
 from token_plan_monitor.core.models import Credentials, Settings
 from token_plan_monitor.core.storage import Storage
 from token_plan_monitor.providers import get_provider
@@ -59,7 +60,7 @@ def main():
         app = MonitorUI(monitor, storage)
         try:
             app._create_popup()
-            app._create_desktop_widget()
+            app.lifecycle_ctrl._create_desktop_widget()
 
             # The initial form shows the active provider's own vault pair;
             # the secret field is never prefilled.

@@ -201,7 +201,7 @@ class CardLayoutMixin:
             self._ui._card_strip_width_bucket = bucket
             self._ui.card_agent_strip.update(
                 self._ui.agent_snapshot, visible=self._ui.card.isVisible(),
-                include_idle=False, animate=False, on_click=self._ui.show_details,
+                include_idle=False, animate=False, on_click=self._ui.details_ctrl.show_details,
             )
 
     def layout_card(self):
@@ -373,7 +373,7 @@ class CardLayoutMixin:
         prev_extra = getattr(ui, "_card_agent_extra_height", 0)
         new_extra = 26 if getattr(ui, "_card_show_agents", False) else 0
         base_h, stacked, was_stacked = resolve_card_base_height(ui, size.height, prev_extra)
-        min_h = ui.card_min_height + new_extra
+        min_h = self.card_min_height + new_extra
         desired_h = max(min_h, base_h + new_extra)
         width, height = fit_card_size(
             ui.preferences.x, ui.preferences.y, size.width, desired_h, screens,
@@ -416,7 +416,7 @@ class CardLayoutMixin:
         new_height = (
             ui.preferences.height
             if stacked
-            else max(ui.card_min_height, round(frame.size.height) - extra_h)
+            else max(self.card_min_height, round(frame.size.height) - extra_h)
         )
         unexpanded_y = (
             round(frame.origin.y + frame.size.height - new_height)
@@ -431,4 +431,4 @@ class CardLayoutMixin:
             height=new_height,
         )
         self.position_card(animate=True)
-        ui.save_preferences()
+        ui.card_ctrl.save_preferences()

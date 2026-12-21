@@ -119,10 +119,8 @@ class AgentDetailsController(UiController):
             if clip is not None:
                 orig = clip.bounds().origin
                 saved_origin = (float(orig.x), float(orig.y))
-        if hasattr(self._ui, "render_details_document"):
-            self._ui.render_details_document(focus="toggle-agent-groups")
-        elif hasattr(self._ui, "render_details"):
-            self._ui.render_details()
+        if hasattr(self._ui, "details_ctrl"):
+            self._ui.details_ctrl.render_details_document(focus="toggle-agent-groups")
         if saved_origin is not None and scroll is not None and hasattr(scroll, "contentView"):
             clip = scroll.contentView()
             doc = scroll.documentView()

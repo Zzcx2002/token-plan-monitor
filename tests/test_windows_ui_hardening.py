@@ -80,7 +80,22 @@ class _FakeRoot:
 
 
 def _new_ui_stub() -> ui_mod.MonitorUI:
+    from token_plan_monitor.ui_tk.ui_claude import ClaudeUiController
+    from token_plan_monitor.ui_tk.ui_codex import CodexUiController
+    from token_plan_monitor.ui_tk.ui_events import EventsController
+    from token_plan_monitor.ui_tk.ui_lifecycle import LifecycleController
+    from token_plan_monitor.ui_tk.ui_popup import PopupController
+    from token_plan_monitor.ui_tk.ui_theme import ThemeController
+    from token_plan_monitor.ui_tk.ui_tray import TrayController
+
     app = ui_mod.MonitorUI.__new__(ui_mod.MonitorUI)
+    app.theme_ctrl = ThemeController(app)
+    app.popup_ctrl = PopupController(app)
+    app.claude_ctrl = ClaudeUiController(app)
+    app.codex_ctrl = CodexUiController(app)
+    app.tray_ctrl = TrayController(app)
+    app.events_ctrl = EventsController(app)
+    app.lifecycle_ctrl = LifecycleController(app)
     app.root = _FakeRoot()
     app._closing = False
     app._events = queue.Queue()
@@ -98,18 +113,19 @@ def _new_ui_stub() -> ui_mod.MonitorUI:
     app.history = None
     app.icon = None
     app.theme_mode = "system"
-    app._drain_model_catalog = lambda: None
+    app.claude_ctrl._drain_model_catalog = lambda: None
+    app.codex_ctrl._drain_codex_model_catalog = lambda: None
     app._render_popup = lambda: None
-    app._update_tray_menu = lambda: None
+    app.tray_ctrl._update_tray_menu = lambda: None
     return app
 
 
 def test_poll_theme_logs_and_reschedules_on_exception(caplog):
     app = _new_ui_stub()
-    app._set_theme = lambda mode: (_ for _ in ()).throw(RuntimeError("theme boom"))
+    app.theme_ctrl._set_theme = lambda mode: (_ for _ in ()).throw(RuntimeError("theme boom"))
 
     with caplog.at_level(logging.ERROR):
-        app._poll_theme()
+        app.theme_ctrl._poll_theme()
 
     assert "Theme poll failed" in caplog.text
     assert len(app.root.after_calls) == 1
@@ -117,7 +133,7 @@ def test_poll_theme_logs_and_reschedules_on_exception(caplog):
     assert app._theme_poll_after == app.root.after_calls[0][2]
 
     app._closing = True
-    app._poll_theme()
+    app.theme_ctrl._poll_theme()
     assert len(app.root.after_calls) == 1
 
 
@@ -147,7 +163,7 @@ def test_process_events_coalesces_states_keeps_commands_and_recovers(caplog):
     app._events.put(("state", s3))
 
     with caplog.at_level(logging.ERROR):
-        app._process_events()
+        app.events_ctrl._process_events()
 
     assert rendered == [s3]
     assert dialog_updates == [s3]
@@ -170,7 +186,7 @@ def test_process_events_stops_pump_on_exit():
     app._events.put(("state", MonitorViewState(status="ok")))
     app._events.put(("exit", None))
 
-    app._process_events()
+    app.events_ctrl._process_events()
 
     assert closed == [True]
     assert app.root.after_calls == []
@@ -221,10 +237,10 @@ def test_render_state_caches_tray_icon_by_tone(monkeypatch):
 def test_startup_alerts_buffered_deduped_bounded_and_flushed():
     app = _new_ui_stub()
     for index in range(10):
-        app._notify_alert(AlertEvent("low_quota", f"k{index}", "volcengine", float(index), 10))
+        app.tray_ctrl._notify_alert(AlertEvent("low_quota", f"k{index}", "volcengine", float(index), 10))
     # Duplicate key replaces prior entry without growing beyond 8.
     updated = AlertEvent("low_quota", "k9", "volcengine", 1.5, 10)
-    app._notify_alert(updated)
+    app.tray_ctrl._notify_alert(updated)
 
     assert len(app._pending_alerts) == 8
     assert app._pending_alerts[-1] is updated
@@ -232,15 +248,15 @@ def test_startup_alerts_buffered_deduped_bounded_and_flushed():
 
     delivered = []
     app.icon = SimpleNamespace(notify=lambda body, title: delivered.append((title, body)))
-    app._flush_pending_alerts()
+    app.tray_ctrl._flush_pending_alerts()
     assert len(delivered) == 8
     assert "1.5%" in delivered[-1][1]
     assert app._pending_alerts == []
 
     # Even when icon is already present, alerts buffer and deliver on the Tk main thread.
-    app._notify_alert(AlertEvent("reset", "five_hour", "volcengine", 100.0, 10))
+    app.tray_ctrl._notify_alert(AlertEvent("reset", "five_hour", "volcengine", 100.0, 10))
     assert len(delivered) == 8
-    app._process_events()
+    app.events_ctrl._process_events()
     assert len(delivered) == 9
 
 
@@ -515,7 +531,7 @@ def test_process_events_coalesces_display_change_and_reclamps():
     app._events.put(("display_change", None))
     app._events.put(("display_change", None))
 
-    app._process_events()
+    app.events_ctrl._process_events()
 
     assert reclamped == [True]
 
@@ -615,7 +631,7 @@ def test_set_theme_updates_custom_widgets_via_set_theme_without_hex_remap(monkey
     app.settings_window = None
     app.popup = None
     app._tooltips = []
-    app._configure_style = lambda: None
+    app.theme_ctrl._configure_style = lambda: None
     app._render_state = lambda _state: None
 
     class _FakeTypedWidget:
@@ -649,7 +665,7 @@ def test_set_theme_updates_custom_widgets_via_set_theme_without_hex_remap(monkey
     body.set_theme = lambda colors: body._themed.append(colors)
 
     app.root = SimpleNamespace(winfo_children=lambda: [panel, progress, ring, body])
-    app._set_theme("dark")
+    app.theme_ctrl._set_theme("dark")
 
     for widget in (panel, progress, ring, body):
         assert len(widget._themed) == 1
@@ -873,7 +889,7 @@ def test_report_callback_exception_logs_when_stderr_is_none(monkeypatch, caplog)
         raise RuntimeError("boom in callback")
     except RuntimeError as exc:
         with caplog.at_level(logging.ERROR):
-            app._report_callback_exception(RuntimeError, exc, exc.__traceback__)
+            app.lifecycle_ctrl._report_callback_exception(RuntimeError, exc, exc.__traceback__)
     assert "Tkinter callback failed" in caplog.text
     assert "RuntimeError: boom in callback" in caplog.text
 
@@ -924,17 +940,17 @@ def test_single_window_navigation_reuses_popup_and_rolls_back_theme(tmp_path):
         app.open_history()
         app.root.update()
         assert "用量历史" in app.popup.title()
-        app._on_popup_return(SimpleNamespace(widget=app.popup))
+        app.popup_ctrl._on_popup_return(SimpleNamespace(widget=app.popup))
         assert len(refreshes) == 1
 
-        app._set_theme("light", persist=True)
+        app.theme_ctrl._set_theme("light", persist=True)
         app.open_settings("preferences")
         app.root.update()
         assert app.settings_window is app.popup
         assert [w for w in app.root.winfo_children() if isinstance(w, tk.Toplevel)] == [app.popup]
 
         # Unsaved theme preview rolls back when switching back to overview.
-        app._set_theme("dark")
+        app.theme_ctrl._set_theme("dark")
         assert app.theme.name == "dark"
         app.show_popup()
         app.root.update()
@@ -976,14 +992,14 @@ def test_unified_width_in_window_nav_hide_order_and_history_cache(tmp_path, monk
         monkeypatch.setattr(app.popup, "deiconify", lambda: (redundant_calls.append("deiconify"), orig_deiconify()))
         monkeypatch.setattr(app.popup, "focus_force", lambda: (redundant_calls.append("focus_force"), orig_focus_force()))
 
-        app._navigate_main_view("tokens")
+        app.popup_ctrl._navigate_main_view("tokens")
         app.root.update()
         assert app.popup.winfo_width() == initial_w
         assert app.token_stats_view is not None
         assert app._tokens_frame.winfo_ismapped()
         assert app._tokens_frame.winfo_height() > 1
 
-        app._navigate_main_view("history")
+        app.popup_ctrl._navigate_main_view("history")
         app.root.update()
         assert app.popup.winfo_width() == initial_w
         assert app.history is not None
@@ -998,26 +1014,26 @@ def test_unified_width_in_window_nav_hide_order_and_history_cache(tmp_path, monk
 
         monkeypatch.setattr(app.history, "_rebuild_document_inner", counted_inner)
 
-        app._navigate_main_view("settings")
+        app.popup_ctrl._navigate_main_view("settings")
         app.root.update()
         assert app.popup.winfo_width() == initial_w
 
-        app._navigate_main_view("overview")
+        app.popup_ctrl._navigate_main_view("overview")
         app.root.update()
         assert app.popup.winfo_width() == initial_w
 
         # Re-entering history with unchanged state & width skips redundant rebuild.
-        app._navigate_main_view("history")
+        app.popup_ctrl._navigate_main_view("history")
         app.root.update()
         assert rebuild_calls == 0
         assert redundant_calls == []
 
         # Closing while on settings/history withdraws BEFORE resetting view to overview.
-        app._navigate_main_view("settings")
+        app.popup_ctrl._navigate_main_view("settings")
         app.root.update()
         order: list[str] = []
         orig_withdraw = app.popup.withdraw
-        orig_show = app._show_main_view
+        orig_show = app.popup_ctrl._show_main_view
 
         def traced_withdraw():
             order.append("withdraw")
@@ -1028,8 +1044,8 @@ def test_unified_width_in_window_nav_hide_order_and_history_cache(tmp_path, monk
             return orig_show(view, **kwargs)
 
         monkeypatch.setattr(app.popup, "withdraw", traced_withdraw)
-        monkeypatch.setattr(app, "_show_main_view", traced_show)
-        app._hide_main_window()
+        monkeypatch.setattr(app.popup_ctrl, "_show_main_view", traced_show)
+        app.popup_ctrl._hide_main_window()
         assert order[:2] == ["withdraw", "show:overview"]
         assert not app.popup.winfo_viewable()
         assert app._settings_dialog is None
@@ -1085,7 +1101,7 @@ def test_settings_pages_build_lazily_and_history_renders_once(tmp_path, monkeypa
             return orig_inner(self, *args, **kwargs)
 
         monkeypatch.setattr(HistoryWindow, "_rebuild_document_inner", counted_inner)
-        app._navigate_main_view("history")
+        app.popup_ctrl._navigate_main_view("history")
         app.root.update()
         app.root.after(120, app.root.quit)
         app.root.mainloop()
@@ -1240,14 +1256,14 @@ def test_background_notify_alert_defers_to_main_thread_and_clamps_utf16(monkeypa
     monkeypatch.setattr(ui_tray_mod, "alert_notification", lambda event, label: (long_title, long_body))
 
     thread = threading.Thread(
-        target=lambda: app._notify_alert(AlertEvent("low_quota", "five_hour", "volcengine", 5.0, 10)),
+        target=lambda: app.tray_ctrl._notify_alert(AlertEvent("low_quota", "five_hour", "volcengine", 5.0, 10)),
     )
     thread.start()
     thread.join(timeout=2.0)
 
     # Background thread must never invoke icon.notify directly.
     assert delivered == []
-    app._process_events()
+    app.events_ctrl._process_events()
     assert len(delivered) == 1
     title, body = delivered[0]
     assert len(title.encode("utf-16-le")) // 2 <= 63
@@ -1326,11 +1342,11 @@ def test_shutdown_skips_theme_rollback_with_uncommitted_preview(tmp_path, monkey
     )
     app = ui_mod.MonitorUI(fake_monitor, Storage(tmp_path))
     app._create_popup()
-    app._create_desktop_widget()
-    app._set_theme("light", persist=True)
+    app.lifecycle_ctrl._create_desktop_widget()
+    app.theme_ctrl._set_theme("light", persist=True)
     app.open_settings("preferences")
     app.root.update()
-    app._set_theme("dark")
+    app.theme_ctrl._set_theme("dark")
     assert app.theme.name == "dark"
     # Even if desktop_widget is closed first, shutdown() must not raise TclError.
     app.desktop_widget.close()

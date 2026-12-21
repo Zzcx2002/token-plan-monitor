@@ -25,7 +25,7 @@ from ..core.export import build_redacted_diagnostics
 from ..core.models import QuotaWindow
 from ..core.presentation import QuotaReading
 from . import theme as T
-from .controls import FocusButton
+from .controls import FocusButton, install_tracking_area
 from .metered_views import CopyPillButton
 from .quota_bar import QuotaBar
 from .quota_ring import QuotaRing
@@ -58,19 +58,7 @@ class _QuotaStyleCardButton(FocusButton):
 
     def updateTrackingAreas(self):
         super().updateTrackingAreas()
-        old = getattr(self, "_tracking_area", None)
-        if old is not None:
-            self.removeTrackingArea_(old)
-        opts = (
-            A.NSTrackingMouseEnteredAndExited
-            | A.NSTrackingActiveAlways
-            | A.NSTrackingInVisibleRect
-        )
-        area = A.NSTrackingArea.alloc().initWithRect_options_owner_userInfo_(
-            self.bounds(), opts, self, None
-        )
-        self.addTrackingArea_(area)
-        self._tracking_area = area
+        install_tracking_area(self)
 
     def mouseEntered_(self, event):
         card = self.superview()
@@ -103,7 +91,7 @@ def build_alert_group(shell, body, y, field_width, width, enabled, threshold, re
     y += T.ROW_GAP + 2
     shell.alert_reset_button, y = checkbox(body, "窗口重置时提醒", reset, y, field_width)
     y += T.ROW_GAP
-    text, color = shell._alert_status_copy()
+    text, color = shell.settings_ctrl._alert_status_copy()
     shell.alert_status_box = _stretch(T.surface(
         body, T.PAGE_INSET, y, field_width, 28,
         fill="well-inset", corner=6, behind=False))
@@ -118,7 +106,7 @@ def build_alert_group(shell, body, y, field_width, width, enabled, threshold, re
 
 def build_preferences_page(shell, current):
     """Build the appearance, refresh interval, and alert preferences page."""
-    body, width, field_width = shell.settings_document("preferences")
+    body, width, field_width = shell.settings_ctrl.settings_document("preferences")
     y = group_title(body, "外观与图形", T.GUTTER, field_width)
     start = y
     y, shell.quota_style_popup = popup_kv_row(
@@ -314,7 +302,7 @@ def save_preferences_appearance(ui) -> None:
         if theme_mode != ui.theme_mode:
             ui.apply_appearance_theme(theme_mode)
         if quota_style != ui.quota_style:
-            ui._set_quota_style(quota_style)
+            ui.card_ctrl._set_quota_style(quota_style)
         if card_plan_mode != cur_cpm:
             ui.set_card_plan_mode(card_plan_mode, persist=False)
         if card_metered_mode != cur_cmm and hasattr(ui, "set_card_metered_mode"):

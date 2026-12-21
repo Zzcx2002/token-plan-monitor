@@ -1,6 +1,7 @@
 """Shared validation, account merging, pricing-rule, and save orchestration for metered settings."""
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -18,6 +19,8 @@ from .models import (
 )
 from .pricing import ModelPriceRule
 from .providers import get_metered_provider, validate_upstream_url
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -310,12 +313,16 @@ def save_metered_settings_form(
                             try:
                                 del_secrets(pending_acct.account_id)
                             except Exception:
-                                pass
+                                logger.warning(
+                                    "Failed to roll back metered secrets for %s",
+                                    pending_acct.account_id,
+                                    exc_info=True,
+                                )
                     raise
         except Exception:
             try:
                 storage.save_metered_preferences(prefs)
             except Exception:
-                pass
+                logger.warning("Failed to roll back metered preferences after secret save error", exc_info=True)
             raise
     return next_prefs, saved_id

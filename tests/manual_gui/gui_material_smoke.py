@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from gui_preview import FakeMonitor, snapshot
+
 from tk_test_helpers import canvas_text_items
 from token_plan_monitor.core.models import MonitorViewState, WindowTrend
 from token_plan_monitor.core.presentation import WINDOW_LABELS, card_title
@@ -64,7 +65,7 @@ def main():
         app = MonitorUI(monitor, Storage(Path(temporary), MemoryKeyring()))
         try:
             app._create_popup()
-            app._create_desktop_widget()
+            app.lifecycle_ctrl._create_desktop_widget()
             state = MonitorViewState(status='ok', snapshot=snapshot('agent_plan'))
             app._state = monitor.state = state
             app._render_state(state)
@@ -103,7 +104,7 @@ def main():
             initial_position=(card.window.winfo_x(),card.window.winfo_y())
             app._render_state(replace(state,is_refreshing=True))
             app._render_state(state)
-            app._set_theme("dark",persist=True)
+            app.theme_ctrl._set_theme("dark",persist=True)
             app.root.after(80,app.root.quit)
             app.root.mainloop()
             assert app.theme.name=="dark"
@@ -144,14 +145,14 @@ def main():
             cancel.invoke()
             assert app.theme_mode=="dark" and app.theme.name=="dark"
             with patch("token_plan_monitor.core.appearance.system_theme",return_value="light"):
-                app._set_theme("system",persist=True)
+                app.theme_ctrl._set_theme("system",persist=True)
                 assert app.theme.name=="light"
                 with patch("token_plan_monitor.core.appearance.system_theme",return_value="dark"):
                     app.root.after_cancel(app._theme_poll_after)
-                    app._poll_theme()
+                    app.theme_ctrl._poll_theme()
                     assert app.theme.name=="dark" and app.theme_mode=="system"
             assert monitor.refreshes==0 and monitor.configuration_updates==0
-            app._set_theme("light",persist=True)
+            app.theme_ctrl._set_theme("light",persist=True)
             opened = []
             card.on_open = lambda: opened.append(True)
             x, y = card.window.winfo_x(), card.window.winfo_y()
@@ -273,7 +274,7 @@ def main():
             from token_plan_monitor.core.alerts import AlertEvent
             recorded = []
             app.icon = SimpleNamespace(notify=lambda body, title: recorded.append((title, body)))
-            app._notify_alert(AlertEvent("low_quota", "five_hour", "volcengine", 8.0, 10))
+            app.tray_ctrl._notify_alert(AlertEvent("low_quota", "five_hour", "volcengine", 8.0, 10))
             assert recorded and "额度偏低" in recorded[0][0] and "8.0%" in recorded[0][1]
             app.icon = None
             app.open_settings()

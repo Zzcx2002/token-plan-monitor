@@ -121,8 +121,8 @@ class MonitorUI:
         )
 
         self.notifier = MacNotifier(
-            on_click=lambda: None if self.closed else self.show_details(),
-            on_status_change=lambda status: None if self.closed else self.refresh_alert_status(status),
+            on_click=lambda: None if self.closed else self.details_ctrl.show_details(),
+            on_status_change=lambda status: None if self.closed else self.settings_ctrl.refresh_alert_status(status),
         )
         self.runtime = runtime if runtime is not None else AppRuntime(
             storage,
@@ -229,22 +229,13 @@ class MonitorUI:
         self._fetch_model_ids = self.runtime.claude_state.fetch_model_ids_fn
         self._confirm_override = None
         self.claude_paths_override = None
-        self._claude_drafts = self.runtime.claude_state.drafts
-        self._claude_key_drafts = self.runtime.claude_state.key_drafts
         self.codex_path_override = None
         self.codex_inference_key = None
         self._applying_codex = False
         self._codex_options = ()
         self._codex_model_popups = {}
-        codex_state = getattr(self.runtime, "codex_state", None)
-        self._codex_drafts = codex_state.drafts if codex_state is not None else {}
-        self._codex_key_drafts = codex_state.key_drafts if codex_state is not None else {}
-        self._pending_codex_writes = codex_state.pending_writes if codex_state is not None else {}
-        self._codex_catalog_events = codex_state.catalog_events if codex_state is not None else queue.Queue()
-        self._codex_catalog_inflight = codex_state.catalog_inflight if codex_state is not None else None
-        self._codex_catalog_status = codex_state.catalog_status if codex_state is not None else {}
-        self._fetch_codex_model_ids = codex_state.fetch_model_ids_fn if codex_state is not None else None
 
+    # Kept temporarily for skipped macOS-only tests; zero src/macos/ reliance (enforced by test_architecture.py).
     def __getattr__(self, name):
         try:
             controllers = object.__getattribute__(self, "_controllers")
@@ -284,29 +275,32 @@ class MonitorUI:
     def collapsed_agent_groups(self) -> set[str]:
         return self.runtime.collapsed_agent_groups
 
-    def apply_claude_config(self):
-        ctrl = getattr(self, "claude_ctrl", None)
-        if isinstance(ctrl, ClaudeSettingsController):
-            return ctrl.apply_claude_config()
-        return ClaudeSettingsController(self).apply_claude_config()
+    # Read-only compatibility properties for macOS tests referencing legacy draft dicts.
+    @property
+    def _claude_drafts(self):
+        return self.runtime.claude_state.drafts
 
-    def _maybe_auto_fetch(self, provider):
-        ctrl = getattr(self, "claude_ctrl", None)
-        if isinstance(ctrl, ClaudeSettingsController):
-            return ctrl._maybe_auto_fetch(provider)
-        return ClaudeSettingsController(self)._maybe_auto_fetch(provider)
+    @property
+    def _claude_key_drafts(self):
+        return self.runtime.claude_state.key_drafts
 
-    def refresh_models(self):
-        ctrl = getattr(self, "claude_ctrl", None)
-        if isinstance(ctrl, ClaudeSettingsController):
-            return ctrl.refresh_models()
-        return ClaudeSettingsController(self).refresh_models()
+    @property
+    def _codex_drafts(self):
+        return self.runtime.codex_state.drafts
+
+    @property
+    def _codex_key_drafts(self):
+        return self.runtime.codex_state.key_drafts
+
+    @property
+    def _pending_codex_writes(self):
+        return self.runtime.codex_state.pending_writes
 
     def run(self):
         self.setup()
         self._live_ui = True
-        if hasattr(self, "_install_island_mouse_monitors"):
-            self._install_island_mouse_monitors()
+        if hasattr(self, "island_ctrl"):
+            self.island_ctrl._install_island_mouse_monitors()
         try:
             self.app.run()
         finally:
@@ -338,8 +332,8 @@ class MonitorUI:
                 self.actions, "activeSpaceChanged:", A.NSWorkspaceDidActivateApplicationNotification, None)
         if self.theme_mode != "system":
             self.apply_appearance_theme(self.theme_mode)
-        self.create_card()
-        self.create_agent_island()
+        self.card_ctrl.create_card()
+        self.island_ctrl.create_agent_island()
         self.monitor.start()
         self.agent_monitor.start()
         start_fn = self.metered_monitor.start
@@ -421,9 +415,9 @@ class MonitorUI:
         if handle_macos_extra_command(self, command):
             return
         if command == "settings-page":
-            self.show_settings_page(SETTINGS_PAGES[self.settings_tabs.selectedSegment()])
+            self.settings_ctrl.show_settings_page(SETTINGS_PAGES[self.settings_tabs.selectedSegment()])
         elif command == "history-range":
-            self.set_history_range(RANGE_KEYS[self.history_range_control.selectedSegment()])
+            self.history_ctrl.set_history_range(RANGE_KEYS[self.history_range_control.selectedSegment()])
         else:
             dispatch_macos_command(self, command)
 
@@ -436,18 +430,18 @@ class MonitorUI:
         else:
             appearance = None
         self.app.setAppearance_(appearance)
-        self.apply_materials()
-        self.apply_island_materials()
-        if hasattr(self, "_sync_details_theme_button"):
-            self._sync_details_theme_button()
+        self.card_ctrl.apply_materials()
+        self.island_ctrl.apply_island_materials()
+        if hasattr(self, "details_ctrl"):
+            self.details_ctrl._sync_details_theme_button()
 
     def check_credentials(self):
-        self.open_settings("account")
+        self.settings_ctrl.open_settings("account")
         if self._account_query is None:
             if "ak" in self.fields:
-                self.focus_settings_field("ak")
+                self.settings_ctrl.focus_settings_field("ak")
             elif "sk" in self.fields:
-                self.focus_settings_field("sk")
+                self.settings_ctrl.focus_settings_field("sk")
 
     def _wrap_multi_state(self, state_or_multi) -> MultiPlanViewState:
         prev_multi = getattr(self, "multi_state", None)
@@ -460,13 +454,13 @@ class MonitorUI:
         return replace(wrapped, accounts=prev_multi.accounts) if prev_multi is not None else wrapped
 
     def select_plan_target(self, target_id: str, *, switch_overview_to_single: bool = False):
-        return select_plan_target(self, target_id, switch_overview_to_single=switch_overview_to_single)
+        return select_plan_target(self, target_id, switch_overview_to_single=switch_overview_to_single, alert_fn=alert)
 
     def cycle_plan_target(self, delta: int):
         return cycle_plan_target(self, delta)
 
     def set_overview_plan_mode(self, mode: str):
-        return set_overview_plan_mode(self, mode)
+        return set_overview_plan_mode(self, mode, alert_fn=alert)
 
     def set_card_plan_mode(self, mode: str, *, persist: bool = True):
         apply_card_plan_mode(self, mode, persist=persist, alert_fn=alert)
@@ -527,11 +521,11 @@ class MonitorUI:
         if prev == mode:
             return
         if self.card is not None and self.card.isVisible():
-            self.render_card()
+            self.card_ctrl.render_card()
         if self.details is not None and self.details.isVisible():
-            self.render_details()
+            self.details_ctrl.render_details()
         if self.history is not None and self.history.isVisible():
-            self.render_history(animate_chart=animate)
+            self.history_ctrl.render_history(animate_chart=animate)
 
     def open_metered_details(self, account_id: str | None = None):
         if account_id:
@@ -541,9 +535,9 @@ class MonitorUI:
             self._focus_metered_account_id = account_id
         prev_mode = self.view_mode
         self.set_view_mode("metered", animate=False)
-        self.show_details()
+        self.details_ctrl.show_details()
         if account_id and prev_mode == "metered" and self.details is not None and self.details.isVisible():
-            self.render_details_document(animate_rings=False)
+            self.details_ctrl.render_details_document(animate_rings=False)
         self._just_expanded_metered_account = None
         self._focus_metered_account_id = None
 
@@ -552,14 +546,14 @@ class MonitorUI:
         if account_id in self.metered_expanded_accounts:
             self._just_expanded_metered_account = account_id
         if self.details is not None and self.details.isVisible():
-            self.render_details_document(animate_rings=False)
+            self.details_ctrl.render_details_document(animate_rings=False)
         self._just_expanded_metered_account = None
 
     def toggle_agent_group_collapse(self, group_key: str):
         expanded = not self.runtime.toggle_agent_group_collapse(group_key)
         self._just_toggled_agent_group = (group_key, expanded)
         if self.details is not None and self.details.isVisible():
-            self.render_details_document(animate_rings=False)
+            self.details_ctrl.render_details_document(animate_rings=False)
 
     def render_metered(self, state):
         return render_metered(self, state)

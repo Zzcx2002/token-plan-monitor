@@ -115,7 +115,8 @@ def write_catalog_entry(
 
     url_key = catalog_cache_url_key(base_url, scope=scope) if (base_url or "").strip() else ""
     if url_key:
-        by_url = dict(prev.get("by_url")) if isinstance(prev.get("by_url"), Mapping) else {}
+        raw_by_url = prev.get("by_url")
+        by_url = dict(raw_by_url) if isinstance(raw_by_url, Mapping) else {}
         by_url.pop(url_key, None)
         by_url[url_key] = {"ids": clean_ids, "fetched_at": ts}
         while len(by_url) > _MAX_URLS_PER_PROVIDER:
@@ -161,7 +162,8 @@ def delete_catalog_entry(
     else:
         entry = dict(providers[provider]) if isinstance(providers[provider], Mapping) else {}
         changed = False
-        by_url = dict(entry.get("by_url")) if isinstance(entry.get("by_url"), Mapping) else {}
+        raw_by_url = entry.get("by_url")
+        by_url = dict(raw_by_url) if isinstance(raw_by_url, Mapping) else {}
         if url_key in by_url:
             by_url.pop(url_key)
             changed = True

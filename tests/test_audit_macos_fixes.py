@@ -47,17 +47,17 @@ def test_notification_delegate_objc_block_signatures():
 
 
 def test_monitor_ui_claude_controller_fallback_does_not_pass_unbound_self():
-    from token_plan_monitor.macos.ui import MonitorUI
+    from token_plan_monitor.macos.claude_settings import ClaudeSettingsController
 
     stub = SimpleNamespace(
-        claude_ctrl=None,
         _applying_claude=True,
         _catalog_inflight={"bailian"},
         claude_provider="bailian",
     )
-    assert MonitorUI.apply_claude_config(stub) is None
-    assert MonitorUI._maybe_auto_fetch(stub, "bailian") is None
-    assert MonitorUI.refresh_models(stub) is None
+    ctrl = ClaudeSettingsController(stub)
+    assert ctrl.apply_claude_config() is None
+    assert ctrl._maybe_auto_fetch("bailian") is None
+    assert ctrl.refresh_models() is None
 
 
 def test_card_hover_preview_data_placement_and_real_panel(tmp_path):
@@ -633,7 +633,7 @@ def test_anti_jank_guards_and_minor_fixes(monkeypatch):
         codex_provider="volcengine",
         _codex_options=(),
         codex_inference_key=None,
-        _codex_catalog_status={},
+        runtime=SimpleNamespace(codex_state=SimpleNamespace(catalog_status={})),
         codex_regions={},
         codex_model_status_label=None,
         state=MonitorViewState(),
@@ -648,7 +648,7 @@ def test_anti_jank_guards_and_minor_fixes(monkeypatch):
         storage=SimpleNamespace(
             load_inference_key=lambda p: (codex_load_calls.append(p), "k-codex")[1],
             load_codex_prefs=lambda _p: None,
-            load_model_catalog=lambda _p: (),
+            load_model_catalog=lambda _p, **_kw: (),
         ),
     )
     init_settings_cred_cache(codex_ui)

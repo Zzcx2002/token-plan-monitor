@@ -39,6 +39,7 @@ class GenericOpenAIMeteredClient(BaseHttpMeteredClient):
             try:
                 self.session.close()
             except Exception:
+                # Session teardown best-effort before rebuilding pooled session.
                 pass
             self.session = _build_pooled_session()
         self._upstream_url = validate_upstream_url(config.base_url)

@@ -114,7 +114,7 @@ class CodexSettingsController(UiController, CodexCatalogMixin):
         if new_target == getattr(self._ui, "hookup_target", "claude"):
             return
         if getattr(self._ui, "hookup_target", "claude") == "claude" and getattr(self._ui, "claude_provider", ""):
-            self._ui.stash_claude_draft(self._ui.claude_provider)
+            self._ui.claude_ctrl.stash_claude_draft(self._ui.claude_provider)
             if "claude_region" in self._ui.fields:
                 self._ui.claude_regions[self._ui.claude_provider] = str(self._ui.fields["claude_region"].stringValue())
         elif getattr(self._ui, "hookup_target", "claude") == "codex" and getattr(self._ui, "codex_provider", ""):
@@ -127,9 +127,9 @@ class CodexSettingsController(UiController, CodexCatalogMixin):
             if new_target == "codex"
             else getattr(self._ui, "claude_provider", "") or CLAUDE_PROVIDERS[0].id
         )
-        self._ui._build_claude_page(prov, self._ui.storage.load_settings())
+        self._ui.claude_ctrl._build_claude_page(prov, self._ui.storage.load_settings())
         if self._ui.settings_page == "claude":
-            self._ui.show_settings_page("claude")
+            self._ui.settings_ctrl.show_settings_page("claude")
 
     def handle_codex_provider_change(self) -> None:
         popup = getattr(self._ui, "codex_provider_popup", None)
@@ -146,9 +146,9 @@ class CodexSettingsController(UiController, CodexCatalogMixin):
             self._ui.codex_regions[self._ui.codex_provider] = str(self._ui.fields["codex_region"].stringValue())
         self._ui.settings_messages.pop("claude", None)
         self._ui.codex_provider = codex_prov
-        self._ui._build_claude_page(codex_prov, self._ui.storage.load_settings())
+        self._ui.claude_ctrl._build_claude_page(codex_prov, self._ui.storage.load_settings())
         if self._ui.settings_page == "claude":
-            self._ui.show_settings_page("claude")
+            self._ui.settings_ctrl.show_settings_page("claude")
 
     def _build_codex_page(self, provider: str, current, body, width: float, field_width: float, y: float) -> None:
         if not get_provider(provider).supports_codex_hookup:
@@ -186,7 +186,7 @@ class CodexSettingsController(UiController, CodexCatalogMixin):
         card_start = group_title(body, "Codex CLI 接入（不含 Gemini）", y, field_width)
         row_top = card_start + T.CARD_PAD
         region_width = 132
-        y, self._ui.codex_provider_popup = self._ui.settings_provider_popup(
+        y, self._ui.codex_provider_popup = self._ui.settings_ctrl.settings_provider_popup(
             body,
             field_width - region_width - T.GUTTER,
             provider,
@@ -415,7 +415,7 @@ class CodexSettingsController(UiController, CodexCatalogMixin):
         port = getattr(metered_state, "proxy_port", None)
         running = bool(getattr(metered_state, "proxy_running", False))
         if not running or not port:
-            self._ui.show_form_message("本地计量代理未运行，请先在「按量」页签开启", "warning")
+            self._ui.settings_ctrl.show_form_message("本地计量代理未运行，请先在「按量」页签开启", "warning")
             return
         routable = [
             a for a in getattr(metered_state, "accounts", ())
@@ -429,7 +429,7 @@ class CodexSettingsController(UiController, CodexCatalogMixin):
             ),
         )
         if target is None:
-            self._ui.show_form_message("暂无可用的按量账号", "warning")
+            self._ui.settings_ctrl.show_form_message("暂无可用的按量账号", "warning")
             return
         url = codex_cli.metered_proxy_openai_url(port, target.config.account_id)
         if "codex_base_url" in self._ui.fields:
@@ -443,21 +443,21 @@ class CodexSettingsController(UiController, CodexCatalogMixin):
                     seg.setSelectedSegment_(0)
                     self.sync_codex_auth_style()
                 self._ui.fields["codex_api_key"].setStringValue_(tok)
-                self._ui.show_form_message(f"已填入本地代理：{url}", "ok")
+                self._ui.settings_ctrl.show_form_message(f"已填入本地代理：{url}", "ok")
             else:
-                self._ui.show_form_message(
+                self._ui.settings_ctrl.show_form_message(
                     f"已填入本地代理：{url}，但代理令牌尚未就绪，直接请求可能返回 401", "warning",
                 )
         elif getattr(getattr(metered_state, "proxy", None), "allow_unauthenticated_passthrough", False):
             entered = str(self._ui.fields["codex_api_key"].stringValue()).strip() if "codex_api_key" in self._ui.fields else ""
             if entered or self._stored_codex_key(self._ui.codex_provider):
-                self._ui.show_form_message(f"已填入本地代理：{url}（透传模式）", "ok")
+                self._ui.settings_ctrl.show_form_message(f"已填入本地代理：{url}（透传模式）", "ok")
             else:
-                self._ui.show_form_message(
+                self._ui.settings_ctrl.show_form_message(
                     f"已填入本地代理：{url}（透传模式），请填写上游 API Key（否则将返回 401）", "warning",
                 )
         else:
-            self._ui.show_form_message(
+            self._ui.settings_ctrl.show_form_message(
                 f"已填入本地代理：{url}，当前账号未开启密钥注入且禁用透传，未携带有效密钥将返回 401", "warning",
             )
 
@@ -492,7 +492,7 @@ class CodexSettingsController(UiController, CodexCatalogMixin):
                 effort,
             )
         except FieldValidationError as exc:
-            self._ui.show_form_message(exc.message)
+            self._ui.settings_ctrl.show_form_message(exc.message)
             field_map = {
                 "region": "codex_region",
                 "base_url": "codex_base_url",
@@ -504,7 +504,7 @@ class CodexSettingsController(UiController, CodexCatalogMixin):
             if target_key and target_key in self._ui.field_wells:
                 if hasattr(self._ui, "show_field_error"):
                     self._ui.show_field_error(target_key, exc.message)
-                self._ui.focus_settings_field(target_key, shake=True)
+                self._ui.settings_ctrl.focus_settings_field(target_key, shake=True)
             return
         ctrl = self._codex_ctrl()
         config_path = ctrl.resolve_codex_path()
@@ -523,7 +523,7 @@ class CodexSettingsController(UiController, CodexCatalogMixin):
                 lines = [f"目标文件：{config_path}", *codex_cli.describe_codex_changes(doc, request)]
                 if not self._confirm_codex_write("写入 Codex 配置？", lines):
                     if self._ui.settings is None or self._ui.settings.isVisible():
-                        self._ui.show_form_message("已取消写入", "neutral")
+                        self._ui.settings_ctrl.show_form_message("已取消写入", "neutral")
                     return
                 _ht = getattr(self._ui, "hookup_target", "codex")
                 if self._ui.settings is not None and (
@@ -558,9 +558,6 @@ class CodexSettingsController(UiController, CodexCatalogMixin):
                         cached_cred_set(self._ui, ("inference_key", provider), request.api_key)
                     self._ui.codex_inference_key = request.api_key
                     ctrl.key_drafts.pop(provider, None)
-                    claude_key_drafts = getattr(self._ui, "_claude_key_drafts", None)
-                    if isinstance(claude_key_drafts, dict):
-                        claude_key_drafts.pop(provider, None)
                     runtime = getattr(self._ui, "runtime", None)
                     if runtime is not None and getattr(runtime, "claude_state", None) is not None:
                         runtime.claude_state.key_drafts.pop(provider, None)
@@ -586,7 +583,7 @@ class CodexSettingsController(UiController, CodexCatalogMixin):
                 if saved_key_now and getattr(self._ui, "codex_api_key_label", None) is not None:
                     self._ui.codex_api_key_label.setStringValue_("推理 API Key（已保存，留空保持不变）")
                 backup_note = f"（已备份 {result.backup_path.name}）" if result.backup_path else ""
-                self._ui.show_form_message(
+                self._ui.settings_ctrl.show_form_message(
                     f"已写入 {config_path.name}{backup_note}，但保存本地偏好/密钥失败：{exc.message}；可再次点击重试。",
                     "warning",
                 )
@@ -602,13 +599,13 @@ class CodexSettingsController(UiController, CodexCatalogMixin):
                 msg += f"（已备份 {result.backup_path.name}）"
             if request.auth_style == "env_key":
                 msg += f" · 请在终端设置 {request.env_key}"
-            self._ui.show_form_message(msg, "ok")
+            self._ui.settings_ctrl.show_form_message(msg, "ok")
         except (CodexConfigError, QueryError) as exc:
-            self._ui.show_form_message(exc.message)
+            self._ui.settings_ctrl.show_form_message(exc.message)
         finally:
             self._ui._applying_codex = False
-            if getattr(self._ui, "_settings_dirty", None) and hasattr(self._ui, "flush_settings_rebuild"):
-                self._ui.flush_settings_rebuild()
+            if getattr(self._ui, "_settings_dirty", None) and hasattr(self._ui, "settings_ctrl"):
+                self._ui.settings_ctrl.flush_settings_rebuild()
 
     def restore_codex_default(self) -> None:
         if getattr(self._ui, "_applying_codex", False):
@@ -618,7 +615,7 @@ class CodexSettingsController(UiController, CodexCatalogMixin):
         try:
             doc, _, digest = codex_cli.read_codex_document_version(config_path)
             if "model_provider" not in doc:
-                self._ui.show_form_message("当前已是 OpenAI 默认配置", "neutral")
+                self._ui.settings_ctrl.show_form_message("当前已是 OpenAI 默认配置", "neutral")
                 return
             if not self._confirm_codex_write(
                 "恢复 Codex OpenAI 默认？",
@@ -629,7 +626,7 @@ class CodexSettingsController(UiController, CodexCatalogMixin):
                 ],
             ):
                 if self._ui.settings is None or self._ui.settings.isVisible():
-                    self._ui.show_form_message("已取消恢复", "neutral")
+                    self._ui.settings_ctrl.show_form_message("已取消恢复", "neutral")
                 return
             _ht = getattr(self._ui, "hookup_target", "codex")
             if self._ui.settings is not None and (
@@ -641,10 +638,10 @@ class CodexSettingsController(UiController, CodexCatalogMixin):
             msg = "已恢复 OpenAI 默认"
             if result.backup_path is not None:
                 msg += f"（已备份 {result.backup_path.name}）"
-            self._ui.show_form_message(msg, "ok")
+            self._ui.settings_ctrl.show_form_message(msg, "ok")
         except (CodexConfigError, QueryError) as exc:
-            self._ui.show_form_message(exc.message)
+            self._ui.settings_ctrl.show_form_message(exc.message)
         finally:
             self._ui._applying_codex = False
-            if getattr(self._ui, "_settings_dirty", None) and hasattr(self._ui, "flush_settings_rebuild"):
-                self._ui.flush_settings_rebuild()
+            if getattr(self._ui, "_settings_dirty", None) and hasattr(self._ui, "settings_ctrl"):
+                self._ui.settings_ctrl.flush_settings_rebuild()

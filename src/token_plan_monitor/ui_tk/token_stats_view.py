@@ -694,5 +694,5 @@ class TokenStatsView:
         self.body = self.doc = None
         if getattr(self.app, "token_stats_view", None) is self:
             self.app.token_stats_view = None
-        if return_to_overview and hasattr(self.app, "_show_main_view"):
-            self.app._show_main_view("overview", show_window=False, activate=False)
+        if return_to_overview and hasattr(self.app, "popup_ctrl"):
+            self.app.popup_ctrl._show_main_view("overview", show_window=False, activate=False)

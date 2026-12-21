@@ -22,7 +22,13 @@ from ..core.brand_icons import agent_brand_icon
 from . import motion as M
 from . import theme as T
 from .brand_icons import BrandIconView
-from .controls import drag_mouse_down, drag_mouse_dragged, drag_mouse_up, init_drag_state
+from .controls import (
+    drag_mouse_down,
+    drag_mouse_dragged,
+    drag_mouse_up,
+    init_drag_state,
+    install_tracking_area,
+)
 from .widgets import SECONDARY, rect
 
 
@@ -354,15 +360,7 @@ class SubagentBadgeView(T.SurfaceView):
         super().keyDown_(event)
 
     def updateTrackingAreas(self):
-        if getattr(self, "_tracking_area", None) is not None:
-            self.removeTrackingArea_(self._tracking_area)
-        if self._on_click is not None:
-            self._tracking_area = A.NSTrackingArea.alloc().initWithRect_options_owner_userInfo_(
-                self.bounds(),
-                A.NSTrackingMouseEnteredAndExited | A.NSTrackingActiveAlways | A.NSTrackingInVisibleRect,
-                self, None,
-            )
-            self.addTrackingArea_(self._tracking_area)
+        install_tracking_area(self, enabled=self._on_click is not None)
         super().updateTrackingAreas()
 
     def mouseEntered_(self, event):
@@ -493,14 +491,7 @@ class AgentChipView(T.SurfaceView):
         return self
 
     def updateTrackingAreas(self):
-        if getattr(self, "_tracking_area", None) is not None:
-            self.removeTrackingArea_(self._tracking_area)
-        self._tracking_area = A.NSTrackingArea.alloc().initWithRect_options_owner_userInfo_(
-            self.bounds(),
-            A.NSTrackingMouseEnteredAndExited | A.NSTrackingActiveAlways | A.NSTrackingInVisibleRect,
-            self, None,
-        )
-        self.addTrackingArea_(self._tracking_area)
+        install_tracking_area(self)
         super().updateTrackingAreas()
 
     def mouseDown_(self, event):

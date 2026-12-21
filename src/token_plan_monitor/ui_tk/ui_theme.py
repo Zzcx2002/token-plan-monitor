@@ -480,7 +480,7 @@ class ThemeController(UiController):
         with motion_tk.suppress_transitions(), freeze_widget_redraw(freeze_target):
             if getattr(self._ui, "theme_button", None) is not None and hasattr(self._ui.theme_button, "mode"):
                 self._ui.theme_button.mode = self._ui.theme_mode
-            self._ui._configure_style()
+            self._configure_style()
 
             # Update themed custom widgets explicitly by role instead of remapping
             # hex strings (different semantic keys can share a hex color).
@@ -537,7 +537,7 @@ class ThemeController(UiController):
             self._ui.desktop_widget.set_quota_style(style)
         if self._ui.popup is not None:
             self._ui._visible_quota_kinds = None
-            self._ui._style_popup()
+            self._ui.popup_ctrl._style_popup()
             self._ui._render_popup()
 
     def _poll_theme(self) -> None:

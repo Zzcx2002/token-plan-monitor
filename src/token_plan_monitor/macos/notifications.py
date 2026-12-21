@@ -25,6 +25,14 @@ import AppKit as A
 import Foundation as F
 import objc
 
+from ..agent.activity import AgentNotificationEvent
+from ..agent.presentation import agent_notification_copy
+from ..core.alerts import AlertEvent
+from ..core.models import provider_label
+from ..core.presentation import alert_notification
+from ..metered.alerts import MeteredAlertEvent
+from ..metered.presentation import metered_alert_notification
+
 if sys.platform == "darwin":
     try:
         import UserNotifications as _UN_MODULE
@@ -43,14 +51,6 @@ except Exception:
     _UN_PROTOCOL = None
 
 _DELEGATE_CLASS_KWARGS = {"protocols": [_UN_PROTOCOL]} if _UN_PROTOCOL is not None else {}
-
-from ..agent.activity import AgentNotificationEvent
-from ..agent.presentation import agent_notification_copy
-from ..core.alerts import AlertEvent
-from ..core.models import provider_label
-from ..core.presentation import alert_notification
-from ..metered.alerts import MeteredAlertEvent
-from ..metered.presentation import metered_alert_notification
 
 logger = logging.getLogger(__name__)
 
@@ -264,6 +264,7 @@ class MacNotifier:
                     try:
                         set_delegate(None)
                     except Exception:
+                        # Teardown best-effort clearing notification center delegate.
                         pass
         self._delegate = None
 

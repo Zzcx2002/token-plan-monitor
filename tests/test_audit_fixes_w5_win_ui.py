@@ -94,7 +94,7 @@ def test_p1_2_process_events_survives_raise_signal_error_and_tclerror() -> None:
         _render_state=MagicMock(),
         _settings_dialog=None,
         _defer_hidden_popup=False,
-        _drain_model_catalog=MagicMock(),
+        claude_ctrl=SimpleNamespace(_drain_model_catalog=MagicMock()),
         codex_ctrl=SimpleNamespace(_drain_codex_model_catalog=MagicMock()),
         _popup_overview_visible=lambda: False,
         _instance=SimpleNamespace(poll_raise_signal=lambda: True),
@@ -211,7 +211,7 @@ def test_p1_4_show_main_view_clamps_hidden_and_iconic_restore(monkeypatch) -> No
         _view_stack=None,
         _settings_dialog=None,
         _state=MonitorViewState(provider="claude"),
-        _clamp_toplevel_to_work_area=clamp,
+        theme_ctrl=SimpleNamespace(_clamp_toplevel_to_work_area=clamp),
     )
     ctrl = PopupController(ui)
     ctrl._apply_view_size = MagicMock()
@@ -306,7 +306,7 @@ def test_p1_5_p2_12_dpi_marshaling_style_scale_invalidation_and_region(monkeypat
         _render_state=MagicMock(),
         _settings_dialog=None,
         _defer_hidden_popup=False,
-        _drain_model_catalog=MagicMock(),
+        claude_ctrl=SimpleNamespace(_drain_model_catalog=MagicMock()),
         codex_ctrl=SimpleNamespace(_drain_codex_model_catalog=MagicMock()),
         _popup_overview_visible=lambda: False,
         _instance=None,
@@ -407,7 +407,7 @@ def test_p2_8_settings_close_reverts_preview_even_after_prior_commit() -> None:
         _closing=False,
         popup=None,
         dismiss_onboarding=MagicMock(),
-        _set_theme=MagicMock(),
+        theme_ctrl=SimpleNamespace(_set_theme=MagicMock()),
     )
     dialog = SettingsDialog.__new__(SettingsDialog)
     dialog.app = app
@@ -423,13 +423,13 @@ def test_p2_8_settings_close_reverts_preview_even_after_prior_commit() -> None:
     dialog.codex_panel = None
 
     dialog.close(commit=False)
-    app._set_theme.assert_called_once_with("dark")
+    app.theme_ctrl._set_theme.assert_called_once_with("dark")
 
-    app._set_theme.reset_mock()
+    app.theme_ctrl._set_theme.reset_mock()
     dialog.original_mode = "light"
     dialog._appearance_committed = False
     dialog.close(commit=False)
-    app._set_theme.assert_not_called()
+    app.theme_ctrl._set_theme.assert_not_called()
 
 
 def test_p2_9_export_currency_resolution(tmp_path: Path, monkeypatch) -> None:
@@ -647,7 +647,7 @@ def test_tk_codex_modal_close_claude_region_guard_and_env_key_refresh(monkeypatc
         _settings_dialog=c_dialog,
         _claude_key_drafts={},
         inference_key=None,
-        _fetch_model_ids=lambda *_a: (),
+        _fetch_model_ids=lambda *_a, **_kw: (),
         claude_paths_override=None,
         storage=SimpleNamespace(),
         runtime=None,
@@ -678,6 +678,7 @@ def test_tk_codex_modal_close_claude_region_guard_and_env_key_refresh(monkeypatc
     cl_state = SimpleNamespace(
         catalog_inflight=set(),
         catalog_status={},
+        key_drafts={},
         last_fetched_url={"bailian": "https://other-url.example.com/apps/anthropic"},
         set_catalog_status_entry=MagicMock(),
         start_model_fetch=MagicMock(return_value=True),
@@ -690,7 +691,7 @@ def test_tk_codex_modal_close_claude_region_guard_and_env_key_refresh(monkeypatc
         _catalog_inflight=set(),
         _applying_claude=False,
         inference_key=None,
-        _fetch_model_ids=lambda *_a: (),
+        _fetch_model_ids=lambda *_a, **_kw: (),
         claude_paths_override=None,
         storage=SimpleNamespace(),
         runtime=SimpleNamespace(claude_state=cl_state, metered_monitor=None),

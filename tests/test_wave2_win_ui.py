@@ -90,7 +90,7 @@ def test_render_metered_updates_mode_pill_in_plan_mode() -> None:
     app.desktop_widget = None
     app.history = None
     app.runtime = SimpleNamespace(view_mode="plan", set_view_mode=lambda m: m)
-    app._update_tray_menu = MagicMock()
+    app.tray_ctrl = SimpleNamespace(_update_tray_menu=MagicMock())
     app._render_popup = MagicMock()
     app.px = lambda n: n
 

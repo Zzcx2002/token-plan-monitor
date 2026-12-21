@@ -40,7 +40,7 @@ from .win32_effects import apply_window_effects, install_window_effects, set_rou
 __all__ = ["CardHoverPreview", "build_menu_summary_header", "compute_hover_geometry"]
 
 # Keep distinct from the widget title: FindWindowW(title) matches hidden windows newest-first,
-# so a shared title would hijack gui_shell_smoke's widget lookups after the first hover.
+# so a shared title would hijack tests/manual_gui/gui_shell_smoke.py's widget lookups after the first hover.
 HOVER_WINDOW_TITLE = f"{APP_DISPLAY_TITLE} · 摘要"
 HOVER_CARD_WIDTH = 304
 HOVER_CARD_RADIUS = 14

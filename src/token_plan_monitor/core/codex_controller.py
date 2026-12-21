@@ -10,7 +10,7 @@ from typing import Any
 from ..providers import get_provider
 from . import codex_cli
 from .codex_cli import CodexConfigError
-from .controller_base import HookupCatalogMixin, call_scoped_catalog
+from .controller_base import HookupCatalogMixin
 from .model_catalog import merge_model_options, resolve_catalog_endpoint
 from .models import CodexProviderPrefs as CodexProviderPrefs
 from .models import QueryError
@@ -51,8 +51,8 @@ class CodexHookupState(HookupCatalogMixin):
     def effective_codex_options(self, provider: str, base_url: str = ""):
         spec = get_provider(provider)
         try:
-            fetched = call_scoped_catalog(
-                self.storage.load_model_catalog, provider, scope="codex", base_url=base_url
+            fetched = self.storage.load_model_catalog(
+                provider, scope="codex", base_url=base_url
             )
         except QueryError:
             fetched = ()

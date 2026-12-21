@@ -492,7 +492,7 @@ class DetailsWindowController(UiController):
                 and self._ui.details_scroll.documentView() is not None
                 and getattr(self._ui, "_details_doc_sig", None) == sig):
             return
-        self._ui.stop_details_agent_animations()
+        self._ui.agent_details_ctrl.stop_details_agent_animations()
         self.stop_details_pills()
         self._ui._details_doc_sig = sig
         self._ui.details_plan_switcher = None
@@ -507,7 +507,7 @@ class DetailsWindowController(UiController):
             )
             agent_prefs = getattr(self._ui, "agent_preferences", None)
             if agent_prefs is not None and agent_prefs.enabled:
-                y = self._ui._render_details_agents_section(content, y, content_width, width, visible=is_visible)
+                y = self._ui.agent_details_ctrl._render_details_agents_section(content, y, content_width, width, visible=is_visible)
             document_end(self._ui.details_scroll, content, content_width, y, origin)
             key_order = [v for v in (self._ui.details_history_button, getattr(self._ui, "details_tokens_button", None),
                          self._ui.settings_button, self._ui.primary_button) if v is not None]
@@ -525,7 +525,7 @@ class DetailsWindowController(UiController):
                 )
                 agent_prefs = getattr(self._ui, "agent_preferences", None)
                 if agent_prefs is not None and agent_prefs.enabled:
-                    y = self._ui._render_details_agents_section(content, y, content_width, width, visible=is_visible)
+                    y = self._ui.agent_details_ctrl._render_details_agents_section(content, y, content_width, width, visible=is_visible)
                 self._ui._details_ring_values = new_rings
                 document_end(self._ui.details_scroll, content, content_width, y, origin)
                 key_order = [
@@ -617,7 +617,7 @@ class DetailsWindowController(UiController):
             y += T.GROUP_GAP
         agent_prefs = getattr(self._ui, "agent_preferences", None)
         if agent_prefs is not None and agent_prefs.enabled:
-            y = self._ui._render_details_agents_section(content, y, content_width, width, visible=is_visible)
+            y = self._ui.agent_details_ctrl._render_details_agents_section(content, y, content_width, width, visible=is_visible)
         self._ui._details_ring_values = new_rings
         document_end(self._ui.details_scroll, content, content_width, y, origin)
         key_order = [

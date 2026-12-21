@@ -5,11 +5,11 @@ import tempfile
 from ctypes import wintypes as wt
 from pathlib import Path
 
-from PIL import ImageGrab
-
 import gui_smoke
 from gui_preview import ARTIFACTS, EmptyKeyring, FakeMonitor, scenarios
 from gui_theme_preview import assert_layout, pump
+from PIL import ImageGrab
+
 from token_plan_monitor.core.appearance import AppearancePreferences
 from token_plan_monitor.core.storage import Storage
 from token_plan_monitor.ui_tk.ui import MonitorUI
@@ -52,7 +52,7 @@ def run(mode, scale):
         storage.save_appearance(AppearancePreferences(mode))
         app = MonitorUI(FakeMonitor(), storage)
         app.root.tk.call("tk", "scaling", (96/72)*scale)
-        app._configure_style()
+        app.theme_ctrl._configure_style()
         errors = []
         app.root.report_callback_exception = lambda *error: errors.append(error)
         try:
@@ -106,7 +106,7 @@ def run(mode, scale):
                 pump(app)
                 check_frame(window)
                 assert chrome.normal
-            app._set_theme("light" if mode == "dark" else "dark")
+            app.theme_ctrl._set_theme("light" if mode == "dark" else "dark")
             app.settings_window._chrome.close()
             assert app.settings_window is None
             assert app.theme_mode == mode

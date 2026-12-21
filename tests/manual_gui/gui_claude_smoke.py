@@ -14,6 +14,7 @@ from pathlib import Path
 from tkinter import ttk
 
 from gui_preview import FakeMonitor
+
 from token_plan_monitor.core import claude_code
 from token_plan_monitor.core.model_catalog import ModelCatalogError
 from token_plan_monitor.core.storage import Storage
@@ -77,7 +78,7 @@ def main():
         fetch_calls = []
         static_ids = tuple(option.id for option in get_provider("bailian").claude_models)
 
-        def fake_fetch(base_url, key):
+        def fake_fetch(base_url, key, **_kw):
             fetch_calls.append((base_url, key))
             # Ark publishes no list endpoint: exercise the failure fallback
             # (keep the static/empty catalogue, surface a warning status).
@@ -97,7 +98,7 @@ def main():
             app._create_popup()
             # Production starts this 100ms queue pump inside run(); the smoke
             # drives the same loop so the catalogue drain path is the real one.
-            app.root.after(100, app._process_events)
+            app.root.after(100, app.events_ctrl._process_events)
             app.open_settings("claude")
             pump(app)
             dialog = app._settings_dialog
@@ -155,11 +156,11 @@ def main():
             assert prefs.auto_mode_model == "" and prefs.subagent_model == ""
 
             # Manual refresh without a key is gated, with no fetch attempt.
-            app.refresh_models("bailian")
+            app.claude_ctrl.refresh_models("bailian")
             assert fetch_calls == []
             assert "请先填写推理 API Key" in panel.status_label.cget("text")
             panel.entries["api_key"].insert(0, "sk-sp-test-key")
-            app.refresh_models("bailian")
+            app.claude_ctrl.refresh_models("bailian")
             # The daemon worker hands back through the queue; pump until the
             # 100ms Tk drain has persisted it, bounded so a hang still fails.
             for _ in range(20):
@@ -232,7 +233,7 @@ def main():
             stashed = storage.load_claude_prefs("bailian")
             assert stashed.custom_model == "my.custom-model"
             assert stashed.base_url.endswith(claude_code.ANTHROPIC_PATH)
-            assert app._claude_key_drafts["bailian"] == "sk-sp-draft"
+            assert app.runtime.claude_state.key_drafts["bailian"] == "sk-sp-draft"
             volc_panel = dialog.claude_panel
             # Selecting a provider with a custom URL does not send its key.
             previous_fetches = len(fetch_calls)
@@ -251,22 +252,23 @@ def main():
             assert panel.entries["claude_model"].get() == "my.custom-model"
             assert panel.entries["base_url"].get().endswith(claude_code.ANTHROPIC_PATH)
             assert panel.entries["api_key"].get() == ""
-            assert app.stored_inference_key("bailian") == "sk-sp-draft"
+            assert app.claude_ctrl.stored_inference_key("bailian") == "sk-sp-draft"
 
             # A theme swap restyles the dialog without rebuilding the form.
             window_before = dialog.window
-            app._set_theme("dark", persist=True)
+            app.theme_ctrl._set_theme("dark", persist=True)
             pump(app)
             assert dialog.window is window_before and dialog.claude_panel is panel
-            app._set_theme("light", persist=True)
+            app.theme_ctrl._set_theme("light", persist=True)
             pump(app)
 
             dialog.close()
             assert app.settings_window is None
-            # Shutdown must not leave drafted inference keys in memory.
-            assert app._claude_key_drafts.get("bailian") == "sk-sp-draft"
+            # Closing Settings immediately clears transient key drafts; shutdown clears remaining drafts.
+            assert app.runtime.claude_state.key_drafts == {}
+            assert "bailian" in app.runtime.claude_state.drafts
             app.shutdown()
-            assert app._claude_key_drafts == {} and app._claude_drafts == {}
+            assert app.runtime.claude_state.key_drafts == {} and app.runtime.claude_state.drafts == {}
             assert not callback_errors, callback_errors
             print("PASS: claude write/backup/onboarding, key not echoed, "
                   "cancel and validation zero writes, provider drafts, "

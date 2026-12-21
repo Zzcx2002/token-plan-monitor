@@ -3,12 +3,15 @@ from __future__ import annotations
 import ctypes
 import ctypes.wintypes as wintypes
 import hashlib
+import logging
 import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, TextIO, cast
 
 from .paths import data_directory
+
+logger = logging.getLogger(__name__)
 
 ERROR_ALREADY_EXISTS = 183
 EVENT_MODIFY_STATE = 0x0002
@@ -95,6 +98,7 @@ class SingleInstance:
             try:
                 return bool(darwin_signal(self.raise_notification_name))
             except Exception:
+                logger.debug("Failed to signal existing macOS instance", exc_info=True)
                 return False
         return False
 

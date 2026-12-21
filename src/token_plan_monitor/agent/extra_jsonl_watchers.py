@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from ..core.agent_log_common import is_unsafe_path
+from ..core.agent_log_common import dedup_paths, is_unsafe_path
 from ..core.orca_discovery import OrcaSessionIndex
 from .extra_db_watchers import (
     _COMPLETED_TTL_SECONDS,
@@ -15,7 +15,6 @@ from .extra_db_watchers import (
     _TOOL_TTL_SECONDS,
     EnrichFn,
     IsUnsafeFn,
-    _dedup_paths,
     _maybe_enrich,
     _parse_ts,
 )
@@ -112,7 +111,7 @@ def poll_qoder(
     *,
     is_unsafe: IsUnsafeFn = is_unsafe_path,
 ) -> list[AgentSession]:
-    roots = _dedup_paths(list(watcher._qoder_log_roots), is_unsafe=is_unsafe)
+    roots = dedup_paths(list(watcher._qoder_log_roots), is_unsafe=is_unsafe)
     if not roots:
         return []
     by_key: dict[str, AgentSession] = {}
@@ -186,7 +185,7 @@ def poll_openclaw(
     *,
     is_unsafe: IsUnsafeFn = is_unsafe_path,
 ) -> list[AgentSession]:
-    roots = _dedup_paths(list(watcher._openclaw_roots), is_unsafe=is_unsafe)
+    roots = dedup_paths(list(watcher._openclaw_roots), is_unsafe=is_unsafe)
     if not roots:
         return []
     by_key: dict[str, AgentSession] = {}

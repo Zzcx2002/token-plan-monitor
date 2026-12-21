@@ -50,7 +50,12 @@ def apply_popup_dpi_change(controller: Any, new_dpi: int) -> None:
     controller._popup_dpi = new_dpi
     controller._popup_scale = scale
 
-    configure_style = getattr(controller, "_configure_style", None)
+    theme_ctrl = getattr(controller, "theme_ctrl", None)
+    configure_style = (
+        getattr(theme_ctrl, "_configure_style", None)
+        if theme_ctrl is not None
+        else getattr(controller, "_configure_style", None)
+    )
     if callable(configure_style):
         with suppress(tk.TclError):
             configure_style()

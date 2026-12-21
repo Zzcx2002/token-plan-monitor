@@ -1,7 +1,6 @@
 """Shared controller base for composed Windows Tk and macOS AppKit UI controllers."""
 from __future__ import annotations
 
-import inspect
 import logging
 import queue
 import threading
@@ -32,50 +31,10 @@ class UiController:
 _UiController = UiController
 
 
-def call_scoped_catalog(fn: Any, *args: Any, scope: str, **extra: Any) -> Any:
-    """Invoke a model-catalog storage method with supported keyword arguments."""
-    try:
-        params = inspect.signature(fn).parameters
-    except (TypeError, ValueError):
-        return fn(*args)
-    has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
-    kwargs: dict[str, Any] = {}
-    if has_varkw or "scope" in params:
-        kwargs["scope"] = scope
-    for key, value in extra.items():
-        if has_varkw or key in params:
-            kwargs[key] = value
-    return fn(*args, **kwargs)
-
-
-def _invoke_fetch_fn(
-    fetch_fn: Any,
-    provider: str,
-    base_url: str,
-    key: str,
-    proxy_token: str,
-    credentials: Any = None,
-    region: str = "",
-) -> Any:
-    try:
-        params = inspect.signature(fetch_fn).parameters
-    except (TypeError, ValueError):
-        return fetch_fn(base_url, key)
-    has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
-    kwargs: dict[str, Any] = {}
-    if has_varkw or "provider" in params:
-        kwargs["provider"] = provider
-    if proxy_token and (has_varkw or "proxy_token" in params):
-        kwargs["proxy_token"] = proxy_token
-    if credentials is not None and (has_varkw or "credentials" in params):
-        kwargs["credentials"] = credentials
-    if region and (has_varkw or "region" in params):
-        kwargs["region"] = region
-    return fetch_fn(base_url, key, **kwargs)
-
-
 class HookupCatalogMixin:
     """Shared thread-safe catalog fetch coordinator with generation correlation."""
+
+    storage: Any
 
     def _init_catalog(self, scope: str, fetch_model_ids_fn: Any) -> None:
         self._catalog_scope = scope
@@ -116,8 +75,7 @@ class HookupCatalogMixin:
         if not url_key and provider in self.catalog_status:
             return self.catalog_status[provider]
         try:
-            fetched = call_scoped_catalog(
-                self.storage.load_model_catalog,
+            fetched = self.storage.load_model_catalog(
                 provider,
                 scope=self._catalog_scope,
                 base_url=base_url,
@@ -211,7 +169,7 @@ class HookupCatalogMixin:
         if not callable(load_creds):
             return None, host_region
 
-        accounts = ()
+        accounts: tuple[Any, ...] = ()
         eff = getattr(settings, "effective_accounts", None) if settings is not None else None
         if callable(eff):
             try:
@@ -219,7 +177,7 @@ class HookupCatalogMixin:
             except Exception:
                 accounts = ()
 
-        enabled_accounts = [
+        enabled_accounts: list[Any] = [
             acct for acct in accounts if getattr(acct, "enabled", True)
         ]
         active_acct_id, _ = split_target_id(
@@ -298,15 +256,14 @@ class HookupCatalogMixin:
         fn = fetch_fn if fetch_fn is not None else self.fetch_model_ids_fn
         try:
             creds, region = self.resolve_control_plane_credentials(provider, base_url)
-            ids = _invoke_fetch_fn(
-                fn,
-                provider,
-                base_url,
-                key,
-                proxy_token,
-                credentials=creds,
-                region=region,
-            )
+            fetch_kwargs: dict[str, Any] = {"provider": provider}
+            if proxy_token:
+                fetch_kwargs["proxy_token"] = proxy_token
+            if creds is not None:
+                fetch_kwargs["credentials"] = creds
+            if region:
+                fetch_kwargs["region"] = region
+            ids = fn(base_url, key, **fetch_kwargs)
             self.catalog_events.put((provider, seq, base_url, ids, None))
         except QueryError as exc:
             self.catalog_events.put((provider, seq, base_url, None, exc.message))
@@ -338,8 +295,7 @@ class HookupCatalogMixin:
                 ids = None
             if error is None and ids:
                 try:
-                    call_scoped_catalog(
-                        self.storage.save_model_catalog,
+                    self.storage.save_model_catalog(
                         provider,
                         tuple(ids),
                         scope=self._catalog_scope,

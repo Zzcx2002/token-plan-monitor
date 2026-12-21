@@ -17,7 +17,7 @@ from typing import Any
 # need reaches core, never the reverse.
 from ..metered.storage import MeteredStorageMixin
 from ..providers import get_provider
-from .agent_prefs import AgentPreferences
+from .agent_prefs import AgentPreferences, migrate_agent_preferences_dict
 from .appearance import AppearancePreferences
 from .atomic_io import atomic_replace, atomic_write_json, backup_corrupt_json
 from .credential_vault import (
@@ -148,9 +148,17 @@ class Storage(HistoryStorageMixin, MeteredStorageMixin):
         try:
             if value.get("schema_version") != SCHEMA_VERSION:
                 raise ValueError("Incompatible agent preferences")
-            return AgentPreferences.from_dict(value.get("agents"))
+            raw_agents = value.get("agents")
+            migrated, changed = migrate_agent_preferences_dict(raw_agents)
+            prefs = AgentPreferences.from_dict(migrated if isinstance(raw_agents, dict) else raw_agents)
         except (AttributeError, TypeError, ValueError):
             return AgentPreferences()
+        if changed:
+            try:
+                self.save_agent_preferences(prefs)
+            except CacheError as exc:
+                logger.debug("Could not persist migrated agent preferences: %s", exc)
+        return prefs
 
     def save_agent_preferences(self, preferences: AgentPreferences) -> None:
         with self._lock_for("config"):

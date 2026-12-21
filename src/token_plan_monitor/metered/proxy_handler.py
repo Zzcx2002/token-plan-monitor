@@ -587,6 +587,7 @@ class _ProxyRequestHandler(http.server.BaseHTTPRequestHandler):
                 try:
                     resp.close()
                 except Exception:
+                    # Response teardown best-effort after streaming completes/fails.
                     pass
             self.proxy_owner._release_session(session, gen, reusable=reusable)
 

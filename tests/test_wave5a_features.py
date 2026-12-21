@@ -221,8 +221,8 @@ def test_macos_main_menu_and_extra_commands(tmp_path: Path, fake_cocoa) -> None:
             keyWindow=lambda: SimpleNamespace(performClose_=lambda _s: closed.append(True)),
         ),
         set_view_mode=lambda m, animate=True: modes.append(m),
-        export_history=lambda fmt: exported.append(fmt),
-        show_form_message=lambda msg, _tone="": messages.append(msg),
+        history_ctrl=SimpleNamespace(export_history=lambda fmt: exported.append(fmt)),
+        settings_ctrl=SimpleNamespace(show_form_message=lambda msg, _tone="": messages.append(msg)),
     )
 
     with patch("token_plan_monitor.macos.window_views.A.NSMenu", fake_nsmenu), patch(

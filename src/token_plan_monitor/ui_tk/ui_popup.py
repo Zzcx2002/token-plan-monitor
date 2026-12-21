@@ -62,7 +62,7 @@ class PopupController(UiController):
         popup.bind("<Control-1>", lambda event: self._ui.set_view_mode("plan"))
         popup.bind("<Control-2>", lambda event: self._ui.set_view_mode("metered"))
         popup.bind("<Control-3>", lambda event: self._ui.open_token_stats())
-        self._ui._apply_icon(popup)
+        self._ui.theme_ctrl._apply_icon(popup)
         install_window_effects(popup, self._ui.colors["surface"], glass=False)
         self._ui.popup = popup
         self._ui.popup_geometry = WindowGeometry(popup, self._ui.storage, "popup", (360, 340))
@@ -119,7 +119,7 @@ class PopupController(UiController):
         container = self._ui.popup_body.content
         header = popup._chrome.actions
         self._ui.theme_button = ThemeIconButton(
-            header, self._ui._show_theme_menu, self._ui.colors, mode=getattr(self._ui, "theme_mode", "system")
+            header, self._ui.theme_ctrl._show_theme_menu, self._ui.colors, mode=getattr(self._ui, "theme_mode", "system")
         )
         self._ui.theme_button.pack(side="left")
         self._ui.popup_secondary_buttons = ()
@@ -388,7 +388,7 @@ class PopupController(UiController):
                     self._ensure_popup_positioned()
                     self._ui.popup.deiconify()
                     self._ui.popup.update_idletasks()
-                    self._ui._clamp_toplevel_to_work_area(self._ui.popup)
+                    self._ui.theme_ctrl._clamp_toplevel_to_work_area(self._ui.popup)
                     apply_window_effects(self._ui.popup, self._ui.colors["surface"], glass=False)
                     self._ui.popup._chrome.sync_region(redraw=False)
                     self._ui.popup.lift()
@@ -398,7 +398,7 @@ class PopupController(UiController):
                 elif activate:
                     if self._ui.popup.state() == "iconic":
                         self._ui.popup.deiconify()
-                        self._ui._clamp_toplevel_to_work_area(self._ui.popup)
+                        self._ui.theme_ctrl._clamp_toplevel_to_work_area(self._ui.popup)
                     self._ui.popup.lift()
                     self._ui.popup.focus_force()
         except Exception:

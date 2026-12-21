@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import logging
 import time
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -19,6 +20,8 @@ from ..metered.log_reader import LOCAL_LOG_ACCOUNT_IDS
 from ..metered.presentation import metered_hover_line
 from .widgets import alert
 from .window_views import cleanup_macos_windows_and_observers
+
+logger = logging.getLogger(__name__)
 
 __all__ = [
     "cycle_plan_target",
@@ -57,10 +60,11 @@ def maybe_open_first_run_settings(ui) -> None:
         for a in (getattr(ui.metered_state, "accounts", ()) or ())
     )
     if all_plans_unconfigured and not has_metered:
-        ui.open_settings()
+        ui.settings_ctrl.open_settings()
 
 
-def select_plan_target(ui, target_id: str, *, switch_overview_to_single: bool = False) -> None:
+def select_plan_target(ui, target_id: str, *, switch_overview_to_single: bool = False, alert_fn=None) -> None:
+    show_alert = alert_fn or alert
     switch_fn = getattr(ui.monitor, "switch_plan_view", None)
     if callable(switch_fn):
         try:
@@ -70,7 +74,7 @@ def select_plan_target(ui, target_id: str, *, switch_overview_to_single: bool = 
                 persist_async=True,
             )
         except QueryError as exc:
-            alert(exc.message)
+            show_alert(exc.message)
             return
         if isinstance(updated, MultiPlanViewState):
             ui.render(updated)
@@ -81,7 +85,7 @@ def select_plan_target(ui, target_id: str, *, switch_overview_to_single: bool = 
             try:
                 set_overview("single", persist=True)
             except QueryError as exc:
-                alert(exc.message)
+                show_alert(exc.message)
                 return
         ui.multi_state = replace(ui.multi_state, overview_mode="single")
     set_active = getattr(ui.monitor, "set_active_target", None)
@@ -89,7 +93,7 @@ def select_plan_target(ui, target_id: str, *, switch_overview_to_single: bool = 
         try:
             updated = set_active(target_id, persist=True)
         except QueryError as exc:
-            alert(exc.message)
+            show_alert(exc.message)
             return
         if isinstance(updated, MultiPlanViewState):
             ui.render(updated)
@@ -103,7 +107,8 @@ def cycle_plan_target(ui, delta: int) -> None:
         ui.select_plan_target(next_id)
 
 
-def set_overview_plan_mode(ui, mode: str) -> None:
+def set_overview_plan_mode(ui, mode: str, *, alert_fn=None) -> None:
+    show_alert = alert_fn or alert
     if mode not in OVERVIEW_MODES:
         return
     switch_fn = getattr(ui.monitor, "switch_plan_view", None)
@@ -111,7 +116,7 @@ def set_overview_plan_mode(ui, mode: str) -> None:
         try:
             updated = switch_fn(None, overview_mode=mode, persist_async=True)
         except QueryError as exc:
-            alert(exc.message)
+            show_alert(exc.message)
             return
         if isinstance(updated, MultiPlanViewState):
             ui.multi_state = updated
@@ -123,11 +128,11 @@ def set_overview_plan_mode(ui, mode: str) -> None:
             try:
                 set_overview(mode, persist=True)
             except QueryError as exc:
-                alert(exc.message)
+                show_alert(exc.message)
                 return
         ui.multi_state = replace(ui.multi_state, overview_mode=mode)
     if ui.details is not None and ui.details.isVisible():
-        ui.render_details()
+        ui.details_ctrl.render_details()
 
 
 def _metered_structural_sig(ui, state):
@@ -191,22 +196,22 @@ def render_metered(ui, state) -> None:
     ui.metered_state = state
     ui._update_status_item()
     ui.token_stats_ctrl.refresh_if_visible(animate=True)
-    ui.render_agent_island(animate=True)
+    ui.island_ctrl.render_agent_island(animate=True)
     has_metered = bool(state and state.accounts)
     new_struct = _metered_structural_sig(ui, state)
     if ui.view_mode != "metered":
         if has_metered != prev_has_metered:
             if ui.card is not None and ui.card.isVisible():
-                ui.render_card()
+                ui.card_ctrl.render_card()
             if ui.details is not None and ui.details.isVisible():
-                ui.render_details()
+                ui.details_ctrl.render_details()
             if ui.history is not None and ui.history.isVisible():
-                ui.render_history(animate_chart=False)
+                ui.history_ctrl.render_history(animate_chart=False)
         return
     if ui.card is not None and ui.card.isVisible():
-        ui.render_card()
+        ui.card_ctrl.render_card()
     if ui.details is not None and ui.details.isVisible():
-        ui.render_details()
+        ui.details_ctrl.render_details()
     if ui.history is not None and ui.history.isVisible():
         now_m = time.monotonic()
         last_m = getattr(ui, "_last_metered_history_render_mono", 0.0)
@@ -214,7 +219,7 @@ def render_metered(ui, state) -> None:
         if structural_change or (now_m - last_m) >= 2.0:
             ui._last_metered_history_render_mono = now_m
             ui._metered_history_pending = False
-            ui.render_history(animate_chart=False)
+            ui.history_ctrl.render_history(animate_chart=False)
         else:
             ui._metered_history_pending = True
 
@@ -227,14 +232,14 @@ def render_plan_state(ui, state) -> None:
     ui.multi_state = multi
     ui.state = active
     if prev_sig is not None and new_sig == prev_sig:
-        ui.update_account_query(active)
+        ui.settings_ctrl.update_account_query(active)
         ui._maybe_open_first_run_settings()
         return
     ui._last_multi_state_render_sig = new_sig
     ui.render_quota(quota_display(active))
     if ui.history is not None and ui.history.isVisible() and ui.view_mode != "metered":
-        ui.render_history()
-    ui.update_account_query(active)
+        ui.history_ctrl.render_history()
+    ui.settings_ctrl.update_account_query(active)
     ui._maybe_open_first_run_settings()
 
 
@@ -249,7 +254,7 @@ def render_agents(ui, snapshot) -> None:
         and card_sig != getattr(ui, "_last_agent_card_sig", None)
     ):
         ui._last_agent_card_sig = card_sig
-        ui.render_card()
+        ui.card_ctrl.render_card()
     else:
         ui._last_agent_card_sig = card_sig
     if ui.details is not None and ui.details.isVisible():
@@ -261,10 +266,10 @@ def render_agents(ui, snapshot) -> None:
         )
         if sig != getattr(ui, "_last_agent_details_sig", None):
             ui._last_agent_details_sig = sig
-            ui.render_details()
+            ui.details_ctrl.render_details()
         else:
             ui.agent_details_ctrl.refresh_agent_details_clock(datetime.now(UTC))
-    ui.render_agent_island(animate=True)
+    ui.island_ctrl.render_agent_island(animate=True)
 
 
 def refresh_display_clock(ui) -> None:
@@ -290,10 +295,10 @@ def refresh_display_clock(ui) -> None:
             if sig != getattr(ui, "_last_multi_display_sig", None):
                 ui._last_multi_display_sig = sig
                 if card_stacked:
-                    ui.render_card()
+                    ui.card_ctrl.render_card()
                 if details_all:
-                    ui.render_details()
-    ui.refresh_agent_island_clock()
+                    ui.details_ctrl.render_details()
+    ui.island_ctrl.refresh_agent_island_clock()
     ui.agent_details_ctrl.refresh_agent_details_clock(now)
     ui.token_stats_ctrl.refresh_token_stats_clock(now)
     hover_panel = getattr(ui, "_card_hover_panel", None)
@@ -308,7 +313,7 @@ def refresh_display_clock(ui) -> None:
     ):
         ui._metered_history_pending = False
         ui._last_metered_history_render_mono = time.monotonic()
-        ui.render_history(animate_chart=False)
+        ui.history_ctrl.render_history(animate_chart=False)
 
 
 def update_status_item(ui) -> None:
@@ -341,9 +346,9 @@ def render_quota(ui, display) -> None:
     ui.display = display
     ui._update_status_item()
     if ui.card is not None and ui.card.isVisible():
-        ui.render_card()
+        ui.card_ctrl.render_card()
     if ui.details is not None and ui.details.isVisible():
-        ui.render_details()
+        ui.details_ctrl.render_details()
 
 
 def icon_data(ui, agent_activity="none", *, tone=None):
@@ -365,33 +370,38 @@ def shutdown_ui(ui) -> None:
                 try:
                     save_geom(win)
                 except Exception:
-                    pass
+                    logger.debug("Failed to persist window geometry during shutdown", exc_info=True)
     # Never leave a drafted inference key reachable past this process.
-    ui._claude_key_drafts.clear()
-    ui._claude_drafts.clear()
-    ui._pending_claude_writes.clear()
-    codex_ctrl = getattr(ui, "codex_ctrl", None)
-    if codex_ctrl is not None and hasattr(codex_ctrl, "_codex_ctrl"):
-        cstate = codex_ctrl._codex_ctrl()
-        cstate.key_drafts.clear()
-        cstate.drafts.clear()
-        cstate.pending_writes.clear()
+    runtime = getattr(ui, "runtime", None)
+    if runtime is not None:
+        if getattr(runtime, "claude_state", None) is not None:
+            runtime.claude_state.clear_secrets()
+        if getattr(runtime, "codex_state", None) is not None:
+            runtime.codex_state.clear_secrets()
+    else:
+        for attr in ("_claude_key_drafts", "_claude_drafts", "_pending_claude_writes"):
+            d = getattr(ui, attr, None)
+            if isinstance(d, dict):
+                d.clear()
+        codex_ctrl = getattr(ui, "codex_ctrl", None)
+        if codex_ctrl is not None and hasattr(codex_ctrl, "_codex_ctrl"):
+            cstate = codex_ctrl._codex_ctrl()
+            cstate.key_drafts.clear()
+            cstate.drafts.clear()
+            cstate.pending_writes.clear()
     if ui.timer:
         ui.timer.invalidate()
         ui.timer = None
-    if hasattr(ui, "_remove_island_mouse_monitors"):
-        ui._remove_island_mouse_monitors()
-    if hasattr(ui, "_cancel_retract_timer"):
-        ui._cancel_retract_timer()
-    if hasattr(ui, "_cancel_space_timer"):
-        ui._cancel_space_timer()
-    ui._cancel_island_hover_timer()
-    if hasattr(ui, "_clear_island_rows"):
-        ui._clear_island_rows()
-    if hasattr(ui, "stop_details_agent_animations"):
-        ui.stop_details_agent_animations()
-    if hasattr(ui, "stop_details_pills"):
-        ui.stop_details_pills()
+    if hasattr(ui, "island_ctrl"):
+        ui.island_ctrl._remove_island_mouse_monitors()
+        ui.island_ctrl._cancel_retract_timer()
+        ui.island_ctrl._cancel_space_timer()
+        ui.island_ctrl._cancel_island_hover_timer()
+        ui.island_ctrl._clear_island_rows()
+    if hasattr(ui, "agent_details_ctrl"):
+        ui.agent_details_ctrl.stop_details_agent_animations()
+    if hasattr(ui, "details_ctrl"):
+        ui.details_ctrl.stop_details_pills()
     for pill in (getattr(ui, "header_status_pill", None), getattr(ui, "card_status_pill", None)):
         if pill is not None:
             pill.set_pulsing(False)

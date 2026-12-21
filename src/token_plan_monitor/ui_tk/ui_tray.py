@@ -194,7 +194,7 @@ class TrayController(UiController):
             MenuAction("Token 统计", getattr(self._ui, "open_token_stats", lambda: None), icon="metered"),
             MenuAction(
                 action_label,
-                self._ui._quota_action,
+                self._ui.popup_ctrl._quota_action,
                 icon=action_icon,
                 enabled=action_enabled,
             ),
@@ -326,6 +326,7 @@ class TrayController(UiController):
             try:
                 icon.stop()
             except Exception:
+                # Teardown best-effort: tray icon backend may already be stopped.
                 pass
             return
         icon.visible = True
@@ -359,12 +360,14 @@ class TrayController(UiController):
             try:
                 tray_thread.join(timeout=2.0)
             except Exception:
+                # Teardown best-effort: tray thread may already be dead or unstarted.
                 pass
         setup_thread = getattr(icon, "_setup_thread", None)
         if setup_thread is not None and setup_thread is not threading.current_thread():
             try:
                 setup_thread.join(timeout=1.0)
             except Exception:
+                # Teardown best-effort: setup thread may already have exited.
                 pass
         if hasattr(icon, "_menu"):
             icon._menu = None

@@ -43,6 +43,7 @@ def is_appearance_dark(target=None) -> bool:
         try:
             return bool(T.is_dark(appearance))
         except Exception:
+            # Fallback to light appearance when NSAppearance probe is unavailable.
             return False
     return False
 

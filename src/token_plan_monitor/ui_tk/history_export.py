@@ -93,7 +93,7 @@ def bind_history_shortcuts(win: Any, window: Any) -> None:
     app = win.app
     window.bind("<Control-1>", lambda _e: win.set_view_mode("plan"))
     window.bind("<Control-2>", lambda _e: win.set_view_mode("metered"))
-    window.bind("<Control-r>", lambda _e: app._quota_action())
+    window.bind("<Control-r>", lambda _e: app.popup_ctrl._quota_action())
     window.bind("<Control-comma>", lambda _e: app.open_settings())
 
 

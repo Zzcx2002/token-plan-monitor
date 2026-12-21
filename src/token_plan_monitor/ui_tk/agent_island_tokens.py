@@ -1,6 +1,7 @@
 """Token usage rendering helpers for collapsed and expanded AgentIslandWindow."""
 from __future__ import annotations
 
+import logging
 import tkinter as tk
 from typing import Any
 
@@ -17,6 +18,8 @@ from .aa_text import draw_canvas_text, fit_canvas_text, measure_canvas_text
 from .brand_icons import draw_canvas_brand_icon, is_dark_colors
 from .tk_icons import dot_image
 from .tk_surfaces import mix_color, rounded_photo
+
+logger = logging.getLogger(__name__)
 
 
 def collapsed_token_suffix(win: Any, info: Any) -> str:
@@ -252,6 +255,7 @@ def update_token_row_hover(win: Any) -> None:
                 win.canvas.itemconfigure(img_id, image=photo)
             else:
                 win.canvas.itemconfigure(img_id, image=normal_photo)
-        except Exception:
+        except tk.TclError:
+            logger.debug("Failed to update token row hover photo on canvas", exc_info=True)
             continue
     win._token_row_hover_photos = hover_photos

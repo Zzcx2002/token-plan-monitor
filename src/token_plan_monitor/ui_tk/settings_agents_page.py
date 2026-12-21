@@ -259,9 +259,9 @@ def _agent_hook_snippet(app: Any) -> str:
 
 
 def install_claude_hook(dialog: Any) -> None:
-    settings_path, _ = dialog.app.resolve_claude_paths()
+    settings_path, _ = dialog.app.claude_ctrl.resolve_claude_paths()
     command = default_hook_command("claude_code")
-    if not dialog.app.confirm_claude_write(plan_claude_hook_install(settings_path, command)):
+    if not dialog.app.claude_ctrl.confirm_claude_write(plan_claude_hook_install(settings_path, command)):
         return
     try:
         apply_claude_hook_install(settings_path, command)
@@ -273,7 +273,7 @@ def install_claude_hook(dialog: Any) -> None:
 
 
 def remove_claude_hook(dialog: Any) -> None:
-    settings_path, _ = dialog.app.resolve_claude_paths()
+    settings_path, _ = dialog.app.claude_ctrl.resolve_claude_paths()
     try:
         remove_claude_hook_install(settings_path)
     except (ClaudeConfigError, CacheError) as exc:
@@ -291,7 +291,7 @@ def copy_agent_hook(dialog: Any) -> None:
 
 
 def refresh_agent_hook_status(dialog: Any) -> None:
-    settings_path, _ = dialog.app.resolve_claude_paths()
+    settings_path, _ = dialog.app.claude_ctrl.resolve_claude_paths()
     installed = inspect_claude_hooks(settings_path)
     sub_ready = installed and claude_hooks_support_subagents(settings_path)
     if getattr(dialog, "_agent_hook_pill", None) is not None:

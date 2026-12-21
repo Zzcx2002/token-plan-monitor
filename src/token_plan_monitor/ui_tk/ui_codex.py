@@ -32,9 +32,12 @@ class CodexUiController(UiController):
             ctrl = getattr(self._ui, "_codex_controller", None)
             if ctrl is None:
                 ctrl = CodexHookupState(self._ui.storage)
-                ctrl.drafts = self._ui._codex_drafts
-                ctrl.key_drafts = self._ui._codex_key_drafts
-                ctrl.pending_writes = self._ui._pending_codex_writes
+                if hasattr(self._ui, "_codex_drafts"):
+                    ctrl.drafts = self._ui._codex_drafts
+                if hasattr(self._ui, "_codex_key_drafts"):
+                    ctrl.key_drafts = self._ui._codex_key_drafts
+                if hasattr(self._ui, "_pending_codex_writes"):
+                    ctrl.pending_writes = self._ui._pending_codex_writes
                 self._ui._codex_controller = ctrl
         if getattr(self._ui, "codex_path_override", None) is not None:
             ctrl.path_override = self._ui.codex_path_override
@@ -48,7 +51,7 @@ class CodexUiController(UiController):
 
     def stored_codex_inference_key(self, provider: str) -> str | None:
         dialog = self._ui._settings_dialog
-        return self._ui._codex_key_drafts.get(provider) or (
+        return self._codex_ctrl().key_drafts.get(provider) or (
             getattr(self._ui, "codex_inference_key", None)
             if dialog is not None and getattr(dialog, "codex_provider", "") == provider
             else None
@@ -59,9 +62,10 @@ class CodexUiController(UiController):
         if dialog is None or getattr(dialog, "codex_panel", None) is None or dialog.codex_provider != provider:
             return
         _pm, _cm, _bu, _wa, _as, api_key, _ek, prefs = dialog.codex_panel.form_values()
-        self._ui._codex_drafts[provider] = prefs
+        ctrl = self._codex_ctrl()
+        ctrl.drafts[provider] = prefs
         if api_key.strip():
-            self._ui._codex_key_drafts[provider] = api_key.strip()
+            ctrl.key_drafts[provider] = api_key.strip()
         try:
             self._ui.storage.save_codex_prefs(prefs, provider)
         except QueryError:

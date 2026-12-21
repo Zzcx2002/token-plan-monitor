@@ -195,6 +195,7 @@ class MeteredLocalProxy:
         try:
             session.close()
         except Exception:
+            # Session teardown best-effort after pool eviction.
             pass
 
     @property
@@ -321,6 +322,7 @@ class MeteredLocalProxy:
                 try:
                     server.server_close()
                 except Exception:
+                    # Teardown best-effort when proxy thread startup fails.
                     pass
                 raise
             return actual_port
@@ -343,6 +345,7 @@ class MeteredLocalProxy:
                 try:
                     server.shutdown()
                 except Exception:
+                    # Teardown best-effort during proxy shutdown.
                     pass
             if thread is not None and thread is not threading.current_thread():
                 thread.join(timeout=2.0)
@@ -350,6 +353,7 @@ class MeteredLocalProxy:
                 try:
                     server.server_close()
                 except Exception:
+                    # Teardown best-effort during proxy socket close.
                     pass
             if event_stop is not None:
                 event_stop.set()
@@ -366,6 +370,7 @@ class MeteredLocalProxy:
                 try:
                     session.close()
                 except Exception:
+                    # Teardown best-effort closing pooled HTTP sessions.
                     pass
 
     def _deliver_event(self, event: MeteredLedgerEvent) -> bool:

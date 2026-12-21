@@ -2,11 +2,9 @@
 from __future__ import annotations
 
 import hashlib
-import importlib.metadata
 import os
 import platform
 import plistlib
-import re
 import shutil
 import subprocess
 import sys
@@ -14,6 +12,18 @@ import sysconfig
 import tempfile
 import zipfile
 from pathlib import Path
+
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+
+from _build_common import (  # noqa: E402
+    is_platform_license,
+    normalize_pkg_name,
+)
+from _build_common import (  # noqa: E402
+    verify_installed_pins as _verify_installed_pins,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "dist/TokenPlanMonitor.app"
@@ -72,7 +82,7 @@ def verify_binaries(app):
 
 
 def _normalize(name):
-    return re.sub(r"[^a-z0-9]", "", name.lower())
+    return normalize_pkg_name(name)
 
 
 # Build/test-time pins that never ship inside the app bundle.
@@ -106,11 +116,11 @@ _EXCLUDED_LICENSE_NAMES = frozenset({
 
 
 def _is_macos_license(rel_path: Path) -> bool:
-    if "setuptools-vendored" in rel_path.parts:
-        return False
-    if rel_path.name in _EXCLUDED_LICENSE_NAMES:
-        return False
-    return not rel_path.name.startswith(_EXCLUDED_LICENSE_PREFIXES)
+    return is_platform_license(
+        rel_path,
+        excluded_prefixes=_EXCLUDED_LICENSE_PREFIXES,
+        excluded_names=_EXCLUDED_LICENSE_NAMES,
+    )
 
 
 def prune_excluded_code(app: Path) -> None:
@@ -367,26 +377,7 @@ def build_disk_image(stage: Path, image: Path) -> None:
 
 def verify_installed_pins(requirements_path: Path | None = None) -> None:
     """Verify installed package versions match requirements-macos-build.txt."""
-    lockfile = requirements_path or (ROOT / "requirements-macos-build.txt")
-    mismatches: list[str] = []
-    for line in lockfile.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or "==" not in line:
-            continue
-        package, expected = (part.strip() for part in line.split("==", 1))
-        try:
-            actual = importlib.metadata.version(package)
-        except importlib.metadata.PackageNotFoundError:
-            mismatches.append(f"{package}=={expected} (not installed)")
-            continue
-        if actual != expected:
-            mismatches.append(f"{package}=={expected} (installed {actual})")
-    if mismatches:
-        raise RuntimeError(
-            "Installed packages do not match requirements-macos-build.txt: "
-            + ", ".join(mismatches)
-        )
-    print(f"Verified installed pins against {lockfile.name}")
+    _verify_installed_pins(requirements_path or (ROOT / "requirements-macos-build.txt"))
 
 
 def strip_bundle_plist_paths(app: Path) -> None:

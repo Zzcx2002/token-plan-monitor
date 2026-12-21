@@ -381,6 +381,58 @@ def _coord_or_none(value: Any) -> int | None:
     return value
 
 
+def migrate_agent_preferences_dict(raw: Any) -> tuple[dict[str, Any], bool]:
+    """Apply in-place schema/catalog migrations to raw agent prefs, returning ``(data, changed)``."""
+    if not isinstance(raw, dict):
+        return {}, False
+    migrated = dict(raw)
+    changed = False
+
+    raw_ver = migrated.get("catalog_version")
+    if isinstance(raw_ver, int) and not isinstance(raw_ver, bool) and raw_ver >= 1:
+        stored_ver = raw_ver
+        valid_ver = True
+    else:
+        stored_ver = 1
+        valid_ver = False
+
+    raw_agents = migrated.get("enabled_agents")
+    if isinstance(raw_agents, list):
+        enabled_list = [
+            item for item in raw_agents
+            if isinstance(item, str) and item in AGENT_CATALOG_BY_ID
+        ]
+        agents_changed = False
+        if (
+            "monitor_orca_sessions" not in migrated
+            and {"claude_code", "codex", "antigravity"}.issubset(enabled_list)
+            and "mimo_code" not in enabled_list
+        ):
+            enabled_list.append("mimo_code")
+            agents_changed = True
+        if (
+            stored_ver < 2
+            and {"claude_code", "codex", "antigravity"}.issubset(enabled_list)
+        ):
+            for agent_id in V2_AUTO_ENABLED_AGENTS:
+                if agent_id not in enabled_list:
+                    enabled_list.append(agent_id)
+                    agents_changed = True
+        if agents_changed:
+            migrated["enabled_agents"] = list(dict.fromkeys(enabled_list))
+            changed = True
+
+    target_ver = max(stored_ver, AGENT_CATALOG_VERSION)
+    if not valid_ver or stored_ver < target_ver:
+        migrated["catalog_version"] = target_ver
+        changed = True
+    if "monitor_orca_sessions" not in migrated:
+        migrated["monitor_orca_sessions"] = True
+        changed = True
+
+    return migrated, changed
+
+
 @dataclass(frozen=True)
 class AgentPreferences:
     """User preferences for local AI agent activity monitoring."""
@@ -468,41 +520,30 @@ class AgentPreferences:
         if not isinstance(value, dict):
             return cls()
 
+        migrated, _ = migrate_agent_preferences_dict(value)
+
         def flag(key: str, default: bool) -> bool:
-            raw = value.get(key, default)
+            raw = migrated.get(key, default)
             return raw if type(raw) is bool else default
 
-        raw_ver = value.get("catalog_version")
+        raw_ver = migrated.get("catalog_version")
         stored_ver = (
             raw_ver
             if (isinstance(raw_ver, int) and not isinstance(raw_ver, bool) and raw_ver >= 1)
-            else 1
+            else AGENT_CATALOG_VERSION
         )
 
-        raw_agents = value.get("enabled_agents")
+        raw_agents = migrated.get("enabled_agents")
         if isinstance(raw_agents, list):
             enabled_list = [
                 item for item in raw_agents
                 if isinstance(item, str) and item in AGENT_CATALOG_BY_ID
             ]
-            if (
-                "monitor_orca_sessions" not in value
-                and {"claude_code", "codex", "antigravity"}.issubset(enabled_list)
-                and "mimo_code" not in enabled_list
-            ):
-                enabled_list.append("mimo_code")
-            if (
-                stored_ver < 2
-                and {"claude_code", "codex", "antigravity"}.issubset(enabled_list)
-            ):
-                for agent_id in V2_AUTO_ENABLED_AGENTS:
-                    if agent_id not in enabled_list:
-                        enabled_list.append(agent_id)
             enabled_agents = tuple(dict.fromkeys(enabled_list))
         else:
             enabled_agents = DEFAULT_ENABLED_AGENTS
 
-        raw_custom = value.get("custom_agents")
+        raw_custom = migrated.get("custom_agents")
         custom_specs: list[CustomAgentSpec] = []
         if isinstance(raw_custom, list):
             for item in raw_custom:
@@ -510,7 +551,7 @@ class AgentPreferences:
                 if parsed is not None:
                     custom_specs.append(parsed)
 
-        raw_display = value.get("island_display")
+        raw_display = migrated.get("island_display")
         island_display: str | None = None
         if isinstance(raw_display, str):
             stripped_display = raw_display.strip()
@@ -525,12 +566,12 @@ class AgentPreferences:
             island_display=island_display,
             island_follow_active_space=flag("island_follow_active_space", True),
             island_hide_in_fullscreen=flag("island_hide_in_fullscreen", False),
-            island_x=_coord_or_none(value.get("island_x")),
-            island_y=_coord_or_none(value.get("island_y")),
+            island_x=_coord_or_none(migrated.get("island_x")),
+            island_y=_coord_or_none(migrated.get("island_y")),
             notify_on_complete=flag("notify_on_complete", True),
             notify_on_subagent_complete=flag("notify_on_subagent_complete", False),
             notify_on_approval=flag("notify_on_approval", True),
-            notify_cooldown_seconds=_clamp_int(value.get("notify_cooldown_seconds"), 30, 5, 600),
+            notify_cooldown_seconds=_clamp_int(migrated.get("notify_cooldown_seconds"), 30, 5, 600),
             monitor_orca_sessions=flag("monitor_orca_sessions", True),
             enabled_agents=enabled_agents,
             custom_agents=tuple(custom_specs),

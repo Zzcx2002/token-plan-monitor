@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 import gui_smoke
 from gui_preview import ARTIFACTS, EmptyKeyring, FakeMonitor, scenarios
 from gui_theme_preview import assert_layout, capture_screen, pump
+
 from tk_test_helpers import canvas_text_items
 from token_plan_monitor.core.appearance import (
     RING_ACTION_HEIGHT,
@@ -26,7 +27,7 @@ from token_plan_monitor.ui_tk.win32_display import dpi_scale
 
 def check_quota_rings(app, storage, mode):
     card = app.desktop_widget
-    app._set_theme(mode)
+    app.theme_ctrl._set_theme(mode)
     scenarios_by_name = dict(scenarios())
     base = scenarios_by_name["agent"]
     windows = tuple(replace(window, used_percent=used, used=used * 10)
@@ -102,7 +103,7 @@ def check_quota_rings(app, storage, mode):
     assert app.popup.focus_get() is app.refresh_button
     assert_layout(app.popup, app.popup_body)
     other = "dark" if mode == "light" else "light"
-    app._set_theme(other, persist=True)
+    app.theme_ctrl._set_theme(other, persist=True)
     assert app.popup.focus_get() is app.refresh_button
     assert storage.load_appearance() == AppearancePreferences(other, "ring")
     assert app.rows["weekly"]["ring"].winfo_ismapped()
@@ -115,10 +116,10 @@ def check_initial_ring_popup(storage, mode, scale):
     app = MonitorUI(FakeMonitor(), storage)
     app.root.tk.call("tk", "scaling", (96/72)*scale)
     try:
-        app._configure_style()
+        app.theme_ctrl._configure_style()
         app._create_popup()
         app._render_state(scenarios()[0][1])
-        app._set_quota_style("ring")
+        app.theme_ctrl._set_quota_style("ring")
         assert not app.popup_geometry.initialized
         app.show_popup()
         pump(app)
@@ -136,12 +137,12 @@ def run(mode, scale):
         app = MonitorUI(FakeMonitor(), storage)
         app.claude_paths_override = (storage.data_dir / "settings.json", storage.data_dir / "onboarding.json")
         app.root.tk.call("tk", "scaling", (96/72)*scale)
-        app._configure_style()
+        app.theme_ctrl._configure_style()
         failures = []
         app.root.report_callback_exception = lambda *error: failures.append(error)
         try:
             app._create_popup()
-            app._create_desktop_widget()
+            app.lifecycle_ctrl._create_desktop_widget()
             app._state = scenarios()[0][1]
             app._render_state(app._state)
             app.show_popup()
@@ -161,7 +162,7 @@ def run(mode, scale):
                 size = app.popup.winfo_width(), app.popup.winfo_height()
                 app._toggle_details()
                 app._render_state(app._state)
-                app._set_theme("dark" if mode == "light" else "light")
+                app.theme_ctrl._set_theme("dark" if mode == "light" else "light")
                 pump(app)
                 assert size == (app.popup.winfo_width(), app.popup.winfo_height())
             app.open_settings()

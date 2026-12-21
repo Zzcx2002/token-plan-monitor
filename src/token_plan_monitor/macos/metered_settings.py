@@ -71,7 +71,7 @@ class MeteredSettingsController(UiController):
         self._ui._metered_form_provider = provider
         spec = get_metered_provider(provider)
 
-        body, width, field_width = self._ui.settings_document("metered")
+        body, width, field_width = self._ui.settings_ctrl.settings_document("metered")
         key_views = []
 
         y, acct_curr_val = self._build_metered_account_card(
@@ -197,7 +197,7 @@ class MeteredSettingsController(UiController):
                 else:
                     self._build_metered_page(selected_id=sel_id)
                 self._restore_metered_draft(draft)
-                self._ui.show_settings_page("metered")
+                self._ui.settings_ctrl.show_settings_page("metered")
         elif reason == "metered-provider" and getattr(self._ui, "metered_provider_popup", None) is not None:
             idx = self._ui.metered_provider_popup.indexOfSelectedItem()
             if 0 <= idx < len(METERED_PROVIDERS):
@@ -209,7 +209,7 @@ class MeteredSettingsController(UiController):
                     creating_new=bool(getattr(self._ui, "_metered_creating_new", False)),
                 )
                 self._restore_metered_draft(draft)
-                self._ui.show_settings_page("metered")
+                self._ui.settings_ctrl.show_settings_page("metered")
 
     def metered_reuse_toggled(self):
         if getattr(self._ui, "metered_reuse_btn", None) is None:
@@ -226,8 +226,8 @@ class MeteredSettingsController(UiController):
     def metered_new_account_action(self):
         self.invalidate_metered_test()
         self._build_metered_page(creating_new=True)
-        self._ui.show_settings_page("metered")
-        self._ui.focus_settings_field("m_id")
+        self._ui.settings_ctrl.show_settings_page("metered")
+        self._ui.settings_ctrl.focus_settings_field("m_id")
 
     def _confirm_delete_metered_account(self, account_id: str) -> bool:
         override = getattr(self._ui, "_confirm_override", None)
@@ -245,7 +245,8 @@ class MeteredSettingsController(UiController):
         sel_id = getattr(self._ui, "_metered_selected_id", None)
         if not sel_id:
             return
-        if not getattr(self._ui, "_confirm_delete_metered_account", self._confirm_delete_metered_account)(sel_id):
+        confirm_fn = self._ui.__dict__.get("_confirm_delete_metered_account") or self._confirm_delete_metered_account
+        if not confirm_fn(sel_id):
             return
         self.invalidate_metered_test()
         try:
@@ -259,13 +260,13 @@ class MeteredSettingsController(UiController):
             cached_cred_invalidate(self._ui, prefix=("metered_secret", sel_id))
             self._ui.storage.delete_metered_account_data(sel_id)
         except QueryError as exc:
-            self._ui.show_form_message(f"删除按量账号失败：{exc}", "error")
+            self._ui.settings_ctrl.show_form_message(f"删除按量账号失败：{exc}", "error")
             return
         if getattr(self._ui, "metered_monitor", None) is not None:
             self._ui.metered_monitor.update_preferences(next_prefs)
         self._build_metered_page()
-        self._ui.show_settings_page("metered")
-        self._ui.show_form_message("已删除按量账号", "ok")
+        self._ui.settings_ctrl.show_settings_page("metered")
+        self._ui.settings_ctrl.show_form_message("已删除按量账号", "ok")
 
     def _metered_account_form_input(self) -> MeteredAccountFormInput:
         provider = getattr(self._ui, "_metered_form_provider", METERED_PROVIDERS[0].id)
@@ -321,18 +322,18 @@ class MeteredSettingsController(UiController):
         try:
             acct, api_key, creds = self._collect_metered_account_from_form()
         except FieldValidationError as exc:
-            self._ui.show_form_message(exc.message, "error")
+            self._ui.settings_ctrl.show_form_message(exc.message, "error")
             if hasattr(self._ui, "show_field_error"):
                 self._ui.show_field_error(exc.field, exc.message)
-            self._ui.focus_settings_field(exc.field, shake=True)
+            self._ui.settings_ctrl.focus_settings_field(exc.field, shake=True)
             return
         except QueryError as exc:
-            self._ui.show_form_message(exc.message, "error")
+            self._ui.settings_ctrl.show_form_message(exc.message, "error")
             return
 
         monitor = getattr(self._ui, "metered_monitor", None)
         if monitor is None:
-            self._ui.show_form_message("按量监控未初始化", "error")
+            self._ui.settings_ctrl.show_form_message("按量监控未初始化", "error")
             return
         self._ui._metered_test_seq = getattr(self._ui, "_metered_test_seq", 0) + 1
         seq = self._ui._metered_test_seq
@@ -342,7 +343,7 @@ class MeteredSettingsController(UiController):
             self._ui.metered_test_btn.setEnabled_(False)
         self._ui.settings_messages["metered"] = ("正在测试连接…", "neutral")
         if getattr(self._ui, "settings_page", None) == "metered":
-            self._ui.render_settings_message()
+            self._ui.settings_ctrl.render_settings_message()
 
         def worker():
             try:
@@ -382,7 +383,7 @@ class MeteredSettingsController(UiController):
             and self._ui.settings.isVisible()
             and getattr(self._ui, "settings_page", None) == "metered"
         ):
-            self._ui.render_settings_message()
+            self._ui.settings_ctrl.render_settings_message()
 
     def metered_add_price_action(self):
         if hasattr(self._ui, "clear_field_errors"):
@@ -396,16 +397,16 @@ class MeteredSettingsController(UiController):
                 str(self._ui.fields["m_currency"].stringValue()),
             )
         except FieldValidationError as exc:
-            self._ui.show_form_message(exc.message, "error")
+            self._ui.settings_ctrl.show_form_message(exc.message, "error")
             if hasattr(self._ui, "show_field_error"):
                 self._ui.show_field_error(exc.field, exc.message)
-            self._ui.focus_settings_field(exc.field, shake=True)
+            self._ui.settings_ctrl.focus_settings_field(exc.field, shake=True)
             return
         try:
             updated = save_custom_price_rule(self._ui.storage, rule)
             prefs = self._ui.storage.load_metered_preferences()
         except QueryError as exc:
-            self._ui.show_form_message(f"保存自定义单价失败：{exc}", "error")
+            self._ui.settings_ctrl.show_form_message(f"保存自定义单价失败：{exc}", "error")
             return
         if getattr(self._ui, "metered_monitor", None) is not None:
             self._ui.metered_monitor.update_preferences(prefs, pricing_overrides=updated)
@@ -416,15 +417,15 @@ class MeteredSettingsController(UiController):
             override_provider=getattr(self._ui, "_metered_form_provider", None),
         )
         self._restore_metered_draft(draft)
-        self._ui.show_settings_page("metered")
-        self._ui.show_form_message(f"已保存 {rule.model_prefix} 单价覆盖", "ok")
+        self._ui.settings_ctrl.show_settings_page("metered")
+        self._ui.settings_ctrl.show_form_message(f"已保存 {rule.model_prefix} 单价覆盖", "ok")
 
     def metered_delete_price_action(self, rule_id: str, prefix: str = ""):
         try:
             updated = delete_custom_price_rule(self._ui.storage, rule_id)
             prefs = self._ui.storage.load_metered_preferences()
         except QueryError as exc:
-            self._ui.show_form_message(f"删除自定义单价失败：{exc}", "error")
+            self._ui.settings_ctrl.show_form_message(f"删除自定义单价失败：{exc}", "error")
             return
         if getattr(self._ui, "metered_monitor", None) is not None:
             self._ui.metered_monitor.update_preferences(prefs, pricing_overrides=updated)
@@ -435,9 +436,9 @@ class MeteredSettingsController(UiController):
             override_provider=getattr(self._ui, "_metered_form_provider", None),
         )
         self._restore_metered_draft(draft)
-        self._ui.show_settings_page("metered")
+        self._ui.settings_ctrl.show_settings_page("metered")
         label = f" {prefix}" if prefix else ""
-        self._ui.show_form_message(f"已删除{label}单价覆盖", "ok")
+        self._ui.settings_ctrl.show_form_message(f"已删除{label}单价覆盖", "ok")
 
     def save_metered_settings(self):
         if hasattr(self._ui, "clear_field_errors"):
@@ -476,12 +477,12 @@ class MeteredSettingsController(UiController):
             if next_prefs.alert_enabled:
                 self._ui.notifier.request_authorization()
             self._build_metered_page(selected_id=saved_id)
-            self._ui.show_settings_page("metered")
-            self._ui.show_form_message("按量配置已保存", "ok")
+            self._ui.settings_ctrl.show_settings_page("metered")
+            self._ui.settings_ctrl.show_form_message("按量配置已保存", "ok")
         except FieldValidationError as exc:
-            self._ui.show_form_message(exc.message, "error")
+            self._ui.settings_ctrl.show_form_message(exc.message, "error")
             if hasattr(self._ui, "show_field_error"):
                 self._ui.show_field_error(exc.field, exc.message)
-            self._ui.focus_settings_field(exc.field, shake=True)
+            self._ui.settings_ctrl.focus_settings_field(exc.field, shake=True)
         except QueryError as exc:
-            self._ui.show_form_message(exc.message, "error")
+            self._ui.settings_ctrl.show_form_message(exc.message, "error")

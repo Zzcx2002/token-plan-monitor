@@ -1,6 +1,8 @@
 """Inline field validation, layout resizing, and account-query state sync for macOS SettingsWindowController."""
 from __future__ import annotations
 
+import logging
+
 import Foundation as F
 import Quartz
 
@@ -9,6 +11,8 @@ from . import motion as M
 from . import theme as T
 from .settings_account_page import refresh_plan_account_popup
 from .widgets import SETTINGS_FOOTER_HEIGHT, _stretch, rect, text_label
+
+logger = logging.getLogger(__name__)
 
 
 def clear_field_errors(ctrl, key: str | None = None, *, page: str | None = None) -> None:
@@ -29,28 +33,28 @@ def clear_field_errors(ctrl, key: str | None = None, *, page: str | None = None)
         if err_layer is not None:
             try:
                 err_layer.removeFromSuperlayer()
-            except Exception:
-                pass
+            except (AttributeError, RuntimeError):
+                logger.debug("Failed to remove field error layer for %s", target_key, exc_info=True)
         lbl = st.get("label")
         if lbl is not None:
             try:
                 lbl.removeFromSuperview()
-            except Exception:
-                pass
+            except (AttributeError, RuntimeError):
+                logger.debug("Failed to remove field error label for %s", target_key, exc_info=True)
         delta = st.get("delta", 0.0)
         if delta:
             for v in st.get("shifted", ()):
                 try:
                     f = v.frame()
                     v.setFrameOrigin_(F.NSMakePoint(f.origin.x, f.origin.y - delta))
-                except Exception:
-                    pass
+                except (AttributeError, RuntimeError):
+                    logger.debug("Failed to restore shifted view origin for %s", target_key, exc_info=True)
             for v in st.get("expanded", ()):
                 try:
                     f = v.frame()
                     v.setFrameSize_(F.NSMakeSize(f.size.width, max(1.0, f.size.height - delta)))
-                except Exception:
-                    pass
+                except (AttributeError, RuntimeError):
+                    logger.debug("Failed to restore expanded view size for %s", target_key, exc_info=True)
 
 
 def show_field_error(ctrl, key: str, message: str) -> None:
@@ -142,7 +146,7 @@ def layout_settings(ctrl) -> None:
             "settings_header_height", "claude_feedback_scroll")):
         return
     size = ui.settings_root.bounds().size
-    feedback_height = ui._layout_claude_feedback(size.width)
+    feedback_height = ui.claude_ctrl._layout_claude_feedback(size.width)
     footer_height = SETTINGS_FOOTER_HEIGHT + feedback_height
     footer_top = size.height - footer_height
     ui.settings_header.setFrame_(rect(0, 0, size.width, ui.settings_header_height))
@@ -203,7 +207,7 @@ def update_account_query(ctrl, state) -> None:
             ui.notifier.request_authorization()
         if ui.settings_page == "account":
             ctrl.close_settings()
-            ui.show_details()
+            ui.details_ctrl.show_details()
         else:
             refresh_plan_account_popup(ui)
         return
@@ -216,8 +220,8 @@ def update_account_query(ctrl, state) -> None:
         if target_state.error_category in ("authentication", "configuration"):
             target_field = "ak" if "ak" in ui.fields else ("sk" if "sk" in ui.fields else None)
             if target_field is not None:
-                getattr(ui, "focus_settings_field", ctrl.focus_settings_field)(target_field)
+                (ui.__dict__.get("focus_settings_field") or ctrl.focus_settings_field)(target_field)
         elif target_state.error_category == "no_active_plan" and "region" in ui.fields:
-            getattr(ui, "focus_settings_field", ctrl.focus_settings_field)("region")
+            (ui.__dict__.get("focus_settings_field") or ctrl.focus_settings_field)("region")
         else:
             ui.settings.makeFirstResponder_(ui.save_button)

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import tkinter as tk
-from collections.abc import Mapping
 from tkinter import ttk
 from typing import Any
 
@@ -11,9 +10,7 @@ from ..core.codex_controller import CodexProviderPrefs
 from ..providers import get_provider
 from .tk_containers import SegmentedBar
 from .tk_select import FluentSelect
-from .tk_widgets import HairlineSeam
-from .typography import font_tuple, make_font_bundle
-from .win32_display import dpi_scale
+from .tk_widgets import FeedbackBanner, HairlineSeam
 
 _PLAN_PRESETS = {
     "volcengine": (
@@ -36,81 +33,6 @@ _CODEX_STATUS_STYLE = {
 }
 
 
-class _CodexFeedbackBanner(tk.Frame):
-    """1px-bordered semantic feedback banner that re-themes cleanly."""
-
-    def __init__(
-        self,
-        master: tk.Misc,
-        colors: Mapping[str, str],
-        font_family: str,
-        wraplength: int,
-        padx: int,
-        pady: int,
-    ) -> None:
-        self._colors = colors
-        self._tone = "neutral"
-        bg, border, fg = self._palette(colors, self._tone)
-        super().__init__(
-            master,
-            background=bg,
-            highlightbackground=border,
-            highlightcolor=border,
-            highlightthickness=1,
-            borderwidth=0,
-        )
-        self.label = tk.Label(
-            self,
-            text="",
-            font=font_tuple(make_font_bundle(font_family, master), "caption", dpi_scale(master)),
-            background=bg,
-            foreground=fg,
-            wraplength=wraplength,
-            justify="left",
-            anchor="w",
-        )
-        self.label.pack(fill="x", padx=padx, pady=pady)
-
-    @staticmethod
-    def _palette(colors: Mapping[str, str], tone: str) -> tuple[str, str, str]:
-        if tone == "ok":
-            return (
-                colors.get("status_ok_tint", colors["card"]),
-                colors.get("status_ok_dot", colors["success"]),
-                colors.get("status_ok_text", colors["success"]),
-            )
-        if tone == "warning":
-            return (
-                colors.get("status_warning_tint", colors["warning_surface"]),
-                colors.get("status_warning_dot", colors["warning"]),
-                colors.get("status_warning_text", colors["warning"]),
-            )
-        if tone == "error":
-            return (
-                colors.get("status_error_tint", colors["warning_surface"]),
-                colors.get("danger_border", colors["error"]),
-                colors.get("status_error_text", colors["error"]),
-            )
-        return (
-            colors.get("status_muted_tint", colors["card"]),
-            colors.get("border_subtle", colors["border"]),
-            colors.get("status_muted_text", colors["muted"]),
-        )
-
-    def set_tone(self, tone: str) -> None:
-        self._tone = tone
-        self._apply()
-
-    def set_theme(self, colors: Mapping[str, str]) -> None:
-        self._colors = colors
-        self._apply()
-
-    def _apply(self) -> None:
-        bg, border, fg = self._palette(self._colors, self._tone)
-        self.configure(background=bg, highlightbackground=border, highlightcolor=border)
-        self.label.configure(background=bg, foreground=fg)
-
-
 class CodexPanel:
     """Codex CLI connection & model configuration panel inside SettingsDialog."""
 
@@ -120,7 +42,7 @@ class CodexPanel:
         self.panel = panel
         self.provider = dialog.codex_provider
         self.spec = get_provider(self.provider)
-        self.options = self.app.effective_codex_options(
+        self.options = self.app.codex_ctrl.effective_codex_options(
             self.provider, base_url=seed.get("codex_base_url", "")
         )
 
@@ -153,7 +75,7 @@ class CodexPanel:
             model_bar,
             text="刷新模型",
             style="CardSecondary.TButton",
-            command=lambda: self.app.refresh_codex_models(self.provider),
+            command=lambda: self.app.codex_ctrl.refresh_codex_models(self.provider),
         )
         self.refresh_btn.grid(row=0, column=1, padx=(px(8), 0))
         codex_ctrl = getattr(self.app, "codex_ctrl", None)
@@ -161,7 +83,7 @@ class CodexPanel:
         self.set_refreshing(self.provider in inflight)
         row += 1
 
-        status_text, status_tone = self.app.codex_catalog_status_for(
+        status_text, status_tone = self.app.codex_ctrl.codex_catalog_status_for(
             self.provider, base_url=seed.get("codex_base_url", "")
         )
         self.catalog_status_label = ttk.Label(
@@ -283,7 +205,7 @@ class CodexPanel:
         self.auth_seg.grid(row=row, column=0, sticky="w", pady=(0, px(6)))
         row += 1
 
-        has_key = bool(self.app.stored_codex_inference_key(self.provider))
+        has_key = bool(self.app.codex_ctrl.stored_codex_inference_key(self.provider))
         key_hint = "已保存，留空保持不变" if has_key else f"必填{self.spec.inference_key_hint}"
         dialog._entry(
             panel, "codex_api_key", "推理 API Key", "", row,
@@ -302,7 +224,7 @@ class CodexPanel:
             proxy_bar,
             text="通过本地计量代理路由",
             style="CardSecondary.TButton",
-            command=lambda: self.app.fill_codex_metered_proxy(self.provider),
+            command=lambda: self.app.codex_ctrl.fill_codex_metered_proxy(self.provider),
         )
         self.proxy_btn.pack(side="left")
         row += 1
@@ -320,21 +242,21 @@ class CodexPanel:
             btn_bar,
             text="写入 Codex 配置",
             style="CardPrimary.TButton",
-            command=lambda: self.app.apply_codex_config(self.provider),
+            command=lambda: self.app.codex_ctrl.apply_codex_config(self.provider),
         )
         self.apply_btn.pack(side="left")
         self.restore_btn = ttk.Button(
             btn_bar,
             text="恢复 OpenAI 默认",
             style="CardDanger.TButton",
-            command=self.app.restore_codex_default,
+            command=self.app.codex_ctrl.restore_codex_default,
         )
         self.restore_btn.pack(side="right")
         row += 1
 
         self.feedback_row = row
-        self.feedback_box = _CodexFeedbackBanner(
-            panel, self.app.colors, self.app.font_family, px(420), px(10), px(6),
+        self.feedback_box = FeedbackBanner(
+            panel, self.app.colors, self.app.font_family, px(420), px(10), px(6), tone="neutral",
         )
         self.feedback_label = self.feedback_box.label
         self._sync_auth_fields(seed["codex_auth_style"])
@@ -357,10 +279,10 @@ class CodexPanel:
             entry.insert(0, url)
         self.wire_var.set(self.spec.default_codex_wire_api(pkey))
         if url:
-            opts = self.app.effective_codex_options(self.provider, base_url=url)
+            opts = self.app.codex_ctrl.effective_codex_options(self.provider, base_url=url)
             self.apply_catalog_options(opts)
-            text, tone = self.app.codex_catalog_status_for(self.provider, base_url=url)
-            self.app.set_codex_catalog_status(self.provider, text, tone, base_url=url)
+            text, tone = self.app.codex_ctrl.codex_catalog_status_for(self.provider, base_url=url)
+            self.app.codex_ctrl.set_codex_catalog_status(self.provider, text, tone, base_url=url)
             if hasattr(self.app, "codex_ctrl") and hasattr(self.app.codex_ctrl, "maybe_auto_fetch_codex"):
                 self.app.codex_ctrl.maybe_auto_fetch_codex(self.provider)
 

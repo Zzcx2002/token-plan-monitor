@@ -14,6 +14,7 @@ from pathlib import Path
 from tkinter import ttk
 
 from gui_preview import EmptyKeyring, FakeMonitor
+
 from token_plan_monitor.core.history import HistoryEntry
 from token_plan_monitor.core.models import (
     WINDOW_ORDER,
@@ -326,14 +327,14 @@ def main():
             app._render_state(state)
             pump(app)
             geometry_before = history.window._geometry
-            app._set_theme("dark", persist=True)
+            app.theme_ctrl._set_theme("dark", persist=True)
             pump(app)
             assert history.window is window
             assert history.window._geometry is geometry_before
             dark_card = app.colors["card"]
             assert all(chart.cget("bg") == dark_card
                        for chart in history.charts.values())
-            app._set_theme("light", persist=True)
+            app.theme_ctrl._set_theme("light", persist=True)
             pump(app)
             assert all(chart.cget("bg") == app.colors["card"]
                        for chart in history.charts.values())

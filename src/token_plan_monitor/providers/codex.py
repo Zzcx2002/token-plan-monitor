@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import queue
 import shutil
@@ -292,7 +293,7 @@ def read_codex_session_rate_limits(
                     seen_keys.add(key)
                     roots.append(r)
         except Exception:
-            pass
+            logging.getLogger(__name__).debug("Orca Codex session root discovery failed", exc_info=True)
 
     valid_roots = [r for r in roots if not is_unsafe_path(r) and r.is_dir()]
     if not valid_roots:

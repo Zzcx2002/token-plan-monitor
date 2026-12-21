@@ -70,7 +70,7 @@ def refresh_plan_account_popup(shell, current=None, accounts=None) -> None:
             saved_msg = shell.settings_messages.get("account")
             sk_val = str(shell.fields["sk"].stringValue()) if "sk" in shell.fields else ""
             target_cfg = replace(loaded, accounts=tuple(accts)) if hasattr(loaded, "accounts") else loaded
-            shell._build_account_page(
+            shell.settings_ctrl._build_account_page(
                 shell.settings_provider, target_cfg,
                 selected_id=selected_id, creating_new=creating_new,
             )
@@ -79,9 +79,9 @@ def refresh_plan_account_popup(shell, current=None, accounts=None) -> None:
             if saved_msg is not None:
                 shell.settings_messages["account"] = saved_msg
             if getattr(shell, "settings_page", None) == "account":
-                shell.show_settings_page("account")
+                shell.settings_ctrl.show_settings_page("account")
             if getattr(shell, "_account_query", None) is not None:
-                shell.set_account_editable(False)
+                shell.settings_ctrl.set_account_editable(False)
         return
     if not accts:
         shell._plan_account_ids = []
@@ -185,7 +185,7 @@ def build_account_page(
         shell.fields.pop(stale_key, None)
         shell.field_wells.pop(stale_key, None)
 
-    body, width, field_width = shell.settings_document("account")
+    body, width, field_width = shell.settings_ctrl.settings_document("account")
     key_views = []
     card_start = group_title(body, "账号连接", T.GUTTER, field_width)
     y = card_start + T.CARD_PAD
@@ -240,7 +240,7 @@ def build_account_page(
     key_views.extend((shell.plan_new_btn, shell.plan_test_btn, shell.plan_delete_btn))
     y += 32
 
-    y, shell.provider_popup = shell.settings_provider_popup(
+    y, shell.provider_popup = shell.settings_ctrl.settings_provider_popup(
         body, field_width, resolved_provider, "监控服务商", "provider", y, inline=True,
     )
     key_views.append(shell.provider_popup)
@@ -442,8 +442,8 @@ def save_plan_account_settings(shell) -> None:
         shell._account_query = shell.monitor.update_configuration(settings, credentials, query=True)
         shell._account_query_id = None
         shell.account_drafts.clear()
-        shell.set_account_editable(False)
-        shell.show_form_message("已保存，正在查询套餐余量…", "neutral")
+        shell.settings_ctrl.set_account_editable(False)
+        shell.settings_ctrl.show_form_message("已保存，正在查询套餐余量…", "neutral")
         return
 
     existing_accounts = list(current.effective_accounts())
@@ -508,12 +508,12 @@ def save_plan_account_settings(shell) -> None:
         shell._account_query = receipt
         shell._account_query_id = acct.account_id
         refresh_plan_account_popup(shell, current=refreshed, accounts=updated_accounts)
-        shell.set_account_editable(False)
-        shell.show_form_message("已保存，正在查询套餐余量…", "neutral")
+        shell.settings_ctrl.set_account_editable(False)
+        shell.settings_ctrl.show_form_message("已保存，正在查询套餐余量…", "neutral")
     else:
-        shell._build_account_page(selected_id=acct.account_id)
-        shell.show_settings_page("account")
-        shell.show_form_message("账号已保存（未启用）", "ok")
+        shell.settings_ctrl._build_account_page(selected_id=acct.account_id)
+        shell.settings_ctrl.show_settings_page("account")
+        shell.settings_ctrl.show_form_message("账号已保存（未启用）", "ok")
 
 
 def format_plan_test_result(snapshots) -> str:
@@ -541,7 +541,8 @@ def delete_plan_account_action(shell) -> None:
     if target is None:
         return
     title = target.label or get_provider(target.provider).label
-    if not shell._confirm_delete_plan_account(title):
+    confirm_fn = shell.__dict__.get("_confirm_delete_plan_account") or shell.settings_ctrl._confirm_delete_plan_account
+    if not confirm_fn(title):
         return
     invalidate_plan_test(shell)
     remaining = [a for a in accounts if a.account_id != sel_id]
@@ -554,7 +555,7 @@ def delete_plan_account_action(shell) -> None:
     except QueryError as exc:
         shell.settings_messages["account"] = (exc.message, "error")
         if getattr(shell, "settings_page", None) == "account":
-            shell.render_settings_message()
+            shell.settings_ctrl.render_settings_message()
         return
     cached_cred_invalidate(shell, key=("plan_creds", target.provider, sel_id))
     cached_cred_invalidate(shell, key=("plan_creds", target.provider, None))
@@ -562,11 +563,11 @@ def delete_plan_account_action(shell) -> None:
     shell._plan_selected_id = None
     refreshed = shell.storage.load_settings()
     shell._settings_current = refreshed
-    shell._build_account_page(None, refreshed)
+    shell.settings_ctrl._build_account_page(None, refreshed)
     shell.settings_messages["account"] = ("已删除套餐账号", "ok")
     if getattr(shell, "settings_page", None) == "account":
-        shell.show_settings_page("account")
-    shell.render_settings_message()
+        shell.settings_ctrl.show_settings_page("account")
+    shell.settings_ctrl.render_settings_message()
 
 
 def test_plan_account_action(shell) -> None:
@@ -582,18 +583,18 @@ def test_plan_account_action(shell) -> None:
             shell, account_id=sel_id, existing_account_ids=existing_ids,
         )
     except FieldValidationError as exc:
-        shell.show_form_message(exc.message, "error")
+        shell.settings_ctrl.show_form_message(exc.message, "error")
         if hasattr(shell, "show_field_error"):
             shell.show_field_error(exc.field, exc.message)
-        shell.focus_settings_field(exc.field, shake=True)
+        shell.settings_ctrl.focus_settings_field(exc.field, shake=True)
         return
     except QueryError as exc:
-        shell.show_form_message(exc.message, "error")
+        shell.settings_ctrl.show_form_message(exc.message, "error")
         return
 
     test_fn = getattr(shell.monitor, "test_plan_account", None)
     if not callable(test_fn):
-        shell.show_form_message("当前监控后端不支持连接测试", "error")
+        shell.settings_ctrl.show_form_message("当前监控后端不支持连接测试", "error")
         return
     shell._plan_test_seq = getattr(shell, "_plan_test_seq", 0) + 1
     seq = shell._plan_test_seq
@@ -603,7 +604,7 @@ def test_plan_account_action(shell) -> None:
         shell.plan_test_btn.setEnabled_(False)
     shell.settings_messages["account"] = ("正在测试连接…", "neutral")
     if getattr(shell, "settings_page", None) == "account":
-        shell.render_settings_message()
+        shell.settings_ctrl.render_settings_message()
 
     def worker():
         try:
@@ -646,4 +647,4 @@ def drain_plan_test_events(shell) -> None:
         and shell.settings.isVisible()
         and getattr(shell, "settings_page", None) == "account"
     ):
-        shell.render_settings_message()
+        shell.settings_ctrl.render_settings_message()

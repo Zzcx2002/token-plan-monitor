@@ -412,6 +412,7 @@ def fade_in_overlay(
                         from .win32_effects import _preserve_toolwindow_style
                         _preserve_toolwindow_style(window, 0)  # type: ignore[arg-type]
                 except Exception:
+                    # Animation teardown best-effort on destroyed/non-Win32 toplevel.
                     pass
         except tk.TclError:
             pass

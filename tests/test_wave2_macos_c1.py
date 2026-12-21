@@ -51,13 +51,13 @@ def test_claude_settings_proxy_button_relayout_and_key_views(fake_cocoa, tmp_pat
     ui.settings_messages = {}
     ui._model_popups = {}
     ui.claude_advanced_expanded = False
-    ui.settings_document = lambda page: (
+    ui.settings_ctrl.settings_document = lambda page: (
         fake_cocoa.A.NSView.alloc().initWithFrame_(fake_cocoa.Rect(0, 0, 560, 600)),
         560,
         520,
     )
     ui.claude_feedback = fake_cocoa.A.NSTextField.labelWithString_("")
-    ui.update_settings_key_order = lambda: None
+    ui.settings_ctrl.update_settings_key_order = lambda: None
     ui.metered_state = MeteredViewState(accounts=(), proxy_running=False)
 
     ui._build_claude_page("volcengine", Settings(provider="volcengine"))
@@ -209,8 +209,11 @@ def test_metered_settings_query_error_alerts_and_in_place_price_count(fake_cocoa
     monkeypatch.setitem(ui.metered_add_price_action.__globals__, "alert", lambda msg, title="": alerts.append((msg, title)))
 
     # 1. metered_delete_account_action catches QueryError
+    ui.settings_messages = {}
+    ui.settings_page = "metered"
     ui._metered_selected_id = "ds"
     ui._confirm_delete_metered_account = lambda sid: True
+    ui.settings_ctrl.show_form_message = lambda msg, tone="neutral": None
     monkeypatch.setattr(ui.storage, "load_metered_preferences", lambda: (_ for _ in ()).throw(QueryError("disk locked")))
     ui.metered_delete_account_action()
     assert alerts and "disk locked" in alerts[-1][0]
@@ -233,7 +236,7 @@ def test_metered_settings_query_error_alerts_and_in_place_price_count(fake_cocoa
 
     rebuilt = []
     monkeypatch.setattr(ui.metered_settings_ctrl, "_build_metered_page", lambda **kw: rebuilt.append(kw))
-    monkeypatch.setattr(ui, "show_settings_page", lambda page: None)
+    monkeypatch.setattr(ui.settings_ctrl, "show_settings_page", lambda page: None)
     monkeypatch.setitem(ui.metered_add_price_action.__globals__, "save_custom_price_rule", lambda s, r: (r,))
     monkeypatch.setattr(ui.storage, "load_metered_preferences", lambda: MeteredPreferences())
     ui.metered_add_price_action()
@@ -274,11 +277,14 @@ def test_short_drag_5px_sets_card_view_dragged_and_skips_details(fake_cocoa):  #
     opened = []
     clamped = []
     owner = SimpleNamespace(
-        card_min_height=100,
         view_mode="plan",
         state=SimpleNamespace(status="ok"),
-        show_details=lambda: opened.append("details"),
-        clamp_and_save_card=lambda: clamped.append("clamped"),
+        details_ctrl=SimpleNamespace(show_details=lambda: opened.append("details")),
+        card_ctrl=SimpleNamespace(
+            card_min_height=100,
+            clamp_and_save_card=lambda: clamped.append("clamped"),
+            hide_hover_preview=lambda animate=False: None,
+        ),
     )
     card_view = CardView.alloc().initWithFrame_(fake_cocoa.Rect(0, 0, 320, 140))
     card_view.owner = owner

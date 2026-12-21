@@ -1,6 +1,7 @@
 """Custom AppKit window and desktop card view subclasses for macOS."""
 from __future__ import annotations
 
+import logging
 import subprocess
 import time
 from pathlib import Path
@@ -10,11 +11,14 @@ import Foundation as F
 from objc import super
 
 from ..core.export import build_redacted_diagnostics
+from ..core.models import CacheError
 from ..core.paths import data_directory, log_directory
 from ..metered.log_reader import LOCAL_LOG_ACCOUNT_IDS
-from .controls import CardRefreshButton, FlippedView, _rect
+from .controls import CardRefreshButton, FlippedView, _rect, install_tracking_area
 from .layout import resize_card_frame
 from .metered_views import CopyPillButton
+
+logger = logging.getLogger(__name__)
 
 
 class AppearanceEffectView(A.NSVisualEffectView):
@@ -38,7 +42,7 @@ class CardPanel(A.NSPanel):
     def cancelOperation_(self, sender):
         owner = getattr(self, "owner", None)
         if owner is not None:
-            owner.hide_card()
+            owner.card_ctrl.hide_card()
 
 
 class DetailsWindow(A.NSWindow):
@@ -83,8 +87,8 @@ def persist_window_geometry(storage, window, mapping: tuple[tuple[str, object], 
             size = win.contentView().bounds().size if win.contentView() is not None else win.frame().size
             try:
                 storage.save_window_size(key, (round(size.width, 1), round(size.height, 1)))
-            except Exception:
-                pass
+            except (CacheError, OSError):
+                logger.warning("Failed to persist window geometry for %s", key, exc_info=True)
             return
 
 
@@ -97,8 +101,8 @@ def _invalidate_copy_btn_timer(btn) -> None:
 
 def cleanup_macos_windows_and_observers(ui) -> None:
     """Remove notification observers, clear delegates/owner cycles, and hide windows."""
-    if hasattr(ui, "stop_token_stats_animations"):
-        ui.stop_token_stats_animations()
+    if hasattr(ui, "token_stats_ctrl"):
+        ui.token_stats_ctrl.stop_token_stats_animations()
     ts_ctrl = getattr(ui, "token_stats_ctrl", None)
     if ts_ctrl is not None:
         _invalidate_copy_btn_timer(getattr(ts_ctrl, "_copy_btn", None))
@@ -131,8 +135,8 @@ def cleanup_macos_windows_and_observers(ui) -> None:
     F.NSNotificationCenter.defaultCenter().removeObserver_(ui.actions)
     A.NSWorkspace.sharedWorkspace().notificationCenter().removeObserver_(ui.actions)
     A.NSDistributedNotificationCenter.defaultCenter().removeObserver_(ui.actions)
-    if hasattr(ui, "_remove_island_mouse_monitors"):
-        ui._remove_island_mouse_monitors()
+    if hasattr(ui, "island_ctrl"):
+        ui.island_ctrl._remove_island_mouse_monitors()
     for window in (ui.details, ui.settings, ui.card, ui.history, ui.agent_island, getattr(ui, "token_stats_window", None)):
         if window:
             window.setDelegate_(None)
@@ -170,7 +174,7 @@ if hasattr(F, "NSObject"):
         def raiseExisting_(self, _notification):
             owner = getattr(self, "owner", None)
             if owner is not None and not getattr(owner, "closed", False):
-                owner.show_details()
+                owner.details_ctrl.show_details()
 else:
     class RaiseObserver:  # pragma: no cover - test stub fallback
         pass
@@ -198,8 +202,8 @@ def register_raise_observer(ui) -> None:
         A.NSDistributedNotificationCenter.defaultCenter().addObserver_selector_name_object_(
             observer, "raiseExisting:", instance.raise_notification_name, None,
         )
-    except Exception:
-        pass
+    except (AttributeError, RuntimeError):
+        logger.debug("Failed to register macOS raise observer", exc_info=True)
 
 
 def _add_menu_item(menu, title: str, action: str | None, key: str, *, target=None, cmd: str | None = None):
@@ -272,13 +276,13 @@ def handle_macos_extra_command(ui, command: str) -> bool:
             pb = A.NSPasteboard.generalPasteboard()
             pb.clearContents()
             pb.setString_forType_(summary, A.NSPasteboardTypeString)
-        ui.show_form_message("已复制诊断摘要到剪贴板", "ok")
+        ui.settings_ctrl.show_form_message("已复制诊断摘要到剪贴板", "ok")
         return True
     if command == "export-history-csv":
-        ui.export_history("csv")
+        ui.history_ctrl.export_history("csv")
         return True
     if command == "export-history-json":
-        ui.export_history("json")
+        ui.history_ctrl.export_history("json")
         return True
     if command == "close-active-window":
         key_win = ui.app.keyWindow() if hasattr(ui.app, "keyWindow") else None
@@ -298,24 +302,16 @@ class CardView(FlippedView):
     resize_margin = 8
 
     def updateTrackingAreas(self):
-        if getattr(self, "_card_tracking_area", None) is not None:
-            self.removeTrackingArea_(self._card_tracking_area)
-        self._card_tracking_area = A.NSTrackingArea.alloc().initWithRect_options_owner_userInfo_(
-            self.bounds(),
-            A.NSTrackingMouseEnteredAndExited | A.NSTrackingActiveAlways | A.NSTrackingInVisibleRect,
-            self,
-            None,
-        )
-        self.addTrackingArea_(self._card_tracking_area)
+        install_tracking_area(self, attr="_card_tracking_area")
         super().updateTrackingAreas()
 
     def mouseEntered_(self, event):
-        if getattr(self, "owner", None) is not None and hasattr(self.owner, "set_card_hovered"):
-            self.owner.set_card_hovered(True)
+        if getattr(self, "owner", None) is not None and hasattr(self.owner, "card_ctrl"):
+            self.owner.card_ctrl.set_card_hovered(True)
 
     def mouseExited_(self, event):
-        if getattr(self, "owner", None) is not None and hasattr(self.owner, "set_card_hovered"):
-            self.owner.set_card_hovered(False)
+        if getattr(self, "owner", None) is not None and hasattr(self.owner, "card_ctrl"):
+            self.owner.card_ctrl.set_card_hovered(False)
 
     def hitTest_(self, point):
         # Buttons stay interactive, including while disabled; labels remain draggable.
@@ -356,7 +352,7 @@ class CardView(FlippedView):
         super().resizeSubviewsWithOldSize_(old_size)
         owner = getattr(self, "owner", None)
         if owner is not None:
-            owner.layout_card()
+            owner.card_ctrl.layout_card()
 
     def _edges_at(self, point):
         size = self.bounds().size
@@ -390,8 +386,8 @@ class CardView(FlippedView):
             self.addCursorRect_cursor_(corner, A.NSCursor.crosshairCursor())
 
     def mouseDown_(self, event):
-        if getattr(self, "owner", None) is not None and hasattr(self.owner, "hide_hover_preview"):
-            self.owner.hide_hover_preview(animate=False)
+        if getattr(self, "owner", None) is not None and hasattr(self.owner, "card_ctrl"):
+            self.owner.card_ctrl.hide_hover_preview(animate=False)
         self.context_click = bool(event.modifierFlags() & A.NSEventModifierFlagControl)
         if self.context_click:
             self.rightMouseDown_(event)
@@ -420,7 +416,7 @@ class CardView(FlippedView):
             if native_screen is not None:
                 visible = native_screen.visibleFrame()
                 screen = (visible.origin.x, visible.origin.y, visible.size.width, visible.size.height)
-            min_h = self.owner.card_min_height + (26 if getattr(self.owner, "_card_show_agents", False) else 0)
+            min_h = self.owner.card_ctrl.card_min_height + (26 if getattr(self.owner, "_card_show_agents", False) else 0)
             frame = resize_card_frame(self.initial_frame, dx, dy, self.resize_edges, screen,
                                       min_height=min_h)
             self.window().setFrame_display_(_rect(*frame), True)
@@ -433,7 +429,7 @@ class CardView(FlippedView):
         if getattr(self, "owner", None) is not None and getattr(self.owner, "_card_live_resizing", False):
             self.owner._card_live_resizing = False
         if getattr(self, "dragged", False):
-            self.owner.clamp_and_save_card()
+            self.owner.card_ctrl.clamp_and_save_card()
         elif getattr(self, "owner", None) is not None:
             point = self.convertPoint_fromView_(event.locationInWindow(), None)
             if F.NSPointInRect(point, self.bounds()):
@@ -446,9 +442,9 @@ class CardView(FlippedView):
                     and self.owner.state.status == "unconfigured"
                     and not has_metered
                 ):
-                    self.owner.open_settings()
+                    self.owner.settings_ctrl.open_settings()
                 else:
-                    self.owner.show_details()
+                    self.owner.details_ctrl.show_details()
         self.resize_edges = frozenset()
 
     def rightMouseDown_(self, event):

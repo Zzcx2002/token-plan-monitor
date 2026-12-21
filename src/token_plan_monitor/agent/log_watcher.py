@@ -15,7 +15,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
-from ..core.agent_log_common import MtimeDirCache, default_agent_log_roots
+from ..core.agent_log_common import MtimeDirCache, default_agent_log_roots, same_inode
 from ..core.agent_log_common import is_unsafe_path as _is_unsafe_path
 from ..core.orca_discovery import OrcaDiscoveryCache, OrcaSessionIndex
 from .antigravity_watcher import (
@@ -52,10 +52,6 @@ from .log_scanner import (  # noqa: F401
 from .models import AgentPreferences, AgentSession, agent_display_label, sanitize_detail, sanitize_id
 from .notifications import id_matches
 from .orca_watcher import OrcaActivityWatcher, create_orca_watcher
-
-
-def _same_inode(st: os.stat_result, c_dev: int, c_ino: int) -> bool:
-    return (st.st_dev, st.st_ino) == (c_dev, c_ino) or (st.st_dev == 0 and st.st_ino == 0) or (c_dev == 0 and c_ino == 0)
 
 
 class AgentLogWatcher:
@@ -197,7 +193,7 @@ class AgentLogWatcher:
         cached = self._head_cache.get(path)
         if cached is not None:
             c_dev, c_ino, c_mtime_ns, c_size, c_lineage = cached
-            if _same_inode(st, c_dev, c_ino):
+            if same_inode(st, c_dev, c_ino):
                 if st.st_size == c_size and st.st_mtime_ns == c_mtime_ns:
                     return c_lineage
                 has_meta = (
@@ -246,8 +242,8 @@ class AgentLogWatcher:
         classifier: Callable[[list[dict[str, Any]]], _LogTailState | None],
     ) -> _LogTailState | None:
         cached = self._cache.get(path)
-        same_inode = cached is not None and _same_inode(st, cached[0], cached[1])
-        if same_inode:
+        is_same_inode = cached is not None and same_inode(st, cached[0], cached[1])
+        if is_same_inode:
             assert cached is not None
             _c_dev, _c_ino, c_mtime_ns, c_offset, c_state = cached
             keep_dev, keep_ino = (st.st_dev or _c_dev), (st.st_ino or _c_ino)
@@ -278,7 +274,7 @@ class AgentLogWatcher:
                 path, read_limit, fallback_header=True, state=self._scanner_state
             )
             state = classifier(records)
-        if state is None and same_inode and cached is not None and cached[4] is not None:
+        if state is None and is_same_inode and cached is not None and cached[4] is not None:
             state = cached[4]
         self._cache[path] = (
             st.st_dev, st.st_ino, st.st_mtime_ns, _tail_newline_offset(path, st.st_size, read_limit), state

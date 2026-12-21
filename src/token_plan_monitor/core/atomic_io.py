@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import importlib
 import inspect
 import json
 import logging
@@ -84,6 +85,7 @@ def advisory_lock(
     if lock_dir is not None:
         target_abs = os.path.normcase(os.path.abspath(os.fspath(path)))
         if sys.platform == "darwin":
+            target_abs = target_abs.replace("\\", "/")
             for prefix in _DARWIN_OS_ROOT_SYMLINKS:
                 if target_abs == prefix or target_abs.startswith(prefix + "/"):
                     target_abs = "/private" + target_abs
@@ -118,14 +120,20 @@ def advisory_lock(
             while True:
                 try:
                     if sys.platform != "win32":
-                        import fcntl
-                        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        try:
+                            _fcntl_mod: Any = importlib.import_module("fcntl")
+                        except ModuleNotFoundError:
+                            import msvcrt
+                            handle.seek(0)
+                            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                        else:
+                            _fcntl_mod.flock(handle.fileno(), _fcntl_mod.LOCK_EX | _fcntl_mod.LOCK_NB)
                     else:
                         try:
                             import msvcrt
                         except ModuleNotFoundError:
-                            import fcntl
-                            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            _fcntl_mod = importlib.import_module("fcntl")
+                            _fcntl_mod.flock(handle.fileno(), _fcntl_mod.LOCK_EX | _fcntl_mod.LOCK_NB)
                         else:
                             handle.seek(0)
                             msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
@@ -154,14 +162,20 @@ def advisory_lock(
             if handle is not None:
                 try:
                     if sys.platform != "win32":
-                        import fcntl
-                        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                        try:
+                            _fcntl_mod = importlib.import_module("fcntl")
+                        except ModuleNotFoundError:
+                            import msvcrt
+                            handle.seek(0)
+                            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                        else:
+                            _fcntl_mod.flock(handle.fileno(), _fcntl_mod.LOCK_UN)
                     else:
                         try:
                             import msvcrt
                         except ModuleNotFoundError:
-                            import fcntl
-                            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                            _fcntl_mod = importlib.import_module("fcntl")
+                            _fcntl_mod.flock(handle.fileno(), _fcntl_mod.LOCK_UN)
                         else:
                             handle.seek(0)
                             msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)

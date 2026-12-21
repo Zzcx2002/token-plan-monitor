@@ -122,14 +122,14 @@ class EventsController(UiController):
                     if getattr(ui, "agent_island", None) is not None:
                         ui.agent_island.tick_clock(now)
                     sync_token_views(ui, now=now, tick=True)
-                    if ui._popup_overview_visible():
+                    if self._popup_overview_visible():
                         tick_popup_agent_clocks(ui, now)
                     elif getattr(ui, "_agent_snapshot", None) and getattr(ui._agent_snapshot, "sessions", ()):
                         ui._popup_dirty = True
             except Exception:
                 logger.exception("Failed to refresh display clock")
             try:
-                ui._drain_model_catalog()
+                ui.claude_ctrl._drain_model_catalog()
             except Exception:
                 logger.exception("Failed to drain Claude model catalog updates")
             try:
@@ -149,7 +149,7 @@ class EventsController(UiController):
                 logger.exception("Failed to handle raise signal")
             if not ui._closing:
                 with suppress(tk.TclError):
-                    ui._event_poll_after = ui.root.after(100, ui._process_events)
+                    ui._event_poll_after = ui.root.after(100, self._process_events)
 
     def _popup_overview_visible(self) -> bool:
         ui = self._ui

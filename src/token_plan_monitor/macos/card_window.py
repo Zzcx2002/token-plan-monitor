@@ -119,7 +119,7 @@ class CardWindowController(UiController, CardLayoutMixin):
             if self._ui.card.isVisible():
                 self.render_card()
         if self._ui.details is not None and self._ui.details.isVisible():
-            self._ui.render_details()
+            self._ui.details_ctrl.render_details()
 
     def _refresh_hover_preview(self) -> None:
         panel = getattr(self._ui, "_card_hover_panel", None)
@@ -417,7 +417,7 @@ class CardWindowController(UiController, CardLayoutMixin):
                 visible=self._ui.card.isVisible(),
                 include_idle=False,
                 animate=had_values and self._ui.card.isVisible(),
-                on_click=self._ui.show_details,
+                on_click=self._ui.details_ctrl.show_details,
             )
         self._ui.card_refresh_button.set_refreshing(self._ui.state.is_refreshing, visible=self._ui.card.isVisible())
         self._ui.card_refresh_button.setNeedsDisplay_(True)

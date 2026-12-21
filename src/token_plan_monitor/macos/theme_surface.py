@@ -1,11 +1,14 @@
 """Retina backing-scale helpers and CALayer-backed SurfaceView for macOS AppKit."""
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 import AppKit as A
 import Foundation as F
 from objc import super
+
+logger = logging.getLogger(__name__)
 
 _SURFACE_REGISTRY: dict[str, Any] = {}
 
@@ -25,16 +28,16 @@ def backing_scale(view) -> float:
                 scale = float(win.backingScaleFactor())
                 if scale > 0:
                     return max(1.0, scale)
-            except Exception:
-                pass
+            except (AttributeError, TypeError, ValueError, RuntimeError):
+                logger.debug("Failed to read window backingScaleFactor", exc_info=True)
     screen = A.NSScreen.mainScreen() if hasattr(A, "NSScreen") and hasattr(A.NSScreen, "mainScreen") else None
     if screen is not None and hasattr(screen, "backingScaleFactor"):
         try:
             scale = float(screen.backingScaleFactor())
             if scale > 0:
                 return max(1.0, scale)
-        except Exception:
-            pass
+        except (AttributeError, TypeError, ValueError, RuntimeError):
+            logger.debug("Failed to read screen backingScaleFactor", exc_info=True)
     return 2.0
 
 

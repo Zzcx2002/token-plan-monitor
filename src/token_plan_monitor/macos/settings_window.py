@@ -88,13 +88,13 @@ class SettingsWindowController(UiController):
         if self._ui.settings_page == "account":
             target_f = "sk" if ("sk" in self._ui.fields and self._ui.existing) else ("ak" if "ak" in self._ui.fields else ("sk" if "sk" in self._ui.fields else None))
             if target_f is not None:
-                getattr(self._ui, "focus_settings_field", self.focus_settings_field)(target_f)
+                (self._ui.__dict__.get("focus_settings_field") or self.focus_settings_field)(target_f)
 
     def close_settings(self):
         self._ui.dismiss_onboarding()
         invalidate_plan_test(self._ui)
-        if hasattr(self._ui, "invalidate_metered_test"):
-            self._ui.invalidate_metered_test()
+        if hasattr(self._ui, "metered_settings_ctrl"):
+            self._ui.metered_settings_ctrl.invalidate_metered_test()
         saved_theme = getattr(self._ui, "_saved_theme_mode", None)
         if saved_theme is not None and saved_theme != self._ui.theme_mode:
             self._ui.apply_appearance_theme(saved_theme)
@@ -116,8 +116,8 @@ class SettingsWindowController(UiController):
         """
         if page in ("account", "account-select"):
             invalidate_plan_test(self._ui)
-        elif page in ("metered-select", "metered-provider") and hasattr(self._ui, "invalidate_metered_test"):
-            self._ui.invalidate_metered_test()
+        elif page in ("metered-select", "metered-provider") and hasattr(self._ui, "metered_settings_ctrl"):
+            self._ui.metered_settings_ctrl.invalidate_metered_test()
         self._ui._settings_dirty = page
 
     def flush_settings_rebuild(self):
@@ -133,7 +133,7 @@ class SettingsWindowController(UiController):
         if self._ui.settings is None or not self._ui.settings.isVisible():
             return
         if page in ("metered-select", "metered-provider"):
-            self._ui._handle_metered_popup_rebuild(page)
+            self._ui.metered_settings_ctrl._handle_metered_popup_rebuild(page)
             return
         if page == "account-select" and getattr(self._ui, "plan_account_popup", None) is not None:
             current = self._ui.storage.load_settings()
@@ -197,10 +197,10 @@ class SettingsWindowController(UiController):
                 enabled_override=enabled_draft,
             )
         elif page == "claude" and provider != self._ui.claude_provider:
-            self._ui.stash_claude_draft(self._ui.claude_provider)
+            self._ui.claude_ctrl.stash_claude_draft(self._ui.claude_provider)
             self._ui.claude_regions[self._ui.claude_provider] = str(self._ui.fields["claude_region"].stringValue())
             self._ui.settings_messages.pop(page, None)
-            self._ui._build_claude_page(provider, self._ui.storage.load_settings())
+            self._ui.claude_ctrl._build_claude_page(provider, self._ui.storage.load_settings())
         else:
             return
         if page == self._ui.settings_page:
@@ -328,7 +328,7 @@ class SettingsWindowController(UiController):
         self._build_account_page(None, self._ui.storage.load_settings(), creating_new=True)
         self.show_settings_page("account")
         if "plan_label" in self._ui.fields:
-            getattr(self._ui, "focus_settings_field", self.focus_settings_field)("plan_label")
+            (self._ui.__dict__.get("focus_settings_field") or self.focus_settings_field)("plan_label")
 
     def _confirm_delete_plan_account(self, title: str) -> bool:
         override = getattr(self._ui, "_confirm_override", None)
@@ -389,15 +389,15 @@ class SettingsWindowController(UiController):
         if page == "account":
             self._build_account_page(None, current)
         elif page == "metered":
-            self._ui._build_metered_page()
+            self._ui.metered_settings_ctrl._build_metered_page()
         elif page == "preferences":
             self._build_preferences_page(current)
         elif page == "agents":
-            self._ui._build_agents_page()
+            self._ui.agent_settings_ctrl._build_agents_page()
         elif page == "claude":
             cp = current.provider
             cp = cp if get_provider(cp).supports_claude_hookup else CLAUDE_PROVIDERS[0].id
-            self._ui._build_claude_page(cp, current)
+            self._ui.claude_ctrl._build_claude_page(cp, current)
 
     def show_settings_page(self, page):
         old_page = getattr(self._ui, "settings_page", None)
@@ -444,9 +444,9 @@ class SettingsWindowController(UiController):
         self.refresh_field_focus()
         if page == "claude":
             if getattr(self._ui, "hookup_target", "claude") == "claude":
-                if hasattr(self._ui, "_refresh_claude_proxy_button"):
-                    self._ui._refresh_claude_proxy_button()
-                self._ui._maybe_auto_fetch(self._ui.claude_provider)
+                if hasattr(self._ui, "claude_ctrl"):
+                    self._ui.claude_ctrl._refresh_claude_proxy_button()
+                self._ui.claude_ctrl._maybe_auto_fetch(self._ui.claude_provider)
             elif getattr(self._ui, "hookup_target", "claude") == "codex":
                 self._ui.codex_ctrl.maybe_auto_fetch_codex(getattr(self._ui, "codex_provider", ""))
 
@@ -492,7 +492,7 @@ class SettingsWindowController(UiController):
         if (self._ui.settings_page == "claude" and not self._ui.claude_advanced_expanded
                 and key in ("auto_model", "subagent_model")):
             self._ui.claude_advanced_expanded = True
-            self._ui._layout_claude_advanced()
+            self._ui.claude_ctrl._layout_claude_advanced()
             self.update_settings_key_order()
         if error_message:
             self.show_field_error(key, error_message)
@@ -550,13 +550,13 @@ class SettingsWindowController(UiController):
 
     def save_settings(self):
         if self._ui.settings_page == "metered":
-            self._ui.save_metered_settings()
+            self._ui.metered_settings_ctrl.save_metered_settings()
             return
         if self._ui.settings_page == "preferences":
             self.save_monitor_preferences()
             return
         if self._ui.settings_page == "agents":
-            self._ui.save_agent_preferences()
+            self._ui.agent_settings_ctrl.save_agent_preferences()
             return
         if self._ui.settings_page != "account" or self._ui._account_query is not None:
             return
@@ -567,7 +567,7 @@ class SettingsWindowController(UiController):
         except FieldValidationError as exc:
             self.show_form_message(exc.message)
             self.show_field_error(exc.field, exc.message)
-            getattr(self._ui, "focus_settings_field", self.focus_settings_field)(exc.field, shake=True)
+            (self._ui.__dict__.get("focus_settings_field") or self.focus_settings_field)(exc.field, shake=True)
         except QueryError as exc:
             self.show_form_message(exc.message)
 
@@ -591,7 +591,7 @@ class SettingsWindowController(UiController):
         except FieldValidationError as exc:
             self.show_form_message(exc.message)
             self.show_field_error(exc.field, exc.message)
-            getattr(self._ui, "focus_settings_field", self.focus_settings_field)(exc.field, shake=True)
+            (self._ui.__dict__.get("focus_settings_field") or self.focus_settings_field)(exc.field, shake=True)
             return
         except QueryError as exc:
             self.show_form_message(exc.message)

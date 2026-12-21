@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import ctypes
 import hashlib
-import importlib.metadata
 import os
 import re
 import shutil
@@ -21,6 +20,18 @@ import time
 import zipfile
 from ctypes import wintypes
 from pathlib import Path
+
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+
+from _build_common import (  # noqa: E402
+    is_platform_license,
+    normalize_pkg_name,
+)
+from _build_common import (  # noqa: E402
+    verify_installed_pins as _verify_installed_pins,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 APP_NAME = "TokenPlanMonitor"
@@ -217,7 +228,7 @@ def build_application(version: str | None = None) -> Path:
 
 
 def _normalize(name: str) -> str:
-    return re.sub(r"[^a-z0-9]", "", name.lower())
+    return normalize_pkg_name(name)
 
 
 # Build/test-time or excluded optional pins that do not ship in the bundle.
@@ -247,11 +258,11 @@ _EXCLUDED_LICENSE_NAMES = frozenset({
 
 
 def _is_windows_license(rel_path: Path) -> bool:
-    if "setuptools-vendored" in rel_path.parts:
-        return False
-    if rel_path.name in _EXCLUDED_LICENSE_NAMES:
-        return False
-    return not rel_path.name.startswith(_EXCLUDED_LICENSE_PREFIXES)
+    return is_platform_license(
+        rel_path,
+        excluded_prefixes=_EXCLUDED_LICENSE_PREFIXES,
+        excluded_names=_EXCLUDED_LICENSE_NAMES,
+    )
 
 
 def bundle_notices(work_app: Path) -> None:
@@ -507,26 +518,7 @@ def package(work_app: Path, version: str) -> tuple[Path, Path]:
 
 def verify_installed_pins(requirements_path: Path | None = None) -> None:
     """Verify installed package versions match requirements-windows-build.txt."""
-    lockfile = requirements_path or (ROOT / "requirements-windows-build.txt")
-    mismatches: list[str] = []
-    for line in lockfile.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or "==" not in line:
-            continue
-        package, expected = (part.strip() for part in line.split("==", 1))
-        try:
-            actual = importlib.metadata.version(package)
-        except importlib.metadata.PackageNotFoundError:
-            mismatches.append(f"{package}=={expected} (not installed)")
-            continue
-        if actual != expected:
-            mismatches.append(f"{package}=={expected} (installed {actual})")
-    if mismatches:
-        raise RuntimeError(
-            "Installed packages do not match requirements-windows-build.txt: "
-            + ", ".join(mismatches)
-        )
-    print(f"Verified installed pins against {lockfile.name}")
+    _verify_installed_pins(requirements_path or (ROOT / "requirements-windows-build.txt"))
 
 
 def main() -> None:

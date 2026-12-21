@@ -44,6 +44,7 @@ def select_keyring_backend() -> tuple[Any, str]:
 
             return AtomicKeyring(), "macOS 钥匙串"
         except Exception as exc:
+            # Explicitly returns an unavailable-backend error object for caller handling.
             return _UnavailableKeyring(f"macOS 钥匙串不可用：{exc}"), "macOS 钥匙串"
     if sys.platform == "win32":
         try:
@@ -51,6 +52,7 @@ def select_keyring_backend() -> tuple[Any, str]:
 
             return WinVaultKeyring(), "Windows 凭据管理器"
         except Exception as exc:
+            # Explicitly returns an unavailable-backend error object for caller handling.
             return _UnavailableKeyring(f"Windows 凭据管理器不可用：{exc}"), "Windows 凭据管理器"
     backend = keyring.get_keyring()
     cls_name = type(backend).__name__.lower()

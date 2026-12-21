@@ -43,7 +43,7 @@ def assign_legacy_region(win: Any, plan_type: str = "") -> bool:
     dialog.resizable(False, False)
     dialog.transient(win.window)
     dialog.grab_set()
-    app._apply_icon(dialog)
+    app.theme_ctrl._apply_icon(dialog)
     body = ttk.Frame(dialog, padding=app.px(OUTER_PADDING))
     body.pack(fill="both", expand=True)
     ttk.Label(

@@ -9,6 +9,7 @@ from datetime import datetime
 from typing import Any
 
 from ..core.controller_base import UiController
+from ..core.models import CacheError
 from ..metered.log_reader import LOCAL_LOG_ACCOUNT_IDS
 from ..metered.token_stats import build_token_island_summary
 from .agent_island import AgentIslandWindow
@@ -111,8 +112,8 @@ class LifecycleController(UiController):
             ui._agent_snapshot = ui.agent_monitor.get_snapshot()
             ui._metered_state = ui.metered_monitor.get_state()
             ui._create_popup()
-            ui._create_desktop_widget()
-            ui._create_agent_island()
+            self._create_desktop_widget()
+            self._create_agent_island()
             ui._render_multi_state(ui._multi_state)
             ui._render_agents(ui._agent_snapshot)
             ui._render_metered(ui._metered_state)
@@ -121,8 +122,8 @@ class LifecycleController(UiController):
             with ui._alert_lock:
                 ui.icon = icon
             ui._icon_key = ("unconfigured", "none")
-            ui._start_tray_icon(icon)
-            ui._event_poll_after = ui.root.after(100, ui._process_events)
+            ui.tray_ctrl._start_tray_icon(icon)
+            ui._event_poll_after = ui.root.after(100, ui.events_ctrl._process_events)
             ui._maybe_open_first_run_settings(delay_ms=200)
             ui.root.mainloop()
         finally:
@@ -146,8 +147,8 @@ class LifecycleController(UiController):
         ui.agent_preferences = replace(ui.agent_preferences, island_x=x, island_y=y)
         try:
             ui.storage.save_agent_preferences(ui.agent_preferences)
-        except Exception:
-            pass
+        except (CacheError, OSError):
+            logger.warning("Failed to persist agent island position", exc_info=True)
 
     def _toggle_agent_island(self) -> None:
         ui = self._ui
@@ -160,8 +161,8 @@ class LifecycleController(UiController):
         )
         try:
             ui.storage.save_agent_preferences(ui.agent_preferences)
-        except Exception:
-            pass
+        except (CacheError, OSError):
+            logger.warning("Failed to persist agent island visibility preference", exc_info=True)
         ui.agent_monitor.update_preferences(ui.agent_preferences)
         ui._render_agents(ui._agent_snapshot)
 
@@ -173,7 +174,7 @@ class LifecycleController(UiController):
             on_settings=lambda: ui.open_settings("account"), on_exit=ui.shutdown,
             on_metered_refresh=lambda: ui.metered_monitor.request_refresh() if ui.metered_monitor is not None else None,
             on_metered_settings=lambda: ui.open_settings("metered"),
-            on_preferences_changed=ui._on_widget_preferences_changed,
+            on_preferences_changed=ui.tray_ctrl._on_widget_preferences_changed,
             on_mode_change=ui.set_view_mode, on_select_plan=ui.select_plan_target,
             on_cycle_plan=ui.cycle_plan_target,
             on_toggle_card_plan_mode=lambda: ui.set_card_plan_mode("single" if ui.card_plan_mode == "stacked" else "stacked"),
@@ -210,7 +211,7 @@ def open_settings_dialog(
         if page:
             dialog.show_page(page)
         if embedded_host:
-            app._show_main_view(
+            app.popup_ctrl._show_main_view(
                 "settings",
                 show_window=(activate or not popup.winfo_viewable()),
                 activate=activate,
@@ -224,7 +225,7 @@ def open_settings_dialog(
     dialog = settings_cls(app)
     try:
         if embedded_host:
-            app._fit_popup()
+            app.popup_ctrl._fit_popup()
             window = dialog.open(page or "account", container=app._settings_frame, host_window=app.popup)
         else:
             window = dialog.open(page or "account")
@@ -234,7 +235,7 @@ def open_settings_dialog(
         raise
     app._settings_dialog, app.settings_window, app.settings_body = dialog, window, dialog.body
     if embedded_host:
-        app._show_main_view(
+        app.popup_ctrl._show_main_view(
             "settings",
             show_window=(activate or not popup.winfo_viewable()),
             activate=activate,
@@ -257,7 +258,7 @@ def open_history_window(app: Any, history_cls: type[Any], *, activate: bool = Tr
                 if hasattr(app.history, "set_multi_state"):
                     app.history.set_multi_state(app._multi_state)
                 app.history.render(app._state)
-            app._show_main_view(
+            app.popup_ctrl._show_main_view(
                 "history",
                 show_window=(activate or not popup.winfo_viewable()),
                 activate=activate,
@@ -268,10 +269,10 @@ def open_history_window(app: Any, history_cls: type[Any], *, activate: bool = Tr
     window = history_cls(app)
     app.history = window
     if embedded_host:
-        app._fit_popup()
+        app.popup_ctrl._fit_popup()
         window.open(app._state, container=app._history_frame, host_window=app.popup, defer_render=True)
         app._history_dirty = False
-        app._show_main_view(
+        app.popup_ctrl._show_main_view(
             "history",
             show_window=(activate or not popup.winfo_viewable()),
             activate=activate,
@@ -308,7 +309,7 @@ def open_token_stats_view(
                 view.focus_model(model_filter, toggle=False)
             else:
                 view.update_state(app._metered_state)
-        app._show_main_view(
+        app.popup_ctrl._show_main_view(
             "tokens",
             show_window=(activate or not popup.winfo_viewable()),
             activate=activate,
@@ -317,7 +318,7 @@ def open_token_stats_view(
         return
     view = view_cls(app)
     app.token_stats_view = view
-    app._fit_popup()
+    app.popup_ctrl._fit_popup()
     view.open(
         app._metered_state,
         container=app._tokens_frame,
@@ -326,7 +327,7 @@ def open_token_stats_view(
         model_filter=model_filter,
     )
     app._tokens_dirty = False
-    app._show_main_view(
+    app.popup_ctrl._show_main_view(
         "tokens",
         show_window=(activate or not popup.winfo_viewable()),
         activate=activate,
@@ -477,7 +478,7 @@ def dispatch_ui_command(app: Any, command: str, payload: Any) -> None:
     elif command == "refresh":
         app._request_refresh()
     elif command == "quota-action":
-        app._quota_action()
+        app.popup_ctrl._quota_action()
     elif command == "metered_settings":
         app.open_settings("metered")
     elif command == "settings":
@@ -487,32 +488,41 @@ def dispatch_ui_command(app: Any, command: str, payload: Any) -> None:
     elif command == "toggle_topmost" and app.desktop_widget is not None:
         app.desktop_widget.toggle_topmost()
     elif command == "toggle_agent_island":
-        app._toggle_agent_island()
+        app.lifecycle_ctrl._toggle_agent_island()
     elif command == "display_change":
-        app._reclamp_visible_windows()
+        app.theme_ctrl._reclamp_visible_windows()
     elif command == "notify":
         if app.icon is not None and getattr(app, "_tray_ready", True):
-            app._flush_pending_alerts()
+            app.tray_ctrl._flush_pending_alerts()
     elif command == "tray_ready":
         if app.icon is not None and not app._closing:
             app._tray_ready = True
-            app._update_tray_icon()
-            app._flush_pending_alerts()
+            app.tray_ctrl._update_tray_icon()
+            app.tray_ctrl._flush_pending_alerts()
 
 
 def shutdown_monitor_ui(app: Any) -> None:
     if app._closing:
         return
     app._closing = True
-    app._claude_key_drafts.clear()
-    app._claude_drafts.clear()
-    app._pending_claude_writes.clear()
-    if hasattr(app, "_codex_key_drafts"):
-        app._codex_key_drafts.clear()
-    if hasattr(app, "_codex_drafts"):
-        app._codex_drafts.clear()
-    if hasattr(app, "_pending_codex_writes"):
-        app._pending_codex_writes.clear()
+    runtime = getattr(app, "runtime", None)
+    if runtime is not None:
+        if getattr(runtime, "claude_state", None) is not None:
+            runtime.claude_state.clear_secrets()
+        if getattr(runtime, "codex_state", None) is not None:
+            runtime.codex_state.clear_secrets()
+    else:
+        for attr in (
+            "_claude_key_drafts",
+            "_claude_drafts",
+            "_pending_claude_writes",
+            "_codex_key_drafts",
+            "_codex_drafts",
+            "_pending_codex_writes",
+        ):
+            d = getattr(app, attr, None)
+            if isinstance(d, dict):
+                d.clear()
     for handle_attr in ("_theme_poll_after", "_event_poll_after", "_startup_settings_after"):
         handle = getattr(app, handle_attr, None)
         if handle is not None:
@@ -524,7 +534,13 @@ def shutdown_monitor_ui(app: Any) -> None:
     history_window = app.history.window if app.history is not None else None
     seen_windows: set[int] = set()
     for window in (app.popup, app.settings_window, history_window):
-        if window is not None and window.winfo_exists() and id(window) not in seen_windows:
+        if window is None or id(window) in seen_windows:
+            continue
+        try:
+            exists = window.winfo_exists()
+        except tk.TclError:
+            continue
+        if exists:
             seen_windows.add(id(window))
             controller = getattr(window, "_geometry", None) or getattr(app, "popup_geometry", None)
             if controller:
@@ -542,7 +558,7 @@ def shutdown_monitor_ui(app: Any) -> None:
                     if hasattr(mon, attr):
                         setattr(mon, attr, None)
                 mon.stop()
-    app._stop_tray_icon()
+    app.tray_ctrl._stop_tray_icon()
     if app._settings_dialog is not None:
         app._settings_dialog.close(commit=False, return_to_overview=False)
     if app.history is not None:

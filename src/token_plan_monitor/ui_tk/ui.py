@@ -58,17 +58,6 @@ from .ui_theme import ThemeController
 from .ui_tray import TrayController
 from .win32_display import dpi_scale
 
-# Explicit controller registry: order decides which implementation __getattr__ resolves.
-_CONTROLLER_TYPES = (
-    ThemeController,
-    PopupController,
-    ClaudeUiController,
-    CodexUiController,
-    TrayController,
-    EventsController,
-    LifecycleController,
-)
-
 
 class MonitorUI:
     def __init__(
@@ -99,11 +88,11 @@ class MonitorUI:
             metered_monitor=metered_monitor,
             on_state=lambda state: self._events.put(("state", state)),
             on_multi_state=lambda multi: self._events.put(("multi_state", multi)),
-            on_quota_alert=self._notify_alert,
+            on_quota_alert=self.tray_ctrl._notify_alert,
             on_agent=lambda snap: self._events.put(("agent", snap)),
-            on_agent_notify=self._notify_agent,
+            on_agent_notify=self.tray_ctrl._notify_agent,
             on_metered=lambda state: self._events.put(("metered", state)),
-            on_metered_alert=self._notify_metered,
+            on_metered_alert=self.tray_ctrl._notify_metered,
             fetch_model_ids_fn=fetch_model_ids,
         )
         self.monitor = self.runtime.monitor
@@ -113,15 +102,15 @@ class MonitorUI:
             if hasattr(self.monitor, "on_multi_state"):
                 self.monitor.on_multi_state = lambda multi: self._events.put(("multi_state", multi))
             if getattr(self.monitor, "notifier", None) is None:
-                self.monitor.notifier = self._notify_alert
+                self.monitor.notifier = self.tray_ctrl._notify_alert
             if self.runtime.agent_monitor is not None:
                 self.runtime.bind_agent_callbacks(
                     lambda snap: self._events.put(("agent", snap)),
-                    self._notify_agent,
+                    self.tray_ctrl._notify_agent,
                 )
             if self.runtime.metered_monitor is not None:
                 self.runtime.metered_monitor.on_state = lambda state: self._events.put(("metered", state))
-                self.runtime.metered_monitor.on_alert = self._notify_metered
+                self.runtime.metered_monitor.on_alert = self.tray_ctrl._notify_metered
         self.agent_monitor = self.runtime.agent_monitor
         self.metered_monitor = self.runtime.metered_monitor
         self._state = MonitorViewState()
@@ -156,13 +145,7 @@ class MonitorUI:
         self._alert_lock = threading.Lock()
         self._pending_alerts: list[Any] = []
         self._tooltips = []
-        # Alias AppRuntime's Claude state dicts so tests/callers reading them stay compatible.
-        self._claude_drafts = self.runtime.claude_state.drafts
-        self._claude_key_drafts = self.runtime.claude_state.key_drafts
         self._pending_claude_writes = self.runtime.claude_state.pending_writes
-        self._codex_drafts = self.runtime.codex_state.drafts
-        self._codex_key_drafts = self.runtime.codex_state.key_drafts
-        self._pending_codex_writes = self.runtime.codex_state.pending_writes
         self.codex_path_override: Path | None = None
         self.codex_inference_key: str | None = None
         self._applying_codex = False
@@ -177,7 +160,7 @@ class MonitorUI:
         self._first_run_checked = False
 
         self.root = tk.Tk()
-        self.root.report_callback_exception = self._report_callback_exception
+        self.root.report_callback_exception = self.lifecycle_ctrl._report_callback_exception
         families = cached_font_families(self.root)
         self.font_family, self.latin_font = installed_fonts(families)
         self.numeric_font = installed_numeric_font(families)
@@ -187,8 +170,8 @@ class MonitorUI:
         apply_default_tk_fonts(self.root, self.font_bundle, dpi_scale(self.root))
         self.root.withdraw()
         self.root.title(APP_DISPLAY_TITLE)
-        self._apply_icon(self.root, default=True)
-        self._configure_style()
+        self.theme_ctrl._apply_icon(self.root, default=True)
+        self.theme_ctrl._configure_style()
 
         self.popup: tk.Toplevel | None = None
         self.plan_label = self.header_status_label = self.status_label = self.updated_label = None
@@ -203,18 +186,13 @@ class MonitorUI:
         self.agent_island: AgentIslandWindow | None = None
         self.agent_panel: Any = None
         self.icon: Any = None
-        self._theme_poll_after = self.root.after(2000, self._poll_theme)
+        self._theme_poll_after = self.root.after(2000, self.theme_ctrl._poll_theme)
 
-    def __getattr__(self, name: str) -> Any:
-        try:
-            controllers = object.__getattribute__(self, "_controllers")
-        except AttributeError:
-            controllers = tuple(cls(self) for cls in _CONTROLLER_TYPES)
-            object.__setattr__(self, "_controllers", controllers)
-        for ctrl in controllers:
-            if hasattr(type(ctrl), name):
-                return getattr(ctrl, name)
-        raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
+    def run(self) -> None:
+        self.lifecycle_ctrl.run()
+
+    def shutdown(self) -> None:
+        self.lifecycle_ctrl.shutdown()
 
     @property
     def view_mode(self) -> str:
@@ -272,7 +250,7 @@ class MonitorUI:
     def _flush_popup_dirty(self, *, force: bool = False) -> None:
         if not getattr(self, "_popup_dirty", False):
             return
-        if not force and not self._popup_overview_visible():
+        if not force and not self.events_ctrl._popup_overview_visible():
             return
         self._popup_dirty = False
         self.popup_ctrl._render_popup()
@@ -290,14 +268,14 @@ class MonitorUI:
         self._flush_popup_dirty(force=True)
 
     def _render_popup(self) -> None:
-        if getattr(self, "_defer_hidden_popup", False) and not self._popup_overview_visible():
+        if getattr(self, "_defer_hidden_popup", False) and not self.events_ctrl._popup_overview_visible():
             self._popup_dirty = True
             return
         self._popup_dirty = False
         self.popup_ctrl._render_popup()
 
     def _render_popup_agents(self) -> None:
-        if getattr(self, "_defer_hidden_popup", False) and not self._popup_overview_visible():
+        if getattr(self, "_defer_hidden_popup", False) and not self.events_ctrl._popup_overview_visible():
             self._popup_dirty = True
             return
         self.popup_ctrl._render_popup_agents()
@@ -339,7 +317,7 @@ class MonitorUI:
         self._metered_state = state
         if self.desktop_widget is not None:
             self.desktop_widget.set_metered_state(state, self.view_mode)
-        self._update_tray_menu()
+        self.tray_ctrl._update_tray_menu()
         if self.history is not None and self.history.window is not None:
             if not getattr(self.history, "_embedded", False) or self._popup_view_visible("history"):
                 self._history_dirty = False
@@ -397,7 +375,7 @@ class MonitorUI:
             if hasattr(self.desktop_widget, "set_multi_plan_state"):
                 self.desktop_widget.set_multi_plan_state(self._multi_state, getattr(self, "card_plan_mode", "single"))
             self.desktop_widget.render(state, display)
-        self._update_tray_icon()
+        self.tray_ctrl._update_tray_icon()
         if self.history is not None and self.history.window is not None:
             if not getattr(self.history, "_embedded", False) or self._popup_view_visible("history"):
                 self._history_dirty = False
@@ -429,7 +407,7 @@ class MonitorUI:
             )
             if getattr(self, "_island_tokens_dirty", False) and getattr(self.agent_island, "_visible", False):
                 _lifecycle.sync_token_views(self)
-        self._update_tray_icon()
+        self.tray_ctrl._update_tray_icon()
         self._render_popup_agents()
 
     def open_settings(self, page: str | None = None, *, activate: bool = True) -> None:

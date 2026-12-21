@@ -45,7 +45,7 @@ def wrap_multi_state(monitor: Any, fallback_state: MonitorViewState) -> MultiPla
             if isinstance(multi, MultiPlanViewState) and multi.items:
                 return multi
         except Exception:
-            pass
+            logger.debug("monitor.get_multi_state() failed; falling back to single state", exc_info=True)
     tid = fallback_state.target_id or fallback_state.account_id
     return MultiPlanViewState(
         items=(fallback_state,),
@@ -541,7 +541,7 @@ def set_card_plan_mode_action(app: Any, mode: str, *, persist: bool = True) -> N
             pass
     if app.desktop_widget is not None and hasattr(app.desktop_widget, "set_card_plan_mode"):
         app.desktop_widget.set_card_plan_mode(mode)
-    app._update_tray_menu()
+    app.tray_ctrl._update_tray_menu()
 
 
 def set_card_metered_mode_action(app: Any, mode: str, *, persist: bool = True) -> None:
@@ -573,4 +573,4 @@ def set_card_metered_mode_action(app: Any, mode: str, *, persist: bool = True) -
             pass
     if app.desktop_widget is not None and hasattr(app.desktop_widget, "set_card_metered_mode"):
         app.desktop_widget.set_card_metered_mode(mode)
-    app._update_tray_menu()
+    app.tray_ctrl._update_tray_menu()

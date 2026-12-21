@@ -420,7 +420,7 @@ def test_tray_custom_right_click_routes_to_floating_menu(tk_root: tk.Tk, monkeyp
             show_popup=lambda: opened.append("show"),
             open_metered_details=lambda: opened.append("metered"),
             open_history=lambda: opened.append("history"),
-            _quota_action=lambda: opened.append("quota"),
+            popup_ctrl=SimpleNamespace(_quota_action=lambda: opened.append("quota")),
             open_settings=lambda tab=None: opened.append(f"settings:{tab}"),
             shutdown=lambda: opened.append("exit"),
         )
@@ -532,6 +532,7 @@ def test_floating_menu_compacts_to_fit_short_work_area_and_empty_status_is_muted
 
 def test_process_events_coalesces_rapid_tray_menu_clicks():
     from token_plan_monitor.ui_tk.ui import MonitorUI
+    from token_plan_monitor.ui_tk.ui_events import EventsController
 
     app = MonitorUI.__new__(MonitorUI)
     app._closing = False
@@ -540,7 +541,8 @@ def test_process_events_coalesces_rapid_tray_menu_clicks():
     app._state = MonitorViewState(status="unconfigured")
     app._display = quota_display(app._state)
     app._settings_dialog = None
-    app._drain_model_catalog = lambda: None
+    app.claude_ctrl = SimpleNamespace(_drain_model_catalog=lambda: None)
+    app.codex_ctrl = SimpleNamespace(_drain_codex_model_catalog=lambda: None)
     app._render_state = lambda _s: None
     shown: list[object] = []
     app.tray_ctrl = SimpleNamespace(_show_tray_menu=lambda anchor: shown.append(anchor))
@@ -548,5 +550,5 @@ def test_process_events_coalesces_rapid_tray_menu_clicks():
 
     app._events.put(("tray_menu", (1800, 1040)))
     app._events.put(("tray_menu", (1810, 1045)))
-    app._process_events()
+    EventsController(app)._process_events()
     assert shown == [(1810, 1045)]

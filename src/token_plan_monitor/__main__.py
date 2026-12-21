@@ -100,6 +100,7 @@ def _release_previous_fatal_handle(prev_handle) -> None:
         if faulthandler.is_enabled():
             faulthandler.disable()
     except Exception:
+        # Process teardown/log rotation: faulthandler may already be disabled.
         pass
     if sys.stderr is prev_handle:
         sys.stderr = sys.__stderr__
@@ -385,6 +386,7 @@ def _run_windows_self_check() -> int:
                 try:
                     keyring.delete_password(SELF_CHECK_SERVICE, "probe")
                 except Exception:
+                    # Self-check cleanup: probe entry may not exist or backend may reject delete.
                     pass
             if keyring.get_password(SELF_CHECK_SERVICE, "probe") is not None:
                 raise AssertionError("credential was not deleted")
@@ -469,6 +471,7 @@ def _show_startup_error(exc: BaseException) -> None:
             user32.MessageBoxW.restype = ctypes.c_int
             user32.MessageBoxW(None, message, title, 0x00040010)
         except Exception:
+            # Fatal-dialog fallback on headless/non-interactive Windows sessions.
             pass
     elif sys.platform == "darwin":
         try:
@@ -487,6 +490,7 @@ def _show_startup_error(exc: BaseException) -> None:
                 capture_output=True,
             )
         except Exception:
+            # Fatal-dialog fallback on headless/non-interactive macOS sessions.
             pass
 
 

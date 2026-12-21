@@ -6,11 +6,14 @@ topology so ``CASpringAnimation(keyPath="path")`` morphs seamlessly across state
 """
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 
 import Quartz
 
 from ..core.island_snap import clamp_island_position
+
+logger = logging.getLogger(__name__)
 
 ISLAND_WINDOW_LEVEL_OFFSET = 3  # Above NSMainMenuWindowLevel (24) & NSStatusWindowLevel (25)
 ISLAND_COMPACT_HEIGHT = 32.0
@@ -178,8 +181,8 @@ def extract_screen_metrics(screen) -> NotchScreenMetrics:
             raw_name = screen.localizedName()
             if raw_name:
                 name = str(raw_name)
-        except Exception:
-            pass
+        except (AttributeError, RuntimeError, TypeError):
+            logger.debug("Failed to read screen localizedName", exc_info=True)
 
     screen_id = 0
     if hasattr(screen, "deviceDescription"):
@@ -205,15 +208,15 @@ def extract_screen_metrics(screen) -> NotchScreenMetrics:
             r = screen.auxiliaryTopLeftArea()
             if r is not None:
                 aux_l = _rect_tuple(r)
-        except Exception:
-            pass
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            logger.debug("Failed to read auxiliaryTopLeftArea", exc_info=True)
     if hasattr(screen, "auxiliaryTopRightArea"):
         try:
             r = screen.auxiliaryTopRightArea()
             if r is not None:
                 aux_r = _rect_tuple(r)
-        except Exception:
-            pass
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            logger.debug("Failed to read auxiliaryTopRightArea", exc_info=True)
 
     notch_left = aux_l[0] + aux_l[2]
     notch_right = aux_r[0]

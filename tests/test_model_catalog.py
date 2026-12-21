@@ -272,7 +272,6 @@ def test_open_switch_and_cancel_send_no_custom_catalog_requests():
     from unittest.mock import Mock
 
     from token_plan_monitor.macos.claude_settings import ClaudeSettingsController
-    from token_plan_monitor.macos.ui import MonitorUI
 
     ui = Mock()
     ui.runtime = None
@@ -287,21 +286,21 @@ def test_open_switch_and_cancel_send_no_custom_catalog_requests():
     ctrl._set_catalog_status = ui._set_catalog_status
     ui.claude_ctrl = ctrl
     for provider in ("bailian", "volcengine"):
-        MonitorUI._maybe_auto_fetch(ui, provider)
+        ctrl._maybe_auto_fetch(provider)
     ui.confirm_catalog_origin.return_value = False
-    MonitorUI.refresh_models(ui)
+    ctrl.refresh_models()
     ui.confirm_catalog_origin.assert_called_once_with("bailian", "https://proxy.example:8443")
     ui._start_model_fetch.assert_not_called()
     ui.confirm_catalog_origin.return_value = True
-    MonitorUI.refresh_models(ui)
+    ctrl.refresh_models()
     assert ui._start_model_fetch.call_count == 1
 
     ui._start_model_fetch.reset_mock()
     official = get_provider("bailian").default_claude_base_url("cn-beijing")
     ui._catalog_fetch_target.return_value = (official, "test-key")
-    MonitorUI._maybe_auto_fetch(ui, "volcengine")
+    ctrl._maybe_auto_fetch("volcengine")
     ui._start_model_fetch.assert_not_called()
-    MonitorUI._maybe_auto_fetch(ui, "bailian")
+    ctrl._maybe_auto_fetch("bailian")
     ui._start_model_fetch.assert_called_once_with("bailian", official, "test-key")
 
 
@@ -546,7 +545,7 @@ def test_storage_url_isolation_ttl_clear_and_controller_races(tmp_path):
     gate_first = threading.Event()
     started_first = threading.Event()
 
-    def fake_fetch(url, _key):
+    def fake_fetch(url, _key, **_kw):
         if "plan" in url:
             started_first.set()
             gate_first.wait(timeout=2)
@@ -574,7 +573,7 @@ def test_storage_url_isolation_ttl_clear_and_controller_races(tmp_path):
     assert storage.load_model_catalog("volcengine", scope="claude", base_url=plan_url) == ()
 
     # CodexHookupState empty result turns into error and is not saved
-    c_ctrl = CodexHookupState(storage, fetch_model_ids_fn=lambda _u, _k: ())
+    c_ctrl = CodexHookupState(storage, fetch_model_ids_fn=lambda _u, _k, **_kw: ())
     assert c_ctrl.start_model_fetch("volcengine", "https://ark.cn-beijing.volces.com/api/plan/v3", "k", manual=True)
     deadline = time.monotonic() + 2.0
     c_drained = []

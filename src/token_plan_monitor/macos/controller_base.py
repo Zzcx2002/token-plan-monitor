@@ -17,5 +17,6 @@ def resolve_running_proxy_token(ui) -> str:
         try:
             return str(getter() or "")
         except Exception:
+            # Safe fallback when proxy monitor stub lacks token getter state.
             return ""
     return ""

@@ -587,9 +587,10 @@ def test_partial_apply_retries_only_pending_steps_and_reconfirms_external_change
 
     from token_plan_monitor.core import claude_code
     from token_plan_monitor.macos.claude_settings import ClaudeSettingsController
-    from token_plan_monitor.macos.ui import MonitorUI
 
     ui = Mock()
+    ui.runtime = None
+    ui._claude_controller = None
     ui._applying_claude = False
     ui._confirm_override = None
     ui._pending_claude_writes, ui._claude_key_drafts, ui._claude_drafts = {}, {}, {}
@@ -610,22 +611,22 @@ def test_partial_apply_retries_only_pending_steps_and_reconfirms_external_change
     ui.fields["claude_region"].stringValue.return_value = "cn-beijing"
     ui.confirm_claude_write.return_value = True
     ui.storage.save_inference_key.side_effect = ConfigurationError("denied")
-    MonitorUI.apply_claude_config(ui)
+    ctrl.apply_claude_config()
     text, tone = ui.show_claude_message.call_args.args
     assert tone == "warning" and "钥匙串待保存" in text and str(settings) in text and ".bak." in text
     assert onboarding.exists()
     initial = settings.stat().st_ino
     ui.storage.load_claude_prefs.return_value = ui.storage.save_claude_prefs.call_args.args[0]
-    MonitorUI.apply_claude_config(ui)
+    ctrl.apply_claude_config()
     assert settings.stat().st_ino == initial and ui.confirm_claude_write.call_count == 1
     ui.storage.save_claude_prefs.assert_called_once()
     settings.write_text('{"external": 1}')
     ui.confirm_claude_write.return_value = False
-    MonitorUI.apply_claude_config(ui)
+    ctrl.apply_claude_config()
     assert ui.confirm_claude_write.call_count == 2 and settings.read_text() == '{"external": 1}'
     ui.confirm_claude_write.return_value = True
     ui.storage.save_inference_key.side_effect = None
-    MonitorUI.apply_claude_config(ui)
+    ctrl.apply_claude_config()
     assert claude_code.read_document_at(settings)[0]["external"] == 1
     assert ui.show_claude_message.call_args.args[1] == "ok"
 
@@ -2051,7 +2052,7 @@ def test_macos_card_stacked_height_restore_spinner_theme_and_history_layout(fake
 
     # P1 #14: apply_appearance_theme also calls apply_island_materials
     island_calls = []
-    ui.apply_island_materials = lambda: island_calls.append(True)
+    ui.island_ctrl.apply_island_materials = lambda: island_calls.append(True)
     ui.apply_appearance_theme("dark")
     assert island_calls == [True]
 
@@ -2244,11 +2245,11 @@ def test_macos_stacked_plan_row_drag_passthrough_and_active_click(fake_cocoa, tm
     ui.set_card_plan_mode("stacked", persist=False)
     active_row = ui.card_stacked_rows[0]
     assert active_row._is_active is True
-    assert active_row._on_open_details == ui.show_details
+    assert active_row._on_open_details == ui.details_ctrl.show_details
 
     # Dragging active_row inside real CardView forwards to CardView and invokes clamp_and_save_card()
     clamped = []
-    ui.clamp_and_save_card = lambda: clamped.append(True)
+    ui.card_ctrl.clamp_and_save_card = lambda: clamped.append(True)
     ui.card_view.window = lambda: ui.card
     mouse_pts = iter([fake_cocoa.Pt(100, 100), fake_cocoa.Pt(100, 100), fake_cocoa.Pt(130, 110)])
     ui.card_view._mouse_location = lambda: next(mouse_pts)
@@ -2600,7 +2601,7 @@ def test_macos_island_pin_metered_test_invalidation_and_null_event(fake_cocoa, t
     from token_plan_monitor.macos import actions as actions_mod
     monkeypatch.setattr(actions_mod.A.NSApplication, "sharedApplication", staticmethod(lambda: SimpleNamespace(currentEvent=lambda: None)))
     opened_details = []
-    monkeypatch.setattr(ui, "show_details", lambda: opened_details.append(True))
+    monkeypatch.setattr(ui.details_ctrl, "show_details", lambda: opened_details.append(True))
     ui.actions.statusClick_(None)
     assert opened_details == [True]
 

@@ -385,6 +385,7 @@ def test_macos_details_document_signature_guard(macos_stubs, monkeypatch):
     class FakeDetails(details_window.DetailsWindowController):
         def __init__(self):
             object.__setattr__(self, "_ui", self)
+            self.agent_details_ctrl = self
             self.details = SimpleNamespace(isVisible=lambda: True)
             self.details_scroll = SimpleNamespace(
                 contentView=lambda: SimpleNamespace(bounds=lambda: SimpleNamespace(size=SimpleNamespace(width=380.0))),
@@ -589,6 +590,7 @@ def test_macos_settings_window_lazy_tab_construction(macos_stubs, monkeypatch):
             pass
 
     ctrl = FakeSettings()
+    ctrl.claude_ctrl = ctrl
     current = SimpleNamespace(provider="volcengine")
     ctrl.build_settings(current, "account")
 

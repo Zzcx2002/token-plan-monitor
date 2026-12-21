@@ -60,12 +60,18 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
             ctrl = getattr(self._ui, "_claude_controller", None)
             if ctrl is None:
                 ctrl = ClaudeHookupState(self._ui.storage, fetch_model_ids_fn=self._ui._fetch_model_ids)
-                ctrl.drafts = self._ui._claude_drafts
-                ctrl.key_drafts = self._ui._claude_key_drafts
-                ctrl.pending_writes = self._ui._pending_claude_writes
-                ctrl.catalog_events = self._ui._catalog_events
-                ctrl.catalog_inflight = self._ui._catalog_inflight
-                ctrl.catalog_status = self._ui._catalog_status
+                if hasattr(self._ui, "_claude_drafts"):
+                    ctrl.drafts = self._ui._claude_drafts
+                if hasattr(self._ui, "_claude_key_drafts"):
+                    ctrl.key_drafts = self._ui._claude_key_drafts
+                if hasattr(self._ui, "_pending_claude_writes"):
+                    ctrl.pending_writes = self._ui._pending_claude_writes
+                if hasattr(self._ui, "_catalog_events"):
+                    ctrl.catalog_events = self._ui._catalog_events
+                if hasattr(self._ui, "_catalog_inflight"):
+                    ctrl.catalog_inflight = self._ui._catalog_inflight
+                if hasattr(self._ui, "_catalog_status"):
+                    ctrl.catalog_status = self._ui._catalog_status
                 self._ui._claude_controller = ctrl
         ctrl.fetch_model_ids_fn = self._ui._fetch_model_ids
         ctrl.paths_override = self._ui.claude_paths_override
@@ -81,7 +87,7 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
 
     def stored_inference_key(self, provider):
         """Best-known inference key for "leave blank to keep" semantics."""
-        return self._ui._claude_key_drafts.get(provider) or (
+        return self._claude_ctrl().key_drafts.get(provider) or (
             self._ui.inference_key if provider == self._ui.claude_provider else None)
 
     def stash_claude_draft(self, provider):
@@ -93,9 +99,10 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
         if self._ui.model_popup is None:
             return
         *_, key_text, prefs = self.claude_form_values()
-        self._ui._claude_drafts[provider] = prefs
+        ctrl = self._claude_ctrl()
+        ctrl.drafts[provider] = prefs
         if key_text.strip():
-            self._ui._claude_key_drafts[provider] = key_text.strip()
+            ctrl.key_drafts[provider] = key_text.strip()
         try:
             self._ui.storage.save_claude_prefs(prefs, provider)
         except QueryError:
@@ -122,7 +129,7 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
         card_start = group_title(body, "连接", top_y, field_width)
         row_top = card_start + T.CARD_PAD
         region_width = 132
-        y, self._ui.claude_provider_popup = self._ui.settings_provider_popup(
+        y, self._ui.claude_provider_popup = self._ui.settings_ctrl.settings_provider_popup(
             body, field_width - region_width - T.GUTTER, provider, "服务商", "claude-provider", row_top,
             providers=CLAUDE_PROVIDERS)
         region_bottom, self._ui.fields["claude_region"], self._ui.field_wells["claude_region"] = form_row(
@@ -278,8 +285,8 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
                     *extra,
                     *self._ui._claude_tail_key_views,
                 ]
-                if hasattr(self._ui, "update_settings_key_order"):
-                    self._ui.update_settings_key_order()
+                if hasattr(self._ui, "settings_ctrl"):
+                    self._ui.settings_ctrl.update_settings_key_order()
             if layout_changed and hasattr(self, "_layout_claude_advanced"):
                 self._layout_claude_advanced()
         return visible
@@ -293,10 +300,10 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
             if a.config.account_id not in LOCAL_LOG_ACCOUNT_IDS
         ]
         if not real_accounts:
-            self._ui.show_form_message("请先在「按量」设置页添加按量账号", "error")
+            self._ui.settings_ctrl.show_form_message("请先在「按量」设置页添加按量账号", "error")
             return
         if not state.proxy_running:
-            self._ui.show_form_message("请先在「按量」设置页开启本地计量代理", "error")
+            self._ui.settings_ctrl.show_form_message("请先在「按量」设置页开启本地计量代理", "error")
             return
         acct = None
         popup = getattr(self._ui, "claude_proxy_account_popup", None)
@@ -332,7 +339,7 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
         else:
             msg = f"{msg}；该账号未开启密钥注入且未允许无鉴权透传，未携带有效密钥将返回 401"
             tone = "warning"
-        self._ui.show_form_message(msg, tone)
+        self._ui.settings_ctrl.show_form_message(msg, tone)
 
     def _build_model_rows(self, body, y, width, key, title, custom_title,
                           model_id, custom, placeholder=""):
@@ -402,7 +409,7 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
         advanced.setFrameSize_(F.NSMakeSize(width, end))
 
     def _build_claude_page(self, provider, current):
-        body, width, field_width = self._ui.settings_document("claude")
+        body, width, field_width = self._ui.settings_ctrl.settings_document("claude")
         for stale in ("claude_region", "base_url", "api_key", "model", "auto_model", "subagent_model",
                       "codex_region", "codex_base_url", "codex_api_key", "codex_env_key", "codex_model"):
             self._ui.fields.pop(stale, None)
@@ -492,14 +499,14 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
         self._ui.settings.makeFirstResponder_(self._ui.claude_advanced_button)
         self._ui.claude_advanced_expanded = not self._ui.claude_advanced_expanded
         self._layout_claude_advanced()
-        self._ui.update_settings_key_order()
+        self._ui.settings_ctrl.update_settings_key_order()
         if self._ui.claude_advanced_expanded:
-            self._ui.reveal_setting(self._ui.auto_popup)
+            self._ui.settings_ctrl.reveal_setting(self._ui.auto_popup)
             if self._ui.settings is not None and self._ui.settings.isVisible():
                 M.animate_entrance(M.ensure_layer(self._ui.claude_advanced_body), dy=-6.0,
                                    fade=True, duration=M.DUR_STANDARD,
                                    key="motion.claude-advanced")
-        self._ui.refresh_field_focus()
+        self._ui.settings_ctrl.refresh_field_focus()
 
     def _layout_claude_feedback(self, width):
         scroll = self._ui.claude_feedback_scroll
@@ -512,7 +519,7 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
         scroll.setFrame_(rect(T.PAGE_INSET, T.ROW_GAP, scroll_width, SETTINGS_FEEDBACK_MAX_HEIGHT))
         clip_width = scroll.contentView().bounds().size.width
         view.setFrameSize_(F.NSMakeSize(clip_width, view.frame().size.height))
-        height = self._ui.settings_message_height(view)
+        height = self._ui.settings_ctrl.settings_message_height(view)
         view.setFrameSize_(F.NSMakeSize(clip_width, height))
         scroll.documentView().setFrameSize_(F.NSMakeSize(clip_width, height))
         visible = min(height, SETTINGS_FEEDBACK_MAX_HEIGHT)
@@ -547,12 +554,12 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
         view = self._ui.claude_feedback
         view.setStringValue_(text)
         view.setTextColor_(SECONDARY if tone == "neutral" else T.tone(tone))
-        self._ui.layout_settings()
+        self._ui.settings_ctrl.layout_settings()
         if text:
             scroll = self._ui.claude_feedback_scroll
             scroll.contentView().scrollToPoint_(F.NSMakePoint(0, 0))
             scroll.reflectScrolledClipView_(scroll.contentView())
-        self._ui.update_settings_key_order()
+        self._ui.settings_ctrl.update_settings_key_order()
 
     def confirm_claude_write(self, lines, *, title: str = "写入 Claude Code 配置？"):
         override = self._ui._confirm_override
@@ -574,7 +581,7 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
         try:
             if hasattr(self._ui, "clear_field_errors"):
                 self._ui.clear_field_errors()
-            self._ui.show_form_message("", "neutral")
+            self._ui.settings_ctrl.show_form_message("", "neutral")
             self.show_claude_message("", "neutral")
             provider = self._ui.claude_provider
             popup, custom, base_url, key_text, prefs = self.claude_form_values()
@@ -587,11 +594,11 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
                     prefs.auto_mode_model, prefs.auto_mode_custom_model,
                     prefs.subagent_model, prefs.subagent_custom_model)
             except FieldValidationError as exc:
-                self._ui.show_form_message(exc.message, "error")
+                self._ui.settings_ctrl.show_form_message(exc.message, "error")
                 target_field = "claude_region" if exc.field == "region" else exc.field
                 if hasattr(self._ui, "show_field_error"):
                     self._ui.show_field_error(target_field, exc.message)
-                self._ui.focus_settings_field(target_field, shake=True)
+                self._ui.settings_ctrl.focus_settings_field(target_field, shake=True)
                 return
             except QueryError as exc:
                 self.show_claude_message(exc.message)
@@ -639,8 +646,9 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
                 and request.api_key == running_token
                 and is_own_local_proxy_url(request.base_url, proxy_port)
             )
+            claude_state = self._claude_ctrl()
             if is_ephemeral_proxy_token:
-                self._ui._claude_key_drafts.pop(provider, None)
+                claude_state.key_drafts.pop(provider, None)
                 self._ui.fields["api_key"].setStringValue_("")
                 notes.append("本地代理令牌已写入（未覆盖服务商钥匙串）")
             else:
@@ -654,10 +662,7 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
                         self._ui.storage.save_inference_key(request.api_key, provider)
                         cached_cred_set(self._ui, ("inference_key", provider), request.api_key)
                     self._ui.inference_key = request.api_key
-                    self._ui._claude_key_drafts.pop(provider, None)
-                    codex_key_drafts = getattr(self._ui, "_codex_key_drafts", None)
-                    if isinstance(codex_key_drafts, dict):
-                        codex_key_drafts.pop(provider, None)
+                    claude_state.key_drafts.pop(provider, None)
                     runtime = getattr(self._ui, "runtime", None)
                     if runtime is not None and getattr(runtime, "codex_state", None) is not None:
                         runtime.codex_state.key_drafts.pop(provider, None)
@@ -684,8 +689,8 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
             if failures:
                 self.show_claude_message("\n".join(notes + failures + ["再次点击写入可重试未完成的步骤。"]), "warning")
             else:
-                self._ui._pending_claude_writes.pop(provider, None)
-                self._ui._claude_drafts.pop(provider, None)
+                claude_state.pending_writes.pop(provider, None)
+                claude_state.drafts.pop(provider, None)
                 self.show_claude_message("\n".join(notes + ["请重开 Claude Code 会话以确认生效"]), "ok")
         finally:
             self._ui._applying_claude = False

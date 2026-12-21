@@ -57,7 +57,7 @@ def build_claude_page(dialog: Any, provider: str) -> None:
         if new_target == getattr(dialog, "hookup_target", "claude"):
             return
         if getattr(dialog, "hookup_target", "claude") == "claude" and getattr(dialog, "claude_provider", ""):
-            app.stash_claude_draft(dialog.claude_provider)
+            app.claude_ctrl.stash_claude_draft(dialog.claude_provider)
             if "claude_region" in dialog.entries:
                 dialog.claude_regions[dialog.claude_provider] = dialog.entries["claude_region"].get()
         elif getattr(dialog, "hookup_target", "claude") == "codex" and getattr(dialog, "codex_provider", ""):
@@ -76,7 +76,7 @@ def build_claude_page(dialog: Any, provider: str) -> None:
                     build_claude_page(dialog, p)
                     if getattr(dialog, "page", "") == "claude":
                         if t == "claude":
-                            app.maybe_auto_fetch(p)
+                            app.claude_ctrl.maybe_auto_fetch(p)
                         else:
                             app.codex_ctrl.maybe_auto_fetch_codex(p)
 
@@ -121,7 +121,7 @@ def build_claude_page(dialog: Any, provider: str) -> None:
         style="Mono.TEntry",
         hint="Region，例如 cn-beijing",
     )
-    seed = app.claude_seed(provider)
+    seed = app.claude_ctrl.claude_seed(provider)
     if provider == "volcengine" and not seed["claude_base_url"]:
         multi = getattr(app, "_multi_state", None)
         candidates = (getattr(app, "_state", None), *(getattr(multi, "items", ()) or ()))
@@ -189,8 +189,8 @@ def apply_claude_config(dialog: Any) -> None:
         dialog._clear_errors((*panel.entries, "claude_region"))
         provider = dialog.claude_provider
         popup, custom, base_url, key_text, prefs = panel.form_values()
-        existing_key = app.stored_inference_key(provider)
-        settings_path, onboarding_path = app.resolve_claude_paths()
+        existing_key = app.claude_ctrl.stored_inference_key(provider)
+        settings_path, onboarding_path = app.claude_ctrl.resolve_claude_paths()
         try:
             request = validate_claude_configuration(
                 provider, dialog.entries["claude_region"].get(),
@@ -227,7 +227,7 @@ def apply_claude_config(dialog: Any) -> None:
             changes = claude_code.describe_changes(
                 request, patch, document, settings_path, had_comments
             )
-            confirmed = app.confirm_claude_write(changes)
+            confirmed = app.claude_ctrl.confirm_claude_write(changes)
             if dialog.window is None or not dialog.window.winfo_exists():
                 return
             if not confirmed:
@@ -252,8 +252,10 @@ def apply_claude_config(dialog: Any) -> None:
             and request.api_key == running_token
             and is_own_local_proxy_url(request.base_url, proxy_port)
         )
+        claude_state = app.runtime.claude_state
+        codex_state = getattr(app.runtime, "codex_state", None)
         if is_ephemeral_proxy_token:
-            app._claude_key_drafts.pop(provider, None)
+            claude_state.key_drafts.pop(provider, None)
             panel.entries["api_key"].delete(0, "end")
             notes.append("本地代理令牌已写入（未覆盖服务商钥匙串）")
         else:
@@ -262,9 +264,9 @@ def apply_claude_config(dialog: Any) -> None:
                     app.storage.save_inference_key(request.api_key, provider)
                 set_inference_key_cached(dialog, provider, request.api_key)
                 app.inference_key = request.api_key
-                app._claude_key_drafts.pop(provider, None)
-                if hasattr(app, "_codex_key_drafts"):
-                    app._codex_key_drafts.pop(provider, None)
+                claude_state.key_drafts.pop(provider, None)
+                if codex_state is not None:
+                    codex_state.key_drafts.pop(provider, None)
                 panel.entries["api_key"].delete(0, "end")
             except QueryError as exc:
                 failures.append(f"{app.storage.credential_store_name}保存失败：{exc.message}")
@@ -282,8 +284,8 @@ def apply_claude_config(dialog: Any) -> None:
                 "warning",
             )
         else:
-            app._pending_claude_writes.pop(provider, None)
-            app._claude_drafts.pop(provider, None)
+            claude_state.pending_writes.pop(provider, None)
+            claude_state.drafts.pop(provider, None)
             notes.append("请重开 Claude Code 会话以确认生效")
             show_claude_feedback(dialog, "；".join(notes), "ok")
     finally:

@@ -22,6 +22,7 @@ from ..core.agent_log_common import (
     default_qoder_log_roots,
     default_trae_db_paths,
     is_unsafe_path,
+    same_inode,
 )
 from ..core.orca_discovery import (
     OrcaDiscoveredRoots,
@@ -169,12 +170,7 @@ class ExtraAgentWatchers:
         cached = self._jsonl_cache.get(path)
         if cached is not None:
             c_dev, c_ino, c_mtime_ns, c_size, c_state = cached
-            same_inode = (
-                (st.st_dev, st.st_ino) == (c_dev, c_ino)
-                or (st.st_dev == 0 and st.st_ino == 0)
-                or (c_dev == 0 and c_ino == 0)
-            )
-            if same_inode and c_mtime_ns == st.st_mtime_ns and c_size == st.st_size:
+            if same_inode(st, c_dev, c_ino) and c_mtime_ns == st.st_mtime_ns and c_size == st.st_size:
                 return c_state
         records = _read_tail_dicts(
             path, _TAIL_READ_BYTES, fallback_header=False, state=self._scanner_state

@@ -7,6 +7,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from ..core.agent_log_common import same_inode
 from ..core.orca_discovery import OrcaSessionIndex
 from .log_parsers import (
     _LogTailState,
@@ -25,14 +26,6 @@ from .log_scanner import (
 from .models import AgentSession
 
 
-def _same_inode(st: os.stat_result, c_dev: int, c_ino: int) -> bool:
-    return (
-        (st.st_dev, st.st_ino) == (c_dev, c_ino)
-        or (st.st_dev == 0 and st.st_ino == 0)
-        or (c_dev == 0 and c_ino == 0)
-    )
-
-
 def _read_antigravity_tail_cached(
     watcher: Any,
     path: Path,
@@ -42,8 +35,8 @@ def _read_antigravity_tail_cached(
 ) -> tuple[_LogTailState | None, tuple[tuple[int, str], ...], dict[str, str], dict[str, int]]:
     scanner_state = getattr(watcher, "_scanner_state", None)
     cached = watcher._agy_invoke_cache.get(path)
-    same_inode = cached is not None and _same_inode(st, cached[0], cached[1])
-    if same_inode:
+    is_same_inode = cached is not None and same_inode(st, cached[0], cached[1])
+    if is_same_inode:
         assert cached is not None
         _c_dev, _c_ino, c_mtime_ns, c_offset, c_state, c_inv, c_links, c_mentioned = cached
         keep_dev, keep_ino = (st.st_dev or _c_dev), (st.st_ino or _c_ino)
@@ -89,7 +82,7 @@ def _read_antigravity_tail_cached(
             raw_tail, skip_first_partial=actual_size > watcher.TAIL_READ_BYTES * 8, base_offset=max(0, actual_size - len(raw_tail)),
         )
         state = _classify_antigravity_tail(records)
-    if state is None and same_inode and cached is not None and cached[4] is not None:
+    if state is None and is_same_inode and cached is not None and cached[4] is not None:
         state = cached[4]
     explicit_links = cap_recent_dict(explicit_links, 256)
     mentioned_convs = cap_recent_dict(mentioned_convs, 256)

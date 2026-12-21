@@ -24,6 +24,7 @@ def _is_event_tracking_mode() -> bool:
         tracking = getattr(A, "NSEventTrackingRunLoopMode", None)
         return bool(tracking and mode == tracking)
     except Exception:
+        # Safe fallback when run-loop mode probe is unavailable outside AppKit loop.
         return False
 
 

@@ -63,7 +63,7 @@ class _CopySnippetButton(CopyPillButton):
 
 class AgentSettingsController(UiController):
     def _build_agents_page(self):
-        body, width, field_width = self._ui.settings_document("agents")
+        body, width, field_width = self._ui.settings_ctrl.settings_document("agents")
         prefs = getattr(self._ui, "agent_preferences", None) or self._ui.storage.load_agent_preferences()
 
         y = group_title(body, "运行提示载体", T.GUTTER, field_width)
@@ -155,7 +155,7 @@ class AgentSettingsController(UiController):
         y = group_title(body, "Hook 精确状态接入（可选）", y, field_width)
         start = y
         y += T.CARD_PAD
-        settings_path, _ = self._ui.resolve_claude_paths()
+        settings_path, _ = self._ui.claude_ctrl.resolve_claude_paths()
         installed = inspect_claude_hooks(settings_path)
         has_sub = claude_hooks_support_subagents(settings_path) if installed else False
         outdated = installed and not has_sub
@@ -200,7 +200,7 @@ class AgentSettingsController(UiController):
         copy_btn.setFont_(T.sized_font(12, "medium"))
         copy_btn.configure("复制 Codex / 通用接入命令", hook_snippet)
         copy_btn.set_on_copied(
-            lambda: self._ui.show_form_message("已复制 Codex / 通用 Hook 接入命令", "ok")
+            lambda: self._ui.settings_ctrl.show_form_message("已复制 Codex / 通用 Hook 接入命令", "ok")
         )
         copy_btn.setAccessibilityLabel_("复制 Codex 或通用 Hook 接入命令")
         body.addSubview_(copy_btn)
@@ -263,17 +263,17 @@ class AgentSettingsController(UiController):
                 parsed = int(raw_cooldown)
             except ValueError:
                 msg = "通知冷却时间必须是 5–600 之间的整数秒"
-                self._ui.show_form_message(msg)
+                self._ui.settings_ctrl.show_form_message(msg)
                 if hasattr(self._ui, "show_field_error"):
                     self._ui.show_field_error("agent_cooldown", msg)
-                self._ui.focus_settings_field("agent_cooldown", shake=True)
+                self._ui.settings_ctrl.focus_settings_field("agent_cooldown", shake=True)
                 return
             if not 5 <= parsed <= 600:
                 msg = "通知冷却时间必须在 5–600 秒之间"
-                self._ui.show_form_message(msg)
+                self._ui.settings_ctrl.show_form_message(msg)
                 if hasattr(self._ui, "show_field_error"):
                     self._ui.show_field_error("agent_cooldown", msg)
-                self._ui.focus_settings_field("agent_cooldown", shake=True)
+                self._ui.settings_ctrl.focus_settings_field("agent_cooldown", shake=True)
                 return
             cooldown = parsed
         try:
@@ -328,75 +328,75 @@ class AgentSettingsController(UiController):
                 self._ui.notifier.request_authorization()
             self._ui.render_agents(self._ui.agent_snapshot)
         except ValueError as exc:
-            self._ui.show_form_message(str(exc))
+            self._ui.settings_ctrl.show_form_message(str(exc))
             if hasattr(self._ui, "show_field_error"):
                 self._ui.show_field_error("agent_custom", str(exc))
-            self._ui.focus_settings_field("agent_custom", shake=True)
+            self._ui.settings_ctrl.focus_settings_field("agent_custom", shake=True)
             return
         except QueryError as exc:
-            self._ui.show_form_message(exc.message)
+            self._ui.settings_ctrl.show_form_message(exc.message)
             return
-        self._ui.show_form_message("Agent 监控配置已保存", "ok")
+        self._ui.settings_ctrl.show_form_message("Agent 监控配置已保存", "ok")
 
     def install_claude_hook_action(self):
-        settings_path, _ = self._ui.resolve_claude_paths()
+        settings_path, _ = self._ui.claude_ctrl.resolve_claude_paths()
         command = default_hook_command("claude_code")
         preview = plan_claude_hook_install(settings_path, command)
-        if not self._ui.confirm_claude_write(preview):
+        if not self._ui.claude_ctrl.confirm_claude_write(preview):
             return
         try:
             backup = apply_claude_hook_install(settings_path, command)
         except Exception as exc:
-            self._ui.show_form_message(getattr(exc, "message", str(exc)))
+            self._ui.settings_ctrl.show_form_message(getattr(exc, "message", str(exc)))
             return
         self._refresh_agent_hook_status()
         msg = "Claude Code Hook 已写入" + (f"（原文件已备份至 {backup.name}）" if backup else "")
-        self._ui.show_form_message(msg, "ok")
+        self._ui.settings_ctrl.show_form_message(msg, "ok")
 
     def remove_claude_hook_action(self):
-        settings_path, _ = self._ui.resolve_claude_paths()
+        settings_path, _ = self._ui.claude_ctrl.resolve_claude_paths()
         try:
             backup = remove_claude_hook_install(settings_path)
         except Exception as exc:
-            self._ui.show_form_message(getattr(exc, "message", str(exc)))
+            self._ui.settings_ctrl.show_form_message(getattr(exc, "message", str(exc)))
             return
         self._refresh_agent_hook_status()
         if backup is None:
-            self._ui.show_form_message("未发现本工具写入的 Claude Code Hook", "neutral")
+            self._ui.settings_ctrl.show_form_message("未发现本工具写入的 Claude Code Hook", "neutral")
         else:
-            self._ui.show_form_message(f"已移除 Claude Code Hook（备份：{backup.name}）", "ok")
+            self._ui.settings_ctrl.show_form_message(f"已移除 Claude Code Hook（备份：{backup.name}）", "ok")
 
     def install_antigravity_hook_action(self):
         hooks_path = antigravity_hooks_path()
         command = default_hook_command("antigravity")
         preview = plan_antigravity_hook_install(hooks_path, command)
         try:
-            confirmed = self._ui.confirm_claude_write(preview, title="写入 Antigravity Hook 配置？")
+            confirmed = self._ui.claude_ctrl.confirm_claude_write(preview, title="写入 Antigravity Hook 配置？")
         except TypeError:
-            confirmed = self._ui.confirm_claude_write(preview)
+            confirmed = self._ui.claude_ctrl.confirm_claude_write(preview)
         if not confirmed:
             return
         try:
             backup = apply_antigravity_hook_install(hooks_path, command)
         except Exception as exc:
-            self._ui.show_form_message(getattr(exc, "message", str(exc)))
+            self._ui.settings_ctrl.show_form_message(getattr(exc, "message", str(exc)))
             return
         self._refresh_agent_hook_status()
         msg = "Antigravity Hook 已写入" + (f"（原文件已备份至 {backup.name}）" if backup else "")
-        self._ui.show_form_message(msg, "ok")
+        self._ui.settings_ctrl.show_form_message(msg, "ok")
 
     def remove_antigravity_hook_action(self):
         hooks_path = antigravity_hooks_path()
         try:
             backup = remove_antigravity_hook_install(hooks_path)
         except Exception as exc:
-            self._ui.show_form_message(getattr(exc, "message", str(exc)))
+            self._ui.settings_ctrl.show_form_message(getattr(exc, "message", str(exc)))
             return
         self._refresh_agent_hook_status()
         if backup is None:
-            self._ui.show_form_message("未发现本工具写入的 Antigravity Hook", "neutral")
+            self._ui.settings_ctrl.show_form_message("未发现本工具写入的 Antigravity Hook", "neutral")
         else:
-            self._ui.show_form_message(f"已移除 Antigravity Hook（备份：{backup.name}）", "ok")
+            self._ui.settings_ctrl.show_form_message(f"已移除 Antigravity Hook（备份：{backup.name}）", "ok")
 
     def _refresh_agent_hook_status(self):
         if not hasattr(self._ui, "agent_hook_status_label"):
@@ -432,9 +432,9 @@ class AgentSettingsController(UiController):
             for aid, state in draft_catalog.items():
                 if aid in getattr(self._ui, "agent_catalog_buttons", {}):
                     self._ui.agent_catalog_buttons[aid].setState_(state)
-            self._ui.show_settings_page("agents")
+            self._ui.settings_ctrl.show_settings_page("agents")
             return
-        settings_path, _ = self._ui.resolve_claude_paths()
+        settings_path, _ = self._ui.claude_ctrl.resolve_claude_paths()
         installed = inspect_claude_hooks(settings_path)
         has_sub = claude_hooks_support_subagents(settings_path) if installed else False
         outdated = installed and not has_sub

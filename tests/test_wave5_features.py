@@ -146,9 +146,11 @@ def test_windows_claude_proxy_account_picker_selects_chosen_account(tmp_path: Pa
             colors=dict(DARK.colors),
             font_family="Segoe UI",
             px=lambda n: int(n),
-            stored_inference_key=lambda p: False,
-            effective_claude_options=lambda p: (),
-            catalog_status_for=lambda p: ("", "muted"),
+            claude_ctrl=SimpleNamespace(
+                stored_inference_key=lambda p: False,
+                effective_claude_options=lambda p, **_kw: (),
+                catalog_status_for=lambda p, **_kw: ("", "muted"),
+            ),
         )
         dialog = SimpleNamespace(
             window=tk_root,

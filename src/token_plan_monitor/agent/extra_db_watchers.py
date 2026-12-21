@@ -1,7 +1,6 @@
 """Read-only SQLite watchers for Hermes and Trae CLI."""
 from __future__ import annotations
 
-import os
 import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -9,7 +8,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from ..core.agent_log_common import is_unsafe_path
+from ..core.agent_log_common import dedup_paths, is_unsafe_path
 from ..core.orca_discovery import (
     OrcaDiscoveredRoots,
     OrcaSessionIndex,
@@ -32,23 +31,6 @@ _DELEGATION_ACTIVE_TTL_SECONDS = 3600.0
 _HERMES_ACTIVE_DELEGATION_STATES = frozenset(("running", "pending", "dispatched", "in_progress"))
 _TRAE_ACTIVE_WORKFLOW_STATES = frozenset(("running", "in_progress", "pending"))
 _TRAE_COMPLETED_WORKFLOW_STATES = frozenset(("completed", "succeeded"))
-
-
-def _norm_path_key(path: Path) -> str:
-    return os.path.normcase(str(path)).replace("\\", "/").rstrip("/")
-
-
-def _dedup_paths(paths: list[Path], *, is_unsafe: IsUnsafeFn = is_unsafe_path) -> tuple[Path, ...]:
-    out: list[Path] = []
-    seen: set[str] = set()
-    for p in paths:
-        if is_unsafe(p):
-            continue
-        key = _norm_path_key(p)
-        if key and key not in seen:
-            seen.add(key)
-            out.append(p)
-    return tuple(out)
 
 
 def _parse_ts(raw: Any) -> datetime | None:
@@ -423,7 +405,7 @@ def poll_hermes(
     *,
     is_unsafe: IsUnsafeFn = is_unsafe_path,
 ) -> list[AgentSession]:
-    db_paths = _dedup_paths(
+    db_paths = dedup_paths(
         [*watcher._hermes_db_paths, *(orca_roots.hermes_db_paths if orca_roots is not None else ())],
         is_unsafe=is_unsafe,
     )
@@ -556,7 +538,7 @@ def poll_trae(
     *,
     is_unsafe: IsUnsafeFn = is_unsafe_path,
 ) -> list[AgentSession]:
-    db_paths = _dedup_paths(list(watcher._trae_db_paths), is_unsafe=is_unsafe)
+    db_paths = dedup_paths(list(watcher._trae_db_paths), is_unsafe=is_unsafe)
     active_paths = set(db_paths)
     for stale in list(watcher._trae_cache):
         if stale not in active_paths:

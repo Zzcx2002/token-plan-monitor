@@ -1,6 +1,7 @@
 """Hover wake, pinning, mouse monitors, space transitions, drag, and preferences for macOS Dynamic Island."""
 from __future__ import annotations
 
+import logging
 from dataclasses import replace
 
 import AppKit as A
@@ -8,6 +9,7 @@ import Foundation as F
 import Quartz
 
 from ..core.island_snap import clamp_island_position, evaluate_top_center_snap
+from ..core.models import CacheError
 from . import motion as M
 from .agent_island_notch import (
     CANVAS_PAD_X,
@@ -23,6 +25,8 @@ from .agent_island_notch import (
     top_left_pos_to_appkit_origin,
 )
 from .widgets import rect
+
+logger = logging.getLogger(__name__)
 
 ISLAND_LEAVE_GRACE_SEC = 0.26
 ISLAND_HOVER_WAKE_SEC = 0.18
@@ -294,7 +298,7 @@ def install_island_mouse_monitors(ctrl) -> None:
             else:
                 ctrl.poll_island_hover_state()
         except Exception:
-            pass
+            logger.debug("Global island mouse monitor callback failed", exc_info=True)
 
     def _on_local(event):
         try:
@@ -304,7 +308,7 @@ def install_island_mouse_monitors(ctrl) -> None:
             else:
                 ctrl.poll_island_hover_state()
         except Exception:
-            pass
+            logger.debug("Local island mouse monitor callback failed", exc_info=True)
         return event
 
     ui._island_global_monitor = A.NSEvent.addGlobalMonitorForEventsMatchingMask_handler_(
@@ -325,6 +329,7 @@ def remove_island_mouse_monitors(ui) -> None:
             try:
                 A.NSEvent.removeMonitor_(mon)
             except Exception:
+                # Teardown best-effort: monitor may already be invalidated on shutdown.
                 pass
             setattr(ui, attr, None)
 
@@ -376,8 +381,8 @@ def poll_island_hover_state(ctrl, mouse_pt=None) -> None:
             if not panel.isOnActiveSpace():
                 panel.setIgnoresMouseEvents_(True)
                 return
-        except Exception:
-            pass
+        except (AttributeError, RuntimeError):
+            logger.debug("Failed to query island active-space state during hover poll", exc_info=True)
 
     pt = mouse_pt if mouse_pt is not None else A.NSEvent.mouseLocation()
     px, py = float(pt.x), float(pt.y)
@@ -451,8 +456,8 @@ def on_island_space_changed(ctrl) -> None:
                 ui._island_dormant_woken = False
                 ui._island_expanded = False
                 ui._island_pinned = False
-        except Exception:
-            pass
+        except (AttributeError, RuntimeError):
+            logger.debug("Failed to query island active-space state on space change", exc_info=True)
     ctrl.render_agent_island(animate=False, redock=True, reposition=True)
     prefs = getattr(ui, "agent_preferences", None)
     if (
@@ -493,8 +498,8 @@ def toggle_island_follow_space_pref(ctrl) -> None:
     ui.agent_preferences = replace(prefs, island_follow_active_space=next_follow)
     try:
         ui.storage.save_agent_preferences(ui.agent_preferences)
-    except Exception:
-        pass
+    except (CacheError, OSError):
+        logger.warning("Failed to persist island follow-active-space preference", exc_info=True)
     if hasattr(ui, "agent_monitor") and ui.agent_monitor is not None:
         ui.agent_monitor.update_preferences(ui.agent_preferences)
     ctrl._sync_island_settings_checkboxes()
@@ -512,8 +517,8 @@ def toggle_island_hide_fullscreen_pref(ctrl) -> None:
     ui.agent_preferences = replace(prefs, island_hide_in_fullscreen=next_hide)
     try:
         ui.storage.save_agent_preferences(ui.agent_preferences)
-    except Exception:
-        pass
+    except (CacheError, OSError):
+        logger.warning("Failed to persist island hide-in-fullscreen preference", exc_info=True)
     if hasattr(ui, "agent_monitor") and ui.agent_monitor is not None:
         ui.agent_monitor.update_preferences(ui.agent_preferences)
     ctrl._sync_island_settings_checkboxes()

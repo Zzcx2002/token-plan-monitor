@@ -10,6 +10,7 @@ from ..core.model_display import format_model_option_label
 from ..core.plan_presentation import disambiguate_titles, status_tone_role
 from . import theme as T
 from .brand_icons import set_popup_brand_icons
+from .card_row_view import InteractiveCardRowView
 from .controls import (
     AccentButton,
     CardRefreshButton,
@@ -18,6 +19,7 @@ from .controls import (
     FocusButton,
     KeyboardSegments,
     StatusPill,
+    install_tracking_area,
 )
 from .layout import (
     CUSTOM_MODEL_MARKER,
@@ -540,6 +542,7 @@ __all__ = [
     "HISTORY_TABLE_MAX_HEIGHT",
     "HISTORY_TABLE_ROW_HEIGHT",
     "HISTORY_WIDTH",
+    "InteractiveCardRowView",
     "KeyboardSegments",
     "ModelPopup",
     "SECONDARY",
@@ -570,6 +573,7 @@ __all__ = [
     "form_row",
     "group_title",
     "icon_button",
+    "install_tracking_area",
     "kv_numeric_row",
     "label",
     "popup_kv_row",

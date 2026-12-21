@@ -564,11 +564,11 @@ class AgentIslandController(UiController, AgentIslandRowsMixin):
 
     def open_details_from_island(self):
         self.toggle_agent_island_expanded(False)
-        self._ui.show_details()
+        self._ui.details_ctrl.show_details()
 
     def open_agent_settings_from_island(self):
         self.toggle_agent_island_expanded(False)
-        self._ui.open_settings("agents")
+        self._ui.settings_ctrl.open_settings("agents")
 
     def hide_agent_island_pref(self):
         if self._ui.agent_preferences.show_floating_island:

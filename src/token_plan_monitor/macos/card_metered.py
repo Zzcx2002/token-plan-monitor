@@ -21,7 +21,7 @@ from ..metered.presentation import (
 from . import motion as M
 from . import theme as T
 from .brand_icons import BrandIconView
-from .widgets import SECONDARY, TEXT, StatusPill, alert, rect, text_label
+from .widgets import SECONDARY, TEXT, InteractiveCardRowView, StatusPill, alert, rect, text_label
 
 MAX_STACKED_METERED = METERED_CARD_MAX_VISIBLE
 METERED_STACKED_ROW_HEIGHT = 32.0
@@ -64,33 +64,22 @@ def apply_card_metered_mode(shell, mode: str, *, persist: bool = True, alert_fn=
             return
     shell.card_metered_mode = mode
     if shell.card is not None:
-        shell.card.setContentMinSize_(F.NSMakeSize(CARD_MIN_WIDTH, shell.card_min_height))
+        shell.card.setContentMinSize_(F.NSMakeSize(CARD_MIN_WIDTH, shell.card_ctrl.card_min_height))
         if shell.card.isVisible():
-            shell.render_card()
+            shell.card_ctrl.render_card()
         else:
-            shell.position_card()
+            shell.card_ctrl.position_card()
 
 
-class StackedMeteredRowView(T.SurfaceView):
+class StackedMeteredRowView(InteractiveCardRowView):
     """Clickable compact row representing one enabled metered account in stacked card mode."""
-
-    is_interactive_control = True
 
     def initWithFrame_(self, frame):
         self = super().initWithFrame_(frame)
         if self is None:
             return None
-        self.fill = "slot"
-        self.corner = T.RADIUS_BENTO
-        self.border_width = 0.0
-        self.setWantsLayer_(True)
         self._account_id = ""
         self._on_open_details = None
-        self._tracking_area = None
-        self._pressed = False
-        self._dragging = False
-        self._press_point = None
-        self._press_event = None
         self._dot = T.surface(self, 8, 13, 6, 6, fill="ok-dot", corner="pill", behind=False)
         self._dot.setAccessibilityElement_(False)
         self._brand_icon = BrandIconView.alloc().initWithFrame_(rect(18, 9.5, 13, 13))
@@ -115,99 +104,14 @@ class StackedMeteredRowView(T.SurfaceView):
         self._budget_ratio = None
         return self
 
-    def acceptsFirstResponder(self):
+    @python_method
+    def _is_row_activatable(self) -> bool:
         return bool(self._account_id)
 
-    def acceptsFirstMouse_(self, event):
-        return True
-
-    def hitTest_(self, point):
-        if self.isHidden() or not F.NSPointInRect(point, self.frame()):
-            return None
-        return self
-
-    def updateTrackingAreas(self):
-        if getattr(self, "_tracking_area", None) is not None:
-            self.removeTrackingArea_(self._tracking_area)
-        self._tracking_area = A.NSTrackingArea.alloc().initWithRect_options_owner_userInfo_(
-            self.bounds(),
-            A.NSTrackingMouseEnteredAndExited | A.NSTrackingActiveAlways | A.NSTrackingInVisibleRect,
-            self,
-            None,
-        )
-        self.addTrackingArea_(self._tracking_area)
-        super().updateTrackingAreas()
-
-    def mouseEntered_(self, event):
-        if not M.prefers_reduced_motion():
-            self.layer().setOpacity_(0.9)
-
-    def mouseExited_(self, event):
-        self.layer().setOpacity_(1.0)
-
-    def mouseDown_(self, event):
-        mods = event.modifierFlags() if hasattr(event, "modifierFlags") else 0
-        if mods & A.NSEventModifierFlagControl:
-            self._pressed = False
-            self._dragging = False
-            self._press_point = None
-            self._press_event = None
-            super().mouseDown_(event)
-            return
-        self._pressed = True
-        self._dragging = False
-        self._press_event = event
-        self._press_point = self.convertPoint_fromView_(event.locationInWindow(), None)
-
-    def mouseDragged_(self, event):
-        if not getattr(self, "_pressed", False):
-            return
-        parent = self.superview()
-        if not getattr(self, "_dragging", False):
-            point = self.convertPoint_fromView_(event.locationInWindow(), None)
-            press_pt = getattr(self, "_press_point", None)
-            if press_pt is not None:
-                dx = point.x - press_pt.x
-                dy = point.y - press_pt.y
-                if dx * dx + dy * dy < 25.0:
-                    return
-            self._dragging = True
-            if parent is not None:
-                parent.mouseDown_(getattr(self, "_press_event", None) or event)
-                parent.mouseDragged_(event)
-            return
-        if parent is not None:
-            parent.mouseDragged_(event)
-
-    def mouseUp_(self, event):
-        pressed = getattr(self, "_pressed", False)
-        dragging = getattr(self, "_dragging", False)
-        press_pt = getattr(self, "_press_point", None)
-        self._pressed = False
-        self._dragging = False
-        self._press_point = None
-        self._press_event = None
-        if not pressed:
-            return
-        if dragging:
-            parent = self.superview()
-            if parent is not None:
-                parent.mouseUp_(event)
-            return
-        point = self.convertPoint_fromView_(event.locationInWindow(), None)
-        if press_pt is not None:
-            dx = point.x - press_pt.x
-            dy = point.y - press_pt.y
-            if dx * dx + dy * dy >= 25.0:
-                return
-        if F.NSPointInRect(point, self.bounds()) and self._account_id and callable(self._on_open_details):
+    @python_method
+    def _activate_row(self) -> None:
+        if self._account_id and callable(self._on_open_details):
             self._on_open_details()
-
-    def keyDown_(self, event):
-        if event.characters() in (" ", "\r", "\x03") and self._account_id and callable(self._on_open_details):
-            self._on_open_details()
-            return
-        super().keyDown_(event)
 
     @python_method
     def configure_account(self, row, *, on_open_details=None) -> None:
@@ -361,7 +265,7 @@ def sync_card_mode(shell, had_values):
                     animate=False,
                 )
         if getattr(shell, "view_mode", "plan") == "metered":
-            shell._render_metered_card(had_values)
+            shell.card_ctrl._render_metered_card(had_values)
             return True
         for idx in range(len(getattr(shell, "card_metered_slots", ()))):
             shell.card_metered_slots[idx].setHidden_(True)
@@ -402,7 +306,7 @@ def _layout_metered_footer_and_header_pills(shell, size, margin: float, updated_
 def layout_metered_card(shell, size):
         margin, gutter = 14, 8
         title_height, _, caption_height, updated_height = shell.card_default_heights
-        show_text, show_updated = shell._layout_card_header(
+        show_text, show_updated = shell.card_ctrl._layout_card_header(
             size.width, margin, title_gap=8, title_height=title_height,
         )
         show_agents = bool(getattr(shell, "_card_show_agents", False))
@@ -426,7 +330,7 @@ def layout_metered_card(shell, size):
                 overflow.setFrame_(rect(margin, y, row_w, 16.0))
             if show_agents and hasattr(shell, "card_agent_strip"):
                 strip_y = size.height - (64 if has_footer else 34)
-                shell._layout_card_agent_strip(size, margin, strip_y)
+                shell.card_ctrl._layout_card_agent_strip(size, margin, strip_y)
             _layout_metered_footer_and_header_pills(shell, size, margin, updated_height)
             return
         count = 3
@@ -453,7 +357,7 @@ def layout_metered_card(shell, size):
             shell.card_metered_subs[idx].setFrame_(rect(inner_x, inner_top + 43, inner_w, caption_height))
         if show_agents and hasattr(shell, "card_agent_strip"):
             strip_y = size.height - (64 if has_footer else 34)
-            shell._layout_card_agent_strip(size, margin, strip_y)
+            shell.card_ctrl._layout_card_agent_strip(size, margin, strip_y)
         _layout_metered_footer_and_header_pills(shell, size, margin, updated_height)
 
 
@@ -603,19 +507,19 @@ def render_metered_card(shell, had_values):
         )
         shell._card_show_agents = show_agents
         extra_h = 26 if show_agents else 0
-        shell.card.setContentMinSize_(F.NSMakeSize(CARD_MIN_WIDTH, shell.card_min_height + extra_h))
-        shell.position_card(animate=False)
-        shell.layout_card()
+        shell.card.setContentMinSize_(F.NSMakeSize(CARD_MIN_WIDTH, shell.card_ctrl.card_min_height + extra_h))
+        shell.card_ctrl.position_card(animate=False)
+        shell.card_ctrl.layout_card()
         if hasattr(shell, "card_agent_strip"):
             shell.card_agent_strip.update(
                 agent_snap if show_agents else None,
                 visible=shell.card.isVisible(),
                 include_idle=False,
                 animate=False,
-                on_click=shell.show_details,
+                on_click=shell.details_ctrl.show_details,
             )
         shell.card_refresh_button.set_refreshing(is_refreshing, visible=shell.card.isVisible())
         shell.card_refresh_button.setNeedsDisplay_(True)
-        shell.update_refresh_visibility(animate=False)
+        shell.card_ctrl.update_refresh_visibility(animate=False)
         shell.card_status_pill.set_pulsing(show_pill and vm.status_tone == "info" and shell.card.isVisible())
-        shell.apply_materials()
+        shell.card_ctrl.apply_materials()

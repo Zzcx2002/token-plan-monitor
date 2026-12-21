@@ -437,3 +437,183 @@ def test_all_internal_imports_resolve() -> None:
                         errors.append(f"{rel}:{node.lineno} missing import {alias.name}")
 
     assert errors == [], f"Broken internal imports: {errors}"
+
+
+def test_ui_src_zero_getattr_reliance_and_valid_controller_methods() -> None:
+    """Verify ui_tk/ui.py has no __getattr__, src/{ui_tk,macos} never rely on MonitorUI.__getattr__,
+    and every explicit .<ctrl>.<member> call targets an attribute defined on that controller hierarchy.
+    """
+    ui_tk_tree = ast.parse((SRC_ROOT / "ui_tk" / "ui.py").read_text(encoding="utf-8"))
+    ui_tk_cls = next(
+        n for n in ui_tk_tree.body if isinstance(n, ast.ClassDef) and n.name == "MonitorUI"
+    )
+    ui_tk_defs = {it.name for it in ui_tk_cls.body if isinstance(it, ast.FunctionDef)}
+    assert "__getattr__" not in ui_tk_defs, "ui_tk/ui.py MonitorUI must not define __getattr__"
+    assert {"run", "shutdown"} <= ui_tk_defs, "ui_tk/ui.py MonitorUI must expose explicit run/shutdown"
+
+    specs = (
+        (
+            "ui_tk",
+            (
+                ("ThemeController", "theme_ctrl"),
+                ("PopupController", "popup_ctrl"),
+                ("ClaudeUiController", "claude_ctrl"),
+                ("CodexUiController", "codex_ctrl"),
+                ("TrayController", "tray_ctrl"),
+                ("EventsController", "events_ctrl"),
+                ("LifecycleController", "lifecycle_ctrl"),
+            ),
+        ),
+        (
+            "macos",
+            (
+                ("AgentIslandController", "island_ctrl"),
+                ("AgentDetailsController", "agent_details_ctrl"),
+                ("DetailsWindowController", "details_ctrl"),
+                ("HistoryWindowController", "history_ctrl"),
+                ("CardWindowController", "card_ctrl"),
+                ("SettingsWindowController", "settings_ctrl"),
+                ("AgentSettingsController", "agent_settings_ctrl"),
+                ("MeteredSettingsController", "metered_settings_ctrl"),
+                ("ClaudeSettingsController", "claude_ctrl"),
+                ("CodexSettingsController", "codex_ctrl"),
+                ("TokenStatsWindowController", "token_stats_ctrl"),
+            ),
+        ),
+    )
+
+    getattr_violations: list[str] = []
+    invalid_ctrl_refs: list[str] = []
+
+    for pkg, ctrl_specs in specs:
+        pkg_dir = SRC_ROOT / pkg
+        classes: dict[str, tuple[set[str], list[str]]] = {}
+        for p in list(pkg_dir.glob("*.py")) + [SRC_ROOT / "core" / "controller_base.py"]:
+            tree = ast.parse(p.read_text(encoding="utf-8"), filename=str(p))
+            for n in tree.body:
+                if isinstance(n, ast.ClassDef):
+                    members: set[str] = set()
+                    for it in n.body:
+                        if isinstance(it, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                            members.add(it.name)
+                            # Collect instance attributes assigned on self inside methods
+                            for sub in ast.walk(it):
+                                if isinstance(sub, ast.Assign):
+                                    for tgt in sub.targets:
+                                        if (
+                                            isinstance(tgt, ast.Attribute)
+                                            and isinstance(tgt.value, ast.Name)
+                                            and tgt.value.id == "self"
+                                        ):
+                                            members.add(tgt.attr)
+                                elif (
+                                    isinstance(sub, ast.AnnAssign)
+                                    and isinstance(sub.target, ast.Attribute)
+                                    and isinstance(sub.target.value, ast.Name)
+                                    and sub.target.value.id == "self"
+                                ):
+                                    members.add(sub.target.attr)
+                        elif isinstance(it, ast.Assign):
+                            for tgt in it.targets:
+                                if isinstance(tgt, ast.Name):
+                                    members.add(tgt.id)
+                        elif isinstance(it, ast.AnnAssign) and isinstance(it.target, ast.Name):
+                            members.add(it.target.id)
+                    bases = [b.id for b in n.bases if isinstance(b, ast.Name)]
+                    classes[n.name] = (members, bases)
+
+        def _resolve(
+            cn: str,
+            cls_map: dict[str, tuple[set[str], list[str]]] = classes,
+            seen: set[str] | None = None,
+        ) -> set[str]:
+            seen = seen or set()
+            if cn in seen or cn not in cls_map:
+                return set()
+            seen.add(cn)
+            m, bases = cls_map[cn]
+            out = set(m)
+            for b in bases:
+                out |= _resolve(b, cls_map, seen)
+            return out
+
+        ui_tree = ast.parse((pkg_dir / "ui.py").read_text(encoding="utf-8"))
+        ui_cls = next(
+            n for n in ui_tree.body if isinstance(n, ast.ClassDef) and n.name == "MonitorUI"
+        )
+        ui_methods = {it.name for it in ui_cls.body if isinstance(it, ast.FunctionDef)}
+
+        ctrl_by_attr = {attr: _resolve(cn) for cn, attr in ctrl_specs}
+        ctrl_only_methods: dict[str, list[str]] = {}
+        for cn, attr in ctrl_specs:
+            for m in _resolve(cn):
+                if not m.startswith("__") and m not in ui_methods:
+                    ctrl_only_methods.setdefault(m, []).append(attr)
+        unique_ctrl_methods = {m: attrs[0] for m, attrs in ctrl_only_methods.items() if len(attrs) == 1}
+
+        for p in sorted(pkg_dir.glob("*.py")):
+            tree = ast.parse(p.read_text(encoding="utf-8"), filename=str(p))
+
+            class _Checker(ast.NodeVisitor):
+                def __init__(
+                    self,
+                    pkg_name: str,
+                    file_name: str,
+                    ctrl_map: dict[str, set[str]],
+                    unique_map: dict[str, str],
+                ) -> None:
+                    self.cls: str | None = None
+                    self._pkg = pkg_name
+                    self._file = file_name
+                    self._ctrl_map = ctrl_map
+                    self._unique_map = unique_map
+
+                def visit_ClassDef(self, node: ast.ClassDef) -> None:
+                    prev = self.cls
+                    self.cls = node.name
+                    self.generic_visit(node)
+                    self.cls = prev
+
+                def visit_Attribute(self, node: ast.Attribute) -> None:
+                    val = node.value
+                    # (b) Validate explicit .<ctrl_attr>.<member> references
+                    if isinstance(val, ast.Attribute) and val.attr in self._ctrl_map:
+                        if node.attr not in self._ctrl_map[val.attr] and not node.attr.startswith("__"):
+                            invalid_ctrl_refs.append(
+                                f"{self._pkg}/{self._file}:{node.lineno} {ast.unparse(node)} (not on {val.attr})"
+                            )
+                    # (a) Detect MonitorUI.__getattr__ reliance
+                    if node.attr in self._unique_map:
+                        is_self_ui = (
+                            isinstance(val, ast.Attribute)
+                            and isinstance(val.value, ast.Name)
+                            and val.value.id == "self"
+                            and val.attr == "_ui"
+                        )
+                        is_self_on_ui = (
+                            isinstance(val, ast.Name)
+                            and val.id == "self"
+                            and self.cls == "MonitorUI"
+                        )
+                        is_ui_var = isinstance(val, ast.Name) and val.id in {"ui", "shell", "owner"}
+                        is_self_owner = (
+                            isinstance(val, ast.Attribute)
+                            and isinstance(val.value, ast.Name)
+                            and val.value.id == "self"
+                            and val.attr == "owner"
+                        )
+                        is_app_attr = (
+                            isinstance(val, ast.Attribute)
+                            and val.attr == "app"
+                            and self._pkg == "ui_tk"
+                        ) or (isinstance(val, ast.Name) and val.id == "app" and self._pkg == "ui_tk")
+                        if is_self_ui or is_self_on_ui or is_ui_var or is_self_owner or is_app_attr:
+                            getattr_violations.append(
+                                f"{self._pkg}/{self._file}:{node.lineno} {ast.unparse(node)} -> .{self._unique_map[node.attr]}.{node.attr}"
+                            )
+                    self.generic_visit(node)
+
+            _Checker(pkg, p.name, ctrl_by_attr, unique_ctrl_methods).visit(tree)
+
+    assert getattr_violations == [], f"src/ relies on MonitorUI.__getattr__: {getattr_violations}"
+    assert invalid_ctrl_refs == [], f"Invalid controller member references: {invalid_ctrl_refs}"

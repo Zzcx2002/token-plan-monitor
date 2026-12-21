@@ -166,13 +166,13 @@ def test_monitor_ui_metered_lifecycle_and_mode_switch(
         # Notification formatting path
         fake_icon = MagicMock()
         ui.icon = fake_icon
-        ui._notify_metered(
+        ui.tray_ctrl._notify_metered(
             MeteredAlertEvent(
                 "daily_budget_80", "ds-main", "DeepSeek", "deepseek", "CNY",
                 Decimal("18"), Decimal("20"),
             )
         )
-        ui._process_events()
+        ui.events_ctrl._process_events()
         fake_icon.notify.assert_called_once()
     finally:
         ui.shutdown()

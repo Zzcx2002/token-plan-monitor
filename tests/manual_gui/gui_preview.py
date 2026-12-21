@@ -12,7 +12,7 @@ from PIL import ImageGrab
 
 from token_plan_monitor.core.models import MonitorViewState, QuotaWindow, UsageSnapshot
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 ARTIFACTS = PROJECT_ROOT / "artifacts"
 
 

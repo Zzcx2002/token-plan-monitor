@@ -150,7 +150,8 @@ def is_island_fullscreen_blocked(ctrl, metrics: NotchScreenMetrics | None = None
         opt = getattr(Quartz, "kCGWindowListOptionOnScreenOnly", 1)
         null_id = getattr(Quartz, "kCGNullWindowID", 0)
         cg_wins = Quartz.CGWindowListCopyWindowInfo(opt, null_id) or ()
-    except Exception:
+    except (AttributeError, RuntimeError, OSError):
+        _log.debug("Failed to query CGWindowListCopyWindowInfo for fullscreen check", exc_info=True)
         return False
     target = metrics or ctrl._current_island_screen_metrics()
     screens = list(A.NSScreen.screens() or ())

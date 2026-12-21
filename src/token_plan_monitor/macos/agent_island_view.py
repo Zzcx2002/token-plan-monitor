@@ -141,7 +141,8 @@ def _make_island_menu_item(title: str, command: str | None, owner, *, checked: b
 def populate_island_display_submenu(display_menu, owner, *, menu_item_cls=None, on_state=1, off_state=0) -> None:
     """Populate a display-selection submenu shared by the island context menu and status menu."""
     cls = menu_item_cls or A.NSMenuItem
-    entries = owner._island_screen_menu_entries() if hasattr(owner, "_island_screen_menu_entries") else []
+    island_ctrl = getattr(owner, "island_ctrl", None)
+    entries = island_ctrl._island_screen_menu_entries() if island_ctrl is not None else []
     any_selected = any(sel for _, _, sel in entries)
     display_menu.addItem_(_make_island_menu_item(
         "自动（优先刘海屏）", "island-display:auto", owner,
@@ -483,12 +484,12 @@ class AgentIslandView(A.NSView):
     def mouseEntered_(self, event):
         owner = getattr(self, "owner", None)
         if owner is not None:
-            owner._on_island_mouse_entered()
+            owner.island_ctrl._on_island_mouse_entered()
 
     def mouseExited_(self, event):
         owner = getattr(self, "owner", None)
         if owner is not None:
-            owner._on_island_mouse_exited()
+            owner.island_ctrl._on_island_mouse_exited()
 
     @python_method
     def _event_screen_point(self, event) -> tuple[float, float]:
@@ -527,9 +528,10 @@ class AgentIslandView(A.NSView):
         owner = getattr(self, "owner", None)
         if owner is None:
             return None
-        if hasattr(owner, "_on_island_drag_move"):
-            return owner
-        return getattr(owner, "island_ctrl", None)
+        ctrl = getattr(owner, "island_ctrl", None)
+        if ctrl is not None:
+            return ctrl
+        return owner if hasattr(owner, "_on_island_drag_move") else None
 
     def mouseDragged_(self, event):
         delegate = self._drag_delegate()
@@ -569,7 +571,7 @@ class AgentIslandView(A.NSView):
         if getattr(self, "_has_notch_shape", False) and active is not None:
             if not F.NSPointInRect(local, active):
                 return
-        owner.toggle_agent_island_expanded(from_click=True)
+        owner.island_ctrl.toggle_agent_island_expanded(from_click=True)
 
     def rightMouseDown_(self, event):
         owner = getattr(self, "owner", None)
@@ -612,5 +614,5 @@ class AgentIslandView(A.NSView):
             A.NSMenu.popUpContextMenu_withEvent_forView_(menu, event, self)
         finally:
             owner._island_menu_open = False
-            if hasattr(owner, "poll_island_hover_state"):
-                owner.poll_island_hover_state()
+            if hasattr(owner, "island_ctrl"):
+                owner.island_ctrl.poll_island_hover_state()

@@ -334,7 +334,7 @@ def wrap_multi_state(
             if isinstance(multi, MultiPlanViewState) and multi.items:
                 return multi
         except Exception:
-            pass
+            logger.debug("monitor.get_multi_state() failed; falling back to single state", exc_info=True)
     tid = getattr(fallback_state, "target_id", "") or getattr(fallback_state, "account_id", "")
     return MultiPlanViewState(
         items=(fallback_state,),

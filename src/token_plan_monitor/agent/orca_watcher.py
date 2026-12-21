@@ -2,14 +2,13 @@
 from __future__ import annotations
 
 import json
-import os
 import sqlite3
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from ..core.agent_log_common import default_sqlite_agent_db_paths, is_unsafe_path
+from ..core.agent_log_common import dedup_paths, default_sqlite_agent_db_paths, is_unsafe_path
 from ..core.orca_discovery import (
     OrcaDiscoveredRoots,
     OrcaDiscoveryCache,
@@ -17,6 +16,7 @@ from ..core.orca_discovery import (
     open_sqlite_readonly,
     sqlite_mtime_signature,
 )
+from ..core.orca_sqlite import norm_path_key, timestamp_from_raw
 from .models import AGENT_PHASES, AgentPreferences, AgentSession, agent_display_label, sanitize_id
 
 _LOOKBACK_MS = 180_000
@@ -26,34 +26,7 @@ _SQLITE_COMPLETED_FINISHES = frozenset(("stop", "end_turn", "length"))
 # (sess_id, sess_updated_ms, directory, msg_created_ms, msg_updated_ms, role, finish, created_raw, completed_raw)
 _SqliteRawRow = tuple[str, int, str, int, int, str, str, Any, Any]
 
-
-def _norm_path_key(path: Path) -> str:
-    return os.path.normcase(str(path)).replace("\\", "/").rstrip("/")
-
-
-def _dedup_paths(paths: list[Path]) -> tuple[Path, ...]:
-    result: list[Path] = []
-    seen: set[str] = set()
-    for p in paths:
-        key = _norm_path_key(p)
-        if key and key not in seen:
-            seen.add(key)
-            result.append(p)
-    return tuple(result)
-
-
-def _timestamp_from_ms(raw: Any) -> datetime | None:
-    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
-        return None
-    val = float(raw)
-    if val <= 0:
-        return None
-    if val > 1e12:
-        val /= 1000.0
-    try:
-        return datetime.fromtimestamp(val, tz=UTC)
-    except (OverflowError, OSError, ValueError):
-        return None
+_norm_path_key = norm_path_key
 
 
 def create_orca_watcher(
@@ -112,9 +85,9 @@ class OrcaActivityWatcher:
         if roots is None:
             return (base_claude,), (base_codex,), (base_agy,)
         return (
-            _dedup_paths([base_claude, *roots.claude_project_roots]),
-            _dedup_paths([base_codex, *roots.codex_session_roots]),
-            _dedup_paths([base_agy, *roots.antigravity_brain_roots]),
+            dedup_paths([base_claude, *roots.claude_project_roots]),
+            dedup_paths([base_codex, *roots.codex_session_roots]),
+            dedup_paths([base_agy, *roots.antigravity_brain_roots]),
         )
 
     def enrich_session(
@@ -247,11 +220,11 @@ class OrcaActivityWatcher:
         roots, _ = self.get_index_and_roots(prefs)
         targets: list[tuple[str, Path]] = []
         if "mimo_code" in enabled:
-            targets.extend(("mimo_code", p) for p in _dedup_paths([
+            targets.extend(("mimo_code", p) for p in dedup_paths([
                 *self._mimocode_db_paths, *(roots.mimocode_db_paths if roots is not None else ())
             ]))
         if "opencode" in enabled:
-            targets.extend(("opencode", p) for p in _dedup_paths([
+            targets.extend(("opencode", p) for p in dedup_paths([
                 *self._opencode_db_paths, *(roots.opencode_db_paths if roots is not None else ())
             ]))
         active_keys = set(targets)
@@ -276,18 +249,18 @@ class OrcaActivityWatcher:
 
                 if role == "user" or (role == "assistant" and not finish and not is_comp):
                     phase, detail = "running", "思考中"
-                    started_at = _timestamp_from_ms(created_raw or msg_updated_ms or sess_upd_ms)
-                    updated_at = _timestamp_from_ms(msg_updated_ms or sess_upd_ms) or now_utc
+                    started_at = timestamp_from_raw(created_raw or msg_updated_ms or sess_upd_ms)
+                    updated_at = timestamp_from_raw(msg_updated_ms or sess_upd_ms) or now_utc
                 elif role == "assistant" and finish == "tool-calls":
                     phase, detail = "running", "执行工具"
-                    started_at = _timestamp_from_ms(created_raw or msg_updated_ms or sess_upd_ms)
-                    updated_at = _timestamp_from_ms(msg_updated_ms or sess_upd_ms) or now_utc
+                    started_at = timestamp_from_raw(created_raw or msg_updated_ms or sess_upd_ms)
+                    updated_at = timestamp_from_raw(msg_updated_ms or sess_upd_ms) or now_utc
                 elif role == "assistant" and finish in _SQLITE_COMPLETED_FINISHES:
-                    comp_dt = _timestamp_from_ms(completed_raw if is_comp else (msg_updated_ms or sess_upd_ms))
+                    comp_dt = timestamp_from_raw(completed_raw if is_comp else (msg_updated_ms or sess_upd_ms))
                     if comp_dt is None or not (0.0 <= (now_ts - comp_dt.timestamp()) <= _SQLITE_COMPLETED_TTL_SECONDS):
                         continue
                     phase, detail = "completed", "回合已完成"
-                    started_at, updated_at = _timestamp_from_ms(created_raw), comp_dt
+                    started_at, updated_at = timestamp_from_raw(created_raw), comp_dt
                 else:
                     continue
 

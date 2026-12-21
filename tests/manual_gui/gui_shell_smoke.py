@@ -12,16 +12,16 @@ import tempfile
 import time
 from pathlib import Path
 
+import gui_smoke
 from PIL import ImageGrab
 
-import gui_smoke
 from token_plan_monitor.core.models import APP_DISPLAY_TITLE
 from token_plan_monitor.ui_tk.card_hover import HOVER_WINDOW_TITLE
 from token_plan_monitor.ui_tk.win32_display import monitor_info_for_point
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 ARTIFACTS = PROJECT_ROOT / "artifacts"
-SHELL = PROJECT_ROOT / "tests" / "gui_shell.py"
+SHELL = PROJECT_ROOT / "tests" / "manual_gui" / "gui_shell.py"
 WM_CLOSE = 0x0010
 GWL_EXSTYLE = -20
 WS_EX_TOPMOST = 0x00000008

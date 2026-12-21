@@ -245,5 +245,6 @@ def dispatch_chrome_wndproc(
             try:
                 return chrome._previous(hwnd, message, wparam, lparam)
             except Exception:
+                # Native WNDPROC fallback: must never propagate a Python exception to Win32.
                 return 0
         return result

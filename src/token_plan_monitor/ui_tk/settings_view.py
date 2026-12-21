@@ -223,7 +223,7 @@ class SettingsDialog:
             window.configure(background=app.colors["surface"])
             window.resizable(True, True)
             window.title("设置")
-            app._apply_icon(window)
+            app.theme_ctrl._apply_icon(window)
             install_window_effects(window, app.colors["surface"], glass=False)
             self.window = window
             window._geometry = WindowGeometry(
@@ -233,7 +233,7 @@ class SettingsDialog:
             window.protocol("WM_DELETE_WINDOW", self.close)
             window.bind("<Escape>", lambda event: self.close())
             window.bind("<Return>", self._on_return_shortcut)
-            window.bind("<Control-r>", lambda event: app._quota_action())
+            window.bind("<Control-r>", lambda event: app.popup_ctrl._quota_action())
             parent = window
 
         self.tabs = ttk.Frame(parent, padding=(app.px(OUTER_PADDING), app.px(8)))
@@ -364,7 +364,7 @@ class SettingsDialog:
                 flush_view_layout(target)
         if page == "claude":
             if self.hookup_target == "claude":
-                self.app.maybe_auto_fetch(self.claude_provider)
+                self.app.claude_ctrl.maybe_auto_fetch(self.claude_provider)
             elif self.hookup_target == "codex":
                 self.app.codex_ctrl.maybe_auto_fetch_codex(self.codex_provider)
 
@@ -468,8 +468,8 @@ class SettingsDialog:
 
     # ----------------------------------------------------------------- helpers
     def focus(self) -> None:
-        if getattr(self, "_embedded", False) and hasattr(self.app, "_show_main_view"):
-            self.app._show_main_view("settings", show_window=True)
+        if getattr(self, "_embedded", False) and hasattr(self.app, "popup_ctrl"):
+            self.app.popup_ctrl._show_main_view("settings", show_window=True)
             return
         if self.window is not None and self.window.winfo_exists():
             self.window.deiconify()

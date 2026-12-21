@@ -11,7 +11,7 @@ from PIL import Image
 
 user32 = ctypes.windll.user32
 gdi32 = ctypes.windll.gdi32
-ARTIFACTS = Path(__file__).resolve().parents[1] / "artifacts"
+ARTIFACTS = Path(__file__).resolve().parents[2] / "artifacts"
 WM_CLOSE = 0x0010
 PW_RENDERFULLCONTENT = 2
 

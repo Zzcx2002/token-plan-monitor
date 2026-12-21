@@ -66,7 +66,7 @@ def build_preferences_page(dialog: Any) -> None:
         app.font_family,
         tuple(THEME_LABELS.items()),
         selected_key=dialog.theme_var.get(),
-        on_select=app._set_theme,
+        on_select=app.theme_ctrl._set_theme,
         variant="compact",
         bg_key="card",
         variable=dialog.theme_var,
@@ -213,7 +213,7 @@ def save_preferences_page(dialog: Any) -> None:
             app.storage.save_appearance(appearance)
             dialog._appearance_committed = True
         dialog.original_mode = app.theme_mode
-        app._set_quota_style(appearance.quota_style)
+        app.theme_ctrl._set_quota_style(appearance.quota_style)
         if hasattr(app, "set_card_plan_mode"):
             app.set_card_plan_mode(appearance.card_plan_mode, persist=False)
         if hasattr(app, "set_card_metered_mode"):

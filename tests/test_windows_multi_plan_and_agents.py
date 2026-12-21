@@ -390,7 +390,7 @@ def test_tray_agent_disabled_multiline_menu_dedup_and_multi_plan_tooltip(tk_root
         open_metered_details=lambda: None,
         open_history=lambda: None,
         open_settings=lambda page=None: None,
-        _quota_action=lambda: None,
+        popup_ctrl=SimpleNamespace(_quota_action=lambda: None),
         shutdown=lambda: None,
         select_plan_target=lambda tid: None,
         set_card_plan_mode=lambda mode: None,
@@ -642,9 +642,8 @@ def test_settings_multi_account_crud_test_and_card_plan_mode_pref(tk_root: tk.Tk
         font_family="Microsoft YaHei UI",
         px=lambda v: v,
         _multi_state=_make_multi_state(2),
-        _apply_icon=lambda w: None,
-        _set_theme=lambda m: None,
-        _set_quota_style=lambda s: None,
+        theme_ctrl=SimpleNamespace(_apply_icon=lambda w: None, _set_theme=lambda m: None, _set_quota_style=lambda s: None),
+        popup_ctrl=SimpleNamespace(_quota_action=lambda: None, _show_main_view=lambda *_a, **_kw: None),
         set_card_plan_mode=lambda m, persist=True: card_modes.append(m),
         _applying_claude=False,
         _confirm_override=True,
@@ -709,8 +708,8 @@ def test_history_window_multi_plan_account_selector_switches_target(tk_root: tk.
         view_mode="plan",
         _multi_state=multi,
         _metered_state=SimpleNamespace(accounts=()),
-        _apply_icon=lambda w: None,
-        _quota_action=lambda: None,
+        theme_ctrl=SimpleNamespace(_apply_icon=lambda w: None),
+        popup_ctrl=SimpleNamespace(_quota_action=lambda: None, _show_main_view=lambda *_a, **_kw: None),
         history=None,
     )
     win = HistoryWindow(app)
@@ -772,7 +771,7 @@ def test_monitor_ui_multi_plan_methods_and_appearance_persistence(tk_root: tk.Tk
             app.theme_mode, app.quota_style, "stacked"
         )
         # Theme switch preserves card_plan_mode!
-        app._set_theme("dark", persist=True)
+        app.theme_ctrl._set_theme("dark", persist=True)
         assert storage.load_appearance().card_plan_mode == "stacked"
     finally:
         app.shutdown()
@@ -849,9 +848,8 @@ def test_settings_disabled_save_plan_scope_provider_switch_drafts_close_race_and
         font_family="Microsoft YaHei UI",
         px=lambda v: v,
         _multi_state=_make_multi_state(2),
-        _apply_icon=lambda w: None,
-        _set_theme=lambda m: None,
-        _set_quota_style=lambda s: None,
+        theme_ctrl=SimpleNamespace(_apply_icon=lambda w: None, _set_theme=lambda m: None, _set_quota_style=lambda s: None),
+        popup_ctrl=SimpleNamespace(_quota_action=lambda: None, _show_main_view=lambda *_a, **_kw: None),
         _applying_claude=False,
         _confirm_override=False,
         popup=None,
@@ -1010,8 +1008,8 @@ def test_history_keeps_selected_plan_across_render_and_assign_legacy_region(
         view_mode="plan",
         _multi_state=multi,
         _metered_state=SimpleNamespace(accounts=()),
-        _apply_icon=lambda w: None,
-        _quota_action=lambda: None,
+        theme_ctrl=SimpleNamespace(_apply_icon=lambda w: None),
+        popup_ctrl=SimpleNamespace(_quota_action=lambda: None, _show_main_view=lambda *_a, **_kw: None),
         history=None,
     )
     win = HistoryWindow(app)
@@ -1178,7 +1176,7 @@ def test_monitor_ui_unconfigured_active_refresh_startup_theme_mode_and_tray_fall
         app._render_multi_state(multi)
 
         # _quota_action in 'all' mode refreshes even when active item is unconfigured
-        app._quota_action()
+        app.popup_ctrl._quota_action()
         monitor.request_refresh.assert_called_once()
 
         # Switching 'all' -> 'single' clears hidden all_plans_frame children (no zombie PulseDrivers)
@@ -1189,7 +1187,7 @@ def test_monitor_ui_unconfigured_active_refresh_startup_theme_mode_and_tray_fall
 
         # Theme mode switch keeping same resolved theme still updates theme_button mode
         app.theme_mode = "system"
-        app._set_theme(app.theme.name, persist=False)
+        app.theme_ctrl._set_theme(app.theme.name, persist=False)
         assert app.theme_button.mode == app.theme.name
 
         # Tray plan menu items include multi-plan entries when has_multiple
@@ -1244,10 +1242,9 @@ def test_duplicate_label_combobox_disambiguation_across_surfaces(tk_root: tk.Tk,
         card_plan_mode="single",
         _multi_state=multi_dup,
         px=lambda n: n,
-        _set_theme=lambda mode, persist=False: None,
-        _set_quota_style=lambda style, persist=False: None,
+        theme_ctrl=SimpleNamespace(_set_theme=lambda mode, persist=False: None, _set_quota_style=lambda style, persist=False: None, _apply_icon=lambda w: None),
+        popup_ctrl=SimpleNamespace(_quota_action=lambda: None, _show_main_view=lambda *_a, **_kw: None),
         set_card_plan_mode=lambda mode, persist=True: None,
-        _apply_icon=lambda w: None,
         _applying_claude=False,
         popup=None,
         settings_window=None,
@@ -1353,10 +1350,9 @@ def test_save_interrupting_inflight_test_resets_test_account_button(tk_root: tk.
         colors=dict(LIGHT.colors), font_family="Microsoft YaHei UI",
         theme=LIGHT, theme_mode="light", quota_style="default", card_plan_mode="single",
         _multi_state=None, px=lambda n: n,
-        _set_theme=lambda mode, persist=False: None,
-        _set_quota_style=lambda style, persist=False: None,
+        theme_ctrl=SimpleNamespace(_set_theme=lambda mode, persist=False: None, _set_quota_style=lambda style, persist=False: None, _apply_icon=lambda w: None),
+        popup_ctrl=SimpleNamespace(_quota_action=lambda: None, _show_main_view=lambda *_a, **_kw: None),
         set_card_plan_mode=lambda mode, persist=True: None,
-        _apply_icon=lambda w: None,
         _applying_claude=False,
         popup=None,
         settings_window=None,
@@ -1442,7 +1438,7 @@ def test_plan_actions_query_error_card_mode_var_sync_and_primary_menu_action(tk_
         storage=SimpleNamespace(save_appearance=MagicMock(side_effect=QueryError("磁盘只读"))),
         _settings_dialog=SimpleNamespace(card_plan_mode_var=mode_var, show_form_message=shown_errors.append),
         desktop_widget=SimpleNamespace(set_card_plan_mode=widget_modes.append),
-        _update_tray_menu=_inc_tray,
+        tray_ctrl=SimpleNamespace(_update_tray_menu=_inc_tray),
     )
     # QueryError during save_appearance must NOT mutate card_plan_mode or card_plan_mode_var
     set_card_plan_mode_action(app_stub, "stacked", persist=True)
@@ -1491,7 +1487,7 @@ def test_plan_actions_query_error_card_mode_var_sync_and_primary_menu_action(tk_
         desktop_widget=None, icon=None, _tray_ready=True, _tray_icons={}, _icon_key=None, _menu_key=None,
         _closing=False, card_plan_mode="single",
         show_popup=lambda: None, open_metered_details=lambda: None, open_history=lambda: None,
-        open_settings=lambda page=None: None, _quota_action=lambda: None, shutdown=lambda: None,
+        open_settings=lambda page=None: None, popup_ctrl=SimpleNamespace(_quota_action=lambda: None), shutdown=lambda: None,
         select_plan_target=lambda tid: None, set_card_plan_mode=lambda mode: None,
         _events=SimpleNamespace(put=lambda _x: None),
     )

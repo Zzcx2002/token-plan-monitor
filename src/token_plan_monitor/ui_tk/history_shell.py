@@ -62,7 +62,7 @@ def open_history_window(
         window.configure(background=app.colors["surface"])
         window.resizable(True, True)
         window.title(HISTORY_WINDOW_TITLE)
-        app._apply_icon(window)
+        app.theme_ctrl._apply_icon(window)
         install_window_effects(window, app.colors["surface"], glass=False)
         win.window = window
         window._geometry = WindowGeometry(window, app.storage, "history", (480, 420))  # type: ignore[attr-defined]
@@ -170,12 +170,12 @@ def open_history_window(
     win._footer_assign_seam = VerticalSeam(win.footer, app.colors, height=16)
     win.refresh_button = ttk.Button(
         win.footer, text="立即刷新", style="Primary.TButton",
-        command=app._quota_action,
+        command=app.popup_ctrl._quota_action,
     )
     win.refresh_button.pack(side="right")
     ttk.Button(
         win.footer, text="关闭", style="Ghost.TButton",
-        command=(lambda: app._show_main_view("overview")) if embedded else win.close,
+        command=(lambda: app.popup_ctrl._show_main_view("overview")) if embedded else win.close,
     ).pack(side="right", padx=(0, win.px(8)))
     if embedded:
         win._laid_out = True

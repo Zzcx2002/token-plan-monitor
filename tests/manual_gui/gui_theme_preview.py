@@ -7,10 +7,10 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import ttk
 
-from PIL import ImageGrab
-
 import gui_smoke
 from gui_preview import ARTIFACTS, EmptyKeyring, FakeMonitor, scenarios
+from PIL import ImageGrab
+
 from tk_test_helpers import canvas_text_items
 from token_plan_monitor.core.appearance import AppearancePreferences
 from token_plan_monitor.core.storage import Storage
@@ -53,9 +53,9 @@ def render(mode:str,scale:float) -> None:
         failures=[]
         app.root.report_callback_exception=lambda *error:failures.append(error)
         app.root.tk.call("tk","scaling",(96/72)*scale)
-        app._configure_style()
+        app.theme_ctrl._configure_style()
         app._create_popup()
-        app._create_desktop_widget()
+        app.lifecycle_ctrl._create_desktop_widget()
         try:
             for name,state in scenarios():
                 monitor.state=app._state=state

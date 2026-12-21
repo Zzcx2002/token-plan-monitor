@@ -487,8 +487,7 @@ def test_brand_icon_aliases_and_windows_regressions(tk_root, monkeypatch: pytest
             multi_state=multi,
             _popup_scale=1.0,
             _active_view="history",
-            _quota_action=lambda: None,
-            _show_main_view=lambda _view: None,
+            popup_ctrl=SimpleNamespace(_quota_action=lambda: None, _show_main_view=lambda _view: None),
         )
         hw = HistoryWindow(hist_app)
         hw.open(s1, container=hist_container, host_window=host)

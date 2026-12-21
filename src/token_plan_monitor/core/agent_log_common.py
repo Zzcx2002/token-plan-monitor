@@ -6,7 +6,7 @@ import stat
 import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterable, Iterator
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -77,17 +77,38 @@ def default_sqlite_agent_db_paths() -> tuple[Path, Path]:
     return mimo_dir / "mimocode.db", oc_dir / "opencode.db"
 
 
-def _dedup_safe_paths(candidates: list[Path]) -> tuple[Path, ...]:
+def same_inode(st: os.stat_result, c_dev: int, c_ino: int) -> bool:
+    """Return True if ``st`` refers to the same inode as ``(c_dev, c_ino)`` (allowing 0 placeholders)."""
+    return (
+        (st.st_dev, st.st_ino) == (c_dev, c_ino)
+        or (st.st_dev == 0 and st.st_ino == 0)
+        or (c_dev == 0 and c_ino == 0)
+    )
+
+
+def dedup_paths(
+    paths: Iterable[Path],
+    *,
+    is_unsafe: Callable[[Path], bool] | None = None,
+) -> tuple[Path, ...]:
+    """Deduplicate paths using normalized case/slash keys, optionally filtering unsafe paths."""
     out: list[Path] = []
     seen: set[str] = set()
-    for p in candidates:
-        if is_unsafe_path(p) or is_unsafe_path(p.parent):
+    for p in paths:
+        if is_unsafe is not None and is_unsafe(p):
             continue
         key = os.path.normcase(str(p)).replace("\\", "/").rstrip("/")
         if key and key not in seen:
             seen.add(key)
             out.append(p)
     return tuple(out)
+
+
+def _dedup_safe_paths(candidates: list[Path]) -> tuple[Path, ...]:
+    return dedup_paths(
+        candidates,
+        is_unsafe=lambda p: is_unsafe_path(p) or is_unsafe_path(p.parent),
+    )
 
 
 def default_hermes_db_paths() -> tuple[Path, ...]:
