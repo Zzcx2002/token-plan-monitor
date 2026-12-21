@@ -59,7 +59,8 @@ def test_window_chrome_wm_dpichanged_parses_rect_sets_pos_and_invokes_callback()
 
     assert res == 0
     assert chrome._dpi == 144
-    assert chrome._resize_edge == max(4, round(6 * 144 / 96))
+    assert chrome._resize_edge == max(6, round(7 * 144 / 96))
+    assert chrome._corner_hit == max(16, round(18 * 144 / 96))
     assert chrome._corner_radius == round(20 * 144 / 96)
     chrome.user.SetWindowPos.assert_called_once_with(
         1001, None, 120, 80, 600, 500, 0x0014
@@ -78,7 +79,8 @@ def test_window_chrome_wm_dpichanged_uses_loword_dpi_when_hiword_differs() -> No
 
     assert res == 0
     assert chrome._dpi == 192
-    assert chrome._resize_edge == max(4, round(6 * 192 / 96))
+    assert chrome._resize_edge == max(6, round(7 * 192 / 96))
+    assert chrome._corner_hit == max(16, round(18 * 192 / 96))
     assert chrome._corner_radius == round(20 * 192 / 96)
     assert seen_dpi == [192]
     chrome.window.after_idle.assert_not_called()

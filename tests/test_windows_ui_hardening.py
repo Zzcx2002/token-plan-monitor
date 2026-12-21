@@ -466,10 +466,10 @@ def test_window_chrome_wndproc_never_reenters_tcl(monkeypatch):
     lparam = (52 << 16) | 102
     assert chrome._wndproc(100, 0x84, 0, lparam) == 13
 
-    # WM_DPICHANGED to 192 DPI (200%) updates cached _resize_edge to 12 without Tcl.
+    # WM_DPICHANGED to 192 DPI (200%) updates cached _resize_edge to 14 without Tcl.
     chrome._wndproc(100, 0x02E0, (192 << 16) | 192, 0)
-    assert chrome._resize_edge == 12
-    # Local (10, 10) is now inside the 12px border -> HTTOPLEFT (13).
+    assert chrome._resize_edge == max(6, round(7 * 192 / 96))
+    # Local (10, 10) is now inside the 14px border -> HTTOPLEFT (13).
     assert chrome._wndproc(100, 0x84, 0, (60 << 16) | 110) == 13
 
     # WM_WINDOWPOSCHANGING while zoomed uses work_area_for_hwnd without touching window.

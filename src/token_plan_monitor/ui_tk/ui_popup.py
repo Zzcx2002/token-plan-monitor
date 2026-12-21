@@ -82,6 +82,8 @@ class PopupController(UiController):
         self._ui._active_view = "overview"
         self._ui._overview_saved_size: tuple[int, int] | None = None
         self._ui._auto_expanded_size: tuple[int, int] | None = None
+        self._ui._popup_wrap_width = 0
+        popup.bind("<Configure>", self._on_popup_configure, add=True)
         self._ui._nav_var = tk.StringVar(popup, "overview")
         self._ui.nav_bar = ttk.Frame(
             popup,
@@ -278,6 +280,46 @@ class PopupController(UiController):
         else:
             self._show_main_view("overview", show_window=False, activate=False)
 
+    def _on_popup_configure(self, event: tk.Event) -> None:
+        popup = getattr(self._ui, "popup", None)
+        if popup is None or event.widget is not popup:
+            return
+        new_w = int(getattr(event, "width", 0) or 0)
+        new_h = int(getattr(event, "height", 0) or 0)
+        if min(new_w, new_h) <= 1:
+            return
+        auto_size = getattr(self._ui, "_auto_expanded_size", None)
+        if auto_size is not None and (
+            abs(new_w - auto_size[0]) > 6 or abs(new_h - auto_size[1]) > 6
+        ):
+            saved = getattr(self._ui, "_overview_saved_size", None)
+            if saved is None or abs(new_w - saved[0]) > 6 or abs(new_h - saved[1]) > 6:
+                self._ui._auto_expanded_size = None
+                self._ui._overview_saved_size = None
+        last_w = getattr(self._ui, "_popup_wrap_width", 0)
+        if abs(new_w - last_w) < 4:
+            return
+        self._ui._popup_wrap_width = new_w
+        self._sync_popup_wraplengths(new_w)
+
+    def _sync_popup_wraplengths(self, width: int) -> None:
+        px = self._ui.px
+        targets = (
+            ("plan_label", max(px(180), width - px(180))),
+            ("status_label", max(px(220), width - px(68))),
+            ("error_details", max(px(220), width - px(68))),
+            ("empty_text_label", max(px(220), width - px(72))),
+        )
+        for attr, wrap in targets:
+            label = getattr(self._ui, attr, None)
+            if label is None:
+                continue
+            try:
+                if label.winfo_exists():
+                    label.configure(wraplength=wrap)
+            except (AttributeError, tk.TclError):
+                pass
+
     def _apply_view_size(self, view: str, *, previous: str | None = None) -> None:
         if self._ui.popup is None or not self._ui.popup_geometry.initialized:
             return
@@ -299,16 +341,30 @@ class PopupController(UiController):
         left, top, right, bottom = window_work_area(self._ui.popup)
         if view == "overview":
             saved = getattr(self._ui, "_overview_saved_size", None)
+            auto_size = getattr(self._ui, "_auto_expanded_size", None)
+            self._ui._overview_saved_size = None
+            self._ui._auto_expanded_size = None
             if saved is None:
                 return
-            self._ui._overview_saved_size = None
+            if auto_size is not None and (
+                abs(cur_w - auto_size[0]) > 6 or abs(cur_h - auto_size[1]) > 6
+            ):
+                return
             min_w, min_h = (round(n * scale) for n in min_size)
             new_w = min(max(saved[0], min_w), right - left - 20)
             new_h = min(max(saved[1], min_h), bottom - top - 60)
         else:
+            auto_size = getattr(self._ui, "_auto_expanded_size", None)
+            if auto_size is not None and (
+                abs(cur_w - auto_size[0]) > 6 or abs(cur_h - auto_size[1]) > 6
+            ):
+                self._ui._overview_saved_size = None
+                self._ui._auto_expanded_size = None
             target_w, target_h = (round(n * scale) for n in min_size)
             new_w = min(max(cur_w, target_w), right - left - 20)
             new_h = min(max(cur_h, target_h), bottom - top - 60)
+            if getattr(self._ui, "_overview_saved_size", None) is not None:
+                self._ui._auto_expanded_size = (new_w, new_h)
         if (new_w, new_h) != (cur_w, cur_h):
             if self._ui._popup_positioned:
                 x = min(max(self._ui.popup.winfo_x(), left), max(left, right - new_w))
