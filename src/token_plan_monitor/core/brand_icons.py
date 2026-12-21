@@ -36,12 +36,18 @@ BRAND_ICON_IDS: frozenset[str] = frozenset(
         "glm",
         "minimax",
         "orca",
+        "hermes",
+        "trae",
+        "qoder",
+        "openclaw",
+        "windsurf",
+        "kiro",
     }
 )
 
 # Monochrome or dual-ink icons with dedicated light (#181A20) and dark (#F5F7FA) PNGs.
 ADAPTIVE_BRAND_ICONS: frozenset[str] = frozenset(
-    {"xiaomi_mimo", "cursor", "opencode", "openai", "kimi", "orca"}
+    {"xiaomi_mimo", "cursor", "opencode", "openai", "kimi", "orca", "hermes", "windsurf"}
 )
 
 _PROVIDER_BRAND_MAP: dict[str, str] = {
@@ -64,6 +70,13 @@ _AGENT_BRAND_MAP: dict[str, str] = {
     "cursor": "cursor",
     "opencode": "opencode",
     "gemini_cli": "gemini_cli",
+    "hermes": "hermes",
+    "trae": "trae",
+    "qoder": "qoder",
+    "openclaw": "openclaw",
+    "windsurf": "windsurf",
+    "kiro": "kiro",
+    "qwen_code": "qwen",
 }
 
 _LOCAL_LOG_ACCOUNT_BRAND_MAP: dict[str, str] = {

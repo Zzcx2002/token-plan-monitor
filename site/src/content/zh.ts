@@ -115,7 +115,7 @@ export const zh = {
   facts: [
     { value: '5', label: '套餐 / 配额来源' },
     { value: '5', label: '类按量 API' },
-    { value: '6+', label: '本机 Agent 支持' },
+    { value: '14', label: '内置本机 Agent' },
     { value: '0', label: '遥测与用量上传' },
   ],
   providers: {
@@ -220,7 +220,7 @@ export const zh = {
           {
             plan: 'Agent Island',
             entries: [
-              { name: '6 个内置 Agent + 自定义关键词', price: '进程 · Hook · 日志', quota: 'Claude Code、Codex、Antigravity、Cursor、OpenCode、Gemini CLI' },
+              { name: '14 个内置 Agent + 自定义关键词', price: '进程 · Hook · 日志', quota: 'Claude Code、Codex、Antigravity、MiMo Code、Hermes、Trae、Qoder、OpenClaw、Cursor、OpenCode、Gemini CLI、Windsurf、Kiro、Qwen Code' },
             ],
           },
         ],
@@ -286,7 +286,7 @@ export const zh = {
         icon: 'bell',
         title: 'Agent Island 与耗尽预警',
         description:
-          '实时追踪 Claude Code、Codex、Antigravity、Cursor、OpenCode、Gemini CLI 及自定义进程关键词与子代理进度，低于阈值即发送系统提醒。',
+          '实时追踪 Claude Code、Codex、Antigravity、MiMo Code、Hermes、Trae、Qoder、OpenClaw、Cursor、OpenCode、Gemini CLI、Windsurf、Kiro、Qwen Code 及自定义进程关键词与子代理进度，低于阈值即发送系统提醒。',
       },
       {
         icon: 'code',

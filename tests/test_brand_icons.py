@@ -64,6 +64,17 @@ def test_provider_and_agent_brand_icon_resolution() -> None:
         assert agent_brand_icon(entry.agent_id) in BRAND_ICON_IDS
         assert agent_brand_icon_id(entry.agent_id) == agent_brand_icon(entry.agent_id)
 
+    for aid, expected_icon in (
+        ("hermes", "hermes"),
+        ("trae", "trae"),
+        ("qoder", "qoder"),
+        ("openclaw", "openclaw"),
+        ("windsurf", "windsurf"),
+        ("kiro", "kiro"),
+        ("qwen_code", "qwen"),
+    ):
+        assert agent_brand_icon(aid) == expected_icon
+
     assert agent_brand_icon("custom:mybot") is None
     assert agent_brand_icon_id("custom:mybot") == ""
 
@@ -104,7 +115,7 @@ def test_model_brand_icon_resolution() -> None:
 
 def test_bundled_brand_png_assets_are_valid_rgba() -> None:
     expected_files = len(BRAND_ICON_IDS) + len(ADAPTIVE_BRAND_ICONS)
-    assert expected_files == 25
+    assert expected_files == 33
 
     for icon_id in sorted(BRAND_ICON_IDS):
         path = brand_icon_path(icon_id, dark=False)

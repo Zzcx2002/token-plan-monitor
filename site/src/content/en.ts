@@ -115,7 +115,7 @@ export const en = {
   facts: [
     { value: '5', label: 'plan & quota sources' },
     { value: '5', label: 'metered APIs' },
-    { value: '6+', label: 'local Agents' },
+    { value: '14', label: 'built-in local Agents' },
     { value: '0', label: 'telemetry or uploads' },
   ],
   providers: {
@@ -220,7 +220,7 @@ export const en = {
           {
             plan: 'Agent Island',
             entries: [
-              { name: '6 Built-in Agents + Custom Keywords', price: 'Process · Hook · Logs', quota: 'Claude Code, Codex, Antigravity, Cursor, OpenCode, Gemini CLI' },
+              { name: '14 Built-in Agents + Custom Keywords', price: 'Process · Hook · Logs', quota: 'Claude Code, Codex, Antigravity, MiMo Code, Hermes, Trae, Qoder, OpenClaw, Cursor, OpenCode, Gemini CLI, Windsurf, Kiro, Qwen Code' },
             ],
           },
         ],
@@ -286,7 +286,7 @@ export const en = {
         icon: 'bell',
         title: 'Agent Island & early alerts',
         description:
-          'Surface Claude Code, Codex, Antigravity, Cursor, OpenCode, Gemini CLI, and custom-keyword subagent activity in real time, and alert before windows run out.',
+          'Surface Claude Code, Codex, Antigravity, MiMo Code, Hermes, Trae, Qoder, OpenClaw, Cursor, OpenCode, Gemini CLI, Windsurf, Kiro, Qwen Code, and custom-keyword subagent activity in real time, and alert before windows run out.',
       },
       {
         icon: 'code',

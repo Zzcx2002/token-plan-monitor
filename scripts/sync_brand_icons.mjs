@@ -44,6 +44,12 @@ const BRAND_SPECS = [
   { id: 'kimi', svg: 'kimi-color.svg', adaptive: true },
   { id: 'glm', svg: 'chatglm-color.svg', adaptive: false },
   { id: 'minimax', svg: 'minimax-color.svg', adaptive: false },
+  { id: 'hermes', svg: 'hermesagent.svg', adaptive: true },
+  { id: 'trae', svg: 'trae-color.svg', adaptive: false },
+  { id: 'qoder', svg: 'qoder-color.svg', adaptive: false },
+  { id: 'openclaw', svg: 'openclaw-color.svg', adaptive: false },
+  { id: 'windsurf', svg: 'windsurf.svg', adaptive: true },
+  { id: 'kiro', svg: 'kiro-color.svg', adaptive: false },
 ];
 
 const SITE_OS_SPECS = [

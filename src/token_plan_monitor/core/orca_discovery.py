@@ -76,6 +76,7 @@ class OrcaDiscoveredRoots:
     codex_session_roots: tuple[Path, ...] = ()
     mimocode_db_paths: tuple[Path, ...] = ()
     opencode_db_paths: tuple[Path, ...] = ()
+    hermes_db_paths: tuple[Path, ...] = ()
     orca_workspace_roots: tuple[Path, ...] = ()
 
 
@@ -246,6 +247,7 @@ class OrcaDiscoveryCache:
         codex_roots: list[Path] = []
         mimo_dbs: list[Path] = []
         oc_dbs: list[Path] = []
+        hermes_dbs: list[Path] = []
         ws_labels_by_path: dict[str, str] = {}
         seen_paths: set[str] = set()
 
@@ -292,6 +294,8 @@ class OrcaDiscoveryCache:
                         elif ah_var == "XDG_DATA_HOME":
                             _add_unique(mimo_dbs, safe_file(ah_path / "mimocode" / "mimocode.db"))
                             _add_unique(oc_dbs, safe_file(ah_path / "opencode" / "opencode.db"))
+                        elif ah_var == "HERMES_HOME":
+                            _add_unique(hermes_dbs, safe_file(ah_path / "state.db"))
 
                     raw_lease = rec.get("lease")
                     lease: dict[str, Any] = raw_lease if isinstance(raw_lease, dict) else {}
@@ -364,6 +368,7 @@ class OrcaDiscoveryCache:
             codex_session_roots=tuple(codex_roots),
             mimocode_db_paths=tuple(mimo_dbs),
             opencode_db_paths=tuple(oc_dbs),
+            hermes_db_paths=tuple(hermes_dbs),
             orca_workspace_roots=tuple(dedup_ws),
         )
         index = OrcaSessionIndex(

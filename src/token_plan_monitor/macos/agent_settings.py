@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import AppKit as A
 import Foundation as F
-
 from objc import python_method, super
 
 from ..agent.activity import (
@@ -115,16 +114,29 @@ class AgentSettingsController(UiController):
         y += T.CARD_PAD
         self._ui.agent_catalog_buttons = {}
         order = []
-        for entry in AGENT_CATALOG:
-            b_icon = add_brand_icon(body, agent_brand_icon(entry.agent_id), T.PAGE_INSET, y + 2, 16)
-            cb_x = T.PAGE_INSET + 22 if b_icon is not None else T.PAGE_INSET
-            cb_w = field_width - 22 if b_icon is not None else field_width
-            btn, y = checkbox(
-                body, entry.label, entry.agent_id in prefs.enabled_agents, y, cb_w, x=cb_x,
-            )
-            self._ui.agent_catalog_buttons[entry.agent_id] = btn
-            order.append(btn)
-            y += T.ROW_GAP
+        col_gap = 20
+        col_w = max(120, (field_width - col_gap) // 2)
+        for row_start in range(0, len(AGENT_CATALOG), 2):
+            row_y = y
+            row_bottom = row_y
+            for col_idx in range(2):
+                item_idx = row_start + col_idx
+                if item_idx >= len(AGENT_CATALOG):
+                    break
+                entry = AGENT_CATALOG[item_idx]
+                col_x = T.PAGE_INSET + col_idx * (col_w + col_gap)
+                b_icon = add_brand_icon(body, agent_brand_icon(entry.agent_id), col_x, row_y + 2, 16)
+                cb_x = col_x + 22 if b_icon is not None else col_x
+                cb_w = col_w - 22 if b_icon is not None else col_w
+                btn, next_y = checkbox(
+                    body, entry.label, entry.agent_id in prefs.enabled_agents, row_y, cb_w, x=cb_x,
+                )
+                if hasattr(btn, "setAutoresizingMask_"):
+                    btn.setAutoresizingMask_(A.NSViewMaxXMargin if col_idx == 0 else A.NSViewMinXMargin)
+                self._ui.agent_catalog_buttons[entry.agent_id] = btn
+                order.append(btn)
+                row_bottom = max(row_bottom, next_y)
+            y = row_bottom + T.ROW_GAP
         orca_icon = add_brand_icon(body, "orca", T.PAGE_INSET, y + 2, 16)
         orca_x = T.PAGE_INSET + 22 if orca_icon is not None else T.PAGE_INSET
         orca_w = field_width - 22 if orca_icon is not None else field_width
