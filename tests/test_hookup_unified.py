@@ -64,6 +64,13 @@ def test_hookup_target_order_names_capabilities_and_reload_hints() -> None:
 
 
 def test_protocol_catalog_scope_sharing_isolation_and_invalid_scope(tmp_path: Path) -> None:
+    fresh_storage = Storage(tmp_path / "missing_models", _FakeKeyring())
+    assert not fresh_storage.models_path.exists()
+    with pytest.raises(ValueError, match="Unknown model catalog scope"):
+        fresh_storage.load_model_catalog("bailian", scope="invalid_scope")
+    with pytest.raises(ValueError, match="Unknown model catalog scope"):
+        fresh_storage.load_model_catalog_entry("bailian", scope="invalid_scope")
+
     storage = Storage(tmp_path, _FakeKeyring())
     url = "https://coding.dashscope.aliyuncs.com/v1"
     storage.save_model_catalog("bailian", ("m-openai-1",), scope="openai", base_url=url)
@@ -228,8 +235,18 @@ def test_windows_tk_hookup_ui_capabilities_proxy_confirmation_and_regression(tmp
                     accounts=(
                         SimpleNamespace(
                             config=SimpleNamespace(
+                                account_id="m_volc",
+                                label="火山按量",
+                                provider="volcengine_metered",
+                                enabled=True,
+                                proxy_inject_key=True,
+                            )
+                        ),
+                        SimpleNamespace(
+                            config=SimpleNamespace(
                                 account_id="m_bailian",
-                                provider="bailian",
+                                label="百炼按量",
+                                provider="bailian_metered",
                                 enabled=True,
                                 proxy_inject_key=True,
                             )
@@ -294,10 +311,12 @@ def test_windows_tk_hookup_ui_capabilities_proxy_confirmation_and_regression(tmp
         doc, _, _ = read_hermes_document(hermes_path)
         assert doc["providers"]["tpm-bailian"]["base_url"] == "https://unofficial.proxy.example/v1"
 
-        # Local metered proxy one-click fill
+        # Local metered proxy one-click fill matches real *_metered provider IDs
         app.hookup_ctrl.fill_metered_proxy("hermes", "bailian")
         assert dialog.entries["hookup_base_url"].get() == "http://127.0.0.1:18765/p/m_bailian/v1"
         assert dialog.entries["hookup_api_key"].get() == "proxy-tok-123"
+        app.hookup_ctrl.fill_metered_proxy("hermes", "volcengine")
+        assert dialog.entries["hookup_base_url"].get() == "http://127.0.0.1:18765/p/m_volc/v1"
 
         # 3=openclaw hides reasoning_effort and shows Gateway hot-reload hint
         dialog.hookup_target = "openclaw"
@@ -313,3 +332,286 @@ def test_windows_tk_hookup_ui_capabilities_proxy_confirmation_and_regression(tmp
         assert oc_doc["models"]["mode"] == "merge"
     finally:
         root.destroy()
+
+
+def test_async_model_fetch_mode_switch_does_not_pollute_new_scope(tmp_path: Path) -> None:
+    import threading
+
+    storage = Storage(tmp_path, _FakeKeyring())
+    started = threading.Event()
+    release = threading.Event()
+
+    def _slow_openai_fetch(_url: str, _key: str, **_kw):
+        started.set()
+        release.wait(timeout=5.0)
+        return ("openai-live-1", "openai-live-2")
+
+    state = AgentHookupState(
+        storage,
+        "hermes",
+        fetch_model_ids_fn=_slow_openai_fetch,
+        fetch_anthropic_model_ids_fn=lambda *_a, **_kw: ("anth-only",),
+    )
+    url = "https://proxy.example.com/shared"
+    state.sync_catalog_scope("chat_completions", target_id="hermes")
+    assert state.start_model_fetch("bailian", url, "dummy-k", manual=True) is True
+    assert started.wait(timeout=3.0)
+
+    # User switches to anthropic_messages while OpenAI fetch is still in flight
+    state.sync_catalog_scope("anthropic_messages", target_id="hermes")
+    release.set()
+
+    drained = []
+    for _ in range(100):
+        drained.extend(state.drain_catalog_events())
+        if drained:
+            break
+        threading.Event().wait(0.02)
+    assert drained == [("bailian", ("openai-live-1", "openai-live-2"), None)]
+    assert state.last_fetched_scope["bailian"] == "openai"
+    # Stored strictly under original openai scope; anthropic bucket remains clean
+    assert storage.load_model_catalog("bailian", scope="openai", base_url=url) == ("openai-live-1", "openai-live-2")
+    assert storage.load_model_catalog("bailian", scope="anthropic", base_url=url) == ()
+
+
+def test_macos_hookup_stubs_form_row_proxy_pill_modal_and_delete_alert(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import ast
+    import importlib
+    import sys
+
+    repo_root = Path(__file__).resolve().parents[1]
+    widgets_src = (repo_root / "src" / "token_plan_monitor" / "macos" / "widgets.py").read_text(encoding="utf-8")
+    page_src = (repo_root / "src" / "token_plan_monitor" / "macos" / "agent_hookup_page.py").read_text(encoding="utf-8")
+
+    # 1. Verify form_row call kwargs in agent_hookup_page.py match widgets.py signature (no invalid inline=True)
+    w_tree = ast.parse(widgets_src)
+    form_row_def = next(n for n in w_tree.body if isinstance(n, ast.FunctionDef) and n.name == "form_row")
+    allowed_kw = {a.arg for a in (*form_row_def.args.args, *form_row_def.args.kwonlyargs)}
+    p_tree = ast.parse(page_src)
+    form_row_calls = [
+        n for n in ast.walk(p_tree)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "form_row"
+    ]
+    assert len(form_row_calls) == 5
+    for call in form_row_calls:
+        for kw in call.keywords:
+            assert kw.arg in allowed_kw, f"Unexpected form_row kwarg: {kw.arg}"
+
+    # 2. Verify HookupTargetPopUp compatibility shims are marked @objc.python_method
+    popup_cls = next(n for n in p_tree.body if isinstance(n, ast.ClassDef) and n.name == "HookupTargetPopUp")
+    for m_name in ("selectedSegment", "setSelectedSegment_"):
+        fn = next(n for n in popup_cls.body if isinstance(n, ast.FunctionDef) and n.name == m_name)
+        assert any(
+            isinstance(d, ast.Attribute) and d.attr == "python_method" for d in fn.decorator_list
+        ), f"{m_name} must be decorated with @objc.python_method"
+
+    # 3. Cross-platform stub execution of GenericHookupSettingsController & confirm_hookup_alert
+    recorded_alerts: list[dict] = []
+
+    class _FakeNSAlert:
+        def __init__(self) -> None:
+            self.title = ""
+            self.info = ""
+            self.buttons: list[str] = []
+
+        @classmethod
+        def alloc(cls):
+            return cls()
+
+        def init(self):
+            return self
+
+        def setMessageText_(self, t: str) -> None:
+            self.title = t
+
+        def setInformativeText_(self, t: str) -> None:
+            self.info = t
+
+        def addButtonWithTitle_(self, t: str) -> None:
+            self.buttons.append(t)
+
+        def setAlertStyle_(self, _s) -> None:
+            pass
+
+        def runModal(self) -> int:
+            recorded_alerts.append({"title": self.title, "info": self.info, "buttons": list(self.buttons)})
+            return 1000
+
+    class _FakeRect:
+        def __init__(self, x: float, y: float, w: float, h: float) -> None:
+            self.origin = SimpleNamespace(x=x, y=y)
+            self.size = SimpleNamespace(width=w, height=h)
+
+    fake_appkit = SimpleNamespace(
+        NSPopUpButton=type("NSPopUpButton", (), {}),
+        NSAlert=_FakeNSAlert,
+        NSAlertStyleWarning=2,
+        NSAlertFirstButtonReturn=1000,
+    )
+    fake_foundation = SimpleNamespace(NSMakeSize=lambda w, h: (w, h))
+    fake_objc = SimpleNamespace(python_method=lambda fn: fn)
+    fake_theme = SimpleNamespace(
+        PAGE_INSET=16.0, CARD_PAD=12.0, ROW_GAP=8.0, FIELD_HEIGHT=24.0, BUTTON_HEIGHT=26.0,
+        font=lambda *_a, **_kw: None, tone=lambda t: t,
+    )
+    fake_widgets = SimpleNamespace(
+        SECONDARY="sec", _pin_right=lambda v: v, _stretch=lambda v: v,
+        button=lambda *a, **kw: None, end_group=lambda *a, **kw: 0.0,
+        form_row=lambda *a, **kw: (0.0, None, None), group_title=lambda *a, **kw: 0.0,
+        popup_kv_row=lambda *a, **kw: (0.0, None), rect=_FakeRect,
+        set_popup_titles=lambda *a, **kw: None, text_label=lambda *a, **kw: None,
+    )
+    fake_controls = SimpleNamespace(KeyboardSegments=object, StatusPill=object)
+
+    stub_mods = (
+        "token_plan_monitor.macos",
+        "token_plan_monitor.macos.agent_hookup_page",
+        "token_plan_monitor.macos.hookup_settings",
+        "token_plan_monitor.macos.controller_base",
+    )
+    saved_mods = {name: sys.modules.get(name) for name in stub_mods}
+    for mod_name in stub_mods:
+        sys.modules.pop(mod_name, None)
+    monkeypatch.setitem(sys.modules, "AppKit", fake_appkit)
+    monkeypatch.setitem(sys.modules, "Foundation", fake_foundation)
+    monkeypatch.setitem(sys.modules, "objc", fake_objc)
+    monkeypatch.setitem(sys.modules, "token_plan_monitor.macos.theme", fake_theme)
+    monkeypatch.setitem(sys.modules, "token_plan_monitor.macos.widgets", fake_widgets)
+    monkeypatch.setitem(sys.modules, "token_plan_monitor.macos.controls", fake_controls)
+    monkeypatch.setitem(
+        sys.modules,
+        "token_plan_monitor.macos.settings_cache",
+        SimpleNamespace(cached_cred_get=lambda _u, _k, fn: fn(), cached_cred_set=lambda *_a: None),
+    )
+
+    try:
+        page_mod = importlib.import_module("token_plan_monitor.macos.agent_hookup_page")
+        ctrl_mod = importlib.import_module("token_plan_monitor.macos.hookup_settings")
+
+        # Confirm delete plan account uses primary button "删除" and preserves account title
+        sw_src = (repo_root / "src" / "token_plan_monitor" / "macos" / "settings_window.py").read_text(encoding="utf-8")
+        assert 'confirm_title="删除"' in sw_src and "将移除「{title}」" in sw_src
+        dummy_ui = SimpleNamespace()
+        assert page_mod.confirm_hookup_alert(
+            dummy_ui,
+            ["将移除「主账号A」的套餐监控配置与保存的凭据。"],
+            title="删除套餐账号「主账号A」？",
+            confirm_title="删除",
+        ) is True
+        assert recorded_alerts[-1]["buttons"] == ["删除", "取消"]
+        assert "主账号A" in recorded_alerts[-1]["title"] and "主账号A" in recorded_alerts[-1]["info"]
+
+        class _FakeField:
+            def __init__(self, val: str = "") -> None:
+                self._v = val
+
+            def stringValue(self) -> str:
+                return self._v
+
+            def setStringValue_(self, v: str) -> None:
+                self._v = v
+
+            def setEnabled_(self, _e: bool) -> None:
+                pass
+
+        class _FakePill:
+            def __init__(self) -> None:
+                self._frame = _FakeRect(300.0, 16.0, 80.0, 20.0)
+                self.statuses: list[tuple[str, str]] = []
+
+            def set_status(self, text: str, tone: str) -> float:
+                self.statuses.append((text, tone))
+                return 120.0 if "已托管" in text else 60.0
+
+            def frame(self):
+                return self._frame
+
+            def setFrame_(self, f) -> None:
+                self._frame = f
+
+            def superview(self):
+                return SimpleNamespace(bounds=lambda: _FakeRect(0.0, 0.0, 400.0, 300.0))
+
+        storage = Storage(tmp_path / "mac_stub", _FakeKeyring())
+        hermes_cfg = tmp_path / "mac_hermes" / "config.yaml"
+        messages: list[tuple[str, str]] = []
+        visible = {"v": True}
+        pill = _FakePill()
+        popup = SimpleNamespace(
+            _frame=_FakeRect(16.0, 12.0, 270.0, 28.0),
+            frame=lambda: popup._frame,
+            setFrame_=lambda f: setattr(popup, "_frame", f),
+        )
+
+        ui = SimpleNamespace(
+            storage=storage,
+            runtime=None,
+            hookup_target="hermes",
+            hookup_provider={"hermes": "volcengine"},
+            hookup_path_overrides={"hermes": hermes_cfg},
+            hookup_target_pill=pill,
+            hookup_target_popup=popup,
+            hookup_model_popup=SimpleNamespace(indexOfSelectedItem=lambda: 0),
+            hookup_api_mode_popup=SimpleNamespace(indexOfSelectedItem=lambda: 0),
+            hookup_effort_popup=SimpleNamespace(indexOfSelectedItem=lambda: 0),
+            hookup_auth_segments=SimpleNamespace(selectedSegment=lambda: 0, setSelectedSegment_=lambda _i: None),
+            _hookup_options=(),
+            fields={
+                "hookup_model": _FakeField("doubao-seed-2.0-code"),
+                "hookup_base_url": _FakeField("https://ark.cn-beijing.volces.com/api/coding/v3"),
+                "hookup_region": _FakeField("cn-beijing"),
+                "hookup_api_key": _FakeField("mac-dummy-key"),
+                "hookup_env_key": _FakeField("ARK_API_KEY"),
+            },
+            settings=SimpleNamespace(isVisible=lambda: visible["v"]),
+            metered_state=SimpleNamespace(
+                proxy_running=True,
+                proxy_port=18765,
+                proxy_token="mac-proxy-tok",
+                accounts=(
+                    SimpleNamespace(config=SimpleNamespace(account_id="m_dis", provider="openai_compatible", enabled=False, proxy_inject_key=True)),
+                    SimpleNamespace(config=SimpleNamespace(account_id="m_en", provider="openai_compatible", enabled=True, proxy_inject_key=True)),
+                    SimpleNamespace(config=SimpleNamespace(account_id="m_volc", provider="volcengine_metered", enabled=True, proxy_inject_key=True)),
+                ),
+            ),
+            claude_ctrl=SimpleNamespace(show_claude_message=lambda msg, tone="ok": messages.append((msg, tone))),
+            _confirm_override=lambda _lines: True,
+        )
+        ctrl = ctrl_mod.GenericHookupSettingsController(ui)
+        assert ctrl._running_proxy_info() == (18765, "mac-proxy-tok")
+
+        # Provider mapping & enabled fallback on macOS
+        ctrl.fill_metered_proxy()
+        assert ui.fields["hookup_base_url"].stringValue() == "http://127.0.0.1:18765/p/m_volc/v1"
+        ui.hookup_provider["hermes"] = "bailian"
+        ctrl.fill_metered_proxy()
+        assert ui.fields["hookup_base_url"].stringValue() == "http://127.0.0.1:18765/p/m_en/v1"
+
+        # Modal confirmation when window closes mid-modal aborts write
+        ui.hookup_provider["hermes"] = "volcengine"
+        ui.fields["hookup_base_url"].setStringValue_("https://ark.cn-beijing.volces.com/api/coding/v3")
+        ui.fields["hookup_api_key"].setStringValue_("mac-dummy-key")
+        ui._confirm_override = lambda _lines: (visible.__setitem__("v", False) or True)
+        ctrl.apply_hookup_config()
+        assert not hermes_cfg.exists()
+
+        # Visible window writes config and refreshes pill text, tone & right-aligned frame
+        visible["v"] = True
+        ui._confirm_override = lambda _lines: True
+        ctrl.apply_hookup_config()
+        assert hermes_cfg.exists()
+        assert pill.statuses[-1] == ("已托管 · tpm-volcengine", "ok")
+        assert pill.frame().origin.x + pill.frame().size.width == pytest.approx(400.0 - 16.0)
+
+        # Restore refreshes pill back to neutral and keeps right alignment
+        ctrl.restore_hookup_default()
+        assert pill.statuses[-1] == ("未写入", "neutral")
+        assert pill.frame().origin.x + pill.frame().size.width == pytest.approx(400.0 - 16.0)
+    finally:
+        for name, prev in saved_mods.items():
+            if prev is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = prev

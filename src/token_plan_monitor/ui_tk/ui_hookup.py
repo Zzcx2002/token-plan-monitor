@@ -10,7 +10,7 @@ from tkinter import messagebox
 from ..core import hermes_cli, openclaw_cli
 from ..core.controller_base import UiController
 from ..core.hermes_cli import HERMES_MANAGED_PREFIX, HermesConfigError
-from ..core.hookup_state import AgentHookupState, metered_proxy_url_for_target
+from ..core.hookup_state import AgentHookupState, metered_proxy_url_for_target, select_metered_proxy_account
 from ..core.hookup_targets import GENERIC_HOOKUP_TARGET_IDS, get_hookup_target
 from ..core.model_catalog import (
     catalog_cache_url_key,
@@ -242,18 +242,28 @@ class GenericHookupUiController(UiController):
             state = self._state_for(tid)
             for provider, ids, error in state.drain_catalog_events():
                 fetched_url = state.last_fetched_url.get(provider, "")
+                fetched_scope = state.last_fetched_scope.get(provider, state._catalog_scope)
                 if error is not None or not ids:
                     tone, text = "error", (error or "模型列表获取失败")
                 else:
                     tone, text = "ok", f"已获取 {len(ids)} 个在线模型"
-                self.set_catalog_status(tid, provider, text, tone, base_url=fetched_url)
+                state.set_catalog_status_entry(provider, text, tone, base_url=fetched_url, scope=fetched_scope)
                 self._sync_refresh_button(tid, provider)
                 if not self._dialog_on_target(tid, provider) or getattr(self._ui, "_applying_hookup", False):
                     continue
+                dialog = self._ui._settings_dialog
+                panel = dialog.hookup_panel
+                cur_scope = get_hookup_target(tid).catalog_scope_for(panel.selected_api_mode())
+                if fetched_scope != cur_scope:
+                    continue
+                cur_url = dialog.entries["hookup_base_url"].get().strip() if "hookup_base_url" in dialog.entries and dialog.entries["hookup_base_url"].winfo_exists() else ""
+                if fetched_url and cur_url and catalog_cache_url_key(cur_url, scope=cur_scope) != catalog_cache_url_key(fetched_url, scope=cur_scope):
+                    continue
+                with suppress(tk.TclError):
+                    panel.set_status(text, tone)
                 if tone == "ok" and ids:
-                    panel = self._ui._settings_dialog.hookup_panel
                     spec = get_provider(provider)
-                    static = spec.claude_models if get_hookup_target(tid).is_anthropic_mode(panel.selected_api_mode()) else spec.codex_models
+                    static = spec.claude_models if cur_scope == "anthropic" else spec.codex_models
                     with suppress(tk.TclError):
                         panel.apply_catalog_options(merge_model_options(static, ids))
 
@@ -268,10 +278,7 @@ class GenericHookupUiController(UiController):
             show_hookup_feedback(dialog, "本地计量代理未运行，请先在「按量」页签开启", "warning")
             return
         routable = [a for a in getattr(metered_state, "accounts", ()) if a.config.account_id not in LOCAL_LOG_ACCOUNT_IDS]
-        target = next(
-            (a for a in routable if a.config.provider == provider and a.config.enabled),
-            next((a for a in routable if a.config.provider == provider), next((a for a in routable if a.config.enabled), routable[0] if routable else None)),
-        )
+        target = select_metered_proxy_account(routable, provider)
         if target is None:
             show_hookup_feedback(dialog, "暂无可用的按量账号", "warning")
             return

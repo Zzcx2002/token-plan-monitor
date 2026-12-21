@@ -47,7 +47,8 @@ class HookupCatalogMixin:
         self._catalog_inflight_url: dict[str, str] = {}
         self._catalog_last_attempt: dict[tuple[str, str], float] = {}
         self.last_fetched_url: dict[str, str] = {}
-        self._catalog_status_by_url: dict[tuple[str, str], tuple[str, str]] = {}
+        self.last_fetched_scope: dict[str, str] = {}
+        self._catalog_status_by_url: dict[tuple[str, str, str], tuple[str, str]] = {}
 
     def _clear_catalog_runtime(self) -> None:
         with self._catalog_lock:
@@ -57,21 +58,24 @@ class HookupCatalogMixin:
             self._catalog_inflight_url.clear()
             self._catalog_last_attempt.clear()
             self.last_fetched_url.clear()
+            self.last_fetched_scope.clear()
             self._catalog_status_by_url.clear()
         self.catalog_status.clear()
 
     def set_catalog_status_entry(
-        self, provider: str, text: str, tone: str, *, base_url: str = ""
+        self, provider: str, text: str, tone: str, *, base_url: str = "", scope: str | None = None
     ) -> None:
+        active_scope = scope or self._catalog_scope
         self.catalog_status[provider] = (text, tone)
-        url_key = catalog_cache_url_key(base_url, scope=self._catalog_scope) if base_url else ""
+        url_key = catalog_cache_url_key(base_url, scope=active_scope) if base_url else ""
         if url_key:
-            self._catalog_status_by_url[(provider, url_key)] = (text, tone)
+            self._catalog_status_by_url[(provider, active_scope, url_key)] = (text, tone)
 
     def catalog_status_for(self, provider: str, base_url: str = "") -> tuple[str, str]:
-        url_key = catalog_cache_url_key(base_url, scope=self._catalog_scope) if base_url else ""
-        if url_key and (provider, url_key) in self._catalog_status_by_url:
-            return self._catalog_status_by_url[(provider, url_key)]
+        active_scope = self._catalog_scope
+        url_key = catalog_cache_url_key(base_url, scope=active_scope) if base_url else ""
+        if url_key and (provider, active_scope, url_key) in self._catalog_status_by_url:
+            return self._catalog_status_by_url[(provider, active_scope, url_key)]
         if not url_key and provider in self.catalog_status:
             return self.catalog_status[provider]
         try:
@@ -114,9 +118,11 @@ class HookupCatalogMixin:
         *,
         manual: bool = False,
         proxy_token: str = "",
+        scope: str | None = None,
     ) -> bool:
-        url_key = catalog_cache_url_key(base_url, scope=self._catalog_scope) if base_url else ""
         with self._catalog_lock:
+            active_scope = scope or self._catalog_scope
+            url_key = catalog_cache_url_key(base_url, scope=active_scope) if base_url else ""
             if provider in self.catalog_inflight:
                 if not manual and self._catalog_inflight_url.get(provider) == url_key:
                     return False
@@ -128,19 +134,19 @@ class HookupCatalogMixin:
             fetch_fn = self.fetch_model_ids_fn
         thread = threading.Thread(
             target=self._fetch_worker,
-            args=(provider, base_url, key, seq, fetch_fn, proxy_token),
-            name=f"{self._catalog_scope}-model-catalog-{provider}-{seq}",
+            args=(provider, base_url, key, seq, fetch_fn, proxy_token, active_scope),
+            name=f"{active_scope}-model-catalog-{provider}-{seq}",
             daemon=True,
         )
         try:
             thread.start()
         except Exception:
-            logger.exception("Failed to start %s model catalog thread", self._catalog_scope)
+            logger.exception("Failed to start %s model catalog thread", active_scope)
             with self._catalog_lock:
                 if self._catalog_seq.get(provider) == seq:
                     self.catalog_inflight.discard(provider)
                     self._catalog_inflight_url.pop(provider, None)
-            self.catalog_events.put((provider, seq, base_url, None, "无法启动模型列表获取线程"))
+            self.catalog_events.put((provider, seq, base_url, None, "无法启动模型列表获取线程", active_scope))
             return False
         return True
 
@@ -252,7 +258,9 @@ class HookupCatalogMixin:
         seq: int | None = None,
         fetch_fn: Any = None,
         proxy_token: str = "",
+        scope: str | None = None,
     ) -> None:
+        event_scope = scope or self._catalog_scope
         fn = fetch_fn if fetch_fn is not None else self.fetch_model_ids_fn
         try:
             creds, region = self.resolve_control_plane_credentials(provider, base_url)
@@ -264,12 +272,12 @@ class HookupCatalogMixin:
             if region:
                 fetch_kwargs["region"] = region
             ids = fn(base_url, key, **fetch_kwargs)
-            self.catalog_events.put((provider, seq, base_url, ids, None))
+            self.catalog_events.put((provider, seq, base_url, ids, None, event_scope))
         except QueryError as exc:
-            self.catalog_events.put((provider, seq, base_url, None, exc.message))
+            self.catalog_events.put((provider, seq, base_url, None, exc.message, event_scope))
         except Exception:
-            logger.exception("Unexpected %s model catalogue fetch failure", self._catalog_scope)
-            self.catalog_events.put((provider, seq, base_url, None, "模型列表获取失败"))
+            logger.exception("Unexpected %s model catalogue fetch failure", event_scope)
+            self.catalog_events.put((provider, seq, base_url, None, "模型列表获取失败", event_scope))
 
     def drain_catalog_events(self) -> list[tuple[str, tuple[str, ...] | None, str | None]]:
         """Drain latest catalog fetch results, discarding stale superseded responses."""
@@ -279,12 +287,16 @@ class HookupCatalogMixin:
                 item = self.catalog_events.get_nowait()
             except queue.Empty:
                 break
-            if len(item) == 5:
+            if len(item) == 6:
+                provider, seq, base_url, ids, error, event_scope = item
+            elif len(item) == 5:
                 provider, seq, base_url, ids, error = item
+                event_scope = self._catalog_scope
             else:
                 provider, ids, error = item
                 seq = None
                 base_url = ""
+                event_scope = self._catalog_scope
             with self._catalog_lock:
                 if seq is not None and seq != self._catalog_seq.get(provider):
                     continue
@@ -298,11 +310,12 @@ class HookupCatalogMixin:
                     self.storage.save_model_catalog(
                         provider,
                         tuple(ids),
-                        scope=self._catalog_scope,
+                        scope=event_scope,
                         base_url=base_url,
                     )
                 except QueryError as exc:
                     logger.warning("Failed to persist model catalog for %s: %s", provider, exc.message)
             self.last_fetched_url[provider] = base_url
+            self.last_fetched_scope[provider] = event_scope
             results.append((provider, tuple(ids) if ids is not None else None, error))
         return results

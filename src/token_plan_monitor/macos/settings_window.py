@@ -340,7 +340,7 @@ class SettingsWindowController(UiController):
             (self._ui.__dict__.get("focus_settings_field") or self.focus_settings_field)("plan_label")
 
     def _confirm_delete_plan_account(self, title: str) -> bool:
-        return confirm_hookup_alert(self._ui, ["将移除该账号的套餐监控配置与保存的凭据。"], title=f"删除套餐账号「{title}」？")
+        return confirm_hookup_alert(self._ui, [f"将移除「{title}」的套餐监控配置与保存的凭据。"], title=f"删除套餐账号「{title}」？", confirm_title="删除")
 
     def plan_delete_account_action(self):
         delete_plan_account_action(self._ui)

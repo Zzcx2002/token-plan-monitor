@@ -314,6 +314,7 @@ def test_openclaw_parser_trajectory_filter_proxy_dedup_and_orca_discovery(tmp_pa
 
     normal_file = sess_dir / "sess-abc.jsonl"
     traj_file = sess_dir / "sess-abc.trajectory.jsonl"
+    mixed_traj_file = sess_dir / "sess-1.Trajectory.jsonl"
     ts_iso = "2026-12-20T12:00:00Z"
     assistant_line = json.dumps({
         "type": "message",
@@ -339,9 +340,11 @@ def test_openclaw_parser_trajectory_filter_proxy_dedup_and_orca_discovery(tmp_pa
     })
     normal_file.write_text(user_line + "\n" + assistant_line + "\n", encoding="utf-8")
     traj_file.write_text(assistant_line + "\n", encoding="utf-8")
+    mixed_traj_file.write_text(assistant_line + "\n", encoding="utf-8")
 
-    # Parser itself rejects trajectory filename
+    # Parser itself rejects trajectory filename (case-insensitive)
     assert parse_openclaw_line(assistant_line, path=traj_file, offset_hint=0, overrides=()) is None
+    assert parse_openclaw_line(assistant_line, path=mixed_traj_file, offset_hint=0, overrides=()) is None
 
     # Orca OPENCLAW_HOME discovery via agent_log_common + OrcaDiscoveryCache
     assert normalize_openclaw_agents_dir(oc_home) == oc_home / "agents"
@@ -499,26 +502,12 @@ def test_metered_settings_form_and_end_to_end_token_stats_aggregation() -> None:
             return None
 
     form = MeteredSettingsFormInput(
-        proxy_enabled=False,
-        proxy_port="18765",
-        inject_stream_usage=True,
-        log_enabled=True,
-        log_claude=True,
-        log_codex=True,
-        log_antigravity=True,
-        log_mimocode=True,
-        log_opencode=True,
-        log_hermes=False,
-        log_openclaw=True,
-        log_orca=True,
-        fx_enabled=False,
-        fx_usd="7.25",
-        alert_enabled=True,
-        account_form=None,
-        creating_new=False,
-        selected_id=None,
-        has_entered_secret=False,
-        reuse_checked=False,
+        proxy_enabled=False, proxy_port="18765", inject_stream_usage=True,
+        log_enabled=True, log_claude=True, log_codex=True, log_antigravity=True,
+        log_mimocode=True, log_opencode=True, log_hermes=False, log_openclaw=True,
+        log_orca=True, fx_enabled=False, fx_usd="7.25", alert_enabled=True,
+        account_form=None, creating_new=False, selected_id=None,
+        has_entered_secret=False, reuse_checked=False,
     )
     next_prefs, _ = save_metered_settings_form(form, storage=_FakeStorage())
     assert next_prefs.log_reader.hermes_enabled is False
@@ -527,34 +516,18 @@ def test_metered_settings_form_and_end_to_end_token_stats_aggregation() -> None:
     # End-to-end state builder + Token Stats + Island Summary + empty copy
     now = datetime(2026, 12, 20, 12, 0, tzinfo=UTC)
     hm_ev = MeteredLedgerEvent(
-        event_id="hm-e2e-1",
-        timestamp=now,
-        account_id=HERMES_LOG_ACCOUNT_ID,
-        provider=METERED_PROVIDER_OPENAI_COMPAT,
-        model="claude-sonnet-4",
+        event_id="hm-e2e-1", timestamp=now, account_id=HERMES_LOG_ACCOUNT_ID,
+        provider=METERED_PROVIDER_OPENAI_COMPAT, model="claude-sonnet-4",
         usage=TokenUsageBreakdown(input_tokens=800, output_tokens=300, reasoning_tokens=100, requests=1, reasoning_included_in_output=True),
-        estimated_cost=Decimal("0.0069"),
-        cache_saved_cost=Decimal("0"),
-        currency="USD",
-        pricing_rule_id="builtin.global.claude-sonnet-4",
-        status_code=200,
-        latency_ms=0,
-        source="local_log",
+        estimated_cost=Decimal("0.0069"), cache_saved_cost=Decimal("0"), currency="USD",
+        pricing_rule_id="builtin.global.claude-sonnet-4", status_code=200, latency_ms=0, source="local_log",
     )
     oc_ev = MeteredLedgerEvent(
-        event_id="ocl-e2e-1",
-        timestamp=now,
-        account_id=OPENCLAW_LOG_ACCOUNT_ID,
-        provider=METERED_PROVIDER_OPENAI_COMPAT,
-        model="deepseek-chat",
+        event_id="ocl-e2e-1", timestamp=now, account_id=OPENCLAW_LOG_ACCOUNT_ID,
+        provider=METERED_PROVIDER_OPENAI_COMPAT, model="deepseek-chat",
         usage=TokenUsageBreakdown(input_tokens=1200, output_tokens=400, cache_read_tokens=500, requests=1),
-        estimated_cost=Decimal("0.0057"),
-        cache_saved_cost=Decimal("0.0009"),
-        currency="CNY",
-        pricing_rule_id="builtin.deepseek.chat",
-        status_code=200,
-        latency_ms=0,
-        source="local_log",
+        estimated_cost=Decimal("0.0057"), cache_saved_cost=Decimal("0.0009"), currency="CNY",
+        pricing_rule_id="builtin.deepseek.chat", status_code=200, latency_ms=0, source="local_log",
     )
     assert classify_event_source(hm_ev) == "hermes"
     assert classify_event_source(oc_ev) == "openclaw"
@@ -637,4 +610,40 @@ def test_tk_cached_brand_photo_reuses_single_handle_and_macos_log_switches(
     assert "from ..metered.log_sources import LOG_SOURCES" in mac_cards_src
     assert "spec.macos_btn_attr for spec in LOG_SOURCES" in mac_cards_src
     assert "spec.form_field" in mac_cards_src
+
+
+def test_hermes_expired_and_proxy_rows_do_not_evict_active_lru(tmp_path: Path) -> None:
+    db_path = tmp_path / "lru.db"
+    _create_hermes_db(db_path, with_smu=True)
+    now = datetime(2026, 12, 20, 12, 0, tzinfo=UTC)
+    recent_ts = now.timestamp()
+    old_ts = (now - timedelta(days=METERED_RETENTION_DAYS + 10)).timestamp()
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute(
+            "INSERT INTO session_model_usage VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            ("active-1", "claude-sonnet-4", "anthropic", "https://api.anthropic.com/v1", "api", "chat",
+             1000, 300, 0, 0, 0, 1, recent_ts),
+        )
+        rows = [
+            (f"exp-{i}", "claude-sonnet-4", "anthropic", "https://api.anthropic.com/v1", "api", "chat", 100, 50, 0, 0, 0, 1, old_ts)
+            for i in range(MAX_HERMES_PK_CURSORS + 50)
+        ] + [
+            (f"px-{i}", "claude-sonnet-4", "anthropic", "http://127.0.0.1:18765/p/a1/v1", "api", "chat", 100, 50, 0, 0, 0, 1, recent_ts)
+            for i in range(100)
+        ]
+        conn.executemany("INSERT INTO session_model_usage VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
+        conn.commit()
+    finally:
+        conn.close()
+
+    reader = HermesSqliteTokenReader()
+    evs1, dirty1 = reader.poll_db(db_path, overrides=(), local_proxy_ports={18765}, now_utc=now)
+    assert dirty1 is True and len(evs1) == 1 and evs1[0].usage.input_tokens == 1000
+    assert len(reader._cursors[db_path].watermarks) == 1
+
+    # Second poll with bumped mtime must NOT double-count active-1
+    _touch_mtime(db_path)
+    evs2, dirty2 = reader.poll_db(db_path, overrides=(), local_proxy_ports={18765}, now_utc=now)
+    assert dirty2 is True and evs2 == []
 

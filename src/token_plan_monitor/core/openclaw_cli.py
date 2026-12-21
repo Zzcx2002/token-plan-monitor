@@ -92,7 +92,7 @@ def resolve_openclaw_paths(environ: Mapping[str, str], home: Path, *, agent_id: 
     clean_agent = (agent_id or "main").strip() or "main"
     if not _AGENT_ID_RE.fullmatch(clean_agent):
         raise OpenClawConfigError(f"无效的 OpenClaw agent_id：{agent_id!r}")
-    state_raw = (environ.get("OPENCLAW_STATE_DIR") or environ.get("OPENCLAW_HOME") or "").strip()
+    state_raw = (environ.get("OPENCLAW_STATE_DIR") or "").strip() or (environ.get("OPENCLAW_HOME") or "").strip()
     state_dir = Path(state_raw).expanduser() if state_raw else (home / ".openclaw")
     cfg_raw = (environ.get("OPENCLAW_CONFIG_PATH") or "").strip()
     config_path = Path(cfg_raw).expanduser() if cfg_raw else (state_dir / "openclaw.json")
@@ -231,6 +231,44 @@ def _encode_json(doc: Mapping[str, Any]) -> bytes:
     return (json.dumps(doc, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
 
 
+def _commit_openclaw_writes(
+    writes: list[tuple[Path, bytes | None, bytes]],
+    now_ts: float,
+    *,
+    action_label: str,
+) -> tuple[Path, ...]:
+    for tp, _, _ in writes:
+        guard_safe_config_path(tp)
+    backups: list[Path] = []
+    written: list[tuple[Path, bytes | None]] = []
+    for tp, old_raw, new_raw in writes:
+        try:
+            if old_raw and (bp := backup_file(tp, now_ts, content=old_raw)) is not None:
+                backups.append(bp)
+            tp.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_bytes(tp, new_raw, mode=0o600, fsync=True)
+            written.append((tp, old_raw))
+        except OSError as exc:
+            rollback_failed: list[str] = []
+            for prev_path, prev_raw in reversed(written):
+                try:
+                    if prev_raw is None:
+                        prev_path.unlink(missing_ok=True)
+                    else:
+                        atomic_write_bytes(prev_path, prev_raw, mode=0o600, fsync=True)
+                except OSError as rb_exc:
+                    rollback_failed.append(f"{prev_path.name}({rb_exc})")
+            if not written:
+                rb_msg = "此前无已落盘文件"
+            elif rollback_failed:
+                rb_msg = f"已尝试逆序回滚 {len(written)} 个文件，以下文件回滚失败：{', '.join(rollback_failed)}"
+            else:
+                rb_msg = f"已逆序回滚此前写入的 {len(written)} 个文件"
+            bp_msg = f"；备份文件：{', '.join(str(p) for p in backups)}" if backups else ""
+            raise OpenClawConfigError(f"{action_label}失败（{tp.name}）：{exc}；{rb_msg}{bp_msg}") from exc
+    return tuple(backups)
+
+
 def apply_openclaw_config(paths: OpenClawPaths, request: OpenClawApplyRequest, *, expected_version: str | None = None, now: float | None = None) -> OpenClawApplyResult:
     now_ts = time.time() if now is None else now
     try:
@@ -241,21 +279,16 @@ def apply_openclaw_config(paths: OpenClawPaths, request: OpenClawApplyRequest, *
             auth, auth_raw, _ = _read_json_file(paths.auth_profiles_path, label="auth-profiles.json")
             models, models_raw, _ = _read_json_file(paths.models_path, label="models.json")
             next_cfg, next_auth, next_models, _ = plan_openclaw_patch(cfg or {}, auth, models, request)
-            writes = [(paths.config_path, cfg_raw, _encode_json(next_cfg))]
+            writes: list[tuple[Path, bytes | None, bytes]] = [
+                (paths.config_path, cfg_raw if cfg is not None else None, _encode_json(next_cfg)),
+            ]
             if next_auth is not None:
-                writes.append((paths.auth_profiles_path, auth_raw, _encode_json(next_auth)))
+                writes.append((paths.auth_profiles_path, auth_raw if auth is not None else None, _encode_json(next_auth)))
             if next_models is not None:
-                writes.append((paths.models_path, models_raw, _encode_json(next_models)))
-            for tp, _, _ in writes:
-                guard_safe_config_path(tp)
-            backups: list[Path] = []
-            for tp, old_raw, new_raw in writes:
-                if old_raw and (bp := backup_file(tp, now_ts, content=old_raw)) is not None:
-                    backups.append(bp)
-                tp.parent.mkdir(parents=True, exist_ok=True)
-                atomic_write_bytes(tp, new_raw, mode=0o600, fsync=True)
+                writes.append((paths.models_path, models_raw if models is not None else None, _encode_json(next_models)))
+            backups = _commit_openclaw_writes(writes, now_ts, action_label="写入 OpenClaw 配置文件")
             return OpenClawApplyResult(
-                paths, tuple(backups), request.provider_id, request.model, request.api, request.auth_style,
+                paths, backups, request.provider_id, request.model, request.api, request.auth_style,
                 cfg is None, hashlib.sha256(writes[0][2]).hexdigest(), models_json_synced=next_models is not None,
             )
     except OpenClawConfigError:
@@ -277,7 +310,7 @@ def restore_openclaw_default(paths: OpenClawPaths, *, expected_version: str | No
                 raise OpenClawConfigError("OpenClaw 配置文件刚刚被其他程序修改，请重新确认后再操作")
             auth, auth_raw, _ = _read_json_file(paths.auth_profiles_path, label="auth-profiles.json")
             models, models_raw, _ = _read_json_file(paths.models_path, label="models.json")
-            writes: list[tuple[Path, bytes, bytes]] = []
+            writes: list[tuple[Path, bytes | None, bytes]] = []
             if cfg is not None:
                 c = copy.deepcopy(cfg)
                 if isinstance(c.get("models"), dict) and isinstance(c["models"].get("providers"), dict):
@@ -300,7 +333,8 @@ def restore_openclaw_default(paths: OpenClawPaths, *, expected_version: str | No
                             mc["primary"] = fb
                         else:
                             mc.pop("primary", None)
-                writes.append((paths.config_path, cfg_raw, _encode_json(c)))
+                if c != cfg:
+                    writes.append((paths.config_path, cfg_raw, _encode_json(c)))
             for doc, raw, tp, key in ((auth, auth_raw, paths.auth_profiles_path, "profiles"), (models, models_raw, paths.models_path, "providers")):
                 if doc is not None and isinstance(doc.get(key), dict):
                     managed = [k for k in doc[key] if k.startswith(OPENCLAW_MANAGED_PREFIX)]
@@ -309,16 +343,10 @@ def restore_openclaw_default(paths: OpenClawPaths, *, expected_version: str | No
                         for k in managed:
                             cloned[key].pop(k, None)
                         writes.append((tp, raw, _encode_json(cloned)))
-            backups: list[Path] = []
-            for tp, _, _ in writes:
-                guard_safe_config_path(tp)
-            for tp, old_raw, new_raw in writes:
-                if old_raw and (bp := backup_file(tp, now_ts, content=old_raw)) is not None:
-                    backups.append(bp)
-                atomic_write_bytes(tp, new_raw, mode=0o600, fsync=True)
+            backups = _commit_openclaw_writes(writes, now_ts, action_label="恢复 OpenClaw 默认配置") if writes else ()
             out_digest = hashlib.sha256(writes[0][2]).hexdigest() if writes and writes[0][0] == paths.config_path else digest
             return OpenClawApplyResult(
-                paths, tuple(backups), "", "", "", "", False, out_digest,
+                paths, backups, "", "", "", "", False, out_digest,
                 models_json_synced=any(p == paths.models_path for p, _, _ in writes), restored_default=True,
             )
     except OpenClawConfigError:

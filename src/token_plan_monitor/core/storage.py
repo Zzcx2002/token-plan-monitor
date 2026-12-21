@@ -46,7 +46,12 @@ from .models import (
 )
 from .paths import data_directory
 from .secrets_keys import KEYRING_SERVICE as KEYRING_SERVICE
-from .storage_catalog import delete_catalog_entry, read_catalog_entry, write_catalog_entry
+from .storage_catalog import (
+    _scope_storage_key,
+    delete_catalog_entry,
+    read_catalog_entry,
+    write_catalog_entry,
+)
 from .storage_history import HistoryStorageMixin
 
 logger = logging.getLogger(__name__)
@@ -433,6 +438,7 @@ class Storage(HistoryStorageMixin, MeteredStorageMixin):
         max_age_seconds: float | None = None,
     ) -> tuple[tuple[str, ...], float | None]:
         """Cached ``(model_ids, fetched_at)`` for ``(scope, provider, base_url)``."""
+        _scope_storage_key(scope)
         with self._lock_for("config"):
             value = self._read_json(self.models_path)
         if value is None:

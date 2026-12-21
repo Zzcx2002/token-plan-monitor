@@ -257,3 +257,129 @@ def test_hermes_reasoning_effort_backup_version_conflict_and_restore(
     restore_hermes_default(cfg_only)
     assert "providers: {}" in cfg_only.read_text(encoding="utf-8")
     assert set(HERMES_MANAGED_PROVIDERS.values()) == {"tpm-volcengine", "tpm-bailian", "tpm-mimo"}
+
+
+def test_hermes_nested_mapping_list_dict_indent_and_comments_preserved() -> None:
+    original = (
+        "model:\n"
+        "  fallback_models:\n"
+        "    - provider: \"keep-nested-provider\"\n"
+        "      base_url: \"https://nested.example/v1\"\n"
+        "      api_key: \"nested-secret\"\n"
+        "      api_mode: \"chat_completions\"\n"
+        "  nested_opts:\n"
+        "    base_url: \"https://nested-map.example/v1\"\n"
+        "    api_key: \"nested-map-secret\"\n"
+        "  base_url: \"https://top-stale.example/v1\"\n"
+        "  default: \"old-model\"\n"
+        "agent:\n"
+        "  tools:\n"
+        "    - name: \"search\"\n"
+        "      reasoning_effort: \"low\"\n"
+        "  max_turns: 30\n"
+    )
+    patched, _ = plan_hermes_patch(original, _req(reasoning_effort="high"))
+    # Nested keys in list-of-dicts and nested mappings are strictly preserved
+    assert '    - provider: "keep-nested-provider"' in patched
+    assert '      base_url: "https://nested.example/v1"' in patched
+    assert '      api_key: "nested-secret"' in patched
+    assert '      api_mode: "chat_completions"' in patched
+    assert '    base_url: "https://nested-map.example/v1"' in patched
+    assert '    api_key: "nested-map-secret"' in patched
+    assert '      reasoning_effort: "low"' in patched
+    # Top-level stale model.base_url stripped, new direct keys use 2-space child_indent
+    assert '  base_url: "https://top-stale.example/v1"' not in patched
+    assert '\n  provider: "tpm-volcengine"\n' in patched
+    assert '\n  reasoning_effort: "high"\n' in patched
+    parsed = read_hermes_config(patched)
+    assert parsed["model"]["provider"] == "tpm-volcengine"
+    assert parsed["model"]["default"] == "doubao-seed-2.0-code"
+    assert "base_url" not in parsed["model"]
+    assert parsed["agent"]["reasoning_effort"] == "high"
+    assert parsed["agent"]["max_turns"] == "30"
+
+
+def test_hermes_dedup_managed_blocks_and_keep_next_provider_comments(tmp_path: Path) -> None:
+    original = (
+        "providers:\n"
+        "  tpm-volcengine:\n"
+        "    name: \"Old 1\"\n"
+        "    base_url: \"https://old1.example/v1\"\n"
+        "  tpm-volcengine:\n"
+        "    name: \"Old 2\"\n"
+        "    base_url: \"https://old2.example/v1\"\n"
+        "  # Comment belonging to next user provider\n"
+        "  user-own:\n"
+        "    name: \"User\"\n"
+        "    base_url: \"https://user.example/v1\"\n"
+    )
+    patched, _ = plan_hermes_patch(original, _req())
+    assert patched.count("  tpm-volcengine:") == 1
+    assert "Old 1" not in patched and "Old 2" not in patched
+    assert "  # Comment belonging to next user provider\n  user-own:" in patched
+
+    cfg = tmp_path / "dedup.yaml"
+    cfg.write_text(patched, encoding="utf-8")
+    restore_hermes_default(cfg)
+    restored = cfg.read_text(encoding="utf-8")
+    assert "tpm-volcengine" not in restored
+    assert "  # Comment belonging to next user provider\n  user-own:" in restored
+
+
+def test_hermes_crlf_no_trailing_newline_unicode_sep_and_flow_providers(tmp_path: Path) -> None:
+    # CRLF preserved & file without trailing newline handled cleanly
+    crlf_no_nl = "terminal:\r\n  backend: local\r\nmodel:\r\n  default: \"old\""
+    patched, _ = plan_hermes_patch(crlf_no_nl, _req())
+    assert "\r\n" in patched
+    assert "\n" not in patched.replace("\r\n", "")
+    assert patched.endswith("\r\n")
+    assert read_hermes_config(patched)["model"]["provider"] == "tpm-volcengine"
+
+    # Unicode line separators rejected
+    for sep in ("\u0085", "\u2028", "\u2029"):
+        with pytest.raises(HermesConfigError):
+            plan_hermes_patch("", _req(api_key=f"bad{sep}key"))
+        with pytest.raises(HermesConfigError):
+            plan_hermes_patch("", _req(model=f"bad{sep}model"))
+
+    # Non-empty inline flow mapping providers rejected (never silently overwritten)
+    flow_yaml = 'providers: {user-a: {base_url: "https://a.example/v1"}}\n'
+    with pytest.raises(HermesConfigError):
+        plan_hermes_patch(flow_yaml, _req())
+    cfg = tmp_path / "flow.yaml"
+    cfg.write_text(flow_yaml, encoding="utf-8")
+    with pytest.raises(HermesConfigError):
+        apply_hermes_config(cfg, _req())
+    with pytest.raises(HermesConfigError):
+        restore_hermes_default(cfg)
+    assert cfg.read_text(encoding="utf-8") == flow_yaml
+
+
+def test_hermes_volcengine_anthropic_rewrite_and_bailian_coding_plan_preset() -> None:
+    from token_plan_monitor.core.hermes_cli import normalize_hermes_base_url
+    from token_plan_monitor.core.settings_rules import validate_generic_hookup_form
+    from token_plan_monitor.providers import get_provider
+
+    u_coding, rw_coding = normalize_hermes_base_url(
+        "https://ark.cn-beijing.volces.com/api/coding/v3", "volcengine", "anthropic_messages"
+    )
+    assert u_coding == "https://ark.cn-beijing.volces.com/api/coding"
+    assert rw_coding == "https://ark.cn-beijing.volces.com/api/coding/v3"
+
+    u_plan, rw_plan = normalize_hermes_base_url(
+        "https://ark.cn-beijing.volces.com/api/plan/v3", "volcengine", "anthropic_messages"
+    )
+    assert u_plan == "https://ark.cn-beijing.volces.com/api/plan"
+    assert rw_plan == "https://ark.cn-beijing.volces.com/api/plan/v3"
+
+    bailian = get_provider("bailian")
+    expected_bl = "https://coding.dashscope.aliyuncs.com/apps/anthropic"
+    assert bailian.default_claude_base_url("cn-beijing", "coding_plan") == expected_bl
+    assert bailian.default_hookup_base_url("cn-beijing", api_mode="anthropic_messages", plan_type="coding_plan") == expected_bl
+
+    req = validate_generic_hookup_form(
+        "hermes", "bailian", "cn-beijing", "qwen3.8-max", "", expected_bl,
+        "anthropic_messages", "api_key", "dummy-key", None,
+    )
+    assert req.base_url == expected_bl
+    assert req.base_url_verified is True

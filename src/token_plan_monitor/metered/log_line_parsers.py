@@ -353,7 +353,7 @@ def parse_openclaw_line(
     host: str | None = None,
 ) -> MeteredLedgerEvent | None:
     """Parse one OpenClaw session JSONL line (never ``*.trajectory.jsonl``)."""
-    if path.name.endswith(".trajectory.jsonl"):
+    if path.name.lower().endswith(".trajectory.jsonl"):
         return None
     try:
         obj = json.loads(line)

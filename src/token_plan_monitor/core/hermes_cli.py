@@ -97,11 +97,13 @@ def normalize_hermes_base_url(raw: str, provider: str, api_mode: str) -> tuple[s
         path, rewritten = "/anthropic", raw.strip()
     elif provider == PROVIDER_BAILIAN and recognized == PROVIDER_BAILIAN and path in ("", "/compatible-mode/v1", "/v1"):
         path, rewritten = ANTHROPIC_PATH, raw.strip()
+    elif provider == PROVIDER_VOLCENGINE and recognized == PROVIDER_VOLCENGINE and path in ("/api/plan/v3", "/api/coding/v3"):
+        path, rewritten = path[:-3], raw.strip()
     return urlunsplit((parsed.scheme, parsed.netloc, path, "", "")), rewritten
 
 
 def _yaml_str(value: str) -> str:
-    if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+    if any(ord(ch) < 32 or ord(ch) == 127 or ch in ("\u0085", "\u2028", "\u2029") for ch in value):
         raise HermesConfigError("配置值包含非法控制字符或换行符")
     return json.dumps(value, ensure_ascii=False)
 
@@ -157,6 +159,36 @@ def _split_trivia(lines: list[str]) -> tuple[list[str], list[str]]:
     return lines[:i], lines[i:]
 
 
+def _split_sub_trivia(lines: list[str]) -> tuple[list[str], list[str]]:
+    i = len(lines)
+    while i > 1 and (not lines[i - 1].strip() or lines[i - 1].lstrip().startswith("#")):
+        i -= 1
+    return lines[:i], lines[i:]
+
+
+def _split_provider_subs(body: list[str]) -> tuple[str, list[tuple[str | None, list[str]]]]:
+    hm = _TOP_KEY_RE.match(body[0])
+    inline = _strip_inline_comment(hm.group(2)) if hm else ""
+    if inline and inline not in ("{}", "null", "~", "None"):
+        raise HermesConfigError("不支持单行流式 providers 映射，请先展开为多行 YAML 块后再写入")
+    subs: list[tuple[str | None, list[str]]] = []
+    indent, s_ind = "  ", None
+    for ln in body[1:]:
+        if (
+            ln.strip()
+            and not ln.lstrip().startswith("#")
+            and (c := _CHILD_KEY_RE.match(ln))
+            and (s_ind is None or len(c.group(1)) <= s_ind)
+        ):
+            s_ind, indent = len(c.group(1)), c.group(1)
+            subs.append((c.group(2), [ln]))
+        elif subs:
+            subs[-1][1].append(ln)
+        else:
+            subs.append((None, [ln]))
+    return indent, subs
+
+
 def read_hermes_config(text: str) -> dict[str, Any]:
     """Built-in read-only YAML block parser for Hermes ``config.yaml``."""
     out: dict[str, Any] = {}
@@ -176,8 +208,18 @@ def read_hermes_config(text: str) -> dict[str, Any]:
                         provs[cur][c.group(2)] = _parse_yaml_scalar(c.group(3))
             out["providers"] = provs
         elif key in ("model", "agent"):
-            out[key] = ({"default": _parse_yaml_scalar(inline)} if key == "model" and inline and inline not in ("{}", "null", "~")
-                        else {c.group(2): _parse_yaml_scalar(c.group(3)) for ln in body[1:] if ln.strip() and not ln.lstrip().startswith("#") and (c := _CHILD_KEY_RE.match(ln))})
+            if key == "model" and inline and inline not in ("{}", "null", "~"):
+                out[key] = {"default": _parse_yaml_scalar(inline)}
+            else:
+                mapping: dict[str, str] = {}
+                child_indent: int | None = None
+                for ln in body[1:]:
+                    if ln.strip() and not ln.lstrip().startswith("#") and (c := _CHILD_KEY_RE.match(ln)):
+                        if child_indent is None:
+                            child_indent = len(c.group(1))
+                        if len(c.group(1)) == child_indent:
+                            mapping[c.group(2)] = _parse_yaml_scalar(c.group(3))
+                out[key] = mapping
         else:
             out[key] = _parse_yaml_scalar(inline)
     return out
@@ -221,21 +263,15 @@ def _patch_providers_block(lines: list[str] | None, req: HermesApplyRequest) -> 
     if lines is None:
         return ["providers:", *_render_provider_entry(req)]
     body, trivia = _split_trivia(lines)
-    subs: list[tuple[str | None, list[str]]] = []
-    indent, s_ind = "  ", None
-    for ln in body[1:]:
-        if (c := _CHILD_KEY_RE.match(ln)) and (s_ind is None or len(c.group(1)) <= s_ind):
-            s_ind, indent = len(c.group(1)), c.group(1)
-            subs.append((c.group(2), [ln]))
-        elif subs:
-            subs[-1][1].append(ln)
-        else:
-            subs.append((None, [ln]))
+    indent, subs = _split_provider_subs(body)
     rendered, out, replaced = _render_provider_entry(req, indent), ["providers:"], False
     for slug, seg in subs:
         if slug == req.slug:
-            out.extend(rendered)
-            replaced = True
+            _, seg_trivia = _split_sub_trivia(seg)
+            if not replaced:
+                out.extend(rendered)
+                replaced = True
+            out.extend(seg_trivia)
         else:
             out.extend(seg)
     return [*out, *(rendered if not replaced else ()), *trivia]
@@ -246,18 +282,21 @@ def _patch_mapping_block(key: str, lines: list[str] | None, updates: Mapping[str
     body, trivia = _split_trivia(lines)
     hm = _TOP_KEY_RE.match(body[0])
     inline = _strip_inline_comment(hm.group(2)) if hm else ""
-    indent, out, seen = "  ", [f"{key}:"], set()
+    indent, child_indent, out, seen = "  ", None, [f"{key}:"], set()
     if not inline or inline in ("{}", "null", "~"):
         for ln in body[1:]:
-            if c := _CHILD_KEY_RE.match(ln):
-                indent, sk = c.group(1), c.group(2)
-                if sk in remove_keys:
-                    continue
-                if sk in updates:
-                    if sk not in seen:
-                        out.append(f"{indent}{sk}: {_yaml_str(updates[sk])}")
-                        seen.add(sk)
-                    continue
+            if ln.strip() and not ln.lstrip().startswith("#") and (c := _CHILD_KEY_RE.match(ln)):
+                if child_indent is None:
+                    child_indent, indent = len(c.group(1)), c.group(1)
+                if len(c.group(1)) == child_indent:
+                    sk = c.group(2)
+                    if sk in remove_keys:
+                        continue
+                    if sk in updates:
+                        if sk not in seen:
+                            out.append(f"{indent}{sk}: {_yaml_str(updates[sk])}")
+                            seen.add(sk)
+                        continue
             out.append(ln)
     return [*out, *(f"{indent}{k}: {_yaml_str(v)}" for k, v in updates.items() if k not in seen), *trivia]
 
@@ -329,18 +368,27 @@ def restore_hermes_default(config_path: Path, *, expected_version: str | None = 
         for idx, (key, lines) in enumerate(blocks):
             body, trivia = _split_trivia(lines)
             if key == "providers":
-                kept, ind, skip = [], None, False
-                for ln in body[1:]:
-                    if (c := _CHILD_KEY_RE.match(ln)) and (ind is None or len(c.group(1)) <= ind):
-                        ind, skip = len(c.group(1)), c.group(2).startswith(HERMES_MANAGED_PREFIX)
-                    if not skip:
-                        kept.append(ln)
+                _indent, subs = _split_provider_subs(body)
+                kept: list[str] = []
+                for slug, seg in subs:
+                    if slug is not None and slug.startswith(HERMES_MANAGED_PREFIX):
+                        _, seg_trivia = _split_sub_trivia(seg)
+                        kept.extend(seg_trivia)
+                    else:
+                        kept.extend(seg)
                 blocks[idx] = ("providers", (["providers:", *kept] if any(_CHILD_KEY_RE.match(x) for x in kept) else ["providers: {}"]) + trivia)
             elif key == "model":
                 hm = _TOP_KEY_RE.match(body[0])
                 if (inline := _strip_inline_comment(hm.group(2)) if hm else "") and inline not in ("{}", "null", "~"):
                     continue
-                kept = [ln for ln in body[1:] if not ((c := _CHILD_KEY_RE.match(ln)) and c.group(2) == "provider" and _parse_yaml_scalar(c.group(3)).startswith(HERMES_MANAGED_PREFIX))]
+                child_indent, kept = None, []
+                for ln in body[1:]:
+                    if ln.strip() and not ln.lstrip().startswith("#") and (c := _CHILD_KEY_RE.match(ln)):
+                        if child_indent is None:
+                            child_indent = len(c.group(1))
+                        if len(c.group(1)) == child_indent and c.group(2) == "provider" and _parse_yaml_scalar(c.group(3)).startswith(HERMES_MANAGED_PREFIX):
+                            continue
+                    kept.append(ln)
                 blocks[idx] = ("model", (["model:", *kept] if any(_CHILD_KEY_RE.match(x) for x in kept) else ["model: {}"]) + trivia)
         encoded = (nl.join([*preamble, *(ln for _, seg in blocks for ln in seg)]) + nl).encode("utf-8")
         backup = backup_file(config_path, now_ts, content=raw)

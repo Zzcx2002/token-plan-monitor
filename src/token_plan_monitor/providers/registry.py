@@ -89,6 +89,8 @@ class ProviderSpec:
     def default_claude_base_url(self, region: str, plan_type: str = "") -> str:
         if self.id == PROVIDER_VOLCENGINE:
             return ARK_PLAN_URLS.get(plan_type, "")
+        if self.id == PROVIDER_BAILIAN and plan_type == "coding_plan":
+            return "https://coding.dashscope.aliyuncs.com/apps/anthropic"
         if not self.claude_base_url_template:
             return ""
         # The region lands inside the URL's hostname, so it must pass the same

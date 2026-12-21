@@ -274,3 +274,88 @@ def test_openclaw_corrupt_json_backups_0600_and_restore_fallback(
     # Secrets are masked in plan_openclaw_patch change summary
     _, _, _, summary = plan_openclaw_patch({}, None, None, _req(api_key="super-secret-oc-key"))
     assert all("super-secret-oc-key" not in line for line in summary)
+
+
+def test_openclaw_symlink_guard_and_blank_env_fallbacks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    fallback_home = tmp_path / "oc-home"
+    p_blank_state = resolve_openclaw_paths(
+        {"OPENCLAW_STATE_DIR": "   ", "OPENCLAW_HOME": str(fallback_home), "OPENCLAW_CONFIG_PATH": "  "},
+        home,
+    )
+    assert p_blank_state.state_dir == fallback_home
+    assert p_blank_state.config_path == fallback_home / "openclaw.json"
+
+    p_all_blank = resolve_openclaw_paths({"OPENCLAW_STATE_DIR": "\t ", "OPENCLAW_HOME": "  "}, home)
+    assert p_all_blank.state_dir == home / ".openclaw"
+
+    paths = _paths(tmp_path)
+    monkeypatch.setattr(
+        openclaw_cli,
+        "guard_safe_config_path",
+        lambda _p: (_ for _ in ()).throw(PermissionError("symlink rejected")),
+    )
+    with pytest.raises(OpenClawConfigError):
+        read_openclaw_config(paths)
+    with pytest.raises(OpenClawConfigError):
+        apply_openclaw_config(paths, _req())
+
+
+def test_openclaw_three_file_partial_write_rolls_back_in_reverse_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = _paths(tmp_path)
+    paths.config_path.parent.mkdir(parents=True, exist_ok=True)
+    paths.models_path.parent.mkdir(parents=True, exist_ok=True)
+
+    orig_cfg = json.dumps({"models": {"mode": "merge", "providers": {}}, "custom": "keep"}, indent=2).encode("utf-8")
+    orig_models = json.dumps(
+        {"providers": {"tpm-bailian": {"baseUrl": "https://old.example/v1", "api": "openai-completions", "models": []}}}
+    ).encode("utf-8")
+    paths.config_path.write_bytes(orig_cfg)
+    paths.models_path.write_bytes(orig_models)
+    assert not paths.auth_profiles_path.exists()
+
+    real_write = openclaw_cli.atomic_write_bytes
+    calls: list[Path] = []
+
+    def _fail_on_models(path: Path, data: bytes, *, mode: int = 0o600, fsync: bool = True) -> None:
+        calls.append(path)
+        if path == paths.models_path:
+            raise OSError("simulated disk full")
+        real_write(path, data, mode=mode, fsync=fsync)
+
+    monkeypatch.setattr(openclaw_cli, "atomic_write_bytes", _fail_on_models)
+
+    with pytest.raises(OpenClawConfigError) as exc_info:
+        apply_openclaw_config(paths, _req(), now=1700000300.0)
+
+    msg = exc_info.value.message
+    assert "已逆序回滚" in msg
+    assert "备份文件" in msg
+    # File 1 (openclaw.json) rolled back to exact original bytes
+    assert paths.config_path.read_bytes() == orig_cfg
+    # File 2 (auth-profiles.json, newly created) deleted during rollback
+    assert not paths.auth_profiles_path.exists()
+    # File 3 (models.json) unchanged
+    assert paths.models_path.read_bytes() == orig_models
+
+
+def test_openclaw_restore_noop_without_managed_entries_skips_backup_and_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = _paths(tmp_path)
+    paths.config_path.parent.mkdir(parents=True, exist_ok=True)
+    orig = json.dumps({"models": {"mode": "merge", "providers": {"user-only": {"baseUrl": "https://u.example/v1"}}}}).encode("utf-8")
+    paths.config_path.write_bytes(orig)
+
+    written: list[Path] = []
+    monkeypatch.setattr(openclaw_cli, "atomic_write_bytes", lambda p, *_a, **_kw: written.append(p))
+
+    res = restore_openclaw_default(paths, now=1700000400.0)
+    assert res.restored_default is True
+    assert res.backup_paths == ()
+    assert written == []
+    assert paths.config_path.read_bytes() == orig

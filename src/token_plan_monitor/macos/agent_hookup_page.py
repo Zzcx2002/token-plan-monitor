@@ -5,6 +5,7 @@ from typing import Any
 
 import AppKit as A
 import Foundation as F
+import objc
 
 from ..core.brand_icons import model_brand_icon, provider_brand_icon
 from ..core.hookup_targets import (
@@ -51,21 +52,29 @@ HOOKUP_EFFORT_LABELS: tuple[str, ...] = ("默认", "low", "medium", "high")
 class HookupTargetPopUp(A.NSPopUpButton):
     """NSPopUpButton with NSSegmentedControl compatibility shim for existing preview checks."""
 
+    @objc.python_method
     def selectedSegment(self):
         return self.indexOfSelectedItem()
 
+    @objc.python_method
     def setSelectedSegment_(self, index):
         self.selectItemAtIndex_(int(index))
 
 
-def confirm_hookup_alert(ui: Any, lines: list[str] | tuple[str, ...], *, title: str) -> bool:
+def confirm_hookup_alert(
+    ui: Any,
+    lines: list[str] | tuple[str, ...],
+    *,
+    title: str,
+    confirm_title: str = "确认写入",
+) -> bool:
     override = getattr(ui, "_confirm_override", None)
     if override is not None:
         return bool(override(list(lines))) if callable(override) else bool(override)
     box = A.NSAlert.alloc().init()
     box.setMessageText_(title)
     box.setInformativeText_("\n".join(lines))
-    box.addButtonWithTitle_("确认写入")
+    box.addButtonWithTitle_(confirm_title)
     box.addButtonWithTitle_("取消")
     box.setAlertStyle_(A.NSAlertStyleWarning)
     return box.runModal() == A.NSAlertFirstButtonReturn
@@ -173,7 +182,7 @@ def build_generic_hookup_page(
     key_views.append(prov_popup)
     y += T.ROW_GAP
 
-    y, reg_field, reg_well = form_row(body, "地域", region, False, y, field_width, inline=True)
+    y, reg_field, reg_well = form_row(body, "地域", region, False, y, field_width)
     ui.fields["hookup_region"], ui.field_wells["hookup_region"] = reg_field, reg_well
     key_views.append(reg_field)
     y += T.ROW_GAP
@@ -208,7 +217,7 @@ def build_generic_hookup_page(
     ui.hookup_status_label = st_lbl
     y += st_lbl.frame().size.height + T.ROW_GAP
 
-    y, cm_field, cm_well = form_row(body, "自定义模型 ID（填写后优先）", seed["custom_model"], False, y, field_width, inline=True)
+    y, cm_field, cm_well = form_row(body, "自定义模型 ID（填写后优先）", seed["custom_model"], False, y, field_width)
     ui.fields["hookup_model"], ui.field_wells["hookup_model"] = cm_field, cm_well
     key_views.append(cm_field)
     y = end_group(body, card_start, y + T.ROW_GAP, width)
@@ -232,7 +241,7 @@ def build_generic_hookup_page(
         key_views.append(plan_popup)
         y += T.ROW_GAP
 
-    y, url_field, url_well = form_row(body, "接口 Base URL", seed["base_url"], False, y, field_width, inline=True)
+    y, url_field, url_well = form_row(body, "接口 Base URL", seed["base_url"], False, y, field_width)
     ui.fields["hookup_base_url"], ui.field_wells["hookup_base_url"] = url_field, url_well
     key_views.append(url_field)
     y += T.ROW_GAP
@@ -273,12 +282,12 @@ def build_generic_hookup_page(
     y += 26 + T.ROW_GAP
 
     key_title = "推理 API Key（已保存，留空保持不变）" if ctrl.stored_inference_key(target_id, provider) else "推理 API Key"
-    y, key_field, key_well = form_row(body, key_title, "", True, y, field_width, inline=True)
+    y, key_field, key_well = form_row(body, key_title, "", True, y, field_width)
     ui.fields["hookup_api_key"], ui.field_wells["hookup_api_key"] = key_field, key_well
     key_views.append(key_field)
     y += T.ROW_GAP
 
-    y, env_field, env_well = form_row(body, "环境变量名", seed["env_key"], False, y, field_width, inline=True)
+    y, env_field, env_well = form_row(body, "环境变量名", seed["env_key"], False, y, field_width)
     ui.fields["hookup_env_key"], ui.field_wells["hookup_env_key"] = env_field, env_well
     key_views.append(env_field)
     y += T.ROW_GAP

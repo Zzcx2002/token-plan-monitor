@@ -519,7 +519,7 @@ class MeteredLogReader:
                 stat_pairs = [
                     (p, s)
                     for p, s in stat_pairs
-                    if p.parent.name == "sessions" and not p.name.endswith(".trajectory.jsonl")
+                    if p.parent.name.lower() == "sessions" and not p.name.lower().endswith(".trajectory.jsonl")
                 ]
             stat_pairs.sort(key=lambda pair: pair[1].st_mtime_ns, reverse=True)
             candidates = stat_pairs[:MAX_FILES_PER_ROOT]

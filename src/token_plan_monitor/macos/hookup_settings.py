@@ -8,7 +8,7 @@ from typing import Any
 from ..core import hermes_cli, openclaw_cli
 from ..core.brand_icons import model_brand_icon
 from ..core.hermes_cli import HERMES_MANAGED_PREFIX, HermesApplyRequest, HermesConfigError
-from ..core.hookup_state import AgentHookupState, metered_proxy_url_for_target
+from ..core.hookup_state import AgentHookupState, metered_proxy_url_for_target, select_metered_proxy_account
 from ..core.hookup_targets import GENERIC_HOOKUP_TARGET_IDS, HOOKUP_TARGET_ORDER, GenericHookupPrefs, get_hookup_target
 from ..core.model_catalog import is_own_local_proxy_url, merge_model_options, volcengine_plan_catalog_action
 from ..core.model_display import format_model_option_label
@@ -21,7 +21,7 @@ from . import theme as T
 from .agent_hookup_page import HOOKUP_EFFORTS, HOOKUP_PLAN_PRESETS, build_generic_hookup_page, confirm_hookup_alert
 from .controller_base import UiController, resolve_running_proxy_token
 from .settings_cache import cached_cred_get, cached_cred_set
-from .widgets import SECONDARY, set_popup_titles
+from .widgets import SECONDARY, rect, set_popup_titles
 
 
 class GenericHookupSettingsController(UiController):
@@ -59,6 +59,40 @@ class GenericHookupSettingsController(UiController):
     def _current_target_and_provider(self) -> tuple[str, str]:
         tid = getattr(self._ui, "hookup_target", "claude")
         return tid, getattr(self._ui, "hookup_provider", {}).get(tid, "") or HOOKUP_PROVIDERS[0].id
+
+    def _running_proxy_info(self) -> tuple[int | None, str]:
+        state = getattr(self._ui, "metered_state", None)
+        running = getattr(state, "proxy_running", False)
+        port = getattr(state, "proxy_port", None)
+        if running is not True or isinstance(port, bool) or not isinstance(port, int) or port <= 0:
+            return None, ""
+        return port, resolve_running_proxy_token(self._ui).strip()
+
+    def _modal_context_valid(self, target_id: str, provider: str) -> bool:
+        settings = getattr(self._ui, "settings", None)
+        if settings is not None and not bool(settings.isVisible()):
+            return False
+        return self._current_target_and_provider() == (target_id, provider)
+
+    def _refresh_target_pill(self, target_id: str) -> None:
+        pill = getattr(self._ui, "hookup_target_pill", None)
+        if pill is None:
+            return
+        badge_text, badge_tone = self.target_status_badge(target_id)
+        pill_w = float(pill.set_status(badge_text, badge_tone))
+        old_frame = pill.frame()
+        right_edge = float(old_frame.origin.x) + float(old_frame.size.width)
+        superview = pill.superview() if hasattr(pill, "superview") else None
+        if superview is not None and hasattr(superview, "bounds"):
+            sv_w = float(superview.bounds().size.width)
+            if sv_w > 2 * T.PAGE_INSET:
+                right_edge = sv_w - T.PAGE_INSET
+        pill.setFrame_(rect(right_edge - pill_w, float(old_frame.origin.y), pill_w, float(old_frame.size.height) or 20.0))
+        popup = getattr(self._ui, "hookup_target_popup", None) or getattr(self._ui, "hookup_target_segments", None)
+        if popup is not None and hasattr(popup, "frame") and hasattr(popup, "setFrame_"):
+            pf = popup.frame()
+            new_pw = max(140.0, (right_edge - pill_w - 10.0) - float(pf.origin.x))
+            popup.setFrame_(rect(float(pf.origin.x), float(pf.origin.y), new_pw, float(pf.size.height)))
 
     def target_status_badge(self, target_id: str) -> tuple[str, str]:
         if target_id in ("claude", "codex"):
@@ -219,7 +253,7 @@ class GenericHookupSettingsController(UiController):
         st = self._state_for(tid)
         _, _, bu, _, mode, auth, raw_key, env_key, _ = self._read_form_fields(tid)
         key = os.environ.get(env_key, "").strip() if auth == "env_key" else (raw_key.strip() or (self.stored_inference_key(tid, prov) or ""))
-        port, ptok = resolve_running_proxy_token(self._ui)
+        port, ptok = self._running_proxy_info()
         own_proxy, volc_plan = is_own_local_proxy_url(bu, port), (prov == "volcengine" and volcengine_plan_catalog_action(bu) is not None)
         if not bu or (not key and not (own_proxy and ptok) and not volc_plan):
             self._set_status("请先填写 Base URL 与推理 API Key 再刷新模型", "warning")
@@ -229,9 +263,12 @@ class GenericHookupSettingsController(UiController):
         except QueryError as exc:
             self._set_status(exc.message, "warning")
             return
-        if not own_proxy and not is_off and not confirm_hookup_alert(self._ui, [f"将携带 API Key 访问非官方域名 {origin} 获取可用模型列表。"], title="向第三方接口获取模型？"):
-            self._set_status("已取消在线刷新", "neutral")
-            return
+        if not own_proxy and not is_off:
+            if not confirm_hookup_alert(self._ui, [f"将携带 API Key 访问非官方域名 {origin} 获取可用模型列表。"], title="向第三方接口获取模型？"):
+                self._set_status("已取消在线刷新", "neutral")
+                return
+            if not self._modal_context_valid(tid, prov):
+                return
         st.sync_catalog_scope(mode, target_id=tid)
         self._set_status("正在获取模型列表…", "neutral")
         st.start_model_fetch(prov, bu, key, manual=True, proxy_token=ptok if own_proxy else "")
@@ -239,14 +276,20 @@ class GenericHookupSettingsController(UiController):
     def drain_model_catalog(self) -> None:
         cur_t, cur_p = self._current_target_and_provider()
         for tid in GENERIC_HOOKUP_TARGET_IDS:
-            for prov, ids, error in self._state_for(tid).drain_catalog_events():
+            st = self._state_for(tid)
+            for prov, ids, error in st.drain_catalog_events():
+                fetched_scope = st.last_fetched_scope.get(prov, st._catalog_scope)
                 if tid != cur_t or prov != cur_p or getattr(self._ui, "_applying_hookup", False):
+                    continue
+                cur_mode = self._selected_api_mode(tid)
+                cur_scope = get_hookup_target(tid).catalog_scope_for(cur_mode)
+                if fetched_scope != cur_scope:
                     continue
                 if error is not None or not ids:
                     self._set_status(error or "模型列表获取失败", "error")
                 else:
                     spec = get_provider(prov)
-                    static = spec.claude_models if get_hookup_target(tid).is_anthropic_mode(self._selected_api_mode(tid)) else spec.codex_models
+                    static = spec.claude_models if cur_scope == "anthropic" else spec.codex_models
                     self._apply_catalog_options(merge_model_options(static, ids))
                     self._set_status(f"已获取 {len(ids)} 个在线模型", "ok")
 
@@ -254,12 +297,12 @@ class GenericHookupSettingsController(UiController):
         tid, prov = self._current_target_and_provider()
         if tid not in GENERIC_HOOKUP_TARGET_IDS:
             return
-        port, tok = resolve_running_proxy_token(self._ui)
+        port, tok = self._running_proxy_info()
         if not port:
             self._ui.claude_ctrl.show_claude_message("本地计量代理未运行，请先在「按量」页签开启", "warning")
             return
         routable = [a for a in getattr(getattr(self._ui, "metered_state", None), "accounts", ()) if a.config.account_id not in LOCAL_LOG_ACCOUNT_IDS]
-        target = next((a for a in routable if a.config.provider == prov and a.config.enabled), routable[0] if routable else None)
+        target = select_metered_proxy_account(routable, prov)
         if target is None:
             self._ui.claude_ctrl.show_claude_message("暂无可用的按量账号", "warning")
             return
@@ -284,7 +327,7 @@ class GenericHookupSettingsController(UiController):
             self._ui.claude_ctrl.show_claude_message(exc.message, "error")
             return
         target, resolved = get_hookup_target(tid), self.resolve_path(tid)
-        port, rtok = resolve_running_proxy_token(self._ui)
+        port, rtok = self._running_proxy_info()
         own_proxy = is_own_local_proxy_url(req.base_url, port)
         self._ui._applying_hookup = True
         try:
@@ -299,6 +342,8 @@ class GenericHookupSettingsController(UiController):
             lines = [f"目标文件：{label_p}", *(["注意：当前 Base URL 为非官方 HTTPS 域名，请确认地址可信后再写入！"] if not req.base_url_verified and not own_proxy else []), *changes]
             if not confirm_hookup_alert(self._ui, lines, title=f"写入 {target.display_name} 配置？"):
                 self._ui.claude_ctrl.show_claude_message("已取消写入", "neutral")
+                return
+            if not self._modal_context_valid(tid, prov):
                 return
             if tid == "hermes":
                 assert isinstance(resolved, Path) and isinstance(req, HermesApplyRequest)
@@ -318,6 +363,7 @@ class GenericHookupSettingsController(UiController):
             self._ui.storage.save_hookup_prefs(GenericHookupPrefs(model="" if cm else pm, custom_model=cm, base_url=req.base_url, api_mode=am, auth_style=auth, env_key=ek, reasoning_effort=eff), tid, prov)
             if "hookup_api_key" in self._ui.fields:
                 self._ui.fields["hookup_api_key"].setStringValue_("")
+            self._refresh_target_pill(tid)
             self._ui.claude_ctrl.show_claude_message(f"已写入 {target.display_name} 配置" + (f"（已备份 {backups[0].name}）" if backups else "") + (" · 默认热加载，若未切换请新建会话或重载 Gateway" if tid == "openclaw" else ""), "ok")
         except (HermesConfigError, OpenClawConfigError, QueryError) as exc:
             self._ui.claude_ctrl.show_claude_message(exc.message, "error")
@@ -325,7 +371,7 @@ class GenericHookupSettingsController(UiController):
             self._ui._applying_hookup = False
 
     def restore_hookup_default(self) -> None:
-        tid, _ = self._current_target_and_provider()
+        tid, prov = self._current_target_and_provider()
         if tid not in GENERIC_HOOKUP_TARGET_IDS or getattr(self._ui, "_applying_hookup", False):
             return
         target, resolved = get_hookup_target(tid), self.resolve_path(tid)
@@ -335,7 +381,10 @@ class GenericHookupSettingsController(UiController):
             if not confirm_hookup_alert(self._ui, [f"目标文件：{label_p}", "仅移除 Token Plan Monitor 写入的 tpm-* 托管配置，保留其他用户设置与 OAuth 凭据。"], title=f"恢复 {target.display_name} 默认？"):
                 self._ui.claude_ctrl.show_claude_message("已取消恢复", "neutral")
                 return
+            if not self._modal_context_valid(tid, prov):
+                return
             backups = self._exec_restore(tid, resolved)
+            self._refresh_target_pill(tid)
             self._ui.claude_ctrl.show_claude_message(f"已恢复 {target.display_name} 默认配置" + (f"（已备份 {backups[0].name}）" if backups else ""), "ok")
         except (HermesConfigError, OpenClawConfigError, QueryError) as exc:
             self._ui.claude_ctrl.show_claude_message(exc.message, "error")

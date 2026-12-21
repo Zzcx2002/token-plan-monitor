@@ -164,11 +164,9 @@ class HermesSqliteTokenReader:
             key = json.dumps([sid, model, b_prov, b_url, b_mode, task], separators=(",", ":"), ensure_ascii=False)
             cur_vals: _Watermark = (i_t, o_t, cr_t, cw_t, r_t, reqs)
             if is_local_proxy_base_url(b_url, proxy_ports):
-                next_cur.set_watermark(key, cur_vals)
                 continue
             ts = parse_log_timestamp(raw_ts, fallback_ts=fallback_ts)
             if ts < cutoff:
-                next_cur.set_watermark(key, cur_vals)
                 continue
             prev_vals = next_cur.watermarks.get(key)
             if prev_vals is None:

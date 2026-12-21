@@ -619,7 +619,15 @@ def validate_generic_hookup_form(
         if not env_key or ENV_KEY_PATTERN.fullmatch(env_key) is None:
             raise FieldValidationError("env_key", "环境变量名只能包含字母、数字和下划线，且不能以数字开头")
     if target.is_anthropic_mode(clean_mode):
-        verified = normalized in ARK_PLAN_URLS.values() if provider == "volcengine" else normalized == spec.default_claude_base_url(region_value)
+        if provider == "volcengine":
+            verified = normalized in ARK_PLAN_URLS.values()
+        elif provider == "bailian":
+            verified = normalized in (
+                spec.default_claude_base_url(region_value),
+                spec.default_claude_base_url(region_value, "coding_plan"),
+            )
+        else:
+            verified = normalized == spec.default_claude_base_url(region_value)
     elif provider == "volcengine":
         verified = normalized in ARK_CODEX_PLAN_URLS.values()
     elif provider == "bailian":

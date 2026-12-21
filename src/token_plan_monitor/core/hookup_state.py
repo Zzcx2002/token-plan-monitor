@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +17,24 @@ from .model_catalog import fetch_model_ids, fetch_openai_model_ids, merge_model_
 from .models import ConfigurationError, QueryError
 from .openclaw_cli import OpenClawConfigError, OpenClawPaths
 from .settings_rules import validate_generic_hookup_form as validate_generic_hookup_form
+
+HOOKUP_TO_METERED_PROVIDER: dict[str, str] = {
+    "volcengine": "volcengine_metered",
+    "bailian": "bailian_metered",
+    "xiaomi_mimo": "xiaomi_mimo",
+}
+
+
+def select_metered_proxy_account(routable: Sequence[Any], provider: str) -> Any | None:
+    """Select the best routable metered account for a hookup provider, preferring enabled ones."""
+    target_provider = HOOKUP_TO_METERED_PROVIDER.get(provider, provider)
+    return next(
+        (a for a in routable if a.config.provider == target_provider and a.config.enabled),
+        next(
+            (a for a in routable if a.config.provider == target_provider),
+            next((a for a in routable if a.config.enabled), routable[0] if routable else None),
+        ),
+    )
 
 
 def metered_proxy_url_for_target(target_id: str, port: int, account_id: str, api_mode: str = "") -> str:
@@ -183,8 +201,9 @@ class AgentHookupState(HookupCatalogMixin):
 
     def sync_catalog_scope(self, api_mode: str = "", *, target_id: str | None = None) -> str:
         scope = get_hookup_target(target_id or self.target_id).catalog_scope_for(api_mode)
-        self._catalog_scope = scope
-        self.fetch_model_ids_fn = self._anthropic_fetch_fn if scope == "anthropic" else self._openai_fetch_fn
+        with self._catalog_lock:
+            self._catalog_scope = scope
+            self.fetch_model_ids_fn = self._anthropic_fetch_fn if scope == "anthropic" else self._openai_fetch_fn
         return scope
 
     def check_catalog_origin(self, provider: str, base_url: str, *, api_mode: str = "", target_id: str | None = None) -> tuple[str, bool]:
