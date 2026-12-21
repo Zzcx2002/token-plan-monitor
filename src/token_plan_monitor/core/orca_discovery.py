@@ -19,7 +19,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from .agent_log_common import is_unsafe_path
+from .agent_log_common import discover_openclaw_roots_from_homes, is_unsafe_path
 from .orca_sqlite import (
     default_orca_user_data_dir as default_orca_user_data_dir,
 )
@@ -77,6 +77,7 @@ class OrcaDiscoveredRoots:
     mimocode_db_paths: tuple[Path, ...] = ()
     opencode_db_paths: tuple[Path, ...] = ()
     hermes_db_paths: tuple[Path, ...] = ()
+    openclaw_roots: tuple[Path, ...] = ()
     orca_workspace_roots: tuple[Path, ...] = ()
 
 
@@ -463,6 +464,7 @@ class OrcaDiscoveryCache:
         mimo_dbs: list[Path] = []
         oc_dbs: list[Path] = []
         hermes_dbs: list[Path] = []
+        openclaw_homes: list[Path] = []
         ws_labels_by_path: dict[str, str] = {}
         seen_paths: set[str] = set()
 
@@ -493,6 +495,8 @@ class OrcaDiscoveryCache:
                     _add_unique(oc_dbs, safe_file(ah_path / "opencode" / "opencode.db"))
                 elif info.account_home_var == "HERMES_HOME":
                     _add_unique(hermes_dbs, safe_file(ah_path / "state.db"))
+                elif info.account_home_var == "OPENCLAW_HOME":
+                    openclaw_homes.append(ah_path)
 
         # Codex runtime home under Orca userData
         _add_unique(codex_roots, safe_dir(base / "codex-runtime-home" / "home" / "sessions"))
@@ -521,6 +525,7 @@ class OrcaDiscoveryCache:
             mimocode_db_paths=tuple(mimo_dbs),
             opencode_db_paths=tuple(oc_dbs),
             hermes_db_paths=tuple(hermes_dbs),
+            openclaw_roots=discover_openclaw_roots_from_homes(openclaw_homes),
             orca_workspace_roots=tuple(dedup_ws),
         )
         index = OrcaSessionIndex(

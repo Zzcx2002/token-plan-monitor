@@ -164,6 +164,36 @@ def default_openclaw_roots() -> tuple[Path, ...]:
     return _dedup_safe_paths(candidates)
 
 
+def normalize_openclaw_agents_dir(home_path: Path) -> Path | None:
+    """Resolve and validate ``<OPENCLAW_HOME>/agents`` without following symlinks/junctions."""
+    if is_unsafe_path(home_path):
+        return None
+    agents_dir = home_path / "agents"
+    if not is_unsafe_path(agents_dir):
+        try:
+            if agents_dir.is_dir():
+                return agents_dir
+        except OSError:
+            pass
+    if home_path.name.lower() == "agents":
+        try:
+            if home_path.is_dir():
+                return home_path
+        except OSError:
+            pass
+    return None
+
+
+def discover_openclaw_roots_from_homes(homes: Iterable[Path]) -> tuple[Path, ...]:
+    """Normalize, validate, and deduplicate OpenClaw ``agents`` roots from discovered home dirs."""
+    resolved: list[Path] = []
+    for home in homes:
+        agents_dir = normalize_openclaw_agents_dir(home)
+        if agents_dir is not None:
+            resolved.append(agents_dir)
+    return dedup_paths(resolved, is_unsafe=is_unsafe_path)
+
+
 def _date_prefix_allowed(
     name: str,
     depth: int,

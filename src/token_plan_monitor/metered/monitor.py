@@ -134,6 +134,7 @@ class MeteredMonitor:
             cursor_path=self.storage.metered_dir / "log_cursors.json",
             dir_cache=dir_cache,
             orca_discovery=orca_discovery,
+            local_proxy_ports=self._get_local_proxy_ports,
         )
         self._proxy_token: str | None = None
         self._proxy = MeteredLocalProxy(
@@ -150,6 +151,13 @@ class MeteredMonitor:
     def _get_pricing_overrides(self) -> tuple[ModelPriceRule, ...]:
         with self._lock:
             return self._pricing_overrides
+
+    def _get_local_proxy_ports(self) -> tuple[int, ...]:
+        with self._lock:
+            ports = {self._prefs.proxy.port}
+            if self._proxy.is_running and self._proxy.port:
+                ports.add(self._proxy.port)
+            return tuple(sorted(p for p in ports if isinstance(p, int) and p > 0))
 
     def _hydrate_initial_state(self) -> None:
         loaded_prefs, loaded_overrides, loaded_events = load_initial_metered_cache(self.storage, self.clock())

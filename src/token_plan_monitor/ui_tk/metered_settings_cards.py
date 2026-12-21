@@ -10,6 +10,7 @@ from typing import Any
 from ..core.brand_icons import metered_account_brand_icon, model_brand_icon, provider_brand_icon
 from ..core.models import QueryError
 from ..core.plan_presentation import disambiguate_titles
+from ..metered.log_sources import LOG_SOURCES
 from ..metered.models import MeteredAccountConfig, MeteredPreferences, decimal_to_str, parse_decimal
 from ..metered.presentation import build_metered_proxy_url
 from ..metered.providers import METERED_PROVIDERS, get_metered_provider
@@ -323,31 +324,54 @@ def build_pipeline_card(panel: Any, prefs: MeteredPreferences) -> None:
         text="开启免代理本机 Agent 日志被动计量",
         variable=panel.log_enabled_var,
         style="Card.TCheckbutton",
-    ).grid(row=13, column=0, columnspan=2, sticky="w", pady=(px(2), px(2)))
-    panel.log_claude_var = tk.BooleanVar(panel.dialog.window, prefs.log_reader.claude_enabled)
-    panel.log_codex_var = tk.BooleanVar(panel.dialog.window, prefs.log_reader.codex_enabled)
-    panel.log_antigravity_var = tk.BooleanVar(
-        panel.dialog.window, prefs.log_reader.antigravity_enabled
-    )
-    panel.log_mimocode_var = tk.BooleanVar(panel.dialog.window, prefs.log_reader.mimocode_enabled)
-    panel.log_opencode_var = tk.BooleanVar(panel.dialog.window, prefs.log_reader.opencode_enabled)
-    panel.log_orca_var = tk.BooleanVar(panel.dialog.window, prefs.log_reader.orca_enabled)
+    ).grid(row=13, column=0, columnspan=2, sticky="w", pady=(px(2), px(4)))
+
+    log_grid = ttk.Frame(frame, style="Card.TFrame")
+    log_grid.grid(row=14, column=0, columnspan=2, sticky="ew", padx=(px(12), 0))
+    log_grid.columnconfigure(0, weight=1, uniform="log_col")
+    log_grid.columnconfigure(1, weight=1, uniform="log_col")
     log_icon_sz = max(12, px(15))
     log_checks: list[tuple[ttk.Checkbutton, str, str]] = []
-    for row_idx, (var, label_txt, icon_id) in enumerate((
-        (panel.log_claude_var, "解析 Claude Code 会话日志", "claude_code"),
-        (panel.log_codex_var, "解析 Codex 会话日志", "codex"),
-        (panel.log_antigravity_var, "解析 Antigravity 会话日志", "antigravity"),
-        (panel.log_mimocode_var, "解析 MiMo Code 会话日志", "xiaomi_mimo"),
-        (panel.log_opencode_var, "解析 OpenCode 会话日志", "opencode"),
-        (panel.log_orca_var, "包含 Orca 调用会话（agy-sessions、托管账号与来源标记）", "orca"),
-    ), start=14):
-        cb = ttk.Checkbutton(frame, text=label_txt, variable=var, style="Card.TCheckbutton")
-        set_checkbutton_brand_icon(
-            cb, icon_id, log_icon_sz, colors=panel.app.colors, bg_key="card", label=label_txt,
+    for idx, src in enumerate(LOG_SOURCES):
+        var = tk.BooleanVar(panel.dialog.window, bool(getattr(prefs.log_reader, src.config_flag, True)))
+        setattr(panel, src.tk_var_attr, var)
+        cell = ttk.Frame(log_grid, style="Card.TFrame")
+        cell.grid(
+            row=idx // 2,
+            column=idx % 2,
+            sticky="ew",
+            padx=(0, px(10)) if idx % 2 == 0 else (0, 0),
+            pady=(px(1), px(3)),
         )
-        cb.grid(row=row_idx, column=0, columnspan=2, sticky="w", padx=(px(16), 0))
-        log_checks.append((cb, icon_id, label_txt))
+        cb = ttk.Checkbutton(cell, text=src.label, variable=var, style="Card.TCheckbutton")
+        set_checkbutton_brand_icon(
+            cb, src.brand_icon, log_icon_sz, colors=panel.app.colors, bg_key="card", label=src.label,
+        )
+        cb.pack(anchor="w")
+        ttk.Label(
+            cell, text=src.short_source_hint, style="CardCaption.TLabel",
+        ).pack(anchor="w", padx=(px(20), 0))
+        log_checks.append((cb, src.brand_icon, src.label))
+
+    HairlineSeam(frame, panel.app.colors).grid(
+        row=15, column=0, columnspan=2, sticky="ew", pady=(px(8), px(6)),
+    )
+    panel.log_orca_var = tk.BooleanVar(panel.dialog.window, prefs.log_reader.orca_enabled)
+    orca_label = "包含 Orca 调用会话（agy-sessions、托管账号与来源标记）"
+    orca_cb = ttk.Checkbutton(frame, text=orca_label, variable=panel.log_orca_var, style="Card.TCheckbutton")
+    set_checkbutton_brand_icon(
+        orca_cb, "orca", log_icon_sz, colors=panel.app.colors, bg_key="card", label=orca_label,
+    )
+    orca_cb.grid(row=16, column=0, columnspan=2, sticky="w", padx=(px(12), 0))
+    log_checks.append((orca_cb, "orca", orca_label))
+
+    ttk.Label(
+        frame,
+        text="本地代理与本机日志同时开启时，自动按请求 ID 1:1 去重，不重复计费。",
+        style="CardCaption.TLabel",
+        wraplength=px(440),
+        justify="left",
+    ).grid(row=17, column=0, columnspan=2, sticky="w", padx=(px(12), 0), pady=(px(6), 0))
 
     def _retheme_log_icons(colors: Mapping[str, str], *, _checks=log_checks, _sz=log_icon_sz) -> None:
         for cb, icon_id, label_txt in _checks:

@@ -11,6 +11,14 @@ export interface FeatureItem {
   description: string;
 }
 
+export interface AgentsWallItem {
+  brand: BrandIconName;
+  name: string;
+  sourceBadge: string;
+  tokenStats?: boolean;
+  subagents?: boolean;
+}
+
 export interface HeroShowcase {
   tablistLabel: string;
   bento: {
@@ -131,10 +139,22 @@ export interface LandingContent {
       plans: string;
       detail: string;
       columns?: { tier: string; price: string; quota: string };
-      tiers: Array<{ plan: string; entries: Array<{ name: string; price: string; quota: string }> }>;
+      tiers: Array<{
+        plan: string;
+        entries: Array<{ name: string; price: string; quota: string; href?: string; linkLabel?: string }>;
+      }>;
     }>;
     tierTable: { caption: string; tier: string; price: string; quota: string };
     pricingNote: string;
+  };
+  agentsWall: {
+    eyebrow: string;
+    title: string;
+    description: string;
+    tokenStatsLabel: string;
+    subagentsLabel: string;
+    footnote: string;
+    items: AgentsWallItem[];
   };
   features: {
     eyebrow: string;

@@ -27,6 +27,7 @@ from ..agent.hook_install import (
     remove_antigravity_hook_install,
     remove_claude_hook_install,
 )
+from ..core.agent_discovery_probe import AgentProbeStatus, probe_local_agents
 from ..core.brand_icons import agent_brand_icon
 from ..core.claude_code import ClaudeConfigError
 from ..core.models import CacheError, QueryError
@@ -91,34 +92,95 @@ def build_agents_page(dialog: Any) -> None:
     grid_frame.columnconfigure(1, weight=1, uniform="agent_col")
     dialog._agent_catalog_vars = {}
     icon_sz = max(13, app.px(16))
+    dot_sz = max(6, app.px(6))
     dialog._agent_brand_photos = []
     brand_widgets: list[tuple[Any, str, str]] = []
+    dot_widgets: list[tuple[tk.Canvas, int, bool]] = []
+    badge_widgets: list[tuple[tk.Label, bool]] = []
     is_dark = is_dark_colors(app.colors)
+
+    snap = getattr(app, "_agent_snapshot", None)
+    active_ids = {
+        s.agent_id
+        for s in getattr(snap, "sessions", ())
+        if getattr(s, "phase", "") in ("running", "waiting_approval")
+    }
+    extra_detected: set[str] = set()
+    try:
+        c_settings_path, _ = app.claude_ctrl.resolve_claude_paths()
+        if inspect_claude_hooks(c_settings_path):
+            extra_detected.add("claude_code")
+    except Exception:
+        pass
+    try:
+        if inspect_antigravity_hooks(antigravity_hooks_path()):
+            extra_detected.add("antigravity")
+    except Exception:
+        pass
+    probe_map = probe_local_agents(active_ids, extra_detected_ids=extra_detected)
+    dialog._agent_probe_cache = probe_map
+
+    card_bg = str(app.colors.get("card") or app.colors.get("surface") or "#ffffff")
+    ok_dot_color = str(app.colors.get("status_ok_dot") or app.colors.get("success") or "#16a34a")
+    muted_dot_color = str(app.colors.get("muted") or "#94a3b8")
+    pill_bg = str(app.colors.get("well_inset") or app.colors.get("surface") or "#f1f5f9")
+    pill_ok_fg = str(app.colors.get("status_ok_text") or app.colors.get("success") or "#15803d")
+    pill_muted_fg = str(app.colors.get("muted") or "#64748b")
+
     for idx, entry in enumerate(AGENT_CATALOG):
         var = tk.BooleanVar(dialog.window, entry.agent_id in prefs.enabled_agents)
         dialog._agent_catalog_vars[entry.agent_id] = var
+        status = probe_map.get(entry.agent_id, AgentProbeStatus(False, "进程", "未发现"))
+        cell = ttk.Frame(grid_frame, style="Card.TFrame")
+        cell.grid(
+            row=idx // 2,
+            column=idx % 2,
+            sticky="ew",
+            padx=(0, app.px(12)) if idx % 2 == 0 else (0, 0),
+            pady=app.px(2),
+        )
+        dot = tk.Canvas(
+            cell, width=dot_sz, height=dot_sz, bg=card_bg,
+            highlightthickness=0, borderwidth=0,
+        )
+        oval_id = dot.create_oval(
+            0, 0, dot_sz - 1, dot_sz - 1,
+            fill=ok_dot_color if status.detected else muted_dot_color,
+            outline="",
+        )
+        dot.pack(side="left", padx=(0, app.px(5)))
+        dot_widgets.append((dot, oval_id, status.detected))
+
         icon_id = agent_brand_icon(entry.agent_id)
         photo = cached_brand_photo(
-            grid_frame, icon_id, icon_sz, dark=is_dark, background=app.colors["card"],
+            grid_frame, icon_id, icon_sz, dark=is_dark, background=card_bg,
         )
         cb_kwargs: dict[str, Any] = {"image": photo, "compound": "left"} if photo is not None else {}
         cb = ttk.Checkbutton(
-            grid_frame,
+            cell,
             text=f" {entry.label}" if photo is not None else entry.label,
             variable=var,
             style="Card.TCheckbutton",
             **cb_kwargs,
         )
-        cb.grid(
-            row=idx // 2,
-            column=idx % 2,
-            sticky="w",
-            padx=(0, app.px(16)) if idx % 2 == 0 else (0, 0),
-            pady=app.px(2),
-        )
+        cb.pack(side="left")
         if photo is not None and icon_id is not None:
             dialog._agent_brand_photos.append(photo)
             brand_widgets.append((cb, icon_id, "card"))
+
+        badge_lbl = tk.Label(
+            cell,
+            text=status.badge,
+            bg=pill_bg,
+            fg=pill_ok_fg if status.detected else pill_muted_fg,
+            font=(app.font_family, 8),
+            padx=app.px(5),
+            pady=app.px(1),
+            borderwidth=0,
+            highlightthickness=0,
+        )
+        badge_lbl.pack(side="right", padx=(app.px(4), 0))
+        badge_widgets.append((badge_lbl, status.detected))
     dialog._agent_orca_var = tk.BooleanVar(dialog.window, prefs.monitor_orca_sessions)
     orca_photo = cached_brand_photo(
         monitored, "orca", icon_sz, dark=is_dark, background=app.colors["card"],
@@ -230,9 +292,29 @@ def build_agents_page(dialog: Any) -> None:
         agy_row, text="移除 Antigravity Hook", style="CardDanger.TButton", command=lambda: remove_antigravity_hook(dialog)
     )
     dialog.agy_remove_hook_btn.pack(side="left")
+    ttk.Label(
+        hooks,
+        text="注：Codex、MiMo Code、OpenCode、Hermes、Trae、Qoder、OpenClaw 等通过本地日志或数据库免 Hook 自动识别，无需额外配置。",
+        style="CardCaption.TLabel",
+        wraplength=app.px(440),
+        justify="left",
+    ).grid(row=6, column=0, sticky="w", pady=(app.px(8), 0))
 
     def _retheme_agent_icons(colors: Mapping[str, str]) -> None:
         dark_now = is_dark_colors(colors)
+        next_card_bg = str(colors.get("card") or colors.get("surface") or "#ffffff")
+        next_ok_dot = str(colors.get("status_ok_dot") or colors.get("success") or "#16a34a")
+        next_muted_dot = str(colors.get("muted") or "#94a3b8")
+        next_pill_bg = str(colors.get("well_inset") or colors.get("surface") or "#f1f5f9")
+        next_ok_fg = str(colors.get("status_ok_text") or colors.get("success") or "#15803d")
+        next_muted_fg = str(colors.get("muted") or "#64748b")
+        for dot_cv, oval_id, detected in dot_widgets:
+            if dot_cv.winfo_exists():
+                dot_cv.configure(bg=next_card_bg)
+                dot_cv.itemconfigure(oval_id, fill=next_ok_dot if detected else next_muted_dot)
+        for badge_lbl, detected in badge_widgets:
+            if badge_lbl.winfo_exists():
+                badge_lbl.configure(bg=next_pill_bg, fg=next_ok_fg if detected else next_muted_fg)
         next_photos: list[Any] = []
         for widget, icon_id, bg_key in brand_widgets:
             if not widget.winfo_exists():

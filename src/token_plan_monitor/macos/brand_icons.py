@@ -9,6 +9,7 @@ from objc import python_method, super
 
 from ..core.brand_icons import (
     ADAPTIVE_BRAND_ICONS,
+    DARK_BACKED_BRAND_ICONS,
     agent_brand_icon,
     load_brand_icon_png_bytes,
     model_brand_icon,
@@ -74,7 +75,7 @@ def ns_adaptive_brand_image(icon_id: str | None, size: float = 14.0, *, dark: bo
     if not icon_id:
         return None
     sz = max(8.0, float(size))
-    if icon_id not in ADAPTIVE_BRAND_ICONS or not hasattr(
+    if (icon_id not in ADAPTIVE_BRAND_ICONS and icon_id not in DARK_BACKED_BRAND_ICONS) or not hasattr(
         A.NSImage, "imageWithSize_flipped_drawingHandler_"
     ):
         return ns_brand_image(icon_id, sz, dark=dark)

@@ -28,6 +28,14 @@ from .codex_cli import (
     codex_provider_for_base_url,
     normalize_codex_base_url,
 )
+from .hermes_cli import (
+    VALID_HERMES_API_MODES,
+    VALID_HERMES_AUTH_STYLES,
+    VALID_HERMES_REASONING_EFFORTS,
+    HermesApplyRequest,
+    normalize_hermes_base_url,
+)
+from .hookup_targets import GENERIC_HOOKUP_TARGET_IDS, get_hookup_target
 from .models import (
     HEAVY_ID_MARKS,
     MODEL_ID_PATTERN,
@@ -40,6 +48,12 @@ from .models import (
     api_key_credentials,
     is_keyless_auth_mode,
     validate_region,
+)
+from .openclaw_cli import (
+    VALID_OPENCLAW_APIS,
+    VALID_OPENCLAW_AUTH_STYLES,
+    OpenClawApplyRequest,
+    normalize_openclaw_base_url,
 )
 from .plan_profiles import (
     PlanAccountConfig,
@@ -543,3 +557,92 @@ def resolve_codex_seed(
         "codex_env_key": env_key or spec.codex_env_key,
         "codex_reasoning_effort": effort,
     }
+
+
+def validate_generic_hookup_form(
+    target_id: str,
+    provider: str,
+    region: str,
+    popup_model: str,
+    custom_model: str,
+    base_url_text: str,
+    api_mode: str,
+    auth_style: str,
+    api_key_text: str,
+    existing_key: str | None,
+    env_key_text: str = "",
+    reasoning_effort: str = "",
+) -> HermesApplyRequest | OpenClawApplyRequest:
+    """Validate declarative hookup form inputs for Hermes or OpenClaw."""
+    target = get_hookup_target(target_id)
+    if target_id not in GENERIC_HOOKUP_TARGET_IDS:
+        raise FieldValidationError("provider", f"不支持通用校验的目标：{target_id}")
+    spec = get_provider(provider)
+    if provider not in target.supported_providers:
+        raise FieldValidationError("provider", f"{spec.label} 不支持接入 {target.display_name}")
+    model = custom_model.strip() or popup_model.strip()
+    if not model:
+        raise FieldValidationError("model", "请选择模型，或直接填写模型 ID")
+    if MODEL_ID_PATTERN.fullmatch(model) is None:
+        raise FieldValidationError("model", "模型 ID 只能包含字母、数字和 . _ : / + -")
+    try:
+        region_value = validate_region(provider, region.strip() or spec.default_region)
+    except ConfigurationError as exc:
+        raise FieldValidationError("region", exc.message) from exc
+    clean_mode = (api_mode or target.default_api_mode).strip()
+    valid_modes = VALID_HERMES_API_MODES if target_id == "hermes" else VALID_OPENCLAW_APIS
+    if clean_mode not in valid_modes:
+        raise FieldValidationError("api_mode", f"不支持的协议模式：{clean_mode}")
+    clean_auth = (auth_style or target.default_auth_style).strip().lower()
+    if clean_auth not in (VALID_HERMES_AUTH_STYLES if target_id == "hermes" else VALID_OPENCLAW_AUTH_STYLES):
+        raise FieldValidationError("auth_style", "认证方式仅支持 API Key 或环境变量")
+    clean_effort = (reasoning_effort or "").strip().lower() if target.supports_reasoning_effort else ""
+    if clean_effort not in VALID_HERMES_REASONING_EFFORTS:
+        raise FieldValidationError("reasoning_effort", "推理强度仅支持留空或 low / medium / high")
+    base_url = base_url_text.strip() or spec.default_hookup_base_url(region_value, api_mode=clean_mode)
+    if not base_url:
+        raise FieldValidationError("base_url", f"请填写{spec.label}的接口 Base URL")
+    try:
+        norm_fn = normalize_hermes_base_url if target_id == "hermes" else normalize_openclaw_base_url
+        normalized, rewritten_from = norm_fn(base_url, provider, clean_mode)
+    except ConfigurationError as exc:
+        raise FieldValidationError("base_url", exc.message) from exc
+    api_key = env_key = ""
+    if clean_auth == "api_key":
+        api_key = api_key_text.strip() or (existing_key.strip() if existing_key else "")
+        if not api_key:
+            raise FieldValidationError("api_key", f"请填写推理 API Key{spec.inference_key_hint}")
+        if not _is_visible_ascii_token(api_key):
+            raise FieldValidationError("api_key", "推理 API Key 只能包含可见 ASCII 字符且不能有空格")
+    else:
+        env_key = (env_key_text or "").strip() or spec.codex_env_key
+        if not env_key or ENV_KEY_PATTERN.fullmatch(env_key) is None:
+            raise FieldValidationError("env_key", "环境变量名只能包含字母、数字和下划线，且不能以数字开头")
+    if target.is_anthropic_mode(clean_mode):
+        if provider == "volcengine":
+            verified = normalized in ARK_PLAN_URLS.values()
+        elif provider == "bailian":
+            verified = normalized in (
+                spec.default_claude_base_url(region_value),
+                spec.default_claude_base_url(region_value, "coding_plan"),
+            )
+        else:
+            verified = normalized == spec.default_claude_base_url(region_value)
+    elif provider == "volcengine":
+        verified = normalized in ARK_CODEX_PLAN_URLS.values()
+    elif provider == "bailian":
+        verified = normalized in (spec.default_openai_base_url(region_value), *BAILIAN_CODEX_PLAN_URLS.values())
+    else:
+        verified = normalized == spec.default_openai_base_url(region_value)
+    slug = target.managed_provider_id(provider)
+    if target_id == "hermes":
+        return HermesApplyRequest(
+            provider=provider, slug=slug, provider_name=spec.label, base_url=normalized, model=model,
+            api_mode=clean_mode, auth_style=clean_auth, api_key=api_key, env_key=env_key,
+            reasoning_effort=clean_effort, rewritten_from=rewritten_from, base_url_verified=verified,
+        )
+    return OpenClawApplyRequest(
+        provider=provider, provider_id=slug, provider_name=spec.label, base_url=normalized, model=model,
+        api=clean_mode, auth_style=clean_auth, api_key=api_key, env_key=env_key,
+        rewritten_from=rewritten_from, base_url_verified=verified,
+    )

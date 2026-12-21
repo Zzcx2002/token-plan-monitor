@@ -218,7 +218,7 @@ def resolve_catalog_endpoint(
         derived_path = path
     elif path.endswith("/compatible-mode/v1") or re.search(r"/v\d+$", path):
         derived_path = f"{path}/models"
-    elif scope == "codex":
+    elif scope in ("codex", "openai"):
         derived_path = f"{path}/models" if path else "/v1/models"
     else:
         raise ModelCatalogError("该 Base URL 不支持在线获取模型")

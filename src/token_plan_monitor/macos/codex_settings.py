@@ -13,7 +13,7 @@ from ..core.model_display import format_model_option_label
 from ..core.models import QueryError
 from ..core.settings_rules import FieldValidationError, validate_codex_configuration
 from ..metered.log_reader import LOCAL_LOG_ACCOUNT_IDS
-from ..providers import CLAUDE_PROVIDERS, CODEX_PROVIDERS, get_provider
+from ..providers import CODEX_PROVIDERS, get_provider
 from . import theme as T
 from .codex_catalog import _CODEX_PLAN_PRESETS as _PLAN_PRESETS
 from .codex_catalog import CodexCatalogMixin
@@ -108,28 +108,7 @@ class CodexSettingsController(UiController, CodexCatalogMixin):
             pass
 
     def handle_hookup_target_change(self) -> None:
-        seg = getattr(self._ui, "hookup_target_segments", None)
-        idx = seg.selectedSegment() if seg is not None else 0
-        new_target = "codex" if idx == 1 else "claude"
-        if new_target == getattr(self._ui, "hookup_target", "claude"):
-            return
-        if getattr(self._ui, "hookup_target", "claude") == "claude" and getattr(self._ui, "claude_provider", ""):
-            self._ui.claude_ctrl.stash_claude_draft(self._ui.claude_provider)
-            if "claude_region" in self._ui.fields:
-                self._ui.claude_regions[self._ui.claude_provider] = str(self._ui.fields["claude_region"].stringValue())
-        elif getattr(self._ui, "hookup_target", "claude") == "codex" and getattr(self._ui, "codex_provider", ""):
-            self.stash_codex_draft(self._ui.codex_provider)
-            if "codex_region" in self._ui.fields:
-                self._ui.codex_regions[self._ui.codex_provider] = str(self._ui.fields["codex_region"].stringValue())
-        self._ui.hookup_target = new_target
-        prov = (
-            getattr(self._ui, "codex_provider", "") or CODEX_PROVIDERS[0].id
-            if new_target == "codex"
-            else getattr(self._ui, "claude_provider", "") or CLAUDE_PROVIDERS[0].id
-        )
-        self._ui.claude_ctrl._build_claude_page(prov, self._ui.storage.load_settings())
-        if self._ui.settings_page == "claude":
-            self._ui.settings_ctrl.show_settings_page("claude")
+        self._ui.hookup_ctrl.handle_hookup_target_change()
 
     def handle_codex_provider_change(self) -> None:
         popup = getattr(self._ui, "codex_provider_popup", None)

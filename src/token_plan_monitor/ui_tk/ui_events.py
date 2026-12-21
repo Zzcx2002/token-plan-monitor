@@ -136,6 +136,10 @@ class EventsController(UiController):
                 ui.codex_ctrl._drain_codex_model_catalog()
             except Exception:
                 logger.exception("Failed to drain Codex model catalog updates")
+            try:
+                ui.hookup_ctrl.drain_model_catalog()
+            except Exception:
+                logger.exception("Failed to drain generic hookup model catalog updates")
             if ui._settings_dialog is not None and getattr(ui._settings_dialog, "metered_panel", None) is not None:
                 try:
                     ui._settings_dialog.metered_panel.drain_test_events()

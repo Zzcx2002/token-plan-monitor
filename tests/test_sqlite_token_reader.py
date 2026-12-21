@@ -231,6 +231,8 @@ def test_metered_log_reader_polls_default_sqlite_when_orca_absent(
     conn.close()
 
     monkeypatch.setattr(mlr, "default_sqlite_agent_db_paths", lambda: (mimo_db, oc_db))
+    monkeypatch.setattr(mlr, "default_hermes_db_paths", lambda: ())
+    monkeypatch.setattr(mlr, "default_openclaw_roots", lambda: ())
     monkeypatch.setattr(
         mlr,
         "default_agent_log_roots",

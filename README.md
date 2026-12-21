@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <strong>3</strong> 家云端套餐 · <strong>2</strong> 项本机配额探测 · <strong>5</strong> 类按量 API · <strong>6</strong> 个内置 Agent · <strong>0</strong> 遥测与用量上传
+  <strong>3</strong> 家云端套餐 · <strong>2</strong> 项本机配额探测 · <strong>5</strong> 类按量 API · <strong>14</strong> 个内置 Agent · <strong>0</strong> 遥测与用量上传
 </p>
 
 | 桌面卡片 · 浅色 | 桌面卡片 · 深色 |
@@ -29,7 +29,7 @@
 
 > 截图来自离线界面预览，数值是假数据；渲染不含窗口外阴影与桌面背景模糊，实际观感以真机为准。
 
-当前支持三家云端套餐服务商——**火山方舟**（Agent Plan / Coding Plan）、**阿里云百炼**（Token Plan 个人版 / Coding Plan）与**小米 MiMo Token Plan**（`tp-…` / `ttp-…`，支持 `cn` / `sgp` / `ams` 集群 Credits），以及两项免密钥本机配额探测——**Antigravity 2.0**（本机回环端口）与 **Codex CLI**（本机 `codex app-server` 子进程，离线回退只读 `~/.codex/sessions/`）；同时支持 **5 类按量计费 API 双轨监控与多余额桌面卡片**（火山方舟、阿里云百炼、DeepSeek、Xiaomi MiMo 及自定义 OpenAI / Anthropic 兼容端点）、**分模型 Token 统计**以及 **Agent Island** 本机 6 个内置 AI Agent（Claude Code、Codex、Antigravity、Cursor、OpenCode、Gemini CLI）与自定义进程关键词识别。支持多套餐配置与统一展示。
+当前支持三家云端套餐服务商——**火山方舟**（Agent Plan / Coding Plan）、**阿里云百炼**（Token Plan 个人版 / Coding Plan）与**小米 MiMo Token Plan**（`tp-…` / `ttp-…`，支持 `cn` / `sgp` / `ams` 集群 Credits），以及两项免密钥本机配额探测——**Antigravity 2.0**（本机回环端口）与 **Codex CLI**（本机 `codex app-server` 子进程，离线回退只读 `~/.codex/sessions/`）；同时支持 **5 类按量计费 API 双轨监控与多余额桌面卡片**（火山方舟、阿里云百炼、DeepSeek、Xiaomi MiMo 及自定义 OpenAI / Anthropic 兼容端点）、**分模型 Token 统计**（7 项本机只读日志含 Hermes `state.db` 与 OpenClaw `sessions/*.jsonl`）以及 **Agent Island** 本机 14 个内置 AI Agent（Claude Code、Codex、Antigravity、MiMo Code、Hermes、Trae、Qoder、OpenClaw、Cursor、OpenCode、Gemini CLI、Windsurf、Kiro、Qwen Code）与自定义进程关键词识别。支持多套餐配置与统一展示。
 
 ## 快速下载
 
@@ -62,7 +62,7 @@
 **做**：
 
 - **多套餐余量与按量多余额双轨监控**：后台按间隔（默认 15 分钟，可设 5–1440 分钟）查询官方接口或本机无密钥配额；支持火山方舟、阿里云百炼、小米 MiMo Token Plan 多套餐与 Antigravity 2.0、Codex CLI 本机配额同时监控，以及火山方舟、百炼、DeepSeek、Xiaomi MiMo 和自定义 OpenAI / Anthropic 兼容端点的本地代理精确计量与账单/日志对账。菜单栏 / 托盘悬停看摘要，点开看剩余百分比、进度条和重置时间；桌面上放一张可拖动、可调整大小的常驻卡片（macOS 含自适应环形卡片与 Bento 网格，按量模式支持堆叠多账户余额卡片）。
-- **分模型 Token 统计与 Agent Island 联动**：独立「Token 统计」视图按模型拆分输入、缓存读/写、输出与思考 Token，展示缓存命中率与趋势；Agent Island 实时探测本机运行的 6 个内置 AI Agent（Claude Code、Codex、Antigravity、Cursor、OpenCode、Gemini CLI）、自定义进程关键词与子代理（subagent）会话状态，并在悬浮浮岛中展示实时 `+Δ` 脉冲联动。
+- **分模型 Token 统计与 Agent Island 联动**：独立「Token 统计」视图聚合 7 类本机只读日志（Claude Code、Codex、Antigravity、MiMo Code、OpenCode、Hermes `state.db`、OpenClaw `sessions/*.jsonl`）与本地代理计数，按模型拆分输入、缓存读/写、输出与思考 Token，展示缓存命中率与趋势；Agent Island 实时探测本机运行的 14 个内置 AI Agent（Claude Code、Codex、Antigravity、MiMo Code、Hermes、Trae、Qoder、OpenClaw、Cursor、OpenCode、Gemini CLI、Windsurf、Kiro、Qwen Code）、自定义进程关键词与子代理（subagent）会话状态，并在悬浮浮岛中展示实时 `+Δ` 脉冲联动。
 - **本地历史与提前提醒**：每次成功查询追加进本机历史，据此估算消耗速率与预计耗尽时刻；任一窗口剩余低于可配置阈值（默认 10%）时发一次系统通知（macOS 通知中心 / Windows 托盘提示），窗口重置或剩余回升后自动重新启用。查询失败时保留上次成功数据并明确标记过期。所有趋势与耗尽时刻都是基于本地记录的估算。
 - **可选接入 Claude Code 与 Codex CLI**：在「Agent接入」页签选好服务商和模型后，逐项确认再合并写入本地配置，并保留时间戳备份。写入会在 `~/.claude/settings.json` 或 `~/.codex/config.toml` 中留下明文推理 Key（绝不触碰 `~/.codex/auth.json`），完整代价与权限说明见[接入 Claude Code 与 Codex CLI](#接入-claude-code)。
 
@@ -235,8 +235,8 @@ Windows 版采用统一主窗口，顶部提供「**概览**」「**Token 统计
 
 ### 多套餐、按量多余额、Token 统计与 Agent Island
 
-- **5 页签设置**：macOS 设置窗口分为「套餐」「按量」「偏好」「Agent」「Agent接入」5 个页签；Windows 统一窗口的「设置」标签内分为「账号」「按量」「偏好」「Agent 监控」「Agent接入」5 个页签，分别管理多套云端与本机配额（火山方舟 / 百炼 / 小米 MiMo / Antigravity / Codex）、5 类按量计费账号（火山方舟 / 百炼 / DeepSeek / Xiaomi MiMo / OpenAI 兼容或 Anthropic 兼容端点）与本地代理、外观/刷新/告警、本机 Agent（6 个内置 + 自定义进程关键词）与 Hook 接入，以及 Claude Code 与 Codex CLI 一键配置。
-- **Token 统计与 Agent Island 联动**：独立「Token 统计」视图（macOS 菜单栏/详情按钮/`⌘T` 打开，Windows 顶部「Token 统计」标签）按模型展示输入、缓存读/写、输出与思考 Token、缓存命中率圆环及多日趋势，并与 Agent Island 实时状态和 `+Δ` 脉冲联动；Agent Island 实时监测本机 6 个内置 Agent（Claude Code、Codex、Antigravity、Cursor、OpenCode、Gemini CLI，含 Hook 精确追踪与子代理状态）及自定义进程关键词的活跃会话，支持任务完成与等待审批提醒。
+- **5 页签设置**：macOS 设置窗口分为「套餐」「按量」「偏好」「Agent」「Agent接入」5 个页签；Windows 统一窗口的「设置」标签内分为「账号」「按量」「偏好」「Agent 监控」「Agent接入」5 个页签，分别管理多套云端与本机配额（火山方舟 / 百炼 / 小米 MiMo / Antigravity / Codex）、5 类按量计费账号（火山方舟 / 百炼 / DeepSeek / Xiaomi MiMo / OpenAI 兼容或 Anthropic 兼容端点）与本地代理、外观/刷新/告警、本机 Agent（14 个内置 + 自定义进程关键词）与 Hook 接入，以及 Claude Code 与 Codex CLI 一键配置。
+- **Token 统计与 Agent Island 联动**：独立「Token 统计」视图（macOS 菜单栏/详情按钮/`⌘T` 打开，Windows 顶部「Token 统计」标签）按模型展示输入、缓存读/写、输出与思考 Token、缓存命中率圆环及多日趋势，并与 Agent Island 实时状态和 `+Δ` 脉冲联动；Agent Island 实时监测本机 14 个内置 Agent（Claude Code、Codex、Antigravity、MiMo Code、Hermes、Trae、Qoder、OpenClaw、Cursor、OpenCode、Gemini CLI、Windsurf、Kiro、Qwen Code，含 Hook 精确追踪与 5 项子代理状态）及自定义进程关键词的活跃会话，支持任务完成与等待审批提醒。
 
 ### 用量历史与低额度告警
 

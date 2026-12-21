@@ -15,7 +15,7 @@ def flush_settings_rebuild(dialog: Any) -> None:
     page = dialog._rebuild_pending
     if page is None or dialog.window is None:
         return
-    if dialog.app._applying_claude or getattr(dialog.app, "_applying_codex", False):
+    if dialog.app._applying_claude or getattr(dialog.app, "_applying_codex", False) or getattr(dialog.app, "_applying_hookup", False):
         dialog._rebuild_after = dialog.window.after(100, dialog._flush_rebuild)
         return
     dialog._rebuild_pending = None
@@ -24,6 +24,9 @@ def flush_settings_rebuild(dialog: Any) -> None:
     elif page == "codex":
         from .settings_codex_page import handle_codex_provider_change
         handle_codex_provider_change(dialog)
+    elif page == "hookup":
+        from .agent_hookup_page import handle_hookup_provider_change
+        handle_hookup_provider_change(dialog)
     else:
         if dialog.hookup_target != "claude":
             return
@@ -121,6 +124,8 @@ def close_settings_dialog(dialog: Any, *, commit: bool = False, return_to_overvi
         dismiss()
     if hasattr(dialog.app, "claude_ctrl") and hasattr(dialog.app.claude_ctrl, "clear_settings_key_drafts"):
         dialog.app.claude_ctrl.clear_settings_key_drafts()
+    if hasattr(dialog.app, "hookup_ctrl") and hasattr(dialog.app.hookup_ctrl, "clear_settings_key_drafts"):
+        dialog.app.hookup_ctrl.clear_settings_key_drafts()
     original = dialog.original_mode
     dialog.original_mode = None
     dialog._appearance_committed = False

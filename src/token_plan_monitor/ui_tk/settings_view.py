@@ -100,6 +100,12 @@ class SettingsDialog:
         self.codex_provider_var: tk.StringVar | None = None
         self.codex_regions: dict[str, str] = {}
         self.codex_panel: Any = None
+        self.hookup_provider: dict[str, str] = {}
+        self.hookup_provider_var: tk.StringVar | None = None
+        self.hookup_regions: dict[tuple[str, str], str] = {}
+        self.hookup_panel: Any = None
+        self.hookup_target_select: Any = None
+        self.hookup_target_pill: Any = None
         self.settings: Settings | None = None
         self.existing: Credentials | None = None
         self._general_error_frame: FeedbackBanner | None = None
@@ -289,6 +295,7 @@ class SettingsDialog:
         self.provider_var = tk.StringVar(window)
         self.claude_provider_var = tk.StringVar(window)
         self.codex_provider_var = tk.StringVar(window)
+        self.hookup_provider_var = tk.StringVar(window)
         self._built_pages = set()
         self.show_page(page)
         if not embedded:
@@ -367,6 +374,10 @@ class SettingsDialog:
                 self.app.claude_ctrl.maybe_auto_fetch(self.claude_provider)
             elif self.hookup_target == "codex":
                 self.app.codex_ctrl.maybe_auto_fetch_codex(self.codex_provider)
+            elif hasattr(self.app, "hookup_ctrl"):
+                self.app.hookup_ctrl.maybe_auto_fetch(
+                    self.hookup_target, self.hookup_provider.get(self.hookup_target, "")
+                )
 
     def _panel(self, page: str, title: str, *, subtitle: str | None = None) -> tk.Frame:
         app = self.app

@@ -9,6 +9,7 @@ import Foundation as F
 
 from ..core.brand_icons import metered_account_brand_icon, model_brand_icon, provider_brand_icon
 from ..core.models import QueryError
+from ..metered.log_sources import LOG_SOURCES
 from ..metered.models import MeteredAccountConfig, MeteredPreferences, decimal_to_str, parse_decimal
 from ..metered.presentation import build_metered_proxy_url
 from ..metered.providers import METERED_PROVIDERS, get_metered_provider
@@ -355,20 +356,57 @@ def build_metered_pipeline_card(
         body, "开启免代理本机 Agent 日志被动计量", prefs.log_reader.enabled, y, field_width,
         subtitle="只读增量解析本机日志（默认开启，均仅本机）",
     )
+    y += 6
+    col_gap = 16
+    col_w = max(120, (field_width - col_gap) // 2)
+    log_btns: list[Any] = []
+    for row_start in range(0, len(LOG_SOURCES), 2):
+        row_y = y
+        row_bottom = row_y
+        for col_idx in range(2):
+            item_idx = row_start + col_idx
+            if item_idx >= len(LOG_SOURCES):
+                break
+            src = LOG_SOURCES[item_idx]
+            col_x = T.PAGE_INSET + col_idx * (col_w + col_gap)
+            b_icon = add_brand_icon(body, src.brand_icon, col_x, row_y + 2, 16)
+            if b_icon is not None and hasattr(b_icon, "setAutoresizingMask_"):
+                b_icon.setAutoresizingMask_(A.NSViewMaxXMargin)
+            cb_x = col_x + 22 if b_icon is not None else col_x
+            cb_w = max(90, col_w - 22) if b_icon is not None else col_w
+            btn, next_y = checkbox(
+                body, src.label, bool(getattr(prefs.log_reader, src.config_flag, True)),
+                row_y, cb_w, x=cb_x, stretch=False,
+            )
+            hint_lbl = text_label(
+                body, src.short_source_hint, cb_x + 18, next_y - 1, max(72, cb_w - 18), 10.0,
+                color=SECONDARY,
+            )
+            if hasattr(hint_lbl, "setMaximumNumberOfLines_"):
+                hint_lbl.setMaximumNumberOfLines_(1)
+            if hasattr(hint_lbl, "setLineBreakMode_"):
+                hint_lbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
+            setattr(ctrl, src.macos_btn_attr, btn)
+            log_btns.append(btn)
+            row_bottom = max(row_bottom, next_y + 15)
+        y = row_bottom + 4
+
+    y += 2
+    _stretch(T.surface(body, T.PAGE_INSET, y, field_width, T.SEAM_HEIGHT, fill="seam"))
+    y += T.SEAM_HEIGHT + T.ROW_GAP
+    orca_icon = add_brand_icon(body, "orca", T.PAGE_INSET, y + 2, 16)
+    orca_x = T.PAGE_INSET + 22 if orca_icon is not None else T.PAGE_INSET
+    orca_w = field_width - 22 if orca_icon is not None else field_width
+    ctrl.metered_log_orca_btn, y = checkbox(
+        body, "包含 Orca 调用会话（agy-sessions、托管账号与来源标记）",
+        prefs.log_reader.orca_enabled, y, orca_w, x=orca_x,
+    )
     y += 4
-    for attr, title, val, icon_id in (
-        ("metered_log_claude_btn", "解析 Claude Code 日志", prefs.log_reader.claude_enabled, "claude_code"),
-        ("metered_log_codex_btn", "解析 Codex 日志", prefs.log_reader.codex_enabled, "codex"),
-        ("metered_log_antigravity_btn", "解析 Antigravity 日志", prefs.log_reader.antigravity_enabled, "antigravity"),
-        ("metered_log_mimocode_btn", "解析 MiMo Code 日志", prefs.log_reader.mimocode_enabled, "xiaomi_mimo"),
-        ("metered_log_opencode_btn", "解析 OpenCode 日志", prefs.log_reader.opencode_enabled, "opencode"),
-        ("metered_log_orca_btn", "包含 Orca 调用会话（agy-sessions、托管账号与来源标记）", prefs.log_reader.orca_enabled, "orca"),
-    ):
-        b_icon = add_brand_icon(body, icon_id, T.PAGE_INSET, y + 2, 16)
-        cb_x = T.PAGE_INSET + 22 if b_icon is not None else T.PAGE_INSET
-        cb_w = field_width - 22 if b_icon is not None else field_width
-        btn, y = checkbox(body, title, val, y, cb_w, x=cb_x)
-        setattr(ctrl, attr, btn)
+    dedup_lbl = _stretch(text_label(
+        body, "本地代理与本机日志同时开启时，自动按请求 ID 1:1 去重，不重复计费。",
+        T.PAGE_INSET, y, field_width, role="caption", color=SECONDARY,
+    ))
+    y += dedup_lbl.frame().size.height + 4
     if key_views is not None:
         key_views.extend((
             ctrl.metered_proxy_enabled_btn,
@@ -377,11 +415,7 @@ def build_metered_pipeline_card(
             ctrl.metered_proxy_respect_env_btn,
             ctrl.metered_copy_token_btn,
             ctrl.metered_log_enabled_btn,
-            ctrl.metered_log_claude_btn,
-            ctrl.metered_log_codex_btn,
-            ctrl.metered_log_antigravity_btn,
-            ctrl.metered_log_mimocode_btn,
-            ctrl.metered_log_opencode_btn,
+            *log_btns,
             ctrl.metered_log_orca_btn,
         ))
     return end_group(body, p_start, y + 4, width)
@@ -389,11 +423,7 @@ def build_metered_pipeline_card(
 
 LOG_READER_SWITCH_ATTRS: tuple[str, ...] = (
     "metered_log_enabled_btn",
-    "metered_log_claude_btn",
-    "metered_log_codex_btn",
-    "metered_log_antigravity_btn",
-    "metered_log_mimocode_btn",
-    "metered_log_opencode_btn",
+    *(spec.macos_btn_attr for spec in LOG_SOURCES),
     "metered_log_orca_btn",
 )
 
@@ -406,15 +436,11 @@ def read_log_reader_form_flags(ui: Any) -> dict[str, bool]:
         btn = getattr(ui, attr, None)
         return btn is not None and btn.state() == A.NSControlStateValueOn
 
-    return {
-        "log_enabled": _on("metered_log_enabled_btn"),
-        "log_claude": _on("metered_log_claude_btn"),
-        "log_codex": _on("metered_log_codex_btn"),
-        "log_antigravity": _on("metered_log_antigravity_btn"),
-        "log_mimocode": _on("metered_log_mimocode_btn"),
-        "log_opencode": _on("metered_log_opencode_btn"),
-        "log_orca": _on("metered_log_orca_btn"),
-    }
+    flags: dict[str, bool] = {"log_enabled": _on("metered_log_enabled_btn")}
+    for spec in LOG_SOURCES:
+        flags[spec.form_field] = _on(spec.macos_btn_attr)
+    flags["log_orca"] = _on("metered_log_orca_btn")
+    return flags
 
 
 def build_metered_fx_and_pricing_card(

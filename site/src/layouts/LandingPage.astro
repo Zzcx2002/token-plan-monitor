@@ -7,6 +7,7 @@ import BaseLayout from './BaseLayout.astro';
 import SiteHeader from '../components/SiteHeader.astro';
 import SiteFooter from '../components/SiteFooter.astro';
 import Hero from '../components/Hero.astro';
+import AgentsWallSection from '../components/AgentsWallSection.astro';
 import DownloadSection from '../components/DownloadSection.astro';
 import Icon from '../components/Icon.astro';
 import BrandIcon from '../components/BrandIcon.astro';
@@ -72,7 +73,16 @@ const historySizes = '(max-width: 900px) calc(100vw - 64px), 620px';
                   <tbody>
                     <tr class="tier-plan"><th colspan="3" scope="rowgroup">{group.plan}</th></tr>
                     {group.entries.map((tier) => (
-                      <tr><th scope="row">{tier.name}</th><td class="tier-price">{tier.price}</td><td>{tier.quota}</td></tr>
+                      <tr>
+                        <th scope="row">{tier.name}</th>
+                        <td class="tier-price">{tier.price}</td>
+                        <td>
+                          {tier.quota}
+                          {tier.href && (
+                            <a class="tier-inline-link" href={tier.href}>{tier.linkLabel ?? tier.href}<Icon name="arrow" size={12} /></a>
+                          )}
+                        </td>
+                      </tr>
                     ))}
                   </tbody>
                 ))}
@@ -83,6 +93,8 @@ const historySizes = '(max-width: 900px) calc(100vw - 64px), 620px';
         <p class="pricing-note">{content.providers.pricingNote}</p>
       </div>
     </section>
+
+    <AgentsWallSection content={content} />
 
     <section class="section features-section" id="features" aria-labelledby="features-title">
       <div class="container">

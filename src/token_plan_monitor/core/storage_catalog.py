@@ -37,6 +37,14 @@ def clean_cached_model_ids(raw_ids: Any) -> tuple[str, ...]:
     return tuple(clean)
 
 
+def _scope_storage_key(scope: str) -> str:
+    if scope in ("claude", "anthropic"):
+        return "providers"
+    if scope in ("codex", "openai"):
+        return "codex_providers"
+    raise ValueError(f"Unknown model catalog scope: {scope}")
+
+
 def read_catalog_entry(
     value: Any,
     provider: str,
@@ -46,11 +54,9 @@ def read_catalog_entry(
     max_age_seconds: float | None = None,
 ) -> tuple[tuple[str, ...], float | None]:
     """Extract ``(model_ids, fetched_at)`` for ``(scope, provider, base_url)``."""
-    if scope not in ("claude", "codex"):
-        raise ValueError(f"Unknown model catalog scope: {scope}")
+    key = _scope_storage_key(scope)
     if not isinstance(value, Mapping) or value.get("schema_version") != SCHEMA_VERSION:
         return (), None
-    key = "codex_providers" if scope == "codex" else "providers"
     providers = value.get(key)
     entry = providers.get(provider) if isinstance(providers, Mapping) else None
     if not isinstance(entry, Mapping):
@@ -103,10 +109,8 @@ def write_catalog_entry(
     now: float | None = None,
 ) -> dict[str, Any]:
     """Return updated ``models.json`` payload with ``(scope, provider, base_url)`` saved."""
-    if scope not in ("claude", "codex"):
-        raise ValueError(f"Unknown model catalog scope: {scope}")
+    key = _scope_storage_key(scope)
     ts = time.time() if now is None else float(now)
-    key = "codex_providers" if scope == "codex" else "providers"
     stored_dict = stored if isinstance(stored, Mapping) else {}
     existing = stored_dict.get(key)
     providers = dict(existing) if isinstance(existing, Mapping) else {}
@@ -147,11 +151,9 @@ def delete_catalog_entry(
     base_url: str = "",
 ) -> dict[str, Any] | None:
     """Return updated ``models.json`` payload after clearing cache, or None if unchanged."""
-    if scope not in ("claude", "codex"):
-        raise ValueError(f"Unknown model catalog scope: {scope}")
+    key = _scope_storage_key(scope)
     if not isinstance(stored, Mapping):
         return None
-    key = "codex_providers" if scope == "codex" else "providers"
     existing = stored.get(key)
     if not isinstance(existing, Mapping) or provider not in existing:
         return None

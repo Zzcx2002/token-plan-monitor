@@ -9,6 +9,7 @@ from .agent.monitor import AgentActivityMonitor
 from .core.agent_log_common import MtimeDirCache
 from .core.claude_controller import ClaudeHookupState
 from .core.codex_controller import CodexHookupState
+from .core.hookup_state import AgentHookupState
 from .core.model_catalog import fetch_model_ids
 from .core.monitor import UsageMonitor
 from .core.orca_discovery import OrcaDiscoveryCache
@@ -94,6 +95,22 @@ class AppRuntime:
             storage,
             fetch_model_ids_fn=fetch_openai_model_ids_fn,
         )
+        self.hookup_states: dict[str, Any] = {
+            "claude": self.claude_state,
+            "codex": self.codex_state,
+            "hermes": AgentHookupState(
+                storage,
+                "hermes",
+                fetch_model_ids_fn=fetch_openai_model_ids_fn,
+                fetch_anthropic_model_ids_fn=fetch_model_ids_fn or fetch_model_ids,
+            ),
+            "openclaw": AgentHookupState(
+                storage,
+                "openclaw",
+                fetch_model_ids_fn=fetch_openai_model_ids_fn,
+                fetch_anthropic_model_ids_fn=fetch_model_ids_fn or fetch_model_ids,
+            ),
+        }
         self.view_mode: str = "plan"
         self.metered_expanded_accounts: set[str] = set()
         self.collapsed_agent_groups: set[str] = set()
@@ -137,8 +154,12 @@ class AppRuntime:
                 self.metered_monitor.start()
 
     def stop_all(self) -> None:
-        self.claude_state.clear_secrets()
-        self.codex_state.clear_secrets()
+        seen_states: set[int] = set()
+        for state_obj in (self.claude_state, self.codex_state, *self.hookup_states.values()):
+            if id(state_obj) in seen_states:
+                continue
+            seen_states.add(id(state_obj))
+            state_obj.clear_secrets()
         self.monitor.on_state = None
         if hasattr(self.monitor, "on_multi_state"):
             self.monitor.on_multi_state = None
