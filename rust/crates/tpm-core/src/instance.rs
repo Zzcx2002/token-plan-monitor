@@ -1,0 +1,186 @@
+#![forbid(unsafe_code)]
+
+use std::path::Path;
+
+#[cfg(not(windows))]
+use crate::error::CoreError;
+use crate::error::CoreResult;
+use crate::paths::scope_hash;
+
+/// Named Win32 Mutex and Raise Event identifiers for a given data directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstanceNames {
+    pub scope_hash: String,
+    pub mutex_name: String,
+    pub raise_event_name: String,
+}
+
+impl InstanceNames {
+    /// Derive `scope_hash`, `Local\TokenPlanMonitor.SingleInstance.<hash>`,
+    /// and `Local\TokenPlanMonitor.Raise.<hash>` matching Python `core/instance.py`.
+    pub fn for_data_dir(data_dir: &Path) -> CoreResult<Self> {
+        let hash = scope_hash(data_dir)?;
+        Ok(Self::from_scope_hash(hash))
+    }
+
+    /// Build instance names directly from a precomputed 16-hex scope hash.
+    pub fn from_scope_hash(scope_hash: String) -> Self {
+        let mutex_name = format!(r"Local\TokenPlanMonitor.SingleInstance.{scope_hash}");
+        let raise_event_name = format!(r"Local\TokenPlanMonitor.Raise.{scope_hash}");
+        Self {
+            scope_hash,
+            mutex_name,
+            raise_event_name,
+        }
+    }
+}
+
+/// Cross-process single-instance guard backed by Win32 Mutex + auto-reset Raise Event.
+pub struct SingleInstance {
+    names: InstanceNames,
+    #[cfg(windows)]
+    inner: Option<crate::sys_win::instance::WinSingleInstance>,
+}
+
+impl SingleInstance {
+    /// Prepare a single-instance controller scoped to `data_dir`.
+    pub fn for_data_dir(data_dir: &Path) -> CoreResult<Self> {
+        let names = InstanceNames::for_data_dir(data_dir)?;
+        Ok(Self {
+            names,
+            #[cfg(windows)]
+            inner: None,
+        })
+    }
+
+    pub fn names(&self) -> &InstanceNames {
+        &self.names
+    }
+
+    /// Acquire the primary instance lock. Returns `Ok(true)` if acquired, `Ok(false)` if
+    /// another instance already owns the Mutex.
+    pub fn acquire(&mut self) -> CoreResult<bool> {
+        #[cfg(windows)]
+        {
+            if self.inner.is_some() {
+                return Ok(true);
+            }
+            match crate::sys_win::instance::WinSingleInstance::try_acquire(
+                &self.names.mutex_name,
+                &self.names.raise_event_name,
+            )? {
+                Some(handle) => {
+                    self.inner = Some(handle);
+                    Ok(true)
+                }
+                None => Ok(false),
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            Err(CoreError::Instance(
+                "Win32 single-instance mutex is only available on Windows".to_string(),
+            ))
+        }
+    }
+
+    /// Signal an already-running primary instance to raise its window.
+    pub fn signal_existing(&self) -> CoreResult<bool> {
+        #[cfg(windows)]
+        {
+            crate::sys_win::instance::signal_raise_event(&self.names.raise_event_name)
+        }
+        #[cfg(not(windows))]
+        {
+            Err(CoreError::Instance(
+                "Win32 raise event is only available on Windows".to_string(),
+            ))
+        }
+    }
+
+    /// Check and consume a pending raise signal without blocking.
+    pub fn poll_raise_signal(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.inner
+                .as_ref()
+                .is_some_and(crate::sys_win::instance::WinSingleInstance::poll_raise_signal)
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
+    /// Zero-polling blocking wait for a raise signal with bounded timeout in milliseconds.
+    pub fn wait_raise_signal(&self, timeout_ms: u32) -> CoreResult<bool> {
+        #[cfg(windows)]
+        {
+            match self.inner.as_ref() {
+                Some(inner) => inner.wait_raise_signal(timeout_ms),
+                None => Ok(false),
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = timeout_ms;
+            Ok(false)
+        }
+    }
+
+    /// Zero-polling indefinite wait for a raise signal.
+    pub fn wait_raise_signal_infinite(&self) -> CoreResult<bool> {
+        #[cfg(windows)]
+        {
+            match self.inner.as_ref() {
+                Some(inner) => inner.wait_raise_signal_infinite(),
+                None => Ok(false),
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            Ok(false)
+        }
+    }
+
+    /// Release the held handles immediately.
+    pub fn release(&mut self) {
+        #[cfg(windows)]
+        {
+            self.inner = None;
+        }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn single_instance_mutex_and_raise_event_roundtrip() -> CoreResult<()> {
+        let dir = std::env::temp_dir().join(format!(
+            "tpm-instance-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir)?;
+
+        let mut primary = SingleInstance::for_data_dir(&dir)?;
+        let mut secondary = SingleInstance::for_data_dir(&dir)?;
+
+        assert!(primary.acquire()?);
+        assert!(!secondary.acquire()?);
+        assert!(!primary.poll_raise_signal());
+
+        assert!(secondary.signal_existing()?);
+        assert!(primary.wait_raise_signal(1000)?);
+        // Auto-reset event should now be cleared.
+        assert!(!primary.poll_raise_signal());
+
+        primary.release();
+        assert!(secondary.acquire()?);
+        secondary.release();
+
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+}

@@ -1,0 +1,15 @@
+[package]
+name = "tpm-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+crate-type = ["rlib", "staticlib", "cdylib"]
+
+[dependencies]
+tpm-core = { path = "../tpm-core" }
