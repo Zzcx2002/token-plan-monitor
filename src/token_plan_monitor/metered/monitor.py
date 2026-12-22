@@ -368,6 +368,7 @@ class MeteredMonitor:
             removed_ids = old_ids - new_ids
             if removed_ids:
                 self._hydrated_invalidated.update(removed_ids)
+                self._reconcile_cache.drop_accounts(removed_ids)
                 prune_removed_accounts_from_stores(
                     removed_ids,
                     stores=(

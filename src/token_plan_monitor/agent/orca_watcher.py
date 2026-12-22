@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
+import time
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -24,7 +26,39 @@ from .orca_fusion import resolve_authoritative_orca_parent
 _LOOKBACK_MS = 180_000
 _SQLITE_COMPLETED_TTL_SECONDS = 15.0
 _SQLITE_PARENT_GRACE_SECONDS = 30.0
+_HOT_AGY_GRACE_SECONDS = 120.0
 _SQLITE_COMPLETED_FINISHES = frozenset(("stop", "end_turn", "length"))
+
+
+def _effective_agy_root_mtime_ns(agy_root: Path) -> int:
+    """Return max mtime_ns of ``agy_root``, its immediate conv dirs, and nested transcripts."""
+    try:
+        max_m = agy_root.stat(follow_symlinks=False).st_mtime_ns
+    except OSError:
+        return 0
+    try:
+        with os.scandir(agy_root) as it:
+            for entry in it:
+                if entry.name.startswith("."):
+                    continue
+                try:
+                    if entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
+                        continue
+                    c_m = entry.stat(follow_symlinks=False).st_mtime_ns
+                    if c_m > max_m:
+                        max_m = c_m
+                except OSError:
+                    continue
+                t_path = os.path.join(entry.path, ".system_generated", "logs", "transcript.jsonl")
+                try:
+                    t_m = os.stat(t_path, follow_symlinks=False).st_mtime_ns
+                    if t_m > max_m:
+                        max_m = t_m
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    return max_m
 
 # (sess_id, sess_updated_ms, directory, msg_created_ms, msg_updated_ms, role, finish, created_raw, completed_raw)
 _SqliteRawRow = tuple[str, int, str, int, int, str, str, Any, Any]
@@ -74,6 +108,7 @@ class OrcaActivityWatcher:
             else None
         )
         self._agy_tier_tracker = AgyRootTierTracker()
+        self._hot_agy_grace_until: dict[str, float] = {}
         self._mimocode_db_paths: tuple[Path, ...] = tuple(mimocode_db_paths or ())
         self._opencode_db_paths: tuple[Path, ...] = tuple(opencode_db_paths or ())
         self._sqlite_cache: dict[
@@ -85,6 +120,7 @@ class OrcaActivityWatcher:
         self._sqlite_cache.clear()
         self._sqlite_parent_last_active.clear()
         self._agy_tier_tracker.clear()
+        self._hot_agy_grace_until.clear()
         if self._orca_orchestration is not None:
             self._orca_orchestration.clear()
 
@@ -113,17 +149,25 @@ class OrcaActivityWatcher:
             if (index is not None and index.orca_user_data_dir is not None)
             else None
         )
+        now_mono = time.monotonic()
+        for p in roots.hot_antigravity_brain_roots:
+            self._hot_agy_grace_until[_norm_path_key(str(p))] = now_mono + _HOT_AGY_GRACE_SECONDS
+        if self._hot_agy_grace_until:
+            self._hot_agy_grace_until = {
+                k: exp for k, exp in self._hot_agy_grace_until.items() if exp > now_mono
+            }
+        effective_hot = [
+            p for p in roots.antigravity_brain_roots
+            if _norm_path_key(str(p)) in self._hot_agy_grace_until
+        ]
         due_agy = self._agy_tier_tracker.select_due_roots(
             roots.antigravity_brain_roots,
-            hot_roots=roots.hot_antigravity_brain_roots,
+            hot_roots=(*roots.hot_antigravity_brain_roots, *effective_hot),
             parent_dir=agy_parent,
         )
         for agy_root in due_agy:
             if not is_unsafe_path(agy_root):
-                try:
-                    self._agy_tier_tracker.record_root_mtime(agy_root, agy_root.stat(follow_symlinks=False).st_mtime_ns)
-                except OSError:
-                    self._agy_tier_tracker.record_root_mtime(agy_root, 0)
+                self._agy_tier_tracker.record_root_mtime(agy_root, _effective_agy_root_mtime_ns(agy_root))
         return (
             dedup_paths([base_claude, *roots.claude_project_roots]),
             dedup_paths([base_codex, *roots.codex_session_roots]),

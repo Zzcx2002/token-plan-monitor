@@ -210,7 +210,6 @@ def _load_orchestration_db(db_path: Path, *, now_utc: datetime | None = None) ->
     cutoff_dt = ref_now - timedelta(seconds=_RECENT_WINDOW_SECONDS)
     cutoff_ms = int(cutoff_dt.timestamp() * 1000.0)
     cutoff_sec = int(cutoff_dt.timestamp())
-    cutoff_iso = cutoff_dt.strftime("%Y-%m-%dT%H:%M:%S.000Z")
     cutoff_space = cutoff_dt.strftime("%Y-%m-%d %H:%M:%S")
     try:
         dc_cols = ("id", "run_id", "task_id", "assignee_orca_session_id", "creator_orca_session_id",
@@ -220,12 +219,12 @@ def _load_orchestration_db(db_path: Path, *, now_utc: datetime | None = None) ->
             dc_where = (
                 " WHERE assignee_orca_session_id IS NOT NULL AND ("
                 "completed_at IS NULL OR completed_at = '' "
-                "OR (typeof(completed_at) = 'text' AND completed_at >= ?) "
+                "OR (typeof(completed_at) = 'text' AND replace(completed_at, 'T', ' ') >= ?) "
                 "OR (typeof(completed_at) IN ('integer', 'real') AND "
                 "((completed_at > 1e12 AND completed_at >= ?) OR (completed_at <= 1e12 AND completed_at >= ?)))"
                 ")"
             )
-            dc_params: tuple[Any, ...] = (cutoff_iso, cutoff_ms, cutoff_sec)
+            dc_params: tuple[Any, ...] = (cutoff_space, cutoff_ms, cutoff_sec)
         else:
             dc_where, dc_params = "", ()
         dc_rows = _select(
@@ -265,7 +264,7 @@ def _load_orchestration_db(db_path: Path, *, now_utc: datetime | None = None) ->
         if {"awaiting", "created_at"}.issubset(br_tbl_cols):
             br_where = (
                 " WHERE (awaiting IS NOT NULL AND awaiting NOT IN (0, '', '0', 'false')) "
-                "OR (typeof(created_at) = 'text' AND created_at >= ?) "
+                "OR (typeof(created_at) = 'text' AND replace(created_at, 'T', ' ') >= ?) "
                 "OR (typeof(created_at) IN ('integer', 'real') AND "
                 "((created_at > 1e12 AND created_at >= ?) OR (created_at <= 1e12 AND created_at >= ?)))"
             )

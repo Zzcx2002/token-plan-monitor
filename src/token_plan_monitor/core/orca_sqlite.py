@@ -111,16 +111,21 @@ def sqlite_cache_key(db_path: Path) -> tuple[str, int, int, int, int]:
     return (str(db_path), m_ns, size, wal_m_ns, wal_size)
 
 
-def table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
-    """Return column names for ``table`` via ``PRAGMA table_xinfo`` (includes generated cols)."""
+def _table_column_meta(conn: sqlite3.Connection, table: str) -> dict[str, tuple[str, bool]]:
+    """Return ``{col_name: (type_upper, is_notnull)}`` via ``PRAGMA table_xinfo``."""
     try:
         rows = conn.execute(f"PRAGMA table_xinfo({table})").fetchall()
     except sqlite3.Error:
         try:
             rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
         except sqlite3.Error:
-            return set()
-    return {str(row[1]) for row in rows if len(row) > 1 and row[1]}
+            return {}
+    return {str(r[1]): (str(r[2] or "").upper(), bool(r[3])) for r in rows if len(r) > 3 and r[1]}
+
+
+def table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    """Return column names for ``table`` via ``PRAGMA table_xinfo`` (includes generated cols)."""
+    return set(_table_column_meta(conn, table))
 
 
 def table_indexes(conn: sqlite3.Connection, table: str) -> set[str]:
@@ -525,29 +530,31 @@ def read_journal_subagent_links(
             lst.append(ss)
 
     placeholders = ",".join("?" for _ in session_ids)
-    sn_cols = table_columns(conn, "journal_item_subagent_names")
+    sn_meta = _table_column_meta(conn, "journal_item_subagent_names")
+    sn_cols = set(sn_meta)
     if {"session_id", "subagent_id"}.issubset(sn_cols):
-        hid_filter = " AND hidden = 0" if "hidden" in sn_cols else ""
+        sn_hid_nn = sn_meta.get("hidden", ("", False))[1]
+        hid_filter = (" AND hidden = 0" if sn_hid_nn else " AND COALESCE(hidden, 0) = 0") if "hidden" in sn_cols else ""
         try:
             for row in conn.execute(
-                f"SELECT session_id, subagent_id FROM journal_item_subagent_names "
-                f"WHERE session_id IN ({placeholders}){hid_filter}",
+                f"SELECT session_id, subagent_id FROM journal_item_subagent_names WHERE session_id IN ({placeholders}){hid_filter}",
                 session_ids,
             ):
                 _record(str(row[0] or ""), str(row[1] or ""))
         except sqlite3.Error:
             pass
 
-    ji_cols = table_columns(conn, "journal_items")
-    if "session_id" in ji_cols and any(
-        c in ji_cols for c in ("subagent_row", "subagent_group_key", "producer_parent_ref")
-    ):
+    ji_meta = _table_column_meta(conn, "journal_items")
+    ji_cols = set(ji_meta)
+    if "session_id" in ji_cols and any(c in ji_cols for c in ("subagent_row", "subagent_group_key", "producer_parent_ref")):
         sr_col = "subagent_row" if "subagent_row" in ji_cols else "NULL"
         gk_col = "subagent_group_key" if "subagent_group_key" in ji_cols else "NULL"
         pr_col = "producer_parent_ref" if "producer_parent_ref" in ji_cols else "NULL"
         pa_col = "producer_agent_id" if "producer_agent_id" in ji_cols else "NULL"
         has_hidden = "hidden" in ji_cols
-        hid_filter = " AND hidden = 0" if has_hidden else ""
+        hid_nn = ji_meta.get("hidden", ("", False))[1]
+        sr_is_int = "INT" in ji_meta.get("subagent_row", ("", False))[0]
+        hid_filter = (" AND hidden = 0" if hid_nn else " AND COALESCE(hidden, 0) = 0") if has_hidden else ""
         ji_idxs = table_indexes(conn, "journal_items")
 
         def _consume_subagent_rows(rows_iter: Any) -> None:
@@ -566,8 +573,9 @@ def read_journal_subagent_links(
                     _record(parent_ref, sid, grp_key)
 
         used_partial = False
+        # Orca schema enforces hidden NOT NULL DEFAULT 0 & integer subagent_row (0/1 only).
         if (
-            has_hidden and "producer_parent_ref" in ji_cols and "producer_agent_id" in ji_cols
+            has_hidden and hid_nn and sr_is_int and "producer_parent_ref" in ji_cols and "producer_agent_id" in ji_cols
             and {"journal_items_producer_parent", "journal_items_producer_ordinal"}.issubset(ji_idxs)
         ):
             try:
@@ -604,9 +612,11 @@ def query_journal_activity_rows(
     if not session_ids:
         return items_by_sid
     placeholders = ",".join("?" for _ in session_ids)
-    ji_cols = table_columns(conn, "journal_items")
+    ji_meta = _table_column_meta(conn, "journal_items")
+    ji_cols = set(ji_meta)
     has_hidden = "hidden" in ji_cols
-    hid_filter = " AND hidden = 0" if has_hidden else ""
+    hid_nn = ji_meta.get("hidden", ("", False))[1]
+    hid_filter = (" AND hidden = 0" if hid_nn else " AND COALESCE(hidden, 0) = 0") if has_hidden else ""
     ji_idxs = table_indexes(conn, "journal_items")
     outer_select = (
         "SELECT session_id, kind, ls, ordinal, turn_completed_at, "
@@ -616,7 +626,7 @@ def query_journal_activity_rows(
         "json_extract(payload_json, '$.body.completedAt') AS completed_at "
     )
 
-    if has_hidden and {"journal_items_unsettled", "journal_items_status_pending"}.issubset(ji_idxs):
+    if has_hidden and hid_nn and {"journal_items_unsettled", "journal_items_status_pending"}.issubset(ji_idxs):
         try:
             raw_by_sid: dict[str, dict[tuple[str, str, int], tuple[str, str, int, Any, str, str, Any, Any]]] = {}
 
@@ -635,24 +645,27 @@ def query_journal_activity_rows(
                 "AND kind IN ('approval', 'question') AND lifecycle_state = 'pending') "
                 "WHERE rn <= 16 ORDER BY ordinal DESC"
             )
+            unsettled_pred = (
+                "(lifecycle_state IN ('running', 'pending') OR live_work = 1) AND ("
+                "(kind IN ('approval', 'question') AND lifecycle_state IN ('pending', 'open', 'requested', 'waiting', 'in_progress')) "
+                "OR (kind IN ('tool-call', 'turn') AND lifecycle_state IN ('running', 'in_progress', 'pending', 'streaming', 'open')))"
+                if "live_work" in ji_cols
+                else "lifecycle_state IN ('running', 'pending') AND kind IN ('tool-call', 'turn')"
+            )
             _ingest(
                 outer_select
-                + "FROM (SELECT session_id, kind, lifecycle_state AS ls, ordinal, turn_completed_at, payload_json, "
+                + "FROM (SELECT session_id, kind, COALESCE(lifecycle_state, '') AS ls, ordinal, turn_completed_at, payload_json, "
                 "ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY ordinal DESC) AS rn "
                 "FROM journal_items INDEXED BY journal_items_unsettled "
-                f"WHERE session_id IN ({placeholders}) AND hidden = 0 "
-                "AND lifecycle_state IN ('running', 'pending') AND kind IN ('tool-call', 'turn')) "
+                f"WHERE session_id IN ({placeholders}) AND hidden = 0 AND {unsettled_pred}) "
                 "WHERE rn <= 16 ORDER BY ordinal DESC"
             )
             if "turn_id" in ji_cols and "journal_items_status_turn" in ji_idxs:
-                turn_from = "FROM journal_items INDEXED BY journal_items_status_turn "
-                turn_pred = "AND turn_id IS NOT NULL AND kind = 'turn' AND lifecycle_state = 'completed'"
+                turn_from, turn_pred = "FROM journal_items INDEXED BY journal_items_status_turn ", "AND turn_id IS NOT NULL AND kind = 'turn' AND lifecycle_state = 'completed'"
             elif "turn_marker" in ji_cols and "journal_items_turn_marker" in ji_idxs:
-                turn_from = "FROM journal_items INDEXED BY journal_items_turn_marker "
-                turn_pred = "AND turn_marker = 1 AND kind = 'turn' AND lifecycle_state = 'completed'"
+                turn_from, turn_pred = "FROM journal_items INDEXED BY journal_items_turn_marker ", "AND turn_marker = 1 AND kind = 'turn' AND lifecycle_state = 'completed'"
             else:
-                turn_from = "FROM journal_items "
-                turn_pred = "AND kind = 'turn' AND lifecycle_state = 'completed'"
+                turn_from, turn_pred = "FROM journal_items ", "AND kind = 'turn' AND lifecycle_state = 'completed'"
             _ingest(
                 outer_select
                 + "FROM (SELECT session_id, kind, lifecycle_state AS ls, ordinal, turn_completed_at, payload_json, "
@@ -661,8 +674,7 @@ def query_journal_activity_rows(
                 "WHERE rn <= 16 ORDER BY ordinal DESC"
             )
             for sid, dedup_map in raw_by_sid.items():
-                ordered = sorted(dedup_map.values(), key=lambda x: x[2], reverse=True)
-                items_by_sid[sid] = ordered[:16]
+                items_by_sid[sid] = sorted(dedup_map.values(), key=lambda x: x[2], reverse=True)[:16]
             return items_by_sid
         except sqlite3.OperationalError:
             items_by_sid.clear()

@@ -197,12 +197,20 @@ def _build_prior_day_entry(
     acct_providers_tuple: tuple[tuple[str, str], ...],
     tz: Any,
     boundary_date_str: str,
+    *,
+    all_bill_tzs: tuple[Any, ...] = (),
+    has_tail_bills: bool = False,
 ) -> PriorTokenBucketsEntry:
     needed_bill_tzs: list[Any] = [tz]
+    for btz in all_bill_tzs:
+        if btz not in needed_bill_tzs:
+            needed_bill_tzs.append(btz)
     for bill in prior_bills:
         btz = billing_tz_for_provider(acct_provider.get(bill.account_id, "")) or tz
         if btz not in needed_bill_tzs:
             needed_bill_tzs.append(btz)
+    b_d = date.fromisoformat(boundary_date_str)
+    boundary_utc_floor = datetime(b_d.year, b_d.month, b_d.day, tzinfo=UTC) - timedelta(days=1)
     proxy_dates: set[tuple[str, str]] = set()
     proxy_triples: set[tuple[str, str, str]] = set()
     log_models: dict[Any, set[tuple[str, str]]] = {t: set() for t in needed_bill_tzs}
@@ -237,7 +245,7 @@ def _build_prior_day_entry(
             if ev_bdate >= boundary_date_str:
                 b_proxy_dates.add((ev_bdate, ev.account_id))
                 b_proxy_triples.add((ev_bdate, ev.account_id, dkey))
-        elif prior_bills or local_d.isoformat() >= boundary_date_str:
+        elif prior_bills or (has_tail_bills and ev.timestamp >= boundary_utc_floor) or local_d.isoformat() >= boundary_date_str:
             for btz in needed_bill_tzs:
                 bdate = ev.timestamp.astimezone(btz).date().isoformat()
                 if prior_bills:
@@ -303,13 +311,21 @@ def collect_multiday_token_aggregates(
     tail_bills = tuple(b for b in valid_bills if b.date >= boundary_date_str)
     acct_providers_tuple = tuple(sorted(acct_provider.items()))
 
-    prior_key = (tz, boundary_date_str, prior_end_idx)
+    all_bill_tzs_list: list[Any] = [tz]
+    for bill in valid_bills:
+        btz = billing_tz_for_provider(acct_provider.get(bill.account_id, "")) or tz
+        if btz not in all_bill_tzs_list:
+            all_bill_tzs_list.append(btz)
+    all_bill_tzs_tuple = tuple(all_bill_tzs_list)
+
+    prior_key = (tz, now_local.utcoffset(), boundary_date_str, prior_end_idx, bool(tail_bills), all_bill_tzs_tuple)
     prior_entry = TOKEN_STATS_CACHE.get_prior_days(
         prior_key, prior_events=prior_events, prior_bills=prior_bills, acct_providers=acct_providers_tuple,
     )
     if prior_entry is None:
         prior_entry = _build_prior_day_entry(
             prior_events, prior_bills, acct_provider, acct_providers_tuple, tz, boundary_date_str,
+            all_bill_tzs=all_bill_tzs_tuple, has_tail_bills=bool(tail_bills),
         )
         TOKEN_STATS_CACHE.put_prior_days(prior_key, prior_entry)
 

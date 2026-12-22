@@ -364,14 +364,17 @@ def _read_windows_process_details(
                             _WIN_CMDLINE_CACHE[pid] = (creation_time_100ns, cmdline)
 
         if skip_non_agent and fetch_cmdline and cmdline is not None and creation_time_100ns != 0:
+            cmd_lower = cmdline.lower()
+            is_python_acp = norm_exe in ("python", "python3") and "acp" in cmd_lower
             is_non_agent = (
                 _is_electron_helper_cmdline(cmdline)
                 or (
                     non_agent_markers is not None
                     and norm_exe in _INTERPRETER_NAMES
+                    and not is_python_acp
                     and not _matches_cmdline_markers(norm_exe, cmdline, non_agent_markers)
                 )
-                or (non_agent_markers is not None and norm_exe == "cmd" and "hermes" not in cmdline.lower())
+                or (non_agent_markers is not None and norm_exe == "cmd" and "hermes" not in cmd_lower)
             )
             if is_non_agent:
                 with _WIN_CMDLINE_LOCK:
@@ -462,10 +465,10 @@ def sample_processes_windows(
                             if is_helper:
                                 skipped_pids.add(pid)
                                 args = cmdline if cmdline else f"{exe} --type=helper"
-                            with _WIN_CMDLINE_LOCK:
-                                if len(_WIN_SKIPPED_PIDS) >= _MAX_WIN_NON_AGENT_CACHE and pid not in _WIN_SKIPPED_PIDS:
-                                    _WIN_SKIPPED_PIDS.pop(next(iter(_WIN_SKIPPED_PIDS)), None)
-                                _WIN_SKIPPED_PIDS[pid] = (ppid, norm, now_mono, is_helper)
+                                with _WIN_CMDLINE_LOCK:
+                                    if len(_WIN_SKIPPED_PIDS) >= _MAX_WIN_NON_AGENT_CACHE and pid not in _WIN_SKIPPED_PIDS:
+                                        _WIN_SKIPPED_PIDS.pop(next(iter(_WIN_SKIPPED_PIDS)), None)
+                                    _WIN_SKIPPED_PIDS[pid] = (ppid, norm, now_mono, True)
                         else:
                             if cmdline:
                                 args = cmdline

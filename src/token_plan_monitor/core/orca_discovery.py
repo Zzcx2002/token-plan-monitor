@@ -603,14 +603,19 @@ class OrcaDiscoveryCache:
         if not candidates:
             return []
 
-        pid_state_sig = tuple(
-            (s.orca_session_id, s.owner_pid, (s.owner_pid in alive_pids) if (alive_pids is not None and s.owner_pid) else None)
-            for s in candidates if s.owner_pid is not None
+        cand_state_sig = tuple(
+            (
+                s.orca_session_id, s.updated_at_ms, s.lease_live, s.last_turn_state, s.owner_pid,
+                (s.owner_pid in alive_pids) if (alive_pids is not None and s.owner_pid) else None,
+            )
+            for s in candidates
         )
         with self._lock:
-            live_sig = (db_cache_key, self._profile_sig, pid_state_sig, lookback_seconds, completed_ttl_seconds)
+            domain_in_sync = self._domain_sig == db_cache_key
+            live_sig = (db_cache_key, self._domain_sig, self._profile_sig, cand_state_sig, lookback_seconds, completed_ttl_seconds)
             if (
-                self._cached_live_sig == live_sig
+                domain_in_sync
+                and self._cached_live_sig == live_sig
                 and self._cached_live_at_utc >= 0.0
                 and now_ts >= self._cached_live_at_utc
                 and (self._cached_live_expires_at_utc is None or now_ts <= self._cached_live_expires_at_utc)
@@ -679,7 +684,7 @@ class OrcaDiscoveryCache:
             act.updated_at.timestamp() + completed_ttl_seconds for act in activities if act.phase == "completed"
         ]
         for s in candidates:
-            if s.last_turn_state == "open" and not s.lease_live and s.updated_at_ms > 0:
+            if not s.lease_live and s.updated_at_ms > 0:
                 expires_candidates.append((s.updated_at_ms / 1000.0) + lookback_seconds)
         next_expires_at = min(expires_candidates) if expires_candidates else None
 
@@ -687,6 +692,7 @@ class OrcaDiscoveryCache:
             self._embedded_subagent_parents = embedded_parents
             self._cached_index.embedded_subagent_parents.clear()
             self._cached_index.embedded_subagent_parents.update(embedded_parents)
-            self._cached_live_sig, self._cached_live_at_utc = live_sig, now_ts
-            self._cached_live_expires_at_utc, self._cached_live = next_expires_at, list(activities)
+            if self._domain_sig == db_cache_key:
+                self._cached_live_sig, self._cached_live_at_utc = live_sig, now_ts
+                self._cached_live_expires_at_utc, self._cached_live = next_expires_at, list(activities)
         return activities

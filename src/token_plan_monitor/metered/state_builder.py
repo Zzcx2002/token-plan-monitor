@@ -485,7 +485,7 @@ def compute_rebuilt_state(
         proxy_running=proxy_running, proxy_port=proxy_port, proxy_error=proxy_error,
         proxy_token=proxy_token, log_reader_active=prefs.log_reader.enabled,
         is_refreshing=is_refreshing, revision=revision, already_deduped=True,
-        all_events_enabled=all_events_enabled, now=now_dt,
+        all_events_enabled=all_events_enabled, reconciled_from_inputs=True, now=now_dt,
     )
     new_state = replace(
         new_state,

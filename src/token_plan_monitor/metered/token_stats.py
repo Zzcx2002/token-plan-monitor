@@ -560,10 +560,11 @@ def build_token_stats(
     state_bills = getattr(state, "official_token_bills", ())
     now_ts = current_now.timestamp()
     time_slot = now_local.replace(second=0, microsecond=0) if rk == "session" else (now_local.hour if rk == "today" else None)
+    acct_providers_key = tuple(sorted((a.config.account_id, a.config.provider) for a in getattr(state, "accounts", ())))
     snap_key = (
-        getattr(state, "revision", 0), rk, sf, mf, sk, local_today, time_slot, tz,
-        bool(getattr(state, "log_reader_active", False)), bool(getattr(state, "proxy_running", False)),
-        recent_window_sec, sess_start if rk == "session" else None,
+        getattr(state, "revision", 0), rk, sf, mf, sk, local_today, time_slot, tz, now_local.utcoffset(),
+        acct_providers_key, bool(getattr(state, "log_reader_active", False)),
+        bool(getattr(state, "proxy_running", False)), recent_window_sec, sess_start if rk == "session" else None,
     )
     cached_snap = TOKEN_STATS_CACHE.get_snapshot(snap_key, events=state_events, bills=state_bills, now_ts=now_ts)
     if cached_snap is not None:

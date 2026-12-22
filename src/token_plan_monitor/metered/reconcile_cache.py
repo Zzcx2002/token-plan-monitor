@@ -77,6 +77,7 @@ class _PriorModelMemo:
 
     today_str: str
     month_prefix: str
+    utcoffset: timedelta | None
     prior_bills: tuple[OfficialDailyBill, ...]
     prior_buckets: tuple[DailyCostBucket, ...]
     prior_events: tuple[MeteredLedgerEvent, ...]
@@ -107,6 +108,15 @@ class ReconcileCache:
             self._entries.clear()
             self._prior_models.clear()
             self._gen += 1
+
+    def drop_accounts(self, account_ids: Iterable[str]) -> None:
+        ids = tuple(account_ids)
+        if not ids:
+            return
+        with self._lock:
+            for aid in ids:
+                self._entries.pop(aid, None)
+                self._prior_models.pop(aid, None)
 
     def reconcile(
         self,
@@ -155,12 +165,16 @@ class ReconcileCache:
             existing_prior_memo = self._prior_models.get(config.account_id) if self.enabled else None
 
         cached_prior_model_rows: tuple[ModelCostSummary, ...] | None = None
-        new_prior_memo_parts: tuple[str, str, tuple[OfficialDailyBill, ...], tuple[MeteredLedgerEvent, ...], tuple[ModelCostSummary, ...]] | None = None
+        new_prior_memo_parts: tuple[
+            str, str, timedelta | None, tuple[OfficialDailyBill, ...],
+            tuple[MeteredLedgerEvent, ...], tuple[ModelCostSummary, ...],
+        ] | None = None
         if self.enabled and already_deduped and (not event_tuple or event_tuple[0].timestamp <= event_tuple[-1].timestamp):
             btz = billing_tz_for_provider(config.provider)
             local_now = current_now.astimezone(btz)
             today_str = local_now.strftime("%Y-%m-%d")
             month_prefix = local_now.strftime("%Y-%m")
+            local_utcoffset = local_now.utcoffset()
             today_start_utc = local_now.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(UTC)
             idx = bisect_left(event_tuple, today_start_utc - timedelta(hours=2), key=lambda e: e.timestamp)
             while idx < len(event_tuple) and event_tuple[idx].timestamp.astimezone(btz).strftime("%Y-%m-%d") < today_str:
@@ -174,6 +188,7 @@ class ReconcileCache:
                 existing_prior_memo is not None
                 and existing_prior_memo.today_str == today_str
                 and existing_prior_memo.month_prefix == month_prefix
+                and existing_prior_memo.utcoffset == local_utcoffset
                 and existing_prior_memo.prior_bills == prior_bills
                 and len(existing_prior_memo.prior_events) == prior_end
                 and (
@@ -197,7 +212,8 @@ class ReconcileCache:
                     date_lt=today_str,
                 )
                 new_prior_memo_parts = (
-                    today_str, month_prefix, prior_bills, event_tuple[:prior_end], cached_prior_model_rows,
+                    today_str, month_prefix, local_utcoffset, prior_bills,
+                    event_tuple[:prior_end], cached_prior_model_rows,
                 )
 
         state = reconcile_account(
@@ -220,10 +236,11 @@ class ReconcileCache:
                 if self._gen == gen:
                     self._entries[config.account_id] = (snapshot, state)
                     if new_prior_memo_parts is not None:
-                        t_str, m_pref, p_bills, p_evs, p_rows = new_prior_memo_parts
+                        t_str, m_pref, u_off, p_bills, p_evs, p_rows = new_prior_memo_parts
                         self._prior_models[config.account_id] = _PriorModelMemo(
                             today_str=t_str,
                             month_prefix=m_pref,
+                            utcoffset=u_off,
                             prior_bills=p_bills,
                             prior_buckets=tuple(b for b in state.daily_buckets if b.date < t_str),
                             prior_events=p_evs,

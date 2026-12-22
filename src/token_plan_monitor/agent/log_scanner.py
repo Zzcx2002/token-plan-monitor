@@ -458,6 +458,8 @@ class AntigravityDirCache:
             root_st = root.stat(follow_symlinks=False)
             if not stat.S_ISDIR(root_st.st_mode) or is_unsafe_path(root):
                 return []
+        except FileNotFoundError:
+            return []
         except OSError as exc:
             _record_scanner_error(
                 "os_error", "Failed to stat Antigravity root", root, exc, warn=True, state=self._state

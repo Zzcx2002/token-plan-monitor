@@ -7,6 +7,7 @@ No IO, no platform imports.
 from __future__ import annotations
 
 import re
+import threading
 import weakref
 from bisect import bisect_left
 from collections import OrderedDict, defaultdict
@@ -193,10 +194,13 @@ def approx_converted(
     return (fx.target_currency, total.quantize(Decimal("0.01")))
 
 
-_RECONCILED_BREAKDOWNS: OrderedDict[
-    int, tuple[weakref.ref[MeteredAccountState], str, int, int, tuple[ModelCostSummary, ...]]
-] = OrderedDict()
-_MAX_RECONCILED_BREAKDOWNS = 128
+_RecBreakdownEntry = tuple[
+    weakref.ref[MeteredAccountState], str, tuple[MeteredLedgerEvent, ...],
+    tuple[OfficialDailyBill, ...], tuple[ModelCostSummary, ...],
+]
+_RECONCILED_BREAKDOWNS_LOCK = threading.Lock()
+_RECONCILED_BREAKDOWNS: OrderedDict[int, _RecBreakdownEntry] = OrderedDict()
+_MAX_RECONCILED_BREAKDOWNS = 32
 
 
 def _fold_model_rows(rows: Iterable[ModelCostSummary], top_n: int | None) -> tuple[ModelCostSummary, ...]:
@@ -456,10 +460,13 @@ def reconcile_account(
         bills_truncated=bills_truncated, display_currency=display_currency,
     )
     key_id = id(state)
-    _RECONCILED_BREAKDOWNS[key_id] = (weakref.ref(state), month_prefix, len(ev_list), len(bill_list), full_breakdown)
-    _RECONCILED_BREAKDOWNS.move_to_end(key_id)
-    while len(_RECONCILED_BREAKDOWNS) > _MAX_RECONCILED_BREAKDOWNS:
-        _RECONCILED_BREAKDOWNS.popitem(last=False)
+    with _RECONCILED_BREAKDOWNS_LOCK:
+        for dead_k in [k for k, v in _RECONCILED_BREAKDOWNS.items() if v[0]() is None]:
+            _RECONCILED_BREAKDOWNS.pop(dead_k, None)
+        _RECONCILED_BREAKDOWNS[key_id] = (weakref.ref(state), month_prefix, tuple(ev_list), tuple(bill_list), full_breakdown)
+        _RECONCILED_BREAKDOWNS.move_to_end(key_id)
+        while len(_RECONCILED_BREAKDOWNS) > _MAX_RECONCILED_BREAKDOWNS:
+            _RECONCILED_BREAKDOWNS.popitem(last=False)
     return state
 
 
@@ -469,7 +476,8 @@ def build_view_state(
     fx_config: FxConversionConfig | None = None, proxy_running: bool = False,
     proxy_port: int = 18765, proxy_error: str | None = None, proxy_token: str | None = None,
     log_reader_active: bool = False, is_refreshing: bool = False, revision: int = 0,
-    already_deduped: bool = False, all_events_enabled: bool = False, now: datetime | None = None,
+    already_deduped: bool = False, all_events_enabled: bool = False,
+    reconciled_from_inputs: bool = False, now: datetime | None = None,
 ) -> MeteredViewState:
     """Assemble the global ``MeteredViewState`` across all configured accounts."""
     if fx_config is None:
@@ -589,16 +597,14 @@ def build_view_state(
                 saved_month_map[b.currency] += b.cache_saved_cost
             total_tokens_month += b.usage.total_tokens
 
-    totals_today = tuple(sorted(totals_today_map.items()))
-    totals_month = tuple(sorted(totals_month_map.items()))
+    totals_today, totals_month = tuple(sorted(totals_today_map.items())), tuple(sorted(totals_month_map.items()))
     cache_saved_month = tuple(sorted(saved_month_map.items()))
 
     one_min_ago = current_now - timedelta(seconds=60)
-    if deduped:
-        live_idx = bisect_left(deduped, one_min_ago, key=lambda ev: ev.timestamp)
-        live_tokens = sum(ev.usage.total_tokens for ev in deduped[live_idx:] if ev.account_id in enabled_event_ids)
-    else:
-        live_tokens = 0
+    live_tokens = (
+        sum(ev.usage.total_tokens for ev in deduped[bisect_left(deduped, one_min_ago, key=lambda ev: ev.timestamp):] if ev.account_id in enabled_event_ids)
+        if deduped else 0
+    )
 
     reconciled_events = tuple(ev for ev in deduped if ev.event_id not in suppressed_event_ids) if suppressed_event_ids else deduped
     adjusted_accounts: tuple[MeteredAccountState, ...]
@@ -632,14 +638,21 @@ def build_view_state(
     can_reuse_accts = not suppressed_acct_dates and bool(account_states)
     rec_ev_total, rec_bill_total = 0, 0
     if can_reuse_accts:
-        for acct in account_states:
+        with _RECONCILED_BREAKDOWNS_LOCK:
+            matched_recs = [_RECONCILED_BREAKDOWNS.get(id(acct)) for acct in account_states]
+        for acct, cached_rec in zip(account_states, matched_recs, strict=True):
             aid = acct.config.account_id
-            cached_rec = _RECONCILED_BREAKDOWNS.get(id(acct))
             if cached_rec is None or cached_rec[0]() is not acct or cached_rec[1] != month_prefix_by_account[aid]:
                 can_reuse_accts = False
                 break
-            rec_ev_total += cached_rec[2]
-            rec_bill_total += cached_rec[3]
+            if not reconciled_from_inputs and (
+                cached_rec[2] != tuple(e for e in deduped if e.account_id == aid)
+                or cached_rec[3] != tuple(b for b in bill_list if b.account_id == aid)
+            ):
+                can_reuse_accts = False
+                break
+            rec_ev_total += len(cached_rec[2])
+            rec_bill_total += len(cached_rec[3])
             rec_full_by_id[aid] = cached_rec[4]
         if rec_ev_total != len(deduped) or rec_bill_total != len(bill_list):
             can_reuse_accts = False
@@ -651,23 +664,16 @@ def build_view_state(
 
     if can_reuse_accts:
         model_summaries = _fold_model_rows(
-            (row for acct in adjusted_accounts if acct.config.enabled for row in rec_full_by_id[acct.config.account_id]),
-            6,
+            (row for acct in adjusted_accounts if acct.config.enabled for row in rec_full_by_id[acct.config.account_id]), 6,
         )
     else:
+        month_enabled_events: Iterable[MeteredLedgerEvent] = ()
         if enabled_events:
-            month_cutoff = (
-                min(
-                    current_now.astimezone(tz).replace(day=1, hour=0, minute=0, second=0, microsecond=0).astimezone(UTC)
-                    for tz in {None, *tz_by_account.values()}
-                )
-                - timedelta(days=1)
-            )
-            month_enabled_events: Iterable[MeteredLedgerEvent] = enabled_events[
-                bisect_left(enabled_events, month_cutoff, key=lambda ev: ev.timestamp):
-            ]
-        else:
-            month_enabled_events = ()
+            month_cutoff = min(
+                current_now.astimezone(tz).replace(day=1, hour=0, minute=0, second=0, microsecond=0).astimezone(UTC)
+                for tz in {None, *tz_by_account.values()}
+            ) - timedelta(days=1)
+            month_enabled_events = enabled_events[bisect_left(enabled_events, month_cutoff, key=lambda ev: ev.timestamp):]
         model_summaries = build_model_breakdown(
             month_enabled_events, enabled_bills, month_prefix=month_prefix, top_n=6,
             tz_by_account=tz_by_account, month_prefix_by_account=month_prefix_by_account,
