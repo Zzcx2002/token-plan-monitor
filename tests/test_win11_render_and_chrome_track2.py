@@ -574,3 +574,120 @@ def test_aa_text_primitives_zero_native_fallback_and_zero_gdi_leak(
         assert px_100 == round(12 * 1.0 * 96.0 / 72.0)
     finally:
         host.destroy()
+
+
+# ---------------------------------------------------------------------------
+# 7. Blind-review regression tests (HIGH #3 DWM border across <Map>, MEDIUM #1 caption HTCLIENT)
+# ---------------------------------------------------------------------------
+
+
+def test_theme_switch_preserves_dwm_border_color_across_remap_and_hidden_windows(
+    tk_root: tk.Tk, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """(c) Floating windows keep updated DWMWA_BORDER_COLOR on theme switch + <Map> (including hidden branch)."""
+    from token_plan_monitor.ui_tk.agent_island import AgentIslandWindow
+    from token_plan_monitor.ui_tk.card_hover import CardHoverPreview
+    from token_plan_monitor.ui_tk.desktop_widget import DesktopWidget
+
+    # 1. Direct install_window_effects closure test: LIGHT init -> DARK theme -> <Map> keeps dark border
+    with monkeypatch.context() as mp:
+        _user, _gdi, dwm = _mock_native(mp, build=22621)
+        win = tk.Toplevel(tk_root)
+        win.withdraw()
+        try:
+            win32_effects.install_window_effects(
+                win, LIGHT.colors["surface"], 16, glass=False,
+                corner_preference=win32_effects.DWMWCP_ROUND,
+                border_color=LIGHT.colors["border"],
+            )
+            win.deiconify()
+            win.update()
+            # Switch to DARK while hidden, then remap
+            win.withdraw()
+            win._material_surface = DARK.colors["surface"]
+            win._dwm_border_color = DARK.colors["border"]
+            dwm.DwmSetWindowAttribute.calls.clear()
+            win.deiconify()
+            win.update()
+            border_calls = [c[2]._obj.value for c in dwm.DwmSetWindowAttribute.calls if c[1] == 34]
+            assert border_calls
+            assert border_calls[-1] == 0x00403531  # DARK.colors["border"] (#313540) in COLORREF 0x00BBGGRR
+            assert win._dwm_border_color == DARK.colors["border"]
+        finally:
+            win.destroy()
+
+    # 2. DesktopWidget (hidden branch), AgentIslandWindow (hidden), and CardHoverPreview (hidden) sync _dwm_border_color
+    storage = Storage(tmp_path / "dwm_theme_cfg")
+    widget = DesktopWidget(
+        tk_root, storage,
+        on_open=lambda: None, on_refresh=lambda: None, on_settings=lambda: None,
+        on_exit=lambda: None, on_preferences_changed=lambda: None,
+        colors=LIGHT.colors, font_family="Microsoft YaHei UI", shadow_opacity=0.2,
+    )
+    island = AgentIslandWindow(
+        tk_root, colors=LIGHT.colors, font_family="Microsoft YaHei UI",
+        on_open=lambda: None, on_save_position=lambda _x, _y: None,
+    )
+    preview = CardHoverPreview(tk_root, LIGHT.colors, "Microsoft YaHei UI")
+    try:
+        widget.set_visible(False)
+        widget.set_theme(DARK.colors, 0.35)
+        assert widget.window._material_surface == DARK.colors["surface"]
+        assert widget.window._dwm_border_color == DARK.colors["border"]
+
+        island.set_theme(DARK.colors)
+        assert island.window._material_surface == DARK.colors["surface"]
+        assert island.window._dwm_border_color == DARK.colors.get("island_border", DARK.colors["border"])
+
+        preview._ensure_window()
+        preview.set_theme(DARK.colors)
+        assert preview.window is not None
+        assert preview.window._material_surface == DARK.colors["card"]
+        assert preview.window._dwm_border_color == DARK.colors["border"]
+    finally:
+        preview.close()
+        island.close()
+        widget.close()
+
+
+def test_flush_fluent_caption_buttons_return_htclient_not_resize(tk_root: tk.Tk) -> None:
+    """(d) Top/right edges of flush Fluent close/maximize/minimize buttons return HTCLIENT(1) in WM_NCHITTEST & _hit_from_root_xy."""
+    win = tk.Toplevel(tk_root)
+    try:
+        win.geometry("460x340+120+120")
+        chrome = window_chrome.WindowChrome(win, "订阅用量", DARK.colors, "Segoe UI", win.withdraw)
+        win.update()
+        assert chrome.hwnd != 0
+        assert chrome._controls_size is not None and chrome._controls_size[0] > 1 and chrome._controls_size[1] > 1
+
+        close_btn = chrome.buttons["close"]
+        max_btn = chrome.buttons["maximize"]
+        min_btn = chrome.buttons["minimize"]
+        cx, cy, cw, ch = close_btn.winfo_rootx(), close_btn.winfo_rooty(), close_btn.winfo_width(), close_btn.winfo_height()
+        mx, my, mw = max_btn.winfo_rootx(), max_btn.winfo_rooty(), max_btn.winfo_width()
+        nx, ny, nw = min_btn.winfo_rootx(), min_btn.winfo_rooty(), min_btn.winfo_width()
+
+        # Inside the 7px/18px top & right zones of flush Fluent buttons (inside 2px outer lip) must be HTCLIENT (1)
+        for btn, px, py in (
+            (close_btn, cx + cw // 2, cy + 3),
+            (close_btn, cx + cw - 4, cy + 3),
+            (close_btn, cx + cw - 4, cy + ch // 2),
+            (max_btn, mx + mw // 2, my + 3),
+            (min_btn, nx + nw // 2, ny + 3),
+        ):
+            assert chrome._hit_from_root_xy(px, py) == 1
+            lparam = ((py & 0xFFFF) << 16) | (px & 0xFFFF)
+            assert chrome._wndproc(chrome.hwnd, 0x84, 0, lparam) == 1
+            assert chrome._on_resize_motion(SimpleNamespace(widget=btn, x_root=px, y_root=py)) is None
+            assert chrome._on_resize_press(SimpleNamespace(widget=btn, x_root=px, y_root=py)) is None
+
+        # Non-control window edges and 2px outer top-right corner lip still return native resize hit codes
+        rect = ctypes.wintypes.RECT()
+        chrome.user.GetWindowRect(chrome.hwnd, ctypes.byref(rect))
+        assert chrome._hit_from_root_xy(rect.left + 40, rect.top + 1) == 12  # HTTOP left of controls
+        assert chrome._hit_from_root_xy(rect.right - 2, rect.top + 1) == 14  # HTTOPRIGHT 2px outer lip
+        assert chrome._hit_from_root_xy(rect.right - 1, cy + ch + 20) == 11  # HTRIGHT below close button
+        assert chrome._hit_from_root_xy(rect.left + 2, rect.top + 2) == 13  # HTTOPLEFT
+    finally:
+        if win.winfo_exists():
+            win.destroy()

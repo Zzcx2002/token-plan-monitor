@@ -439,11 +439,14 @@ class OrcaActivityWatcher:
 
         # Keep SQLite parent sessions alive beyond 180s while subagents run + 30s grace.
         for key_pair, last_seen in list(self._sqlite_parent_last_active.items()):
+            aid, raw_pid = key_pair
+            if aid not in enabled:
+                del self._sqlite_parent_last_active[key_pair]
+                continue
             age_grace = (now_utc - last_seen).total_seconds()
             if key_pair not in active_parents_now and (age_grace < 0 or age_grace > _SQLITE_PARENT_GRACE_SECONDS):
                 del self._sqlite_parent_last_active[key_pair]
                 continue
-            aid, raw_pid = key_pair
             clean_pid = sanitize_id(raw_pid, max_length=64) or raw_pid
             pkey = f"log:{aid}:{clean_pid}"
             if pkey in by_key:

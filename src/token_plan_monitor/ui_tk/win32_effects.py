@@ -336,12 +336,13 @@ def install_window_effects(
             return
         cur_surface = getattr(window, "_material_surface", surface)
         cur_pref = getattr(window, "_dwm_corner_preference", corner_preference)
+        cur_border = getattr(window, "_dwm_border_color", border_color)
         window._window_effects = apply_window_effects(
             window,
             cur_surface,
             glass=False,
             corner_preference=cur_pref,
-            border_color=border_color,
+            border_color=cur_border,
         )
         if not is_win11():
             target_radius = getattr(window, "_rounded_radius", radius)
@@ -359,7 +360,7 @@ def install_window_effects(
             hwnd_val = 0
         cur_surface = getattr(window, "_material_surface", surface)
         cur_pref = int(getattr(window, "_dwm_corner_preference", corner_preference or DWMWCP_ROUND))
-        cur_border = border_color or (_DARK_DWM_BORDER if _is_dark_hex(cur_surface) else _LIGHT_DWM_BORDER)
+        cur_border = getattr(window, "_dwm_border_color", border_color) or (_DARK_DWM_BORDER if _is_dark_hex(cur_surface) else _LIGHT_DWM_BORDER)
         expected_key = (hwnd_val, cur_surface, cur_pref, cur_border, is_win11())
         if hwnd_val and getattr(window, "_applied_effects_key", None) == expected_key:
             return

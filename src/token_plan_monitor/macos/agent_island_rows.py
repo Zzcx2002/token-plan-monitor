@@ -193,9 +193,13 @@ class AgentIslandRowsMixin:
 
     def _render_island_orphan_row(self, ry: float, row_w: float, grp, session, *, visible: bool) -> float:
         phase_text, right_lbl_text, fg = self._island_row_meta(session)
+        row_fill = (
+            "warning-tint" if session.phase == "waiting_approval"
+            else ("waiting-tint" if session.phase == "waiting" else "subagent-tint")
+        )
         row_card = T.surface(
             self._ui.island_rows_container, 0, ry, row_w, 28.0,
-            fill="subagent-tint" if session.phase != "waiting_approval" else "warning-tint",
+            fill=row_fill,
             corner=8, behind=False,
         )
         ind = PhaseIndicatorView.alloc().initWithFrame_(rect(8, 7, 14, 14))

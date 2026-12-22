@@ -173,7 +173,7 @@ class AgentIslandWindow:
         self.colors = colors
         island_bg, island_border = colors.get("island_surface", colors["card"]), colors.get("island_border", colors["border"])
         self.window.configure(background=island_bg)
-        self.window._material_surface = colors["surface"]
+        self.window._material_surface, self.window._dwm_border_color = colors["surface"], island_border
         self.window._rounded_region_key = None
         self._last_state_sig = None
         for attr in ("_hover_step_photos", "_pulse_photo_cache"):

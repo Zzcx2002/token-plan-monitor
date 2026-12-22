@@ -374,10 +374,11 @@ def _layout_island_contents(ctrl, width: float, height: float, sessions, *, visi
         ui._island_known_sub_keys = next_known_subs
 
         if omitted > 0:
+            cv = getattr(ui, "island_content_view", None) or ui.island_rows_container.superview() or ui.island_rows_container
             more_btn = button(
-                ui.island_rows_container,
+                cv,
                 f"另有 {omitted} 个会话 · 查看全部 →",
-                0.0, ry + 1.0, row_w,
+                bx + 12.0, rows_y + ry + 1.0, row_w,
                 ui.actions, "island-open-details",
                 bezel="recessed", height=20.0,
             )

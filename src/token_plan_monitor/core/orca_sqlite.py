@@ -532,7 +532,8 @@ def read_journal_subagent_links(
             for row in conn.execute(
                 f"SELECT session_id, {sr_col}, {gk_col}, {pr_col}, {pa_col} FROM journal_items "
                 f"WHERE session_id IN ({placeholders}){hid_filter} "
-                f"AND ({sr_col} IS NOT NULL OR {gk_col} IS NOT NULL OR {pr_col} IS NOT NULL)",
+                f"AND (LOWER(COALESCE(CAST({sr_col} AS TEXT), '')) NOT IN ('', '0', 'false') "
+                f"OR COALESCE(CAST({gk_col} AS TEXT), '') != '' OR COALESCE(CAST({pr_col} AS TEXT), '') != '')",
                 session_ids,
             ):
                 sid = str(row[0] or "").strip()
@@ -540,9 +541,10 @@ def read_journal_subagent_links(
                 grp_key = sanitize_label(row[2], max_length=32) if isinstance(row[2], str) else ""
                 parent_ref = str(row[3] or "").strip()
                 prod_agent = str(row[4] or "").strip()
-                if prod_agent and sid:
+                has_sub_marker = bool(sub_row) and sub_row.lower() not in ("0", "false")
+                if prod_agent and sid and (has_sub_marker or grp_key):
                     _record(sid, prod_agent, grp_key)
-                if sub_row and sub_row not in ("0", "1", "true", "false") and sid:
+                if has_sub_marker and sub_row.lower() not in ("1", "true") and sid:
                     _record(sid, sub_row, grp_key)
                 if parent_ref and sid and parent_ref != sid:
                     _record(parent_ref, sid, grp_key)

@@ -283,7 +283,7 @@ class CardHoverPreview:
         if (win := self.window) is not None:
             try:
                 win.configure(background=colors["card"])
-                win._material_surface = colors["card"]
+                win._material_surface, win._dwm_border_color = colors["card"], colors.get("border")
                 win._rounded_region_key = None
                 if self._canvas is not None and self._canvas.winfo_exists():
                     self._canvas.configure(background=colors["card"])

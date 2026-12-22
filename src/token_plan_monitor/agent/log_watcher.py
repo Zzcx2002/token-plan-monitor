@@ -451,7 +451,7 @@ class AgentLogWatcher:
         now_ref = now_utc or datetime.now(UTC)
         active_parent_ids: set[str] = set()
         for s in sessions:
-            if s.is_subagent and s.agent_id == agent_id and s.phase in ("running", "waiting_approval") and s.parent_session_id:
+            if s.is_subagent and s.agent_id == agent_id and s.phase in ("running", "waiting_approval") and s.parent_session_id and not s.parent_orca_session_id:
                 psid = s.parent_session_id.strip()
                 if psid:
                     active_parent_ids.add(psid)

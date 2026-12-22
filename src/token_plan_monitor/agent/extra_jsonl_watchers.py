@@ -118,7 +118,7 @@ def _append_extra_waiting_parents(
         watcher._extra_parent_grace = parent_grace
     active_p: set[str] = set()
     for sess in list(by_key.values()):
-        if sess.is_subagent and sess.parent_session_id and sess.phase in ("running", "waiting_approval"):
+        if sess.is_subagent and sess.parent_session_id and not sess.parent_orca_session_id and sess.phase in ("running", "waiting_approval"):
             active_p.add(sess.parent_session_id)
             parent_grace[(agent_id, sess.parent_session_id)] = now_utc
     if orchestration is not None and orca_index is not None:

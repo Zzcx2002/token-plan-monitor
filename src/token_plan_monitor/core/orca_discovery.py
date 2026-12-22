@@ -313,7 +313,6 @@ class OrcaDiscoveryCache:
                     info = self._parse_session_row(row[0], row[1], row[2], folder_labels, worktree_labels)
                     if info is not None:
                         new_sessions[info.orca_session_id] = info
-                        max_upd = max(max_upd, info.updated_at_ms)
                 return new_sessions, seen_sids, row_count, max_upd
 
             can_inc = (
@@ -337,10 +336,9 @@ class OrcaDiscoveryCache:
                 info = self._parse_session_row(row[0], row[1], row[2], folder_labels, worktree_labels)
                 if info is not None:
                     merged[info.orca_session_id] = info
-                    max_upd = max(max_upd, info.updated_at_ms)
                 else:
                     merged.pop(sid, None)
-            if row_count > prev_count and new_sids < (row_count - prev_count):
+            if new_sids != (row_count - prev_count):
                 return _do_full()
             return merged, seen_sids, row_count, max_upd
         except sqlite3.Error:

@@ -463,19 +463,19 @@ def compute_notch_layout(
         compact_h = max(metrics.notch_height, ISLAND_COMPACT_HEIGHT)
 
     if metrics.has_notch:
-        exp_min = max(ISLAND_EXPANDED_MIN_WIDTH, float(expanded_w_need) if expanded_w_need is not None else compact_w + 16.0)
+        exp_min = max(ISLAND_EXPANDED_MIN_WIDTH, compact_w + 16.0, float(expanded_w_need or 0.0))
         max_exp_w = max(ISLAND_EXPANDED_MIN_WIDTH, min(max(ISLAND_EXPANDED_MAX_WIDTH, compact_w + 16.0), fw - 48.0))
         top_offset = 0.0
     elif state in ("hidden", "dormant"):
-        exp_min = max(ISLAND_EXPANDED_MIN_WIDTH, float(expanded_w_need) if expanded_w_need is not None else compact_w + 24.0)
+        exp_min = max(ISLAND_EXPANDED_MIN_WIDTH, compact_w + 24.0, float(expanded_w_need or 0.0))
         max_exp_w = max(ISLAND_EXPANDED_MIN_WIDTH, min(ISLAND_EXPANDED_MAX_WIDTH, fw - 48.0))
         top_offset = FLOATING_CANVAS_PAD_TOP if has_floating_coords else (metrics.menu_bar_height + DOCKED_NO_NOTCH_TOP_GAP)
     elif is_floating:
-        exp_min = max(ISLAND_EXPANDED_MIN_WIDTH, float(expanded_w_need) if expanded_w_need is not None else compact_w + 24.0)
+        exp_min = max(ISLAND_EXPANDED_MIN_WIDTH, compact_w + 24.0, float(expanded_w_need or 0.0))
         max_exp_w = max(ISLAND_EXPANDED_MIN_WIDTH, min(ISLAND_EXPANDED_MAX_WIDTH, fw - 48.0))
         top_offset = FLOATING_CANVAS_PAD_TOP
     else:
-        exp_min = max(ISLAND_EXPANDED_MIN_WIDTH, float(expanded_w_need) if expanded_w_need is not None else compact_w + 24.0)
+        exp_min = max(ISLAND_EXPANDED_MIN_WIDTH, compact_w + 24.0, float(expanded_w_need or 0.0))
         max_exp_w = max(ISLAND_EXPANDED_MIN_WIDTH, min(ISLAND_EXPANDED_MAX_WIDTH, fw - 48.0))
         top_offset = metrics.menu_bar_height + DOCKED_NO_NOTCH_TOP_GAP
 

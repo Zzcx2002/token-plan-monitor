@@ -265,7 +265,11 @@ def _draw_orphan_row(
     s, c = win.scale, win.colors
     cy = ry + rh / 2.0
     is_wait = session.phase == "waiting_approval"
-    card_fill = mix_color(c["warning"], surface, 0.84) if is_wait else c["subagent_surface"]
+    is_standby = session.phase == "waiting"
+    card_fill = (
+        mix_color(c["warning"], surface, 0.84) if is_wait
+        else (c.get("status_waiting_tint", c["subagent_surface"]) if is_standby else c["subagent_surface"])
+    )
     card_img = rounded_photo(card_w, max(20, round(rh - 3 * s)), radius=round(8 * s), fill=card_fill, outline=None, background=surface, master=win.canvas)
     win._pill_images.append(card_img)
     win.canvas.create_image(ox + pad_x, ry + 1 * s, image=card_img, anchor="nw")
@@ -275,7 +279,7 @@ def _draw_orphan_row(
         win.canvas, _brand_refs(win), bx1, cy, agent_brand_icon(session.agent_id),
         max(11, round(13 * s)), dark=is_dark_colors(c), gap=4.0 * s,
     )
-    branch_col = c["warning"] if is_wait else c["subagent"]
+    branch_col = c["warning"] if is_wait else (c.get("status_waiting_text", c["muted"]) if is_standby else c["subagent"])
     bw = draw_pill_badge(
         win, bx1, cy, subagent_display_role(session),
         fill=c["card"] if is_wait else surface, outline=None, text_color=branch_col,

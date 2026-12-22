@@ -144,6 +144,9 @@ def dispatch_chrome_wndproc(
             x, y = ctypes.c_short(lparam & 0xffff).value, ctypes.c_short((lparam >> 16) & 0xffff).value
             if chrome.user.IsZoomed(hwnd):
                 return 1
+            in_controls = getattr(chrome, "_in_controls_rect", None)
+            if callable(in_controls) and in_controls(x, y, (rect.left, rect.top, rect.right, rect.bottom)):
+                return 1
             return resize_hit(
                 x - rect.left,
                 y - rect.top,

@@ -8,7 +8,6 @@ Strict invariants:
 """
 from __future__ import annotations
 
-import json
 import sqlite3
 import threading
 from dataclasses import dataclass
@@ -30,6 +29,7 @@ _ACTIVE_DISPATCH = frozenset(("active", "running", "dispatched", "pending", "in_
 _ACTIVE_WORKER = frozenset(("running", "active", "starting", "dispatched", "waiting", "working", "in_progress", "live"))
 _ACTIVE_PRESENCE = frozenset(("working", "running", "active", "waiting", "live", "online", "busy", "starting"))
 _TERMINAL_STATES = frozenset(("completed", "succeeded", "failed", "stopped", "cancelled", "canceled", "abandoned", "done", "closed", "terminated"))
+_TERMINAL_PRESENCE = _TERMINAL_STATES | frozenset(("gone", "offline", "dead", "disconnected", "exited"))
 
 
 def strip_orca_session_prefix(raw: Any) -> str:
@@ -66,9 +66,9 @@ class OrcaDispatchRecord:
     @property
     def is_active(self) -> bool:
         st, ws, pr = self.status.lower(), self.worker_state.lower(), self.presence.lower()
-        if self.completed_at_ms > 0 or st in _TERMINAL_STATES or ws in _TERMINAL_STATES:
+        if self.completed_at_ms > 0 or st in _TERMINAL_STATES or ws in _TERMINAL_STATES or pr in _TERMINAL_PRESENCE:
             return False
-        return st in _ACTIVE_DISPATCH or ws in _ACTIVE_WORKER or pr in _ACTIVE_PRESENCE or (not st and not ws)
+        return st in _ACTIVE_DISPATCH or ws in _ACTIVE_WORKER or pr in _ACTIVE_PRESENCE or (not st and not ws and not pr)
 
     @property
     def role_label(self) -> str:
@@ -143,17 +143,34 @@ def _select(conn: sqlite3.Connection, table: str, required: set[str], names: tup
         return []
 
 
-def _parse_start_options(raw: Any) -> tuple[str, str, str]:
-    if not isinstance(raw, str) or not raw.strip():
-        return "", "", ""
+def _select_worker_dispatches(conn: sqlite3.Connection) -> dict[str, tuple[str, str, str, str, str, str]]:
+    cols = table_columns(conn, "worker_dispatches")
+    if "dispatch_id" not in cols:
+        return {}
+    exprs = [c if c in cols else "NULL" for c in ("dispatch_id", "state", "stage", "worktree_id")]
+    if "start_options" in cols:
+        exprs.extend((
+            "CASE WHEN json_valid(start_options) THEN json_extract(start_options, '$.agent') END",
+            "CASE WHEN json_valid(start_options) THEN json_extract(start_options, '$.name') END",
+            "CASE WHEN json_valid(start_options) THEN json_extract(start_options, '$.mode') END",
+        ))
+    else:
+        exprs.extend(("NULL", "NULL", "NULL"))
     try:
-        doc = json.loads(raw)
-    except (TypeError, json.JSONDecodeError):
-        return "", "", ""
-    if not isinstance(doc, dict):
-        return "", "", ""
-    agent = normalize_orca_provider(doc.get("agent")) if isinstance(doc.get("agent"), str) else ""
-    return agent, sanitize_label(doc.get("name"), max_length=28), sanitize_label(doc.get("mode"), max_length=20)
+        rows = conn.execute(f"SELECT {', '.join(exprs)} FROM worker_dispatches").fetchall()
+    except sqlite3.Error:
+        return {}
+    out: dict[str, tuple[str, str, str, str, str, str]] = {}
+    for r in rows:
+        did = _s(r[0])
+        if not did:
+            continue
+        agent = normalize_orca_provider(r[4]) if isinstance(r[4], str) else ""
+        out[did] = (
+            _s(r[1]), _s(r[2]), _s(r[3]), agent,
+            sanitize_label(r[5], max_length=28), sanitize_label(r[6], max_length=20),
+        )
+    return out
 
 
 def _s(val: Any) -> str:
@@ -165,11 +182,7 @@ def _load_orchestration_db(db_path: Path) -> OrcaOrchestrationSnapshot:
     if conn is None:
         return OrcaOrchestrationSnapshot()
     try:
-        wd_by_id = {
-            did: (_s(r[1]), _s(r[2]), _s(r[3]), *_parse_start_options(r[4]))
-            for r in _select(conn, "worker_dispatches", {"dispatch_id"}, ("dispatch_id", "state", "stage", "worktree_id", "start_options"))
-            if (did := _s(r[0]))
-        }
+        wd_by_id = _select_worker_dispatches(conn)
         presence_by_id = {
             _s(d): _s(p) for d, p in _select(conn, "worker_presence", {"dispatch_id", "presence"}, ("dispatch_id", "presence")) if d
         }

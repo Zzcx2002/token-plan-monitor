@@ -534,7 +534,7 @@ def poll_hermes(
             watcher._extra_parent_grace = parent_grace
         active_p_now: set[str] = set()
         for sess in list(by_key.values()):
-            if sess.is_subagent and sess.parent_session_id and sess.phase in ("running", "waiting_approval"):
+            if sess.is_subagent and sess.parent_session_id and not sess.parent_orca_session_id and sess.phase in ("running", "waiting_approval"):
                 active_p_now.add(sess.parent_session_id)
                 parent_grace[("hermes", sess.parent_session_id)] = now_utc
         for (aid, psid), last_seen in list(parent_grace.items()):
@@ -653,7 +653,7 @@ def poll_trae(
             watcher._extra_parent_grace = parent_grace
         active_p_now_t: set[str] = set()
         for sess in list(by_key.values()):
-            if sess.is_subagent and sess.parent_session_id and sess.phase in ("running", "waiting_approval"):
+            if sess.is_subagent and sess.parent_session_id and not sess.parent_orca_session_id and sess.phase in ("running", "waiting_approval"):
                 active_p_now_t.add(sess.parent_session_id)
                 parent_grace[("trae", sess.parent_session_id)] = now_utc
         for (aid, psid), last_seen in list(parent_grace.items()):

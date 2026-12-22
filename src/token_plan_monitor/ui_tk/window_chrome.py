@@ -65,6 +65,7 @@ class WindowChrome:
         self._use_dwm_round = False
         self._cached_rect: tuple[int, int, int, int] | None = None
         self._cached_zoomed: bool | None = None
+        self._controls_size: tuple[int, int] | None = None
         self._bg_brush: int = 0
         self._subclass_cb = SUBCLASSPROC(self._subclass_proc)  # Retain until HWND is destroyed.
         self._dpi = 0
@@ -84,6 +85,7 @@ class WindowChrome:
         self.title.pack(side="left", padx=(pad_x + round(4 * scale), 0), pady=(pad_top, pad_bottom))
         self.controls = tk.Frame(self.header, bg=colors["surface"], borderwidth=0)
         self.controls.pack(side="right", padx=0, pady=0, anchor="ne")
+        self.controls.bind("<Configure>", self._sync_controls_size, add=True)
         self.buttons = {}
         for name, command in (("minimize", self.minimize), ("maximize", self.toggle_maximize),
                               ("close", on_close)):
@@ -316,6 +318,36 @@ class WindowChrome:
             except (AttributeError, TypeError, tk.TclError):
                 continue
 
+    def _sync_controls_size(self, event: tk.Event | None = None) -> None:
+        w = int(getattr(event, "width", 0) or 0)
+        h = int(getattr(event, "height", 0) or 0)
+        if w <= 1 or h <= 1:
+            try:
+                w, h = int(self.controls.winfo_width()), int(self.controls.winfo_height())
+            except (AttributeError, TypeError, ValueError, tk.TclError):
+                return
+        if w > 1 and h > 1:
+            self._controls_size = (w, h)
+
+    def _in_controls_rect(self, x_root: int, y_root: int, win_rect: tuple[int, int, int, int]) -> bool:
+        lip = 2  # Preserve a 2px outer window-border grip so top-right corner resize stays reachable.
+        _left, top, right, _bottom = win_rect
+        size = getattr(self, "_controls_size", None)
+        if size is not None:
+            cw, ch = size
+            return cw > lip and ch > lip and (right - cw) <= x_root < (right - lip) and (top + lip) <= y_root < (top + ch)
+        controls = getattr(self, "controls", None)
+        if controls is None:
+            return False
+        try:
+            cw, ch = int(controls.winfo_width()), int(controls.winfo_height())
+            if cw <= lip or ch <= lip:
+                return False
+            cx, cy = int(controls.winfo_rootx()), int(controls.winfo_rooty())
+            return cx <= x_root < (cx + cw - lip) and (cy + lip) <= y_root < (cy + ch)
+        except (AttributeError, TypeError, ValueError, tk.TclError):
+            return False
+
     def _hit_from_root_xy(self, x_root: int, y_root: int) -> int:
         user = getattr(self, "user", None)
         hwnd = getattr(self, "hwnd", 0)
@@ -340,6 +372,8 @@ class WindowChrome:
         width = right - left
         height = bottom - top
         if width <= 0 or height <= 0:
+            return 1
+        if self._in_controls_rect(x_root, y_root, (left, top, right, bottom)):
             return 1
         edge = getattr(self, "_resize_edge", 7)
         corner = getattr(self, "_corner_hit", None)

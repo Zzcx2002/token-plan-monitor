@@ -794,3 +794,430 @@ def test_adaptive_display_popup_island_card_and_macos_contracts() -> None:
     for pyf in ("theme.py", "controls.py", "details_window.py", "agent_details.py", "agent_widgets.py", "agent_island_notch.py", "agent_island_geometry.py", "agent_island_header.py", "agent_island_rows.py"):
         ast.parse((root / pyf).read_text(encoding="utf-8"), filename=pyf)
     assert tk is not None
+
+
+# ---------------------------------------------------------------------------
+# 6. Blind-review regression tests (HIGH #1/#2, MEDIUM #2/#3/#4, LOW #1/#2/#3)
+# ---------------------------------------------------------------------------
+
+
+def test_cross_agent_orca_dispatch_emits_zero_ghost_parents(tmp_path: Path) -> None:
+    """(a) Cross-agent_id Orca dispatch must not synthesize a wrong-brand ghost parent."""
+    from token_plan_monitor.agent.extra_jsonl_watchers import _append_extra_waiting_parents
+
+    now = datetime(2026, 12, 22, 10, 0, 0, tzinfo=UTC)
+    now_ms = int(now.timestamp() * 1000)
+    orca_dir = tmp_path / "orca_cross"
+    codex_root = tmp_path / "codex_sessions"
+    claude_root = tmp_path / "claude_projects"
+    codex_root.mkdir()
+    claude_root.mkdir()
+
+    _create_14315_domain_db(
+        orca_dir / "agent-session-domain.db",
+        sessions=[
+            (
+                "coord-orca-1",
+                {
+                    "provider": "claude-code",
+                    "providerHandleChain": [{"handle": {"nativeId": "claude-coord-native"}}],
+                    "lease": {"claimStatus": "live", "ownerProcess": {"pid": 7001}},
+                    "lastTurn": {"state": "settled", "at": now_ms - 10_000},
+                    "updatedAt": now_ms - 10_000,
+                },
+            ),
+            (
+                "worker-orca-2",
+                {
+                    "provider": "codex",
+                    "providerHandleChain": [{"handle": {"nativeId": "codex-worker-native"}}],
+                    "lease": {"claimStatus": "live", "ownerProcess": {"pid": 7002}},
+                    "lastTurn": {"state": "running", "at": now_ms - 2_000},
+                    "updatedAt": now_ms - 2_000,
+                },
+            ),
+        ],
+    )
+    _create_orchestration_db(
+        orca_dir / "orchestration.db",
+        dispatches=[
+            (
+                "ctx-cross", "run-1", "task-1", "worker-orca-2", "coord-orca-1", "",
+                "running", 1, now_ms - 5_000, None, now_ms - 1_000, "", "",
+            ),
+        ],
+        worker_dispatches=[("ctx-cross", "running", "working", "", json.dumps({"agent": "codex", "name": "Coder", "mode": "worker"}))],
+    )
+
+    # Codex worker JSONL active; no Claude JSONL at all.
+    worker_jsonl = codex_root / "2026" / "12" / "22" / "rollout-codex-worker-native.jsonl"
+    _write_jsonl(
+        worker_jsonl,
+        [
+            {"type": "session_meta", "payload": {"id": "codex-worker-native", "cwd": str(tmp_path)}},
+            {"type": "response_item", "payload": {"type": "function_call", "name": "shell_command"}},
+        ],
+        mtime=now - timedelta(seconds=2),
+    )
+
+    prefs = AgentPreferences(enabled=True, enabled_agents=("claude_code", "codex"), monitor_orca_sessions=True)
+    watcher = AgentLogWatcher(
+        claude_root=claude_root,
+        codex_root=codex_root,
+        antigravity_root=tmp_path / "empty_agy",
+        orca_discovery=OrcaDiscoveryCache(user_data_dir=orca_dir),
+        mimocode_db_paths=(),
+        opencode_db_paths=(),
+        hermes_db_paths=(),
+        trae_db_paths=(),
+        qoder_log_roots=(),
+        openclaw_roots=(),
+    )
+    polled = watcher.poll(prefs, now, alive_pids={7001, 7002})
+    # Zero wrong-brand Codex parent synthesized for Claude coordinator
+    assert not any(s.agent_id == "codex" and not s.is_subagent for s in polled)
+    fused = merge_agent_signals([], [], prefs, None, now, log_sessions=polled)
+    assert not any(s.agent_id == "codex" and not s.is_subagent for s in fused.sessions)
+    groups = group_agent_sessions(fused, include_idle=False)
+    assert len(groups) == 1
+    assert groups[0].parent is not None
+    assert groups[0].parent.agent_id == "claude_code"
+    assert groups[0].parent.phase == "waiting"
+    assert len(groups[0].subagents) == 1
+    assert groups[0].subagents[0].agent_id == "codex"
+
+    # Extra JSONL helper also skips parent_orca_session_id subagents
+    by_key = {
+        "log:qoder:sub1": AgentSession(
+            "qoder", "Qoder", "running", "session_log", "log:qoder:sub1", "执行中",
+            now, now, is_subagent=True, parent_session_id="claude-coord-native",
+            subagent_id="sub1", host_app="orca", parent_orca_session_id="coord-orca-1",
+        )
+    }
+    _append_extra_waiting_parents(SimpleNamespace(), by_key, "qoder", now, None, None)
+    assert "log:qoder:claude-coord-native" not in by_key
+
+
+def test_macos_island_more_btn_hittest_and_notch_expanded_width(monkeypatch: pytest.MonkeyPatch) -> None:
+    """(b) AgentIslandView.hitTest_ hits more_btn directly under cv; (f) notch expanded_w >= compact_w + 16."""
+    import importlib
+    import sys
+    import types
+
+    # Prepare minimal AppKit/Foundation/Quartz/objc stubs without leaking into sys.modules
+    class _FakeNSButton:
+        def __init__(self, frame: tuple[float, float, float, float], *, hidden: bool = False) -> None:
+            self._frame = frame
+            self._hidden = hidden
+
+        def frame(self):
+            return self._frame
+
+        def isHidden(self) -> bool:
+            return self._hidden
+
+    def _point_in_rect(pt, r) -> bool:
+        x, y = pt
+        rx, ry, rw, rh = r
+        return rx <= x <= rx + rw and ry <= y <= ry + rh
+
+    fake_quartz = types.ModuleType("Quartz")
+    fake_foundation = types.ModuleType("Foundation")
+    fake_foundation.NSPointInRect = _point_in_rect  # type: ignore[attr-defined]
+    fake_appkit = types.ModuleType("AppKit")
+    fake_appkit.NSButton = _FakeNSButton  # type: ignore[attr-defined]
+
+    before_macos = {k for k in sys.modules if k.startswith("token_plan_monitor.macos")}
+    monkeypatch.setitem(sys.modules, "Quartz", fake_quartz)
+    try:
+        notch_mod = importlib.import_module("token_plan_monitor.macos.agent_island_notch")
+        metrics_notch = notch_mod.NotchScreenMetrics(
+            screen_name="Built-in", screen_id=1, frame=(0.0, 0.0, 1512.0, 982.0),
+            visible_frame=(0.0, 0.0, 1512.0, 944.0), has_notch=True,
+            notch_width=184.0, notch_height=38.0, notch_center_x=756.0, menu_bar_height=38.0,
+            aux_left_width=664.0, aux_right_width=664.0,
+        )
+        compact_plan = notch_mod.compute_notch_layout(
+            metrics_notch, "compact",
+            left_wing_need=130.0, right_wing_need=130.0,
+            compact_single_need=240.0, expanded_content_h=120.0, expanded_w_need=360.0,
+        )
+        expanded_plan = notch_mod.compute_notch_layout(
+            metrics_notch, "expanded",
+            left_wing_need=130.0, right_wing_need=130.0,
+            compact_single_need=240.0, expanded_content_h=120.0, expanded_w_need=360.0,
+        )
+        assert compact_plan.body_width > 360.0
+        assert expanded_plan.body_width >= compact_plan.body_width + 16.0
+
+        metrics_plain = notch_mod.NotchScreenMetrics(
+            screen_name="External", screen_id=2, frame=(0.0, 0.0, 1920.0, 1080.0),
+            visible_frame=(0.0, 0.0, 1920.0, 1055.0), has_notch=False,
+            notch_width=0.0, notch_height=0.0, notch_center_x=960.0, menu_bar_height=25.0,
+            aux_left_width=0.0, aux_right_width=0.0,
+        )
+        plain_compact = notch_mod.compute_notch_layout(
+            metrics_plain, "compact",
+            left_wing_need=80.0, right_wing_need=80.0,
+            compact_single_need=344.0, expanded_content_h=120.0, expanded_w_need=360.0,
+        )
+        plain_expanded = notch_mod.compute_notch_layout(
+            metrics_plain, "expanded",
+            left_wing_need=80.0, right_wing_need=80.0,
+            compact_single_need=344.0, expanded_content_h=120.0, expanded_w_need=360.0,
+        )
+        assert plain_expanded.body_width >= plain_compact.body_width + 24.0
+    finally:
+        for k in list(sys.modules):
+            if k.startswith("token_plan_monitor.macos") and k not in before_macos:
+                sys.modules.pop(k, None)
+
+    # (b) Verify agent_island_header attaches more_btn directly to cv (island_content_view), not island_rows_container
+    macos_root = Path(__file__).resolve().parents[1] / "src" / "token_plan_monitor" / "macos"
+    hdr_src = (macos_root / "agent_island_header.py").read_text(encoding="utf-8")
+    assert 'cv = getattr(ui, "island_content_view", None)' in hdr_src
+    assert "bx + 12.0, rows_y + ry + 1.0, row_w," in hdr_src
+    assert 'ui.actions, "island-open-details"' in hdr_src
+
+    # Execute actual AgentIslandView.hitTest_ AST method body against stubbed AppKit/Foundation
+    view_src = (macos_root / "agent_island_view.py").read_text(encoding="utf-8")
+    view_ast = ast.parse(view_src)
+    hittest_fn = next(
+        n for cls in view_ast.body if isinstance(cls, ast.ClassDef) and cls.name == "AgentIslandView"
+        for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "hitTest_"
+    )
+    ns: dict[str, object] = {"A": fake_appkit, "F": fake_foundation}
+    exec(compile(ast.Module(body=[hittest_fn], type_ignores=[]), "agent_island_view.py", "exec"), ns)
+    hit_test = ns["hitTest_"]
+
+    more_btn = _FakeNSButton((48.0, 160.0, 320.0, 20.0))
+    hidden_btn = _FakeNSButton((48.0, 160.0, 320.0, 20.0), hidden=True)
+    cv = SimpleNamespace(subviews=lambda: [more_btn, hidden_btn])
+    active_rect = SimpleNamespace(size=SimpleNamespace(width=360.0, height=220.0))
+    # Patch NSPointInRect to handle active_rect SimpleNamespace too
+    fake_foundation.NSPointInRect = lambda pt, r: (  # type: ignore[attr-defined]
+        (0.0 <= pt[0] <= r.size.width and 0.0 <= pt[1] <= r.size.height)
+        if hasattr(r, "size") else _point_in_rect(pt, r)
+    )
+    fake_view = SimpleNamespace(
+        frame=lambda: (0.0, 0.0, 420.0, 260.0),
+        superview=lambda: None,
+        convertPoint_fromView_=lambda pt, _sv: pt,
+        _active_island_rect=active_rect,
+        _has_notch_shape=True,
+        content_view=cv,
+        subviews=lambda: [],
+    )
+    assert hit_test(fake_view, (120.0, 170.0)) is more_btn  # type: ignore[operator]
+    assert hit_test(fake_view, (120.0, 80.0)) is fake_view  # type: ignore[operator]
+
+
+def test_read_journal_subagent_links_ignores_zero_default_and_normal_producer(tmp_path: Path) -> None:
+    """(e) read_journal_subagent_links ignores INTEGER DEFAULT 0 normal rows and does not attach producer_agent_id."""
+    from token_plan_monitor.core.orca_sqlite import read_journal_subagent_links
+
+    db_path = tmp_path / "domain_sub0.db"
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        "CREATE TABLE journal_items ("
+        "session_id TEXT, subagent_row INTEGER DEFAULT 0, subagent_group_key TEXT, "
+        "producer_parent_ref TEXT, producer_agent_id TEXT, hidden INTEGER DEFAULT 0)"
+    )
+    conn.executemany(
+        "INSERT INTO journal_items VALUES (?, ?, ?, ?, ?, ?)",
+        [
+            # Normal rows with subagent_row=0 / 'false' and producer_agent_id set -> must NOT match
+            ("s1", 0, None, None, "main-agent-1", 0),
+            ("s1", "false", "", "", "main-agent-2", 0),
+            # Row with producer_parent_ref only and subagent_row=0 -> links parent_ref->s2 only, NOT main-agent-3
+            ("s2", 0, None, "parent-0", "main-agent-3", 0),
+            # Legit subagent rows
+            ("s1", 1, "research", None, "sub-a", 0),
+            ("s1", "sub-b", None, None, None, 0),
+        ],
+    )
+    conn.commit()
+
+    parent_by_sub, subs_by_parent = read_journal_subagent_links(conn, ["s1", "s2"])
+    conn.close()
+
+    assert "main-agent-1" not in parent_by_sub
+    assert "main-agent-2" not in parent_by_sub
+    assert "main-agent-3" not in parent_by_sub
+    assert parent_by_sub["sub-a"] == ("s1", "research")
+    assert parent_by_sub["sub-b"] == ("s1", "")
+    assert parent_by_sub["s2"] == ("parent-0", "")
+    assert set(subs_by_parent["s1"]) == {"sub-a", "sub-b"}
+    assert subs_by_parent["parent-0"] == ("s2",)
+
+
+def test_reload_domain_sessions_seconds_watermark_and_delete_insert_full_reload(tmp_path: Path) -> None:
+    """(g) _reload_domain_sessions handles second-precision updated_at and purges stale rows on delete-1+insert-1."""
+    orca_dir = tmp_path / "orca_sec_wm"
+    orca_dir.mkdir()
+    db_path = orca_dir / "agent-session-domain.db"
+
+    def _bump_mtime(p: Path, sec: float) -> None:
+        os.utime(p, (sec, sec))
+
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        "CREATE TABLE agent_session_records ("
+        "session_id TEXT PRIMARY KEY, adopted_native_id TEXT, record_json TEXT, updated_at INTEGER)"
+    )
+    t_sec = 1766397000
+    conn.execute(
+        "INSERT INTO agent_session_records VALUES (?, ?, ?, ?)",
+        ("s1", "n1", json.dumps({"provider": "codex", "updatedAt": t_sec * 1000, "lastTurn": {"state": "running"}}), t_sec),
+    )
+    conn.commit()
+    conn.close()
+    _bump_mtime(db_path, float(t_sec))
+
+    cache = OrcaDiscoveryCache(user_data_dir=orca_dir)
+    _, idx1 = cache.refresh_index(now_mono=10.0)
+    assert "s1" in idx1.sessions_by_id
+    assert idx1.sessions_by_id["s1"].last_turn_state == "running"
+    # Watermark must stay in seconds (row[3]), never mixed with ms updated_at_ms
+    assert cache._session_max_updated_at == t_sec
+
+    # Same row_count update with seconds-level updated_at -> must refresh incrementally
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        "UPDATE agent_session_records SET record_json = ?, updated_at = ? WHERE session_id = 's1'",
+        (json.dumps({"provider": "codex", "updatedAt": (t_sec + 10) * 1000, "lastTurn": {"state": "settled"}}), t_sec + 10),
+    )
+    conn.commit()
+    conn.close()
+    _bump_mtime(db_path, float(t_sec + 10))
+
+    _, idx2 = cache.refresh_index(now_mono=20.0)
+    assert idx2.sessions_by_id["s1"].last_turn_state == "settled"
+    assert cache._session_max_updated_at == t_sec + 10
+
+    # Delete 1 + Insert 1 (row_count unchanged) -> must fall back to full reload and drop s1
+    conn = sqlite3.connect(db_path)
+    conn.execute("DELETE FROM agent_session_records WHERE session_id = 's1'")
+    conn.execute(
+        "INSERT INTO agent_session_records VALUES (?, ?, ?, ?)",
+        ("s2", "n2", json.dumps({"provider": "codex", "updatedAt": (t_sec + 20) * 1000, "lastTurn": {"state": "running"}}), t_sec + 20),
+    )
+    conn.commit()
+    conn.close()
+    _bump_mtime(db_path, float(t_sec + 20))
+
+    _, idx3 = cache.refresh_index(now_mono=30.0)
+    assert "s1" not in idx3.sessions_by_id
+    assert "s2" in idx3.sessions_by_id
+
+
+def test_orca_orchestration_json_extract_and_terminal_presence(tmp_path: Path) -> None:
+    """(h) orca_orchestration uses SQL json_extract subfields only and rejects terminal presence as inactive."""
+    from token_plan_monitor.core import orca_orchestration as oo_mod
+    from token_plan_monitor.core.orca_orchestration import OrcaDispatchRecord
+
+    for terminal_p in ("gone", "terminated", "offline", "dead", "completed", "stopped", "exited"):
+        rec = OrcaDispatchRecord("d1", "r1", "t1", "a1", "c1", status="", worker_state="", presence=terminal_p)
+        assert rec.is_active is False
+    assert OrcaDispatchRecord("d1", "r1", "t1", "a1", "c1", status="", worker_state="", presence="working").is_active is True
+    assert OrcaDispatchRecord("d1", "r1", "t1", "a1", "c1", status="", worker_state="", presence="").is_active is True
+
+    orca_dir = tmp_path / "orca_json_ext"
+    _create_orchestration_db(
+        orca_dir / "orchestration.db",
+        dispatches=[
+            ("d-ok", "r1", "t1", "w-ok", "c1", "", "", 1, 1000, None, 1000, "", ""),
+            ("d-bad", "r1", "t2", "w-bad", "c1", "", "", 1, 1000, None, 1000, "", ""),
+        ],
+        worker_dispatches=[
+            ("d-ok", "running", "working", "", json.dumps({"agent": "codex", "name": "Verifier", "mode": "worker", "spec": "TOP_SECRET_PROMPT"})),
+            ("d-bad", "", "", "", "{malformed-json"),
+        ],
+        presences=[("d-ok", "working"), ("d-bad", "gone")],
+    )
+    snap = OrcaOrchestrationCache(user_data_dir=orca_dir).snapshot()
+    r_ok = snap.parent_for_session("w-ok")
+    r_bad = snap.parent_for_session("w-bad")
+    assert r_ok is not None and (r_ok.worker_agent, r_ok.worker_name, r_ok.worker_mode) == ("codex", "Verifier", "worker")
+    assert r_ok.is_active is True
+    assert r_bad is not None and r_bad.is_active is False and r_bad.worker_agent == ""
+
+    src = Path(oo_mod.__file__).read_text(encoding="utf-8")
+    assert "json_extract(start_options, '$.agent')" in src
+    assert "json_extract(start_options, '$.name')" in src
+    assert "json_extract(start_options, '$.mode')" in src
+    assert "import json" not in src
+
+
+def test_sqlite_grace_checks_enabled_and_orphan_waiting_tint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tk_root: tk.Tk) -> None:
+    """(i) poll_sqlite_sessions grace enforces enabled agents; orphan subagent waiting rows use waiting tint."""
+    from token_plan_monitor.agent.orca_watcher import OrcaActivityWatcher
+    from token_plan_monitor.ui_tk import agent_island_rows as tk_rows
+
+    t0 = datetime(2026, 12, 22, 10, 0, 0, tzinfo=UTC)
+    t0_ms = int(t0.timestamp() * 1000)
+
+    mimo_db = tmp_path / "mimo_grace.db"
+    mc = sqlite3.connect(mimo_db)
+    mc.execute("CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT, time_updated INTEGER, parent_id TEXT)")
+    mc.execute("CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT)")
+    mc.execute("INSERT INTO session VALUES ('mp1', '', ?, NULL)", (t0_ms - 250_000,))
+    mc.execute("INSERT INTO session VALUES ('mc1', '', ?, 'mp1')", (t0_ms - 2_000,))
+    mc.execute("INSERT INTO message VALUES ('m1', 'mp1', ?, ?, ?)", (t0_ms - 250_000, t0_ms - 250_000, json.dumps({"role": "assistant", "finish": "stop"})))
+    mc.execute("INSERT INTO message VALUES ('m2', 'mc1', ?, ?, ?)", (t0_ms - 2_000, t0_ms - 2_000, json.dumps({"role": "user"})))
+    mc.commit()
+    mc.close()
+
+    oc_db = tmp_path / "opencode_grace.db"
+    occ = sqlite3.connect(oc_db)
+    occ.execute("CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT, time_updated INTEGER, parent_id TEXT)")
+    occ.execute("CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT)")
+    occ.commit()
+    occ.close()
+
+    ow = OrcaActivityWatcher(mimocode_db_paths=(mimo_db,), opencode_db_paths=(oc_db,))
+    res1 = ow.poll_sqlite_sessions(AgentPreferences(enabled=True, enabled_agents=("mimo_code", "opencode")), t0, None)
+    assert any(s.session_key == "log:mimo_code:mp1" for s in res1)
+
+    # Disable mimo_code while keeping opencode enabled within 30s grace -> cached mimo_code parent must be dropped
+    res2 = ow.poll_sqlite_sessions(AgentPreferences(enabled=True, enabled_agents=("opencode",)), t0 + timedelta(seconds=5), None)
+    assert not any(s.agent_id == "mimo_code" for s in res2)
+    assert ("mimo_code", "mp1") not in ow._sqlite_parent_last_active
+
+    # Orphan subagent row in waiting phase uses status_waiting_tint (Windows) and waiting-tint (macOS)
+    captured_fills: list[str] = []
+    orig_rounded = tk_rows.rounded_photo
+
+    def _spy_rounded(*args, **kwargs):
+        if "fill" in kwargs:
+            captured_fills.append(str(kwargs["fill"]))
+        return orig_rounded(*args, **kwargs)
+
+    monkeypatch.setattr(tk_rows, "rounded_photo", _spy_rounded)
+    host = tk.Toplevel(tk_root)
+    host.withdraw()
+    try:
+        from token_plan_monitor.ui_tk.agent_island import AgentIslandWindow
+
+        island = AgentIslandWindow(
+            tk_root, colors=DARK.colors, font_family="Microsoft YaHei UI",
+            on_open=lambda: None, on_save_position=lambda _x, _y: None,
+        )
+        try:
+            orphan_wait = AgentSession(
+                "codex", "Codex", "waiting", "session_log", "log:codex:o-wait", "等待输入",
+                None, t0, is_subagent=True, subagent_id="o-wait", subagent_type="Orphan",
+            )
+            grp = AgentTreeGroup("orphan:o-wait", "codex", None, (orphan_wait,), "waiting")
+            tk_rows._draw_orphan_row(island, grp, orphan_wait, 30.0, 28, 0.0, 10.0, 320, DARK.colors["island_surface"], "", 0.0)
+            assert captured_fills and captured_fills[0] == DARK.colors["status_waiting_tint"]
+        finally:
+            island.close()
+    finally:
+        host.destroy()
+
+    macos_rows_src = (
+        Path(__file__).resolve().parents[1] / "src" / "token_plan_monitor" / "macos" / "agent_island_rows.py"
+    ).read_text(encoding="utf-8")
+    orphan_section = macos_rows_src.split("def _render_island_orphan_row", 1)[1]
+    assert '"waiting-tint" if session.phase == "waiting"' in orphan_section

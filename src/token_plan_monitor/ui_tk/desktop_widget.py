@@ -261,6 +261,8 @@ class DesktopWidget:
             return
         self.colors=colors
         self.window.configure(background=colors.get("card", colors["surface"]))
+        self.window._material_surface = colors["surface"]
+        self.window._dwm_border_color = colors.get("border")
         self.window._shadow_opacity=shadow_opacity
         self.card.colors=colors
         self.card._surface_key=None
