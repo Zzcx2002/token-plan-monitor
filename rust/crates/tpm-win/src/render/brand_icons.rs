@@ -6,7 +6,8 @@
 //! ensuring zero decoding and zero memory overhead on the `agent-hook` fast path.
 //! Supports all 8 light/dark adaptive pairs and the `openclaw` dark-mode rounded badge.
 
-use std::sync::OnceLock;
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 
 use tiny_skia::{Color, FilterQuality, Pixmap, PixmapMut, PixmapPaint, Transform};
 
@@ -168,6 +169,7 @@ const EMBEDDED_ICONS: &[EmbeddedBrandIcon] = &[
 pub struct BrandIconPool {
     keys: Vec<&'static str>,
     pixmaps: Vec<Pixmap>,
+    scaled_cache: Mutex<HashMap<(String, bool, u32), Pixmap>>,
 }
 
 static POOL: OnceLock<BrandIconPool> = OnceLock::new();
@@ -187,7 +189,11 @@ impl BrandIconPool {
                 pixmaps.push(pm);
             }
         }
-        Self { keys, pixmaps }
+        Self {
+            keys,
+            pixmaps,
+            scaled_cache: Mutex::new(HashMap::new()),
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -235,42 +241,94 @@ impl BrandIconPool {
             blend_mode: tiny_skia::BlendMode::SourceOver,
             quality: FilterQuality::Bilinear,
         };
-        if brand_id == "openclaw" && is_dark {
-            let pad = 0.5;
-            let radius = (size * 0.28).round();
-            fill_rounded_rect(
-                dst,
-                x + pad,
-                y + pad,
-                size - pad * 2.0,
-                size - pad * 2.0,
-                radius,
-                Color::from_rgba8(255, 255, 255, 36), // 36/255 ≈ 0.141
-            );
-            stroke_rounded_rect(
-                dst,
-                x + pad,
-                y + pad,
-                size - pad * 2.0,
-                size - pad * 2.0,
-                radius,
-                1.0,
-                Color::from_rgba8(255, 255, 255, 46), // 46/255 ≈ 0.180
-            );
-            let inner = size * 0.80;
-            let ox = x + (size - inner) * 0.5;
-            let oy = y + (size - inner) * 0.5;
-            let sx = inner / src.width() as f32;
-            let sy = inner / src.height() as f32;
-            dst.draw_pixmap(
-                0,
-                0,
-                src.as_ref(),
-                &paint,
-                Transform::from_scale(sx, sy).post_translate(ox, oy),
-                None,
-            );
-            return true;
+        let target_px = (size.round() as u32).clamp(1, 256);
+        let cache_key = (brand_id.to_string(), is_dark, target_px);
+        if let Ok(mut cache) = self.scaled_cache.lock() {
+            if let Some(cached) = cache.get(&cache_key) {
+                let blit_paint = PixmapPaint {
+                    opacity: 1.0,
+                    blend_mode: tiny_skia::BlendMode::SourceOver,
+                    quality: FilterQuality::Nearest,
+                };
+                dst.draw_pixmap(
+                    x.round() as i32,
+                    y.round() as i32,
+                    cached.as_ref(),
+                    &blit_paint,
+                    Transform::identity(),
+                    None,
+                );
+                return true;
+            }
+            if let Some(mut rendered) = Pixmap::new(target_px, target_px) {
+                let mut rv = rendered.as_mut();
+                let sx = target_px as f32 / src.width() as f32;
+                let sy = target_px as f32 / src.height() as f32;
+                if brand_id == "openclaw" && is_dark {
+                    let s = target_px as f32;
+                    let pad = 0.5;
+                    let radius = (s * 0.28).round();
+                    fill_rounded_rect(
+                        &mut rv,
+                        pad,
+                        pad,
+                        s - pad * 2.0,
+                        s - pad * 2.0,
+                        radius,
+                        Color::from_rgba8(255, 255, 255, 36),
+                    );
+                    stroke_rounded_rect(
+                        &mut rv,
+                        pad,
+                        pad,
+                        s - pad * 2.0,
+                        s - pad * 2.0,
+                        radius,
+                        1.0,
+                        Color::from_rgba8(255, 255, 255, 46),
+                    );
+                    let inner = s * 0.80;
+                    let off = (s - inner) * 0.5;
+                    rv.draw_pixmap(
+                        0,
+                        0,
+                        src.as_ref(),
+                        &paint,
+                        Transform::from_scale(
+                            inner / src.width() as f32,
+                            inner / src.height() as f32,
+                        )
+                        .post_translate(off, off),
+                        None,
+                    );
+                } else {
+                    rv.draw_pixmap(
+                        0,
+                        0,
+                        src.as_ref(),
+                        &paint,
+                        Transform::from_scale(sx, sy),
+                        None,
+                    );
+                }
+                let blit_paint = PixmapPaint {
+                    opacity: 1.0,
+                    blend_mode: tiny_skia::BlendMode::SourceOver,
+                    quality: FilterQuality::Nearest,
+                };
+                dst.draw_pixmap(
+                    x.round() as i32,
+                    y.round() as i32,
+                    rendered.as_ref(),
+                    &blit_paint,
+                    Transform::identity(),
+                    None,
+                );
+                if cache.len() < 128 {
+                    cache.insert(cache_key, rendered);
+                }
+                return true;
+            }
         }
         let sx = size / src.width() as f32;
         let sy = size / src.height() as f32;

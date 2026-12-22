@@ -7,6 +7,8 @@
 #[cfg(windows)]
 mod bench;
 #[cfg(windows)]
+mod bench_scenes;
+#[cfg(windows)]
 mod render;
 #[cfg(windows)]
 mod win32_sys;

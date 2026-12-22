@@ -1,0 +1,351 @@
+#![forbid(unsafe_code)]
+
+//! Minimal wireframe 16x16dp menu icon glyphs (`MenuIconKind`).
+
+use tiny_skia::{Color, PixmapMut};
+
+use super::canvas::{fill_circle, stroke_rounded_rect};
+use super::icons::{draw_refresh_icon, stroke_line};
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuIconKind {
+    Refresh,
+    Details,
+    Metered,
+    History,
+    Card,
+    Island,
+    Pin,
+    Hide,
+    Settings,
+    Tune,
+    Switch,
+    Snap,
+    Exit,
+}
+
+/// Draw a distinct wireframe menu icon (`16×16dp`) centered at `(cx, cy)`.
+#[allow(dead_code)]
+pub fn draw_menu_icon(
+    pixmap: &mut PixmapMut<'_>,
+    cx: f32,
+    cy: f32,
+    size: f32,
+    kind: MenuIconKind,
+    color: Color,
+) {
+    match kind {
+        MenuIconKind::Refresh => draw_refresh_icon(pixmap, cx, cy, size, color),
+        MenuIconKind::Settings | MenuIconKind::Tune => {
+            stroke_rounded_rect(
+                pixmap,
+                cx - size * 0.34,
+                cy - size * 0.34,
+                size * 0.68,
+                size * 0.68,
+                size * 0.34,
+                1.3,
+                color,
+            );
+            fill_circle(pixmap, cx, cy, size * 0.12, color);
+        }
+        MenuIconKind::Exit => {
+            stroke_line(
+                pixmap,
+                &[
+                    (cx - size * 0.28, cy - size * 0.28),
+                    (cx + size * 0.28, cy + size * 0.28),
+                ],
+                1.4,
+                color,
+            );
+            stroke_line(
+                pixmap,
+                &[
+                    (cx + size * 0.28, cy - size * 0.28),
+                    (cx - size * 0.28, cy + size * 0.28),
+                ],
+                1.4,
+                color,
+            );
+        }
+        MenuIconKind::Details => {
+            stroke_rounded_rect(
+                pixmap,
+                cx - size * 0.30,
+                cy - size * 0.34,
+                size * 0.60,
+                size * 0.68,
+                size * 0.10,
+                1.3,
+                color,
+            );
+            stroke_line(
+                pixmap,
+                &[
+                    (cx - size * 0.16, cy - size * 0.10),
+                    (cx + size * 0.16, cy - size * 0.10),
+                ],
+                1.2,
+                color,
+            );
+            stroke_line(
+                pixmap,
+                &[
+                    (cx - size * 0.16, cy + size * 0.12),
+                    (cx + size * 0.10, cy + size * 0.12),
+                ],
+                1.2,
+                color,
+            );
+        }
+        MenuIconKind::Metered => {
+            let base_y = cy + size * 0.28;
+            stroke_line(
+                pixmap,
+                &[(cx - size * 0.34, base_y), (cx + size * 0.34, base_y)],
+                1.2,
+                color,
+            );
+            stroke_line(
+                pixmap,
+                &[
+                    (cx - size * 0.22, base_y),
+                    (cx - size * 0.22, cy + size * 0.04),
+                ],
+                2.0,
+                color,
+            );
+            stroke_line(pixmap, &[(cx, base_y), (cx, cy - size * 0.28)], 2.0, color);
+            stroke_line(
+                pixmap,
+                &[
+                    (cx + size * 0.22, base_y),
+                    (cx + size * 0.22, cy - size * 0.10),
+                ],
+                2.0,
+                color,
+            );
+        }
+        MenuIconKind::History => {
+            stroke_rounded_rect(
+                pixmap,
+                cx - size * 0.34,
+                cy - size * 0.34,
+                size * 0.68,
+                size * 0.68,
+                size * 0.34,
+                1.3,
+                color,
+            );
+            stroke_line(
+                pixmap,
+                &[
+                    (cx, cy - size * 0.20),
+                    (cx, cy),
+                    (cx + size * 0.16, cy + size * 0.10),
+                ],
+                1.3,
+                color,
+            );
+        }
+        MenuIconKind::Card => {
+            stroke_rounded_rect(
+                pixmap,
+                cx - size * 0.36,
+                cy - size * 0.26,
+                size * 0.72,
+                size * 0.52,
+                size * 0.12,
+                1.3,
+                color,
+            );
+            fill_circle(pixmap, cx - size * 0.16, cy, size * 0.09, color);
+            stroke_line(pixmap, &[(cx, cy), (cx + size * 0.22, cy)], 1.4, color);
+        }
+        MenuIconKind::Island => {
+            stroke_rounded_rect(
+                pixmap,
+                cx - size * 0.40,
+                cy - size * 0.18,
+                size * 0.80,
+                size * 0.36,
+                size * 0.18,
+                1.3,
+                color,
+            );
+            fill_circle(pixmap, cx - size * 0.18, cy, size * 0.07, color);
+        }
+        MenuIconKind::Pin => {
+            stroke_line(
+                pixmap,
+                &[
+                    (cx - size * 0.18, cy - size * 0.30),
+                    (cx + size * 0.18, cy - size * 0.30),
+                ],
+                1.5,
+                color,
+            );
+            stroke_line(
+                pixmap,
+                &[
+                    (cx - size * 0.24, cy + size * 0.02),
+                    (cx + size * 0.24, cy + size * 0.02),
+                ],
+                1.4,
+                color,
+            );
+            stroke_line(
+                pixmap,
+                &[
+                    (cx - size * 0.12, cy - size * 0.30),
+                    (cx - size * 0.12, cy + size * 0.02),
+                ],
+                1.2,
+                color,
+            );
+            stroke_line(
+                pixmap,
+                &[
+                    (cx + size * 0.12, cy - size * 0.30),
+                    (cx + size * 0.12, cy + size * 0.02),
+                ],
+                1.2,
+                color,
+            );
+            stroke_line(
+                pixmap,
+                &[(cx, cy + size * 0.02), (cx, cy + size * 0.34)],
+                1.3,
+                color,
+            );
+        }
+        MenuIconKind::Hide => {
+            stroke_rounded_rect(
+                pixmap,
+                cx - size * 0.34,
+                cy - size * 0.18,
+                size * 0.68,
+                size * 0.36,
+                size * 0.18,
+                1.2,
+                color,
+            );
+            fill_circle(pixmap, cx, cy, size * 0.08, color);
+            stroke_line(
+                pixmap,
+                &[
+                    (cx - size * 0.30, cy + size * 0.26),
+                    (cx + size * 0.30, cy - size * 0.26),
+                ],
+                1.4,
+                color,
+            );
+        }
+        MenuIconKind::Switch => {
+            stroke_line(
+                pixmap,
+                &[
+                    (cx - size * 0.30, cy - size * 0.12),
+                    (cx + size * 0.28, cy - size * 0.12),
+                ],
+                1.3,
+                color,
+            );
+            stroke_line(
+                pixmap,
+                &[
+                    (cx + size * 0.14, cy - size * 0.24),
+                    (cx + size * 0.28, cy - size * 0.12),
+                ],
+                1.3,
+                color,
+            );
+            stroke_line(
+                pixmap,
+                &[
+                    (cx + size * 0.30, cy + size * 0.12),
+                    (cx - size * 0.28, cy + size * 0.12),
+                ],
+                1.3,
+                color,
+            );
+            stroke_line(
+                pixmap,
+                &[
+                    (cx - size * 0.14, cy + size * 0.24),
+                    (cx - size * 0.28, cy + size * 0.12),
+                ],
+                1.3,
+                color,
+            );
+        }
+        MenuIconKind::Snap => {
+            stroke_line(
+                pixmap,
+                &[
+                    (cx - size * 0.32, cy - size * 0.26),
+                    (cx + size * 0.32, cy - size * 0.26),
+                ],
+                1.8,
+                color,
+            );
+            stroke_line(
+                pixmap,
+                &[(cx, cy + size * 0.30), (cx, cy - size * 0.10)],
+                1.4,
+                color,
+            );
+            stroke_line(
+                pixmap,
+                &[
+                    (cx - size * 0.16, cy + size * 0.04),
+                    (cx, cy - size * 0.10),
+                    (cx + size * 0.16, cy + size * 0.04),
+                ],
+                1.4,
+                color,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+    use tiny_skia::Pixmap;
+
+    #[test]
+    fn all_menu_icon_variants_render_non_empty_and_distinct() {
+        let kinds = [
+            MenuIconKind::Details,
+            MenuIconKind::Metered,
+            MenuIconKind::History,
+            MenuIconKind::Card,
+            MenuIconKind::Island,
+            MenuIconKind::Pin,
+            MenuIconKind::Hide,
+            MenuIconKind::Switch,
+            MenuIconKind::Snap,
+            MenuIconKind::Refresh,
+            MenuIconKind::Settings,
+            MenuIconKind::Exit,
+        ];
+        let mut seen = HashSet::new();
+        for kind in kinds {
+            let Some(mut pm) = Pixmap::new(24, 24) else {
+                panic!("Pixmap::new failed");
+            };
+            let mut view = pm.as_mut();
+            draw_menu_icon(&mut view, 12.0, 12.0, 18.0, kind, Color::WHITE);
+            let non_empty = pm.data().as_chunks::<4>().0.iter().any(|px| px[3] > 0);
+            assert!(non_empty, "icon {kind:?} rendered empty");
+            assert!(
+                seen.insert(pm.data().to_vec()),
+                "duplicate glyph for {kind:?}"
+            );
+        }
+    }
+}

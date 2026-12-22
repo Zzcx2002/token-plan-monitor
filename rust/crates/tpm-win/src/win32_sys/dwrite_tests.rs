@@ -1,0 +1,99 @@
+use super::dwrite::*;
+
+#[test]
+fn latin_tnum_ranges_split_at_0x2100_boundary() {
+    assert_eq!(
+        latin_tnum_ranges("5h 剩余 82.4% · 测试"),
+        vec![(0, 3), (5, 9)]
+    );
+    assert_eq!(latin_tnum_ranges("测试"), Vec::<(u32, u32)>::new());
+    assert_eq!(latin_tnum_ranges("128…ok"), vec![(0, 6)]);
+}
+
+#[test]
+fn layout_cache_separates_max_w_and_evicts_lru_bounded() -> Result<(), String> {
+    let dw = DWriteEngine::try_new()?;
+    let a = dw.create_layout("Token 82%", TextRole::Numeric, 12.0, 100.0, 20.0, 1.0)?;
+    let b = dw.create_layout("Token 82%", TextRole::Numeric, 12.0, 200.0, 20.0, 1.0)?;
+    assert_ne!(
+        a.as_ptr(),
+        b.as_ptr(),
+        "distinct max_w must cache separately"
+    );
+    let a2 = dw.create_layout("Token 82%", TextRole::Numeric, 12.0, 100.0, 20.0, 1.0)?;
+    assert_eq!(a.as_ptr(), a2.as_ptr(), "same key must hit cached layout");
+
+    for i in 0..320usize {
+        let _ = dw.create_layout(&format!("item-{i}"), TextRole::Body, 12.0, 120.0, 20.0, 1.0)?;
+    }
+    assert_eq!(dw.layout_cache.borrow().len(), MAX_LAYOUT_CACHE_ENTRIES);
+    // Newly inserted hot item must be cached and reused on immediate lookup.
+    let hot1 = dw.create_layout("item-319", TextRole::Body, 12.0, 120.0, 20.0, 1.0)?;
+    let hot2 = dw.create_layout("item-319", TextRole::Body, 12.0, 120.0, 20.0, 1.0)?;
+    assert_eq!(hot1.as_ptr(), hot2.as_ptr());
+    // Oldest item should have been evicted.
+    let oldest_key = LayoutCacheKey {
+        text: "item-0".to_string(),
+        role: TextRole::Body,
+        font_dip_bits: 12.0_f32.to_bits(),
+        max_w_q: quantize_layout_dim(120.0),
+        max_h_q: quantize_layout_dim(20.0),
+        dpi_q: quantize_dpi(1.0),
+    };
+    assert!(!dw.layout_cache.borrow().contains_key(&oldest_key));
+    Ok(())
+}
+
+#[test]
+fn grayscale_pixels_per_dip_scales_proportionally() -> Result<(), String> {
+    let dw = DWriteEngine::try_new()?;
+    let measure_w = |ppd: f32| -> Result<u32, String> {
+        let (cw, ch) = ((200.0 * ppd).ceil() as u32, (48.0 * ppd).ceil() as u32);
+        let mut buf = vec![0u8; (cw * ch * 4) as usize];
+        dw.draw_text_grayscale_dpi(
+            &mut buf,
+            cw,
+            ch,
+            "Token 128%",
+            4.0,
+            4.0,
+            180.0,
+            32.0,
+            TextRole::NumericBold,
+            14.0,
+            ppd,
+            (255, 255, 255, 255),
+        )?;
+        let (mut min_x, mut max_x) = (cw, 0u32);
+        for y in 0..ch {
+            for x in 0..cw {
+                if buf[((y * cw + x) * 4 + 3) as usize] > 16 {
+                    min_x = min_x.min(x);
+                    max_x = max_x.max(x);
+                }
+            }
+        }
+        Ok(max_x.saturating_sub(min_x) + 1)
+    };
+    let w1 = measure_w(1.0)? as f32;
+    let w125 = measure_w(1.25)? as f32;
+    let w15 = measure_w(1.5)? as f32;
+    let w2 = measure_w(2.0)? as f32;
+    assert!(w1 > 20.0);
+    assert!(
+        (w125 / w1 - 1.25).abs() < 0.12,
+        "1.25x ratio={} ({w125}/{w1})",
+        w125 / w1
+    );
+    assert!(
+        (w15 / w1 - 1.50).abs() < 0.12,
+        "1.50x ratio={} ({w15}/{w1})",
+        w15 / w1
+    );
+    assert!(
+        (w2 / w1 - 2.00).abs() < 0.12,
+        "2.00x ratio={} ({w2}/{w1})",
+        w2 / w1
+    );
+    Ok(())
+}

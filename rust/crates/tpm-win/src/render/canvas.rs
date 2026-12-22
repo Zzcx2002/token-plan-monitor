@@ -308,17 +308,13 @@ pub fn draw_progress_bar(
     };
     fill_rounded_rect(pixmap, x, y, w, h, radius, hex_color(trough_hex, 255));
 
-    // Quarter ticks.
+    // Quarter ticks (axis-aligned fast path).
+    let mut tick_paint = Paint::default();
+    tick_paint.set_color(hex_color(palette.headroom_tick, 220));
     for frac in [0.25_f32, 0.50, 0.75] {
-        fill_rounded_rect(
-            pixmap,
-            x + w * frac,
-            y,
-            1.0,
-            h,
-            0.0,
-            hex_color(palette.headroom_tick, 220),
-        );
+        if let Some(rect) = tiny_skia::Rect::from_xywh(x + w * frac, y, 1.0, h) {
+            pixmap.fill_rect(rect, &tick_paint, Transform::identity(), None);
+        }
     }
 
     let pct = (remaining_pct.clamp(0.0, 100.0) / 100.0) as f32;

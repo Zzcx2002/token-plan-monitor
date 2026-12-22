@@ -17,6 +17,8 @@ pub mod dwrite;
 pub mod dwrite_com;
 #[cfg(windows)]
 pub mod dwrite_renderer;
+#[cfg(all(test, windows))]
+mod dwrite_tests;
 #[cfg(windows)]
 pub mod dynload;
 #[cfg(windows)]

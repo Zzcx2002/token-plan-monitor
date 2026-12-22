@@ -87,6 +87,33 @@ fn memory_counters() -> (u64, u64) {
     }
 }
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct UnicodeStringPrefix {
+    length: u16,
+    maximum_length: u16,
+    buffer: *const u16,
+}
+
+/// Exact prefix layout of Windows `SYSTEM_PROCESS_INFORMATION` through `UniqueProcessId`
+/// (matches `tpm-core::sys_win::process_spi`).
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct SystemProcessInformationPrefix {
+    next_entry_offset: u32,
+    number_of_threads: u32,
+    working_set_private_size: i64,
+    hard_fault_count: u32,
+    number_of_threads_high_watermark: u32,
+    cycle_time: u64,
+    create_time: i64,
+    user_time: i64,
+    kernel_time: i64,
+    image_name: UnicodeStringPrefix,
+    base_priority: i32,
+    unique_process_id: usize,
+}
+
 /// Query exact `WorkingSetPrivateSize` for the current PID from `NtQuerySystemInformation(5)`.
 fn self_private_ws_bytes() -> Option<u64> {
     let target_pid = std::process::id() as usize;
@@ -115,29 +142,24 @@ fn self_private_ws_bytes() -> Option<u64> {
         };
         let base = buf.as_ptr().cast::<u8>();
         let mut offset = 0usize;
-        // Prefix of SYSTEM_PROCESS_INFORMATION:
-        // offset 0: NextEntryOffset (u32)
-        // offset 8: WorkingSetPrivateSize (i64)
-        // offset 80: UniqueProcessId (usize on x64)
-        let pid_offset = 80usize;
-        while offset.saturating_add(pid_offset + size_of::<usize>()) <= total_bytes {
-            // SAFETY: Bounds checked above; offsets match Windows 10/11 x64 ABI.
-            unsafe {
-                let next = ptr::read_unaligned(base.add(offset).cast::<u32>());
-                let priv_ws = ptr::read_unaligned(base.add(offset + 8).cast::<i64>());
-                let pid = ptr::read_unaligned(base.add(offset + pid_offset).cast::<usize>());
-                if pid == target_pid {
-                    return Some(priv_ws.max(0) as u64);
-                }
-                if next == 0 {
-                    break;
-                }
-                let next_off = offset.saturating_add(next as usize);
-                if next_off <= offset {
-                    break;
-                }
-                offset = next_off;
+        let prefix_size = size_of::<SystemProcessInformationPrefix>();
+        while offset.saturating_add(prefix_size) <= total_bytes {
+            // SAFETY: `offset + size_of::<SystemProcessInformationPrefix>() <= total_bytes`
+            // and `read_unaligned` safely reads the `#[repr(C)]` prefix.
+            let info = unsafe {
+                ptr::read_unaligned(base.add(offset).cast::<SystemProcessInformationPrefix>())
+            };
+            if info.unique_process_id == target_pid {
+                return Some(info.working_set_private_size.max(0) as u64);
             }
+            if info.next_entry_offset == 0 {
+                break;
+            }
+            let next_off = offset.saturating_add(info.next_entry_offset as usize);
+            if next_off <= offset {
+                break;
+            }
+            offset = next_off;
         }
         return None;
     }
@@ -192,4 +214,19 @@ pub fn loaded_module_names() -> Vec<String> {
         }
     }
     names
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spi_prefix_layout_matches_windows_abi() {
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(
+            std::mem::offset_of!(SystemProcessInformationPrefix, unique_process_id),
+            80
+        );
+        assert!(size_of::<SystemProcessInformationPrefix>() <= 96);
+    }
 }

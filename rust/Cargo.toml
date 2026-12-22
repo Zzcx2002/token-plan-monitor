@@ -62,3 +62,6 @@ opt-level = 3
 
 [profile.release.package.tiny-skia-path]
 opt-level = 3
+
+[profile.release.package.tpm-win]
+opt-level = 3

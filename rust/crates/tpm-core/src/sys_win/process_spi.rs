@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::mem::{align_of, size_of};
 use std::ptr;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, NTSTATUS};
 use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
@@ -29,6 +29,13 @@ const INITIAL_CMDLINE_BYTES: usize = 4096;
 const MAX_CMDLINE_BYTES: usize = 64 * 1024;
 const MAX_CMDLINE_CHARS: usize = 4096;
 const MAX_CMDLINE_CACHE_ENTRIES: usize = 1024;
+const CMDLINE_CACHE_TTL: Duration = Duration::from_secs(600);
+
+#[derive(Debug, Clone)]
+struct CachedCmdline {
+    value: String,
+    cached_at: Instant,
+}
 
 #[link(name = "ntdll")]
 extern "system" {
@@ -121,7 +128,7 @@ pub struct SpiPollStats {
 
 /// Stateful process sampler backed by a single `NtQuerySystemInformation(5)` call.
 pub struct SpiProcessSampler {
-    cmdline_cache: HashMap<(u32, i64), String>,
+    cmdline_cache: HashMap<(u32, i64), CachedCmdline>,
     prev_cpu: HashMap<(u32, i64), (i64, u64)>,
     prev_instant: Option<Instant>,
     last_stats: SpiPollStats,
@@ -197,12 +204,31 @@ impl SpiProcessSampler {
             let norm = normalize_win_exe(&raw.image_name);
             let args = if !norm.is_empty() && candidate_exes.contains(&norm) {
                 if let Some(cached) = self.cmdline_cache.get(&key) {
-                    cache_hits += 1;
-                    cached.clone()
+                    if now.saturating_duration_since(cached.cached_at) < CMDLINE_CACHE_TTL {
+                        cache_hits += 1;
+                        cached.value.clone()
+                    } else {
+                        open_calls += 1;
+                        let cmd = query_process_command_line(raw.pid).unwrap_or_default();
+                        insert_cmdline_bounded(
+                            &mut self.cmdline_cache,
+                            key,
+                            cmd.clone(),
+                            now,
+                            CMDLINE_CACHE_TTL,
+                        );
+                        cmd
+                    }
                 } else {
                     open_calls += 1;
                     let cmd = query_process_command_line(raw.pid).unwrap_or_default();
-                    insert_cmdline_bounded(&mut self.cmdline_cache, key, cmd.clone());
+                    insert_cmdline_bounded(
+                        &mut self.cmdline_cache,
+                        key,
+                        cmd.clone(),
+                        now,
+                        CMDLINE_CACHE_TTL,
+                    );
                     cmd
                 }
             } else {
@@ -257,17 +283,38 @@ fn monotonic_delta_100ns(prev: Option<Instant>, now: Instant) -> i64 {
     .unwrap_or(0)
 }
 
-fn insert_cmdline_bounded(cache: &mut HashMap<(u32, i64), String>, key: (u32, i64), value: String) {
+fn insert_cmdline_bounded(
+    cache: &mut HashMap<(u32, i64), CachedCmdline>,
+    key: (u32, i64),
+    value: String,
+    now: Instant,
+    ttl: Duration,
+) {
     if !cache.contains_key(&key) {
+        if cache.len() >= MAX_CMDLINE_CACHE_ENTRIES {
+            // Evict expired entries first.
+            cache.retain(|_, entry| now.saturating_duration_since(entry.cached_at) < ttl);
+        }
         while cache.len() >= MAX_CMDLINE_CACHE_ENTRIES {
-            if let Some(evict) = cache.keys().next().copied() {
-                cache.remove(&evict);
+            // Then evict strictly the oldest `cached_at` entry.
+            if let Some(oldest) = cache
+                .iter()
+                .min_by_key(|(_, entry)| entry.cached_at)
+                .map(|(k, _)| *k)
+            {
+                cache.remove(&oldest);
             } else {
                 break;
             }
         }
     }
-    cache.insert(key, value);
+    cache.insert(
+        key,
+        CachedCmdline {
+            value,
+            cached_at: now,
+        },
+    );
 }
 
 fn normalize_win_exe(raw: &str) -> String {
@@ -499,17 +546,67 @@ mod tests {
     #[test]
     fn cmdline_cache_enforces_1024_hard_cap() {
         let mut cache = HashMap::new();
+        let base = Instant::now();
         for i in 0..1500_u32 {
-            insert_cmdline_bounded(&mut cache, (i, 1), format!("cmd-{i}"));
+            insert_cmdline_bounded(
+                &mut cache,
+                (i, 1),
+                format!("cmd-{i}"),
+                base + Duration::from_millis(i as u64),
+                CMDLINE_CACHE_TTL,
+            );
         }
         assert_eq!(cache.len(), MAX_CMDLINE_CACHE_ENTRIES);
         assert_eq!(MAX_CMDLINE_CACHE_ENTRIES, 1024);
+        // Oldest entries (0..476) must have been evicted; newest (1499) retained.
+        assert!(!cache.contains_key(&(0, 1)));
+        assert!(!cache.contains_key(&(475, 1)));
+        assert!(cache.contains_key(&(476, 1)));
+        assert!(cache.contains_key(&(1499, 1)));
         // Updating an existing key must not evict other entries unnecessarily.
-        if let Some(existing) = cache.keys().next().copied() {
-            insert_cmdline_bounded(&mut cache, existing, "updated".to_string());
-            assert_eq!(cache.len(), MAX_CMDLINE_CACHE_ENTRIES);
-            assert_eq!(cache.get(&existing).map(String::as_str), Some("updated"));
+        insert_cmdline_bounded(
+            &mut cache,
+            (1499, 1),
+            "updated".to_string(),
+            base + Duration::from_millis(2000),
+            CMDLINE_CACHE_TTL,
+        );
+        assert_eq!(cache.len(), MAX_CMDLINE_CACHE_ENTRIES);
+        assert_eq!(
+            cache.get(&(1499, 1)).map(|e| e.value.as_str()),
+            Some("updated")
+        );
+    }
+
+    #[test]
+    fn cmdline_cache_evicts_expired_before_oldest_fresh() {
+        let mut cache = HashMap::new();
+        let base = Instant::now();
+        let ttl = Duration::from_secs(10);
+        // Insert entry (1, 1) at t=0 (will be expired by t=15s).
+        insert_cmdline_bounded(&mut cache, (1, 1), "expired".to_string(), base, ttl);
+        // Fill remaining slots with fresh entries at t=10s..11s.
+        for i in 2..=MAX_CMDLINE_CACHE_ENTRIES as u32 {
+            insert_cmdline_bounded(
+                &mut cache,
+                (i, 1),
+                format!("fresh-{i}"),
+                base + Duration::from_secs(10) + Duration::from_micros(i as u64),
+                ttl,
+            );
         }
+        // At t=15s, inserting a new key must evict expired (1, 1) and keep fresh (2, 1).
+        insert_cmdline_bounded(
+            &mut cache,
+            (9999, 1),
+            "newest".to_string(),
+            base + Duration::from_secs(15),
+            ttl,
+        );
+        assert_eq!(cache.len(), MAX_CMDLINE_CACHE_ENTRIES);
+        assert!(!cache.contains_key(&(1, 1)));
+        assert!(cache.contains_key(&(2, 1)));
+        assert!(cache.contains_key(&(9999, 1)));
     }
 
     #[test]

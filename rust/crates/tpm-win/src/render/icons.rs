@@ -36,25 +36,12 @@ pub enum PhaseIconKind {
     Error,
 }
 
-#[allow(dead_code)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MenuIconKind {
-    Refresh,
-    Details,
-    Metered,
-    History,
-    Card,
-    Island,
-    Pin,
-    Hide,
-    Settings,
-    Tune,
-    Switch,
-    Snap,
-    Exit,
-}
-
-fn stroke_line(pixmap: &mut PixmapMut<'_>, pts: &[(f32, f32)], width: f32, color: Color) {
+pub(super) fn stroke_line(
+    pixmap: &mut PixmapMut<'_>,
+    pts: &[(f32, f32)],
+    width: f32,
+    color: Color,
+) {
     if pts.len() < 2 {
         return;
     }
@@ -408,66 +395,6 @@ pub fn draw_ring_halo(
         alpha,
     );
     stroke_rounded_rect(pixmap, cx - r, cy - r, r * 2.0, r * 2.0, r, 1.5, c);
-}
-
-/// 13. Minimal wireframe menu icon (`16×16dp`).
-#[allow(dead_code)]
-pub fn draw_menu_icon(
-    pixmap: &mut PixmapMut<'_>,
-    cx: f32,
-    cy: f32,
-    size: f32,
-    kind: MenuIconKind,
-    color: Color,
-) {
-    match kind {
-        MenuIconKind::Refresh => draw_refresh_icon(pixmap, cx, cy, size, color),
-        MenuIconKind::Settings | MenuIconKind::Tune => {
-            stroke_rounded_rect(
-                pixmap,
-                cx - size * 0.34,
-                cy - size * 0.34,
-                size * 0.68,
-                size * 0.68,
-                size * 0.34,
-                1.3,
-                color,
-            );
-            fill_circle(pixmap, cx, cy, size * 0.12, color);
-        }
-        MenuIconKind::Exit => {
-            stroke_line(
-                pixmap,
-                &[
-                    (cx - size * 0.28, cy - size * 0.28),
-                    (cx + size * 0.28, cy + size * 0.28),
-                ],
-                1.4,
-                color,
-            );
-            stroke_line(
-                pixmap,
-                &[
-                    (cx + size * 0.28, cy - size * 0.28),
-                    (cx - size * 0.28, cy + size * 0.28),
-                ],
-                1.4,
-                color,
-            );
-        }
-        _ => {
-            stroke_rounded_rect(
-                pixmap,
-                cx - size * 0.34,
-                cy - size * 0.26,
-                size * 0.68,
-                size * 0.52,
-                size * 0.12,
-                1.3,
-                color,
-            );
-        }
-    }
 }
 
 /// 14. Toggle switch capsule.

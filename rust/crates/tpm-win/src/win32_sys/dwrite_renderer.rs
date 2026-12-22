@@ -5,8 +5,9 @@ use std::ffi::c_void;
 use std::ptr;
 
 use super::dwrite_com::{
-    ComPtr, CreateAlphaTextureFn, CreateGlyphRunAnalysisFn, DWriteMatrix, DWriteUnicodeRange,
-    DrawGlyphRunBitmapFn, GetAlphaTextureBoundsFn, TextRendererVtbl, DWRITE_MEASURING_MODE_NATURAL,
+    ComPtr, CreateAlphaTextureFn, CreateGlyphRunAnalysisFn, DWriteFontFeature, DWriteMatrix,
+    DWriteUnicodeRange, DrawGlyphRunBitmapFn, GetAlphaTextureBoundsFn, TextRendererVtbl,
+    DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, DWRITE_MEASURING_MODE_NATURAL,
     DWRITE_RENDERING_MODE_NATURAL, DWRITE_TEXTURE_CLEARTYPE_3X1,
 };
 use super::dynload::{Guid, Hresult, Rect};
@@ -128,6 +129,7 @@ fn finalize_fallback(builder: &ComPtr) -> Option<ComPtr> {
 pub(crate) struct TextRendererObj {
     pub(crate) vtbl: *const TextRendererVtbl,
     pub(crate) ctx: *mut c_void,
+    pub(crate) pixels_per_dip: f32,
 }
 
 pub(crate) struct ClearTypeCtx {
@@ -142,6 +144,7 @@ pub(crate) struct GrayscaleCtx<'a> {
     pub(crate) alpha_scratch: &'a mut Vec<u8>,
     pub(crate) width: u32,
     pub(crate) height: u32,
+    pub(crate) pixels_per_dip: f32,
     pub(crate) color: (u8, u8, u8, u8),
 }
 
@@ -181,10 +184,16 @@ unsafe extern "system" fn tr_transform(
     }
     0
 }
-unsafe extern "system" fn tr_ppd(_this: *mut c_void, _ctx: *mut c_void, out: *mut f32) -> Hresult {
+unsafe extern "system" fn tr_ppd(this: *mut c_void, _ctx: *mut c_void, out: *mut f32) -> Hresult {
     if !out.is_null() {
+        let ppd = if this.is_null() {
+            1.0
+        } else {
+            // SAFETY: `this` is a live `TextRendererObj` during `IDWriteTextLayout::Draw`.
+            unsafe { (*this.cast::<TextRendererObj>()).pixels_per_dip.max(0.5) }
+        };
         // SAFETY: Output pointer checked non-null.
-        unsafe { *out = 1.0 };
+        unsafe { *out = ppd };
     }
     0
 }
@@ -267,7 +276,7 @@ unsafe extern "system" fn tr_draw_glyph_grayscale(
         let hr = create_analysis(
             ctx.factory_ptr,
             glyph_run,
-            1.0,
+            ctx.pixels_per_dip.max(0.5),
             ptr::null(),
             DWRITE_RENDERING_MODE_NATURAL,
             DWRITE_MEASURING_MODE_NATURAL,
@@ -391,3 +400,59 @@ pub(crate) static GRAYSCALE_RENDERER_VTBL: TextRendererVtbl = TextRendererVtbl {
     draw_strikethrough: tr_noop_deco,
     draw_inline_object: tr_noop_inline,
 };
+
+pub(super) fn create_rendering_params(factory: &ComPtr) -> Result<ComPtr, String> {
+    let mut raw: *mut c_void = ptr::null_mut();
+    // SAFETY: Slot 10 matches `IDWriteFactory::CreateRenderingParams`.
+    let hr = unsafe {
+        let f: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> Hresult =
+            factory.method(10);
+        f(factory.as_ptr(), &mut raw)
+    };
+    // SAFETY: Transfers ownership on success.
+    (hr >= 0)
+        .then(|| unsafe { ComPtr::from_raw(raw) })
+        .flatten()
+        .ok_or_else(|| "CreateRenderingParams failed".to_string())
+}
+
+pub(super) fn get_gdi_interop(factory: &ComPtr) -> Result<ComPtr, String> {
+    let mut raw: *mut c_void = ptr::null_mut();
+    // SAFETY: Slot 17 matches `IDWriteFactory::GetGdiInterop`.
+    let hr = unsafe {
+        let f: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> Hresult =
+            factory.method(17);
+        f(factory.as_ptr(), &mut raw)
+    };
+    // SAFETY: Transfers ownership on success.
+    (hr >= 0)
+        .then(|| unsafe { ComPtr::from_raw(raw) })
+        .flatten()
+        .ok_or_else(|| "GetGdiInterop failed".to_string())
+}
+
+pub(super) fn create_tnum_typography(factory: &ComPtr) -> Result<ComPtr, String> {
+    let mut raw: *mut c_void = ptr::null_mut();
+    // SAFETY: Slot 16 matches `IDWriteFactory::CreateTypography`.
+    let hr = unsafe {
+        let f: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> Hresult =
+            factory.method(16);
+        f(factory.as_ptr(), &mut raw)
+    };
+    // SAFETY: Transfers ownership on success.
+    let typo = (hr >= 0)
+        .then(|| unsafe { ComPtr::from_raw(raw) })
+        .flatten()
+        .ok_or_else(|| "CreateTypography failed".to_string())?;
+    let tnum = DWriteFontFeature {
+        name_tag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
+        parameter: 1,
+    };
+    // SAFETY: Slot 3 matches `IDWriteTypography::AddFontFeature`.
+    unsafe {
+        let f: unsafe extern "system" fn(*mut c_void, DWriteFontFeature) -> Hresult =
+            typo.method(3);
+        let _ = f(typo.as_ptr(), tnum);
+    }
+    Ok(typo)
+}

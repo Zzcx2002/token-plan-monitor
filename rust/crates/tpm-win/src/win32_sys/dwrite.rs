@@ -2,33 +2,32 @@
 //! - Shared `IDWriteFactory` + custom `IDWriteFontFallbackBuilder`
 //!   (`< 0x2100`: `Segoe UI + tnum`, `>= 0x2100`: `Microsoft YaHei UI`,
 //!   `subhead_latin`: `Segoe UI Semibold`, `mono`: `Cascadia Mono -> Consolas -> Microsoft YaHei UI`).
-//! - Cached `IDWriteTextFormat` instances keyed by `(TextRole, font_px.to_bits())`.
-//! - Opaque DIB path: batched `IDWriteBitmapRenderTarget::DrawGlyphRun` (ClearType).
-//! - Layered transparent overlay path: `IDWriteGlyphRunAnalysis::CreateAlphaTexture`
-//!   (Grayscale premultiplied alpha) with a reusable scratch buffer.
-//! - Returns `Err` if `DWriteCreateFactory` fails so callers fall back to `gdi_dib_gdi`.
+//! - Bounded LRU `IDWriteTextLayout` cache (cap `256`) keyed by `(text, role, font_dip, max_w_q, max_h_q, dpi_q)`.
+//! - Opaque DIB path: batched tight-rect `IDWriteBitmapRenderTarget::DrawGlyphRun` (ClearType).
+//! - Layered transparent overlay path: `IDWriteGlyphRunAnalysis::CreateAlphaTexture` (Grayscale premul alpha).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr;
 
 use super::dib::DibSurface;
 use super::dwrite_com::{
-    ComPtr, CreateBitmapRenderTargetFn, DWriteFontFeature, DWriteTextRange,
-    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
+    ComPtr, CreateBitmapRenderTargetFn, DWriteTextRange, DWRITE_FACTORY_TYPE_SHARED,
     DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_BOLD,
     DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_WORD_WRAPPING_NO_WRAP,
     IID_IDWRITE_FACTORY, IID_IDWRITE_FACTORY2, IID_IDWRITE_TEXT_FORMAT1,
 };
 use super::dwrite_renderer::{
-    build_mono_fallback, build_ui_fallback, ClearTypeCtx, GrayscaleCtx, TextRendererObj,
-    CLEARTYPE_RENDERER_VTBL, GRAYSCALE_RENDERER_VTBL,
+    build_mono_fallback, build_ui_fallback, create_rendering_params, create_tnum_typography,
+    get_gdi_interop, ClearTypeCtx, GrayscaleCtx, TextRendererObj, CLEARTYPE_RENDERER_VTBL,
+    GRAYSCALE_RENDERER_VTBL,
 };
 use super::dynload::{dwrite_lib, gdi32, Hdc, Hresult};
 use super::{rgb_to_colorref, to_wide_nul};
 
 const SRCCOPY: u32 = 0x00CC_0020;
+pub(super) const MAX_LAYOUT_CACHE_ENTRIES: usize = 256;
 
 /// Semantic text role matching `win32_ui_parity_spec.md` §2.2.
 #[allow(dead_code)]
@@ -42,7 +41,7 @@ pub enum TextRole {
     Mono,
 }
 
-/// One text draw call for batched ClearType rendering onto an opaque DIB.
+/// One text draw call for batched ClearType rendering onto an opaque DIB (coordinates in DIPs).
 #[derive(Clone, Copy)]
 pub struct TextDrawItem<'a> {
     pub text: &'a str,
@@ -55,8 +54,53 @@ pub struct TextDrawItem<'a> {
     pub rgb: (u8, u8, u8),
 }
 
-type LayoutCacheKey = (String, TextRole, u32);
-const MAX_LAYOUT_CACHE_ENTRIES: usize = 128;
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) struct LayoutCacheKey {
+    pub(super) text: String,
+    pub(super) role: TextRole,
+    pub(super) font_dip_bits: u32,
+    pub(super) max_w_q: u32,
+    pub(super) max_h_q: u32,
+    pub(super) dpi_q: u32,
+}
+
+pub(super) struct CachedLayout {
+    layout: ComPtr,
+    last_used: u64,
+}
+
+pub(super) fn quantize_layout_dim(dim: f32) -> u32 {
+    let clamped = dim.max(1.0);
+    // 16-DIP quantization absorbs tiny drag increments while separating distinct widths.
+    ((clamped / 16.0).ceil() as u32).saturating_mul(16)
+}
+
+pub(super) fn quantize_dpi(pixels_per_dip: f32) -> u32 {
+    (pixels_per_dip.max(0.5) * 96.0).round() as u32
+}
+
+/// Return contiguous UTF-16 `(start, length)` ranges for code points `< 0x2100`
+/// (Latin, digits, punctuation, `·`, `…`) where UI spec v1.1 applies `tnum`.
+pub fn latin_tnum_ranges(text: &str) -> Vec<(u32, u32)> {
+    let mut ranges = Vec::new();
+    let mut utf16_pos = 0u32;
+    let mut run_start: Option<u32> = None;
+    for ch in text.chars() {
+        let len = ch.len_utf16() as u32;
+        if (ch as u32) < 0x2100 {
+            if run_start.is_none() {
+                run_start = Some(utf16_pos);
+            }
+        } else if let Some(start) = run_start.take() {
+            ranges.push((start, utf16_pos - start));
+        }
+        utf16_pos = utf16_pos.saturating_add(len);
+    }
+    if let Some(start) = run_start {
+        ranges.push((start, utf16_pos - start));
+    }
+    ranges
+}
 
 /// Shared DirectWrite renderer (zero `d2d1`/`d3d11`/`dxgi` dependency).
 pub struct DWriteEngine {
@@ -67,7 +111,8 @@ pub struct DWriteEngine {
     fallback_ui: Option<ComPtr>,
     fallback_mono: Option<ComPtr>,
     format_cache: RefCell<HashMap<(TextRole, u32), ComPtr>>,
-    layout_cache: RefCell<HashMap<LayoutCacheKey, ComPtr>>,
+    pub(super) layout_cache: RefCell<HashMap<LayoutCacheKey, CachedLayout>>,
+    lru_clock: Cell<u64>,
     bitmap_rt: RefCell<Option<(ComPtr, u32, u32)>>,
     alpha_scratch: RefCell<Vec<u8>>,
 }
@@ -108,37 +153,43 @@ impl DWriteEngine {
             fallback_mono,
             format_cache: RefCell::new(HashMap::new()),
             layout_cache: RefCell::new(HashMap::new()),
+            lru_clock: Cell::new(0),
             bitmap_rt: RefCell::new(None),
             alpha_scratch: RefCell::new(Vec::with_capacity(4096)),
         })
     }
 
-    fn get_or_create_format(&self, role: TextRole, font_px: f32) -> Result<(ComPtr, bool), String> {
-        let size = font_px.max(6.0);
+    fn next_stamp(&self) -> u64 {
+        let next = self.lru_clock.get().wrapping_add(1);
+        self.lru_clock.set(next);
+        next
+    }
+
+    fn clone_com(ptr_wrap: &ComPtr) -> Option<ComPtr> {
+        // SAFETY: `IUnknown::AddRef` is slot 1 on every COM interface.
+        unsafe {
+            let add_ref: unsafe extern "system" fn(*mut c_void) -> u32 = ptr_wrap.method(1);
+            add_ref(ptr_wrap.as_ptr());
+            ComPtr::from_raw(ptr_wrap.as_ptr())
+        }
+    }
+
+    fn get_or_create_format(&self, role: TextRole, font_dip: f32) -> Result<ComPtr, String> {
+        let size = font_dip.max(6.0);
         let key = (role, size.to_bits());
-        let (family, weight, use_tnum, use_mono) = match role {
-            TextRole::Body => ("Segoe UI", DWRITE_FONT_WEIGHT_NORMAL, false, false),
-            TextRole::BodyBold => ("Segoe UI", DWRITE_FONT_WEIGHT_BOLD, false, false),
-            TextRole::SubheadLatin => (
-                "Segoe UI Semibold",
-                DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                false,
-                false,
-            ),
-            TextRole::Numeric => ("Segoe UI", DWRITE_FONT_WEIGHT_NORMAL, true, false),
-            TextRole::NumericBold => ("Segoe UI", DWRITE_FONT_WEIGHT_BOLD, true, false),
-            TextRole::Mono => ("Cascadia Mono", DWRITE_FONT_WEIGHT_NORMAL, false, true),
-        };
         if let Some(cached) = self.format_cache.borrow().get(&key) {
-            // SAFETY: `AddRef` is slot 1 on every COM interface; returns an owned clone.
-            unsafe {
-                let add_ref: unsafe extern "system" fn(*mut c_void) -> u32 = cached.method(1);
-                add_ref(cached.as_ptr());
-                if let Some(cloned) = ComPtr::from_raw(cached.as_ptr()) {
-                    return Ok((cloned, use_tnum));
-                }
+            if let Some(cloned) = Self::clone_com(cached) {
+                return Ok(cloned);
             }
         }
+        let (family, weight, use_mono) = match role {
+            TextRole::Body => ("Segoe UI", DWRITE_FONT_WEIGHT_NORMAL, false),
+            TextRole::BodyBold => ("Segoe UI", DWRITE_FONT_WEIGHT_BOLD, false),
+            TextRole::SubheadLatin => ("Segoe UI Semibold", DWRITE_FONT_WEIGHT_SEMI_BOLD, false),
+            TextRole::Numeric => ("Segoe UI", DWRITE_FONT_WEIGHT_NORMAL, false),
+            TextRole::NumericBold => ("Segoe UI", DWRITE_FONT_WEIGHT_BOLD, false),
+            TextRole::Mono => ("Cascadia Mono", DWRITE_FONT_WEIGHT_NORMAL, true),
+        };
         let fam_w = to_wide_nul(family);
         let loc_w = to_wide_nul("zh-CN");
         let mut raw_fmt: *mut c_void = ptr::null_mut();
@@ -173,7 +224,7 @@ impl DWriteEngine {
         // SAFETY: Transfers ownership of `raw_fmt`.
         let fmt = unsafe { ComPtr::from_raw(raw_fmt) }
             .ok_or_else(|| "CreateTextFormat returned null".to_string())?;
-        // SAFETY: Slot 5 (`SetWordWrapping`) disables wrapping for crisp HUD layout.
+        // SAFETY: Slot 5 (`SetWordWrapping`) disables wrapping for crisp single-line HUD layout.
         unsafe {
             let f: unsafe extern "system" fn(*mut c_void, u32) -> Hresult = fmt.method(5);
             let _ = f(fmt.as_ptr(), DWRITE_WORD_WRAPPING_NO_WRAP);
@@ -193,41 +244,42 @@ impl DWriteEngine {
                 }
             }
         }
-        // SAFETY: `AddRef` gives the cache its own refcount alongside the returned `ComPtr`.
-        unsafe {
-            let add_ref: unsafe extern "system" fn(*mut c_void) -> u32 = fmt.method(1);
-            add_ref(fmt.as_ptr());
-            if let Some(cached) = ComPtr::from_raw(fmt.as_ptr()) {
-                let mut cache = self.format_cache.borrow_mut();
-                if cache.len() < 64 {
-                    cache.insert(key, cached);
-                }
+        if let Some(cached) = Self::clone_com(&fmt) {
+            let mut cache = self.format_cache.borrow_mut();
+            if cache.len() < 64 {
+                cache.insert(key, cached);
             }
         }
-        Ok((fmt, use_tnum))
+        Ok(fmt)
     }
 
-    fn create_layout(
+    pub(super) fn create_layout(
         &self,
         text: &str,
         role: TextRole,
-        font_px: f32,
+        font_dip: f32,
         max_w: f32,
         max_h: f32,
+        pixels_per_dip: f32,
     ) -> Result<ComPtr, String> {
         let clamped_w = max_w.max(1.0);
-        let key = (text.to_string(), role, font_px.max(6.0).to_bits());
-        if let Some(cached) = self.layout_cache.borrow().get(&key) {
-            // SAFETY: `AddRef` is slot 1 on every COM interface; returns an owned clone.
-            unsafe {
-                let add_ref: unsafe extern "system" fn(*mut c_void) -> u32 = cached.method(1);
-                add_ref(cached.as_ptr());
-                if let Some(cloned) = ComPtr::from_raw(cached.as_ptr()) {
-                    return Ok(cloned);
-                }
+        let clamped_h = max_h.max(1.0);
+        let key = LayoutCacheKey {
+            text: text.to_string(),
+            role,
+            font_dip_bits: font_dip.max(6.0).to_bits(),
+            max_w_q: quantize_layout_dim(clamped_w),
+            max_h_q: quantize_layout_dim(clamped_h),
+            dpi_q: quantize_dpi(pixels_per_dip),
+        };
+        if let Some(entry) = self.layout_cache.borrow_mut().get_mut(&key) {
+            entry.last_used = self.next_stamp();
+            if let Some(cloned) = Self::clone_com(&entry.layout) {
+                return Ok(cloned);
             }
         }
-        let (fmt, use_tnum) = self.get_or_create_format(role, font_px)?;
+
+        let fmt = self.get_or_create_format(role, font_dip)?;
         let utf16: Vec<u16> = text.encode_utf16().collect();
         let mut raw_layout: *mut c_void = ptr::null_mut();
         // SAFETY: Slot 18 matches `IDWriteFactory::CreateTextLayout`.
@@ -247,7 +299,7 @@ impl DWriteEngine {
                 utf16.len() as u32,
                 fmt.as_ptr(),
                 clamped_w,
-                max_h.max(1.0),
+                clamped_h,
                 &mut raw_layout,
             )
         };
@@ -258,36 +310,57 @@ impl DWriteEngine {
         let layout = unsafe { ComPtr::from_raw(raw_layout) }
             .ok_or_else(|| "CreateTextLayout returned null".to_string())?;
 
-        if use_tnum && !utf16.is_empty() {
-            let range = DWriteTextRange {
-                start_position: 0,
-                length: utf16.len() as u32,
-            };
-            // SAFETY: Slot 40 matches `IDWriteTextLayout::SetTypography`.
-            unsafe {
-                let f: unsafe extern "system" fn(
-                    *mut c_void,
-                    *mut c_void,
-                    DWriteTextRange,
-                ) -> Hresult = layout.method(40);
-                let _ = f(layout.as_ptr(), self.typography_tnum.as_ptr(), range);
-            }
-        }
-        let mut cache = self.layout_cache.borrow_mut();
-        if cache.len() < MAX_LAYOUT_CACHE_ENTRIES {
-            // SAFETY: `AddRef` gives the cache its own refcount alongside the returned `ComPtr`.
-            unsafe {
-                let add_ref: unsafe extern "system" fn(*mut c_void) -> u32 = layout.method(1);
-                add_ref(layout.as_ptr());
-                if let Some(cached) = ComPtr::from_raw(layout.as_ptr()) {
-                    cache.insert(key, cached);
+        // Apply `tnum` OpenType feature on `< 0x2100` runs for non-monospace UI roles (spec v1.1).
+        if role != TextRole::Mono && !utf16.is_empty() {
+            for (start, len) in latin_tnum_ranges(text) {
+                let range = DWriteTextRange {
+                    start_position: start,
+                    length: len,
+                };
+                // SAFETY: Slot 40 matches `IDWriteTextLayout::SetTypography`.
+                unsafe {
+                    let f: unsafe extern "system" fn(
+                        *mut c_void,
+                        *mut c_void,
+                        DWriteTextRange,
+                    ) -> Hresult = layout.method(40);
+                    let _ = f(layout.as_ptr(), self.typography_tnum.as_ptr(), range);
                 }
             }
+        }
+
+        if let Some(cached) = Self::clone_com(&layout) {
+            let stamp = self.next_stamp();
+            let mut cache = self.layout_cache.borrow_mut();
+            while cache.len() >= MAX_LAYOUT_CACHE_ENTRIES {
+                if let Some(evict_key) = cache
+                    .iter()
+                    .min_by_key(|(_, e)| e.last_used)
+                    .map(|(k, _)| k.clone())
+                {
+                    cache.remove(&evict_key);
+                } else {
+                    break;
+                }
+            }
+            cache.insert(
+                key,
+                CachedLayout {
+                    layout: cached,
+                    last_used: stamp,
+                },
+            );
         }
         Ok(layout)
     }
 
-    fn ensure_bitmap_rt(&self, src_hdc: Hdc, width: u32, height: u32) -> Result<Hdc, String> {
+    fn ensure_bitmap_rt(
+        &self,
+        src_hdc: Hdc,
+        width: u32,
+        height: u32,
+        pixels_per_dip: f32,
+    ) -> Result<Hdc, String> {
         let mut slot = self.bitmap_rt.borrow_mut();
         let need_new = slot
             .as_ref()
@@ -311,6 +384,11 @@ impl DWriteEngine {
         let Some((rt, _, _)) = slot.as_ref() else {
             return Err("missing bitmap render target".to_string());
         };
+        // SAFETY: Slot 6 matches `IDWriteBitmapRenderTarget::SetPixelsPerDip`.
+        unsafe {
+            let set_ppd: unsafe extern "system" fn(*mut c_void, f32) -> Hresult = rt.method(6);
+            let _ = set_ppd(rt.as_ptr(), pixels_per_dip.max(0.5));
+        }
         // SAFETY: Slot 4 matches `IDWriteBitmapRenderTarget::GetMemoryDC`.
         let rt_dc = unsafe {
             let f: unsafe extern "system" fn(*mut c_void) -> Hdc = rt.method(4);
@@ -329,27 +407,37 @@ impl DWriteEngine {
         dib: &mut DibSurface,
         items: &[TextDrawItem<'_>],
     ) -> Result<(), String> {
+        self.draw_text_cleartype_batch_dpi(dib, items, 1.0)
+    }
+
+    /// DPI-aware ClearType batch draw (`font_px` / positions are logical DIPs scaled by `pixels_per_dip`).
+    pub fn draw_text_cleartype_batch_dpi(
+        &self,
+        dib: &mut DibSurface,
+        items: &[TextDrawItem<'_>],
+        pixels_per_dip: f32,
+    ) -> Result<(), String> {
         if items.is_empty() {
             return Ok(());
         }
+        let ppd = pixels_per_dip.max(0.5);
         let gdi = gdi32().ok_or_else(|| "gdi32 unavailable".to_string())?;
         let (dw, dh) = (dib.width() as i32, dib.height() as i32);
-        let (mut min_x, mut min_y) = (dw, dh);
-        let (mut max_x, mut max_y) = (0i32, 0i32);
+        let (mut min_x, mut min_y, mut max_x, mut max_y) = (dw, dh, 0i32, 0i32);
         for item in items {
             if item.text.is_empty() {
                 continue;
             }
-            min_x = min_x.min((item.x.floor() as i32).max(0));
-            min_y = min_y.min((item.y.floor() as i32).max(0));
-            max_x = max_x.max(((item.x + item.max_w).ceil() as i32).min(dw));
-            max_y = max_y.max(((item.y + item.max_h).ceil() as i32).min(dh));
+            min_x = min_x.min(((item.x * ppd).floor() as i32).max(0));
+            min_y = min_y.min(((item.y * ppd).floor() as i32).max(0));
+            max_x = max_x.max((((item.x + item.max_w) * ppd).ceil() as i32).min(dw));
+            max_y = max_y.max((((item.y + item.max_h) * ppd).ceil() as i32).min(dh));
         }
         if max_x <= min_x || max_y <= min_y {
             return Ok(());
         }
         let (bw, bh) = (max_x - min_x, max_y - min_y);
-        let rt_dc = self.ensure_bitmap_rt(dib.hdc(), bw as u32, bh as u32)?;
+        let rt_dc = self.ensure_bitmap_rt(dib.hdc(), bw as u32, bh as u32, ppd)?;
         // SAFETY: Single tight-rect background copy covering all text items.
         unsafe {
             (gdi.bit_blt)(rt_dc, 0, 0, bw, bh, dib.hdc(), min_x, min_y, SRCCOPY);
@@ -364,9 +452,14 @@ impl DWriteEngine {
             if item.text.is_empty() {
                 continue;
             }
-            let Ok(layout) =
-                self.create_layout(item.text, item.role, item.font_px, item.max_w, item.max_h)
-            else {
+            let Ok(layout) = self.create_layout(
+                item.text,
+                item.role,
+                item.font_px,
+                item.max_w,
+                item.max_h,
+                ppd,
+            ) else {
                 continue;
             };
             let mut ctx = ClearTypeCtx {
@@ -377,6 +470,7 @@ impl DWriteEngine {
             let mut renderer = TextRendererObj {
                 vtbl: &CLEARTYPE_RENDERER_VTBL,
                 ctx: (&mut ctx as *mut ClearTypeCtx).cast::<c_void>(),
+                pixels_per_dip: ppd,
             };
             // SAFETY: Slot 58 matches `IDWriteTextLayout::Draw`; `renderer` lives across the call.
             unsafe {
@@ -391,8 +485,8 @@ impl DWriteEngine {
                     layout.as_ptr(),
                     ptr::null_mut(),
                     (&mut renderer as *mut TextRendererObj).cast::<c_void>(),
-                    item.x - min_x as f32,
-                    item.y - min_y as f32,
+                    item.x - (min_x as f32 / ppd),
+                    item.y - (min_y as f32 / ppd),
                 );
             }
         }
@@ -403,8 +497,7 @@ impl DWriteEngine {
         Ok(())
     }
 
-    /// Draw Grayscale premultiplied-alpha text into a `tiny-skia` RGBA buffer via
-    /// `IDWriteGlyphRunAnalysis::CreateAlphaTexture` (for `UpdateLayeredWindow` overlays).
+    /// Draw Grayscale premultiplied-alpha text into a `tiny-skia` RGBA buffer (`pixels_per_dip = 1.0`).
     #[allow(clippy::too_many_arguments)]
     pub fn draw_text_grayscale(
         &self,
@@ -417,13 +510,47 @@ impl DWriteEngine {
         max_w: f32,
         max_h: f32,
         role: TextRole,
-        font_px: f32,
+        font_dip: f32,
+        rgba: (u8, u8, u8, u8),
+    ) -> Result<(), String> {
+        self.draw_text_grayscale_dpi(
+            pixels_rgba,
+            width,
+            height,
+            text,
+            x,
+            y,
+            max_w,
+            max_h,
+            role,
+            font_dip,
+            1.0,
+            rgba,
+        )
+    }
+
+    /// DPI-aware Grayscale premultiplied-alpha text rendering via `CreateAlphaTexture`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_text_grayscale_dpi(
+        &self,
+        pixels_rgba: &mut [u8],
+        width: u32,
+        height: u32,
+        text: &str,
+        x: f32,
+        y: f32,
+        max_w: f32,
+        max_h: f32,
+        role: TextRole,
+        font_dip: f32,
+        pixels_per_dip: f32,
         rgba: (u8, u8, u8, u8),
     ) -> Result<(), String> {
         if text.is_empty() || width == 0 || height == 0 {
             return Ok(());
         }
-        let layout = self.create_layout(text, role, font_px, max_w, max_h)?;
+        let ppd = pixels_per_dip.max(0.5);
+        let layout = self.create_layout(text, role, font_dip, max_w, max_h, ppd)?;
         let mut scratch = self.alpha_scratch.borrow_mut();
         let mut ctx = GrayscaleCtx {
             factory_ptr: self.factory.as_ptr(),
@@ -431,11 +558,13 @@ impl DWriteEngine {
             alpha_scratch: &mut scratch,
             width,
             height,
+            pixels_per_dip: ppd,
             color: rgba,
         };
         let mut renderer = TextRendererObj {
             vtbl: &GRAYSCALE_RENDERER_VTBL,
             ctx: (&mut ctx as *mut GrayscaleCtx<'_>).cast::<c_void>(),
+            pixels_per_dip: ppd,
         };
         // SAFETY: `renderer` and `ctx` outlive the synchronous `IDWriteTextLayout::Draw` call.
         let hr = unsafe {
@@ -460,60 +589,4 @@ impl DWriteEngine {
             Ok(())
         }
     }
-}
-
-fn create_rendering_params(factory: &ComPtr) -> Result<ComPtr, String> {
-    let mut raw: *mut c_void = ptr::null_mut();
-    // SAFETY: Slot 10 matches `IDWriteFactory::CreateRenderingParams`.
-    let hr = unsafe {
-        let f: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> Hresult =
-            factory.method(10);
-        f(factory.as_ptr(), &mut raw)
-    };
-    // SAFETY: Transfers ownership on success.
-    (hr >= 0)
-        .then(|| unsafe { ComPtr::from_raw(raw) })
-        .flatten()
-        .ok_or_else(|| "CreateRenderingParams failed".to_string())
-}
-
-fn get_gdi_interop(factory: &ComPtr) -> Result<ComPtr, String> {
-    let mut raw: *mut c_void = ptr::null_mut();
-    // SAFETY: Slot 17 matches `IDWriteFactory::GetGdiInterop`.
-    let hr = unsafe {
-        let f: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> Hresult =
-            factory.method(17);
-        f(factory.as_ptr(), &mut raw)
-    };
-    // SAFETY: Transfers ownership on success.
-    (hr >= 0)
-        .then(|| unsafe { ComPtr::from_raw(raw) })
-        .flatten()
-        .ok_or_else(|| "GetGdiInterop failed".to_string())
-}
-
-fn create_tnum_typography(factory: &ComPtr) -> Result<ComPtr, String> {
-    let mut raw: *mut c_void = ptr::null_mut();
-    // SAFETY: Slot 16 matches `IDWriteFactory::CreateTypography`.
-    let hr = unsafe {
-        let f: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> Hresult =
-            factory.method(16);
-        f(factory.as_ptr(), &mut raw)
-    };
-    // SAFETY: Transfers ownership on success.
-    let typo = (hr >= 0)
-        .then(|| unsafe { ComPtr::from_raw(raw) })
-        .flatten()
-        .ok_or_else(|| "CreateTypography failed".to_string())?;
-    let tnum = DWriteFontFeature {
-        name_tag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
-        parameter: 1,
-    };
-    // SAFETY: Slot 3 matches `IDWriteTypography::AddFontFeature`.
-    unsafe {
-        let f: unsafe extern "system" fn(*mut c_void, DWriteFontFeature) -> Hresult =
-            typo.method(3);
-        let _ = f(typo.as_ptr(), tnum);
-    }
-    Ok(typo)
 }

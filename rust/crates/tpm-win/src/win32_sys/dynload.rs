@@ -238,6 +238,8 @@ pub struct Gdi32 {
         *const u16,
     ) -> Hfont,
     pub text_out_w: unsafe extern "system" fn(Hdc, i32, i32, *const u16, i32) -> Bool,
+    pub get_text_extent_point32_w:
+        unsafe extern "system" fn(Hdc, *const u16, i32, *mut Size) -> Bool,
     pub gdi_flush: unsafe extern "system" fn() -> Bool,
 }
 
@@ -261,6 +263,7 @@ pub fn gdi32() -> Option<&'static Gdi32> {
                     set_text_color: load_sym(m, b"SetTextColor\0")?,
                     create_font_w: load_sym(m, b"CreateFontW\0")?,
                     text_out_w: load_sym(m, b"TextOutW\0")?,
+                    get_text_extent_point32_w: load_sym(m, b"GetTextExtentPoint32W\0")?,
                     gdi_flush: load_sym(m, b"GdiFlush\0")?,
                 })
             }

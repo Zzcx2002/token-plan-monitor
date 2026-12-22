@@ -6,3 +6,4 @@
 pub mod brand_icons;
 pub mod canvas;
 pub mod icons;
+pub mod menu_icons;
