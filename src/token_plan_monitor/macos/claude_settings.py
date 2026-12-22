@@ -28,7 +28,14 @@ from .brand_icons import is_appearance_dark, set_popup_brand_icons
 from .claude_catalog import ClaudeCatalogMixin
 from .collapsible import CollapsibleSection, register_section, relayout_sections
 from .controller_base import UiController, resolve_running_proxy_token
-from .hookup_source_bar import build_hookup_source_bar, plan_states_from_ui, resolve_mimo_reuse
+from .hookup_source_bar import (
+    active_hookup_account_id,
+    bind_mimo_url_observer,
+    build_hookup_source_bar,
+    hookup_source_key_views,
+    plan_states_from_ui,
+    resolve_mimo_reuse,
+)
 from .layout import (
     FieldValidationError,
     model_popup_index,
@@ -88,7 +95,8 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
 
     def stored_inference_key(self, provider):
         """Best-known inference key for "leave blank to keep" semantics."""
-        return self._claude_ctrl().key_drafts.get(provider) or (
+        draft = None if active_hookup_account_id(self._ui, provider) else self._claude_ctrl().key_drafts.get(provider)
+        return draft or (
             self._ui.inference_key if provider == self._ui.claude_provider else None)
 
     def stash_claude_draft(self, provider):
@@ -102,7 +110,7 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
         *_, key_text, prefs = self.claude_form_values()
         ctrl = self._claude_ctrl()
         ctrl.drafts[provider] = prefs
-        if key_text.strip():
+        if key_text.strip() and not active_hookup_account_id(self._ui, provider):
             ctrl.key_drafts[provider] = key_text.strip()
         try:
             self._ui.storage.save_claude_prefs(prefs, provider)
@@ -162,6 +170,8 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
             y, self._ui.fields[key], self._ui.field_wells[key] = form_row(body, title, value, secure, y, field_width)
             if hasattr(self._ui.fields[key], "setFont_"):
                 self._ui.fields[key].setFont_(T.mono_font(12.0))
+            if key == "base_url":
+                bind_mimo_url_observer(self._ui, self._ui.fields[key])
             if key == "api_key":
                 self._ui.claude_api_key_label = next(
                     (v for v in reversed(list(body.subviews())) if isinstance(v, A.NSTextField) and v is not self._ui.fields[key] and str(v.stringValue()) == key_title),
@@ -415,7 +425,7 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
             self._ui.ark_plan_popup = None
         self._ui.claude_provider = provider
         spec = get_provider(provider)
-        active_aid = getattr(self._ui, "_active_hookup_account_id", None)
+        active_aid = active_hookup_account_id(self._ui, provider, current)
         try:
             self._ui.inference_key = load_inference_key_scoped_cached(self._ui, provider, active_aid)
         except QueryError as exc:
@@ -428,8 +438,10 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
                 provider, plan_states_from_ui(self._ui), account_id=active_aid,
                 explicit_plan_type=getattr(self._ui, "_active_hookup_plan_type", ""),
             )
-            if plan_type or provider != "volcengine":
-                seed["claude_base_url"] = spec.default_claude_base_url(region, plan_type)
+            explicit_source = str(getattr(self._ui, "_selected_hookup_source_id", "manual")).startswith("plan:")
+            candidate = spec.default_claude_base_url(region, plan_type) if (plan_type or explicit_source) else ""
+            if candidate and (explicit_source or candidate != spec.default_claude_base_url(region, "")):
+                seed["claude_base_url"] = candidate
         self._ui._claude_options = self._effective_claude_options(provider, base_url=seed["claude_base_url"])
         y, connection_views = self._build_claude_connection(
             body, width, field_width, provider, spec, seed["claude_base_url"], top_y=top_y)
@@ -438,7 +450,7 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
         body._bottom_pad = T.GROUP_GAP + 12
         relayout_sections(body)
         self._ui.settings_key_order["claude"] = [
-            switcher, *connection_views,
+            switcher, *hookup_source_key_views(self._ui), *connection_views,
             self._ui.model_popup, self._ui.model_refresh_button, self._ui.claude_advanced_button,
         ]
         self._refresh_claude_proxy_button()
@@ -528,8 +540,8 @@ class ClaudeSettingsController(UiController, ClaudeCatalogMixin):
             provider = self._ui.claude_provider
             popup, custom, base_url, key_text, prefs = self.claude_form_values()
             region = str(self._ui.fields["claude_region"].stringValue())
-            active_aid = getattr(self._ui, "_active_hookup_account_id", None)
-            reused_key, reuse_line = resolve_mimo_reuse(self._ui, base_url) if not key_text.strip() else (None, "")
+            active_aid = active_hookup_account_id(self._ui, provider)
+            reused_key, reuse_line = resolve_mimo_reuse(self._ui, base_url, provider=provider) if not key_text.strip() else (None, "")
             existing_key = reused_key or self.stored_inference_key(provider)
             settings_path, onboarding_path = self.resolve_claude_paths()
             try:

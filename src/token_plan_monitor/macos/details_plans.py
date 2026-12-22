@@ -606,7 +606,7 @@ def dispatch_macos_command(ui, command: str) -> None:
         ui.island_ctrl.toggle_agent_island_expanded(False)
         ui.token_stats_ctrl.show_token_stats(model_filter=command.split(":", 1)[1])
     elif command.startswith("open-token-model:"):
-        model_id = command.split(":", 1)[1]
+        model_id = command.split(":", 1)[1] or None
         opener = getattr(ui, "open_token_stats", None)
         if callable(opener):
             opener(model_filter=model_id)

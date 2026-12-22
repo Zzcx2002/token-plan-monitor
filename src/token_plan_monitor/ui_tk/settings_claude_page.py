@@ -14,7 +14,12 @@ from ..core.settings_rules import FieldValidationError, validate_claude_configur
 from ..providers import CLAUDE_PROVIDERS, CODEX_PROVIDERS, HOOKUP_PROVIDERS, get_provider
 from .agent_hookup_page import build_hookup_section, build_hookup_target_switcher
 from .claude_panel import ClaudePanel
-from .hookup_source_bar import HookupSourceBar, plan_states_from_app
+from .hookup_source_bar import (
+    HookupSourceBar,
+    active_hookup_account_id,
+    plan_states_from_app,
+    reset_hookup_source_state,
+)
 from .settings_account_state import (
     load_inference_key_cached,
     save_inference_key_scoped,
@@ -78,17 +83,20 @@ def build_claude_page(dialog: Any, provider: str) -> None:
             elif cur_t in GENERIC_HOOKUP_TARGET_IDS:
                 app.hookup_ctrl.fill_metered_proxy(cur_t, dialog.hookup_provider.get(cur_t, ""), preferred_account_id=opt.account_id)
             return
+        cur_p = dialog.claude_provider if cur_t == "claude" else (dialog.codex_provider if cur_t == "codex" else dialog.hookup_provider.get(cur_t, ""))
+        if opt.kind == "manual":
+            if cur_p:
+                build_claude_page(dialog, cur_p)
+            return
         if opt.kind != "plan" or not preset.provider:
             return
-        cur_p = dialog.claude_provider if cur_t == "claude" else (dialog.codex_provider if cur_t == "codex" else dialog.hookup_provider.get(cur_t, ""))
-        if cur_p != preset.provider:
-            if cur_t == "claude":
-                dialog.claude_regions[preset.provider] = preset.region
-            elif cur_t == "codex":
-                dialog.codex_regions[preset.provider] = preset.region
-            else:
-                dialog.hookup_regions[(cur_t, preset.provider)] = preset.region
-            build_claude_page(dialog, preset.provider)
+        if cur_t == "claude":
+            dialog.claude_regions[preset.provider] = preset.region
+        elif cur_t == "codex":
+            dialog.codex_regions[preset.provider] = preset.region
+        else:
+            dialog.hookup_regions[(cur_t, preset.provider)] = preset.region
+        build_claude_page(dialog, preset.provider)
         url_key = "base_url" if cur_t == "claude" else ("codex_base_url" if cur_t == "codex" else "hookup_base_url")
         reg_key = "claude_region" if cur_t == "claude" else ("codex_region" if cur_t == "codex" else "hookup_region")
         api_key = "api_key" if cur_t == "claude" else ("codex_api_key" if cur_t == "codex" else "hookup_api_key")
@@ -100,10 +108,18 @@ def build_claude_page(dialog: Any, provider: str) -> None:
             dialog.entries[url_key].insert(0, preset.base_url)
         if cur_t == "codex" and preset.wire_api and getattr(dialog, "codex_panel", None) is not None:
             dialog.codex_panel.wire_var.set(preset.wire_api)
+        if cur_t == "claude" and preset.base_url and getattr(dialog, "claude_panel", None) is not None:
+            if (ap := getattr(dialog.claude_panel, "ark_plan_combo", None)) is not None and preset.provider == "volcengine":
+                urls = ("", *claude_code.ARK_PLAN_URLS.values())
+                ap.current(urls.index(preset.base_url) if preset.base_url in urls else 0)
+            dialog.claude_panel.apply_catalog_options(app.claude_ctrl.effective_claude_options(preset.provider, base_url=preset.base_url))
+            txt, tone = app.claude_ctrl.catalog_status_for(preset.provider, base_url=preset.base_url)
+            app.claude_ctrl.set_catalog_status(preset.provider, txt, tone, base_url=preset.base_url)
         if (bar := getattr(dialog, "hookup_source_bar", None)) is not None:
             bar.sync_base_url(preset.base_url)
+        scoped_aid = active_hookup_account_id(dialog, preset.provider)
         has_key = bool(
-            load_inference_key_cached(dialog, app.storage, preset.provider, account_id=preset.account_id or None)
+            load_inference_key_cached(dialog, app.storage, preset.provider, account_id=scoped_aid)
         )
         if preset.key_hint and not has_key and api_key in dialog.entries and dialog.entries[api_key].winfo_exists():
             dialog.entries[api_key].focus_set()
@@ -126,6 +142,7 @@ def build_claude_page(dialog: Any, provider: str) -> None:
                 app.hookup_ctrl.stash_draft(prev_target, prev_prov)
                 if "hookup_region" in dialog.entries:
                     dialog.hookup_regions[(prev_target, prev_prov)] = dialog.entries["hookup_region"].get()
+        reset_hookup_source_state(dialog)
         dialog.hookup_target = new_target
         if new_target == "codex":
             next_prov = getattr(dialog, "codex_provider", "") or CODEX_PROVIDERS[0].id
@@ -164,7 +181,7 @@ def build_claude_page(dialog: Any, provider: str) -> None:
     spec = get_provider(provider)
     dialog.claude_provider = provider
     dialog.claude_provider_var.set(spec.label)
-    active_aid = getattr(dialog, "_active_hookup_account_id", None)
+    active_aid = active_hookup_account_id(dialog, provider)
     try:
         app.inference_key = load_inference_key_cached(dialog, app.storage, provider, account_id=active_aid)
     except QueryError as exc:
@@ -180,8 +197,10 @@ def build_claude_page(dialog: Any, provider: str) -> None:
             provider, plan_states_from_app(app), account_id=active_aid,
             explicit_plan_type=getattr(dialog, "_active_hookup_plan_type", ""),
         )
-        if pt or provider != "volcengine":
-            seed["claude_base_url"] = spec.default_claude_base_url(region_val, pt)
+        explicit_source = str(getattr(dialog, "_selected_hookup_source_id", "manual")).startswith("plan:")
+        candidate = spec.default_claude_base_url(region_val, pt) if (pt or explicit_source) else ""
+        if candidate and (explicit_source or candidate != spec.default_claude_base_url(region_val, "")):
+            seed["claude_base_url"] = candidate
     dialog.claude_panel = ClaudePanel(
         dialog,
         dialog._panel("claude", "Claude Code 接入", subtitle="选择模型后写入 Claude Code 本地配置"),
@@ -245,10 +264,10 @@ def apply_claude_config(dialog: Any) -> None:
         dialog._clear_errors((*panel.entries, "claude_region"))
         provider = dialog.claude_provider
         popup, custom, base_url, key_text, prefs = panel.form_values()
-        active_aid = getattr(dialog, "_active_hookup_account_id", None)
+        active_aid = active_hookup_account_id(dialog, provider)
         bar = getattr(dialog, "hookup_source_bar", None)
         reused_key, reuse_line = (
-            bar.resolve_mimo_reuse(base_url) if (bar is not None and not key_text.strip()) else (None, "")
+            bar.resolve_mimo_reuse(base_url, provider=provider) if (bar is not None and not key_text.strip()) else (None, "")
         )
         existing_key = reused_key or app.claude_ctrl.stored_inference_key(provider)
         settings_path, onboarding_path = app.claude_ctrl.resolve_claude_paths()

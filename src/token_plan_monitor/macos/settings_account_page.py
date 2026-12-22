@@ -240,7 +240,7 @@ def build_account_page(
     shell.plan_delete_btn.setEnabled_(current_acct is not None)
     key_views.extend((shell.plan_new_btn, shell.plan_test_btn, shell.plan_delete_btn))
     shell.plan_hookup_btn = None
-    if not creating_new and current_acct is not None and get_provider(current_acct.provider).supports_claude_hookup:
+    if not creating_new and current_acct is not None and current_acct.enabled and get_provider(current_acct.provider).supports_claude_hookup:
         shell.plan_hookup_btn = button(
             body, "应用到 CLI ▾", T.PAGE_INSET + 288, y, 102,
             shell.actions, f"hookup-menu:{current_acct.provider}:{current_acct.account_id}:", bezel="recessed", height=26,

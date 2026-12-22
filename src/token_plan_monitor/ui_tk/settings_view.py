@@ -134,6 +134,9 @@ class SettingsDialog:
         self._inference_key_cache: dict[str, str | None] = {}
         self._field_sections: dict[str, Any] = {}
         self._section_expanded_state: dict[str, bool] = {}
+        self._selected_hookup_source_id: str = "manual"
+        self._active_hookup_account_id: str | None = None
+        self._active_hookup_plan_type: str = ""
 
     def ensure_page(self, page: str) -> None:
         self._ensure_page_built(page)
@@ -220,6 +223,9 @@ class SettingsDialog:
         self._appearance_committed = False
         self._field_sections = {}
         self._section_expanded_state = {}
+        self._selected_hookup_source_id = "manual"
+        self._active_hookup_account_id = None
+        self._active_hookup_plan_type = ""
         embedded = container is not None and host_window is not None
         self._embedded = embedded
         self.container = container if embedded else None

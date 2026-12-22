@@ -54,7 +54,9 @@ class CodexUiController(UiController):
 
     def stored_codex_inference_key(self, provider: str) -> str | None:
         dialog = self._ui._settings_dialog
-        return self._codex_ctrl().key_drafts.get(provider) or (
+        from .hookup_source_bar import active_hookup_account_id
+        draft = None if active_hookup_account_id(dialog, provider) else self._codex_ctrl().key_drafts.get(provider)
+        return draft or (
             getattr(self._ui, "codex_inference_key", None)
             if dialog is not None and getattr(dialog, "codex_provider", "") == provider
             else None
@@ -67,7 +69,8 @@ class CodexUiController(UiController):
         _pm, _cm, _bu, _wa, _as, api_key, _ek, prefs = dialog.codex_panel.form_values()
         ctrl = self._codex_ctrl()
         ctrl.drafts[provider] = prefs
-        if api_key.strip():
+        from .hookup_source_bar import active_hookup_account_id
+        if api_key.strip() and not active_hookup_account_id(dialog, provider):
             ctrl.key_drafts[provider] = api_key.strip()
         try:
             self._ui.storage.save_codex_prefs(prefs, provider)

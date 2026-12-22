@@ -35,6 +35,8 @@ def flush_settings_rebuild(dialog: Any) -> None:
             return
         dialog.app.claude_ctrl.stash_claude_draft(dialog.claude_provider)
         dialog.claude_regions[dialog.claude_provider] = dialog.entries["claude_region"].get()
+        from .hookup_source_bar import reset_hookup_source_state
+        reset_hookup_source_state(dialog)
         dialog.messages.pop(page, None)
         dialog._build_claude(provider)
         if dialog.page == page:
@@ -140,6 +142,8 @@ def close_settings_dialog(dialog: Any, *, commit: bool = False, return_to_overvi
         dialog.app.claude_ctrl.clear_settings_key_drafts()
     if hasattr(dialog.app, "hookup_ctrl") and hasattr(dialog.app.hookup_ctrl, "clear_settings_key_drafts"):
         dialog.app.hookup_ctrl.clear_settings_key_drafts()
+    from .hookup_source_bar import reset_hookup_source_state
+    reset_hookup_source_state(dialog)
     original = dialog.original_mode
     dialog.original_mode = None
     dialog._appearance_committed = False

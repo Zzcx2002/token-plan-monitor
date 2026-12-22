@@ -28,7 +28,7 @@ from ..core.models import QueryError
 from ..core.openclaw_cli import OpenClawApplyRequest, OpenClawConfigError, OpenClawPaths
 from ..core.settings_rules import FieldValidationError, validate_generic_hookup_form
 from ..providers import HOOKUP_PROVIDERS, get_provider
-from .hookup_source_bar import plan_states_from_app
+from .hookup_source_bar import active_hookup_account_id, plan_states_from_app, reset_hookup_source_state
 from .settings_account_state import (
     load_inference_key_cached,
     save_inference_key_scoped,
@@ -100,7 +100,8 @@ class GenericHookupPanel:
             self.plan_var = tk.StringVar(dialog.window)
             picon = provider_brand_icon(self.provider)
             self.plan_combo = FluentSelect(panel, self.app.colors, self.app.font_family, textvariable=self.plan_var, state="readonly", values=[t for t, _ in presets], icons=[picon if k else None for _, k in presets], bg_key="card")
-            self.plan_combo.current(0)
+            sel_p = next((i for i, (_, pk) in enumerate(presets) if pk and seed["base_url"] and seed["base_url"] == self.spec.default_hookup_base_url(region or self.spec.default_region, api_mode=seed["api_mode"], plan_type=pk)), 0)
+            self.plan_combo.current(sel_p)
             self.plan_combo.bind("<<ComboboxSelected>>", self._on_plan_preset_change)
             self.plan_combo.grid(row=row + 1, column=0, sticky="ew", pady=(0, px(8)))
             row += 2
@@ -205,7 +206,16 @@ class GenericHookupPanel:
     def _on_api_mode_change(self, _event: Any = None) -> None:
         mode = self.selected_api_mode()
         reg = self.dialog.entries["hookup_region"].get() if "hookup_region" in self.dialog.entries else self.spec.default_region
-        self._set_url_and_refresh_opts(self.spec.default_hookup_base_url(reg, api_mode=mode), mode)
+        active_aid = active_hookup_account_id(self.dialog, self.provider)
+        pt = resolve_active_plan_type(
+            self.provider, plan_states_from_app(self.app), account_id=active_aid,
+            explicit_plan_type=getattr(self.dialog, "_active_hookup_plan_type", ""),
+        )
+        if not pt and (presets := _PLAN_PRESETS.get(self.provider)) and self.plan_combo is not None:
+            idx = self.plan_combo.current()
+            if 0 <= idx < len(presets):
+                pt = presets[idx][1]
+        self._set_url_and_refresh_opts(self.spec.default_hookup_base_url(reg, api_mode=mode, plan_type=pt), mode)
 
     def _on_plan_preset_change(self, _event: Any = None) -> None:
         presets = _PLAN_PRESETS.get(self.provider)
@@ -252,7 +262,7 @@ def build_hookup_section(dialog: Any, target_id: str, provider: str) -> None:
     spec = get_provider(provider)
     dialog.hookup_provider[target_id] = provider
     dialog.hookup_provider_var.set(spec.label)
-    active_aid = getattr(dialog, "_active_hookup_account_id", None)
+    active_aid = active_hookup_account_id(dialog, provider)
     try:
         app.hookup_inference_key = load_inference_key_cached(dialog, app.storage, provider, account_id=active_aid)
     except QueryError as exc:
@@ -285,6 +295,7 @@ def handle_hookup_provider_change(dialog: Any) -> None:
     dialog.app.hookup_ctrl.stash_draft(tid, cur)
     if "hookup_region" in dialog.entries:
         dialog.hookup_regions[(tid, cur)] = dialog.entries["hookup_region"].get()
+    reset_hookup_source_state(dialog)
     dialog.hookup_provider[tid] = prov
     dialog.messages.pop("claude", None)
     dialog._build_claude(prov)
@@ -333,9 +344,9 @@ def apply_hookup_config(dialog: Any, app: Any, target_id: str, provider: str) ->
         dialog._clear_errors(clear_keys)
     pm, cm, bu, am, auth, ak, ek, prefs = dialog.hookup_panel.form_values()
     reg = dialog.entries["hookup_region"].get() if "hookup_region" in dialog.entries else ""
-    active_aid = getattr(dialog, "_active_hookup_account_id", None)
+    active_aid = active_hookup_account_id(dialog, provider)
     bar = getattr(dialog, "hookup_source_bar", None)
-    reused_key, reuse_line = (bar.resolve_mimo_reuse(bu) if (bar is not None and not ak.strip() and auth == "api_key") else (None, ""))
+    reused_key, reuse_line = (bar.resolve_mimo_reuse(bu, provider=provider) if (bar is not None and not ak.strip() and auth == "api_key") else (None, ""))
     existing_key = reused_key or app.hookup_ctrl.stored_inference_key(target_id, provider)
     try:
         req = validate_generic_hookup_form(target_id, provider, reg, pm, cm, bu, am, auth, ak, existing_key, ek, prefs.reasoning_effort)

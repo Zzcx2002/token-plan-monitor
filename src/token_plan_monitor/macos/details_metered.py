@@ -304,7 +304,7 @@ def render_metered_details_document(
                     hit.setTransparent_(True)
                     hit.setTarget_(ctrl.actions)
                     hit.setAction_("menuAction:")
-                    hit.setIdentifier_(f"open-token-model:{m_row.model}")
+                    hit.setIdentifier_(f"open-token-model:{m_row.model or ''}")
                     hit.setAccessibilityLabel_(f"查看 {format_model_display_name(m_row.model)} Token 统计")
                     row_bg.addSubview_(hit)
                     box_y += 20

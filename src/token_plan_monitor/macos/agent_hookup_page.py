@@ -21,6 +21,7 @@ from ..core.models import QueryError
 from ..providers import HOOKUP_PROVIDERS, get_provider
 from . import theme as T
 from .controls import KeyboardSegments, StatusPill
+from .hookup_source_bar import active_hookup_account_id, bind_mimo_url_observer, hookup_source_key_views
 from .settings_cache import cached_cred_get
 from .widgets import (
     SECONDARY,
@@ -138,7 +139,7 @@ def build_generic_hookup_page(
     ui.hookup_regions = getattr(ui, "hookup_regions", {})
     ui.hookup_provider[target_id] = provider
     state = ctrl._state_for(target_id)
-    active_aid = getattr(ui, "_active_hookup_account_id", None)
+    active_aid = active_hookup_account_id(ui, provider, current)
     try:
         def _load_key() -> str | None:
             if active_aid:
@@ -169,6 +170,7 @@ def build_generic_hookup_page(
     key_views: list[Any] = []
     if getattr(ui, "hookup_target_segments", None) is not None:
         key_views.append(ui.hookup_target_segments)
+    key_views.extend(hookup_source_key_views(ui))
 
     # Section 2: L1 Core (Provider, Plan Preset, Model, Base URL, API Key, Restore)
     card_start = group_title(body, f"{target.display_name} 服务商与模型", top_y, field_width)
@@ -191,9 +193,10 @@ def build_generic_hookup_page(
     ui.hookup_plan_popup = None
     if presets:
         prov_icon = provider_brand_icon(provider)
+        sel_preset = next((i for i, (_t, pk) in enumerate(presets) if pk and seed["base_url"] and seed["base_url"] == spec.default_hookup_base_url(region, api_mode=seed["api_mode"], plan_type=pk)), 0)
         y, plan_popup = popup_kv_row(
             body, "套餐端点预设", y, field_width,
-            [t for t, _ in presets], 0,
+            [t for t, _ in presets], sel_preset,
             icon_ids=[prov_icon if k else None for _, k in presets],
         )
         plan_popup.setTarget_(ui.actions)
@@ -234,6 +237,7 @@ def build_generic_hookup_page(
     y += st_lbl.frame().size.height + T.ROW_GAP
 
     y, url_field, url_well = form_row(body, "接口 Base URL", seed["base_url"], False, y, field_width)
+    bind_mimo_url_observer(ui, url_field)
     ui.fields["hookup_base_url"], ui.field_wells["hookup_base_url"] = url_field, url_well
     key_views.append(url_field)
     y += T.ROW_GAP

@@ -10,7 +10,7 @@ from ..core.brand_icons import model_brand_icon
 from ..core.claude_code import ClaudeConfigError
 from ..core.codex_cli import CodexConfigError
 from ..core.hermes_cli import HERMES_MANAGED_PREFIX, HermesApplyRequest, HermesConfigError
-from ..core.hookup_presets import metered_source_infos_from_state, resolve_metered_proxy_fill
+from ..core.hookup_presets import metered_source_infos_from_state, resolve_active_plan_type, resolve_metered_proxy_fill
 from ..core.hookup_state import AgentHookupState
 from ..core.hookup_targets import GENERIC_HOOKUP_TARGET_IDS, HOOKUP_TARGET_ORDER, GenericHookupPrefs, get_hookup_target
 from ..core.model_catalog import is_own_local_proxy_url, merge_model_options, volcengine_plan_catalog_action
@@ -24,6 +24,12 @@ from . import settings_cache as _sc
 from . import theme as T
 from .agent_hookup_page import HOOKUP_EFFORTS, HOOKUP_PLAN_PRESETS, build_generic_hookup_page, confirm_hookup_alert
 from .controller_base import UiController, resolve_running_proxy_token
+from .hookup_source_bar import (
+    active_hookup_account_id,
+    plan_states_from_ui,
+    reset_hookup_source_state,
+    resolve_mimo_reuse,
+)
 from .widgets import SECONDARY, rect, set_popup_titles
 
 
@@ -45,7 +51,7 @@ class GenericHookupSettingsController(UiController):
         return ctrl
 
     def stored_inference_key(self, target_id: str, provider: str) -> str | None:
-        if key := self._state_for(target_id).key_drafts.get((target_id, provider)):
+        if not active_hookup_account_id(self._ui, provider) and (key := self._state_for(target_id).key_drafts.get((target_id, provider))):
             return key
         return getattr(self._ui, "hookup_inference_key", None) if getattr(self._ui, "hookup_provider", {}).get(target_id) == provider else None
 
@@ -165,7 +171,7 @@ class GenericHookupSettingsController(UiController):
         prefs = GenericHookupPrefs(model="" if cm else pm, custom_model=cm, base_url=bu, api_mode=am, auth_style=auth, env_key=ek, reasoning_effort=eff)
         st = self._state_for(target_id)
         st.drafts[(target_id, provider)] = prefs
-        if key.strip():
+        if key.strip() and not active_hookup_account_id(self._ui, provider):
             st.key_drafts[(target_id, provider)] = key.strip()
         try:
             self._ui.storage.save_hookup_prefs(prefs, target_id, provider)
@@ -187,6 +193,7 @@ class GenericHookupSettingsController(UiController):
         elif prev_t in GENERIC_HOOKUP_TARGET_IDS and (pp := getattr(self._ui, "hookup_provider", {}).get(prev_t, "")):
             self.stash_draft(prev_t, pp)
             self._ui.hookup_regions[(prev_t, pp)] = self._fval("hookup_region", strip=False)
+        reset_hookup_source_state(self._ui)
         self._ui.hookup_target = new_t
         prov = (getattr(self._ui, "codex_provider", "") or CODEX_PROVIDERS[0].id if new_t == "codex" else (getattr(self._ui, "hookup_provider", {}).get(new_t, "") or HOOKUP_PROVIDERS[0].id if new_t in GENERIC_HOOKUP_TARGET_IDS else getattr(self._ui, "claude_provider", "") or CLAUDE_PROVIDERS[0].id))
         self._ui.claude_ctrl._build_claude_page(prov, self._ui.storage.load_settings())
@@ -202,6 +209,7 @@ class GenericHookupSettingsController(UiController):
             return
         self.stash_draft(tid, cur)
         self._ui.hookup_regions[(tid, cur)] = self._fval("hookup_region", strip=False)
+        reset_hookup_source_state(self._ui)
         self._ui.hookup_provider[tid] = new_p
         self._ui.settings_messages.pop("claude", None)
         self._ui.claude_ctrl._build_claude_page(new_p, self._ui.storage.load_settings())
@@ -234,7 +242,16 @@ class GenericHookupSettingsController(UiController):
             return
         reg = str(self._ui.fields["hookup_region"].stringValue()) if "hookup_region" in self._ui.fields else get_provider(prov).default_region
         mode = self._selected_api_mode(tid)
-        url = get_provider(prov).default_hookup_base_url(reg, api_mode=mode)
+        active_aid = active_hookup_account_id(self._ui, prov)
+        pt = resolve_active_plan_type(
+            prov, plan_states_from_ui(self._ui), account_id=active_aid,
+            explicit_plan_type=getattr(self._ui, "_active_hookup_plan_type", ""),
+        )
+        if not pt and (presets := HOOKUP_PLAN_PRESETS.get(prov)) and (pp := getattr(self._ui, "hookup_plan_popup", None)) is not None:
+            idx = int(pp.indexOfSelectedItem())
+            if 0 <= idx < len(presets):
+                pt = presets[idx][1]
+        url = get_provider(prov).default_hookup_base_url(reg, api_mode=mode, plan_type=pt)
         if url and "hookup_base_url" in self._ui.fields:
             self._ui.fields["hookup_base_url"].setStringValue_(url)
         self._apply_catalog_options(self._state_for(tid).effective_options(prov, base_url=url, api_mode=mode, target_id=tid))
@@ -347,9 +364,8 @@ class GenericHookupSettingsController(UiController):
         if tid not in GENERIC_HOOKUP_TARGET_IDS or getattr(self._ui, "_applying_hookup", False):
             return
         pm, cm, bu, reg, am, auth, key, ek, eff = self._read_form_fields(tid)
-        active_aid = getattr(self._ui, "_active_hookup_account_id", None)
-        from .hookup_source_bar import resolve_mimo_reuse
-        reused_key, reuse_line = resolve_mimo_reuse(self._ui, bu) if (not key.strip() and auth == "api_key") else (None, "")
+        active_aid = active_hookup_account_id(self._ui, prov)
+        reused_key, reuse_line = resolve_mimo_reuse(self._ui, bu, provider=prov) if (not key.strip() and auth == "api_key") else (None, "")
         try:
             req = validate_generic_hookup_form(tid, prov, reg, pm, cm, bu, am, auth, key, reused_key or self.stored_inference_key(tid, prov), ek, eff)
         except FieldValidationError as exc:

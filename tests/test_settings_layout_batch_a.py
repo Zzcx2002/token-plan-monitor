@@ -488,3 +488,142 @@ def test_macos_details_metered_model_row_jump_command(fake_cocoa, tmp_path: Path
     assert "open-token-model:deepseek-reasoner" in found_ids
     dispatch_macos_command(ui, "open-token-model:deepseek-reasoner")
     assert shown == ["deepseek-reasoner"]
+
+    # None model id never produces "open-token-model:None" and dispatches model_filter=None
+    ui.metered_state = MeteredViewState(
+        accounts=(
+            MeteredAccountState(
+                config=MeteredAccountConfig(account_id="ds", provider="deepseek", label="DeepSeek"),
+                status="ok",
+                model_breakdown=(
+                    ModelCostSummary(
+                        model=None,  # type: ignore[arg-type]
+                        usage=TokenUsageBreakdown(100, 50, 150, 0, 0, 1),
+                        cost=Decimal("0.10"),
+                        currency="CNY",
+                        has_unpriced=False,
+                    ),
+                ),
+            ),
+        ),
+    )
+    content2 = fake_cocoa.A.NSView.alloc().initWithFrame_(fake_cocoa.Rect(0, 0, 500, 600))
+    render_metered_details_document(ui, content2, 10.0, 452.0, 500.0, visible=True)
+    found_ids2: list[str] = []
+
+    def _walk2(view) -> None:
+        ident = view.identifier() if hasattr(view, "identifier") else None
+        if isinstance(ident, str) and ident.startswith("open-token-model:"):
+            found_ids2.append(ident)
+        for sub in (view.subviews() if hasattr(view, "subviews") else ()):
+            _walk2(sub)
+
+    _walk2(content2)
+    assert "open-token-model:" in found_ids2
+    assert "open-token-model:None" not in found_ids2
+    dispatch_macos_command(ui, "open-token-model:")
+    assert shown[-1] is None
+
+
+def test_macos_collapsed_show_field_error_survives_focus_and_summary_single_line(fake_cocoa, tmp_path: Path) -> None:  # noqa: F811
+    from token_plan_monitor.macos.collapsible import CollapsibleSection
+
+    ui = _make_ui(tmp_path)
+    ui.open_settings("metered")
+    assert ui.metered_budget_section.expanded is False
+
+    # show_field_error -> focus_settings_field on collapsed section keeps error state intact
+    ui.settings_ctrl.show_field_error("m_daily_budget", "必须为正数")
+    assert ui.metered_budget_section.expanded is True
+    assert "m_daily_budget" in ui._field_error_states
+    ui.settings_ctrl.focus_settings_field("m_daily_budget", shake=True)
+    assert ui.metered_budget_section.expanded is True
+    assert "m_daily_budget" in ui._field_error_states
+    assert ui._field_error_states["m_daily_budget"]["label"] is not None
+
+    # Same contract on collapsed prefs:alerts section
+    ui.show_settings_page("preferences")
+    assert ui.prefs_alerts_section.expanded is False
+    ui.settings_ctrl.show_field_error("alert_threshold", "阈值需在 1-99")
+    ui.settings_ctrl.focus_settings_field("alert_threshold", shake=True)
+    assert ui.prefs_alerts_section.expanded is True
+    assert "alert_threshold" in ui._field_error_states
+
+    # Single-line summary_label sizes beyond 56pt without wrapping/clipping
+    host = fake_cocoa.A.NSView.alloc().initWithFrame_(fake_cocoa.Rect(0, 0, 500, 120))
+    sec = CollapsibleSection(host, 0, 500, "预算与告警", summary="3 项已配置 · 日 ¥100", summary_tone="info")
+    sec.finish_body(40.0)
+    assert sec.summary_label.frame().size.width > 56.0
+    assert sec.summary_label.frame().size.height <= 20.0
+    assert sec.summary_pill.frame().size.width >= sec.summary_label.frame().size.width + 14.0
+
+
+def test_macos_prefs_alert_denied_and_legacy_dead_force_expand_over_cache(fake_cocoa, tmp_path: Path) -> None:  # noqa: F811
+    from token_plan_monitor.core.models import AlertSettings
+
+    ui = _make_ui(tmp_path)
+    ui.storage.save_settings(Settings(provider="volcengine", region="cn-beijing", alert=AlertSettings(enabled=True, threshold_percent=15, notify_on_reset=True)))
+
+    # 1. authorization_status() == "denied" overrides cached collapsed state
+    ui.notifier = SimpleNamespace(authorization_status=lambda: "denied", legacy_dead=False, request_authorization=lambda: None)
+    ui.open_settings("preferences")
+    ui._section_expanded_state["prefs:alerts"] = False
+    ui.settings_ctrl._build_preferences_page(ui.storage.load_settings())
+    assert ui.prefs_alerts_section.expanded is True
+    assert ui.prefs_alerts_section._summary_tone == "warning"
+    assert ui.alert_status_box.fill == "warning-tint"
+
+    # 2. legacy_dead=True overrides cached collapsed state even when status != "denied"
+    ui.notifier = SimpleNamespace(authorization_status=lambda: "unavailable", legacy_dead=True, request_authorization=lambda: None)
+    ui._section_expanded_state["prefs:alerts"] = False
+    ui.settings_ctrl._build_preferences_page(ui.storage.load_settings())
+    assert ui.prefs_alerts_section.expanded is True
+    assert ui.prefs_alerts_section._summary_tone == "warning"
+    assert ui.alert_status_box.fill == "warning-tint"
+
+
+def test_collapsed_save_preserves_all_hidden_l2_fields_macos_and_win(fake_cocoa, tmp_path: Path) -> None:  # noqa: F811
+    from token_plan_monitor.core.models import AlertSettings
+
+    # macOS preferences collapsed L2 save preserves alert enabled/threshold/reset
+    ui = _make_ui(tmp_path / "mac")
+    orig = Settings(
+        provider="volcengine",
+        region="cn-beijing",
+        refresh_minutes=10,
+        alert=AlertSettings(enabled=True, threshold_percent=23, notify_on_reset=True),
+    )
+    ui.storage.save_settings(orig)
+    saved_prefs: list[Settings] = []
+    ui.monitor.update_preferences = lambda s: (ui.storage.save_settings(s), saved_prefs.append(s))
+    ui.notifier = SimpleNamespace(authorization_status=lambda: "authorized", legacy_dead=False, request_authorization=lambda: None)
+    ui.open_settings("preferences")
+    assert ui.prefs_alerts_section.expanded is False
+    ui.fields["interval"].setStringValue_("15")
+    ui.settings_ctrl.save_monitor_preferences()
+    assert saved_prefs and saved_prefs[-1].refresh_minutes == 15
+    assert saved_prefs[-1].alert == AlertSettings(enabled=True, threshold_percent=23, notify_on_reset=True)
+
+    # Windows preferences collapsed L2 save preserves alert fields too
+    import sys
+
+    if sys.platform == "win32":
+        from token_plan_monitor.ui_tk.ui import MonitorUI as WinMonitorUI
+
+        storage_w = Storage(tmp_path / "win", _MemKeyring())
+        storage_w.save_settings(orig)
+        mon_w = _FakeMonitor()
+        app_w = WinMonitorUI(mon_w, storage_w)
+        try:
+            app_w._create_popup()
+            app_w.open_settings("preferences")
+            dlg = app_w._settings_dialog
+            assert dlg is not None
+            assert dlg.prefs_alerts_section.expanded is False
+            dlg.entries["refresh"].delete(0, "end")
+            dlg.entries["refresh"].insert(0, "20")
+            dlg._save_preferences()
+            assert mon_w.pref_updates and mon_w.pref_updates[-1].refresh_minutes == 20
+            assert mon_w.pref_updates[-1].alert == AlertSettings(enabled=True, threshold_percent=23, notify_on_reset=True)
+        finally:
+            app_w.shutdown()

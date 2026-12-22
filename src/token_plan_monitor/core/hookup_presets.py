@@ -71,14 +71,28 @@ class HookupPreset:
 
 
 def is_mimo_official_token_plan_url(base_url: str) -> bool:
-    raw = (base_url or "").strip()
-    if not raw:
+    if not base_url or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in base_url) or "?" in base_url or "#" in base_url:
         return False
     try:
-        p = urlsplit(raw)
+        p = urlsplit(base_url)
     except ValueError:
         return False
-    return p.scheme.lower() == "https" and p.username is None and p.password is None and p.port is None and (p.hostname or "").lower() in MIMO_TOKEN_PLAN_HOSTS
+    return (
+        p.scheme.lower() == "https"
+        and not p.query
+        and not p.fragment
+        and p.username is None
+        and p.password is None
+        and p.port is None
+        and "@" not in p.netloc
+        and (p.hostname or "").lower() in MIMO_TOKEN_PLAN_HOSTS
+    )
+
+
+def resolve_scoped_hookup_account_id(settings: Settings | None, provider: str, account_id: str | None) -> str | None:
+    if not account_id or not provider or settings is None:
+        return None
+    return account_id if any(a.account_id == account_id and a.provider == provider for a in settings.effective_accounts()) else None
 
 
 def is_reusable_mimo_monitor_key(secret: str | None) -> bool:
@@ -101,7 +115,9 @@ def mimo_reuse_confirm_line(account_label: str, base_url: str) -> str:
 
 
 def resolve_plan_push(account: Any, target_id: str, states: Sequence[Any], *, snapshot: Any = None) -> tuple[str, str, str, str] | None:
-    prov = getattr(account, "provider", "") if account is not None else ""
+    if account is None or not getattr(account, "enabled", True):
+        return None
+    prov = getattr(account, "provider", "")
     if target_id not in HOOKUP_TARGET_ORDER or not prov or not get_provider(prov).supports_claude_hookup:
         return None
     aid = getattr(account, "account_id", "") or ""

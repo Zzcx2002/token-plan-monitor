@@ -25,7 +25,14 @@ from .codex_catalog import _CODEX_PLAN_PRESETS as _PLAN_PRESETS
 from .codex_catalog import CodexCatalogMixin
 from .collapsible import CollapsibleSection, register_section
 from .controller_base import UiController, resolve_running_proxy_token
-from .hookup_source_bar import plan_states_from_ui, resolve_mimo_reuse
+from .hookup_source_bar import (
+    active_hookup_account_id,
+    bind_mimo_url_observer,
+    hookup_source_key_views,
+    plan_states_from_ui,
+    reset_hookup_source_state,
+    resolve_mimo_reuse,
+)
 from .settings_cache import load_inference_key_scoped_cached, save_inference_key_scoped
 from .widgets import (
     SECONDARY,
@@ -62,7 +69,8 @@ class CodexSettingsController(UiController, CodexCatalogMixin):
         return ctrl
 
     def stored_codex_inference_key(self, provider: str) -> str | None:
-        return self._codex_ctrl().key_drafts.get(provider) or (
+        draft = None if active_hookup_account_id(self._ui, provider) else self._codex_ctrl().key_drafts.get(provider)
+        return draft or (
             getattr(self._ui, "codex_inference_key", None)
             if getattr(self._ui, "codex_provider", "") == provider
             else None
@@ -108,7 +116,7 @@ class CodexSettingsController(UiController, CodexCatalogMixin):
         ctrl = self._codex_ctrl()
         ctrl.drafts[provider] = prefs
         key_text = str(fields["codex_api_key"].stringValue()).strip() if "codex_api_key" in fields else ""
-        if key_text:
+        if key_text and not active_hookup_account_id(self._ui, provider):
             ctrl.key_drafts[provider] = key_text
         try:
             self._ui.storage.save_codex_prefs(prefs, provider)
@@ -131,6 +139,7 @@ class CodexSettingsController(UiController, CodexCatalogMixin):
         self.stash_codex_draft(self._ui.codex_provider)
         if "codex_region" in self._ui.fields:
             self._ui.codex_regions[self._ui.codex_provider] = str(self._ui.fields["codex_region"].stringValue())
+        reset_hookup_source_state(self._ui)
         self._ui.settings_messages.pop("claude", None)
         self._ui.codex_provider = codex_prov
         self._ui.claude_ctrl._build_claude_page(codex_prov, self._ui.storage.load_settings())
@@ -143,7 +152,7 @@ class CodexSettingsController(UiController, CodexCatalogMixin):
         self._ui.codex_provider = provider
         spec = get_provider(provider)
         ctrl = self._codex_ctrl()
-        active_aid = getattr(self._ui, "_active_hookup_account_id", None)
+        active_aid = active_hookup_account_id(self._ui, provider, current)
         try:
             self._ui.codex_inference_key = load_inference_key_scoped_cached(self._ui, provider, active_aid)
         except QueryError as exc:
@@ -227,6 +236,7 @@ class CodexSettingsController(UiController, CodexCatalogMixin):
         )
         if hasattr(self._ui.fields["codex_base_url"], "setFont_"):
             self._ui.fields["codex_base_url"].setFont_(T.mono_font(12.0))
+        bind_mimo_url_observer(self._ui, self._ui.fields["codex_base_url"])
         y += T.ROW_GAP
 
         has_key = bool(self.stored_codex_inference_key(provider))
@@ -331,6 +341,7 @@ class CodexSettingsController(UiController, CodexCatalogMixin):
         switcher = getattr(self._ui, "hookup_target_segments", None)
         if switcher is not None:
             key_order.append(switcher)
+        key_order.extend(hookup_source_key_views(self._ui))
         key_order.append(self._ui.codex_provider_popup)
         if self._ui.codex_plan_popup is not None:
             key_order.append(self._ui.codex_plan_popup)
@@ -437,8 +448,8 @@ class CodexSettingsController(UiController, CodexCatalogMixin):
             self._ui.clear_field_errors()
         raw_base = str(fields["codex_base_url"].stringValue())
         raw_key = str(fields["codex_api_key"].stringValue())
-        active_aid = getattr(self._ui, "_active_hookup_account_id", None)
-        reused_key, reuse_line = resolve_mimo_reuse(self._ui, raw_base) if (not raw_key.strip() and auth_style == "bearer") else (None, "")
+        active_aid = active_hookup_account_id(self._ui, provider)
+        reused_key, reuse_line = resolve_mimo_reuse(self._ui, raw_base.strip(), provider=provider) if (not raw_key.strip() and auth_style == "bearer") else (None, "")
         try:
             request = validate_codex_configuration(
                 provider,

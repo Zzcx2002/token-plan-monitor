@@ -15,6 +15,7 @@ from . import motion as M
 from . import theme as T
 from .agent_hookup_page import confirm_hookup_alert, hookup_save_button_meta
 from .controller_base import UiController
+from .hookup_source_bar import reset_hookup_source_state
 from .layout import FieldValidationError
 from .settings_account_page import (
     build_account_page,
@@ -105,6 +106,7 @@ class SettingsWindowController(UiController):
             self._ui.claude_ctrl.clear_settings_key_drafts()
         if hasattr(self._ui, "hookup_ctrl"):
             self._ui.hookup_ctrl.clear_settings_key_drafts()
+        reset_hookup_source_state(self._ui)
         for key in ("sk", "api_key", "codex_api_key", "hookup_api_key", "m_sk", "m_api_key"):
             if key in self._ui.fields:
                 self._ui.fields[key].setStringValue_("")
@@ -208,6 +210,7 @@ class SettingsWindowController(UiController):
         elif page == "claude" and provider != self._ui.claude_provider:
             self._ui.claude_ctrl.stash_claude_draft(self._ui.claude_provider)
             self._ui.claude_regions[self._ui.claude_provider] = str(self._ui.fields["claude_region"].stringValue())
+            reset_hookup_source_state(self._ui)
             self._ui.settings_messages.pop(page, None)
             self._ui.claude_ctrl._build_claude_page(provider, self._ui.storage.load_settings())
         else:
@@ -273,6 +276,7 @@ class SettingsWindowController(UiController):
         self._ui.codex_provider = ""
         self._ui.hookup_provider = {}
         self._ui.hookup_regions = {}
+        reset_hookup_source_state(self._ui)
         self._ui.claude_advanced_expanded = False
         self._ui._field_sections = {}
         self._ui._section_expanded_state = {}

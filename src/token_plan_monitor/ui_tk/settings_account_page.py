@@ -214,7 +214,7 @@ def _build_account_page_inner(
     )
     dialog.delete_account_button.pack(side="left")
     dialog.account_hookup_button = None
-    if (not creating_new) and current is not None and get_provider(current.provider).supports_claude_hookup:
+    if (not creating_new) and current is not None and current.enabled and get_provider(current.provider).supports_claude_hookup:
         dialog.account_hookup_button = ttk.Button(
             btn_bar, text="应用到 CLI ▾", style="CardSecondary.TButton",
             command=lambda acct=current: open_hookup_target_menu(

@@ -31,7 +31,7 @@ from token_plan_monitor.core.models import (
     UsageSnapshot,
     api_key_credentials,
 )
-from token_plan_monitor.core.plan_profiles import MultiPlanViewState, PlanAccountConfig
+from token_plan_monitor.core.plan_profiles import MultiPlanViewState, PlanAccountConfig, default_account_id
 from token_plan_monitor.core.storage import Storage
 from token_plan_monitor.metered.models import (
     METERED_PROVIDER_BAILIAN,
@@ -221,18 +221,21 @@ def test_bug1_codex_metered_proxy_provider_mapping_and_passthrough() -> None:
 def test_inference_key_scoped_isolation_and_readonly_legacy_fallback(tmp_path: Path) -> None:
     kr = _MemKeyring()
     storage = Storage(tmp_path, kr)
+    volc_default_id = default_account_id("volcengine")
 
-    # Legacy single-slot key exists before upgrade
+    # Legacy single-slot key exists before upgrade: only None and default_account_id fall back read-only
     storage.save_inference_key("legacy-volc-key", "volcengine")
     assert storage.load_inference_key("volcengine") == "legacy-volc-key"
-    assert storage.load_inference_key("volcengine", account_id="volc_a") == "legacy-volc-key"
-    assert storage.load_inference_key("volcengine", account_id="volc_b") == "legacy-volc-key"
+    assert storage.load_inference_key("volcengine", account_id=volc_default_id) == "legacy-volc-key"
+    assert storage.load_inference_key("volcengine", account_id="volc_a") is None
+    assert storage.load_inference_key("volcengine", account_id="volc_b") is None
 
-    # Saving scoped key for volc_a isolates it without overwriting legacy or volc_b
+    # Saving scoped key for volc_a isolates it without overwriting legacy or leaking to volc_b
     storage.save_inference_key("scoped-a-key", "volcengine", account_id="volc_a")
     assert storage.load_inference_key("volcengine", account_id="volc_a") == "scoped-a-key"
     assert storage.load_inference_key("volcengine") == "legacy-volc-key"
-    assert storage.load_inference_key("volcengine", account_id="volc_b") == "legacy-volc-key"
+    assert storage.load_inference_key("volcengine", account_id=volc_default_id) == "legacy-volc-key"
+    assert storage.load_inference_key("volcengine", account_id="volc_b") is None
 
     # Separate scoped key for volc_b
     storage.save_inference_key("scoped-b-key", "volcengine", account_id="volc_b")
@@ -256,7 +259,15 @@ def test_mimo_official_url_and_key_redlines() -> None:
     assert is_mimo_official_token_plan_url("https://token-plan-ams.xiaomimimo.com/anthropic") is True
     assert is_mimo_official_token_plan_url("http://token-plan-cn.xiaomimimo.com/anthropic") is False
     assert is_mimo_official_token_plan_url("https://token-plan-cn.xiaomimimo.com.evil.com/v1") is False
+    assert is_mimo_official_token_plan_url("https://token-plan-cn.xiaomimimo.com@evil.com/v1") is False
     assert is_mimo_official_token_plan_url("https://token-plan-cn.xiaomimimo.com:8443/v1") is False
+    assert is_mimo_official_token_plan_url("https://token-plan-cn.xiaomimimo.com:443/v1") is False
+    assert is_mimo_official_token_plan_url("https://token-plan-cn.xiaomimimo.com/v1\nX-Evil: 1") is False
+    assert is_mimo_official_token_plan_url("https://token-plan-cn.xiaomimimo.com/v1\r\n") is False
+    assert is_mimo_official_token_plan_url("https://token-plan-cn.xiaomimimo.com/v1\t") is False
+    assert is_mimo_official_token_plan_url("https://token-plan-cn.xiaomimimo.com/v1 extra") is False
+    assert is_mimo_official_token_plan_url("https://token-plan-cn.xiaomimimo.com/v1?next=https://evil.com") is False
+    assert is_mimo_official_token_plan_url("https://token-plan-cn.xiaomimimo.com/v1#frag") is False
     assert is_mimo_official_token_plan_url("https://api.xiaomimimo.com/v1") is False
 
     assert is_reusable_mimo_monitor_key("tp-valid-token-plan-key") is True
@@ -482,3 +493,216 @@ def test_macos_codex_proxy_bug1_source_bar_mimo_reuse_and_entry_a(tmp_path: Path
     body = fake_cocoa.A.NSView.alloc().initWithFrame_(fake_cocoa.F.NSMakeRect(0, 0, 500, 400))
     end_y = hookup_source_bar.build_hookup_source_bar(ui, body, 468.0, 46.0, local_settings, "claude")
     assert end_y == 46.0 and ui.hookup_source_popup is None
+
+
+def test_macos_audit_regressions_isolation_bailian_entry_a_mimo_disabled_and_api_mode(
+    tmp_path: Path, fake_cocoa  # noqa: F811
+) -> None:
+    from token_plan_monitor.macos import hookup_source_bar
+    from token_plan_monitor.macos.ui import MonitorUI
+    from token_plan_monitor.providers import CLAUDE_PROVIDERS
+
+    kr = _MemKeyring()
+    storage = Storage(tmp_path / "mac_reg", kr)
+    volc_a = PlanAccountConfig("volc_1", "volcengine", "cn-beijing", "火山A", True, "agent_plan")
+    volc_b = PlanAccountConfig("volc_2", "volcengine", "cn-beijing", "火山B", True, "coding_plan")
+    bl_acct = PlanAccountConfig("bl_1", "bailian", "cn-beijing", "百炼主号", True, "all")
+    bl_off = PlanAccountConfig("bl_off", "bailian", "cn-beijing", "百炼停用", False, "all")
+    mimo_acct = PlanAccountConfig("mimo_1", "xiaomi_mimo", "sgp", "小米新加坡", True, "token_plan")
+    storage.save_settings(
+        Settings(provider="bailian", region="cn-beijing", accounts=(bl_acct, bl_off, volc_a, volc_b, mimo_acct))
+    )
+    storage.save_credentials(api_key_credentials("tp-mimo-monitor-secret"), "xiaomi_mimo", account_id="mimo_1")
+    storage.save_inference_key("mimo-inf-secret", "xiaomi_mimo", account_id="mimo_1")
+    storage.save_inference_key("volc-a-inf-secret", "volcengine", account_id="volc_1")
+
+    mon = SimpleNamespace(
+        get_state=lambda: MonitorViewState(),
+        refresh_if_due=lambda: None,
+        request_refresh=lambda: None,
+        stop=lambda: None,
+        on_state=None,
+        notifier=None,
+    )
+    ui = MonitorUI(mon, storage)
+    ui.claude_paths_override = (tmp_path / "claude_settings.json", tmp_path / ".claude.json")
+
+    # 1. BLOCKER #2: Bailian without explicit plan_type leaves base_url == "" (checks_claude.py:30 contract)
+    ui.settings_ctrl.open_settings("claude")
+    assert ui.claude_provider == "bailian"
+    assert str(ui.fields["base_url"].stringValue()) == ""
+    assert ui.hookup_source_popup in ui.settings_key_order["claude"]
+
+    # 2. MEDIUM #3: Disabled cloud account hides 应用到 CLI ▾
+    ui.settings_ctrl._build_account_page(None, storage.load_settings(), selected_id="bl_off")
+    assert ui.plan_hookup_btn is None
+    ui.settings_ctrl._build_account_page(None, storage.load_settings(), selected_id="bl_1")
+    assert ui.plan_hookup_btn is not None
+
+    # 3. BLOCKER #1: Select MiMo plan, then switch provider to volcengine / switch CLI / rebuild settings
+    #    must NOT read or overwrite plan_inference:mimo_1
+    hookup_source_bar.apply_plan_to_hookup(ui, mimo_acct, "claude")
+    assert ui.claude_provider == "xiaomi_mimo"
+    assert ui._active_hookup_account_id == "mimo_1"
+    assert ui.inference_key == "mimo-inf-secret"
+    assert ui.hookup_mimo_reuse_switch in ui.settings_key_order["claude"]
+
+    # Manual switch provider to volcengine resets hookup source state & does not leak mimo_1 key
+    volc_idx = next(i for i, p in enumerate(CLAUDE_PROVIDERS) if p.id == "volcengine")
+    ui.claude_provider_popup.selectItemAtIndex_(volc_idx)
+    ui.settings_ctrl.provider_changed("claude")
+    ui.settings_ctrl.flush_settings_rebuild()
+    assert ui.claude_provider == "volcengine"
+    assert ui._selected_hookup_source_id == "manual"
+    assert ui._active_hookup_account_id is None
+    assert ui.inference_key is None
+    assert hookup_source_bar.resolve_mimo_reuse(ui, "https://token-plan-sgp.xiaomimimo.com/anthropic") == (None, "")
+
+    # Saving volcengine must NOT overwrite plan_inference:mimo_1
+    ui.fields["base_url"].setStringValue_("https://ark.cn-beijing.volces.com/api/coding")
+    ui.fields["api_key"].setStringValue_("volc-new-manual-key")
+    ui.fields["model"].setStringValue_("doubao-seed-2.0-code")
+    ui._confirm_override = True
+    ui.claude_ctrl.apply_claude_config()
+    ui._confirm_override = None
+    assert storage.load_inference_key("xiaomi_mimo", account_id="mimo_1") == "mimo-inf-secret"
+    assert storage.load_inference_key("volcengine") == "volc-new-manual-key"
+
+    # Switching target CLI resets hookup source state
+    hookup_source_bar.apply_plan_to_hookup(ui, mimo_acct, "claude")
+    assert ui._active_hookup_account_id == "mimo_1"
+    ui.hookup_target_segments.setSelectedSegment_(1)  # codex
+    ui.hookup_ctrl.handle_hookup_target_change()
+    assert ui.hookup_target == "codex"
+    assert ui._selected_hookup_source_id == "manual"
+    assert ui._active_hookup_account_id is None
+
+    # 4. HIGH #5: macOS toggle_mimo_reuse refuses non-official URL & sync disables/hides checkbox
+    hookup_source_bar.apply_plan_to_hookup(ui, mimo_acct, "claude")
+    ui.fields["base_url"].setStringValue_("https://evil.example.com/anthropic")
+    hookup_source_bar.sync_mimo_reuse_for_current_url(ui)
+    assert ui.hookup_mimo_reuse_switch.isEnabled() is False
+    assert ui.hookup_mimo_reuse_switch.isHidden() is True
+    ui.hookup_mimo_reuse_switch.setState_(fake_cocoa.A.NSControlStateValueOn)
+    hookup_source_bar.toggle_mimo_reuse(ui)
+    assert ui._mimo_reuse_checked is False
+    assert ui._mimo_candidate_key is None
+
+    # 5. MEDIUM #2: Switching volc_1 (agent_plan) -> volc_2 (coding_plan) syncs ark_plan_popup
+    ui.fields["base_url"].setStringValue_("https://ark.cn-beijing.volces.com/api/plan")
+    idx_coding = next(i for i, o in enumerate(ui._hookup_source_options) if o.source_id == "plan:volc_2:coding_plan")
+    ui.hookup_source_popup.selectItemAtIndex_(idx_coding)
+    hookup_source_bar.handle_hookup_source_change(ui)
+    assert str(ui.fields["base_url"].stringValue()) == "https://ark.cn-beijing.volces.com/api/coding"
+    assert ui.ark_plan_popup.indexOfSelectedItem() == 2
+
+    # 6. BLOCKER #3: Entry A push while settings window is CLOSED locks onto codex / hermes / openclaw
+    for tid, expected_suffix in (
+        ("codex", "/api/coding/v3"),
+        ("hermes", "/api/coding/v3"),
+        ("openclaw", "/api/coding/v3"),
+    ):
+        ui.settings_ctrl.close_settings()
+        assert not ui.settings.isVisible()
+        hookup_source_bar.apply_plan_to_hookup(ui, volc_b, tid)
+        assert ui.hookup_target == tid
+        url_k = "codex_base_url" if tid == "codex" else "hookup_base_url"
+        assert str(ui.fields[url_k].stringValue()).endswith(expected_suffix)
+
+    # 7. LOW #3: Hermes/OpenClaw switching api_mode preserves active plan_type
+    from token_plan_monitor.core.hookup_targets import get_hookup_target
+
+    ui.settings_ctrl.close_settings()
+    hookup_source_bar.apply_plan_to_hookup(ui, volc_b, "hermes")
+    assert str(ui.fields["hookup_base_url"].stringValue()) == "https://ark.cn-beijing.volces.com/api/coding/v3"
+    anth_idx = next(i for i, (mid, _) in enumerate(get_hookup_target("hermes").api_modes) if mid == "anthropic_messages")
+    ui.hookup_api_mode_popup.selectItemAtIndex_(anth_idx)
+    ui.hookup_ctrl.select_api_mode()
+    assert str(ui.fields["hookup_base_url"].stringValue()) == "https://ark.cn-beijing.volces.com/api/coding"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Tk UI tests")
+def test_win_audit_regressions_same_provider_isolation_bailian_disabled_and_api_mode(tmp_path: Path) -> None:
+    from token_plan_monitor.ui_tk.hookup_source_bar import apply_plan_to_hookup
+    from token_plan_monitor.ui_tk.settings_claude_page import apply_claude_config
+    from token_plan_monitor.ui_tk.settings_form_helpers import flush_settings_rebuild
+    from token_plan_monitor.ui_tk.ui import MonitorUI
+
+    kr = _MemKeyring()
+    storage = Storage(tmp_path / "win_reg", kr)
+    bl_acct = PlanAccountConfig("bl_1", "bailian", "cn-beijing", "百炼主号", True, "all")
+    bl_off = PlanAccountConfig("bl_off", "bailian", "cn-beijing", "百炼停用", False, "all")
+    volc_1 = PlanAccountConfig("volc_1", "volcengine", "cn-beijing", "火山一", True, "agent_plan")
+    volc_2 = PlanAccountConfig("volc_2", "volcengine", "cn-beijing", "火山二", True, "coding_plan")
+    mimo_1 = PlanAccountConfig("mimo_1", "xiaomi_mimo", "sgp", "小米新加坡", True, "token_plan")
+    storage.save_settings(
+        Settings(provider="bailian", region="cn-beijing", accounts=(bl_acct, bl_off, volc_1, volc_2, mimo_1))
+    )
+    storage.save_inference_key("volc-1-secret", "volcengine", account_id="volc_1")
+    storage.save_inference_key("mimo-1-secret", "xiaomi_mimo", account_id="mimo_1")
+    storage.save_credentials(api_key_credentials("tp-win-mimo-secret"), "xiaomi_mimo", account_id="mimo_1")
+
+    app = MonitorUI(_FakeMonitor(), storage)
+    app.claude_paths_override = (tmp_path / "win_claude.json", tmp_path / "win_onboarding.json")
+    try:
+        app._create_popup()
+        # 1. BLOCKER #2: Bailian without explicit plan_type keeps base_url == ""
+        app.open_settings("claude")
+        dlg = app._settings_dialog
+        assert dlg is not None
+        assert dlg.claude_provider == "bailian"
+        assert dlg.entries["base_url"].get() == ""
+
+        # 2. MEDIUM #3: Disabled cloud account hides 应用到 CLI ▾
+        from token_plan_monitor.ui_tk.settings_account_page import build_account_page
+
+        dlg.show_page("account")
+        build_account_page(dlg, None, selected_id="bl_off")
+        assert dlg.account_hookup_button is None
+        build_account_page(dlg, None, selected_id="bl_1")
+        assert dlg.account_hookup_button is not None
+
+        # 3. BLOCKER #1 (same-provider): volc_1 -> volc_2 reloads inference key; blank save refuses to write volc_1 into volc_2
+        dlg.show_page("claude")
+        assert dlg.hookup_source_bar is not None
+        dlg.hookup_source_bar.select_source_id("plan:volc_1:agent_plan", apply_now=True)
+        assert dlg._active_hookup_account_id == "volc_1"
+        assert app.inference_key == "volc-1-secret"
+        assert app.claude_ctrl.stored_inference_key("volcengine") == "volc-1-secret"
+
+        # Switch to volc_2 (same provider volcengine, no key saved yet)
+        dlg.hookup_source_bar.select_source_id("plan:volc_2:coding_plan", apply_now=True)
+        assert dlg._active_hookup_account_id == "volc_2"
+        assert app.inference_key is None
+        assert app.claude_ctrl.stored_inference_key("volcengine") is None
+        # Attempt blank save -> validation fails (does NOT leak volc_1 key into volc_2 or claude config)
+        app._confirm_override = True
+        apply_claude_config(dlg)
+        app._confirm_override = None
+        assert not (tmp_path / "win_claude.json").exists()
+        assert storage.load_inference_key("volcengine", account_id="volc_2") is None
+
+        # 4. BLOCKER #1 (cross-provider): select MiMo then manually switch provider to volcengine
+        dlg.hookup_source_bar.select_source_id("plan:mimo_1:token_plan", apply_now=True)
+        assert dlg.claude_provider == "xiaomi_mimo"
+        assert app.inference_key == "mimo-1-secret"
+        dlg.claude_provider_var.set("火山方舟")
+        dlg._rebuild_pending = "claude"
+        flush_settings_rebuild(dlg)
+        assert dlg.claude_provider == "volcengine"
+        assert dlg._selected_hookup_source_id == "manual"
+        assert dlg._active_hookup_account_id is None
+        assert app.inference_key is None
+        assert dlg.hookup_source_bar.resolve_mimo_reuse("https://token-plan-sgp.xiaomimimo.com/anthropic") == (None, "")
+
+        # 5. LOW #3: Hermes switching api_mode preserves active plan_type (coding_plan)
+        apply_plan_to_hookup(app, volc_2, "hermes")
+        dlg = app._settings_dialog
+        assert dlg is not None and dlg.hookup_panel is not None
+        assert dlg.entries["hookup_base_url"].get() == "https://ark.cn-beijing.volces.com/api/coding/v3"
+        anth_label = next(lbl for mid, lbl in dlg.hookup_panel.target.api_modes if mid == "anthropic_messages")
+        dlg.hookup_panel.api_mode_var.set(anth_label)
+        dlg.hookup_panel._on_api_mode_change()
+        assert dlg.entries["hookup_base_url"].get() == "https://ark.cn-beijing.volces.com/api/coding"
+    finally:
+        app.shutdown()

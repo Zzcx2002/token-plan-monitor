@@ -278,18 +278,20 @@ class CredentialVault:
 
         When ``account_id`` is provided, reads ``plan_inference:{account_id}`` first
         and falls back read-only to the legacy ``{provider}_inference_api_key`` slot
-        for backward compatibility without cross-writing between accounts.
+        only for ``account_id is None`` or ``default_account_id(provider)``.
         """
         username = get_provider(provider).inference_key_username
         if not username:
             raise ConfigurationError(f"{provider} 不支持推理 API Key")
-        scoped_name = f"plan_inference:{self._safe_plan_account_id(account_id)}" if account_id else None
+        safe_id = self._safe_plan_account_id(account_id) if account_id else None
         with self._vault_lock():
             try:
-                if scoped_name is not None:
-                    scoped = self._keyring.get_password(KEYRING_SERVICE, scoped_name)
+                if safe_id is not None:
+                    scoped = self._keyring.get_password(KEYRING_SERVICE, f"plan_inference:{safe_id}")
                     if isinstance(scoped, str) and scoped.strip():
                         return scoped.strip()
+                    if safe_id != default_account_id(provider):
+                        return None
                 value = self._keyring.get_password(KEYRING_SERVICE, username)
             except Exception as exc:
                 raise ConfigurationError(f"无法读取{self.credential_store_name}") from exc

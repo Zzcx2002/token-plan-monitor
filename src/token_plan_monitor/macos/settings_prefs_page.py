@@ -81,19 +81,25 @@ class _QuotaStyleCardButton(FocusButton):
 def build_alert_group(shell, body, y, field_width, width, enabled, threshold, reset):
     """Build the collapsible notification preferences section."""
     text, color = shell.settings_ctrl._alert_status_copy()
-    denied = any(tok in str(text) for tok in ("已关闭", "已拒绝", "未授权", "未开启"))
+    notifier = getattr(shell, "notifier", None)
+    auth_status = notifier.authorization_status() if notifier is not None and hasattr(notifier, "authorization_status") else ""
+    legacy_dead = bool(getattr(notifier, "legacy_dead", False))
+    denied = auth_status == "denied" or legacy_dead
     if denied:
-        summary, summary_tone = "通知权限被拒", "warning"
+        summary, summary_tone = ("通知组件不可用" if legacy_dead else "通知权限被拒"), "warning"
     elif enabled:
         summary = f"阈值 {threshold}%" + (" · 重置提醒" if reset else "")
         summary_tone = "info"
     else:
         summary, summary_tone = "已关闭", "default"
+    state_store = getattr(shell, "_section_expanded_state", None)
+    if denied and isinstance(state_store, dict):
+        state_store["prefs:alerts"] = True
     sec = CollapsibleSection(
         body, y, width, "低额度告警与重置提醒",
         summary=summary, summary_tone=summary_tone, expanded=denied,
         section_key="prefs:alerts",
-        state_store=getattr(shell, "_section_expanded_state", None),
+        state_store=state_store,
         page="preferences", ctrl=shell.settings_ctrl,
     )
     sy = T.ROW_GAP

@@ -45,9 +45,17 @@ class CollapsibleSection:
         parent.addSubview_(self.container)
         self.seam = _w._stretch(T.surface(self.container, T.PAGE_INSET, SEAM_PAD_TOP, fw, T.SEAM_HEIGHT, fill="seam", behind=False))
         self.summary_pill = _w._pin_right(T.surface(self.container, width - T.PAGE_INSET - 60, hdr_y + 6, 60, 20, fill="clear", corner="pill", behind=False))
-        self.summary_label = _w._pin_right(_w.text_label(self.container, summary, width - T.PAGE_INSET - 56, hdr_y + 8, 56, size=11, color=_w.SECONDARY))
-        if hasattr(self.summary_label, "setAlignment_"):
-            self.summary_label.setAlignment_(A.NSTextAlignmentRight)
+        slbl = A.NSTextField.labelWithString_(summary)
+        slbl.setFont_(T.label_font(11))
+        slbl.setTextColor_(_w.SECONDARY)
+        if hasattr(slbl, "setMaximumNumberOfLines_"): slbl.setMaximumNumberOfLines_(1)  # noqa: E701
+        if hasattr(slbl, "setLineBreakMode_"): slbl.setLineBreakMode_(A.NSLineBreakByTruncatingTail)  # noqa: E701
+        if hasattr(slbl, "cell") and slbl.cell() is not None and hasattr(slbl.cell(), "setUsesSingleLineMode_"):
+            slbl.cell().setUsesSingleLineMode_(True)
+        if hasattr(slbl, "setAlignment_"): slbl.setAlignment_(A.NSTextAlignmentRight)  # noqa: E701
+        slbl.setFrame_(_w.rect(width - T.PAGE_INSET - 56, hdr_y + 8, 56, 16))
+        self.container.addSubview_(slbl)
+        self.summary_label = _w._pin_right(slbl)
         self._target = _CollapsibleTarget.alloc().initWithCallback_(self.toggle)
         btn = _w._stretch(btn_cls.alloc().initWithFrame_(_w.rect(T.PAGE_INSET, hdr_y, fw, HEADER_HEIGHT)))
         btn.setBordered_(False); btn.setWantsLayer_(True); btn.setButtonType_(A.NSButtonTypeMomentaryChange)  # noqa: E702
@@ -56,7 +64,7 @@ class CollapsibleSection:
             if hasattr(btn.layer(), "setCornerCurve_"):
                 btn.layer().setCornerCurve_(T.CORNER_CURVE)
         btn.setTitle_("  " + title); btn.setFont_(T.sized_font(12.5, "semibold"))  # noqa: E702
-        btn.setAlignment_(A.NSLeftTextAlignment); btn.setImagePosition_(A.NSImageLeft)  # noqa: E702
+        btn.setAlignment_(A.NSTextAlignmentLeft); btn.setImagePosition_(A.NSImageLeft)  # noqa: E702
         btn.setTarget_(self._target); btn.setAction_("toggleSection:"); btn._toggle_target = self._target  # noqa: E702
         self.container.addSubview_(btn)
         self.header_button = btn
@@ -88,10 +96,13 @@ class CollapsibleSection:
         self.summary_label.setStringValue_(self._summary_text)
         is_pill = self._summary_tone in ("info", "warning")
         self.summary_label.setTextColor_(T.tone(self._summary_tone) if is_pill else _w.SECONDARY)
-        if hasattr(self.summary_label, "sizeToFit"): self.summary_label.sizeToFit()  # noqa: E701
-        tw, th = max(24.0, float(self.summary_label.frame().size.width) + 2.0), max(14.0, float(self.summary_label.frame().size.height))
         cw, hdr_y = float(self.container.frame().size.width), SEAM_PAD_TOP + T.SEAM_HEIGHT
-        pw = tw + (14.0 if is_pill else 0.0)
+        sz = self.summary_label.attributedStringValue().size()
+        pad = 14.0 if is_pill else 0.0
+        max_tw = max(40.0, cw - 2 * T.PAGE_INSET - 110.0 - pad)
+        tw = min(max_tw, max(24.0, float(sz.width) + 4.0))
+        th = max(14.0, min(20.0, float(sz.height) + 2.0))
+        pw = tw + pad
         px = max(T.PAGE_INSET + 80.0, cw - T.PAGE_INSET - pw)
         self.summary_pill.setHidden_(not is_pill)
         if is_pill:

@@ -12,7 +12,7 @@ from ..core.models import QueryError
 from ..core.settings_rules import FieldValidationError, validate_codex_configuration
 from ..providers import CODEX_PROVIDERS, get_provider
 from .codex_panel import CodexPanel
-from .hookup_source_bar import plan_states_from_app
+from .hookup_source_bar import active_hookup_account_id, plan_states_from_app, reset_hookup_source_state
 from .settings_account_state import (
     load_inference_key_cached,
     save_inference_key_scoped,
@@ -35,7 +35,7 @@ def build_codex_section(dialog: Any, provider: str) -> None:
     spec = get_provider(provider)
     dialog.codex_provider = provider
     dialog.codex_provider_var.set(spec.label)
-    active_aid = getattr(dialog, "_active_hookup_account_id", None)
+    active_aid = active_hookup_account_id(dialog, provider)
     try:
         app.codex_inference_key = load_inference_key_cached(dialog, app.storage, provider, account_id=active_aid)
     except QueryError as exc:
@@ -76,6 +76,7 @@ def handle_codex_provider_change(dialog: Any) -> None:
     dialog.app.codex_ctrl.stash_codex_draft(dialog.codex_provider)
     if "codex_region" in dialog.entries:
         dialog.codex_regions[dialog.codex_provider] = dialog.entries["codex_region"].get()
+    reset_hookup_source_state(dialog)
     dialog.messages.pop("claude", None)
     dialog._build_claude(provider)
     if getattr(dialog, "page", "") == "claude":
@@ -124,10 +125,10 @@ def apply_codex_config(dialog: Any, app: Any, provider: str) -> None:
         dialog.codex_panel.form_values()
     )
     region_text = dialog.entries["codex_region"].get() if "codex_region" in dialog.entries else ""
-    active_aid = getattr(dialog, "_active_hookup_account_id", None)
+    active_aid = active_hookup_account_id(dialog, provider)
     bar = getattr(dialog, "hookup_source_bar", None)
     reused_key, reuse_line = (
-        bar.resolve_mimo_reuse(base_url) if (bar is not None and not api_key.strip() and auth_style == "bearer") else (None, "")
+        bar.resolve_mimo_reuse(base_url, provider=provider) if (bar is not None and not api_key.strip() and auth_style == "bearer") else (None, "")
     )
     existing_key = reused_key or app.codex_ctrl.stored_codex_inference_key(provider)
     try:

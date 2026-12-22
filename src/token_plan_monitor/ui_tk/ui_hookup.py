@@ -55,7 +55,8 @@ class GenericHookupUiController(UiController):
 
     def stored_inference_key(self, target_id: str, provider: str) -> str | None:
         dialog = self._ui._settings_dialog
-        key = self._state_for(target_id).key_drafts.get((target_id, provider))
+        from .hookup_source_bar import active_hookup_account_id
+        key = None if active_hookup_account_id(dialog, provider) else self._state_for(target_id).key_drafts.get((target_id, provider))
         if key:
             return key
         if dialog is not None and getattr(dialog, "hookup_provider", {}).get(target_id) == provider:
@@ -70,7 +71,8 @@ class GenericHookupUiController(UiController):
         _pm, _cm, _bu, _am, _as, api_key, _ek, prefs = panel.form_values()
         state = self._state_for(target_id)
         state.drafts[(target_id, provider)] = prefs
-        if api_key.strip():
+        from .hookup_source_bar import active_hookup_account_id
+        if api_key.strip() and not active_hookup_account_id(dialog, provider):
             state.key_drafts[(target_id, provider)] = api_key.strip()
         try:
             self._ui.storage.save_hookup_prefs(prefs, target_id, provider)

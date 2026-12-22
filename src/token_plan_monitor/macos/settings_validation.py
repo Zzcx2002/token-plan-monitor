@@ -67,6 +67,9 @@ def show_field_error(ctrl, key: str, message: str) -> None:
     ctrl.clear_field_errors()
     if not message or not key:
         return
+    sec = getattr(ui, "_field_sections", {}).get(key)
+    if sec is not None and not sec.expanded:
+        sec.expand(animate=False)
     wells = getattr(ui, "field_wells", None) or {}
     well = wells.get(key)
     if well is None:

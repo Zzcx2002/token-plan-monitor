@@ -60,7 +60,9 @@ class ClaudeUiController(UiController):
     def stored_inference_key(self, provider: str) -> str | None:
         """Best-known inference key for the "leave blank to keep" semantics."""
         dialog = self._ui._settings_dialog
-        return self._claude_ctrl().key_drafts.get(provider) or (
+        from .hookup_source_bar import active_hookup_account_id
+        draft = None if active_hookup_account_id(dialog, provider) else self._claude_ctrl().key_drafts.get(provider)
+        return draft or (
             self._ui.inference_key if dialog is not None and dialog.claude_provider == provider else None
         )
 
@@ -72,7 +74,8 @@ class ClaudeUiController(UiController):
         _popup, _custom, _base, key_text, prefs = dialog.claude_form_values()
         ctrl = self._claude_ctrl()
         ctrl.drafts[provider] = prefs
-        if key_text.strip():
+        from .hookup_source_bar import active_hookup_account_id
+        if key_text.strip() and not active_hookup_account_id(dialog, provider):
             ctrl.key_drafts[provider] = key_text.strip()
         try:
             self._ui.storage.save_claude_prefs(prefs, provider)
